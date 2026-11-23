@@ -231,6 +231,7 @@ import {
   type TavernGroupChatSettings,
 } from '../../core/tavern/tavernGroupChat';
 import {
+  computeGlobalTavernStats,
   computeTavernChatStats,
   deleteTavernAutoBackup,
   loadTavernAutoBackups,
@@ -256,6 +257,8 @@ import {
   evaluateAutoSwipeTrigger,
   getContinuePostfixString,
   isTavernPromptSectionEnabled,
+  mergeCustomStoppingStrings,
+  stitchUserPromptBias,
 } from '../../core/tavern/tavernGeneration';
 import {
   buildTavernNotepadDepthEntry,
@@ -3141,6 +3144,41 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     void regenerateAssistantMessage(targetMsg);
   }, [pendingAutoSwipe, isLoading, regeneratingMessageId, messages]);
 
+  // ST 1.19 `keyboard.js` 键盘快捷键：Esc 中止生成、空输入框 ↑ 编辑上一条用户消息、←/→ 快速切换末条回复 Swipe
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName?.toUpperCase() || '';
+      const isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target?.isContentEditable);
+
+      if (event.key === 'Escape' && isLoadingRef.current && requestControllerRef.current) {
+        requestControllerRef.current.abort();
+        showFeatureNotice('已通过 Esc 停止生成');
+        return;
+      }
+
+      if (event.key === 'ArrowUp' && isEditable && inputRef.current && target === inputRef.current && !inputRef.current.value.trim() && !editingMessage) {
+        const lastUser = [...messagesRef.current].reverse().find((m) => m.role === 'user');
+        if (lastUser) {
+          event.preventDefault();
+          setEditingMessage({ id: lastUser.id, content: lastUser.content.replace(/^\(OOC:\s*|\)$/g, '') });
+        }
+        return;
+      }
+
+      if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !isEditable && !isLoadingRef.current && !editingMessage && !showMemoryModal && !showNotepadModal && !insertMsgTarget) {
+        const lastAi = [...messagesRef.current].reverse().find((m) => m.role === 'assistant');
+        if (lastAi && lastAi.candidateReplies && lastAi.candidateReplies.length > 1) {
+          event.preventDefault();
+          switchAssistantCandidate(lastAi.id, event.key === 'ArrowLeft' ? -1 : 1);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingMessage, showMemoryModal, showNotepadModal, insertMsgTarget]);
+
   const continueAssistantMessage = async (message: ChatMsg) => {
     if (isLoading || regeneratingMessageId || continuingMessageId || message.role !== 'assistant') return;
     const requestCardId = activeCard.id;
@@ -4333,11 +4371,20 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
           : list
       );
       const authorNoteContextForScenario = buildTavernAuthorNoteContext(authorNoteState, visibleMessagesForScan, turnMacroCtxWithOutlets);
+      const stripExamplesNow = currentGenerationConfig.exampleDialogueMode === 'strip' && visibleMessagesForScan.length >= 6;
+      const pinExamplesNow = currentGenerationConfig.exampleDialogueMode === 'pin';
+      const preferCharPromptNow = currentGenerationConfig.preferCharacterPrompt !== false;
+      const expandedUserBias = !isOOC && currentGenerationConfig.userPromptBias?.trim()
+        ? expandTavernMacros(currentGenerationConfig.userPromptBias, turnMacroCtxWithOutlets)
+        : '';
       const baseCharacterSystemPrompt = TavernCardParser.buildEnchantedSystemPrompt(activeCard, turnMacroCtxWithOutlets, {
         scenarioFormat: presetFormats.scenarioFormat,
         personalityFormat: presetFormats.personalityFormat,
         authorNoteBeforeScenario: authorNoteState.position === 'before_scenario' ? authorNoteContextForScenario : undefined,
         authorNoteAfterScenario: authorNoteState.position === 'after_scenario' ? authorNoteContextForScenario : undefined,
+        stripExamples: stripExamplesNow,
+        pinExamples: pinExamplesNow,
+        preferCharacterPrompt: preferCharPromptNow,
       });
       const automaticBasePrompt = [
         memoryBeforePromptText,
@@ -4526,6 +4573,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
           systemPrompt: compiled.systemPrompt,
           messages: compiled.messages.map((m) => ({ role: m.role, content: m.content })),
         });
+        const dzmmStopStrings = mergeCustomStoppingStrings(
+          compiled.stopStrings,
+          currentGenerationConfig.customStoppingStrings,
+          (s) => expandTavernMacros(s, turnMacroCtxWithOutlets),
+        );
         const dzmmRawReply = await DZMMApiClient.chatWithCard({
           apiToken: tavernModelConfig.apiKey,
           model: tavernModelConfig.model,
@@ -4543,7 +4595,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
           maxTokens: currentGenerationConfig.maxTokens,
           frequencyPenalty: currentGenerationConfig.frequencyPenalty ?? 0.35,
           presencePenalty: currentGenerationConfig.presencePenalty ?? 0.25,
-          ...(compiled.stopStrings.length > 0 ? { stop: compiled.stopStrings } : {}),
+          ...(dzmmStopStrings.length > 0 ? { stop: dzmmStopStrings } : {}),
           historyMessages: Math.max(1, compiled.messages.length),
           rawReturn: true,
           onToken: (fullText) => {
@@ -4587,12 +4639,20 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
           tailReminder: immersiveTailReminder,
           depthEntries: combinedDepthEntries,
           initialVariables: currentVariables,
-          cardOverrides: {
-            systemPrompt: activeCard.systemPromptAddon,
-            postHistoryInstructions: activeCard.postHistoryInstructions,
-          },
+          cardOverrides: preferCharPromptNow
+            ? {
+                systemPrompt: activeCard.systemPromptAddon,
+                postHistoryInstructions: activeCard.postHistoryInstructions,
+              }
+            : undefined,
           markerSlots: promptOverride ? undefined : {
-            char_card: TavernCardParser.buildEnchantedSystemPrompt(activeCard, turnMacroCtxWithOutlets),
+            char_card: TavernCardParser.buildEnchantedSystemPrompt(activeCard, turnMacroCtxWithOutlets, {
+              scenarioFormat: presetFormats.scenarioFormat,
+              personalityFormat: presetFormats.personalityFormat,
+              stripExamples: stripExamplesNow,
+              pinExamples: pinExamplesNow,
+              preferCharacterPrompt: preferCharPromptNow,
+            }),
             worldbook: worldbookSlotText,
             player_profile: isTavernPromptSectionEnabled(currentGenerationConfig, 'player') ? playerContext : '',
             memory: [
@@ -4610,6 +4670,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
             ].filter(Boolean).join('\n\n'),
           },
         });
+        const effectivePrefillText = compiled.activePrefillText || expandedUserBias;
+        const effectiveStopStrings = mergeCustomStoppingStrings(
+          compiled.stopStrings,
+          currentGenerationConfig.customStoppingStrings,
+          (s) => expandTavernMacros(s, turnMacroCtxWithOutlets),
+        );
         const compiledSnapshot: TavernPromptInspectorSnapshot = {
           sentAt: Date.now(),
           provider: tavernModelConfig.provider,
@@ -4617,8 +4683,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
           model: useCustomModel ? tavernModelConfig.model : llmConfig.model,
           presetName: compiled.activePresetName,
           postProcessing: compiled.postProcessing,
-          prefill: compiled.activePrefillText,
-          stopStrings: compiled.stopStrings,
+          prefill: effectivePrefillText,
+          stopStrings: effectiveStopStrings,
           systemPrompt: compiled.systemPrompt,
           messages: compiled.messages.map((m) => ({ role: m.role, content: m.content })),
         };
@@ -4633,7 +4699,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
           selectedPersonaId: 'custom',
         }, {
           hardwareToolsEnabled: activeCard.hardwareEnchanted && !useImmersiveStory,
-          assistantPrefill: compiled.activePrefillText,
+          assistantPrefill: effectivePrefillText,
           hiddenOutputTags: compiled.stripTags,
           generation: {
             topP: currentGenerationConfig.topP,
@@ -4641,7 +4707,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
             historyMessages: Math.max(1, compiled.messages.length),
             frequencyPenalty: currentGenerationConfig.frequencyPenalty ?? 0.35,
             presencePenalty: currentGenerationConfig.presencePenalty ?? 0.25,
-            ...(compiled.stopStrings.length > 0 ? { stop: compiled.stopStrings } : {}),
+            ...(effectiveStopStrings.length > 0 ? { stop: effectiveStopStrings } : {}),
             ...(useCustomModel ? {
               protocol: tavernModelConfig.protocol,
               reasoningEffort: tavernModelConfig.reasoningEffort,
@@ -4839,6 +4905,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
         hasActivePulse: !useImmersiveStory && !roundEmergencyStopped && activeCard.hardwareEnchanted,
       });
 
+      if (expandedUserBias && currentGenerationConfig.showUserPromptBias !== false && !detectRichHtmlCardMarkup(reply)) {
+        reply = stitchUserPromptBias(reply, expandedUserBias, true);
+      }
       if (currentGenerationConfig.collapseNewlines && !detectRichHtmlCardMarkup(reply)) {
         reply = applyCollapseNewlines(reply);
       }
@@ -6220,6 +6289,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
                 isBulkSelected={bulkSelectedIds.includes(msg.id)}
                 onToggleBulkSelect={toggleBulkSelectMessage}
                 collapseNewlines={generationConfig.collapseNewlines === true}
+                autoFixMarkdown={generationConfig.autoFixMarkdown !== false}
+                chatDisplayMode={generationConfig.chatDisplayMode || 'bubbles'}
+                showMessageIds={generationConfig.showMessageIds === true}
+                hideChatAvatars={generationConfig.hideChatAvatars === true}
+                floorIndex={globalIdx}
                 onOpenSwipeGrid={(m) => setSwipeGridMessageId(m.id)}
               />
             );
@@ -7804,6 +7878,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
         initialTab={statsBackupModal.tab}
         onClose={() => setStatsBackupModal((prev) => ({ ...prev, open: false }))}
         stats={computeTavernChatStats(messages, isGroupScene ? groupParticipants : [activeCard], store.getTavernModelConfig().userName || '旅人')}
+        globalStats={statsBackupModal.open ? computeGlobalTavernStats(store.getCards(), (id) => store.getSession(id)) : undefined}
         backups={autoBackups}
         onRestoreBackup={handleRestoreAutoBackup}
         onDeleteBackup={handleDeleteAutoBackup}

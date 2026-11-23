@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import type { TavernCharacterCard, TavernMessageTokenLogprob, TavernSwipeMeta } from '../../core/tavern/tavernTypes';
 import type { TavernNotepadState } from '../../core/tavern/tavernNotepad';
-import type { TavernAutoBackupSnapshot, TavernChatStatsSummary } from '../../core/tavern/tavernChatBackups';
+import type { TavernAutoBackupSnapshot, TavernChatStatsSummary, TavernGlobalStatsSummary } from '../../core/tavern/tavernChatBackups';
 import {
   getEffectiveTalkativeness,
   type TavernGroupActivationStrategy,
@@ -146,9 +146,10 @@ export const TavernSwipePickerModal: React.FC<TavernSwipePickerModalProps> = ({
 
 export interface TavernStatsAndBackupModalProps {
   open: boolean;
-  initialTab?: 'stats' | 'backups';
+  initialTab?: 'stats' | 'global' | 'backups';
   onClose: () => void;
   stats: TavernChatStatsSummary;
+  globalStats?: TavernGlobalStatsSummary;
   backups: TavernAutoBackupSnapshot[];
   onRestoreBackup: (backup: TavernAutoBackupSnapshot) => void;
   onDeleteBackup: (backupId: string) => void;
@@ -159,11 +160,12 @@ export const TavernStatsAndBackupModal: React.FC<TavernStatsAndBackupModalProps>
   initialTab = 'stats',
   onClose,
   stats,
+  globalStats,
   backups,
   onRestoreBackup,
   onDeleteBackup,
 }) => {
-  const [tab, setTab] = useState<'stats' | 'backups'>(initialTab);
+  const [tab, setTab] = useState<'stats' | 'global' | 'backups'>(initialTab);
   if (!open) return null;
 
   const formatNum = (n: number) => (n >= 10_000 ? `${(n / 10_000).toFixed(2)}万` : n.toLocaleString());
@@ -183,8 +185,17 @@ export const TavernStatsAndBackupModal: React.FC<TavernStatsAndBackupModalProps>
               onClick={() => setTab('stats')}
               className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-black transition ${tab === 'stats' ? 'bg-pink-500 text-white shadow-xs' : 'text-slate-600 hover:bg-white'}`}
             >
-              <BarChart3 className="h-3.5 w-3.5" />会话统计
+              <BarChart3 className="h-3.5 w-3.5" />本场统计
             </button>
+            {globalStats && (
+              <button
+                type="button"
+                onClick={() => setTab('global')}
+                className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-black transition ${tab === 'global' ? 'bg-indigo-500 text-white shadow-xs' : 'text-slate-600 hover:bg-white'}`}
+              >
+                <Users className="h-3.5 w-3.5" />全局酒馆
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setTab('backups')}
@@ -204,7 +215,47 @@ export const TavernStatsAndBackupModal: React.FC<TavernStatsAndBackupModalProps>
         </div>
 
         <div className="overflow-y-auto p-4 space-y-3">
-          {tab === 'stats' ? (
+          {tab === 'global' && globalStats ? (
+            <>
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                <div className="rounded-2xl border border-indigo-100 bg-indigo-50/40 p-3">
+                  <div className="text-[9.5px] font-bold text-slate-500">角色卡 / 已互动</div>
+                  <div className="mt-0.5 text-lg font-black text-indigo-800">{globalStats.activeChattedCards} / {globalStats.totalCards}</div>
+                  <div className="text-[9px] text-slate-400">全酒馆活跃角色</div>
+                </div>
+                <div className="rounded-2xl border border-pink-100 bg-pink-50/40 p-3">
+                  <div className="text-[9.5px] font-bold text-slate-500">累计消息总量</div>
+                  <div className="mt-0.5 text-lg font-black text-slate-800">{formatNum(globalStats.totalMessages)}</div>
+                  <div className="text-[9px] text-slate-400">玩家 {formatNum(globalStats.userMessages)} · AI {formatNum(globalStats.assistantMessages)}</div>
+                </div>
+                <div className="rounded-2xl border border-sky-100 bg-sky-50/40 p-3">
+                  <div className="text-[9.5px] font-bold text-slate-500">全库总字数</div>
+                  <div className="mt-0.5 text-lg font-black text-slate-800">{formatNum(globalStats.totalChars)}</div>
+                  <div className="text-[9px] text-slate-400">约 {formatNum(globalStats.estimatedTotalTokens)} tok</div>
+                </div>
+              </div>
+              {globalStats.topCharacters.length > 0 && (
+                <div className="rounded-2xl border border-slate-100 bg-slate-50/60 p-3 space-y-2">
+                  <div className="text-[10.5px] font-black text-slate-700">最常互动角色排行（Top {globalStats.topCharacters.length}）</div>
+                  {globalStats.topCharacters.map((item, idx) => {
+                    const topMax = globalStats.topCharacters[0]?.messageCount || 1;
+                    const pct = Math.max(6, Math.round((item.messageCount / topMax) * 100));
+                    return (
+                      <div key={item.id} className="space-y-1">
+                        <div className="flex items-center justify-between text-[10px] font-bold text-slate-700">
+                          <span className="truncate">{idx + 1}. {item.name}</span>
+                          <span className="shrink-0 font-mono text-slate-500">{item.messageCount} 条 · {formatNum(item.totalChars)} 字</span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                          <div className="h-full rounded-full bg-gradient-to-r from-indigo-400 to-pink-500" style={{ width: `${pct}%` }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          ) : tab === 'stats' ? (
             <>
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                 <div className="rounded-2xl border border-pink-100 bg-pink-50/40 p-3">

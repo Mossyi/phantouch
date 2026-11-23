@@ -28,7 +28,7 @@ import {
 import { TavernCharacterCard } from '../../core/tavern/tavernTypes';
 import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
 import { resolveActiveCardSprite } from '../../core/tavern/tavernEmotions';
-import { applyCollapseNewlines } from '../../core/tavern/tavernGeneration';
+import { applyCollapseNewlines, fixGeneratedMarkdown, type TavernChatDisplayMode } from '../../core/tavern/tavernGeneration';
 import { isSentenceTruncated } from '../../core/tavern/tavernTextSanitizer';
 import { TavernMessageContent, cleanTavernDisplayMarkup } from './TavernMessageContent';
 import { ImmersiveStoryCard } from './ImmersiveStoryCard';
@@ -122,6 +122,11 @@ export interface TavernMessageItemProps {
   onToggleBulkSelect?: (msgId: string) => void;
   onOpenSwipeGrid?: (msg: ChatMsg) => void;
   collapseNewlines?: boolean;
+  autoFixMarkdown?: boolean;
+  chatDisplayMode?: TavernChatDisplayMode;
+  showMessageIds?: boolean;
+  hideChatAvatars?: boolean;
+  floorIndex?: number;
 }
 
 export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
@@ -182,6 +187,11 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   onToggleBulkSelect,
   onOpenSwipeGrid,
   collapseNewlines = false,
+  autoFixMarkdown = true,
+  chatDisplayMode = 'bubbles',
+  showMessageIds = false,
+  hideChatAvatars = false,
+  floorIndex,
 }) => {
   const [thinkingOpen, setThinkingOpen] = React.useState(false);
   const [editingThinking, setEditingThinking] = React.useState(false);
@@ -207,7 +217,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   const showImmersive = Boolean(immersive?.enabled && immersiveView && (immersiveView.structured || canRenderImmersiveFallback));
   const isImmersiveUserBubble = Boolean(isUser && !msg.isOOC && immersive?.enabled);
   const visibleText = React.useMemo(() => {
-    const regexApplied = !stRegexScripts || stRegexScripts.length === 0
+    let next = !stRegexScripts || stRegexScripts.length === 0
       ? baseVisibleText
       : applyStRegexScripts(baseVisibleText, stRegexScripts, {
           placement: isUser ? 'user_input' : 'ai_output',
@@ -221,11 +231,15 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
               }
             : undefined,
         });
-    if (collapseNewlines && !detectRichHtmlCardMarkup(regexApplied)) {
-      return applyCollapseNewlines(regexApplied);
+    const isRichHtml = detectRichHtmlCardMarkup(next);
+    if (!isRichHtml && autoFixMarkdown && !isUser) {
+      next = fixGeneratedMarkdown(next, true);
     }
-    return regexApplied;
-  }, [baseVisibleText, stRegexScripts, isUser, messageDepth, sandboxContext, collapseNewlines]);
+    if (!isRichHtml && collapseNewlines) {
+      next = applyCollapseNewlines(next);
+    }
+    return next;
+  }, [baseVisibleText, stRegexScripts, isUser, messageDepth, sandboxContext, collapseNewlines, autoFixMarkdown]);
   const showSandboxHtml = !isUser && !showImmersive && Boolean(sandboxContext) && detectRichHtmlCardMarkup(visibleText);
   const mixedSegments = React.useMemo(
     () => (showSandboxHtml ? splitMixedProseAndHtmlSandboxes(visibleText) : []),
@@ -243,10 +257,12 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
     ? 'rounded-full p-1.5 text-rose-200/75 hover:bg-white/10 hover:text-amber-200 transition-colors disabled:cursor-wait disabled:opacity-40'
     : 'rounded-full p-1.5 hover:bg-pink-50 hover:text-pink-600 transition-colors disabled:cursor-wait disabled:opacity-50';
 
+  const isDocumentMode = chatDisplayMode === 'document' && !showImmersive;
+
   return (
     <div
       ref={(node) => onNodeRef(msg.id, node)}
-      className={`flex ${isUser ? 'justify-end' : 'justify-start'} ${showImmersive ? 'w-full' : 'gap-2'} ${isLocated ? 'ring-2 ring-amber-500 rounded-2xl' : ''} ${bulkSelectMode && isBulkSelected ? 'rounded-2xl bg-pink-50/70 ring-1 ring-pink-300 p-1' : ''}`}
+      className={`flex ${isDocumentMode ? 'justify-stretch w-full' : (isUser ? 'justify-end' : 'justify-start')} ${showImmersive || isDocumentMode ? 'w-full' : 'gap-2'} ${isLocated ? 'ring-2 ring-amber-500 rounded-2xl' : ''} ${bulkSelectMode && isBulkSelected ? 'rounded-2xl bg-pink-50/70 ring-1 ring-pink-300 p-1' : ''}`}
     >
       {bulkSelectMode && onToggleBulkSelect && (
         <button
@@ -260,7 +276,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
           <Check className="h-3.5 w-3.5" />
         </button>
       )}
-      {!isUser && !showImmersive && (
+      {!isUser && !showImmersive && !hideChatAvatars && !isDocumentMode && (
         <div className="w-8 h-8 rounded-xl bg-pink-50 border border-white/90 flex items-center justify-center text-lg shrink-0 overflow-hidden shadow-xs">
           <TavernAvatar avatar={resolveActiveCardSprite(messageSpeaker, msg.emotion)} name={messageSpeaker.name} />
         </div>
@@ -275,10 +291,20 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
           event.preventDefault();
           onContextMenu(event, msg);
         }}
-        className={`${showImmersive ? 'w-full max-w-full border story-template-message rounded-xl px-3.5 py-3' : 'max-w-[85%] rounded-2xl p-3'} min-w-0 text-xs leading-relaxed space-y-2 relative ${msg.hiddenFromAi ? 'opacity-60 ring-1 ring-dashed ring-slate-400/70' : ''} ${
+        className={`${
+          showImmersive
+            ? 'w-full max-w-full border story-template-message rounded-xl px-3.5 py-3'
+            : isDocumentMode
+              ? 'w-full max-w-full rounded-xl border-b border-pink-100/80 px-3.5 py-2.5'
+              : 'max-w-[85%] rounded-2xl p-3'
+        } min-w-0 text-xs leading-relaxed space-y-2 relative ${msg.hiddenFromAi ? 'opacity-60 ring-1 ring-dashed ring-slate-400/70' : ''} ${
           showImmersive
             ? 'shadow-[0_14px_34px_rgba(18,5,10,.38)]'
-            : isUser
+            : isDocumentMode
+              ? isUser
+                ? 'bg-pink-50/45 border-l-2 border-l-pink-400 text-slate-800'
+                : 'bg-white/85 border-l-2 border-l-slate-300 text-slate-800'
+              : isUser
             ? msg.isOOC
               ? 'bg-slate-100/95 text-slate-700 border border-slate-300/80 italic shadow-sm'
               : isImmersiveUserBubble
@@ -289,6 +315,27 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
             : 'liquid-bubble-ai text-slate-800 shadow-md'
         }`}
       >
+        {(isDocumentMode || (showMessageIds && typeof floorIndex === 'number')) && !showImmersive && (
+          <div className="flex items-center justify-between gap-2 text-[9.5px] text-slate-500">
+            <div className="flex items-center gap-1.5 min-w-0">
+              {isDocumentMode && !hideChatAvatars && !isUser && (
+                <div className="w-5 h-5 rounded-md bg-pink-50 border border-pink-100 flex items-center justify-center text-xs shrink-0 overflow-hidden">
+                  <TavernAvatar avatar={resolveActiveCardSprite(messageSpeaker, msg.emotion)} name={messageSpeaker.name} />
+                </div>
+              )}
+              {isDocumentMode && (
+                <span className={`font-black truncate ${isUser ? 'text-pink-600' : 'text-slate-700'}`}>
+                  {isUser ? (sandboxContext?.userName || '你') : messageSpeaker.name}
+                </span>
+              )}
+            </div>
+            {showMessageIds && typeof floorIndex === 'number' && (
+              <span className="shrink-0 rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[8.5px] font-bold text-slate-500">
+                #{floorIndex}
+              </span>
+            )}
+          </div>
+        )}
         {showImmersive && (
           <div className="flex items-center justify-between gap-2 border-b border-rose-200/15 pb-2">
             <div className="flex items-center gap-2 min-w-0">

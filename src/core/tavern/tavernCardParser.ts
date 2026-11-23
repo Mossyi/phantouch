@@ -1432,6 +1432,9 @@ export class TavernCardParser {
       personalityFormat?: string;
       authorNoteBeforeScenario?: string;
       authorNoteAfterScenario?: string;
+      stripExamples?: boolean;
+      pinExamples?: boolean;
+      preferCharacterPrompt?: boolean;
     },
   ): string {
     const displayCharName = card.nickname || card.name;
@@ -1448,11 +1451,16 @@ export class TavernCardParser {
     const scenario = rawScenario && options?.scenarioFormat?.includes('{0}')
       ? expandTavernMacros(options.scenarioFormat, context).replace(/\{0\}/g, () => rawScenario)
       : rawScenario;
-    const systemPromptAddon = card.systemPromptAddon ? expandTavernMacros(card.systemPromptAddon, context).trim() : '';
-    const mesExamples = card.mesExamples
-      ? this.budgetMesExampleBlocks(card.mesExamples, options?.maxExampleTokens ?? 2_400, context)
+    const includeCardPromptOverrides = options?.preferCharacterPrompt !== false;
+    const systemPromptAddon = includeCardPromptOverrides && card.systemPromptAddon
+      ? expandTavernMacros(card.systemPromptAddon, context).trim()
       : '';
-    const postHistoryInstructions = card.postHistoryInstructions ? expandTavernMacros(card.postHistoryInstructions, context).trim() : '';
+    const mesExamples = !options?.stripExamples && card.mesExamples
+      ? this.budgetMesExampleBlocks(card.mesExamples, options?.pinExamples ? 8_000 : (options?.maxExampleTokens ?? 2_400), context)
+      : '';
+    const postHistoryInstructions = includeCardPromptOverrides && card.postHistoryInstructions
+      ? expandTavernMacros(card.postHistoryInstructions, context).trim()
+      : '';
 
     const basePrompt = [
       '【角色设定】',

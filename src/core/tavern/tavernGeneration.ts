@@ -3,6 +3,8 @@ export type TavernPromptSectionId = 'player' | 'memory' | 'style' | 'worldbook' 
 
 export type TavernContinuePostfix = 'none' | 'space' | 'newline' | 'double_newline';
 export type TavernSendIfEmptyMode = 'off' | 'nudge' | 'silent';
+export type TavernExampleDialogueMode = 'normal' | 'pin' | 'strip';
+export type TavernChatDisplayMode = 'bubbles' | 'document';
 
 export interface TavernGenerationConfig {
   presetId: TavernGenerationPresetId;
@@ -55,6 +57,24 @@ export interface TavernGenerationConfig {
   autoSwipeMinChars?: number;
   /** 自动重摇拒答黑名单关键词（命中任一即自动重摇） */
   autoSwipeBlacklist?: string[];
+  /** ST 1.19 `auto_fix_generated_markdown`：渲染时自动修复错位空格与未闭合的星号/引号/代码块（默认开启，设为 false 关闭） */
+  autoFixMarkdown?: boolean;
+  /** ST 1.19 `user_prompt_bias`：全局回复开头引导预填文本（支持 {{char}} / {{user}} 宏） */
+  userPromptBias?: string;
+  /** ST 1.19 `show_user_prompt_bias`：是否在最终显示回复中保留引导开头（默认 true） */
+  showUserPromptBias?: boolean;
+  /** ST 1.19 `custom_stopping_strings`：独立于预设的全局自定义停止词（支持宏展开） */
+  customStoppingStrings?: string[];
+  /** ST 1.19 `pin_examples` / `strip_examples`：角色对话范例策略（默认 normal / 置顶 pin / 长对话自动剔除 strip） */
+  exampleDialogueMode?: TavernExampleDialogueMode;
+  /** ST 1.19 `prefer_character_prompt`：允许角色卡内置系统指令/后置指令参与覆盖预设（默认 true） */
+  preferCharacterPrompt?: boolean;
+  /** ST 1.19 `chat_display`：聊天阅读排版模式（气泡模式 bubbles / 小说文档模式 document） */
+  chatDisplayMode?: TavernChatDisplayMode;
+  /** ST 1.19 `mesIDDisplay_enabled`：每条消息显示楼层编号 #0/#1/#2 */
+  showMessageIds?: boolean;
+  /** ST 1.19 `hideChatAvatars_enabled`：隐藏聊天消息头像，沉浸纯文阅读 */
+  hideChatAvatars?: boolean;
 }
 
 export const DEFAULT_AUTO_SWIPE_BLACKLIST: string[] = [
@@ -185,7 +205,130 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
           )].slice(0, 30),
         }
       : {}),
+    ...(raw.autoFixMarkdown === false ? { autoFixMarkdown: false } : {}),
+    ...(typeof raw.userPromptBias === 'string' && raw.userPromptBias.trim()
+      ? { userPromptBias: raw.userPromptBias.slice(0, 300) }
+      : {}),
+    ...(raw.showUserPromptBias === false ? { showUserPromptBias: false } : {}),
+    ...(Array.isArray(raw.customStoppingStrings)
+      ? {
+          customStoppingStrings: [...new Set(
+            raw.customStoppingStrings
+              .filter((s): s is string => typeof s === 'string' && s.length > 0)
+              .map((s) => s.slice(0, 80)),
+          )].slice(0, 8),
+        }
+      : {}),
+    ...(raw.exampleDialogueMode === 'normal' || raw.exampleDialogueMode === 'pin' || raw.exampleDialogueMode === 'strip'
+      ? { exampleDialogueMode: raw.exampleDialogueMode }
+      : {}),
+    ...(raw.preferCharacterPrompt === false ? { preferCharacterPrompt: false } : {}),
+    ...(raw.chatDisplayMode === 'bubbles' || raw.chatDisplayMode === 'document'
+      ? { chatDisplayMode: raw.chatDisplayMode }
+      : {}),
+    ...(raw.showMessageIds === true ? { showMessageIds: true } : {}),
+    ...(raw.hideChatAvatars === true ? { hideChatAvatars: true } : {}),
   };
+};
+
+/**
+ * ST 1.19 `power-user.js` `fixMarkdown`：
+ * 1. 清除成对 `* 动作 *` / `** 强调 **` 内侧紧邻标记的多余空格；
+ * 2. 在 `forDisplay=true` 渲染模式下，自动补全行内落单的 `*`、`"` 以及未闭合的代码块围栏 ```，
+ *    同时不篡改原始落盘消息，确保 `/continue` 续写无缝衔接。
+ */
+export const fixGeneratedMarkdown = (text: string, forDisplay = true): string => {
+  if (typeof text !== 'string' || !text) return '';
+  let result = text;
+  // 1. 剥离成对 *...* / **...** / _..._ 内侧多余空白
+  const formatRegex = /([*_]{1,2})([\s\S]*?)\1/gm;
+  const matches: RegExpExecArray[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = formatRegex.exec(result)) !== null) {
+    matches.push(match);
+  }
+  for (let i = matches.length - 1; i >= 0; i -= 1) {
+    const m = matches[i];
+    const matchText = m[0];
+    if (matchText.includes('\n')) continue;
+    const replacement = matchText.replace(
+      /(\*|_)([\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]+)|([\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]+)(\*|_)/g,
+      '$1$4',
+    );
+    result = result.slice(0, m.index) + replacement + result.slice(m.index + matchText.length);
+  }
+  if (!forDisplay) return result;
+
+  // 2. 自动闭合未闭合的 ``` 代码围栏
+  const fenceMatches = result.match(/```/g);
+  if (fenceMatches && fenceMatches.length % 2 === 1) {
+    result = `${result.trimEnd()}\n\`\`\``;
+  }
+
+  // 3. 逐行补齐落单的 * 与英文双引号 "（跳过代码块内部）
+  const lines = result.split('\n');
+  let inFence = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.trimStart().startsWith('```')) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    let fixedLine = line;
+    // 跳过无序列表项 "* item"
+    const listPrefixStripped = /^\s*\*\s+/.test(fixedLine) ? fixedLine.replace(/^\s*\*\s+/, '') : fixedLine;
+    const starCount = (listPrefixStripped.match(/\*/g) || []).length;
+    if (starCount > 0 && starCount % 2 === 1) {
+      fixedLine = `${fixedLine.trimEnd()}*`;
+    }
+    const quoteCount = (fixedLine.match(/"/g) || []).length;
+    if (quoteCount > 0 && quoteCount % 2 === 1) {
+      fixedLine = `${fixedLine.trimEnd()}"`;
+    }
+    lines[i] = fixedLine;
+  }
+  return lines.join('\n');
+};
+
+/**
+ * ST 1.19 `custom_stopping_strings`：合并预设停止词与全局自定义停止词，支持宏展开，去重并限制最多 4 条（兼容 OpenAI/Claude/Gemini 上限）。
+ */
+export const mergeCustomStoppingStrings = (
+  presetStops: readonly string[] | undefined,
+  customStops: readonly string[] | undefined,
+  expand?: (text: string) => string,
+): string[] => {
+  const merged: string[] = [];
+  const seen = new Set<string>();
+  const pushAll = (list?: readonly string[]) => {
+    if (!Array.isArray(list)) return;
+    for (const raw of list) {
+      if (typeof raw !== 'string') continue;
+      // 支持用户输入字面量 \n 表示换行停止词
+      const unescaped = raw.replace(/\\n/g, '\n').replace(/\\r/g, '\r').replace(/\\t/g, '\t');
+      const expanded = expand ? expand(unescaped) : unescaped;
+      if (!expanded || seen.has(expanded)) continue;
+      seen.add(expanded);
+      merged.push(expanded);
+      if (merged.length >= 4) return;
+    }
+  };
+  pushAll(presetStops);
+  if (merged.length < 4) pushAll(customStops);
+  return merged;
+};
+
+/**
+ * ST 1.19 `user_prompt_bias` + `show_user_prompt_bias`：将回复开头引导无缝拼接到模型输出首部（防重复叠加）。
+ */
+export const stitchUserPromptBias = (reply: string, bias: string, showBias = true): string => {
+  const cleanBias = typeof bias === 'string' ? bias : '';
+  if (!showBias || !cleanBias.trim()) return reply;
+  const trimmedReply = reply.trimStart();
+  const trimmedBias = cleanBias.trimStart();
+  if (trimmedReply.startsWith(trimmedBias)) return reply;
+  return `${cleanBias}${reply}`;
 };
 
 /** ST 1.19 `collapse_newlines`：将连续 3 个及以上换行折叠为双换行，去除无意义空行刷屏 */

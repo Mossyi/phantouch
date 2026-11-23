@@ -213,3 +213,79 @@ export const computeTavernChatStats = (
     speakerBreakdown: [...speakerMap.values()].sort((a, b) => b.count - a.count),
   };
 };
+
+export interface TavernGlobalStatsSummary {
+  totalCards: number;
+  activeChattedCards: number;
+  totalMessages: number;
+  userMessages: number;
+  assistantMessages: number;
+  totalChars: number;
+  estimatedTotalTokens: number;
+  topCharacters: Array<{
+    id: string;
+    name: string;
+    messageCount: number;
+    totalChars: number;
+    lastChattedAt?: number;
+  }>;
+}
+
+/**
+ * ST 1.19 `stats.js` 全局跨角色统计汇总：遍历全部角色卡与会话记录，统计总对话数、总字数与常聊角色排行。
+ */
+export const computeGlobalTavernStats = (
+  cards: ReadonlyArray<Pick<TavernCharacterCard, 'id' | 'name' | 'nickname' | 'lastChattedAt'>>,
+  getSessionMessages: (cardId: string) => TavernBackupMessageInput[] | null | undefined,
+): TavernGlobalStatsSummary => {
+  let activeChattedCards = 0;
+  let totalMessages = 0;
+  let userMessages = 0;
+  let assistantMessages = 0;
+  let totalChars = 0;
+  let estimatedTotalTokens = 0;
+  const perCard: TavernGlobalStatsSummary['topCharacters'] = [];
+
+  for (const card of cards) {
+    const msgs = getSessionMessages(card.id) || [];
+    if (msgs.length === 0) continue;
+    let cardChars = 0;
+    let hasUserTurn = false;
+    for (const msg of msgs) {
+      const content = String(msg.content || '');
+      cardChars += content.length;
+      estimatedTotalTokens += msg.usage?.completionTokens ?? estimateTavernTokenCount(content);
+      if (msg.role === 'user') {
+        userMessages += 1;
+        hasUserTurn = true;
+      } else if (msg.role === 'assistant') {
+        assistantMessages += 1;
+      }
+    }
+    totalMessages += msgs.length;
+    totalChars += cardChars;
+    if (hasUserTurn || msgs.length > 1) {
+      activeChattedCards += 1;
+      perCard.push({
+        id: card.id,
+        name: card.nickname || card.name,
+        messageCount: msgs.length,
+        totalChars: cardChars,
+        lastChattedAt: card.lastChattedAt,
+      });
+    }
+  }
+
+  perCard.sort((a, b) => b.messageCount - a.messageCount || b.totalChars - a.totalChars);
+
+  return {
+    totalCards: cards.length,
+    activeChattedCards,
+    totalMessages,
+    userMessages,
+    assistantMessages,
+    totalChars,
+    estimatedTotalTokens,
+    topCharacters: perCard.slice(0, 6),
+  };
+};

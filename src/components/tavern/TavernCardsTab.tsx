@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { TavernAvatar } from './TavernAvatar';
 import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
@@ -2462,6 +2463,38 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
             导入卡默认关闭硬件联动
           </span>
         </div>
+
+        {/* ST 1.19 Hotswap 最近常聊快切条 */}
+        {(() => {
+          const recentCards = [...cards]
+            .filter((c) => Boolean(c.lastChattedAt) || Boolean(c.pinned))
+            .sort((a, b) => (b.lastChattedAt || 0) - (a.lastChattedAt || 0))
+            .slice(0, 8);
+          if (recentCards.length < 2) return null;
+          return (
+            <div className="rounded-2xl border border-pink-100/90 bg-white/85 px-3 py-2 shadow-xs">
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="text-[9.5px] font-black text-pink-700">最近常聊 · 快速续聊 (Hotswap)</span>
+                <span className="text-[8.5px] text-slate-400">点击直达对话</span>
+              </div>
+              <div className="flex gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
+                {recentCards.map((rc) => (
+                  <button
+                    key={rc.id}
+                    type="button"
+                    onClick={() => onSelectCardAndChat(rc)}
+                    className="flex shrink-0 items-center gap-1.5 rounded-full border border-pink-100 bg-pink-50/50 py-1 pl-1 pr-2.5 text-[10px] font-bold text-slate-700 transition hover:border-pink-300 hover:bg-pink-100/70 active:scale-95"
+                  >
+                    <span className="flex h-5 w-5 items-center justify-center overflow-hidden rounded-full bg-white text-xs shadow-2xs">
+                      <TavernAvatar avatar={rc.avatar} name={rc.name} />
+                    </span>
+                    <span className="max-w-[76px] truncate">{rc.nickname || rc.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* 搜索 / 排序 / 标签筛选工具栏 */}
         <div className="space-y-2 rounded-2xl border border-pink-100/90 bg-white/85 p-3 shadow-xs">

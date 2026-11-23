@@ -2278,3 +2278,110 @@ test('SillyTavern 1.19.1 六期 2：collapseNewlines 折叠空行与 autoSwipe �
   });
   assert.equal(healthy.triggered, false);
 });
+
+test('SillyTavern 1.19.1 七期 1：fixGeneratedMarkdown、全局停止词合并、回复开头引导 Bias 与对话范例策略', async () => {
+  const gen = await load('../src/core/tavern/tavernGeneration.ts');
+  const parser = await load('../src/core/tavern/tavernCardParser.ts');
+
+  // 1. fixGeneratedMarkdown：去错位空格 + 渲染模式自动闭合星号/引号/代码围栏，跳过列表项
+  assert.equal(gen.fixGeneratedMarkdown('* 微微一笑 * 与 ** 重点 **', true), '*微微一笑* 与 **重点**');
+  assert.equal(gen.fixGeneratedMarkdown('*她推开门，望向远方', true), '*她推开门，望向远方*');
+  assert.equal(gen.fixGeneratedMarkdown('*她推开门，望向远方', false), '*她推开门，望向远方');
+  assert.equal(gen.fixGeneratedMarkdown('他说："别回头', true), '他说："别回头"');
+  assert.equal(gen.fixGeneratedMarkdown('* 列表项一\n* 列表项二', true), '* 列表项一\n* 列表项二');
+  const fenced = gen.fixGeneratedMarkdown('```json\n{"hp": 10}', true);
+  assert.ok(fenced.endsWith('\n```'), '未闭合代码围栏应自动补全结束围栏');
+
+  // 2. mergeCustomStoppingStrings：合并预设与全局停止词、反转义 \n、宏展开、去重并限制 4 条
+  const stops = gen.mergeCustomStoppingStrings(
+    ['</reply>', 'END'],
+    ['\\n{{user}}:', '</reply>', 'STOP3', 'STOP4', 'STOP5'],
+    (s) => s.replace(/\{\{user\}\}/g, '少侠'),
+  );
+  assert.deepEqual(stops, ['</reply>', 'END', '\n少侠:', 'STOP3']);
+
+  // 3. stitchUserPromptBias：防重复叠加且支持隐藏
+  assert.equal(gen.stitchUserPromptBias('她微微颔首。', '*清寒收剑，*', true), '*清寒收剑，*她微微颔首。');
+  assert.equal(gen.stitchUserPromptBias('*清寒收剑，*她微微颔首。', '*清寒收剑，*', true), '*清寒收剑，*她微微颔首。');
+  assert.equal(gen.stitchUserPromptBias('她微微颔首。', '*清寒收剑，*', false), '她微微颔首。');
+
+  // 4. buildEnchantedSystemPrompt：stripExamples / preferCharacterPrompt
+  const card = {
+    id: 'c_r7',
+    name: '清寒',
+    tag: '',
+    description: '白衣剑客',
+    personality: '冷峻',
+    scenario: '雪夜',
+    firstMessage: '来者何人？',
+    systemPromptAddon: '卡内隐藏系统指令',
+    postHistoryInstructions: '卡内后置指令',
+    mesExamples: '<START>\n{{user}}: 你好\n{{char}}: 剑出无悔。',
+    hardwareEnchanted: false,
+    source: 'builtin',
+  };
+  const normalPrompt = parser.TavernCardParser.buildEnchantedSystemPrompt(card, { user: '少侠' });
+  assert.ok(normalPrompt.includes('剑出无悔') && normalPrompt.includes('卡内隐藏系统指令') && normalPrompt.includes('卡内后置指令'));
+
+  const strippedPrompt = parser.TavernCardParser.buildEnchantedSystemPrompt(card, { user: '少侠' }, {
+    stripExamples: true,
+    preferCharacterPrompt: false,
+  });
+  assert.equal(strippedPrompt.includes('剑出无悔'), false, 'stripExamples 应剔除对话范例');
+  assert.equal(strippedPrompt.includes('卡内隐藏系统指令'), false, 'preferCharacterPrompt=false 应跳过卡内系统指令');
+  assert.equal(strippedPrompt.includes('卡内后置指令'), false, 'preferCharacterPrompt=false 应跳过卡内后置指令');
+});
+
+test('SillyTavern 1.19.1 七期 2：阅读排版配置归一化与全局跨角色酒馆统计 (stats.js)', async () => {
+  const gen = await load('../src/core/tavern/tavernGeneration.ts');
+  const backups = await load('../src/core/tavern/tavernChatBackups.ts');
+
+  const cfg = gen.normalizeTavernGenerationConfig({
+    autoFixMarkdown: false,
+    chatDisplayMode: 'document',
+    showMessageIds: true,
+    hideChatAvatars: true,
+    exampleDialogueMode: 'strip',
+    preferCharacterPrompt: false,
+    userPromptBias: '*{{char}}低语：*',
+    showUserPromptBias: false,
+    customStoppingStrings: ['\\n{{user}}:', '</end>', '\\n{{user}}:'],
+  });
+  assert.equal(cfg.autoFixMarkdown, false);
+  assert.equal(cfg.chatDisplayMode, 'document');
+  assert.equal(cfg.showMessageIds, true);
+  assert.equal(cfg.hideChatAvatars, true);
+  assert.equal(cfg.exampleDialogueMode, 'strip');
+  assert.equal(cfg.preferCharacterPrompt, false);
+  assert.equal(cfg.userPromptBias, '*{{char}}低语：*');
+  assert.equal(cfg.showUserPromptBias, false);
+  assert.deepEqual(cfg.customStoppingStrings, ['\\n{{user}}:', '</end>']);
+
+  // 全局跨角色统计汇总
+  const cards = [
+    { id: 'c1', name: '清寒', nickname: '白衣清寒', lastChattedAt: 3000 },
+    { id: 'c2', name: '小狐', lastChattedAt: 2000 },
+    { id: 'c3', name: '未聊角色' },
+  ];
+  const sessions = {
+    c1: [
+      { id: 'm1', role: 'assistant', content: '风雪夜归人。' },
+      { id: 'm2', role: 'user', content: '温酒候君来。' },
+      { id: 'm3', role: 'assistant', content: '剑已入鞘，请坐。' },
+    ],
+    c2: [
+      { id: 'm4', role: 'assistant', content: '你好呀！' },
+      { id: 'm5', role: 'user', content: '摸摸耳朵' },
+    ],
+    c3: [{ id: 'm6', role: 'assistant', content: '仅开场白' }],
+  };
+  const globalStats = backups.computeGlobalTavernStats(cards, (id) => sessions[id]);
+  assert.equal(globalStats.totalCards, 3);
+  assert.equal(globalStats.activeChattedCards, 2);
+  assert.equal(globalStats.totalMessages, 6);
+  assert.equal(globalStats.userMessages, 2);
+  assert.equal(globalStats.assistantMessages, 4);
+  assert.equal(globalStats.topCharacters[0].id, 'c1');
+  assert.equal(globalStats.topCharacters[0].name, '白衣清寒');
+  assert.equal(globalStats.topCharacters[0].messageCount, 3);
+});
