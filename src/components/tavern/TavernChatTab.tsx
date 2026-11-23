@@ -124,6 +124,7 @@ import {
   buildTavernMemoryContext,
   buildTavernMemorySummaryRequest,
   createEpisodicChunk,
+  estimateTavernTokenCount,
   normalizeTavernMemoryState,
   rollbackTavernMemorySummary,
   shouldAutoSummarizeTavernMemory,
@@ -264,6 +265,7 @@ import {
   playTavernReplyChime,
   sanitizeTavernCustomCss,
   stitchUserPromptBias,
+  toggleMarkdownSelection,
 } from '../../core/tavern/tavernGeneration';
 import {
   buildTavernNotepadDepthEntry,
@@ -4256,6 +4258,55 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
             return '';
           }
         },
+        countChatTokens: () => {
+          const activeTexts = messagesRef.current
+            .filter((m) => !m.hiddenFromAi && m.content)
+            .map((m) => immersiveHistoryText(m.content));
+          return activeTexts.reduce((sum, text) => sum + estimateTavernTokenCount(text), 0);
+        },
+        copyToClipboard: async (text) => {
+          const fallbackLast = [...messagesRef.current].reverse().find((m) => m.role === 'assistant')?.content || '';
+          const payload = text || immersiveBodyText(fallbackLast);
+          if (!payload) {
+            showFeatureNotice('没有可复制的文本内容');
+            return;
+          }
+          await copyMessage(payload);
+        },
+        swipeLastMessage: (target) => {
+          const lastAi = [...messagesRef.current].reverse().find((m) => m.role === 'assistant');
+          if (!lastAi || !lastAi.candidateReplies || lastAi.candidateReplies.length < 2) {
+            return '最后一条 AI 回复没有多个候选可切换';
+          }
+          if (target === 'left') {
+            switchAssistantCandidate(lastAi.id, -1);
+            return '已切换到上一条候选回复';
+          }
+          if (target === 'right') {
+            switchAssistantCandidate(lastAi.id, 1);
+            return '已切换到下一条候选回复';
+          }
+          const idx = Math.max(0, Math.min(lastAi.candidateReplies.length - 1, target - 1));
+          selectAssistantCandidate(lastAi.id, idx);
+          return `已切换到候选 #${idx + 1}/${lastAi.candidateReplies.length}`;
+        },
+        renameActiveBranch: (title) => {
+          const cleanTitle = title.trim().slice(0, 80);
+          if (!cleanTitle) return '';
+          if (activeArchiveId) {
+            void store.renameChatArchiveAsync(activeCard.id, activeArchiveId, cleanTitle).then(() => refreshArchives());
+          } else {
+            void store.saveChatArchiveAsync(activeCard.id, messagesRef.current, 'branch', cleanTitle, {
+              branchMemory: branchLibraryRef.current ? archiveBranchSnapshot(branchLibraryRef.current, messagesRef.current) : undefined,
+            }).then((saved) => {
+              if (saved) {
+                setActiveArchiveId(saved.id);
+                void refreshArchives();
+              }
+            });
+          }
+          return cleanTitle;
+        },
       });
       } finally {
         slashScriptRunningRef.current = false;
@@ -4276,6 +4327,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     const isEmptyTrigger = !initialRawText && attachedImages.length === 0;
     const sendEmptyMode = preGenCfg.sendIfEmptyMode || 'off';
     if ((isEmptyTrigger && sendEmptyMode === 'off') || isLoading) return;
+    if (isEmptyTrigger && sendEmptyMode === 'continue') {
+      const lastAi = [...messagesRef.current].reverse().find((m) => m.role === 'assistant');
+      if (lastAi) {
+        await continueAssistantMessage(lastAi);
+      } else {
+        showFeatureNotice('当前没有可续写的角色回复');
+      }
+      return;
+    }
     const isSilentEmptyAdvance = isEmptyTrigger && sendEmptyMode === 'silent';
     const rawText = isEmptyTrigger && sendEmptyMode === 'nudge'
       ? (preGenCfg.sendIfEmptyText?.trim() || '[Continue]')
@@ -6661,6 +6721,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
                 floorIndex={globalIdx}
                 markdownEscapeStrings={generationConfig.markdownEscapeStrings}
                 showTimestamps={generationConfig.showTimestamps === true}
+                reasoningAutoExpand={generationConfig.reasoningAutoExpand === true}
+                showMessageTokenCount={generationConfig.showMessageTokenCount !== false}
                 onOpenSwipeGrid={(m) => setSwipeGridMessageId(m.id)}
               />
             );
@@ -6976,6 +7038,30 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
               onDrop={handleDrop}
               onDragOver={(e) => e.preventDefault()}
               onKeyDown={(event) => {
+                if (generationConfig.enableMdHotkeys !== false && (event.ctrlKey || event.metaKey) && !event.altKey) {
+                  let mdMarker = '';
+                  if (event.shiftKey && event.code === 'Backquote') mdMarker = '~~';
+                  else if (!event.shiftKey && event.code === 'KeyB') mdMarker = '**';
+                  else if (!event.shiftKey && event.code === 'KeyI') mdMarker = '*';
+                  else if (!event.shiftKey && event.code === 'KeyU') mdMarker = '__';
+                  else if (!event.shiftKey && event.code === 'KeyK') mdMarker = '`';
+                  if (mdMarker) {
+                    event.preventDefault();
+                    const el = event.currentTarget;
+                    const res = toggleMarkdownSelection(
+                      input,
+                      el.selectionStart ?? input.length,
+                      el.selectionEnd ?? input.length,
+                      mdMarker,
+                    );
+                    setInput(res.value);
+                    requestAnimationFrame(() => {
+                      el.focus();
+                      el.setSelectionRange(res.selectionStart, res.selectionEnd);
+                    });
+                    return;
+                  }
+                }
                 if (event.key === 'Tab' && !isOOCMode) {
                   const ac = getTavernInputAutocompleteSuggestions(input);
                   if (ac && ac.items.length > 0) {
@@ -6992,7 +7078,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
                     : (event.key === 'Enter' && !event.shiftKey);
                 if (shouldSendOnEnter) {
                   event.preventDefault();
-                  if (input.trim() || attachedImages.length > 0) {
+                  if (input.trim() || attachedImages.length > 0 || (generationConfig.sendIfEmptyMode || 'off') !== 'off') {
                     void handleSend();
                     // 发送后重置高度为两行默认高度
                     const el = event.currentTarget;
@@ -7011,6 +7097,35 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
                 isSeseBoosted ? 'border-pink-400 focus:border-pink-500 ring-2 ring-pink-400/30' : 'border-white/80 focus:border-pink-300 focus:ring-2 focus:ring-pink-200/40'
               }`}
             />
+
+            {!isLoading && generationConfig.quickImpersonate === true && (
+              <button
+                type="button"
+                disabled={impersonating}
+                onClick={() => void impersonatePlayerReply()}
+                title="AI 代我回复（quick_impersonate）"
+                aria-label="AI 代我回复"
+                className="liquid-btn shrink-0 rounded-2xl border border-violet-200 bg-violet-50/90 p-2.5 text-violet-600 shadow-xs transition-all hover:bg-violet-100 active:scale-95 disabled:opacity-40"
+              >
+                <WandSparkles className={`h-4 w-4 ${impersonating ? 'animate-pulse' : ''}`} />
+              </button>
+            )}
+
+            {!isLoading && generationConfig.quickContinue === true && (
+              <button
+                type="button"
+                disabled={Boolean(continuingMessageId) || !messages.some((m) => m.role === 'assistant')}
+                onClick={() => {
+                  const lastAi = [...messages].reverse().find((m) => m.role === 'assistant');
+                  if (lastAi) void continueAssistantMessage(lastAi);
+                }}
+                title="一键续写最后一条 AI 回复（quick_continue）"
+                aria-label="一键续写"
+                className="liquid-btn shrink-0 rounded-2xl border border-pink-200 bg-pink-50/90 p-2.5 text-pink-600 shadow-xs transition-all hover:bg-pink-100 active:scale-95 disabled:opacity-40"
+              >
+                <Play className={`h-4 w-4 fill-current ${continuingMessageId ? 'animate-pulse' : ''}`} />
+              </button>
+            )}
 
             <button onClick={() => { setShowActionMenu((value) => !value); setShowQuickMenu(false); }} aria-label="打开会话工具" className={`liquid-btn shrink-0 rounded-2xl border p-2.5 transition-all ${showActionMenu ? 'border-pink-300 bg-pink-50 text-pink-600 shadow-sm' : 'border-white/80 bg-white/90 text-slate-600 hover:border-pink-200 hover:text-pink-600 shadow-xs'}`}><Grid2X2 className="h-4 w-4" /></button>
 

@@ -4,6 +4,7 @@ import {
   saveGlobalTavernVariables,
   type TavernVariableMap,
 } from './tavernVariables';
+import { estimateTavernTokenCount } from './tavernMemory';
 
 export interface TavernDiceRollResult {
   expression: string;
@@ -109,6 +110,11 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'temp', usage: '/temp [0..2]', description: '查看或实时调整生成温度 (Temperature)', insertText: '/temp 0.9', category: 'prompt' },
   { name: 'maxtokens', usage: '/maxtokens [128..8192]', description: '查看或实时调整最大输出 Token', insertText: '/maxtokens 3000', category: 'prompt' },
   { name: 'topp', usage: '/topp [0.05..1]', description: '查看或实时调整 Top-P 采样阈值', insertText: '/topp 0.92', category: 'prompt' },
+  { name: 'count', usage: '/count [文本]', description: '统计当前对话（或给定文本）的估算 Token 数并输出到管道', insertText: '/count', category: 'script' },
+  { name: 'copy', usage: '/copy [文本]', description: '复制指定文本、管道值或最后一条 AI 回复到剪贴板', insertText: '/copy', category: 'chat' },
+  { name: 'swipe', usage: '/swipe [序号 | left | right]', description: '切换最后一条 AI 消息的候选回复（支持 1 起序号或左右）', insertText: '/swipe right', category: 'chat' },
+  { name: 'trimtokens', usage: '/trimtokens <上限> [文本]', description: '将文本或 {{pipe}} 按 Token 预算截断到指定上限以内', insertText: '/trimtokens 200 ', category: 'script' },
+  { name: 'renamebranch', usage: '/renamebranch <新名称>', description: '重命名当前故事分支标题', insertText: '/renamebranch ', category: 'chat' },
   { name: 'listvar', usage: '/listvar', description: '列出当前会话局部变量与跨角色全局变量', insertText: '/listvar', category: 'vars' },
   { name: 'roll', usage: '/roll 1d20+3', description: '桌面 RPG 掷骰判定', insertText: '/roll 1d20', category: 'script' },
   { name: 'gen', usage: '/gen 提示词', description: '静默调用模型生成结果到 {{pipe}}', insertText: '/gen ', category: 'script' },
@@ -256,7 +262,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'pass', 'echo', 'if', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
-  'hide', 'unhide', 'cut', 'del', 'inject', 'flushinject', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'summarize', 'preset', 'temp', 'maxtokens', 'topp', 'listvar', 'help',
+  'hide', 'unhide', 'cut', 'del', 'inject', 'flushinject', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -292,6 +298,10 @@ export interface TavernSlashScriptHost {
   triggerSummarize?: () => void | Promise<void>;
   switchPreset?: (query: string) => string;
   updateGenerationParam?: (param: 'temperature' | 'maxTokens' | 'topP', value?: number) => string;
+  countChatTokens?: () => number;
+  copyToClipboard?: (text: string) => void | Promise<void>;
+  swipeLastMessage?: (target: 'left' | 'right' | number) => string | void;
+  renameActiveBranch?: (title: string) => string | void;
   rng?: () => number;
 }
 
@@ -1187,6 +1197,88 @@ const runPipelineSegments = async (
         }
         break;
       }
+
+      case 'count': {
+        const explicitText = stripSurroundingQuotes(arg);
+        const tokens = explicitText
+          ? estimateTavernTokenCount(explicitText)
+          : (host.countChatTokens ? host.countChatTokens() : estimateTavernTokenCount(state.pipe));
+        state.pipe = String(Math.max(0, Math.round(tokens)));
+        if (isTopLevelSinglePipeline) {
+          host.notice(explicitText ? `文本估算约 ${state.pipe} tokens` : `当前对话估算约 ${state.pipe} tokens`);
+        }
+        break;
+      }
+
+      case 'copy': {
+        const text = stripSurroundingQuotes(arg) || state.pipe;
+        if (host.copyToClipboard) {
+          await host.copyToClipboard(text);
+        } else {
+          host.notice('当前环境不支持复制命令');
+        }
+        state.pipe = text;
+        break;
+      }
+
+      case 'swipe': {
+        const rawDir = arg.trim().toLowerCase();
+        let target: 'left' | 'right' | number = 'right';
+        if (rawDir === 'left' || rawDir === 'prev' || rawDir === '-1' || rawDir === '上一条') {
+          target = 'left';
+        } else if (rawDir === 'right' || rawDir === 'next' || rawDir === '+1' || rawDir === '下一条' || !rawDir) {
+          target = 'right';
+        } else {
+          const num = Number(rawDir);
+          if (Number.isInteger(num) && num >= 1) target = num;
+        }
+        if (host.swipeLastMessage) {
+          const msg = host.swipeLastMessage(target);
+          if (typeof msg === 'string') {
+            state.pipe = msg;
+            if (isTopLevelSinglePipeline) host.notice(msg);
+          }
+        } else {
+          host.notice('当前环境不支持 /swipe 切换候选');
+        }
+        break;
+      }
+
+      case 'trimtokens': {
+        const m = arg.trim().match(/^(\d{1,5})(?:\s+([\s\S]+))?$/);
+        const limit = m ? Math.min(32_000, Math.max(1, Number(m[1]))) : 200;
+        const source = m && m[2] !== undefined ? stripSurroundingQuotes(m[2]) : state.pipe;
+        if (!source || estimateTavernTokenCount(source) <= limit) {
+          state.pipe = source;
+        } else {
+          let low = 0;
+          let high = source.length;
+          while (low < high) {
+            const mid = Math.ceil((low + high) / 2);
+            if (estimateTavernTokenCount(source.slice(0, mid)) <= limit) {
+              low = mid;
+            } else {
+              high = mid - 1;
+            }
+          }
+          state.pipe = source.slice(0, low).trimEnd();
+        }
+        break;
+      }
+
+      case 'renamebranch': {
+        const title = stripSurroundingQuotes(arg).trim();
+        if (!title) {
+          host.notice('用法：/renamebranch <新分支名称>');
+        } else if (host.renameActiveBranch) {
+          const res = host.renameActiveBranch(title);
+          state.pipe = typeof res === 'string' ? res : title;
+          if (isTopLevelSinglePipeline) host.notice(`已将当前分支重命名为「${state.pipe}」`);
+        } else {
+          host.notice('当前环境不支持分支重命名');
+        }
+        break;
+      }
     }
   }
 
@@ -1218,10 +1310,25 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/continue', insertText: '/continue', description: '让角色紧接末尾继续续写' },
   { kind: 'command', token: '/impersonate', insertText: '/impersonate ', description: '让 AI 代替玩家起草下一句台词' },
   { kind: 'command', token: '/gen', insertText: '/gen ', description: '静默调用模型生成中间文本（输出到管道）' },
-  { kind: 'command', token: '/hide', insertText: '/hide 1', description: '对 AI 隐藏最近 N 条消息' },
-  { kind: 'command', token: '/unhide', insertText: '/unhide 1', description: '恢复最近 N 条消息对 AI 可见' },
+  { kind: 'command', token: '/hide', insertText: '/hide 0-10', description: '对 AI 隐藏最近 N 条或楼层区间（如 0-20）' },
+  { kind: 'command', token: '/unhide', insertText: '/unhide 0-10', description: '恢复最近 N 条或楼层区间对 AI 可见' },
   { kind: 'command', token: '/del', insertText: '/del 1', description: '删除末尾 N 条消息（自动备份）' },
   { kind: 'command', token: '/cut', insertText: '/cut 0', description: '从指定楼层起截断之后全部对话' },
+  { kind: 'command', token: '/count', insertText: '/count', description: '统计当前对话或指定文本的估算 Token 数' },
+  { kind: 'command', token: '/copy', insertText: '/copy', description: '复制指定文本、管道值或最后一条回复' },
+  { kind: 'command', token: '/swipe', insertText: '/swipe right', description: '切换最后一条 AI 消息的候选回复（left/right/序号）' },
+  { kind: 'command', token: '/trimtokens', insertText: '/trimtokens 200 ', description: '按 Token 上限安全截断文本或管道值' },
+  { kind: 'command', token: '/preset', insertText: '/preset ', description: '查看或切换当前破甲/编排预设' },
+  { kind: 'command', token: '/temp', insertText: '/temp 0.9', description: '查看或实时调整生成温度 (0..2)' },
+  { kind: 'command', token: '/maxtokens', insertText: '/maxtokens 3000', description: '查看或实时调整最大输出 Token' },
+  { kind: 'command', token: '/topp', insertText: '/topp 0.92', description: '查看或实时调整 Top-P 采样阈值' },
+  { kind: 'command', token: '/bias', insertText: '/bias ', description: '设置或清空全局回复开头引导' },
+  { kind: 'command', token: '/an', insertText: '/an ', description: '查看或写入作者注释 (Author Note)' },
+  { kind: 'command', token: '/note', insertText: '/note ', description: '查看或写入当前角色剧情便签本' },
+  { kind: 'command', token: '/branch', insertText: '/branch ', description: '一键分叉并切换到新故事分支' },
+  { kind: 'command', token: '/renamebranch', insertText: '/renamebranch ', description: '重命名当前故事分支标题' },
+  { kind: 'command', token: '/summarize', insertText: '/summarize', description: '触发 AI 更新当前分支长期记忆摘要' },
+  { kind: 'command', token: '/listvar', insertText: '/listvar', description: '列出所有会话变量与全局变量' },
   { kind: 'command', token: '/times', insertText: '/times 3 /roll 1d6', description: '循环执行子命令（1..10 次）' },
   { kind: 'command', token: '/speak', insertText: '/speak ', description: '调用当前角色语音朗读文本' },
   { kind: 'command', token: '/popup', insertText: '/popup ', description: '弹出文本提示' },

@@ -2851,3 +2851,101 @@ test('SillyTavern 1.19.1 十一期 2：STscript /hide 与 /unhide 楼层区间�
   ]);
   assert.deepEqual(recentCalls, [{ count: 3, hide: true }]);
 });
+
+test('SillyTavern 1.19.1 十二期 1：Markdown 输入快捷键切换与 Generation 十二期配置归一化', async () => {
+  const gen = await load('../src/core/tavern/tavernGeneration.ts');
+
+  // 1. 有选区包裹 & 再次触发取消包裹 & 尾随空格保持在符号外
+  const wrapped = gen.toggleMarkdownSelection('hello world', 0, 5, '**');
+  assert.equal(wrapped.value, '**hello** world');
+  assert.equal(wrapped.selectionStart, 2);
+  assert.equal(wrapped.selectionEnd, 7);
+
+  const unwrapped = gen.toggleMarkdownSelection(wrapped.value, wrapped.selectionStart, wrapped.selectionEnd, '**');
+  assert.equal(unwrapped.value, 'hello world');
+  assert.equal(unwrapped.selectionStart, 0);
+  assert.equal(unwrapped.selectionEnd, 5);
+
+  const trailing = gen.toggleMarkdownSelection('hello world', 0, 6, '*');
+  assert.equal(trailing.value, '*hello* world');
+  assert.equal(trailing.selectionStart, 1);
+  assert.equal(trailing.selectionEnd, 6);
+
+  // 2. 光标在词中间自动扩展至空白边界并支持再次撤销
+  const midWord = gen.toggleMarkdownSelection('say hello world', 6, 6, '*');
+  assert.equal(midWord.value, 'say *hello* world');
+  const midUndo = gen.toggleMarkdownSelection(midWord.value, midWord.selectionStart, midWord.selectionEnd, '*');
+  assert.equal(midUndo.value, 'say hello world');
+
+  // 3. 空位插入成对符号且光标落于中间
+  const emptyWrap = gen.toggleMarkdownSelection('', 0, 0, '~~');
+  assert.equal(emptyWrap.value, '~~~~');
+  assert.equal(emptyWrap.selectionStart, 2);
+  assert.equal(emptyWrap.selectionEnd, 2);
+
+  // 4. Generation 十二期字段归一化
+  const cfg = gen.normalizeTavernGenerationConfig({
+    sendIfEmptyMode: 'continue',
+    quickContinue: true,
+    quickImpersonate: true,
+    enableMdHotkeys: false,
+    reasoningAutoExpand: true,
+    showMessageTokenCount: false,
+  });
+  assert.equal(cfg.sendIfEmptyMode, 'continue');
+  assert.equal(cfg.quickContinue, true);
+  assert.equal(cfg.quickImpersonate, true);
+  assert.equal(cfg.enableMdHotkeys, false);
+  assert.equal(cfg.reasoningAutoExpand, true);
+  assert.equal(cfg.showMessageTokenCount, false);
+});
+
+test('SillyTavern 1.19.1 十二期 2：STscript /count /copy /swipe /trimtokens /renamebranch 与补全目录', async () => {
+  const slash = await load('../src/core/tavern/tavernSlashCommands.ts');
+  const mem = await load('../src/core/tavern/tavernMemory.ts');
+
+  const copied = [];
+  const swipes = [];
+  let branchTitle = '主线';
+  const host = {
+    sessionKey: 's_r12',
+    charName: '清寒',
+    userName: '少侠',
+    getVariables: () => ({}),
+    updateVariables: () => {},
+    notice: () => {},
+    sendMessage: () => {},
+    insertSystemNote: () => {},
+    impersonate: () => {},
+    continueLast: () => {},
+    setHideRecent: () => {},
+    countChatTokens: () => 456,
+    copyToClipboard: (txt) => { copied.push(txt); },
+    swipeLastMessage: (t) => { swipes.push(t); return `swiped:${t}`; },
+    renameActiveBranch: (t) => { branchTitle = t; return t; },
+  };
+
+  const countChat = await slash.executeTavernSlashScript('/count', host);
+  assert.equal(countChat.pipe, '456');
+
+  const countText = await slash.executeTavernSlashScript('/count 你好世界', host);
+  assert.equal(Number(countText.pipe), mem.estimateTavernTokenCount('你好世界'));
+
+  const longText = '酒馆窗外细雨绵绵，灯火摇曳。'.repeat(40);
+  const trimmed = await slash.executeTavernSlashScript(`/pass ${longText} | /trimtokens 30 | /copy`, host);
+  assert.ok(trimmed.pipe.length > 0 && trimmed.pipe.length < longText.length);
+  assert.ok(mem.estimateTavernTokenCount(trimmed.pipe) <= 30, 'trimtokens 输出不得超过预算上限');
+  assert.equal(copied[0], trimmed.pipe);
+
+  await slash.executeTavernSlashScript('/swipe left | /swipe 3 | /renamebranch 决战前夜', host);
+  assert.deepEqual(swipes, ['left', 3]);
+  assert.equal(branchTitle, '决战前夜');
+
+  // 自动补全目录应覆盖新命令
+  const acCount = slash.getTavernInputAutocompleteSuggestions('/cou');
+  assert.ok(acCount && acCount.items.some((it) => it.token === '/count'));
+  const acTrim = slash.getTavernInputAutocompleteSuggestions('/trimt');
+  assert.ok(acTrim && acTrim.items.some((it) => it.token === '/trimtokens'));
+  const acRename = slash.getTavernInputAutocompleteSuggestions('/renameb');
+  assert.ok(acRename && acRename.items.some((it) => it.token === '/renamebranch'));
+});

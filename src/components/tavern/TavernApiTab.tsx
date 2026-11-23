@@ -583,13 +583,13 @@ export const TavernApiTab: React.FC = () => {
     { label: '请求体排除参数黑名单 (o1/o3)', keywords: 'exclude body params 黑名单 o1 o3 temperature top_p 自定义请求头', section: 'model', expandAdvanced: true },
     { label: 'DRY / XTC / Dynamic Temp / CFG 采样器', keywords: 'dry xtc dynamic temp cfg min_p top_k 采样器 seed logit_bias', section: 'model', expandAdvanced: true },
     { label: '长文自动续写 (auto_continue) / 自定义续写与代写指令', keywords: 'auto continue 续写 prefill postfix 分隔符 目标字数 custom continue prompt impersonate 代我回复 代写', section: 'generation' },
-    { label: '空发送推进 (send_if_empty) 与自动加引号', keywords: 'send empty 空发送 推进 wrap quotes 引号', section: 'generation' },
+    { label: '空发送推进 (send_if_empty) / 快捷续写与代写 / Markdown 快捷键', keywords: 'send empty 空发送 推进 continue on send quick continue impersonate 快捷续写 代写 md hotkeys 快捷键 wrap quotes 引号', section: 'generation' },
     { label: '平滑打字机流式 & 引文高亮 & 识图描述', keywords: 'smooth streaming 平滑 流式 quote highlight 高亮 caption 识图', section: 'generation' },
     { label: '折叠多余空行 & 拒答/过短自动重摇 (auto_swipe)', keywords: 'collapse newlines 空行 auto swipe 自动重摇 拒答 黑名单 min chars', section: 'generation' },
     { label: '小说文档阅读模式 / 楼层编号 / 隐藏头像 / Markdown 修复', keywords: 'document mode 小说 文档 排版 bubbles 气泡 floor id 楼层 编号 avatar 隐藏头像 markdown fix 修复', section: 'generation' },
     { label: '回复开头引导 (Bias) / 全局停止词 / 对话范例策略', keywords: 'bias 开头引导 prefill custom stopping strings 停止词 pin strip examples 范例 prefer character prompt', section: 'generation' },
     { label: '连续 System 压扁 / 角色名前缀 / Markdown 转义 / 自定义 CSS', keywords: 'squash system names behavior markdown escape custom css 样式 提示音 sound send enter 回车 时间戳 timestamps tts 朗读 只读台词', section: 'generation' },
-    { label: '思考块回传上下文 & 断句修剪', keywords: 'reasoning add prompts trim sentences 截断 思维链 标签', section: 'generation' },
+    { label: '思考块回传上下文 / 默认展开思考 / 消息 Token 显示 / 断句修剪', keywords: 'reasoning add prompts auto expand 展开思考 token count 消息 token trim sentences 截断 思维链 标签', section: 'generation' },
     { label: 'AI 伴聊生图 / ComfyUI / A1111', keywords: 'image sd comfyui a1111 生图 硅基流动 火山', section: 'image' },
     { label: '全量备份 / 导入导出迁移', keywords: 'backup export import 备份 恢复 迁移 存储', section: 'backup' },
   ];
@@ -1867,6 +1867,7 @@ export const TavernApiTab: React.FC = () => {
                       <option value="off">关闭（默认）</option>
                       <option value="nudge">发送自定义推进语</option>
                       <option value="silent">静默推进剧情（不插用户气泡）</option>
+                      <option value="continue">续写最后一条 AI 回复（continue_on_send）</option>
                     </select>
                   </label>
                   {generationConfig.sendIfEmptyMode === 'nudge' && (
@@ -1910,6 +1911,68 @@ export const TavernApiTab: React.FC = () => {
                       placeholder="留空用内置默认；支持 {{char}} / {{user}}"
                       className="mt-1 w-full rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-[10px] text-slate-800 placeholder-slate-400"
                     />
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 gap-1.5 pt-0.5 sm:grid-cols-2">
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.quickContinue === true}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        quickContinue: event.target.checked || undefined,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    输入栏常驻一键「续写」按钮（quick_continue）
+                  </label>
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.quickImpersonate === true}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        quickImpersonate: event.target.checked || undefined,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    输入栏常驻一键「代写」按钮（quick_impersonate）
+                  </label>
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.enableMdHotkeys !== false}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        enableMdHotkeys: event.target.checked ? undefined : false,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    输入框 Markdown 快捷键（Ctrl+B/I/U/K/Shift+~）
+                  </label>
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.reasoningAutoExpand === true}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        reasoningAutoExpand: event.target.checked || undefined,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    思维链思考块默认展开（reasoning.auto_expand）
+                  </label>
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.showMessageTokenCount !== false}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        showMessageTokenCount: event.target.checked ? undefined : false,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    消息底部显示估算 Token 数与生成耗时（message_token_count_enabled）
                   </label>
                 </div>
                 <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">

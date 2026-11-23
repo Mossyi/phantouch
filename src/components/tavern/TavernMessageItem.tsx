@@ -129,6 +129,8 @@ export interface TavernMessageItemProps {
   floorIndex?: number;
   markdownEscapeStrings?: string;
   showTimestamps?: boolean;
+  reasoningAutoExpand?: boolean;
+  showMessageTokenCount?: boolean;
 }
 
 export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
@@ -196,8 +198,13 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   floorIndex,
   markdownEscapeStrings,
   showTimestamps = false,
+  reasoningAutoExpand = false,
+  showMessageTokenCount = true,
 }) => {
-  const [thinkingOpen, setThinkingOpen] = React.useState(false);
+  const [thinkingOpen, setThinkingOpen] = React.useState(reasoningAutoExpand);
+  React.useEffect(() => {
+    setThinkingOpen(reasoningAutoExpand);
+  }, [reasoningAutoExpand]);
   const [editingThinking, setEditingThinking] = React.useState(false);
   const [thinkingDraft, setThinkingDraft] = React.useState('');
   const [manualSandboxOpen, setManualSandboxOpen] = React.useState(false);
@@ -340,6 +347,11 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
               {showTimestamps && Boolean(msg.timestamp) && (
                 <span className="font-mono text-[8.5px] text-slate-400">
                   {new Date(msg.timestamp!).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}
+                </span>
+              )}
+              {showMessageTokenCount && isUser && (
+                <span title="本条消息估算 Token 数" className="font-mono text-[8.5px] text-slate-400">
+                  ~{formatCompactTokens(estimatedMsgTokens)} tok
                 </span>
               )}
               {showMessageIds && typeof floorIndex === 'number' && (
@@ -710,6 +722,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
 
         {!isUser && !isPersistentImage && (
           <div className={`mt-1.5 border-t pt-1.5 ${showImmersive ? 'border-rose-300/20' : 'border-pink-100/90'}`}>
+            {showMessageTokenCount && (
             <div className={`mb-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[8.5px] ${showImmersive ? 'text-rose-200/70' : 'text-slate-400'}`}>
               {typeof msg.usage?.latencyMs === 'number' && <span>⏱ {(msg.usage.latencyMs / 1000).toFixed(1)}s</span>}
               {(msg.usage?.promptTokens !== undefined || msg.usage?.completionTokens !== undefined) ? (
@@ -730,6 +743,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                 <span>{msg.usage.tokensPerSec} t/s</span>
               )}
             </div>
+            )}
             <div className={`flex flex-wrap items-center gap-1 ${showImmersive ? 'text-rose-200/75' : 'text-slate-400'}`}>
               {isSentenceTruncated(msg.content) && (
                 <button

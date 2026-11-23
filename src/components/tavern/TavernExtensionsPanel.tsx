@@ -44,6 +44,7 @@ import {
 import { exportTextFile } from '../../core/ui/exportFile';
 import {
   MAX_QUICK_REPLY_SETS,
+  TavernQuickReplyItem,
   TavernQuickReplySet,
   exportSillyTavernQuickReplyJson,
   importSillyTavernQuickReplyJson,
@@ -209,6 +210,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
   const [newQrLabel, setNewQrLabel] = useState('');
   const [newQrMessage, setNewQrMessage] = useState('');
   const [newQrPreventAuto, setNewQrPreventAuto] = useState(false);
+  const [editingQrDraft, setEditingQrDraft] = useState<{ setId: string; item: TavernQuickReplyItem } | null>(null);
   const [bindingSetId, setBindingSetId] = useState<string | null>(null);
   const [availableCards, setAvailableCards] = useState(() => TavernStore.getInstance().getCards());
   const qrFileRef = useRef<HTMLInputElement>(null);
@@ -384,6 +386,42 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
     } catch (error) {
       flashNotice(error instanceof Error ? error.message : '快捷回复集导出失败');
     }
+  };
+
+  const handleSaveQrItemDraft = () => {
+    if (!editingQrDraft) return;
+    const label = editingQrDraft.item.label.trim().slice(0, 40);
+    const message = editingQrDraft.item.message.trim().slice(0, 4000);
+    if (!label || !message) {
+      flashNotice('请填写按钮名称与指令内容');
+      return;
+    }
+    const cleanItem: TavernQuickReplyItem = {
+      id: editingQrDraft.item.id,
+      label,
+      message,
+      ...(editingQrDraft.item.title?.trim() ? { title: editingQrDraft.item.title.trim().slice(0, 120) } : {}),
+      ...(editingQrDraft.item.preventAutoExecute ? { preventAutoExecute: true } : {}),
+      ...(editingQrDraft.item.isHidden ? { isHidden: true } : {}),
+      ...(editingQrDraft.item.executeOnStartup ? { executeOnStartup: true } : {}),
+      ...(editingQrDraft.item.executeOnUser ? { executeOnUser: true } : {}),
+      ...(editingQrDraft.item.executeOnAi ? { executeOnAi: true } : {}),
+      ...(editingQrDraft.item.executeOnChatChange ? { executeOnChatChange: true } : {}),
+      ...(editingQrDraft.item.automationId?.trim() ? { automationId: editingQrDraft.item.automationId.trim().slice(0, 80) } : {}),
+    };
+    commitQrSets(
+      qrSets.map((s) => (
+        s.id === editingQrDraft.setId
+          ? {
+              ...s,
+              items: s.items.map((it) => (it.id === cleanItem.id ? cleanItem : it)),
+              updatedAt: Date.now(),
+            }
+          : s
+      )),
+      `已更新快捷按钮「${label}」`,
+    );
+    setEditingQrDraft(null);
   };
 
   const handleAddQuickReplyButton = () => {
@@ -1023,25 +1061,166 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                   </div>
                 )}
                 <div className="mt-2.5 flex flex-wrap gap-1.5">
-                  {set.items.map((item) => (
-                    <span
-                      key={item.id}
-                      title={item.message}
-                      className="inline-flex items-center gap-1 rounded-full border border-amber-100 bg-amber-50/70 pl-2.5 pr-1.5 py-1 text-[9px] font-bold text-[#78350f]"
-                    >
-                      <span>{item.label}</span>
-                      {item.preventAutoExecute && <span className="text-[8px] text-amber-600">（预填）</span>}
+                  {set.items.map((item) => {
+                    const isEditing = editingQrDraft?.setId === set.id && editingQrDraft.item.id === item.id;
+                    const hasHooks = Boolean(item.executeOnStartup || item.executeOnUser || item.executeOnAi || item.executeOnChatChange || item.automationId);
+                    return (
+                      <span
+                        key={item.id}
+                        title={item.title ? `${item.title}\n${item.message}` : item.message}
+                        className={`inline-flex items-center gap-1 rounded-full border pl-2.5 pr-1.5 py-1 text-[9px] font-bold transition ${
+                          isEditing
+                            ? 'border-amber-500 bg-amber-100 text-amber-950'
+                            : item.isHidden
+                            ? 'border-dashed border-slate-300 bg-slate-50 text-slate-600'
+                            : 'border-amber-100 bg-amber-50/70 text-[#78350f]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setEditingQrDraft(isEditing ? null : { setId: set.id, item: { ...item } })}
+                          className="inline-flex items-center gap-1 text-left hover:underline"
+                          title="点击编辑此快捷回复按钮与生命周期触发器"
+                        >
+                          <span>{item.label}</span>
+                          {item.preventAutoExecute && <span className="text-[8px] text-amber-600">（预填）</span>}
+                          {item.isHidden && <span className="text-[8px] text-slate-400">（隐形）</span>}
+                          {hasHooks && <span className="text-[8px] text-emerald-600">⚡</span>}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingQrDraft(isEditing ? null : { setId: set.id, item: { ...item } })}
+                          aria-label={`编辑快捷按钮 ${item.label}`}
+                          className="rounded-full p-0.5 text-amber-600 hover:bg-amber-200/70"
+                        >
+                          <Pencil className="h-2.5 w-2.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isEditing) setEditingQrDraft(null);
+                            handleRemoveQuickReplyItem(set.id, item.id);
+                          }}
+                          aria-label={`删除快捷按钮 ${item.label}`}
+                          className="rounded-full p-0.5 text-amber-500 hover:bg-rose-100 hover:text-rose-600"
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+                {editingQrDraft && editingQrDraft.setId === set.id && (
+                  <div className="mt-2.5 space-y-2 rounded-2xl border border-amber-300 bg-amber-50/50 p-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-black text-amber-900">编辑快捷按钮 · {editingQrDraft.item.label || '未命名'}</span>
                       <button
                         type="button"
-                        onClick={() => handleRemoveQuickReplyItem(set.id, item.id)}
-                        aria-label={`删除快捷按钮 ${item.label}`}
-                        className="rounded-full p-0.5 text-amber-500 hover:bg-rose-100 hover:text-rose-600"
+                        onClick={() => setEditingQrDraft(null)}
+                        className="rounded-lg p-1 text-amber-700 hover:bg-amber-100"
                       >
-                        <X className="h-2.5 w-2.5" />
+                        <X className="h-3.5 w-3.5" />
                       </button>
-                    </span>
-                  ))}
-                </div>
+                    </div>
+                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                      <input
+                        value={editingQrDraft.item.label}
+                        onChange={(e) => setEditingQrDraft((prev) => prev ? { ...prev, item: { ...prev.item, label: e.target.value } } : null)}
+                        placeholder="按钮显示名称"
+                        maxLength={40}
+                        className="rounded-xl border border-amber-200 bg-white px-2.5 py-1.5 text-[10.5px] text-slate-800 outline-none"
+                      />
+                      <input
+                        value={editingQrDraft.item.automationId || ''}
+                        onChange={(e) => setEditingQrDraft((prev) => prev ? { ...prev, item: { ...prev.item, automationId: e.target.value } } : null)}
+                        placeholder="世界书联动 Automation ID（可选）"
+                        maxLength={80}
+                        className="rounded-xl border border-amber-200 bg-white px-2.5 py-1.5 text-[10.5px] text-slate-800 outline-none"
+                      />
+                    </div>
+                    <textarea
+                      rows={3}
+                      value={editingQrDraft.item.message}
+                      onChange={(e) => setEditingQrDraft((prev) => prev ? { ...prev, item: { ...prev.item, message: e.target.value } } : null)}
+                      placeholder="点击或触发时执行的文本 / STscript 管道脚本"
+                      maxLength={4000}
+                      className="w-full resize-y rounded-xl border border-amber-200 bg-white p-2 font-mono text-[10px] text-slate-800 outline-none"
+                    />
+                    <div className="flex flex-wrap gap-x-3 gap-y-1 text-[9.5px] font-bold text-amber-900">
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(editingQrDraft.item.preventAutoExecute)}
+                          onChange={(e) => setEditingQrDraft((prev) => prev ? { ...prev, item: { ...prev.item, preventAutoExecute: e.target.checked || undefined } } : null)}
+                          className="accent-amber-600"
+                        />
+                        仅预填不发送
+                      </label>
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(editingQrDraft.item.isHidden)}
+                          onChange={(e) => setEditingQrDraft((prev) => prev ? { ...prev, item: { ...prev.item, isHidden: e.target.checked || undefined } } : null)}
+                          className="accent-amber-600"
+                        />
+                        隐形后台脚本
+                      </label>
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(editingQrDraft.item.executeOnStartup)}
+                          onChange={(e) => setEditingQrDraft((prev) => prev ? { ...prev, item: { ...prev.item, executeOnStartup: e.target.checked || undefined } } : null)}
+                          className="accent-emerald-600"
+                        />
+                        开局自动执行
+                      </label>
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(editingQrDraft.item.executeOnUser)}
+                          onChange={(e) => setEditingQrDraft((prev) => prev ? { ...prev, item: { ...prev.item, executeOnUser: e.target.checked || undefined } } : null)}
+                          className="accent-emerald-600"
+                        />
+                        玩家发送后执行
+                      </label>
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(editingQrDraft.item.executeOnAi)}
+                          onChange={(e) => setEditingQrDraft((prev) => prev ? { ...prev, item: { ...prev.item, executeOnAi: e.target.checked || undefined } } : null)}
+                          className="accent-emerald-600"
+                        />
+                        AI 回复后执行
+                      </label>
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(editingQrDraft.item.executeOnChatChange)}
+                          onChange={(e) => setEditingQrDraft((prev) => prev ? { ...prev, item: { ...prev.item, executeOnChatChange: e.target.checked || undefined } } : null)}
+                          className="accent-emerald-600"
+                        />
+                        切换对话时执行
+                      </label>
+                    </div>
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setEditingQrDraft(null)}
+                        className="rounded-xl border border-amber-200 bg-white px-3 py-1 text-[10px] font-bold text-slate-600"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSaveQrItemDraft}
+                        className="inline-flex items-center gap-1 rounded-xl bg-[#78350f] px-3 py-1 text-[10px] font-black text-white"
+                      >
+                        <Save className="h-3 w-3" />
+                        保存按钮
+                      </button>
+                    </div>
+                  </div>
+                )}
               </article>
             ))}
             {qrSets.length === 0 && (

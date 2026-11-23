@@ -56,6 +56,8 @@ export const TavernWorldbookManager: React.FC = () => {
   const [dbBindCardId, setDbBindCardId] = useState('');
   const [dbQuery, setDbQuery] = useState('');
   const [entryQuery, setEntryQuery] = useState('');
+  const [entryFilter, setEntryFilter] = useState<'all' | 'enabled' | 'disabled' | 'constant' | 'keyword'>('all');
+  const [entrySort, setEntrySort] = useState<'order' | 'priority' | 'name'>('order');
   const dbFileRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const syncBooksFromStorage = () => {
@@ -350,17 +352,46 @@ export const TavernWorldbookManager: React.FC = () => {
   };
 
   const filteredSelectedEntries = selected
-    ? selected.entries.filter((entry) => {
+    ? (() => {
         const q = entryQuery.trim().toLowerCase();
-        if (!q) return true;
-        return (
-          entry.name.toLowerCase().includes(q)
-          || entry.keywords.some((k) => k.toLowerCase().includes(q))
-          || entry.secondaryKeywords.some((k) => k.toLowerCase().includes(q))
-          || entry.content.toLowerCase().includes(q)
-        );
-      })
+        const list = selected.entries.filter((entry) => {
+          if (entryFilter === 'enabled' && !entry.enabled) return false;
+          if (entryFilter === 'disabled' && entry.enabled) return false;
+          if (entryFilter === 'constant' && !entry.constant) return false;
+          if (entryFilter === 'keyword' && entry.constant) return false;
+          if (!q) return true;
+          return (
+            entry.name.toLowerCase().includes(q)
+            || entry.keywords.some((k) => k.toLowerCase().includes(q))
+            || entry.secondaryKeywords.some((k) => k.toLowerCase().includes(q))
+            || entry.content.toLowerCase().includes(q)
+          );
+        });
+        if (entrySort === 'priority') {
+          return [...list].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+        }
+        if (entrySort === 'name') {
+          return [...list].sort((a, b) => (a.name || a.keywords[0] || '').localeCompare(b.name || b.keywords[0] || '', 'zh-Hans-CN'));
+        }
+        return list;
+      })()
     : [];
+
+  const handleBulkToggleFilteredEntries = (nextEnabled: boolean) => {
+    if (!selected || filteredSelectedEntries.length === 0) return;
+    const idSet = new Set(filteredSelectedEntries.map((e) => e.id));
+    const changed = selected.entries.filter((e) => idSet.has(e.id) && e.enabled !== nextEnabled).length;
+    if (changed === 0) {
+      setNotice(nextEnabled ? '当前筛选条目已全部处于启用状态' : '当前筛选条目已全部处于停用状态');
+      return;
+    }
+    updateSelected(
+      {
+        entries: selected.entries.map((entry) => (idSet.has(entry.id) ? { ...entry, enabled: nextEnabled } : entry)),
+      },
+      `已批量${nextEnabled ? '启用' : '停用'} ${changed} 条世界书条目`,
+    );
+  };
 
   const dryRunResult = previewText.trim()
     ? buildTavernWorldbookInjection(
@@ -892,7 +923,7 @@ export const TavernWorldbookManager: React.FC = () => {
           <section className="space-y-2.5">
             <div className="flex items-center justify-between px-1">
               <h4 className="text-xs font-black text-slate-800">
-                剧情条目 ({filteredSelectedEntries.length}{entryQuery.trim() ? `/${selected.entries.length}` : ''})
+                剧情条目 ({filteredSelectedEntries.length}{entryQuery.trim() || entryFilter !== 'all' ? `/${selected.entries.length}` : ''})
               </h4>
               <button
                 type="button"
@@ -902,25 +933,81 @@ export const TavernWorldbookManager: React.FC = () => {
                 <Plus className="h-3.5 w-3.5" />新增条目
               </button>
             </div>
-            {selected.entries.length > 6 && (
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                <input
-                  value={entryQuery}
-                  onChange={(event) => setEntryQuery(event.target.value)}
-                  placeholder={`在 ${selected.entries.length} 条设定中搜索名称、关键词或正文…`}
-                  className="w-full rounded-xl border border-pink-100 bg-white/95 py-2 pl-8 pr-8 text-[10.5px] text-slate-700 outline-none focus:border-pink-300"
-                />
-                {entryQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setEntryQuery('')}
-                    aria-label="清空搜索"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
+            {selected.entries.length > 0 && (
+              <div className="space-y-1.5">
+                {selected.entries.length > 4 && (
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <input
+                      value={entryQuery}
+                      onChange={(event) => setEntryQuery(event.target.value)}
+                      placeholder={`在 ${selected.entries.length} 条设定中搜索名称、关键词或正文…`}
+                      className="w-full rounded-xl border border-pink-100 bg-white/95 py-2 pl-8 pr-8 text-[10.5px] text-slate-700 outline-none focus:border-pink-300"
+                    />
+                    {entryQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setEntryQuery('')}
+                        aria-label="清空搜索"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
                 )}
+                <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl border border-pink-100/80 bg-white/80 px-2.5 py-1.5">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {([
+                      ['all', '全部'],
+                      ['enabled', '已启用'],
+                      ['disabled', '已停用'],
+                      ['constant', '蓝灯常驻'],
+                      ['keyword', '绿灯触发'],
+                    ] as const).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setEntryFilter(key)}
+                        className={`rounded-lg px-2 py-0.5 text-[9px] font-bold transition ${
+                          entryFilter === key
+                            ? 'bg-pink-500 text-white'
+                            : 'bg-pink-50/70 text-slate-600 hover:bg-pink-100/70'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      aria-label="条目排序"
+                      value={entrySort}
+                      onChange={(event) => setEntrySort(event.target.value as 'order' | 'priority' | 'name')}
+                      className="rounded-lg border border-pink-100 bg-white px-1.5 py-0.5 text-[9px] font-bold text-slate-600 outline-none"
+                    >
+                      <option value="order">默认顺序</option>
+                      <option value="priority">按优先级降序</option>
+                      <option value="name">按名称排序</option>
+                    </select>
+                    <button
+                      type="button"
+                      disabled={filteredSelectedEntries.length === 0}
+                      onClick={() => handleBulkToggleFilteredEntries(true)}
+                      className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[9px] font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-40"
+                    >
+                      批量启用
+                    </button>
+                    <button
+                      type="button"
+                      disabled={filteredSelectedEntries.length === 0}
+                      onClick={() => handleBulkToggleFilteredEntries(false)}
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[9px] font-bold text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                    >
+                      批量停用
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
             {entryDraft && (

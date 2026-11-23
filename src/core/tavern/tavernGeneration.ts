@@ -2,7 +2,7 @@ export type TavernGenerationPresetId = 'creative' | 'balanced' | 'precise' | 'lo
 export type TavernPromptSectionId = 'player' | 'memory' | 'style' | 'worldbook' | 'diary';
 
 export type TavernContinuePostfix = 'none' | 'space' | 'newline' | 'double_newline';
-export type TavernSendIfEmptyMode = 'off' | 'nudge' | 'silent';
+export type TavernSendIfEmptyMode = 'off' | 'nudge' | 'silent' | 'continue';
 export type TavernExampleDialogueMode = 'normal' | 'pin' | 'strip';
 export type TavernChatDisplayMode = 'bubbles' | 'document';
 export type TavernSendOnEnterMode = 'auto' | 'enabled' | 'disabled';
@@ -105,6 +105,16 @@ export interface TavernGenerationConfig {
   customContinuePrompt?: string;
   /** ST 1.19 全局默认代我回复引导词（未启用破甲预设或预设未指定时兜底生效） */
   customImpersonationPrompt?: string;
+  /** ST 1.19 `enable_md_hotkeys`：输入框支持 Ctrl+B/I/U/K/Shift+~ 快速包裹 Markdown（默认开启） */
+  enableMdHotkeys?: boolean;
+  /** ST 1.19 `quick_continue`：在输入框旁常驻显示一键「续写」快捷按钮 */
+  quickContinue?: boolean;
+  /** ST 1.19 `quick_impersonate`：在输入框旁常驻显示一键「代我回复」快捷按钮 */
+  quickImpersonate?: boolean;
+  /** ST 1.19 `reasoning.auto_expand`：AI 思维链思考块默认自动展开（默认折叠） */
+  reasoningAutoExpand?: boolean;
+  /** ST 1.19 `message_token_count_enabled`：每条消息显示估算 Token 数与耗时信息（默认开启，设为 false 隐藏） */
+  showMessageTokenCount?: boolean;
 }
 
 export const DEFAULT_AUTO_SWIPE_BLACKLIST: string[] = [
@@ -211,7 +221,7 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(raw.continuePostfix === 'none' || raw.continuePostfix === 'space' || raw.continuePostfix === 'newline' || raw.continuePostfix === 'double_newline'
       ? { continuePostfix: raw.continuePostfix }
       : {}),
-    ...(raw.sendIfEmptyMode === 'off' || raw.sendIfEmptyMode === 'nudge' || raw.sendIfEmptyMode === 'silent'
+    ...(raw.sendIfEmptyMode === 'off' || raw.sendIfEmptyMode === 'nudge' || raw.sendIfEmptyMode === 'silent' || raw.sendIfEmptyMode === 'continue'
       ? { sendIfEmptyMode: raw.sendIfEmptyMode }
       : {}),
     ...(typeof raw.sendIfEmptyText === 'string' && raw.sendIfEmptyText.trim()
@@ -288,6 +298,11 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(typeof raw.customImpersonationPrompt === 'string' && raw.customImpersonationPrompt.trim()
       ? { customImpersonationPrompt: raw.customImpersonationPrompt.trim().slice(0, 1_500) }
       : {}),
+    ...(raw.enableMdHotkeys === false ? { enableMdHotkeys: false } : {}),
+    ...(raw.quickContinue === true ? { quickContinue: true } : {}),
+    ...(raw.quickImpersonate === true ? { quickImpersonate: true } : {}),
+    ...(raw.reasoningAutoExpand === true ? { reasoningAutoExpand: true } : {}),
+    ...(raw.showMessageTokenCount === false ? { showMessageTokenCount: false } : {}),
   };
 };
 
@@ -535,6 +550,91 @@ export const applyWrapInQuotes = (text: string): string => {
   if (!trimmed) return '';
   if (/^[/（(【[*“"「『]/.test(trimmed) || /[”"」』*]$/.test(trimmed)) return trimmed;
   return `“${trimmed}”`;
+};
+
+/**
+ * ST 1.19 `input-md-formatting.js`：输入框 Markdown 快捷键（Ctrl+B / Ctrl+I / Ctrl+U / Ctrl+K / Ctrl+Shift+~）。
+ * 纯函数实现，兼容 React 受控 textarea：
+ * - 有选区时自动包裹或撤销已有的同符号包裹（尾随空格保持在格式符号之外）；
+ * - 光标落在词中间时自动扩展至两侧空白边界再切换包裹；
+ * - 无选区且不在词中时插入成对符号并将光标置于中间。
+ */
+export const toggleMarkdownSelection = (
+  value: string,
+  selectionStart: number,
+  selectionEnd: number,
+  marker: string,
+): { value: string; selectionStart: number; selectionEnd: number } => {
+  const src = String(value ?? '');
+  const m = String(marker || '');
+  const len = m.length;
+  if (!len) return { value: src, selectionStart, selectionEnd };
+  const start = Math.max(0, Math.min(src.length, Math.min(selectionStart, selectionEnd)));
+  const end = Math.max(start, Math.min(src.length, Math.max(selectionStart, selectionEnd)));
+
+  if (start !== end) {
+    let selected = src.slice(start, end);
+    const hasSurrounding =
+      start >= len
+      && end + len <= src.length
+      && src.slice(start - len, start) === m
+      && src.slice(end, end + len) === m;
+    if (hasSurrounding) {
+      const nextVal = src.slice(0, start - len) + selected + src.slice(end + len);
+      return {
+        value: nextVal,
+        selectionStart: start - len,
+        selectionEnd: end - len,
+      };
+    }
+    if (selected.startsWith(m) && selected.endsWith(m) && selected.length >= len * 2) {
+      const unwrapped = selected.slice(len, selected.length - len);
+      const nextVal = src.slice(0, start) + unwrapped + src.slice(end);
+      return {
+        value: nextVal,
+        selectionStart: start,
+        selectionEnd: start + unwrapped.length,
+      };
+    }
+    let trailingSpace = '';
+    if (selected.endsWith(' ') && selected.trim().length > 0) {
+      trailingSpace = ' ';
+      selected = selected.slice(0, -1);
+    }
+    const nextVal = src.slice(0, start) + m + selected + m + trailingSpace + src.slice(end);
+    return {
+      value: nextVal,
+      selectionStart: start + len,
+      selectionEnd: start + len + selected.length,
+    };
+  }
+
+  const beforeChar = start > 0 ? src[start - 1] : '';
+  const afterChar = start < src.length ? src[start] : '';
+  const inWord = beforeChar !== '' && afterChar !== '' && !/\s/.test(beforeChar) && !/\s/.test(afterChar);
+  if (inWord) {
+    let wordStart = start;
+    let wordEnd = start;
+    while (wordStart > 0 && !/\s/.test(src[wordStart - 1])) wordStart -= 1;
+    while (wordEnd < src.length && !/\s/.test(src[wordEnd])) wordEnd += 1;
+    const word = src.slice(wordStart, wordEnd);
+    if (word.startsWith(m) && word.endsWith(m) && word.length >= len * 2) {
+      const unwrapped = word.slice(len, word.length - len);
+      const nextVal = src.slice(0, wordStart) + unwrapped + src.slice(wordEnd);
+      const nextCursor = Math.max(wordStart, Math.min(wordStart + unwrapped.length, start - len));
+      return { value: nextVal, selectionStart: nextCursor, selectionEnd: nextCursor };
+    }
+    const nextVal = src.slice(0, wordStart) + m + word + m + src.slice(wordEnd);
+    const nextCursor = start + len;
+    return { value: nextVal, selectionStart: nextCursor, selectionEnd: nextCursor };
+  }
+
+  const nextVal = src.slice(0, start) + m + m + src.slice(end);
+  return {
+    value: nextVal,
+    selectionStart: start + len,
+    selectionEnd: start + len,
+  };
 };
 
 export const getContinuePostfixString = (postfix?: TavernContinuePostfix): string => {
