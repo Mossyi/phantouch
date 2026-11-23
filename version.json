@@ -4,6 +4,7 @@
   "builtAt": "2026-11-23T02:05:30.594Z",
   "notice": "幻触新版本发布，欢迎体验！",
   "changelog": [
+    "**SillyTavern 1.19.1 六期增强**：全链路接线预设 `wi_format` 世界书包装模板与 `newChatPrompt`/`newGroupChatPrompt` 边界指令；长期记忆支持 `in_prompt` / `before_prompt` / `in_chat` `@D` 深度与角色配置；新增拒答/过短自动重摇（`auto_swipe`）、折叠多余空行（`collapse_newlines`）、按角色独立「剧情便签本」（支持 `@D` 宏注入）、任意楼层前后插入消息、世界书多书插入策略选择与全部世界书一键打包导出/无损导入，以及角色编辑器 `talkativeness` / `character_version` 字段。",
     "**SillyTavern 1.19.1 全生态深度对齐（三~五期）**：支持 Claude 4.6/4.7 Adaptive Thinking、1 小时缓存 TTL 与 Thinking Prefill 防炸保护，Gemini 3 `thinkingLevel` 与全 5 项 `safetySettings` 自动解禁，OpenRouter `middle-out` 压缩与供应商路由，原生联网搜索（Gemini / Claude / OpenRouter），以及请求体排除参数黑名单（一键适配 o1/o3/推理站）。",
     "**世界书、正则、人设与 STscript 引擎升级**：世界书新增时序持久化、多词整词、发言人扫描、百分比预算、`automationId` 联动 Quick Reply 与 Dry-Run 演练台；ST 正则修复命名捕获组/$1防污染并内置实时分步调试台；玩家人设支持 5 档注入位置与会话锁定；破甲预设支持 `impersonate`/`quiet` 动态触发；ST 1.19 宏达成 75/75 覆盖，斜杠命令扩容 `/setinput`/`/times`/`/speak` 等并升级全管道与 `{{宏}}` 实时补全。",
     "**对话体验与创作工具套件**：新增 ST 群聊策略与健谈度、防误删滚动备份与统计、Swipe 网格对比、批量多选操作、长文自动续写（`auto_continue`）与末尾预填（`continue_prefill`）、空发送推进、纯台词自动加引号、平滑打字机流式、AI 自动识图描述、逐条消息 Prompt 快照回溯、Token 构成分析仪、Data Maid 空间管家、角色媒体画廊、可读小说剧本导出（`.md`）、RP 格式快捷栏、角色库多标签包含/排除筛选与批量管理、酒馆原生纯文本 Tool Calling 与 Logprobs 逐词概率查看器。",

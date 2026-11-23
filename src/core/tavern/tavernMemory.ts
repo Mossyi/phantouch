@@ -36,6 +36,12 @@ export interface TavernMemoryState {
   blockedMessageIds?: string[];
   /** RisuAI HypaMemory v3 章节分卷记忆 */
   episodicChunks?: TavernEpisodicChunk[];
+  /** ST 1.19 `extensions/memory` 摘要注入位置：默认系统提示词 / 提示词前 / 聊天内 @D 深度 */
+  injectionPosition?: 'in_prompt' | 'before_prompt' | 'in_chat';
+  /** 当 injectionPosition === 'in_chat' 时的深度（0..20，默认 2） */
+  injectionDepth?: number;
+  /** 当 injectionPosition === 'in_chat' 时的消息角色 */
+  injectionRole?: 'system' | 'user' | 'assistant';
 }
 
 export interface TavernMemoryMessage {
@@ -101,6 +107,15 @@ export const normalizeTavernMemoryState = (value: unknown): TavernMemoryState =>
           }))
           .filter((item) => Boolean(item.summary))
       : [],
+    ...(raw.injectionPosition === 'in_prompt' || raw.injectionPosition === 'before_prompt' || raw.injectionPosition === 'in_chat'
+      ? { injectionPosition: raw.injectionPosition }
+      : {}),
+    ...(raw.injectionDepth !== undefined && Number.isFinite(Number(raw.injectionDepth))
+      ? { injectionDepth: Math.min(20, Math.max(0, Math.round(Number(raw.injectionDepth)))) }
+      : {}),
+    ...(raw.injectionRole === 'system' || raw.injectionRole === 'user' || raw.injectionRole === 'assistant'
+      ? { injectionRole: raw.injectionRole }
+      : {}),
   };
 };
 

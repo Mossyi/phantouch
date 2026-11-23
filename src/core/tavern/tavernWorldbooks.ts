@@ -186,6 +186,8 @@ export interface TavernWorldbookMatchOptions {
   /** ST 1.19 动态百分比预算上限（如 contextPercent=25 表示不超过上下文窗口的 25%） */
   contextPercent?: number;
   contextWindowTokens?: number;
+  /** ST 1.19 预设 `wi_format` 包装模板（含 `{0}` 占位符，如 `[World Info:\n{0}]`） */
+  wiFormat?: string;
 }
 
 interface EntryTimingState {
@@ -1172,12 +1174,21 @@ export const buildTavernWorldbookInjection = (
     outletEntries[key] = list.join('\n\n').slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
   }
 
-  const beforeCharContext = beforeSections.join('\n\n').slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
-  const afterCharContext = afterSections.join('\n\n').slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
-  const beforeAnContext = beforeAnSections.join('\n\n').slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
-  const afterAnContext = afterAnSections.join('\n\n').slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
-  const beforeEmContext = beforeEmSections.join('\n\n').slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
-  const afterEmContext = afterEmSections.join('\n\n').slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
+  const wrapWiFormat = (rawBlock: string): string => {
+    const trimmed = rawBlock.trim();
+    if (!trimmed) return '';
+    const tpl = typeof options.wiFormat === 'string' ? options.wiFormat.trim() : '';
+    if (!tpl || !tpl.includes('{0}')) return trimmed.slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
+    const expandedTpl = macroContext ? expandTavernMacros(tpl, macroContext) : tpl;
+    return expandedTpl.replace(/\{0\}/g, () => trimmed).slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
+  };
+
+  const beforeCharContext = wrapWiFormat(beforeSections.join('\n\n'));
+  const afterCharContext = wrapWiFormat(afterSections.join('\n\n'));
+  const beforeAnContext = wrapWiFormat(beforeAnSections.join('\n\n'));
+  const afterAnContext = wrapWiFormat(afterAnSections.join('\n\n'));
+  const beforeEmContext = wrapWiFormat(beforeEmSections.join('\n\n'));
+  const afterEmContext = wrapWiFormat(afterEmSections.join('\n\n'));
   const topContext = [
     beforeCharContext,
     afterCharContext,
@@ -1221,6 +1232,7 @@ export const importTavernWorldbooks = (value: unknown): TavernWorldbook[] => {
   }
   const raw = value as Record<string, unknown>;
   if (Array.isArray(raw.books)) return normalizeTavernWorldbooks(raw.books).filter((book) => book.entries.length > 0);
+  if (Array.isArray(raw.worldbooks)) return normalizeTavernWorldbooks(raw.worldbooks).filter((book) => book.entries.length > 0);
   const nested = raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data)
     ? raw.data as Record<string, unknown>
     : raw;
@@ -1521,3 +1533,10 @@ export const unbindOrRemoveWorldbooksForCard = (cardId: string): boolean => {
   }
   return changed ? saveTavernWorldbooks(next) : false;
 };
+
+/** 打包导出全部世界书合集（可由 importTavernWorldbooks 无损批量导入恢复） */
+export const exportAllTavernWorldbooksBundle = (books: readonly TavernWorldbook[]): string => JSON.stringify({
+  format: 'yiciyuan_tavern_worldbooks_bundle_v1',
+  exportedAt: new Date().toISOString(),
+  worldbooks: normalizeTavernWorldbooks(books),
+}, null, 2);

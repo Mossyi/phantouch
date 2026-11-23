@@ -47,7 +47,26 @@ export interface TavernGenerationConfig {
   autoCaptionEnabled?: boolean;
   /** ST 1.19 `wrap_in_quotes`：玩家发送普通纯台词时自动包裹中文双引号“...” */
   wrapInQuotes?: boolean;
+  /** ST 1.19 `collapse_newlines`：自动将 AI 输出连续 3 个及以上换行折叠为标准分段双换行 */
+  collapseNewlines?: boolean;
+  /** ST 1.19 `auto_swipe`：回复过短或命中拒答黑名单时自动重摇新 Swipe（最多 2 次安全上限） */
+  autoSwipeEnabled?: boolean;
+  /** 自动重摇最小字数阈值（0 = 不限字数，20..500 = 低于该字数触发重摇） */
+  autoSwipeMinChars?: number;
+  /** 自动重摇拒答黑名单关键词（命中任一即自动重摇） */
+  autoSwipeBlacklist?: string[];
 }
+
+export const DEFAULT_AUTO_SWIPE_BLACKLIST: string[] = [
+  'As an AI',
+  'I cannot fulfill',
+  'I cannot assist',
+  'I apologize, but I cannot',
+  '作为人工智能',
+  '作为一个AI',
+  '我无法满足',
+  '违反安全政策',
+];
 
 export const TAVERN_PROMPT_SECTION_LABELS: Record<TavernPromptSectionId, string> = {
   player: '玩家身份与预设',
@@ -152,7 +171,52 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(raw.quoteHighlight === true ? { quoteHighlight: true } : {}),
     ...(raw.autoCaptionEnabled === true ? { autoCaptionEnabled: true } : {}),
     ...(raw.wrapInQuotes === true ? { wrapInQuotes: true } : {}),
+    ...(raw.collapseNewlines === true ? { collapseNewlines: true } : {}),
+    ...(raw.autoSwipeEnabled === true ? { autoSwipeEnabled: true } : {}),
+    ...(raw.autoSwipeMinChars !== undefined
+      ? { autoSwipeMinChars: finiteNumber(raw.autoSwipeMinChars, 0, 0, 500, 0) }
+      : {}),
+    ...(Array.isArray(raw.autoSwipeBlacklist)
+      ? {
+          autoSwipeBlacklist: [...new Set(
+            raw.autoSwipeBlacklist
+              .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+              .map((s) => s.trim().slice(0, 80)),
+          )].slice(0, 30),
+        }
+      : {}),
   };
+};
+
+/** ST 1.19 `collapse_newlines`：将连续 3 个及以上换行折叠为双换行，去除无意义空行刷屏 */
+export const applyCollapseNewlines = (text: string): string => (
+  typeof text === 'string' ? text.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n') : ''
+);
+
+/**
+ * ST 1.19 `auto_swipe` 检测：判断 AI 回复是否过短或命中拒答黑名单，返回命中原因（null 表示合格）。
+ */
+export const evaluateAutoSwipeTrigger = (
+  replyText: string,
+  config: Pick<TavernGenerationConfig, 'autoSwipeEnabled' | 'autoSwipeMinChars' | 'autoSwipeBlacklist'>,
+): { triggered: boolean; reason: string } => {
+  if (!config.autoSwipeEnabled) return { triggered: false, reason: '' };
+  const clean = String(replyText || '').trim();
+  const minChars = typeof config.autoSwipeMinChars === 'number' && config.autoSwipeMinChars > 0 ? config.autoSwipeMinChars : 0;
+  if (minChars > 0 && clean.length < minChars) {
+    return { triggered: true, reason: `回复仅 ${clean.length} 字（低于 ${minChars} 字阈值）` };
+  }
+  const blacklist = config.autoSwipeBlacklist && config.autoSwipeBlacklist.length > 0
+    ? config.autoSwipeBlacklist
+    : DEFAULT_AUTO_SWIPE_BLACKLIST;
+  const lower = clean.toLowerCase();
+  for (const phrase of blacklist) {
+    const needle = phrase.trim().toLowerCase();
+    if (needle && lower.includes(needle)) {
+      return { triggered: true, reason: `命中拒答黑名单「${phrase.trim()}」` };
+    }
+  }
+  return { triggered: false, reason: '' };
 };
 
 /**

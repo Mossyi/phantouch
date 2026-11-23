@@ -18,6 +18,7 @@ import {
   TAVERN_WORLDBOOKS_CHANGED_EVENT,
   TavernWorldbook,
   TavernWorldbookEntry,
+  TavernWorldbookInsertionStrategy,
   TavernWorldbookPosition,
   TavernWorldbookRole,
   TavernWorldbookSelectiveLogic,
@@ -25,6 +26,7 @@ import {
   buildTavernWorldbookInjection,
   createTavernWorldbook,
   createTavernWorldbookEntry,
+  exportAllTavernWorldbooksBundle,
   exportTavernWorldbook,
   importTavernWorldbooks,
   loadTavernWorldbooks,
@@ -237,6 +239,30 @@ export const TavernWorldbookManager: React.FC = () => {
       setNotice('世界书已导出');
     } catch (error) {
       setNotice(error instanceof Error ? error.message : '世界书导出失败');
+    }
+  };
+
+  const exportAllBooks = async () => {
+    if (books.length === 0) return;
+    const content = exportAllTavernWorldbooksBundle(books);
+    const filename = `worldbooks-all-${new Date().toISOString().slice(0, 10)}.json`;
+    try {
+      if (Capacitor.isNativePlatform()) {
+        const saved = await Filesystem.writeFile({ path: filename, data: content, encoding: Encoding.UTF8, directory: Directory.Cache });
+        await Share.share({ title: `导出全部世界书 (${books.length} 本)`, files: [saved.uri] });
+      } else {
+        const url = URL.createObjectURL(new Blob([content], { type: 'application/json;charset=utf-8' }));
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = filename;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      setNotice(`已打包导出全部 ${books.length} 本世界书`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : '全部世界书导出失败');
     }
   };
 
@@ -666,6 +692,18 @@ export const TavernWorldbookManager: React.FC = () => {
               />
               启用递归扫描（A 条目命中后，其正文继续触发 B 条目，最多 3 层）
             </label>
+            <label className="block text-[9px] font-bold text-slate-500">
+              多书合并插入策略（insertion_strategy）
+              <select
+                value={selected.insertionStrategy || 'even'}
+                onChange={(event) => updateSelected({ insertionStrategy: event.target.value as TavernWorldbookInsertionStrategy })}
+                className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/60 p-2 text-xs text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
+              >
+                <option value="even">均衡按 Order 排序（默认 even）</option>
+                <option value="character_first">角色内置书优先（character_first）</option>
+                <option value="global_first">全局世界书优先（global_first）</option>
+              </select>
+            </label>
             <div className="space-y-1.5 rounded-xl border border-pink-100/80 bg-pink-50/25 p-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-[9.5px] font-bold text-slate-600">生效范围（{selected.boundCardIds?.length ? `仅绑定 ${selected.boundCardIds.length} 张卡` : '全局生效'}）</span>
@@ -703,13 +741,20 @@ export const TavernWorldbookManager: React.FC = () => {
                 })}
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
                 onClick={() => void exportBook()}
                 className="flex items-center justify-center gap-1 rounded-xl border border-pink-100 bg-pink-50/70 py-2 text-[9px] font-bold text-pink-700 transition hover:bg-pink-100 active:scale-95"
               >
-                <Download className="h-3.5 w-3.5" />导出
+                <Download className="h-3.5 w-3.5" />导出当前
+              </button>
+              <button
+                type="button"
+                onClick={() => void exportAllBooks()}
+                className="flex items-center justify-center gap-1 rounded-xl border border-sky-100 bg-sky-50/70 py-2 text-[9px] font-bold text-sky-700 transition hover:bg-sky-100 active:scale-95"
+              >
+                <Download className="h-3.5 w-3.5" />导出全部
               </button>
               <button
                 type="button"

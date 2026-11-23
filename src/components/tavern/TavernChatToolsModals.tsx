@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity,
@@ -12,12 +12,15 @@ import {
   History,
   Image as ImageIcon,
   LayoutGrid,
+  MessageSquarePlus,
   RotateCcw,
+  StickyNote,
   Trash2,
   Users,
   X,
 } from 'lucide-react';
 import type { TavernCharacterCard, TavernMessageTokenLogprob, TavernSwipeMeta } from '../../core/tavern/tavernTypes';
+import type { TavernNotepadState } from '../../core/tavern/tavernNotepad';
 import type { TavernAutoBackupSnapshot, TavernChatStatsSummary } from '../../core/tavern/tavernChatBackups';
 import {
   getEffectiveTalkativeness,
@@ -898,6 +901,256 @@ export const TavernGalleryModal: React.FC<TavernGalleryModalProps> = ({
               ))}
             </div>
           )}
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 8. ST 1.19 剧情便签本（extensions/attachments/notepad.html）
+// ============================================================
+
+export interface TavernNotepadModalProps {
+  open: boolean;
+  cardName: string;
+  value: TavernNotepadState;
+  onClose: () => void;
+  onSave: (next: TavernNotepadState) => void;
+}
+
+export const TavernNotepadModal: React.FC<TavernNotepadModalProps> = ({
+  open,
+  cardName,
+  value,
+  onClose,
+  onSave,
+}) => {
+  const [draft, setDraft] = useState<TavernNotepadState>(value);
+
+  useEffect(() => {
+    if (open) setDraft(value);
+  }, [open, value]);
+
+  if (!open) return null;
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-amber-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-amber-100 bg-amber-50/70 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <StickyNote className="h-4 w-4 text-amber-600" />
+            <span className="text-xs font-black text-slate-800">{cardName} · 剧情便签本 (Notepad)</span>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="overflow-y-auto p-4 space-y-3">
+          <p className="text-[10.5px] leading-relaxed text-slate-500">
+            按角色独立保存剧情备忘、线索、道具或 NPC 清单；支持 <code className="rounded bg-amber-50 px-1 text-amber-800">{'{{char}}'}</code> / <code className="rounded bg-amber-50 px-1 text-amber-800">{'{{user}}'}</code> 宏变量。勾选注入后会在指定 <code className="rounded bg-amber-50 px-1 text-amber-800">@D</code> 深度带入对话上下文。
+          </p>
+          <textarea
+            rows={8}
+            value={draft.content}
+            onChange={(e) => setDraft((prev) => ({ ...prev, content: e.target.value }))}
+            placeholder="例如：当前地点：雨夜车站；关键线索：红色怀表；临时约定：明早 7 点在站台汇合..."
+            className="w-full resize-y rounded-2xl border border-amber-200/80 bg-amber-50/20 p-3 text-xs leading-relaxed text-slate-800 outline-none focus:border-amber-400 focus:bg-white"
+          />
+
+          <div className="rounded-2xl border border-amber-100 bg-amber-50/40 p-3 space-y-2">
+            <label className="flex items-center gap-2 text-[11px] font-bold text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={draft.injectToPrompt}
+                onChange={(e) => setDraft((prev) => ({ ...prev, injectToPrompt: e.target.checked }))}
+                className="h-3.5 w-3.5 rounded accent-amber-500"
+              />
+              将便签内容自动注入 AI 提示词（聊天内 @D 深度）
+            </label>
+            {draft.injectToPrompt && (
+              <div className="grid grid-cols-2 gap-2 pl-5">
+                <label className="text-[10px] font-bold text-slate-600">
+                  注入深度 (@D，0=最末)
+                  <input
+                    type="number"
+                    min={0}
+                    max={20}
+                    value={draft.depth}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, depth: Math.max(0, Math.min(20, Math.round(Number(e.target.value) || 0))) }))}
+                    className="mt-1 w-full rounded-xl border border-amber-200 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-800 outline-none focus:border-amber-400"
+                  />
+                </label>
+                <label className="text-[10px] font-bold text-slate-600">
+                  注入角色 (Role)
+                  <select
+                    value={draft.role}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, role: e.target.value as TavernNotepadState['role'] }))}
+                    className="mt-1 w-full rounded-xl border border-amber-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-amber-400"
+                  >
+                    <option value="system">System（系统）</option>
+                    <option value="user">User（用户）</option>
+                    <option value="assistant">Assistant（角色）</option>
+                  </select>
+                </label>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setDraft((prev) => ({ ...prev, content: '' }))}
+              className="rounded-xl border border-rose-100 bg-rose-50 px-3 py-2 text-[11px] font-bold text-rose-600 hover:bg-rose-100 transition"
+            >
+              清空内容
+            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-[11px] font-bold text-slate-600 hover:bg-slate-50 transition"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onSave({ ...draft, updatedAt: Date.now() });
+                  onClose();
+                }}
+                className="rounded-xl bg-amber-500 px-4 py-2 text-[11px] font-black text-white shadow-sm hover:bg-amber-600 transition"
+              >
+                保存便签
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 9. ST 1.19 在任意楼层前/后插入消息（chats.js）
+// ============================================================
+
+export interface TavernInsertMessageModalProps {
+  open: boolean;
+  position: 'before' | 'after';
+  anchorFloor: number;
+  charName: string;
+  userName: string;
+  onClose: () => void;
+  onConfirm: (payload: { role: 'user' | 'assistant' | 'system'; content: string }) => void;
+}
+
+export const TavernInsertMessageModal: React.FC<TavernInsertMessageModalProps> = ({
+  open,
+  position,
+  anchorFloor,
+  charName,
+  userName,
+  onClose,
+  onConfirm,
+}) => {
+  const [role, setRole] = useState<'user' | 'assistant' | 'system'>('assistant');
+  const [text, setText] = useState('');
+
+  useEffect(() => {
+    if (open) {
+      setRole('assistant');
+      setText('');
+    }
+  }, [open, position, anchorFloor]);
+
+  if (!open) return null;
+
+  const posLabel = position === 'before' ? `第 ${anchorFloor} 楼之前` : `第 ${anchorFloor} 楼之后`;
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-100 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-pink-100 bg-pink-50/70 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <MessageSquarePlus className="h-4 w-4 text-pink-500" />
+            <span className="text-xs font-black text-slate-800">在{posLabel}插入消息</span>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="p-4 space-y-3">
+          <div className="grid grid-cols-3 gap-1.5">
+            {([
+              ['user', `用户 (${userName || '你'})`],
+              ['assistant', `角色 (${charName})`],
+              ['system', '旁白 / 系统'],
+            ] as const).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setRole(id)}
+                className={`rounded-xl border px-2.5 py-2 text-[10.5px] font-bold transition ${
+                  role === id
+                    ? 'border-pink-400 bg-pink-500 text-white shadow-xs'
+                    : 'border-pink-100 bg-pink-50/40 text-slate-700 hover:bg-pink-50'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <textarea
+            rows={5}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder={
+              role === 'system'
+                ? '例如：【旁白】窗外忽然下起了大雨，走廊的灯闪了两下熄灭了。'
+                : '输入要插入的剧情台词或动作描写...'
+            }
+            className="w-full resize-y rounded-2xl border border-pink-100 bg-slate-50/60 p-3 text-xs leading-relaxed text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
+          />
+
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-[11px] font-bold text-slate-600 hover:bg-slate-50 transition"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={!text.trim()}
+              onClick={() => {
+                if (!text.trim()) return;
+                onConfirm({ role, content: text.trim() });
+                onClose();
+              }}
+              className="rounded-xl bg-pink-500 px-4 py-2 text-[11px] font-black text-white shadow-sm hover:bg-pink-600 disabled:opacity-40 transition"
+            >
+              确认插入
+            </button>
+          </div>
         </div>
       </div>
     </div>

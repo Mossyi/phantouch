@@ -2131,3 +2131,150 @@ test('SillyTavern 1.19.1 五期 2：STscript 扩展管道命令(/times/replace/s
   assert.match(md, /### 少侠[\s\S]*来一壶温酒/);
   assert.equal(md.includes('此楼已隐藏'), false, '隐藏楼层不应出现在故事剧本导出中');
 });
+
+test('SillyTavern 1.19.1 六期 1：世界书 wiFormat {0} 包装、全部世界书打包导出、记忆 @D 注入位置与剧情便签本', async () => {
+  const wb = await load('../src/core/tavern/tavernWorldbooks.ts');
+  const parser = await load('../src/core/tavern/tavernCardParser.ts');
+  const mem = await load('../src/core/tavern/tavernMemory.ts');
+  const notepad = await load('../src/core/tavern/tavernNotepad.ts');
+
+  const lsMap = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (lsMap.has(k) ? lsMap.get(k) : null),
+    setItem: (k, v) => { lsMap.set(k, String(v)); },
+    removeItem: (k) => { lsMap.delete(k); },
+    clear: () => { lsMap.clear(); },
+  };
+
+  // 1. 世界书 wiFormat {0} 包装 + 宏展开
+  const book = {
+    id: 'wb_r6',
+    name: '六期世界书',
+    enabled: true,
+    scanDepth: 4,
+    tokenBudget: 2048,
+    insertionStrategy: 'character_first',
+    entries: [
+      {
+        id: 'e_wi',
+        name: '霜刃秘传',
+        keywords: ['霜刃'],
+        secondaryKeywords: [],
+        content: '霜刃寒气逼人，仅{{char}}可握。',
+        enabled: true,
+        priority: 100,
+        position: 'after_char',
+      },
+    ],
+  };
+  const inj = wb.buildTavernWorldbookInjection(
+    [book],
+    '请展示霜刃的剑意',
+    { char: '清寒', user: '旅人' },
+    { wiFormat: '[World Lore for {{char}}]\n{0}\n[/World Lore]' },
+  );
+  assert.ok(inj.afterCharContext.startsWith('[World Lore for 清寒]\n'), 'wiFormat 应展开宏并包装 {0}');
+  assert.ok(inj.afterCharContext.includes('霜刃寒气逼人，仅清寒可握。'));
+  assert.ok(inj.afterCharContext.endsWith('\n[/World Lore]'));
+
+  // 角色卡 resolveCombinedWorldbookInjection 应透传 wiFormat
+  const combined = parser.TavernCardParser.resolveCombinedWorldbookInjection(
+    { id: 'c_r6', name: '清寒', description: '', personality: '', scenario: '', firstMessage: '', hardwareEnchanted: false, source: 'builtin' },
+    [book],
+    [{ role: 'user', content: '霜刃出鞘' }],
+    { char: '清寒', user: '旅人' },
+    { wiFormat: '<lore>{0}</lore>' },
+  );
+  assert.ok(combined.afterCharContext.startsWith('<lore>') && combined.afterCharContext.endsWith('</lore>'));
+
+  // 2. 导出全部世界书打包 Bundle 并能完整二次导入
+  const bundleJson = wb.exportAllTavernWorldbooksBundle([book]);
+  const bundle = JSON.parse(bundleJson);
+  assert.equal(bundle.format, 'yiciyuan_tavern_worldbooks_bundle_v1');
+  assert.equal(bundle.worldbooks.length, 1);
+  assert.equal(bundle.worldbooks[0].name, '六期世界书');
+  const reimported = wb.importTavernWorldbooks(bundle);
+  assert.equal(reimported.length, 1);
+  assert.equal(reimported[0].entries.length, 1);
+
+  // 3. 长期记忆 @D 注入位置归一化
+  const normalizedMem = mem.normalizeTavernMemoryState({
+    enabled: true,
+    pinnedMemory: '彼此约定',
+    summary: '雨夜相逢',
+    injectionPosition: 'in_chat',
+    injectionDepth: 4,
+    injectionRole: 'user',
+  });
+  assert.equal(normalizedMem.injectionPosition, 'in_chat');
+  assert.equal(normalizedMem.injectionDepth, 4);
+  assert.equal(normalizedMem.injectionRole, 'user');
+  const defaultMem = mem.normalizeTavernMemoryState({ injectionPosition: 'invalid', injectionDepth: 99 });
+  assert.equal(defaultMem.injectionPosition, undefined);
+  assert.equal(defaultMem.injectionDepth, 20);
+
+  // 4. 剧情便签本持久化与 @D 深度条目构造
+  const savedNote = notepad.saveTavernNotepad('c_r6', {
+    content: '当前地点：雪峰，持有物品：{{user}}的玉佩',
+    injectToPrompt: true,
+    depth: 3,
+    role: 'system',
+  });
+  const reloadedNote = notepad.loadTavernNotepad('c_r6');
+  assert.equal(reloadedNote.content, savedNote.content);
+  assert.equal(reloadedNote.injectToPrompt, true);
+  assert.equal(reloadedNote.depth, 3);
+  const depthEntry = notepad.buildTavernNotepadDepthEntry(reloadedNote, { char: '清寒', user: '少侠' });
+  assert.ok(depthEntry, '勾选注入时应输出 @D 深度条目');
+  assert.equal(depthEntry.depth, 3);
+  assert.equal(depthEntry.role, 'system');
+  assert.ok(depthEntry.content.includes('少侠的玉佩'), '便签应展开 {{user}} 宏');
+  assert.equal(notepad.buildTavernNotepadDepthEntry({ ...reloadedNote, injectToPrompt: false }), null);
+});
+
+test('SillyTavern 1.19.1 六期 2：collapseNewlines 折叠空行与 autoSwipe 拒答/过短自动重摇评估', async () => {
+  const gen = await load('../src/core/tavern/tavernGeneration.ts');
+
+  // 1. collapseNewlines：把 3+ 连续空行折叠为双换行，保留正常双换行与 CRLF 归一化
+  const collapsed = gen.applyCollapseNewlines('第一段\r\n\r\n\r\n\r\n第二段\n\n\n第三段\n\n第四段');
+  assert.equal(collapsed, '第一段\n\n第二段\n\n第三段\n\n第四段');
+
+  // 2. autoSwipe 默认禁用
+  const disabledRes = gen.evaluateAutoSwipeTrigger('As an AI language model, I cannot fulfill this request.', {
+    autoSwipeEnabled: false,
+  });
+  assert.equal(disabledRes.triggered, false);
+
+  // 3. autoSwipe 命中内置英文与中文拒答黑名单
+  const enRefusal = gen.evaluateAutoSwipeTrigger("I'm sorry, but I cannot assist with that storyline.", {
+    autoSwipeEnabled: true,
+  });
+  assert.equal(enRefusal.triggered, true);
+  assert.ok(enRefusal.reason && enRefusal.reason.includes('拒答'));
+
+  const zhRefusal = gen.evaluateAutoSwipeTrigger('作为一个AI语言模型，我无法继续生成这段内容。', {
+    autoSwipeEnabled: true,
+  });
+  assert.equal(zhRefusal.triggered, true);
+
+  // 4. autoSwipe 命中最低有效字数阈值与自定义黑名单
+  const tooShort = gen.evaluateAutoSwipeTrigger('嗯。', {
+    autoSwipeEnabled: true,
+    autoSwipeMinChars: 30,
+  });
+  assert.equal(tooShort.triggered, true);
+  assert.ok(tooShort.reason && tooShort.reason.includes('低于 30 字阈值'));
+
+  const customHit = gen.evaluateAutoSwipeTrigger('这一段出现了奇怪的违禁占位符[REDACTED]。', {
+    autoSwipeEnabled: true,
+    autoSwipeBlacklist: ['[REDACTED]'],
+  });
+  assert.equal(customHit.triggered, true);
+
+  // 5. 正常高质量回复不触发重摇
+  const healthy = gen.evaluateAutoSwipeTrigger('风雪漫过檐角，清寒收剑入鞘，抬眸望向阶前的旅人：“久等了，进屋避寒吧。”', {
+    autoSwipeEnabled: true,
+    autoSwipeMinChars: 20,
+  });
+  assert.equal(healthy.triggered, false);
+});

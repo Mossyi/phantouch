@@ -1003,6 +1003,8 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
       hardwareEnchanted: editingCard.hardwareEnchanted,
       source: editingCard.source,
       creator: editingCard.creator,
+      characterVersion: editingCard.characterVersion ?? cleanCard.characterVersion,
+      talkativeness: editingCard.talkativeness ?? cleanCard.talkativeness,
     };
     if (savedCard.worldBookEntries?.length && (studioLorebookDirty || !savedCard.linkedWorldbookId)) {
       const synced = syncCardEmbeddedWorldbook(savedCard);
@@ -1816,6 +1818,36 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
                   placeholder="例如：冷面机师 / 傲娇 / 战友"
                   className="w-full rounded-xl border border-pink-100 bg-slate-50/60 p-2.5 text-xs text-slate-800 outline-none focus:border-pink-300 focus:bg-white placeholder:text-slate-400/80"
                 />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <span className="block text-[9px] font-bold text-slate-500 mb-1">角色卡版本（character_version）</span>
+                  <input
+                    value={editingCard.characterVersion || ''}
+                    onChange={(event) => updateEditingCard('characterVersion', event.target.value.trim() || undefined)}
+                    maxLength={40}
+                    placeholder="例如：1.0 / v2.1"
+                    className="w-full rounded-xl border border-pink-100 bg-slate-50/60 p-2 text-xs text-slate-800 outline-none focus:border-pink-300 focus:bg-white placeholder:text-slate-400/80"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-[9px] font-bold text-slate-500">群聊发言倾向（talkativeness）</span>
+                    <span className="text-[9px] font-mono font-bold text-pink-600">
+                      {Math.round(((editingCard.talkativeness ?? 0.5) * 100))}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={Math.round((editingCard.talkativeness ?? 0.5) * 100)}
+                    onChange={(event) => updateEditingCard('talkativeness', Math.max(0, Math.min(1, Number(event.target.value) / 100)))}
+                    className="w-full accent-pink-500 mt-1.5"
+                  />
+                </div>
               </div>
 
               <div>

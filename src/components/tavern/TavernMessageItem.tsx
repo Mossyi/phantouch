@@ -28,6 +28,7 @@ import {
 import { TavernCharacterCard } from '../../core/tavern/tavernTypes';
 import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
 import { resolveActiveCardSprite } from '../../core/tavern/tavernEmotions';
+import { applyCollapseNewlines } from '../../core/tavern/tavernGeneration';
 import { isSentenceTruncated } from '../../core/tavern/tavernTextSanitizer';
 import { TavernMessageContent, cleanTavernDisplayMarkup } from './TavernMessageContent';
 import { ImmersiveStoryCard } from './ImmersiveStoryCard';
@@ -120,6 +121,7 @@ export interface TavernMessageItemProps {
   isBulkSelected?: boolean;
   onToggleBulkSelect?: (msgId: string) => void;
   onOpenSwipeGrid?: (msg: ChatMsg) => void;
+  collapseNewlines?: boolean;
 }
 
 export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
@@ -179,6 +181,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   isBulkSelected = false,
   onToggleBulkSelect,
   onOpenSwipeGrid,
+  collapseNewlines = false,
 }) => {
   const [thinkingOpen, setThinkingOpen] = React.useState(false);
   const [editingThinking, setEditingThinking] = React.useState(false);
@@ -204,20 +207,25 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   const showImmersive = Boolean(immersive?.enabled && immersiveView && (immersiveView.structured || canRenderImmersiveFallback));
   const isImmersiveUserBubble = Boolean(isUser && !msg.isOOC && immersive?.enabled);
   const visibleText = React.useMemo(() => {
-    if (!stRegexScripts || stRegexScripts.length === 0) return baseVisibleText;
-    return applyStRegexScripts(baseVisibleText, stRegexScripts, {
-      placement: isUser ? 'user_input' : 'ai_output',
-      mode: 'display',
-      depth: messageDepth,
-      macroContext: sandboxContext
-        ? {
-            char: sandboxContext.charName,
-            user: sandboxContext.userName,
-            variables: sandboxContext.variables,
-          }
-        : undefined,
-    });
-  }, [baseVisibleText, stRegexScripts, isUser, messageDepth, sandboxContext]);
+    const regexApplied = !stRegexScripts || stRegexScripts.length === 0
+      ? baseVisibleText
+      : applyStRegexScripts(baseVisibleText, stRegexScripts, {
+          placement: isUser ? 'user_input' : 'ai_output',
+          mode: 'display',
+          depth: messageDepth,
+          macroContext: sandboxContext
+            ? {
+                char: sandboxContext.charName,
+                user: sandboxContext.userName,
+                variables: sandboxContext.variables,
+              }
+            : undefined,
+        });
+    if (collapseNewlines && !detectRichHtmlCardMarkup(regexApplied)) {
+      return applyCollapseNewlines(regexApplied);
+    }
+    return regexApplied;
+  }, [baseVisibleText, stRegexScripts, isUser, messageDepth, sandboxContext, collapseNewlines]);
   const showSandboxHtml = !isUser && !showImmersive && Boolean(sandboxContext) && detectRichHtmlCardMarkup(visibleText);
   const mixedSegments = React.useMemo(
     () => (showSandboxHtml ? splitMixedProseAndHtmlSandboxes(visibleText) : []),

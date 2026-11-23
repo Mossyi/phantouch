@@ -1516,6 +1516,7 @@ export class TavernCardParser {
       extraScanTexts?: string[];
       contextPercent?: number;
       contextWindowTokens?: number;
+      wiFormat?: string;
     },
   ): ReturnType<typeof buildTavernWorldbookInjection> {
     if (!card.worldBookEntries?.length) {
@@ -1587,7 +1588,7 @@ export class TavernCardParser {
     };
     const defaultScanData: TavernWorldbookScanData = {
       characterName: card.nickname || card.name,
-      characterTags: [...new Set([...(card.tags || []), ...card.tag.split('/').map((t) => t.trim())])].filter(Boolean),
+      characterTags: [...new Set([...(card.tags || []), ...(card.tag || '').split('/').map((t) => t.trim())])].filter(Boolean),
       characterDescription: card.description,
       characterPersonality: card.personality,
       characterDepthPrompt: card.depthPrompt?.prompt,
@@ -1637,6 +1638,7 @@ export class TavernCardParser {
       extraScanTexts?: string[];
       contextPercent?: number;
       contextWindowTokens?: number;
+      wiFormat?: string;
     },
   ): {
     cardTopContext: string;
@@ -1656,7 +1658,7 @@ export class TavernCardParser {
     const fullMacroCtx: TavernMacroContext = { char: card.nickname || card.name, ...macroContext };
     const effectiveScanData: TavernWorldbookScanData = {
       characterName: card.nickname || card.name,
-      characterTags: [...new Set([...(card.tags || []), ...card.tag.split('/').map((t) => t.trim())])].filter(Boolean),
+      characterTags: [...new Set([...(card.tags || []), ...(card.tag || '').split('/').map((t) => t.trim())])].filter(Boolean),
       characterDescription: card.description,
       characterPersonality: card.personality,
       characterDepthPrompt: card.depthPrompt?.prompt,
@@ -1706,6 +1708,7 @@ export class TavernCardParser {
         extraScanTexts: options?.extraScanTexts,
         contextPercent: options?.contextPercent,
         contextWindowTokens: options?.contextWindowTokens,
+        wiFormat: options?.wiFormat,
       },
     );
     const outletEntries: Record<string, string> = { ...cardResult.outletEntries };

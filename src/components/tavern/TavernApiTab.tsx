@@ -27,6 +27,7 @@ import {
 import { LLMClient } from '../../core/ai/llmClient';
 import {
   applyTavernGenerationPreset,
+  DEFAULT_AUTO_SWIPE_BLACKLIST,
   TAVERN_GENERATION_PRESETS,
   TAVERN_PROMPT_SECTION_IDS,
   TAVERN_PROMPT_SECTION_LABELS,
@@ -577,6 +578,7 @@ export const TavernApiTab: React.FC = () => {
     { label: '长文自动续写 (auto_continue) 与末尾预填', keywords: 'auto continue 续写 prefill postfix 分隔符 目标字数', section: 'generation' },
     { label: '空发送推进 (send_if_empty) 与自动加引号', keywords: 'send empty 空发送 推进 wrap quotes 引号', section: 'generation' },
     { label: '平滑打字机流式 & 引文高亮 & 识图描述', keywords: 'smooth streaming 平滑 流式 quote highlight 高亮 caption 识图', section: 'generation' },
+    { label: '折叠多余空行 & 拒答/过短自动重摇 (auto_swipe)', keywords: 'collapse newlines 空行 auto swipe 自动重摇 拒答 黑名单 min chars', section: 'generation' },
     { label: '思考块回传上下文 & 断句修剪', keywords: 'reasoning add prompts trim sentences 截断 思维链 标签', section: 'generation' },
     { label: 'AI 伴聊生图 / ComfyUI / A1111', keywords: 'image sd comfyui a1111 生图 硅基流动 火山', section: 'image' },
     { label: '全量备份 / 导入导出迁移', keywords: 'backup export import 备份 恢复 迁移 存储', section: 'backup' },
@@ -1804,6 +1806,70 @@ export const TavernApiTab: React.FC = () => {
                   />
                   玩家纯台词自动加引号（wrap_in_quotes：自动包裹中文双引号“...”，含动作星号/斜杠命令时智能跳过）
                 </label>
+                <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={generationConfig.collapseNewlines === true}
+                    onChange={(event) => setGenerationConfig((prev) => ({
+                      ...prev,
+                      collapseNewlines: event.target.checked || undefined,
+                    }))}
+                    className="h-3.5 w-3.5 rounded accent-rose-500"
+                  />
+                  折叠多余空行（collapse_newlines：将连续 3 个以上换行压成标准分段空行）
+                </label>
+                <div className="rounded-xl border border-rose-100/80 bg-rose-50/30 p-2 space-y-2">
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.autoSwipeEnabled === true}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        autoSwipeEnabled: event.target.checked || undefined,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    拒答 / 过短自动重摇（auto_swipe：命中拒答词或低于最短字数时自动重新生成，最多 2 次）
+                  </label>
+                  {generationConfig.autoSwipeEnabled && (
+                    <div className="space-y-1.5 pl-5">
+                      <label className="flex items-center gap-2 text-[10px] font-semibold text-slate-600">
+                        <span>最低有效字数阈值（0 = 不限制）</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={2000}
+                          value={generationConfig.autoSwipeMinChars ?? 0}
+                          onChange={(event) => setGenerationConfig((prev) => ({
+                            ...prev,
+                            autoSwipeMinChars: Math.max(0, Math.min(2000, Math.round(Number(event.target.value) || 0))),
+                          }))}
+                          className="w-20 rounded-lg border border-pink-200 bg-white px-2 py-0.5 text-[10px] font-mono text-slate-800 outline-none focus:border-pink-400"
+                        />
+                      </label>
+                      <label className="block text-[10px] font-semibold text-slate-600">
+                        <span>自定义拒答黑名单（每行或逗号分隔，留空使用内置中英拒答词库）</span>
+                        <textarea
+                          rows={2}
+                          value={(generationConfig.autoSwipeBlacklist || []).join('\n')}
+                          onChange={(event) => {
+                            const list = event.target.value
+                              .split(/[\n,，]+/)
+                              .map((item) => item.trim())
+                              .filter(Boolean)
+                              .slice(0, 40);
+                            setGenerationConfig((prev) => ({
+                              ...prev,
+                              autoSwipeBlacklist: list.length > 0 ? list : undefined,
+                            }));
+                          }}
+                          placeholder={DEFAULT_AUTO_SWIPE_BLACKLIST.slice(0, 4).join(' / ')}
+                          className="mt-1 w-full rounded-lg border border-pink-200 bg-white p-1.5 text-[10px] text-slate-700 outline-none focus:border-pink-400"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           </div>
