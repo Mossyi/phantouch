@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import type { TavernCharacterCard, TavernMessageTokenLogprob, TavernSwipeMeta } from '../../core/tavern/tavernTypes';
+import type { TavernPromptInjection } from '../../core/tavern/tavernSlashCommands';
 import type { TavernNotepadState } from '../../core/tavern/tavernNotepad';
 import type { TavernAutoBackupSnapshot, TavernChatStatsSummary, TavernGlobalStatsSummary } from '../../core/tavern/tavernChatBackups';
 import {
@@ -1354,6 +1355,411 @@ export const TavernGuidedRegenModal: React.FC<TavernGuidedRegenModalProps> = ({
               开始定向重摇
             </button>
           </div>
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 11. ST 1.19 `backgrounds.js` 场景壁纸与遮罩明暗设置弹窗
+// ============================================================
+
+const BUILTIN_SCENE_WALLPAPERS: Array<{ id: string; label: string; url: string }> = [
+  {
+    id: 'starry_tavern',
+    label: '星夜酒馆',
+    url: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1200"><defs><radialGradient id="g" cx="50%" cy="22%" r="78%"><stop offset="0%" stop-color="#4c1d95"/><stop offset="52%" stop-color="#1e1b4b"/><stop offset="100%" stop-color="#090d1f"/></radialGradient></defs><rect width="800" height="1200" fill="url(#g)"/><circle cx="150" cy="180" r="2.2" fill="#fde68a" opacity="0.85"/><circle cx="620" cy="140" r="1.8" fill="#fef3c7" opacity="0.75"/><circle cx="480" cy="260" r="2.5" fill="#fbcfe8" opacity="0.7"/><circle cx="290" cy="320" r="1.6" fill="#e0e7ff" opacity="0.8"/><circle cx="710" cy="390" r="2" fill="#fde68a" opacity="0.65"/></svg>')}`,
+  },
+  {
+    id: 'sakura_dusk',
+    label: '樱花暮色',
+    url: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1200"><defs><linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#831843"/><stop offset="45%" stop-color="#be185d"/><stop offset="100%" stop-color="#1e1b4b"/></linearGradient></defs><rect width="800" height="1200" fill="url(#g)"/><ellipse cx="220" cy="260" rx="180" ry="180" fill="#f9a8d4" opacity="0.16"/><ellipse cx="640" cy="880" rx="240" ry="240" fill="#f472b6" opacity="0.14"/></svg>')}`,
+  },
+  {
+    id: 'parchment_glow',
+    label: '古卷微光',
+    url: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1200"><defs><radialGradient id="g" cx="50%" cy="35%" r="80%"><stop offset="0%" stop-color="#78350f"/><stop offset="55%" stop-color="#451a03"/><stop offset="100%" stop-color="#1c1917"/></radialGradient></defs><rect width="800" height="1200" fill="url(#g)"/><circle cx="400" cy="360" r="260" fill="#fbbf24" opacity="0.1"/></svg>')}`,
+  },
+  {
+    id: 'abyss_teal',
+    label: '深海星渊',
+    url: `data:image/svg+xml;utf8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1200"><defs><linearGradient id="g" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0%" stop-color="#0f766e"/><stop offset="48%" stop-color="#115e59"/><stop offset="100%" stop-color="#042f2e"/></linearGradient></defs><rect width="800" height="1200" fill="url(#g)"/><ellipse cx="520" cy="220" rx="220" ry="140" fill="#5eead4" opacity="0.12"/></svg>')}`,
+  },
+];
+
+const compressWallpaperImage = (file: File): Promise<string> => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onerror = () => reject(new Error('壁纸读取失败'));
+  reader.onload = () => {
+    const src = String(reader.result || '');
+    const img = new Image();
+    img.onerror = () => reject(new Error('无法解析图片'));
+    img.onload = () => {
+      const maxDim = 1280;
+      const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+      const w = Math.max(1, Math.round((img.width || 1) * scale));
+      const h = Math.max(1, Math.round((img.height || 1) * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(src);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, w, h);
+      try {
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      } catch {
+        resolve(src);
+      }
+    };
+    img.src = src;
+  };
+  reader.readAsDataURL(file);
+});
+
+export interface TavernWallpaperModalProps {
+  open: boolean;
+  charName: string;
+  wallpaper?: string;
+  overlay?: number;
+  onSave: (nextWallpaper: string | undefined, nextOverlay: number) => void;
+  onClose: () => void;
+}
+
+export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
+  open,
+  charName,
+  wallpaper,
+  overlay = 0.65,
+  onSave,
+  onClose,
+}) => {
+  const [draftUrl, setDraftUrl] = useState<string | undefined>(wallpaper);
+  const [draftOverlay, setDraftOverlay] = useState<number>(overlay);
+  const [uploadError, setUploadError] = useState('');
+
+  useEffect(() => {
+    if (open) {
+      setDraftUrl(wallpaper);
+      setDraftOverlay(Number.isFinite(overlay) ? overlay : 0.65);
+      setUploadError('');
+    }
+  }, [open, wallpaper, overlay]);
+
+  if (!open) return null;
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setUploadError('请选择图片文件');
+      return;
+    }
+    if (file.size > 10_000_000) {
+      setUploadError('壁纸图片不能超过 10 MB');
+      return;
+    }
+    try {
+      setUploadError('');
+      const compressed = await compressWallpaperImage(file);
+      setDraftUrl(compressed);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : '壁纸处理失败');
+    }
+  };
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-100 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-pink-100 bg-pink-50/70 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <ImageIcon className="h-4 w-4 text-pink-500" />
+            <span className="text-xs font-black text-slate-800">场景壁纸与遮罩 · {charName}</span>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="overflow-y-auto p-4 space-y-3.5">
+          <div className="relative h-32 w-full overflow-hidden rounded-2xl border border-slate-200 bg-slate-100">
+            {draftUrl ? (
+              <>
+                <img src={draftUrl} alt="壁纸预览" className="h-full w-full object-cover" />
+                <div className="absolute inset-0" style={{ backgroundColor: `rgba(2, 6, 23, ${draftOverlay})` }} />
+                <div className="absolute inset-0 flex items-center justify-center">
+                  <span className="rounded-2xl bg-white/90 px-3 py-1.5 text-[11px] font-bold text-slate-800 shadow">
+                    对话气泡对比度预览 · 遮罩 {Math.round(draftOverlay * 100)}%
+                  </span>
+                </div>
+              </>
+            ) : (
+              <div className="flex h-full items-center justify-center text-[11px] font-semibold text-slate-400">
+                当前未设置专属场景壁纸（使用默认主题背景）
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[10.5px] font-bold text-slate-700">
+              <span>暗化遮罩浓度</span>
+              <span className="font-mono text-pink-600">{Math.round(draftOverlay * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={0.9}
+              step={0.05}
+              value={draftOverlay}
+              onChange={(e) => setDraftOverlay(Number(e.target.value))}
+              className="w-full accent-pink-500"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <span className="block text-[10.5px] font-bold text-slate-700">内置氛围预设</span>
+            <div className="grid grid-cols-4 gap-1.5">
+              {BUILTIN_SCENE_WALLPAPERS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => setDraftUrl(preset.url)}
+                  className={`overflow-hidden rounded-xl border text-left transition ${
+                    draftUrl === preset.url ? 'border-pink-500 ring-2 ring-pink-200' : 'border-slate-200 hover:border-pink-300'
+                  }`}
+                >
+                  <div className="h-10 w-full bg-cover bg-center" style={{ backgroundImage: `url("${preset.url}")` }} />
+                  <div className="bg-white px-1.5 py-1 text-center text-[9px] font-bold text-slate-700">{preset.label}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-pink-200 bg-pink-50 px-3 py-1.5 text-[10.5px] font-bold text-pink-700 hover:bg-pink-100">
+              <ImageIcon className="h-3.5 w-3.5" />
+              上传本地壁纸
+              <input type="file" accept="image/*" onChange={(e) => void handleFileChange(e)} className="hidden" />
+            </label>
+            {draftUrl && (
+              <button
+                type="button"
+                onClick={() => setDraftUrl(undefined)}
+                className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-[10.5px] font-bold text-rose-600 hover:bg-rose-100"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                清除壁纸
+              </button>
+            )}
+          </div>
+          {uploadError && <p className="text-[10px] font-bold text-rose-600">{uploadError}</p>}
+
+          <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
+            <button type="button" onClick={onClose} className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-600">
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onSave(draftUrl, draftOverlay);
+                onClose();
+              }}
+              className="rounded-xl bg-pink-500 px-4 py-1.5 text-[11px] font-black text-white shadow-sm hover:bg-pink-600"
+            >
+              应用壁纸设置
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 12. ST 1.19 `/inject` 临时提示词注入管理面板
+// ============================================================
+
+export interface TavernInjectionsModalProps {
+  open: boolean;
+  charName: string;
+  injections: TavernPromptInjection[];
+  onAdd: (entry: Omit<TavernPromptInjection, 'updatedAt'>) => void;
+  onDelete: (id: string) => void;
+  onClearAll: () => void;
+  onClose: () => void;
+}
+
+export const TavernInjectionsModal: React.FC<TavernInjectionsModalProps> = ({
+  open,
+  charName,
+  injections,
+  onAdd,
+  onDelete,
+  onClearAll,
+  onClose,
+}) => {
+  const [idInput, setIdInput] = useState('rule_1');
+  const [position, setPosition] = useState<'in_chat' | 'before' | 'after'>('in_chat');
+  const [depth, setDepth] = useState(0);
+  const [role, setRole] = useState<'system' | 'user' | 'assistant'>('system');
+  const [ephemeral, setEphemeral] = useState(false);
+  const [text, setText] = useState('');
+
+  if (!open) return null;
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-cyan-100 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-cyan-100 bg-cyan-50/70 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-cyan-600" />
+            <span className="text-xs font-black text-slate-800">临时提示词注入 (/inject) · {charName}（{injections.length} 条）</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {injections.length > 0 && (
+              <button
+                type="button"
+                onClick={onClearAll}
+                className="rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1 text-[10px] font-black text-rose-600 hover:bg-rose-100"
+              >
+                全部清空
+              </button>
+            )}
+            <button type="button" onClick={onClose} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-y-auto p-4 space-y-3">
+          <div className="rounded-2xl border border-cyan-100 bg-cyan-50/35 p-3 space-y-2">
+            <div className="text-[10.5px] font-black text-cyan-900">新增 / 覆盖注入规则</div>
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+              <input
+                value={idInput}
+                onChange={(e) => setIdInput(e.target.value)}
+                placeholder="标签 ID"
+                maxLength={64}
+                className="rounded-xl border border-cyan-200 bg-white px-2 py-1 text-[10px] text-slate-800 outline-none"
+              />
+              <select
+                value={position}
+                onChange={(e) => setPosition(e.target.value as 'in_chat' | 'before' | 'after')}
+                className="rounded-xl border border-cyan-200 bg-white px-2 py-1 text-[10px] font-bold text-slate-700 outline-none"
+              >
+                <option value="in_chat">对话深度 @D</option>
+                <option value="before">系统前置</option>
+                <option value="after">系统后置</option>
+              </select>
+              <select
+                value={role}
+                onChange={(e) => setRole(e.target.value as 'system' | 'user' | 'assistant')}
+                className="rounded-xl border border-cyan-200 bg-white px-2 py-1 text-[10px] font-bold text-slate-700 outline-none"
+              >
+                <option value="system">System</option>
+                <option value="user">User</option>
+                <option value="assistant">Assistant</option>
+              </select>
+              <input
+                type="number"
+                min={0}
+                max={20}
+                value={depth}
+                disabled={position !== 'in_chat'}
+                onChange={(e) => setDepth(Math.min(20, Math.max(0, Math.round(Number(e.target.value) || 0))))}
+                placeholder="深度 @D"
+                className="rounded-xl border border-cyan-200 bg-white px-2 py-1 text-center font-mono text-[10px] text-slate-800 outline-none disabled:opacity-40"
+              />
+            </div>
+            <textarea
+              rows={2}
+              value={text}
+              onChange={(e) => setText(e.target.value.slice(0, 4000))}
+              placeholder="输入要动态注入到上下文的规则、氛围或状态提示（支持宏）…"
+              className="w-full resize-y rounded-xl border border-cyan-200 bg-white p-2 text-[11px] text-slate-800 outline-none"
+            />
+            <div className="flex items-center justify-between gap-2">
+              <label className="flex items-center gap-1.5 text-[10px] font-bold text-slate-600 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={ephemeral}
+                  onChange={(e) => setEphemeral(e.target.checked)}
+                  className="accent-cyan-600"
+                />
+                仅本轮生效（发送后自动清除 ephemeral）
+              </label>
+              <button
+                type="button"
+                disabled={!text.trim()}
+                onClick={() => {
+                  if (!text.trim()) return;
+                  onAdd({
+                    id: idInput.trim() || `inj_${Date.now().toString(36)}`,
+                    text: text.trim(),
+                    position,
+                    depth,
+                    role,
+                    ephemeral,
+                    scan: false,
+                  });
+                  setText('');
+                  setIdInput(`rule_${injections.length + 2}`);
+                }}
+                className="rounded-xl bg-cyan-600 px-3 py-1 text-[10.5px] font-black text-white shadow-xs hover:bg-cyan-700 disabled:opacity-40"
+              >
+                添加注入
+              </button>
+            </div>
+          </div>
+
+          {injections.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-200 py-6 text-center text-[11px] text-slate-400">
+              当前会话没有激活的 /inject 临时注入规则。
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {injections.map((inj) => (
+                <div key={inj.id} className="rounded-2xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[9.5px] font-bold">
+                      <span className="rounded bg-cyan-100 px-1.5 py-0.5 font-mono text-cyan-800">{inj.id}</span>
+                      <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-slate-700">
+                        {inj.position === 'in_chat' ? `@D${inj.depth}` : inj.position} · {inj.role}
+                      </span>
+                      {inj.ephemeral && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-800">单轮</span>}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onDelete(inj.id)}
+                      aria-label={`移除注入 ${inj.id}`}
+                      className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <p className="whitespace-pre-wrap break-words text-[10.5px] leading-relaxed text-slate-700">{inj.text}</p>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </div>

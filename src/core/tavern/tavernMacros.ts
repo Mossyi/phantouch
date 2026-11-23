@@ -333,7 +333,8 @@ export const expandTavernMacros = (
 
   let result = template;
 
-  // 0. 注释与空操作宏直接剥离：{{// ...}} / {{comment:...}} / {{noop}}
+  // 0. 注释与空操作宏直接剥离：{{//}}多行注释{{///}} / {{// ...}} / {{comment:...}} / {{noop}}
+  result = result.replace(/\{\{\/\/\}\}[\s\S]*?\{\{\/\/\/\}\}/gi, '');
   result = result.replace(/\{\{(?:\/\/|comment:)[\s\S]*?\}\}/gi, '');
   result = result.replace(/\{\{noop\}\}/gi, '');
 
@@ -378,6 +379,12 @@ export const expandTavernMacros = (
   result = result.replace(/<(?:char|bot)>/gi, () => charName);
   result = result.replace(/\{\{user\}\}/gi, () => userName);
   result = result.replace(/<user>/gi, () => userName);
+  result = result.replace(/\{\{time::UTC([+-]\d{1,2})\}\}/gi, (_m, rawOffset: string) => {
+    const offset = Number.parseInt(rawOffset, 10);
+    if (!Number.isFinite(offset) || offset < -12 || offset > 14) return timeStr;
+    const shifted = new Date(now.getTime() + offset * 3_600_000);
+    return `${pad2(shifted.getUTCHours())}:${pad2(shifted.getUTCMinutes())}`;
+  });
   result = result.replace(/\{\{time\}\}/gi, timeStr);
   result = result.replace(/\{\{isotime\}\}/gi, isoTimeStr);
   result = result.replace(/\{\{(?:date|isodate)\}\}/gi, dateStr);
@@ -587,9 +594,15 @@ export const expandTavernMacros = (
           if (!pair) return full;
           const key = safeVarKey(pair[0].slice(0, 80));
           if (key && vars) {
-            const cur = Number(vars[key] || 0);
-            const delta = Number(pair[1]);
-            const nextVal = String((Number.isFinite(cur) ? cur : 0) + (Number.isFinite(delta) ? delta : 0));
+            const curRaw = vars[key] ?? '';
+            const deltaRaw = pair[1];
+            const curTrim = curRaw.trim();
+            const deltaTrim = deltaRaw.trim();
+            const curNum = curTrim === '' ? 0 : Number(curTrim);
+            const deltaNum = deltaTrim === '' ? NaN : Number(deltaTrim);
+            const nextVal = Number.isFinite(curNum) && Number.isFinite(deltaNum)
+              ? String(curNum + deltaNum)
+              : `${curRaw}${deltaRaw}`.slice(0, 4_000);
             vars[key] = nextVal;
             context.onVariableChange?.(key, nextVal);
           }
@@ -654,9 +667,16 @@ export const expandTavernMacros = (
           const key = safeVarKey(pair[0].slice(0, 80));
           if (key) {
             const gvars = ensureGlobalVars();
-            const cur = Number(gvars[key] || 0);
-            const delta = Number(pair[1]);
-            commitGlobalVar(key, String((Number.isFinite(cur) ? cur : 0) + (Number.isFinite(delta) ? delta : 0)));
+            const curRaw = gvars[key] ?? '';
+            const deltaRaw = pair[1];
+            const curTrim = curRaw.trim();
+            const deltaTrim = deltaRaw.trim();
+            const curNum = curTrim === '' ? 0 : Number(curTrim);
+            const deltaNum = deltaTrim === '' ? NaN : Number(deltaTrim);
+            const nextVal = Number.isFinite(curNum) && Number.isFinite(deltaNum)
+              ? String(curNum + deltaNum)
+              : `${curRaw}${deltaRaw}`.slice(0, 4_000);
+            commitGlobalVar(key, nextVal);
           }
           return '';
         }
@@ -705,6 +725,90 @@ export const expandTavernMacros = (
       if (next === out) break;
       out = next;
     }
+    // ST 1.19 Macro Engine 2.0 变量简写宏：`{{.localVar}}` 与 `{{$globalVar}}`
+    out = out.replace(/\{\{([.$])([a-zA-Z0-9_.\u4e00-\u9fff-]{1,120})\}\}/g, (full, prefix: string, rawKey: string) => {
+      if (prefix === '.') {
+        return vars ? resolveNestedVariablePath(vars, rawKey, userName) : full;
+      }
+      const gvars = ensureGlobalVars();
+      const fromGlobal = resolveNestedVariablePath(gvars, rawKey, userName);
+      if (fromGlobal) return fromGlobal;
+      return vars ? resolveNestedVariablePath(vars, rawKey, userName) : '';
+    });
+    return out;
+  };
+
+  const resolveSt119ConditionValue = (rawCond: string, vars: Record<string, string> | undefined): boolean => {
+    let cond = rawCond.trim();
+    let inverted = false;
+    if (cond.startsWith('!')) {
+      inverted = true;
+      cond = cond.slice(1).trim();
+    }
+    if (cond.startsWith('.') && cond.length > 1) {
+      const k = cond.slice(1);
+      cond = vars ? resolveNestedVariablePath(vars, k, userName) : '';
+    } else if (cond.startsWith('$') && cond.length > 1) {
+      const k = cond.slice(1);
+      const gvars = ensureGlobalVars();
+      cond = resolveNestedVariablePath(gvars, k, userName) || (vars ? resolveNestedVariablePath(vars, k, userName) : '');
+    } else {
+      const bareLookup: Record<string, string | undefined> = {
+        char: charName,
+        user: userName,
+        persona: context.persona,
+        description: context.description,
+        chardescription: context.description,
+        personality: context.personality,
+        charpersonality: context.personality,
+        scenario: context.scenario,
+        charscenario: context.scenario,
+        charprompt: context.charPrompt,
+        charinstruction: context.charInstruction,
+        charjailbreak: context.charInstruction,
+        chardepthprompt: context.charDepthPrompt,
+        charcreatornotes: context.charCreatorNotes,
+        charfirstmessage: context.charFirstMessage,
+        charversion: context.charVersion,
+        mesexamples: context.mesExamples,
+        systemprompt: context.systemPrompt,
+        input: context.input,
+        lastmessage: context.lastMessage,
+        lastusermessage: context.lastUserMessage,
+        lastcharmessage: context.lastCharMessage,
+        original: context.original,
+        model: context.model,
+        group: context.group?.filter(Boolean).join(', '),
+        ismobile: context.isMobile !== undefined ? (context.isMobile ? 'true' : 'false') : undefined,
+      };
+      const lower = cond.toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(bareLookup, lower)) {
+        cond = bareLookup[lower] ?? '';
+      }
+    }
+    const lowerVal = cond.trim().toLowerCase();
+    const isFalsy = !lowerVal || lowerVal === 'false' || lowerVal === '0' || lowerVal === 'off' || lowerVal === 'null' || lowerVal === 'undefined' || lowerVal === 'nan';
+    return inverted ? isFalsy : !isFalsy;
+  };
+
+  // ST 1.19 Macro Engine 2.0 作用域条件块：`{{if condition}}then{{else}}other{{/if}}`
+  const expandSt119Conditionals = (input: string, vars: Record<string, string> | undefined): string => {
+    let out = input;
+    for (let pass = 0; pass < 6; pass += 1) {
+      const next = out.replace(
+        /\{\{if\s+([^{}]+?)\}\}((?:(?!\{\{if\s)[\s\S])*?)\{\{\/if\}\}/gi,
+        (_m, condRaw: string, body: string) => {
+          const truthy = resolveSt119ConditionValue(condRaw, vars);
+          const elseIdx = body.search(/\{\{else\}\}/i);
+          const chosen = elseIdx >= 0
+            ? (truthy ? body.slice(0, elseIdx) : body.slice(elseIdx + '{{else}}'.length))
+            : (truthy ? body : '');
+          return chosen.trim();
+        },
+      );
+      if (next === out) break;
+      out = next;
+    }
     return out;
   };
 
@@ -727,13 +831,13 @@ export const expandTavernMacros = (
   };
 
   const applyVarOpsOutsideIfBodies = (text: string, vars: Record<string, string> | undefined): string => {
-    if (!/\{\{#if/i.test(text)) {
+    if (!/\{\{#?if\b/i.test(text)) {
       return applyVarOps(text, vars, true);
     }
     let out = '';
     let depth = 0;
     let cursor = 0;
-    const tagRe = /\{\{#if(?:_pure)?\b|\{\{\/if\}\}/gi;
+    const tagRe = /\{\{(?:#if(?:_pure)?|if\s+)|\{\{\/if\}\}/gi;
     let match: RegExpExecArray | null;
     while ((match = tagRe.exec(text)) !== null) {
       const idx = match.index;
@@ -765,12 +869,16 @@ export const expandTavernMacros = (
     return out;
   };
 
-  const hasAnyVarMacros = Boolean(context.variables) || /\{\{(?:(?:set|add|inc|dec|has|delete|flush|get)globalvar(?:index|key)?|globalvarexists)::/i.test(result);
+  const hasAnyVarMacros = Boolean(context.variables)
+    || /\{\{(?:(?:set|add|inc|dec|has|delete|flush|get)globalvar(?:index|key)?|globalvarexists)::/i.test(result)
+    || /\{\{[.$][a-zA-Z0-9_.\u4e00-\u9fff-]+\}\}/.test(result)
+    || /\{\{if\s/i.test(result);
   if (hasAnyVarMacros) {
     for (let round = 0; round < 6; round += 1) {
       const prev = result;
       result = applyVarOpsOutsideIfBodies(result, context.variables);
       result = expandRisuConditionals(result);
+      result = expandSt119Conditionals(result, context.variables);
       if (result === prev) break;
     }
     if (globalVarsDirty && globalVarsCache && !context.globalVariables) {
@@ -778,6 +886,7 @@ export const expandTavernMacros = (
     }
   } else {
     result = expandRisuConditionals(result);
+    result = expandSt119Conditionals(result, context.variables);
   }
 
   // 7.5 文本工具宏 {{reverse::...}}
@@ -794,9 +903,10 @@ export const expandTavernMacros = (
     });
   }
 
-  // 8. 空白排版宏（支持 {{newline::N}} / {{space::N}} / {{trim}}）
+  // 8. 空白排版宏（支持 {{newline::N}} / {{space::N}} / 作用域 {{trim}}...{{/trim}} / {{trim}}）
   result = result.replace(/\{\{newline(?:::(\d{1,2}))?\}\}/gi, (_m, n?: string) => '\n'.repeat(Math.min(10, Math.max(1, Number(n) || 1))));
   result = result.replace(/\{\{space(?:::(\d{1,2}))?\}\}/gi, (_m, n?: string) => ' '.repeat(Math.min(20, Math.max(1, Number(n) || 1))));
+  result = result.replace(/\{\{trim\}\}([\s\S]*?)\{\{\/trim\}\}/gi, (_m, inner: string) => inner.trim());
   result = result.replace(/[ \t\r\n]*\{\{trim\}\}[ \t\r\n]*/gi, '');
 
   return result.slice(0, 100_000);

@@ -2949,3 +2949,84 @@ test('SillyTavern 1.19.1 十二期 2：STscript /count /copy /swipe /trimtokens 
   const acRename = slash.getTavernInputAutocompleteSuggestions('/renameb');
   assert.ok(acRename && acRename.items.some((it) => it.token === '/renamebranch'));
 });
+
+test('SillyTavern 1.19.1 十三期 1：Macro Engine 2.0（{{.var}}/{{$global}} 简写、{{if}}...{{else}}...{{/if}}、{{time::UTC+N}}、{{addvar}} 字符串追加、多行注释与作用域 {{trim}}）', async () => {
+  const macros = await load('../src/core/tavern/tavernMacros.ts');
+
+  const vars = {
+    mood: '开心',
+    score: '10',
+    tags: '剑修',
+    hero: JSON.stringify({ hp: 88 }),
+  };
+  const globalVars = {
+    worldEra: '天宝三年',
+  };
+
+  // 1. {{.var}} / {{$global}} 简写与嵌套点路径
+  const shorthandOut = macros.expandTavernMacros(
+    '年代={{$worldEra}}，心情={{.mood}}，HP={{.hero.hp}}',
+    { char: '清寒', user: '少侠', variables: vars, globalVariables: globalVars },
+  );
+  assert.equal(shorthandOut, '年代=天宝三年，心情=开心，HP=88');
+
+  // 2. ST 1.19 {{if condition}}...{{else}}...{{/if}}（支持 .var / $global / !取反 / 裸宏名 / 未命中分支不执行副作用）
+  const condOut = macros.expandTavernMacros(
+    [
+      '{{if .mood}}心情好{{else}}心情差{{/if}}',
+      '{{if !.missingFlag}}未设标记{{else}}{{setvar::score::999}}误入分支{{/if}}',
+      '{{if description}}有设定：{{description}}{{/if}}',
+      '{{if !personality}}无性格设定{{/if}}',
+    ].join(' | '),
+    {
+      char: '清寒',
+      user: '少侠',
+      description: '冰系剑修',
+      personality: '',
+      variables: vars,
+      globalVariables: globalVars,
+    },
+  );
+  assert.equal(condOut, '心情好 | 未设标记 | 有设定：冰系剑修 | 无性格设定');
+  assert.equal(vars.score, '10', '未命中的 {{else}} 分支内的 {{setvar}} 不得提前执行');
+
+  // 3. {{addvar}} 数值累加 vs 字符串追加（对齐 ST variable-macros.js）
+  macros.expandTavernMacros('{{addvar::score::5}}{{addvar::tags::-冷傲}}', {
+    variables: vars,
+    globalVariables: globalVars,
+  });
+  assert.equal(vars.score, '15');
+  assert.equal(vars.tags, '剑修-冷傲');
+
+  // 4. {{time::UTC+8}} 时区偏移、多行注释 {{//}}...{{///}} 与作用域 {{trim}}...{{/trim}}
+  const fixedDate = new Date(Date.UTC(2026, 4, 1, 3, 5, 0)); // 03:05 UTC -> 11:05 UTC+8
+  const utilOut = macros.expandTavernMacros(
+    '{{//}}这段多行\n注释不会出现{{///}}时间={{time::UTC+8}}，内容={{trim}}  剑光如水  {{/trim}}',
+    { date: fixedDate },
+  );
+  assert.equal(utilOut, '时间=11:05，内容=剑光如水');
+});
+
+test('SillyTavern 1.19.1 十三期 2：聊天文本文档附件（extensions/attachments）解析、截断与封装', async () => {
+  const att = await load('../src/core/tavern/tavernTextAttachments.ts');
+
+  assert.equal(att.isSupportedTavernTextAttachment({ name: 'lore.md', type: 'text/markdown' }), true);
+  assert.equal(att.isSupportedTavernTextAttachment({ name: 'state.json', type: 'application/json' }), true);
+  assert.equal(att.isSupportedTavernTextAttachment({ name: 'avatar.png', type: 'image/png' }), false);
+
+  const doc1 = att.createTavernTextAttachment('设定集.md', '  # 门派设定\n青云门位于北境。  ');
+  assert.ok(doc1);
+  assert.equal(doc1.name, '设定集.md');
+  assert.equal(doc1.content, '# 门派设定\n青云门位于北境。');
+  assert.equal(doc1.truncated, undefined);
+
+  const hugeDoc = att.createTavernTextAttachment('超长小说.txt', 'A'.repeat(30_000));
+  assert.ok(hugeDoc);
+  assert.equal(hugeDoc.charCount, att.MAX_TAVERN_TEXT_ATTACHMENT_CHARS);
+  assert.equal(hugeDoc.truncated, true);
+
+  const formatted = att.formatMessageWithTextAttachments('请参考这份设定：', [doc1]);
+  assert.ok(formatted.includes('请参考这份设定：'));
+  assert.ok(formatted.includes('<attached_file name="设定集.md">'));
+  assert.ok(formatted.includes('# 门派设定\n青云门位于北境。'));
+});

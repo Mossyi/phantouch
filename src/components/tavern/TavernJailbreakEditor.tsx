@@ -351,6 +351,31 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
     }));
   };
 
+  const cloneEntry = (entryId: string) => {
+    if (activePreset.entries.length >= TAVERN_JAILBREAK_MAX_ENTRIES) {
+      setErrorNotice(`单个方案最多添加 ${TAVERN_JAILBREAK_MAX_ENTRIES} 个条目。`);
+      return;
+    }
+    const source = activePreset.entries.find((e) => e.id === entryId && !e.marker);
+    if (!source) return;
+    const clonedId = `jb_e_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const cloned = {
+      ...source,
+      id: clonedId,
+      name: `${source.name} (副本)`.slice(0, 80),
+      ...(source.triggers ? { triggers: [...source.triggers] } : {}),
+    };
+    updateActivePreset((preset) => {
+      const idx = preset.entries.findIndex((e) => e.id === entryId);
+      const nextEntries = [...preset.entries];
+      if (idx >= 0) nextEntries.splice(idx + 1, 0, cloned);
+      else nextEntries.push(cloned);
+      return { ...preset, entries: nextEntries };
+    });
+    setExpandedIds((prev) => ({ ...prev, [clonedId]: true }));
+    flashNotice(`已复制条目「${source.name}」`);
+  };
+
   const handleToggleEnabled = () => {
     const nextEnabled = !config.enabled;
     persistNow(
@@ -1347,6 +1372,15 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
                         className="rounded p-1 text-slate-500 hover:bg-pink-50"
                       >
                         <ChevronDown className={`h-3.5 w-3.5 transition-transform ${isExpanded ? 'rotate-180' : ''}`} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => cloneEntry(entry.id)}
+                        title="复制此提示词条目"
+                        aria-label={`复制条目 ${entry.name}`}
+                        className="rounded p-1 text-slate-400 hover:bg-amber-50 hover:text-amber-600"
+                      >
+                        <Copy className="h-3 w-3" />
                       </button>
                       <button
                         type="button"

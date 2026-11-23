@@ -3,6 +3,7 @@ import {
   Brain,
   Check,
   Code2,
+  Copy,
   Download,
   Eye,
   EyeOff,
@@ -16,6 +17,7 @@ import {
   Power,
   Puzzle,
   Save,
+  Search,
   Trash2,
   Volume2,
   X,
@@ -189,6 +191,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
   // 2. ST 正则脚本 (regex_scripts)
   const [stRegexScripts, setStRegexScripts] = useState<SillyTavernRegexScript[]>(() => loadGlobalStRegexScripts());
   const [regexDraft, setRegexDraft] = useState<SillyTavernRegexScript | null>(null);
+  const [regexQuery, setRegexQuery] = useState('');
   const stRegexFileRef = useRef<HTMLInputElement>(null);
   const [regexDebugInput, setRegexDebugInput] = useState('');
   const [regexDebugPlacement, setRegexDebugPlacement] = useState<'ai_output' | 'user_input' | 'world_info' | 'reasoning'>('ai_output');
@@ -307,6 +310,49 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
     }
     setStRegexScripts(next);
     if (msg) flashNotice(msg);
+  };
+
+  const filteredStRegexScripts = useMemo(() => {
+    const q = regexQuery.trim().toLowerCase();
+    if (!q) return stRegexScripts;
+    return stRegexScripts.filter((s) => (
+      s.scriptName.toLowerCase().includes(q)
+      || s.findRegex.toLowerCase().includes(q)
+      || s.replaceString.toLowerCase().includes(q)
+    ));
+  }, [stRegexScripts, regexQuery]);
+
+  const handleCloneRegexScript = (script: SillyTavernRegexScript) => {
+    if (stRegexScripts.length >= MAX_ST_REGEX_SCRIPTS) {
+      flashNotice(`最多保存 ${MAX_ST_REGEX_SCRIPTS} 条 ST 正则脚本`);
+      return;
+    }
+    const cloned: SillyTavernRegexScript = {
+      ...script,
+      id: `strx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      scriptName: `${script.scriptName} (副本)`.slice(0, 100),
+      placement: [...script.placement],
+      trimStrings: [...script.trimStrings],
+    };
+    const idx = stRegexScripts.findIndex((item) => item.id === script.id);
+    const next = [...stRegexScripts];
+    if (idx >= 0) next.splice(idx + 1, 0, cloned);
+    else next.push(cloned);
+    commitStRegex(next, `已复制正则脚本「${script.scriptName}」`);
+  };
+
+  const handleBulkToggleFilteredRegex = (nextDisabled: boolean) => {
+    if (filteredStRegexScripts.length === 0) return;
+    const idSet = new Set(filteredStRegexScripts.map((s) => s.id));
+    const changed = stRegexScripts.filter((s) => idSet.has(s.id) && Boolean(s.disabled) !== nextDisabled).length;
+    if (changed === 0) {
+      flashNotice(nextDisabled ? '当前列表脚本已全部处于停用状态' : '当前列表脚本已全部处于启用状态');
+      return;
+    }
+    commitStRegex(
+      stRegexScripts.map((s) => (idSet.has(s.id) ? { ...s, disabled: nextDisabled } : s)),
+      `已批量${nextDisabled ? '停用' : '启用'} ${changed} 条 ST 正则脚本`,
+    );
   };
 
   const handleImportStRegex = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -842,10 +888,53 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
           </section>
 
           <section className="space-y-2.5">
-            <div className="flex items-center justify-between px-1">
-              <h4 className="text-xs font-black text-[#4c2479]">全局 ST 正则脚本 ({stRegexScripts.length}/{MAX_ST_REGEX_SCRIPTS})</h4>
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+              <h4 className="text-xs font-black text-[#4c2479]">
+                全局 ST 正则脚本 ({filteredStRegexScripts.length}{regexQuery.trim() ? `/${stRegexScripts.length}` : `/${MAX_ST_REGEX_SCRIPTS}`})
+              </h4>
+              {stRegexScripts.length > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={filteredStRegexScripts.length === 0}
+                    onClick={() => handleBulkToggleFilteredRegex(false)}
+                    className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[9px] font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-40"
+                  >
+                    批量启用
+                  </button>
+                  <button
+                    type="button"
+                    disabled={filteredStRegexScripts.length === 0}
+                    onClick={() => handleBulkToggleFilteredRegex(true)}
+                    className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[9px] font-bold text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    批量停用
+                  </button>
+                </div>
+              )}
             </div>
-            {stRegexScripts.map((script) => (
+            {stRegexScripts.length > 2 && (
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={regexQuery}
+                  onChange={(e) => setRegexQuery(e.target.value)}
+                  placeholder="搜索正则脚本名称、匹配表达式或替换内容…"
+                  className="w-full rounded-xl border border-violet-200 bg-white py-1.5 pl-8 pr-8 text-[10.5px] text-slate-700 outline-none focus:border-violet-400"
+                />
+                {regexQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setRegexQuery('')}
+                    aria-label="清空正则搜索"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+            {filteredStRegexScripts.map((script) => (
               <article
                 key={script.id}
                 className={`rounded-2xl border p-3.5 ${!script.disabled ? 'border-violet-200 bg-white' : 'border-slate-200 bg-slate-50 opacity-60'}`}
@@ -869,6 +958,15 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                     <p className="mt-1.5 truncate font-mono text-[9px] text-slate-500">{script.findRegex}</p>
                   </div>
                   <div className="flex shrink-0 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleCloneRegexScript(script)}
+                      title="复制此正则脚本"
+                      aria-label={`复制 ${script.scriptName}`}
+                      className="rounded-lg border border-violet-100 bg-white p-1.5 text-slate-500 hover:bg-amber-50 hover:text-amber-600"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => setRegexDraft({ ...script, placement: [...script.placement], trimStrings: [...script.trimStrings] })}

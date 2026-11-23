@@ -192,6 +192,7 @@ import { exportSillyTavernJsonl, exportTavernChatAsStory, parseSillyTavernJsonl 
 import {
   consumeEphemeralTavernPromptInjections,
   executeTavernSlashScript,
+  flushTavernPromptInjections,
   getTavernInputAutocompleteSuggestions,
   getTavernPromptInjections,
   isTavernSlashScript,
@@ -246,14 +247,24 @@ import {
   TavernGalleryModal,
   TavernGroupStrategyModal,
   TavernGuidedRegenModal,
+  TavernInjectionsModal,
   TavernInsertMessageModal,
   TavernLogprobsModal,
   TavernNotepadModal,
   TavernStatsAndBackupModal,
   TavernSwipePickerModal,
   TavernTokenCounterModal,
+  TavernWallpaperModal,
   type TavernGalleryMediaItem,
 } from './TavernChatToolsModals';
+import {
+  createTavernTextAttachment,
+  formatMessageWithTextAttachments,
+  isSupportedTavernTextAttachment,
+  MAX_TAVERN_TEXT_ATTACHMENT_BYTES,
+  MAX_TAVERN_TEXT_ATTACHMENTS,
+  type TavernTextAttachment,
+} from '../../core/tavern/tavernTextAttachments';
 import {
   applyCollapseNewlines,
   applyWrapInQuotes,
@@ -873,8 +884,50 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
   const [generationConfigVersion, setGenerationConfigVersion] = useState(0);
 
   const [attachedImages, setAttachedImages] = useState<string[]>([]);
+  const [attachedTextFiles, setAttachedTextFiles] = useState<TavernTextAttachment[]>([]);
   const [previewModalImage, setPreviewModalImage] = useState<string | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const textFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [showWallpaperModal, setShowWallpaperModal] = useState(false);
+  const [cardWallpaperOverride, setCardWallpaperOverride] = useState<{ wallpaper?: string; overlay?: number } | null>(null);
+  const [showInjectionsModal, setShowInjectionsModal] = useState(false);
+  const [, setInjectionsVersion] = useState(0);
+  const effectiveSceneWallpaper = cardWallpaperOverride ? cardWallpaperOverride.wallpaper : activeCard.sceneWallpaper;
+  const effectiveSceneWallpaperOverlay = cardWallpaperOverride?.overlay ?? activeCard.sceneWallpaperOverlay ?? 0.65;
+
+  const processTextAttachmentFiles = async (fileList: File[]) => {
+    const remainingSlots = MAX_TAVERN_TEXT_ATTACHMENTS - attachedTextFiles.length;
+    if (remainingSlots <= 0) {
+      showFeatureNotice(`单条消息最多附加 ${MAX_TAVERN_TEXT_ATTACHMENTS} 份文本附件`);
+      return;
+    }
+    const candidates = fileList.filter(isSupportedTavernTextAttachment).slice(0, remainingSlots);
+    if (candidates.length === 0) return;
+    const loaded: TavernTextAttachment[] = [];
+    for (const file of candidates) {
+      if (file.size > MAX_TAVERN_TEXT_ATTACHMENT_BYTES) {
+        showFeatureNotice(`文档「${file.name}」超过 1.5MB 上限`);
+        continue;
+      }
+      try {
+        const rawText = await file.text();
+        const att = createTavernTextAttachment(file.name, rawText);
+        if (att) loaded.push(att);
+      } catch {
+        showFeatureNotice(`文档「${file.name}」读取失败`);
+      }
+    }
+    if (loaded.length > 0) {
+      setAttachedTextFiles((prev) => [...prev, ...loaded].slice(0, MAX_TAVERN_TEXT_ATTACHMENTS));
+      showFeatureNotice(`已附加 ${loaded.length} 份文本文档（随下一条消息一并发送）`);
+    }
+  };
+
+  const handleTextFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    void processTextAttachmentFiles(files);
+    if (textFileInputRef.current) textFileInputRef.current.value = '';
+  };
 
   const processImageFiles = (fileList: File[]) => {
     const files = fileList.slice(0, 3 - attachedImages.length);
@@ -924,9 +977,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
   const handleDrop = (e: React.DragEvent) => {
     const files = Array.from(e.dataTransfer?.files || []);
     const imageFiles = files.filter((f) => f.type.startsWith('image/'));
-    if (imageFiles.length > 0) {
+    const textFiles = files.filter((f) => !f.type.startsWith('image/') && isSupportedTavernTextAttachment(f));
+    if (imageFiles.length > 0 || textFiles.length > 0) {
       e.preventDefault();
-      processImageFiles(imageFiles);
+      if (imageFiles.length > 0) processImageFiles(imageFiles);
+      if (textFiles.length > 0) void processTextAttachmentFiles(textFiles);
     }
   };
 
@@ -1528,6 +1583,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     setInputState(loadDraft(activeCard.id));
     setBookmarks(loadMessageBookmarks(activeCard.id));
     setAttachedImages([]);
+    setAttachedTextFiles([]);
+    setCardWallpaperOverride(null);
     const saved = store.getSession(activeCard.id);
     const userName = store.getTavernModelConfig().userName || '旅人';
     let initialMessages: ChatMsg[];
@@ -3012,12 +3069,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
 
   const handleGroupSend = async (forcedPrompt?: string, forcedOoc?: boolean) => {
     const rawText = (forcedPrompt !== undefined ? forcedPrompt : input).trim();
-    if ((!rawText && attachedImages.length === 0) || isLoading || isLoadingRef.current || requestControllerRef.current) return;
+    if ((!rawText && attachedImages.length === 0 && attachedTextFiles.length === 0) || isLoading || isLoadingRef.current || requestControllerRef.current) return;
     userScrolledUpRef.current = false;
     const userName = store.getTavernModelConfig().userName || '旅人';
     const expandedText = rawText ? expandTavernMacros(rawText, buildRichMacroContext(messagesRef.current, userName, chatVariables)) : '';
     const isOOC = forcedOoc ?? isOOCMode;
-    const textContent = expandedText || (attachedImages.length > 0 ? '（发送了图片）' : '');
+    const baseText = expandedText || (attachedImages.length > 0 ? '（发送了图片）' : (attachedTextFiles.length > 0 ? `（附带了文档：${attachedTextFiles.map((a) => a.name).join('、')}）` : ''));
+    const textContent = formatMessageWithTextAttachments(baseText, attachedTextFiles);
     const userMessage: ChatMsg = {
       id: createMessageId(),
       role: 'user',
@@ -3027,6 +3085,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
       images: attachedImages.length > 0 ? [...attachedImages] : undefined,
     };
     setAttachedImages([]);
+    setAttachedTextFiles([]);
     const nextMessages = [...messagesRef.current, userMessage];
     messagesRef.current = nextMessages;
     setMessages(nextMessages);
@@ -4316,7 +4375,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
 
     if (isGroupScene) {
       const preview = (forcedPrompt !== undefined ? forcedPrompt : input).trim();
-      if ((!preview && attachedImages.length === 0) || isLoading) return;
+      if ((!preview && attachedImages.length === 0 && attachedTextFiles.length === 0) || isLoading) return;
       if (!branchReadyRef.current) { showFeatureNotice('正在读取对话，请稍后重试'); return; }
       // handleGroupSend checks the lock itself and starts the actual group request synchronously.
       await handleGroupSend(forcedPrompt, forcedOoc);
@@ -4324,7 +4383,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     }
     const preGenCfg = store.getGenerationConfig();
     const initialRawText = (forcedPrompt ?? input).trim();
-    const isEmptyTrigger = !initialRawText && attachedImages.length === 0;
+    const isEmptyTrigger = !initialRawText && attachedImages.length === 0 && attachedTextFiles.length === 0;
     const sendEmptyMode = preGenCfg.sendIfEmptyMode || 'off';
     if ((isEmptyTrigger && sendEmptyMode === 'off') || isLoading) return;
     if (isEmptyTrigger && sendEmptyMode === 'continue') {
@@ -4351,7 +4410,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     )
       ? applyWrapInQuotes(expandedText)
       : expandedText;
-    const textContent = formattedInputText || (attachedImages.length > 0 ? '（发送了图片）' : '');
+    const baseTextContent = formattedInputText || (attachedImages.length > 0 ? '（发送了图片）' : '');
+    const textContent = formatMessageWithTextAttachments(baseTextContent, attachedTextFiles);
     const finalContent = isOOC && textContent ? `(OOC: ${textContent})` : textContent;
 
     const uploadedImages = attachedImages.length > 0 ? [...attachedImages] : [];
@@ -4450,6 +4510,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
         return message;
       });
       setAttachedImages([]);
+      setAttachedTextFiles([]);
       messagesRef.current = nextMessages;
       setMessages(nextMessages);
       void store.saveSessionAsync(requestCardId, nextMessages);
@@ -6359,10 +6420,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
       <input ref={archiveImportInputRef} type="file" accept="application/json,.json,.jsonl,text/plain" onChange={(event) => void importChatLibrary(event)} className="hidden" />
 
       {/* 角色专属场景背景壁纸 (带深度暗色遮罩与柔和模糊，保证气泡与文字超高对比度) */}
-      {activeCard.sceneWallpaper && (
+      {effectiveSceneWallpaper && (
         <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
           <img
-            src={activeCard.sceneWallpaper}
+            src={effectiveSceneWallpaper}
             alt=""
             aria-hidden="true"
             className="h-full w-full object-cover object-center transition-all duration-700 ease-out"
@@ -6370,7 +6431,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
           <div
             className="absolute inset-0 transition-opacity duration-500 backdrop-blur-[2px]"
             style={{
-              backgroundColor: `rgba(2, 6, 23, ${activeCard.sceneWallpaperOverlay ?? 0.65})`,
+              backgroundColor: `rgba(2, 6, 23, ${effectiveSceneWallpaperOverlay})`,
             }}
           />
           <div className="absolute inset-0 bg-gradient-to-b from-slate-950/70 via-transparent to-slate-950/90 pointer-events-none" />
@@ -6966,6 +7027,30 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
             </div>
           )}
 
+          {/* 待发送文本文档胶囊 (ST 1.19 extensions/attachments) */}
+          {attachedTextFiles.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 px-1 py-1">
+              {attachedTextFiles.map((att) => (
+                <span
+                  key={att.id}
+                  title={`预览前 160 字：\n${att.content.slice(0, 160)}`}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/90 px-2.5 py-1 text-[9.5px] font-bold text-indigo-800 shadow-xs"
+                >
+                  <span className="max-w-[140px] truncate">📄 {att.name}</span>
+                  <span className="font-mono text-[8.5px] text-indigo-500">~{att.estimatedTokens} tok</span>
+                  <button
+                    type="button"
+                    onClick={() => setAttachedTextFiles((list) => list.filter((it) => it.id !== att.id))}
+                    aria-label={`移除附件 ${att.name}`}
+                    className="rounded-full p-0.5 text-indigo-400 hover:bg-rose-100 hover:text-rose-600"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
           {!isOOCMode && (() => {
             const ac = getTavernInputAutocompleteSuggestions(input);
             if (!ac || ac.items.length === 0) return null;
@@ -7014,6 +7099,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
               accept="image/*"
               multiple
               onChange={handleImageSelect}
+              className="hidden"
+            />
+            <input
+              ref={textFileInputRef}
+              type="file"
+              accept=".txt,.md,.markdown,.json,.jsonl,.csv,.tsv,.yaml,.yml,.xml,.log,text/plain,application/json"
+              multiple
+              onChange={handleTextFileSelect}
               className="hidden"
             />
             <button onClick={() => { setShowQuickMenu((value) => !value); setShowActionMenu(false); }} aria-label="打开快捷指令" className={`liquid-btn shrink-0 rounded-2xl border p-2.5 transition-all ${showQuickMenu ? 'border-pink-300 bg-pink-50 text-pink-600 shadow-sm' : 'border-white/80 bg-white/90 text-slate-600 hover:border-pink-200 hover:text-pink-600 shadow-xs'}`}><Braces className="h-4 w-4" /></button>
@@ -7078,7 +7171,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
                     : (event.key === 'Enter' && !event.shiftKey);
                 if (shouldSendOnEnter) {
                   event.preventDefault();
-                  if (input.trim() || attachedImages.length > 0 || (generationConfig.sendIfEmptyMode || 'off') !== 'off') {
+                  if (input.trim() || attachedImages.length > 0 || attachedTextFiles.length > 0 || (generationConfig.sendIfEmptyMode || 'off') !== 'off') {
                     void handleSend();
                     // 发送后重置高度为两行默认高度
                     const el = event.currentTarget;
@@ -7142,7 +7235,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
             ) : (
               <button
                 onClick={() => void handleSend()}
-                disabled={!input.trim() && attachedImages.length === 0 && (store.getGenerationConfig().sendIfEmptyMode || 'off') === 'off'}
+                disabled={!input.trim() && attachedImages.length === 0 && attachedTextFiles.length === 0 && (store.getGenerationConfig().sendIfEmptyMode || 'off') === 'off'}
                 className="liquid-btn bg-gradient-to-r from-pink-500 via-rose-500 to-purple-500 hover:from-pink-600 disabled:opacity-40 text-white p-2.5 rounded-2xl shadow-md shadow-pink-500/25 transition-all active:scale-95 shrink-0"
               >
                 <Send className="w-4 h-4" />
@@ -7258,6 +7351,36 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
             >
               <Pencil className="mx-auto h-5 w-5 text-pink-500" />
               <span className="mt-1.5 block text-[9px] font-bold">{showFormatBar ? '收起格式栏' : '格式快捷栏'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => { setShowActionMenu(false); textFileInputRef.current?.click(); }}
+              className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-3 text-center text-slate-700 shadow-sm transition-colors hover:bg-indigo-100"
+            >
+              <Upload className="mx-auto h-5 w-5 text-indigo-600" />
+              <span className="mt-1.5 block text-[9px] font-bold">
+                附加文档{attachedTextFiles.length > 0 ? ` (${attachedTextFiles.length})` : ''}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => { setShowActionMenu(false); setShowWallpaperModal(true); }}
+              className="rounded-2xl border border-pink-200 bg-pink-50/70 p-3 text-center text-slate-700 shadow-sm transition-colors hover:bg-pink-100"
+            >
+              <ImageIcon className="mx-auto h-5 w-5 text-pink-500" />
+              <span className="mt-1.5 block text-[9px] font-bold">
+                场景壁纸{effectiveSceneWallpaper ? ' · 已设' : ''}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => { setShowActionMenu(false); setShowInjectionsModal(true); }}
+              className="rounded-2xl border border-cyan-200 bg-cyan-50/70 p-3 text-center text-slate-700 shadow-sm transition-colors hover:bg-cyan-100"
+            >
+              <Sparkles className="mx-auto h-5 w-5 text-cyan-600" />
+              <span className="mt-1.5 block text-[9px] font-bold">
+                临时注入 ({getTavernPromptInjections(`${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`).length})
+              </span>
             </button>
             {jailbreakConfig.presets.length > 0 && (
               <div className="col-span-2 rounded-2xl border border-rose-200 bg-rose-50/55 px-3 py-2 text-left">
@@ -8576,6 +8699,48 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
           if (guidedRegenTarget) {
             void regenerateAssistantMessage(guidedRegenTarget, guidance);
           }
+        }}
+      />
+
+      <TavernWallpaperModal
+        open={showWallpaperModal}
+        charName={activeCard.nickname || activeCard.name}
+        wallpaper={effectiveSceneWallpaper}
+        overlay={effectiveSceneWallpaperOverlay}
+        onClose={() => setShowWallpaperModal(false)}
+        onSave={(nextWallpaper, nextOverlay) => {
+          setCardWallpaperOverride({ wallpaper: nextWallpaper, overlay: nextOverlay });
+          void store.addCardAsync({
+            ...activeCard,
+            sceneWallpaper: nextWallpaper,
+            sceneWallpaperOverlay: nextOverlay,
+          });
+          showFeatureNotice(nextWallpaper ? '场景壁纸与遮罩已应用' : '已恢复默认聊天背景');
+        }}
+      />
+
+      <TavernInjectionsModal
+        open={showInjectionsModal}
+        charName={activeCard.nickname || activeCard.name}
+        injections={getTavernPromptInjections(`${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`)}
+        onClose={() => setShowInjectionsModal(false)}
+        onAdd={(entry) => {
+          const sessKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
+          setTavernPromptInjection(sessKey, entry);
+          setInjectionsVersion((v) => v + 1);
+          showFeatureNotice(`已添加临时提示词注入「${entry.id}」`);
+        }}
+        onDelete={(id) => {
+          const sessKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
+          flushTavernPromptInjections(sessKey, id);
+          setInjectionsVersion((v) => v + 1);
+          showFeatureNotice(`已移除注入规则「${id}」`);
+        }}
+        onClearAll={() => {
+          const sessKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
+          const count = flushTavernPromptInjections(sessKey);
+          setInjectionsVersion((v) => v + 1);
+          showFeatureNotice(`已清空全部 ${count} 条临时注入`);
         }}
       />
 
