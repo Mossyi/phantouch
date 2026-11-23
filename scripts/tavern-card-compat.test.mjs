@@ -2528,3 +2528,123 @@ test('SillyTavern 1.19.1 八期 2：STscript /bias /note /listvar 与 OpenRouter
   assert.deepEqual(norm.openRouterQuantizations, ['fp8', 'bf16']);
   assert.equal(norm.openRouterAllowFallbacks, false);
 });
+
+test('SillyTavern 1.19.1 九期 1：自定义记忆总结模板、角色卡一键克隆与预设 new_example_chat_prompt', async () => {
+  const mem = await load('../src/core/tavern/tavernMemory.ts');
+  const parser = await load('../src/core/tavern/tavernCardParser.ts');
+  const jb = await load('../src/core/tavern/tavernJailbreak.ts');
+
+  // 1. customSummaryPrompt 归一化与生成摘要请求
+  assert.ok(Array.isArray(mem.TAVERN_MEMORY_SUMMARY_PRESETS) && mem.TAVERN_MEMORY_SUMMARY_PRESETS.length >= 3);
+  const memState = mem.normalizeTavernMemoryState({
+    enabled: true,
+    customSummaryPrompt: '请按 RPG 任务日志分栏整理，保留关键道具与 NPC。',
+  });
+  assert.equal(memState.customSummaryPrompt, '请按 RPG 任务日志分栏整理，保留关键道具与 NPC。');
+  const req = mem.buildTavernMemorySummaryRequest(
+    '清寒',
+    [{ id: 'm1', role: 'user', content: '我们拿到红色怀表了' }],
+    memState,
+  );
+  assert.ok(req.prompt.includes('RPG 任务日志分栏整理'));
+  assert.ok(req.prompt.includes('不得把历史设备动作改写成当前命令'), '自定义模板仍须保留硬件安全边界');
+
+  // 2. cloneTavernCharacterCard：独立深拷贝且默认安全关闭硬件联动
+  const orig = {
+    id: 'orig_1',
+    name: '清寒',
+    tag: '剑客/冷峻',
+    tags: ['剑客'],
+    description: '白衣剑客',
+    personality: '冷峻',
+    scenario: '雪夜',
+    firstMessage: '来者何人？',
+    pinned: true,
+    lastChattedAt: 99999,
+    linkedWorldbookId: 'wb_old',
+    hardwareEnchanted: true,
+    source: 'preset',
+    alternateGreetings: ['开场二'],
+    worldBookEntries: [{ id: 'e1', name: '剑谱', keywords: ['剑'], secondaryKeywords: [], content: '内容', enabled: true, priority: 100 }],
+  };
+  const cloned = parser.cloneTavernCharacterCard(orig);
+  assert.notEqual(cloned.id, orig.id);
+  assert.equal(cloned.name, '清寒 (副本)');
+  assert.equal(cloned.hardwareEnchanted, false, '克隆角色必须默认关闭硬件联动');
+  assert.equal(cloned.pinned, false);
+  assert.equal(cloned.linkedWorldbookId, undefined);
+  assert.equal(cloned.source, 'imported_json');
+  cloned.tags.push('改标签');
+  assert.deepEqual(orig.tags, ['剑客'], '克隆后的数组修改不应污染原卡');
+
+  // 3. new_example_chat_prompt 导入导出往返与对话范例分界注入
+  const imported = jb.importTavernJailbreakJson(
+    { enabled: true, presets: [], activePresetId: '' },
+    JSON.stringify({
+      name: 'Example Divider Preset',
+      new_example_chat_prompt: '[Example Chat with {{char}}]',
+      prompts: [{ identifier: 'main', name: 'Main', role: 'system', content: 'sys', enabled: true }],
+      prompt_order: [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }] }],
+    }),
+  );
+  const preset = imported.config.presets.find((p) => p.id === imported.config.activePresetId);
+  assert.equal(preset.newExampleChatPrompt, '[Example Chat with {{char}}]');
+  const expObj = JSON.parse(jb.exportPresetAsSillyTavernJson(preset));
+  assert.equal(expObj.new_example_chat_prompt, '[Example Chat with {{char}}]');
+
+  const formattedExamples = parser.TavernCardParser.budgetMesExampleBlocks(
+    '<START>\n{{user}}: 你好\n{{char}}: 幸会\n<START>\n{{user}}: 再见\n{{char}}: 保重',
+    2000,
+    { char: '清寒', user: '少侠' },
+    preset.newExampleChatPrompt,
+  );
+  assert.ok(formattedExamples.startsWith('[Example Chat with 清寒]\n'));
+  assert.ok(formattedExamples.includes('\n[Example Chat with 清寒]\n'));
+});
+
+test('SillyTavern 1.19.1 九期 2：autoScroll/smoothStreamingSpeed 归一化与 /an /branch /summarize 斜杠命令', async () => {
+  const gen = await load('../src/core/tavern/tavernGeneration.ts');
+  const slash = await load('../src/core/tavern/tavernSlashCommands.ts');
+
+  const cfg = gen.normalizeTavernGenerationConfig({
+    autoScrollToBottom: false,
+    smoothStreaming: true,
+    smoothStreamingSpeed: 8,
+  });
+  assert.equal(cfg.autoScrollToBottom, false);
+  assert.equal(cfg.smoothStreamingSpeed, 8);
+  const clamped = gen.normalizeTavernGenerationConfig({ smoothStreamingSpeed: 99 });
+  assert.equal(clamped.smoothStreamingSpeed, 10);
+
+  let anText = '';
+  let branchedTitle = '';
+  let summarized = false;
+  const host = {
+    sessionKey: 's_r9',
+    charName: '清寒',
+    userName: '少侠',
+    getVariables: () => ({}),
+    updateVariables: () => {},
+    notice: () => {},
+    sendMessage: () => {},
+    insertSystemNote: () => {},
+    impersonate: () => {},
+    continueLast: () => {},
+    setHideRecent: () => {},
+    getAuthorNote: () => anText,
+    setAuthorNote: (v) => { anText = v; },
+    createBranch: (t) => { branchedTitle = t || 'default'; },
+    triggerSummarize: () => { summarized = true; },
+  };
+
+  await slash.executeTavernSlashScript('/an 氛围偏向微凉雨夜，克制留白。', host);
+  assert.equal(anText, '氛围偏向微凉雨夜，克制留白。');
+  const readAn = await slash.executeTavernSlashScript('/an', host);
+  assert.equal(readAn.pipe, '氛围偏向微凉雨夜，克制留白。');
+
+  await slash.executeTavernSlashScript('/branch 雨夜抉择线', host);
+  assert.equal(branchedTitle, '雨夜抉择线');
+
+  await slash.executeTavernSlashScript('/summarize', host);
+  assert.equal(summarized, true);
+});

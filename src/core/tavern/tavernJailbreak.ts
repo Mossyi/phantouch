@@ -126,6 +126,7 @@ export interface TavernJailbreakPreset {
   impersonationPrompt?: string;
   newChatPrompt?: string;
   newGroupChatPrompt?: string;
+  newExampleChatPrompt?: string;
   groupNudgePrompt?: string;
   /** 多条目有序提示词积木列表 */
   entries: TavernJailbreakEntry[];
@@ -636,6 +637,7 @@ export const normalizeTavernJailbreakPreset = (
   const impersonationPrompt = cleanOptStr(raw.impersonationPrompt ?? raw.impersonation_prompt, 4_000);
   const newChatPrompt = cleanOptStr(raw.newChatPrompt ?? raw.new_chat_prompt, 2_000);
   const newGroupChatPrompt = cleanOptStr(raw.newGroupChatPrompt ?? raw.new_group_chat_prompt, 2_000);
+  const newExampleChatPrompt = cleanOptStr(raw.newExampleChatPrompt ?? raw.new_example_chat_prompt, 1_000);
   const groupNudgePrompt = cleanOptStr(raw.groupNudgePrompt ?? raw.group_nudge_prompt, 2_000);
 
   return {
@@ -658,6 +660,7 @@ export const normalizeTavernJailbreakPreset = (
     ...(impersonationPrompt ? { impersonationPrompt } : {}),
     ...(newChatPrompt ? { newChatPrompt } : {}),
     ...(newGroupChatPrompt ? { newGroupChatPrompt } : {}),
+    ...(newExampleChatPrompt ? { newExampleChatPrompt } : {}),
     ...(groupNudgePrompt ? { groupNudgePrompt } : {}),
     entries,
     updatedAt: Number.isFinite(updatedAtRaw) && updatedAtRaw > 0 ? Math.round(updatedAtRaw) : 0,
@@ -1261,6 +1264,7 @@ export const getActivePresetNudgePrompts = (
   impersonationPrompt?: string;
   newChatPrompt?: string;
   newGroupChatPrompt?: string;
+  newExampleChatPrompt?: string;
   groupNudgePrompt?: string;
 } => {
   const normalized = normalizeTavernJailbreakConfig(configValue);
@@ -1277,6 +1281,7 @@ export const getActivePresetNudgePrompts = (
     impersonationPrompt: preset.impersonationPrompt,
     newChatPrompt: preset.newChatPrompt,
     newGroupChatPrompt: preset.newGroupChatPrompt,
+    newExampleChatPrompt: preset.newExampleChatPrompt,
     groupNudgePrompt: preset.groupNudgePrompt,
   };
 };
@@ -2024,6 +2029,7 @@ const parseSillyTavernPreset = (
   const impersonationPrompt = optStr(obj.impersonation_prompt, 4_000);
   const newChatPrompt = optStr(obj.new_chat_prompt, 2_000);
   const newGroupChatPrompt = optStr(obj.new_group_chat_prompt, 2_000);
+  const newExampleChatPrompt = optStr(obj.new_example_chat_prompt, 1_000);
   const groupNudgePrompt = optStr(obj.group_nudge_prompt, 2_000);
 
   const preset: TavernJailbreakPreset = {
@@ -2048,6 +2054,7 @@ const parseSillyTavernPreset = (
     ...(impersonationPrompt ? { impersonationPrompt } : {}),
     ...(newChatPrompt ? { newChatPrompt } : {}),
     ...(newGroupChatPrompt ? { newGroupChatPrompt } : {}),
+    ...(newExampleChatPrompt ? { newExampleChatPrompt } : {}),
     ...(groupNudgePrompt ? { groupNudgePrompt } : {}),
     entries: entries.length > 0 ? entries : createStarterEntries(),
     updatedAt: Date.now(),
@@ -2349,6 +2356,7 @@ export const exportPresetAsSillyTavernJson = (preset: TavernJailbreakPreset): st
     ...(preset.impersonationPrompt ? { impersonation_prompt: preset.impersonationPrompt } : {}),
     ...(preset.newChatPrompt ? { new_chat_prompt: preset.newChatPrompt } : {}),
     ...(preset.newGroupChatPrompt ? { new_group_chat_prompt: preset.newGroupChatPrompt } : {}),
+    ...(preset.newExampleChatPrompt ? { new_example_chat_prompt: preset.newExampleChatPrompt } : {}),
     ...(preset.groupNudgePrompt ? { group_nudge_prompt: preset.groupNudgePrompt } : {}),
     prompts,
     prompt_order: [{ character_id: 100001, order }],

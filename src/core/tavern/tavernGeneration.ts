@@ -92,6 +92,10 @@ export interface TavernGenerationConfig {
   showTimestamps?: boolean;
   /** ST 1.19 `confirm_message_delete`：删除单条消息前是否弹出确认框（默认 true；设为 false 跳过二次确认） */
   confirmMessageDelete?: boolean;
+  /** ST 1.19 `auto_scroll_chat_to_bottom`：流式生成时是否自动滚动到底部（默认 true；设为 false 手动翻阅不抢滚动） */
+  autoScrollToBottom?: boolean;
+  /** ST 1.19 `smooth_streaming_speed`：平滑打字机速度档位（1 柔和慢速 .. 10 极速，默认 4） */
+  smoothStreamingSpeed?: number;
 }
 
 export const DEFAULT_AUTO_SWIPE_BLACKLIST: string[] = [
@@ -261,6 +265,10 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
       : {}),
     ...(raw.showTimestamps === true ? { showTimestamps: true } : {}),
     ...(raw.confirmMessageDelete === false ? { confirmMessageDelete: false } : {}),
+    ...(raw.autoScrollToBottom === false ? { autoScrollToBottom: false } : {}),
+    ...(raw.smoothStreamingSpeed !== undefined
+      ? { smoothStreamingSpeed: finiteNumber(raw.smoothStreamingSpeed, 4, 1, 10, 0) }
+      : {}),
   };
 };
 

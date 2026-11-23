@@ -102,6 +102,9 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'listinjects', usage: '/listinjects', description: '查看当前会话生效的 /inject 注入列表', insertText: '/listinjects', category: 'prompt' },
   { name: 'bias', usage: '/bias [开头引导文本]', description: '设置或清空全局回复开头引导 (user_prompt_bias)', insertText: '/bias ', category: 'prompt' },
   { name: 'note', usage: '/note [便签文本]', description: '查看或写入当前角色的剧情便签本 (Notepad)', insertText: '/note ', category: 'prompt' },
+  { name: 'an', usage: '/an [作者注释文本]', description: '查看或实时更新当前角色的作者注释 (Author Note)', insertText: '/an ', category: 'prompt' },
+  { name: 'branch', usage: '/branch [分支名]', description: '从当前进度一键分叉并切换至新故事分支', insertText: '/branch ', category: 'chat' },
+  { name: 'summarize', usage: '/summarize', description: '立即触发 AI 更新当前分支长期记忆摘要', insertText: '/summarize', category: 'prompt' },
   { name: 'listvar', usage: '/listvar', description: '列出当前会话局部变量与跨角色全局变量', insertText: '/listvar', category: 'vars' },
   { name: 'roll', usage: '/roll 1d20+3', description: '桌面 RPG 掷骰判定', insertText: '/roll 1d20', category: 'script' },
   { name: 'gen', usage: '/gen 提示词', description: '静默调用模型生成结果到 {{pipe}}', insertText: '/gen ', category: 'script' },
@@ -249,7 +252,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'pass', 'echo', 'if', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
-  'hide', 'unhide', 'cut', 'del', 'inject', 'flushinject', 'listinjects', 'bias', 'note', 'listvar', 'help',
+  'hide', 'unhide', 'cut', 'del', 'inject', 'flushinject', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'summarize', 'listvar', 'help',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -278,6 +281,10 @@ export interface TavernSlashScriptHost {
   setBias?: (bias: string) => void;
   getNotepad?: () => string;
   setNotepad?: (content: string) => void;
+  getAuthorNote?: () => string;
+  setAuthorNote?: (text: string) => void;
+  createBranch?: (title?: string) => void | Promise<void>;
+  triggerSummarize?: () => void | Promise<void>;
   rng?: () => number;
 }
 
@@ -990,6 +997,46 @@ const runPipelineSegments = async (
             host.notice(`已更新剧情便签本（${nextNote.length} 字）`);
           }
         }
+        break;
+      }
+
+      case 'an':
+      case 'authornote': {
+        const nextAn = stripSurroundingQuotes(arg).trim();
+        if (!nextAn) {
+          const currentAn = host.getAuthorNote ? host.getAuthorNote() : '';
+          state.pipe = currentAn;
+          if (isStandaloneSingle) {
+            host.notice(currentAn ? `当前作者注释：${currentAn.slice(0, 120)}` : '当前作者注释为空');
+          }
+        } else {
+          if (host.setAuthorNote) host.setAuthorNote(nextAn);
+          state.pipe = nextAn;
+          if (isStandaloneSingle) {
+            host.notice(`已更新并启用作者注释（${nextAn.length} 字）`);
+          }
+        }
+        break;
+      }
+
+      case 'branch': {
+        const branchName = stripSurroundingQuotes(arg).trim() || undefined;
+        if (host.createBranch) {
+          await host.createBranch(branchName);
+        } else if (isStandaloneSingle) {
+          host.notice('当前场景暂不支持快捷分叉分支');
+        }
+        state.pipe = branchName || 'branched';
+        break;
+      }
+
+      case 'summarize': {
+        if (host.triggerSummarize) {
+          await host.triggerSummarize();
+        } else if (isStandaloneSingle) {
+          host.notice('当前场景暂不支持快捷触发长期记忆总结');
+        }
+        state.pipe = 'summarized';
         break;
       }
 

@@ -1406,18 +1406,24 @@ export class TavernCardParser {
     rawExamples: string | undefined,
     maxTokens = 2_400,
     macroContext?: TavernMacroContext,
+    newExampleChatPrompt?: string,
   ): string {
     const blocks = this.parseMesExampleBlocks(rawExamples, macroContext);
     if (blocks.length === 0) return '';
     const charBudget = Math.max(400, Math.round(maxTokens * 3.5));
+    const dividerRaw = typeof newExampleChatPrompt === 'string' && newExampleChatPrompt.trim()
+      ? (macroContext ? expandTavernMacros(newExampleChatPrompt.trim(), macroContext) : newExampleChatPrompt.trim())
+      : '<START>';
     const kept: string[] = [];
     let used = 0;
     for (const block of blocks) {
-      if (used > 0 && used + block.length + 10 > charBudget) break;
+      if (used > 0 && used + block.length + dividerRaw.length + 2 > charBudget) break;
       kept.push(block);
-      used += block.length + 10;
+      used += block.length + dividerRaw.length + 2;
     }
-    return kept.length > 0 ? kept.join('\n<START>\n') : blocks[0].slice(0, charBudget);
+    if (kept.length === 0) return blocks[0].slice(0, charBudget);
+    const prefix = dividerRaw !== '<START>' ? `${dividerRaw}\n` : '';
+    return `${prefix}${kept.join(`\n${dividerRaw}\n`)}`;
   }
 
   /**
@@ -1430,6 +1436,7 @@ export class TavernCardParser {
       maxExampleTokens?: number;
       scenarioFormat?: string;
       personalityFormat?: string;
+      newExampleChatPrompt?: string;
       authorNoteBeforeScenario?: string;
       authorNoteAfterScenario?: string;
       stripExamples?: boolean;
@@ -1456,7 +1463,12 @@ export class TavernCardParser {
       ? expandTavernMacros(card.systemPromptAddon, context).trim()
       : '';
     const mesExamples = !options?.stripExamples && card.mesExamples
-      ? this.budgetMesExampleBlocks(card.mesExamples, options?.pinExamples ? 8_000 : (options?.maxExampleTokens ?? 2_400), context)
+      ? this.budgetMesExampleBlocks(
+          card.mesExamples,
+          options?.pinExamples ? 8_000 : (options?.maxExampleTokens ?? 2_400),
+          context,
+          options?.newExampleChatPrompt,
+        )
       : '';
     const postHistoryInstructions = includeCardPromptOverrides && card.postHistoryInstructions
       ? expandTavernMacros(card.postHistoryInstructions, context).trim()
@@ -1776,3 +1788,31 @@ export class TavernCardParser {
     return chunks.join('\n\n');
   }
 }
+
+/**
+ * ST 1.19 `char-data.js` 角色卡一键克隆：生成独立副本（新 ID、安全默认关闭硬件联动、不串联原卡绑定世界书/置顶态）。
+ */
+export const cloneTavernCharacterCard = (card: TavernCharacterCard): TavernCharacterCard => ({
+  ...card,
+  id: `card_clone_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+  name: `${card.name} (副本)`.slice(0, 100),
+  pinned: false,
+  lastChattedAt: undefined,
+  linkedWorldbookId: undefined,
+  hardwareEnchanted: false,
+  source: card.source === 'preset' ? 'imported_json' : card.source,
+  ...(card.tags ? { tags: [...card.tags] } : {}),
+  ...(card.alternateGreetings ? { alternateGreetings: [...card.alternateGreetings] } : {}),
+  ...(card.galleryImages ? { galleryImages: [...card.galleryImages] } : {}),
+  ...(card.expressions ? { expressions: { ...card.expressions } } : {}),
+  ...(card.v3Assets ? { v3Assets: { ...card.v3Assets } } : {}),
+  ...(card.worldBookEntries ? {
+    worldBookEntries: card.worldBookEntries.map((e) => ({
+      ...e,
+      keywords: [...(e.keywords || [])],
+      ...(e.secondaryKeywords ? { secondaryKeywords: [...e.secondaryKeywords] } : {}),
+    })),
+  } : {}),
+  ...(card.regexScripts ? { regexScripts: card.regexScripts.map((r) => ({ ...r, trimStrings: [...r.trimStrings], placement: [...r.placement] })) } : {}),
+  ...(card.depthPrompt ? { depthPrompt: { ...card.depthPrompt } } : {}),
+});

@@ -107,6 +107,8 @@ export const TavernApiTab: React.FC = () => {
     store.getTavernModelConfig().logitBias ? JSON.stringify(store.getTavernModelConfig().logitBias, null, 2) : ''
   ));
   const [logitBiasError, setLogitBiasError] = useState<string | null>(null);
+  const [biasTokenDraft, setBiasTokenDraft] = useState('');
+  const [biasWeightDraft, setBiasWeightDraft] = useState('-20');
   const [storageStats, setStorageStats] = useState<TavernStorageStats | null>(null);
   const [storageLoading, setStorageLoading] = useState(false);
   const [testState, setTestState] = useState<{ loading: boolean; ok?: boolean; message?: string }>({ loading: false });
@@ -1203,16 +1205,101 @@ export const TavernApiTab: React.FC = () => {
                           </p>
                         </div>
 
-                        <div>
-                          <label className="text-[10.5px] font-bold text-slate-700">Logit Bias JSON（压制口癖 / 强化特定 Token ID，可选）</label>
+                        <div className="space-y-1.5">
+                          <label className="text-[10.5px] font-bold text-slate-700">Logit Bias 词元权重（ST 1.19 logit-bias.js，压制口癖 / 强化特定 Token ID）</label>
+                          {(() => {
+                            let parsedEntries: Array<[string, number]> = [];
+                            try {
+                              const parsed = logitBiasText.trim() ? JSON.parse(logitBiasText) : {};
+                              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                                parsedEntries = Object.entries(parsed)
+                                  .filter(([, v]) => Number.isFinite(Number(v)))
+                                  .map(([k, v]) => [k, Math.max(-100, Math.min(100, Number(v)))]);
+                              }
+                            } catch {
+                              parsedEntries = [];
+                            }
+                            const writeBiasMap = (entries: Array<[string, number]>) => {
+                              if (entries.length === 0) {
+                                setLogitBiasText('');
+                              } else {
+                                const nextObj: Record<string, number> = {};
+                                for (const [k, v] of entries) nextObj[k] = v;
+                                setLogitBiasText(JSON.stringify(nextObj));
+                              }
+                              setLogitBiasError(null);
+                            };
+                            return (
+                              <>
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="text"
+                                    value={biasTokenDraft}
+                                    onChange={(e) => setBiasTokenDraft(e.target.value)}
+                                    placeholder="Token ID (如 12345)"
+                                    className="w-32 rounded-lg border border-pink-100 bg-white px-2 py-1 font-mono text-[10px] text-slate-800 outline-none focus:border-pink-400"
+                                  />
+                                  <input
+                                    type="number"
+                                    min={-100}
+                                    max={100}
+                                    step={5}
+                                    value={biasWeightDraft}
+                                    onChange={(e) => setBiasWeightDraft(e.target.value)}
+                                    placeholder="-100..100"
+                                    className="w-20 rounded-lg border border-pink-100 bg-white px-2 py-1 font-mono text-[10px] text-slate-800 outline-none focus:border-pink-400"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const tok = biasTokenDraft.trim();
+                                      const w = Number(biasWeightDraft);
+                                      if (!tok || !Number.isFinite(w)) return;
+                                      const clamped = Math.max(-100, Math.min(100, Math.round(w * 10) / 10));
+                                      const filtered = parsedEntries.filter(([k]) => k !== tok);
+                                      writeBiasMap([...filtered, [tok, clamped]]);
+                                      setBiasTokenDraft('');
+                                    }}
+                                    className="rounded-lg bg-pink-500 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-pink-600 transition"
+                                  >
+                                    + 添加
+                                  </button>
+                                </div>
+                                {parsedEntries.length > 0 && (
+                                  <div className="flex flex-wrap gap-1">
+                                    {parsedEntries.map(([tok, weight]) => (
+                                      <span
+                                        key={tok}
+                                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[9.5px] font-bold ${
+                                          weight < 0
+                                            ? 'border-rose-200 bg-rose-50 text-rose-700'
+                                            : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                        }`}
+                                      >
+                                        {tok}: {weight > 0 ? `+${weight}` : weight}
+                                        <button
+                                          type="button"
+                                          onClick={() => writeBiasMap(parsedEntries.filter(([k]) => k !== tok))}
+                                          aria-label={`移除 ${tok}`}
+                                          className="ml-0.5 opacity-60 hover:opacity-100"
+                                        >
+                                          ×
+                                        </button>
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </>
+                            );
+                          })()}
                           <input
                             value={logitBiasText}
                             onChange={(event) => {
                               setLogitBiasText(event.target.value);
                               setLogitBiasError(null);
                             }}
-                            placeholder='例如：{"12345": -100, "6789": 15}'
-                            className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/70 px-2.5 py-1.5 font-mono text-[10.5px] text-slate-800 outline-none focus:border-pink-400 focus:bg-white"
+                            placeholder='或直接输入 JSON：{"12345": -100, "6789": 15}'
+                            className="w-full rounded-xl border border-pink-100 bg-slate-50/70 px-2.5 py-1.5 font-mono text-[10.5px] text-slate-800 outline-none focus:border-pink-400 focus:bg-white"
                           />
                           {logitBiasError && <p className="mt-1 text-[10px] font-bold text-rose-600">{logitBiasError}</p>}
                         </div>
@@ -1805,6 +1892,35 @@ export const TavernApiTab: React.FC = () => {
                     className="h-3.5 w-3.5 rounded accent-rose-500"
                   />
                   平滑打字机流式渲染（smooth_streaming：缓冲 SSE 块抖动，按帧平滑吐字）
+                </label>
+                {generationConfig.smoothStreaming && (
+                  <label className="flex items-center gap-2 pl-5 text-[10px] font-semibold text-slate-600">
+                    <span>吐字速度 ({generationConfig.smoothStreamingSpeed ?? 4}/10)</span>
+                    <input
+                      type="range"
+                      min={1}
+                      max={10}
+                      step={1}
+                      value={generationConfig.smoothStreamingSpeed ?? 4}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        smoothStreamingSpeed: Number(event.target.value),
+                      }))}
+                      className="w-32 accent-rose-500"
+                    />
+                  </label>
+                )}
+                <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={generationConfig.autoScrollToBottom !== false}
+                    onChange={(event) => setGenerationConfig((prev) => ({
+                      ...prev,
+                      autoScrollToBottom: event.target.checked ? undefined : false,
+                    }))}
+                    className="h-3.5 w-3.5 rounded accent-rose-500"
+                  />
+                  流式输出时自动滚动到底部（auto_scroll_chat_to_bottom：关闭后手动翻阅不抢屏）
                 </label>
                 <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
                   <input

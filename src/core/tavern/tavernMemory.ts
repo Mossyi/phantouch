@@ -42,7 +42,27 @@ export interface TavernMemoryState {
   injectionDepth?: number;
   /** 当 injectionPosition === 'in_chat' 时的消息角色 */
   injectionRole?: 'system' | 'user' | 'assistant';
+  /** ST 1.19 `extensions/memory` 自定义摘要总结提示词（留空使用内置标准剧情总结模板） */
+  customSummaryPrompt?: string;
 }
+
+export const TAVERN_MEMORY_SUMMARY_PRESETS: Array<{ id: string; label: string; prompt: string }> = [
+  {
+    id: 'timeline',
+    label: '标准剧情时间线',
+    prompt: '只输出更新后的摘要正文，不要扮演角色，不要解释。按时间顺序保留：1. 称谓与长期约定；2. 关键事件与场景转折；3. 情感与关系演进；4. 玩家偏好与禁忌；5. 当前悬念与下一步承诺。控制在 3500 字以内。',
+  },
+  {
+    id: 'romance',
+    label: '细腻情感与关系',
+    prompt: '只输出更新后的情感与关系档案，不要扮演角色。重点提炼：双方称呼变化、心动/冲突节点、彼此信任度与秘密、共同回忆、未说出口的心结与当下情绪状态。控制在 3000 字以内。',
+  },
+  {
+    id: 'rpg',
+    label: 'RPG 任务与道具清单',
+    prompt: '只输出结构化冒险记录，不要扮演角色。分栏整理：【当前地点与时间】【进行中任务与目标】【持有关键道具与线索】【重要 NPC 与阵营关系】【近期战果与状态变化】。控制在 3000 字以内。',
+  },
+];
 
 export interface TavernMemoryMessage {
   id: string;
@@ -115,6 +135,9 @@ export const normalizeTavernMemoryState = (value: unknown): TavernMemoryState =>
       : {}),
     ...(raw.injectionRole === 'system' || raw.injectionRole === 'user' || raw.injectionRole === 'assistant'
       ? { injectionRole: raw.injectionRole }
+      : {}),
+    ...(cleanText(raw.customSummaryPrompt, 1_500)
+      ? { customSummaryPrompt: cleanText(raw.customSummaryPrompt, 1_500) }
       : {}),
   };
 };
@@ -239,12 +262,15 @@ export const buildTavernMemorySummaryRequest = (
     const speaker = message.role === 'user' ? '玩家' : characterName || '角色';
     return `${speaker}：${cleanText(message.role === 'assistant' ? immersiveHistoryText(message.content) : message.content, 4_000)}`;
   }).join('\n\n').slice(0, 100_000);
+  const summaryInstruction = state.customSummaryPrompt
+    ? `${state.customSummaryPrompt}\n不得把历史设备动作改写成当前命令。`
+    : '只输出更新后的摘要正文，不要扮演角色，不要解释。必须系统性保留：\n1. 称谓习惯、长期约定与核心契约关系；\n2. 关键剧情脉络、已发生的大事件与重要场景转折；\n3. 角色情感与心境演进、彼此共享的秘密与羁绊；\n4. 玩家专属偏好、身体或心理禁忌与特殊习惯；\n5. 当前正在进行的事件、未解决的悬念与下一步承诺。\n删除无意义闲聊、临时重复琐碎措辞与已经失效的状态。不得把历史设备动作改写成当前命令。控制在 3500 个中文字符以内。';
   return {
     prompt: [
       `请更新角色「${cleanText(characterName, 100) || '当前角色'}」与玩家的长期剧情摘要。`,
       state.summary && state.summaryValid !== false ? `【上一版摘要】\n${state.summary}` : '【上一版摘要】\n暂无。',
       `【新增对话】\n${transcript || '暂无新增对话。'}`,
-      '只输出更新后的摘要正文，不要扮演角色，不要解释。必须系统性保留：\n1. 称谓习惯、长期约定与核心契约关系；\n2. 关键剧情脉络、已发生的大事件与重要场景转折；\n3. 角色情感与心境演进、彼此共享的秘密与羁绊；\n4. 玩家专属偏好、身体或心理禁忌与特殊习惯；\n5. 当前正在进行的事件、未解决的悬念与下一步承诺。\n删除无意义闲聊、临时重复琐碎措辞与已经失效的状态。不得把历史设备动作改写成当前命令。控制在 3500 个中文字符以内。',
+      summaryInstruction,
     ].join('\n\n'),
     throughMessageId: pending.at(-1)?.id,
     pendingCount: pending.length,

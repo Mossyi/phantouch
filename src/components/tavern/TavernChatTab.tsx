@@ -129,6 +129,7 @@ import {
   shouldAutoSummarizeTavernMemory,
   TAVERN_MEMORY_PINNED_MAX_LENGTH,
   TAVERN_MEMORY_SUMMARY_MAX_LENGTH,
+  TAVERN_MEMORY_SUMMARY_PRESETS,
   TavernMemoryState,
 } from '../../core/tavern/tavernMemory';
 import {
@@ -1200,7 +1201,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
         return;
       }
       const diff = target.length - cur;
-      const step = Math.max(2, Math.min(24, Math.ceil(diff * 0.25)));
+      const speed = Math.min(10, Math.max(1, store.getGenerationConfig().smoothStreamingSpeed ?? 4));
+      const step = Math.max(speed, Math.min(speed * 6, Math.ceil(diff * (0.08 + speed * 0.04))));
       const nextLen = Math.min(target.length, cur + step);
       smoothShownLenRef.current = nextLen;
       setStreamingReply(target.slice(0, nextLen));
@@ -1587,7 +1589,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
   }, []);
 
   useEffect(() => {
-    if (!showMessageFinder && !userScrolledUpRef.current) {
+    if (generationConfig.autoScrollToBottom !== false && !showMessageFinder && !userScrolledUpRef.current) {
       if (chatContainerRef.current) {
         chatContainerRef.current.scrollTo({
           top: chatContainerRef.current.scrollHeight,
@@ -1595,16 +1597,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
         });
       }
     }
-  }, [messages, isLoading, showMessageFinder]);
+  }, [messages, isLoading, showMessageFinder, generationConfig.autoScrollToBottom]);
 
-  // 流式生成每次新 token 时，仅在用户未手动上滑时执行轻量滚动
+  // 流式生成每次新 token 时，仅在用户未手动上滑且允许自动滚底时执行轻量滚动
   useEffect(() => {
-    if (streamingReply && !userScrolledUpRef.current) {
+    if (generationConfig.autoScrollToBottom !== false && streamingReply && !userScrolledUpRef.current) {
       if (chatContainerRef.current) {
         chatContainerRef.current.scrollTop = chatContainerRef.current.scrollHeight;
       }
     }
-  }, [streamingReply]);
+  }, [streamingReply, generationConfig.autoScrollToBottom]);
 
   // 当输入文本变动或切换草稿时，自适应调整打字框高度；超过视口四成后在框内滚动
   useEffect(() => {
@@ -3949,6 +3951,22 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
           const saved = saveTavernNotepad(activeCard.id, { ...notepadState, content, updatedAt: Date.now() });
           setNotepadState(saved);
         },
+        getAuthorNote: () => authorNoteState.note,
+        setAuthorNote: (noteText) => {
+          const nextAn = { ...authorNoteState, enabled: Boolean(noteText.trim()), note: noteText };
+          const savedAn = store.saveAuthorNote(activeCard.id, nextAn);
+          if (savedAn) {
+            setAuthorNoteState(savedAn);
+            setAuthorNoteDraft(savedAn);
+          }
+        },
+        createBranch: async (title) => {
+          const anchor = messagesRef.current[messagesRef.current.length - 1];
+          if (anchor) await forkBranchFromMessage(anchor, title);
+        },
+        triggerSummarize: async () => {
+          await runMemorySummary(messagesRef.current, memoryState);
+        },
         sendMessage: async (text) => {
           await handleSend(text, false);
         },
@@ -4397,6 +4415,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
       const baseCharacterSystemPrompt = TavernCardParser.buildEnchantedSystemPrompt(activeCard, turnMacroCtxWithOutlets, {
         scenarioFormat: presetFormats.scenarioFormat,
         personalityFormat: presetFormats.personalityFormat,
+        newExampleChatPrompt: presetFormats.newExampleChatPrompt,
         authorNoteBeforeScenario: authorNoteState.position === 'before_scenario' ? authorNoteContextForScenario : undefined,
         authorNoteAfterScenario: authorNoteState.position === 'after_scenario' ? authorNoteContextForScenario : undefined,
         stripExamples: stripExamplesNow,
@@ -4670,6 +4689,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
             char_card: TavernCardParser.buildEnchantedSystemPrompt(activeCard, turnMacroCtxWithOutlets, {
               scenarioFormat: presetFormats.scenarioFormat,
               personalityFormat: presetFormats.personalityFormat,
+              newExampleChatPrompt: presetFormats.newExampleChatPrompt,
               stripExamples: stripExamplesNow,
               pinExamples: pinExamplesNow,
               preferCharacterPrompt: preferCharPromptNow,
@@ -5579,6 +5599,47 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     await refreshArchives();
     setAssistantMessageMenu(null);
     showFeatureNotice('已保存消息检查点，可随时从这里开启分支');
+  };
+
+  // ST 1.19 `bookmarks.js` 从任意楼层一键分叉新分支（先自动归档保留原时间线，再切入新分支）
+  const forkBranchFromMessage = async (message: ChatMsg, customTitle?: string) => {
+    const currentMsgs = messagesRef.current;
+    const idx = currentMsgs.findIndex((candidate) => candidate.id === message.id);
+    if (idx < 0) return;
+    requestControllerRef.current?.abort();
+    saveTavernAutoBackup(activeCard.id, '分叉新分支前', currentMsgs);
+    await store.saveChatArchiveAsync(
+      activeCard.id,
+      currentMsgs,
+      'branch',
+      `原线自动归档 · ${currentMsgs.length} 楼`,
+      {
+        parentArchiveId: activeArchiveId || undefined,
+        sourceMessageId: message.id,
+        branchMemory: branchLibraryRef.current ? archiveBranchSnapshot(branchLibraryRef.current, currentMsgs) : undefined,
+      },
+    );
+    const sliced = currentMsgs.slice(0, idx + 1);
+    const forkedArchive = await store.saveChatArchiveAsync(
+      activeCard.id,
+      sliced,
+      'branch',
+      customTitle?.trim() || `分支 #${idx + 1} · ${message.content.replace(/\s+/g, ' ').slice(0, 26) || '剧情分叉'}`,
+      {
+        parentArchiveId: activeArchiveId || undefined,
+        sourceMessageId: message.id,
+        branchMemory: branchLibraryRef.current ? archiveBranchSnapshot(branchLibraryRef.current, sliced) : undefined,
+      },
+    );
+    if (branchLibraryRef.current) {
+      commitLibrary(forkBranchSession(branchLibraryRef.current, sliced));
+    }
+    setMessages(sliced);
+    void store.saveSessionAsync(activeCard.id, sliced);
+    if (forkedArchive) setActiveArchiveId(forkedArchive.id);
+    await refreshArchives();
+    setAssistantMessageMenu(null);
+    showFeatureNotice(`已从第 ${idx + 1} 楼分叉并切换至新分支（原进度已自动归档保存）`);
   };
 
   const renameArchive = async (archive: TavernChatArchive) => {
@@ -6794,6 +6855,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
             </button>
             <button
               type="button"
+              onClick={() => { setShowActionMenu(false); void exportCurrentAsStory('txt'); }}
+              className="rounded-2xl border border-orange-200 bg-orange-50/70 p-3 text-center text-slate-700 shadow-sm transition-colors hover:bg-orange-100"
+            >
+              <Download className="mx-auto h-5 w-5 text-orange-600" />
+              <span className="mt-1.5 block text-[9px] font-bold">导出纯文(.txt)</span>
+            </button>
+            <button
+              type="button"
               onClick={() => { setShowActionMenu(false); setShowFormatBar((v) => !v); }}
               className={`rounded-2xl border p-3 text-center shadow-sm transition-colors ${showFormatBar ? 'border-pink-400 bg-pink-100 text-pink-900' : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'}`}
             >
@@ -7320,6 +7389,39 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
                   </button>
                 </div>
                 {memoryDraft.updatedAt && <p className="mt-1.5 text-[8px] text-slate-400">最近更新：{new Date(memoryDraft.updatedAt).toLocaleString('zh-CN')}</p>}
+                <div className="mt-3 rounded-2xl border border-pink-100 bg-pink-50/30 p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[9.5px] font-black text-slate-700">自定义总结指令（ST 1.19 extensions/memory）</span>
+                    {memoryDraft.customSummaryPrompt && (
+                      <button
+                        type="button"
+                        onClick={() => setMemoryDraft({ ...memoryDraft, customSummaryPrompt: undefined })}
+                        className="text-[8.5px] font-bold text-rose-500 hover:underline"
+                      >
+                        恢复默认
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {TAVERN_MEMORY_SUMMARY_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => setMemoryDraft({ ...memoryDraft, customSummaryPrompt: preset.prompt })}
+                        className="rounded-full border border-pink-200 bg-white px-2 py-0.5 text-[8.5px] font-bold text-pink-700 hover:bg-pink-50"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={memoryDraft.customSummaryPrompt || ''}
+                    onChange={(event) => setMemoryDraft({ ...memoryDraft, customSummaryPrompt: event.target.value.slice(0, 1_500) || undefined })}
+                    placeholder="留空则使用内置 5 维度剧情总结模板；也可点击上方预设或手写总结偏好..."
+                    className="w-full resize-y rounded-xl border border-pink-100 bg-white p-2 text-[9.5px] leading-relaxed text-slate-700 outline-none focus:border-pink-300"
+                  />
+                </div>
               </div>
 
               {(memoryDraft.episodicChunks?.length || 0) > 0 && (
@@ -7632,6 +7734,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
             )}
             {assistantMessageMenu.message.role === 'assistant' && <button type="button" onClick={() => { void regenerateAssistantMessage(assistantMessageMenu.message); setAssistantMessageMenu(null); }} disabled={Boolean(regeneratingMessageId) || isLoading} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[11px] font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-600 disabled:cursor-wait disabled:opacity-50"><RefreshCw className={`h-3.5 w-3.5 ${regeneratingMessageId === assistantMessageMenu.message.id ? 'animate-spin' : ''}`} />重新生成回复</button>}
             {assistantMessageMenu.message.role === 'assistant' && <button type="button" onClick={() => saveMessageCheckpoint(assistantMessageMenu.message)} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[11px] font-bold text-slate-700 hover:bg-amber-50 hover:text-amber-600"><GitBranch className="h-3.5 w-3.5 text-amber-500" />保存消息检查点</button>}
+            <button
+              type="button"
+              onClick={() => { void forkBranchFromMessage(assistantMessageMenu.message); }}
+              className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[11px] font-bold text-indigo-700 hover:bg-indigo-50"
+            >
+              <GitBranch className="h-3.5 w-3.5 text-indigo-500" />
+              从此楼分叉新分支
+            </button>
             {assistantMessageMenu.message.role === 'assistant' && (() => {
               const snap = getItemizedPromptSnapshot(activeCard.id, assistantMessageMenu.message.id);
               if (!snap) return null;

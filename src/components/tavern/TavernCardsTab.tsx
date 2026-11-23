@@ -5,7 +5,7 @@ import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { TAVERN_CARDS_CHANGED_EVENT, TavernStore } from '../../core/tavern/tavernData';
-import { TavernCardParser, parsePixelTavernPluginJson, type PixelTavernPluginBundle } from '../../core/tavern/tavernCardParser';
+import { TavernCardParser, cloneTavernCharacterCard, parsePixelTavernPluginJson, type PixelTavernPluginBundle } from '../../core/tavern/tavernCardParser';
 import { TavernCharacterCard, TavernEmotionKey } from '../../core/tavern/tavernTypes';
 import { estimateTavernTokens } from '../../core/tavern/tavernContext';
 import {
@@ -49,7 +49,7 @@ import { deleteRpgDataForCard } from '../../core/tavern/tavernRpgSlots';
 import { exportTextFile } from '../../core/ui/exportFile';
 import { useAppStore } from '../../store/useAppStore';
 import { useOverlayBack } from './useOverlayBack';
-import { Download, Upload, Zap, Trash2, WandSparkles, Sparkles, Save, X, RefreshCw, Pencil, Plus, Image as ImageIcon, BookOpen, Volume2, Eye, Check, Search, Star, FileImage, Code2, ClipboardPaste } from 'lucide-react';
+import { Download, Upload, Zap, Trash2, WandSparkles, Sparkles, Save, X, RefreshCw, Pencil, Plus, Image as ImageIcon, BookOpen, Volume2, Eye, Check, Search, Star, FileImage, Code2, ClipboardPaste, Copy } from 'lucide-react';
 
 const MAX_AVATAR_UPLOAD_BYTES = 5 * 1024 * 1024;
 const MAX_AVATAR_DATA_URL_LENGTH = 280_000;
@@ -2721,6 +2721,26 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
                           className="p-1 text-slate-400 hover:text-pink-600 transition"
                         >
                           <Download className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            const cloned = cloneTavernCharacterCard(card);
+                            void store.addCardAsync(cloned).then((ok) => {
+                              if (!ok) {
+                                alert('克隆角色卡失败，请检查本地存储空间。');
+                                return;
+                              }
+                              setCards(store.getCards());
+                              showNotice(`已克隆角色卡「${cloned.name}」`);
+                            });
+                          }}
+                          type="button"
+                          aria-label={`克隆角色 ${card.name}`}
+                          title="克隆角色卡副本（独立会话，默认纯文字）"
+                          className="p-1 text-slate-400 hover:text-sky-600 transition"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
                         </button>
                         <button
                           onClick={(event) => openStudioEditor(event, card)}
