@@ -100,6 +100,9 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'inject', usage: '/inject id=标签 position=chat depth=0 内容', description: 'ST 1.19 动态注入临时提示词（支持 ephemeral=true）', insertText: '/inject id=note position=chat depth=0 ', category: 'prompt' },
   { name: 'flushinject', usage: '/flushinject [id]', description: '清除指定或全部 /inject 临时注入', insertText: '/flushinject ', category: 'prompt' },
   { name: 'listinjects', usage: '/listinjects', description: '查看当前会话生效的 /inject 注入列表', insertText: '/listinjects', category: 'prompt' },
+  { name: 'bias', usage: '/bias [开头引导文本]', description: '设置或清空全局回复开头引导 (user_prompt_bias)', insertText: '/bias ', category: 'prompt' },
+  { name: 'note', usage: '/note [便签文本]', description: '查看或写入当前角色的剧情便签本 (Notepad)', insertText: '/note ', category: 'prompt' },
+  { name: 'listvar', usage: '/listvar', description: '列出当前会话局部变量与跨角色全局变量', insertText: '/listvar', category: 'vars' },
   { name: 'roll', usage: '/roll 1d20+3', description: '桌面 RPG 掷骰判定', insertText: '/roll 1d20', category: 'script' },
   { name: 'gen', usage: '/gen 提示词', description: '静默调用模型生成结果到 {{pipe}}', insertText: '/gen ', category: 'script' },
   { name: 'setvar', usage: '/setvar 键=值', description: '设置当前角色卡局部变量', insertText: '/setvar ', category: 'vars' },
@@ -246,7 +249,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'pass', 'echo', 'if', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
-  'hide', 'unhide', 'cut', 'del', 'inject', 'flushinject', 'listinjects', 'help',
+  'hide', 'unhide', 'cut', 'del', 'inject', 'flushinject', 'listinjects', 'bias', 'note', 'listvar', 'help',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -271,6 +274,10 @@ export interface TavernSlashScriptHost {
   setInput?: (text: string) => void;
   speakText?: (text: string) => void;
   popup?: (text: string) => void;
+  getBias?: () => string;
+  setBias?: (bias: string) => void;
+  getNotepad?: () => string;
+  setNotepad?: (content: string) => void;
   rng?: () => number;
 }
 
@@ -953,6 +960,52 @@ const runPipelineSegments = async (
         const val = stripSurroundingQuotes(arg) || state.pipe;
         state.pipe = val;
         if (val && host.speakText) host.speakText(val);
+        break;
+      }
+
+      case 'bias': {
+        const nextBias = stripSurroundingQuotes(arg).trim();
+        if (host.setBias) {
+          host.setBias(nextBias);
+        }
+        state.pipe = nextBias;
+        if (isStandaloneSingle) {
+          host.notice(nextBias ? `已设置回复开头引导：${nextBias.slice(0, 60)}` : '已清空回复开头引导 (Bias)');
+        }
+        break;
+      }
+
+      case 'note': {
+        const nextNote = stripSurroundingQuotes(arg).trim();
+        if (!nextNote) {
+          const currentNote = host.getNotepad ? host.getNotepad() : '';
+          state.pipe = currentNote;
+          if (isStandaloneSingle) {
+            host.notice(currentNote ? `当前剧情便签：${currentNote.slice(0, 120)}` : '当前剧情便签本为空');
+          }
+        } else {
+          if (host.setNotepad) host.setNotepad(nextNote);
+          state.pipe = nextNote;
+          if (isStandaloneSingle) {
+            host.notice(`已更新剧情便签本（${nextNote.length} 字）`);
+          }
+        }
+        break;
+      }
+
+      case 'listvar': {
+        const localEntries = Object.entries(host.getVariables());
+        const globalEntries = Object.entries(loadGlobalTavernVariables());
+        const lines: string[] = [];
+        if (localEntries.length > 0) {
+          lines.push(`局部变量(${localEntries.length}): ${localEntries.map(([k, v]) => `${k}=${String(v).slice(0, 30)}`).join(', ')}`);
+        }
+        if (globalEntries.length > 0) {
+          lines.push(`全局变量(${globalEntries.length}): ${globalEntries.map(([k, v]) => `${k}=${String(v).slice(0, 30)}`).join(', ')}`);
+        }
+        const summary = lines.length > 0 ? lines.join(' | ') : '当前没有已保存的变量';
+        state.pipe = summary;
+        if (isStandaloneSingle) host.notice(summary);
         break;
       }
 

@@ -2385,3 +2385,146 @@ test('SillyTavern 1.19.1 七期 2：阅读排版配置归一化与全局跨角�
   assert.equal(globalStats.topCharacters[0].name, '白衣清寒');
   assert.equal(globalStats.topCharacters[0].messageCount, 3);
 });
+
+test('SillyTavern 1.19.1 八期 1：squash_system_messages、names_behavior 覆盖、Markdown 转义与安全 Custom CSS', async () => {
+  const jb = await load('../src/core/tavern/tavernJailbreak.ts');
+  const gen = await load('../src/core/tavern/tavernGeneration.ts');
+
+  // 1. 连续 system 压扁合并 + 导入导出往返
+  const squashed = jb.squashConsecutiveSystemMessages([
+    { role: 'system', content: 'A' },
+    { role: 'system', content: 'B' },
+    { role: 'user', content: 'hi' },
+    { role: 'system', content: 'C' },
+    { role: 'system', content: 'D' },
+  ]);
+  assert.equal(squashed.length, 3);
+  assert.equal(squashed[0].content, 'A\n\nB');
+  assert.equal(squashed[2].content, 'C\n\nD');
+
+  const imported = jb.importTavernJailbreakJson(
+    { enabled: true, presets: [], activePresetId: '' },
+    JSON.stringify({
+      name: 'Squash Preset',
+      squash_system_messages: true,
+      names_behavior: 2,
+      prompts: [{ identifier: 'main', name: 'Main', role: 'system', content: 'sys', enabled: true }],
+      prompt_order: [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }] }],
+    }),
+  );
+  const importedPreset = imported.config.presets.find((p) => p.id === imported.config.activePresetId);
+  assert.ok(importedPreset);
+  assert.equal(importedPreset.squashSystemMessages, true);
+  const exportedObj = JSON.parse(jb.exportPresetAsSillyTavernJson(importedPreset));
+  assert.equal(exportedObj.squash_system_messages, true);
+
+  // 即使破甲开关关闭，全局 squashSystemMessages & namesBehaviorOverride 仍生效
+  const compiled = jb.compileTavernJailbreakPayload({
+    systemPrompt: 'sys',
+    messages: [
+      { id: 's1', role: 'system', content: '规则1', timestamp: 1 },
+      { id: 's2', role: 'system', content: '规则2', timestamp: 2 },
+      { id: 'u1', role: 'user', content: '你好', timestamp: 3 },
+      { id: 'a1', role: 'assistant', content: '幸会', timestamp: 4 },
+    ],
+    config: { enabled: false, presets: [], activePresetId: '' },
+    macroContext: { char: '清寒', user: '少侠' },
+    squashSystemMessages: true,
+    namesBehaviorOverride: 2,
+  });
+  assert.equal(compiled.messages.length, 3, '连续 system 应压扁为 1 条');
+  assert.equal(compiled.messages[0].content, '规则1\n\n规则2');
+  assert.equal(compiled.messages[1].content, '少侠: 你好');
+  assert.equal(compiled.messages[2].content, '清寒: 幸会');
+
+  // 2. applyMarkdownEscapeStrings：跳过代码块，仅转义正文中的指定符号
+  const escaped = gen.applyMarkdownEscapeStrings('好耶~别走~ snake_case\n```js\nconst a_b = ~1;\n```', '~, _');
+  assert.ok(escaped.includes('好耶\\~别走\\~ snake\\_case'));
+  assert.ok(escaped.includes('const a_b = ~1;'), '代码块内符号不应被转义');
+
+  // 3. sanitizeTavernCustomCss：拦截危险指令，保留合法样式
+  const safeCss = gen.sanitizeTavernCustomCss(
+    '@import "https://evil.test/x.css"; </style><script>alert(1)</script> .tavern-chat-root { line-height: 1.8; background: url(https://evil.test/a.png); }',
+  );
+  assert.equal(safeCss.includes('@import'), false);
+  assert.equal(safeCss.includes('</style>'), false);
+  assert.equal(safeCss.includes('url('), false);
+  assert.ok(safeCss.includes('line-height: 1.8'));
+
+  // 4. normalizeTavernGenerationConfig 八期字段归一化
+  const cfg = gen.normalizeTavernGenerationConfig({
+    squashSystemMessages: true,
+    namesBehaviorOverride: 2,
+    markdownEscapeStrings: '~, _',
+    customCss: '.tavern-chat-root { font-size: 15px; }',
+    playMessageSound: true,
+    sendOnEnter: 'disabled',
+    showTimestamps: true,
+    confirmMessageDelete: false,
+  });
+  assert.equal(cfg.squashSystemMessages, true);
+  assert.equal(cfg.namesBehaviorOverride, 2);
+  assert.equal(cfg.markdownEscapeStrings, '~, _');
+  assert.equal(cfg.playMessageSound, true);
+  assert.equal(cfg.sendOnEnter, 'disabled');
+  assert.equal(cfg.showTimestamps, true);
+  assert.equal(cfg.confirmMessageDelete, false);
+});
+
+test('SillyTavern 1.19.1 八期 2：STscript /bias /note /listvar 与 OpenRouter quantizations/allow_fallbacks', async () => {
+  const slash = await load('../src/core/tavern/tavernSlashCommands.ts');
+  const llm = await load('../src/core/ai/llmClient.ts');
+
+  const lsMap = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (lsMap.has(k) ? lsMap.get(k) : null),
+    setItem: (k, v) => { lsMap.set(k, String(v)); },
+    removeItem: (k) => { lsMap.delete(k); },
+    clear: () => { lsMap.clear(); },
+  };
+
+  let biasValue = '';
+  let noteValue = '';
+  const notices = [];
+  const vars = { hp: '95', mood: 'calm' };
+  const host = {
+    sessionKey: 's_r8',
+    charName: '清寒',
+    userName: '少侠',
+    getVariables: () => ({ ...vars }),
+    updateVariables: (p) => Object.assign(vars, p),
+    notice: (m) => notices.push(m),
+    sendMessage: () => {},
+    insertSystemNote: () => {},
+    impersonate: () => {},
+    continueLast: () => {},
+    setHideRecent: () => {},
+    getBias: () => biasValue,
+    setBias: (v) => { biasValue = v; },
+    getNotepad: () => noteValue,
+    setNotepad: (v) => { noteValue = v; },
+  };
+
+  await slash.executeTavernSlashScript('/bias *清寒轻笑一声，*', host);
+  assert.equal(biasValue, '*清寒轻笑一声，*');
+  await slash.executeTavernSlashScript('/bias', host);
+  assert.equal(biasValue, '');
+
+  await slash.executeTavernSlashScript('/note 线索：红色怀表', host);
+  assert.equal(noteValue, '线索：红色怀表');
+  const noteRead = await slash.executeTavernSlashScript('/note', host);
+  assert.equal(noteRead.pipe, '线索：红色怀表');
+
+  const varList = await slash.executeTavernSlashScript('/listvar', host);
+  assert.ok(varList.pipe.includes('hp=95') && varList.pipe.includes('mood=calm'));
+
+  // OpenRouter quantizations & allow_fallbacks 规范化校验
+  const norm = llm.normalizeLlmGenerationOptions({
+    openRouterProviders: ['Anthropic', 'DeepInfra'],
+    openRouterQuantizations: ['FP8', 'bf16', 'bad value!'],
+    openRouterAllowFallbacks: false,
+  });
+  assert.deepEqual(norm.openRouterProviders, ['Anthropic', 'DeepInfra']);
+  assert.deepEqual(norm.openRouterQuantizations, ['fp8', 'bf16']);
+  assert.equal(norm.openRouterAllowFallbacks, false);
+});

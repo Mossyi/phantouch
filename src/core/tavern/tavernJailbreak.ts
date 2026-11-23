@@ -119,6 +119,8 @@ export interface TavernJailbreakPreset {
   personalityFormat?: string;
   /** ST 1.19 角色名行为：-1=不带名, 0=默认, 1=API name字段, 2=正文前缀 "Name: " */
   namesBehavior?: -1 | 0 | 1 | 2;
+  /** ST 1.19 `squash_system_messages`：合并连续 system 提示词消息为单条 */
+  squashSystemMessages?: boolean;
   /** ST 1.19 续写/代我回复/新对话/群聊引导提示词 */
   continueNudgePrompt?: string;
   impersonationPrompt?: string;
@@ -651,6 +653,7 @@ export const normalizeTavernJailbreakPreset = (
     ...(scenarioFormat ? { scenarioFormat } : {}),
     ...(personalityFormat ? { personalityFormat } : {}),
     ...(namesBehavior !== undefined ? { namesBehavior } : {}),
+    ...(raw.squash_system_messages === true || raw.squashSystemMessages === true ? { squashSystemMessages: true } : {}),
     ...(continueNudgePrompt ? { continueNudgePrompt } : {}),
     ...(impersonationPrompt ? { impersonationPrompt } : {}),
     ...(newChatPrompt ? { newChatPrompt } : {}),
@@ -1195,6 +1198,25 @@ const sanitizeApiSpeakerName = (raw: string): string => {
 };
 
 /**
+ * ST 1.19 `squash_system_messages`：将连续的 `role === 'system'` 消息合并为单条（用 `\n\n` 连接），
+ * 减少冗余 system 边界，显著提升 Claude / Gemini / OpenAI 提示词缓存稳定性。
+ */
+export const squashConsecutiveSystemMessages = <T extends TavernJailbreakMessage>(messages: T[]): T[] => {
+  if (!Array.isArray(messages) || messages.length <= 1) return messages;
+  const out: T[] = [];
+  for (const msg of messages) {
+    const prev = out[out.length - 1];
+    if (msg.role === 'system' && prev && prev.role === 'system') {
+      const mergedContent = [prev.content.trim(), msg.content.trim()].filter(Boolean).join('\n\n');
+      out[out.length - 1] = { ...prev, content: mergedContent };
+    } else {
+      out.push(msg);
+    }
+  }
+  return out;
+};
+
+/**
  * ST 1.19 `names_behavior`（-1=不带名, 0=默认, 1=API name字段, 2=正文前缀 "Name: "）
  * 仅作用于真实对话消息（跳过 jb_ 合成系统/预填条目）。
  */
@@ -1233,6 +1255,8 @@ export const getActivePresetNudgePrompts = (
   scenarioFormat?: string;
   personalityFormat?: string;
   namesBehavior?: -1 | 0 | 1 | 2;
+  /** ST 1.19 `squash_system_messages`：合并连续 system 提示词消息为单条 */
+  squashSystemMessages?: boolean;
   continueNudgePrompt?: string;
   impersonationPrompt?: string;
   newChatPrompt?: string;
@@ -1248,6 +1272,7 @@ export const getActivePresetNudgePrompts = (
     scenarioFormat: preset.scenarioFormat,
     personalityFormat: preset.personalityFormat,
     namesBehavior: preset.namesBehavior,
+    squashSystemMessages: preset.squashSystemMessages,
     continueNudgePrompt: preset.continueNudgePrompt,
     impersonationPrompt: preset.impersonationPrompt,
     newChatPrompt: preset.newChatPrompt,
@@ -1272,6 +1297,10 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
     systemPrompt?: string;
     postHistoryInstructions?: string;
   };
+  /** ST 1.19 全局 `squash_system_messages` 覆盖开关 */
+  squashSystemMessages?: boolean;
+  /** ST 1.19 全局 `names_behavior` 覆盖模式 */
+  namesBehaviorOverride?: -1 | 0 | 1 | 2;
 }): CompiledTavernJailbreakPayload<T> => {
   const baseSystem = String(input.systemPrompt || '').trim();
   let baseMessages: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })> = injectDepthEntriesIntoMessages(
@@ -1282,10 +1311,21 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
   const tailReminder = typeof input.tailReminder === 'string' ? input.tailReminder.trim() : '';
   const config = normalizeTavernJailbreakConfig(input.config);
   const { preset, matchedByModel } = resolveActiveTavernJailbreakPreset(config, input.currentModelId);
+  const effectiveNamesBehavior = input.namesBehaviorOverride !== undefined ? input.namesBehaviorOverride : preset?.namesBehavior;
+  const shouldSquashSystem = Boolean(input.squashSystemMessages || preset?.squashSystemMessages);
 
   if (!config.enabled || !preset) {
+    if (effectiveNamesBehavior === 1 || effectiveNamesBehavior === 2) {
+      baseMessages = applyNamesBehaviorToMessages(baseMessages, effectiveNamesBehavior, {
+        char: input.macroContext?.char,
+        user: input.macroContext?.user,
+      });
+    }
     if (tailReminder) {
       appendTailReminderToList(baseMessages, tailReminder, Date.now(), true);
+    }
+    if (shouldSquashSystem) {
+      baseMessages = squashConsecutiveSystemMessages(baseMessages);
     }
     return {
       systemPrompt: baseSystem,
@@ -1302,8 +1342,8 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
     };
   }
 
-  if (preset.namesBehavior === 1 || preset.namesBehavior === 2) {
-    baseMessages = applyNamesBehaviorToMessages(baseMessages, preset.namesBehavior, {
+  if (effectiveNamesBehavior === 1 || effectiveNamesBehavior === 2) {
+    baseMessages = applyNamesBehaviorToMessages(baseMessages, effectiveNamesBehavior, {
       char: input.macroContext?.char,
       user: input.macroContext?.user,
     });
@@ -1531,7 +1571,7 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
 
     return {
       systemPrompt: processed.systemPrompt,
-      messages: processed.messages,
+      messages: shouldSquashSystem ? squashConsecutiveSystemMessages(processed.messages) : processed.messages,
       appliedEntryCount,
       activePresetName: preset.name,
       matchedByModel,
@@ -1626,7 +1666,7 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
 
   return {
     systemPrompt: processed.systemPrompt,
-    messages: processed.messages,
+    messages: shouldSquashSystem ? squashConsecutiveSystemMessages(processed.messages) : processed.messages,
     appliedEntryCount,
     activePresetName: preset.name,
     matchedByModel,
@@ -2003,6 +2043,7 @@ const parseSillyTavernPreset = (
     ...(scenarioFormat ? { scenarioFormat } : {}),
     ...(personalityFormat ? { personalityFormat } : {}),
     ...(namesBehavior !== undefined ? { namesBehavior } : {}),
+    ...(obj.squash_system_messages === true || obj.squashSystemMessages === true ? { squashSystemMessages: true } : {}),
     ...(continueNudgePrompt ? { continueNudgePrompt } : {}),
     ...(impersonationPrompt ? { impersonationPrompt } : {}),
     ...(newChatPrompt ? { newChatPrompt } : {}),
@@ -2303,6 +2344,7 @@ export const exportPresetAsSillyTavernJson = (preset: TavernJailbreakPreset): st
     ...(preset.scenarioFormat ? { scenario_format: preset.scenarioFormat } : {}),
     ...(preset.personalityFormat ? { personality_format: preset.personalityFormat } : {}),
     ...(preset.namesBehavior !== undefined ? { names_behavior: preset.namesBehavior } : {}),
+    ...(preset.squashSystemMessages === true ? { squash_system_messages: true } : {}),
     ...(preset.continueNudgePrompt ? { continue_nudge_prompt: preset.continueNudgePrompt } : {}),
     ...(preset.impersonationPrompt ? { impersonation_prompt: preset.impersonationPrompt } : {}),
     ...(preset.newChatPrompt ? { new_chat_prompt: preset.newChatPrompt } : {}),

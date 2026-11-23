@@ -258,6 +258,8 @@ import {
   getContinuePostfixString,
   isTavernPromptSectionEnabled,
   mergeCustomStoppingStrings,
+  playTavernReplyChime,
+  sanitizeTavernCustomCss,
   stitchUserPromptBias,
 } from '../../core/tavern/tavernGeneration';
 import {
@@ -906,9 +908,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     }
     const target = messages.find((m) => m.id === messageId);
     if (!target) return;
-    if (!confirm(target.role === 'user' ? '确定删除这条用户消息吗？' : '确定删除这条 AI 回复吗？')) {
+    if (
+      store.getGenerationConfig().confirmMessageDelete !== false
+      && !confirm(target.role === 'user' ? '确定删除这条用户消息吗？' : '确定删除这条 AI 回复吗？')
+    ) {
       return;
     }
+    saveTavernAutoBackup(activeCard.id, '删除单条消息前', messages);
     if (editingMessage?.id === messageId) {
       setEditingMessage(null);
     }
@@ -3932,6 +3938,17 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
         setInput: (text) => setInput(text),
         speakText: (text) => handleSpeak(text, activeCard.id),
         popup: (text) => showFeatureNotice(text),
+        getBias: () => store.getGenerationConfig().userPromptBias || '',
+        setBias: (bias) => {
+          const cur = store.getGenerationConfig();
+          store.saveGenerationConfig({ ...cur, userPromptBias: bias || undefined });
+          setGenerationConfigVersion((v) => v + 1);
+        },
+        getNotepad: () => notepadState.content,
+        setNotepad: (content) => {
+          const saved = saveTavernNotepad(activeCard.id, { ...notepadState, content, updatedAt: Date.now() });
+          setNotepadState(saved);
+        },
         sendMessage: async (text) => {
           await handleSend(text, false);
         },
@@ -4540,6 +4557,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
           tailReminder: immersiveTailReminder,
           depthEntries: combinedDepthEntries,
           initialVariables: currentVariables,
+          squashSystemMessages: currentGenerationConfig.squashSystemMessages,
+          namesBehaviorOverride: currentGenerationConfig.namesBehaviorOverride,
           markerSlots: promptOverride ? undefined : {
             char_card: dzmmBasePrompt,
             worldbook: worldbookSlotText,
@@ -4639,6 +4658,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
           tailReminder: immersiveTailReminder,
           depthEntries: combinedDepthEntries,
           initialVariables: currentVariables,
+          squashSystemMessages: currentGenerationConfig.squashSystemMessages,
+          namesBehaviorOverride: currentGenerationConfig.namesBehaviorOverride,
           cardOverrides: preferCharPromptNow
             ? {
                 systemPrompt: activeCard.systemPromptAddon,
@@ -4719,6 +4740,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
               excludeBodyParams: tavernModelConfig.excludeBodyParams,
               openRouterMiddleOut: tavernModelConfig.openRouterMiddleOut,
               openRouterProviders: tavernModelConfig.openRouterProviders,
+              openRouterQuantizations: tavernModelConfig.openRouterQuantizations,
+              openRouterAllowFallbacks: tavernModelConfig.openRouterAllowFallbacks,
               topK: tavernModelConfig.topK,
               minP: tavernModelConfig.minP,
               repetitionPenalty: tavernModelConfig.repetitionPenalty,
@@ -4972,6 +4995,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
       BountyQuestEngine.getInstance().incrementProgress('tavern_chat');
       maybeAutoUpdateMemory(completedMessages);
       void runAutoQuickReplies('ai');
+      if (currentGenerationConfig.playMessageSound && !voiceTurnRef.current) {
+        playTavernReplyChime();
+      }
 
       // ST 1.19 `auto_swipe`：命中拒答黑名单或低于最短字数阈值时，排入受限自动重摇队列（最多 2 次）
       if (
@@ -5890,7 +5916,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
   ]));
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col w-full max-w-md mx-auto relative bg-transparent overflow-hidden" style={immersiveColors}>
+    <div className="tavern-chat-root flex-1 min-h-0 flex flex-col w-full max-w-md mx-auto relative bg-transparent overflow-hidden" style={immersiveColors}>
+      {generationConfig.customCss && (
+        <style data-tavern-custom-css="">{sanitizeTavernCustomCss(generationConfig.customCss)}</style>
+      )}
       {storyHubTab && <TavernStoryHub
         key={`${activeCard.id}_${branchLibraryRef.current?.activeSessionId || ''}`}
         initialTab={storyHubTab} card={activeCard} group={immersiveGroup} state={storyPlay} messages={messages}
@@ -6294,6 +6323,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
                 showMessageIds={generationConfig.showMessageIds === true}
                 hideChatAvatars={generationConfig.hideChatAvatars === true}
                 floorIndex={globalIdx}
+                markdownEscapeStrings={generationConfig.markdownEscapeStrings}
+                showTimestamps={generationConfig.showTimestamps === true}
                 onOpenSwipeGrid={(m) => setSwipeGridMessageId(m.id)}
               />
             );
@@ -6617,7 +6648,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
                     return;
                   }
                 }
-                if (event.key === 'Enter' && !event.shiftKey) {
+                const enterMode = generationConfig.sendOnEnter || 'auto';
+                const shouldSendOnEnter = enterMode === 'disabled'
+                  ? false
+                  : enterMode === 'enabled'
+                    ? event.key === 'Enter'
+                    : (event.key === 'Enter' && !event.shiftKey);
+                if (shouldSendOnEnter) {
                   event.preventDefault();
                   if (input.trim() || attachedImages.length > 0) {
                     void handleSend();

@@ -28,6 +28,7 @@ import { LLMClient } from '../../core/ai/llmClient';
 import {
   applyTavernGenerationPreset,
   DEFAULT_AUTO_SWIPE_BLACKLIST,
+  playTavernReplyChime,
   TAVERN_GENERATION_PRESETS,
   TAVERN_PROMPT_SECTION_IDS,
   TAVERN_PROMPT_SECTION_LABELS,
@@ -36,6 +37,7 @@ import {
   TavernGenerationConfig,
   TavernGenerationPresetId,
   TavernPromptSectionId,
+  TavernSendOnEnterMode,
 } from '../../core/tavern/tavernGeneration';
 import {
   DEFAULT_SILICONFLOW_IMAGE_MODEL,
@@ -573,7 +575,7 @@ export const TavernApiTab: React.FC = () => {
     { label: '原生联网搜索 (Web Search)', keywords: 'web search 联网 搜索 gemini google claude openrouter', section: 'model' },
     { label: '酒馆原生 Tool Calling', keywords: 'tool calling 函数 工具 掷骰 变量', section: 'model' },
     { label: '逐词 Logprobs 概率', keywords: 'logprobs 概率 采样 热力图', section: 'model' },
-    { label: 'OpenRouter Middle-Out / 供应商路由', keywords: 'openrouter middle-out transforms provider 路由 压缩', section: 'model' },
+    { label: 'OpenRouter Middle-Out / 供应商路由 / 量化精度', keywords: 'openrouter middle-out transforms provider quantizations fp8 bf16 allow_fallbacks 路由 压缩 量化', section: 'model' },
     { label: '思考强度 / Gemini 3 / Claude 自适应思考', keywords: 'reasoning effort thinking adaptive gemini 3 budget 思考', section: 'model' },
     { label: '请求体排除参数黑名单 (o1/o3)', keywords: 'exclude body params 黑名单 o1 o3 temperature top_p 自定义请求头', section: 'model', expandAdvanced: true },
     { label: 'DRY / XTC / Dynamic Temp / CFG 采样器', keywords: 'dry xtc dynamic temp cfg min_p top_k 采样器 seed logit_bias', section: 'model', expandAdvanced: true },
@@ -583,6 +585,7 @@ export const TavernApiTab: React.FC = () => {
     { label: '折叠多余空行 & 拒答/过短自动重摇 (auto_swipe)', keywords: 'collapse newlines 空行 auto swipe 自动重摇 拒答 黑名单 min chars', section: 'generation' },
     { label: '小说文档阅读模式 / 楼层编号 / 隐藏头像 / Markdown 修复', keywords: 'document mode 小说 文档 排版 bubbles 气泡 floor id 楼层 编号 avatar 隐藏头像 markdown fix 修复', section: 'generation' },
     { label: '回复开头引导 (Bias) / 全局停止词 / 对话范例策略', keywords: 'bias 开头引导 prefill custom stopping strings 停止词 pin strip examples 范例 prefer character prompt', section: 'generation' },
+    { label: '连续 System 压扁 / 角色名前缀 / Markdown 转义 / 自定义 CSS', keywords: 'squash system names behavior markdown escape custom css 样式 提示音 sound send enter 回车 时间戳 timestamps', section: 'generation' },
     { label: '思考块回传上下文 & 断句修剪', keywords: 'reasoning add prompts trim sentences 截断 思维链 标签', section: 'generation' },
     { label: 'AI 伴聊生图 / ComfyUI / A1111', keywords: 'image sd comfyui a1111 生图 硅基流动 火山', section: 'image' },
     { label: '全量备份 / 导入导出迁移', keywords: 'backup export import 备份 恢复 迁移 存储', section: 'backup' },
@@ -1058,6 +1061,35 @@ export const TavernApiTab: React.FC = () => {
                               placeholder="例如：Anthropic, Google"
                               className="mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10.5px] text-slate-800"
                             />
+                          </label>
+                          <label className="block text-[10px] font-bold text-indigo-900">
+                            OpenRouter 量化精度筛选 (quantizations)
+                            <input
+                              type="text"
+                              value={(config.openRouterQuantizations || []).join(', ')}
+                              onChange={(event) => {
+                                const list = event.target.value
+                                  .split(/[,，\s]+/)
+                                  .map((s) => s.trim().toLowerCase())
+                                  .filter((s) => /^[a-z0-9_-]{2,16}$/.test(s))
+                                  .slice(0, 8);
+                                setConfig({ ...config, openRouterQuantizations: list.length > 0 ? list : undefined });
+                              }}
+                              placeholder="例如：fp8, bf16, fp16"
+                              className="mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10.5px] font-mono text-slate-800"
+                            />
+                          </label>
+                          <label className="flex items-center gap-1.5 text-[10px] font-bold text-indigo-900 cursor-pointer pt-3">
+                            <input
+                              type="checkbox"
+                              checked={config.openRouterAllowFallbacks !== false}
+                              onChange={(event) => setConfig({
+                                ...config,
+                                openRouterAllowFallbacks: event.target.checked ? undefined : false,
+                              })}
+                              className="h-3.5 w-3.5 rounded accent-indigo-600"
+                            />
+                            首选供应商不可用时允许自动回退 (allow_fallbacks)
                           </label>
                         </div>
                       )}
@@ -2011,6 +2043,158 @@ export const TavernApiTab: React.FC = () => {
                       className="mt-1 w-full rounded-lg border border-amber-200 bg-white p-1.5 font-mono text-[10px] text-slate-700 outline-none focus:border-amber-400"
                     />
                   </label>
+                </div>
+
+                {/* ST 1.19 八期：Prompt 压缩、发言人前缀、交互习惯、Markdown 转义与安全自定义 CSS */}
+                <div className="rounded-xl border border-emerald-100/90 bg-emerald-50/30 p-2.5 space-y-2">
+                  <div className="text-[10.5px] font-black text-emerald-800">Prompt 压缩、交互偏好与自定义 CSS（ST 1.19）</div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="text-[10px] font-semibold text-slate-600">
+                      角色名前缀模式 (names_behavior)
+                      <select
+                        value={generationConfig.namesBehaviorOverride === undefined ? '' : String(generationConfig.namesBehaviorOverride)}
+                        onChange={(event) => {
+                          const v = event.target.value;
+                          setGenerationConfig((prev) => ({
+                            ...prev,
+                            namesBehaviorOverride: v === '' ? undefined : (Number(v) as -1 | 0 | 1 | 2),
+                          }));
+                        }}
+                        className="mt-1 w-full rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[10px] text-slate-800 outline-none focus:border-emerald-400"
+                      >
+                        <option value="">跟随当前预设（默认）</option>
+                        <option value="-1">不附加名称 (-1 None)</option>
+                        <option value="0">默认 (0 Default)</option>
+                        <option value="1">API name 字段 (1 Completion)</option>
+                        <option value="2">正文前缀“角色名: ” (2 Content)</option>
+                      </select>
+                    </label>
+                    <label className="text-[10px] font-semibold text-slate-600">
+                      回车发送策略 (send_on_enter)
+                      <select
+                        value={generationConfig.sendOnEnter || 'auto'}
+                        onChange={(event) => setGenerationConfig((prev) => ({
+                          ...prev,
+                          sendOnEnter: event.target.value as TavernSendOnEnterMode,
+                        }))}
+                        className="mt-1 w-full rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[10px] text-slate-800 outline-none focus:border-emerald-400"
+                      >
+                        <option value="auto">智能默认（桌面回车发送，Shift+Enter 换行）</option>
+                        <option value="enabled">总是回车发送</option>
+                        <option value="disabled">回车仅换行（防长文误发送）</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                    <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={generationConfig.squashSystemMessages === true}
+                        onChange={(event) => setGenerationConfig((prev) => ({
+                          ...prev,
+                          squashSystemMessages: event.target.checked || undefined,
+                        }))}
+                        className="h-3.5 w-3.5 rounded accent-emerald-600"
+                      />
+                      连续 System 提示词压扁合并 (squash_system_messages)
+                    </label>
+                    <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={generationConfig.showTimestamps === true}
+                        onChange={(event) => setGenerationConfig((prev) => ({
+                          ...prev,
+                          showTimestamps: event.target.checked || undefined,
+                        }))}
+                        className="h-3.5 w-3.5 rounded accent-emerald-600"
+                      />
+                      显示消息时间戳 (HH:mm)
+                    </label>
+                    <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={generationConfig.confirmMessageDelete !== false}
+                        onChange={(event) => setGenerationConfig((prev) => ({
+                          ...prev,
+                          confirmMessageDelete: event.target.checked ? undefined : false,
+                        }))}
+                        className="h-3.5 w-3.5 rounded accent-emerald-600"
+                      />
+                      删除单条消息前二次确认
+                    </label>
+                    <span className="inline-flex items-center gap-1.5">
+                      <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={generationConfig.playMessageSound === true}
+                          onChange={(event) => setGenerationConfig((prev) => ({
+                            ...prev,
+                            playMessageSound: event.target.checked || undefined,
+                          }))}
+                          className="h-3.5 w-3.5 rounded accent-emerald-600"
+                        />
+                        回复完成轻提示音
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => { playTavernReplyChime(); }}
+                        className="rounded-md border border-emerald-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-emerald-700 hover:bg-emerald-50"
+                      >
+                        试听
+                      </button>
+                    </span>
+                  </div>
+                  <label className="block text-[10px] font-semibold text-slate-600">
+                    <span>Markdown 转义保护符号（markdown_escape_strings，逗号分隔，如 ~, _，防误触发删除线/斜体）</span>
+                    <input
+                      type="text"
+                      maxLength={200}
+                      value={generationConfig.markdownEscapeStrings || ''}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        markdownEscapeStrings: event.target.value || undefined,
+                      }))}
+                      placeholder="例如：~, _"
+                      className="mt-1 w-full rounded-lg border border-emerald-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-800 outline-none focus:border-emerald-400"
+                    />
+                  </label>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-semibold text-slate-600">酒馆自定义 CSS（custom_css，安全净化，仅作用于酒馆界面）</span>
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setGenerationConfig((prev) => ({
+                            ...prev,
+                            customCss: '.tavern-chat-root .liquid-bubble-ai {\n  line-height: 1.85;\n  letter-spacing: 0.02em;\n}',
+                          }))}
+                          className="rounded-md border border-emerald-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-emerald-700 hover:bg-emerald-50"
+                        >
+                          填入阅读示例
+                        </button>
+                        {generationConfig.customCss && (
+                          <button
+                            type="button"
+                            onClick={() => setGenerationConfig((prev) => ({ ...prev, customCss: undefined }))}
+                            className="rounded-md border border-rose-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-rose-600 hover:bg-rose-50"
+                          >
+                            清空
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <textarea
+                      rows={3}
+                      maxLength={8000}
+                      value={generationConfig.customCss || ''}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        customCss: event.target.value || undefined,
+                      }))}
+                      placeholder=".tavern-chat-root .liquid-bubble-ai { line-height: 1.85; }"
+                      className="w-full rounded-lg border border-emerald-200 bg-white p-1.5 font-mono text-[10px] text-slate-700 outline-none focus:border-emerald-400"
+                    />
+                  </div>
                 </div>
               </div>
             </div>

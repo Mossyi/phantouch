@@ -417,6 +417,16 @@ export const normalizeTavernModelConfig = (value: unknown): TavernModelConfig =>
           )].slice(0, 10),
         }
       : {}),
+    ...(Array.isArray(raw.openRouterQuantizations)
+      ? {
+          openRouterQuantizations: [...new Set(
+            raw.openRouterQuantizations
+              .filter((s): s is string => typeof s === 'string' && /^[a-z0-9_-]{2,16}$/i.test(s.trim()))
+              .map((s) => s.trim().toLowerCase()),
+          )].slice(0, 8),
+        }
+      : {}),
+    ...(raw.openRouterAllowFallbacks === false ? { openRouterAllowFallbacks: false } : {}),
     ...(Array.isArray(raw.excludeBodyParams)
       ? {
           excludeBodyParams: [...new Set(

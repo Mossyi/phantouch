@@ -5,6 +5,7 @@ export type TavernContinuePostfix = 'none' | 'space' | 'newline' | 'double_newli
 export type TavernSendIfEmptyMode = 'off' | 'nudge' | 'silent';
 export type TavernExampleDialogueMode = 'normal' | 'pin' | 'strip';
 export type TavernChatDisplayMode = 'bubbles' | 'document';
+export type TavernSendOnEnterMode = 'auto' | 'enabled' | 'disabled';
 
 export interface TavernGenerationConfig {
   presetId: TavernGenerationPresetId;
@@ -75,6 +76,22 @@ export interface TavernGenerationConfig {
   showMessageIds?: boolean;
   /** ST 1.19 `hideChatAvatars_enabled`：隐藏聊天消息头像，沉浸纯文阅读 */
   hideChatAvatars?: boolean;
+  /** ST 1.19 `squash_system_messages`：将连续的 system 提示词消息压扁合并为单条，提升缓存命中与兼容性 */
+  squashSystemMessages?: boolean;
+  /** ST 1.19 `names_behavior` 全局覆盖（-1 不带名 / 0 默认 / 1 API name 字段 / 2 正文 "角色名: " 前缀） */
+  namesBehaviorOverride?: -1 | 0 | 1 | 2;
+  /** ST 1.19 `markdown_escape_strings`：渲染前自动转义的符号列表（逗号或换行分隔，如 ~, _），避免误触发删除线/斜体 */
+  markdownEscapeStrings?: string;
+  /** ST 1.19 `custom_css`：酒馆聊天界面专属自定义 CSS（安全净化，禁止外部资源与脚本） */
+  customCss?: string;
+  /** ST 1.19 `play_message_sound`：AI 回复生成完成时播放柔和轻提示音 */
+  playMessageSound?: boolean;
+  /** ST 1.19 `send_on_enter`：回车发送策略（auto 默认 / enabled 总是发送 / disabled 回车仅换行） */
+  sendOnEnter?: TavernSendOnEnterMode;
+  /** ST 1.19 `timestamps_enabled`：每条消息显示发送时间戳（HH:mm） */
+  showTimestamps?: boolean;
+  /** ST 1.19 `confirm_message_delete`：删除单条消息前是否弹出确认框（默认 true；设为 false 跳过二次确认） */
+  confirmMessageDelete?: boolean;
 }
 
 export const DEFAULT_AUTO_SWIPE_BLACKLIST: string[] = [
@@ -228,7 +245,102 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
       : {}),
     ...(raw.showMessageIds === true ? { showMessageIds: true } : {}),
     ...(raw.hideChatAvatars === true ? { hideChatAvatars: true } : {}),
+    ...(raw.squashSystemMessages === true ? { squashSystemMessages: true } : {}),
+    ...(raw.namesBehaviorOverride === -1 || raw.namesBehaviorOverride === 0 || raw.namesBehaviorOverride === 1 || raw.namesBehaviorOverride === 2
+      ? { namesBehaviorOverride: raw.namesBehaviorOverride }
+      : {}),
+    ...(typeof raw.markdownEscapeStrings === 'string' && raw.markdownEscapeStrings.trim()
+      ? { markdownEscapeStrings: raw.markdownEscapeStrings.slice(0, 200) }
+      : {}),
+    ...(typeof raw.customCss === 'string' && raw.customCss.trim()
+      ? { customCss: raw.customCss.slice(0, 8_000) }
+      : {}),
+    ...(raw.playMessageSound === true ? { playMessageSound: true } : {}),
+    ...(raw.sendOnEnter === 'auto' || raw.sendOnEnter === 'enabled' || raw.sendOnEnter === 'disabled'
+      ? { sendOnEnter: raw.sendOnEnter }
+      : {}),
+    ...(raw.showTimestamps === true ? { showTimestamps: true } : {}),
+    ...(raw.confirmMessageDelete === false ? { confirmMessageDelete: false } : {}),
   };
+};
+
+/**
+ * ST 1.19 `markdown_escape_strings`：在 Markdown 渲染前将用户指定的符号（如 `~`、`_`、`#`）转义，
+ * 跳过 ``` 代码块内部，避免 `~撒娇~` 或 `snake_case` 被误渲染为删除线/斜体。
+ */
+export const applyMarkdownEscapeStrings = (text: string, escapeStrings?: string): string => {
+  if (typeof text !== 'string' || !text || typeof escapeStrings !== 'string' || !escapeStrings.trim()) return text || '';
+  const tokens = [...new Set(
+    escapeStrings
+      .split(/[\n,，]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0 && s.length <= 16),
+  )].slice(0, 24);
+  if (tokens.length === 0) return text;
+
+  const escapedRegex = new RegExp(
+    tokens
+      .sort((a, b) => b.length - a.length)
+      .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('|'),
+    'g',
+  );
+
+  // 按代码块围栏拆分，仅对非代码段执行转义
+  const parts = text.split(/(```[\s\S]*?```)/g);
+  return parts
+    .map((part, idx) => (idx % 2 === 1 ? part : part.replace(escapedRegex, (m) => `\\${m}`)))
+    .join('');
+};
+
+/**
+ * ST 1.19 `custom_css` 安全净化器：
+ * 允许自定义颜色、字体、气泡圆角、边框与排版，严格屏蔽 `@import`、`url(...)`、`expression(...)`、`javascript:` 与 `</style>` 逃逸。
+ */
+export const sanitizeTavernCustomCss = (css?: string): string => {
+  if (typeof css !== 'string' || !css.trim()) return '';
+  return css
+    .slice(0, 8_000)
+    .replace(/<\/?style\b[^>]*>/gi, '')
+    .replace(/@import\b[^;]*;?/gi, '')
+    .replace(/expression\s*\([^)]*\)/gi, '')
+    .replace(/url\s*\([^)]*\)/gi, '')
+    .replace(/javascript\s*:/gi, '')
+    .replace(/behavior\s*:[^;]*(;|$)/gi, '')
+    .replace(/-moz-binding\s*:[^;]*(;|$)/gi, '')
+    .trim();
+};
+
+/**
+ * ST 1.19 `play_message_sound`：纯 Web Audio API 合成的柔和双音轻提示音（零外部资源、无异常抛出）。
+ */
+export const playTavernReplyChime = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return false;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const playTone = (freq: number, startOffset: number, duration: number, peakGain: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + startOffset);
+      gain.gain.setValueAtTime(0.0001, now + startOffset);
+      gain.gain.exponentialRampToValueAtTime(peakGain, now + startOffset + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + startOffset);
+      osc.stop(now + startOffset + duration + 0.02);
+    };
+    playTone(587.33, 0, 0.16, 0.06); // D5
+    playTone(880, 0.09, 0.24, 0.05); // A5
+    window.setTimeout(() => { void ctx.close().catch(() => {}); }, 600);
+    return true;
+  } catch {
+    return false;
+  }
 };
 
 /**

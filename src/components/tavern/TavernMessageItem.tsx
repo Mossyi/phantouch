@@ -28,7 +28,7 @@ import {
 import { TavernCharacterCard } from '../../core/tavern/tavernTypes';
 import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
 import { resolveActiveCardSprite } from '../../core/tavern/tavernEmotions';
-import { applyCollapseNewlines, fixGeneratedMarkdown, type TavernChatDisplayMode } from '../../core/tavern/tavernGeneration';
+import { applyCollapseNewlines, applyMarkdownEscapeStrings, fixGeneratedMarkdown, type TavernChatDisplayMode } from '../../core/tavern/tavernGeneration';
 import { isSentenceTruncated } from '../../core/tavern/tavernTextSanitizer';
 import { TavernMessageContent, cleanTavernDisplayMarkup } from './TavernMessageContent';
 import { ImmersiveStoryCard } from './ImmersiveStoryCard';
@@ -127,6 +127,8 @@ export interface TavernMessageItemProps {
   showMessageIds?: boolean;
   hideChatAvatars?: boolean;
   floorIndex?: number;
+  markdownEscapeStrings?: string;
+  showTimestamps?: boolean;
 }
 
 export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
@@ -192,6 +194,8 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   showMessageIds = false,
   hideChatAvatars = false,
   floorIndex,
+  markdownEscapeStrings,
+  showTimestamps = false,
 }) => {
   const [thinkingOpen, setThinkingOpen] = React.useState(false);
   const [editingThinking, setEditingThinking] = React.useState(false);
@@ -235,11 +239,14 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
     if (!isRichHtml && autoFixMarkdown && !isUser) {
       next = fixGeneratedMarkdown(next, true);
     }
+    if (!isRichHtml && markdownEscapeStrings) {
+      next = applyMarkdownEscapeStrings(next, markdownEscapeStrings);
+    }
     if (!isRichHtml && collapseNewlines) {
       next = applyCollapseNewlines(next);
     }
     return next;
-  }, [baseVisibleText, stRegexScripts, isUser, messageDepth, sandboxContext, collapseNewlines, autoFixMarkdown]);
+  }, [baseVisibleText, stRegexScripts, isUser, messageDepth, sandboxContext, collapseNewlines, autoFixMarkdown, markdownEscapeStrings]);
   const showSandboxHtml = !isUser && !showImmersive && Boolean(sandboxContext) && detectRichHtmlCardMarkup(visibleText);
   const mixedSegments = React.useMemo(
     () => (showSandboxHtml ? splitMixedProseAndHtmlSandboxes(visibleText) : []),
@@ -315,7 +322,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
             : 'liquid-bubble-ai text-slate-800 shadow-md'
         }`}
       >
-        {(isDocumentMode || (showMessageIds && typeof floorIndex === 'number')) && !showImmersive && (
+        {(isDocumentMode || (showMessageIds && typeof floorIndex === 'number') || (showTimestamps && Boolean(msg.timestamp))) && !showImmersive && (
           <div className="flex items-center justify-between gap-2 text-[9.5px] text-slate-500">
             <div className="flex items-center gap-1.5 min-w-0">
               {isDocumentMode && !hideChatAvatars && !isUser && (
@@ -329,11 +336,18 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                 </span>
               )}
             </div>
-            {showMessageIds && typeof floorIndex === 'number' && (
-              <span className="shrink-0 rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[8.5px] font-bold text-slate-500">
-                #{floorIndex}
-              </span>
-            )}
+            <div className="flex shrink-0 items-center gap-1.5">
+              {showTimestamps && Boolean(msg.timestamp) && (
+                <span className="font-mono text-[8.5px] text-slate-400">
+                  {new Date(msg.timestamp!).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}
+                </span>
+              )}
+              {showMessageIds && typeof floorIndex === 'number' && (
+                <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[8.5px] font-bold text-slate-500">
+                  #{floorIndex}
+                </span>
+              )}
+            </div>
           </div>
         )}
         {showImmersive && (

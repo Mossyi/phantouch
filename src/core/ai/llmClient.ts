@@ -54,6 +54,8 @@ export interface LlmGenerationOptions {
   excludeBodyParams?: string[];
   openRouterMiddleOut?: 'auto' | 'on' | 'off';
   openRouterProviders?: string[];
+  openRouterQuantizations?: string[];
+  openRouterAllowFallbacks?: boolean;
   topK?: number;
   minP?: number;
   repetitionPenalty?: number;
@@ -234,6 +236,16 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
           )].slice(0, 10),
         }
       : {}),
+    ...(Array.isArray(raw.openRouterQuantizations)
+      ? {
+          openRouterQuantizations: [...new Set(
+            raw.openRouterQuantizations
+              .filter((s): s is string => typeof s === 'string' && /^[a-z0-9_-]{2,16}$/i.test(s.trim()))
+              .map((s) => s.trim().toLowerCase()),
+          )].slice(0, 8),
+        }
+      : {}),
+    ...(raw.openRouterAllowFallbacks === false ? { openRouterAllowFallbacks: false } : {}),
     ...(Array.isArray(raw.excludeBodyParams)
       ? {
           excludeBodyParams: [...new Set(
@@ -266,12 +278,20 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
 
 const buildAdvancedOpenAiSamplerBody = (gen: LlmGenerationOptions, baseUrl = ''): Record<string, unknown> => {
   const isOpenRouter = /openrouter\.ai/i.test(baseUrl);
+  const openRouterProviderBlock: Record<string, unknown> = {};
+  if (gen.openRouterProviders && gen.openRouterProviders.length > 0) {
+    openRouterProviderBlock.order = gen.openRouterProviders;
+  }
+  if (gen.openRouterQuantizations && gen.openRouterQuantizations.length > 0) {
+    openRouterProviderBlock.quantizations = gen.openRouterQuantizations;
+  }
+  if (Object.keys(openRouterProviderBlock).length > 0 || gen.openRouterAllowFallbacks === false) {
+    openRouterProviderBlock.allow_fallbacks = gen.openRouterAllowFallbacks !== false;
+  }
   const openRouterExtras: Record<string, unknown> = isOpenRouter
     ? {
         ...(gen.openRouterMiddleOut === 'on' ? { transforms: ['middle-out'] } : gen.openRouterMiddleOut === 'off' ? { transforms: [] } : {}),
-        ...(gen.openRouterProviders && gen.openRouterProviders.length > 0
-          ? { provider: { order: gen.openRouterProviders, allow_fallbacks: true } }
-          : {}),
+        ...(Object.keys(openRouterProviderBlock).length > 0 ? { provider: openRouterProviderBlock } : {}),
         ...(gen.reasoningEffort && gen.reasoningEffort !== 'none'
           ? { reasoning: { effort: gen.reasoningEffort } }
           : {}),
