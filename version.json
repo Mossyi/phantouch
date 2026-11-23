@@ -1,7 +1,7 @@
 {
   "version": "1.1.1",
-  "versionCode": 249,
-  "builtAt": "2026-11-23T02:05:30.594Z",
+  "versionCode": 250,
+  "builtAt": "2026-11-23T03:21:23.405Z",
   "notice": "幻触新版本发布，欢迎体验！",
   "changelog": [
     "**SillyTavern 1.19.1 六期增强**：全链路接线预设 `wi_format` 世界书包装模板与 `newChatPrompt`/`newGroupChatPrompt` 边界指令；长期记忆支持 `in_prompt` / `before_prompt` / `in_chat` `@D` 深度与角色配置；新增拒答/过短自动重摇（`auto_swipe`）、折叠多余空行（`collapse_newlines`）、按角色独立「剧情便签本」（支持 `@D` 宏注入）、任意楼层前后插入消息、世界书多书插入策略选择与全部世界书一键打包导出/无损导入，以及角色编辑器 `talkativeness` / `character_version` 字段。",
