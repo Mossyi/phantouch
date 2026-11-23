@@ -1076,6 +1076,7 @@ export class TavernStore {
   private pendingCardDeletes = new Set<string>();
   private archiveMutations = new Map<string, Promise<unknown>>();
   private sessionMirrorOwners = new Map<string, symbol>();
+  private sessionMemoryCache = new Map<string, TavernStoredMessage[]>();
 
   // Queue the complete read/modify/write, not just the final IndexedDB put.
   private updateArchives<T>(cardId: string, operation: () => Promise<T>): Promise<T> {
@@ -1631,10 +1632,8 @@ export class TavernStore {
     this.saveMeta();
   }
 
-  getSession(cardId: string): TavernStoredMessage[] | null {
+  private getLocalSessionMirror(safeCardId: string): TavernStoredMessage[] | null {
     try {
-      const safeCardId = safeTavernId(cardId);
-      if (!safeCardId) return null;
       const deletedAt = getLocalTavernSessionDeletedAt(safeCardId);
       const updatedAt = getLocalTavernSessionUpdatedAt(safeCardId);
       const saved = localStorage.getItem(`ycy_tavern_chat_${safeCardId}`);
@@ -1650,21 +1649,44 @@ export class TavernStore {
     return null;
   }
 
+  getSession(cardId: string): TavernStoredMessage[] | null {
+    const safeCardId = safeTavernId(cardId);
+    if (!safeCardId) return null;
+    const mirror = this.getLocalSessionMirror(safeCardId);
+    if (mirror !== null) {
+      this.sessionMemoryCache.set(safeCardId, mirror);
+      return mirror;
+    }
+    try {
+      const deletedAt = getLocalTavernSessionDeletedAt(safeCardId);
+      if (!deletedAt && localStorage.getItem(`ycy_tavern_session_idb_${safeCardId}`) === '1') {
+        const cached = this.sessionMemoryCache.get(safeCardId);
+        if (cached) return cached;
+      }
+    } catch {}
+    return null;
+  }
+
   async getSessionAsync(cardId: string): Promise<TavernStoredMessage[] | null> {
     const safeCardId = safeTavernId(cardId);
     if (!safeCardId) return null;
     const record = await loadTavernSessionRecord(safeCardId);
     // IndexedDB can yield for several frames. Read the mirror only after that wait.
-    const legacyMessages = this.getSession(safeCardId);
+    const legacyMessages = this.getLocalSessionMirror(safeCardId);
     const localUpdatedAt = getLocalTavernSessionUpdatedAt(safeCardId);
     const deletedAt = getLocalTavernSessionDeletedAt(safeCardId);
     if (record) {
       const messages = normalizeTavernMessages(record.messages);
       const recordIsNewerThanDeletion = !deletedAt || record.updatedAt > deletedAt;
-      if ((messages.length > 0 || record.messages.length === 0) && recordIsNewerThanDeletion && (!legacyMessages || record.updatedAt > localUpdatedAt)) {
+      if ((messages.length > 0 || record.messages.length === 0) && recordIsNewerThanDeletion && (!legacyMessages || record.updatedAt >= localUpdatedAt)) {
         if (deletedAt) clearLocalTavernSessionDeleted(safeCardId);
+        this.sessionMemoryCache.set(safeCardId, messages);
+        try { localStorage.setItem(`ycy_tavern_session_idb_${safeCardId}`, '1'); } catch {}
         return messages;
       }
+    }
+    if ( !deletedAt && legacyMessages ) {
+      this.sessionMemoryCache.set(safeCardId, legacyMessages);
     }
     // A read must not enqueue an old snapshot (or deletion) behind a newer save.
     return deletedAt ? null : legacyMessages;
@@ -1791,7 +1813,9 @@ export class TavernStore {
     const safeCardId = safeTavernId(cardId);
     if (!safeCardId) return false;
     this.sessionMirrorOwners.delete(safeCardId);
-    return this.writeSessionMirror(safeCardId, JSON.stringify(normalizeTavernMessages(messages)));
+    const normalized = normalizeTavernMessages(messages);
+    this.sessionMemoryCache.set(safeCardId, normalized);
+    return this.writeSessionMirror(safeCardId, JSON.stringify(normalized));
   }
 
   async saveSessionAsync(cardId: string, messages: unknown): Promise<boolean> {
@@ -1800,6 +1824,7 @@ export class TavernStore {
     const normalized = normalizeTavernMessages(messages);
     // [] is an explicit empty chat (for example after /del), not an invalid payload.
     if (normalized.length === 0 && !(Array.isArray(messages) && messages.length === 0)) return false;
+    this.sessionMemoryCache.set(safeCardId, normalized);
     const serialized = JSON.stringify(normalized);
     const owner = Symbol(safeCardId);
     this.sessionMirrorOwners.set(safeCardId, owner);
@@ -1808,6 +1833,7 @@ export class TavernStore {
     const finishRepositorySave = (removeMirror: boolean) => {
       if (!isCurrent() || getLocalTavernSessionUpdatedAt(safeCardId) !== previousMirrorAt) return;
       clearLocalTavernSessionDeleted(safeCardId);
+      try { localStorage.setItem(`ycy_tavern_session_idb_${safeCardId}`, '1'); } catch {}
       if (!removeMirror) return;
       try {
         localStorage.removeItem(`ycy_tavern_chat_${safeCardId}`);
@@ -1825,6 +1851,9 @@ export class TavernStore {
       }
       const localSaved = this.writeSessionMirror(safeCardId, serialized);
       const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized);
+      if (repositorySaved) {
+        try { localStorage.setItem(`ycy_tavern_session_idb_${safeCardId}`, '1'); } catch {}
+      }
       if (repositorySaved && !localSaved) finishRepositorySave(true);
       return localSaved || repositorySaved;
     } finally {
@@ -1836,11 +1865,13 @@ export class TavernStore {
     const safeCardId = safeTavernId(cardId);
     if (!safeCardId) return;
     this.sessionMirrorOwners.delete(safeCardId);
+    this.sessionMemoryCache.delete(safeCardId);
     const deletedAt = Date.now();
     try {
       localStorage.setItem(tavernSessionDeletedKey(safeCardId), String(deletedAt));
       localStorage.removeItem(`ycy_tavern_chat_${safeCardId}`);
       localStorage.removeItem(tavernSessionUpdatedKey(safeCardId));
+      localStorage.removeItem(`ycy_tavern_session_idb_${safeCardId}`);
       localStorage.removeItem(`ycy_tavern_draft_${safeCardId}`);
     } catch {}
     void deleteTavernSessionRecord(safeCardId).then((deleted) => {

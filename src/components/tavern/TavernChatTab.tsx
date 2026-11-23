@@ -1253,6 +1253,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
   } | null>(null);
 
   const skipNextSaveRef = useRef(true);
+  const sessionHydratedCardIdRef = useRef<string | null>(null);
+  const lastLoadedMessagesRef = useRef<ChatMsg[] | null>(messages);
   const activeCardIdRef = useRef(activeCard.id);
   const requestControllerRef = useRef<AbortController | null>(null);
   const suggestionControllerRef = useRef<AbortController | null>(null);
@@ -1580,6 +1582,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     setGuidedRegenTarget(null);
     setPendingAutoSwipe(null);
     skipNextSaveRef.current = true;
+    sessionHydratedCardIdRef.current = null;
     setInputState(loadDraft(activeCard.id));
     setBookmarks(loadMessageBookmarks(activeCard.id));
     setAttachedImages([]);
@@ -1590,9 +1593,17 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     let initialMessages: ChatMsg[];
     if (saved !== null) {
       initialMessages = enrichInitialGreetingCandidates(saved, activeCard, userName);
+    } else if (
+      lastLoadedMessagesRef.current
+      && lastLoadedMessagesRef.current.length === 1
+      && lastLoadedMessagesRef.current[0]?.role === 'assistant'
+      && messages === lastLoadedMessagesRef.current
+    ) {
+      initialMessages = lastLoadedMessagesRef.current;
     } else {
       initialMessages = [buildInitialGreetingMessage(activeCard, userName)];
     }
+    lastLoadedMessagesRef.current = initialMessages;
     messagesRef.current = initialMessages;
     setMessages(initialMessages);
     const syncVars = normalizeTavernVariables(activeBranchSession(nextLibrary).variables);
@@ -1604,13 +1615,32 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     }
     branchHydrationRef.current = store.getSessionAsync(activeCard.id).then(async (repositoryMessages) => {
       if (activeCardIdRef.current !== activeCard.id || branchLibraryRef.current !== nextLibrary) return;
-      const hydratedMessages = repositoryMessages !== null
+      let hydratedMessages = repositoryMessages !== null
         ? enrichInitialGreetingCandidates(repositoryMessages, activeCard, userName)
         : null;
+      const hasUserTurn = (list: ChatMsg[] | null) => Boolean(list && list.some((m) => m.role === 'user'));
+      const wasExplicitlyReset = (() => {
+        try { return localStorage.getItem(`ycy_tavern_explicit_reset_${activeCard.id}`) === '1'; } catch { return false; }
+      })();
+      if (!hasUserTurn(hydratedMessages) && !hasUserTurn(saved) && !wasExplicitlyReset) {
+        const repoArchives = await store.getChatArchivesAsync(activeCard.id).catch(() => [] as TavernChatArchive[]);
+        if (activeCardIdRef.current !== activeCard.id || branchLibraryRef.current !== nextLibrary) return;
+        const candidateArchive = repoArchives.find((a) => a.messages.length > 1 && a.messages.some((m) => m.role === 'user'));
+        const candidateBackup = loadTavernAutoBackups(activeCard.id).find((b) => b.messages.length > 1 && b.messages.some((m) => m.role === 'user'));
+        const pickBackup = Boolean(candidateBackup && (!candidateArchive || candidateBackup.createdAt > candidateArchive.updatedAt));
+        const recoveredRaw = pickBackup ? candidateBackup?.messages : candidateArchive?.messages;
+        if (recoveredRaw && recoveredRaw.length > 1) {
+          hydratedMessages = enrichInitialGreetingCandidates(recoveredRaw, activeCard, userName);
+          void store.saveSessionAsync(activeCard.id, hydratedMessages);
+        }
+      }
       if (hydratedMessages && messagesRef.current === initialMessages) {
+        lastLoadedMessagesRef.current = hydratedMessages;
         messagesRef.current = hydratedMessages;
+        skipNextSaveRef.current = true;
         setMessages(hydratedMessages);
       }
+      sessionHydratedCardIdRef.current = activeCard.id;
       const effectiveMsgs = hydratedMessages || initialMessages;
       const hydrated = await loadBranchLibraryAsync(activeCard.id, store.getMemory(activeCard.id), effectiveMsgs);
       if (activeCardIdRef.current !== activeCard.id || branchLibraryRef.current !== nextLibrary) return;
@@ -1628,7 +1658,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
       applyBranchLibrary(hydrated);
       branchReadyRef.current = true;
     }).catch(() => {
-      if (activeCardIdRef.current === activeCard.id) branchReadyRef.current = true;
+      if (activeCardIdRef.current === activeCard.id) {
+        sessionHydratedCardIdRef.current = activeCard.id;
+        branchReadyRef.current = true;
+      }
     });
   }, [activeCard.id]);
 
@@ -1640,6 +1673,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
   useEffect(() => {
     if (skipNextSaveRef.current) {
       skipNextSaveRef.current = false;
+      return;
+    }
+    if (sessionHydratedCardIdRef.current !== activeCard.id) {
+      return;
+    }
+    if (messages === lastLoadedMessagesRef.current) {
       return;
     }
     if (messages.length > 0) {
@@ -3086,6 +3125,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     };
     setAttachedImages([]);
     setAttachedTextFiles([]);
+    try { localStorage.removeItem(`ycy_tavern_explicit_reset_${activeCard.id}`); } catch {}
     const nextMessages = [...messagesRef.current, userMessage];
     messagesRef.current = nextMessages;
     setMessages(nextMessages);
@@ -4511,6 +4551,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
       });
       setAttachedImages([]);
       setAttachedTextFiles([]);
+      try { localStorage.removeItem(`ycy_tavern_explicit_reset_${requestCardId}`); } catch {}
       messagesRef.current = nextMessages;
       setMessages(nextMessages);
       void store.saveSessionAsync(requestCardId, nextMessages);
@@ -5879,6 +5920,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
       return;
     }
     store.clearSession(activeCard.id);
+    try { localStorage.setItem(`ycy_tavern_explicit_reset_${activeCard.id}`, '1'); } catch {}
     const userName = store.getTavernModelConfig().userName || '旅人';
     const initialGreeting = buildInitialGreetingMessage(activeCard, userName);
     const initialMessages = [initialGreeting];
@@ -5926,6 +5968,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     bumpMemoryEpoch();
     setMessages(archive.messages);
     setAttachedImages([]);
+    try { localStorage.removeItem(`ycy_tavern_explicit_reset_${activeCard.id}`); } catch {}
     void store.saveSessionAsync(activeCard.id, archive.messages);
     setActiveArchiveId(archive.id);
     setIsLoading(false);
