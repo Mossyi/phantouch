@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { draftKey, loadDraft, writePreference } from '../../core/ui/localPreferences';
-import { highlightMessage, loadMessageBookmarks, toggleMessageBookmark } from '../../core/tavern/messageFinder';
+import { highlightMessage, loadMessageBookmarks, replaceTextInTavernMessages, toggleMessageBookmark } from '../../core/tavern/messageFinder';
 import { MessageFinderPanel, ArchiveMessageMatches } from './MessageFinderPanel';
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
@@ -3063,6 +3063,49 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     });
   };
 
+  const pruneUnpinnedAssistantCandidates = (messageId: string) => {
+    const current = messagesRef.current;
+    const target = current.find((msg) => msg.id === messageId);
+    if (!target || !target.candidateReplies || target.candidateReplies.length < 2) {
+      showFeatureNotice('没有可清理的未标星候选');
+      return;
+    }
+    const rawIdx = Number.isInteger(target.activeCandidateIndex)
+      ? target.activeCandidateIndex!
+      : target.candidateReplies.indexOf(target.content);
+    const activeIdx = Math.max(0, Math.min(target.candidateReplies.length - 1, rawIdx));
+    const keptIndices: number[] = [];
+    for (let i = 0; i < target.candidateReplies.length; i += 1) {
+      if (i === activeIdx || target.swipeInfo?.[i]?.pinned) {
+        keptIndices.push(i);
+      }
+    }
+    const prunedCount = target.candidateReplies.length - keptIndices.length;
+    const remainingCount = keptIndices.length;
+    if (prunedCount <= 0) {
+      showFeatureNotice('没有可清理的未标星候选');
+      return;
+    }
+    const nextCandidates = keptIndices.map((i) => target.candidateReplies![i]);
+    const nextSwipeInfo = keptIndices.map((i) => target.swipeInfo?.[i]);
+    const nextActiveIndex = Math.max(0, keptIndices.indexOf(activeIdx));
+    const next = current.map((msg) => (
+      msg.id === messageId
+        ? {
+            ...msg,
+            candidateReplies: nextCandidates,
+            activeCandidateIndex: nextActiveIndex,
+            swipeInfo: nextSwipeInfo.some(Boolean) ? nextSwipeInfo : undefined,
+          }
+        : msg
+    ));
+    messagesRef.current = next;
+    setMessages(next);
+    void store.saveSessionAsync(activeCard.id, next);
+    showFeatureNotice(`已清理 ${prunedCount} 条未标星候选，保留 ${remainingCount} 条`);
+    if (remainingCount < 2) setSwipeGridMessageId(null);
+  };
+
   const regenerateAssistantMessage = async (message: ChatMsg, directorGuidance?: string) => {
     if (isLoading || isLoadingRef.current || requestControllerRef.current || regeneratingMessageId || continuingMessageId || message.role !== 'assistant') return;
     const requestCardId = activeCard.id;
@@ -3294,7 +3337,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     const activeModelForNudge = store.getTavernModelConfig().provider === 'system'
       ? llmConfig.model
       : store.getTavernModelConfig().model;
-    const presetContinueNudge = getActivePresetNudgePrompts(loadTavernJailbreakConfig(), activeModelForNudge).continueNudgePrompt;
+    const presetContinueNudge = getActivePresetNudgePrompts(loadTavernJailbreakConfig(), activeModelForNudge).continueNudgePrompt
+      || store.getGenerationConfig().customContinuePrompt
+      || '';
     const continueUserName = store.getTavernModelConfig().userName || '旅人';
     const expandedPresetNudge = presetContinueNudge
       ? expandTavernMacros(presetContinueNudge, buildRichMacroContext(generationHistory, continueUserName, chatVariables))
@@ -3980,7 +4025,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
       const activeImpModel = store.getTavernModelConfig().provider === 'system'
         ? llmConfig.model
         : store.getTavernModelConfig().model;
-      const presetImpPrompt = getActivePresetNudgePrompts(loadTavernJailbreakConfig(), activeImpModel).impersonationPrompt;
+      const presetImpPrompt = getActivePresetNudgePrompts(loadTavernJailbreakConfig(), activeImpModel).impersonationPrompt
+        || store.getGenerationConfig().customImpersonationPrompt
+        || '';
       const expandedPresetImp = presetImpPrompt
         ? expandTavernMacros(presetImpPrompt, buildRichMacroContext(messages, userName, chatVariables))
         : '';
@@ -4173,6 +4220,26 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
             return next;
           });
           showFeatureNotice(hideFlag ? `已对 AI 隐藏最近 ${count} 条消息` : `已恢复最近 ${count} 条消息对 AI 可见`);
+        },
+        setHideRange: (startIndex, endIndex, hideFlag) => {
+          const current = messagesRef.current;
+          const low = Math.max(0, Math.min(startIndex, endIndex));
+          const high = Math.min(current.length - 1, Math.max(startIndex, endIndex));
+          if (high < low || current.length === 0) {
+            showFeatureNotice('指定楼层范围超出当前对话长度');
+            return;
+          }
+          const affected = high - low + 1;
+          const next = current.map((m, idx) => (idx >= low && idx <= high ? { ...m, hiddenFromAi: hideFlag || undefined } : m));
+          messagesRef.current = next;
+          setMessages(next);
+          void store.saveSessionAsync(activeCard.id, next);
+          noteMemorySourcesChanged(next);
+          showFeatureNotice(
+            hideFlag
+              ? `已隐藏第 #${low}–#${high} 楼（共 ${affected} 条）`
+              : `已取消隐藏第 #${low}–#${high} 楼（共 ${affected} 条）`,
+          );
         },
         generateQuiet: async (prompt) => {
           try {
@@ -7241,6 +7308,23 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
             onLocate={locateMessage}
             bookmarks={bookmarks}
             onRemove={toggleBookmark}
+            onReplaceAll={(findText, replaceText, options) => {
+              const currentList = messagesRef.current;
+              const result = replaceTextInTavernMessages(currentList, findText, replaceText, options);
+              if (result.totalReplacements === 0) {
+                return { matchedMessages: 0, totalReplacements: 0 };
+              }
+              if (!recordAutoBackupBeforeMutation(`批量替换「${findText.slice(0, 18)}」前备份`, currentList)) {
+                showFeatureNotice('防误操作备份保存失败，未执行批量替换');
+                return null;
+              }
+              messagesRef.current = result.nextMessages;
+              setMessages(result.nextMessages);
+              void store.saveSessionAsync(activeCard.id, result.nextMessages);
+              noteMemorySourcesChanged(result.nextMessages);
+              showFeatureNotice(`已替换 ${result.matchedMessages} 条消息中共 ${result.totalReplacements} 处（可在误删恢复中撤销）`);
+              return { matchedMessages: result.matchedMessages, totalReplacements: result.totalReplacements };
+            }}
             onClose={() => {
               setShowMessageFinder(false);
               setMessageQuery('');
@@ -8270,6 +8354,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
             }}
             onCopyCandidate={(text) => {
               void copyMessage(text);
+            }}
+            onPruneUnpinned={() => {
+              if (swipeTarget) pruneUnpinnedAssistantCandidates(swipeTarget.id);
             }}
           />
         );

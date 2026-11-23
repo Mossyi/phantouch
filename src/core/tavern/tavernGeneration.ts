@@ -101,6 +101,10 @@ export interface TavernGenerationConfig {
   ttsNarrateMode?: TavernTtsNarrateMode;
   /** ST 1.19 `extensions/tts` 朗读时自动跳过代码块（默认 true；设为 false 保留） */
   ttsSkipCodeblocks?: boolean;
+  /** ST 1.19 全局默认续写引导词（未启用破甲预设或预设未指定时兜底生效） */
+  customContinuePrompt?: string;
+  /** ST 1.19 全局默认代我回复引导词（未启用破甲预设或预设未指定时兜底生效） */
+  customImpersonationPrompt?: string;
 }
 
 export const DEFAULT_AUTO_SWIPE_BLACKLIST: string[] = [
@@ -278,6 +282,12 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
       ? { ttsNarrateMode: raw.ttsNarrateMode }
       : {}),
     ...(raw.ttsSkipCodeblocks === false ? { ttsSkipCodeblocks: false } : {}),
+    ...(typeof raw.customContinuePrompt === 'string' && raw.customContinuePrompt.trim()
+      ? { customContinuePrompt: raw.customContinuePrompt.trim().slice(0, 1_500) }
+      : {}),
+    ...(typeof raw.customImpersonationPrompt === 'string' && raw.customImpersonationPrompt.trim()
+      ? { customImpersonationPrompt: raw.customImpersonationPrompt.trim().slice(0, 1_500) }
+      : {}),
   };
 };
 

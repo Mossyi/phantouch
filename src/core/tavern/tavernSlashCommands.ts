@@ -93,8 +93,8 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'impersonate', usage: '/impersonate [方向]', description: 'AI 代我回复（按人设生成玩家发言）', insertText: '/impersonate ', category: 'chat' },
   { name: 'continue', usage: '/continue', description: '无缝续写最后一条 AI 消息', insertText: '/continue', category: 'chat' },
   { name: 'sys', usage: '/sys 旁白内容', description: '插入一条仅本地展示的旁白/系统记录', insertText: '/sys ', category: 'chat' },
-  { name: 'hide', usage: '/hide [N]', description: '对 AI 隐藏最近 N 条消息（默认 1）', insertText: '/hide 1', category: 'chat' },
-  { name: 'unhide', usage: '/unhide [N]', description: '取消隐藏最近 N 条消息', insertText: '/unhide 1', category: 'chat' },
+  { name: 'hide', usage: '/hide [N | 起始-结束]', description: '对 AI 隐藏最近 N 条或楼层区间（如 /hide 0-20）', insertText: '/hide 0-10', category: 'chat' },
+  { name: 'unhide', usage: '/unhide [N | 起始-结束]', description: '取消隐藏最近 N 条或楼层区间（如 /unhide 0-20）', insertText: '/unhide 0-10', category: 'chat' },
   { name: 'cut', usage: '/cut <楼层号>', description: '删除指定楼层及之后的全部消息（0 起）', insertText: '/cut ', category: 'chat' },
   { name: 'del', usage: '/del [N]', description: '删除末尾 N 条消息（默认 1）', insertText: '/del 1', category: 'chat' },
   { name: 'inject', usage: '/inject id=标签 position=chat depth=0 内容', description: 'ST 1.19 动态注入临时提示词（支持 ephemeral=true）', insertText: '/inject id=note position=chat depth=0 ', category: 'prompt' },
@@ -275,6 +275,7 @@ export interface TavernSlashScriptHost {
   impersonate: (guidance: string) => void | Promise<void>;
   continueLast: () => void | Promise<void>;
   setHideRecent: (count: number, hide: boolean) => void;
+  setHideRange?: (startIndex: number, endIndex: number, hide: boolean) => void;
   cutFromIndex?: (index: number) => void;
   deleteRecent?: (count: number) => void;
   generateQuiet?: (prompt: string) => Promise<string>;
@@ -847,6 +848,14 @@ const runPipelineSegments = async (
 
       case 'hide':
       case 'unhide': {
+        const rangeMatch = arg.trim().match(/^(\d+)\s*(?:-|\.\.)\s*(\d+)$/);
+        if (rangeMatch && host.setHideRange) {
+          const startIdx = Math.max(0, Number(rangeMatch[1]));
+          const endIdx = Math.max(startIdx, Number(rangeMatch[2]));
+          host.setHideRange(startIdx, endIdx, cmd === 'hide');
+          state.pipe = `${startIdx}-${endIdx}`;
+          break;
+        }
         const n = Number(arg);
         const count = Number.isInteger(n) && n >= 1 ? Math.min(50, n) : 1;
         host.setHideRecent(count, cmd === 'hide');

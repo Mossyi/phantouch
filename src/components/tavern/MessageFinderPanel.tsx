@@ -6,9 +6,36 @@ export function ArchiveMessageMatches({ messages, query }: { messages: Array<{ i
   if (!message) return null;
   return <details className="mt-2 rounded-xl border border-[var(--line)] bg-white p-2 text-xs"><summary className="cursor-pointer font-bold">查看命中消息（{ids.length} 条，只读）</summary><div className="flex gap-2 my-2"><button className="ui-button-secondary" disabled={!cursor} onClick={() => setIndex(cursor - 1)}>上一条</button><span>{cursor + 1}/{ids.length}</span><button className="ui-button-secondary" disabled={cursor + 1 >= ids.length} onClick={() => setIndex(cursor + 1)}>下一条</button></div><p className="ui-muted">原存档第 {messages.findIndex(m => m.id === message.id) + 1} 条 · {message.role === 'user' ? '我' : '角色'}</p><p className="mt-1 max-h-52 overflow-y-auto whitespace-pre-wrap break-words">{highlightMessage(message.content, query).map((part, i) => part.hit ? <mark key={i} className="bg-amber-200 text-slate-950">{part.text}</mark> : part.text)}</p></details>;
 }
-export function MessageFinderPanel({ messages, query, onQuery, onLocate, bookmarks, onRemove, onClose }: { messages: Array<{ id: string; content: string }>; query: string; onQuery: (query: string) => void; onLocate: (id: string) => void; bookmarks: MessageBookmark[]; onRemove: (bookmark: MessageBookmark) => void; onClose: () => void }) {
+export function MessageFinderPanel({
+  messages,
+  query,
+  onQuery,
+  onLocate,
+  bookmarks,
+  onRemove,
+  onClose,
+  onReplaceAll,
+}: {
+  messages: Array<{ id: string; content: string }>;
+  query: string;
+  onQuery: (query: string) => void;
+  onLocate: (id: string) => void;
+  bookmarks: MessageBookmark[];
+  onRemove: (bookmark: MessageBookmark) => void;
+  onClose: () => void;
+  onReplaceAll?: (
+    findText: string,
+    replaceText: string,
+    options: { caseSensitive: boolean; scope: 'all' | 'user' | 'assistant' },
+  ) => { matchedMessages: number; totalReplacements: number } | null | void;
+}) {
   const [tab, setTab] = useState<'search' | 'bookmarks'>('search'), [cursor, setCursor] = useState(0);
   const [localInput, setLocalInput] = useState(query);
+  const [showReplace, setShowReplace] = useState(false);
+  const [replaceInput, setReplaceInput] = useState('');
+  const [replaceScope, setReplaceScope] = useState<'all' | 'user' | 'assistant'>('all');
+  const [replaceCaseSensitive, setReplaceCaseSensitive] = useState(false);
+  const [replaceResult, setReplaceResult] = useState<string | null>(null);
   const debounceTimerRef = React.useRef<any>(null);
 
   React.useEffect(() => {
@@ -97,10 +124,91 @@ export function MessageFinderPanel({ messages, query, onQuery, onLocate, bookmar
                 下一条
               </button>
             </div>
-            <span className="font-mono text-[11px] text-slate-500">
-              {matches.length ? index + 1 : 0} / {matches.length}
-            </span>
+            <div className="flex items-center gap-2">
+              {onReplaceAll && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowReplace((prev) => !prev);
+                    setReplaceResult(null);
+                  }}
+                  className={`rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
+                    showReplace
+                      ? 'border-amber-300 bg-amber-50 text-amber-700'
+                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-amber-200 hover:text-amber-700'
+                  }`}
+                >
+                  批量替换
+                </button>
+              )}
+              <span className="font-mono text-[11px] text-slate-500">
+                {matches.length ? index + 1 : 0} / {matches.length}
+              </span>
+            </div>
           </div>
+          {onReplaceAll && showReplace && (
+            <div className="mt-1 space-y-2 rounded-2xl border border-amber-200/80 bg-amber-50/40 p-2.5">
+              <input
+                aria-label="替换为"
+                className="w-full rounded-xl border border-amber-200 bg-white px-3 py-1.5 text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-amber-400"
+                maxLength={200}
+                placeholder="替换为（留空则删除命中文字，替换前自动保存备份）"
+                value={replaceInput}
+                onChange={(e) => {
+                  setReplaceInput(e.target.value);
+                  setReplaceResult(null);
+                }}
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-600">
+                  <select
+                    aria-label="替换范围"
+                    value={replaceScope}
+                    onChange={(e) => setReplaceScope(e.target.value as 'all' | 'user' | 'assistant')}
+                    className="rounded-lg border border-amber-200 bg-white px-2 py-1 text-[10px] font-bold text-slate-700 outline-none"
+                  >
+                    <option value="all">全部消息</option>
+                    <option value="assistant">仅角色回复</option>
+                    <option value="user">仅我的消息</option>
+                  </select>
+                  <label className="flex items-center gap-1 cursor-pointer select-none font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={replaceCaseSensitive}
+                      onChange={(e) => setReplaceCaseSensitive(e.target.checked)}
+                      className="h-3 w-3 rounded accent-amber-500"
+                    />
+                    区分大小写
+                  </label>
+                </div>
+                <button
+                  type="button"
+                  disabled={!localInput.trim()}
+                  onClick={() => {
+                    const findText = localInput.trim();
+                    if (!findText) return;
+                    const res = onReplaceAll(findText, replaceInput, {
+                      caseSensitive: replaceCaseSensitive,
+                      scope: replaceScope,
+                    });
+                    if (res && typeof res === 'object') {
+                      setReplaceResult(
+                        res.totalReplacements > 0
+                          ? `已替换 ${res.matchedMessages} 条消息中共 ${res.totalReplacements} 处`
+                          : '当前范围内未命中可替换文本',
+                      );
+                    }
+                  }}
+                  className="rounded-xl bg-amber-500 px-3 py-1 text-[10.5px] font-black text-white shadow-xs hover:bg-amber-600 disabled:opacity-40"
+                >
+                  全部替换
+                </button>
+              </div>
+              {replaceResult && (
+                <p className="text-[10px] font-bold text-amber-800">{replaceResult}</p>
+              )}
+            </div>
+          )}
         </>
       ) : (
         <div className="max-h-52 overflow-y-auto space-y-2 pr-1">

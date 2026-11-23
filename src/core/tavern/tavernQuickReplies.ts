@@ -198,3 +198,27 @@ export const getQuickRepliesByAutomationIds = (
   }
   return out.slice(0, 8);
 };
+
+/**
+ * ST 1.19 `extensions/quick-reply` 标准 v2 JSON 导出：可无损导入 SillyTavern 与本应用。
+ */
+export const exportSillyTavernQuickReplyJson = (set: TavernQuickReplySet): string => JSON.stringify({
+  version: 2,
+  name: set.name,
+  disableSend: false,
+  placeBeforeInput: false,
+  injectInput: false,
+  qrList: set.items.map((item, idx) => ({
+    id: idx + 1,
+    label: item.label,
+    title: item.title || '',
+    message: item.message,
+    isHidden: Boolean(item.isHidden),
+    executeOnStartup: Boolean(item.executeOnStartup),
+    executeOnUser: Boolean(item.executeOnUser),
+    executeOnAi: Boolean(item.executeOnAi),
+    executeOnChatChange: Boolean(item.executeOnChatChange),
+    automationId: item.automationId || '',
+    preventAutoExecute: Boolean(item.preventAutoExecute),
+  })),
+}, null, 2);

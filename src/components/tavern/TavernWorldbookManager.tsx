@@ -4,7 +4,7 @@ import { useOverlayBack } from './useOverlayBack';
 import { Capacitor } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
-import { BookOpen, Check, Database, Download, FileUp, FlaskConical, Pencil, Plus, RefreshCw, Save, Search, Trash2, X } from 'lucide-react';
+import { BookOpen, Check, Copy, Database, Download, FileUp, FlaskConical, Pencil, Plus, RefreshCw, Save, Search, Trash2, X } from 'lucide-react';
 import {
   MAX_DATA_BANK_DOCS,
   TavernDataBankDoc,
@@ -209,6 +209,34 @@ export const TavernWorldbookManager: React.FC = () => {
     const entries = exists ? selected.entries.map((item) => item.id === entry.id ? entry : item) : [...selected.entries, entry];
     updateSelected({ entries }, exists ? '条目已更新' : '条目已创建');
     setEntryDraft(null);
+  };
+
+  const cloneEntry = (entry: TavernWorldbookEntry) => {
+    if (!selected) return;
+    const baseName = (entry.name || entry.keywords[0] || '条目').trim();
+    const cloned: TavernWorldbookEntry = {
+      ...entry,
+      id: `wb_e_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      name: `${baseName} (副本)`.slice(0, 100),
+      keywords: [...entry.keywords],
+      secondaryKeywords: [...entry.secondaryKeywords],
+      ...(entry.triggers ? { triggers: [...entry.triggers] } : {}),
+      ...(entry.decorators ? { decorators: [...entry.decorators] } : {}),
+      ...(entry.characterFilter
+        ? {
+            characterFilter: {
+              ...entry.characterFilter,
+              ...(entry.characterFilter.names ? { names: [...entry.characterFilter.names] } : {}),
+              ...(entry.characterFilter.tags ? { tags: [...entry.characterFilter.tags] } : {}),
+            },
+          }
+        : {}),
+    };
+    const idx = selected.entries.findIndex((item) => item.id === entry.id);
+    const nextEntries = [...selected.entries];
+    if (idx >= 0) nextEntries.splice(idx + 1, 0, cloned);
+    else nextEntries.push(cloned);
+    updateSelected({ entries: nextEntries }, `已复制条目「${baseName}」`);
   };
 
   const deleteEntry = (entry: TavernWorldbookEntry) => {
@@ -1159,6 +1187,15 @@ export const TavernWorldbookManager: React.FC = () => {
                       className="rounded-lg border border-pink-100 bg-white p-1.5 text-emerald-600 hover:bg-emerald-50"
                     >
                       <Check className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => cloneEntry(entry)}
+                      title="复制此条目"
+                      aria-label={`复制 ${entry.name || entry.keywords[0] || '常驻设定'}`}
+                      className="rounded-lg border border-pink-100 bg-white p-1.5 text-slate-500 hover:bg-amber-50 hover:text-amber-600"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"

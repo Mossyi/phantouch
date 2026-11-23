@@ -582,7 +582,7 @@ export const TavernApiTab: React.FC = () => {
     { label: '思考强度 / Gemini 3 / Claude 自适应思考', keywords: 'reasoning effort thinking adaptive gemini 3 budget 思考', section: 'model' },
     { label: '请求体排除参数黑名单 (o1/o3)', keywords: 'exclude body params 黑名单 o1 o3 temperature top_p 自定义请求头', section: 'model', expandAdvanced: true },
     { label: 'DRY / XTC / Dynamic Temp / CFG 采样器', keywords: 'dry xtc dynamic temp cfg min_p top_k 采样器 seed logit_bias', section: 'model', expandAdvanced: true },
-    { label: '长文自动续写 (auto_continue) 与末尾预填', keywords: 'auto continue 续写 prefill postfix 分隔符 目标字数', section: 'generation' },
+    { label: '长文自动续写 (auto_continue) / 自定义续写与代写指令', keywords: 'auto continue 续写 prefill postfix 分隔符 目标字数 custom continue prompt impersonate 代我回复 代写', section: 'generation' },
     { label: '空发送推进 (send_if_empty) 与自动加引号', keywords: 'send empty 空发送 推进 wrap quotes 引号', section: 'generation' },
     { label: '平滑打字机流式 & 引文高亮 & 识图描述', keywords: 'smooth streaming 平滑 流式 quote highlight 高亮 caption 识图', section: 'generation' },
     { label: '折叠多余空行 & 拒答/过短自动重摇 (auto_swipe)', keywords: 'collapse newlines 空行 auto swipe 自动重摇 拒答 黑名单 min chars', section: 'generation' },
@@ -1881,6 +1881,36 @@ export const TavernApiTab: React.FC = () => {
                       className="w-36 rounded-lg border border-rose-200 bg-white px-2 py-0.5 text-[10px] text-slate-800"
                     />
                   )}
+                </div>
+                <div className="grid grid-cols-1 gap-2 pt-0.5 sm:grid-cols-2">
+                  <label className="block text-[10px] text-slate-600">
+                    <span className="font-semibold text-slate-700">全局默认续写指令（预设未配时兜底）</span>
+                    <input
+                      type="text"
+                      maxLength={1500}
+                      value={generationConfig.customContinuePrompt ?? ''}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        customContinuePrompt: event.target.value || undefined,
+                      }))}
+                      placeholder="留空用内置默认；支持 {{char}} / {{user}}"
+                      className="mt-1 w-full rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-[10px] text-slate-800 placeholder-slate-400"
+                    />
+                  </label>
+                  <label className="block text-[10px] text-slate-600">
+                    <span className="font-semibold text-slate-700">全局默认「代我回复」指令（Impersonate 兜底）</span>
+                    <input
+                      type="text"
+                      maxLength={1500}
+                      value={generationConfig.customImpersonationPrompt ?? ''}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        customImpersonationPrompt: event.target.value || undefined,
+                      }))}
+                      placeholder="留空用内置默认；支持 {{char}} / {{user}}"
+                      className="mt-1 w-full rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-[10px] text-slate-800 placeholder-slate-400"
+                    />
+                  </label>
                 </div>
                 <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
                   <input

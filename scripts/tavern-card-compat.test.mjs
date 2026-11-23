@@ -2736,3 +2736,118 @@ test('SillyTavern 1.19.1 十期 2：STscript 运行时调参命令 /preset /temp
   assert.equal(params.maxTokens, 4096);
   assert.equal(params.topP, 0.95);
 });
+
+test('SillyTavern 1.19.1 十一期 1：Quick Replies v2 导出回环、对话批量查找替换与全局续写/代写兜底配置', async () => {
+  const qr = await load('../src/core/tavern/tavernQuickReplies.ts');
+  const finder = await load('../src/core/tavern/messageFinder.ts');
+  const gen = await load('../src/core/tavern/tavernGeneration.ts');
+
+  // 1. Quick Replies Set 导出 ST v2 JSON 并无损回环导入
+  const imported = qr.importSillyTavernQuickReplyJson({
+    version: 2,
+    name: '战斗系统指令集',
+    qrList: [
+      {
+        label: '掷先攻',
+        title: '战斗开始前投掷 d20',
+        message: '/roll 1d20 | /setvar init={{pipe}}',
+        preventAutoExecute: true,
+        automationId: 'auto_init',
+        executeOnStartup: true,
+      },
+      {
+        label: '隐形状态结算',
+        message: '/incvar turn 1',
+        invisible: true,
+        executeOnAi: true,
+      },
+    ],
+  });
+  assert.equal(imported.length, 1);
+  const exportedJson = qr.exportSillyTavernQuickReplyJson(imported[0]);
+  const parsedExport = JSON.parse(exportedJson);
+  assert.equal(parsedExport.version, 2);
+  assert.equal(parsedExport.name, '战斗系统指令集');
+  assert.equal(parsedExport.qrList.length, 2);
+  assert.equal(parsedExport.qrList[0].preventAutoExecute, true);
+  assert.equal(parsedExport.qrList[1].preventAutoExecute, false);
+  assert.equal(parsedExport.qrList[0].automationId, 'auto_init');
+  assert.equal(parsedExport.qrList[1].isHidden, true);
+
+  const roundtripped = qr.importSillyTavernQuickReplyJson(parsedExport);
+  assert.equal(roundtripped.length, 1);
+  assert.equal(roundtripped[0].items.length, 2);
+  assert.equal(roundtripped[0].items[0].automationId, 'auto_init');
+  assert.equal(roundtripped[0].items[0].executeOnStartup, true);
+  assert.equal(roundtripped[0].items[0].preventAutoExecute, true);
+  assert.equal(roundtripped[0].items[1].isHidden, true);
+  assert.equal(roundtripped[0].items[1].preventAutoExecute, undefined);
+  assert.equal(roundtripped[0].items[1].executeOnAi, true);
+
+  // 2. 对话批量查找替换（支持 scope / caseSensitive / 同步 candidateReplies 且不篡改原数组）
+  const originalMsgs = [
+    { id: 'm1', role: 'user', content: 'Alice 走向酒馆，问 alice 喝什么。' },
+    {
+      id: 'm2',
+      role: 'assistant',
+      content: 'Alice 笑着给 Alice 倒了杯茶。',
+      candidateReplies: ['旧候选 Alice', 'Alice 笑着给 Alice 倒了杯茶。'],
+      activeCandidateIndex: 1,
+    },
+  ];
+  const rAll = finder.replaceTextInTavernMessages(originalMsgs, 'alice', '清寒', {
+    scope: 'all',
+    caseSensitive: false,
+  });
+  assert.equal(rAll.matchedMessages, 2);
+  assert.equal(rAll.totalReplacements, 4);
+  assert.equal(rAll.nextMessages[0].content, '清寒 走向酒馆，问 清寒 喝什么。');
+  assert.equal(rAll.nextMessages[1].content, '清寒 笑着给 清寒 倒了杯茶。');
+  assert.equal(rAll.nextMessages[1].candidateReplies[1], '清寒 笑着给 清寒 倒了杯茶。');
+  assert.equal(rAll.nextMessages[1].candidateReplies[0], '旧候选 Alice', '非当前候选不应被误改');
+  assert.equal(originalMsgs[0].content, 'Alice 走向酒馆，问 alice 喝什么。', '原消息数组必须保持不可变');
+
+  const rAssistantCase = finder.replaceTextInTavernMessages(originalMsgs, 'Alice', '妙烟', {
+    scope: 'assistant',
+    caseSensitive: true,
+  });
+  assert.equal(rAssistantCase.matchedMessages, 1);
+  assert.equal(rAssistantCase.totalReplacements, 2);
+  assert.equal(rAssistantCase.nextMessages[0].content, originalMsgs[0].content, 'scope=assistant 不应改用户消息');
+
+  // 3. customContinuePrompt / customImpersonationPrompt 归一化与长度钳位
+  const normGen = gen.normalizeTavernGenerationConfig({
+    customContinuePrompt: '  紧接 {{char}} 末尾继续描写动作。  ',
+    customImpersonationPrompt: 'A'.repeat(2000),
+  });
+  assert.equal(normGen.customContinuePrompt, '紧接 {{char}} 末尾继续描写动作。');
+  assert.equal(normGen.customImpersonationPrompt.length, 1500);
+});
+
+test('SillyTavern 1.19.1 十一期 2：STscript /hide 与 /unhide 楼层区间语法（0-20 / 2..4）与单数回退', async () => {
+  const slash = await load('../src/core/tavern/tavernSlashCommands.ts');
+
+  const rangeCalls = [];
+  const recentCalls = [];
+  const host = {
+    sessionKey: 's_r11',
+    charName: '清寒',
+    userName: '少侠',
+    getVariables: () => ({}),
+    updateVariables: () => {},
+    notice: () => {},
+    sendMessage: () => {},
+    insertSystemNote: () => {},
+    impersonate: () => {},
+    continueLast: () => {},
+    setHideRecent: (count, hide) => recentCalls.push({ count, hide }),
+    setHideRange: (start, end, hide) => rangeCalls.push({ start, end, hide }),
+  };
+
+  await slash.executeTavernSlashScript('/hide 0-20 | /unhide 2..4 | /hide 3', host);
+  assert.deepEqual(rangeCalls, [
+    { start: 0, end: 20, hide: true },
+    { start: 2, end: 4, hide: false },
+  ]);
+  assert.deepEqual(recentCalls, [{ count: 3, hide: true }]);
+});

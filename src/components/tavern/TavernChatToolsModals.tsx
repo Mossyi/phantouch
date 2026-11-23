@@ -49,6 +49,7 @@ export interface TavernSwipePickerModalProps {
   onDelete?: (index: number) => void;
   onTogglePin?: (index: number) => void;
   onCopyCandidate?: (text: string) => void;
+  onPruneUnpinned?: () => void;
 }
 
 export const TavernSwipePickerModal: React.FC<TavernSwipePickerModalProps> = ({
@@ -61,8 +62,12 @@ export const TavernSwipePickerModal: React.FC<TavernSwipePickerModalProps> = ({
   onDelete,
   onTogglePin,
   onCopyCandidate,
+  onPruneUnpinned,
 }) => {
   if (!open || candidates.length < 2) return null;
+  const prunableCount = candidates.reduce((count, _text, idx) => (
+    idx !== activeIndex && !swipeInfo?.[idx]?.pinned ? count + 1 : count
+  ), 0);
   const content = (
     <div
       className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
@@ -72,14 +77,27 @@ export const TavernSwipePickerModal: React.FC<TavernSwipePickerModalProps> = ({
         className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-pink-100 bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-pink-100 bg-pink-50/50 px-4 py-3">
+        <div className="flex items-center justify-between gap-2 border-b border-pink-100 bg-pink-50/50 px-4 py-3">
           <div className="flex items-center gap-2">
             <LayoutGrid className="h-4 w-4 text-pink-500" />
             <span className="text-xs font-black text-slate-800">候选回复网格对比（共 {candidates.length} 条）</span>
           </div>
-          <button type="button" onClick={onClose} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            {onPruneUnpinned && prunableCount > 0 && (
+              <button
+                type="button"
+                onClick={onPruneUnpinned}
+                title="仅保留当前使用中及已标星的候选，一键清理其余草稿"
+                className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-1 text-[10px] font-black text-amber-700 hover:bg-amber-100"
+              >
+                <Trash2 className="h-3 w-3" />
+                清理未标星 ({prunableCount})
+              </button>
+            )}
+            <button type="button" onClick={onClose} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
         <div className="grid grid-cols-1 gap-2.5 overflow-y-auto p-3 sm:grid-cols-2">
           {candidates.map((text, idx) => {

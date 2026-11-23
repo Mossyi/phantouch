@@ -28,3 +28,62 @@ export function highlightMessage(text: string, query: string): Array<{ text: str
   if (start < text.length) parts.push({ text: text.slice(start), hit: false });
   return parts;
 }
+
+export interface ReplaceInMessagesOptions {
+  caseSensitive?: boolean;
+  scope?: 'all' | 'user' | 'assistant';
+}
+
+/**
+ * 聊天历史批量查找替换：按作用域与大小写规则替换文本（同步更新当前激活的 candidateReplies 槽位），
+ * 返回新消息数组与命中统计；不原地修改入参。
+ */
+export function replaceTextInTavernMessages<
+  T extends { id: string; role: string; content: string; candidateReplies?: string[]; activeCandidateIndex?: number }
+>(
+  messages: readonly T[],
+  findText: string,
+  replaceText: string,
+  options: ReplaceInMessagesOptions = {},
+): { nextMessages: T[]; matchedMessages: number; totalReplacements: number } {
+  const needle = findText.slice(0, 120);
+  if (!needle) {
+    return { nextMessages: [...messages], matchedMessages: 0, totalReplacements: 0 };
+  }
+  const replacement = replaceText.slice(0, 500);
+  const scope = options.scope || 'all';
+  const flags = options.caseSensitive ? 'g' : 'gi';
+  const re = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
+
+  let matchedMessages = 0;
+  let totalReplacements = 0;
+  const nextMessages = messages.map((msg) => {
+    if (scope === 'user' && msg.role !== 'user') return msg;
+    if (scope === 'assistant' && msg.role !== 'assistant') return msg;
+    const raw = msg.content || '';
+    let count = 0;
+    const updatedContent = raw.replace(re, () => {
+      count += 1;
+      return replacement;
+    });
+    if (count === 0) return msg;
+    matchedMessages += 1;
+    totalReplacements += count;
+    let nextCandidates = msg.candidateReplies;
+    if (Array.isArray(msg.candidateReplies) && msg.candidateReplies.length > 0) {
+      const activeIdx = typeof msg.activeCandidateIndex === 'number'
+        ? msg.activeCandidateIndex
+        : msg.candidateReplies.indexOf(raw);
+      if (activeIdx >= 0 && activeIdx < msg.candidateReplies.length) {
+        nextCandidates = msg.candidateReplies.map((cand, i) => (i === activeIdx ? updatedContent : cand));
+      }
+    }
+    return {
+      ...msg,
+      content: updatedContent,
+      ...(nextCandidates ? { candidateReplies: nextCandidates } : {}),
+    };
+  });
+
+  return { nextMessages, matchedMessages, totalReplacements };
+}

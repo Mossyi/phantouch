@@ -45,6 +45,7 @@ import { exportTextFile } from '../../core/ui/exportFile';
 import {
   MAX_QUICK_REPLY_SETS,
   TavernQuickReplySet,
+  exportSillyTavernQuickReplyJson,
   importSillyTavernQuickReplyJson,
   loadTavernQuickReplySets,
   saveTavernQuickReplySets,
@@ -369,6 +370,19 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
       flashNotice(error instanceof Error ? error.message : 'Quick Replies 导入失败');
     } finally {
       event.target.value = '';
+    }
+  };
+
+  const handleExportQuickReplySet = async (set: TavernQuickReplySet) => {
+    try {
+      const json = exportSillyTavernQuickReplyJson(set);
+      const safeName = set.name.replace(/[\\/:*?"<>|]/g, '-').slice(0, 40) || 'quick-replies';
+      await exportTextFile(`qr-${safeName}.json`, json, {
+        dialogTitle: `导出快捷回复集 ${set.name}`,
+      });
+      flashNotice(`已导出快捷回复集「${set.name}」（ST QR v2 JSON）`);
+    } catch (error) {
+      flashNotice(error instanceof Error ? error.message : '快捷回复集导出失败');
     }
   };
 
@@ -948,6 +962,15 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                       className="rounded-lg border border-amber-200 bg-amber-50/70 px-2 py-1 text-[9px] font-black text-amber-800"
                     >
                       {set.boundCardIds?.length ? `绑定 ${set.boundCardIds.length} 角色` : '全局生效'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleExportQuickReplySet(set)}
+                      title="导出为 SillyTavern Quick Replies JSON"
+                      aria-label={`导出 ${set.name}`}
+                      className="rounded-lg border border-amber-200 bg-white p-1.5 text-amber-700 hover:bg-amber-50"
+                    >
+                      <Download className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
