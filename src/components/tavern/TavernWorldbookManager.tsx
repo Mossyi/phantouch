@@ -704,6 +704,30 @@ export const TavernWorldbookManager: React.FC = () => {
                 <option value="global_first">全局世界书优先（global_first）</option>
               </select>
             </label>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="text-[9px] font-bold text-slate-500">
+                最低命中兜底 (minActivations)
+                <input
+                  type="number"
+                  min={0}
+                  max={20}
+                  value={selected.minActivations ?? 0}
+                  onChange={(event) => updateSelected({ minActivations: Math.max(0, Math.min(20, Math.round(Number(event.target.value) || 0))) || undefined })}
+                  className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/60 p-2 text-xs text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
+                />
+              </label>
+              <label className="text-[9px] font-bold text-slate-500">
+                兜底最大回溯深度 (depthMax)
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={selected.minActivationsDepthMax ?? 0}
+                  onChange={(event) => updateSelected({ minActivationsDepthMax: Math.max(0, Math.min(100, Math.round(Number(event.target.value) || 0))) || undefined })}
+                  className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/60 p-2 text-xs text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
+                />
+              </label>
+            </div>
             <div className="space-y-1.5 rounded-xl border border-pink-100/80 bg-pink-50/25 p-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-[9.5px] font-bold text-slate-600">生效范围（{selected.boundCardIds?.length ? `仅绑定 ${selected.boundCardIds.length} 张卡` : '全局生效'}）</span>

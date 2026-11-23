@@ -466,3 +466,25 @@ export const splitMixedProseAndHtmlSandboxes = (text: string): MixedMessageRende
 
   return segments;
 };
+
+/**
+ * ST 1.19 `extensions/regex` 标准 JSON 导出：支持单条或整库导出，并可被 SillyTavern 与本应用无损回环导入。
+ */
+export const exportStRegexScriptsJson = (scripts: readonly SillyTavernRegexScript[]): string => {
+  const payload = scripts.map((s) => ({
+    id: s.id,
+    scriptName: s.scriptName,
+    findRegex: s.findRegex,
+    replaceString: s.replaceString,
+    trimStrings: [...s.trimStrings],
+    placement: [...s.placement],
+    disabled: Boolean(s.disabled),
+    markdownOnly: Boolean(s.markdownOnly),
+    promptOnly: Boolean(s.promptOnly),
+    runOnEdit: Boolean(s.runOnEdit),
+    substituteRegex: s.substituteRegex ?? 0,
+    minDepth: s.minDepth ?? null,
+    maxDepth: s.maxDepth ?? null,
+  }));
+  return JSON.stringify(payload.length === 1 ? payload[0] : payload, null, 2);
+};

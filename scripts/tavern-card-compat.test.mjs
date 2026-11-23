@@ -2648,3 +2648,91 @@ test('SillyTavern 1.19.1 九期 2：autoScroll/smoothStreamingSpeed 归一化与
   await slash.executeTavernSlashScript('/summarize', host);
   assert.equal(summarized, true);
 });
+
+test('SillyTavern 1.19.1 十期 1：TTS 朗读模式过滤（跳过星号/仅台词/跳代码块）、ST 正则无损导出 JSON 与 Swipe 标星持久化', async () => {
+  const voice = await load('../src/core/tavern/tavernVoice.ts');
+  const rx = await load('../src/core/tavern/tavernRegexScripts.ts');
+  const gen = await load('../src/core/tavern/tavernGeneration.ts');
+
+  // 1. TTS 朗读过滤
+  const rawRp = '*她轻轻推开木门，抖落肩头积雪。*“你终于来了。”\n```json\n{"hp": 100}\n```\n*眼神微暖*「先喝口热茶吧。」';
+  const allTts = voice.prepareTavernSpeechText(rawRp, { narrateMode: 'all', skipCodeblocks: true });
+  assert.equal(allTts.includes('"hp"'), false, 'skipCodeblocks 默认应剥离代码块');
+  assert.ok(allTts.includes('她轻轻推开木门') && allTts.includes('你终于来了'));
+
+  const dialoguesOnly = voice.prepareTavernSpeechText(rawRp, { narrateMode: 'dialogues_only', skipCodeblocks: true });
+  assert.equal(dialoguesOnly.includes('她轻轻推开木门'), false, 'dialogues_only 应跳过星号动作旁白');
+  assert.ok(dialoguesOnly.includes('你终于来了') && dialoguesOnly.includes('先喝口热茶吧'));
+
+  const quotedOnly = voice.prepareTavernSpeechText(rawRp, { narrateMode: 'quoted_only', skipCodeblocks: true });
+  assert.equal(quotedOnly, '你终于来了。先喝口热茶吧。', 'quoted_only 应仅提取引号内台词');
+
+  // 2. ST 正则 JSON 导出与回环导入
+  const scripts = rx.importStRegexScripts([
+    {
+      scriptName: '去除冗余括号',
+      findRegex: '/\\(OOC:.*?\\)/gi',
+      replaceString: '',
+      placement: [2],
+      markdownOnly: true,
+      substituteRegex: 1,
+      minDepth: 1,
+      maxDepth: 10,
+    },
+  ]);
+  const exportedJson = rx.exportStRegexScriptsJson(scripts);
+  const reimported = rx.importStRegexScripts(JSON.parse(exportedJson));
+  assert.equal(reimported.length, 1);
+  assert.equal(reimported[0].scriptName, '去除冗余括号');
+  assert.equal(reimported[0].substituteRegex, 1);
+  assert.equal(reimported[0].minDepth, 1);
+  assert.equal(reimported[0].maxDepth, 10);
+
+  // 3. TTS 配置归一化
+  const cfg = gen.normalizeTavernGenerationConfig({
+    ttsNarrateMode: 'quoted_only',
+    ttsSkipCodeblocks: false,
+  });
+  assert.equal(cfg.ttsNarrateMode, 'quoted_only');
+  assert.equal(cfg.ttsSkipCodeblocks, false);
+});
+
+test('SillyTavern 1.19.1 十期 2：STscript 运行时调参命令 /preset /temp /maxtokens /topp', async () => {
+  const slash = await load('../src/core/tavern/tavernSlashCommands.ts');
+
+  let activePreset = '默认预设';
+  const params = { temperature: 0.8, maxTokens: 3000, topP: 0.9 };
+  const notices = [];
+  const host = {
+    sessionKey: 's_r10',
+    charName: '清寒',
+    userName: '少侠',
+    getVariables: () => ({}),
+    updateVariables: () => {},
+    notice: (m) => notices.push(m),
+    sendMessage: () => {},
+    insertSystemNote: () => {},
+    impersonate: () => {},
+    continueLast: () => {},
+    setHideRecent: () => {},
+    switchPreset: (q) => {
+      if (!q) return `当前预设：${activePreset}`;
+      activePreset = q;
+      return `已切换并启用预设：${q}`;
+    },
+    updateGenerationParam: (p, v) => {
+      if (v !== undefined) params[p] = v;
+      return `${p}=${params[p]}`;
+    },
+  };
+
+  const presetRes = await slash.executeTavernSlashScript('/preset Claude叙事', host);
+  assert.equal(activePreset, 'Claude叙事');
+  assert.ok(presetRes.pipe.includes('Claude叙事'));
+
+  const pipeRes = await slash.executeTavernSlashScript('/temp 1.15 | /maxtokens 4096 | /topp 0.95', host);
+  assert.equal(pipeRes.handled, true);
+  assert.equal(params.temperature, 1.15);
+  assert.equal(params.maxTokens, 4096);
+  assert.equal(params.topP, 0.95);
+});

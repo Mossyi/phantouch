@@ -7,6 +7,7 @@ import {
   Calculator,
   Check,
   Clock,
+  Copy,
   Download,
   HardDrive,
   History,
@@ -14,6 +15,8 @@ import {
   LayoutGrid,
   MessageSquarePlus,
   RotateCcw,
+  Sparkles,
+  Star,
   StickyNote,
   Trash2,
   Users,
@@ -44,6 +47,8 @@ export interface TavernSwipePickerModalProps {
   swipeInfo?: Array<TavernSwipeMeta | undefined>;
   onSelect: (index: number) => void;
   onDelete?: (index: number) => void;
+  onTogglePin?: (index: number) => void;
+  onCopyCandidate?: (text: string) => void;
 }
 
 export const TavernSwipePickerModal: React.FC<TavernSwipePickerModalProps> = ({
@@ -54,6 +59,8 @@ export const TavernSwipePickerModal: React.FC<TavernSwipePickerModalProps> = ({
   swipeInfo,
   onSelect,
   onDelete,
+  onTogglePin,
+  onCopyCandidate,
 }) => {
   if (!open || candidates.length < 2) return null;
   const content = (
@@ -123,6 +130,30 @@ export const TavernSwipePickerModal: React.FC<TavernSwipePickerModalProps> = ({
                   >
                     {isActive ? '当前使用中' : '切换到此候选'}
                   </button>
+                  {onTogglePin && (
+                    <button
+                      type="button"
+                      onClick={() => onTogglePin(idx)}
+                      title={meta?.pinned ? '取消收藏标星' : '标星收藏此候选'}
+                      className={`rounded-xl border p-1.5 transition ${
+                        meta?.pinned
+                          ? 'border-amber-300 bg-amber-50 text-amber-500'
+                          : 'border-slate-100 text-slate-400 hover:bg-amber-50 hover:text-amber-500'
+                      }`}
+                    >
+                      <Star className={`h-3.5 w-3.5 ${meta?.pinned ? 'fill-amber-400' : ''}`} />
+                    </button>
+                  )}
+                  {onCopyCandidate && (
+                    <button
+                      type="button"
+                      onClick={() => onCopyCandidate(cleanBody)}
+                      title="复制此候选正文"
+                      className="rounded-xl border border-slate-100 p-1.5 text-slate-400 hover:bg-slate-50 hover:text-slate-700"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                   {onDelete && candidates.length > 1 && (
                     <button
                       type="button"
@@ -1201,6 +1232,108 @@ export const TavernInsertMessageModal: React.FC<TavernInsertMessageModalProps> =
               className="rounded-xl bg-pink-500 px-4 py-2 text-[11px] font-black text-white shadow-sm hover:bg-pink-600 disabled:opacity-40 transition"
             >
               确认插入
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 10. ST 1.19 定向引导重生成（Regenerate With Guidance）
+// ============================================================
+
+export interface TavernGuidedRegenModalProps {
+  open: boolean;
+  charName: string;
+  onClose: () => void;
+  onConfirm: (guidance: string) => void;
+}
+
+const GUIDED_REGEN_CHIPS = [
+  '语气更温柔细腻，多写神态与心理描写',
+  '加快节奏，直接推进到下一幕冲突或转折',
+  '回复更长更沉浸，加强环境氛围感',
+  '收敛说教，严格贴合角色性格与口吻',
+];
+
+export const TavernGuidedRegenModal: React.FC<TavernGuidedRegenModalProps> = ({
+  open,
+  charName,
+  onClose,
+  onConfirm,
+}) => {
+  const [guidance, setGuidance] = useState('');
+
+  useEffect(() => {
+    if (open) setGuidance('');
+  }, [open]);
+
+  if (!open) return null;
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-violet-100 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-violet-100 bg-violet-50/70 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-violet-600" />
+            <span className="text-xs font-black text-slate-800">带方向重摇 · {charName}</span>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="p-4 space-y-3">
+          <p className="text-[10.5px] leading-relaxed text-slate-500">
+            输入临时导演指引重新生成本楼候选（不会插入额外玩家气泡，原有回复会保留在 Swipe 候选中随时切换）。
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {GUIDED_REGEN_CHIPS.map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                onClick={() => setGuidance(chip)}
+                className="rounded-full border border-violet-200 bg-violet-50/60 px-2.5 py-1 text-[9.5px] font-bold text-violet-700 hover:bg-violet-100 transition"
+              >
+                {chip}
+              </button>
+            ))}
+          </div>
+          <textarea
+            rows={4}
+            value={guidance}
+            onChange={(e) => setGuidance(e.target.value.slice(0, 600))}
+            placeholder="例如：不要这么快答应，先表现出犹豫和戒备，再反问玩家一个问题..."
+            className="w-full resize-y rounded-2xl border border-violet-200 bg-slate-50/60 p-3 text-xs leading-relaxed text-slate-800 outline-none focus:border-violet-400 focus:bg-white"
+          />
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-[11px] font-bold text-slate-600 hover:bg-slate-50 transition"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={!guidance.trim()}
+              onClick={() => {
+                if (!guidance.trim()) return;
+                onConfirm(guidance.trim());
+                onClose();
+              }}
+              className="rounded-xl bg-violet-600 px-4 py-2 text-[11px] font-black text-white shadow-sm hover:bg-violet-700 disabled:opacity-40 transition"
+            >
+              开始定向重摇
             </button>
           </div>
         </div>

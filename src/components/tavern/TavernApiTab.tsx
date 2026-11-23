@@ -38,6 +38,7 @@ import {
   TavernGenerationPresetId,
   TavernPromptSectionId,
   TavernSendOnEnterMode,
+  TavernTtsNarrateMode,
 } from '../../core/tavern/tavernGeneration';
 import {
   DEFAULT_SILICONFLOW_IMAGE_MODEL,
@@ -587,7 +588,7 @@ export const TavernApiTab: React.FC = () => {
     { label: '折叠多余空行 & 拒答/过短自动重摇 (auto_swipe)', keywords: 'collapse newlines 空行 auto swipe 自动重摇 拒答 黑名单 min chars', section: 'generation' },
     { label: '小说文档阅读模式 / 楼层编号 / 隐藏头像 / Markdown 修复', keywords: 'document mode 小说 文档 排版 bubbles 气泡 floor id 楼层 编号 avatar 隐藏头像 markdown fix 修复', section: 'generation' },
     { label: '回复开头引导 (Bias) / 全局停止词 / 对话范例策略', keywords: 'bias 开头引导 prefill custom stopping strings 停止词 pin strip examples 范例 prefer character prompt', section: 'generation' },
-    { label: '连续 System 压扁 / 角色名前缀 / Markdown 转义 / 自定义 CSS', keywords: 'squash system names behavior markdown escape custom css 样式 提示音 sound send enter 回车 时间戳 timestamps', section: 'generation' },
+    { label: '连续 System 压扁 / 角色名前缀 / Markdown 转义 / 自定义 CSS', keywords: 'squash system names behavior markdown escape custom css 样式 提示音 sound send enter 回车 时间戳 timestamps tts 朗读 只读台词', section: 'generation' },
     { label: '思考块回传上下文 & 断句修剪', keywords: 'reasoning add prompts trim sentences 截断 思维链 标签', section: 'generation' },
     { label: 'AI 伴聊生图 / ComfyUI / A1111', keywords: 'image sd comfyui a1111 生图 硅基流动 火山', section: 'image' },
     { label: '全量备份 / 导入导出迁移', keywords: 'backup export import 备份 恢复 迁移 存储', section: 'backup' },
@@ -2199,6 +2200,33 @@ export const TavernApiTab: React.FC = () => {
                         <option value="enabled">总是回车发送</option>
                         <option value="disabled">回车仅换行（防长文误发送）</option>
                       </select>
+                    </label>
+                    <label className="text-[10px] font-semibold text-slate-600">
+                      TTS 语音朗读过滤（extensions/tts）
+                      <select
+                        value={generationConfig.ttsNarrateMode || 'all'}
+                        onChange={(event) => setGenerationConfig((prev) => ({
+                          ...prev,
+                          ttsNarrateMode: event.target.value as TavernTtsNarrateMode,
+                        }))}
+                        className="mt-1 w-full rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[10px] text-slate-800 outline-none focus:border-emerald-400"
+                      >
+                        <option value="all">朗读全文剧情与对白（默认）</option>
+                        <option value="dialogues_only">跳过 *动作旁白* 与括号描写</option>
+                        <option value="quoted_only">仅朗读引号内台词（“...” / 「...」）</option>
+                      </select>
+                    </label>
+                    <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer pt-4">
+                      <input
+                        type="checkbox"
+                        checked={generationConfig.ttsSkipCodeblocks !== false}
+                        onChange={(event) => setGenerationConfig((prev) => ({
+                          ...prev,
+                          ttsSkipCodeblocks: event.target.checked ? undefined : false,
+                        }))}
+                        className="h-3.5 w-3.5 rounded accent-emerald-600"
+                      />
+                      TTS 自动跳过代码块 (skip_codeblocks)
                     </label>
                   </div>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">

@@ -105,6 +105,10 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'an', usage: '/an [作者注释文本]', description: '查看或实时更新当前角色的作者注释 (Author Note)', insertText: '/an ', category: 'prompt' },
   { name: 'branch', usage: '/branch [分支名]', description: '从当前进度一键分叉并切换至新故事分支', insertText: '/branch ', category: 'chat' },
   { name: 'summarize', usage: '/summarize', description: '立即触发 AI 更新当前分支长期记忆摘要', insertText: '/summarize', category: 'prompt' },
+  { name: 'preset', usage: '/preset [名称关键词]', description: '查看或按名称切换破甲/编排预设', insertText: '/preset ', category: 'prompt' },
+  { name: 'temp', usage: '/temp [0..2]', description: '查看或实时调整生成温度 (Temperature)', insertText: '/temp 0.9', category: 'prompt' },
+  { name: 'maxtokens', usage: '/maxtokens [128..8192]', description: '查看或实时调整最大输出 Token', insertText: '/maxtokens 3000', category: 'prompt' },
+  { name: 'topp', usage: '/topp [0.05..1]', description: '查看或实时调整 Top-P 采样阈值', insertText: '/topp 0.92', category: 'prompt' },
   { name: 'listvar', usage: '/listvar', description: '列出当前会话局部变量与跨角色全局变量', insertText: '/listvar', category: 'vars' },
   { name: 'roll', usage: '/roll 1d20+3', description: '桌面 RPG 掷骰判定', insertText: '/roll 1d20', category: 'script' },
   { name: 'gen', usage: '/gen 提示词', description: '静默调用模型生成结果到 {{pipe}}', insertText: '/gen ', category: 'script' },
@@ -252,7 +256,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'pass', 'echo', 'if', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
-  'hide', 'unhide', 'cut', 'del', 'inject', 'flushinject', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'summarize', 'listvar', 'help',
+  'hide', 'unhide', 'cut', 'del', 'inject', 'flushinject', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'summarize', 'preset', 'temp', 'maxtokens', 'topp', 'listvar', 'help',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -285,6 +289,8 @@ export interface TavernSlashScriptHost {
   setAuthorNote?: (text: string) => void;
   createBranch?: (title?: string) => void | Promise<void>;
   triggerSummarize?: () => void | Promise<void>;
+  switchPreset?: (query: string) => string;
+  updateGenerationParam?: (param: 'temperature' | 'maxTokens' | 'topP', value?: number) => string;
   rng?: () => number;
 }
 
@@ -1037,6 +1043,31 @@ const runPipelineSegments = async (
           host.notice('当前场景暂不支持快捷触发长期记忆总结');
         }
         state.pipe = 'summarized';
+        break;
+      }
+
+      case 'preset': {
+        const query = stripSurroundingQuotes(arg).trim();
+        const res = host.switchPreset ? host.switchPreset(query) : '';
+        state.pipe = res;
+        if (isStandaloneSingle && res) host.notice(res);
+        break;
+      }
+
+      case 'temp':
+      case 'maxtokens':
+      case 'topp': {
+        const paramMap: Record<'temp' | 'maxtokens' | 'topp', 'temperature' | 'maxTokens' | 'topP'> = {
+          temp: 'temperature',
+          maxtokens: 'maxTokens',
+          topp: 'topP',
+        };
+        const rawNum = stripSurroundingQuotes(arg).trim();
+        const parsedVal = rawNum ? Number(rawNum) : undefined;
+        const val = parsedVal !== undefined && Number.isFinite(parsedVal) ? parsedVal : undefined;
+        const res = host.updateGenerationParam ? host.updateGenerationParam(paramMap[cmd], val) : '';
+        state.pipe = res;
+        if (isStandaloneSingle && res) host.notice(res);
         break;
       }
 

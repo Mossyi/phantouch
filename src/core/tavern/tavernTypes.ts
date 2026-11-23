@@ -208,6 +208,8 @@ export interface TavernSwipeMeta {
   emotion?: TavernEmotionKey;
   timestamp?: number;
   model?: string;
+  /** ST 1.19 Swipe 收藏标星，方便在多候选中快速锁定最佳版本 */
+  pinned?: boolean;
 }
 
 export interface TavernMessageCitation {

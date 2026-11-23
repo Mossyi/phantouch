@@ -70,11 +70,18 @@ export const shouldAutoPlayTavernVoice = (enabled: boolean, text: unknown): bool
   enabled && typeof text === 'string' && text.trim().length > 0
 );
 
-export const prepareTavernSpeechText = (text: unknown): string => {
+export interface TavernSpeechPrepareOptions {
+  /** ST 1.19 `extensions/tts`：all 朗读全文 / dialogues_only 跳过星号动作旁白 / quoted_only 仅朗读引号内台词 */
+  narrateMode?: 'all' | 'dialogues_only' | 'quoted_only';
+  /** ST 1.19 `skip_codeblocks`：跳过 ``` 与 ~~~ 代码块（默认 true） */
+  skipCodeblocks?: boolean;
+}
+
+export const prepareTavernSpeechText = (text: unknown, options?: TavernSpeechPrepareOptions): string => {
   if (typeof text !== 'string') return '';
   const body = immersiveBodyText(sanitizeTavernVisibleContent(text, false));
   // 朗读时跳过社区角色卡常见状态栏、选项列表、MVU变量更新块与折叠摘要块，解包 <content> 正文，只朗读剧情与对白
-  return body
+  let cleaned = body
     .replace(/<\s*(?:StatusBlock|status_block|status_panel|char_status)\b[^>]*>[\s\S]*?<\s*\/\s*(?:StatusBlock|status_block|status_panel|char_status)\s*>/gi, '')
     .replace(/<\s*(?:StatusBlock|status_block|status_panel|char_status)\b[^>]*>[\s\S]*$/gi, '')
     .replace(/<\s*status[1-9]\b[^>]*>[\s\S]*?<\s*\/\s*status[1-9]\s*>/gi, '')
@@ -82,7 +89,38 @@ export const prepareTavernSpeechText = (text: unknown): string => {
     .replace(/<\s*(?:UpdateVariable|variable_update|mvu_update|JSONPatch|options|choices|details)\b[^>]*>[\s\S]*?<\s*\/\s*(?:UpdateVariable|variable_update|mvu_update|JSONPatch|options|choices|details)\s*>/gi, '')
     .replace(/<\s*(?:UpdateVariable|variable_update|mvu_update|JSONPatch|options|choices|details)\b[^>]*>[\s\S]*$/gi, '')
     .replace(/<\s*(?:StatusPlaceHolderImpl|Map)\s*\/?>/gi, '')
-    .replace(/<\s*\/?\s*(?:content|StatusBlock|status_block|status_panel|char_status|status[1-9]|UpdateVariable|JSONPatch|options|choices|option|choice|details|summary)\b[^>]*>/gi, '')
+    .replace(/<\s*\/?\s*(?:content|StatusBlock|status_block|status_panel|char_status|status[1-9]|UpdateVariable|JSONPatch|options|choices|option|choice|details|summary)\b[^>]*>/gi, '');
+
+  if (options?.skipCodeblocks !== false) {
+    cleaned = cleaned
+      .replace(/```[\s\S]*?```/g, '')
+      .replace(/~~~[\s\S]*?~~~/g, '');
+  }
+
+  if (options?.narrateMode === 'quoted_only') {
+    const quotes: string[] = [];
+    const quoteRe = /“([^”]+)”|「([^」]+)」|『([^』]+)』|"([^"\n]+)"/g;
+    let m: RegExpExecArray | null;
+    while ((m = quoteRe.exec(cleaned)) !== null) {
+      const piece = (m[1] || m[2] || m[3] || m[4] || '').trim();
+      if (piece) quotes.push(piece);
+    }
+    if (quotes.length > 0) {
+      cleaned = quotes.reduce((acc, q) => {
+        if (!acc) return q;
+        return /[。！？.!?…]$/.test(acc) ? `${acc}${q}` : `${acc}。${q}`;
+      }, '');
+    }
+  } else if (options?.narrateMode === 'dialogues_only') {
+    const withoutActions = cleaned
+      .replace(/\*[^*\n]{1,400}\*/g, ' ')
+      .replace(/（[^）\n]{1,200}）/g, ' ')
+      .replace(/[ \t]{2,}/g, ' ')
+      .trim();
+    if (withoutActions) cleaned = withoutActions;
+  }
+
+  return cleaned
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 };

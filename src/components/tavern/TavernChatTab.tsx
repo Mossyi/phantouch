@@ -244,6 +244,7 @@ import {
   TavernDataMaidModal,
   TavernGalleryModal,
   TavernGroupStrategyModal,
+  TavernGuidedRegenModal,
   TavernInsertMessageModal,
   TavernLogprobsModal,
   TavernNotepadModal,
@@ -288,6 +289,7 @@ import {
   loadTavernJailbreakConfig,
   processReplyWithJailbreakPreset,
   resolveActiveTavernJailbreakPreset,
+  saveTavernJailbreakConfig,
   stitchTavernJailbreakPrefill,
   type TavernDepthInjectedMessage,
   type TavernJailbreakConfig,
@@ -825,6 +827,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
   const [notepadState, setNotepadState] = useState<TavernNotepadState>(() => loadTavernNotepad(activeCard.id));
   const [showNotepadModal, setShowNotepadModal] = useState(false);
   const [insertMsgTarget, setInsertMsgTarget] = useState<{ messageId: string; position: 'before' | 'after' } | null>(null);
+  const [guidedRegenTarget, setGuidedRegenTarget] = useState<ChatMsg | null>(null);
   const [pendingAutoSwipe, setPendingAutoSwipe] = useState<{
     cardId: string;
     sessionId?: string;
@@ -1175,6 +1178,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
   useOverlayBack(() => setStatsBackupModal((prev) => ({ ...prev, open: false })), statsBackupModal.open);
   useOverlayBack(() => setShowNotepadModal(false), showNotepadModal);
   useOverlayBack(() => setInsertMsgTarget(null), Boolean(insertMsgTarget));
+  useOverlayBack(() => setGuidedRegenTarget(null), Boolean(guidedRegenTarget));
   useOverlayBack(() => setShowCardExtractionModal(false), showCardExtractionModal);
   useOverlayBack(() => setShowMessageFinder(false), showMessageFinder);
   useOverlayBack(() => setShowAssemblyModal(false), showAssemblyModal);
@@ -1516,6 +1520,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     setNotepadState(loadTavernNotepad(activeCard.id));
     setShowNotepadModal(false);
     setInsertMsgTarget(null);
+    setGuidedRegenTarget(null);
     setPendingAutoSwipe(null);
     skipNextSaveRef.current = true;
     setInputState(loadDraft(activeCard.id));
@@ -1882,8 +1887,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
   const autoSpeakTavernReplies = (replies: Array<{ text: string; speaker: TavernCharacterCard }>) => {
     const textRules = loadTavernTextRules();
     const customTtsCfg = loadTavernCustomTtsConfig();
+    const ttsOpts = getTtsSpeechOptions();
     const prepared = replies
-      .map((reply) => ({ ...reply, text: prepareTavernSpeechText(applyTavernTextRules(immersiveBodyText(reply.text), textRules, 'tts').text) }))
+      .map((reply) => ({ ...reply, text: prepareTavernSpeechText(applyTavernTextRules(immersiveBodyText(reply.text), textRules, 'tts').text, ttsOpts) }))
       .filter((reply) => shouldAutoPlayTavernVoice(safetyConfig.autoPlayVoice, reply.text));
     const sequence = ++ttsSequenceRef.current;
     if (prepared.length === 0) return;
@@ -3036,7 +3042,28 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     await appendSafeSceneReplies(nextMessages, speakers, promptOverride);
   };
 
-  const regenerateAssistantMessage = async (message: ChatMsg) => {
+  const getTtsSpeechOptions = () => {
+    const gen = store.getGenerationConfig();
+    return { narrateMode: gen.ttsNarrateMode, skipCodeblocks: gen.ttsSkipCodeblocks };
+  };
+
+  const togglePinAssistantCandidate = (messageId: string, candidateIndex: number) => {
+    setMessages((current) => {
+      const next = current.map((msg) => {
+        if (msg.id !== messageId || !msg.candidateReplies || candidateIndex < 0 || candidateIndex >= msg.candidateReplies.length) {
+          return msg;
+        }
+        const slots = Array.from({ length: msg.candidateReplies.length }, (_, i) => msg.swipeInfo?.[i]);
+        const existing = slots[candidateIndex] || {};
+        slots[candidateIndex] = { ...existing, pinned: !existing.pinned || undefined };
+        return { ...msg, swipeInfo: slots };
+      });
+      void store.saveSessionAsync(activeCard.id, next);
+      return next;
+    });
+  };
+
+  const regenerateAssistantMessage = async (message: ChatMsg, directorGuidance?: string) => {
     if (isLoading || isLoadingRef.current || requestControllerRef.current || regeneratingMessageId || continuingMessageId || message.role !== 'assistant') return;
     const requestCardId = activeCard.id;
     const requestSessionId = branchLibraryRef.current?.activeSessionId;
@@ -3068,6 +3095,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
       const regenDb = buildTavernDataBankContext(regenQuery, speaker.id, 3);
       const regenModelOverride = resolveSpeakerModelConfig(speaker.id);
       let meta: { thinking?: string; usage?: ChatMsg['usage'] } = {};
+      const guidedEntries: TavernDepthInjectedMessage[] = directorGuidance?.trim()
+        ? [
+            ...eco.depthEntries,
+            {
+              id: 'guided_regen_nudge',
+              content: `【本轮定向重写指引】请严格结合上文重新演绎本段回复，重点满足：${directorGuidance.trim()}`,
+              depth: 0,
+              role: 'system',
+              order: 9_999,
+            },
+          ]
+        : eco.depthEntries;
       let reply = (await generateSafeSceneReply(
         speaker,
         eco.cleanedHistory,
@@ -3077,7 +3116,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
         undefined,
         {
           ...(immersiveExtra ? { immersive: immersiveExtra } : {}),
-          depthEntries: eco.depthEntries,
+          depthEntries: guidedEntries,
           initialVariables: eco.currentVariables,
           ...(regenDb.context ? { dataBankContext: regenDb.context } : {}),
           ...(regenModelOverride ? { modelConfigOverride: regenModelOverride } : {}),
@@ -4073,6 +4112,33 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
         triggerSummarize: async () => {
           await runMemorySummary(messagesRef.current, memoryState);
         },
+        switchPreset: (query) => {
+          const curJb = loadTavernJailbreakConfig();
+          if (!query) {
+            const activeP = resolveActiveTavernJailbreakPreset(curJb, jailbreakModelId).preset;
+            return activeP ? `当前预设：${activeP.name}（${curJb.enabled ? '已启用' : '已关闭'}）` : '当前未启用任何破甲预设';
+          }
+          if (/^(?:off|none|关闭)$/i.test(query)) {
+            const savedJb = saveTavernJailbreakConfig({ ...curJb, enabled: false });
+            setJailbreakConfig(savedJb);
+            return '已关闭破甲/编排预设';
+          }
+          const lowerQ = query.toLowerCase();
+          const matched = curJb.presets.find((p) => p.name.toLowerCase().includes(lowerQ) || p.id.toLowerCase() === lowerQ);
+          if (!matched) return `未找到包含「${query}」的预设（共 ${curJb.presets.length} 套）`;
+          const savedJb = saveTavernJailbreakConfig({ ...curJb, enabled: true, activePresetId: matched.id });
+          setJailbreakConfig(savedJb);
+          return `已切换并启用预设：${matched.name}`;
+        },
+        updateGenerationParam: (param, value) => {
+          const cur = store.getGenerationConfig();
+          if (value === undefined) {
+            return `当前 ${param} = ${cur[param]}`;
+          }
+          const saved = store.saveGenerationConfig({ ...cur, presetId: 'custom', [param]: value });
+          setGenerationConfigVersion((v) => v + 1);
+          return saved ? `已更新 ${param} = ${saved[param]}` : `更新 ${param} 失败`;
+        },
         sendMessage: async (text) => {
           await handleSend(text, false);
         },
@@ -4641,6 +4707,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
         for (const rawSentence of sentences) {
           const cleanSentence = prepareTavernSpeechText(
             applyTavernTextRules(immersiveBodyText(rawSentence), currentTextRules, 'tts').text,
+            getTtsSpeechOptions(),
           );
           if (!cleanSentence) continue;
           streamingSpeechSpokeAny = true;
@@ -5328,7 +5395,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
   };
 
   const speakAsCharacter = (text: string) => {
-    const speech = prepareTavernSpeechText(applyTavernTextRules(text, loadTavernTextRules(), 'tts').text);
+    const speech = prepareTavernSpeechText(applyTavernTextRules(text, loadTavernTextRules(), 'tts').text, getTtsSpeechOptions());
     const voice = resolveTavernVoiceConfig(activeCard.voiceSettings, safetyConfig.ttsEngine) || { gender: 'female' as const, rate: 1, pitch: 1 };
     return TTSManager.getInstance().prepare(speech, voice).play();
   };
@@ -5358,7 +5425,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     const sequence = ++ttsSequenceRef.current;
     stopCustomTtsPlayback();
     TTSManager.getInstance().stop();
-    const speechText = prepareTavernSpeechText(applyTavernTextRules(text, loadTavernTextRules(), 'tts').text);
+    const speechText = prepareTavernSpeechText(applyTavernTextRules(text, loadTavernTextRules(), 'tts').text, getTtsSpeechOptions());
     if (!speechText) return;
     void (async () => {
       if (ttsSequenceRef.current !== sequence) return;
@@ -7010,6 +7077,33 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
               <Pencil className="mx-auto h-5 w-5 text-pink-500" />
               <span className="mt-1.5 block text-[9px] font-bold">{showFormatBar ? '收起格式栏' : '格式快捷栏'}</span>
             </button>
+            {jailbreakConfig.presets.length > 0 && (
+              <div className="col-span-2 rounded-2xl border border-rose-200 bg-rose-50/55 px-3 py-2 text-left">
+                <label className="block text-[9px] font-black text-rose-800">快捷切换破甲/编排预设（ST 1.19）</label>
+                <select
+                  value={jailbreakConfig.enabled ? (jailbreakConfig.activePresetId || '') : '__off__'}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === '__off__') {
+                      const nextJb = saveTavernJailbreakConfig({ ...jailbreakConfig, enabled: false });
+                      setJailbreakConfig(nextJb);
+                      showFeatureNotice('已关闭破甲/编排预设');
+                    } else {
+                      const nextJb = saveTavernJailbreakConfig({ ...jailbreakConfig, enabled: true, activePresetId: val });
+                      setJailbreakConfig(nextJb);
+                      const chosen = nextJb.presets.find((p) => p.id === val);
+                      showFeatureNotice(chosen ? `已切换预设：${chosen.name}` : '已切换破甲预设');
+                    }
+                  }}
+                  className="mt-1 w-full rounded-xl border border-rose-200 bg-white px-2 py-1 text-[10px] font-bold text-slate-700 outline-none"
+                >
+                  <option value="__off__">已关闭预设（原生直连）</option>
+                  {jailbreakConfig.presets.map((p) => (
+                    <option key={p.id} value={p.id}>🎭 {p.name}</option>
+                  ))}
+                </select>
+              </div>
+            )}
             {store.getPlayerProfile().presets.length > 0 && (
               <div className="col-span-2 rounded-2xl border border-violet-200 bg-violet-50/60 px-3 py-2 text-left">
                 <label className="block text-[9px] font-black text-violet-800">本会话锁定玩家人设（ST 1.19）</label>
@@ -7874,6 +7968,20 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
               </button>
             )}
             {assistantMessageMenu.message.role === 'assistant' && <button type="button" onClick={() => { void regenerateAssistantMessage(assistantMessageMenu.message); setAssistantMessageMenu(null); }} disabled={Boolean(regeneratingMessageId) || isLoading} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[11px] font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-600 disabled:cursor-wait disabled:opacity-50"><RefreshCw className={`h-3.5 w-3.5 ${regeneratingMessageId === assistantMessageMenu.message.id ? 'animate-spin' : ''}`} />重新生成回复</button>}
+            {assistantMessageMenu.message.role === 'assistant' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setGuidedRegenTarget(assistantMessageMenu.message);
+                  setAssistantMessageMenu(null);
+                }}
+                disabled={Boolean(regeneratingMessageId) || isLoading}
+                className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[11px] font-bold text-violet-700 hover:bg-violet-50 disabled:cursor-wait disabled:opacity-50"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-violet-500" />
+                带方向重摇（导演指引）
+              </button>
+            )}
             {assistantMessageMenu.message.role === 'assistant' && <button type="button" onClick={() => saveMessageCheckpoint(assistantMessageMenu.message)} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[11px] font-bold text-slate-700 hover:bg-amber-50 hover:text-amber-600"><GitBranch className="h-3.5 w-3.5 text-amber-500" />保存消息检查点</button>}
             <button
               type="button"
@@ -8157,6 +8265,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
               selectAssistantCandidate(swipeTarget.id, idx);
               deleteAssistantCandidate(swipeTarget.id);
             }}
+            onTogglePin={(idx) => {
+              if (swipeTarget) togglePinAssistantCandidate(swipeTarget.id, idx);
+            }}
+            onCopyCandidate={(text) => {
+              void copyMessage(text);
+            }}
           />
         );
       })()}
@@ -8248,6 +8362,17 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
         onConfirm={(payload) => {
           if (insertMsgTarget) {
             insertMessageAtAnchor(insertMsgTarget.messageId, insertMsgTarget.position, payload);
+          }
+        }}
+      />
+
+      <TavernGuidedRegenModal
+        open={Boolean(guidedRegenTarget)}
+        charName={activeCard.nickname || activeCard.name}
+        onClose={() => setGuidedRegenTarget(null)}
+        onConfirm={(guidance) => {
+          if (guidedRegenTarget) {
+            void regenerateAssistantMessage(guidedRegenTarget, guidance);
           }
         }}
       />

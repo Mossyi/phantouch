@@ -3,6 +3,7 @@ import {
   Brain,
   Check,
   Code2,
+  Download,
   Eye,
   EyeOff,
   FileUp,
@@ -35,10 +36,12 @@ import {
   MAX_ST_REGEX_SCRIPTS,
   SillyTavernRegexScript,
   debugStRegexScripts,
+  exportStRegexScriptsJson,
   importStRegexScripts,
   loadGlobalStRegexScripts,
   saveGlobalStRegexScripts,
 } from '../../core/tavern/tavernRegexScripts';
+import { exportTextFile } from '../../core/ui/exportFile';
 import {
   MAX_QUICK_REPLY_SETS,
   TavernQuickReplySet,
@@ -325,6 +328,24 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
     }
   };
 
+  const handleExportAllStRegex = async () => {
+    if (stRegexScripts.length === 0) {
+      flashNotice('当前没有可导出的 ST 正则脚本');
+      return;
+    }
+    try {
+      const content = exportStRegexScriptsJson(stRegexScripts);
+      await exportTextFile(
+        `st-regex-scripts-${new Date().toISOString().slice(0, 10)}.json`,
+        content,
+        { dialogTitle: '导出 SillyTavern 正则脚本 JSON' },
+      );
+      flashNotice(`已导出 ${stRegexScripts.length} 条 SillyTavern 正则脚本`);
+    } catch (error) {
+      flashNotice(error instanceof Error ? error.message : 'ST 正则导出失败');
+    }
+  };
+
   // --- Quick Replies handlers ---
   const commitQrSets = (next: TavernQuickReplySet[], msg?: string) => {
     if (!saveTavernQuickReplySets(next)) {
@@ -570,6 +591,16 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                   <FileUp className="h-3.5 w-3.5" />
                   导入 JSON
                 </button>
+                {stRegexScripts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleExportAllStRegex()}
+                    className="flex items-center gap-1 rounded-xl border border-violet-200 bg-white px-2.5 py-2 text-[10px] font-black text-violet-700 shadow-xs hover:bg-violet-50"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    导出 JSON
+                  </button>
+                )}
               </div>
             </div>
           </section>

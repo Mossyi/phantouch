@@ -6,6 +6,7 @@ export type TavernSendIfEmptyMode = 'off' | 'nudge' | 'silent';
 export type TavernExampleDialogueMode = 'normal' | 'pin' | 'strip';
 export type TavernChatDisplayMode = 'bubbles' | 'document';
 export type TavernSendOnEnterMode = 'auto' | 'enabled' | 'disabled';
+export type TavernTtsNarrateMode = 'all' | 'dialogues_only' | 'quoted_only';
 
 export interface TavernGenerationConfig {
   presetId: TavernGenerationPresetId;
@@ -96,6 +97,10 @@ export interface TavernGenerationConfig {
   autoScrollToBottom?: boolean;
   /** ST 1.19 `smooth_streaming_speed`：平滑打字机速度档位（1 柔和慢速 .. 10 极速，默认 4） */
   smoothStreamingSpeed?: number;
+  /** ST 1.19 `extensions/tts` 朗读过滤模式（all 全部朗读 / dialogues_only 跳过星号旁白 / quoted_only 仅朗读引号内台词） */
+  ttsNarrateMode?: TavernTtsNarrateMode;
+  /** ST 1.19 `extensions/tts` 朗读时自动跳过代码块（默认 true；设为 false 保留） */
+  ttsSkipCodeblocks?: boolean;
 }
 
 export const DEFAULT_AUTO_SWIPE_BLACKLIST: string[] = [
@@ -269,6 +274,10 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(raw.smoothStreamingSpeed !== undefined
       ? { smoothStreamingSpeed: finiteNumber(raw.smoothStreamingSpeed, 4, 1, 10, 0) }
       : {}),
+    ...(raw.ttsNarrateMode === 'all' || raw.ttsNarrateMode === 'dialogues_only' || raw.ttsNarrateMode === 'quoted_only'
+      ? { ttsNarrateMode: raw.ttsNarrateMode }
+      : {}),
+    ...(raw.ttsSkipCodeblocks === false ? { ttsSkipCodeblocks: false } : {}),
   };
 };
 

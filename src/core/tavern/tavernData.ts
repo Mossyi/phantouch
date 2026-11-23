@@ -964,13 +964,15 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
         const metaEmotion = TAVERN_EMOTION_KEYS.includes(m.emotion as TavernEmotionKey) ? (m.emotion as TavernEmotionKey) : undefined;
         const metaTs = Number(m.timestamp);
         const metaModel = typeof m.model === 'string' && m.model.trim() ? m.model.trim().slice(0, 120) : undefined;
-        if (!metaThinking && !metaUsage && !metaEmotion && !Number.isFinite(metaTs) && !metaModel) return undefined;
+        const metaPinned = m.pinned === true;
+        if (!metaThinking && !metaUsage && !metaEmotion && !Number.isFinite(metaTs) && !metaModel && !metaPinned) return undefined;
         return {
           ...(metaThinking ? { thinking: metaThinking } : {}),
           ...(metaUsage ? { usage: metaUsage } : {}),
           ...(metaEmotion ? { emotion: metaEmotion } : {}),
           ...(Number.isFinite(metaTs) && metaTs > 0 ? { timestamp: metaTs } : {}),
           ...(metaModel ? { model: metaModel } : {}),
+          ...(metaPinned ? { pinned: true } : {}),
         };
       });
       if (normalizedSwipes.some(Boolean)) swipeInfo = normalizedSwipes;
