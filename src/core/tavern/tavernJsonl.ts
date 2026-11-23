@@ -1,4 +1,4 @@
-import type { TavernStoredMessage } from './tavernData';
+import { normalizeCandidateReplies, type TavernStoredMessage } from './tavernData';
 import type { TavernCharacterCard } from './tavernTypes';
 
 export interface ParsedSillyTavernJsonl {
@@ -73,18 +73,14 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
       ? extra.reasoning.trim().slice(0, 40_000)
       : (typeof obj.thinking === 'string' && obj.thinking.trim() ? obj.thinking.trim().slice(0, 40_000) : undefined);
 
-    const rawSwipes = Array.isArray(obj.swipes)
-      ? obj.swipes.filter((s): s is string => typeof s === 'string' && Boolean(s.trim())).slice(0, 25)
-      : [];
-    const candidateReplies = rawSwipes.length >= 2 ? rawSwipes : undefined;
-    const rawSwipeId = Number(obj.swipe_id);
-    const activeCandidateIndex = candidateReplies && Number.isInteger(rawSwipeId) && rawSwipeId >= 0 && rawSwipeId < candidateReplies.length
-      ? rawSwipeId
-      : (candidateReplies ? candidateReplies.indexOf(rawMes) : undefined);
-
+    const candidates = normalizeCandidateReplies(obj.swipes, rawMes.slice(0, 200_000), Number(obj.swipe_id));
+    const candidateReplies = candidates?.texts;
+    const activeCandidateIndex = candidates?.activeIndex;
     let swipeInfo: TavernStoredMessage['swipeInfo'];
-    if (candidateReplies && Array.isArray(obj.swipe_info)) {
-      const parsedSwipeInfo = obj.swipe_info.slice(0, candidateReplies.length).map((rawMeta) => {
+    if (candidates && Array.isArray(obj.swipe_info)) {
+      const slots: unknown[] = obj.swipe_info;
+      const parsedSwipeInfo = candidates.sourceIndexes.map((index) => {
+        const rawMeta = index === undefined ? undefined : slots[index];
         if (!rawMeta || typeof rawMeta !== 'object' || Array.isArray(rawMeta)) return undefined;
         const m = rawMeta as Record<string, unknown>;
         const mExtra = m.extra && typeof m.extra === 'object' && !Array.isArray(m.extra)
@@ -109,13 +105,16 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
       if (parsedSwipeInfo.some(Boolean)) swipeInfo = parsedSwipeInfo;
     }
 
+    const selectedMeta = activeCandidateIndex === undefined ? undefined : swipeInfo?.[activeCandidateIndex];
+    const displayedThinking = thinking ?? selectedMeta?.thinking;
     messages.push({
       id: `st_jsonl_${i}_${Date.now().toString(36)}`,
       role,
       content: rawMes.slice(0, 200_000),
       timestamp: parseSendDate(obj.send_date ?? obj.timestamp, baseTs + i * 1000),
       ...(hiddenFromAi ? { hiddenFromAi: true } : {}),
-      ...(thinking ? { thinking } : {}),
+      ...(displayedThinking ? { thinking: displayedThinking } : {}),
+      ...(selectedMeta?.usage ? { usage: selectedMeta.usage } : {}),
       ...(candidateReplies ? { candidateReplies } : {}),
       ...(typeof activeCandidateIndex === 'number' && activeCandidateIndex >= 0 ? { activeCandidateIndex } : {}),
       ...(swipeInfo ? { swipeInfo } : {}),

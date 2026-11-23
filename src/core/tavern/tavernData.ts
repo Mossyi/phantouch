@@ -157,15 +157,35 @@ export type TavernStoredMessage = TavernSession['messages'][number] & {
   };
 };
 
-const normalizeCandidateReplies = (value: unknown, fallback: string): string[] | undefined => {
+export const normalizeCandidateReplies = (value: unknown, fallback: string, preferredIndex: unknown) => {
   if (!Array.isArray(value)) return undefined;
-  const unique = [...new Set(value
-    .filter((item): item is string => typeof item === 'string')
-    .map((item) => item.trim().slice(0, 200_000))
-    .filter(Boolean))]
-    .slice(0, 25);
-  if (unique.length < 2) return undefined;
-  return unique.includes(fallback) ? unique : [fallback, ...unique].slice(0, 25);
+  const entries: { text: string; sourceIndex?: number }[] = [];
+  const indexes = new Map<string, number>();
+  // Filter and deduplicate the complete candidate slot, not just its text.
+  for (const [sourceIndex, item] of value.slice(0, 250).entries()) {
+    if (typeof item !== 'string' || !item.trim()) continue;
+    const text = item.slice(0, 200_000);
+    const found = indexes.get(text);
+    if (found !== undefined) {
+      if (text === fallback && sourceIndex === preferredIndex) entries[found].sourceIndex = sourceIndex;
+      continue;
+    }
+    indexes.set(text, entries.length);
+    entries.push({ text, sourceIndex });
+  }
+  if (!entries.length) return undefined;
+  const selected = indexes.get(fallback);
+  const limited = entries.slice(0, 25);
+  if (selected === undefined || selected >= limited.length) {
+    limited.unshift(selected === undefined ? { text: fallback } : entries[selected]);
+    limited.length = Math.min(limited.length, 25);
+  }
+  if (limited.length < 2) return undefined;
+  return {
+    texts: limited.map(entry => entry.text),
+    sourceIndexes: limited.map(entry => entry.sourceIndex),
+    activeIndex: limited.findIndex(entry => entry.text === fallback),
+  };
 };
 
 export const normalizeTavernGroupScene = (value: unknown, hostCardId: string, availableCardIds: string[]): TavernGroupScene => {
@@ -929,15 +949,14 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
           .map((s: string) => s.trim().slice(0, 1200))
       : undefined;
     const usage = normalizeMessageUsage(message.usage);
-    const candidateReplies = normalizeCandidateReplies(message.candidateReplies, content);
-    const activeCandidateIndex = Number.isInteger(message.activeCandidateIndex)
-      && Number(message.activeCandidateIndex) >= 0
-      && Number(message.activeCandidateIndex) < (candidateReplies?.length || 0)
-      ? Number(message.activeCandidateIndex)
-      : undefined;
+    const candidates = normalizeCandidateReplies(message.candidateReplies, content, message.activeCandidateIndex);
+    const candidateReplies = candidates?.texts;
+    const activeCandidateIndex = candidates?.activeIndex;
     let swipeInfo: TavernStoredMessage['swipeInfo'];
-    if (Array.isArray(message.swipeInfo) && candidateReplies && candidateReplies.length > 0) {
-      const normalizedSwipes = message.swipeInfo.slice(0, candidateReplies.length).map((rawMeta) => {
+    if (Array.isArray(message.swipeInfo) && candidates) {
+      const slots: unknown[] = message.swipeInfo;
+      const normalizedSwipes = candidates.sourceIndexes.map((index) => {
+        const rawMeta = index === undefined ? undefined : slots[index];
         if (!rawMeta || typeof rawMeta !== 'object' || Array.isArray(rawMeta)) return undefined;
         const m = rawMeta as Record<string, unknown>;
         const metaThinking = typeof m.thinking === 'string' && m.thinking.trim() ? m.thinking.trim().slice(0, 40_000) : undefined;
@@ -1053,6 +1072,19 @@ export class TavernStore {
   private cardsHydrated = typeof indexedDB === 'undefined';
   private pendingCardUpserts = new Map<string, TavernCharacterCard>();
   private pendingCardDeletes = new Set<string>();
+  private archiveMutations = new Map<string, Promise<unknown>>();
+  private sessionMirrorOwners = new Map<string, symbol>();
+
+  // Queue the complete read/modify/write, not just the final IndexedDB put.
+  private updateArchives<T>(cardId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.archiveMutations.get(cardId);
+    const next = previous ? previous.then(operation, operation) : Promise.resolve().then(operation);
+    this.archiveMutations.set(cardId, next);
+    const release = () => { if (this.archiveMutations.get(cardId) === next) this.archiveMutations.delete(cardId); };
+    void next.then(release, release);
+    return next;
+  }
+
   private hydrationPromise: Promise<boolean> | null = null;
 
   private constructor() {
@@ -1605,8 +1637,9 @@ export class TavernStore {
       const updatedAt = getLocalTavernSessionUpdatedAt(safeCardId);
       const saved = localStorage.getItem(`ycy_tavern_chat_${safeCardId}`);
       if (saved) {
-        const messages = normalizeTavernMessages(JSON.parse(saved));
-        if (messages.length > 0 && (!deletedAt || updatedAt > deletedAt)) {
+        const raw: unknown = JSON.parse(saved);
+        const messages = normalizeTavernMessages(raw);
+        if ((messages.length > 0 || (Array.isArray(raw) && raw.length === 0)) && (!deletedAt || updatedAt > deletedAt)) {
           if (deletedAt) clearLocalTavernSessionDeleted(safeCardId);
           return messages;
         }
@@ -1618,24 +1651,21 @@ export class TavernStore {
   async getSessionAsync(cardId: string): Promise<TavernStoredMessage[] | null> {
     const safeCardId = safeTavernId(cardId);
     if (!safeCardId) return null;
+    const record = await loadTavernSessionRecord(safeCardId);
+    // IndexedDB can yield for several frames. Read the mirror only after that wait.
     const legacyMessages = this.getSession(safeCardId);
     const localUpdatedAt = getLocalTavernSessionUpdatedAt(safeCardId);
     const deletedAt = getLocalTavernSessionDeletedAt(safeCardId);
-    const record = await loadTavernSessionRecord(safeCardId);
     if (record) {
       const messages = normalizeTavernMessages(record.messages);
       const recordIsNewerThanDeletion = !deletedAt || record.updatedAt > deletedAt;
-      if (messages.length > 0 && recordIsNewerThanDeletion && (!legacyMessages || record.updatedAt >= localUpdatedAt)) {
+      if ((messages.length > 0 || record.messages.length === 0) && recordIsNewerThanDeletion && (!legacyMessages || record.updatedAt > localUpdatedAt)) {
         if (deletedAt) clearLocalTavernSessionDeleted(safeCardId);
         return messages;
       }
     }
-    if (deletedAt) {
-      void deleteTavernSessionRecord(safeCardId);
-      return null;
-    }
-    if (legacyMessages) await saveTavernSessionRecord(safeCardId, legacyMessages);
-    return legacyMessages;
+    // A read must not enqueue an old snapshot (or deletion) behind a newer save.
+    return deletedAt ? null : legacyMessages;
   }
 
   getMemory(cardId: string): TavernMemoryState {
@@ -1744,53 +1774,66 @@ export class TavernStore {
     } catch {}
   }
 
-  saveSession(cardId: string, messages: unknown): boolean {
+  private writeSessionMirror(cardId: string, serialized: string): boolean {
     try {
-      const safeCardId = safeTavernId(cardId);
-      if (!safeCardId) return false;
-      localStorage.setItem(`ycy_tavern_chat_${safeCardId}`, JSON.stringify(normalizeTavernMessages(messages)));
-      localStorage.setItem(tavernSessionUpdatedKey(safeCardId), String(Date.now()));
-      clearLocalTavernSessionDeleted(safeCardId);
+      localStorage.setItem(`ycy_tavern_chat_${cardId}`, serialized);
+      localStorage.setItem(tavernSessionUpdatedKey(cardId), String(Date.now()));
+      clearLocalTavernSessionDeleted(cardId);
       return true;
     } catch {
       return false;
     }
   }
 
+  saveSession(cardId: string, messages: unknown): boolean {
+    const safeCardId = safeTavernId(cardId);
+    if (!safeCardId) return false;
+    this.sessionMirrorOwners.delete(safeCardId);
+    return this.writeSessionMirror(safeCardId, JSON.stringify(normalizeTavernMessages(messages)));
+  }
+
   async saveSessionAsync(cardId: string, messages: unknown): Promise<boolean> {
     const safeCardId = safeTavernId(cardId);
     if (!safeCardId) return false;
     const normalized = normalizeTavernMessages(messages);
-    if (normalized.length === 0) return false;
+    // [] is an explicit empty chat (for example after /del), not an invalid payload.
+    if (normalized.length === 0 && !(Array.isArray(messages) && messages.length === 0)) return false;
     const serialized = JSON.stringify(normalized);
-    if (typeof indexedDB !== 'undefined' && serialized.length > TAVERN_LOCAL_SESSION_MIRROR_MAX_CHARS) {
-      const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized);
-      if (repositorySaved) {
-        clearLocalTavernSessionDeleted(safeCardId);
-        try {
-          localStorage.removeItem(`ycy_tavern_chat_${safeCardId}`);
-          localStorage.removeItem(tavernSessionUpdatedKey(safeCardId));
-        } catch {}
-        return true;
-      }
-    }
-    const localSaved = this.saveSession(safeCardId, normalized);
-    const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized);
-    if (repositorySaved) {
+    const owner = Symbol(safeCardId);
+    this.sessionMirrorOwners.set(safeCardId, owner);
+    const isCurrent = () => this.sessionMirrorOwners.get(safeCardId) === owner;
+    const previousMirrorAt = getLocalTavernSessionUpdatedAt(safeCardId);
+    const finishRepositorySave = (removeMirror: boolean) => {
+      if (!isCurrent() || getLocalTavernSessionUpdatedAt(safeCardId) !== previousMirrorAt) return;
       clearLocalTavernSessionDeleted(safeCardId);
-      if (!localSaved) {
-        try {
-          localStorage.removeItem(`ycy_tavern_chat_${safeCardId}`);
-          localStorage.removeItem(tavernSessionUpdatedKey(safeCardId));
-        } catch {}
+      if (!removeMirror) return;
+      try {
+        localStorage.removeItem(`ycy_tavern_chat_${safeCardId}`);
+        localStorage.removeItem(tavernSessionUpdatedKey(safeCardId));
+      } catch {}
+    };
+    try {
+      if (typeof indexedDB !== 'undefined' && serialized.length > TAVERN_LOCAL_SESSION_MIRROR_MAX_CHARS) {
+        const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized);
+        if (repositorySaved) {
+          finishRepositorySave(true);
+          return true;
+        }
+        if (!isCurrent()) return false;
       }
+      const localSaved = this.writeSessionMirror(safeCardId, serialized);
+      const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized);
+      if (repositorySaved && !localSaved) finishRepositorySave(true);
+      return localSaved || repositorySaved;
+    } finally {
+      if (isCurrent()) this.sessionMirrorOwners.delete(safeCardId);
     }
-    return localSaved || repositorySaved;
   }
 
   clearSession(cardId: string) {
     const safeCardId = safeTavernId(cardId);
     if (!safeCardId) return;
+    this.sessionMirrorOwners.delete(safeCardId);
     const deletedAt = Date.now();
     try {
       localStorage.setItem(tavernSessionDeletedKey(safeCardId), String(deletedAt));
@@ -1862,7 +1905,6 @@ export class TavernStore {
       const archives = normalizeTavernChatArchives(record.archives, safeCardId);
       if (record.updatedAt >= localUpdatedAt) return archives;
     }
-    if (localArchives.length > 0) await saveTavernArchiveRecord(safeCardId, localArchives);
     return localArchives;
   }
 
@@ -1921,8 +1963,10 @@ export class TavernStore {
     if (!safeCardId) return null;
     const archive = this.createChatArchive(safeCardId, messages, kind, title, metadata);
     if (!archive) return null;
-    const archives = [archive, ...await this.getChatArchivesAsync(safeCardId)].slice(0, MAX_TAVERN_CHAT_ARCHIVES);
-    return await this.persistChatArchivesAsync(safeCardId, archives) ? archive : null;
+    return this.updateArchives(safeCardId, async () => {
+      const archives = [archive, ...await this.getChatArchivesAsync(safeCardId)].slice(0, MAX_TAVERN_CHAT_ARCHIVES);
+      return await this.persistChatArchivesAsync(safeCardId, archives) ? archive : null;
+    });
   }
 
   deleteChatArchive(cardId: string, archiveId: string): boolean {
@@ -1945,10 +1989,12 @@ export class TavernStore {
     const safeCardId = safeTavernId(cardId);
     const safeArchiveId = safeTavernId(archiveId);
     if (!safeCardId || !safeArchiveId) return false;
-    const current = await this.getChatArchivesAsync(safeCardId);
-    const next = current.filter((archive) => archive.id !== safeArchiveId);
-    if (next.length === current.length) return false;
-    return await this.persistChatArchivesAsync(safeCardId, next);
+    return this.updateArchives(safeCardId, async () => {
+      const current = await this.getChatArchivesAsync(safeCardId);
+      const next = current.filter((archive) => archive.id !== safeArchiveId);
+      if (next.length === current.length) return false;
+      return await this.persistChatArchivesAsync(safeCardId, next);
+    });
   }
 
   renameChatArchive(cardId: string, archiveId: string, title: string): TavernChatArchive | null {
@@ -1975,12 +2021,14 @@ export class TavernStore {
     const safeArchiveId = safeTavernId(archiveId);
     const safeTitle = String(title || '').trim().slice(0, 80);
     if (!safeCardId || !safeArchiveId || !safeTitle) return null;
-    const current = await this.getChatArchivesAsync(safeCardId);
-    const target = current.find((archive) => archive.id === safeArchiveId);
-    if (!target) return null;
-    const renamed = { ...target, title: safeTitle, updatedAt: Date.now() };
-    const next = current.map((archive) => archive.id === safeArchiveId ? renamed : archive);
-    return await this.persistChatArchivesAsync(safeCardId, next) ? renamed : null;
+    return this.updateArchives(safeCardId, async () => {
+      const current = await this.getChatArchivesAsync(safeCardId);
+      const target = current.find((archive) => archive.id === safeArchiveId);
+      if (!target) return null;
+      const renamed = { ...target, title: safeTitle, updatedAt: Date.now() };
+      const next = current.map((archive) => archive.id === safeArchiveId ? renamed : archive);
+      return await this.persistChatArchivesAsync(safeCardId, next) ? renamed : null;
+    });
   }
 
   private prepareChatArchiveImport(
@@ -2035,11 +2083,13 @@ export class TavernStore {
     const safeCardId = safeTavernId(cardId);
     const candidates = Array.isArray(value) ? value : [];
     if (!safeCardId) return { imported: 0, skipped: candidates.length, total: candidates.length };
-    const current = await this.getChatArchivesAsync(safeCardId);
-    const prepared = this.prepareChatArchiveImport(safeCardId, candidates, current);
-    return await this.persistChatArchivesAsync(safeCardId, prepared.next)
-      ? prepared.result
-      : { imported: 0, skipped: candidates.length, total: candidates.length };
+    return this.updateArchives(safeCardId, async () => {
+      const current = await this.getChatArchivesAsync(safeCardId);
+      const prepared = this.prepareChatArchiveImport(safeCardId, candidates, current);
+      return await this.persistChatArchivesAsync(safeCardId, prepared.next)
+        ? prepared.result
+        : { imported: 0, skipped: candidates.length, total: candidates.length };
+    });
   }
 }
 

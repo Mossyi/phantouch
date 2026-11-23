@@ -150,6 +150,7 @@ export interface TavernStatsAndBackupModalProps {
   onClose: () => void;
   stats: TavernChatStatsSummary;
   globalStats?: TavernGlobalStatsSummary;
+  globalStatsFailed?: boolean;
   backups: TavernAutoBackupSnapshot[];
   onRestoreBackup: (backup: TavernAutoBackupSnapshot) => void;
   onDeleteBackup: (backupId: string) => void;
@@ -161,11 +162,13 @@ export const TavernStatsAndBackupModal: React.FC<TavernStatsAndBackupModalProps>
   onClose,
   stats,
   globalStats,
+  globalStatsFailed,
   backups,
   onRestoreBackup,
   onDeleteBackup,
 }) => {
   const [tab, setTab] = useState<'stats' | 'global' | 'backups'>(initialTab);
+  useEffect(() => { if (open) setTab(initialTab); }, [open, initialTab]);
   if (!open) return null;
 
   const formatNum = (n: number) => (n >= 10_000 ? `${(n / 10_000).toFixed(2)}万` : n.toLocaleString());
@@ -175,7 +178,7 @@ export const TavernStatsAndBackupModal: React.FC<TavernStatsAndBackupModalProps>
       onClick={onClose}
     >
       <div
-        className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-100 bg-white shadow-2xl"
+        className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-100 bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-pink-100 bg-pink-50/50 px-4 py-3">
@@ -187,7 +190,6 @@ export const TavernStatsAndBackupModal: React.FC<TavernStatsAndBackupModalProps>
             >
               <BarChart3 className="h-3.5 w-3.5" />本场统计
             </button>
-            {globalStats && (
               <button
                 type="button"
                 onClick={() => setTab('global')}
@@ -195,7 +197,6 @@ export const TavernStatsAndBackupModal: React.FC<TavernStatsAndBackupModalProps>
               >
                 <Users className="h-3.5 w-3.5" />全局酒馆
               </button>
-            )}
             <button
               type="button"
               onClick={() => setTab('backups')}
@@ -214,8 +215,8 @@ export const TavernStatsAndBackupModal: React.FC<TavernStatsAndBackupModalProps>
           </button>
         </div>
 
-        <div className="overflow-y-auto p-4 space-y-3">
-          {tab === 'global' && globalStats ? (
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 space-y-3" data-allow-scroll="true">
+          {tab === 'global' ? (globalStats ? (
             <>
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                 <div className="rounded-2xl border border-indigo-100 bg-indigo-50/40 p-3">
@@ -255,7 +256,7 @@ export const TavernStatsAndBackupModal: React.FC<TavernStatsAndBackupModalProps>
                 </div>
               )}
             </>
-          ) : tab === 'stats' ? (
+          ) : <div role="status" className="p-3 text-sm text-slate-500">{globalStatsFailed ? '全局统计读取失败，请关闭后重试' : '正在读取全局会话记录…'}</div>) : tab === 'stats' ? (
             <>
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                 <div className="rounded-2xl border border-pink-100 bg-pink-50/40 p-3">
@@ -992,7 +993,7 @@ export const TavernNotepadModal: React.FC<TavernNotepadModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-amber-200 bg-white shadow-2xl"
+        className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-amber-200 bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-amber-100 bg-amber-50/70 px-4 py-3">
@@ -1005,7 +1006,7 @@ export const TavernNotepadModal: React.FC<TavernNotepadModalProps> = ({
           </button>
         </div>
 
-        <div className="overflow-y-auto p-4 space-y-3">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 space-y-3" data-allow-scroll="true">
           <p className="text-[10.5px] leading-relaxed text-slate-500">
             按角色独立保存剧情备忘、线索、道具或 NPC 清单；支持 <code className="rounded bg-amber-50 px-1 text-amber-800">{'{{char}}'}</code> / <code className="rounded bg-amber-50 px-1 text-amber-800">{'{{user}}'}</code> 宏变量。勾选注入后会在指定 <code className="rounded bg-amber-50 px-1 text-amber-800">@D</code> 深度带入对话上下文。
           </p>
@@ -1134,7 +1135,7 @@ export const TavernInsertMessageModal: React.FC<TavernInsertMessageModalProps> =
       onClick={onClose}
     >
       <div
-        className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-100 bg-white shadow-2xl"
+        className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-100 bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-pink-100 bg-pink-50/70 px-4 py-3">
@@ -1147,7 +1148,7 @@ export const TavernInsertMessageModal: React.FC<TavernInsertMessageModalProps> =
           </button>
         </div>
 
-        <div className="p-4 space-y-3">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 space-y-3" data-allow-scroll="true">
           <div className="grid grid-cols-3 gap-1.5">
             {([
               ['user', `用户 (${userName || '你'})`],

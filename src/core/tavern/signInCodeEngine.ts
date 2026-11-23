@@ -1,5 +1,6 @@
 import { exportTavernRepository } from './tavernChatRepository';
 import { branchStorageRevision, stampBranchLibrary } from './tavernBranchMemory';
+import { TAVERN_NOTEPAD_STORAGE_PREFIX, normalizeTavernNotepadState } from './tavernNotepad';
 import { normalizeTavernJailbreakConfig, TAVERN_JAILBREAK_STORAGE_KEY } from './tavernJailbreak';
 import { LARGE_TAVERN_STORAGE_KEYS, getLargeTavernUpdatedAt, writeLargeTavernValue } from './tavernLargeStorage';
 
@@ -98,8 +99,14 @@ export class SignInCodeEngine {
     'connectcode',
   ]);
 
+  private static isNotepadKey(key: string): boolean {
+    return key.startsWith(TAVERN_NOTEPAD_STORAGE_PREFIX)
+      && /^[a-zA-Z0-9_-]{1,160}$/.test(key.slice(TAVERN_NOTEPAD_STORAGE_PREFIX.length));
+  }
+
   private static isBackupKey(key: string): boolean {
     return this.BACKUP_KEYS.has(key)
+      || this.isNotepadKey(key)
       || /^ycy_chat_history_[a-zA-Z0-9_-]{1,160}$/.test(key)
       || /^ycy_tavern_chat_[a-zA-Z0-9_-]{1,160}$/.test(key)
       || /^ycy_tavern_archives_[a-zA-Z0-9_-]{1,160}$/.test(key)
@@ -143,6 +150,7 @@ export class SignInCodeEngine {
 
   private static sanitizeValue(key: string, value: unknown): unknown {
     const sanitized = this.redactSecrets(value);
+    if (this.isNotepadKey(key)) return normalizeTavernNotepadState(sanitized);
     if (
       (key === 'ycy_llm_config' || key === 'ycy_dzmm_config' || key === 'ycy_tavern_image_config' || key === 'ycy_tavern_vector_config_v1')
       && sanitized && typeof sanitized === 'object' && !Array.isArray(sanitized)

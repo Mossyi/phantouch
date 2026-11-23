@@ -149,9 +149,11 @@ test('东京刚过午夜时，证书编号用当地日期，不用 UTC 的前一
 test('连点发送会在等待渲染前占住 isLoadingRef', () => {
   const source = readFileSync(new URL('../src/components/tavern/TavernChatTab.tsx', import.meta.url), 'utf8');
   const send = source.slice(source.indexOf('const handleSend = async'), source.indexOf('handleSendRef.current = handleSend'));
-  assert.match(send, /if \(isLoadingRef\.current\) return/);
+  assert.ok(send.indexOf('if (isLoadingRef.current || requestControllerRef.current) return;') >= 0);
   const lockAt = send.indexOf('isLoadingRef.current = true');
-  const groupAwait = send.indexOf('await handleGroupSend');
-  assert.ok(lockAt > 0 && lockAt < groupAwait, '群聊发送必须先占住锁再 await');
+  assert.ok(lockAt > 0 && lockAt < send.indexOf('await generateTavernImageCaption'), '单聊必须在识图前占住锁');
+  const groupStart = source.indexOf('const handleGroupSend = async');
+  const group = source.slice(groupStart, source.indexOf('const regenerateAssistantMessage', groupStart));
+  assert.ok(group.indexOf('requestControllerRef.current') < group.indexOf('setMessages(nextMessages)'));
   assert.match(send, /finally \{[\s\S]*isLoadingRef\.current = false/);
 });

@@ -272,6 +272,41 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
   };
 };
 
+// Display cleanup must not rewrite code, including partially streamed fenced blocks.
+const transformOutsideMarkdownCode = (text: string, transform: (part: string) => string, closeFence = false): string => {
+  const lines = text.match(/[^\r\n]*(?:\r\n|\r|\n|$)/g) || [];
+  let result = '';
+  let prose = '';
+  let fence = '';
+  const flush = () => {
+    const spans = prose.split(/((?<!`)(`+)(?!`)[^\r\n]*?\2(?!`))/);
+    for (let i = 0; i < spans.length; i += 3) {
+      result += transform(spans[i]);
+      if (i + 1 < spans.length) result += spans[i + 1];
+    }
+    prose = '';
+  };
+  for (const line of lines) {
+    if (fence) {
+      result += line;
+      const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*(?:\r\n|\r|\n|$)$/.exec(line)?.[1];
+      if (closing && closing[0] === fence[0] && closing.length >= fence.length) fence = '';
+    } else {
+      const opening = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)/.exec(line);
+      if (!opening || (opening[1][0] === '`' && opening[2].includes('`'))) {
+        prose += line;
+        continue;
+      }
+      flush();
+      fence = opening[1];
+      result += line;
+    }
+  }
+  flush();
+  if (closeFence && fence) result += (/[\r\n]$/.test(result) ? '' : '\n') + fence;
+  return result;
+};
+
 /**
  * ST 1.19 `markdown_escape_strings`：在 Markdown 渲染前将用户指定的符号（如 `~`、`_`、`#`）转义，
  * 跳过 ``` 代码块内部，避免 `~撒娇~` 或 `snake_case` 被误渲染为删除线/斜体。
@@ -294,11 +329,11 @@ export const applyMarkdownEscapeStrings = (text: string, escapeStrings?: string)
     'g',
   );
 
-  // 按代码块围栏拆分，仅对非代码段执行转义
-  const parts = text.split(/(```[\s\S]*?```)/g);
-  return parts
-    .map((part, idx) => (idx % 2 === 1 ? part : part.replace(escapedRegex, (m) => `\\${m}`)))
-    .join('');
+  return transformOutsideMarkdownCode(text, (part) => part.replace(escapedRegex, (token, offset: number) => {
+    let slashes = 0;
+    for (let i = offset - 1; i >= 0 && part[i] === '\\'; i -= 1) slashes += 1;
+    return slashes % 2 === 1 ? token : `\\${token}`;
+  }));
 };
 
 /**
@@ -359,56 +394,46 @@ export const playTavernReplyChime = (): boolean => {
  */
 export const fixGeneratedMarkdown = (text: string, forDisplay = true): string => {
   if (typeof text !== 'string' || !text) return '';
-  let result = text;
-  // 1. 剥离成对 *...* / **...** / _..._ 内侧多余空白
-  const formatRegex = /([*_]{1,2})([\s\S]*?)\1/gm;
-  const matches: RegExpExecArray[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = formatRegex.exec(result)) !== null) {
-    matches.push(match);
-  }
-  for (let i = matches.length - 1; i >= 0; i -= 1) {
-    const m = matches[i];
-    const matchText = m[0];
-    if (matchText.includes('\n')) continue;
-    const replacement = matchText.replace(
-      /(\*|_)([\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]+)|([\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]+)(\*|_)/g,
-      '$1$4',
-    );
-    result = result.slice(0, m.index) + replacement + result.slice(m.index + matchText.length);
-  }
-  if (!forDisplay) return result;
+  return transformOutsideMarkdownCode(text, (part) => {
+    let result = part;
+    // 1. 剥离成对 *...* / **...** / _..._ 内侧多余空白
+    const formatRegex = /(?<!\\)([*_]{1,2})([\s\S]*?)(?<!\\)\1/gm;
+    const matches: RegExpExecArray[] = [];
+    let match: RegExpExecArray | null;
+    while ((match = formatRegex.exec(result)) !== null) {
+      matches.push(match);
+    }
+    for (let i = matches.length - 1; i >= 0; i -= 1) {
+      const m = matches[i];
+      const matchText = m[0];
+      if (matchText.includes('\n')) continue;
+      const replacement = matchText.replace(
+        /(\*|_)([\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]+)|([\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]+)(\*|_)/g,
+        '$1$4',
+      );
+      result = result.slice(0, m.index) + replacement + result.slice(m.index + matchText.length);
+    }
+    if (!forDisplay) return result;
 
-  // 2. 自动闭合未闭合的 ``` 代码围栏
-  const fenceMatches = result.match(/```/g);
-  if (fenceMatches && fenceMatches.length % 2 === 1) {
-    result = `${result.trimEnd()}\n\`\`\``;
-  }
-
-  // 3. 逐行补齐落单的 * 与英文双引号 "（跳过代码块内部）
-  const lines = result.split('\n');
-  let inFence = false;
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (line.trimStart().startsWith('```')) {
-      inFence = !inFence;
-      continue;
+    // Complete unfinished emphasis and quotes only in prose spans.
+    const lines = result.split('\n');
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      let fixedLine = line;
+      // 跳过无序列表项 "* item"
+      const listPrefixStripped = /^\s*\*\s+/.test(fixedLine) ? fixedLine.replace(/^\s*\*\s+/, '') : fixedLine;
+      const starCount = (listPrefixStripped.match(/(?<!\\)\*/g) || []).length;
+      if (starCount > 0 && starCount % 2 === 1) {
+        fixedLine = `${fixedLine.trimEnd()}*`;
+      }
+      const quoteCount = (fixedLine.match(/"/g) || []).length;
+      if (quoteCount > 0 && quoteCount % 2 === 1) {
+        fixedLine = `${fixedLine.trimEnd()}"`;
+      }
+      lines[i] = fixedLine;
     }
-    if (inFence) continue;
-    let fixedLine = line;
-    // 跳过无序列表项 "* item"
-    const listPrefixStripped = /^\s*\*\s+/.test(fixedLine) ? fixedLine.replace(/^\s*\*\s+/, '') : fixedLine;
-    const starCount = (listPrefixStripped.match(/\*/g) || []).length;
-    if (starCount > 0 && starCount % 2 === 1) {
-      fixedLine = `${fixedLine.trimEnd()}*`;
-    }
-    const quoteCount = (fixedLine.match(/"/g) || []).length;
-    if (quoteCount > 0 && quoteCount % 2 === 1) {
-      fixedLine = `${fixedLine.trimEnd()}"`;
-    }
-    lines[i] = fixedLine;
-  }
-  return lines.join('\n');
+    return lines.join('\n');
+  }, forDisplay);
 };
 
 /**
@@ -453,7 +478,7 @@ export const stitchUserPromptBias = (reply: string, bias: string, showBias = tru
 
 /** ST 1.19 `collapse_newlines`：将连续 3 个及以上换行折叠为双换行，去除无意义空行刷屏 */
 export const applyCollapseNewlines = (text: string): string => (
-  typeof text === 'string' ? text.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n') : ''
+  typeof text === 'string' ? transformOutsideMarkdownCode(text, (part) => part.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n')) : ''
 );
 
 /**

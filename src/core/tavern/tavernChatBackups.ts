@@ -111,7 +111,7 @@ export const saveTavernAutoBackup = (
       }
     }
   }
-  return snapshot;
+  return null;
 };
 
 export const deleteTavernAutoBackup = (cardId: string, backupId: string): TavernAutoBackupSnapshot[] => {
@@ -288,4 +288,19 @@ export const computeGlobalTavernStats = (
     estimatedTotalTokens,
     topCharacters: perCard.slice(0, 6),
   };
+};
+
+/** Read the persistent chat repository, not just the legacy localStorage cache. */
+export const computeGlobalTavernStatsAsync = async (
+  cards: Parameters<typeof computeGlobalTavernStats>[0],
+  getSessionMessages: (cardId: string) => Promise<TavernBackupMessageInput[] | null | undefined>,
+): Promise<TavernGlobalStatsSummary> => {
+  const sessions = new Map<string, TavernBackupMessageInput[] | null | undefined>();
+  // Bound parallel reads to avoid holding every IndexedDB transaction open at once.
+  for (let i = 0; i < cards.length; i += 8) {
+    await Promise.all(cards.slice(i, i + 8).map(async ({ id }) => {
+      sessions.set(id, await getSessionMessages(id));
+    }));
+  }
+  return computeGlobalTavernStats(cards, (id) => sessions.get(id));
 };

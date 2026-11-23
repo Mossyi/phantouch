@@ -327,7 +327,8 @@ export const forkBranchSession = (
     summaryFingerprint: current.summaryValid ? current.summaryFingerprint : undefined,
     summaryValid: true,
   });
-  return withActiveSession({ ...library, sessions: library.sessions.map((session) => session.sessionId === current.sessionId ? current : session) }, child);
+  // The shorter transcript only projects data into the new branch. Keep the parent's full state.
+  return withActiveSession(library, child);
 };
 
 export const archiveBranchSnapshot = (
