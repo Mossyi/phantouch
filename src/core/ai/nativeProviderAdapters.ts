@@ -1,0 +1,843 @@
+import { fetchTextStreamWithTimeout, fetchTextWithTimeout } from '../httpClient';
+import { compileInstructPrompt, type InstructTemplateId } from './instructTemplates';
+
+export type LlmApiProtocol = 'openai' | 'anthropic' | 'gemini' | 'text_completion';
+export type LlmReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high';
+
+export interface LlmTokenLogprob {
+  token: string;
+  logprob: number;
+  topLogprobs?: Array<{ token: string; logprob: number }>;
+}
+
+export interface LlmWebCitation {
+  title: string;
+  url: string;
+}
+
+export interface LlmUsageStats {
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  cachedTokens?: number;
+  cacheCreationTokens?: number;
+  latencyMs?: number;
+  tokensPerSec?: number;
+  model?: string;
+}
+
+export interface NativeAdapterCallParams {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  messages: any[];
+  temperature: number;
+  topP?: number;
+  topK?: number;
+  seed?: number;
+  maxTokens: number;
+  stop?: string[];
+  reasoningEffort?: LlmReasoningEffort;
+  thinkingBudget?: number;
+  enablePromptCache?: boolean;
+  /** ST 1.19 Claude Prompt Caching TTL（默认 5m，长停顿 RP 可选 1h） */
+  promptCacheTtl?: '5m' | '1h';
+  /** ST 1.19 联网搜索开关（Gemini google_search / Anthropic web_search_20250305 / OpenRouter web plugin） */
+  enableWebSearch?: boolean;
+  /** ST 1.19 请求体参数排除黑名单（如对 o1/o3 或中转剔除 temperature / top_p / frequency_penalty） */
+  excludeBodyParams?: string[];
+  customHeaders?: Record<string, string>;
+  customBody?: Record<string, unknown>;
+  signal?: AbortSignal;
+  onTextDelta?: (fullText: string) => void;
+}
+
+export interface NativeAdapterResult {
+  content: string;
+  thinking: string;
+  usage?: LlmUsageStats;
+  citations?: LlmWebCitation[];
+  logprobs?: LlmTokenLogprob[];
+}
+
+const PROTECTED_BODY_KEYS = new Set(['model', 'messages', 'contents', 'prompt', 'stream']);
+
+/**
+ * ST 1.19 `custom-request.js` 参数排除黑名单：
+ * 安全移除请求体（以及 Gemini `generationConfig` 内）被指定剔除的参数，保留必需结构字段。
+ */
+export const applyExcludeBodyParams = <T extends Record<string, unknown>>(
+  body: T,
+  excludeBodyParams?: string[],
+): T => {
+  if (!Array.isArray(excludeBodyParams) || excludeBodyParams.length === 0) return body;
+  const blocked = new Set(
+    excludeBodyParams
+      .map((s) => String(s || '').trim())
+      .filter((s) => s.length > 0 && !PROTECTED_BODY_KEYS.has(s)),
+  );
+  if (blocked.size === 0) return body;
+  const out: Record<string, unknown> = { ...body };
+  for (const key of blocked) {
+    delete out[key];
+  }
+  if (out.generationConfig && typeof out.generationConfig === 'object' && !Array.isArray(out.generationConfig)) {
+    const gc: Record<string, unknown> = { ...(out.generationConfig as Record<string, unknown>) };
+    for (const key of blocked) {
+      delete gc[key];
+    }
+    out.generationConfig = gc;
+  }
+  return out as T;
+};
+
+/** 解析 OpenAI 兼容接口返回的 logprobs.content（有界保留最多 400 token，每词最多 5 个候选） */
+export const extractOpenAiLogprobs = (rawLogprobs: any): LlmTokenLogprob[] => {
+  const items = Array.isArray(rawLogprobs?.content) ? rawLogprobs.content : [];
+  const out: LlmTokenLogprob[] = [];
+  for (const item of items) {
+    if (out.length >= 400) break;
+    if (!item || typeof item.token !== 'string') continue;
+    const lp = Number(item.logprob);
+    if (!Number.isFinite(lp)) continue;
+    const topRaw = Array.isArray(item.top_logprobs) ? item.top_logprobs : [];
+    const topLogprobs = topRaw
+      .filter((t: any) => t && typeof t.token === 'string' && Number.isFinite(Number(t.logprob)))
+      .slice(0, 5)
+      .map((t: any) => ({ token: String(t.token), logprob: Number(t.logprob) }));
+    out.push({
+      token: item.token,
+      logprob: lp,
+      ...(topLogprobs.length > 0 ? { topLogprobs } : {}),
+    });
+  }
+  return out;
+};
+
+export const buildAnthropicEndpointUrl = (baseUrl: string): string => {
+  const clean = baseUrl.replace(/\/+$/, '');
+  if (/\/messages$/i.test(clean)) return clean;
+  if (/\/v\d+$/i.test(clean)) return `${clean}/messages`;
+  return `${clean}/v1/messages`;
+};
+
+export const buildGeminiEndpointUrl = (baseUrl: string, model: string, stream: boolean): string => {
+  const clean = baseUrl.replace(/\/+$/, '');
+  const safeModel = encodeURIComponent(model.replace(/^models\//i, '').trim() || 'gemini-2.5-flash');
+  const action = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
+  if (/\/models$/i.test(clean)) return `${clean}/${safeModel}:${action}`;
+  if (/\/v\d+(?:beta\d?)?$/i.test(clean)) return `${clean}/models/${safeModel}:${action}`;
+  return `${clean}/v1beta/models/${safeModel}:${action}`;
+};
+
+const parseDataUrlImage = (url: string): { mimeType: string; data: string } | null => {
+  const match = url.match(/^data:(image\/(?:png|jpe?g|webp|gif));base64,([\s\S]+)$/i);
+  if (!match) return null;
+  return {
+    mimeType: match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase(),
+    data: match[2],
+  };
+};
+
+export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, stream: boolean): Record<string, unknown> => {
+  const systemParts: string[] = [];
+  const rawTurns: Array<{ role: 'user' | 'assistant'; content: any[] }> = [];
+
+  const toAnthropicContentBlocks = (rawContent: unknown): any[] => {
+    if (typeof rawContent === 'string') {
+      return rawContent.trim() ? [{ type: 'text', text: rawContent }] : [];
+    }
+    if (!Array.isArray(rawContent)) return [];
+    const blocks: any[] = [];
+    for (const part of rawContent) {
+      if (part?.type === 'text' && typeof part.text === 'string' && part.text) {
+        blocks.push({ type: 'text', text: part.text });
+      } else if (part?.type === 'image_url' || part?.image_url) {
+        const url = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url;
+        if (typeof url === 'string') {
+          const parsed = parseDataUrlImage(url);
+          if (parsed) {
+            blocks.push({
+              type: 'image',
+              source: { type: 'base64', media_type: parsed.mimeType, data: parsed.data },
+            });
+          } else if (/^https:\/\//i.test(url)) {
+            blocks.push({
+              type: 'image',
+              source: { type: 'url', url },
+            });
+          }
+        }
+      }
+    }
+    return blocks;
+  };
+
+  for (const msg of params.messages) {
+    if (!msg || typeof msg !== 'object') continue;
+    if (msg.role === 'system' || msg.role === 'developer') {
+      const text = typeof msg.content === 'string' ? msg.content.trim() : '';
+      if (text) systemParts.push(text);
+      continue;
+    }
+    const role: 'user' | 'assistant' = msg.role === 'assistant' ? 'assistant' : 'user';
+    const blocks = toAnthropicContentBlocks(msg.content);
+    if (blocks.length === 0) continue;
+    const prev = rawTurns[rawTurns.length - 1];
+    if (prev && prev.role === role) {
+      prev.content.push(...blocks);
+    } else {
+      rawTurns.push({ role, content: blocks });
+    }
+  }
+
+  if (rawTurns.length === 0 || rawTurns[0].role !== 'user') {
+    rawTurns.unshift({ role: 'user', content: [{ type: 'text', text: '[Start conversation]' }] });
+  }
+
+  // 对齐 SillyTavern 1.19 `cachingAtDepthForClaude`：
+  // 跳过末尾 Assistant Prefill，在 depth=0 与 depth=2 放双滚动断点，确保正常回合与 Swipe/重生成均命中前缀缓存（省 70%-90% 费用）
+  const useCache = params.enablePromptCache === true;
+  const cacheControlObj = params.promptCacheTtl === '1h'
+    ? { type: 'ephemeral', ttl: '1h' }
+    : { type: 'ephemeral' };
+  if (useCache && rawTurns.length >= 2) {
+    let passedPrefill = false;
+    let depth = 0;
+    let prevRole = '';
+    for (let i = rawTurns.length - 1; i >= 0; i -= 1) {
+      const turn = rawTurns[i];
+      if (!passedPrefill && turn.role === 'assistant') {
+        continue;
+      }
+      passedPrefill = true;
+      if (turn.role !== prevRole) {
+        if (depth === 0 || depth === 2) {
+          const lastBlock = turn.content[turn.content.length - 1];
+          if (lastBlock && typeof lastBlock === 'object') {
+            lastBlock.cache_control = { ...cacheControlObj };
+          }
+        }
+        if (depth >= 2) break;
+        depth += 1;
+        prevRole = turn.role;
+      }
+    }
+  }
+
+  const thinkingBudget = typeof params.thinkingBudget === 'number' && params.thinkingBudget >= 1024
+    ? Math.min(32_768, Math.round(params.thinkingBudget))
+    : 0;
+  const isAdaptiveClaude = /claude-(?:opus-4-[67]|sonnet-4-6|opus-5|sonnet-5|fable)/i.test(params.model || '');
+  const useAdaptiveThinking = thinkingBudget === 0
+    && isAdaptiveClaude
+    && Boolean(params.reasoningEffort && params.reasoningEffort !== 'none');
+  const thinkingActive = thinkingBudget > 0 || useAdaptiveThinking;
+
+  // ST 1.19 `fixThinkingPrefill`：Anthropic 开启思考模式时拒绝末尾 Assistant Prefill，安全转为末尾引导避免 400 报错
+  if (thinkingActive && rawTurns.length > 0 && rawTurns[rawTurns.length - 1].role === 'assistant') {
+    const prefillTurn = rawTurns.pop()!;
+    const prefillText = prefillTurn.content
+      .filter((b: any) => b?.type === 'text' && typeof b.text === 'string')
+      .map((b: any) => b.text)
+      .join('');
+    if (prefillText.trim()) {
+      const guidance = `[Begin your response naturally continuing from: ${prefillText.trim().slice(0, 600)}]`;
+      const prev = rawTurns[rawTurns.length - 1];
+      if (prev && prev.role === 'user') {
+        prev.content.push({ type: 'text', text: guidance });
+      } else {
+        rawTurns.push({ role: 'user', content: [{ type: 'text', text: guidance }] });
+      }
+    }
+  }
+
+  const effectiveMaxTokens = thinkingBudget > 0
+    ? Math.max(params.maxTokens, thinkingBudget + 1024)
+    : params.maxTokens;
+
+  const systemJoined = systemParts.join('\n\n').trim();
+  const existingTools = Array.isArray(params.customBody?.tools) ? [...(params.customBody!.tools as any[])] : [];
+  if (params.enableWebSearch && !existingTools.some((t: any) => String(t?.type || '').startsWith('web_search'))) {
+    existingTools.push({ type: 'web_search_20250305', name: 'web_search', max_uses: 3 });
+  }
+  const adaptiveEffort = params.reasoningEffort === 'minimal' ? 'low' : params.reasoningEffort;
+  const body: Record<string, unknown> = {
+    ...(params.customBody || {}),
+    model: params.model,
+    max_tokens: effectiveMaxTokens,
+    stream,
+    messages: rawTurns,
+    ...(existingTools.length > 0 ? { tools: existingTools } : {}),
+    ...(systemJoined
+      ? {
+          system: useCache
+            ? [{ type: 'text', text: systemJoined, cache_control: { ...cacheControlObj } }]
+            : systemJoined,
+        }
+      : {}),
+    ...(thinkingBudget > 0
+      ? { thinking: { type: 'enabled', budget_tokens: thinkingBudget } }
+      : useAdaptiveThinking
+        ? {
+            thinking: { type: 'adaptive' },
+            output_config: { effort: adaptiveEffort },
+          }
+        : {
+            temperature: Math.min(1, Math.max(0, params.temperature)),
+            ...(typeof params.topK === 'number' ? { top_k: params.topK } : {}),
+          }),
+    ...(params.stop && params.stop.length > 0 ? { stop_sequences: params.stop.slice(0, 4) } : {}),
+  };
+
+  return applyExcludeBodyParams(body, params.excludeBodyParams);
+};
+
+/**
+ * 对齐 SillyTavern 1.19 `cachingAtDepthForOpenRouterClaude` + `cachingSystemPromptForOpenRouter`：
+ * 当通过 OpenRouter 或 OpenAI 兼容中转调用 Claude 模型且开启 Prompt Caching 时，
+ * 在首条 system 与历史 depth=0 / depth=2（跳过末尾 Assistant Prefill）自动挂载 `cache_control: { type: 'ephemeral' }`。
+ */
+export const applyOpenRouterClaudeCaching = (
+  messages: any[],
+  baseUrl: string,
+  model: string,
+): { messages: any[]; applied: boolean } => {
+  if (!Array.isArray(messages) || messages.length === 0) return { messages, applied: false };
+  const isOpenRouter = /openrouter\.ai/i.test(baseUrl || '');
+  const isClaudeModel = /claude/i.test(model || '');
+  if (!isOpenRouter && !isClaudeModel) return { messages, applied: false };
+
+  const cloned = messages.map((msg) => {
+    if (!msg || typeof msg !== 'object') return msg;
+    if (Array.isArray(msg.content)) {
+      return { ...msg, content: msg.content.map((part: any) => (part && typeof part === 'object' ? { ...part } : part)) };
+    }
+    return { ...msg };
+  });
+
+  const markMessageCacheControl = (msg: any): boolean => {
+    if (!msg || typeof msg !== 'object') return false;
+    if (typeof msg.content === 'string') {
+      if (!msg.content.trim()) return false;
+      msg.content = [{ type: 'text', text: msg.content, cache_control: { type: 'ephemeral' } }];
+      return true;
+    }
+    if (Array.isArray(msg.content) && msg.content.length > 0) {
+      const last = msg.content[msg.content.length - 1];
+      if (last && typeof last === 'object' && last.type === 'text') {
+        last.cache_control = { type: 'ephemeral' };
+        return true;
+      }
+    }
+    return false;
+  };
+
+  let applied = false;
+  // 1. 缓存首个 system 消息
+  const firstSys = cloned.find((m) => m && (m.role === 'system' || m.role === 'developer'));
+  if (firstSys && markMessageCacheControl(firstSys)) applied = true;
+
+  // 2. 双滚动历史断点（depth=0 与 depth=2，跳过末尾 Assistant Prefill）
+  let passedPrefill = false;
+  let depth = 0;
+  let prevRole = '';
+  for (let i = cloned.length - 1; i >= 0; i -= 1) {
+    const m = cloned[i];
+    if (!m || m.role === 'system' || m.role === 'developer' || m.role === 'tool') continue;
+    if (!passedPrefill && m.role === 'assistant') continue;
+    passedPrefill = true;
+    if (m.role !== prevRole) {
+      if (depth === 0 || depth === 2) {
+        if (markMessageCacheControl(m)) applied = true;
+      }
+      if (depth >= 2) break;
+      depth += 1;
+      prevRole = m.role;
+    }
+  }
+
+  return { messages: cloned, applied };
+};
+
+export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Record<string, unknown> => {
+  const systemParts: string[] = [];
+  const contents: Array<{ role: 'user' | 'model'; parts: any[] }> = [];
+
+  const toGeminiParts = (rawContent: unknown): any[] => {
+    if (typeof rawContent === 'string') {
+      return rawContent.trim() ? [{ text: rawContent }] : [];
+    }
+    if (!Array.isArray(rawContent)) return [];
+    const parts: any[] = [];
+    for (const part of rawContent) {
+      if (part?.type === 'text' && typeof part.text === 'string' && part.text) {
+        parts.push({ text: part.text });
+      } else if (part?.type === 'image_url' || part?.image_url) {
+        const url = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url;
+        if (typeof url === 'string') {
+          const parsed = parseDataUrlImage(url);
+          if (parsed) {
+            parts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.data } });
+          }
+        }
+      }
+    }
+    return parts;
+  };
+
+  for (const msg of params.messages) {
+    if (!msg || typeof msg !== 'object') continue;
+    if (msg.role === 'system' || msg.role === 'developer') {
+      const text = typeof msg.content === 'string' ? msg.content.trim() : '';
+      if (text) systemParts.push(text);
+      continue;
+    }
+    const role: 'user' | 'model' = msg.role === 'assistant' ? 'model' : 'user';
+    const parts = toGeminiParts(msg.content);
+    if (parts.length === 0) continue;
+    const prev = contents[contents.length - 1];
+    if (prev && prev.role === role) {
+      prev.parts.push(...parts);
+    } else {
+      contents.push({ role, parts });
+    }
+  }
+
+  if (contents.length === 0) {
+    contents.push({ role: 'user', parts: [{ text: '[Start conversation]' }] });
+  }
+
+  const generationConfig: Record<string, unknown> = {
+    temperature: Math.min(2, Math.max(0, params.temperature)),
+    ...(typeof params.topP === 'number' ? { topP: params.topP } : {}),
+    ...(typeof params.topK === 'number' ? { topK: params.topK } : {}),
+    ...(typeof params.seed === 'number' ? { seed: params.seed } : {}),
+    maxOutputTokens: params.maxTokens,
+    ...(params.stop && params.stop.length > 0 ? { stopSequences: params.stop.slice(0, 4) } : {}),
+  };
+
+  if (/gemini-3/i.test(params.model || '') && params.reasoningEffort && params.reasoningEffort !== 'none') {
+    generationConfig.thinkingConfig = {
+      thinkingLevel: params.reasoningEffort,
+      includeThoughts: true,
+    };
+  } else if (typeof params.thinkingBudget === 'number' && params.thinkingBudget >= 0) {
+    generationConfig.thinkingConfig = {
+      thinkingBudget: Math.min(24_576, Math.max(0, Math.round(params.thinkingBudget))),
+      ...(params.thinkingBudget > 0 ? { includeThoughts: true } : {}),
+    };
+  }
+
+  const systemJoined = systemParts.join('\n\n').trim();
+  const isModernGemini = /gemini-(?:2|3|exp|learnlm)/i.test(params.model);
+  const safetyThreshold = isModernGemini ? 'OFF' : 'BLOCK_NONE';
+  const defaultSafetySettings = [
+    { category: 'HARM_CATEGORY_HARASSMENT', threshold: safetyThreshold },
+    { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: safetyThreshold },
+    { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: safetyThreshold },
+    { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: safetyThreshold },
+    { category: 'HARM_CATEGORY_CIVIC_INTEGRITY', threshold: safetyThreshold },
+  ];
+  const existingTools = Array.isArray(params.customBody?.tools) ? [...(params.customBody!.tools as any[])] : [];
+  if (params.enableWebSearch && !existingTools.some((t: any) => t?.google_search || t?.googleSearch)) {
+    existingTools.push({ google_search: {} });
+  }
+  return applyExcludeBodyParams({
+    safetySettings: defaultSafetySettings,
+    ...(params.customBody || {}),
+    ...(existingTools.length > 0 ? { tools: existingTools } : {}),
+    ...(systemJoined ? { systemInstruction: { parts: [{ text: systemJoined }] } } : {}),
+    contents,
+    generationConfig,
+  }, params.excludeBodyParams);
+};
+
+export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams): Promise<NativeAdapterResult> => {
+  const url = buildAnthropicEndpointUrl(params.baseUrl);
+  const stream = Boolean(params.onTextDelta);
+  const betaFlags: string[] = [];
+  if (params.enablePromptCache && params.promptCacheTtl === '1h') {
+    betaFlags.push('extended-cache-ttl-2025-04-11');
+  }
+  if (/claude-(?:opus-4-[67]|sonnet-4-6|opus-5|sonnet-5|fable)/i.test(params.model || '') && params.reasoningEffort && params.reasoningEffort !== 'none' && !(params.thinkingBudget && params.thinkingBudget >= 1024)) {
+    betaFlags.push('effort-2025-11-24');
+  }
+  if (params.maxTokens > 8_192) {
+    betaFlags.push('output-128k-2025-02-19');
+  }
+  const existingBeta = typeof params.customHeaders?.['anthropic-beta'] === 'string'
+    ? params.customHeaders['anthropic-beta']
+    : '';
+  const mergedBeta = [...new Set([...existingBeta.split(',').map((s) => s.trim()).filter(Boolean), ...betaFlags])].join(',');
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'anthropic-version': '2023-06-01',
+    'anthropic-dangerous-direct-browser-access': 'true',
+    ...(params.apiKey.trim() ? { 'x-api-key': params.apiKey.trim() } : {}),
+    ...(params.customHeaders || {}),
+    ...(mergedBeta ? { 'anthropic-beta': mergedBeta } : {}),
+  };
+  const body = buildAnthropicMessagesPayload(params, stream);
+
+  if (!stream) {
+    const { response, text } = await fetchTextWithTimeout(
+      url,
+      { method: 'POST', headers, body: JSON.stringify(body), signal: params.signal },
+      { timeoutMs: 60_000, maxBytes: 5_000_000, timeoutMessage: 'Claude 原生请求超过 60 秒' },
+    );
+    if (!response.ok) {
+      let detail = text.slice(0, 1000);
+      try { detail = JSON.parse(text)?.error?.message || detail; } catch {}
+      throw new Error(`Claude 原生请求失败 (${response.status}): ${detail}`);
+    }
+    const parsed = JSON.parse(text);
+    const contentBlocks = Array.isArray(parsed?.content) ? parsed.content : [];
+    const replyText = contentBlocks.filter((b: any) => b?.type === 'text' && typeof b.text === 'string').map((b: any) => b.text).join('');
+    const thinkingText = contentBlocks.filter((b: any) => b?.type === 'thinking' && typeof b.thinking === 'string').map((b: any) => b.thinking).join('\n\n');
+    const u = parsed?.usage;
+    const promptTokens = Number(u?.input_tokens);
+    const completionTokens = Number(u?.output_tokens);
+    const cachedTokens = Number(u?.cache_read_input_tokens);
+    const cacheCreationTokens = Number(u?.cache_creation_input_tokens);
+    return {
+      content: replyText,
+      thinking: thinkingText,
+      usage: Number.isFinite(promptTokens) || Number.isFinite(completionTokens) ? {
+        ...(Number.isFinite(promptTokens) ? { promptTokens } : {}),
+        ...(Number.isFinite(completionTokens) ? { completionTokens } : {}),
+        ...(Number.isFinite(promptTokens) && Number.isFinite(completionTokens) ? { totalTokens: promptTokens + completionTokens } : {}),
+        ...(Number.isFinite(cachedTokens) && cachedTokens > 0 ? { cachedTokens } : {}),
+        ...(Number.isFinite(cacheCreationTokens) && cacheCreationTokens > 0 ? { cacheCreationTokens } : {}),
+        model: params.model,
+      } : undefined,
+    };
+  }
+
+  let buffer = '';
+  let reply = '';
+  let thinking = '';
+  let promptTokens: number | undefined;
+  let completionTokens: number | undefined;
+  let cachedTokens: number | undefined;
+  let cacheCreationTokens: number | undefined;
+
+  const consumeEvent = (eventBlock: string) => {
+    const data = eventBlock
+      .split('\n')
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).trim())
+      .join('\n');
+    if (!data || data === '[DONE]') return;
+    try {
+      const parsed = JSON.parse(data);
+      if (parsed?.type === 'message_start' && parsed?.message?.usage) {
+        const u = parsed.message.usage;
+        if (Number.isFinite(Number(u.input_tokens))) promptTokens = Number(u.input_tokens);
+        if (Number.isFinite(Number(u.cache_read_input_tokens)) && Number(u.cache_read_input_tokens) > 0) {
+          cachedTokens = Number(u.cache_read_input_tokens);
+        }
+        if (Number.isFinite(Number(u.cache_creation_input_tokens)) && Number(u.cache_creation_input_tokens) > 0) {
+          cacheCreationTokens = Number(u.cache_creation_input_tokens);
+        }
+      } else if (parsed?.type === 'content_block_delta' && parsed?.delta) {
+        if (parsed.delta.type === 'text_delta' && typeof parsed.delta.text === 'string') {
+          reply += parsed.delta.text;
+          params.onTextDelta?.(reply);
+        } else if (parsed.delta.type === 'thinking_delta' && typeof parsed.delta.thinking === 'string') {
+          thinking += parsed.delta.thinking;
+        }
+      } else if (parsed?.type === 'message_delta' && parsed?.usage) {
+        if (Number.isFinite(Number(parsed.usage.output_tokens))) {
+          completionTokens = Number(parsed.usage.output_tokens);
+        }
+      }
+    } catch { /* Ignore non-JSON SSE keepalive */ }
+  };
+
+  const consumeChunk = (chunk: string) => {
+    buffer += chunk.replace(/\r\n/g, '\n');
+    let idx = buffer.indexOf('\n\n');
+    while (idx >= 0) {
+      consumeEvent(buffer.slice(0, idx));
+      buffer = buffer.slice(idx + 2);
+      idx = buffer.indexOf('\n\n');
+    }
+  };
+
+  const { response, text: responseText } = await fetchTextStreamWithTimeout(
+    url,
+    { method: 'POST', headers, body: JSON.stringify(body), signal: params.signal },
+    consumeChunk,
+    { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'Claude 原生流式请求超过 90 秒' },
+  );
+  consumeChunk('\n\n');
+  if (!response.ok && !reply) {
+    let detail = responseText.slice(0, 1000);
+    try { detail = JSON.parse(responseText)?.error?.message || detail; } catch {}
+    throw new Error(`Claude 原生流式请求失败 (${response.status}): ${detail}`);
+  }
+  return {
+    content: reply,
+    thinking: thinking.trim(),
+    usage: promptTokens !== undefined || completionTokens !== undefined ? {
+      ...(promptTokens !== undefined ? { promptTokens } : {}),
+      ...(completionTokens !== undefined ? { completionTokens } : {}),
+      ...(promptTokens !== undefined && completionTokens !== undefined ? { totalTokens: promptTokens + completionTokens } : {}),
+      ...(cachedTokens !== undefined && cachedTokens > 0 ? { cachedTokens } : {}),
+      ...(cacheCreationTokens !== undefined && cacheCreationTokens > 0 ? { cacheCreationTokens } : {}),
+      model: params.model,
+    } : undefined,
+  };
+};
+
+export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Promise<NativeAdapterResult> => {
+  const stream = Boolean(params.onTextDelta);
+  const url = buildGeminiEndpointUrl(params.baseUrl, params.model, stream);
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(params.apiKey.trim() ? { 'x-goog-api-key': params.apiKey.trim() } : {}),
+    ...(params.customHeaders || {}),
+  };
+  const body = buildGeminiGeneratePayload(params);
+
+  const extractGeminiPayload = (parsed: any) => {
+    let textPiece = '';
+    let thoughtPiece = '';
+    const candidates = Array.isArray(parsed?.candidates) ? parsed.candidates : [];
+    const parts = Array.isArray(candidates[0]?.content?.parts) ? candidates[0].content.parts : [];
+    for (const part of parts) {
+      if (typeof part?.text !== 'string' || !part.text) continue;
+      if (part.thought === true) thoughtPiece += part.text;
+      else textPiece += part.text;
+    }
+    const groundingChunks = Array.isArray(candidates[0]?.groundingMetadata?.groundingChunks)
+      ? candidates[0].groundingMetadata.groundingChunks
+      : [];
+    const citations: LlmWebCitation[] = [];
+    for (const chunk of groundingChunks) {
+      const web = chunk?.web;
+      if (web && typeof web.uri === 'string' && /^https?:\/\//i.test(web.uri)) {
+        citations.push({
+          title: typeof web.title === 'string' && web.title.trim() ? web.title.trim() : web.uri,
+          url: web.uri.trim(),
+        });
+      }
+    }
+    const meta = parsed?.usageMetadata;
+    const usage: LlmUsageStats | undefined = meta ? {
+      ...(Number.isFinite(Number(meta.promptTokenCount)) ? { promptTokens: Number(meta.promptTokenCount) } : {}),
+      ...(Number.isFinite(Number(meta.candidatesTokenCount)) ? { completionTokens: Number(meta.candidatesTokenCount) } : {}),
+      ...(Number.isFinite(Number(meta.totalTokenCount)) ? { totalTokens: Number(meta.totalTokenCount) } : {}),
+      ...(Number.isFinite(Number(meta.cachedContentTokenCount)) && Number(meta.cachedContentTokenCount) > 0
+        ? { cachedTokens: Number(meta.cachedContentTokenCount) }
+        : {}),
+      model: params.model,
+    } : undefined;
+    return { textPiece, thoughtPiece, usage, citations };
+  };
+
+  if (!stream) {
+    const { response, text } = await fetchTextWithTimeout(
+      url,
+      { method: 'POST', headers, body: JSON.stringify(body), signal: params.signal },
+      { timeoutMs: 60_000, maxBytes: 5_000_000, timeoutMessage: 'Gemini 原生请求超过 60 秒' },
+    );
+    if (!response.ok) {
+      let detail = text.slice(0, 1000);
+      try { detail = JSON.parse(text)?.error?.message || detail; } catch {}
+      throw new Error(`Gemini 原生请求失败 (${response.status}): ${detail}`);
+    }
+    const extracted = extractGeminiPayload(JSON.parse(text));
+    return {
+      content: extracted.textPiece,
+      thinking: extracted.thoughtPiece.trim(),
+      usage: extracted.usage,
+      ...(extracted.citations.length > 0 ? { citations: extracted.citations } : {}),
+    };
+  }
+
+  let buffer = '';
+  let reply = '';
+  let thinking = '';
+  let latestUsage: LlmUsageStats | undefined;
+  const collectedCitations: LlmWebCitation[] = [];
+  const seenCitationUrls = new Set<string>();
+
+  const consumeEvent = (eventBlock: string) => {
+    const data = eventBlock
+      .split('\n')
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).trim())
+      .join('\n');
+    if (!data || data === '[DONE]') return;
+    try {
+      const extracted = extractGeminiPayload(JSON.parse(data));
+      if (extracted.thoughtPiece) thinking += extracted.thoughtPiece;
+      if (extracted.textPiece) {
+        reply += extracted.textPiece;
+        params.onTextDelta?.(reply);
+      }
+      if (extracted.usage) latestUsage = extracted.usage;
+      for (const c of extracted.citations) {
+        if (!seenCitationUrls.has(c.url)) {
+          seenCitationUrls.add(c.url);
+          collectedCitations.push(c);
+        }
+      }
+    } catch { /* Ignore non-JSON chunk */ }
+  };
+
+  const consumeChunk = (chunk: string) => {
+    buffer += chunk.replace(/\r\n/g, '\n');
+    let idx = buffer.indexOf('\n\n');
+    while (idx >= 0) {
+      consumeEvent(buffer.slice(0, idx));
+      buffer = buffer.slice(idx + 2);
+      idx = buffer.indexOf('\n\n');
+    }
+  };
+
+  const { response, text: responseText } = await fetchTextStreamWithTimeout(
+    url,
+    { method: 'POST', headers, body: JSON.stringify(body), signal: params.signal },
+    consumeChunk,
+    { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'Gemini 原生流式请求超过 90 秒' },
+  );
+  consumeChunk('\n\n');
+  if (!response.ok && !reply) {
+    let detail = responseText.slice(0, 1000);
+    try { detail = JSON.parse(responseText)?.error?.message || detail; } catch {}
+    throw new Error(`Gemini 原生流式请求失败 (${response.status}): ${detail}`);
+  }
+  return {
+    content: reply,
+    thinking: thinking.trim(),
+    usage: latestUsage,
+    ...(collectedCitations.length > 0 ? { citations: collectedCitations } : {}),
+  };
+};
+
+// ============================================================
+// Classic Text Completion / KoboldCPP Native Adapter (ST 1.19)
+// ============================================================
+
+export const isKoboldNativeEndpoint = (baseUrl: string): boolean => {
+  const clean = String(baseUrl || '').trim().toLowerCase();
+  return /\/api\/(?:v1\/generate|extra\/generate)/.test(clean) || /:5001(?:\/|$)/.test(clean);
+};
+
+export const buildKoboldGenerateUrl = (baseUrl: string, stream: boolean): string => {
+  const clean = baseUrl.replace(/\/+$/, '').replace(/\/api\/(?:v1\/generate|extra\/generate\/stream)$/i, '');
+  return stream ? `${clean}/api/extra/generate/stream` : `${clean}/api/v1/generate`;
+};
+
+export const buildKoboldTextCompletionPayload = (
+  params: NativeAdapterCallParams & {
+    instructTemplate?: InstructTemplateId;
+    minP?: number;
+    repetitionPenalty?: number;
+    dryMultiplier?: number;
+    dryBase?: number;
+    dryAllowedLength?: number;
+    xtcProbability?: number;
+    xtcThreshold?: number;
+  },
+): Record<string, unknown> => {
+  const tpl: Exclude<InstructTemplateId, 'off'> = params.instructTemplate && params.instructTemplate !== 'off'
+    ? params.instructTemplate
+    : 'chatml';
+  const compiled = compileInstructPrompt(tpl, params.messages);
+  const stopSequence = [...new Set([...(params.stop || []), ...compiled.stop])].slice(0, 12);
+  return applyExcludeBodyParams({
+    ...(params.customBody || {}),
+    prompt: compiled.prompt,
+    max_length: Math.min(4096, Math.max(64, Math.round(params.maxTokens || 512))),
+    temperature: params.temperature,
+    ...(params.topP !== undefined ? { top_p: params.topP } : {}),
+    ...(params.topK !== undefined ? { top_k: params.topK } : {}),
+    ...(params.minP !== undefined ? { min_p: params.minP } : {}),
+    ...(params.repetitionPenalty !== undefined ? { rep_pen: params.repetitionPenalty } : {}),
+    ...(params.seed !== undefined ? { sampler_seed: params.seed } : {}),
+    ...(params.dryMultiplier ? { dry_multiplier: params.dryMultiplier, ...(params.dryBase ? { dry_base: params.dryBase } : {}), ...(params.dryAllowedLength ? { dry_allowed_length: params.dryAllowedLength } : {}) } : {}),
+    ...(params.xtcProbability ? { xtc_probability: params.xtcProbability, ...(params.xtcThreshold !== undefined ? { xtc_threshold: params.xtcThreshold } : {}) } : {}),
+    ...(stopSequence.length > 0 ? { stop_sequence: stopSequence } : {}),
+  }, params.excludeBodyParams);
+};
+
+export const callOrStreamKoboldAPI = async (
+  params: NativeAdapterCallParams & {
+    instructTemplate?: InstructTemplateId;
+    minP?: number;
+    repetitionPenalty?: number;
+    dryMultiplier?: number;
+    dryBase?: number;
+    dryAllowedLength?: number;
+    xtcProbability?: number;
+    xtcThreshold?: number;
+  },
+  stream: boolean,
+): Promise<NativeAdapterResult> => {
+  const url = buildKoboldGenerateUrl(params.baseUrl, stream);
+  const body = buildKoboldTextCompletionPayload(params);
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(params.apiKey ? { Authorization: `Bearer ${params.apiKey}` } : {}),
+    ...(params.customHeaders || {}),
+  };
+
+  if (!stream) {
+    const { response, text } = await fetchTextWithTimeout(
+      url,
+      { method: 'POST', headers, body: JSON.stringify(body), signal: params.signal },
+      { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'KoboldCPP 文本补全请求超时' },
+    );
+    if (!response.ok) {
+      throw new Error(`KoboldCPP 请求失败 (${response.status}): ${text.slice(0, 600)}`);
+    }
+    const parsed = JSON.parse(text);
+    const content = String(parsed?.results?.[0]?.text ?? parsed?.choices?.[0]?.text ?? '');
+    return { content, thinking: '' };
+  }
+
+  let buffer = '';
+  let reply = '';
+  const consumeEvent = (block: string) => {
+    const data = block
+      .split('\n')
+      .filter((l) => l.startsWith('data:'))
+      .map((l) => l.slice(5).trim())
+      .join('\n');
+    if (!data || data === '[DONE]') return;
+    try {
+      const json = JSON.parse(data);
+      const piece = typeof json.token === 'string'
+        ? json.token
+        : (typeof json?.choices?.[0]?.text === 'string' ? json.choices[0].text : '');
+      if (piece) {
+        reply += piece;
+        params.onTextDelta?.(reply);
+      }
+    } catch {}
+  };
+  const consumeChunk = (chunk: string) => {
+    buffer += chunk.replace(/\r\n/g, '\n');
+    let idx = buffer.indexOf('\n\n');
+    while (idx >= 0) {
+      consumeEvent(buffer.slice(0, idx));
+      buffer = buffer.slice(idx + 2);
+      idx = buffer.indexOf('\n\n');
+    }
+  };
+  const { response, text: responseText } = await fetchTextStreamWithTimeout(
+    url,
+    { method: 'POST', headers, body: JSON.stringify(body), signal: params.signal },
+    consumeChunk,
+    { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'KoboldCPP 流式请求超时' },
+  );
+  consumeChunk('\n\n');
+  if (!response.ok && !reply) {
+    throw new Error(`KoboldCPP 流式请求失败 (${response.status}): ${responseText.slice(0, 600)}`);
+  }
+  return { content: reply, thinking: '' };
+};

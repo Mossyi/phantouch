@@ -14,7 +14,12 @@ import {
 } from '../types';
 import { DeviceManager } from '../core/deviceManager';
 import { LLMClient } from '../core/ai/llmClient';
-import { PRESET_PERSONAS } from '../core/ai/personaPrompts';
+import { getPersonaPrompt, PRESET_PERSONAS } from '../core/ai/personaPrompts';
+import {
+  compileTavernJailbreakPayload,
+  loadTavernJailbreakConfig,
+  processReplyWithJailbreakPreset,
+} from '../core/tavern/tavernJailbreak';
 import { TTSManager } from '../core/voice/ttsManager';
 import { buildSttOptions, STTManager } from '../core/voice/sttManager';
 import { ContractEngine } from '../core/discipline/contractEngine';
@@ -828,6 +833,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         const updateStreamingMessage = (partialText: string) => {
           if (controller.signal.aborted || requestId !== chatRequestSequence || get().llmConfig.selectedPersonaId !== personaId) return;
           if (!streamingMessageId) {
+            if (!partialText.trim()) return;
             streamingMessageId = `msg-ai-stream-${Date.now()}`;
             set((state) => ({
               messages: [...state.messages, {
@@ -845,21 +851,84 @@ export const useAppStore = create<AppStore>((set, get) => {
               : message),
           }));
         };
-        const res = await llmClient.sendMessage(
-          history,
-          get().customPersonas,
-          get().customPrompt,
-          controller.signal,
-          updateStreamingMessage,
-        );
+        const jbConfig = loadTavernJailbreakConfig();
+        const useJailbreak = jbConfig.enabled && jbConfig.applyToCompanion;
+        let finalReply = '';
+        let finalToolLogs = [] as ChatMessage['toolCalls'];
+
+        if (useJailbreak) {
+          const allPersonas = get().getAllPersonas();
+          const activePersona = allPersonas.find((p) => p.id === personaId) || PRESET_PERSONAS[0];
+          const basePersonaPrompt = getPersonaPrompt(personaId, get().customPersonas, get().customPrompt);
+          const visibleHistory = history.filter((m) => !m.isHidden);
+          const lastUserMsg = [...visibleHistory].reverse().find((m) => m.role === 'user')?.content || content.trim();
+          const lastCharMsg = [...visibleHistory].reverse().find((m) => m.role === 'assistant')?.content || '';
+          const compiled = compileTavernJailbreakPayload({
+            systemPrompt: basePersonaPrompt,
+            messages: history.slice(-200).map((m) => ({
+              id: m.id,
+              role: m.role,
+              content: m.content,
+              timestamp: m.timestamp,
+            })),
+            config: jbConfig,
+            macroContext: {
+              char: activePersona?.name || 'AI 伴侣',
+              user: '你',
+              description: activePersona?.description || '',
+              lastMessage: visibleHistory.at(-1)?.content || content.trim(),
+              lastUserMessage: lastUserMsg,
+              lastCharMessage: lastCharMsg,
+            },
+            currentModelId: get().llmConfig.model,
+            trigger: 'normal',
+            markerSlots: { char_card: basePersonaPrompt },
+          });
+          const res = await llmClient.sendMessage(
+            compiled.messages.map((m) => ({
+              id: m.id || `jb_c_${Date.now()}`,
+              role: m.role,
+              content: m.content,
+              timestamp: m.timestamp || Date.now(),
+            })) as ChatMessage[],
+            get().customPersonas,
+            compiled.systemPrompt,
+            controller.signal,
+            (partialText) => {
+              updateStreamingMessage(processReplyWithJailbreakPreset(partialText, compiled, true));
+            },
+            {
+              forceCustomSystemPrompt: true,
+              assistantPrefill: compiled.activePrefillText,
+              hiddenOutputTags: compiled.stripTags,
+              stop: compiled.stopStrings,
+              historyMessages: Math.max(1, compiled.messages.length),
+              singleUserMode: compiled.postProcessing === 'single_user',
+            },
+          );
+          finalReply = processReplyWithJailbreakPreset(res.reply, compiled, false).trim()
+            || res.reply.trim()
+            || '（对方暂时没有说话。）';
+          finalToolLogs = res.toolLogs;
+        } else {
+          const res = await llmClient.sendMessage(
+            history,
+            get().customPersonas,
+            get().customPrompt,
+            controller.signal,
+            updateStreamingMessage,
+          );
+          finalReply = res.reply;
+          finalToolLogs = res.toolLogs;
+        }
         if (controller.signal.aborted || requestId !== chatRequestSequence || get().llmConfig.selectedPersonaId !== personaId) return;
 
         const aiMsg: ChatMessage = {
           id: streamingMessageId || `msg-ai-${Date.now()}`,
           role: 'assistant',
-          content: res.reply,
+          content: finalReply,
           timestamp: Date.now(),
-          toolCalls: res.toolLogs,
+          toolCalls: finalToolLogs,
         };
 
         const finalMessages = streamingMessageId
@@ -871,10 +940,10 @@ export const useAppStore = create<AppStore>((set, get) => {
         });
         saveChatHistory(personaId, finalMessages);
 
-        if (get().safetyConfig.autoPlayVoice && res.reply) {
+        if (get().safetyConfig.autoPlayVoice && finalReply) {
           const all = get().getAllPersonas();
           const persona = all.find((p) => p.id === personaId) || PRESET_PERSONAS[0];
-          void get().speakMessage(res.reply, persona.voiceConfig).catch((err) => {
+          void get().speakMessage(finalReply, persona.voiceConfig).catch((err) => {
             console.warn('TTS auto-play failed:', err);
           });
         }

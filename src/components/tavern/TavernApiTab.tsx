@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { DataManagementPanel } from '../DataManagementPanel';
+import { TavernJailbreakEditor } from './TavernJailbreakEditor';
+import { useAppStore } from '../../store/useAppStore';
 import {
   getTavernCredentialScope,
   getTavernImageCredentialScope,
@@ -7,7 +9,22 @@ import {
   VOLCENGINE_PLAN_IMAGE_BASE_URL,
   VOLCENGINE_PLAN_IMAGE_MODEL,
 } from '../../core/tavern/tavernData';
-import { TavernImageModelConfig, TavernModelConfig } from '../../core/tavern/tavernTypes';
+import { TavernApiProtocol, TavernImageModelConfig, TavernInstructTemplate, TavernModelConfig, TavernReasoningEffort } from '../../core/tavern/tavernTypes';
+import { INSTRUCT_TEMPLATE_META, type InstructTemplateId } from '../../core/ai/instructTemplates';
+import { getTavernStorageStats, type TavernStorageStats } from '../../core/tavern/tavernChatRepository';
+import { hydrateLargeTavernStorage } from '../../core/tavern/tavernLargeStorage';
+import {
+  applyConnectionProfileToConfig,
+  createConnectionProfileFromConfig,
+  deleteTavernConnectionProfile,
+  loadTavernConnectionProfiles,
+  normalizeCustomBody,
+  normalizeCustomHeaders,
+  normalizeLogitBias,
+  upsertTavernConnectionProfile,
+  type TavernConnectionProfile,
+} from '../../core/tavern/tavernConnectionProfiles';
+import { LLMClient } from '../../core/ai/llmClient';
 import {
   applyTavernGenerationPreset,
   TAVERN_GENERATION_PRESETS,
@@ -43,7 +60,6 @@ import {
 } from '../../core/tavern/dzmmApiClient';
 import { fetchLocalSdResourceCatalog } from '../../core/tavern/tavernImageGenerator';
 import {
-  CalendarDays,
   Check,
   ChevronDown,
   ChevronUp,
@@ -52,20 +68,44 @@ import {
   ExternalLink,
   Image as ImageIcon,
   KeyRound,
+  PlugZap,
+  Plus,
   RefreshCw,
+  Search,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
-import { isRpgModeEnabled, setRpgModeEnabled } from '../../core/tavern/tavernRpg';
 import { ModelCatalogPicker } from '../ModelCatalogPicker';
 
 type ActiveSection = 'model' | 'generation' | 'image' | 'backup';
 
 export const TavernApiTab: React.FC = () => {
   const store = TavernStore.getInstance();
+  const systemLlmConfig = useAppStore((state) => state.llmConfig);
+  const systemModelId = systemLlmConfig.model;
   const [activeSection, setActiveSection] = useState<ActiveSection>('model');
-  const [rpgEnabled, setRpgEnabled] = useState(isRpgModeEnabled);
+  const [settingQuery, setSettingQuery] = useState('');
   const [config, setConfig] = useState<TavernModelConfig>(store.getTavernModelConfig());
+  const [profiles, setProfiles] = useState<TavernConnectionProfile[]>(() => loadTavernConnectionProfiles());
+  const [profileNameInput, setProfileNameInput] = useState('');
+  const [showAdvancedApi, setShowAdvancedApi] = useState(false);
+  const [customHeadersText, setCustomHeadersText] = useState(() => (
+    store.getTavernModelConfig().customHeaders ? JSON.stringify(store.getTavernModelConfig().customHeaders, null, 2) : ''
+  ));
+  const [customHeadersError, setCustomHeadersError] = useState<string | null>(null);
+  const [customBodyText, setCustomBodyText] = useState(() => (
+    store.getTavernModelConfig().customBody ? JSON.stringify(store.getTavernModelConfig().customBody, null, 2) : ''
+  ));
+  const [customBodyError, setCustomBodyError] = useState<string | null>(null);
+  const [logitBiasText, setLogitBiasText] = useState(() => (
+    store.getTavernModelConfig().logitBias ? JSON.stringify(store.getTavernModelConfig().logitBias, null, 2) : ''
+  ));
+  const [logitBiasError, setLogitBiasError] = useState<string | null>(null);
+  const [storageStats, setStorageStats] = useState<TavernStorageStats | null>(null);
+  const [storageLoading, setStorageLoading] = useState(false);
+  const [testState, setTestState] = useState<{ loading: boolean; ok?: boolean; message?: string }>({ loading: false });
+  const testAbortRef = useRef<AbortController | null>(null);
   const [imageConfig, setImageConfig] = useState<TavernImageModelConfig>(store.getTavernImageModelConfig());
   const [generationConfig, setGenerationConfig] = useState<TavernGenerationConfig>(store.getGenerationConfig());
   const [savedToast, setSavedToast] = useState(false);
@@ -128,7 +168,27 @@ export const TavernApiTab: React.FC = () => {
     return () => controller.abort();
   }, [config.provider, officialModels.length]);
 
-  useEffect(() => () => localSdResourceRequestRef.current?.abort(), []);
+  useEffect(() => () => {
+    localSdResourceRequestRef.current?.abort();
+    testAbortRef.current?.abort();
+  }, []);
+
+  const refreshStorageStats = async () => {
+    setStorageLoading(true);
+    try {
+      await hydrateLargeTavernStorage();
+      const stats = await getTavernStorageStats();
+      setStorageStats(stats);
+    } finally {
+      setStorageLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeSection === 'backup') {
+      void refreshStorageStats();
+    }
+  }, [activeSection]);
 
   // 「已保存」提示的自动消失定时器：组件卸载时必须清理，避免残留回调在卸载后触发状态更新。
   const toastTimersRef = useRef<number[]>([]);
@@ -148,14 +208,242 @@ export const TavernApiTab: React.FC = () => {
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
+  const parseAdvancedJsonFields = (): {
+    ok: true;
+    customHeaders?: Record<string, string>;
+    customBody?: Record<string, unknown>;
+    logitBias?: Record<string, number>;
+  } | { ok: false } => {
+    if (config.provider !== 'custom') {
+      return { ok: true, customHeaders: undefined, customBody: undefined, logitBias: undefined };
+    }
+    let parsedHeaders = config.customHeaders;
+    const trimmedHeaders = customHeadersText.trim();
+    if (!trimmedHeaders) {
+      parsedHeaders = undefined;
+      setCustomHeadersError(null);
+    } else {
+      let raw: unknown;
+      try {
+        raw = JSON.parse(trimmedHeaders);
+      } catch {
+        setCustomHeadersError('自定义请求头 JSON 格式错误，请检查引号与逗号。');
+        return { ok: false };
+      }
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        setCustomHeadersError('自定义请求头必须是 JSON 对象（例如 {"HTTP-Referer": "https://example.com"}）。');
+        return { ok: false };
+      }
+      parsedHeaders = normalizeCustomHeaders(raw);
+      setCustomHeadersError(null);
+    }
+
+    let parsedBody = config.customBody;
+    const trimmedBody = customBodyText.trim();
+    if (!trimmedBody) {
+      parsedBody = undefined;
+      setCustomBodyError(null);
+    } else {
+      let raw: unknown;
+      try {
+        raw = JSON.parse(trimmedBody);
+      } catch {
+        setCustomBodyError('自定义额外参数 JSON 格式错误，请检查括号与引号。');
+        return { ok: false };
+      }
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        setCustomBodyError('自定义额外参数必须是 JSON 对象（例如 {"seed": 42}）。');
+        return { ok: false };
+      }
+      parsedBody = normalizeCustomBody(raw);
+      setCustomBodyError(null);
+    }
+
+    let parsedLogitBias = config.logitBias;
+    const trimmedBias = logitBiasText.trim();
+    if (!trimmedBias) {
+      parsedLogitBias = undefined;
+      setLogitBiasError(null);
+    } else {
+      let raw: unknown;
+      try {
+        raw = JSON.parse(trimmedBias);
+      } catch {
+        setLogitBiasError('Logit Bias JSON 格式错误，应为 {"tokenId": -50}。');
+        return { ok: false };
+      }
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        setLogitBiasError('Logit Bias 必须是 JSON 对象（例如 {"12345": -100}）。');
+        return { ok: false };
+      }
+      parsedLogitBias = normalizeLogitBias(raw);
+      setLogitBiasError(null);
+    }
+
+    return { ok: true, customHeaders: parsedHeaders, customBody: parsedBody, logitBias: parsedLogitBias };
+  };
+
   const handleSave = () => {
     try {
-      store.setTavernModelConfig(config);
-      setConfig(store.getTavernModelConfig());
+      const parsed = parseAdvancedJsonFields();
+      if (!parsed.ok) return;
+      store.setTavernModelConfig({
+        ...config,
+        customHeaders: parsed.customHeaders,
+        customBody: parsed.customBody,
+        logitBias: parsed.logitBias,
+      });
+      const next = store.getTavernModelConfig();
+      setConfig(next);
+      setCustomHeadersText(next.customHeaders ? JSON.stringify(next.customHeaders, null, 2) : '');
+      setCustomBodyText(next.customBody ? JSON.stringify(next.customBody, null, 2) : '');
+      setLogitBiasText(next.logitBias ? JSON.stringify(next.logitBias, null, 2) : '');
       setSavedToast(true);
       scheduleToastReset(() => setSavedToast(false));
     } catch (error) {
       alert(error instanceof Error ? error.message : '模型连接配置无效');
+    }
+  };
+
+  const handleTestConnection = async () => {
+    if (testState.loading) return;
+    const parsed = parseAdvancedJsonFields();
+    if (!parsed.ok) return;
+    testAbortRef.current?.abort();
+    const controller = new AbortController();
+    testAbortRef.current = controller;
+    setTestState({ loading: true, message: '正在探测当前通道连通性…' });
+    const startedAt = performance.now();
+    try {
+      let reply = '';
+      let protoLabel = 'System';
+      if (config.provider === 'dzmm') {
+        protoLabel = 'DZMM';
+        reply = await DZMMApiClient.chatWithCard({
+          apiToken: config.apiKey,
+          model: config.model,
+          userName: config.userName || '旅人',
+          card: {
+            id: 'ping_test',
+            name: '连接测试',
+            avatar: '🔌',
+            tag: '测试',
+            description: '连通性检测',
+            personality: '简短回应',
+            scenario: '连接检测',
+            firstMessage: 'ok',
+            hardwareEnchanted: false,
+            source: 'preset',
+          },
+          messages: [{ role: 'user', content: 'Reply with OK only.' }],
+          systemPrompt: 'Reply with OK.',
+          maxTokens: 24,
+          temperature: 0.1,
+          signal: controller.signal,
+        });
+      } else {
+        const useCustom = config.provider === 'custom';
+        protoLabel = useCustom ? (config.protocol || 'openai').toUpperCase() : '系统默认';
+        const client = new LLMClient({
+          ...systemLlmConfig,
+          apiKey: useCustom ? config.apiKey : systemLlmConfig.apiKey,
+          baseUrl: useCustom ? config.baseUrl : systemLlmConfig.baseUrl,
+          model: useCustom ? config.model : systemLlmConfig.model,
+          temperature: 0.2,
+          selectedPersonaId: 'custom',
+        }, {
+          hardwareToolsEnabled: false,
+          generation: {
+            maxTokens: 32,
+            ...(useCustom ? {
+              protocol: config.protocol,
+              instructTemplate: config.instructTemplate,
+              customHeaders: parsed.customHeaders,
+              customBody: parsed.customBody,
+            } : {}),
+          },
+        });
+        const res = await client.sendMessage([{
+          id: `ping_${Date.now()}`,
+          role: 'user',
+          content: 'Reply with OK only.',
+          timestamp: Date.now(),
+        }], [], 'Reply with OK only.', controller.signal);
+        reply = res.reply;
+      }
+      if (controller.signal.aborted) return;
+      const ms = Math.max(1, Math.round(performance.now() - startedAt));
+      const snippet = reply.replace(/\s+/g, ' ').trim().slice(0, 40) || 'OK';
+      setTestState({ loading: false, ok: true, message: `连接成功（${protoLabel} · ${ms}ms）：${snippet}` });
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setTestState({
+        loading: false,
+        ok: false,
+        message: `连接失败：${error instanceof Error ? error.message : '请检查地址、协议与 API Key'}`,
+      });
+    } finally {
+      if (testAbortRef.current === controller) testAbortRef.current = null;
+    }
+  };
+
+  const handleSaveAsProfile = () => {
+    if (config.provider === 'system') return;
+    const parsed = parseAdvancedJsonFields();
+    if (!parsed.ok) return;
+    const effectiveConfig: TavernModelConfig = {
+      ...config,
+      customHeaders: parsed.customHeaders,
+      customBody: parsed.customBody,
+      logitBias: parsed.logitBias,
+    };
+    const label = profileNameInput.trim() || `${effectiveConfig.provider === 'dzmm' ? 'DZMM' : (effectiveConfig.protocol || 'openai').toUpperCase()} · ${effectiveConfig.model.slice(0, 20)}`;
+    const profile = createConnectionProfileFromConfig(effectiveConfig, label);
+    if (!profile) {
+      alert('当前 API 地址无效，无法保存为连接方案。');
+      return;
+    }
+    const result = upsertTavernConnectionProfile(profile);
+    if (!result.saved) {
+      alert('连接方案保存失败，本地存储空间可能不足。');
+      return;
+    }
+    setProfiles(result.profiles);
+    setProfileNameInput('');
+    setConfig((current) => ({ ...current, ...effectiveConfig, activeProfileId: profile.id }));
+    store.setTavernModelConfig({ ...effectiveConfig, activeProfileId: profile.id });
+    setSavedToast(true);
+    scheduleToastReset(() => setSavedToast(false));
+  };
+
+  const handleApplyProfile = (profile: TavernConnectionProfile) => {
+    const nextConfig = applyConnectionProfileToConfig(profile);
+    try {
+      store.setTavernModelConfig(nextConfig);
+      const saved = store.getTavernModelConfig();
+      setConfig(saved);
+      setCustomHeadersText(saved.customHeaders ? JSON.stringify(saved.customHeaders, null, 2) : '');
+      setCustomBodyText(saved.customBody ? JSON.stringify(saved.customBody, null, 2) : '');
+      setLogitBiasText(saved.logitBias ? JSON.stringify(saved.logitBias, null, 2) : '');
+      setCustomHeadersError(null);
+      setCustomBodyError(null);
+      setLogitBiasError(null);
+      setTestState({ loading: false });
+      setSavedToast(true);
+      scheduleToastReset(() => setSavedToast(false));
+    } catch (error) {
+      // 若方案未记住 Key 且为 DZMM，先填进表单让用户补 Key
+      setConfig(nextConfig);
+      setCustomHeadersText(nextConfig.customHeaders ? JSON.stringify(nextConfig.customHeaders, null, 2) : '');
+      setCustomBodyText(nextConfig.customBody ? JSON.stringify(nextConfig.customBody, null, 2) : '');
+      if (error instanceof Error) setModelMessage(error.message);
+    }
+  };
+
+  const handleDeleteProfile = (id: string) => {
+    setProfiles(deleteTavernConnectionProfile(id));
+    if (config.activeProfileId === id) {
+      setConfig((current) => ({ ...current, activeProfileId: undefined }));
     }
   };
 
@@ -277,26 +565,63 @@ export const TavernApiTab: React.FC = () => {
     { id: 'backup', label: '备份迁移', icon: Database },
   ];
 
+  const SETTING_SEARCH_INDEX: Array<{ label: string; keywords: string; section: ActiveSection; expandAdvanced?: boolean }> = [
+    { label: 'Claude 缓存与 1h TTL', keywords: 'claude cache 缓存 ttl 1h 5m prompt caching', section: 'model' },
+    { label: '原生联网搜索 (Web Search)', keywords: 'web search 联网 搜索 gemini google claude openrouter', section: 'model' },
+    { label: '酒馆原生 Tool Calling', keywords: 'tool calling 函数 工具 掷骰 变量', section: 'model' },
+    { label: '逐词 Logprobs 概率', keywords: 'logprobs 概率 采样 热力图', section: 'model' },
+    { label: 'OpenRouter Middle-Out / 供应商路由', keywords: 'openrouter middle-out transforms provider 路由 压缩', section: 'model' },
+    { label: '思考强度 / Gemini 3 / Claude 自适应思考', keywords: 'reasoning effort thinking adaptive gemini 3 budget 思考', section: 'model' },
+    { label: '请求体排除参数黑名单 (o1/o3)', keywords: 'exclude body params 黑名单 o1 o3 temperature top_p 自定义请求头', section: 'model', expandAdvanced: true },
+    { label: 'DRY / XTC / Dynamic Temp / CFG 采样器', keywords: 'dry xtc dynamic temp cfg min_p top_k 采样器 seed logit_bias', section: 'model', expandAdvanced: true },
+    { label: '长文自动续写 (auto_continue) 与末尾预填', keywords: 'auto continue 续写 prefill postfix 分隔符 目标字数', section: 'generation' },
+    { label: '空发送推进 (send_if_empty) 与自动加引号', keywords: 'send empty 空发送 推进 wrap quotes 引号', section: 'generation' },
+    { label: '平滑打字机流式 & 引文高亮 & 识图描述', keywords: 'smooth streaming 平滑 流式 quote highlight 高亮 caption 识图', section: 'generation' },
+    { label: '思考块回传上下文 & 断句修剪', keywords: 'reasoning add prompts trim sentences 截断 思维链 标签', section: 'generation' },
+    { label: 'AI 伴聊生图 / ComfyUI / A1111', keywords: 'image sd comfyui a1111 生图 硅基流动 火山', section: 'image' },
+    { label: '全量备份 / 导入导出迁移', keywords: 'backup export import 备份 恢复 迁移 存储', section: 'backup' },
+  ];
+
+  const matchingSettings = settingQuery.trim()
+    ? SETTING_SEARCH_INDEX.filter((item) => {
+        const q = settingQuery.trim().toLowerCase();
+        return item.label.toLowerCase().includes(q) || item.keywords.toLowerCase().includes(q);
+      })
+    : [];
+
   return (
     <div className="space-y-3.5 pb-8">
-      {/* 玩法开关：训练日程默认关闭 */}
-      <label className="flex items-center gap-3 rounded-3xl border border-pink-100/90 bg-white p-3.5 shadow-sm">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl border border-pink-200 bg-pink-50 text-pink-600">
-          <CalendarDays className="h-5 w-5" />
+      {/* ST 1.19 设置快速定位搜索栏 (setting-search.js) */}
+      <div className="rounded-2xl border border-pink-100/90 bg-white/90 p-2 shadow-xs">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            value={settingQuery}
+            onChange={(e) => setSettingQuery(e.target.value)}
+            placeholder="快速搜索设置项（如：缓存、OpenRouter、续写、联网、引号、黑名单…）"
+            className="w-full rounded-xl bg-pink-50/40 py-1.5 pl-8 pr-3 text-[11px] text-slate-700 placeholder-slate-400 outline-none focus:bg-white focus:ring-2 focus:ring-pink-200/60"
+          />
         </div>
-        <span className="min-w-0 flex-1">
-          <span className="block text-sm font-black text-slate-800">训练日程</span>
-          <span className="block text-[10.5px] leading-relaxed text-slate-500">由角色调教你的按天经营玩法：地图、你的体力和训练属性、积分兑换、目标。开启后在对谈的工具菜单里进入，关闭不会删除进度。</span>
-        </span>
-        <input
-          type="checkbox"
-          role="switch"
-          aria-label="开启训练日程"
-          checked={rpgEnabled}
-          onChange={(event) => { setRpgEnabled(event.target.checked); setRpgModeEnabled(event.target.checked); }}
-          className="h-5 w-5 shrink-0 accent-pink-500"
-        />
-      </label>
+        {matchingSettings.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {matchingSettings.map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                onClick={() => {
+                  setActiveSection(item.section);
+                  if (item.expandAdvanced) setShowAdvancedApi(true);
+                  setSettingQuery('');
+                }}
+                className="rounded-full border border-pink-200 bg-pink-50 px-2.5 py-0.5 text-[10px] font-bold text-pink-700 hover:bg-pink-100 transition"
+              >
+                ↗ {item.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
 
       {/* 顶部现代化分段胶囊导航 */}
       <div className="grid grid-cols-4 gap-1 p-1 rounded-2xl bg-pink-50/60 border border-pink-100/80 backdrop-blur-md shadow-sm">
@@ -331,9 +656,69 @@ export const TavernApiTab: React.FC = () => {
             <div>
               <h4 className="text-sm font-black text-slate-800">酒馆模型通道</h4>
               <p className="mt-0.5 text-[10.5px] leading-relaxed text-slate-500">
-                可继承 App 通用模型、使用 DZMM 官方 Card Chat v2，或连接你自己的 OpenAI 兼容服务。
+                支持多套 API 连接方案一键切换，兼容 OpenAI、Claude 原生（含缓存）、Gemini 原生与 DZMM。
               </p>
             </div>
+          </div>
+
+          {/* 连接方案快切栏 */}
+          <div className="rounded-2xl border border-pink-100 bg-pink-50/35 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-black text-slate-700">⚡ 已保存连接方案（{profiles.length}/20）</span>
+              {config.provider !== 'system' && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    value={profileNameInput}
+                    onChange={(event) => setProfileNameInput(event.target.value.slice(0, 48))}
+                    placeholder="方案备注名..."
+                    className="w-24 rounded-lg border border-pink-200 bg-white px-2 py-1 text-[10px] text-slate-700 outline-none focus:border-pink-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveAsProfile}
+                    className="flex items-center gap-1 rounded-lg bg-pink-500 px-2 py-1 text-[10px] font-bold text-white shadow-xs hover:bg-pink-600 active:scale-95"
+                  >
+                    <Plus className="h-3 w-3" />存为方案
+                  </button>
+                </div>
+              )}
+            </div>
+            {profiles.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {profiles.map((profile) => {
+                  const isActive = config.activeProfileId === profile.id && config.provider === profile.provider;
+                  return (
+                    <div
+                      key={profile.id}
+                      className={`inline-flex items-center rounded-xl border text-[10px] font-bold transition ${
+                        isActive
+                          ? 'border-pink-400 bg-pink-500 text-white shadow-xs'
+                          : 'border-pink-200/80 bg-white text-slate-700 hover:border-pink-300'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleApplyProfile(profile)}
+                        className="px-2.5 py-1 text-left"
+                        title={`${profile.protocol.toUpperCase()} · ${profile.model}`}
+                      >
+                        {profile.name}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteProfile(profile.id)}
+                        aria-label={`删除方案 ${profile.name}`}
+                        className={`pr-2 pl-0.5 py-1 ${isActive ? 'text-pink-100 hover:text-white' : 'text-slate-400 hover:text-rose-500'}`}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-[10px] text-slate-500">配置好常用模型后点「存为方案」，后续切换 Claude / Gemini / DeepSeek / 中转站只需点一下。</p>
+            )}
           </div>
 
           <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-pink-50/60 p-1.5 border border-pink-100">
@@ -467,6 +852,48 @@ export const TavernApiTab: React.FC = () => {
           {config.provider === 'custom' && (
             <div className="space-y-3.5">
               <div>
+                <span className="text-xs font-semibold text-slate-700">API 协议类型</span>
+                <div className="mt-1 grid grid-cols-2 sm:grid-cols-4 gap-1.5 rounded-xl border border-pink-100 bg-pink-50/40 p-1">
+                  {([
+                    ['openai', 'OpenAI 兼容', 'https://api.openai.com/v1'],
+                    ['anthropic', 'Claude 原生', 'https://api.anthropic.com/v1'],
+                    ['gemini', 'Gemini 原生', 'https://generativelanguage.googleapis.com/v1beta'],
+                    ['text_completion', '文本补全/Kobold', 'http://127.0.0.1:5001'],
+                  ] as Array<[TavernApiProtocol, string, string]>).map(([proto, label, defaultUrl]) => {
+                    const active = (config.protocol || 'openai') === proto;
+                    return (
+                      <button
+                        key={proto}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setConfig((current) => {
+                          const prevProto = current.protocol || 'openai';
+                          if (prevProto === proto) return current;
+                          const isDefaultUrl = !current.baseUrl.trim()
+                            || current.baseUrl.includes('siliconflow.cn')
+                            || current.baseUrl.includes('openai.com')
+                            || current.baseUrl.includes('anthropic.com')
+                            || current.baseUrl.includes('generativelanguage.googleapis.com');
+                          return {
+                            ...current,
+                            protocol: proto,
+                            baseUrl: isDefaultUrl ? defaultUrl : current.baseUrl,
+                            enablePromptCache: proto === 'anthropic' ? (current.enablePromptCache ?? true) : current.enablePromptCache,
+                          };
+                        })}
+                        className={`rounded-lg px-2 py-1.5 text-[10.5px] font-bold transition ${
+                          active
+                            ? 'bg-pink-500 text-white shadow-xs'
+                            : 'text-slate-600 hover:bg-white/80 hover:text-pink-600'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div>
                 <label htmlFor="tavern-api-key" className="text-xs font-semibold text-slate-700">API Key</label>
                 <input
                   id="tavern-api-key"
@@ -507,6 +934,8 @@ export const TavernApiTab: React.FC = () => {
                   <ModelCatalogPicker
                     baseUrl={config.baseUrl}
                     apiKey={config.apiKey}
+                    protocol={config.protocol === 'anthropic' || config.protocol === 'gemini' ? config.protocol : 'openai'}
+                    customHeaders={config.customHeaders}
                     onSelect={(modelId) => setConfig((current) => ({ ...current, model: modelId }))}
                   />
                 </div>
@@ -520,22 +949,478 @@ export const TavernApiTab: React.FC = () => {
                 />
                 在此设备记住 API Key
               </label>
+
+              {/* 推理预算 / 提示词缓存 / 扩展采样 / 自定义 Body */}
+              <div className="rounded-2xl border border-pink-100/90 bg-pink-50/20 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedApi((v) => !v)}
+                  className="flex w-full items-center justify-between px-3.5 py-2.5 text-[11px] font-bold text-slate-700 hover:bg-pink-50/50 transition"
+                >
+                  <span>⚙️ 推理控制、提示词缓存与高级参数</span>
+                  {showAdvancedApi ? <ChevronUp className="h-3.5 w-3.5 text-slate-400" /> : <ChevronDown className="h-3.5 w-3.5 text-slate-400" />}
+                </button>
+                {showAdvancedApi && (
+                  <div className="space-y-3 border-t border-pink-100/80 p-3.5 bg-white/80">
+                    {(config.protocol || 'openai') === 'anthropic' && (
+                      <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5 text-[10.5px] text-emerald-900">
+                        <label className="flex items-start gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={config.enablePromptCache === true}
+                            onChange={(event) => setConfig({ ...config, enablePromptCache: event.target.checked })}
+                            className="mt-0.5 h-3.5 w-3.5 accent-emerald-600"
+                          />
+                          <span><strong>启用 Claude Prompt Caching（双断点滚动缓存）</strong>：自动缓存系统设定与历史前缀，长对话最高节省 70%~90% 输入费用并加速首字响应。</span>
+                        </label>
+                        {config.enablePromptCache === true && (
+                          <div className="flex items-center gap-2 pl-5 text-[10px]">
+                            <span className="font-bold text-emerald-800">缓存保活 TTL：</span>
+                            {(['5m', '1h'] as const).map((ttl) => (
+                              <button
+                                key={ttl}
+                                type="button"
+                                onClick={() => setConfig({ ...config, promptCacheTtl: ttl })}
+                                className={`rounded-lg px-2 py-0.5 font-bold transition ${
+                                  (config.promptCacheTtl || '5m') === ttl
+                                    ? 'bg-emerald-600 text-white shadow-xs'
+                                    : 'bg-white text-emerald-700 border border-emerald-200'
+                                }`}
+                              >
+                                {ttl === '1h' ? '1 小时（长停顿 RP 推荐）' : '5 分钟（默认）'}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="space-y-2 rounded-xl border border-indigo-200 bg-indigo-50/50 p-2.5">
+                      <span className="block text-[10px] font-black text-indigo-800">ST 1.19 渠道进阶能力</span>
+                      <label className="flex items-start gap-2 text-[10.5px] text-indigo-900 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={config.enableWebSearch === true}
+                          onChange={(event) => setConfig({ ...config, enableWebSearch: event.target.checked || undefined })}
+                          className="mt-0.5 h-3.5 w-3.5 accent-indigo-600"
+                        />
+                        <span><strong>原生联网搜索 (Web Search)</strong>：Gemini 自动启用 Google Search 引用、Claude 挂载 web_search、OpenRouter 挂载 web 插件。</span>
+                      </label>
+                      <label className="flex items-start gap-2 text-[10.5px] text-indigo-900 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={config.enableToolCalling === true}
+                          onChange={(event) => setConfig({ ...config, enableToolCalling: event.target.checked || undefined })}
+                          className="mt-0.5 h-3.5 w-3.5 accent-indigo-600"
+                        />
+                        <span><strong>酒馆原生 Tool Calling</strong>：允许模型在回复前主动掷骰、读写剧情变量或检索世界书/资料库（纯文本安全隔离，不触碰硬件）。</span>
+                      </label>
+                      {(config.protocol || 'openai') === 'openai' && (
+                        <label className="flex items-start gap-2 text-[10.5px] text-indigo-900 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={config.enableLogprobs === true}
+                            onChange={(event) => setConfig({ ...config, enableLogprobs: event.target.checked || undefined })}
+                            className="mt-0.5 h-3.5 w-3.5 accent-indigo-600"
+                          />
+                          <span><strong>请求逐词 Logprobs 概率</strong>：OpenAI 兼容接口返回候选词概率，可在历史回复菜单查看 Token 概率热力图（不支持时自动降级）。</span>
+                        </label>
+                      )}
+                      {(config.protocol || 'openai') === 'openai' && (
+                        <div className="mt-1 grid grid-cols-1 gap-2 border-t border-indigo-200/70 pt-2 sm:grid-cols-2">
+                          <label className="block text-[10px] font-bold text-indigo-900">
+                            OpenRouter Middle-Out 压缩
+                            <select
+                              value={config.openRouterMiddleOut || 'auto'}
+                              onChange={(event) => setConfig({ ...config, openRouterMiddleOut: event.target.value as 'auto' | 'on' | 'off' })}
+                              className="mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-800"
+                            >
+                              <option value="auto">自动（默认）</option>
+                              <option value="on">强制开启 middle-out（防超长 400）</option>
+                              <option value="off">明确关闭 (transforms: [])</option>
+                            </select>
+                          </label>
+                          <label className="block text-[10px] font-bold text-indigo-900">
+                            OpenRouter 首选供应商顺序
+                            <input
+                              type="text"
+                              value={(config.openRouterProviders || []).join(', ')}
+                              onChange={(event) => {
+                                const list = event.target.value.split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
+                                setConfig({ ...config, openRouterProviders: list.length > 0 ? list : undefined });
+                              }}
+                              placeholder="例如：Anthropic, Google"
+                              className="mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10.5px] text-slate-800"
+                            />
+                          </label>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="text-[10.5px] font-bold text-slate-700">思考强度 (reasoning_effort)</label>
+                        <select
+                          value={config.reasoningEffort || ''}
+                          onChange={(event) => setConfig({ ...config, reasoningEffort: (event.target.value || undefined) as TavernReasoningEffort | undefined })}
+                          className="mt-1 w-full rounded-xl border border-pink-100 bg-white px-2.5 py-1.5 text-[11px] text-slate-800 outline-none focus:border-pink-400"
+                        >
+                          <option value="">默认（模型自定）</option>
+                          <option value="none">关闭 (none)</option>
+                          <option value="minimal">极简 (minimal)</option>
+                          <option value="low">低 (low)</option>
+                          <option value="medium">中 (medium)</option>
+                          <option value="high">高 (high)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-[10.5px] font-bold text-slate-700">思考 Token 预算 (Claude/Gemini)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={32768}
+                          step={512}
+                          value={config.thinkingBudget ?? ''}
+                          onChange={(event) => setConfig({ ...config, thinkingBudget: event.target.value ? Number(event.target.value) : undefined })}
+                          placeholder="留空默认，如 4096"
+                          className="mt-1 w-full rounded-xl border border-pink-100 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-800 outline-none focus:border-pink-400"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-2">
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-600">Top-K</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={500}
+                          value={config.topK ?? ''}
+                          onChange={(event) => setConfig({ ...config, topK: event.target.value ? Number(event.target.value) : undefined })}
+                          placeholder="默认"
+                          className="mt-1 w-full rounded-xl border border-pink-100 bg-white px-2 py-1.5 font-mono text-[11px] text-slate-800 outline-none focus:border-pink-400"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-600">Min-P</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={1}
+                          step={0.01}
+                          value={config.minP ?? ''}
+                          onChange={(event) => setConfig({ ...config, minP: event.target.value ? Number(event.target.value) : undefined })}
+                          placeholder="0.05"
+                          className="mt-1 w-full rounded-xl border border-pink-100 bg-white px-2 py-1.5 font-mono text-[11px] text-slate-800 outline-none focus:border-pink-400"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-600">重复惩罚</label>
+                        <input
+                          type="number"
+                          min={0.5}
+                          max={2}
+                          step={0.05}
+                          value={config.repetitionPenalty ?? ''}
+                          onChange={(event) => setConfig({ ...config, repetitionPenalty: event.target.value ? Number(event.target.value) : undefined })}
+                          placeholder="1.05"
+                          className="mt-1 w-full rounded-xl border border-pink-100 bg-white px-2 py-1.5 font-mono text-[11px] text-slate-800 outline-none focus:border-pink-400"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-600">Seed</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={2147483647}
+                          step={1}
+                          value={config.seed ?? ''}
+                          onChange={(event) => setConfig({ ...config, seed: event.target.value !== '' ? Number(event.target.value) : undefined })}
+                          placeholder="随机"
+                          className="mt-1 w-full rounded-xl border border-pink-100 bg-white px-2 py-1.5 font-mono text-[11px] text-slate-800 outline-none focus:border-pink-400"
+                        />
+                      </div>
+                    </div>
+
+                    {(config.protocol || 'openai') === 'openai' && (
+                      <div className="grid grid-cols-1 gap-2.5">
+                        <div>
+                          <label className="text-[10.5px] font-bold text-slate-700">Text Completion / Instruct 模板（本地模型可选）</label>
+                          <select
+                            value={config.instructTemplate || 'off'}
+                            onChange={(event) => setConfig({
+                              ...config,
+                              instructTemplate: (event.target.value === 'off' ? undefined : event.target.value) as TavernInstructTemplate | undefined,
+                            })}
+                            className="mt-1 w-full rounded-xl border border-pink-100 bg-white px-2.5 py-1.5 text-[11px] text-slate-800 outline-none focus:border-pink-400"
+                          >
+                            {(Object.keys(INSTRUCT_TEMPLATE_META) as InstructTemplateId[]).map((tplId) => (
+                              <option key={tplId} value={tplId}>
+                                {INSTRUCT_TEMPLATE_META[tplId].label}
+                              </option>
+                            ))}
+                          </select>
+                          <p className="mt-1 text-[9.5px] text-slate-500">
+                            {INSTRUCT_TEMPLATE_META[(config.instructTemplate || 'off') as InstructTemplateId]?.hint}
+                          </p>
+                        </div>
+
+                        <div>
+                          <label className="text-[10.5px] font-bold text-slate-700">Logit Bias JSON（压制口癖 / 强化特定 Token ID，可选）</label>
+                          <input
+                            value={logitBiasText}
+                            onChange={(event) => {
+                              setLogitBiasText(event.target.value);
+                              setLogitBiasError(null);
+                            }}
+                            placeholder='例如：{"12345": -100, "6789": 15}'
+                            className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/70 px-2.5 py-1.5 font-mono text-[10.5px] text-slate-800 outline-none focus:border-pink-400 focus:bg-white"
+                          />
+                          {logitBiasError && <p className="mt-1 text-[10px] font-bold text-rose-600">{logitBiasError}</p>}
+                        </div>
+
+                        <div className="rounded-xl border border-pink-100 bg-pink-50/40 p-2.5 space-y-2">
+                          <div className="text-[10.5px] font-bold text-pink-700">
+                            本地模型前沿防复读采样器（DRY / XTC / 动态温度 / CFG，仅填写时附带）
+                          </div>
+                          <div className="grid grid-cols-3 gap-2">
+                            <div>
+                              <label className="text-[9.5px] font-bold text-slate-600">DRY 惩罚倍率</label>
+                              <input
+                                type="number"
+                                min={0}
+                                max={5}
+                                step={0.1}
+                                value={config.dryMultiplier ?? ''}
+                                onChange={(e) => setConfig({ ...config, dryMultiplier: e.target.value ? Number(e.target.value) : undefined })}
+                                placeholder="0.8"
+                                className="mt-0.5 w-full rounded-lg border border-pink-100 bg-white px-2 py-1 font-mono text-[10.5px] text-slate-800 outline-none focus:border-pink-400"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-[9.5px] font-bold text-slate-600">DRY 底数</label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={4}
+                                step={0.05}
+                                value={config.dryBase ?? ''}
+                                onChange={(e) => setConfig({ ...config, dryBase: e.target.value ? Number(e.target.value) : undefined })}
+                                placeholder="1.75"
+                                className="mt-0.5 w-full rounded-lg border border-pink-100 bg-white px-2 py-1 font-mono text-[10.5px] text-slate-800 outline-none focus:border-pink-400"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-[9.5px] font-bold text-slate-600">DRY 容忍长度</label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={20}
+                                step={1}
+                                value={config.dryAllowedLength ?? ''}
+                                onChange={(e) => setConfig({ ...config, dryAllowedLength: e.target.value ? Number(e.target.value) : undefined })}
+                                placeholder="2"
+                                className="mt-0.5 w-full rounded-lg border border-pink-100 bg-white px-2 py-1 font-mono text-[10.5px] text-slate-800 outline-none focus:border-pink-400"
+                              />
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-3 gap-2">
+                            <div>
+                              <label className="text-[9.5px] font-bold text-slate-600">XTC 触发概率</label>
+                              <input
+                                type="number"
+                                min={0}
+                                max={1}
+                                step={0.05}
+                                value={config.xtcProbability ?? ''}
+                                onChange={(e) => setConfig({ ...config, xtcProbability: e.target.value ? Number(e.target.value) : undefined })}
+                                placeholder="0.5"
+                                className="mt-0.5 w-full rounded-lg border border-pink-100 bg-white px-2 py-1 font-mono text-[10.5px] text-slate-800 outline-none focus:border-pink-400"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-[9.5px] font-bold text-slate-600">XTC 概率阈值</label>
+                              <input
+                                type="number"
+                                min={0}
+                                max={0.5}
+                                step={0.01}
+                                value={config.xtcThreshold ?? ''}
+                                onChange={(e) => setConfig({ ...config, xtcThreshold: e.target.value ? Number(e.target.value) : undefined })}
+                                placeholder="0.1"
+                                className="mt-0.5 w-full rounded-lg border border-pink-100 bg-white px-2 py-1 font-mono text-[10.5px] text-slate-800 outline-none focus:border-pink-400"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-[9.5px] font-bold text-slate-600">CFG Scale</label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={10}
+                                step={0.1}
+                                value={config.cfgScale ?? ''}
+                                onChange={(e) => setConfig({ ...config, cfgScale: e.target.value ? Number(e.target.value) : undefined })}
+                                placeholder="1.0"
+                                className="mt-0.5 w-full rounded-lg border border-pink-100 bg-white px-2 py-1 font-mono text-[10.5px] text-slate-800 outline-none focus:border-pink-400"
+                              />
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            <label className="flex items-center gap-1.5 text-[10px] font-bold text-slate-700 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={config.dynamicTemperature === true}
+                                onChange={(e) => setConfig({ ...config, dynamicTemperature: e.target.checked })}
+                                className="rounded accent-pink-500"
+                              />
+                              <span>启用动态温度 (DynTemp)</span>
+                            </label>
+                            {config.dynamicTemperature && (
+                              <div className="flex items-center gap-1.5 text-[10px]">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={2}
+                                  step={0.05}
+                                  value={config.minTemp ?? ''}
+                                  onChange={(e) => setConfig({ ...config, minTemp: e.target.value ? Number(e.target.value) : undefined })}
+                                  placeholder="min 0.2"
+                                  className="w-16 rounded-lg border border-pink-100 bg-white px-1.5 py-0.5 font-mono text-[10px]"
+                                />
+                                <span>~</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={5}
+                                  step={0.05}
+                                  value={config.maxTemp ?? ''}
+                                  onChange={(e) => setConfig({ ...config, maxTemp: e.target.value ? Number(e.target.value) : undefined })}
+                                  placeholder="max 1.5"
+                                  className="w-16 rounded-lg border border-pink-100 bg-white px-1.5 py-0.5 font-mono text-[10px]"
+                                />
+                              </div>
+                            )}
+                          </div>
+                          {(config.cfgScale ?? 1) > 1 && (
+                            <input
+                              type="text"
+                              value={config.negativePrompt ?? ''}
+                              onChange={(e) => setConfig({ ...config, negativePrompt: e.target.value || undefined })}
+                              placeholder="CFG 负面提示词（Negative Prompt，例如：不要重复、不要总结）"
+                              className="w-full rounded-lg border border-pink-100 bg-white px-2 py-1 text-[10.5px] text-slate-800 outline-none focus:border-pink-400"
+                            />
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="text-[10.5px] font-bold text-slate-700">自定义请求头 JSON（Custom Headers，可选）</label>
+                      <textarea
+                        rows={2}
+                        value={customHeadersText}
+                        onChange={(event) => {
+                          setCustomHeadersText(event.target.value);
+                          setCustomHeadersError(null);
+                        }}
+                        placeholder='例如：{"HTTP-Referer": "https://example.com", "X-Title": "MyTavern"}'
+                        className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/70 px-2.5 py-2 font-mono text-[10.5px] text-slate-800 outline-none focus:border-pink-400 focus:bg-white"
+                      />
+                      {customHeadersError && <p className="mt-1 text-[10px] font-bold text-rose-600">{customHeadersError}</p>}
+                    </div>
+
+                    <div>
+                      <label className="text-[10.5px] font-bold text-slate-700">自定义额外请求体 JSON（可选）</label>
+                      <textarea
+                        rows={3}
+                        value={customBodyText}
+                        onChange={(event) => {
+                          setCustomBodyText(event.target.value);
+                          setCustomBodyError(null);
+                        }}
+                        placeholder='例如：{"seed": 42, "provider": {"order": ["Anthropic"]}}'
+                        className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/70 px-2.5 py-2 font-mono text-[10.5px] text-slate-800 outline-none focus:border-pink-400 focus:bg-white"
+                      />
+                      {customBodyError && <p className="mt-1 text-[10px] font-bold text-rose-600">{customBodyError}</p>}
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-[10.5px] font-bold text-slate-700">请求体排除参数黑名单 (exclude_body_params)</label>
+                        <button
+                          type="button"
+                          onClick={() => setConfig({
+                            ...config,
+                            excludeBodyParams: ['temperature', 'top_p', 'frequency_penalty', 'presence_penalty'],
+                          })}
+                          className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 text-[9.5px] font-bold text-amber-700 hover:bg-amber-100"
+                        >
+                          一键适配 o1/o3/推理站
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={(config.excludeBodyParams || []).join(', ')}
+                        onChange={(event) => {
+                          const list = event.target.value
+                            .split(/[,，\s]+/)
+                            .map((s) => s.trim())
+                            .filter(Boolean);
+                          setConfig({ ...config, excludeBodyParams: list.length > 0 ? list : undefined });
+                        }}
+                        placeholder="逗号分隔，例如：temperature, top_p, frequency_penalty, presence_penalty"
+                        className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/70 px-2.5 py-1.5 font-mono text-[10.5px] text-slate-800 outline-none focus:border-pink-400 focus:bg-white"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={handleSave}
-            className="mt-2 flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-pink-500 via-rose-500 to-pink-600 py-3 text-xs font-bold text-white shadow-md shadow-pink-500/25 transition active:scale-[0.98] hover:brightness-105"
-          >
-            {savedToast ? <Check className="h-4 w-4" /> : <Sparkles className="h-4 w-4" />}
-            {savedToast ? '已保存设置' : '保存酒馆模型通道'}
-          </button>
+          {testState.message && (
+            <div
+              role="status"
+              className={`rounded-2xl border px-3 py-2 text-[10.5px] font-bold leading-relaxed ${
+                testState.loading
+                  ? 'border-sky-200 bg-sky-50 text-sky-700'
+                  : testState.ok
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                    : 'border-rose-200 bg-rose-50 text-rose-700'
+              }`}
+            >
+              {testState.message}
+            </div>
+          )}
+
+          <div className="mt-2 grid grid-cols-[auto_1fr] gap-2">
+            <button
+              type="button"
+              disabled={testState.loading}
+              onClick={() => void handleTestConnection()}
+              className="flex items-center justify-center gap-1.5 rounded-2xl border border-pink-200 bg-pink-50/80 px-3.5 py-3 text-xs font-bold text-pink-700 shadow-xs transition hover:bg-pink-100 active:scale-[0.98] disabled:opacity-50"
+            >
+              <PlugZap className={`h-4 w-4 ${testState.loading ? 'animate-pulse' : ''}`} />
+              {testState.loading ? '测试中…' : '测试连通性'}
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-pink-500 via-rose-500 to-pink-600 py-3 text-xs font-bold text-white shadow-md shadow-pink-500/25 transition active:scale-[0.98] hover:brightness-105"
+            >
+              {savedToast ? <Check className="h-4 w-4" /> : <Sparkles className="h-4 w-4" />}
+              {savedToast ? '已保存设置' : '保存酒馆模型通道'}
+            </button>
+          </div>
         </section>
       )}
 
       {/* 2. 生成预设与 Prompt 管理 */}
       {activeSection === 'generation' && (
+        <div className="space-y-4">
+        <TavernJailbreakEditor
+          currentModelId={config.provider === 'system' ? systemModelId : config.model}
+          onSamplersSynced={() => setGenerationConfig(store.getGenerationConfig())}
+        />
         <section className="rounded-3xl border border-pink-100/90 bg-white p-4 sm:p-5 shadow-[0_4px_20px_rgba(233,104,146,0.06)] text-slate-800 space-y-4">
           <div className="flex items-start gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 shadow-sm">
@@ -719,6 +1604,208 @@ export const TavernApiTab: React.FC = () => {
               />
               <p className="mt-1 text-[10px] text-slate-500">结合 128K~1M 长上下文模型（如火山豆包 1M、Kimi 1M），可安全容纳上千条历史对话，让长剧本超强连贯不失忆。</p>
             </div>
+            <div className="space-y-2 rounded-xl border border-pink-100/80 bg-pink-50/30 p-3">
+              <div className="text-[11px] font-bold text-slate-700">SillyTavern 1.19 输出与思维链控制</div>
+              <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={generationConfig.trimIncompleteSentences === true}
+                  onChange={(event) => setGenerationConfig((prev) => ({
+                    ...prev,
+                    trimIncompleteSentences: event.target.checked || undefined,
+                  }))}
+                  className="h-3.5 w-3.5 rounded accent-pink-500"
+                />
+                自动修剪截断半句（trim_sentences：输出撞到 maxTokens 时回退到上一个完整句号）
+              </label>
+              <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={generationConfig.reasoningAddToPrompts === true}
+                  onChange={(event) => setGenerationConfig((prev) => ({
+                    ...prev,
+                    reasoningAddToPrompts: event.target.checked || undefined,
+                  }))}
+                  className="h-3.5 w-3.5 rounded accent-purple-500"
+                />
+                思维链回传 Prompt（将最近 N 轮助手 &lt;think&gt; 带回上下文，增强推理连贯性）
+              </label>
+              {generationConfig.reasoningAddToPrompts && (
+                <div className="flex items-center gap-2 pl-5 text-[10px] text-slate-600">
+                  <span>回传最近轮数：</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={generationConfig.reasoningMaxAdditions ?? 1}
+                    onChange={(event) => setGenerationConfig((prev) => ({
+                      ...prev,
+                      reasoningMaxAdditions: Math.min(10, Math.max(1, Math.round(Number(event.target.value) || 1))),
+                    }))}
+                    className="w-16 rounded-lg border border-purple-200 bg-white px-2 py-0.5 text-center font-mono text-xs text-slate-800"
+                  />
+                  <span className="text-slate-400">轮（1-10）</span>
+                </div>
+              )}
+              <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={generationConfig.autoContinueEnabled === true}
+                  onChange={(event) => setGenerationConfig((prev) => ({
+                    ...prev,
+                    autoContinueEnabled: event.target.checked || undefined,
+                  }))}
+                  className="h-3.5 w-3.5 rounded accent-rose-500"
+                />
+                长文自动续写（auto_continue：输出截断或低于目标字数时自动无缝续写）
+              </label>
+              {generationConfig.autoContinueEnabled && (
+                <div className="flex flex-wrap items-center gap-3 pl-5 text-[10px] text-slate-600">
+                  <label className="flex items-center gap-1">
+                    <span>目标字数：</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={4000}
+                      step={100}
+                      value={generationConfig.autoContinueTargetChars ?? 0}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        autoContinueTargetChars: Math.min(4000, Math.max(0, Math.round(Number(event.target.value) || 0))),
+                      }))}
+                      className="w-20 rounded-lg border border-rose-200 bg-white px-2 py-0.5 text-center font-mono text-xs text-slate-800"
+                    />
+                    <span className="text-slate-400">（0=仅截断时）</span>
+                  </label>
+                  <label className="flex items-center gap-1">
+                    <span>最多续写：</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={3}
+                      value={generationConfig.autoContinueMaxSteps ?? 2}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        autoContinueMaxSteps: Math.min(3, Math.max(1, Math.round(Number(event.target.value) || 2))),
+                      }))}
+                      className="w-14 rounded-lg border border-rose-200 bg-white px-2 py-0.5 text-center font-mono text-xs text-slate-800"
+                    />
+                    <span className="text-slate-400">轮</span>
+                  </label>
+                </div>
+              )}
+
+              <div className="mt-2 space-y-2 border-t border-rose-200/70 pt-2">
+                <span className="block text-[10px] font-black text-rose-800">续写、空发送与阅读体验（ST 1.19）</span>
+                <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={generationConfig.continuePrefill === true}
+                    onChange={(event) => setGenerationConfig((prev) => ({
+                      ...prev,
+                      continuePrefill: event.target.checked || undefined,
+                    }))}
+                    className="h-3.5 w-3.5 rounded accent-rose-500"
+                  />
+                  续写使用末尾预填（continue_prefill：直接将未完成回复作为 assistant 预填，不额外追加催促消息）
+                </label>
+                <div className="flex flex-wrap items-center gap-3 text-[10px] text-slate-600">
+                  <label className="flex items-center gap-1.5">
+                    <span>续写拼接分隔符：</span>
+                    <select
+                      value={generationConfig.continuePostfix || 'none'}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        continuePostfix: event.target.value as TavernGenerationConfig['continuePostfix'],
+                      }))}
+                      className="rounded-lg border border-rose-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-800"
+                    >
+                      <option value="none">紧接无缝拼接</option>
+                      <option value="space">空格</option>
+                      <option value="newline">单换行 (\n)</option>
+                      <option value="double_newline">分段双换行 (\n\n)</option>
+                    </select>
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-600">
+                  <label className="flex items-center gap-1.5">
+                    <span>空输入框点击发送：</span>
+                    <select
+                      value={generationConfig.sendIfEmptyMode || 'off'}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        sendIfEmptyMode: event.target.value as TavernGenerationConfig['sendIfEmptyMode'],
+                      }))}
+                      className="rounded-lg border border-rose-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-800"
+                    >
+                      <option value="off">关闭（默认）</option>
+                      <option value="nudge">发送自定义推进语</option>
+                      <option value="silent">静默推进剧情（不插用户气泡）</option>
+                    </select>
+                  </label>
+                  {generationConfig.sendIfEmptyMode === 'nudge' && (
+                    <input
+                      type="text"
+                      value={generationConfig.sendIfEmptyText ?? '[Continue]'}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        sendIfEmptyText: event.target.value,
+                      }))}
+                      placeholder="[Continue]"
+                      className="w-36 rounded-lg border border-rose-200 bg-white px-2 py-0.5 text-[10px] text-slate-800"
+                    />
+                  )}
+                </div>
+                <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={generationConfig.smoothStreaming === true}
+                    onChange={(event) => setGenerationConfig((prev) => ({
+                      ...prev,
+                      smoothStreaming: event.target.checked || undefined,
+                    }))}
+                    className="h-3.5 w-3.5 rounded accent-rose-500"
+                  />
+                  平滑打字机流式渲染（smooth_streaming：缓冲 SSE 块抖动，按帧平滑吐字）
+                </label>
+                <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={generationConfig.quoteHighlight === true}
+                    onChange={(event) => setGenerationConfig((prev) => ({
+                      ...prev,
+                      quoteHighlight: event.target.checked || undefined,
+                    }))}
+                    className="h-3.5 w-3.5 rounded accent-rose-500"
+                  />
+                  对话引文高亮排版（“台词”提亮着色，*旁白/动作*柔化斜体区分）
+                </label>
+                <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={generationConfig.autoCaptionEnabled === true}
+                    onChange={(event) => setGenerationConfig((prev) => ({
+                      ...prev,
+                      autoCaptionEnabled: event.target.checked || undefined,
+                    }))}
+                    className="h-3.5 w-3.5 rounded accent-rose-500"
+                  />
+                  上传图片自动 AI 识图描述（Auto-Caption：让纯文本模型与长历史持久记住图片内容）
+                </label>
+                <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={generationConfig.wrapInQuotes === true}
+                    onChange={(event) => setGenerationConfig((prev) => ({
+                      ...prev,
+                      wrapInQuotes: event.target.checked || undefined,
+                    }))}
+                    className="h-3.5 w-3.5 rounded accent-rose-500"
+                  />
+                  玩家纯台词自动加引号（wrap_in_quotes：自动包裹中文双引号“...”，含动作星号/斜杠命令时智能跳过）
+                </label>
+              </div>
+            </div>
           </div>
 
           <div className="space-y-2">
@@ -784,6 +1871,7 @@ export const TavernApiTab: React.FC = () => {
             {generationSavedToast ? '生成设置已保存' : '保存生成与 Prompt 设置'}
           </button>
         </section>
+        </div>
       )}
 
       {/* 3. AI 生图通道 */}
@@ -1307,6 +2395,48 @@ export const TavernApiTab: React.FC = () => {
                 管理酒馆本地角色卡、对话记录、世界书与配置，支持全量 JSON 导出与跨设备迁移码。
               </p>
             </div>
+          </div>
+
+          <div className="rounded-2xl border border-emerald-200/80 bg-gradient-to-br from-emerald-50/70 via-white to-teal-50/50 p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h5 className="text-xs font-black text-emerald-900">🛡️ IndexedDB 大容量防爆仓存储引擎</h5>
+                <p className="mt-0.5 text-[10px] text-slate-600">
+                  角色卡、长聊天历史、多分支树、世界书与 ST 插件均已由 IndexedDB 承接，突破浏览器 5MB 限制。
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={storageLoading}
+                onClick={() => void refreshStorageStats()}
+                className="flex shrink-0 items-center gap-1 rounded-xl border border-emerald-200 bg-white px-2.5 py-1.5 text-[10px] font-bold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${storageLoading ? 'animate-spin' : ''}`} />
+                刷新容量
+              </button>
+            </div>
+            {storageStats && (
+              <div className="grid grid-cols-2 gap-2 text-[10.5px]">
+                <div className="rounded-xl border border-emerald-100 bg-white/90 px-2.5 py-2">
+                  <div className="text-[9.5px] font-bold text-slate-400">IndexedDB 仓库占用</div>
+                  <div className="mt-0.5 font-mono text-xs font-black text-emerald-700">
+                    {(storageStats.indexedDbBytes / (1024 * 1024)).toFixed(2)} MB
+                  </div>
+                  <div className="mt-0.5 text-[9px] text-slate-500">
+                    {storageStats.sessionCount} 会话 · {storageStats.archiveCount} 存档 · {storageStats.branchCount} 分支 · {storageStats.blobCount} 大资产包
+                  </div>
+                </div>
+                <div className="rounded-xl border border-pink-100 bg-white/90 px-2.5 py-2">
+                  <div className="text-[9.5px] font-bold text-slate-400">localStorage 轻量缓存</div>
+                  <div className="mt-0.5 font-mono text-xs font-black text-slate-700">
+                    {(storageStats.localStorageBytes / (1024 * 1024)).toFixed(2)} MB / ~5.00 MB
+                  </div>
+                  <div className="mt-0.5 text-[9px] text-slate-500">
+                    共 {storageStats.localStorageKeys} 个配置键（超限自动卸载至 IndexedDB）
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="rounded-2xl border border-pink-100 bg-pink-50/30 p-2 text-slate-800">

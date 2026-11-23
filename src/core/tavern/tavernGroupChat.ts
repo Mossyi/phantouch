@@ -1,0 +1,268 @@
+import { expandTavernMacros, type TavernMacroContext } from './tavernMacros';
+import type { TavernCharacterCard } from './tavernTypes';
+
+export type TavernGroupActivationStrategy = 'natural' | 'list' | 'manual' | 'pooled';
+export type TavernGroupGenerationMode = 'swap' | 'append';
+
+export interface TavernGroupChatSettings {
+  activationStrategy: TavernGroupActivationStrategy;
+  generationMode: TavernGroupGenerationMode;
+  allowSelfResponses: boolean;
+  /** 每位群成员的健谈度覆盖（0..1，默认取角色卡 talkativeness 或 0.5） */
+  talkativenessByCard: Record<string, number>;
+  /** pooled（公平池）模式下本轮已发言的成员 ID */
+  pooledSpokenIds: string[];
+  /** list（顺序轮流）模式下的游标索引 */
+  listCursor: number;
+}
+
+export const DEFAULT_TAVERN_GROUP_CHAT_SETTINGS: TavernGroupChatSettings = {
+  activationStrategy: 'natural',
+  generationMode: 'append',
+  allowSelfResponses: false,
+  talkativenessByCard: {},
+  pooledSpokenIds: [],
+  listCursor: 0,
+};
+
+const GROUP_SETTINGS_STORAGE_KEY = 'ycy_tavern_group_chat_settings_v1';
+
+const clampTalk = (v: unknown, fallback = 0.5): number => {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.round(Math.min(1, Math.max(0, n)) * 100) / 100;
+};
+
+export const normalizeTavernGroupChatSettings = (value: unknown): TavernGroupChatSettings => {
+  const raw = value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+  const strat = String(raw.activationStrategy || '');
+  const activationStrategy: TavernGroupActivationStrategy = (
+    strat === 'list' || strat === 'manual' || strat === 'pooled' ? strat : 'natural'
+  );
+  const generationMode: TavernGroupGenerationMode = raw.generationMode === 'swap' ? 'swap' : 'append';
+  const talkativenessByCard: Record<string, number> = {};
+  if (raw.talkativenessByCard && typeof raw.talkativenessByCard === 'object' && !Array.isArray(raw.talkativenessByCard)) {
+    for (const [k, v] of Object.entries(raw.talkativenessByCard as Record<string, unknown>).slice(0, 32)) {
+      if (k && /^[a-zA-Z0-9_-]{1,160}$/.test(k)) {
+        talkativenessByCard[k] = clampTalk(v);
+      }
+    }
+  }
+  const pooledSpokenIds = Array.isArray(raw.pooledSpokenIds)
+    ? [...new Set(raw.pooledSpokenIds.filter((x): x is string => typeof x === 'string' && Boolean(x.trim())))].slice(0, 32)
+    : [];
+  const listCursor = Number.isInteger(Number(raw.listCursor)) && Number(raw.listCursor) >= 0
+    ? Number(raw.listCursor)
+    : 0;
+  return {
+    activationStrategy,
+    generationMode,
+    allowSelfResponses: raw.allowSelfResponses === true,
+    talkativenessByCard,
+    pooledSpokenIds,
+    listCursor,
+  };
+};
+
+export const loadTavernGroupChatSettings = (hostCardId: string): TavernGroupChatSettings => {
+  if (typeof localStorage === 'undefined' || !hostCardId) return { ...DEFAULT_TAVERN_GROUP_CHAT_SETTINGS };
+  try {
+    const raw = localStorage.getItem(GROUP_SETTINGS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_TAVERN_GROUP_CHAT_SETTINGS };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_TAVERN_GROUP_CHAT_SETTINGS };
+    return normalizeTavernGroupChatSettings((parsed as Record<string, unknown>)[hostCardId]);
+  } catch {
+    return { ...DEFAULT_TAVERN_GROUP_CHAT_SETTINGS };
+  }
+};
+
+export const saveTavernGroupChatSettings = (hostCardId: string, settings: TavernGroupChatSettings): TavernGroupChatSettings => {
+  const normalized = normalizeTavernGroupChatSettings(settings);
+  if (typeof localStorage !== 'undefined' && hostCardId) {
+    try {
+      const raw = localStorage.getItem(GROUP_SETTINGS_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      const store: Record<string, TavernGroupChatSettings> = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? parsed
+        : {};
+      store[hostCardId] = normalized;
+      localStorage.setItem(GROUP_SETTINGS_STORAGE_KEY, JSON.stringify(store));
+    } catch {}
+  }
+  return normalized;
+};
+
+export const getEffectiveTalkativeness = (
+  card: Pick<TavernCharacterCard, 'id' | 'talkativeness'>,
+  settings: TavernGroupChatSettings,
+): number => {
+  if (Object.prototype.hasOwnProperty.call(settings.talkativenessByCard, card.id)) {
+    return clampTalk(settings.talkativenessByCard[card.id]);
+  }
+  return clampTalk(card.talkativeness, 0.5);
+};
+
+/**
+ * 对齐 SillyTavern `public/scripts/group-chats.js` 群聊发言调度算法：
+ * - `natural`：先检测最新消息中被 @ 或点名的角色（按出现顺序），未点名时按健谈度 `talkativeness` 概率掷骰，兜底至少选 1 位。
+ * - `list`：严格按成员顺序轮流发言。
+ * - `pooled`：公平池——尚未在本轮发言的成员优先，全部发言完一轮后重置池子。
+ * - `manual`：仅响应显式点名或指定发言人，未点名时默认选首位未静音成员。
+ */
+export const selectNextGroupSpeakers = (params: {
+  participants: TavernCharacterCard[];
+  mutedIds: string[];
+  settings: TavernGroupChatSettings;
+  latestText: string;
+  lastSpeakerCardId?: string;
+  explicitSpeakerId?: string;
+  maxSpeakers?: number;
+  rng?: () => number;
+}): {
+  speakers: TavernCharacterCard[];
+  nextSettings: TavernGroupChatSettings;
+} => {
+  const {
+    participants,
+    mutedIds,
+    settings,
+    latestText,
+    lastSpeakerCardId,
+    explicitSpeakerId,
+    maxSpeakers = 2,
+    rng = Math.random,
+  } = params;
+  const mutedSet = new Set(mutedIds);
+  const eligibleAll = participants.filter((c) => !mutedSet.has(c.id));
+  if (eligibleAll.length === 0) {
+    return { speakers: [], nextSettings: settings };
+  }
+
+  if (explicitSpeakerId) {
+    const picked = eligibleAll.find((c) => c.id === explicitSpeakerId);
+    if (picked) return { speakers: [picked], nextSettings: settings };
+  }
+
+  const eligible = (!settings.allowSelfResponses && lastSpeakerCardId && eligibleAll.length > 1)
+    ? eligibleAll.filter((c) => c.id !== lastSpeakerCardId)
+    : eligibleAll;
+
+  if (settings.activationStrategy === 'manual') {
+    const mentioned = findMentionedParticipants(eligibleAll, latestText);
+    return {
+      speakers: [mentioned[0] || eligible[0]],
+      nextSettings: settings,
+    };
+  }
+
+  if (settings.activationStrategy === 'list') {
+    const idx = settings.listCursor % eligibleAll.length;
+    const chosen = eligibleAll[idx];
+    return {
+      speakers: [chosen],
+      nextSettings: { ...settings, listCursor: (idx + 1) % eligibleAll.length },
+    };
+  }
+
+  if (settings.activationStrategy === 'pooled') {
+    const spokenSet = new Set(settings.pooledSpokenIds);
+    let remaining = eligible.filter((c) => !spokenSet.has(c.id));
+    let nextSpoken = [...settings.pooledSpokenIds];
+    if (remaining.length === 0) {
+      // 全员已在本轮发言完毕，重置公平池
+      remaining = eligible;
+      nextSpoken = [];
+    }
+    const chosen = remaining[Math.floor(Math.min(0.999999, Math.max(0, rng())) * remaining.length)];
+    nextSpoken.push(chosen.id);
+    return {
+      speakers: [chosen],
+      nextSettings: { ...settings, pooledSpokenIds: nextSpoken },
+    };
+  }
+
+  // natural 策略：优先按点名顺序触发，否则按 talkativeness 概率抽选
+  const mentioned = findMentionedParticipants(eligibleAll, latestText);
+  if (mentioned.length > 0) {
+    return { speakers: mentioned.slice(0, Math.max(1, maxSpeakers)), nextSettings: settings };
+  }
+
+  const rolled: TavernCharacterCard[] = [];
+  for (const card of eligible) {
+    const talk = getEffectiveTalkativeness(card, settings);
+    if (talk > 0 && rng() <= talk) {
+      rolled.push(card);
+    }
+  }
+  if (rolled.length > 0) {
+    return { speakers: rolled.slice(0, Math.max(1, maxSpeakers)), nextSettings: settings };
+  }
+
+  // 兜底：选健谈度最高或随机一位
+  const sortedByTalk = [...eligible].sort(
+    (a, b) => getEffectiveTalkativeness(b, settings) - getEffectiveTalkativeness(a, settings),
+  );
+  return { speakers: [sortedByTalk[0]], nextSettings: settings };
+};
+
+const findMentionedParticipants = (
+  participants: TavernCharacterCard[],
+  text: string,
+): TavernCharacterCard[] => {
+  const src = String(text || '').toLowerCase();
+  if (!src.trim()) return [];
+  const hits: Array<{ card: TavernCharacterCard; pos: number }> = [];
+  for (const card of participants) {
+    const names = [card.nickname, card.name].filter((n): n is string => Boolean(n && n.trim()));
+    let bestPos = Number.POSITIVE_INFINITY;
+    for (const rawName of names) {
+      const idx = src.indexOf(rawName.trim().toLowerCase());
+      if (idx >= 0 && idx < bestPos) bestPos = idx;
+    }
+    if (Number.isFinite(bestPos)) {
+      hits.push({ card, pos: bestPos });
+    }
+  }
+  return hits.sort((a, b) => a.pos - b.pos).map((h) => h.card);
+};
+
+/**
+ * 对齐 ST `group-chats.js` `generation_mode === 'append'`（Join Character Cards）：
+ * 将所有在场群成员的精简人设与场景拼合，并附带 `group_nudge_prompt`，让角色彼此真正了解在场同伴。
+ */
+export const buildGroupAppendContext = (params: {
+  speaker: TavernCharacterCard;
+  participants: TavernCharacterCard[];
+  mutedIds?: string[];
+  generationMode: TavernGroupGenerationMode;
+  macroContext?: TavernMacroContext;
+  groupNudgePrompt?: string;
+}): string => {
+  const { speaker, participants, mutedIds = [], generationMode, macroContext, groupNudgePrompt } = params;
+  const mutedSet = new Set(mutedIds);
+  const others = participants.filter((c) => c.id !== speaker.id && !mutedSet.has(c.id));
+  const parts: string[] = [];
+
+  if (generationMode === 'append' && others.length > 0) {
+    const peerLines = others.map((peer) => {
+      const label = peer.nickname || peer.name;
+      const desc = expandTavernMacros(peer.description || '', macroContext).trim().slice(0, 600);
+      const pers = expandTavernMacros(peer.personality || '', macroContext).trim().slice(0, 300);
+      return `【在场同伴：${label}】\n${[pers ? `性格：${pers}` : '', desc ? `设定：${desc}` : ''].filter(Boolean).join('\n')}`;
+    });
+    parts.push(`【当前群聊在场角色设定（供你了解同伴，严禁替他们发言）】\n${peerLines.join('\n\n')}`);
+  }
+
+  const nudgeRaw = groupNudgePrompt?.trim()
+    || `[仅以 {{char}} 的视角和口吻回复下一段，不要替 {{user}} 或其他在场角色（{{notChar}}）代写台词或行动。]`;
+  const expandedNudge = expandTavernMacros(nudgeRaw, {
+    ...macroContext,
+    char: speaker.nickname || speaker.name,
+  }).trim();
+  if (expandedNudge) parts.push(expandedNudge);
+
+  return parts.join('\n\n');
+};

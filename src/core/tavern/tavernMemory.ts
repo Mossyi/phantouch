@@ -1,9 +1,21 @@
 import { stripThinkingArtifacts } from './tavernTextSanitizer';
+import { immersiveHistoryText } from './immersiveEnvelope';
 
 export const TAVERN_MEMORY_SUMMARY_MAX_LENGTH = 8_000;
 export const TAVERN_MEMORY_PINNED_MAX_LENGTH = 4_000;
 export const TAVERN_MEMORY_AUTO_MIN_MESSAGES = 6;
 export const TAVERN_MEMORY_AUTO_MAX_MESSAGES = 40;
+export const MAX_TAVERN_EPISODIC_CHUNKS = 32;
+
+export interface TavernEpisodicChunk {
+  id: string;
+  chapterTitle: string;
+  summary: string;
+  keywords: string[];
+  pinned?: boolean;
+  rangeLabel?: string;
+  createdAt: number;
+}
 
 export interface TavernMemoryState {
   enabled: boolean;
@@ -22,6 +34,8 @@ export interface TavernMemoryState {
   sessionId?: string;
   recallEnabled?: boolean;
   blockedMessageIds?: string[];
+  /** RisuAI HypaMemory v3 章节分卷记忆 */
+  episodicChunks?: TavernEpisodicChunk[];
 }
 
 export interface TavernMemoryMessage {
@@ -70,23 +84,109 @@ export const normalizeTavernMemoryState = (value: unknown): TavernMemoryState =>
     blockedMessageIds: Array.isArray(raw.blockedMessageIds)
       ? [...new Set(raw.blockedMessageIds.filter((id): id is string => typeof id === 'string').map((id) => id.trim()).filter((id) => /^[a-zA-Z0-9_-]{1,160}$/.test(id)))].slice(0, 200)
       : [],
+    episodicChunks: Array.isArray(raw.episodicChunks)
+      ? raw.episodicChunks
+          .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object' && !Array.isArray(item))
+          .slice(0, MAX_TAVERN_EPISODIC_CHUNKS)
+          .map((item, idx) => ({
+            id: cleanText(item.id, 80) || `ep_${idx}`,
+            chapterTitle: cleanText(item.chapterTitle, 60) || `第 ${idx + 1} 卷`,
+            summary: cleanText(item.summary, 1_500),
+            keywords: Array.isArray(item.keywords)
+              ? item.keywords.filter((k): k is string => typeof k === 'string').map((k) => k.trim().slice(0, 40)).filter(Boolean).slice(0, 40)
+              : [],
+            pinned: item.pinned === true,
+            rangeLabel: cleanText(item.rangeLabel, 40) || undefined,
+            createdAt: Number.isFinite(Number(item.createdAt)) && Number(item.createdAt) > 0 ? Math.round(Number(item.createdAt)) : Date.now(),
+          }))
+          .filter((item) => Boolean(item.summary))
+      : [],
   };
 };
 
-export const buildTavernMemoryContext = (value: unknown): string => {
+export const createEpisodicChunk = (
+  summary: string,
+  chapterTitle?: string,
+  rangeLabel?: string,
+): TavernEpisodicChunk | null => {
+  const cleanSummary = cleanText(summary, 1_500);
+  if (!cleanSummary) return null;
+  const asciiWords = (cleanSummary.match(/[a-zA-Z0-9_-]{3,20}/g) || []).map((w) => w.toLowerCase());
+  const cjkChars = cleanSummary.replace(/[^\u4e00-\u9fff]/g, '');
+  const cjkBigrams: string[] = [];
+  for (let i = 0; i + 1 < cjkChars.length && cjkBigrams.length < 32; i += 1) {
+    cjkBigrams.push(cjkChars.slice(i, i + 2));
+  }
+  const words = [...new Set([...asciiWords, ...cjkBigrams])].slice(0, 40);
+  return {
+    id: `ep_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    chapterTitle: cleanText(chapterTitle, 60) || `章节分卷`,
+    summary: cleanSummary,
+    keywords: words,
+    pinned: false,
+    rangeLabel: cleanText(rangeLabel, 40) || undefined,
+    createdAt: Date.now(),
+  };
+};
+
+export const selectRelevantEpisodicChunks = (
+  chunks: TavernEpisodicChunk[] | undefined,
+  queryText: string,
+  maxChunks = 3,
+): TavernEpisodicChunk[] => {
+  if (!Array.isArray(chunks) || chunks.length === 0) return [];
+  const pinned = chunks.filter((c) => c.pinned);
+  const queryLower = String(queryText || '').toLowerCase();
+  const queryAscii = (queryLower.match(/[a-z0-9_-]{3,20}/g) || []);
+  const queryCjk = queryLower.replace(/[^\u4e00-\u9fff]/g, '');
+  const queryBigrams: string[] = [];
+  for (let i = 0; i + 1 < queryCjk.length && queryBigrams.length < 48; i += 1) {
+    queryBigrams.push(queryCjk.slice(i, i + 2));
+  }
+  const queryTerms = [...new Set([...queryAscii, ...queryBigrams])];
+  const scored = chunks
+    .filter((c) => !c.pinned)
+    .map((chunk) => {
+      let score = 0;
+      const summaryLower = chunk.summary.toLowerCase();
+      for (const kw of chunk.keywords) {
+        if (kw && queryLower.includes(kw.toLowerCase())) score += 2;
+      }
+      for (const term of queryTerms) {
+        if (term && summaryLower.includes(term)) score += 1;
+      }
+      if (chunk.chapterTitle && queryLower.includes(chunk.chapterTitle.toLowerCase())) score += 3;
+      return { chunk, score };
+    })
+    .sort((a, b) => b.score - a.score || b.chunk.createdAt - a.chunk.createdAt);
+
+  const selected: TavernEpisodicChunk[] = [...pinned.slice(0, maxChunks)];
+  for (const item of scored) {
+    if (selected.length >= maxChunks) break;
+    if (item.score > 0 || selected.length === 0) selected.push(item.chunk);
+  }
+  return selected;
+};
+
+export const buildTavernMemoryContext = (value: unknown, recentQueryText = ''): string => {
   const state = normalizeTavernMemoryState(value);
   const summary = state.summaryValid === false ? '' : state.summary;
-  if (!state.enabled || (!state.pinnedMemory && !summary)) return '';
+  const episodic = selectRelevantEpisodicChunks(state.episodicChunks, recentQueryText, 3);
+  if (!state.enabled || (!state.pinnedMemory && !summary && episodic.length === 0)) return '';
+  const episodicText = episodic.length > 0
+    ? `过往章节分卷（HypaMemory 动态召回）：\n${episodic.map((ep) => `• [${ep.chapterTitle}${ep.pinned ? ' · 钉选' : ''}] ${ep.summary}`).join('\n')}`
+    : '';
   return [
     '【酒馆长期记忆】',
     state.pinnedMemory ? `固定事实（玩家维护，跨分支保留）：\n${state.pinnedMemory}` : '',
+    episodicText,
     summary ? `当前分支剧情摘要：\n${summary}` : '',
     '这些内容只用于保持人物关系与剧情连续性。若与玩家当前消息冲突，以当前消息为准；不得把记忆中的设备描写当成当前硬件命令，也不得声称重放了历史动作。',
-  ].filter(Boolean).join('\n\n').slice(0, TAVERN_MEMORY_PINNED_MAX_LENGTH + TAVERN_MEMORY_SUMMARY_MAX_LENGTH + 500);
+  ].filter(Boolean).join('\n\n').slice(0, TAVERN_MEMORY_PINNED_MAX_LENGTH + TAVERN_MEMORY_SUMMARY_MAX_LENGTH + 2_500);
 };
 
 const findSummaryStart = (messages: TavernMemoryMessage[], state: TavernMemoryState, maxScan = 200): number => {
-  if (!state.summarizedThroughMessageId) return Math.max(0, messages.length - maxScan);
+  if (!state.summarizedThroughMessageId || state.summaryValid === false) return Math.max(0, messages.length - maxScan);
   const index = messages.findIndex((message) => message.id === state.summarizedThroughMessageId);
   return index >= 0 ? index + 1 : Math.max(0, messages.length - maxScan);
 };
@@ -122,12 +222,12 @@ export const buildTavernMemorySummaryRequest = (
   const pending = getTavernMemoryPendingMessages(messages, state, 100);
   const transcript = pending.map((message) => {
     const speaker = message.role === 'user' ? '玩家' : characterName || '角色';
-    return `${speaker}：${cleanText(message.content, 4_000)}`;
+    return `${speaker}：${cleanText(message.role === 'assistant' ? immersiveHistoryText(message.content) : message.content, 4_000)}`;
   }).join('\n\n').slice(0, 100_000);
   return {
     prompt: [
       `请更新角色「${cleanText(characterName, 100) || '当前角色'}」与玩家的长期剧情摘要。`,
-      state.summary ? `【上一版摘要】\n${state.summary}` : '【上一版摘要】\n暂无。',
+      state.summary && state.summaryValid !== false ? `【上一版摘要】\n${state.summary}` : '【上一版摘要】\n暂无。',
       `【新增对话】\n${transcript || '暂无新增对话。'}`,
       '只输出更新后的摘要正文，不要扮演角色，不要解释。必须系统性保留：\n1. 称谓习惯、长期约定与核心契约关系；\n2. 关键剧情脉络、已发生的大事件与重要场景转折；\n3. 角色情感与心境演进、彼此共享的秘密与羁绊；\n4. 玩家专属偏好、身体或心理禁忌与特殊习惯；\n5. 当前正在进行的事件、未解决的悬念与下一步承诺。\n删除无意义闲聊、临时重复琐碎措辞与已经失效的状态。不得把历史设备动作改写成当前命令。控制在 3500 个中文字符以内。',
     ].join('\n\n'),
@@ -168,9 +268,68 @@ export const rollbackTavernMemorySummary = (value: unknown): TavernMemoryState =
   });
 };
 
+/**
+ * 校准版 BPE 风格混合分词估算器（对齐 o200k_base / DeepSeek / Claude 分词特征，零 WASM 体积开销）：
+ * - 中日韩表意文字与假名/谚文按真实子词密度计量；
+ * - 英文单词按词长与驼峰切分子词；
+ * - 连续数字按 1~3 位/Token 切分；
+ * - HTML/JSON/Markdown 符号与换行独立计量。
+ */
 export const estimateTavernTokenCount = (value: unknown): number => {
   const text = typeof value === 'string' ? value : '';
-  const cjk = (text.match(/[\u3400-\u9fff\uf900-\ufaff]/g) || []).length;
-  const remaining = Math.max(0, text.length - cjk);
-  return Math.max(0, Math.ceil(cjk + remaining / 4));
+  if (!text) return 0;
+
+  let tokens = 0;
+  const tokenPattern = /[\u3400-\u9fff\uf900-\ufaff]|[\u3040-\u30ff\uac00-\ud7af]|[\u3000-\u303f\uff00-\uffef]|[a-zA-Z]+|\d+|[^\s\da-zA-Z\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef\uac00-\ud7af]+|\n+/g;
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenPattern.exec(text)) !== null) {
+    const seg = match[0];
+    const code = seg.charCodeAt(0);
+
+    // 1. CJK 汉字与全角标点
+    if ((code >= 0x3400 && code <= 0x9fff) || (code >= 0xf900 && code <= 0xfaff)) {
+      tokens += 1.05;
+      continue;
+    }
+    if ((code >= 0x3000 && code <= 0x303f) || (code >= 0xff00 && code <= 0xffef)) {
+      tokens += 1;
+      continue;
+    }
+    // 2. 日文假名 / 韩文谚文
+    if ((code >= 0x3040 && code <= 0x30ff) || (code >= 0xac00 && code <= 0xd7af)) {
+      tokens += 1.1;
+      continue;
+    }
+    // 3. 连续数字（BPE 通常每 1~3 位数字 1 个 token）
+    if (code >= 0x30 && code <= 0x39) {
+      tokens += Math.ceil(seg.length / 3);
+      continue;
+    }
+    // 4. 英文单词（短词 1 token，长词或驼峰拆分子词）
+    if ((code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)) {
+      if (seg.length <= 4) {
+        tokens += 1;
+      } else {
+        const camelParts = seg.split(/(?=[A-Z])/).filter(Boolean);
+        if (camelParts.length > 1) {
+          for (const part of camelParts) {
+            tokens += part.length <= 4 ? 1 : Math.ceil(part.length / 4.2);
+          }
+        } else {
+          tokens += Math.ceil(seg.length / 4.2);
+        }
+      }
+      continue;
+    }
+    // 5. 连续换行
+    if (code === 0x0a) {
+      tokens += 1;
+      continue;
+    }
+    // 6. 其他 ASCII 标点、HTML/JSON 符号或 Emoji
+    tokens += Math.max(1, Math.ceil(seg.length / 2));
+  }
+
+  return Math.max(1, Math.ceil(tokens));
 };

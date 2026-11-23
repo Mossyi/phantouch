@@ -1,0 +1,248 @@
+import { readLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
+
+export const TAVERN_DATA_BANK_KEY = 'ycy_tavern_data_bank_v1';
+export const MAX_DATA_BANK_DOCS = 24;
+export const MAX_DATA_BANK_CHUNKS_PER_DOC = 160;
+export const MAX_DATA_BANK_DOC_CHARS = 120_000;
+
+export interface TavernDataBankChunk {
+  id: string;
+  index: number;
+  text: string;
+  tokens: string[];
+}
+
+export interface TavernDataBankDoc {
+  id: string;
+  title: string;
+  enabled: boolean;
+  /** 绑定的角色卡 ID 列表，空数组代表全局生效 */
+  boundCardIds: string[];
+  chunkSize: number;
+  overlap: number;
+  chunks: TavernDataBankChunk[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+const tokenizeText = (input: string): string[] => {
+  const lower = String(input || '').toLowerCase();
+  const words = lower.match(/[a-z0-9_]{2,24}|[\u4e00-\u9fff]{2,6}/g) || [];
+  const bigrams: string[] = [];
+  const cjkOnly = lower.replace(/[^\u4e00-\u9fff]/g, '');
+  for (let i = 0; i + 1 < cjkOnly.length && bigrams.length < 180; i += 1) {
+    bigrams.push(cjkOnly.slice(i, i + 2));
+  }
+  return [...new Set([...words, ...bigrams])].slice(0, 240);
+};
+
+export const chunkDataBankText = (
+  rawText: string,
+  chunkSize = 500,
+  overlap = 80,
+): TavernDataBankChunk[] => {
+  const text = String(rawText || '').replace(/\r\n/g, '\n').trim().slice(0, MAX_DATA_BANK_DOC_CHARS);
+  if (!text) return [];
+  const safeSize = Math.min(1_500, Math.max(180, Math.round(chunkSize)));
+  const safeOverlap = Math.min(Math.floor(safeSize / 2), Math.max(0, Math.round(overlap)));
+
+  const chunks: TavernDataBankChunk[] = [];
+  let cursor = 0;
+  let index = 0;
+  while (cursor < text.length && chunks.length < MAX_DATA_BANK_CHUNKS_PER_DOC) {
+    let end = Math.min(text.length, cursor + safeSize);
+    if (end < text.length) {
+      const newlineBreak = text.lastIndexOf('\n', end);
+      const periodBreak = Math.max(text.lastIndexOf('。', end), text.lastIndexOf('. ', end));
+      const bestBreak = Math.max(newlineBreak, periodBreak);
+      if (bestBreak > cursor + Math.floor(safeSize * 0.45)) {
+        end = bestBreak + 1;
+      }
+    }
+    const slice = text.slice(cursor, end).trim();
+    if (slice) {
+      chunks.push({
+        id: `chunk_${index}`,
+        index,
+        text: slice,
+        tokens: tokenizeText(slice),
+      });
+      index += 1;
+    }
+    if (end >= text.length) break;
+    cursor = Math.max(cursor + 1, end - safeOverlap);
+  }
+  return chunks;
+};
+
+export const normalizeDataBankDocs = (raw: unknown): TavernDataBankDoc[] => {
+  if (!Array.isArray(raw)) return [];
+  const out: TavernDataBankDoc[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < raw.length && out.length < MAX_DATA_BANK_DOCS; i += 1) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(obj.id.trim())
+      ? obj.id.trim()
+      : `db_${i}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const chunks = Array.isArray(obj.chunks)
+      ? obj.chunks
+          .filter((c): c is Record<string, unknown> => Boolean(c) && typeof c === 'object')
+          .slice(0, MAX_DATA_BANK_CHUNKS_PER_DOC)
+          .map((c, idx) => {
+            const text = typeof c.text === 'string' ? c.text.trim().slice(0, 2_000) : '';
+            if (!text) return null;
+            return {
+              id: typeof c.id === 'string' && c.id.trim() ? c.id.trim().slice(0, 40) : `chunk_${idx}`,
+              index: Number.isFinite(Number(c.index)) ? Number(c.index) : idx,
+              text,
+              tokens: Array.isArray(c.tokens) && c.tokens.length > 0
+                ? c.tokens.filter((t): t is string => typeof t === 'string').slice(0, 240)
+                : tokenizeText(text),
+            };
+          })
+          .filter((c): c is TavernDataBankChunk => c !== null)
+      : [];
+    if (chunks.length === 0) continue;
+    out.push({
+      id,
+      title: typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim().slice(0, 80) : `设定集 ${out.length + 1}`,
+      enabled: obj.enabled !== false,
+      boundCardIds: Array.isArray(obj.boundCardIds)
+        ? [...new Set(obj.boundCardIds.filter((cid): cid is string => typeof cid === 'string').map((cid) => cid.trim()).filter(Boolean))].slice(0, 50)
+        : [],
+      chunkSize: Number.isFinite(Number(obj.chunkSize)) ? Math.min(1_500, Math.max(180, Math.round(Number(obj.chunkSize)))) : 500,
+      overlap: Number.isFinite(Number(obj.overlap)) ? Math.min(400, Math.max(0, Math.round(Number(obj.overlap)))) : 80,
+      chunks,
+      createdAt: Number.isFinite(Number(obj.createdAt)) && Number(obj.createdAt) > 0 ? Math.round(Number(obj.createdAt)) : Date.now(),
+      updatedAt: Number.isFinite(Number(obj.updatedAt)) && Number(obj.updatedAt) > 0 ? Math.round(Number(obj.updatedAt)) : Date.now(),
+    });
+  }
+  return out;
+};
+
+export const loadTavernDataBankDocs = (): TavernDataBankDoc[] => {
+  try {
+    const raw = readLargeTavernValue(TAVERN_DATA_BANK_KEY);
+    return raw ? normalizeDataBankDocs(JSON.parse(raw)) : [];
+  } catch {
+    return [];
+  }
+};
+
+export const saveTavernDataBankDocs = (docs: TavernDataBankDoc[]): boolean => {
+  const normalized = normalizeDataBankDocs(docs);
+  return writeLargeTavernValue(TAVERN_DATA_BANK_KEY, JSON.stringify(normalized)).persisted;
+};
+
+export const createTavernDataBankDoc = (
+  title: string,
+  rawText: string,
+  options?: { boundCardIds?: string[]; chunkSize?: number; overlap?: number },
+): TavernDataBankDoc | null => {
+  const chunkSize = options?.chunkSize ?? 500;
+  const overlap = options?.overlap ?? 80;
+  let normalizedText = String(rawText || '');
+  // 支持导入 JSON 设定集或小说数组，自动提取可读正文
+  if (normalizedText.trim().startsWith('{') || normalizedText.trim().startsWith('[')) {
+    try {
+      const parsed = JSON.parse(normalizedText);
+      const pieces: string[] = [];
+      const walk = (node: unknown, depth = 0) => {
+        if (depth > 5 || pieces.length > 600) return;
+        if (typeof node === 'string' && node.trim().length > 4) {
+          pieces.push(node.trim());
+        } else if (Array.isArray(node)) {
+          for (const item of node) walk(item, depth + 1);
+        } else if (node && typeof node === 'object') {
+          for (const val of Object.values(node as Record<string, unknown>)) walk(val, depth + 1);
+        }
+      };
+      walk(parsed);
+      if (pieces.length > 0) normalizedText = pieces.join('\n\n');
+    } catch {
+      // 普通文本继续分块
+    }
+  }
+  const chunks = chunkDataBankText(normalizedText, chunkSize, overlap);
+  if (chunks.length === 0) return null;
+  const now = Date.now();
+  return {
+    id: `db_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    title: String(title || '').trim().slice(0, 80) || '未命名设定集',
+    enabled: true,
+    boundCardIds: options?.boundCardIds || [],
+    chunkSize,
+    overlap,
+    chunks,
+    createdAt: now,
+    updatedAt: now,
+  };
+};
+
+export interface DataBankSearchHit {
+  docId: string;
+  docTitle: string;
+  chunkId: string;
+  text: string;
+  score: number;
+}
+
+export const queryTavernDataBank = (
+  queryText: string,
+  cardId?: string,
+  options?: { topK?: number; minScore?: number },
+): DataBankSearchHit[] => {
+  const docs = loadTavernDataBankDocs().filter(
+    (doc) => doc.enabled && (doc.boundCardIds.length === 0 || (cardId && doc.boundCardIds.includes(cardId))),
+  );
+  if (docs.length === 0) return [];
+  const queryTokens = tokenizeText(queryText);
+  if (queryTokens.length === 0) return [];
+  const querySet = new Set(queryTokens);
+  const topK = Math.min(8, Math.max(1, options?.topK ?? 3));
+  const minScore = options?.minScore ?? 0.08;
+
+  const hits: DataBankSearchHit[] = [];
+  const minOverlap = querySet.size <= 1 ? 1 : 2;
+  for (const doc of docs) {
+    for (const chunk of doc.chunks) {
+      if (chunk.tokens.length === 0) continue;
+      let overlapCount = 0;
+      for (const tok of chunk.tokens) {
+        if (querySet.has(tok)) overlapCount += 1;
+      }
+      if (overlapCount < minOverlap) continue;
+      // 长度饱和归一化打分（避免长对话拼接查询稀释核心词元得分）
+      const denom = Math.sqrt(Math.min(48, querySet.size) * Math.max(8, Math.min(80, chunk.tokens.length)));
+      const score = Math.round((overlapCount / denom) * 1000) / 1000;
+      if (score >= minScore) {
+        hits.push({
+          docId: doc.id,
+          docTitle: doc.title,
+          chunkId: chunk.id,
+          text: chunk.text,
+          score,
+        });
+      }
+    }
+  }
+  return hits.sort((a, b) => b.score - a.score).slice(0, topK);
+};
+
+export const buildTavernDataBankContext = (
+  queryText: string,
+  cardId?: string,
+  topK = 3,
+): { context: string; hits: DataBankSearchHit[] } => {
+  const hits = queryTavernDataBank(queryText, cardId, { topK });
+  if (hits.length === 0) return { context: '', hits: [] };
+  const context = [
+    '【知识库参考资料（Data Bank 检索）】',
+    ...hits.map((h) => `[${h.docTitle}] ${h.text}`),
+  ].join('\n\n').slice(0, 5_000);
+  return { context, hits };
+};

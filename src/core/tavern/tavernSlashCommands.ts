@@ -1,0 +1,1161 @@
+import {
+  loadGlobalTavernVariables,
+  mergeTavernVariables,
+  saveGlobalTavernVariables,
+  type TavernVariableMap,
+} from './tavernVariables';
+
+export interface TavernDiceRollResult {
+  expression: string;
+  count: number;
+  sides: number;
+  modifier: number;
+  rolls: number[];
+  total: number;
+  formatted: string;
+}
+
+/**
+ * 安全解析并掷出常见桌面 RPG 骰子表达式（如 `1d20`、`d100`、`2d6+3`、`3d8-2`）。
+ * 严格限制数量 1~100 颗、面数 2~1000，杜绝恶意超大数据消耗。
+ */
+export const evaluateTavernDiceRoll = (
+  rawExpr: string,
+  rng: () => number = Math.random,
+): TavernDiceRollResult | null => {
+  const clean = String(rawExpr || '').trim().replace(/\s+/g, '');
+  const match = clean.match(/^(\d{0,3})d(\d{1,4})([+-]\d{1,4})?$/i);
+  if (!match) return null;
+  const count = match[1] ? Number(match[1]) : 1;
+  const sides = Number(match[2]);
+  const modifier = match[3] ? Number(match[3]) : 0;
+  if (!Number.isInteger(count) || count < 1 || count > 100) return null;
+  if (!Number.isInteger(sides) || sides < 2 || sides > 1000) return null;
+  if (!Number.isInteger(modifier) || Math.abs(modifier) > 9999) return null;
+
+  const rolls: number[] = [];
+  let sum = 0;
+  for (let i = 0; i < count; i += 1) {
+    const val = Math.floor(Math.min(0.9999999, Math.max(0, rng())) * sides) + 1;
+    rolls.push(val);
+    sum += val;
+  }
+  const total = sum + modifier;
+  const modText = modifier > 0 ? `+${modifier}` : (modifier < 0 ? `${modifier}` : '');
+  const expr = `${count}d${sides}${modText}`;
+  const detail = rolls.length > 1 ? `[${rolls.join(' + ')}]${modText}` : `${rolls[0]}${modText}`;
+  return {
+    expression: expr,
+    count,
+    sides,
+    modifier,
+    rolls,
+    total,
+    formatted: `🎲 掷骰 ${expr} = ${total}（${detail}）`,
+  };
+};
+
+export type ParsedTavernSlashCommand =
+  | { type: 'roll'; expression: string }
+  | { type: 'setvar'; key: string; value: string }
+  | { type: 'getvar'; key: string }
+  | { type: 'delvar'; key: string }
+  | { type: 'sys'; text: string }
+  | { type: 'send'; text: string }
+  | { type: 'impersonate'; guidance: string }
+  | { type: 'continue' }
+  | { type: 'hide'; count: number }
+  | { type: 'unhide'; count: number }
+  | { type: 'help' };
+
+export const TAVERN_SLASH_COMMANDS_HELP = [
+  '支持斜杠命令与 STscript 管道（用 `|` 串联，`{{pipe}}` 传递上一步结果）：',
+  '/roll 1d20+3 — 掷骰（单条发送至对话；管道中向 {{pipe}} 输出点数）',
+  '/if {{pipe}} >= 12 {: /incvar favor 1 | /send 判定成功({{pipe}}) :} else {: /send 判定失败({{pipe}}) :}',
+  '/inject id=rule position=chat depth=0 ephemeral=false 文本 — 动态往 Prompt 深度注入临时规则（/flushinject 清理）',
+  '/let 临时键=值 / /setvar 键=值 / /getvar 键 / /incvar 键 [增量] / /decvar 键 [减量] / /delvar 键 / /flushvar',
+  '/setglobalvar 键=值 / /getglobalvar 键 / /incglobalvar 键 / /flushglobalvar — 跨角色全局变量',
+  '/add / /sub / /mul / /div / /max / /min / /rand — 数值运算与随机抽取',
+  '/pass 文本 / /echo 提示 / /gen 静默生成提示词 — 管道数据与静默模型生成',
+  '/impersonate [方向] / /continue / /sys 旁白 / /send 文本 / /hide [N] / /unhide [N] / /cut <楼层> / /del [N]',
+].join('\n');
+
+export interface TavernSlashCommandCatalogItem {
+  name: string;
+  usage: string;
+  description: string;
+  insertText: string;
+  category: 'chat' | 'prompt' | 'vars' | 'script';
+}
+
+export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
+  { name: 'send', usage: '/send 文本', description: '以玩家身份发送消息并触发回复', insertText: '/send ', category: 'chat' },
+  { name: 'impersonate', usage: '/impersonate [方向]', description: 'AI 代我回复（按人设生成玩家发言）', insertText: '/impersonate ', category: 'chat' },
+  { name: 'continue', usage: '/continue', description: '无缝续写最后一条 AI 消息', insertText: '/continue', category: 'chat' },
+  { name: 'sys', usage: '/sys 旁白内容', description: '插入一条仅本地展示的旁白/系统记录', insertText: '/sys ', category: 'chat' },
+  { name: 'hide', usage: '/hide [N]', description: '对 AI 隐藏最近 N 条消息（默认 1）', insertText: '/hide 1', category: 'chat' },
+  { name: 'unhide', usage: '/unhide [N]', description: '取消隐藏最近 N 条消息', insertText: '/unhide 1', category: 'chat' },
+  { name: 'cut', usage: '/cut <楼层号>', description: '删除指定楼层及之后的全部消息（0 起）', insertText: '/cut ', category: 'chat' },
+  { name: 'del', usage: '/del [N]', description: '删除末尾 N 条消息（默认 1）', insertText: '/del 1', category: 'chat' },
+  { name: 'inject', usage: '/inject id=标签 position=chat depth=0 内容', description: 'ST 1.19 动态注入临时提示词（支持 ephemeral=true）', insertText: '/inject id=note position=chat depth=0 ', category: 'prompt' },
+  { name: 'flushinject', usage: '/flushinject [id]', description: '清除指定或全部 /inject 临时注入', insertText: '/flushinject ', category: 'prompt' },
+  { name: 'listinjects', usage: '/listinjects', description: '查看当前会话生效的 /inject 注入列表', insertText: '/listinjects', category: 'prompt' },
+  { name: 'roll', usage: '/roll 1d20+3', description: '桌面 RPG 掷骰判定', insertText: '/roll 1d20', category: 'script' },
+  { name: 'gen', usage: '/gen 提示词', description: '静默调用模型生成结果到 {{pipe}}', insertText: '/gen ', category: 'script' },
+  { name: 'setvar', usage: '/setvar 键=值', description: '设置当前角色卡局部变量', insertText: '/setvar ', category: 'vars' },
+  { name: 'getvar', usage: '/getvar 键', description: '读取当前角色卡局部变量', insertText: '/getvar ', category: 'vars' },
+  { name: 'incvar', usage: '/incvar 键 [增量]', description: '局部变量自增', insertText: '/incvar ', category: 'vars' },
+  { name: 'decvar', usage: '/decvar 键 [减量]', description: '局部变量自减', insertText: '/decvar ', category: 'vars' },
+  { name: 'setglobalvar', usage: '/setglobalvar 键=值', description: '设置跨角色持久化全局变量', insertText: '/setglobalvar ', category: 'vars' },
+  { name: 'getglobalvar', usage: '/getglobalvar 键', description: '读取跨角色持久化全局变量', insertText: '/getglobalvar ', category: 'vars' },
+  { name: 'echo', usage: '/echo 提示内容', description: '弹出一条提示消息', insertText: '/echo ', category: 'script' },
+  { name: 'help', usage: '/help', description: '显示全部斜杠命令与 STscript 用法', insertText: '/help', category: 'script' },
+];
+
+export interface TavernPromptInjection {
+  id: string;
+  text: string;
+  position: 'before' | 'after' | 'in_chat' | 'none';
+  depth: number;
+  role: 'system' | 'user' | 'assistant';
+  ephemeral: boolean;
+  scan: boolean;
+  updatedAt: number;
+}
+
+const promptInjectionStore = new Map<string, Map<string, TavernPromptInjection>>();
+
+export const setTavernPromptInjection = (
+  sessionKey: string,
+  entry: Omit<TavernPromptInjection, 'updatedAt'>,
+): TavernPromptInjection => {
+  const safeKey = String(sessionKey || 'default').slice(0, 160);
+  const id = String(entry.id || `inj_${Date.now().toString(36)}`).replace(/[^a-zA-Z0-9_.-]/g, '').slice(0, 64) || 'default';
+  const bucket = promptInjectionStore.get(safeKey) || (() => {
+    const m = new Map<string, TavernPromptInjection>();
+    promptInjectionStore.set(safeKey, m);
+    return m;
+  })();
+  const record: TavernPromptInjection = {
+    id,
+    text: String(entry.text || '').trim().slice(0, 8_000),
+    position: entry.position === 'before' || entry.position === 'after' || entry.position === 'none' ? entry.position : 'in_chat',
+    depth: Math.min(20, Math.max(0, Math.round(Number(entry.depth) || 0))),
+    role: entry.role === 'user' || entry.role === 'assistant' ? entry.role : 'system',
+    ephemeral: entry.ephemeral === true,
+    scan: entry.scan === true,
+    updatedAt: Date.now(),
+  };
+  if (!record.text) {
+    bucket.delete(id);
+  } else {
+    if (bucket.size >= 32 && !bucket.has(id)) {
+      const oldestKey = bucket.keys().next().value;
+      if (oldestKey) bucket.delete(oldestKey);
+    }
+    bucket.set(id, record);
+  }
+  return record;
+};
+
+export const getTavernPromptInjections = (sessionKey: string): TavernPromptInjection[] => {
+  const bucket = promptInjectionStore.get(String(sessionKey || 'default').slice(0, 160));
+  return bucket ? [...bucket.values()].filter((item) => item.position !== 'none' && Boolean(item.text)) : [];
+};
+
+export const flushTavernPromptInjections = (sessionKey: string, id?: string): number => {
+  const safeKey = String(sessionKey || 'default').slice(0, 160);
+  const bucket = promptInjectionStore.get(safeKey);
+  if (!bucket) return 0;
+  if (id && id.trim()) {
+    const target = id.trim();
+    return bucket.delete(target) ? 1 : 0;
+  }
+  const count = bucket.size;
+  bucket.clear();
+  return count;
+};
+
+export const consumeEphemeralTavernPromptInjections = (sessionKey: string): number => {
+  const bucket = promptInjectionStore.get(String(sessionKey || 'default').slice(0, 160));
+  if (!bucket) return 0;
+  let removed = 0;
+  for (const [id, item] of bucket.entries()) {
+    if (item.ephemeral) {
+      bucket.delete(id);
+      removed += 1;
+    }
+  }
+  return removed;
+};
+
+export const parseTavernSlashCommand = (rawInput: string): ParsedTavernSlashCommand | null => {
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed.startsWith('/')) return null;
+
+  const match = trimmed.match(/^\/([a-zA-Z]+)(?:\s+([\s\S]*))?$/);
+  if (!match) return null;
+  const cmd = match[1].toLowerCase();
+  const arg = (match[2] || '').trim();
+
+  switch (cmd) {
+    case 'roll':
+      return { type: 'roll', expression: arg || '1d20' };
+    case 'setvar': {
+      const kv = arg.match(/^([a-zA-Z0-9_.\u4e00-\u9fff-]+)(?:\s*=\s*|\s+)([\s\S]+)$/);
+      if (!kv) return null;
+      return { type: 'setvar', key: kv[1].trim(), value: kv[2].trim() };
+    }
+    case 'getvar':
+      return arg ? { type: 'getvar', key: arg.split(/\s+/)[0] } : null;
+    case 'delvar':
+      return arg ? { type: 'delvar', key: arg.split(/\s+/)[0] } : null;
+    case 'sys':
+    case 'narrate':
+      return arg ? { type: 'sys', text: arg } : null;
+    case 'send':
+      return arg ? { type: 'send', text: arg } : null;
+    case 'impersonate':
+    case 'imp':
+      return { type: 'impersonate', guidance: arg };
+    case 'continue':
+    case 'cont':
+      return { type: 'continue' };
+    case 'hide': {
+      const n = Number(arg);
+      return { type: 'hide', count: Number.isInteger(n) && n >= 1 ? Math.min(50, n) : 1 };
+    }
+    case 'unhide': {
+      const n = Number(arg);
+      return { type: 'unhide', count: Number.isInteger(n) && n >= 1 ? Math.min(50, n) : 1 };
+    }
+    case 'help':
+      return { type: 'help' };
+    default:
+      return null;
+  }
+};
+
+// ============================================================
+// STscript Pipeline Interpreter (Safe & Bounded)
+// ============================================================
+
+const KNOWN_STSCRIPT_COMMANDS = new Set([
+  'roll', 'setvar', 'getvar', 'delvar', 'addvar', 'incvar', 'decvar', 'flushvar',
+  'setglobalvar', 'getglobalvar', 'addglobalvar', 'incglobalvar', 'decglobalvar', 'flushglobalvar', 'let', 'var',
+  'pass', 'echo', 'if', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
+  'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup',
+  'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
+  'hide', 'unhide', 'cut', 'del', 'inject', 'flushinject', 'listinjects', 'help',
+]);
+
+export const MAX_STSCRIPT_STEPS = 64;
+export const MAX_STSCRIPT_DEPTH = 6;
+
+export interface TavernSlashScriptHost {
+  sessionKey?: string;
+  charName?: string;
+  userName?: string;
+  getVariables: () => TavernVariableMap;
+  updateVariables: (patch: Record<string, unknown>) => void;
+  flushVariables?: () => void;
+  notice: (message: string) => void;
+  sendMessage: (text: string) => void | Promise<void>;
+  insertSystemNote: (text: string) => void;
+  impersonate: (guidance: string) => void | Promise<void>;
+  continueLast: () => void | Promise<void>;
+  setHideRecent: (count: number, hide: boolean) => void;
+  cutFromIndex?: (index: number) => void;
+  deleteRecent?: (count: number) => void;
+  generateQuiet?: (prompt: string) => Promise<string>;
+  setInput?: (text: string) => void;
+  speakText?: (text: string) => void;
+  popup?: (text: string) => void;
+  rng?: () => number;
+}
+
+export interface TavernSlashScriptResult {
+  handled: boolean;
+  pipe: string;
+  stepsExecuted: number;
+  abortedReason?: string;
+}
+
+/**
+ * 按顶层管道符 `|` 拆分 STscript 脚本，自动忽略引号、`{{...}}` 与 `{: ... :}` 闭包块内的 `|`。
+ */
+export const splitStScriptPipeline = (script: string): string[] => {
+  const input = String(script || '');
+  const segments: string[] = [];
+  let current = '';
+  let quote: '"' | '\'' | null = null;
+  let macroDepth = 0;
+  let blockDepth = 0;
+
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    const next = input[i + 1] || '';
+
+    if (quote) {
+      current += ch;
+      if (ch === '\\' && i + 1 < input.length) {
+        current += next;
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+
+    if (ch === '{' && next === ':') {
+      blockDepth += 1;
+      current += '{:';
+      i += 1;
+      continue;
+    }
+    if (ch === ':' && next === '}' && blockDepth > 0) {
+      blockDepth -= 1;
+      current += ':}';
+      i += 1;
+      continue;
+    }
+    if (ch === '{' && next === '{') {
+      macroDepth += 1;
+      current += '{{';
+      i += 1;
+      continue;
+    }
+    if (ch === '}' && next === '}' && macroDepth > 0) {
+      macroDepth -= 1;
+      current += '}}';
+      i += 1;
+      continue;
+    }
+    if ((ch === '"' || ch === '\'') && blockDepth === 0 && macroDepth === 0) {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+
+    if (ch === '|' && blockDepth === 0 && macroDepth === 0) {
+      const trimmed = current.trim();
+      if (trimmed) segments.push(trimmed);
+      current = '';
+      continue;
+    }
+
+    current += ch;
+  }
+
+  const tail = current.trim();
+  if (tail) segments.push(tail);
+  return segments;
+};
+
+export const isTavernSlashScript = (rawInput: string): boolean => {
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed.startsWith('/')) return false;
+  const first = splitStScriptPipeline(trimmed)[0] || trimmed;
+  const m = first.match(/^\/([a-zA-Z]+)/);
+  return Boolean(m && KNOWN_STSCRIPT_COMMANDS.has(m[1].toLowerCase()));
+};
+
+const stripSurroundingQuotes = (value: string): string => {
+  const trimmed = value.trim();
+  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith('\'') && trimmed.endsWith('\''))) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+};
+
+const parseNamedArgsAndRest = (argStr: string): { named: Record<string, string>; positional: string } => {
+  const named: Record<string, string> = {};
+  let idx = 0;
+  const str = argStr.trim();
+  while (idx < str.length) {
+    while (idx < str.length && /\s/.test(str[idx])) idx += 1;
+    const match = str.slice(idx).match(/^([a-zA-Z_][a-zA-Z0-9_-]*)=/);
+    if (!match) break;
+    const key = match[1].toLowerCase();
+    idx += match[0].length;
+    let val = '';
+    if (str[idx] === '"' || str[idx] === '\'') {
+      const q = str[idx];
+      idx += 1;
+      while (idx < str.length && str[idx] !== q) {
+        if (str[idx] === '\\' && idx + 1 < str.length) {
+          val += str[idx + 1];
+          idx += 2;
+        } else {
+          val += str[idx];
+          idx += 1;
+        }
+      }
+      if (str[idx] === q) idx += 1;
+    } else {
+      while (idx < str.length && !/\s/.test(str[idx])) {
+        val += str[idx];
+        idx += 1;
+      }
+    }
+    named[key] = val;
+  }
+  return { named, positional: str.slice(idx).trim() };
+};
+
+/**
+ * 提取 `/if ... {: thenBlock :} [else {: elseBlock :}]` 中的条件头部与分支闭包。
+ */
+const parseIfCommandBlocks = (argStr: string): { header: string; thenBlock: string; elseBlock: string } | null => {
+  const findBlock = (source: string, fromIdx: number): { start: number; end: number; content: string } | null => {
+    const start = source.indexOf('{:', fromIdx);
+    if (start === -1) return null;
+    let depth = 0;
+    for (let i = start; i < source.length; i += 1) {
+      if (source[i] === '{' && source[i + 1] === ':') {
+        depth += 1;
+        i += 1;
+      } else if (source[i] === ':' && source[i + 1] === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          return { start, end: i + 2, content: source.slice(start + 2, i).trim() };
+        }
+        i += 1;
+      }
+    }
+    return null;
+  };
+
+  const firstBlock = findBlock(argStr, 0);
+  if (!firstBlock) return null;
+  const header = argStr.slice(0, firstBlock.start).trim();
+  const afterFirst = argStr.slice(firstBlock.end).trim();
+  let elseBlock = '';
+  if (/^else\b/i.test(afterFirst)) {
+    const secondBlock = findBlock(afterFirst, 4);
+    if (secondBlock) elseBlock = secondBlock.content;
+  }
+  return { header, thenBlock: firstBlock.content, elseBlock };
+};
+
+const evaluateCondition = (leftRaw: string, ruleRaw: string, rightRaw: string): boolean => {
+  const left = stripSurroundingQuotes(leftRaw);
+  const right = stripSurroundingQuotes(rightRaw);
+  const rule = ruleRaw.trim().toLowerCase();
+  const leftNum = Number(left);
+  const rightNum = Number(right);
+  const bothNum = left !== '' && right !== '' && Number.isFinite(leftNum) && Number.isFinite(rightNum);
+
+  switch (rule) {
+    case 'eq':
+    case '==':
+    case '=':
+      return bothNum ? leftNum === rightNum : left === right;
+    case 'neq':
+    case '!=':
+      return bothNum ? leftNum !== rightNum : left !== right;
+    case 'gt':
+    case '>':
+      return bothNum ? leftNum > rightNum : left > right;
+    case 'gte':
+    case '>=':
+      return bothNum ? leftNum >= rightNum : left >= right;
+    case 'lt':
+    case '<':
+      return bothNum ? leftNum < rightNum : left < right;
+    case 'lte':
+    case '<=':
+      return bothNum ? leftNum <= rightNum : left <= right;
+    case 'in':
+    case 'contains':
+      return left.toLowerCase().includes(right.toLowerCase());
+    case 'nin':
+    case 'not_contains':
+      return !left.toLowerCase().includes(right.toLowerCase());
+    default:
+      return Boolean(left && left !== '0' && left.toLowerCase() !== 'false');
+  }
+};
+
+const parseKeyValArg = (arg: string, fallbackPipe: string): { key: string; value: string } | null => {
+  const { named, positional } = parseNamedArgsAndRest(arg);
+  if (named.key) {
+    return { key: named.key.trim(), value: positional || fallbackPipe };
+  }
+  const eqMatch = arg.match(/^([a-zA-Z0-9_.\u4e00-\u9fff-]+)\s*=\s*([\s\S]*)$/);
+  if (eqMatch) {
+    return { key: eqMatch[1].trim(), value: stripSurroundingQuotes(eqMatch[2]) };
+  }
+  const spMatch = arg.match(/^([a-zA-Z0-9_.\u4e00-\u9fff-]+)(?:\s+([\s\S]+))?$/);
+  if (spMatch) {
+    return { key: spMatch[1].trim(), value: spMatch[2] !== undefined ? stripSurroundingQuotes(spMatch[2]) : fallbackPipe };
+  }
+  return null;
+};
+
+interface ScriptRuntimeState {
+  pipe: string;
+  lastRollFormatted: string;
+  locals: Record<string, string>;
+  steps: number;
+  abortedReason?: string;
+}
+
+const interpolateStepText = (
+  text: string,
+  state: ScriptRuntimeState,
+  host: TavernSlashScriptHost,
+): string => {
+  const chatVars = host.getVariables();
+  const globalVars = loadGlobalTavernVariables();
+  return text
+    .replace(/\{\{pipe\}\}/gi, () => state.pipe)
+    .replace(/\{\{roll_text\}\}/gi, () => state.lastRollFormatted || state.pipe)
+    .replace(/\{\{char\}\}/gi, () => host.charName || '角色')
+    .replace(/\{\{user\}\}/gi, () => host.userName || '旅人')
+    .replace(/\{\{var::([^}]{1,80})\}\}/gi, (_m, k: string) => state.locals[k.trim()] ?? chatVars[k.trim()] ?? '')
+    .replace(/\{\{getvar::([^}]{1,80})\}\}/gi, (_m, k: string) => chatVars[k.trim()] ?? '')
+    .replace(/\{\{getglobalvar::([^}]{1,80})\}\}/gi, (_m, k: string) => globalVars[k.trim()] ?? '');
+};
+
+const runPipelineSegments = async (
+  script: string,
+  state: ScriptRuntimeState,
+  host: TavernSlashScriptHost,
+  depth: number,
+  isTopLevelSinglePipeline: boolean,
+): Promise<boolean> => {
+  if (depth > MAX_STSCRIPT_DEPTH) {
+    state.abortedReason = `脚本嵌套超过最大深度 (${MAX_STSCRIPT_DEPTH})`;
+    return false;
+  }
+
+  const segments = splitStScriptPipeline(script);
+  if (segments.length === 0) return false;
+  let anyHandled = false;
+
+  for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+    if (state.steps >= MAX_STSCRIPT_STEPS) {
+      state.abortedReason = `脚本执行步数已达安全上限 (${MAX_STSCRIPT_STEPS})`;
+      break;
+    }
+    const rawSeg = segments[segIdx];
+    const cmdMatch = rawSeg.match(/^\/([a-zA-Z]+)(?:\s+([\s\S]*))?$/);
+    if (!cmdMatch) {
+      if (anyHandled) {
+        // 管道中的裸文本默认视作 /pass
+        state.pipe = interpolateStepText(rawSeg, state, host);
+        continue;
+      }
+      return false;
+    }
+
+    const cmd = cmdMatch[1].toLowerCase();
+    if (!KNOWN_STSCRIPT_COMMANDS.has(cmd)) {
+      if (segIdx === 0 && !anyHandled) return false;
+      continue;
+    }
+    anyHandled = true;
+    state.steps += 1;
+
+    const rawArg = (cmdMatch[2] || '').trim();
+    const isStandaloneSingle = isTopLevelSinglePipeline && segments.length === 1;
+
+    // `/if` 需要延迟插值分支块，仅对头部求值
+    if (cmd === 'if') {
+      const blocks = parseIfCommandBlocks(rawArg);
+      if (!blocks) {
+        host.notice('用法错误：/if 条件 {: 分支脚本 :} else {: 备选脚本 :}');
+        continue;
+      }
+      const headerInterpolated = interpolateStepText(blocks.header, state, host);
+      let condResult = false;
+      const { named } = parseNamedArgsAndRest(headerInterpolated);
+      if (named.left !== undefined || named.rule !== undefined) {
+        condResult = evaluateCondition(named.left ?? state.pipe, named.rule ?? 'eq', named.right ?? '');
+      } else {
+        const infix = headerInterpolated.match(/^([\s\S]+?)\s*(==|!=|>=|<=|>|<|\bcontains\b|\beq\b|\bneq\b|\bgt\b|\bgte\b|\blt\b|\blte\b|\bin\b|\bnin\b)\s*([\s\S]+)$/i);
+        if (infix) {
+          condResult = evaluateCondition(infix[1], infix[2], infix[3]);
+        } else {
+          condResult = evaluateCondition(headerInterpolated, 'truthy', '');
+        }
+      }
+      const chosen = condResult ? blocks.thenBlock : blocks.elseBlock;
+      if (chosen) {
+        await runPipelineSegments(chosen, state, host, depth + 1, false);
+      }
+      continue;
+    }
+
+    const arg = interpolateStepText(rawArg, state, host);
+
+    switch (cmd) {
+      case 'help':
+        host.notice(TAVERN_SLASH_COMMANDS_HELP);
+        state.pipe = TAVERN_SLASH_COMMANDS_HELP;
+        break;
+
+      case 'pass':
+        state.pipe = stripSurroundingQuotes(arg);
+        break;
+
+      case 'echo': {
+        const msg = stripSurroundingQuotes(arg) || state.pipe;
+        if (msg) host.notice(msg);
+        state.pipe = msg;
+        break;
+      }
+
+      case 'let':
+      case 'var': {
+        const kv = parseKeyValArg(arg, state.pipe);
+        if (kv) {
+          state.locals[kv.key] = kv.value;
+          state.pipe = kv.value;
+        }
+        break;
+      }
+
+      case 'setvar': {
+        const kv = parseKeyValArg(arg, state.pipe);
+        if (kv) {
+          host.updateVariables({ [kv.key]: kv.value });
+          state.pipe = kv.value;
+          if (isStandaloneSingle) host.notice(`已设置变量 ${kv.key} = ${kv.value}`);
+        }
+        break;
+      }
+
+      case 'getvar': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const key = (named.key || positional.split(/\s+/)[0] || '').trim();
+        if (key) {
+          const val = host.getVariables()[key];
+          state.pipe = val !== undefined ? val : '';
+          if (isStandaloneSingle) {
+            host.notice(val !== undefined ? `${key} = ${val}` : `变量 ${key} 未定义`);
+          }
+        }
+        break;
+      }
+
+      case 'delvar': {
+        const key = arg.split(/\s+/)[0]?.trim();
+        if (key) {
+          host.updateVariables({ [key]: null });
+          state.pipe = '';
+          if (isStandaloneSingle) host.notice(`已删除变量 ${key}`);
+        }
+        break;
+      }
+
+      case 'addvar':
+      case 'incvar':
+      case 'decvar': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const parts = positional.split(/\s+/).filter(Boolean);
+        const key = (named.key || parts[0] || '').trim();
+        if (!key) break;
+        const deltaRaw = named.key ? (parts[0] ?? '1') : (parts[1] ?? '1');
+        const currentVal = host.getVariables()[key];
+        const currentNum = Number(currentVal);
+        const deltaNum = Number(deltaRaw);
+        if (cmd === 'addvar' && !Number.isFinite(deltaNum)) {
+          const nextStr = `${currentVal || ''}${stripSurroundingQuotes(deltaRaw)}`;
+          host.updateVariables({ [key]: nextStr });
+          state.pipe = nextStr;
+        } else {
+          const base = Number.isFinite(currentNum) ? currentNum : 0;
+          const step = Number.isFinite(deltaNum) ? deltaNum : 1;
+          const nextNum = cmd === 'decvar' ? base - step : base + step;
+          const nextStr = String(Math.round(nextNum * 10000) / 10000);
+          host.updateVariables({ [key]: nextStr });
+          state.pipe = nextStr;
+        }
+        if (isStandaloneSingle) host.notice(`变量 ${key} 已更新为 ${state.pipe}`);
+        break;
+      }
+
+      case 'flushvar': {
+        if (host.flushVariables) {
+          host.flushVariables();
+        } else {
+          const clearPatch: Record<string, null> = {};
+          for (const k of Object.keys(host.getVariables())) clearPatch[k] = null;
+          host.updateVariables(clearPatch);
+        }
+        state.pipe = '';
+        if (isStandaloneSingle) host.notice('已清空当前分支全部变量');
+        break;
+      }
+
+      case 'setglobalvar': {
+        const kv = parseKeyValArg(arg, state.pipe);
+        if (kv) {
+          const next = mergeTavernVariables(loadGlobalTavernVariables(), { [kv.key]: kv.value });
+          saveGlobalTavernVariables(next);
+          state.pipe = kv.value;
+          if (isStandaloneSingle) host.notice(`已设置全局变量 ${kv.key} = ${kv.value}`);
+        }
+        break;
+      }
+
+      case 'getglobalvar': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const key = (named.key || positional.split(/\s+/)[0] || '').trim();
+        if (key) {
+          const val = loadGlobalTavernVariables()[key];
+          state.pipe = val !== undefined ? val : '';
+          if (isStandaloneSingle) host.notice(val !== undefined ? `全局 ${key} = ${val}` : `全局变量 ${key} 未定义`);
+        }
+        break;
+      }
+
+      case 'roll': {
+        const rolled = evaluateTavernDiceRoll(arg || '1d20', host.rng);
+        if (!rolled) {
+          host.notice('骰子格式无效，请使用如 /roll 1d20 或 /roll 2d6+3');
+          state.pipe = '';
+          break;
+        }
+        state.lastRollFormatted = rolled.formatted;
+        state.pipe = String(rolled.total);
+        if (isStandaloneSingle) {
+          await host.sendMessage(rolled.formatted);
+        }
+        break;
+      }
+
+      case 'add':
+      case 'sub':
+      case 'mul':
+      case 'div':
+      case 'max':
+      case 'min': {
+        const nums = arg.split(/[\s,]+/).map(Number).filter((n) => Number.isFinite(n));
+        if (nums.length === 1 && Number.isFinite(Number(state.pipe)) && state.pipe !== '') {
+          nums.unshift(Number(state.pipe));
+        }
+        if (nums.length === 0) break;
+        let result = nums[0];
+        for (let i = 1; i < nums.length; i += 1) {
+          if (cmd === 'add') result += nums[i];
+          else if (cmd === 'sub') result -= nums[i];
+          else if (cmd === 'mul') result *= nums[i];
+          else if (cmd === 'div') result = nums[i] === 0 ? 0 : result / nums[i];
+          else if (cmd === 'max') result = Math.max(result, nums[i]);
+          else if (cmd === 'min') result = Math.min(result, nums[i]);
+        }
+        state.pipe = String(Math.round(result * 10000) / 10000);
+        if (isStandaloneSingle) host.notice(`计算结果：${state.pipe}`);
+        break;
+      }
+
+      case 'rand': {
+        const rng = host.rng || Math.random;
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        if (named.from !== undefined || named.to !== undefined) {
+          const from = Number.isFinite(Number(named.from)) ? Math.round(Number(named.from)) : 1;
+          const to = Number.isFinite(Number(named.to)) ? Math.round(Number(named.to)) : 100;
+          const lo = Math.min(from, to);
+          const hi = Math.max(from, to);
+          state.pipe = String(Math.floor(Math.min(0.9999999, Math.max(0, rng())) * (hi - lo + 1)) + lo);
+        } else {
+          const items = positional.split(/[,，|]+/).map((s) => s.trim()).filter(Boolean);
+          if (items.length > 0) {
+            state.pipe = items[Math.floor(Math.min(0.9999999, Math.max(0, rng())) * items.length)];
+          }
+        }
+        if (isStandaloneSingle && state.pipe) host.notice(`随机抽取：${state.pipe}`);
+        break;
+      }
+
+      case 'sys':
+      case 'narrate': {
+        const text = stripSurroundingQuotes(arg) || state.pipe;
+        if (text) {
+          host.insertSystemNote(text);
+          state.pipe = text;
+        }
+        break;
+      }
+
+      case 'send': {
+        const text = stripSurroundingQuotes(arg) || state.pipe;
+        if (text) {
+          state.pipe = text;
+          state.locals.__sentInPipeline = '1';
+          await host.sendMessage(text);
+        }
+        break;
+      }
+
+      case 'trigger': {
+        // SillyTavern / 像素酒馆选项按钮常用 `/send 选项文本|/trigger`：
+        // 若本条管道刚刚执行过 `/send`，`host.sendMessage` 已自动触发模型回复，此处静默放行避免重复触发。
+        if (state.locals.__sentInPipeline !== '1') {
+          await host.continueLast();
+        }
+        break;
+      }
+
+      case 'impersonate':
+      case 'imp': {
+        await host.impersonate(stripSurroundingQuotes(arg));
+        break;
+      }
+
+      case 'continue':
+      case 'cont': {
+        await host.continueLast();
+        break;
+      }
+
+      case 'gen':
+      case 'genraw': {
+        const prompt = stripSurroundingQuotes(arg) || state.pipe;
+        if (!prompt || !host.generateQuiet) {
+          if (!host.generateQuiet) host.notice('当前场景不支持静默生成 /gen');
+          break;
+        }
+        const generated = await host.generateQuiet(prompt);
+        state.pipe = generated;
+        if (isStandaloneSingle && generated) host.notice(`静默生成完成：${generated.slice(0, 120)}`);
+        break;
+      }
+
+      case 'hide':
+      case 'unhide': {
+        const n = Number(arg);
+        const count = Number.isInteger(n) && n >= 1 ? Math.min(50, n) : 1;
+        host.setHideRecent(count, cmd === 'hide');
+        break;
+      }
+
+      case 'cut': {
+        const idx = Number(arg.trim());
+        if (!Number.isInteger(idx) || idx < 0) {
+          host.notice('用法：/cut <起始楼层号>（从 0 开始，删除该楼及之后的全部消息）');
+          break;
+        }
+        if (host.cutFromIndex) {
+          host.cutFromIndex(idx);
+        } else {
+          host.notice('当前场景不支持 /cut 裁剪消息');
+        }
+        break;
+      }
+
+      case 'del': {
+        const n = Number(arg.trim());
+        const count = Number.isInteger(n) && n >= 1 ? Math.min(50, n) : 1;
+        if (host.deleteRecent) {
+          host.deleteRecent(count);
+        } else {
+          host.notice('当前场景不支持 /del 删除消息');
+        }
+        break;
+      }
+
+      case 'inject': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const text = stripSurroundingQuotes(positional) || state.pipe;
+        const posRaw = (named.position || 'chat').toLowerCase();
+        const position: TavernPromptInjection['position'] = posRaw === 'before'
+          ? 'before'
+          : posRaw === 'after'
+            ? 'after'
+            : posRaw === 'none'
+              ? 'none'
+              : 'in_chat';
+        const roleRaw = (named.role || 'system').toLowerCase();
+        const role: TavernPromptInjection['role'] = roleRaw === 'user' || roleRaw === 'assistant' ? roleRaw : 'system';
+        const depth = Number.isFinite(Number(named.depth)) ? Math.round(Number(named.depth)) : 0;
+        const ephemeral = named.ephemeral === 'true' || named.ephemeral === '1';
+        const scan = named.scan === 'true' || named.scan === '1';
+        const id = named.id || `inj_${Date.now().toString(36)}`;
+        const sessionKey = host.sessionKey || host.charName || 'default';
+        const saved = setTavernPromptInjection(sessionKey, { id, text, position, depth, role, ephemeral, scan });
+        state.pipe = saved.text;
+        if (isStandaloneSingle) {
+          host.notice(saved.text
+            ? `已注入临时规则 [${saved.id}]（${saved.position === 'in_chat' ? `@D${saved.depth}` : saved.position}${saved.ephemeral ? '·单轮' : ''}）`
+            : `已清除空注入 [${saved.id}]`);
+        }
+        break;
+      }
+
+      case 'flushinject': {
+        const sessionKey = host.sessionKey || host.charName || 'default';
+        const targetId = stripSurroundingQuotes(arg).trim();
+        const removed = flushTavernPromptInjections(sessionKey, targetId || undefined);
+        state.pipe = String(removed);
+        if (isStandaloneSingle) {
+          host.notice(targetId ? `已清除注入 [${targetId}]（移除 ${removed} 条）` : `已清空全部 /inject 临时注入（${removed} 条）`);
+        }
+        break;
+      }
+
+      case 'listinjects': {
+        const sessionKey = host.sessionKey || host.charName || 'default';
+        const list = getTavernPromptInjections(sessionKey);
+        const summary = list.length === 0
+          ? '当前无生效的 /inject 注入'
+          : list.map((it) => `[${it.id}] (${it.position === 'in_chat' ? `@D${it.depth}` : it.position}${it.ephemeral ? '·单轮' : ''}): ${it.text.slice(0, 60)}`).join('\n');
+        state.pipe = summary;
+        if (isStandaloneSingle) host.notice(summary);
+        break;
+      }
+
+      case 'addglobalvar':
+      case 'incglobalvar':
+      case 'decglobalvar': {
+        const gvars = loadGlobalTavernVariables();
+        const parts = arg.trim().split(/\s+/);
+        const key = parts[0]?.trim();
+        if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') break;
+        const cur = Number(gvars[key] || 0);
+        const step = parts[1] !== undefined && Number.isFinite(Number(parts[1])) ? Number(parts[1]) : 1;
+        const delta = cmd === 'decglobalvar' ? -step : step;
+        const nextVal = String((Number.isFinite(cur) ? cur : 0) + delta);
+        gvars[key] = nextVal;
+        saveGlobalTavernVariables(gvars);
+        state.pipe = nextVal;
+        if (isStandaloneSingle) host.notice(`全局变量 ${key} = ${nextVal}`);
+        break;
+      }
+
+      case 'flushglobalvar': {
+        const gvars = loadGlobalTavernVariables();
+        const key = arg.trim();
+        if (key) {
+          delete gvars[key];
+          saveGlobalTavernVariables(gvars);
+          if (isStandaloneSingle) host.notice(`已删除全局变量：${key}`);
+        } else {
+          saveGlobalTavernVariables({});
+          if (isStandaloneSingle) host.notice('已清空全部跨角色全局变量');
+        }
+        state.pipe = '';
+        break;
+      }
+
+      case 'setinput': {
+        const val = stripSurroundingQuotes(arg) || state.pipe;
+        state.pipe = val;
+        if (host.setInput) host.setInput(val);
+        else host.notice(`输入框已设为：${val.slice(0, 80)}`);
+        break;
+      }
+
+      case 'speak': {
+        const val = stripSurroundingQuotes(arg) || state.pipe;
+        state.pipe = val;
+        if (val && host.speakText) host.speakText(val);
+        break;
+      }
+
+      case 'popup': {
+        const val = stripSurroundingQuotes(arg) || state.pipe;
+        state.pipe = val;
+        if (val) {
+          if (host.popup) host.popup(val);
+          else host.notice(val);
+        }
+        break;
+      }
+
+      case 'len': {
+        const src = stripSurroundingQuotes(arg) || state.pipe;
+        state.pipe = String(src.length);
+        if (isStandaloneSingle) host.notice(`长度：${state.pipe}`);
+        break;
+      }
+
+      case 'trim': {
+        state.pipe = (stripSurroundingQuotes(arg) || state.pipe).trim();
+        break;
+      }
+
+      case 'lower': {
+        state.pipe = (stripSurroundingQuotes(arg) || state.pipe).toLowerCase();
+        break;
+      }
+
+      case 'upper': {
+        state.pipe = (stripSurroundingQuotes(arg) || state.pipe).toUpperCase();
+        break;
+      }
+
+      case 'replace': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const find = named.find ?? named.pattern ?? '';
+        const repl = named.replace ?? named.with ?? '';
+        const source = stripSurroundingQuotes(positional) || state.pipe;
+        if (find) {
+          state.pipe = source.split(find).join(repl);
+        } else {
+          const parts = positional.split(/\s+/);
+          if (parts.length >= 2) {
+            state.pipe = state.pipe.split(parts[0]).join(parts.slice(1).join(' '));
+          }
+        }
+        break;
+      }
+
+      case 'split': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const sep = named.find ?? named.sep ?? ',';
+        const src = stripSurroundingQuotes(positional) || state.pipe;
+        state.pipe = JSON.stringify(src.split(sep).map((s) => s.trim()).filter(Boolean));
+        break;
+      }
+
+      case 'join': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const glue = named.glue ?? named.sep ?? ', ';
+        const src = stripSurroundingQuotes(positional) || state.pipe;
+        try {
+          const arr = JSON.parse(src);
+          state.pipe = Array.isArray(arr) ? arr.map(String).join(glue) : src;
+        } catch {
+          state.pipe = src;
+        }
+        break;
+      }
+
+      case 'delay': {
+        const ms = Math.min(5_000, Math.max(0, Math.round(Number(arg.trim()) || 0)));
+        if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
+        break;
+      }
+
+      case 'times': {
+        const m = rawArg.match(/^(\d{1,2})\s+([\s\S]+)$/);
+        if (m) {
+          const count = Math.min(10, Math.max(1, Number(m[1])));
+          const sub = m[2].trim();
+          const results: string[] = [];
+          for (let iter = 0; iter < count; iter += 1) {
+            if (state.abortedReason) break;
+            state.locals.timesIndex = String(iter);
+            await runPipelineSegments(sub, state, host, depth + 1, false);
+            if (state.pipe) results.push(state.pipe);
+          }
+          if (results.length > 0) state.pipe = results.join(', ');
+        }
+        break;
+      }
+    }
+  }
+
+  return anyHandled;
+};
+
+// ============================================================
+// ST 1.19 `autocomplete/` 斜杠命令与高频宏实时补全目录
+// ============================================================
+
+export interface TavernAutocompleteSuggestion {
+  kind: 'command' | 'macro';
+  token: string;
+  insertText: string;
+  description: string;
+}
+
+const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
+  { kind: 'command', token: '/roll', insertText: '/roll 1d20', description: '掷 RPG 骰子（如 1d20+3、2d6）' },
+  { kind: 'command', token: '/setvar', insertText: '/setvar ', description: '设置当前会话变量（/setvar key value）' },
+  { kind: 'command', token: '/getvar', insertText: '/getvar ', description: '读取当前会话变量' },
+  { kind: 'command', token: '/addvar', insertText: '/addvar ', description: '对变量做数值增减（/addvar hp -10）' },
+  { kind: 'command', token: '/setglobalvar', insertText: '/setglobalvar ', description: '设置跨角色全局变量' },
+  { kind: 'command', token: '/inject', insertText: '/inject id=rule depth=1 ', description: '临时注入系统指令（支持 ephemeral=true）' },
+  { kind: 'command', token: '/flushinject', insertText: '/flushinject', description: '清除所有 /inject 临时注入' },
+  { kind: 'command', token: '/sys', insertText: '/sys ', description: '插入系统旁白注记（不触发回复）' },
+  { kind: 'command', token: '/send', insertText: '/send ', description: '以玩家身份发送文本' },
+  { kind: 'command', token: '/setinput', insertText: '/setinput ', description: '将文本填入输入框（不自动发送）' },
+  { kind: 'command', token: '/continue', insertText: '/continue', description: '让角色紧接末尾继续续写' },
+  { kind: 'command', token: '/impersonate', insertText: '/impersonate ', description: '让 AI 代替玩家起草下一句台词' },
+  { kind: 'command', token: '/gen', insertText: '/gen ', description: '静默调用模型生成中间文本（输出到管道）' },
+  { kind: 'command', token: '/hide', insertText: '/hide 1', description: '对 AI 隐藏最近 N 条消息' },
+  { kind: 'command', token: '/unhide', insertText: '/unhide 1', description: '恢复最近 N 条消息对 AI 可见' },
+  { kind: 'command', token: '/del', insertText: '/del 1', description: '删除末尾 N 条消息（自动备份）' },
+  { kind: 'command', token: '/cut', insertText: '/cut 0', description: '从指定楼层起截断之后全部对话' },
+  { kind: 'command', token: '/times', insertText: '/times 3 /roll 1d6', description: '循环执行子命令（1..10 次）' },
+  { kind: 'command', token: '/speak', insertText: '/speak ', description: '调用当前角色语音朗读文本' },
+  { kind: 'command', token: '/popup', insertText: '/popup ', description: '弹出文本提示' },
+  { kind: 'command', token: '/help', insertText: '/help', description: '查看全部斜杠命令说明' },
+];
+
+const MACRO_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
+  { kind: 'macro', token: '{{char}}', insertText: '{{char}}', description: '当前角色名' },
+  { kind: 'macro', token: '{{user}}', insertText: '{{user}}', description: '玩家昵称' },
+  { kind: 'macro', token: '{{getvar::}}', insertText: '{{getvar::hp}}', description: '读取会话变量' },
+  { kind: 'macro', token: '{{setvar::}}', insertText: '{{setvar::hp::100}}', description: '写入会话变量' },
+  { kind: 'macro', token: '{{roll::}}', insertText: '{{roll::1d20}}', description: '内联掷骰宏' },
+  { kind: 'macro', token: '{{random::}}', insertText: '{{random::晴天,雨夜,雾晨}}', description: '随机抽选其一' },
+  { kind: 'macro', token: '{{pick::}}', insertText: '{{pick::选项A,选项B}}', description: '稳定随机抽选（不破坏缓存）' },
+  { kind: 'macro', token: '{{time}}', insertText: '{{time}}', description: '当前时间' },
+  { kind: 'macro', token: '{{date}}', insertText: '{{date}}', description: '当前日期' },
+  { kind: 'macro', token: '{{lastMessage}}', insertText: '{{lastMessage}}', description: '最近一条消息正文' },
+  { kind: 'macro', token: '{{persona}}', insertText: '{{persona}}', description: '当前玩家人设描述' },
+  { kind: 'macro', token: '{{outlet::}}', insertText: '{{outlet::状态栏}}', description: '渲染世界书 Outlet 槽位' },
+  { kind: 'macro', token: '{{banned}}', insertText: '{{banned}}', description: '当前禁词列表' },
+];
+
+export const getTavernInputAutocompleteSuggestions = (
+  input: string,
+): { replaceStart: number; items: TavernAutocompleteSuggestion[] } | null => {
+  if (typeof input !== 'string' || !input) return null;
+  // 1. 检测末尾 `{{prefix` 宏补全
+  const macroMatch = input.match(/\{\{([a-zA-Z0-9_]*)$/);
+  if (macroMatch) {
+    const prefix = macroMatch[1].toLowerCase();
+    const items = MACRO_AUTOCOMPLETE_CATALOG.filter((it) =>
+      !prefix || it.token.toLowerCase().includes(prefix) || it.description.toLowerCase().includes(prefix),
+    ).slice(0, 8);
+    if (items.length > 0) {
+      return { replaceStart: input.length - macroMatch[0].length, items };
+    }
+  }
+  // 2. 检测行首或管道后 `/prefix` 命令补全
+  const slashMatch = input.match(/(?:^|\|\s*)\/([a-zA-Z]*)$/);
+  if (slashMatch) {
+    const prefix = slashMatch[1].toLowerCase();
+    const slashLen = slashMatch[1].length + 1;
+    const items = SLASH_AUTOCOMPLETE_CATALOG.filter((it) =>
+      !prefix || it.token.slice(1).toLowerCase().startsWith(prefix) || it.description.toLowerCase().includes(prefix),
+    ).slice(0, 8);
+    if (items.length > 0) {
+      return { replaceStart: input.length - slashLen, items };
+    }
+  }
+  return null;
+};
+
+export const executeTavernSlashScript = async (
+  rawScript: string,
+  host: TavernSlashScriptHost,
+): Promise<TavernSlashScriptResult> => {
+  const trimmed = String(rawScript || '').trim();
+  if (!isTavernSlashScript(trimmed)) {
+    return { handled: false, pipe: '', stepsExecuted: 0 };
+  }
+  const state: ScriptRuntimeState = {
+    pipe: '',
+    lastRollFormatted: '',
+    locals: Object.create(null),
+    steps: 0,
+  };
+  const handled = await runPipelineSegments(trimmed, state, host, 0, true);
+  if (state.abortedReason) {
+    host.notice(`脚本已安全中止：${state.abortedReason}`);
+  }
+  return {
+    handled,
+    pipe: state.pipe,
+    stepsExecuted: state.steps,
+    ...(state.abortedReason ? { abortedReason: state.abortedReason } : {}),
+  };
+};

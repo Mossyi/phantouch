@@ -4,12 +4,25 @@ import { useOverlayBack } from './useOverlayBack';
 import { Capacitor } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
-import { BookOpen, Check, Download, FileUp, FlaskConical, Pencil, Plus, Save, Trash2, X } from 'lucide-react';
+import { BookOpen, Check, Database, Download, FileUp, FlaskConical, Pencil, Plus, RefreshCw, Save, Search, Trash2, X } from 'lucide-react';
+import {
+  MAX_DATA_BANK_DOCS,
+  TavernDataBankDoc,
+  createTavernDataBankDoc,
+  loadTavernDataBankDocs,
+  queryTavernDataBank,
+  saveTavernDataBankDocs,
+} from '../../core/tavern/tavernDataBank';
 import {
   MAX_TAVERN_WORLDBOOKS,
+  TAVERN_WORLDBOOKS_CHANGED_EVENT,
   TavernWorldbook,
   TavernWorldbookEntry,
+  TavernWorldbookPosition,
+  TavernWorldbookRole,
+  TavernWorldbookSelectiveLogic,
   buildTavernWorldbookContext,
+  buildTavernWorldbookInjection,
   createTavernWorldbook,
   createTavernWorldbookEntry,
   exportTavernWorldbook,
@@ -18,7 +31,10 @@ import {
   matchTavernWorldbooks,
   normalizeTavernWorldbooks,
   saveTavernWorldbooks,
+  syncCardEmbeddedWorldbook,
 } from '../../core/tavern/tavernWorldbooks';
+import { TAVERN_CARDS_CHANGED_EVENT, TavernStore } from '../../core/tavern/tavernData';
+import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
 
 interface EntryDraft extends TavernWorldbookEntry {
   keywordText: string;
@@ -28,10 +44,40 @@ interface EntryDraft extends TavernWorldbookEntry {
 const splitKeywords = (value: string): string[] => [...new Set(value.split(/[,，\n]+/).map((item) => item.trim()).filter(Boolean))].slice(0, 30);
 
 export const TavernWorldbookManager: React.FC = () => {
+  const [subTab, setSubTab] = useState<'worldbook' | 'databank'>('worldbook');
+  const [availableCards, setAvailableCards] = useState(() => TavernStore.getInstance().getCards());
   const [books, setBooks] = useState<TavernWorldbook[]>(() => loadTavernWorldbooks());
   const [selectedId, setSelectedId] = useState<string>(() => loadTavernWorldbooks()[0]?.id || '');
+  const [dataBankDocs, setDataBankDocs] = useState<TavernDataBankDoc[]>(() => loadTavernDataBankDocs());
+  const [dbTitle, setDbTitle] = useState('');
+  const [dbContent, setDbContent] = useState('');
+  const [dbBindCardId, setDbBindCardId] = useState('');
+  const [dbQuery, setDbQuery] = useState('');
+  const [entryQuery, setEntryQuery] = useState('');
+  const dbFileRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const syncBooksFromStorage = () => {
+      const latest = loadTavernWorldbooks();
+      setBooks(latest);
+      setSelectedId((prev) => (prev && latest.some((book) => book.id === prev) ? prev : latest[0]?.id || ''));
+    };
+    const onHydrated = () => {
+      syncBooksFromStorage();
+      setDataBankDocs(loadTavernDataBankDocs());
+    };
+    const onCardsChanged = () => setAvailableCards(TavernStore.getInstance().getCards());
+    window.addEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, onHydrated);
+    window.addEventListener(TAVERN_WORLDBOOKS_CHANGED_EVENT, syncBooksFromStorage);
+    window.addEventListener(TAVERN_CARDS_CHANGED_EVENT, onCardsChanged);
+    return () => {
+      window.removeEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, onHydrated);
+      window.removeEventListener(TAVERN_WORLDBOOKS_CHANGED_EVENT, syncBooksFromStorage);
+      window.removeEventListener(TAVERN_CARDS_CHANGED_EVENT, onCardsChanged);
+    };
+  }, []);
   const [entryDraft, setEntryDraft] = useState<EntryDraft | null>(null);
   const [previewText, setPreviewText] = useState('');
+  const [previewScope, setPreviewScope] = useState<'current' | 'all'>('current');
   const [notice, setNotice] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
   const entryEditorRef = useScrollIntoView<HTMLDivElement>(entryDraft?.id ?? null);
@@ -70,10 +116,28 @@ export const TavernWorldbookManager: React.FC = () => {
     if (commit([...books, book], '已创建世界书')) setSelectedId(book.id);
   };
 
-  const removeBook = () => {
-    if (!selected || !window.confirm(`确定删除世界书“${selected.name}”吗？`)) return;
+  const removeBook = async () => {
+    if (!selected) return;
+    const store = TavernStore.getInstance();
+    const linkedCards = store.getCards().filter((card) => card.linkedWorldbookId === selected.id);
+    const confirmMsg = linkedCards.length > 0
+      ? `确定删除世界书“${selected.name}”吗？\n\n该世界书由角色卡【${linkedCards.map((c) => c.name).join('、')}】同步而来，删除后将同时清空该角色的内置世界书副本，避免再次自动回退。\n（若仅想暂时停用，请取消勾选上方「参与对话」。）`
+      : `确定删除世界书“${selected.name}”吗？`;
+    if (!window.confirm(confirmMsg)) return;
     const next = books.filter((book) => book.id !== selected.id);
-    if (commit(next, '世界书已删除')) setSelectedId(next[0]?.id || '');
+    if (commit(next, '世界书已删除')) {
+      setSelectedId(next[0]?.id || '');
+      for (const card of linkedCards) {
+        await store.addCardAsync({
+          ...card,
+          linkedWorldbookId: undefined,
+          worldBookEntries: undefined,
+        });
+      }
+      if (linkedCards.length > 0) {
+        setAvailableCards(store.getCards());
+      }
+    }
   };
 
   const openEntry = (entry?: TavernWorldbookEntry) => {
@@ -91,16 +155,53 @@ export const TavernWorldbookManager: React.FC = () => {
   const saveEntry = () => {
     if (!selected || !entryDraft) return;
     const keywords = splitKeywords(entryDraft.keywordText);
-    if (keywords.length === 0 || !entryDraft.content.trim()) return setNotice('请填写关键词和注入内容');
+    const isConstant = Boolean(entryDraft.constant);
+    const isVectorized = Boolean(entryDraft.vectorized);
+    if ((!isConstant && !isVectorized && keywords.length === 0) || !entryDraft.content.trim()) {
+      return setNotice(isConstant || isVectorized ? '请填写注入内容' : '请填写关键词（或勾选常驻蓝灯/向量语义）和注入内容');
+    }
     const entry: TavernWorldbookEntry = {
       id: entryDraft.id,
       name: entryDraft.name.trim().slice(0, 100),
       keywords,
       secondaryKeywords: splitKeywords(entryDraft.secondaryText),
-      content: entryDraft.content.trim().slice(0, 8_000),
+      content: entryDraft.content.trim().slice(0, 12_000),
       enabled: entryDraft.enabled,
-      priority: Math.min(100, Math.max(1, Math.round(entryDraft.priority))),
+      ...(isConstant ? { constant: true } : {}),
+      priority: Math.min(9_999, Math.max(0, Math.round(entryDraft.priority))),
       caseSensitive: entryDraft.caseSensitive,
+      ...(entryDraft.position && entryDraft.position !== 'after_char' ? { position: entryDraft.position } : {}),
+      ...(entryDraft.position === 'outlet' && entryDraft.outletName?.trim() ? { outletName: entryDraft.outletName.trim().slice(0, 80) } : {}),
+      ...(entryDraft.position === 'in_chat' ? {
+        depth: Math.min(20, Math.max(0, Math.round(entryDraft.depth ?? 0))),
+        role: entryDraft.role || 'system',
+      } : {}),
+      ...(entryDraft.selectiveLogic && entryDraft.selectiveLogic !== 'and_any' ? { selectiveLogic: entryDraft.selectiveLogic } : {}),
+      ...(entryDraft.matchWholeWords ? { matchWholeWords: true } : {}),
+      ...(entryDraft.useRegex ? { useRegex: true } : {}),
+      ...(entryDraft.probability !== undefined && entryDraft.probability < 100 ? { probability: Math.min(100, Math.max(0, Math.round(entryDraft.probability))) } : {}),
+      ...(entryDraft.sticky && entryDraft.sticky > 0 ? { sticky: Math.min(50, Math.round(entryDraft.sticky)) } : {}),
+      ...(entryDraft.cooldown && entryDraft.cooldown > 0 ? { cooldown: Math.min(50, Math.round(entryDraft.cooldown)) } : {}),
+      ...(entryDraft.delay && entryDraft.delay > 0 ? { delay: Math.min(200, Math.round(entryDraft.delay)) } : {}),
+      ...(entryDraft.excludeRecursion ? { excludeRecursion: true } : {}),
+      ...(entryDraft.preventRecursion ? { preventRecursion: true } : {}),
+      ...(entryDraft.group?.trim() ? { group: entryDraft.group.trim().slice(0, 120) } : {}),
+      ...(entryDraft.groupOverride ? { groupOverride: true } : {}),
+      ...(entryDraft.groupWeight && entryDraft.groupWeight !== 100 ? { groupWeight: Math.min(1000, Math.max(1, Math.round(entryDraft.groupWeight))) } : {}),
+      ...(entryDraft.useGroupScoring ? { useGroupScoring: true } : {}),
+      ...(entryDraft.ignoreBudget ? { ignoreBudget: true } : {}),
+      ...(entryDraft.delayUntilRecursion !== undefined ? { delayUntilRecursion: entryDraft.delayUntilRecursion } : {}),
+      ...(entryDraft.scanDepth ? { scanDepth: Math.min(40, Math.max(1, Math.round(entryDraft.scanDepth))) } : {}),
+      ...(entryDraft.triggers?.length ? { triggers: entryDraft.triggers } : {}),
+      ...(entryDraft.characterFilter ? { characterFilter: entryDraft.characterFilter } : {}),
+      ...(entryDraft.matchPersonaDescription ? { matchPersonaDescription: true } : {}),
+      ...(entryDraft.matchCharacterDescription ? { matchCharacterDescription: true } : {}),
+      ...(entryDraft.matchCharacterPersonality ? { matchCharacterPersonality: true } : {}),
+      ...(entryDraft.matchCharacterDepthPrompt ? { matchCharacterDepthPrompt: true } : {}),
+      ...(entryDraft.matchScenario ? { matchScenario: true } : {}),
+      ...(entryDraft.matchCreatorNotes ? { matchCreatorNotes: true } : {}),
+      ...(entryDraft.decorators?.length ? { decorators: entryDraft.decorators } : {}),
+      ...(isVectorized ? { vectorized: true } : {}),
     };
     const exists = selected.entries.some((item) => item.id === entry.id);
     const entries = exists ? selected.entries.map((item) => item.id === entry.id ? entry : item) : [...selected.entries, entry];
@@ -109,7 +210,7 @@ export const TavernWorldbookManager: React.FC = () => {
   };
 
   const deleteEntry = (entry: TavernWorldbookEntry) => {
-    if (!selected || !window.confirm(`确定删除条目“${entry.name || entry.keywords[0]}”吗？`)) return;
+    if (!selected || !window.confirm(`确定删除条目“${entry.name || entry.keywords[0] || '常驻设定'}”吗？`)) return;
     updateSelected({ entries: selected.entries.filter((item) => item.id !== entry.id) }, '条目已删除');
   };
 
@@ -140,16 +241,22 @@ export const TavernWorldbookManager: React.FC = () => {
   };
 
   const importFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(event.target.files || []);
+    if (files.length === 0) return;
     try {
-      if (file.size > 4_000_000) throw new Error('世界书文件不能超过 4 MB');
-      const imported = importTavernWorldbooks(JSON.parse(await file.text()));
-      if (imported.length === 0) throw new Error('没有找到有效的 SillyTavern 世界书条目');
+      const allImported: TavernWorldbook[] = [];
+      for (const file of files) {
+        if (file.size > 6_000_000) throw new Error(`世界书文件「${file.name}」不能超过 6 MB`);
+        const rawText = (await file.text()).replace(/^\uFEFF/, '');
+        const imported = importTavernWorldbooks(JSON.parse(rawText));
+        allImported.push(...imported);
+      }
+      if (allImported.length === 0) throw new Error('没有找到有效的 SillyTavern 世界书或角色卡内置世界书条目');
       const available = Math.max(0, MAX_TAVERN_WORLDBOOKS - books.length);
-      const accepted = imported.slice(0, available).map((book, index) => ({ ...book, id: `${book.id}_${Date.now().toString(36)}_${index}`.slice(0, 160) }));
+      const accepted = allImported.slice(0, available).map((book, index) => ({ ...book, id: `${book.id}_${Date.now().toString(36)}_${index}`.slice(0, 160) }));
       if (accepted.length === 0) throw new Error(`最多保存 ${MAX_TAVERN_WORLDBOOKS} 本世界书`);
-      if (commit([...books, ...accepted], `已导入 ${accepted.length} 本世界书`)) setSelectedId(accepted[0].id);
+      const totalEntries = accepted.reduce((sum, item) => sum + item.entries.length, 0);
+      if (commit([...accepted, ...books], `已导入 ${accepted.length} 本世界书（共 ${totalEntries} 条）`)) setSelectedId(accepted[0].id);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : '世界书导入失败');
     } finally {
@@ -157,12 +264,275 @@ export const TavernWorldbookManager: React.FC = () => {
     }
   };
 
-  const matches = selected && previewText.trim() ? matchTavernWorldbooks([selected], previewText) : [];
-  const previewContext = selected && previewText.trim() ? buildTavernWorldbookContext([selected], previewText) : '';
+  const unsyncedCards = availableCards.filter((card) =>
+    Boolean(card.worldBookEntries?.length)
+    && !(card.linkedWorldbookId && books.some((b) => b.id === card.linkedWorldbookId))
+    && !books.some((b) => b.boundCardIds?.includes(card.id)),
+  );
+
+  const handleSyncEmbeddedCardBooks = async () => {
+    if (unsyncedCards.length === 0) return;
+    const store = TavernStore.getInstance();
+    let syncedCount = 0;
+    let firstBookId = '';
+    for (const card of unsyncedCards) {
+      const res = syncCardEmbeddedWorldbook(card);
+      if (res.saved && res.book) {
+        syncedCount += 1;
+        if (!firstBookId) firstBookId = res.book.id;
+        await store.addCardAsync({ ...card, linkedWorldbookId: res.book.id });
+      }
+    }
+    const latest = loadTavernWorldbooks();
+    setBooks(latest);
+    setAvailableCards(store.getCards());
+    if (firstBookId) setSelectedId(firstBookId);
+    setNotice(syncedCount > 0 ? `已同步 ${syncedCount} 张角色卡的内置世界书` : '世界书数量已达上限或同步失败');
+    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => {
+      noticeTimerRef.current = null;
+      setNotice('');
+    }, 3000);
+  };
+
+  const filteredSelectedEntries = selected
+    ? selected.entries.filter((entry) => {
+        const q = entryQuery.trim().toLowerCase();
+        if (!q) return true;
+        return (
+          entry.name.toLowerCase().includes(q)
+          || entry.keywords.some((k) => k.toLowerCase().includes(q))
+          || entry.secondaryKeywords.some((k) => k.toLowerCase().includes(q))
+          || entry.content.toLowerCase().includes(q)
+        );
+      })
+    : [];
+
+  const dryRunResult = previewText.trim()
+    ? buildTavernWorldbookInjection(
+        previewScope === 'all' ? books : (selected ? [selected] : []),
+        previewText,
+        undefined,
+        { commitTimingState: false, includeNames: true },
+      )
+    : null;
+  const matches = dryRunResult?.matches || [];
+  const previewContext = dryRunResult
+    ? [
+        dryRunResult.topContext,
+        ...dryRunResult.depthEntries.map((d) => `[@D${d.depth} ${d.role}]\n${d.content}`),
+        ...Object.entries(dryRunResult.outletEntries).map(([k, v]) => `[Outlet: ${k}]\n${v}`),
+      ].filter(Boolean).join('\n\n')
+    : '';
+  const dbHits = dbQuery.trim() ? queryTavernDataBank(dbQuery, dbBindCardId || undefined, { topK: 4 }) : [];
+
+  const commitDataBank = (nextDocs: TavernDataBankDoc[], msg = '') => {
+    if (!saveTavernDataBankDocs(nextDocs)) {
+      setNotice('知识库保存失败');
+      return;
+    }
+    setDataBankDocs(loadTavernDataBankDocs());
+    if (msg) {
+      setNotice(msg);
+      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = window.setTimeout(() => {
+        noticeTimerRef.current = null;
+        setNotice('');
+      }, 2400);
+    }
+  };
+
+  const handleImportDataBankFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      if (file.size > 4_000_000) throw new Error('知识库文档不能超过 4 MB');
+      const text = await file.text();
+      const doc = createTavernDataBankDoc(file.name.replace(/\.[a-z0-9]+$/i, ''), text, {
+        boundCardIds: dbBindCardId ? [dbBindCardId] : [],
+      });
+      if (!doc) throw new Error('文档内容为空或无法分块');
+      if (dataBankDocs.length >= MAX_DATA_BANK_DOCS) throw new Error(`最多保存 ${MAX_DATA_BANK_DOCS} 份知识库文档`);
+      commitDataBank([doc, ...dataBankDocs], `已分块导入「${doc.title}」（${doc.chunks.length} 个片段）`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : '知识库导入失败');
+    } finally {
+      event.target.value = '';
+    }
+  };
+
+  const handleAddDataBankPaste = () => {
+    if (!dbContent.trim()) return setNotice('请先粘贴设定集或小说正文');
+    if (dataBankDocs.length >= MAX_DATA_BANK_DOCS) return setNotice(`最多保存 ${MAX_DATA_BANK_DOCS} 份知识库文档`);
+    const doc = createTavernDataBankDoc(dbTitle.trim() || `设定文档 ${dataBankDocs.length + 1}`, dbContent, {
+      boundCardIds: dbBindCardId ? [dbBindCardId] : [],
+    });
+    if (!doc) return setNotice('文本内容太短，无法分块');
+    commitDataBank([doc, ...dataBankDocs], `已切片存入「${doc.title}」（${doc.chunks.length} 段）`);
+    setDbTitle('');
+    setDbContent('');
+  };
 
   return (
     <div className="space-y-4 text-slate-700">
-      <input ref={fileRef} type="file" accept=".json,application/json" onChange={importFile} className="hidden" />
+      <div className="flex items-center gap-1.5 rounded-2xl border border-pink-100 bg-white/85 p-1">
+        <button
+          type="button"
+          onClick={() => setSubTab('worldbook')}
+          className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl py-1.5 text-[11px] font-bold transition ${
+            subTab === 'worldbook'
+              ? 'bg-gradient-to-r from-pink-500 to-rose-500 text-white shadow-sm'
+              : 'text-slate-600 hover:bg-pink-50/70'
+          }`}
+        >
+          <BookOpen className="h-3.5 w-3.5" />
+          <span>剧情世界书 ({books.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('databank')}
+          className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl py-1.5 text-[11px] font-bold transition ${
+            subTab === 'databank'
+              ? 'bg-gradient-to-r from-violet-500 to-pink-500 text-white shadow-sm'
+              : 'text-slate-600 hover:bg-pink-50/70'
+          }`}
+        >
+          <Database className="h-3.5 w-3.5" />
+          <span>知识库 Data Bank ({dataBankDocs.length})</span>
+        </button>
+      </div>
+
+      {subTab === 'databank' ? (
+        <div className="space-y-3">
+          <input ref={dbFileRef} type="file" accept=".txt,.md,.json,text/plain,text/markdown,application/json" onChange={handleImportDataBankFile} className="hidden" />
+          <section className="rounded-[24px] border border-violet-100 bg-white/95 p-4 space-y-3 shadow-sm">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800">
+                  <Database className="h-4 w-4 text-violet-500" />
+                  长篇知识库附件 RAG（Data Bank）
+                </h3>
+                <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
+                  直接上传 .txt / .md / .json 万字设定集或小说章节，自动智能分块并随对话按需召回 Top-3 相关片段，无需手动拆分世界书。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => dbFileRef.current?.click()}
+                className="flex shrink-0 items-center gap-1 rounded-xl border border-violet-200 bg-violet-50 px-3 py-1.5 text-[10px] font-bold text-violet-700 hover:bg-violet-100"
+              >
+                <FileUp className="h-3.5 w-3.5" />上传文件
+              </button>
+            </div>
+            {notice && <p className="rounded-xl bg-violet-50 px-3 py-1.5 text-[10.5px] font-bold text-violet-700">{notice}</p>}
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <input
+                type="text"
+                value={dbTitle}
+                onChange={(e) => setDbTitle(e.target.value)}
+                placeholder="文档标题（例如：世界观大纲 / 第1-5章）"
+                className="rounded-xl border border-pink-100 bg-slate-50/70 px-3 py-1.5 text-[11px] outline-none focus:border-violet-400 focus:bg-white"
+              />
+              <select
+                value={dbBindCardId}
+                onChange={(e) => setDbBindCardId(e.target.value)}
+                className="rounded-xl border border-pink-100 bg-slate-50/70 px-3 py-1.5 text-[11px] outline-none focus:border-violet-400 focus:bg-white"
+              >
+                <option value="">作用域：全局生效（所有角色）</option>
+                {availableCards.map((c) => (
+                  <option key={c.id} value={c.id}>仅绑定角色：{c.name}</option>
+                ))}
+              </select>
+            </div>
+            <textarea
+              rows={4}
+              value={dbContent}
+              onChange={(e) => setDbContent(e.target.value)}
+              placeholder="也可以直接在这里粘贴大段设定文本、人物履历或小说正文，自动按段落边界切分…"
+              className="w-full rounded-xl border border-pink-100 bg-slate-50/70 p-2.5 text-[11px] leading-relaxed outline-none focus:border-violet-400 focus:bg-white"
+            />
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={handleAddDataBankPaste}
+                className="flex items-center gap-1 rounded-xl bg-gradient-to-r from-violet-500 to-pink-500 px-3.5 py-1.5 text-[11px] font-bold text-white shadow-sm"
+              >
+                <Plus className="h-3.5 w-3.5" />切片存入知识库
+              </button>
+            </div>
+          </section>
+
+          <section className="rounded-[22px] border border-pink-100 bg-white/95 p-3.5 space-y-2.5">
+            <div className="flex items-center gap-2">
+              <Search className="h-3.5 w-3.5 text-violet-500" />
+              <input
+                type="text"
+                value={dbQuery}
+                onChange={(e) => setDbQuery(e.target.value)}
+                placeholder="输入台词或关键词，即时测试知识库片段命中效果…"
+                className="flex-1 rounded-xl border border-pink-100 bg-slate-50 px-3 py-1.5 text-[11px] outline-none focus:border-violet-400 focus:bg-white"
+              />
+            </div>
+            {dbHits.length > 0 && (
+              <div className="space-y-1.5">
+                {dbHits.map((hit) => (
+                  <div key={`${hit.docId}_${hit.chunkId}`} className="rounded-xl border border-violet-100 bg-violet-50/50 p-2 text-[10.5px]">
+                    <div className="flex items-center justify-between font-bold text-violet-700">
+                      <span>{hit.docTitle}</span>
+                      <span>匹配度 {hit.score}</span>
+                    </div>
+                    <p className="mt-1 text-slate-600 line-clamp-3">{hit.text}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="space-y-2">
+            {dataBankDocs.map((doc) => {
+              const boundName = doc.boundCardIds.length === 0
+                ? '全局生效'
+                : doc.boundCardIds.map((id) => availableCards.find((c) => c.id === id)?.name || '已删角色').join('、');
+              return (
+                <article key={doc.id} className="flex items-center justify-between gap-3 rounded-2xl border border-pink-100 bg-white/95 px-3.5 py-2.5 shadow-sm">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-xs font-bold text-slate-800">{doc.title}</span>
+                      <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[9.5px] font-bold text-violet-600">
+                        {doc.chunks.length} 片段
+                      </span>
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[9.5px] text-slate-500">
+                        {boundName}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate text-[10px] text-slate-400">{doc.chunks[0]?.text}</p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => commitDataBank(dataBankDocs.map((d) => (d.id === doc.id ? { ...d, enabled: !d.enabled } : d)))}
+                      className={`rounded-lg px-2 py-1 text-[10px] font-bold ${
+                        doc.enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-400'
+                      }`}
+                    >
+                      {doc.enabled ? '启用中' : '已禁用'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => commitDataBank(dataBankDocs.filter((d) => d.id !== doc.id), '已删除知识库文档')}
+                      className="rounded-lg border border-pink-100 p-1 text-rose-500 hover:bg-rose-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </section>
+        </div>
+      ) : (
+        <>
+      <input ref={fileRef} type="file" multiple accept=".json,application/json" onChange={importFile} className="hidden" />
       <section className="rounded-[26px] border border-pink-100/90 bg-white/95 backdrop-blur-xl p-4 shadow-[0_10px_30px_rgba(233,104,146,0.06)]">
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -170,7 +540,7 @@ export const TavernWorldbookManager: React.FC = () => {
               <BookOpen className="h-4 w-4 text-pink-500" />
               剧情世界书
             </h3>
-            <p className="mt-1 text-[10px] leading-relaxed text-slate-500">关键词命中后把背景设定注入对话。它只提供文字上下文，不具备硬件权限。</p>
+            <p className="mt-1 text-[10px] leading-relaxed text-slate-500">支持导入 SillyTavern 世界书或直接从角色卡同步内置世界书。只提供剧情上下文，不具备硬件权限。</p>
           </div>
           <div className="flex shrink-0 gap-1.5">
             <button
@@ -194,23 +564,37 @@ export const TavernWorldbookManager: React.FC = () => {
             <button
               key={book.id}
               type="button"
-              onClick={() => { setSelectedId(book.id); setEntryDraft(null); }}
+              onClick={() => { setSelectedId(book.id); setEntryDraft(null); setEntryQuery(''); }}
               className={`shrink-0 rounded-xl border px-3 py-2 text-left transition-all ${
                 selected?.id === book.id
                   ? 'border-pink-300 bg-gradient-to-br from-pink-50 to-rose-50 text-pink-800 shadow-xs'
                   : 'border-pink-100/70 bg-white/90 text-slate-600 hover:border-pink-200'
               }`}
             >
-              <span className="block max-w-32 truncate text-[10px] font-bold">{book.name}</span>
+              <span className="block max-w-36 truncate text-[10px] font-bold">{book.name}</span>
               <span className="text-[8px] text-slate-400">{book.entries.length} 条 · {book.enabled ? '已启用' : '已停用'}</span>
             </button>
           ))}
           {books.length === 0 && (
             <div className="w-full rounded-xl border border-dashed border-pink-200 bg-white/70 p-4 text-center text-[10px] text-slate-400">
-              还没有剧情世界书，可新建或导入 SillyTavern JSON。
+              还没有剧情世界书，可新建、导入 SillyTavern JSON，或导入自带世界书的角色卡自动同步。
             </div>
           )}
         </div>
+        {unsyncedCards.length > 0 && (
+          <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-indigo-100 bg-indigo-50/70 px-3 py-2">
+            <span className="text-[9.5px] font-bold text-indigo-800">
+              检测到 {unsyncedCards.length} 张旧角色卡带有内置世界书尚未同步到此页
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleSyncEmbeddedCardBooks()}
+              className="flex shrink-0 items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[9px] font-black text-white hover:bg-indigo-700 active:scale-95"
+            >
+              <RefreshCw className="h-3 w-3" />一键同步
+            </button>
+          </div>
+        )}
         {notice && (
           <div className="mt-2 flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50/90 px-3 py-2 text-[9px] font-bold text-emerald-700 backdrop-blur-xs">
             <Check className="h-3 w-3" />{notice}
@@ -273,6 +657,52 @@ export const TavernWorldbookManager: React.FC = () => {
                 />
               </label>
             </div>
+            <label className="flex items-center gap-1.5 text-[10px] font-bold text-slate-600">
+              <input
+                type="checkbox"
+                checked={selected.recursiveScan === true}
+                onChange={(event) => updateSelected({ recursiveScan: event.target.checked })}
+                className="accent-pink-500 rounded"
+              />
+              启用递归扫描（A 条目命中后，其正文继续触发 B 条目，最多 3 层）
+            </label>
+            <div className="space-y-1.5 rounded-xl border border-pink-100/80 bg-pink-50/25 p-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[9.5px] font-bold text-slate-600">生效范围（{selected.boundCardIds?.length ? `仅绑定 ${selected.boundCardIds.length} 张卡` : '全局生效'}）</span>
+                {selected.boundCardIds && selected.boundCardIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => updateSelected({ boundCardIds: undefined }, '已恢复全局生效')}
+                    className="text-[9px] font-bold text-pink-600 hover:underline"
+                  >
+                    改为全局
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
+                {availableCards.map((card) => {
+                  const bound = Boolean(selected.boundCardIds?.includes(card.id));
+                  return (
+                    <button
+                      key={card.id}
+                      type="button"
+                      onClick={() => {
+                        const current = selected.boundCardIds || [];
+                        const next = bound ? current.filter((id) => id !== card.id) : [...current, card.id];
+                        updateSelected({ boundCardIds: next.length > 0 ? next : undefined });
+                      }}
+                      className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
+                        bound
+                          ? 'border-pink-400 bg-pink-500 text-white'
+                          : 'border-pink-100 bg-white text-slate-600 hover:border-pink-200'
+                      }`}
+                    >
+                      {card.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
@@ -283,7 +713,7 @@ export const TavernWorldbookManager: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={removeBook}
+                onClick={() => void removeBook()}
                 className="flex items-center justify-center gap-1 rounded-xl border border-rose-100 bg-rose-50/80 py-2 text-[9px] font-bold text-rose-600 transition hover:bg-rose-100 active:scale-95"
               >
                 <Trash2 className="h-3.5 w-3.5" />删除
@@ -295,7 +725,23 @@ export const TavernWorldbookManager: React.FC = () => {
             <div className="flex items-center gap-1.5 text-xs font-black text-sky-900">
               <FlaskConical className="h-4 w-4 text-sky-500" />命中试运行
             </div>
-            <p className="mt-1 text-[9px] text-sky-600/80">输入一段对话，只预览会注入的剧情设定。</p>
+            <div className="mt-1 flex items-center justify-between gap-2">
+              <p className="text-[9px] text-sky-600/80">输入模拟对话，演练蓝灯/绿灯/递归/预算截断与自动化触发（Dry-Run）。</p>
+              <div className="flex shrink-0 gap-1">
+                {(['current', 'all'] as const).map((sc) => (
+                  <button
+                    key={sc}
+                    type="button"
+                    onClick={() => setPreviewScope(sc)}
+                    className={`rounded-lg px-2 py-0.5 text-[8.5px] font-bold transition ${
+                      previewScope === sc ? 'bg-sky-600 text-white' : 'bg-white text-sky-700 border border-sky-200'
+                    }`}
+                  >
+                    {sc === 'current' ? '仅当前书' : '全部启用书'}
+                  </button>
+                ))}
+              </div>
+            </div>
             <textarea
               value={previewText}
               onChange={(event) => setPreviewText(event.target.value)}
@@ -303,12 +749,41 @@ export const TavernWorldbookManager: React.FC = () => {
               placeholder="例如：我们来到王都的北门……"
               className="mt-2 w-full rounded-xl border border-sky-100 bg-white/90 p-2.5 text-[10px] text-slate-700 outline-none focus:border-sky-300"
             />
-            {previewText.trim() && (
-              <div className="mt-2 rounded-xl border border-sky-100/60 bg-white/90 p-2.5 text-[9px] leading-relaxed text-slate-700 shadow-xs">
+            {previewText.trim() && dryRunResult && (
+              <div className="mt-2 space-y-2 rounded-xl border border-sky-100/60 bg-white/90 p-2.5 text-[9px] leading-relaxed text-slate-700 shadow-xs">
                 {matches.length ? (
                   <>
-                    <div className="font-bold text-sky-800">命中 {matches.length} 条：{matches.map((match) => match.entry.name || match.entry.keywords[0]).join('、')}</div>
-                    <pre className="mt-2 max-h-36 overflow-auto whitespace-pre-wrap border-t border-sky-100 pt-2 font-sans text-[9px] text-slate-600">{previewContext}</pre>
+                    <div className="flex flex-wrap items-center justify-between gap-1 font-bold text-sky-800">
+                      <span>命中 {matches.length} 条（≈ {Math.ceil(previewContext.length / 2.2)} tok）</span>
+                      {dryRunResult.automationIds.length > 0 && (
+                        <span className="rounded bg-violet-100 px-1.5 py-0.5 text-[8.5px] text-violet-700">
+                          ⚡ 触发脚本：{dryRunResult.automationIds.join(', ')}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {matches.map((match) => (
+                        <span
+                          key={`${match.bookId}_${match.entry.id}`}
+                          className={`rounded-full px-2 py-0.5 text-[8.5px] font-bold ${
+                            match.entry.constant
+                              ? 'bg-sky-100 text-sky-800'
+                              : 'bg-emerald-100 text-emerald-800'
+                          }`}
+                        >
+                          {match.entry.constant ? '🔵 ' : '🟢 '}
+                          {match.entry.name || match.entry.keywords[0]}
+                          {match.entry.position === 'in_chat' ? ` (@D${match.entry.depth ?? 0})` : ''}
+                          {match.entry.position === 'outlet' && match.entry.outletName ? ` ({{outlet::${match.entry.outletName}}})` : ''}
+                        </span>
+                      ))}
+                    </div>
+                    {dryRunResult.droppedMatches.length > 0 && (
+                      <div className="rounded-lg bg-amber-50 px-2 py-1 text-[8.5px] font-bold text-amber-800">
+                        ⚠️ 预算裁掉 {dryRunResult.droppedMatches.length} 条：{dryRunResult.droppedMatches.map((d) => d.entryName).join('、')}
+                      </div>
+                    )}
+                    <pre className="mt-1 max-h-36 overflow-auto whitespace-pre-wrap border-t border-sky-100 pt-2 font-sans text-[9px] text-slate-600">{previewContext}</pre>
                   </>
                 ) : (
                   '没有命中条目。'
@@ -319,7 +794,9 @@ export const TavernWorldbookManager: React.FC = () => {
 
           <section className="space-y-2.5">
             <div className="flex items-center justify-between px-1">
-              <h4 className="text-xs font-black text-slate-800">剧情条目 ({selected.entries.length})</h4>
+              <h4 className="text-xs font-black text-slate-800">
+                剧情条目 ({filteredSelectedEntries.length}{entryQuery.trim() ? `/${selected.entries.length}` : ''})
+              </h4>
               <button
                 type="button"
                 onClick={() => openEntry()}
@@ -328,6 +805,27 @@ export const TavernWorldbookManager: React.FC = () => {
                 <Plus className="h-3.5 w-3.5" />新增条目
               </button>
             </div>
+            {selected.entries.length > 6 && (
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={entryQuery}
+                  onChange={(event) => setEntryQuery(event.target.value)}
+                  placeholder={`在 ${selected.entries.length} 条设定中搜索名称、关键词或正文…`}
+                  className="w-full rounded-xl border border-pink-100 bg-white/95 py-2 pl-8 pr-8 text-[10.5px] text-slate-700 outline-none focus:border-pink-300"
+                />
+                {entryQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setEntryQuery('')}
+                    aria-label="清空搜索"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
             {entryDraft && (
               <div ref={entryEditorRef} className="scroll-mt-3 space-y-2.5 rounded-2xl border-2 border-pink-200 bg-white/98 p-4 shadow-xl backdrop-blur-xl">
                 <div className="flex items-center justify-between">
@@ -359,40 +857,159 @@ export const TavernWorldbookManager: React.FC = () => {
                   value={entryDraft.content}
                   onChange={(event) => setEntryDraft({ ...entryDraft, content: event.target.value })}
                   rows={6}
-                  maxLength={8000}
+                  maxLength={12000}
                   placeholder="命中后注入给 AI 的背景、人物关系或世界规则"
                   className="w-full resize-y rounded-xl border border-pink-100 bg-slate-50/50 p-2.5 text-xs leading-relaxed text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
                 />
                 <div className="grid grid-cols-2 gap-2">
                   <label className="text-[9px] font-bold text-slate-500">
+                    注入位置
+                    <select
+                      value={entryDraft.position || 'after_char'}
+                      onChange={(event) => setEntryDraft({ ...entryDraft, position: event.target.value as TavernWorldbookPosition })}
+                      className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/50 p-2 text-[10.5px] text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
+                    >
+                      <option value="before_char">角色卡前 (Before Char)</option>
+                      <option value="after_char">角色卡后 (After Char · 默认)</option>
+                      <option value="before_an">作者注释前 (Before AN)</option>
+                      <option value="after_an">作者注释后 (After AN)</option>
+                      <option value="before_em">对话范例前 (Before EM)</option>
+                      <option value="after_em">对话范例后 (After EM)</option>
+                      <option value="in_chat">聊天深度注入 (@D)</option>
+                      <option value="outlet">宏插槽输出 (Outlet)</option>
+                    </select>
+                  </label>
+                  <label className="text-[9px] font-bold text-slate-500">
+                    次关键词逻辑
+                    <select
+                      value={entryDraft.selectiveLogic || 'and_any'}
+                      onChange={(event) => setEntryDraft({ ...entryDraft, selectiveLogic: event.target.value as TavernWorldbookSelectiveLogic })}
+                      className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/50 p-2 text-[10.5px] text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
+                    >
+                      <option value="and_any">包含任一 (AND ANY)</option>
+                      <option value="and_all">包含全部 (AND ALL)</option>
+                      <option value="not_any">排除任一 (NOT ANY)</option>
+                      <option value="not_all">排除全部 (NOT ALL)</option>
+                    </select>
+                  </label>
+                </div>
+                {entryDraft.position === 'outlet' && (
+                  <label className="block text-[9px] font-bold text-slate-500">
+                    Outlet 插槽名（在预设/卡片中通过 {'{{outlet::名称}}'} 引用）
+                    <input
+                      type="text"
+                      maxLength={80}
+                      value={entryDraft.outletName || ''}
+                      onChange={(event) => setEntryDraft({ ...entryDraft, outletName: event.target.value })}
+                      placeholder="例如：StatusRules 或 WorldLore"
+                      className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/50 p-2 text-xs text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
+                    />
+                  </label>
+                )}
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="text-[9px] font-bold text-slate-500">
+                    互斥分组 (Inclusion Group，可选)
+                    <input
+                      type="text"
+                      maxLength={120}
+                      value={entryDraft.group || ''}
+                      onChange={(event) => setEntryDraft({ ...entryDraft, group: event.target.value })}
+                      placeholder="同组每轮仅触发 1 条，如 weather"
+                      className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/50 p-2 text-[10.5px] text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
+                    />
+                  </label>
+                  <div className="flex flex-col justify-end gap-1 pb-1 text-[9px] font-bold text-slate-500">
+                    <label className="flex items-center gap-1.5">
+                      <input type="checkbox" checked={Boolean(entryDraft.ignoreBudget)} onChange={(event) => setEntryDraft({ ...entryDraft, ignoreBudget: event.target.checked })} className="accent-emerald-500 rounded" />
+                      忽略单书预算 (Ignore Budget)
+                    </label>
+                    <label className="flex items-center gap-1.5">
+                      <input type="checkbox" checked={Boolean(entryDraft.groupOverride)} onChange={(event) => setEntryDraft({ ...entryDraft, groupOverride: event.target.checked })} className="accent-violet-500 rounded" />
+                      同组优先覆盖 (Group Override)
+                    </label>
+                  </div>
+                </div>
+                {entryDraft.position === 'in_chat' && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="text-[9px] font-bold text-slate-500">
+                      深度 @D (0=最新)
+                      <input
+                        type="number"
+                        min="0"
+                        max="20"
+                        value={entryDraft.depth ?? 0}
+                        onChange={(event) => setEntryDraft({ ...entryDraft, depth: Number(event.target.value) })}
+                        className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/50 p-2 text-xs text-slate-800 outline-none"
+                      />
+                    </label>
+                    <label className="text-[9px] font-bold text-slate-500">
+                      注入角色
+                      <select
+                        value={entryDraft.role || 'system'}
+                        onChange={(event) => setEntryDraft({ ...entryDraft, role: event.target.value as TavernWorldbookRole })}
+                        className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/50 p-2 text-[10.5px] text-slate-800 outline-none"
+                      >
+                        <option value="system">System</option>
+                        <option value="user">User</option>
+                        <option value="assistant">Assistant</option>
+                      </select>
+                    </label>
+                  </div>
+                )}
+                <div className="grid grid-cols-4 gap-1.5">
+                  <label className="text-[8.5px] font-bold text-slate-500">
+                    概率 %
+                    <input type="number" min="0" max="100" value={entryDraft.probability ?? 100} onChange={(event) => setEntryDraft({ ...entryDraft, probability: Number(event.target.value) })} className="mt-0.5 w-full rounded-lg border border-pink-100 bg-slate-50/50 p-1.5 text-[10px] text-slate-800" />
+                  </label>
+                  <label className="text-[8.5px] font-bold text-slate-500">
+                    粘性(轮)
+                    <input type="number" min="0" max="50" value={entryDraft.sticky ?? 0} onChange={(event) => setEntryDraft({ ...entryDraft, sticky: Number(event.target.value) })} className="mt-0.5 w-full rounded-lg border border-pink-100 bg-slate-50/50 p-1.5 text-[10px] text-slate-800" />
+                  </label>
+                  <label className="text-[8.5px] font-bold text-slate-500">
+                    冷却(轮)
+                    <input type="number" min="0" max="50" value={entryDraft.cooldown ?? 0} onChange={(event) => setEntryDraft({ ...entryDraft, cooldown: Number(event.target.value) })} className="mt-0.5 w-full rounded-lg border border-pink-100 bg-slate-50/50 p-1.5 text-[10px] text-slate-800" />
+                  </label>
+                  <label className="text-[8.5px] font-bold text-slate-500">
+                    延迟(条)
+                    <input type="number" min="0" max="200" value={entryDraft.delay ?? 0} onChange={(event) => setEntryDraft({ ...entryDraft, delay: Number(event.target.value) })} className="mt-0.5 w-full rounded-lg border border-pink-100 bg-slate-50/50 p-1.5 text-[10px] text-slate-800" />
+                  </label>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="text-[9px] font-bold text-slate-500">
                     优先级
                     <input
                       type="number"
-                      min="1"
-                      max="100"
+                      min="0"
+                      max="9999"
                       value={entryDraft.priority}
                       onChange={(event) => setEntryDraft({ ...entryDraft, priority: Number(event.target.value) })}
                       className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/50 p-2 text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
                     />
                   </label>
-                  <div className="space-y-2 pt-1 text-[9px] font-bold text-slate-500">
+                  <div className="space-y-1.5 pt-1 text-[9px] font-bold text-slate-500">
                     <label className="flex items-center gap-1.5">
-                      <input
-                        type="checkbox"
-                        checked={entryDraft.enabled}
-                        onChange={(event) => setEntryDraft({ ...entryDraft, enabled: event.target.checked })}
-                        className="accent-pink-500 rounded"
-                      />
+                      <input type="checkbox" checked={entryDraft.enabled} onChange={(event) => setEntryDraft({ ...entryDraft, enabled: event.target.checked })} className="accent-pink-500 rounded" />
                       启用条目
                     </label>
                     <label className="flex items-center gap-1.5">
-                      <input
-                        type="checkbox"
-                        checked={entryDraft.caseSensitive}
-                        onChange={(event) => setEntryDraft({ ...entryDraft, caseSensitive: event.target.checked })}
-                        className="accent-pink-500 rounded"
-                      />
+                      <input type="checkbox" checked={Boolean(entryDraft.constant)} onChange={(event) => setEntryDraft({ ...entryDraft, constant: event.target.checked })} className="accent-sky-500 rounded" />
+                      常驻蓝灯（无需关键词）
+                    </label>
+                    <label className="flex items-center gap-1.5">
+                      <input type="checkbox" checked={Boolean(entryDraft.vectorized)} onChange={(event) => setEntryDraft({ ...entryDraft, vectorized: event.target.checked })} className="accent-violet-500 rounded" />
+                      向量语义激活（无需字面词）
+                    </label>
+                    <label className="flex items-center gap-1.5">
+                      <input type="checkbox" checked={entryDraft.caseSensitive} onChange={(event) => setEntryDraft({ ...entryDraft, caseSensitive: event.target.checked })} className="accent-pink-500 rounded" />
                       区分大小写
+                    </label>
+                    <label className="flex items-center gap-1.5">
+                      <input type="checkbox" checked={Boolean(entryDraft.matchWholeWords)} onChange={(event) => setEntryDraft({ ...entryDraft, matchWholeWords: event.target.checked })} className="accent-pink-500 rounded" />
+                      整词匹配
+                    </label>
+                    <label className="flex items-center gap-1.5">
+                      <input type="checkbox" checked={Boolean(entryDraft.useRegex)} onChange={(event) => setEntryDraft({ ...entryDraft, useRegex: event.target.checked })} className="accent-pink-500 rounded" />
+                      正则关键词
                     </label>
                   </div>
                 </div>
@@ -405,7 +1022,7 @@ export const TavernWorldbookManager: React.FC = () => {
                 </button>
               </div>
             )}
-            {selected.entries.map((entry) => (
+            {filteredSelectedEntries.map((entry) => (
               <article
                 key={entry.id}
                 className={`rounded-2xl border p-3.5 transition-all ${
@@ -416,8 +1033,41 @@ export const TavernWorldbookManager: React.FC = () => {
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <h5 className="truncate text-[11px] font-black text-slate-800">{entry.name || entry.keywords[0]}</h5>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <h5 className="truncate text-[11px] font-black text-slate-800">{entry.name || entry.keywords[0] || '常驻设定'}</h5>
+                      {entry.constant && (
+                        <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[8px] font-bold text-sky-700 border border-sky-200">蓝灯常驻</span>
+                      )}
+                      {entry.position === 'in_chat' && (
+                        <span className="rounded bg-violet-50 px-1.5 py-0.5 text-[8px] font-bold text-violet-700 border border-violet-200">@D{entry.depth ?? 0}</span>
+                      )}
+                      {entry.position === 'before_an' && (
+                        <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[8px] font-bold text-indigo-700 border border-indigo-200">AN前</span>
+                      )}
+                      {entry.position === 'after_an' && (
+                        <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[8px] font-bold text-indigo-700 border border-indigo-200">AN后</span>
+                      )}
+                      {entry.position === 'before_em' && (
+                        <span className="rounded bg-teal-50 px-1.5 py-0.5 text-[8px] font-bold text-teal-700 border border-teal-200">范例前</span>
+                      )}
+                      {entry.position === 'after_em' && (
+                        <span className="rounded bg-teal-50 px-1.5 py-0.5 text-[8px] font-bold text-teal-700 border border-teal-200">范例后</span>
+                      )}
+                      {entry.position === 'outlet' && (
+                        <span className="rounded bg-fuchsia-50 px-1.5 py-0.5 text-[8px] font-bold text-fuchsia-700 border border-fuchsia-200">Outlet:{entry.outletName || '未命名'}</span>
+                      )}
+                      {entry.group && (
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[8px] font-bold text-slate-600 border border-slate-200">组:{entry.group}</span>
+                      )}
+                      {entry.ignoreBudget && (
+                        <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[8px] font-bold text-emerald-700 border border-emerald-200">免预算</span>
+                      )}
+                      {entry.vectorized && (
+                        <span className="rounded bg-purple-50 px-1.5 py-0.5 text-[8px] font-bold text-purple-700 border border-purple-200">向量语义</span>
+                      )}
+                      {entry.probability !== undefined && entry.probability < 100 && (
+                        <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[8px] font-bold text-amber-700 border border-amber-200">{entry.probability}%</span>
+                      )}
                       <span className="rounded bg-pink-50 px-1.5 py-0.5 text-[8px] font-bold text-pink-600">优先级 {entry.priority}</span>
                     </div>
                     <div className="mt-1.5 flex flex-wrap gap-1">
@@ -436,7 +1086,7 @@ export const TavernWorldbookManager: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => updateSelected({ entries: selected.entries.map((item) => item.id === entry.id ? { ...item, enabled: !item.enabled } : item) })}
-                      aria-label={`${entry.enabled ? '停用' : '启用'} ${entry.name || entry.keywords[0]}`}
+                      aria-label={`${entry.enabled ? '停用' : '启用'} ${entry.name || entry.keywords[0] || '常驻设定'}`}
                       className="rounded-lg border border-pink-100 bg-white p-1.5 text-emerald-600 hover:bg-emerald-50"
                     >
                       <Check className="h-3.5 w-3.5" />
@@ -444,7 +1094,7 @@ export const TavernWorldbookManager: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => openEntry(entry)}
-                      aria-label={`编辑 ${entry.name || entry.keywords[0]}`}
+                      aria-label={`编辑 ${entry.name || entry.keywords[0] || '常驻设定'}`}
                       className="rounded-lg border border-pink-100 bg-white p-1.5 text-slate-600 hover:text-pink-600 hover:bg-pink-50"
                     >
                       <Pencil className="h-3.5 w-3.5" />
@@ -452,7 +1102,7 @@ export const TavernWorldbookManager: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => deleteEntry(entry)}
-                      aria-label={`删除 ${entry.name || entry.keywords[0]}`}
+                      aria-label={`删除 ${entry.name || entry.keywords[0] || '常驻设定'}`}
                       className="rounded-lg border border-pink-100 bg-white p-1.5 text-rose-500 hover:bg-rose-50"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -466,7 +1116,14 @@ export const TavernWorldbookManager: React.FC = () => {
                 这本世界书还没有条目。
               </div>
             )}
+            {selected.entries.length > 0 && filteredSelectedEntries.length === 0 && !entryDraft && (
+              <div className="rounded-2xl border border-dashed border-pink-200 bg-white/70 p-5 text-center text-[10px] text-slate-400">
+                未找到包含「{entryQuery}」的条目。
+              </div>
+            )}
           </section>
+        </>
+      )}
         </>
       )}
     </div>

@@ -196,7 +196,7 @@ export const buildTavernDiagnosticReport = (input: TavernDiagnosticInput): Taver
       authorNoteEnabled: input.authorNoteEnabled === true,
       activePlayerPresets: cleanCount(input.activePlayerPresets, 0, 20, 0),
       enabledWorldbooks: worldbooks.filter((book) => book.enabled).length,
-      matchedWorldbookEntries: worldbookMatches.slice(0, 50).map((match) => `${match.bookName} / ${match.entry.name || match.entry.keywords[0]}`),
+      matchedWorldbookEntries: worldbookMatches.slice(0, 50).map((match) => `${match.bookName} / ${match.entry.name || match.entry.keywords[0] || '常驻设定'}`),
       enabledTextRules: {
         user_prompt: textRules.filter((rule) => rule.enabled && rule.targets.includes('user_prompt')).length,
         assistant_output: textRules.filter((rule) => rule.enabled && rule.targets.includes('assistant_output')).length,

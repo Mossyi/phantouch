@@ -15,15 +15,31 @@ import {
   ImageIcon,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  Brain,
+  Languages,
   Trash2,
   Sparkles,
+  Scissors,
+  Pencil,
+  Check,
+  LayoutGrid,
 } from 'lucide-react';
 import { TavernCharacterCard } from '../../core/tavern/tavernTypes';
+import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
 import { resolveActiveCardSprite } from '../../core/tavern/tavernEmotions';
 import { isSentenceTruncated } from '../../core/tavern/tavernTextSanitizer';
-import { TavernMessageContent } from './TavernMessageContent';
+import { TavernMessageContent, cleanTavernDisplayMarkup } from './TavernMessageContent';
 import { ImmersiveStoryCard } from './ImmersiveStoryCard';
+import { TavernSandboxFrame, type TavernSandboxContextSnapshot } from './TavernSandboxFrame';
+import {
+  applyStRegexScripts,
+  detectRichHtmlCardMarkup,
+  splitMixedProseAndHtmlSandboxes,
+  type SillyTavernRegexScript,
+} from '../../core/tavern/tavernRegexScripts';
 import { parseImmersiveStory, type ImmersiveCastContext, type ImmersiveMemoryFacts } from '../../core/tavern/immersiveStory';
+import type { ImmersiveTemplate } from '../../core/tavern/immersiveTemplates';
 import { TavernAvatar } from './TavernAvatar';
 import type { ChatMsg } from './TavernChatTab';
 
@@ -70,10 +86,40 @@ export interface TavernMessageItemProps {
   onDeleteCandidate: (msgId: string) => void;
   immersive?: {
     enabled: boolean;
+    template: ImmersiveTemplate;
     context: ImmersiveCastContext;
     memory: ImmersiveMemoryFacts;
     onPickMove: (text: string) => void;
+    onOpenGroupSettings?: () => void;
   } | null;
+  stRegexScripts?: SillyTavernRegexScript[];
+  sandboxContext?: TavernSandboxContextSnapshot;
+  autoExpandSandbox?: boolean;
+  messageDepth?: number;
+  translationDisplayMode?: 'bilingual' | 'translated_only';
+  translatingMessageId?: string | null;
+  onTranslateMessage?: (msg: ChatMsg) => void;
+  onSandboxTriggerSlash?: (command: string) => void;
+  onSandboxUpdateVariables?: (patch: Record<string, unknown>, replace?: boolean) => void;
+  onSandboxSetInputText?: (text: string) => void;
+  onSandboxSetChatMessages?: (updates: Array<{ message_id?: number; id?: string; message: string }>) => void;
+  onSandboxCreateChatMessages?: (items: Array<{ role?: 'user' | 'assistant' | 'system'; message: string }>) => void;
+  onSandboxDeleteChatMessages?: (targets: Array<number | string>) => void;
+  onSandboxInjectPrompt?: (payload: {
+    id: string;
+    text: string;
+    position?: 'before' | 'after' | 'in_chat' | 'none';
+    depth?: number;
+    role?: 'system' | 'user' | 'assistant';
+    ephemeral?: boolean;
+    scan?: boolean;
+  }) => void;
+  onEditThinking?: (msgId: string, nextThinking: string) => void;
+  onCutFromMessage?: (msg: ChatMsg) => void;
+  bulkSelectMode?: boolean;
+  isBulkSelected?: boolean;
+  onToggleBulkSelect?: (msgId: string) => void;
+  onOpenSwipeGrid?: (msg: ChatMsg) => void;
 }
 
 export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
@@ -113,51 +159,219 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   onSwitchCandidate,
   onDeleteCandidate,
   immersive = null,
+  stRegexScripts,
+  sandboxContext,
+  autoExpandSandbox = true,
+  messageDepth,
+  translationDisplayMode = 'bilingual',
+  translatingMessageId = null,
+  onTranslateMessage,
+  onSandboxTriggerSlash,
+  onSandboxUpdateVariables,
+  onSandboxSetInputText,
+  onSandboxSetChatMessages,
+  onSandboxCreateChatMessages,
+  onSandboxDeleteChatMessages,
+  onSandboxInjectPrompt,
+  onEditThinking,
+  onCutFromMessage,
+  bulkSelectMode = false,
+  isBulkSelected = false,
+  onToggleBulkSelect,
+  onOpenSwipeGrid,
 }) => {
+  const [thinkingOpen, setThinkingOpen] = React.useState(false);
+  const [editingThinking, setEditingThinking] = React.useState(false);
+  const [thinkingDraft, setThinkingDraft] = React.useState('');
+  const [manualSandboxOpen, setManualSandboxOpen] = React.useState(false);
+  const [showOriginalToggle, setShowOriginalToggle] = React.useState(false);
+  const estimatedMsgTokens = React.useMemo(
+    () => (msg.usage?.completionTokens ?? estimateTavernTokenCount(msg.content)),
+    [msg.content, msg.usage?.completionTokens],
+  );
+  const sandboxExpanded = autoExpandSandbox || manualSandboxOpen;
   const immersiveView = !isUser
-    ? parseImmersiveStory(msg.content, immersive?.context || { protagonist: messageSpeaker.name, playerName: '', cardText: '' })
+    ? parseImmersiveStory(msg.content, { ...(immersive?.context || { protagonist: messageSpeaker.name, playerName: '', cardText: '' }), stored: true })
     : null;
-  const showImmersive = Boolean(immersive?.enabled && immersiveView?.structured);
-  const visibleText = immersiveView && msg.content.includes('<<<YCY_IMMERSIVE') ? immersiveView.body : msg.content;
+  const baseVisibleText = immersiveView ? immersiveView.body : msg.content;
+  const canRenderImmersiveFallback = Boolean(
+    immersive?.enabled
+    && !isUser
+    && !msg.isOOC
+    && !baseVisibleText.trim().startsWith('【旁白】')
+    && !detectRichHtmlCardMarkup(baseVisibleText),
+  );
+  const showImmersive = Boolean(immersive?.enabled && immersiveView && (immersiveView.structured || canRenderImmersiveFallback));
+  const isImmersiveUserBubble = Boolean(isUser && !msg.isOOC && immersive?.enabled);
+  const visibleText = React.useMemo(() => {
+    if (!stRegexScripts || stRegexScripts.length === 0) return baseVisibleText;
+    return applyStRegexScripts(baseVisibleText, stRegexScripts, {
+      placement: isUser ? 'user_input' : 'ai_output',
+      mode: 'display',
+      depth: messageDepth,
+      macroContext: sandboxContext
+        ? {
+            char: sandboxContext.charName,
+            user: sandboxContext.userName,
+            variables: sandboxContext.variables,
+          }
+        : undefined,
+    });
+  }, [baseVisibleText, stRegexScripts, isUser, messageDepth, sandboxContext]);
+  const showSandboxHtml = !isUser && !showImmersive && Boolean(sandboxContext) && detectRichHtmlCardMarkup(visibleText);
+  const mixedSegments = React.useMemo(
+    () => (showSandboxHtml ? splitMixedProseAndHtmlSandboxes(visibleText) : []),
+    [showSandboxHtml, visibleText],
+  );
+  const sandboxHtmlCount = React.useMemo(
+    () => mixedSegments.filter((seg) => seg.kind === 'sandbox_html').length,
+    [mixedSegments],
+  );
   const isLocalGeneratedImage = msg.flashImage?.kind === 'generated';
   const isAiGeneratedImage = msg.flashImage?.kind === 'ai';
   const isPersistentImage = isLocalGeneratedImage || isAiGeneratedImage;
+  const formatCompactTokens = (n?: number) => (typeof n === 'number' ? (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)) : '');
+  const actionBtnClass = showImmersive
+    ? 'rounded-full p-1.5 text-rose-200/75 hover:bg-white/10 hover:text-amber-200 transition-colors disabled:cursor-wait disabled:opacity-40'
+    : 'rounded-full p-1.5 hover:bg-pink-50 hover:text-pink-600 transition-colors disabled:cursor-wait disabled:opacity-50';
 
   return (
     <div
       ref={(node) => onNodeRef(msg.id, node)}
-      className={`flex ${isUser ? 'justify-end' : 'justify-start'} gap-2 ${isLocated ? 'ring-2 ring-amber-500 rounded-2xl' : ''}`}
+      className={`flex ${isUser ? 'justify-end' : 'justify-start'} ${showImmersive ? 'w-full' : 'gap-2'} ${isLocated ? 'ring-2 ring-amber-500 rounded-2xl' : ''} ${bulkSelectMode && isBulkSelected ? 'rounded-2xl bg-pink-50/70 ring-1 ring-pink-300 p-1' : ''}`}
     >
-      {!isUser && (
+      {bulkSelectMode && onToggleBulkSelect && (
+        <button
+          type="button"
+          onClick={() => onToggleBulkSelect(msg.id)}
+          aria-label={isBulkSelected ? '取消选中消息' : '选中消息'}
+          className={`mt-2 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition ${
+            isBulkSelected ? 'border-pink-500 bg-pink-500 text-white' : 'border-slate-300 bg-white text-transparent hover:border-pink-400'
+          }`}
+        >
+          <Check className="h-3.5 w-3.5" />
+        </button>
+      )}
+      {!isUser && !showImmersive && (
         <div className="w-8 h-8 rounded-xl bg-pink-50 border border-white/90 flex items-center justify-center text-lg shrink-0 overflow-hidden shadow-xs">
           <TavernAvatar avatar={resolveActiveCardSprite(messageSpeaker, msg.emotion)} name={messageSpeaker.name} />
         </div>
       )}
 
       <div
-        onTouchStart={(event) => onTouchStart(event, msg)}
+        onTouchStart={(event) => { if ((event.target as Element).closest('button,input,textarea,select,a')) return; onTouchStart(event, msg); }}
         onTouchMove={onTouchMove}
-        onTouchEnd={(event) => onTouchEnd(event, msg.id, Boolean(msg.candidateReplies && msg.candidateReplies.length > 1))}
+        onTouchEnd={(event) => { if ((event.target as Element).closest('button,input,textarea,select,a')) return; onTouchEnd(event, msg.id, Boolean(msg.candidateReplies && msg.candidateReplies.length > 1)); }}
         onTouchCancel={onTouchCancel}
         onContextMenu={(event) => {
           event.preventDefault();
           onContextMenu(event, msg);
         }}
-        className={`${showImmersive ? 'w-full max-w-[92%] border border-rose-300/40 bg-[#3a1020] text-rose-50' : 'max-w-[85%]'} min-w-0 rounded-2xl p-3 text-xs leading-relaxed space-y-2 relative ${
+        className={`${showImmersive ? 'w-full max-w-full border story-template-message rounded-xl px-3.5 py-3' : 'max-w-[85%] rounded-2xl p-3'} min-w-0 text-xs leading-relaxed space-y-2 relative ${msg.hiddenFromAi ? 'opacity-60 ring-1 ring-dashed ring-slate-400/70' : ''} ${
           showImmersive
-            ? 'shadow-md'
+            ? 'shadow-[0_14px_34px_rgba(18,5,10,.38)]'
             : isUser
             ? msg.isOOC
               ? 'bg-slate-100/95 text-slate-700 border border-slate-300/80 italic shadow-sm'
-              : 'liquid-bubble-user shadow-md'
+              : isImmersiveUserBubble
+                ? 'border story-template-user shadow-[0_8px_20px_rgba(24,6,14,.32)]'
+                : 'liquid-bubble-user shadow-md'
             : msg.isSeseBoosted
             ? 'liquid-bubble-sese text-slate-900 shadow-md'
             : 'liquid-bubble-ai text-slate-800 shadow-md'
         }`}
       >
+        {showImmersive && (
+          <div className="flex items-center justify-between gap-2 border-b border-rose-200/15 pb-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-6 h-6 rounded-lg bg-rose-950/80 border border-amber-200/30 flex items-center justify-center text-sm shrink-0 overflow-hidden shadow-xs">
+                <TavernAvatar avatar={resolveActiveCardSprite(messageSpeaker, msg.emotion)} name={messageSpeaker.name} />
+              </div>
+              <span className="truncate text-[11px] font-bold tracking-wide text-amber-200/95">
+                {messageSpeaker.name}
+              </span>
+            </div>
+            <span className="shrink-0 text-[9px] font-mono tracking-widest text-rose-200/55 uppercase">
+              IMMERSIVE
+            </span>
+          </div>
+        )}
+        {msg.hiddenFromAi && (
+          <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[8.5px] font-bold ${showImmersive ? 'bg-white/10 text-rose-200 border border-white/15' : 'bg-slate-200/80 text-slate-600 border border-slate-300/70'}`}>
+            <EyeOff className="h-2.5 w-2.5" />已对 AI 隐藏（不计入上下文）
+          </span>
+        )}
         {msg.isOOC && <span className="text-[9px] font-mono text-cyan-700 block mb-0.5">[OOC 戏外发言]</span>}
         {msg.isSeseBoosted && <span className="text-[9px] font-mono text-pink-600 font-bold block mb-0.5">🔥 [狂暴瑟瑟增强回复]</span>}
         {!isUser && isGroupScene && <span className="text-[9px] font-mono text-violet-700 block mb-0.5">{messageSpeaker.name} 发言</span>}
+
+        {!isUser && msg.thinking && (
+          <div className={`rounded-xl border text-[10px] overflow-hidden ${showImmersive ? 'border-rose-300/25 bg-black/25 text-rose-100/90' : 'border-purple-200/80 bg-purple-50/50 text-slate-600'}`}>
+            <div className="flex items-center justify-between gap-1 px-2.5 py-1.5">
+              <button
+                type="button"
+                aria-expanded={thinkingOpen}
+                onClick={() => setThinkingOpen((open) => !open)}
+                className="flex flex-1 items-center justify-between gap-2 text-left font-bold hover:opacity-80 transition-opacity"
+              >
+                <span className="flex items-center gap-1.5">
+                  <Brain className={`h-3 w-3 ${showImmersive ? 'text-amber-300' : 'text-purple-500'}`} />
+                  <span>思考过程（{msg.thinking.length} 字）</span>
+                </span>
+                <ChevronDown className={`h-3 w-3 transition-transform ${thinkingOpen ? 'rotate-180' : ''}`} />
+              </button>
+              {onEditThinking && thinkingOpen && !editingThinking && (
+                <button
+                  type="button"
+                  title="编辑或清空思维链"
+                  onClick={() => {
+                    setThinkingDraft(msg.thinking || '');
+                    setEditingThinking(true);
+                  }}
+                  className="rounded-md p-1 opacity-70 hover:opacity-100 hover:bg-black/5"
+                >
+                  <Pencil className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+            {thinkingOpen && (
+              editingThinking && onEditThinking ? (
+                <div className={`border-t p-2 space-y-1.5 ${showImmersive ? 'border-rose-300/20 bg-black/30' : 'border-purple-200/60 bg-white/90'}`}>
+                  <textarea
+                    value={thinkingDraft}
+                    onChange={(e) => setThinkingDraft(e.target.value)}
+                    rows={5}
+                    className={`w-full rounded-lg border p-1.5 font-mono text-[9.5px] leading-relaxed focus:outline-none ${showImmersive ? 'border-rose-300/30 bg-black/40 text-rose-100' : 'border-purple-200 bg-white text-slate-700'}`}
+                    placeholder="编辑思维链内容（留空保存即移除）"
+                  />
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setEditingThinking(false)}
+                      className="rounded-lg px-2 py-0.5 text-[9px] font-bold opacity-75 hover:opacity-100"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onEditThinking(msg.id, thinkingDraft.trim());
+                        setEditingThinking(false);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-purple-600 px-2 py-0.5 text-[9px] font-bold text-white hover:bg-purple-700"
+                    >
+                      <Check className="h-2.5 w-2.5" />保存
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className={`border-t px-2.5 py-2 whitespace-pre-wrap font-mono text-[9.5px] leading-relaxed max-h-60 overflow-y-auto ${showImmersive ? 'border-rose-300/20 text-rose-100/80' : 'border-purple-200/60 text-slate-600 bg-white/70'}`}>
+                  {msg.thinking}
+                </div>
+              )
+            )}
+          </div>
+        )}
 
         {isUser && msg.images && msg.images.length > 0 && (
           <div className="flex flex-wrap gap-2 my-1.5">
@@ -187,31 +401,197 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
         )}
 
         {showImmersive && immersiveView && immersive ? (
-          <ImmersiveStoryCard view={immersiveView} memory={immersive.memory} onPickMove={immersive.onPickMove} />
-        ) : msg.content ? (
-          <p
-            className="whitespace-pre-wrap font-sans"
-            style={{ fontSize, lineHeight: 1.6 }}
-          >
-            <TavernMessageContent
-              content={visibleText}
-              searchQuery={searchQuery}
-              enabled={narrativeHighlight}
-              isUser={isUser && !msg.isOOC}
-              isDark={false}
-            />
+          <div className="space-y-2">
+            <ImmersiveStoryCard view={immersiveView} memory={immersive.memory} template={immersive.template} onPickMove={immersive.onPickMove} onOpenGroupSettings={immersive.onOpenGroupSettings} fontSize={fontSize} searchQuery={searchQuery} />
+            {msg.translatedContent && (
+              <div className="rounded-xl border border-amber-300/25 bg-black/30 px-3 py-2 text-rose-100">
+                <div className="mb-1 flex items-center gap-1 text-[9px] font-bold text-amber-200/90">
+                  <Languages className="h-3 w-3" />译文
+                </div>
+                <p className="whitespace-pre-wrap font-sans leading-relaxed" style={{ fontSize, lineHeight: 1.7 }}>
+                  <TavernMessageContent
+                    content={msg.translatedContent}
+                    searchQuery={searchQuery}
+                    enabled={narrativeHighlight}
+                    isUser={false}
+                    isDark={true}
+                  />
+                </p>
+              </div>
+            )}
+          </div>
+        ) : showSandboxHtml && sandboxContext ? (
+          <div className="space-y-2">
+            {mixedSegments.map((seg, segIdx) => {
+              if (seg.kind === 'prose') {
+                if (!cleanTavernDisplayMarkup(seg.content)) return null;
+                return (
+                  <div
+                    key={`prose_${segIdx}`}
+                    className="whitespace-pre-wrap font-sans"
+                    style={{ fontSize, lineHeight: 1.6 }}
+                  >
+                    <TavernMessageContent
+                      content={seg.content}
+                      searchQuery={searchQuery}
+                      enabled={narrativeHighlight}
+                      isUser={false}
+                      isDark={false}
+                      onSelectOption={onSandboxSetInputText}
+                    />
+                  </div>
+                );
+              }
+              if (seg.kind === 'inline_image') {
+                return (
+                  <div key={`img_${segIdx}`} className="flex justify-center my-1">
+                    <img
+                      src={seg.src}
+                      alt={seg.alt}
+                      loading="lazy"
+                      onClick={() => onPreviewImage(seg.src)}
+                      className="max-h-80 w-auto max-w-full rounded-xl border border-pink-200/60 object-contain shadow-sm cursor-pointer hover:opacity-95 transition-opacity"
+                    />
+                  </div>
+                );
+              }
+              if (!sandboxExpanded) return null;
+              return (
+                <TavernSandboxFrame
+                  key={`sb_${segIdx}`}
+                  html={seg.html}
+                  context={sandboxContext}
+                  onTriggerSlash={onSandboxTriggerSlash}
+                  onUpdateVariables={onSandboxUpdateVariables}
+                  onSetInputText={onSandboxSetInputText}
+                  onSetChatMessages={onSandboxSetChatMessages}
+                  onCreateChatMessages={onSandboxCreateChatMessages}
+                  onDeleteChatMessages={onSandboxDeleteChatMessages}
+                  onInjectPrompt={onSandboxInjectPrompt}
+                />
+              );
+            })}
+            {sandboxHtmlCount > 0 && !sandboxExpanded && (
+              <button
+                type="button"
+                onClick={() => setManualSandboxOpen(true)}
+                className="flex w-full items-center justify-between gap-2 rounded-xl border border-pink-200/80 bg-pink-50/60 px-3 py-2 text-left text-[10.5px] font-bold text-pink-800 hover:bg-pink-100/70 transition"
+              >
+                <span>🧩 历史前端交互组件（共 {sandboxHtmlCount} 块，已折叠省内存）</span>
+                <span className="shrink-0 rounded-lg bg-white px-2 py-0.5 text-[9.5px] text-pink-600 shadow-xs">点击展开</span>
+              </button>
+            )}
+            {sandboxHtmlCount > 0 && sandboxExpanded && !autoExpandSandbox && (
+              <button
+                type="button"
+                onClick={() => setManualSandboxOpen(false)}
+                className="rounded-lg border border-slate-200 bg-white/80 px-2 py-0.5 text-[9px] font-bold text-slate-500 hover:text-slate-700"
+              >
+                收起历史交互组件（释放内存）
+              </button>
+            )}
             {isBookmarked && (
-              <span className="ml-1.5 inline-flex items-center text-amber-400 align-middle" title="已收藏">
+              <span className="inline-flex items-center text-amber-400 align-middle" title="已收藏">
                 <Bookmark className="h-3 w-3 fill-amber-400/80" />
               </span>
             )}
-          </p>
+            {msg.translatedContent && (
+              <div className="rounded-xl border border-sky-200/80 bg-sky-50/55 px-2.5 py-2 text-slate-700">
+                <div className="mb-1 flex items-center gap-1 text-[9px] font-bold text-sky-700">
+                  <Languages className="h-3 w-3" />译文
+                </div>
+                <div className="whitespace-pre-wrap font-sans leading-relaxed" style={{ fontSize, lineHeight: 1.6 }}>
+                  <TavernMessageContent
+                    content={msg.translatedContent}
+                    searchQuery={searchQuery}
+                    enabled={narrativeHighlight}
+                    isUser={false}
+                    isDark={false}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        ) : msg.content ? (
+          <div className="space-y-1.5">
+            {(!msg.translatedContent || translationDisplayMode === 'bilingual' || showOriginalToggle) && (
+              <div
+                className="whitespace-pre-wrap font-sans"
+                style={{ fontSize, lineHeight: 1.6 }}
+              >
+                <TavernMessageContent
+                  content={visibleText}
+                  searchQuery={searchQuery}
+                  enabled={narrativeHighlight}
+                  isUser={isUser && !msg.isOOC}
+                  isDark={isImmersiveUserBubble}
+                  onSelectOption={!isUser ? onSandboxSetInputText : undefined}
+                />
+                {isBookmarked && (
+                  <span className="ml-1.5 inline-flex items-center text-amber-400 align-middle" title="已收藏">
+                    <Bookmark className="h-3 w-3 fill-amber-400/80" />
+                  </span>
+                )}
+              </div>
+            )}
+            {msg.translatedContent && (
+              <div className={`rounded-xl border px-2.5 py-2 ${translationDisplayMode === 'bilingual' ? 'border-sky-200/80 bg-sky-50/55 text-slate-700' : 'border-transparent bg-transparent px-0 py-0'}`}>
+                <div className="mb-1 flex items-center justify-between gap-2 text-[9px] font-bold text-sky-700">
+                  <span className="flex items-center gap-1"><Languages className="h-3 w-3" />译文</span>
+                  {translationDisplayMode === 'translated_only' && (
+                    <button
+                      type="button"
+                      onClick={() => setShowOriginalToggle((v) => !v)}
+                      className="rounded-md bg-sky-100/80 px-1.5 py-0.5 text-[8.5px] font-bold text-sky-700 hover:bg-sky-200/70"
+                    >
+                      {showOriginalToggle ? '隐藏原文' : '查看原文'}
+                    </button>
+                  )}
+                </div>
+                <div className="whitespace-pre-wrap font-sans leading-relaxed" style={{ fontSize, lineHeight: 1.6 }}>
+                  <TavernMessageContent
+                    content={msg.translatedContent}
+                    searchQuery={searchQuery}
+                    enabled={narrativeHighlight}
+                    isUser={false}
+                    isDark={false}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
         ) : (
           isBookmarked && (
             <div className="mt-1 flex items-center text-amber-400" title="已收藏">
               <Bookmark className="h-3 w-3 fill-amber-400/80" />
             </div>
           )
+        )}
+
+        {/* ST 1.19 联网搜索引用来源 */}
+        {!isUser && msg.citations && msg.citations.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-1 border-t border-slate-100 pt-1.5">
+            {msg.citations.slice(0, 6).map((c, idx) => (
+              <a
+                key={`${c.url}_${idx}`}
+                href={c.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex max-w-[200px] items-center gap-1 truncate rounded-full border border-sky-200 bg-sky-50/80 px-2 py-0.5 text-[9.5px] font-bold text-sky-700 hover:bg-sky-100"
+                title={c.url}
+              >
+                <span>🔗</span>
+                <span className="truncate">{c.title}</span>
+              </a>
+            ))}
+          </div>
+        )}
+
+        {/* ST 1.19 自动识图描述标签 */}
+        {msg.imageCaptions && msg.imageCaptions.length > 0 && (
+          <div className="mt-1.5 rounded-lg bg-slate-100/80 px-2 py-1 text-[9.5px] text-slate-600">
+            🖼️ 识图记忆：{msg.imageCaptions.join('；')}
+          </div>
         )}
 
         {/* 限时氛围图卡片 */}
@@ -260,8 +640,28 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
         )}
 
         {!isUser && !isPersistentImage && (
-          <div className="mt-1.5 border-t border-pink-100/90 pt-1.5">
-            <div className="flex items-center gap-1 text-slate-400">
+          <div className={`mt-1.5 border-t pt-1.5 ${showImmersive ? 'border-rose-300/20' : 'border-pink-100/90'}`}>
+            <div className={`mb-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[8.5px] ${showImmersive ? 'text-rose-200/70' : 'text-slate-400'}`}>
+              {typeof msg.usage?.latencyMs === 'number' && <span>⏱ {(msg.usage.latencyMs / 1000).toFixed(1)}s</span>}
+              {(msg.usage?.promptTokens !== undefined || msg.usage?.completionTokens !== undefined) ? (
+                <span>
+                  {msg.usage.promptTokens !== undefined ? `↑${formatCompactTokens(msg.usage.promptTokens)}` : ''}
+                  {msg.usage.promptTokens !== undefined && msg.usage.completionTokens !== undefined ? ' ' : ''}
+                  {msg.usage.completionTokens !== undefined ? `↓${formatCompactTokens(msg.usage.completionTokens)}` : ''}
+                </span>
+              ) : (
+                <span title="本条消息估算 Token 数">~{formatCompactTokens(estimatedMsgTokens)} tok</span>
+              )}
+              {typeof msg.usage?.cachedTokens === 'number' && msg.usage.cachedTokens > 0 && (
+                <span className={showImmersive ? 'text-emerald-300' : 'text-emerald-600 font-bold'}>
+                  ⚡缓存 {formatCompactTokens(msg.usage.cachedTokens)}
+                </span>
+              )}
+              {typeof msg.usage?.tokensPerSec === 'number' && msg.usage.tokensPerSec > 0 && (
+                <span>{msg.usage.tokensPerSec} t/s</span>
+              )}
+            </div>
+            <div className={`flex flex-wrap items-center gap-1 ${showImmersive ? 'text-rose-200/75' : 'text-slate-400'}`}>
               {isSentenceTruncated(msg.content) && (
                 <button
                   onClick={() => void onContinueMessage(msg)}
@@ -279,7 +679,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                 disabled={Boolean(regeneratingMessageId) || isLoading}
                 aria-label={regeneratingMessageId === msg.id ? '正在重新生成' : '重新生成回复'}
                 title="重新生成回复（仅文本，不重放硬件动作）"
-                className="rounded-full p-1.5 hover:bg-pink-50 hover:text-pink-600 transition-colors disabled:cursor-wait disabled:opacity-50"
+                className={actionBtnClass}
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${regeneratingMessageId === msg.id ? 'animate-spin' : ''}`} />
               </button>
@@ -292,52 +692,97 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                   }
                 }}
                 aria-label="帮我想想"
-                className={`flex items-center gap-1 rounded-full px-2 py-1 text-[9px] font-bold transition-colors ${suggestionPanel && suggestionPanel.messageId === msg.id ? 'bg-pink-100 text-pink-700 border border-pink-200' : 'hover:bg-pink-50 hover:text-pink-600 text-slate-500'}`}
+                className={`flex items-center gap-1 rounded-full px-2 py-1 text-[9px] font-bold transition-colors ${
+                  showImmersive
+                    ? (suggestionPanel && suggestionPanel.messageId === msg.id
+                      ? 'border border-amber-300/45 bg-amber-400/20 text-amber-200'
+                      : 'text-rose-200/80 hover:bg-white/10 hover:text-amber-200')
+                    : (suggestionPanel && suggestionPanel.messageId === msg.id
+                      ? 'bg-pink-100 text-pink-700 border border-pink-200'
+                      : 'hover:bg-pink-50 hover:text-pink-600 text-slate-500')
+                }`}
               >
                 <RotateCcw className="h-3 w-3" />
                 <span>帮我想想</span>
               </button>
-              <button onClick={() => void onCopyMessage(visibleText)} aria-label="复制回复" title="复制回复" className="rounded-full p-1.5 hover:bg-pink-50 hover:text-pink-600 transition-colors"><Copy className="h-3.5 w-3.5" /></button>
-              <button onClick={() => onSpeak(visibleText, msg.speakerCardId)} aria-label="朗读回复" title="朗读回复" className="rounded-full p-1.5 hover:bg-pink-50 hover:text-pink-600 transition-colors"><Volume2 className="h-3.5 w-3.5" /></button>
-              <button onClick={() => onSaveCheckpoint(msg)} aria-label="保存消息检查点" title="保存到这条回复并创建分支检查点" className="rounded-full p-1.5 hover:bg-pink-50 hover:text-pink-600 transition-colors"><GitBranch className="h-3.5 w-3.5" /></button>
+              <button onClick={() => void onCopyMessage(visibleText)} aria-label="复制回复" title="复制回复" className={actionBtnClass}><Copy className="h-3.5 w-3.5" /></button>
+              {onTranslateMessage && (
+                <button
+                  onClick={() => void onTranslateMessage(msg)}
+                  disabled={Boolean(translatingMessageId) || isLoading}
+                  aria-label={translatingMessageId === msg.id ? '正在翻译' : '翻译本条回复'}
+                  title={msg.translatedContent ? '重新翻译本条回复' : '翻译本条回复为中文'}
+                  className={`rounded-full p-1.5 transition-colors disabled:opacity-50 ${
+                    showImmersive
+                      ? (msg.translatedContent ? 'bg-amber-400/20 text-amber-200' : 'text-rose-200/75 hover:bg-white/10 hover:text-amber-200')
+                      : (msg.translatedContent ? 'text-sky-600 bg-sky-50' : 'hover:bg-sky-50 hover:text-sky-600')
+                  }`}
+                >
+                  <Languages className={`h-3.5 w-3.5 ${translatingMessageId === msg.id ? 'animate-pulse' : ''}`} />
+                </button>
+              )}
+              <button onClick={() => onSpeak(visibleText, msg.speakerCardId)} aria-label="朗读回复" title="朗读回复" className={actionBtnClass}><Volume2 className="h-3.5 w-3.5" /></button>
+              <button onClick={() => onSaveCheckpoint(msg)} aria-label="保存消息检查点" title="保存到这条回复并创建分支检查点" className={actionBtnClass}><GitBranch className="h-3.5 w-3.5" /></button>
+              {onCutFromMessage && (
+                <button
+                  onClick={() => onCutFromMessage(msg)}
+                  disabled={isLoading}
+                  aria-label="从此楼向下裁剪"
+                  title="删除本条及之后的全部对话（快速回溯剧情）"
+                  className={actionBtnClass}
+                >
+                  <Scissors className="h-3.5 w-3.5" />
+                </button>
+              )}
               <button
                 onClick={() => void onGenerateAiImage(msg)}
                 disabled={Boolean(aiImageGeneratingId)}
                 aria-label={aiImageGeneratingId === msg.id ? 'AI 正在生成图片' : 'AI 生成本条回复图片'}
                 title="使用 AI 根据本条回复生成图片"
-                className="rounded-full p-1.5 hover:bg-pink-50 hover:text-pink-600 transition-colors disabled:cursor-wait disabled:opacity-50"
+                className={actionBtnClass}
               >
                 {aiImageGeneratingId === msg.id ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <ImageIcon className="h-3.5 w-3.5" />}
               </button>
             </div>
 
             {msg.candidateReplies && msg.candidateReplies.length > 1 && (
-              <div className="liquid-glass-subtle mt-2 flex items-center gap-1 rounded-xl px-2 py-1 text-[9px] text-slate-700">
-                <button onClick={() => onSwitchCandidate(msg.id, -1)} aria-label="上一条回复候选" title="上一条候选 (支持触屏左右滑动)" className="rounded-lg p-1 hover:bg-white/80 hover:text-pink-700 transition-colors"><ChevronLeft className="h-3.5 w-3.5" /></button>
+              <div className={`mt-2 flex items-center gap-1 rounded-xl px-2 py-1 text-[9px] ${showImmersive ? 'border border-rose-300/25 bg-black/35 text-rose-100' : 'liquid-glass-subtle text-slate-700'}`}>
+                <button onClick={() => onSwitchCandidate(msg.id, -1)} aria-label="上一条回复候选" title="上一条候选 (支持触屏左右滑动)" className={`rounded-lg p-1 transition-colors ${showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'hover:bg-white/80 hover:text-pink-700'}`}><ChevronLeft className="h-3.5 w-3.5" /></button>
                 <span className="min-w-0 flex-1 text-center font-bold select-none">候选 {(msg.activeCandidateIndex ?? Math.max(0, msg.candidateReplies.indexOf(msg.content))) + 1}/{msg.candidateReplies.length}</span>
-                <button onClick={() => onSwitchCandidate(msg.id, 1)} aria-label="下一条回复候选" title="下一条候选 (支持触屏左右滑动)" className="rounded-lg p-1 hover:bg-white/80 hover:text-pink-700 transition-colors"><ChevronRight className="h-3.5 w-3.5" /></button>
-                <button onClick={() => onDeleteCandidate(msg.id)} aria-label="删除此候选" title="删除当前候选回复" className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-500 transition-colors"><Trash2 className="h-3 w-3" /></button>
+                <button onClick={() => onSwitchCandidate(msg.id, 1)} aria-label="下一条回复候选" title="下一条候选 (支持触屏左右滑动)" className={`rounded-lg p-1 transition-colors ${showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'hover:bg-white/80 hover:text-pink-700'}`}><ChevronRight className="h-3.5 w-3.5" /></button>
+                {onOpenSwipeGrid && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenSwipeGrid(msg)}
+                    aria-label="网格对比全部候选"
+                    title="打开网格对比全部候选回复"
+                    className={`rounded-lg p-1 transition-colors ${showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'text-slate-500 hover:bg-white/80 hover:text-pink-700'}`}
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                <button onClick={() => onDeleteCandidate(msg.id)} aria-label="删除此候选" title="删除当前候选回复" className={`rounded-lg p-1 transition-colors ${showImmersive ? 'text-rose-300/70 hover:bg-rose-500/20 hover:text-rose-200' : 'text-slate-400 hover:bg-rose-50 hover:text-rose-500'}`}><Trash2 className="h-3 w-3" /></button>
               </div>
             )}
 
             {suggestionPanel && suggestionPanel.messageId === msg.id && (
-              <div className="tavern-floating-panel mt-2 space-y-1.5 rounded-xl border border-pink-200 bg-white/95 p-2 shadow-sm">
+              <div className={`mt-2 space-y-1.5 rounded-xl border p-2 shadow-sm ${showImmersive ? 'border-rose-300/30 bg-[#1a0910]/95 text-rose-100' : 'tavern-floating-panel border-pink-200 bg-white/95'}`}>
                 {suggestionPanel.loading ? (
-                  <div className="flex items-center gap-2 px-1 py-2 text-[9px] text-pink-600">
+                  <div className={`flex items-center gap-2 px-1 py-2 text-[9px] ${showImmersive ? 'text-amber-200' : 'text-pink-600'}`}>
                     <Sparkles className="h-3.5 w-3.5 animate-spin" />
                     <span>正在结合剧情生成回复建议...</span>
                   </div>
                 ) : (
                   <>
                     {suggestionPanel.items.map((suggestion, index) => (
-                      <button key={`${suggestionPanel.batch}_${index}`} onClick={() => onSelectSuggestion(suggestion)} className="flex w-full items-start gap-1.5 rounded-lg px-2 py-1.5 text-left text-[10px] leading-relaxed text-slate-700 hover:bg-pink-50 hover:text-pink-800 transition-colors">
-                        <span className="mt-0.5 shrink-0 text-pink-400">↩</span>
+                      <button key={`${suggestionPanel.batch}_${index}`} onClick={() => onSelectSuggestion(suggestion)} className={`flex w-full items-start gap-1.5 rounded-lg px-2 py-1.5 text-left text-[10px] leading-relaxed transition-colors ${showImmersive ? 'text-rose-100 hover:bg-white/10 hover:text-amber-200' : 'text-slate-700 hover:bg-pink-50 hover:text-pink-800'}`}>
+                        <span className={`mt-0.5 shrink-0 ${showImmersive ? 'text-amber-300' : 'text-pink-400'}`}>↩</span>
                         <span>{suggestion}</span>
                       </button>
                     ))}
-                    <div className="flex items-center gap-1 border-t border-pink-100 pt-1.5">
-                      <button onClick={() => void onRequestSuggestions(msg, suggestionPanel.batch + 1)} className="flex items-center gap-1 rounded-lg px-2 py-1 text-[9px] text-slate-500 hover:bg-pink-50 hover:text-pink-600 transition-colors"><RefreshCw className="h-3 w-3" />换一批</button>
-                      <button onClick={onCloseSuggestions} aria-label="关闭回复建议" className="rounded-lg p-1 text-slate-400 hover:bg-pink-50 hover:text-pink-600 transition-colors"><X className="h-3 w-3" /></button>
+                    <div className={`flex items-center gap-1 border-t pt-1.5 ${showImmersive ? 'border-rose-300/20' : 'border-pink-100'}`}>
+                      <button onClick={() => void onRequestSuggestions(msg, suggestionPanel.batch + 1)} className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[9px] transition-colors ${showImmersive ? 'text-rose-200/80 hover:bg-white/10 hover:text-amber-200' : 'text-slate-500 hover:bg-pink-50 hover:text-pink-600'}`}><RefreshCw className="h-3 w-3" />换一批</button>
+                      <button onClick={onCloseSuggestions} aria-label="关闭回复建议" className={`rounded-lg p-1 transition-colors ${showImmersive ? 'text-rose-200/70 hover:bg-white/10 hover:text-amber-200' : 'text-slate-400 hover:bg-pink-50 hover:text-pink-600'}`}><X className="h-3 w-3" /></button>
                     </div>
                   </>
                 )}

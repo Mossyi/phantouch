@@ -1,0 +1,432 @@
+import { parseCustomModelApiBaseUrl, parseLocalNetworkApiBaseUrl } from '../apiBaseUrl';
+import { stripCustomHiddenTags, stripThinkingArtifacts } from './tavernTextSanitizer';
+
+export const TAVERN_CUSTOM_TTS_STORAGE_KEY = 'ycy_tavern_custom_tts_v1';
+
+export type TavernCustomTtsProvider = 'off' | 'openai' | 'gpt_sovits' | 'fish_audio' | 'elevenlabs';
+
+export interface TavernCustomTtsConfig {
+  provider: TavernCustomTtsProvider;
+  baseUrl: string;
+  apiKey: string;
+  rememberApiKey: boolean;
+  model: string;
+  voiceId: string;
+  speed: number;
+  /** GPT-SoVITS 参考音频路径（服务端路径，如 `ref/char.wav`） */
+  refAudioPath?: string;
+  /** GPT-SoVITS 参考音频对应台词 */
+  promptText?: string;
+  /** GPT-SoVITS 语种（如 `zh`、`ja`、`en`、`auto`） */
+  textLang?: 'zh' | 'ja' | 'en' | 'auto';
+  /** 是否开启流式分句边生成边播（对内置 TTS 与自定义 TTS 均生效） */
+  streamingSpeech: boolean;
+}
+
+export const DEFAULT_TAVERN_CUSTOM_TTS_CONFIG: TavernCustomTtsConfig = {
+  provider: 'off',
+  baseUrl: 'https://api.openai.com/v1',
+  apiKey: '',
+  rememberApiKey: false,
+  model: 'tts-1',
+  voiceId: 'alloy',
+  speed: 1.0,
+  refAudioPath: '',
+  promptText: '',
+  textLang: 'zh',
+  streamingSpeech: false,
+};
+
+export const TAVERN_CUSTOM_TTS_PROVIDER_META: Record<
+  TavernCustomTtsProvider,
+  { label: string; defaultUrl: string; defaultModel: string; defaultVoice: string; hint: string }
+> = {
+  off: {
+    label: '使用 App 默认语音（硅基 / 火山 / 原生）',
+    defaultUrl: 'https://api.openai.com/v1',
+    defaultModel: 'tts-1',
+    defaultVoice: 'alloy',
+    hint: '沿用系统语音设置与角色卡音色配置，也可在下方单独开启「流式分句边生成边播」。',
+  },
+  openai: {
+    label: 'OpenAI 兼容 TTS (/v1/audio/speech)',
+    defaultUrl: 'https://api.openai.com/v1',
+    defaultModel: 'tts-1',
+    defaultVoice: 'alloy',
+    hint: '兼容 OpenAI、OneAPI、Kokoro-FastAPI、Edge-TTS 反代、硅基流动自定义音色等标准 /audio/speech 接口。',
+  },
+  gpt_sovits: {
+    label: 'GPT-SoVITS (本地 / 局域网 / 云端 /tts)',
+    defaultUrl: 'http://127.0.0.1:9880',
+    defaultModel: 'gpt-sovits-v2',
+    defaultVoice: 'default',
+    hint: '直连 GPT-SoVITS api_v2.py (/tts)，支持配置参考音频路径 ref_audio_path 与参考文本 prompt_text。',
+  },
+  fish_audio: {
+    label: 'Fish Audio (/v1/tts)',
+    defaultUrl: 'https://api.fish.audio/v1',
+    defaultModel: 'speech-1.6',
+    defaultVoice: '',
+    hint: '在音色 ID 填写 Fish Audio 的 reference_id（32 位模型 ID），生成高拟真角色语音。',
+  },
+  elevenlabs: {
+    label: 'ElevenLabs (/v1/text-to-speech)',
+    defaultUrl: 'https://api.elevenlabs.io/v1',
+    defaultModel: 'eleven_multilingual_v2',
+    defaultVoice: '21m00Tcm4TlvDq8ikWAM',
+    hint: '使用 xi-api-key 鉴权，在音色 ID 填写 ElevenLabs Voice ID。',
+  },
+};
+
+let transientCustomTtsApiKey = '';
+
+const sanitizeBaseUrl = (rawUrl: unknown, provider: TavernCustomTtsProvider): string => {
+  const fallback = TAVERN_CUSTOM_TTS_PROVIDER_META[provider]?.defaultUrl || DEFAULT_TAVERN_CUSTOM_TTS_CONFIG.baseUrl;
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return fallback;
+  return parseLocalNetworkApiBaseUrl(rawUrl) || parseCustomModelApiBaseUrl(rawUrl) || fallback;
+};
+
+export const getCustomTtsCredentialScope = (
+  config: Pick<TavernCustomTtsConfig, 'provider' | 'baseUrl'>,
+): string | null => {
+  if (config.provider === 'off') return 'off';
+  const url = sanitizeBaseUrl(config.baseUrl, config.provider);
+  try {
+    return `${config.provider}:${new URL(url).origin.toLowerCase()}`;
+  } catch {
+    return null;
+  }
+};
+
+export const normalizeTavernCustomTtsConfig = (value: unknown): TavernCustomTtsConfig => {
+  const raw = value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Partial<TavernCustomTtsConfig>
+    : {};
+  const provider: TavernCustomTtsProvider = ['off', 'openai', 'gpt_sovits', 'fish_audio', 'elevenlabs'].includes(String(raw.provider))
+    ? raw.provider as TavernCustomTtsProvider
+    : 'off';
+  const meta = TAVERN_CUSTOM_TTS_PROVIDER_META[provider];
+  const baseUrl = sanitizeBaseUrl(raw.baseUrl, provider);
+  const rememberApiKey = provider !== 'off' && raw.rememberApiKey === true;
+  const speedNum = Number(raw.speed);
+  const speed = Number.isFinite(speedNum) ? Math.min(2, Math.max(0.5, Math.round(speedNum * 100) / 100)) : 1.0;
+  const textLang: TavernCustomTtsConfig['textLang'] = ['zh', 'ja', 'en', 'auto'].includes(String(raw.textLang))
+    ? raw.textLang as TavernCustomTtsConfig['textLang']
+    : 'zh';
+
+  return {
+    provider,
+    baseUrl,
+    apiKey: rememberApiKey && typeof raw.apiKey === 'string' ? raw.apiKey.trim().slice(0, 1000) : '',
+    rememberApiKey,
+    model: typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim().slice(0, 120) : meta.defaultModel,
+    voiceId: typeof raw.voiceId === 'string' ? raw.voiceId.trim().slice(0, 160) : meta.defaultVoice,
+    speed,
+    refAudioPath: typeof raw.refAudioPath === 'string' ? raw.refAudioPath.trim().slice(0, 300) : '',
+    promptText: typeof raw.promptText === 'string' ? raw.promptText.trim().slice(0, 500) : '',
+    textLang,
+    streamingSpeech: raw.streamingSpeech === true,
+  };
+};
+
+export const loadTavernCustomTtsConfig = (): TavernCustomTtsConfig => {
+  if (typeof localStorage === 'undefined') return { ...DEFAULT_TAVERN_CUSTOM_TTS_CONFIG };
+  try {
+    const cfg = normalizeTavernCustomTtsConfig(JSON.parse(localStorage.getItem(TAVERN_CUSTOM_TTS_STORAGE_KEY) || '{}'));
+    return {
+      ...cfg,
+      apiKey: transientCustomTtsApiKey || cfg.apiKey,
+    };
+  } catch {
+    return { ...DEFAULT_TAVERN_CUSTOM_TTS_CONFIG };
+  }
+};
+
+export const saveTavernCustomTtsConfig = (value: Partial<TavernCustomTtsConfig>): TavernCustomTtsConfig => {
+  const current = loadTavernCustomTtsConfig();
+  const merged = { ...current, ...value };
+  const nextScope = getCustomTtsCredentialScope(merged);
+  const scopeChanged = getCustomTtsCredentialScope(current) !== nextScope;
+  const hasExplicitKey = Object.prototype.hasOwnProperty.call(value, 'apiKey') && typeof value.apiKey === 'string';
+  const suppliedKey = String(hasExplicitKey ? value.apiKey : current.apiKey).trim().slice(0, 1000);
+  const incomingKey = scopeChanged && (!hasExplicitKey || suppliedKey === current.apiKey) ? '' : suppliedKey;
+
+  const normalized = normalizeTavernCustomTtsConfig({
+    ...merged,
+    apiKey: incomingKey,
+  });
+  transientCustomTtsApiKey = normalized.provider === 'off' ? '' : incomingKey;
+
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(TAVERN_CUSTOM_TTS_STORAGE_KEY, JSON.stringify({
+        ...normalized,
+        apiKey: normalized.rememberApiKey ? incomingKey : '',
+      }));
+    } catch {}
+  }
+  return { ...normalized, apiKey: incomingKey };
+};
+
+export interface BuiltCustomTtsRequest {
+  url: string;
+  method: 'POST';
+  headers: Record<string, string>;
+  body: string;
+}
+
+export const buildCustomTtsRequest = (
+  config: TavernCustomTtsConfig,
+  rawText: string,
+): BuiltCustomTtsRequest => {
+  const text = String(rawText || '').trim().slice(0, 4_000);
+  if (!text) throw new Error('朗读文本为空');
+  const cleanBase = config.baseUrl.replace(/\/+$/, '');
+  const key = config.apiKey.trim();
+
+  if (config.provider === 'openai') {
+    const url = /\/audio\/speech$/i.test(cleanBase)
+      ? cleanBase
+      : (/\/v\d+$/i.test(cleanBase) ? `${cleanBase}/audio/speech` : `${cleanBase}/v1/audio/speech`);
+    return {
+      url,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(key ? { Authorization: `Bearer ${key}` } : {}),
+      },
+      body: JSON.stringify({
+        model: config.model || 'tts-1',
+        input: text,
+        voice: config.voiceId || 'alloy',
+        speed: config.speed || 1.0,
+        response_format: 'mp3',
+      }),
+    };
+  }
+
+  if (config.provider === 'gpt_sovits') {
+    const url = /\/tts$/i.test(cleanBase) ? cleanBase : `${cleanBase}/tts`;
+    return {
+      url,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(key ? { Authorization: `Bearer ${key}` } : {}),
+      },
+      body: JSON.stringify({
+        text,
+        text_lang: config.textLang || 'zh',
+        ref_audio_path: config.refAudioPath || '',
+        prompt_text: config.promptText || '',
+        prompt_lang: config.textLang === 'auto' ? 'zh' : (config.textLang || 'zh'),
+        speed_factor: config.speed || 1.0,
+        media_type: 'wav',
+      }),
+    };
+  }
+
+  if (config.provider === 'fish_audio') {
+    const url = /\/tts$/i.test(cleanBase)
+      ? cleanBase
+      : (/\/v\d+$/i.test(cleanBase) ? `${cleanBase}/tts` : `${cleanBase}/v1/tts`);
+    return {
+      url,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(key ? { Authorization: `Bearer ${key}` } : {}),
+      },
+      body: JSON.stringify({
+        text,
+        ...(config.voiceId ? { reference_id: config.voiceId } : {}),
+        format: 'mp3',
+        mp3_bitrate: 128,
+      }),
+    };
+  }
+
+  if (config.provider === 'elevenlabs') {
+    const voiceId = encodeURIComponent(config.voiceId || '21m00Tcm4TlvDq8ikWAM');
+    const url = /\/text-to-speech\//i.test(cleanBase)
+      ? cleanBase
+      : (/\/v\d+$/i.test(cleanBase)
+        ? `${cleanBase}/text-to-speech/${voiceId}`
+        : `${cleanBase}/v1/text-to-speech/${voiceId}`);
+    return {
+      url,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'audio/mpeg',
+        ...(key ? { 'xi-api-key': key } : {}),
+      },
+      body: JSON.stringify({
+        text,
+        model_id: config.model || 'eleven_multilingual_v2',
+        voice_settings: {
+          stability: 0.5,
+          similarity_boost: 0.75,
+          speed: config.speed || 1.0,
+        },
+      }),
+    };
+  }
+
+  throw new Error('未启用自定义 TTS 通道');
+};
+
+let activeCustomAudio: HTMLAudioElement | null = null;
+let activeCustomObjectUrl: string | null = null;
+let activeCustomAbort: AbortController | null = null;
+
+export const stopCustomTtsPlayback = () => {
+  if (activeCustomAbort) {
+    try { activeCustomAbort.abort(); } catch {}
+    activeCustomAbort = null;
+  }
+  if (activeCustomAudio) {
+    try {
+      activeCustomAudio.pause();
+      activeCustomAudio.src = '';
+    } catch {}
+    activeCustomAudio = null;
+  }
+  if (activeCustomObjectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    try { URL.revokeObjectURL(activeCustomObjectUrl); } catch {}
+    activeCustomObjectUrl = null;
+  }
+};
+
+export const speakWithCustomTts = async (
+  text: string,
+  configOverride?: TavernCustomTtsConfig,
+  externalSignal?: AbortSignal,
+): Promise<boolean> => {
+  const cfg = configOverride || loadTavernCustomTtsConfig();
+  if (cfg.provider === 'off') return false;
+  const cleanText = String(text || '').trim();
+  if (!cleanText) return false;
+
+  stopCustomTtsPlayback();
+  const controller = new AbortController();
+  activeCustomAbort = controller;
+  const onExternalAbort = () => controller.abort();
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  try {
+    const req = buildCustomTtsRequest(cfg, cleanText);
+    const resp = await fetch(req.url, {
+      method: req.method,
+      headers: req.headers,
+      body: req.body,
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      throw new Error(`TTS 请求失败 (${resp.status}): ${errText.slice(0, 160) || resp.statusText}`);
+    }
+    const blob = await resp.blob();
+    if (controller.signal.aborted) return false;
+    if (typeof Audio === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      return true;
+    }
+    const objUrl = URL.createObjectURL(blob);
+    activeCustomObjectUrl = objUrl;
+    const audio = new Audio(objUrl);
+    activeCustomAudio = audio;
+    await new Promise<void>((resolve, reject) => {
+      audio.onended = () => resolve();
+      audio.onerror = () => reject(new Error('音频解码或播放失败'));
+      controller.signal.addEventListener('abort', () => {
+        try { audio.pause(); } catch {}
+        resolve();
+      }, { once: true });
+      void audio.play().catch(reject);
+    });
+    return true;
+  } finally {
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+    if (activeCustomAbort === controller) {
+      stopCustomTtsPlayback();
+    }
+  }
+};
+
+// ============================================================
+// 流式分句语音缓冲器（边生成边提取完整自然句，自动跳过思维链、状态栏与代码块）
+// ============================================================
+
+const sanitizeStreamingSpeechSource = (raw: string): string => {
+  let text = String(raw || '');
+  // 1. 剥离已闭合与未闭合的 <think> / <thinking> / <status> / <style> / <script> / <UpdateVariable> / <JSONPatch> / <options> / <details>
+  text = stripThinkingArtifacts(text, true);
+  text = stripCustomHiddenTags(text, ['status', 'style', 'script', 'UpdateVariable', 'variable_update', 'mvu_update', 'JSONPatch', 'options', 'choices', 'details'], true);
+  // 1.5 剥离社区角色卡的已闭合与流式未闭合 <StatusBlock> / <status1..9> / <status_panel> / <char_status>
+  text = text.replace(/<\s*(?:StatusBlock|status_block|status_panel|char_status)\b[^>]*>[\s\S]*?<\s*\/\s*(?:StatusBlock|status_block|status_panel|char_status)\s*>/gi, ' ');
+  text = text.replace(/<\s*(?:StatusBlock|status_block|status_panel|char_status)\b[^>]*>[\s\S]*$/gi, ' ');
+  text = text.replace(/<\s*status[1-9]\b[^>]*>[\s\S]*?<\s*\/\s*status[1-9]\s*>/gi, ' ');
+  text = text.replace(/<\s*status[1-9]\b[^>]*>[\s\S]*$/gi, ' ');
+  text = text.replace(/<\s*(?:StatusPlaceHolderImpl|Map)\s*\/?>/gi, ' ');
+  // 2. 剥离已闭合与未闭合的 Markdown 代码块 ```...```
+  text = text.replace(/```[\s\S]*?```/g, ' ');
+  text = text.replace(/```[\s\S]*$/g, ' ');
+  // 3. 剥离已闭合与尾部未闭合的 HTML 标签
+  text = text.replace(/<\/?[a-zA-Z][^>]*>/g, ' ');
+  text = text.replace(/<[a-zA-Z][^>]*$/g, ' ');
+  // 4. 剥离 Markdown 粗体/星号动作包裹符号但保留文字
+  text = text.replace(/[*_~`#]+/g, '');
+  return text;
+};
+
+export class StreamingSpeechSentenceBuffer {
+  private consumedCleanLength = 0;
+  private minSentenceChars: number;
+
+  constructor(minSentenceChars = 8) {
+    this.minSentenceChars = Math.max(2, minSentenceChars);
+  }
+
+  reset() {
+    this.consumedCleanLength = 0;
+  }
+
+  /**
+   * 喂入当前累积的流式全文，返回本轮新闭合的可朗读句子数组。
+   */
+  push(cumulativeRawText: string): string[] {
+    const cleaned = sanitizeStreamingSpeechSource(cumulativeRawText);
+    if (cleaned.length <= this.consumedCleanLength) return [];
+    const unread = cleaned.slice(this.consumedCleanLength);
+
+    const emitted: string[] = [];
+    let scanStart = 0;
+    const boundaryRegex = /[。！？!?；;\n]+['"”’）)】\]]*/g;
+    let match: RegExpExecArray | null;
+
+    while ((match = boundaryRegex.exec(unread)) !== null) {
+      const endIdx = match.index + match[0].length;
+      const candidate = unread.slice(scanStart, endIdx).replace(/\s+/g, ' ').trim();
+      if (candidate.length >= this.minSentenceChars) {
+        emitted.push(candidate);
+        scanStart = endIdx;
+      }
+    }
+
+    if (scanStart > 0) {
+      this.consumedCleanLength += scanStart;
+    }
+    return emitted;
+  }
+
+  /**
+   * 流式生成结束时调用，吐出末尾尚未带句号的余留句子。
+   */
+  flush(finalRawText: string): string[] {
+    const cleaned = sanitizeStreamingSpeechSource(finalRawText);
+    if (cleaned.length <= this.consumedCleanLength) return [];
+    const tail = cleaned.slice(this.consumedCleanLength).replace(/\s+/g, ' ').trim();
+    this.consumedCleanLength = cleaned.length;
+    return tail.length >= 2 ? [tail] : [];
+  }
+}

@@ -1,0 +1,468 @@
+import { expandTavernMacros, type TavernMacroContext } from './tavernMacros';
+
+export const TAVERN_ST_REGEX_STORAGE_KEY = 'ycy_tavern_st_regex_scripts_v1';
+export const MAX_ST_REGEX_SCRIPTS = 60;
+export const MAX_ST_REGEX_INPUT = 300_000;
+export const MAX_ST_REGEX_REPLACE_LENGTH = 120_000;
+
+/**
+ * 对齐 SillyTavern / 像素酒馆 Regex Extension (`regex_scripts`) 的数据结构：
+ * placement: 1=USER_INPUT, 2=AI_OUTPUT, 3=SLASH_COMMAND, 5=WORLD_INFO
+ * substituteRegex: 0=NONE, 1=RAW, 2=ESCAPED
+ */
+export interface SillyTavernRegexScript {
+  id: string;
+  scriptName: string;
+  findRegex: string;
+  replaceString: string;
+  trimStrings: string[];
+  placement: number[];
+  disabled: boolean;
+  markdownOnly: boolean;
+  promptOnly: boolean;
+  runOnEdit?: boolean;
+  substituteRegex?: 0 | 1 | 2;
+  minDepth?: number | null;
+  maxDepth?: number | null;
+  /** 可选绑定角色卡 ID（来自角色卡 extensions.regex_scripts） */
+  cardId?: string;
+}
+
+const createId = (prefix = 'st_regex'): string => {
+  const suffix = typeof crypto !== 'undefined' && crypto.randomUUID
+    ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+    : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  return `${prefix}_${suffix}`;
+};
+
+export const normalizeStRegexScript = (value: unknown, index = 0, cardId?: string): SillyTavernRegexScript | null => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const findRegex = typeof raw.findRegex === 'string' ? raw.findRegex.trim().slice(0, 2_000) : '';
+  if (!findRegex) return null;
+  const idRaw = typeof raw.id === 'string' && /^[a-zA-Z0-9_-]{1,120}$/.test(raw.id.trim())
+    ? raw.id.trim()
+    : createId(`st_rx_${index}`);
+  const placement = Array.isArray(raw.placement)
+    ? [...new Set(raw.placement.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0 && n <= 10))]
+    : [2];
+  const trimStrings = Array.isArray(raw.trimStrings)
+    ? raw.trimStrings.filter((s): s is string => typeof s === 'string' && s.length > 0).map((s) => s.slice(0, 200)).slice(0, 20)
+    : [];
+  const minDepth = raw.minDepth === null || raw.minDepth === undefined || raw.minDepth === ''
+    ? null
+    : (Number.isFinite(Number(raw.minDepth)) ? Math.max(0, Math.round(Number(raw.minDepth))) : null);
+  const maxDepth = raw.maxDepth === null || raw.maxDepth === undefined || raw.maxDepth === ''
+    ? null
+    : (Number.isFinite(Number(raw.maxDepth)) ? Math.max(0, Math.round(Number(raw.maxDepth))) : null);
+  const subRaw = Number(raw.substituteRegex);
+  const substituteRegex: 0 | 1 | 2 | undefined = subRaw === 1 || subRaw === 2 ? subRaw : (subRaw === 0 ? 0 : undefined);
+
+  return {
+    id: idRaw,
+    scriptName: typeof raw.scriptName === 'string' && raw.scriptName.trim()
+      ? raw.scriptName.trim().slice(0, 100)
+      : `ST 正则脚本 ${index + 1}`,
+    findRegex,
+    replaceString: typeof raw.replaceString === 'string' ? raw.replaceString.slice(0, MAX_ST_REGEX_REPLACE_LENGTH) : '',
+    trimStrings,
+    placement: placement.length > 0 ? placement : [2],
+    disabled: raw.disabled === true,
+    markdownOnly: raw.markdownOnly === true,
+    promptOnly: raw.promptOnly === true,
+    runOnEdit: raw.runOnEdit === true,
+    ...(substituteRegex !== undefined ? { substituteRegex } : {}),
+    minDepth,
+    maxDepth,
+    ...(cardId ? { cardId } : (typeof raw.cardId === 'string' && raw.cardId.trim() ? { cardId: raw.cardId.trim().slice(0, 160) } : {})),
+  };
+};
+
+export const importStRegexScripts = (value: unknown, cardId?: string): SillyTavernRegexScript[] => {
+  if (!value) return [];
+  let list: unknown[] = [];
+  if (Array.isArray(value)) {
+    list = value;
+  } else if (typeof value === 'object') {
+    const raw = value as Record<string, unknown>;
+    if (Array.isArray(raw.regex_scripts)) list = raw.regex_scripts;
+    else if (Array.isArray(raw.scripts)) list = raw.scripts;
+    else if (raw.extensions && typeof raw.extensions === 'object' && Array.isArray((raw.extensions as Record<string, unknown>).regex_scripts)) {
+      list = (raw.extensions as Record<string, unknown>).regex_scripts as unknown[];
+    } else if (raw.data && typeof raw.data === 'object' && (raw.data as Record<string, unknown>).extensions && typeof (raw.data as Record<string, unknown>).extensions === 'object') {
+      const ext = (raw.data as Record<string, unknown>).extensions as Record<string, unknown>;
+      if (Array.isArray(ext.regex_scripts)) list = ext.regex_scripts;
+    } else if (typeof raw.findRegex === 'string') {
+      list = [raw];
+    }
+  }
+  const seen = new Set<string>();
+  const out: SillyTavernRegexScript[] = [];
+  list.slice(0, MAX_ST_REGEX_SCRIPTS).forEach((item, index) => {
+    const normalized = normalizeStRegexScript(item, index, cardId);
+    if (!normalized) return;
+    let id = normalized.id;
+    let suffix = 2;
+    while (seen.has(id)) { id = `${normalized.id.slice(0, 100)}_${suffix++}`; }
+    seen.add(id);
+    out.push(id === normalized.id ? normalized : { ...normalized, id });
+  });
+  return out;
+};
+
+export const loadGlobalStRegexScripts = (): SillyTavernRegexScript[] => {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    return importStRegexScripts(JSON.parse(localStorage.getItem(TAVERN_ST_REGEX_STORAGE_KEY) || '[]'));
+  } catch {
+    return [];
+  }
+};
+
+export const saveGlobalStRegexScripts = (scripts: SillyTavernRegexScript[]): boolean => {
+  if (typeof localStorage === 'undefined') return true;
+  try {
+    localStorage.setItem(TAVERN_ST_REGEX_STORAGE_KEY, JSON.stringify(importStRegexScripts(scripts)));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const escapeRegexLiteral = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const COMPILED_ST_REGEX_CACHE = new Map<string, RegExp | null>();
+const MAX_COMPILED_ST_REGEX_CACHE = 400;
+
+const getCachedCompiledRegex = (source: string, flags: string): RegExp | null => {
+  const key = `${flags}::${source}`;
+  if (COMPILED_ST_REGEX_CACHE.has(key)) {
+    const cached = COMPILED_ST_REGEX_CACHE.get(key) ?? null;
+    COMPILED_ST_REGEX_CACHE.delete(key);
+    COMPILED_ST_REGEX_CACHE.set(key, cached);
+    if (cached) cached.lastIndex = 0;
+    return cached;
+  }
+  let compiled: RegExp | null = null;
+  try {
+    compiled = new RegExp(source, flags);
+  } catch {
+    compiled = null;
+  }
+  if (COMPILED_ST_REGEX_CACHE.size >= MAX_COMPILED_ST_REGEX_CACHE) {
+    const oldest = COMPILED_ST_REGEX_CACHE.keys().next().value;
+    if (oldest !== undefined) COMPILED_ST_REGEX_CACHE.delete(oldest);
+  }
+  COMPILED_ST_REGEX_CACHE.set(key, compiled);
+  return compiled;
+};
+
+const compileStRegex = (
+  rawPattern: string,
+  substituteRegex?: 0 | 1 | 2,
+  macroContext?: TavernMacroContext,
+): RegExp | null => {
+  const trimmed = rawPattern.trim();
+  if (!trimmed || trimmed.length > 2_000) return null;
+  let source = trimmed;
+  let flags = 'g';
+  const slashMatch = trimmed.match(/^\/([\s\S]+)\/([dgimsuvy]{0,8})$/);
+  if (slashMatch) {
+    source = slashMatch[1];
+    flags = slashMatch[2];
+    if (!flags.includes('g')) flags += 'g';
+  }
+  if (macroContext && (substituteRegex === 1 || substituteRegex === 2) && source.includes('{{')) {
+    source = source.replace(/\{\{[^{}]+\}\}/g, (token) => {
+      const expanded = expandTavernMacros(token, macroContext);
+      return substituteRegex === 2 ? escapeRegexLiteral(expanded) : expanded;
+    });
+  }
+  // 拦截极端指数回溯模式，保障手机 WebView 不卡死
+  if (/\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*]/.test(source)) return null;
+  return getCachedCompiledRegex(source, flags);
+};
+
+export type SillyTavernRegexPlacement = 'user_input' | 'ai_output' | 'slash_command' | 'world_info' | 'reasoning';
+
+const REGEX_PLACEMENT_CODE: Record<SillyTavernRegexPlacement, number> = {
+  user_input: 1,
+  ai_output: 2,
+  slash_command: 3,
+  world_info: 5,
+  reasoning: 6,
+};
+
+export const applyStRegexScripts = (
+  input: string,
+  scripts: SillyTavernRegexScript[],
+  options: {
+    placement: SillyTavernRegexPlacement;
+    mode: 'display' | 'prompt';
+    depth?: number;
+    macroContext?: TavernMacroContext;
+  },
+): string => {
+  if (typeof input !== 'string' || !input || !Array.isArray(scripts) || scripts.length === 0) {
+    return typeof input === 'string' ? input : '';
+  }
+  const placementCode = REGEX_PLACEMENT_CODE[options.placement] ?? 2;
+  let text = input.slice(0, MAX_ST_REGEX_INPUT);
+
+  for (const script of scripts) {
+    if (!script || script.disabled) continue;
+    if (!script.placement.includes(placementCode)) continue;
+    if (options.mode === 'prompt' && script.markdownOnly && !script.promptOnly) continue;
+    if (options.mode === 'display' && script.promptOnly && !script.markdownOnly) continue;
+    if (typeof options.depth === 'number') {
+      if (script.minDepth !== null && script.minDepth !== undefined && options.depth < script.minDepth) continue;
+      if (script.maxDepth !== null && script.maxDepth !== undefined && options.depth > script.maxDepth) continue;
+    }
+
+    const regex = compileStRegex(script.findRegex, script.substituteRegex, options.macroContext);
+    if (!regex) continue;
+
+    try {
+      const applyTrimStrings = (raw: string): string => {
+        let out = raw;
+        for (const trimStr of script.trimStrings) {
+          if (trimStr) out = out.split(trimStr).join('');
+        }
+        return out;
+      };
+      // 先用占位符保护 {{match}}，对 replaceString 中其余所有 ST 宏（如 {{char}}/{{user}}/{{getvar::...}}）做完整展开
+      const MATCH_TOKEN_PLACEHOLDER = '\uE002YCY_ST_MATCH\uE003';
+      let effectiveReplace = script.replaceString.replace(/\{\{match\}\}/gi, MATCH_TOKEN_PLACEHOLDER);
+      if (options.macroContext && effectiveReplace.includes('{{')) {
+        effectiveReplace = expandTavernMacros(effectiveReplace, options.macroContext);
+      }
+      effectiveReplace = effectiveReplace.split(MATCH_TOKEN_PLACEHOLDER).join('{{match}}');
+
+      text = text.replace(regex, (...args) => {
+        const fullMatch = String(args[0] ?? '');
+        const lastArg = args[args.length - 1];
+        const hasNamedGroups = Boolean(lastArg && typeof lastArg === 'object' && !Array.isArray(lastArg));
+        const namedGroups = hasNamedGroups ? (lastArg as Record<string, unknown>) : null;
+        const positionalRaw = hasNamedGroups ? args.slice(1, -3) : args.slice(1, -2);
+        const groups = positionalRaw.map((g) => (typeof g === 'string' ? applyTrimStrings(g) : ''));
+        const trimmedMatch = applyTrimStrings(fullMatch);
+
+        // 单遍函数式替换：彻底避免 trimmedMatch 含 "$1" / "$100" 时被二次替换污染，并完整支持命名捕获组 $<name>
+        return effectiveReplace.replace(
+          /\{\{match\}\}|\$<([^>]+)>|\$(\d{1,2})|\$\$/gi,
+          (token, namedKey?: string, numStr?: string) => {
+            if (token === '$$') return '$';
+            if (token.toLowerCase() === '{{match}}') return trimmedMatch;
+            if (namedKey !== undefined) {
+              const val = namedGroups && Object.prototype.hasOwnProperty.call(namedGroups, namedKey)
+                ? namedGroups[namedKey]
+                : undefined;
+              return typeof val === 'string' ? applyTrimStrings(val) : '';
+            }
+            if (numStr !== undefined) {
+              const idx = Number(numStr);
+              if (idx === 0) return trimmedMatch;
+              return groups[idx - 1] ?? '';
+            }
+            return token;
+          },
+        );
+      });
+      if (text.length > MAX_ST_REGEX_INPUT) text = text.slice(0, MAX_ST_REGEX_INPUT);
+    } catch {
+      // 单条正则异常不得中断整条消息渲染
+    }
+  }
+  return text;
+};
+
+export interface StRegexDebugStep {
+  scriptId: string;
+  scriptName: string;
+  status: 'matched' | 'no_match' | 'skipped' | 'invalid';
+  reason?: string;
+  matchCount: number;
+  before: string;
+  after: string;
+  sampleMatches: string[];
+}
+
+export interface StRegexDebugTrace {
+  input: string;
+  output: string;
+  matchedScriptCount: number;
+  steps: StRegexDebugStep[];
+}
+
+/**
+ * ST 1.19 `extensions/regex/debugger.html` 实时分步调试器：
+ * 按脚本顺序逐条执行，记录每条脚本是否跳过、编译失败、命中次数、样例捕获与替换前后快照。
+ */
+export const debugStRegexScripts = (
+  input: string,
+  scripts: readonly SillyTavernRegexScript[],
+  options: {
+    placement: SillyTavernRegexPlacement;
+    mode: 'display' | 'prompt';
+    depth?: number;
+    macroContext?: TavernMacroContext;
+  },
+): StRegexDebugTrace => {
+  if (!input || !Array.isArray(scripts) || scripts.length === 0) {
+    return { input: input || '', output: input || '', matchedScriptCount: 0, steps: [] };
+  }
+  const placementCode = REGEX_PLACEMENT_CODE[options.placement] ?? 2;
+  let text = input.slice(0, MAX_ST_REGEX_INPUT);
+  const steps: StRegexDebugStep[] = [];
+  let matchedScriptCount = 0;
+
+  for (const script of scripts) {
+    if (!script) continue;
+    if (script.disabled) {
+      steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'skipped', reason: '已停用', matchCount: 0, before: text, after: text, sampleMatches: [] });
+      continue;
+    }
+    if (!script.placement.includes(placementCode)) {
+      steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'skipped', reason: '作用域不匹配', matchCount: 0, before: text, after: text, sampleMatches: [] });
+      continue;
+    }
+    if (options.mode === 'prompt' && script.markdownOnly && !script.promptOnly) {
+      steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'skipped', reason: '仅界面展示 (markdownOnly)', matchCount: 0, before: text, after: text, sampleMatches: [] });
+      continue;
+    }
+    if (options.mode === 'display' && script.promptOnly && !script.markdownOnly) {
+      steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'skipped', reason: '仅发给模型 (promptOnly)', matchCount: 0, before: text, after: text, sampleMatches: [] });
+      continue;
+    }
+    if (typeof options.depth === 'number') {
+      if (script.minDepth !== null && script.minDepth !== undefined && options.depth < script.minDepth) {
+        steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'skipped', reason: `深度 ${options.depth} < minDepth ${script.minDepth}`, matchCount: 0, before: text, after: text, sampleMatches: [] });
+        continue;
+      }
+      if (script.maxDepth !== null && script.maxDepth !== undefined && options.depth > script.maxDepth) {
+        steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'skipped', reason: `深度 ${options.depth} > maxDepth ${script.maxDepth}`, matchCount: 0, before: text, after: text, sampleMatches: [] });
+        continue;
+      }
+    }
+
+    const regex = compileStRegex(script.findRegex, script.substituteRegex, options.macroContext);
+    if (!regex) {
+      steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'invalid', reason: '正则语法无效或含高危回溯', matchCount: 0, before: text, after: text, sampleMatches: [] });
+      continue;
+    }
+
+    const before = text;
+    let matchCount = 0;
+    const sampleMatches: string[] = [];
+    try {
+      const probeRe = new RegExp(regex.source, regex.flags);
+      const probeMatches = before.match(probeRe);
+      if (probeMatches) {
+        matchCount = probeMatches.length;
+        for (const m of probeMatches.slice(0, 4)) sampleMatches.push(m.slice(0, 120));
+      }
+      const after = applyStRegexScripts(before, [script], options);
+      text = after;
+      const changed = after !== before || matchCount > 0;
+      if (changed) matchedScriptCount += 1;
+      steps.push({
+        scriptId: script.id,
+        scriptName: script.scriptName,
+        status: changed ? 'matched' : 'no_match',
+        matchCount,
+        before,
+        after,
+        sampleMatches,
+      });
+    } catch {
+      steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'invalid', reason: '执行异常', matchCount: 0, before, after: before, sampleMatches: [] });
+    }
+  }
+
+  return { input, output: text, matchedScriptCount, steps };
+};
+
+/**
+ * 判断正则美化后的文本是否包含需要交由隔离沙盒 iframe 渲染的富 HTML/CSS/JS 前端卡片代码。
+ */
+export const detectRichHtmlCardMarkup = (text: string): boolean => {
+  if (typeof text !== 'string' || text.length < 12) return false;
+  return /<\s*(?:!doctype\s+html|html\b|style\b|script\b|div\s+[^>]*style=|table\b|section\s+[^>]*class=|article\s+[^>]*class=|svg\b|center\b[^>]*>\s*<\s*(?:div|img)\b)/i.test(text);
+};
+
+export type MixedMessageRenderSegment =
+  | { kind: 'prose'; content: string }
+  | { kind: 'sandbox_html'; html: string }
+  | { kind: 'inline_image'; src: string; alt: string };
+
+const SAFE_INLINE_IMG_WRAPPER_RE = /(?:<\s*center\b[^>]*>\s*)?(?:<\s*div\b[^>]*>\s*)?<\s*img\b[^>]*\bsrc\s*=\s*["']((?:https:\/\/|data:image\/(?:png|jpe?g|webp|gif);base64,)[^"']{4,400000})["'][^>]*\/?>\s*(?:<\s*\/\s*div\s*>\s*)?(?:<\s*\/\s*center\s*>)?/gi;
+
+/**
+ * 将正则处理后的消息拆分为「普通剧情正文」+「独立隔离的 HTML/JS 沙盒卡片」+「内联插图」。
+ * 关键意义：像素酒馆 / SillyTavern 重度卡会在同一条消息内同时输出正文 + 选项HTML + 地图HTML + 状态栏HTML，
+ * 拆成多个独立沙盒后既保留正文的动作/台词高亮排版，又彻底避免不同 HTML 脚本之间 `const` 同名变量冲突报错！
+ */
+export const splitMixedProseAndHtmlSandboxes = (text: string): MixedMessageRenderSegment[] => {
+  if (typeof text !== 'string' || !text.trim()) return [];
+  if (!detectRichHtmlCardMarkup(text)) {
+    return [{ kind: 'prose', content: text }];
+  }
+
+  const segments: MixedMessageRenderSegment[] = [];
+  // 匹配被 ```(html)? ... ``` 包裹的完整 HTML 卡片、裸 <!DOCTYPE html>...</html> / <html>...</html>、以及独立插图块
+  const tokenRe = /(```(?:html|htm)?[ \t]*\r?\n\s*(?:<!doctype\s+html\b|<\s*html\b|<\s*(?:style|div|section|article|table|svg)\b)[\s\S]*?\r?\n[ \t]*```[ \t]*|<!doctype\s+html\b[\s\S]*?<\s*\/\s*html\s*>|<\s*html\b[^>]*>[\s\S]*?<\s*\/\s*html\s*>|<\s*center\b[^>]*>\s*(?:<\s*div\b[^>]*>\s*)?<\s*img\b[^>]*\bsrc\s*=\s*["'](?:https:\/\/|data:image\/)[^"']+["'][^>]*\/?>\s*(?:<\s*\/\s*div\s*>\s*)?<\s*\/\s*center\s*>)/gi;
+
+  const pushRemainder = (chunk: string) => {
+    const trimmed = chunk.trim();
+    if (!trimmed) return;
+    // 处理非 ``` 包裹、非 <html> 包裹的纯内联 HTML 美化块（例如 00001 的「13.开场界面」<div style="...">...</div>）
+    if (detectRichHtmlCardMarkup(trimmed)) {
+      const htmlStartMatch = trimmed.match(/<\s*(?:!doctype\s+html|html\b|style\b|script\b|div\s+[^>]*style=|table\b|section\s+[^>]*class=|article\s+[^>]*class=|svg\b)/i);
+      if (htmlStartMatch && htmlStartMatch.index !== undefined) {
+        const before = trimmed.slice(0, htmlStartMatch.index).trim();
+        const htmlPart = trimmed.slice(htmlStartMatch.index).trim();
+        if (before) segments.push({ kind: 'prose', content: before });
+        if (htmlPart) segments.push({ kind: 'sandbox_html', html: htmlPart });
+        return;
+      }
+      segments.push({ kind: 'sandbox_html', html: trimmed });
+      return;
+    }
+    segments.push({ kind: 'prose', content: trimmed });
+  };
+
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      pushRemainder(text.slice(lastIdx, match.index));
+    }
+    const token = match[0];
+    if (/^```/.test(token)) {
+      const inner = token
+        .trim()
+        .replace(/^```(?:html|htm)?[ \t]*\r?\n/i, '')
+        .replace(/\r?\n[ \t]*```[ \t]*$/, '')
+        .trim();
+      if (inner) segments.push({ kind: 'sandbox_html', html: inner });
+    } else if (/^<\s*center\b/i.test(token)) {
+      SAFE_INLINE_IMG_WRAPPER_RE.lastIndex = 0;
+      const imgMatch = SAFE_INLINE_IMG_WRAPPER_RE.exec(token);
+      if (imgMatch?.[1]) {
+        const altMatch = token.match(/\balt\s*=\s*["']([^"']{0,120})["']/i);
+        segments.push({ kind: 'inline_image', src: imgMatch[1], alt: altMatch?.[1] || '剧情插图' });
+      } else {
+        segments.push({ kind: 'sandbox_html', html: token });
+      }
+    } else {
+      segments.push({ kind: 'sandbox_html', html: token.trim() });
+    }
+    lastIdx = tokenRe.lastIndex;
+  }
+
+  if (lastIdx < text.length) {
+    pushRemainder(text.slice(lastIdx));
+  }
+
+  return segments;
+};

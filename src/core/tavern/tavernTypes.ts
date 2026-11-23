@@ -1,8 +1,18 @@
+import type { SillyTavernRegexScript } from './tavernRegexScripts';
+
 export interface TavernCharacterCard {
   id: string;
   name: string;
+  /** CCv3 角色昵称：设置后在对话与 {{char}} 宏中优先使用昵称，卡片列表仍展示完整标题 */
+  nickname?: string;
   avatar: string; // Emoji 或 Base64 图片
   tag: string;
+  /** 角色卡多标签分组（便于筛选与归类） */
+  tags?: string[];
+  /** 是否置顶收藏 */
+  pinned?: boolean;
+  /** 最近聊天时间戳（用于按最近聊天排序） */
+  lastChattedAt?: number;
   description: string;
   personality: string;
   scenario: string;
@@ -11,8 +21,30 @@ export interface TavernCharacterCard {
   systemPromptAddon?: string;
   postHistoryInstructions?: string;
   alternateGreetings?: string[];
+  /** CCv3 群聊专属开场白（仅在群聊场景下可选用） */
+  groupOnlyGreetings?: string[];
   creatorNotes?: string;
   worldBookEntries?: LorebookEntry[];
+  /** 角色卡内置世界书名称（导入自 character_book.name） */
+  worldBookName?: string;
+  /** 角色卡内置世界书扫描深度（导入自 character_book.scan_depth） */
+  worldBookScanDepth?: number;
+  /** 角色卡内置世界书 Token 预算（导入自 character_book.token_budget） */
+  worldBookTokenBudget?: number;
+  /** 角色卡内置世界书是否开启递归扫描（对齐 ST character_book.recursive_scanning） */
+  worldBookRecursiveScan?: boolean;
+  /** 已同步导入至「世界书管理器」的关联世界书 ID（避免内置与共享重复注入） */
+  linkedWorldbookId?: string;
+  /** 角色卡自带深度提示词（对齐 SillyTavern V2/V3 extensions.depth_prompt） */
+  depthPrompt?: {
+    prompt: string;
+    depth: number;
+    role: 'system' | 'user' | 'assistant';
+  };
+  /** 角色卡内置 SillyTavern Regex 脚本（来自 extensions.regex_scripts） */
+  regexScripts?: SillyTavernRegexScript[];
+  /** 像素酒馆随卡推荐预设（来自 extensions.pixel_tavern_presets） */
+  pixelTavernPresets?: TavernPixelPreset[];
   // DZMM Studio-compatible presentation fields. They never grant hardware access.
   introduction?: string;
   detailedDescription?: string;
@@ -24,6 +56,8 @@ export interface TavernCharacterCard {
   sceneWallpaperOverlay?: number;
   // 角色表情立绘差分集合（8套标准情绪立绘）
   expressions?: TavernCharacterExpressions;
+  /** .charx V3 内嵌额外图片资产（背景、CG 等，键名为资产名称或路径） */
+  v3Assets?: Record<string, string>;
   dzmmPublishMeta?: {
     visibility?: 'private' | 'unlisted' | 'public';
     category?: string;
@@ -32,6 +66,10 @@ export interface TavernCharacterCard {
   /** 训练日程可用的角色卡转折，触发一次后记为已用。 */
   rpgTwists?: Array<{ id?: string; text: string }>;
   creator?: string;
+  /** CCv2/CCv3 角色卡版本号（character_version），供 {{char_version}} 宏使用 */
+  characterVersion?: string;
+  /** ST 1.19 群聊默认健谈度（0..1，来自 extensions.talkativeness） */
+  talkativeness?: number;
   source: 'preset' | 'imported_png' | 'imported_json' | 'dzmm_cloud' | 'ai_generated';
 }
 
@@ -58,11 +96,83 @@ export interface TavernVoiceSettings {
   gain?: number;
 }
 
+export interface TavernPixelPresetPrompt {
+  identifier?: string;
+  name?: string;
+  role?: 'system' | 'user' | 'assistant';
+  content: string;
+  enabled?: boolean;
+}
+
+export interface TavernPixelPreset {
+  name: string;
+  model?: string;
+  temperature?: number;
+  topP?: number;
+  maxTokens?: number;
+  frequencyPenalty?: number;
+  presencePenalty?: number;
+  systemPrompt?: string;
+  postHistoryInstructions?: string;
+  prompts?: TavernPixelPresetPrompt[];
+}
+
 export interface LorebookEntry {
   id: string;
+  name?: string;
   keywords: string[];
   secondaryKeywords?: string[];
   content: string;
+  /** SillyTavern 蓝灯常驻条目：为 true 时无需命中关键词每轮自动注入 */
+  constant?: boolean;
+  caseSensitive?: boolean;
+  order?: number;
+  position?: 'before_char' | 'after_char' | 'before_an' | 'after_an' | 'in_chat' | 'before_em' | 'after_em' | 'outlet';
+  /** 仅当 position === 'outlet' 时生效，对应 ST 1.19 `{{outlet::name}}` 宏插槽 */
+  outletName?: string;
+  depth?: number;
+  role?: 'system' | 'user' | 'assistant';
+  selectiveLogic?: 'and_any' | 'and_all' | 'not_any' | 'not_all';
+  matchWholeWords?: boolean;
+  useRegex?: boolean;
+  probability?: number;
+  sticky?: number;
+  cooldown?: number;
+  delay?: number;
+  excludeRecursion?: boolean;
+  preventRecursion?: boolean;
+  /** ST 1.19 延迟至递归层才允许触发（true=第1层递归，或指定 1..3 层） */
+  delayUntilRecursion?: boolean | number;
+  /** ST 1.19 单条目独立扫描深度（1..40） */
+  scanDepth?: number;
+  /** ST 1.19 互斥分组名（逗号分隔；同组内每轮仅命中 1 条） */
+  group?: string;
+  groupOverride?: boolean;
+  groupWeight?: number;
+  useGroupScoring?: boolean;
+  /** ST 1.19 忽略单书 Token 预算限制（常用于核心状态栏/规则条目） */
+  ignoreBudget?: boolean;
+  /** ST 1.19 触发场景白名单 */
+  triggers?: Array<'normal' | 'continue' | 'regenerate' | 'impersonate' | 'quiet'>;
+  /** ST 1.19 条目级角色过滤 */
+  characterFilter?: {
+    isExclude?: boolean;
+    names?: string[];
+    tags?: string[];
+  };
+  /** ST 1.19 扩展扫描源开关 */
+  matchPersonaDescription?: boolean;
+  matchCharacterDescription?: boolean;
+  matchCharacterPersonality?: boolean;
+  matchCharacterDepthPrompt?: boolean;
+  matchScenario?: boolean;
+  matchCreatorNotes?: boolean;
+  /** CCv3 装饰器（如 @@activate / @@dont_activate） */
+  decorators?: string[];
+  /** ST 1.19 向量语义激活开关（命中语义相似度即可触发，无需字面关键词） */
+  vectorized?: boolean;
+  /** ST 1.19 自动化脚本/快捷回复触发 ID */
+  automationId?: string;
   matchScope?: 'user' | 'assistant' | 'both';
   priority?: number;
   cooldownSec?: number;
@@ -76,20 +186,73 @@ export interface LorebookEntry {
   enabled: boolean;
 }
 
+export interface TavernMessageUsage {
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  cachedTokens?: number;
+  cacheCreationTokens?: number;
+  latencyMs?: number;
+  tokensPerSec?: number;
+  model?: string;
+}
+
+export type TavernApiProtocol = 'openai' | 'anthropic' | 'gemini' | 'text_completion';
+export type TavernReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high';
+export type TavernInstructTemplate = 'off' | 'chatml' | 'llama3' | 'alpaca' | 'vicuna' | 'mistral';
+
+/** ST 1.19 `swipe_info`：按候选回复（Swipe）独立隔离思维链、耗时与表情，切 Swipe 不串台 */
+export interface TavernSwipeMeta {
+  thinking?: string;
+  usage?: TavernMessageUsage;
+  emotion?: TavernEmotionKey;
+  timestamp?: number;
+  model?: string;
+}
+
+export interface TavernMessageCitation {
+  title: string;
+  url: string;
+}
+
+export interface TavernMessageTokenLogprob {
+  token: string;
+  logprob: number;
+  topLogprobs?: Array<{ token: string; logprob: number }>;
+}
+
 export interface TavernSession {
   characterId: string;
+  /** ST 1.19 `chat_metadata.world_info`：当前会话独立绑定的世界书 ID 列表 */
+  boundWorldbookIds?: string[];
   messages: Array<{
     id: string;
     role: 'user' | 'assistant' | 'system';
     content: string;
     timestamp: number;
     isOOC?: boolean; // 戏外发言标记
+    /** 对 AI 隐藏（ST Hide Message）：保留在界面展示，但发送给模型、召回和总结时自动排除 */
+    hiddenFromAi?: boolean;
+    /** 折叠展示的模型思考过程（CoT / reasoning_content / Claude thinking） */
+    thinking?: string;
+    /** 真实耗时与 Token / 缓存命中统计 */
+    usage?: TavernMessageUsage;
+    /** 内置双语翻译译文（不污染原始消息与上下文） */
+    translatedContent?: string;
+    /** ST 1.19 联网搜索引用来源（Gemini Grounding / Web Search） */
+    citations?: TavernMessageCitation[];
+    /** ST 1.19 逐词对数概率（OpenAI Logprobs） */
+    logprobs?: TavernMessageTokenLogprob[];
+    /** ST 1.19 AI 自动识图描述（纯文本模型及长对话回溯图片记忆） */
+    imageCaptions?: string[];
     toolCalls?: any[];
     // Group scenes label each reply with the character that spoke it.
     speakerCardId?: string;
     // A message-level regenerate keeps alternatives locally; switching never replays hardware output.
     candidateReplies?: string[];
     activeCandidateIndex?: number;
+    /** 与 candidateReplies 一一对应的每条 Swipe 独立元数据（思维链、用量、表情） */
+    swipeInfo?: Array<TavernSwipeMeta | undefined>;
     images?: string[];
     emotion?: TavernEmotionKey;
   }>;
@@ -102,11 +265,48 @@ export interface TavernGroupScene {
 
 export interface TavernModelConfig {
   provider: 'system' | 'dzmm' | 'custom';
+  /** 自定义通道协议：OpenAI 兼容 / Claude 原生（含提示词缓存）/ Gemini 原生 */
+  protocol?: TavernApiProtocol;
+  activeProfileId?: string;
   apiKey: string;
   baseUrl: string;
   model: string;
   userName: string;
   rememberApiKey: boolean;
+  reasoningEffort?: TavernReasoningEffort;
+  thinkingBudget?: number;
+  enablePromptCache?: boolean;
+  promptCacheTtl?: '5m' | '1h';
+  /** ST 1.19 联网搜索开关（Gemini google_search / Anthropic web_search / OpenRouter web） */
+  enableWebSearch?: boolean;
+  /** ST 1.19 逐词 Logprobs 采样概率开关（OpenAI 兼容接口） */
+  enableLogprobs?: boolean;
+  /** ST 1.19 原生 Tool Calling 开关（掷骰/变量/资料库检索，纯文字安全隔离） */
+  enableToolCalling?: boolean;
+  /** ST 1.19 请求体参数排除黑名单（逗号或数组，如 temperature, top_p, frequency_penalty） */
+  excludeBodyParams?: string[];
+  /** ST 1.19 OpenRouter 中间上下文自动压缩 (`transforms: ['middle-out']`) */
+  openRouterMiddleOut?: 'auto' | 'on' | 'off';
+  /** ST 1.19 OpenRouter 首选推理供应商顺序（如 ['Anthropic', 'Google']） */
+  openRouterProviders?: string[];
+  topK?: number;
+  minP?: number;
+  repetitionPenalty?: number;
+  seed?: number;
+  logitBias?: Record<string, number>;
+  dryMultiplier?: number;
+  dryBase?: number;
+  dryAllowedLength?: number;
+  xtcProbability?: number;
+  xtcThreshold?: number;
+  dynamicTemperature?: boolean;
+  minTemp?: number;
+  maxTemp?: number;
+  cfgScale?: number;
+  negativePrompt?: string;
+  instructTemplate?: TavernInstructTemplate;
+  customHeaders?: Record<string, string>;
+  customBody?: Record<string, unknown>;
 }
 
 export interface TavernImageModelConfig {
@@ -127,12 +327,24 @@ export interface TavernImageModelConfig {
   rememberApiKey: boolean;
 }
 
+export type TavernPersonaInjectionPosition = 'in_prompt' | 'before_char' | 'after_char' | 'before_an' | 'at_depth';
+
 export interface TavernPlayerPreset {
   id: string;
   name: string;
   description: string;
   prompt: string;
   enabled: boolean;
+  /** 可选绑定角色卡 ID 列表（空数组或未设置表示对全部角色卡生效） */
+  boundCardIds?: string[];
+  /** ST 1.19 人设绑定世界书（切换该玩家马甲时自动激活对应世界书） */
+  boundWorldbookIds?: string[];
+  /** ST 1.19 `persona_description_positions`：人设注入位置 */
+  position?: TavernPersonaInjectionPosition;
+  /** 当 position === 'at_depth' 时的对话深度（0..20，默认 2） */
+  depth?: number;
+  /** 当 position === 'at_depth' 时的消息角色 */
+  role?: 'system' | 'user' | 'assistant';
   createdAt: number;
   updatedAt: number;
 }

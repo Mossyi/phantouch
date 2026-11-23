@@ -1,6 +1,8 @@
 import { estimateTavernTokenCount } from './tavernMemory';
 import { normalizeTavernGenerationConfig } from './tavernGeneration';
 
+export const estimateTavernTokens = estimateTavernTokenCount;
+
 export interface TavernContextMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
@@ -67,8 +69,9 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
   input: TavernContextWindowInput<T>,
 ): TavernContextWindowResult<T> => {
   const generation = normalizeTavernGenerationConfig(input.generation);
-  const runtimeReserveTokens = boundedInteger(input.runtimeReserveTokens, 256, 0, 8_192);
   const contextWindowTokens = generation.contextWindowTokens;
+  const maxReserveTokens = Math.max(8_192, Math.floor(contextWindowTokens * 0.6));
+  const runtimeReserveTokens = boundedInteger(input.runtimeReserveTokens, 256, 0, maxReserveTokens);
   const reservedOutputTokens = generation.maxTokens;
   const inputBudgetTokens = Math.max(
     256,

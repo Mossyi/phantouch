@@ -27,7 +27,9 @@ interface DZMMChatOptions {
   maxTokens?: number;
   frequencyPenalty?: number;
   presencePenalty?: number;
+  stop?: string[];
   historyMessages?: number;
+  rawReturn?: boolean;
 }
 
 export class DZMMApiClient {
@@ -86,6 +88,12 @@ export class DZMMApiClient {
     const safeCardId = typeof options.card?.id === 'string'
       ? options.card.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120) || 'card'
       : 'card';
+    const normalizedStop = Array.isArray(options.stop)
+      ? [...new Set(options.stop.filter((item): item is string => typeof item === 'string' && item.length > 0).map((item) => item.slice(0, 120)))].slice(0, 4)
+      : [];
+    const effectiveSystemPrompt = options.systemPrompt !== undefined
+      ? cardText(options.systemPrompt, '', 80_000)
+      : cardText(options.card?.systemPromptAddon, '保持角色设定，避免出戏。', 80_000);
     const requestBody: Record<string, unknown> = {
       model,
       stream: true,
@@ -100,15 +108,15 @@ export class DZMMApiClient {
         personality: cardText(options.card?.personality, '', 8_000),
         scenario: cardText(options.card?.scenario, '', 8_000),
         first_message: cardText(options.card?.firstMessage, '你好，旅人。', 12_000),
-        system_prompt: cardText(options.systemPrompt || options.card?.systemPromptAddon, '保持角色设定，避免出戏。', 12_000),
+        system_prompt: effectiveSystemPrompt,
       },
       context: typeof options.context === 'string' && options.context
-        ? [{ title: '幻触本地世界书', content: options.context.slice(0, 12_000) }]
+        ? [{ title: '幻触本地世界书', content: options.context.slice(0, 24_000) }]
         : [],
       messages: (Array.isArray(options.messages) ? options.messages : [])
         .filter((message) => message && (message.role === 'user' || message.role === 'assistant' || message.role === 'system') && typeof message.content === 'string')
         .slice(-Math.min(2_000, Math.max(1, Math.round(Number(options.historyMessages) || 200))))
-        .map((message) => ({ role: message.role, content: message.content.slice(0, message.role === 'system' ? 12_000 : 16_000) })),
+        .map((message) => ({ role: message.role, content: message.content.slice(0, message.role === 'system' ? 80_000 : 120_000) })),
       max_tokens: Math.min(8_192, Math.max(128, Math.round(Number(options.maxTokens) || 3_000))),
       temperature: Math.min(2, Math.max(0, Number.isFinite(Number(options.temperature)) ? Number(options.temperature) : 0.8)),
       top_p: Math.min(1, Math.max(0.05, Number.isFinite(Number(options.topP)) ? Number(options.topP) : 0.9)),
@@ -116,6 +124,7 @@ export class DZMMApiClient {
         frequencyPenalty: options.frequencyPenalty,
         presencePenalty: options.presencePenalty,
       }),
+      ...(normalizedStop.length > 0 ? { stop: normalizedStop } : {}),
     };
 
     const controller = new AbortController();
@@ -186,8 +195,14 @@ export class DZMMApiClient {
         Object.keys(requestBody).filter((key) => key === 'frequency_penalty' || key === 'presence_penalty'),
         false,
       );
-      if (rejected.length > 0) {
+      const dropStop = Boolean(
+        requestBody.stop
+        && (response.status === 400 || response.status === 422)
+        && /\bstop(?:ping)?\b/i.test(detail),
+      );
+      if (rejected.length > 0 || dropStop) {
         for (const key of rejected) delete requestBody[key];
+        if (dropStop) delete requestBody.stop;
         try {
           response = await fetch(`${DZMM_CARD_CHAT_BASE_URL}/chat/completions`, {
             method: 'POST',
@@ -240,7 +255,12 @@ export class DZMMApiClient {
       try { payload = JSON.parse(text); } catch { throw new Error('DZMM 返回的不是有效 JSON'); }
       const reply = payload?.choices?.[0]?.message?.content;
       if (typeof reply !== 'string' || !reply.trim()) throw new Error('DZMM 未返回有效回复');
-      const result = sanitizeTavernVisibleContent(reply.trim().slice(0, 200_000), false);
+      const trimmedRaw = reply.trim().slice(0, 200_000);
+      if (options.rawReturn) {
+        options.onToken?.(trimmedRaw, trimmedRaw);
+        return trimmedRaw;
+      }
+      const result = sanitizeTavernVisibleContent(trimmedRaw, false);
       options.onToken?.(result, result);
       return result;
     }
@@ -289,6 +309,11 @@ export class DZMMApiClient {
       throw error;
     } finally {
       cleanup();
+    }
+    if (options.rawReturn) {
+      const trimmedRaw = reply.trim().slice(0, 200_000);
+      if (!trimmedRaw) throw new Error('DZMM 未返回有效回复');
+      return trimmedRaw;
     }
     const cleanedReply = sanitizeTavernVisibleContent(reply, false);
     if (!cleanedReply) throw new Error('DZMM 未返回有效回复');

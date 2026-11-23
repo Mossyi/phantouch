@@ -6,34 +6,115 @@
  */
 
 import { stripRpgTags } from './tavernRpg';
+import { composeImmersiveEnvelope, immersiveBodyText, splitImmersiveReply } from './immersiveEnvelope';
 
-// 匹配成对的思考/推理块（支持多重尖括号，如 <<think>...</think>>，HTML实体 &lt;think&gt;，以及特殊模型令牌）
-const THINK_BLOCK_REGEX = /<+(?:think|thought|reasoning)(?:_never_used_[a-zA-Z0-9_-]*)?[^>]*>[\s\S]*?<\/*\s*(?:think|thought|reasoning)(?:_never_used_[a-zA-Z0-9_-]*)?>*/gi;
-const ESCAPED_THINK_BLOCK_REGEX = /&lt;+(?:think|thought|reasoning)[^&]*&gt;[\s\S]*?&lt;\/*\s*(?:think|thought|reasoning)[^&]*&gt;/gi;
-const BRACKET_THINK_BLOCK_REGEX = /\[(?:THINK|thought|reasoning)\][\s\S]*?\[\/(?:THINK|thought|reasoning)\]/gi;
+// 匹配成对的思考/推理块（支持多重尖括号，如 <<think>...</think>>、Claude/Gemini <thinking>...</thinking>、HTML实体 &lt;think&gt;，以及特殊模型令牌）
+// 闭合标签强制要求至少一个斜杠 / 并匹配同名标签 \1，避免嵌套/重复开标签（如 <thinking>...<thinking>...</thinking> 或 <thinking>...<think>...</think>...</thinking>）提前截断导致思考泄漏
+const THINK_BLOCK_REGEX = /<+(thinking|think|thought|reasoning|lsp_thinking)(?:_never_used_[a-zA-Z0-9_-]*)?[^>]*>[\s\S]*?<+\/+\s*\1(?:_never_used_[a-zA-Z0-9_-]*)?>*/gi;
+const ESCAPED_THINK_BLOCK_REGEX = /&lt;+(thinking|think|thought|reasoning|lsp_thinking)[^&]*&gt;[\s\S]*?&lt;+\/+\s*\1[^&]*&gt;/gi;
+const BRACKET_THINK_BLOCK_REGEX = /\[(?:THINKING|THINK|thought|reasoning)\][\s\S]*?\[\/(?:THINKING|THINK|thought|reasoning)\]/gi;
 const SPECIAL_TOKEN_THINK_REGEX = /<\|(?:begin_of_thought|thought|thinking)\|?>[\s\S]*?<\|(?:end_of_thought|thought|thinking)\|?>/gi;
-const MARKDOWN_THINK_REGEX = /```(?:think|thought|reasoning)[\s\S]*?```/gi;
+const MARKDOWN_THINK_REGEX = /```(?:thinking|think|thought|reasoning)[\s\S]*?```/gi;
 
 // 流式传输、网络截断或模型耗尽 Token 时，出现于任何位置尚未闭合的思考块（彻底切除其后所有泄漏内容）
-const UNCLOSED_THINK_ANYWHERE_REGEX = /(?:<+(?:think|thought|reasoning)(?:_never_used_[a-zA-Z0-9_-]*)?[^>]*>|&lt;+(?:think|thought|reasoning)[^&]*&gt;|<\|(?:begin_of_thought|thought|thinking)\|?>|\[(?:THINK|thought|reasoning)\]|```(?:think|thought|reasoning))[\s\S]*$/i;
+const UNCLOSED_THINK_ANYWHERE_REGEX = /(?:<+(?:thinking|think|thought|reasoning|lsp_thinking)(?:_never_used_[a-zA-Z0-9_-]*)?[^>]*>|&lt;+(?:thinking|think|thought|reasoning|lsp_thinking)[^&]*&gt;|<\|(?:begin_of_thought|thought|thinking)\|?>|\[(?:THINKING|THINK|thought|reasoning)\]|```(?:thinking|think|thought|reasoning))[\s\S]*$/i;
 
 // 流式传输中从首部开始尚未闭合的思考块，或模型异常截断时从头到尾未闭合的纯思考内容
-const STREAMING_UNCLOSED_THINK_START = /^\s*(?:<+(?:think|thought|reasoning)(?:_never_used_[a-zA-Z0-9_-]*)?[^>]*>|&lt;+(?:think|thought|reasoning)[^&]*&gt;|<\|(?:begin_of_thought|thought|thinking)\|?>|\[(?:THINK|thought|reasoning)\]|```(?:think|thought|reasoning))[\s\S]*$/i;
+const STREAMING_UNCLOSED_THINK_START = /^\s*(?:<+(?:thinking|think|thought|reasoning|lsp_thinking)(?:_never_used_[a-zA-Z0-9_-]*)?[^>]*>|&lt;+(?:thinking|think|thought|reasoning|lsp_thinking)[^&]*&gt;|<\|(?:begin_of_thought|thought|thinking)\|?>|\[(?:THINKING|THINK|thought|reasoning)\]|```(?:thinking|think|thought|reasoning))[\s\S]*$/i;
 
-// 匹配任何形式的孤立、残留或未闭合 think/thought/reasoning 标签（无论是否有闭合符号 > 或 HTML 实体）
-const DANGLING_THINK_TAG_REGEX = /(?:<+\/?\s*(?:think|thought|reasoning)(?:_never_used)?[a-zA-Z0-9_-]*>*|&lt;+\/?\s*(?:think|thought|reasoning)[^&]*&gt;*|<\|(?:begin_of_thought|end_of_thought|thought|thinking|im_start|im_end)\|?>*)/gi;
-const DANGLING_BRACKET_THINK_REGEX = /\[\/?(?:THINK|thought|reasoning)\]/gi;
+// 匹配任何形式的孤立、残留或未闭合 think/thinking/thought/reasoning 标签（无论是否有闭合符号 > 或 HTML 实体）
+const DANGLING_THINK_TAG_REGEX = /(?:<+\/?\s*(?:thinking|think|thought|reasoning|lsp_thinking)(?:_never_used)?[a-zA-Z0-9_-]*>*|&lt;+\/?\s*(?:thinking|think|thought|reasoning|lsp_thinking)[^&]*&gt;*|<\|(?:begin_of_thought|end_of_thought|thought|thinking|im_start|im_end)\|?>*)/gi;
+const DANGLING_BRACKET_THINK_REGEX = /\[\/?(?:THINKING|THINK|thought|reasoning)\]/gi;
 const BARE_THINK_NEVER_USED_REGEX = /\bthink_never_used_[a-zA-Z0-9_-]+\b/gi;
 
 // 流式传输尾部正在输出、尚未补全的思考标签碎片（如 <、<<、<<think 等）
-const STREAMING_PARTIAL_TAG_END = /(?:<+\/?\s*(?:think|thought|reasoning)(?:_never_used)?[a-zA-Z0-9_-]*>?|&lt;+\/?\s*(?:think|thought|reasoning)[^&]*&gt;?|\s*<+|\s*&lt;+)$/i;
+const STREAMING_PARTIAL_TAG_END = /(?:<+\/?\s*(?:thinking|think|thought|reasoning)(?:_never_used)?[a-zA-Z0-9_-]*>?|&lt;+\/?\s*(?:thinking|think|thought|reasoning)[^&]*&gt;?|\s*<+|\s*&lt;+)$/i;
 
 // 硬件与内部状态标记
 const HARDWARE_MARKER_REGEX = /\[\[YCY_HW:[\s\S]*?\]\]/g;
 const STREAMING_HARDWARE_MARKER_REGEX = /\[\[YCY_HW:[^\]]*$/;
 const STATUS_BLOCK_REGEX = /(?:<!--\s*STATUS(?:_UPDATE)?[\s\S]*?-->|\[\s*STATUS(?:_UPDATE)?[\s\S]*?\]|<\s*STATUS(?:_UPDATE)?\s*>[\s\S]*?<\/\s*STATUS(?:_UPDATE)?\s*>)/gi;
 const UNCLOSED_STATUS_BLOCK_REGEX = /<!--\s*STATUS(?:_UPDATE)?[\s\S]*?(?:-->|(?=\n\n)|$)/gi;
-const STREAMING_STATUS_REGEX = /(?:<!--\s*STATUS(?:_UPDATE)?:[^>]*$|\[\s*STATUS(?:_UPDATE)?:[^\]]*$|<\s*STATUS(?:_UPDATE)?[^>]*$)/i;
+const STREAMING_STATUS_REGEX = /(?:<!--\s*STATUS(?:_UPDATE)?:[^>]*$|\[\s*STATUS(?:_UPDATE)?:[^\]]*$|<\s*STATUS(?:_UPDATE)?(?:\s[^>]*)?$)/i;
+
+// 保护结构化块（社区角色卡状态栏、MVU 变量更新块、选项块、折叠摘要、代码块、样式/脚本/SVG/表格与 Markdown 表格），
+// 防止正文防复读算法把多行结构块拆成双换行或误删不同角色状态栏里的相同属性行。
+const DEDUP_PROTECTED_BLOCK_REGEX = /(?:<\s*(?:StatusBlock|status_block|status_panel|char_status)\b[^>]*>[\s\S]*?<\s*\/\s*(?:StatusBlock|status_block|status_panel|char_status)\s*>|<\s*status[1-9]\b[^>]*>[\s\S]*?<\s*\/\s*status[1-9]\s*>|<\s*(?:UpdateVariable|variable_update|mvu_update|JSONPatch|options|choices|details)\b[^>]*>[\s\S]*?<\s*\/\s*(?:UpdateVariable|variable_update|mvu_update|JSONPatch|options|choices|details)\s*>|```[a-zA-Z0-9_-]*[ \t]*\r?\n[\s\S]*?\r?\n[ \t]*```[ \t]*|<\s*(?:style|script|svg|table)\b[^>]*>[\s\S]*?<\s*\/\s*(?:style|script|svg|table)\s*>|^[ \t]*\|.+\|[ \t]*\r?\n[ \t]*\|[ \t:|-]+\|[ \t]*(?:\r?\n[ \t]*\|.+\|[ \t]*)*)/gim;
+const DEDUP_PLACEHOLDER_RE = /\uE000YCYPROT(\d+)\uE001/g;
+const DEDUP_PLACEHOLDER_TEST_RE = /\uE000YCYPROT\d+\uE001/;
+
+/**
+ * 从原始模型输出中提取被隐藏的思考过程（支持标准 `<think>`/`<thinking>`/`<thought>`/`<reasoning>`、
+ * 预设自定义 `extraTags` 以及由 Assistant Prefill 打开的未闭合思考标签），用于消息卡片的折叠思考抽屉展示。
+ */
+export function extractThinkingArtifacts(
+  raw: string,
+  extraTags: string[] = [],
+  prefill?: string,
+  customDelimiter?: { prefix?: string; suffix?: string },
+): string {
+  if (typeof raw !== 'string' || !raw.trim()) return '';
+  let text = raw;
+  const unclosedPrefillTags = findUnclosedPrefillTags(prefill, extraTags);
+  if (unclosedPrefillTags.length > 0) {
+    for (let i = unclosedPrefillTags.length - 1; i >= 0; i -= 1) {
+      const tag = unclosedPrefillTags[i];
+      const openRegex = new RegExp(`^\\s*<\\s*${tag}(?:\\s[^>]*)?>`, 'i');
+      const closeRegex = new RegExp(`<\\s*/\\s*${tag}\\s*>`, 'i');
+      if (!openRegex.test(text) && closeRegex.test(text)) {
+        text = `<${tag}>${text}`;
+      }
+    }
+  }
+  const chunks: string[] = [];
+  const collectMatches = (regex: RegExp, groupIndex = 1) => {
+    const flags = regex.flags.includes('g') ? regex.flags : `${regex.flags}g`;
+    const copy = new RegExp(regex.source, flags);
+    let m: RegExpExecArray | null;
+    while ((m = copy.exec(text)) !== null) {
+      const val = (m[groupIndex] || '').trim();
+      if (val) chunks.push(val);
+    }
+  };
+  collectMatches(/<+(?:thinking|think|thought|reasoning)(?:_never_used_[a-zA-Z0-9_-]*)?[^>]*>([\s\S]*?)<+\/+\s*(?:thinking|think|thought|reasoning)(?:_never_used_[a-zA-Z0-9_-]*)?>*/gi, 1);
+  collectMatches(/\[(?:THINKING|THINK|thought|reasoning)\]([\s\S]*?)\[\/(?:THINKING|THINK|thought|reasoning)\]/gi, 1);
+  collectMatches(/<\|(?:begin_of_thought|thought|thinking)\|?>([\s\S]*?)<\|(?:end_of_thought|thought|thinking)\|?>/gi, 1);
+  collectMatches(/```(?:thinking|think|thought|reasoning)\s*([\s\S]*?)```/gi, 1);
+
+  if (customDelimiter?.prefix && customDelimiter?.suffix) {
+    const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pre = customDelimiter.prefix.trim();
+    const suf = customDelimiter.suffix.trim();
+    if (pre && suf && pre.length <= 40 && suf.length <= 40) {
+      collectMatches(new RegExp(`${esc(pre)}([\\s\\S]*?)${esc(suf)}`, 'gi'), 1);
+    }
+  }
+
+  const validExtra = [...new Set(
+    extraTags
+      .map((t) => String(t || '').trim())
+      .filter((t) => SAFE_TAG_NAME_REGEX.test(t) && !DEFAULT_PREFILL_HIDDEN_TAGS.includes(t.toLowerCase())),
+  )].slice(0, 16);
+  for (const tag of validExtra) {
+    collectMatches(new RegExp(`<\\s*${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\s*/\\s*${tag}\\s*>`, 'gi'), 1);
+  }
+  return [...new Set(chunks)].join('\n\n').trim().slice(0, 40_000);
+}
+
+/**
+ * ST 1.19 `reasoning.js`：将思维链按前缀/后缀包装后回传给推理模型上下文
+ */
+export function formatReasoningForPrompt(
+  thinking: string,
+  prefix = '<think>',
+  suffix = '</think>',
+): string {
+  const clean = typeof thinking === 'string' ? thinking.trim() : '';
+  if (!clean) return '';
+  const safePrefix = (prefix || '<think>').trim().slice(0, 40);
+  const safeSuffix = (suffix || '</think>').trim().slice(0, 40);
+  return `${safePrefix}\n${clean}\n${safeSuffix}`;
+}
 
 /**
  * 彻底过滤思考标签与泄漏代码
@@ -71,6 +152,118 @@ export function stripThinkingArtifacts(raw: string, isStreaming = false): string
   return text;
 }
 
+const DEFAULT_PREFILL_HIDDEN_TAGS = ['thinking', 'think', 'thought', 'reasoning'];
+const SAFE_TAG_NAME_REGEX = /^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/;
+
+/**
+ * 返回 Assistant Prefill 末尾所有尚未闭合的隐藏/思考 XML 标签栈（从外层到内层，例如 `['thinking', 'plan']`）。
+ */
+export function findUnclosedPrefillTags(prefill?: string, extraTags: string[] = []): string[] {
+  if (typeof prefill !== 'string' || !prefill.trim()) return [];
+  const candidateSet = new Set(
+    [...DEFAULT_PREFILL_HIDDEN_TAGS, ...extraTags]
+      .map((t) => String(t || '').trim().toLowerCase())
+      .filter((t) => SAFE_TAG_NAME_REGEX.test(t)),
+  );
+  if (candidateSet.size === 0) return [];
+  const stack: string[] = [];
+  const tagRegex = /<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9_-]{0,31})(?:\s[^>]*)?>/g;
+  let match: RegExpExecArray | null;
+  while ((match = tagRegex.exec(prefill)) !== null) {
+    const isClose = match[1] === '/';
+    const name = match[2].toLowerCase();
+    if (!candidateSet.has(name)) continue;
+    if (!isClose) {
+      stack.push(name);
+    } else {
+      const idx = stack.lastIndexOf(name);
+      if (idx >= 0) stack.splice(idx, 1);
+    }
+  }
+  return stack;
+}
+
+/**
+ * 检查 Assistant Prefill 末尾是否打开了一个尚未闭合的隐藏/思考 XML 标签（例如 `<thinking>\n` 或 `<cot>`）。
+ */
+export function findUnclosedPrefillTag(prefill?: string, extraTags: string[] = []): string | null {
+  const stack = findUnclosedPrefillTags(prefill, extraTags);
+  return stack.length > 0 ? stack[stack.length - 1] : null;
+}
+
+/**
+ * 清理预设指定的自定义隐藏 XML 标签（如 thinking、cot、scratchpad、analysis）以及由 Assistant Prefill 打开的未闭合思考块。
+ */
+export function stripCustomHiddenTags(
+  raw: string,
+  extraTags: string[] = [],
+  isStreaming = false,
+  prefill?: string,
+): string {
+  if (typeof raw !== 'string' || !raw) return '';
+  let text = raw;
+
+  // 1. 处理由 Assistant Prefill 打开、在回复中闭合的单层或多层思考/隐藏块（如 `<thinking>\n<plan>\n`）
+  const unclosedPrefillTags = findUnclosedPrefillTags(prefill, extraTags);
+  if (unclosedPrefillTags.length > 0) {
+    let stillInsidePrefillBlock = false;
+    for (let i = unclosedPrefillTags.length - 1; i >= 0; i -= 1) {
+      const tag = unclosedPrefillTags[i];
+      const openRegex = new RegExp(`^\\s*<\\s*${tag}(?:\\s[^>]*)?>`, 'i');
+      const closeRegex = new RegExp(`<\\s*/\\s*${tag}\\s*>`, 'i');
+      if (!openRegex.test(text)) {
+        if (closeRegex.test(text)) {
+          text = `<${tag}>${text}`;
+        } else {
+          stillInsidePrefillBlock = true;
+        }
+      }
+    }
+    if (stillInsidePrefillBlock && isStreaming) {
+      // 流式阶段正在输出预填打开的思考内容，外层尚未出现闭合标签前先隐藏防闪烁
+      return '';
+    }
+  }
+
+  // 2. 清理标准思考标签（含刚补全的 prefill 思考块）
+  text = stripThinkingArtifacts(text, isStreaming);
+
+  // 3. 清理用户预设自定义的隐藏 XML 标签（ReDoS 安全的白名单标签名）
+  const validExtra = [...new Set(
+    extraTags
+      .map((t) => String(t || '').trim())
+      .filter((t) => SAFE_TAG_NAME_REGEX.test(t) && !DEFAULT_PREFILL_HIDDEN_TAGS.includes(t.toLowerCase())),
+  )].slice(0, 16);
+
+  for (const tag of validExtra) {
+    const closedBlock = new RegExp(`<\\s*${tag}(?:\\s[^>]*)?>[\\s\\S]*?<\\s*/\\s*${tag}\\s*>`, 'gi');
+    text = text.replace(closedBlock, '');
+    if (isStreaming) {
+      const unclosedTail = new RegExp(`<\\s*${tag}(?:\\s[^>]*)?>[\\s\\S]*$`, 'i');
+      text = text.replace(unclosedTail, '');
+    } else {
+      const unclosedFromStart = new RegExp(`^\\s*<\\s*${tag}(?:\\s[^>]*)?>[\\s\\S]*$`, 'i');
+      if (unclosedFromStart.test(text)) {
+        text = text.replace(unclosedFromStart, '');
+      }
+    }
+    const danglingTag = new RegExp(`<\\s*/?\\s*${tag}(?:\\s[^>]*)?>`, 'gi');
+    text = text.replace(danglingTag, '');
+  }
+
+  if (isStreaming && validExtra.length > 0) {
+    const partialTailMatch = text.match(/<\s*\/?\s*([a-zA-Z][a-zA-Z0-9_-]{0,31})[^>]*$/);
+    if (partialTailMatch) {
+      const prefix = partialTailMatch[1].toLowerCase();
+      if (validExtra.some((t) => t.toLowerCase().startsWith(prefix))) {
+        text = text.slice(0, partialTailMatch.index);
+      }
+    }
+  }
+
+  return text.replace(/^\s+/, '').replace(/\n{3,}/g, '\n\n');
+}
+
 /**
  * 过滤硬件标记和内部状态更新标签
  */
@@ -81,6 +274,9 @@ export function stripInternalControlTags(raw: string, isStreaming = false): stri
   if (isStreaming) {
     text = text.replace(STREAMING_HARDWARE_MARKER_REGEX, '');
     text = text.replace(STREAMING_STATUS_REGEX, '');
+    // 流式输出阶段隐藏正在生成的 MVU 变量更新块与 JSONPatch，防止原始指令闪现到气泡里
+    text = text.replace(/<\s*(?:UpdateVariable|variable_update|mvu_update|JSONPatch)\b[^>]*>[\s\S]*?<\s*\/\s*(?:UpdateVariable|variable_update|mvu_update|JSONPatch)\s*>/gi, '');
+    text = text.replace(/<\s*(?:UpdateVariable|variable_update|mvu_update|JSONPatch)\b[^>]*>[\s\S]*$/gi, '');
   }
 
   text = text.replace(HARDWARE_MARKER_REGEX, '');
@@ -106,7 +302,20 @@ export function normalizeForComparison(s: string): string {
  */
 export function deduplicateRepetitiveText(raw: string, userPrompt?: string): string {
   if (typeof raw !== 'string' || !raw) return '';
+  const envelope = splitImmersiveReply(raw);
+  if (envelope.hasMarkup) {
+    const body = deduplicateRepetitiveText(envelope.body, userPrompt);
+    return envelope.record ? composeImmersiveEnvelope(body, envelope.record) : body;
+  }
   let text = raw;
+
+  // 先用唯一占位符保护 <StatusBlock>/<details>/代码块/HTML表格/Markdown表格，避免去重与双换行破坏结构
+  const protectedBlocks: string[] = [];
+  text = text.replace(DEDUP_PROTECTED_BLOCK_REGEX, (block) => {
+    const idx = protectedBlocks.length;
+    protectedBlocks.push(block);
+    return `\n\uE000YCYPROT${idx}\uE001\n`;
+  });
 
   // 0. 前置回显抑制：如果 AI 回复开头复读了用户的最新输入（如 用户发 "*抱住你* 你好呀"，AI 开头也是 "*抱住你* 你好呀"）
   if (userPrompt && typeof userPrompt === 'string') {
@@ -115,21 +324,30 @@ export function deduplicateRepetitiveText(raw: string, userPrompt?: string): str
     if (normUser.length >= 4) {
       const trimmed = text.trim();
       const firstParagraph = trimmed.split(/\n+/)[0].trim();
-      const normFirstPara = normalizeForComparison(firstParagraph);
-      if (normFirstPara === normUser || (normFirstPara.length >= normUser.length && normFirstPara.startsWith(normUser))) {
-        text = trimmed.slice(firstParagraph.length).replace(/^\s+/, '');
-      } else if (trimmed.startsWith(cleanUser)) {
-        text = trimmed.slice(cleanUser.length).replace(/^\s+/, '');
+      if (!DEDUP_PLACEHOLDER_TEST_RE.test(firstParagraph)) {
+        const normFirstPara = normalizeForComparison(firstParagraph);
+        if (normFirstPara === normUser || (normFirstPara.length >= normUser.length && normFirstPara.startsWith(normUser))) {
+          text = trimmed.slice(firstParagraph.length).replace(/^\s+/, '');
+        } else if (trimmed.startsWith(cleanUser)) {
+          text = trimmed.slice(cleanUser.length).replace(/^\s+/, '');
+        }
       }
     }
   }
 
-  // 1. 段落级去重：检查并消除单条消息内出现的完全重复或高度相似段落（阈值降为 4 字符）
+  // 1. 段落级去重：检查并消除单条消息内出现的完全重复或高度相似段落（跳过占位符与 HTML/标签行）
   const paragraphs = text.split(/\n+/).map((p) => p.trim()).filter(Boolean);
   const seenParagraphs = new Set<string>();
   const dedupedParagraphs: string[] = [];
 
   for (const p of paragraphs) {
+    const isStructuralLine = DEDUP_PLACEHOLDER_TEST_RE.test(p)
+      || /^<[/!]?[a-zA-Z][^>]*>$/.test(p)
+      || /^```/.test(p);
+    if (isStructuralLine) {
+      dedupedParagraphs.push(p);
+      continue;
+    }
     const normalized = normalizeForComparison(p);
     if (normalized.length >= 4 && seenParagraphs.has(normalized)) {
       continue; // 重复段落，跳过
@@ -184,6 +402,7 @@ export function deduplicateRepetitiveText(raw: string, userPrompt?: string): str
   // 4. 标点差异/标点变异的相邻重复句子去重（例如：“你也是这么想的吧……你也是这么想的吧。”）
   const sentencePattern = /([^。！？!?\n]{4,80})([。！？!?…~]+(?:\s*))([^。！？!?\n]{4,80})([。！？!?…~]*)/gu;
   text = text.replace(sentencePattern, (fullMatch, s1, p1, s2, p2) => {
+    if (DEDUP_PLACEHOLDER_TEST_RE.test(fullMatch)) return fullMatch;
     const n1 = normalizeForComparison(s1);
     const n2 = normalizeForComparison(s2);
     if (n1.length >= 4 && (n1 === n2 || (n1.length > 6 && (n1.startsWith(n2) || n2.startsWith(n1))))) {
@@ -200,6 +419,10 @@ export function deduplicateRepetitiveText(raw: string, userPrompt?: string): str
     for (let i = 0; i < sentences.length; i += 2) {
       const sentenceText = sentences[i];
       const punctuation = sentences[i + 1] || '';
+      if (DEDUP_PLACEHOLDER_TEST_RE.test(sentenceText)) {
+        kept.push(sentenceText + punctuation);
+        continue;
+      }
       const norm = normalizeForComparison(sentenceText);
       if (norm.length >= 6 && recentNorms.slice(-3).includes(norm)) {
         continue;
@@ -216,6 +439,11 @@ export function deduplicateRepetitiveText(raw: string, userPrompt?: string): str
   // 6. 短疑问词/短句/语气词逗号停顿循环抑制（如连续 3 次及以上的 “主人，主人，主人，主人” 或 “快点……快点……快点……” 限制为最多 2 次）
   text = text.replace(/([^\s，,、。！？!?…~]{1,8}[，,、。！？!?…~]+)\s*(?:\1\s*){2,}/gu, '$1$1');
 
+  // 还原受保护的结构化块（使用函数替换，避免正文中的 $1 / $& 被误解析）
+  if (protectedBlocks.length > 0) {
+    text = text.replace(DEDUP_PLACEHOLDER_RE, (_m, idxStr: string) => protectedBlocks[Number(idxStr)] ?? '');
+  }
+
   return text;
 }
 
@@ -224,9 +452,29 @@ export function deduplicateRepetitiveText(raw: string, userPrompt?: string): str
  */
 export function sanitizeTavernVisibleContent(raw: string, isStreaming = false, userPrompt?: string): string {
   if (typeof raw !== 'string' || !raw) return '';
-  const cleaned = stripInternalControlTags(stripThinkingArtifacts(raw, isStreaming), isStreaming);
+  // 先剥离思考标签，避免推理模型在 <thinking> 内提及 <<<YCY_IMMERSIVE>>> 时截走正文与真正的尾部剧情块
+  const withoutThinking = stripThinkingArtifacts(raw, isStreaming);
+  const envelope = splitImmersiveReply(withoutThinking);
+  const cleaned = stripInternalControlTags(envelope.hasMarkup ? envelope.body : withoutThinking, isStreaming);
   if (isStreaming) return cleaned;
-  return deduplicateRepetitiveText(cleaned, userPrompt).trim();
+  const body = deduplicateRepetitiveText(cleaned, userPrompt).trim();
+  return envelope.record ? composeImmersiveEnvelope(body, envelope.record) : body;
+}
+
+/** Only actual prose may be compared against the previous reply's prose. */
+export function trimTavernReplyEcho(raw: string, previous: string, isContinue = false): string {
+  const envelope = splitImmersiveReply(raw);
+  let body = envelope.hasMarkup ? envelope.body : raw;
+  const previousTail = normalizeForComparison(immersiveBodyText(previous).slice(-250));
+  for (let attempt = 0; attempt < 5 && body; attempt++) {
+    const clauses = body.split(/([。！？!?\n]+)/).filter(Boolean);
+    const first = (clauses[0] || '') + (clauses[1] || '');
+    const normalized = normalizeForComparison(first);
+    if (normalized.length < 4 || !previousTail.includes(normalized)) break;
+    body = body.slice(first.length).replace(/^[”"』」’'\s。！？!?…~]+/, '').trim();
+  }
+  if (!body) body = isContinue ? '（角色顺着上一句话继续凝望着你，等待你的回应。）' : '（角色凝视着你，等待你的下一步动作。）';
+  return envelope.record ? composeImmersiveEnvelope(body, envelope.record) : body;
 }
 
 /**
@@ -235,6 +483,13 @@ export function sanitizeTavernVisibleContent(raw: string, isStreaming = false, u
  * @param incoming 新续写的内容
  */
 export function mergeContinuationContent(previous: string, incoming: string): string {
+  const before = splitImmersiveReply(previous);
+  const next = splitImmersiveReply(incoming);
+  if (before.hasMarkup || next.hasMarkup) {
+    const body = mergeContinuationContent(before.body, next.body);
+    const record = next.record || before.record;
+    return record ? composeImmersiveEnvelope(body, record) : body;
+  }
   let p = sanitizeTavernVisibleContent(previous, false);
   let c = sanitizeTavernVisibleContent(incoming, false);
   if (!p) return c;
@@ -310,7 +565,7 @@ const TERMINAL_PUNCTUATION_REGEX = /[。！？…~”」』）\)\*!?:：\.]$/;
 export function isSentenceTruncated(text: string): boolean {
   if (typeof text !== 'string') return false;
   // 先净化掉任何泄露代码或控制标签，防止因尾部残留 think 标签误判截断
-  const cleaned = sanitizeTavernVisibleContent(text, false);
+  const cleaned = sanitizeTavernVisibleContent(immersiveBodyText(text), false);
   const trimmed = cleaned.trim();
   // 极短内容或无内容的系统消息不视作截断
   if (trimmed.length < 5) return false;
@@ -325,11 +580,58 @@ export function isSentenceTruncated(text: string): boolean {
 }
 
 /**
+ * 对齐 SillyTavern `utils.js` `trimToEndSentence`：
+ * 当模型因触顶 `max_tokens` 输出半句话时，自动修剪回上一个完整句尾（支持中英文终结标点与右引号/括号/动作星号），
+ * 同时严格保护末尾结构化 HTML/代码块与短文本不被误删。
+ */
+export function trimToEndSentence(input: string): string {
+  if (typeof input !== 'string' || !input.trim()) return input || '';
+  const envelope = splitImmersiveReply(input);
+  if (envelope.hasMarkup) {
+    const trimmedBody = trimToEndSentence(envelope.body);
+    return envelope.record ? composeImmersiveEnvelope(trimmedBody, envelope.record) : trimmedBody;
+  }
+  const text = input.trimEnd();
+  if (text.length < 16) return text;
+  // 已经以句尾标点、HTML 闭合标签或代码块结尾则直接保留
+  if (TERMINAL_PUNCTUATION_REGEX.test(text) || /<\/[a-zA-Z][^>]*>\s*$/.test(text) || /```\s*$/.test(text)) {
+    return text;
+  }
+  const closingTrail = new Set(['”', '"', '」', '』', '’', "'", '）', ')', '*', '＊', '】', ']']);
+  const sentenceEnds = new Set(['。', '！', '？', '…', '!', '?', '.', '~', '～']);
+  let cutIdx = -1;
+  for (let i = text.length - 1; i >= 0; i -= 1) {
+    const ch = text[i];
+    if (!sentenceEnds.has(ch)) continue;
+    // 跳过小数点（如 3.14）与常见英文缩写（如 Mr. / Dr. / Ms. / St.）
+    if (ch === '.') {
+      const prev = text[i - 1] || '';
+      const next = text[i + 1] || '';
+      if (/\d/.test(prev) && /\d/.test(next)) continue;
+      const before = text.slice(Math.max(0, i - 4), i);
+      if (/\b(?:Mr|Ms|Mrs|Dr|St|Jr|Sr|vs|etc)$/i.test(before)) continue;
+    }
+    let endPos = i + 1;
+    while (endPos < text.length && (closingTrail.has(text[endPos]) || text[endPos] === '…' || text[endPos] === '.')) {
+      endPos += 1;
+    }
+    cutIdx = endPos;
+    break;
+  }
+  if (cutIdx <= 0) return text;
+  const candidate = text.slice(0, cutIdx).trimEnd();
+  if (candidate.length < Math.min(12, Math.floor(text.length * 0.25))) {
+    return text;
+  }
+  return candidate;
+}
+
+/**
  * 构造无缝续写系统指导 Prompt
  * @param truncatedContent 被截断的上文
  */
 export function buildContinuationInstruction(truncatedContent: string): string {
-  const cleaned = sanitizeTavernVisibleContent(truncatedContent, false);
+  const cleaned = sanitizeTavernVisibleContent(immersiveBodyText(truncatedContent), false);
   const safeSnippet = typeof cleaned === 'string'
     ? cleaned.trim().slice(-60).replace(/^[^\w\u4e00-\u9fa5]+/, '')
     : '';

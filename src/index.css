@@ -91,8 +91,7 @@
 
   /* 横向条必须能左右滑。以前和竖向滚动共用 pan-y，手指和滚轮都滑不到右边的按钮。 */
   .overflow-x-auto,
-  [class*="overflow-x-auto"],
-  .rpg-choice-strip {
+  [class*="overflow-x-auto"] {
     -webkit-overflow-scrolling: touch;
     touch-action: pan-x pan-y;
     overscroll-behavior-x: contain;
@@ -896,6 +895,10 @@ button[class*="bg-rose-500"] {
   bottom: 5.5rem !important;
 }
 
+.keyboard-open .tavern-floating-panel[aria-label="会话工具"] {
+  max-height: calc(100% - 6.5rem);
+}
+
 /* =========================================================
    工具类
    ========================================================= */
@@ -938,15 +941,3 @@ button[class*="bg-rose-500"] {
   from { width: 100%; }
   to { width: 0%; }
 }
-
-@media (prefers-reduced-motion: no-preference) {
-  .rpg-die-roll {
-    animation: rpg-die-pop 0.7s var(--ease-out, ease-out) both;
-  }
-}
-
-@keyframes rpg-die-pop {
-  from { opacity: 0; transform: rotate(-16deg) scale(0.7); }
-  to { opacity: 1; transform: none; }
-}
-

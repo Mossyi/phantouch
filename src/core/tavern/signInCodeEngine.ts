@@ -1,4 +1,7 @@
 import { exportTavernRepository } from './tavernChatRepository';
+import { branchStorageRevision, stampBranchLibrary } from './tavernBranchMemory';
+import { normalizeTavernJailbreakConfig, TAVERN_JAILBREAK_STORAGE_KEY } from './tavernJailbreak';
+import { LARGE_TAVERN_STORAGE_KEYS, getLargeTavernUpdatedAt, writeLargeTavernValue } from './tavernLargeStorage';
 
 /**
  * 役次元 · 本地迁移码引擎（Base64 仅用于传输，不是加密）
@@ -41,9 +44,23 @@ export class SignInCodeEngine {
     'ycy_tavern_diaries',
     'ycy_tavern_image_config',
     'ycy_tavern_generation_config',
+    TAVERN_JAILBREAK_STORAGE_KEY,
     'ycy_tavern_player_profile',
     'ycy_tavern_text_rules',
     'ycy_tavern_worldbooks',
+    'ycy_tavern_data_bank_v1',
+    'ycy_tavern_immersive_templates',
+    'ycy_tavern_connection_profiles_v1',
+    'ycy_tavern_st_extensions_v1',
+    'ycy_tavern_st_regex_scripts_v1',
+    'ycy_tavern_quick_replies_v1',
+    'ycy_tavern_vector_config_v1',
+    'ycy_tavern_translation_config_v1',
+    'ycy_tavern_custom_tts_v1',
+    'ycy_tavern_global_vars_v1',
+    'ycy_tavern_ai_matches',
+    'ycy_match_favorites_v1',
+    'ycy_match_settings_v1',
     'ycy_usury_debt',
     'ycy_usury_interest_at',
     'ycy_wardrobe_state',
@@ -93,7 +110,9 @@ export class SignInCodeEngine {
       || /^ycy_tavern_bookmarks_[a-zA-Z0-9_-]{1,160}$/.test(key)
       // 好感状态栏已停用。备份仍带走旧字段，恢复后应用不再读取。
       || /^ycy_tavern_stats_[a-zA-Z0-9_-]{1,160}$/.test(key)
-      || /^ycy_tavern_group_[a-zA-Z0-9_-]{1,160}$/.test(key);
+      || /^ycy_tavern_group_[a-zA-Z0-9_-]{1,160}$/.test(key)
+      || /^ycy_tavern_group_opts_[a-zA-Z0-9_-]{1,160}$/.test(key)
+      || /^ycy_tavern_immersive_group_[a-zA-Z0-9_-]{1,160}$/.test(key);
   }
 
   private static redactSecrets(value: unknown, depth = 0): unknown {
@@ -104,12 +123,17 @@ export class SignInCodeEngine {
     for (const [field, item] of Object.entries(value as Record<string, unknown>)) {
       if (['__proto__', 'prototype', 'constructor'].includes(field)) continue;
       const normalizedField = field.replace(/[-_\s]/g, '').toLowerCase();
-      const isSecretField = this.SECRET_FIELD_NAMES.has(normalizedField)
+      const isTokenCountField = normalizedField.endsWith('tokens')
+        || normalizedField.endsWith('tokenbudget')
+        || normalizedField.endsWith('tokencount');
+      const isSecretField = !isTokenCountField && (
+        this.SECRET_FIELD_NAMES.has(normalizedField)
         || normalizedField.includes('apikey')
         || normalizedField.includes('token')
         || normalizedField.includes('secret')
         || normalizedField.includes('password')
-        || normalizedField.includes('accesskey');
+        || normalizedField.includes('accesskey')
+      );
       clean[field] = isSecretField
         ? ''
         : this.redactSecrets(item, depth + 1);
@@ -120,10 +144,17 @@ export class SignInCodeEngine {
   private static sanitizeValue(key: string, value: unknown): unknown {
     const sanitized = this.redactSecrets(value);
     if (
-      (key === 'ycy_llm_config' || key === 'ycy_dzmm_config' || key === 'ycy_tavern_image_config')
+      (key === 'ycy_llm_config' || key === 'ycy_dzmm_config' || key === 'ycy_tavern_image_config' || key === 'ycy_tavern_vector_config_v1')
       && sanitized && typeof sanitized === 'object' && !Array.isArray(sanitized)
     ) {
       return { ...(sanitized as Record<string, unknown>), apiKey: '', rememberApiKey: false };
+    }
+    if (key === 'ycy_tavern_connection_profiles_v1' && Array.isArray(sanitized)) {
+      return sanitized.map((item) => (
+        item && typeof item === 'object' && !Array.isArray(item)
+          ? { ...(item as Record<string, unknown>), apiKey: '', rememberApiKey: false }
+          : item
+      ));
     }
     if (key === 'ycy_safety_config' && sanitized && typeof sanitized === 'object' && !Array.isArray(sanitized)) {
       const obj = { ...(sanitized as Record<string, unknown>) };
@@ -133,6 +164,9 @@ export class SignInCodeEngine {
       if ('openaiSttApiKey' in obj) obj.openaiSttApiKey = '';
       if ('siliconflowTtsApiKey' in obj) obj.siliconflowTtsApiKey = '';
       return obj;
+    }
+    if (key === TAVERN_JAILBREAK_STORAGE_KEY) {
+      return normalizeTavernJailbreakConfig(sanitized);
     }
     return sanitized;
   }
@@ -233,6 +267,23 @@ export class SignInCodeEngine {
         payload.snapshot[key] = { __ycyStorageFormat: 'json', value: this.sanitizeValue(key, record.archives) };
       }
     }
+    for (const record of repository.branchLibraries) {
+      const key = `ycy_tavern_branch_library_${record.cardId}`;
+      const local = payload.snapshot[key]?.value ?? payload.snapshot[key];
+      if (this.isBackupKey(key) && (!local || record.revision >= branchStorageRevision(local))) {
+        payload.snapshot[key] = { __ycyStorageFormat: 'json', value: this.sanitizeValue(key, record.library) };
+      }
+    }
+    for (const blob of repository.kvBlobs || []) {
+      const key = blob.key;
+      if (!this.isBackupKey(key)) continue;
+      if (!payload.snapshot[key] || blob.updatedAt >= getLargeTavernUpdatedAt(key)) {
+        try {
+          const parsedBlob = JSON.parse(blob.value);
+          payload.snapshot[key] = { __ycyStorageFormat: 'json', value: this.sanitizeValue(key, parsedBlob) };
+        } catch {}
+      }
+    }
     const json = JSON.stringify(payload, null, 2);
     this.checkExportSize(payload.snapshot, json, extended);
     return json;
@@ -291,7 +342,12 @@ export class SignInCodeEngine {
         if (serialized.length > (options.extended ? 20_000_000 : 2_000_000)) {
           return { success: false, message: `数据项 ${key} 超过 2 MB 安全限制。` };
         }
-        if (options.mode !== 'merge' || localStorage.getItem(key) === null) validated.push([key, serialized]);
+        if (options.mode !== 'merge' || localStorage.getItem(key) === null) {
+          const branchCardId = key.match(/^ycy_tavern_branch_library_([a-zA-Z0-9_-]{1,160})$/)?.[1];
+          // An intentional restore must outrank a previous IndexedDB fallback.
+          if (branchCardId && !options.dryRun) serialized = JSON.stringify(stampBranchLibrary(branchCardId, JSON.parse(serialized)));
+          validated.push([key, serialized]);
+        }
       }
 
       if (options.dryRun) return { success: true, message: `校验通过，可恢复 ${validated.length} 项` };
@@ -305,7 +361,15 @@ export class SignInCodeEngine {
       const restoredKeys = [...validated.map(([key]) => key), ...restoredRepositoryTimestampKeys];
       const previousValues = restoredKeys.map((key) => [key, localStorage.getItem(key)] as const);
       try {
-        for (const [key, serialized] of validated) localStorage.setItem(key, serialized);
+        const largeKeySet = new Set<string>(LARGE_TAVERN_STORAGE_KEYS);
+        for (const [key, serialized] of validated) {
+          if (largeKeySet.has(key) || key.startsWith('ycy_tavern_immersive_group_')) {
+            const res = writeLargeTavernValue(key, serialized);
+            if (!res.persisted) throw new Error(`写入 ${key} 失败，本地存储空间不足`);
+          } else {
+            localStorage.setItem(key, serialized);
+          }
+        }
         const restoredAt = String(Date.now());
         for (const key of restoredRepositoryTimestampKeys) localStorage.setItem(key, restoredAt);
       } catch (error) {

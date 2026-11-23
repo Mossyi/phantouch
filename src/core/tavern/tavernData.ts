@@ -1,4 +1,16 @@
-import { TavernCharacterCard, TavernCharacterExpressions, TavernEmotionKey, TavernGroupScene, TavernImageModelConfig, TavernModelConfig, TavernPlayerPreset, TavernPlayerProfile, TavernSession, TavernVoiceSettings } from './tavernTypes';
+import { TavernCharacterCard, TavernCharacterExpressions, TavernEmotionKey, TavernGroupScene, TavernImageModelConfig, TavernMessageUsage, TavernModelConfig, TavernPlayerPreset, TavernPlayerProfile, TavernSession, TavernVoiceSettings } from './tavernTypes';
+import { unbindOrRemoveWorldbooksForCard } from './tavernWorldbooks';
+import {
+  normalizeBoundedNumber,
+  normalizeCustomBody,
+  normalizeCustomHeaders,
+  normalizeLogitBias,
+  normalizeProtocol,
+  normalizeReasoningEffort,
+  normalizeSeed,
+  normalizeThinkingBudget,
+} from './tavernConnectionProfiles';
+import { normalizeInstructTemplate } from '../ai/instructTemplates';
 import { TAVERN_EMOTION_KEYS } from './tavernEmotions';
 import {
   DEFAULT_SILICONFLOW_IMAGE_MODEL,
@@ -32,8 +44,9 @@ import {
   normalizeTavernPlayerProfile,
 } from './tavernPlayerPresets';
 import { normalizeTavernMemoryState, TavernMemoryState } from './tavernMemory';
-import { normalizeArchiveBranchMemory, type ArchiveBranchMemory } from './tavernBranchMemory';
+import { clearBranchLibrary, normalizeArchiveBranchMemory, type ArchiveBranchMemory } from './tavernBranchMemory';
 import { normalizeTavernAuthorNote, TavernAuthorNoteState } from './tavernAuthorNote';
+import { importStRegexScripts } from './tavernRegexScripts';
 import { normalizeTavernGenerationConfig, TavernGenerationConfig } from './tavernGeneration';
 import {
   deleteTavernArchiveRecord,
@@ -43,9 +56,27 @@ import {
   saveTavernArchiveRecord,
   saveTavernSessionRecord,
 } from './tavernChatRepository';
+import {
+  hydrateLargeTavernStorage,
+  readLargeTavernValue,
+  removeLargeTavernValue,
+  writeLargeTavernValue,
+  writeLargeTavernValueAsync,
+} from './tavernLargeStorage';
 
-import { PRESET_TAVERN_CARDS } from './presetCards';
+/**
+ * 单条聊天会话或存档列表超过 150K 字符（~300KB UTF-16）时，不再镜像写入 localStorage，
+ * 优先落盘到 IndexedDB 并释放旧的 localStorage 副本，防止超长剧情挤爆浏览器 5MB 配额。
+ */
+const TAVERN_LOCAL_SESSION_MIRROR_MAX_CHARS = 150_000;
+
+export const TAVERN_CARDS_CHANGED_EVENT = 'ycy:tavern-cards-changed';
+
+import { HIDDEN_TAVERN_PRESET_CARD_IDS, PRESET_TAVERN_CARDS } from './presetCards';
 export { PRESET_TAVERN_CARDS };
+
+const isHiddenTavernPreset = (card: TavernCharacterCard) =>
+  card.source === 'preset' && HIDDEN_TAVERN_PRESET_CARD_IDS.has(card.id);
 
 export const RETIRED_TAVERN_PRESET_CARD_IDS = new Set([
   'tavern_fallen_angel_academy',
@@ -132,9 +163,9 @@ const normalizeCandidateReplies = (value: unknown, fallback: string): string[] |
     .filter((item): item is string => typeof item === 'string')
     .map((item) => item.trim().slice(0, 200_000))
     .filter(Boolean))]
-    .slice(0, 6);
+    .slice(0, 25);
   if (unique.length < 2) return undefined;
-  return unique.includes(fallback) ? unique : [fallback, ...unique].slice(0, 6);
+  return unique.includes(fallback) ? unique : [fallback, ...unique].slice(0, 25);
 };
 
 export const normalizeTavernGroupScene = (value: unknown, hostCardId: string, availableCardIds: string[]): TavernGroupScene => {
@@ -323,8 +354,37 @@ export const normalizeTavernModelConfig = (value: unknown): TavernModelConfig =>
   const rememberApiKey = provider !== 'system' && raw.rememberApiKey === true && !isLegacyUnverifiedDzmm;
   const defaultModel = provider === 'dzmm' ? DZMM_DEFAULT_MODEL : DEFAULT_TAVERN_MODEL_CONFIG.model;
 
+  const protocol = provider === 'custom' ? normalizeProtocol(raw.protocol) : 'openai';
+  const activeProfileId = typeof raw.activeProfileId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(raw.activeProfileId.trim())
+    ? raw.activeProfileId.trim()
+    : undefined;
+  const reasoningEffort = normalizeReasoningEffort(raw.reasoningEffort);
+  const thinkingBudget = normalizeThinkingBudget(raw.thinkingBudget);
+  const topK = normalizeBoundedNumber(raw.topK, 1, 500, 0);
+  const minP = normalizeBoundedNumber(raw.minP, 0, 1, 3);
+  const repetitionPenalty = normalizeBoundedNumber(raw.repetitionPenalty, 0.5, 2, 3);
+  const seed = normalizeSeed(raw.seed);
+  const logitBias = normalizeLogitBias(raw.logitBias);
+  const dryMultiplier = normalizeBoundedNumber(raw.dryMultiplier, 0, 5, 2);
+  const dryBase = normalizeBoundedNumber(raw.dryBase, 1, 4, 2);
+  const dryAllowedLength = normalizeBoundedNumber(raw.dryAllowedLength, 1, 20, 0);
+  const xtcProbability = normalizeBoundedNumber(raw.xtcProbability, 0, 1, 3);
+  const xtcThreshold = normalizeBoundedNumber(raw.xtcThreshold, 0, 0.5, 3);
+  const dynamicTemperature = raw.dynamicTemperature === true;
+  const minTemp = normalizeBoundedNumber(raw.minTemp, 0, 2, 2);
+  const maxTemp = normalizeBoundedNumber(raw.maxTemp, 0, 5, 2);
+  const cfgScale = normalizeBoundedNumber(raw.cfgScale, 1, 10, 2);
+  const negativePrompt = typeof raw.negativePrompt === 'string' && raw.negativePrompt.trim()
+    ? raw.negativePrompt.trim().slice(0, 2_000)
+    : undefined;
+  const instructTemplate = normalizeInstructTemplate(raw.instructTemplate);
+  const customHeaders = normalizeCustomHeaders(raw.customHeaders);
+  const customBody = normalizeCustomBody(raw.customBody);
+
   return {
     provider,
+    ...(provider === 'custom' ? { protocol } : {}),
+    ...(activeProfileId ? { activeProfileId } : {}),
     apiKey: rememberApiKey && typeof raw.apiKey === 'string' ? raw.apiKey.trim().slice(0, 1000) : '',
     baseUrl: provider === 'dzmm'
       ? DZMM_CARD_CHAT_BASE_URL
@@ -338,6 +398,52 @@ export const normalizeTavernModelConfig = (value: unknown): TavernModelConfig =>
       ? raw.userName.trim().slice(0, 40)
       : DEFAULT_TAVERN_MODEL_CONFIG.userName,
     rememberApiKey,
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+    ...(thinkingBudget ? { thinkingBudget } : {}),
+    ...(raw.enablePromptCache === true ? { enablePromptCache: true } : {}),
+    ...(raw.promptCacheTtl === '1h' || raw.promptCacheTtl === '5m' ? { promptCacheTtl: raw.promptCacheTtl } : {}),
+    ...(raw.enableWebSearch === true ? { enableWebSearch: true } : {}),
+    ...(raw.enableLogprobs === true ? { enableLogprobs: true } : {}),
+    ...(raw.enableToolCalling === true ? { enableToolCalling: true } : {}),
+    ...(raw.openRouterMiddleOut === 'auto' || raw.openRouterMiddleOut === 'on' || raw.openRouterMiddleOut === 'off'
+      ? { openRouterMiddleOut: raw.openRouterMiddleOut }
+      : {}),
+    ...(Array.isArray(raw.openRouterProviders)
+      ? {
+          openRouterProviders: [...new Set(
+            raw.openRouterProviders
+              .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+              .map((s) => s.trim().slice(0, 60)),
+          )].slice(0, 10),
+        }
+      : {}),
+    ...(Array.isArray(raw.excludeBodyParams)
+      ? {
+          excludeBodyParams: [...new Set(
+            raw.excludeBodyParams
+              .filter((s): s is string => typeof s === 'string' && /^[a-zA-Z0-9_.-]{1,64}$/.test(s.trim()))
+              .map((s) => s.trim()),
+          )].slice(0, 24),
+        }
+      : {}),
+    ...(topK !== undefined ? { topK } : {}),
+    ...(minP !== undefined ? { minP } : {}),
+    ...(repetitionPenalty !== undefined ? { repetitionPenalty } : {}),
+    ...(seed !== undefined ? { seed } : {}),
+    ...(logitBias ? { logitBias } : {}),
+    ...(dryMultiplier !== undefined && dryMultiplier > 0 ? { dryMultiplier } : {}),
+    ...(dryBase !== undefined ? { dryBase } : {}),
+    ...(dryAllowedLength !== undefined ? { dryAllowedLength } : {}),
+    ...(xtcProbability !== undefined && xtcProbability > 0 ? { xtcProbability } : {}),
+    ...(xtcThreshold !== undefined ? { xtcThreshold } : {}),
+    ...(dynamicTemperature ? { dynamicTemperature: true } : {}),
+    ...(minTemp !== undefined ? { minTemp } : {}),
+    ...(maxTemp !== undefined ? { maxTemp } : {}),
+    ...(cfgScale !== undefined && cfgScale > 1 ? { cfgScale } : {}),
+    ...(negativePrompt ? { negativePrompt } : {}),
+    ...(instructTemplate ? { instructTemplate } : {}),
+    ...(customHeaders ? { customHeaders } : {}),
+    ...(customBody ? { customBody } : {}),
   };
 };
 
@@ -444,41 +550,193 @@ export const normalizeTavernCard = (value: unknown): TavernCharacterCard | null 
   if (!id || typeof card.name !== 'string') return null;
   const sources: TavernCharacterCard['source'][] = ['preset', 'imported_png', 'imported_json', 'dzmm_cloud', 'ai_generated'];
   const worldBookEntries = Array.isArray(card.worldBookEntries)
-    ? card.worldBookEntries.slice(0, 200).map((entry, index) => {
-        if (!entry || !Array.isArray(entry.keywords) || typeof entry.content !== 'string') return null;
-        const keywords = entry.keywords.filter((item): item is string => typeof item === 'string').map((item) => item.trim().slice(0, 100)).filter(Boolean).slice(0, 30);
-        if (keywords.length === 0 || !entry.content.trim()) return null;
+    ? card.worldBookEntries.slice(0, 500).map((entry, index) => {
+        if (!entry || typeof entry.content !== 'string') return null;
+        const constant = entry.constant === true;
+        const keywords = Array.isArray(entry.keywords)
+          ? entry.keywords.filter((item): item is string => typeof item === 'string').map((item) => item.trim().slice(0, 120)).filter(Boolean).slice(0, 40)
+          : [];
+        const hasActivateDecorator = Array.isArray(entry.decorators) && entry.decorators.includes('@@activate');
+        if ((!constant && !hasActivateDecorator && keywords.length === 0) || !entry.content.trim()) return null;
+        const secondaryKeywords = Array.isArray(entry.secondaryKeywords)
+          ? entry.secondaryKeywords.filter((item): item is string => typeof item === 'string').map((item) => item.trim().slice(0, 120)).filter(Boolean).slice(0, 40)
+          : [];
+        const VALID_POSITIONS = new Set(['before_char', 'after_char', 'before_an', 'after_an', 'in_chat', 'before_em', 'after_em', 'outlet']);
+        const position = typeof entry.position === 'string' && entry.position !== 'before_char' && VALID_POSITIONS.has(entry.position)
+          ? entry.position as NonNullable<TavernCharacterCard['worldBookEntries']>[number]['position']
+          : undefined;
+        const selectiveLogic = entry.selectiveLogic === 'and_all' || entry.selectiveLogic === 'not_any' || entry.selectiveLogic === 'not_all'
+          ? entry.selectiveLogic
+          : undefined;
+        const role = entry.role === 'user' || entry.role === 'assistant' ? entry.role : undefined;
+        const outletName = typeof entry.outletName === 'string' && entry.outletName.trim() ? entry.outletName.trim().slice(0, 80) : undefined;
+        const group = typeof entry.group === 'string' && entry.group.trim() ? entry.group.trim().slice(0, 120) : undefined;
+        const delayUntilRecursion = entry.delayUntilRecursion === true
+          ? true
+          : (Number.isFinite(Number(entry.delayUntilRecursion)) && Number(entry.delayUntilRecursion) >= 1
+            ? Math.min(3, Math.round(Number(entry.delayUntilRecursion)))
+            : undefined);
+        const scanDepth = Number.isFinite(Number(entry.scanDepth)) && Number(entry.scanDepth) >= 1
+          ? Math.min(40, Math.round(Number(entry.scanDepth)))
+          : undefined;
+        const groupWeight = Number.isFinite(Number(entry.groupWeight)) && Number(entry.groupWeight) >= 1
+          ? Math.min(1000, Math.round(Number(entry.groupWeight)))
+          : undefined;
+        const triggers = Array.isArray(entry.triggers)
+          ? entry.triggers.filter((t): t is 'normal' | 'continue' | 'regenerate' | 'impersonate' | 'quiet' =>
+              t === 'normal' || t === 'continue' || t === 'regenerate' || t === 'impersonate' || t === 'quiet')
+          : undefined;
+        const characterFilter = entry.characterFilter && typeof entry.characterFilter === 'object'
+          ? {
+              ...(entry.characterFilter.isExclude === true ? { isExclude: true } : {}),
+              ...(Array.isArray(entry.characterFilter.names) && entry.characterFilter.names.length > 0
+                ? { names: entry.characterFilter.names.filter((s): s is string => typeof s === 'string' && Boolean(s.trim())).slice(0, 40) }
+                : {}),
+              ...(Array.isArray(entry.characterFilter.tags) && entry.characterFilter.tags.length > 0
+                ? { tags: entry.characterFilter.tags.filter((s): s is string => typeof s === 'string' && Boolean(s.trim())).slice(0, 40) }
+                : {}),
+            }
+          : undefined;
+        const decorators = Array.isArray(entry.decorators)
+          ? entry.decorators.filter((d): d is string => typeof d === 'string' && d.trim().startsWith('@@')).slice(0, 10)
+          : undefined;
         return {
           id: typeof entry.id === 'string' ? entry.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 100) || `cardbook_${index}` : `cardbook_${index}`,
+          ...(typeof entry.name === 'string' && entry.name.trim() ? { name: entry.name.trim().slice(0, 100) } : {}),
           keywords,
-          secondaryKeywords: Array.isArray(entry.secondaryKeywords) ? entry.secondaryKeywords.filter((item): item is string => typeof item === 'string').map((item) => item.trim().slice(0, 100)).filter(Boolean).slice(0, 30) : undefined,
-          content: entry.content.trim().slice(0, 4000),
+          ...(secondaryKeywords.length > 0 ? { secondaryKeywords } : {}),
+          content: entry.content.trim().slice(0, 12_000),
+          ...(constant ? { constant: true } : {}),
+          ...(entry.caseSensitive === true ? { caseSensitive: true } : {}),
+          ...(Number.isFinite(Number(entry.order)) ? { order: Math.min(9999, Math.max(0, Math.round(Number(entry.order)))) } : {}),
+          ...(position ? { position } : {}),
+          ...(outletName ? { outletName } : {}),
+          ...(Number.isFinite(Number(entry.depth)) ? { depth: Math.min(20, Math.max(0, Math.round(Number(entry.depth)))) } : {}),
+          ...(role ? { role } : {}),
+          ...(selectiveLogic ? { selectiveLogic } : {}),
+          ...(entry.matchWholeWords === true ? { matchWholeWords: true } : {}),
+          ...(entry.useRegex === true ? { useRegex: true } : {}),
+          ...(Number.isFinite(Number(entry.probability)) && Number(entry.probability) >= 0 && Number(entry.probability) < 100 ? { probability: Math.round(Number(entry.probability)) } : {}),
+          ...(Number.isFinite(Number(entry.sticky)) && Number(entry.sticky) > 0 ? { sticky: Math.min(50, Math.round(Number(entry.sticky))) } : {}),
+          ...(Number.isFinite(Number(entry.cooldown)) && Number(entry.cooldown) > 0 ? { cooldown: Math.min(50, Math.round(Number(entry.cooldown))) } : {}),
+          ...(Number.isFinite(Number(entry.delay)) && Number(entry.delay) > 0 ? { delay: Math.min(50, Math.round(Number(entry.delay))) } : {}),
+          ...(entry.excludeRecursion === true ? { excludeRecursion: true } : {}),
+          ...(entry.preventRecursion === true ? { preventRecursion: true } : {}),
+          ...(delayUntilRecursion !== undefined ? { delayUntilRecursion } : {}),
+          ...(scanDepth !== undefined ? { scanDepth } : {}),
+          ...(group ? { group } : {}),
+          ...(entry.groupOverride === true ? { groupOverride: true } : {}),
+          ...(groupWeight !== undefined && groupWeight !== 100 ? { groupWeight } : {}),
+          ...(entry.useGroupScoring === true ? { useGroupScoring: true } : {}),
+          ...(entry.ignoreBudget === true ? { ignoreBudget: true } : {}),
+          ...(triggers && triggers.length > 0 ? { triggers } : {}),
+          ...(characterFilter && (characterFilter.names?.length || characterFilter.tags?.length) ? { characterFilter } : {}),
+          ...(entry.matchPersonaDescription === true ? { matchPersonaDescription: true } : {}),
+          ...(entry.matchCharacterDescription === true ? { matchCharacterDescription: true } : {}),
+          ...(entry.matchCharacterPersonality === true ? { matchCharacterPersonality: true } : {}),
+          ...(entry.matchCharacterDepthPrompt === true ? { matchCharacterDepthPrompt: true } : {}),
+          ...(entry.matchScenario === true ? { matchScenario: true } : {}),
+          ...(entry.matchCreatorNotes === true ? { matchCreatorNotes: true } : {}),
+          ...(decorators && decorators.length > 0 ? { decorators } : {}),
+          ...(entry.vectorized === true ? { vectorized: true } : {}),
+          ...(typeof entry.automationId === 'string' && entry.automationId.trim()
+            ? { automationId: entry.automationId.trim().slice(0, 80) }
+            : {}),
           enabled: entry.enabled !== false,
         };
       }).filter((entry): entry is NonNullable<typeof entry> => entry !== null)
     : undefined;
+  const depthPromptRaw = card.depthPrompt && typeof card.depthPrompt === 'object' ? card.depthPrompt : undefined;
+  const depthPrompt = depthPromptRaw && typeof depthPromptRaw.prompt === 'string' && depthPromptRaw.prompt.trim()
+    ? {
+        prompt: depthPromptRaw.prompt.trim().slice(0, 12_000),
+        depth: Number.isFinite(Number(depthPromptRaw.depth)) ? Math.min(20, Math.max(0, Math.round(Number(depthPromptRaw.depth)))) : 4,
+        role: (depthPromptRaw.role === 'user' || depthPromptRaw.role === 'assistant' ? depthPromptRaw.role : 'system') as 'system' | 'user' | 'assistant',
+      }
+    : undefined;
+  const linkedWorldbookId = safeTavernId(card.linkedWorldbookId) || undefined;
+  const worldBookName = typeof card.worldBookName === 'string' && card.worldBookName.trim() ? card.worldBookName.trim().slice(0, 100) : undefined;
+  const worldBookScanDepth = Number.isFinite(Number(card.worldBookScanDepth)) && Number(card.worldBookScanDepth) >= 1
+    ? Math.min(40, Math.max(1, Math.round(Number(card.worldBookScanDepth))))
+    : undefined;
+  const worldBookTokenBudget = Number.isFinite(Number(card.worldBookTokenBudget)) && Number(card.worldBookTokenBudget) >= 128
+    ? Math.min(8_192, Math.max(128, Math.round(Number(card.worldBookTokenBudget))))
+    : undefined;
+  const regexScripts = Array.isArray(card.regexScripts)
+    ? importStRegexScripts(card.regexScripts, id)
+    : undefined;
+  const pixelTavernPresets = Array.isArray(card.pixelTavernPresets)
+    ? card.pixelTavernPresets
+        .filter((p): p is NonNullable<TavernCharacterCard['pixelTavernPresets']>[number] => Boolean(p && typeof p === 'object' && typeof p.name === 'string' && p.name.trim()))
+        .slice(0, 8)
+        .map((p) => ({
+          name: p.name.trim().slice(0, 80),
+          ...(typeof p.model === 'string' && p.model.trim() ? { model: p.model.trim().slice(0, 80) } : {}),
+          ...(Number.isFinite(Number(p.temperature)) ? { temperature: Math.min(2, Math.max(0, Number(p.temperature))) } : {}),
+          ...(Number.isFinite(Number(p.topP)) ? { topP: Math.min(1, Math.max(0.05, Number(p.topP))) } : {}),
+          ...(Number.isFinite(Number(p.maxTokens)) ? { maxTokens: Math.min(8_192, Math.max(128, Math.round(Number(p.maxTokens)))) } : {}),
+          ...(Number.isFinite(Number(p.frequencyPenalty)) ? { frequencyPenalty: Math.min(2, Math.max(0, Number(p.frequencyPenalty))) } : {}),
+          ...(Number.isFinite(Number(p.presencePenalty)) ? { presencePenalty: Math.min(2, Math.max(0, Number(p.presencePenalty))) } : {}),
+          ...(typeof p.systemPrompt === 'string' && p.systemPrompt.trim() ? { systemPrompt: p.systemPrompt.trim().slice(0, 20_000) } : {}),
+          ...(typeof p.postHistoryInstructions === 'string' && p.postHistoryInstructions.trim() ? { postHistoryInstructions: p.postHistoryInstructions.trim().slice(0, 20_000) } : {}),
+          ...(Array.isArray(p.prompts)
+            ? {
+                prompts: p.prompts
+                  .filter((item) => item && typeof item === 'object' && typeof item.content === 'string' && item.content.trim())
+                  .slice(0, 30)
+                  .map((item) => ({
+                    ...(typeof item.identifier === 'string' && item.identifier.trim() ? { identifier: item.identifier.trim().slice(0, 64) } : {}),
+                    ...(typeof item.name === 'string' && item.name.trim() ? { name: item.name.trim().slice(0, 80) } : {}),
+                    role: (item.role === 'user' || item.role === 'assistant' ? item.role : 'system') as 'system' | 'user' | 'assistant',
+                    content: item.content.trim().slice(0, 12_000),
+                    enabled: item.enabled !== false,
+                  })),
+              }
+            : {}),
+        }))
+    : undefined;
+  const tags = normalizeTextList(card.tags, 30, 40);
+  const lastChattedAt = Number(card.lastChattedAt);
+  const v3Assets = card.v3Assets && typeof card.v3Assets === 'object' && !Array.isArray(card.v3Assets)
+    ? Object.fromEntries(
+        Object.entries(card.v3Assets as Record<string, unknown>)
+          .filter(([k, v]) => typeof k === 'string' && k.trim() && typeof v === 'string' && v.startsWith('data:image/') && v.length <= 420_000)
+          .slice(0, 16)
+          .map(([k, v]) => [k.trim().slice(0, 120), v as string]),
+      )
+    : undefined;
   return {
     id,
     name: card.name.trim().slice(0, 100) || '未命名酒馆角色',
+    ...(typeof card.nickname === 'string' && card.nickname.trim() ? { nickname: card.nickname.trim().slice(0, 80) } : {}),
     avatar: normalizeAvatar(card.avatar),
     tag: typeof card.tag === 'string' ? card.tag.slice(0, 120) : '酒馆角色',
-    description: typeof card.description === 'string' ? card.description.slice(0, 12000) : '',
-    personality: typeof card.personality === 'string' ? card.personality.slice(0, 8000) : '',
-    scenario: typeof card.scenario === 'string' ? card.scenario.slice(0, 8000) : '',
-    firstMessage: typeof card.firstMessage === 'string' ? card.firstMessage.slice(0, 12000) : '你好，旅人。',
-    mesExamples: typeof card.mesExamples === 'string' ? card.mesExamples.slice(0, 12000) : undefined,
-    systemPromptAddon: typeof card.systemPromptAddon === 'string' ? card.systemPromptAddon.slice(0, 12000) : undefined,
-    postHistoryInstructions: typeof card.postHistoryInstructions === 'string' ? card.postHistoryInstructions.slice(0, 12000) : undefined,
-    alternateGreetings: Array.isArray(card.alternateGreetings) ? card.alternateGreetings.filter((item): item is string => typeof item === 'string').map((item) => item.slice(0, 12000)).slice(0, 20) : undefined,
-    creatorNotes: typeof card.creatorNotes === 'string' ? card.creatorNotes.slice(0, 8000) : undefined,
-    introduction: typeof card.introduction === 'string' ? card.introduction.slice(0, 12_000) : undefined,
-    detailedDescription: typeof card.detailedDescription === 'string' ? card.detailedDescription.slice(0, 20_000) : undefined,
+    ...(tags ? { tags } : {}),
+    ...(card.pinned === true ? { pinned: true } : {}),
+    ...(Number.isFinite(lastChattedAt) && lastChattedAt > 0 ? { lastChattedAt: Math.round(lastChattedAt) } : {}),
+    ...(regexScripts && regexScripts.length > 0 ? { regexScripts } : {}),
+    ...(pixelTavernPresets && pixelTavernPresets.length > 0 ? { pixelTavernPresets } : {}),
+    description: typeof card.description === 'string' ? card.description.slice(0, 32_000) : '',
+    personality: typeof card.personality === 'string' ? card.personality.slice(0, 12_000) : '',
+    scenario: typeof card.scenario === 'string' ? card.scenario.slice(0, 12_000) : '',
+    firstMessage: typeof card.firstMessage === 'string' ? card.firstMessage.slice(0, 40_000) : '你好，旅人。',
+    mesExamples: typeof card.mesExamples === 'string' ? card.mesExamples.slice(0, 32_000) : undefined,
+    systemPromptAddon: typeof card.systemPromptAddon === 'string' ? card.systemPromptAddon.slice(0, 32_000) : undefined,
+    postHistoryInstructions: typeof card.postHistoryInstructions === 'string' ? card.postHistoryInstructions.slice(0, 32_000) : undefined,
+    alternateGreetings: Array.isArray(card.alternateGreetings) ? card.alternateGreetings.filter((item): item is string => typeof item === 'string').map((item) => item.slice(0, 40_000)).slice(0, 30) : undefined,
+    groupOnlyGreetings: Array.isArray(card.groupOnlyGreetings) && card.groupOnlyGreetings.length > 0
+      ? card.groupOnlyGreetings.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())).map((item) => item.slice(0, 40_000)).slice(0, 15)
+      : undefined,
+    creatorNotes: typeof card.creatorNotes === 'string' ? card.creatorNotes.slice(0, 16_000) : undefined,
+    introduction: typeof card.introduction === 'string' ? card.introduction.slice(0, 32_000) : undefined,
+    detailedDescription: typeof card.detailedDescription === 'string' ? card.detailedDescription.slice(0, 32_000) : undefined,
     suggestedReplies: normalizeTextList(card.suggestedReplies, 12, 500),
     galleryImages: normalizeImageList(card.galleryImages),
     voiceSettings: normalizeVoiceSettings(card.voiceSettings),
     sceneWallpaper: normalizeSceneWallpaper(card.sceneWallpaper),
     sceneWallpaperOverlay: normalizeSceneWallpaperOverlay(card.sceneWallpaperOverlay),
     expressions: normalizeExpressions(card.expressions),
+    ...(v3Assets && Object.keys(v3Assets).length > 0 ? { v3Assets } : {}),
     dzmmPublishMeta: card.dzmmPublishMeta && typeof card.dzmmPublishMeta === 'object'
       ? {
           visibility: ['private', 'unlisted', 'public'].includes(String(card.dzmmPublishMeta.visibility))
@@ -487,10 +745,22 @@ export const normalizeTavernCard = (value: unknown): TavernCharacterCard | null 
         }
       : undefined,
     worldBookEntries: worldBookEntries?.length ? worldBookEntries : undefined,
+    ...(worldBookName ? { worldBookName } : {}),
+    ...(worldBookScanDepth ? { worldBookScanDepth } : {}),
+    ...(worldBookTokenBudget ? { worldBookTokenBudget } : {}),
+    ...(card.worldBookRecursiveScan !== undefined ? { worldBookRecursiveScan: card.worldBookRecursiveScan === true } : {}),
+    ...(linkedWorldbookId ? { linkedWorldbookId } : {}),
+    ...(depthPrompt ? { depthPrompt } : {}),
     hardwareEnchanted: card.hardwareEnchanted === true,
     creator: card.creator === 'DZMM 官方精选'
       ? '幻触内置示例'
       : typeof card.creator === 'string' ? card.creator.slice(0, 100) : undefined,
+    ...(typeof card.characterVersion === 'string' && card.characterVersion.trim()
+      ? { characterVersion: card.characterVersion.trim().slice(0, 64) }
+      : {}),
+    ...(Number.isFinite(Number(card.talkativeness)) && Number(card.talkativeness) >= 0 && Number(card.talkativeness) <= 1
+      ? { talkativeness: Math.round(Number(card.talkativeness) * 100) / 100 }
+      : {}),
     source: sources.includes(card.source as TavernCharacterCard['source'])
       ? card.source as TavernCharacterCard['source']
       : 'imported_json',
@@ -516,6 +786,42 @@ const normalizeFlashImage = (value: unknown): TavernStoredMessage['flashImage'] 
     caption: flash.caption.slice(0, 500),
     isBurned: flash.isBurned === true,
     kind: flash.kind === 'generated' ? 'generated' : flash.kind === 'ai' ? 'ai' : 'flash',
+  };
+};
+
+const normalizeMessageUsage = (value: unknown): TavernMessageUsage | undefined => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const nonNegInt = (v: unknown, max = 10_000_000): number | undefined => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? Math.min(max, Math.round(n)) : undefined;
+  };
+  const promptTokens = nonNegInt(raw.promptTokens);
+  const completionTokens = nonNegInt(raw.completionTokens);
+  const totalTokens = nonNegInt(raw.totalTokens);
+  const cachedTokens = nonNegInt(raw.cachedTokens);
+  const latencyMs = nonNegInt(raw.latencyMs, 3_600_000);
+  const rawTps = Number(raw.tokensPerSec);
+  const tokensPerSec = Number.isFinite(rawTps) && rawTps > 0 ? Math.min(10_000, Math.round(rawTps * 10) / 10) : undefined;
+  const model = typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim().slice(0, 120) : undefined;
+  if (
+    promptTokens === undefined
+    && completionTokens === undefined
+    && totalTokens === undefined
+    && cachedTokens === undefined
+    && latencyMs === undefined
+    && tokensPerSec === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(promptTokens !== undefined ? { promptTokens } : {}),
+    ...(completionTokens !== undefined ? { completionTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+    ...(latencyMs !== undefined ? { latencyMs } : {}),
+    ...(tokensPerSec !== undefined ? { tokensPerSec } : {}),
+    ...(model ? { model } : {}),
   };
 };
 
@@ -574,22 +880,92 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
       }
       if (allowed.length > 0) safeImages = allowed;
     }
+    const thinking = typeof message.thinking === 'string' && message.thinking.trim()
+      ? message.thinking.trim().slice(0, 40_000)
+      : undefined;
+    const translatedContent = typeof message.translatedContent === 'string' && message.translatedContent.trim()
+      ? message.translatedContent.trim().slice(0, 200_000)
+      : undefined;
+    const citations = Array.isArray(message.citations)
+      ? message.citations
+          .filter((c: any) => c && typeof c.url === 'string' && /^https?:\/\//i.test(c.url))
+          .slice(0, 12)
+          .map((c: any) => ({
+            title: typeof c.title === 'string' && c.title.trim() ? c.title.trim().slice(0, 200) : String(c.url).slice(0, 200),
+            url: String(c.url).trim().slice(0, 500),
+          }))
+      : undefined;
+    const logprobs = Array.isArray(message.logprobs)
+      ? message.logprobs
+          .filter((lp: any) => lp && typeof lp.token === 'string' && Number.isFinite(Number(lp.logprob)))
+          .slice(0, 400)
+          .map((lp: any) => ({
+            token: String(lp.token).slice(0, 80),
+            logprob: Number(lp.logprob),
+            ...(Array.isArray(lp.topLogprobs)
+              ? {
+                  topLogprobs: lp.topLogprobs
+                    .filter((t: any) => t && typeof t.token === 'string' && Number.isFinite(Number(t.logprob)))
+                    .slice(0, 5)
+                    .map((t: any) => ({ token: String(t.token).slice(0, 80), logprob: Number(t.logprob) })),
+                }
+              : {}),
+          }))
+      : undefined;
+    const imageCaptions = Array.isArray(message.imageCaptions)
+      ? message.imageCaptions
+          .filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
+          .slice(0, 8)
+          .map((s: string) => s.trim().slice(0, 1200))
+      : undefined;
+    const usage = normalizeMessageUsage(message.usage);
+    const candidateReplies = normalizeCandidateReplies(message.candidateReplies, content);
+    const activeCandidateIndex = Number.isInteger(message.activeCandidateIndex)
+      && Number(message.activeCandidateIndex) >= 0
+      && Number(message.activeCandidateIndex) < (candidateReplies?.length || 0)
+      ? Number(message.activeCandidateIndex)
+      : undefined;
+    let swipeInfo: TavernStoredMessage['swipeInfo'];
+    if (Array.isArray(message.swipeInfo) && candidateReplies && candidateReplies.length > 0) {
+      const normalizedSwipes = message.swipeInfo.slice(0, candidateReplies.length).map((rawMeta) => {
+        if (!rawMeta || typeof rawMeta !== 'object' || Array.isArray(rawMeta)) return undefined;
+        const m = rawMeta as Record<string, unknown>;
+        const metaThinking = typeof m.thinking === 'string' && m.thinking.trim() ? m.thinking.trim().slice(0, 40_000) : undefined;
+        const metaUsage = normalizeMessageUsage(m.usage);
+        const metaEmotion = TAVERN_EMOTION_KEYS.includes(m.emotion as TavernEmotionKey) ? (m.emotion as TavernEmotionKey) : undefined;
+        const metaTs = Number(m.timestamp);
+        const metaModel = typeof m.model === 'string' && m.model.trim() ? m.model.trim().slice(0, 120) : undefined;
+        if (!metaThinking && !metaUsage && !metaEmotion && !Number.isFinite(metaTs) && !metaModel) return undefined;
+        return {
+          ...(metaThinking ? { thinking: metaThinking } : {}),
+          ...(metaUsage ? { usage: metaUsage } : {}),
+          ...(metaEmotion ? { emotion: metaEmotion } : {}),
+          ...(Number.isFinite(metaTs) && metaTs > 0 ? { timestamp: metaTs } : {}),
+          ...(metaModel ? { model: metaModel } : {}),
+        };
+      });
+      if (normalizedSwipes.some(Boolean)) swipeInfo = normalizedSwipes;
+    }
     messages.push({
       id,
       role: message.role as TavernStoredMessage['role'],
       content,
       timestamp: Number.isFinite(timestamp) && timestamp >= 0 ? timestamp : Date.now(),
       isOOC: message.isOOC === true || undefined,
+      hiddenFromAi: message.hiddenFromAi === true || undefined,
+      thinking,
+      usage,
+      ...(translatedContent ? { translatedContent } : {}),
+      ...(citations && citations.length > 0 ? { citations } : {}),
+      ...(logprobs && logprobs.length > 0 ? { logprobs } : {}),
+      ...(imageCaptions && imageCaptions.length > 0 ? { imageCaptions } : {}),
       toolCalls: safeToolCalls,
       isSeseBoosted: message.isSeseBoosted === true || undefined,
       flashImage,
       speakerCardId: safeTavernId(message.speakerCardId) || undefined,
-      candidateReplies: normalizeCandidateReplies(message.candidateReplies, content),
-      activeCandidateIndex: Number.isInteger(message.activeCandidateIndex)
-        && Number(message.activeCandidateIndex) >= 0
-        && Number(message.activeCandidateIndex) < (normalizeCandidateReplies(message.candidateReplies, content)?.length || 0)
-        ? Number(message.activeCandidateIndex)
-        : undefined,
+      candidateReplies,
+      activeCandidateIndex,
+      ...(swipeInfo ? { swipeInfo } : {}),
       images: safeImages,
       emotion: TAVERN_EMOTION_KEYS.includes(message.emotion as TavernEmotionKey)
         ? (message.emotion as TavernEmotionKey)
@@ -657,15 +1033,23 @@ export class TavernStore {
   private static instance: TavernStore;
 
   private cards: TavernCharacterCard[] = [];
+  private hiddenPresetCards: TavernCharacterCard[] = [];
   private activeCardId: string = PRESET_TAVERN_CARDS[0].id;
   private transientTavernApiKey = '';
   private transientTavernImageApiKey = '';
   private tavernModelConfig: TavernModelConfig = { ...DEFAULT_TAVERN_MODEL_CONFIG };
   private tavernImageModelConfig: TavernImageModelConfig = { ...DEFAULT_TAVERN_IMAGE_MODEL_CONFIG };
   private playerProfile: TavernPlayerProfile = { identity: '', presets: [] };
+  private cardsHydrated = typeof indexedDB === 'undefined';
+  private pendingCardUpserts = new Map<string, TavernCharacterCard>();
+  private pendingCardDeletes = new Set<string>();
+  private hydrationPromise: Promise<boolean> | null = null;
 
   private constructor() {
     this.load();
+    if (typeof indexedDB !== 'undefined') {
+      void this.hydrateLargeData();
+    }
   }
 
   static getInstance(): TavernStore {
@@ -675,64 +1059,61 @@ export class TavernStore {
     return TavernStore.instance;
   }
 
-  private load() {
+  private emitCardsChanged() {
+    if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+      try {
+        window.dispatchEvent(new CustomEvent(TAVERN_CARDS_CHANGED_EVENT));
+      } catch {}
+    }
+  }
+
+  private loadCardsFromRaw(savedCards: string | null): boolean {
     this.cards = PRESET_TAVERN_CARDS.map((card) => ({ ...card }));
-    let newlyInjectedPresets = false;
+    this.hiddenPresetCards = [];
+    let purgedRetired = false;
     try {
-      const savedCards = localStorage.getItem('ycy_tavern_cards');
       if (savedCards) {
         const parsed = JSON.parse(savedCards);
         if (Array.isArray(parsed)) {
-          let purgedRetired = false;
           const uniqueCards = new Map<string, TavernCharacterCard>();
-          for (const value of parsed.slice(0, 200)) {
+          const hiddenCards = new Map<string, TavernCharacterCard>();
+          for (const value of parsed.slice(0, 200 + HIDDEN_TAVERN_PRESET_CARD_IDS.size)) {
             const card = normalizeTavernCard(value);
             if (card) {
               if (RETIRED_TAVERN_PRESET_CARD_IDS.has(card.id)) {
                 purgedRetired = true;
                 continue;
               }
-              if (!uniqueCards.has(card.id)) uniqueCards.set(card.id, card);
+              if (isHiddenTavernPreset(card)) {
+                if (!hiddenCards.has(card.id)) hiddenCards.set(card.id, card);
+                continue;
+              }
+              if (uniqueCards.size < 200 && !uniqueCards.has(card.id)) uniqueCards.set(card.id, card);
             }
           }
-          if (uniqueCards.size > 0) {
-            const hasAnyPreset = [...uniqueCards.values()].some((c) =>
-              PRESET_TAVERN_CARDS.some((p) => p.id === c.id)
-            );
-            if (hasAnyPreset) {
-              const missingPresets = PRESET_TAVERN_CARDS.filter((preset) => !uniqueCards.has(preset.id));
-              if (missingPresets.length > 0) {
-                this.cards = [...missingPresets.map((card) => ({ ...card })), ...uniqueCards.values()];
-                newlyInjectedPresets = true;
-                this.save();
-              } else {
-                this.cards = [...uniqueCards.values()];
-                if (purgedRetired) this.save();
-              }
-            } else {
-              this.cards = [...uniqueCards.values()];
-              if (purgedRetired) this.save();
-            }
-          } else if (purgedRetired) {
-            this.cards = PRESET_TAVERN_CARDS.map((card) => ({ ...card }));
-            this.save();
+          this.hiddenPresetCards = [...hiddenCards.values()];
+          if (uniqueCards.size || hiddenCards.size) {
+            const missingPresets = hiddenCards.size
+              ? PRESET_TAVERN_CARDS.filter((card) => !uniqueCards.has(card.id))
+              : [];
+            this.cards = [...missingPresets.map((card) => ({ ...card })), ...uniqueCards.values()];
           }
         }
       }
     } catch {}
+    return purgedRetired;
+  }
+
+  private load() {
+    const purgedRetired = this.loadCardsFromRaw(readLargeTavernValue('ycy_tavern_cards'));
 
     try {
       const savedActive = localStorage.getItem('ycy_tavern_active_id');
-      if (
-        !newlyInjectedPresets
-        && savedActive
-        && !RETIRED_TAVERN_PRESET_CARD_IDS.has(savedActive)
-        && this.cards.some((card) => card.id === savedActive)
-      ) {
-        this.activeCardId = savedActive;
-      } else {
-        this.activeCardId = this.cards[0].id;
-      }
+      const selected = this.cards.find((card) => card.id === savedActive);
+      const replacement = savedActive && HIDDEN_TAVERN_PRESET_CARD_IDS.has(savedActive)
+        ? this.cards.find((card) => card.id === PRESET_TAVERN_CARDS[0].id)
+        : undefined;
+      this.activeCardId = (selected || replacement || this.cards[0]).id;
     } catch {
       this.activeCardId = this.cards[0].id;
     }
@@ -757,17 +1138,115 @@ export class TavernStore {
     } catch {
       this.playerProfile = { identity: '', presets: [] };
     }
+
+    if (purgedRetired && this.cardsHydrated) this.saveCards();
   }
 
-  save() {
+  /**
+   * 异步从 IndexedDB 回填大容量卡片/世界书/插件数据，避免 localStorage 5MB 配额限制导致大卡丢失。
+   * 若在回填完成前用户已导入或修改了角色卡，自动合并后再落盘，绝不覆盖历史导入卡片。
+   */
+  async hydrateLargeData(): Promise<boolean> {
+    if (this.cardsHydrated) return false;
+    if (this.hydrationPromise) return this.hydrationPromise;
+
+    const run = async (): Promise<boolean> => {
+      try {
+        const { hydratedKeys } = await hydrateLargeTavernStorage();
+        const hadPending = this.pendingCardUpserts.size > 0 || this.pendingCardDeletes.size > 0;
+        let changed = false;
+
+        if (hydratedKeys.includes('ycy_tavern_cards')) {
+          const rawIdbCards = readLargeTavernValue('ycy_tavern_cards');
+          if (rawIdbCards) {
+            this.loadCardsFromRaw(rawIdbCards);
+            changed = true;
+          }
+        }
+
+        // 重放在 IndexedDB 回填完成前发生的增删改操作，防止竞态丢卡
+        if (this.pendingCardDeletes.size > 0) {
+          this.cards = this.cards.filter((c) => !this.pendingCardDeletes.has(c.id));
+          this.pendingCardDeletes.clear();
+          changed = true;
+        }
+        if (this.pendingCardUpserts.size > 0) {
+          for (const card of this.pendingCardUpserts.values()) {
+            this.cards = [card, ...this.cards.filter((item) => item.id !== card.id)];
+          }
+          this.pendingCardUpserts.clear();
+          changed = true;
+        }
+
+        this.cardsHydrated = true;
+
+        try {
+          const savedActive = localStorage.getItem('ycy_tavern_active_id');
+          const selected = this.cards.find((card) => card.id === savedActive);
+          if (selected) this.activeCardId = selected.id;
+          else if (!this.cards.some((card) => card.id === this.activeCardId)) {
+            this.activeCardId = this.cards[0].id;
+          }
+        } catch {}
+
+        if (hadPending) {
+          await this.saveCardsAsync();
+        }
+        if (changed) {
+          this.emitCardsChanged();
+        }
+        return changed;
+      } catch {
+        this.cardsHydrated = true;
+        return false;
+      } finally {
+        this.hydrationPromise = null;
+      }
+    };
+
+    this.hydrationPromise = run();
+    return this.hydrationPromise;
+  }
+
+  private saveMeta() {
     try {
-      localStorage.setItem('ycy_tavern_cards', JSON.stringify(this.cards));
       localStorage.setItem('ycy_tavern_active_id', this.activeCardId);
       // 沿用旧键名读取现有用户数据；内容现已明确为 App 本地酒馆兼容模型配置。
       localStorage.setItem('ycy_dzmm_config', JSON.stringify(this.tavernModelConfig));
       localStorage.setItem('ycy_tavern_image_config', JSON.stringify(this.tavernImageModelConfig));
       localStorage.setItem('ycy_tavern_player_profile', JSON.stringify(this.playerProfile));
     } catch {}
+  }
+
+  private saveCards(): boolean {
+    if (!this.cardsHydrated) {
+      // 未完成 IndexedDB 回填前绝不能把未完整的内存卡片覆盖写入 IndexedDB
+      return true;
+    }
+    try {
+      return writeLargeTavernValue('ycy_tavern_cards', JSON.stringify([...this.cards, ...this.hiddenPresetCards])).persisted;
+    } catch {
+      return false;
+    }
+  }
+
+  async saveCardsAsync(): Promise<boolean> {
+    if (!this.cardsHydrated) {
+      await this.hydrateLargeData();
+    }
+    try {
+      const res = await writeLargeTavernValueAsync('ycy_tavern_cards', JSON.stringify([...this.cards, ...this.hiddenPresetCards]));
+      return res.persisted;
+    } catch {
+      return false;
+    }
+  }
+
+  save() {
+    if (this.cardsHydrated) {
+      this.saveCards();
+    }
+    this.saveMeta();
   }
 
   getCards(): TavernCharacterCard[] {
@@ -885,15 +1364,39 @@ export class TavernStore {
   setActiveCard(id: string) {
     if (!this.cards.some((card) => card.id === id)) return;
     this.activeCardId = id;
-    this.save();
+    this.saveMeta();
   }
 
   addCard(card: TavernCharacterCard) {
     const normalized = normalizeTavernCard(card);
-    if (!normalized) return;
+    if (!normalized || isHiddenTavernPreset(normalized)) return;
     this.cards = [normalized, ...this.cards.filter((item) => item.id !== normalized.id)];
     this.activeCardId = normalized.id;
-    this.save();
+    if (!this.cardsHydrated) {
+      this.pendingCardDeletes.delete(normalized.id);
+      this.pendingCardUpserts.set(normalized.id, normalized);
+    } else {
+      this.saveCards();
+    }
+    this.saveMeta();
+    this.emitCardsChanged();
+  }
+
+  /**
+   * 可等待持久化版本：先确保 IndexedDB 历史卡片已回填，再把新卡落盘到 IndexedDB 后返回，彻底杜绝重启丢卡。
+   */
+  async addCardAsync(card: TavernCharacterCard): Promise<boolean> {
+    const normalized = normalizeTavernCard(card);
+    if (!normalized || isHiddenTavernPreset(normalized)) return false;
+    if (!this.cardsHydrated) {
+      await this.hydrateLargeData();
+    }
+    this.cards = [normalized, ...this.cards.filter((item) => item.id !== normalized.id)];
+    this.activeCardId = normalized.id;
+    const saved = await this.saveCardsAsync();
+    this.saveMeta();
+    this.emitCardsChanged();
+    return saved;
   }
 
   deleteCard(id: string): boolean {
@@ -902,6 +1405,10 @@ export class TavernStore {
     if (this.activeCardId === id && this.cards.length > 0) {
       this.activeCardId = this.cards[0].id;
     }
+    if (!this.cardsHydrated) {
+      this.pendingCardUpserts.delete(id);
+      this.pendingCardDeletes.add(id);
+    }
     this.clearSession(id);
     try {
       const safeCardId = safeTavernId(id);
@@ -909,17 +1416,23 @@ export class TavernStore {
         localStorage.removeItem(`ycy_tavern_archives_${safeCardId}`);
         localStorage.removeItem(tavernArchiveLibraryUpdatedKey(safeCardId));
         localStorage.removeItem(`ycy_tavern_memory_${safeCardId}`);
-        localStorage.removeItem(`ycy_tavern_branch_library_${safeCardId}`);
+        clearBranchLibrary(safeCardId);
         localStorage.removeItem(`ycy_tavern_author_note_${safeCardId}`);
         // 已停用的好感状态栏。只在用户删除这张卡时清掉它自己的记录，读档和聊天都不再使用。
         localStorage.removeItem(`ycy_tavern_stats_${safeCardId}`);
         localStorage.removeItem(`ycy_tavern_draft_${safeCardId}`);
         localStorage.removeItem(`ycy_tavern_bookmarks_${safeCardId}`);
+        localStorage.removeItem(`ycy_tavern_group_${safeCardId}`);
+        localStorage.removeItem(`ycy_tavern_group_opts_${safeCardId}`);
+        removeLargeTavernValue(`ycy_tavern_immersive_group_${safeCardId}`);
+        unbindOrRemoveWorldbooksForCard(safeCardId);
       }
     } catch {}
     const safeCardId = safeTavernId(id);
     if (safeCardId) void deleteTavernArchiveRecord(safeCardId);
-    this.save();
+    if (this.cardsHydrated) this.saveCards();
+    this.saveMeta();
+    this.emitCardsChanged();
     return true;
   }
 
@@ -927,7 +1440,26 @@ export class TavernStore {
     const c = this.cards.find((card) => card.id === id);
     if (c) {
       c.hardwareEnchanted = !c.hardwareEnchanted;
-      this.save();
+      if (!this.cardsHydrated) this.pendingCardUpserts.set(c.id, { ...c });
+      else this.saveCards();
+    }
+  }
+
+  toggleCardPinned(id: string): boolean {
+    const c = this.cards.find((card) => card.id === id);
+    if (!c) return false;
+    c.pinned = !c.pinned;
+    if (!this.cardsHydrated) this.pendingCardUpserts.set(c.id, { ...c });
+    else this.saveCards();
+    return Boolean(c.pinned);
+  }
+
+  touchCardLastChatted(id: string) {
+    const c = this.cards.find((card) => card.id === id);
+    if (c) {
+      c.lastChattedAt = Date.now();
+      if (!this.cardsHydrated) this.pendingCardUpserts.set(c.id, { ...c });
+      else this.saveCards();
     }
   }
 
@@ -952,7 +1484,9 @@ export class TavernStore {
         : (visuals.expressions !== undefined ? normalizeExpressions(visuals.expressions) : current.expressions),
     };
     this.cards[cardIndex] = next;
-    this.save();
+    if (!this.cardsHydrated) this.pendingCardUpserts.set(next.id, { ...next });
+    else this.saveCards();
+    this.emitCardsChanged();
     return { ...next };
   }
 
@@ -995,7 +1529,7 @@ export class TavernStore {
     });
     this.transientTavernApiKey = provider === 'system' ? '' : incomingApiKey;
     this.tavernModelConfig = next;
-    this.save();
+    this.saveMeta();
   }
 
   getTavernImageModelConfig(): TavernImageModelConfig {
@@ -1050,7 +1584,7 @@ export class TavernStore {
     });
     this.transientTavernImageApiKey = hasDedicatedKey ? incomingApiKey : '';
     this.tavernImageModelConfig = next;
-    this.save();
+    this.saveMeta();
   }
 
   getSession(cardId: string): TavernStoredMessage[] | null {
@@ -1218,9 +1752,29 @@ export class TavernStore {
     if (!safeCardId) return false;
     const normalized = normalizeTavernMessages(messages);
     if (normalized.length === 0) return false;
+    const serialized = JSON.stringify(normalized);
+    if (typeof indexedDB !== 'undefined' && serialized.length > TAVERN_LOCAL_SESSION_MIRROR_MAX_CHARS) {
+      const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized);
+      if (repositorySaved) {
+        clearLocalTavernSessionDeleted(safeCardId);
+        try {
+          localStorage.removeItem(`ycy_tavern_chat_${safeCardId}`);
+          localStorage.removeItem(tavernSessionUpdatedKey(safeCardId));
+        } catch {}
+        return true;
+      }
+    }
     const localSaved = this.saveSession(safeCardId, normalized);
     const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized);
-    if (repositorySaved) clearLocalTavernSessionDeleted(safeCardId);
+    if (repositorySaved) {
+      clearLocalTavernSessionDeleted(safeCardId);
+      if (!localSaved) {
+        try {
+          localStorage.removeItem(`ycy_tavern_chat_${safeCardId}`);
+          localStorage.removeItem(tavernSessionUpdatedKey(safeCardId));
+        } catch {}
+      }
+    }
     return localSaved || repositorySaved;
   }
 
@@ -1263,6 +1817,29 @@ export class TavernStore {
     } catch {
       return false;
     }
+  }
+
+  private async persistChatArchivesAsync(safeCardId: string, archives: TavernChatArchive[]): Promise<boolean> {
+    const serialized = JSON.stringify(archives);
+    if (typeof indexedDB !== 'undefined' && serialized.length > TAVERN_LOCAL_SESSION_MIRROR_MAX_CHARS) {
+      const repositorySaved = await saveTavernArchiveRecord(safeCardId, archives);
+      if (repositorySaved) {
+        try {
+          localStorage.removeItem(`ycy_tavern_archives_${safeCardId}`);
+          localStorage.removeItem(tavernArchiveLibraryUpdatedKey(safeCardId));
+        } catch {}
+        return true;
+      }
+    }
+    const localSaved = this.saveChatArchivesLocal(safeCardId, archives);
+    const repositorySaved = await saveTavernArchiveRecord(safeCardId, archives);
+    if (repositorySaved && !localSaved) {
+      try {
+        localStorage.removeItem(`ycy_tavern_archives_${safeCardId}`);
+        localStorage.removeItem(tavernArchiveLibraryUpdatedKey(safeCardId));
+      } catch {}
+    }
+    return localSaved || repositorySaved;
   }
 
   async getChatArchivesAsync(cardId: string): Promise<TavernChatArchive[]> {
@@ -1335,9 +1912,7 @@ export class TavernStore {
     const archive = this.createChatArchive(safeCardId, messages, kind, title, metadata);
     if (!archive) return null;
     const archives = [archive, ...await this.getChatArchivesAsync(safeCardId)].slice(0, MAX_TAVERN_CHAT_ARCHIVES);
-    const localSaved = this.saveChatArchivesLocal(safeCardId, archives);
-    const repositorySaved = await saveTavernArchiveRecord(safeCardId, archives);
-    return localSaved || repositorySaved ? archive : null;
+    return await this.persistChatArchivesAsync(safeCardId, archives) ? archive : null;
   }
 
   deleteChatArchive(cardId: string, archiveId: string): boolean {
@@ -1363,9 +1938,7 @@ export class TavernStore {
     const current = await this.getChatArchivesAsync(safeCardId);
     const next = current.filter((archive) => archive.id !== safeArchiveId);
     if (next.length === current.length) return false;
-    const localSaved = this.saveChatArchivesLocal(safeCardId, next);
-    const repositorySaved = await saveTavernArchiveRecord(safeCardId, next);
-    return localSaved || repositorySaved;
+    return await this.persistChatArchivesAsync(safeCardId, next);
   }
 
   renameChatArchive(cardId: string, archiveId: string, title: string): TavernChatArchive | null {
@@ -1397,9 +1970,7 @@ export class TavernStore {
     if (!target) return null;
     const renamed = { ...target, title: safeTitle, updatedAt: Date.now() };
     const next = current.map((archive) => archive.id === safeArchiveId ? renamed : archive);
-    const localSaved = this.saveChatArchivesLocal(safeCardId, next);
-    const repositorySaved = await saveTavernArchiveRecord(safeCardId, next);
-    return localSaved || repositorySaved ? renamed : null;
+    return await this.persistChatArchivesAsync(safeCardId, next) ? renamed : null;
   }
 
   private prepareChatArchiveImport(
@@ -1456,10 +2027,39 @@ export class TavernStore {
     if (!safeCardId) return { imported: 0, skipped: candidates.length, total: candidates.length };
     const current = await this.getChatArchivesAsync(safeCardId);
     const prepared = this.prepareChatArchiveImport(safeCardId, candidates, current);
-    const localSaved = this.saveChatArchivesLocal(safeCardId, prepared.next);
-    const repositorySaved = await saveTavernArchiveRecord(safeCardId, prepared.next);
-    return localSaved || repositorySaved
+    return await this.persistChatArchivesAsync(safeCardId, prepared.next)
       ? prepared.result
       : { imported: 0, skipped: candidates.length, total: candidates.length };
   }
 }
+
+const CHAT_WORLDBOOKS_PREFIX = 'ycy_tavern_chat_worldbooks_';
+
+/** 读取当前会话独立绑定的世界书 ID 列表（对齐 ST 1.19 `chat_metadata.world_info`） */
+export const loadChatWorldbookIds = (cardId: string): string[] => {
+  const safeId = safeTavernId(cardId);
+  if (!safeId || typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(`${CHAT_WORLDBOOKS_PREFIX}${safeId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return [...new Set(parsed.map((item) => safeTavernId(item)).filter((v): v is string => Boolean(v)))].slice(0, 12);
+  } catch {
+    return [];
+  }
+};
+
+/** 保存当前会话独立绑定的世界书 ID 列表 */
+export const saveChatWorldbookIds = (cardId: string, worldbookIds: string[]): string[] => {
+  const safeId = safeTavernId(cardId);
+  if (!safeId) return [];
+  const next = [...new Set(worldbookIds.map((item) => safeTavernId(item)).filter((v): v is string => Boolean(v)))].slice(0, 12);
+  if (typeof localStorage !== 'undefined') {
+    try {
+      if (next.length === 0) localStorage.removeItem(`${CHAT_WORLDBOOKS_PREFIX}${safeId}`);
+      else localStorage.setItem(`${CHAT_WORLDBOOKS_PREFIX}${safeId}`, JSON.stringify(next));
+    } catch {}
+  }
+  return next;
+};

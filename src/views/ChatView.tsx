@@ -7,6 +7,12 @@ import { CompanionMatchModal } from '../components/CompanionMatchModal';
 import { isLocalApiBaseUrl } from '../core/apiBaseUrl';
 import { ActionCard } from '../components/ActionCard';
 import { CompanionMessageItem } from '../components/CompanionMessageItem';
+import { TavernJailbreakModal } from '../components/tavern/TavernJailbreakEditor';
+import {
+  TAVERN_JAILBREAK_EVENT,
+  loadTavernJailbreakConfig,
+  type TavernJailbreakConfig,
+} from '../core/tavern/tavernJailbreak';
 import {
   Send,
   Trash2,
@@ -24,6 +30,7 @@ import {
   Mic,
   Headphones,
   MoreHorizontal,
+  ShieldOff,
 } from 'lucide-react';
 
 export const ChatView: React.FC = () => {
@@ -67,7 +74,18 @@ export const ChatView: React.FC = () => {
   useOverlayBack(() => setShowMoreActions(false), showMoreActions);
   useOverlayBack(() => setShowModal(false), showModal);
   const [showMatchModal, setShowMatchModal] = useState(false);
+  const [showJailbreakModal, setShowJailbreakModal] = useState(false);
+  const [jailbreakConfig, setJailbreakConfig] = useState<TavernJailbreakConfig>(() => loadTavernJailbreakConfig());
   const [editingPersonaId, setEditingPersonaId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const sync = (event: Event) => {
+      const detail = (event as CustomEvent<TavernJailbreakConfig>).detail;
+      setJailbreakConfig(detail || loadTavernJailbreakConfig());
+    };
+    window.addEventListener(TAVERN_JAILBREAK_EVENT, sync);
+    return () => window.removeEventListener(TAVERN_JAILBREAK_EVENT, sync);
+  }, []);
 
   // 自定义人格表单
   const [formName, setFormName] = useState('');
@@ -141,6 +159,7 @@ export const ChatView: React.FC = () => {
       !isSpeaking &&
       !showModal &&
       !showMatchModal &&
+      !showJailbreakModal &&
       !showPersonaMenu
     ) {
       // 15秒没人说话自动触发下一轮调教
@@ -161,6 +180,7 @@ export const ChatView: React.FC = () => {
     sendChatMessage,
     showModal,
     showMatchModal,
+    showJailbreakModal,
     showPersonaMenu,
   ]);
 
@@ -512,6 +532,19 @@ export const ChatView: React.FC = () => {
             </button>
           )}
 
+          {/* 破甲生效快捷徽章：点击直达破甲/预设编排 */}
+          {jailbreakConfig.enabled && jailbreakConfig.applyToCompanion && (
+            <button
+              type="button"
+              onClick={() => setShowJailbreakModal(true)}
+              className="flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50/90 px-2 py-1 text-[10px] font-black text-rose-600 shadow-2xs hover:bg-rose-100 transition-all"
+              title="当前伴侣/匹配对话已开启破甲预设，点击调整"
+            >
+              <ShieldOff className="h-3 w-3" />
+              <span>破甲</span>
+            </button>
+          )}
+
           {/* 更多功能聚合按钮 */}
           <div className="relative">
             <button
@@ -587,6 +620,32 @@ export const ChatView: React.FC = () => {
                       safetyConfig.handsFreeVoiceMode ? 'bg-cyan-100 text-cyan-700' : 'bg-slate-100 text-slate-500'
                     }`}>
                       {safetyConfig.handsFreeVoiceMode ? '开启' : '关闭'}
+                    </span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      setShowMoreActions(false);
+                      setShowJailbreakModal(true);
+                    }}
+                    className="w-full flex items-center justify-between p-2 rounded-xl text-xs font-bold text-slate-700 hover:bg-rose-50/80 hover:text-rose-700 transition-all text-left"
+                  >
+                    <div className="flex items-center gap-2">
+                      <ShieldOff className="w-4 h-4 text-rose-500" />
+                      <span>破甲 / 预设编排</span>
+                    </div>
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
+                      jailbreakConfig.enabled && jailbreakConfig.applyToCompanion
+                        ? 'bg-rose-100 text-rose-700'
+                        : jailbreakConfig.enabled
+                          ? 'bg-amber-100 text-amber-700'
+                          : 'bg-slate-100 text-slate-500'
+                    }`}>
+                      {jailbreakConfig.enabled && jailbreakConfig.applyToCompanion
+                        ? '生效中'
+                        : jailbreakConfig.enabled
+                          ? '仅酒馆'
+                          : '关闭'}
                     </span>
                   </button>
 
@@ -880,6 +939,14 @@ export const ChatView: React.FC = () => {
           </div>
         </div>
       )}
+
+      <TavernJailbreakModal
+        open={showJailbreakModal}
+        scope="companion"
+        currentModelId={llmConfig.model}
+        onClose={() => setShowJailbreakModal(false)}
+        onSaved={setJailbreakConfig}
+      />
     </div>
   );
 };

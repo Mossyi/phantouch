@@ -1,17 +1,18 @@
-import React, { useState } from 'react';
-import { TavernStore } from '../core/tavern/tavernData';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
+import { TAVERN_CARDS_CHANGED_EVENT, TavernStore } from '../core/tavern/tavernData';
 import { TavernCharacterCard } from '../core/tavern/tavernTypes';
-import { TavernCardsTab } from '../components/tavern/TavernCardsTab';
 import { TavernChatTab } from '../components/tavern/TavernChatTab';
-import { TavernLorebookTab } from '../components/tavern/TavernLorebookTab';
-import { TavernQuestsTab } from '../components/tavern/TavernQuestsTab';
-import { TavernDiaryCapsuleTab } from '../components/tavern/TavernDiaryCapsuleTab';
-import { TavernApiTab } from '../components/tavern/TavernApiTab';
-import { TavernPlayerPresetsTab } from '../components/tavern/TavernPlayerPresetsTab';
-import { TavernTextRulesTab } from '../components/tavern/TavernTextRulesTab';
 import { SegmentedTabs, SegmentedTabItem } from '../components/SegmentedTabs';
 import { useBackLayer } from '../components/tavern/useOverlayBack';
 import { BookOpen, Contact, MessagesSquare, NotebookPen, Puzzle, SlidersHorizontal, Target, UserRound } from 'lucide-react';
+
+const TavernCardsTab = lazy(() => import('../components/tavern/TavernCardsTab').then((m) => ({ default: m.TavernCardsTab })));
+const TavernPlayerPresetsTab = lazy(() => import('../components/tavern/TavernPlayerPresetsTab').then((m) => ({ default: m.TavernPlayerPresetsTab })));
+const TavernLorebookTab = lazy(() => import('../components/tavern/TavernLorebookTab').then((m) => ({ default: m.TavernLorebookTab })));
+const TavernTextRulesTab = lazy(() => import('../components/tavern/TavernTextRulesTab').then((m) => ({ default: m.TavernTextRulesTab })));
+const TavernQuestsTab = lazy(() => import('../components/tavern/TavernQuestsTab').then((m) => ({ default: m.TavernQuestsTab })));
+const TavernDiaryCapsuleTab = lazy(() => import('../components/tavern/TavernDiaryCapsuleTab').then((m) => ({ default: m.TavernDiaryCapsuleTab })));
+const TavernApiTab = lazy(() => import('../components/tavern/TavernApiTab').then((m) => ({ default: m.TavernApiTab })));
 
 export const TavernView: React.FC = () => {
   const store = TavernStore.getInstance();
@@ -20,6 +21,21 @@ export const TavernView: React.FC = () => {
   const [openCardWriterRequest, setOpenCardWriterRequest] = useState(0);
   const [conversationWriterRequest, setConversationWriterRequest] = useState<{ id: number; brief: string } | null>(null);
   useBackLayer(activeSubTab !== 'chat', () => setActiveSubTab('chat'), 'subnav');
+
+  useEffect(() => {
+    let cancelled = false;
+    const syncActiveCard = () => {
+      if (!cancelled) setActiveCard(store.getActiveCard());
+    };
+    void store.hydrateLargeData().then((updated) => {
+      if (!cancelled && updated) syncActiveCard();
+    });
+    window.addEventListener(TAVERN_CARDS_CHANGED_EVENT, syncActiveCard);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(TAVERN_CARDS_CHANGED_EVENT, syncActiveCard);
+    };
+  }, [store]);
 
   const handleSelectCard = (card: TavernCharacterCard) => {
     setActiveCard(card);
@@ -66,13 +82,15 @@ export const TavernView: React.FC = () => {
         }} />
       ) : (
         <div className="flex-1 min-h-0 overflow-y-auto max-w-md mx-auto w-full px-3.5 py-3 pb-36 overscroll-contain">
-          {activeSubTab === 'cards' && <TavernCardsTab onSelectCard={handleSelectCard} onSelectCardAndChat={handleSelectCardAndChat} openAiWriterRequest={openCardWriterRequest} conversationWriterRequest={conversationWriterRequest} />}
-          {activeSubTab === 'player' && <TavernPlayerPresetsTab />}
-          {activeSubTab === 'lorebook' && <TavernLorebookTab />}
-          {activeSubTab === 'text_rules' && <TavernTextRulesTab />}
-          {activeSubTab === 'quests' && <TavernQuestsTab />}
-          {activeSubTab === 'diary' && <TavernDiaryCapsuleTab />}
-          {activeSubTab === 'api' && <TavernApiTab />}
+          <Suspense fallback={<div className="py-12 text-center text-xs font-bold text-slate-400">加载酒馆模块中…</div>}>
+            {activeSubTab === 'cards' && <TavernCardsTab onSelectCard={handleSelectCard} onSelectCardAndChat={handleSelectCardAndChat} openAiWriterRequest={openCardWriterRequest} conversationWriterRequest={conversationWriterRequest} />}
+            {activeSubTab === 'player' && <TavernPlayerPresetsTab />}
+            {activeSubTab === 'lorebook' && <TavernLorebookTab />}
+            {activeSubTab === 'text_rules' && <TavernTextRulesTab />}
+            {activeSubTab === 'quests' && <TavernQuestsTab />}
+            {activeSubTab === 'diary' && <TavernDiaryCapsuleTab />}
+            {activeSubTab === 'api' && <TavernApiTab />}
+          </Suspense>
         </div>
       )}
     </div>

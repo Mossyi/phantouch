@@ -2,9 +2,16 @@ import {
   normalizeTavernMemoryState,
   TAVERN_MEMORY_PINNED_MAX_LENGTH,
   TAVERN_MEMORY_SUMMARY_MAX_LENGTH,
+  type TavernEpisodicChunk,
   type TavernMemoryMessage,
   type TavernMemoryState,
 } from './tavernMemory';
+
+import { immersiveHistoryText } from './immersiveEnvelope';
+import { normalizeStoryPlayState, reconcileStoryPlayState, type StoryPlayState } from './storyInteractions';
+import { deleteTavernBranchRecord, loadTavernBranchRecord, saveTavernBranchRecord } from './tavernChatRepository';
+import { normalizeImmersiveTemplateId, type ImmersiveTemplateId } from './immersiveTemplates';
+import { normalizeTavernVariables, type TavernVariableMap } from './tavernVariables';
 
 export const TAVERN_BRANCH_LIBRARY_VERSION = 1;
 export const TAVERN_RECALL_MAX_HITS = 3;
@@ -22,6 +29,12 @@ export interface BranchSessionMemory {
   blockedMessageIds: string[];
   /** 沉浸剧情只影响展示和这一条会话的文本格式，默认关闭。 */
   immersiveStory?: boolean;
+  immersiveTemplateId?: ImmersiveTemplateId;
+  storyPlay?: StoryPlayState;
+  /** 跨轮持久化的会话变量（兼容 MVU / {{setvar}} / TavernHelper） */
+  variables?: TavernVariableMap;
+  /** RisuAI HypaMemory v3 章节分卷记忆 */
+  episodicChunks?: TavernEpisodicChunk[];
   updatedAt?: number;
   enabled: boolean;
   autoSummarize: boolean;
@@ -38,6 +51,10 @@ export interface ArchiveBranchMemory {
   recallEnabled: boolean;
   blockedMessageIds: string[];
   immersiveStory?: boolean;
+  immersiveTemplateId?: ImmersiveTemplateId;
+  storyPlay?: StoryPlayState;
+  variables?: TavernVariableMap;
+  episodicChunks?: TavernEpisodicChunk[];
 }
 
 export interface TavernBranchLibrary {
@@ -50,6 +67,23 @@ export interface TavernBranchLibrary {
 }
 
 const libraryKey = (cardId: string) => `ycy_tavern_branch_library_${cardId}`;
+let storageRevision = 0;
+
+export const branchStorageRevision = (value: unknown): number => {
+  const revision = (value as { _storageRevision?: unknown } | null)?._storageRevision;
+  return typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : 0;
+};
+
+const readStoredLibrary = (cardId: string): unknown => {
+  try { return JSON.parse(localStorage.getItem(libraryKey(cardId)) || 'null'); }
+  catch { return null; }
+};
+
+// Storage revisions do not belong to the normalized branch domain model.
+export const stampBranchLibrary = (cardId: string, library: unknown) => {
+  storageRevision = Math.max(Date.now() * 1000, storageRevision + 1, branchStorageRevision(library) + 1, branchStorageRevision(readStoredLibrary(cardId)) + 1);
+  return { ...(library as object), _storageRevision: storageRevision };
+};
 
 const cleanId = (value: unknown): string => (
   typeof value === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(value.trim()) ? value.trim() : ''
@@ -113,6 +147,14 @@ const normalizeSession = (value: unknown, fallbackId: string): BranchSessionMemo
     autoSummarize: base.autoSummarize,
     autoEveryMessages: base.autoEveryMessages,
     ...(raw.immersiveStory === true ? { immersiveStory: true } : {}),
+    immersiveTemplateId: normalizeImmersiveTemplateId(raw.immersiveTemplateId),
+    ...(raw.storyPlay ? { storyPlay: normalizeStoryPlayState(raw.storyPlay) } : {}),
+    ...(raw.variables && Object.keys(normalizeTavernVariables(raw.variables)).length > 0
+      ? { variables: normalizeTavernVariables(raw.variables) }
+      : {}),
+    ...(base.episodicChunks && base.episodicChunks.length > 0
+      ? { episodicChunks: base.episodicChunks }
+      : {}),
   });
 };
 
@@ -189,6 +231,7 @@ export const projectBranchMemory = (library: TavernBranchLibrary): TavernMemoryS
     sessionId: session.sessionId,
     recallEnabled: session.recallEnabled,
     blockedMessageIds: session.blockedMessageIds,
+    ...(session.episodicChunks && session.episodicChunks.length > 0 ? { episodicChunks: session.episodicChunks } : {}),
     updatedAt: session.updatedAt,
   });
 };
@@ -202,6 +245,7 @@ export const reconcileBranchSession = (
   session: BranchSessionMemory,
   messages: Array<Pick<TavernMemoryMessage, 'id' | 'role' | 'content'>>,
 ): BranchSessionMemory => {
+  if (session.storyPlay) session = { ...session, storyPlay: reconcileStoryPlayState(session.storyPlay, new Set(messages.map(message => message.id))) };
   if (!session.summary || !session.summarizedThroughMessageId) return session;
   const fingerprint = memorySourceFingerprint(messages, session.summarizedThroughMessageId);
   if (!fingerprint) return invalidateSession(session);
@@ -242,6 +286,7 @@ export const replaceActiveBranchMemory = (library: TavernBranchLibrary, next: Ta
     staleSummary: normalized.staleSummary || '',
     recallEnabled: normalized.recallEnabled !== false,
     blockedMessageIds: normalized.blockedMessageIds || [],
+    episodicChunks: normalized.episodicChunks || [],
     updatedAt: normalized.updatedAt,
   });
   return {
@@ -272,6 +317,10 @@ export const forkBranchSession = (
     recallEnabled: current.recallEnabled,
     blockedMessageIds: current.blockedMessageIds,
     ...(current.immersiveStory === true ? { immersiveStory: true } : {}),
+    immersiveTemplateId: current.immersiveTemplateId,
+    ...(current.storyPlay ? { storyPlay: normalizeStoryPlayState(current.storyPlay) } : {}),
+    ...(current.variables && Object.keys(current.variables).length > 0 ? { variables: { ...current.variables } } : {}),
+    ...(current.episodicChunks && current.episodicChunks.length > 0 ? { episodicChunks: current.episodicChunks.map((c) => ({ ...c, keywords: [...c.keywords] })) } : {}),
     summary: current.summaryValid ? current.summary : '',
     previousSummary: current.summaryValid ? current.previousSummary : '',
     summarizedThroughMessageId: current.summaryValid ? current.summarizedThroughMessageId : undefined,
@@ -296,6 +345,10 @@ export const archiveBranchSnapshot = (
     recallEnabled: session.recallEnabled,
     blockedMessageIds: session.blockedMessageIds,
     ...(session.immersiveStory === true ? { immersiveStory: true } : {}),
+    immersiveTemplateId: session.immersiveTemplateId,
+    ...(session.storyPlay ? { storyPlay: normalizeStoryPlayState(session.storyPlay) } : {}),
+    ...(session.variables && Object.keys(session.variables).length > 0 ? { variables: { ...session.variables } } : {}),
+    ...(session.episodicChunks && session.episodicChunks.length > 0 ? { episodicChunks: session.episodicChunks.map((c) => ({ ...c, keywords: [...c.keywords] })) } : {}),
   };
 };
 
@@ -312,6 +365,10 @@ export const normalizeArchiveBranchMemory = (value: unknown): ArchiveBranchMemor
     recallEnabled: session.recallEnabled,
     blockedMessageIds: session.blockedMessageIds,
     ...(session.immersiveStory === true ? { immersiveStory: true } : {}),
+    immersiveTemplateId: session.immersiveTemplateId,
+    ...(session.storyPlay ? { storyPlay: normalizeStoryPlayState(session.storyPlay) } : {}),
+    ...(session.variables && Object.keys(session.variables).length > 0 ? { variables: { ...session.variables } } : {}),
+    ...(session.episodicChunks && session.episodicChunks.length > 0 ? { episodicChunks: session.episodicChunks.map((c) => ({ ...c, keywords: [...c.keywords] })) } : {}),
   };
 };
 
@@ -330,6 +387,10 @@ export const restoreBranchSnapshot = (
     recallEnabled: snapshot.recallEnabled,
     blockedMessageIds: snapshot.blockedMessageIds,
     ...(snapshot.immersiveStory === true ? { immersiveStory: true } : {}),
+    immersiveTemplateId: normalizeImmersiveTemplateId(snapshot.immersiveTemplateId),
+    ...(snapshot.storyPlay ? { storyPlay: normalizeStoryPlayState(snapshot.storyPlay) } : {}),
+    ...(snapshot.variables && Object.keys(snapshot.variables).length > 0 ? { variables: normalizeTavernVariables(snapshot.variables) } : {}),
+    ...(snapshot.episodicChunks && snapshot.episodicChunks.length > 0 ? { episodicChunks: normalizeTavernMemoryState({ episodicChunks: snapshot.episodicChunks }).episodicChunks } : {}),
   } : { summary: '', summaryValid: true });
   const reconciled = reconcileBranchSession(restored, messages);
   return withActiveSession(library, reconciled);
@@ -360,6 +421,25 @@ export const setActiveSessionImmersive = (library: TavernBranchLibrary, enabled:
     ? { ...current, immersiveStory: true }
     : { ...current, immersiveStory: undefined };
   return withActiveSession(library, session);
+};
+
+export const setActiveImmersiveTemplate = (library: TavernBranchLibrary, templateId: ImmersiveTemplateId): TavernBranchLibrary => (
+  withActiveSession(library, {
+    ...activeBranchSession(library),
+    immersiveTemplateId: normalizeImmersiveTemplateId(templateId),
+  })
+);
+
+export const setActiveStoryPlay = (library: TavernBranchLibrary, state: StoryPlayState): TavernBranchLibrary => (
+  withActiveSession(library, { ...activeBranchSession(library), storyPlay: normalizeStoryPlayState(state) })
+);
+
+export const setActiveSessionVariables = (library: TavernBranchLibrary, variables: TavernVariableMap): TavernBranchLibrary => {
+  const normalized = normalizeTavernVariables(variables);
+  return withActiveSession(library, {
+    ...activeBranchSession(library),
+    variables: Object.keys(normalized).length > 0 ? normalized : undefined,
+  });
 };
 
 export const adoptUnplacedSummary = (library: TavernBranchLibrary): TavernBranchLibrary => {
@@ -442,7 +522,7 @@ export const recallTavernHistory = (
   if (terms.length === 0) return { hits: [], context: '' };
   const blocked = new Set(options.blockedMessageIds || []);
   const excluded = new Set(options.excludeMessageIds || []);
-  const corpus = messages.filter((message) => (
+  const corpus = messages.map(message => message.role === 'assistant' ? { ...message, content: immersiveHistoryText(message.content) } : message).filter((message) => (
     (message.role === 'user' || message.role === 'assistant')
     && message.content.trim()
     && !blocked.has(message.id)
@@ -493,24 +573,49 @@ export const recallTavernHistory = (
 };
 
 export const loadBranchLibrary = (cardId: string, legacy: unknown, messages: TavernMemoryMessage[]): TavernBranchLibrary => {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(libraryKey(cardId)) || 'null');
-    const library = normalizeBranchLibrary(parsed);
-    if (library) return reconcileBranchLibrary(library, messages);
-  } catch {}
+  const library = normalizeBranchLibrary(readStoredLibrary(cardId));
+  if (library) return reconcileBranchLibrary(library, messages);
   return migrateLegacyBranchMemory(legacy, messages);
 };
 
+export const loadBranchLibraryAsync = async (cardId: string, legacy: unknown, messages: TavernMemoryMessage[]): Promise<TavernBranchLibrary> => {
+  const record = await loadTavernBranchRecord(cardId);
+  const local = readStoredLibrary(cardId);
+  const storedLibrary = normalizeBranchLibrary(record?.library);
+  storageRevision = Math.max(storageRevision, record?.revision || 0, branchStorageRevision(local));
+  const library = storedLibrary && (!normalizeBranchLibrary(local) || record!.revision > branchStorageRevision(local))
+    ? storedLibrary : normalizeBranchLibrary(local);
+  return library ? reconcileBranchLibrary(library, messages) : migrateLegacyBranchMemory(legacy, messages);
+};
+
+const writeLocalBranchLibrary = (cardId: string, library: TavernBranchLibrary, stamped: object): boolean => {
+  try { localStorage.setItem(libraryKey(cardId), JSON.stringify(stamped)); }
+  catch { return false; }
+  // This projection only supports older versions; failure cannot undo the canonical save.
+  try { localStorage.setItem(`ycy_tavern_memory_${cardId}`, JSON.stringify(projectBranchMemory(library))); }
+  catch {}
+  return true;
+};
+
 export const saveBranchLibrary = (cardId: string, library: TavernBranchLibrary): boolean => {
-  try {
-    localStorage.setItem(libraryKey(cardId), JSON.stringify(library));
-    localStorage.setItem(`ycy_tavern_memory_${cardId}`, JSON.stringify(projectBranchMemory(library)));
-    return true;
-  } catch {
-    return false;
+  const stamped = stampBranchLibrary(cardId, library);
+  const localSaved = writeLocalBranchLibrary(cardId, library, stamped);
+  const hasIdb = typeof indexedDB !== 'undefined';
+  if (hasIdb) {
+    void saveTavernBranchRecord({ cardId, library: stamped, revision: stamped._storageRevision });
   }
+  return localSaved || hasIdb;
+};
+
+export const saveBranchLibraryAsync = async (cardId: string, library: TavernBranchLibrary): Promise<boolean> => {
+  const stamped = stampBranchLibrary(cardId, library);
+  const localSaved = writeLocalBranchLibrary(cardId, library, stamped);
+  const databaseSave = saveTavernBranchRecord({ cardId, library: stamped, revision: stamped._storageRevision });
+  // A full localStorage does not imply a full IndexedDB. Acknowledge only durable writes.
+  return localSaved || await databaseSave;
 };
 
 export const clearBranchLibrary = (cardId: string) => {
   try { localStorage.removeItem(libraryKey(cardId)); } catch {}
+  void deleteTavernBranchRecord(cardId);
 };

@@ -1,0 +1,476 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { hydrateVariablesForSandbox, type TavernVariableMap } from '../../core/tavern/tavernVariables';
+
+export interface TavernSandboxContextSnapshot {
+  charName: string;
+  userName: string;
+  messageId: string;
+  messageIndex: number;
+  messages: Array<{ id: string; role: string; content: string }>;
+  variables: TavernVariableMap;
+  /** 可选只读世界书条目快照（供前端卡 TavernHelper.getLorebookEntries 查询） */
+  lorebookEntries?: Array<{
+    uid: number;
+    name: string;
+    bookName: string;
+    keywords: string[];
+    content: string;
+    enabled: boolean;
+    constant?: boolean;
+  }>;
+}
+
+export interface TavernSandboxFrameProps {
+  html: string;
+  context: TavernSandboxContextSnapshot;
+  onTriggerSlash?: (command: string) => void;
+  onSetInputText?: (text: string) => void;
+  onUpdateVariables?: (patch: Record<string, unknown>, replace?: boolean) => void;
+  onSetChatMessages?: (updates: Array<{ message_id?: number; id?: string; message: string }>) => void;
+  onCreateChatMessages?: (items: Array<{ role?: 'user' | 'assistant' | 'system'; message: string }>) => void;
+  onDeleteChatMessages?: (targets: Array<number | string>) => void;
+  onInjectPrompt?: (payload: {
+    id: string;
+    text: string;
+    position?: 'before' | 'after' | 'in_chat' | 'none';
+    depth?: number;
+    role?: 'system' | 'user' | 'assistant';
+    ephemeral?: boolean;
+    scan?: boolean;
+  }) => void;
+  maxHeight?: number;
+}
+
+// 仅在内存内为同会话多沙盒 iframe 共享卡片 UI 偏好（例如暗黑主题切换键 cangxuan_unified_theme），绝不读写宿主 localStorage 或密钥
+const sandboxMemoryStorage = new Map<string, string>();
+const sandboxStorageSubscribers = new Set<(key: string, value: string | null) => void>();
+
+const setSandboxMemoryStorageItem = (key: string, value: string | null) => {
+  const safeKey = String(key || '').slice(0, 120);
+  if (!safeKey) return;
+  if (value === null) {
+    sandboxMemoryStorage.delete(safeKey);
+  } else {
+    if (!sandboxMemoryStorage.has(safeKey) && sandboxMemoryStorage.size >= 64) return;
+    sandboxMemoryStorage.set(safeKey, String(value).slice(0, 4_000));
+  }
+  for (const fn of sandboxStorageSubscribers) {
+    try { fn(safeKey, value); } catch {}
+  }
+};
+
+/**
+ * 构建带严格沙盒隔离与 TavernHelper / PixelTavernPlugin / SillyTavern 桥接层的 iframe srcDoc。
+ * 注意：iframe 仅开启 `sandbox="allow-scripts"`（无 `allow-same-origin`），
+ * 脚本物理上无法读取主应用的 localStorage、API Key 或蓝牙硬件控制层；
+ * 同时注入隔离的内存版 localStorage polyfill，防止社区状态栏/地图读取主题偏好时抛 SecurityError。
+ */
+export const buildTavernSandboxSrcDoc = (
+  html: string,
+  context: TavernSandboxContextSnapshot,
+): string => {
+  const hydratedVars = hydrateVariablesForSandbox(context.variables, context.userName);
+  const slicedMessages = context.messages.slice(-40);
+  const resolvedCurrentIdx = Math.max(
+    0,
+    slicedMessages.findIndex((m) => m.id === context.messageId) >= 0
+      ? slicedMessages.findIndex((m) => m.id === context.messageId)
+      : slicedMessages.length - 1,
+  );
+  const serializedCtx = JSON.stringify({
+    charName: context.charName,
+    userName: context.userName,
+    messageId: context.messageId,
+    messageIndex: resolvedCurrentIdx,
+    messages: slicedMessages.map((m, idx) => ({
+      message_id: idx,
+      id: m.id,
+      name: m.role === 'user' ? context.userName : context.charName,
+      role: m.role,
+      is_user: m.role === 'user',
+      message: m.content.slice(0, 8_000),
+      data: hydratedVars,
+    })),
+    variables: hydratedVars,
+    lorebookEntries: (context.lorebookEntries || []).slice(0, 200).map((e) => ({
+      uid: e.uid,
+      name: String(e.name || '').slice(0, 100),
+      bookName: String(e.bookName || '').slice(0, 100),
+      keys: (e.keywords || []).slice(0, 20),
+      keywords: (e.keywords || []).slice(0, 20),
+      content: String(e.content || '').slice(0, 4_000),
+      enabled: e.enabled !== false,
+      constant: Boolean(e.constant),
+    })),
+    initialStorage: Object.fromEntries(sandboxMemoryStorage.entries()),
+  }).replace(/<\/script/gi, '<\\/script');
+
+  const bridgeScript = `<script>
+(function(){
+  var __ctx = ${serializedCtx};
+  var __listeners = {};
+  var __memStore = Object.assign(Object.create(null), __ctx.initialStorage || {});
+  var __sessStore = Object.create(null);
+  function post(type, payload) {
+    try { window.parent.postMessage({ __ycyTavernSandbox: true, type: type, payload: payload }, '*'); } catch (e) {}
+  }
+  function makeStorage(backing, syncHost) {
+    return {
+      getItem: function(k) { return Object.prototype.hasOwnProperty.call(backing, String(k)) ? backing[String(k)] : null; },
+      setItem: function(k, v) {
+        var key = String(k), val = String(v);
+        backing[key] = val;
+        if (syncHost) post('sandboxStorageSet', { key: key, value: val });
+      },
+      removeItem: function(k) {
+        var key = String(k);
+        delete backing[key];
+        if (syncHost) post('sandboxStorageSet', { key: key, value: null });
+      },
+      clear: function() { for (var k in backing) delete backing[k]; },
+      key: function(i) { return Object.keys(backing)[i] || null; },
+      get length() { return Object.keys(backing).length; },
+    };
+  }
+  try {
+    Object.defineProperty(window, 'localStorage', { value: makeStorage(__memStore, true), configurable: true });
+    Object.defineProperty(window, 'sessionStorage', { value: makeStorage(__sessStore, false), configurable: true });
+  } catch (e) {}
+
+  window.addEventListener('message', function(ev) {
+    var d = ev && ev.data;
+    if (!d || typeof d !== 'object' || d.__ycySandboxHostSync !== true) return;
+    if (d.type === 'storageSync' && typeof d.key === 'string') {
+      var prev = Object.prototype.hasOwnProperty.call(__memStore, d.key) ? __memStore[d.key] : null;
+      if (d.value === null) delete __memStore[d.key];
+      else __memStore[d.key] = String(d.value);
+      try {
+        var sev = new Event('storage');
+        sev.key = d.key;
+        sev.oldValue = prev;
+        sev.newValue = d.value;
+        window.dispatchEvent(sev);
+      } catch (err) {}
+    }
+  });
+
+  function emitLocal(name, data) {
+    var list = (__listeners[name] || []).slice();
+    for (var i = 0; i < list.length; i++) { try { list[i](data); } catch (e) {} }
+  }
+  function syncMessageData() {
+    for (var i = 0; i < __ctx.messages.length; i++) {
+      __ctx.messages[i].data = __ctx.variables;
+    }
+  }
+  var helper = {
+    getCurrentMessageId: function() { return __ctx.messageIndex; },
+    getLastMessageId: function() { return Math.max(0, __ctx.messages.length - 1); },
+    getChatMessages: function(range) {
+      if (typeof range === 'number') {
+        var idx = range < 0 ? __ctx.messages.length + range : range;
+        return __ctx.messages[idx] ? [__ctx.messages[idx]] : [];
+      }
+      if (typeof range === 'string') {
+        var byId = __ctx.messages.filter(function(m) { return m.id === range || String(m.message_id) === range; });
+        return byId.length > 0 ? byId : (__ctx.messages[__ctx.messageIndex] ? [__ctx.messages[__ctx.messageIndex]] : []);
+      }
+      return __ctx.messages.slice();
+    },
+    getVariables: function() { return Object.assign({}, __ctx.variables); },
+    getAllVariables: function() { return Object.assign({}, __ctx.variables); },
+    replaceVariables: function(nextVars) {
+      if (nextVars && typeof nextVars === 'object') {
+        __ctx.variables = Object.assign({}, nextVars);
+        syncMessageData();
+        post('replaceVariables', __ctx.variables);
+        emitLocal('mag_variable_update_ended', __ctx.variables);
+      }
+      return __ctx.variables;
+    },
+    insertOrAssignVariables: function(patch) {
+      if (patch && typeof patch === 'object') {
+        __ctx.variables = Object.assign({}, __ctx.variables, patch);
+        syncMessageData();
+        post('updateVariables', patch);
+        emitLocal('mag_variable_update_ended', __ctx.variables);
+      }
+      return __ctx.variables;
+    },
+    triggerSlash: function(cmd) {
+      if (typeof cmd === 'string' && cmd.trim()) post('triggerSlash', cmd.trim().slice(0, 4000));
+    },
+    setInputText: function(text) {
+      if (typeof text === 'string' && text.trim()) post('setInputText', text.trim().slice(0, 4000));
+    },
+    setChatMessages: function(updates) {
+      if (!Array.isArray(updates) || updates.length === 0) return Promise.resolve();
+      var safe = updates.slice(0, 10).map(function(u) {
+        if (!u || typeof u !== 'object') return null;
+        var msg = typeof u.message === 'string' ? u.message : (typeof u.content === 'string' ? u.content : null);
+        if (msg === null) return null;
+        return {
+          message_id: typeof u.message_id === 'number' ? u.message_id : undefined,
+          id: typeof u.id === 'string' ? u.id : undefined,
+          message: msg.slice(0, 40000),
+        };
+      }).filter(Boolean);
+      if (safe.length > 0) post('setChatMessages', safe);
+      return Promise.resolve();
+    },
+    createChatMessages: function(items) {
+      if (!Array.isArray(items) || items.length === 0) return Promise.resolve();
+      var safe = items.slice(0, 5).map(function(it) {
+        if (!it || typeof it !== 'object') return null;
+        var msg = typeof it.message === 'string' ? it.message : (typeof it.content === 'string' ? it.content : '');
+        if (!msg.trim()) return null;
+        var role = it.role === 'user' || it.role === 'system' ? it.role : 'assistant';
+        return { role: role, message: msg.slice(0, 40000) };
+      }).filter(Boolean);
+      if (safe.length > 0) post('createChatMessages', safe);
+      return Promise.resolve();
+    },
+    deleteChatMessages: function(ids) {
+      if (!Array.isArray(ids) || ids.length === 0) return Promise.resolve();
+      var safe = ids.slice(0, 20).filter(function(x) { return typeof x === 'number' || typeof x === 'string'; });
+      if (safe.length > 0) post('deleteChatMessages', safe);
+      return Promise.resolve();
+    },
+    getLorebookEntries: function(bookName) {
+      var list = Array.isArray(__ctx.lorebookEntries) ? __ctx.lorebookEntries : [];
+      if (typeof bookName === 'string' && bookName.trim()) {
+        var target = bookName.trim().toLowerCase();
+        return Promise.resolve(list.filter(function(e) { return String(e.bookName || '').toLowerCase() === target; }));
+      }
+      return Promise.resolve(list.slice());
+    },
+    injectPrompt: function(opts) {
+      if (!opts || typeof opts !== 'object') return;
+      var text = typeof opts.text === 'string' ? opts.text : (typeof opts.content === 'string' ? opts.content : '');
+      post('injectPrompt', {
+        id: String(opts.id || 'sandbox_inj').slice(0, 64),
+        text: text.slice(0, 8000),
+        position: opts.position || 'in_chat',
+        depth: typeof opts.depth === 'number' ? opts.depth : 0,
+        role: opts.role || 'system',
+        ephemeral: Boolean(opts.ephemeral),
+        scan: Boolean(opts.scan),
+      });
+    },
+    removeInjectPrompt: function(id) {
+      post('injectPrompt', { id: String(id || '').slice(0, 64), text: '', position: 'none' });
+    },
+    eventOn: function(name, fn) {
+      if (typeof name === 'string' && typeof fn === 'function') {
+        __listeners[name] = __listeners[name] || [];
+        __listeners[name].push(fn);
+      }
+    },
+    eventOnce: function(name, fn) {
+      if (typeof name === 'string' && typeof fn === 'function') {
+        var wrapped = function(data) {
+          helper.eventRemoveListener(name, wrapped);
+          fn(data);
+        };
+        helper.eventOn(name, wrapped);
+      }
+    },
+    eventRemoveListener: function(name, fn) {
+      if (!__listeners[name]) return;
+      __listeners[name] = __listeners[name].filter(function(item) { return item !== fn; });
+    },
+    eventOff: function(name, fn) { helper.eventRemoveListener(name, fn); },
+    eventEmit: emitLocal,
+  };
+  window.TavernHelper = helper;
+  window.PixelTavernPlugin = helper;
+  window.getCurrentMessageId = helper.getCurrentMessageId;
+  window.getLastMessageId = helper.getLastMessageId;
+  window.getChatMessages = helper.getChatMessages;
+  window.setChatMessages = helper.setChatMessages;
+  window.createChatMessages = helper.createChatMessages;
+  window.deleteChatMessages = helper.deleteChatMessages;
+  window.getLorebookEntries = helper.getLorebookEntries;
+  window.injectPrompt = helper.injectPrompt;
+  window.removeInjectPrompt = helper.removeInjectPrompt;
+  window.getVariables = helper.getVariables;
+  window.getAllVariables = helper.getAllVariables;
+  window.replaceVariables = helper.replaceVariables;
+  window.insertOrAssignVariables = helper.insertOrAssignVariables;
+  window.triggerSlash = helper.triggerSlash;
+  window.setInputText = helper.setInputText;
+  window.eventOn = helper.eventOn;
+  window.eventOnce = helper.eventOnce;
+  window.eventOff = helper.eventOff;
+  window.eventRemoveListener = helper.eventRemoveListener;
+  window.eventEmit = helper.eventEmit;
+  window.toastr = {
+    info: function() {},
+    success: function() {},
+    warning: function() {},
+    error: function() {},
+  };
+  window.SillyTavern = {
+    getContext: function() {
+      return {
+        name1: __ctx.userName,
+        name2: __ctx.charName,
+        chat: __ctx.messages,
+        chatMetadata: { variables: __ctx.variables },
+        eventSource: { on: helper.eventOn, off: helper.eventRemoveListener, removeListener: helper.eventRemoveListener, emit: emitLocal },
+        setExtensionPrompt: function(key, value, position, depth, scan, role) {
+          var pos = position === 0 || position === 'in_prompt' ? 'after' : (position === 2 || position === 'before' ? 'before' : 'in_chat');
+          var r = role === 1 || role === 'user' ? 'user' : (role === 2 || role === 'assistant' ? 'assistant' : 'system');
+          helper.injectPrompt({ id: String(key || 'ext'), text: String(value || ''), position: pos, depth: Number(depth) || 0, role: r, scan: Boolean(scan), ephemeral: false });
+        },
+        substituteParams: function(s) {
+          return String(s || '').replace(/\\{\\{char\\}\\}/gi, __ctx.charName).replace(/\\{\\{user\\}\\}/gi, __ctx.userName);
+        },
+      };
+    },
+  };
+
+  function reportHeight() {
+    var h = Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement ? document.documentElement.scrollHeight : 0);
+    if (h > 0) post('resize', Math.min(2600, Math.max(36, h)));
+  }
+  document.addEventListener('click', function(ev) {
+    var target = ev.target && ev.target.closest ? ev.target.closest('[data-input],[data-choice],[data-option]') : null;
+    if (target) {
+      var val = target.getAttribute('data-input') || target.getAttribute('data-choice') || target.getAttribute('data-option');
+      if (val && val.trim()) helper.setInputText(val.trim());
+    }
+    setTimeout(reportHeight, 60);
+    setTimeout(reportHeight, 320);
+  }, true);
+  window.addEventListener('load', function() {
+    emitLocal('mag_variable_update_ended', __ctx.variables);
+    reportHeight();
+    setTimeout(reportHeight, 180);
+    setTimeout(reportHeight, 520);
+    if (typeof ResizeObserver !== 'undefined' && document.body) {
+      try { new ResizeObserver(reportHeight).observe(document.body); } catch (e) {}
+    }
+  });
+})();
+</script>`;
+
+  const trimmedHtml = String(html || '').trim();
+  const isFullHtmlDoc = /^(?:<!doctype\s+html\b|<\s*html\b)/i.test(trimmedHtml);
+  if (isFullHtmlDoc) {
+    const injectStyle = '<style>html,body{margin:0;padding:0;background:transparent;overflow-x:hidden;}</style>';
+    if (/<head\b[^>]*>/i.test(trimmedHtml)) {
+      return trimmedHtml.replace(/<head\b[^>]*>/i, (headTag) => `${headTag}\n${injectStyle}\n${bridgeScript}`);
+    }
+    if (/<html\b[^>]*>/i.test(trimmedHtml)) {
+      return trimmedHtml.replace(/<html\b[^>]*>/i, (htmlTag) => `${htmlTag}\n<head>${injectStyle}${bridgeScript}</head>`);
+    }
+    return `${bridgeScript}\n${trimmedHtml}`;
+  }
+
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; color: #1e293b; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 13px; line-height: 1.55; overflow-x: hidden; word-break: break-word; }
+  img { max-width: 100%; height: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border: 1px solid rgba(148,163,184,0.35); padding: 4px 8px; text-align: left; }
+</style>
+${bridgeScript}
+</head>
+<body>${trimmedHtml}</body>
+</html>`;
+};
+
+export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(({
+  html,
+  context,
+  onTriggerSlash,
+  onSetInputText,
+  onUpdateVariables,
+  onSetChatMessages,
+  onCreateChatMessages,
+  onDeleteChatMessages,
+  onInjectPrompt,
+  maxHeight = 820,
+}) => {
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const [height, setHeight] = useState(140);
+
+  const srcDoc = useMemo(
+    () => buildTavernSandboxSrcDoc(html, context),
+    [html, context.charName, context.userName, context.messageId, JSON.stringify(context.variables), context.lorebookEntries?.length],
+  );
+
+  useEffect(() => {
+    const onStorageSync = (key: string, value: string | null) => {
+      try {
+        iframeRef.current?.contentWindow?.postMessage(
+          { __ycySandboxHostSync: true, type: 'storageSync', key, value },
+          '*',
+        );
+      } catch {}
+    };
+    sandboxStorageSubscribers.add(onStorageSync);
+
+    const handleMessage = (event: MessageEvent) => {
+      if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
+      const data = event.data;
+      if (!data || typeof data !== 'object' || data.__ycyTavernSandbox !== true) return;
+      if (data.type === 'resize' && typeof data.payload === 'number' && Number.isFinite(data.payload)) {
+        setHeight(Math.min(maxHeight, Math.max(40, Math.ceil(data.payload) + 8)));
+      } else if (data.type === 'triggerSlash' && typeof data.payload === 'string') {
+        onTriggerSlash?.(data.payload);
+      } else if (data.type === 'setInputText' && typeof data.payload === 'string') {
+        onSetInputText?.(data.payload);
+      } else if (data.type === 'sandboxStorageSet' && data.payload && typeof data.payload === 'object') {
+        const p = data.payload as { key?: unknown; value?: unknown };
+        if (typeof p.key === 'string') {
+          setSandboxMemoryStorageItem(p.key, p.value === null ? null : String(p.value));
+        }
+      } else if (data.type === 'updateVariables' && data.payload && typeof data.payload === 'object') {
+        onUpdateVariables?.(data.payload as Record<string, unknown>, false);
+      } else if (data.type === 'replaceVariables' && data.payload && typeof data.payload === 'object') {
+        onUpdateVariables?.(data.payload as Record<string, unknown>, true);
+      } else if (data.type === 'setChatMessages' && Array.isArray(data.payload)) {
+        onSetChatMessages?.(data.payload as Array<{ message_id?: number; id?: string; message: string }>);
+      } else if (data.type === 'createChatMessages' && Array.isArray(data.payload)) {
+        onCreateChatMessages?.(data.payload as Array<{ role?: 'user' | 'assistant' | 'system'; message: string }>);
+      } else if (data.type === 'deleteChatMessages' && Array.isArray(data.payload)) {
+        onDeleteChatMessages?.(data.payload as Array<number | string>);
+      } else if (data.type === 'injectPrompt' && data.payload && typeof data.payload === 'object') {
+        const p = data.payload as Record<string, unknown>;
+        if (typeof p.id === 'string') {
+          onInjectPrompt?.({
+            id: p.id,
+            text: typeof p.text === 'string' ? p.text : '',
+            position: p.position === 'before' || p.position === 'after' || p.position === 'none' ? p.position : 'in_chat',
+            depth: typeof p.depth === 'number' ? p.depth : 0,
+            role: p.role === 'user' || p.role === 'assistant' ? p.role : 'system',
+            ephemeral: p.ephemeral === true,
+            scan: p.scan === true,
+          });
+        }
+      }
+    };
+    window.addEventListener('message', handleMessage);
+    return () => {
+      sandboxStorageSubscribers.delete(onStorageSync);
+      window.removeEventListener('message', handleMessage);
+    };
+  }, [maxHeight, onTriggerSlash, onSetInputText, onUpdateVariables, onSetChatMessages, onCreateChatMessages, onDeleteChatMessages, onInjectPrompt]);
+
+  return (
+    <iframe
+      ref={iframeRef}
+      title="酒馆美化沙盒卡片"
+      sandbox="allow-scripts"
+      srcDoc={srcDoc}
+      style={{ width: '100%', height: `${height}px`, border: 'none', background: 'transparent', display: 'block' }}
+      className="rounded-xl"
+    />
+  );
+});

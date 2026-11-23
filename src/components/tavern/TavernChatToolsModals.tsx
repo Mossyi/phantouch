@@ -1,0 +1,907 @@
+import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  Activity,
+  BarChart3,
+  Brain,
+  Calculator,
+  Check,
+  Clock,
+  Download,
+  HardDrive,
+  History,
+  Image as ImageIcon,
+  LayoutGrid,
+  RotateCcw,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
+import type { TavernCharacterCard, TavernMessageTokenLogprob, TavernSwipeMeta } from '../../core/tavern/tavernTypes';
+import type { TavernAutoBackupSnapshot, TavernChatStatsSummary } from '../../core/tavern/tavernChatBackups';
+import {
+  getEffectiveTalkativeness,
+  type TavernGroupActivationStrategy,
+  type TavernGroupChatSettings,
+} from '../../core/tavern/tavernGroupChat';
+import { immersiveBodyText } from '../../core/tavern/immersiveEnvelope';
+import { estimateTavernTokens } from '../../core/tavern/tavernContext';
+import type { TavernTokenBreakdownReport } from '../../core/tavern/tavernPromptDebug';
+import {
+  cleanTavernStorageKeys,
+  formatBytesReadable,
+  scanTavernStorageDataMaid,
+} from '../../core/tavern/tavernDataMaid';
+
+export interface TavernSwipePickerModalProps {
+  open: boolean;
+  onClose: () => void;
+  candidates: string[];
+  activeIndex: number;
+  swipeInfo?: Array<TavernSwipeMeta | undefined>;
+  onSelect: (index: number) => void;
+  onDelete?: (index: number) => void;
+}
+
+export const TavernSwipePickerModal: React.FC<TavernSwipePickerModalProps> = ({
+  open,
+  onClose,
+  candidates,
+  activeIndex,
+  swipeInfo,
+  onSelect,
+  onDelete,
+}) => {
+  if (!open || candidates.length < 2) return null;
+  const content = (
+    <div
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-pink-100 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-pink-100 bg-pink-50/50 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <LayoutGrid className="h-4 w-4 text-pink-500" />
+            <span className="text-xs font-black text-slate-800">候选回复网格对比（共 {candidates.length} 条）</span>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="grid grid-cols-1 gap-2.5 overflow-y-auto p-3 sm:grid-cols-2">
+          {candidates.map((text, idx) => {
+            const isActive = idx === activeIndex;
+            const meta = swipeInfo?.[idx];
+            const cleanBody = immersiveBodyText(text).trim();
+            return (
+              <div
+                key={`swipe_grid_${idx}`}
+                className={`flex flex-col justify-between rounded-2xl border p-3 transition ${
+                  isActive
+                    ? 'border-pink-400 bg-pink-50/50 ring-2 ring-pink-200/70'
+                    : 'border-slate-200 bg-white hover:border-pink-200'
+                }`}
+              >
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[9.5px] font-black ${isActive ? 'bg-pink-500 text-white' : 'bg-slate-100 text-slate-600'}`}>
+                      {isActive && <Check className="h-2.5 w-2.5" />}
+                      候选 #{idx + 1}
+                    </span>
+                    <div className="flex items-center gap-1.5 font-mono text-[8.5px] text-slate-400">
+                      <span>{cleanBody.length} 字</span>
+                      {meta?.thinking && (
+                        <span className="inline-flex items-center gap-0.5 text-purple-500">
+                          <Brain className="h-2.5 w-2.5" />{meta.thinking.length}
+                        </span>
+                      )}
+                      {meta?.usage?.completionTokens ? <span>↓{meta.usage.completionTokens}</span> : null}
+                    </div>
+                  </div>
+                  <p className="line-clamp-6 whitespace-pre-wrap text-[11px] leading-relaxed text-slate-700">
+                    {cleanBody || '（空内容）'}
+                  </p>
+                </div>
+                <div className="mt-2.5 flex items-center justify-between gap-1.5 border-t border-slate-100 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelect(idx);
+                      onClose();
+                    }}
+                    className={`flex-1 rounded-xl py-1.5 text-[10px] font-black transition ${
+                      isActive
+                        ? 'bg-pink-100 text-pink-700'
+                        : 'bg-gradient-to-r from-pink-500 to-rose-500 text-white hover:opacity-95'
+                    }`}
+                  >
+                    {isActive ? '当前使用中' : '切换到此候选'}
+                  </button>
+                  {onDelete && candidates.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => onDelete(idx)}
+                      title="删除此候选"
+                      className="rounded-xl border border-rose-100 p-1.5 text-rose-400 hover:bg-rose-50 hover:text-rose-600"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+export interface TavernStatsAndBackupModalProps {
+  open: boolean;
+  initialTab?: 'stats' | 'backups';
+  onClose: () => void;
+  stats: TavernChatStatsSummary;
+  backups: TavernAutoBackupSnapshot[];
+  onRestoreBackup: (backup: TavernAutoBackupSnapshot) => void;
+  onDeleteBackup: (backupId: string) => void;
+}
+
+export const TavernStatsAndBackupModal: React.FC<TavernStatsAndBackupModalProps> = ({
+  open,
+  initialTab = 'stats',
+  onClose,
+  stats,
+  backups,
+  onRestoreBackup,
+  onDeleteBackup,
+}) => {
+  const [tab, setTab] = useState<'stats' | 'backups'>(initialTab);
+  if (!open) return null;
+
+  const formatNum = (n: number) => (n >= 10_000 ? `${(n / 10_000).toFixed(2)}万` : n.toLocaleString());
+  const content = (
+    <div
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-100 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-pink-100 bg-pink-50/50 px-4 py-3">
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              onClick={() => setTab('stats')}
+              className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-black transition ${tab === 'stats' ? 'bg-pink-500 text-white shadow-xs' : 'text-slate-600 hover:bg-white'}`}
+            >
+              <BarChart3 className="h-3.5 w-3.5" />会话统计
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('backups')}
+              className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-black transition ${tab === 'backups' ? 'bg-pink-500 text-white shadow-xs' : 'text-slate-600 hover:bg-white'}`}
+            >
+              <History className="h-3.5 w-3.5" />误删恢复
+              {backups.length > 0 && (
+                <span className={`rounded-full px-1.5 py-0.2 text-[9px] ${tab === 'backups' ? 'bg-white/25 text-white' : 'bg-pink-100 text-pink-600'}`}>
+                  {backups.length}
+                </span>
+              )}
+            </button>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="overflow-y-auto p-4 space-y-3">
+          {tab === 'stats' ? (
+            <>
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                <div className="rounded-2xl border border-pink-100 bg-pink-50/40 p-3">
+                  <div className="text-[9.5px] font-bold text-slate-500">总消息数</div>
+                  <div className="mt-0.5 text-lg font-black text-slate-800">{stats.totalMessages}</div>
+                  <div className="text-[9px] text-slate-400">玩家 {stats.userMessages} · AI {stats.assistantMessages}</div>
+                </div>
+                <div className="rounded-2xl border border-sky-100 bg-sky-50/40 p-3">
+                  <div className="text-[9.5px] font-bold text-slate-500">总字数 / 估算 Token</div>
+                  <div className="mt-0.5 text-lg font-black text-slate-800">{formatNum(stats.totalChars)}</div>
+                  <div className="text-[9px] text-slate-400">约 {formatNum(stats.estimatedTotalTokens)} tok</div>
+                </div>
+                <div className="rounded-2xl border border-emerald-100 bg-emerald-50/40 p-3">
+                  <div className="text-[9.5px] font-bold text-slate-500">累计缓存命中</div>
+                  <div className="mt-0.5 text-lg font-black text-emerald-700">{formatNum(stats.totalCachedTokens)}</div>
+                  <div className="text-[9px] text-emerald-600/80">
+                    {stats.avgLatencyMs > 0 ? `均耗时 ${(stats.avgLatencyMs / 1000).toFixed(1)}s` : '暂未计入耗时'}
+                    {stats.avgTokensPerSec > 0 ? ` · ${stats.avgTokensPerSec} t/s` : ''}
+                  </div>
+                </div>
+              </div>
+              {stats.speakerBreakdown.length > 0 && (
+                <div className="rounded-2xl border border-slate-100 bg-slate-50/60 p-3 space-y-2">
+                  <div className="text-[10.5px] font-black text-slate-700">角色发言分布</div>
+                  {stats.speakerBreakdown.map((sp) => {
+                    const pct = stats.totalMessages > 0 ? Math.round((sp.count / stats.totalMessages) * 100) : 0;
+                    return (
+                      <div key={sp.id} className="space-y-1">
+                        <div className="flex items-center justify-between text-[10px] font-bold text-slate-700">
+                          <span>{sp.name}</span>
+                          <span className="font-mono text-slate-500">{sp.count} 条 ({pct}%) · {formatNum(sp.chars)} 字</span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                          <div className="h-full rounded-full bg-gradient-to-r from-pink-400 to-rose-500" style={{ width: `${Math.max(4, pct)}%` }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              {stats.hiddenMessages > 0 && (
+                <div className="rounded-xl bg-amber-50 px-3 py-2 text-[10px] font-bold text-amber-700">
+                  当前共有 {stats.hiddenMessages} 条消息处于「对 AI 隐藏」状态（不计入上下文预算）。
+                </div>
+              )}
+            </>
+          ) : backups.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-pink-200 p-6 text-center text-xs text-slate-400">
+              暂无自动防误删快照。在执行清空对话、裁剪楼层、批量删除或覆盖导入前，系统会自动保留最近 5 份快照。
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {backups.map((bak) => (
+                <div key={bak.id} className="rounded-2xl border border-pink-100 bg-pink-50/30 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-black text-slate-800">{bak.reason}</span>
+                    <span className="inline-flex items-center gap-1 font-mono text-[9px] text-slate-400">
+                      <Clock className="h-3 w-3" />
+                      {new Date(bak.createdAt).toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="mt-1 text-[10px] text-slate-500">
+                    共 {bak.messageCount} 条消息 · 末尾预览：{bak.preview || '（空）'}
+                  </div>
+                  <div className="mt-2 flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onDeleteBackup(bak.id)}
+                      className="rounded-xl border border-rose-100 px-2.5 py-1 text-[10px] font-bold text-rose-500 hover:bg-rose-50"
+                    >
+                      删除
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onRestoreBackup(bak);
+                        onClose();
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 px-3 py-1 text-[10px] font-black text-white shadow-xs"
+                    >
+                      <RotateCcw className="h-3 w-3" />恢复此快照
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+export interface TavernGroupStrategyModalProps {
+  open: boolean;
+  onClose: () => void;
+  participants: TavernCharacterCard[];
+  settings: TavernGroupChatSettings;
+  onChange: (next: TavernGroupChatSettings) => void;
+}
+
+const STRATEGY_OPTIONS: Array<{ id: TavernGroupActivationStrategy; label: string; desc: string }> = [
+  { id: 'natural', label: '自然点名 + 健谈度', desc: '优先响应被提及的角色，未点名时按健谈度掷骰' },
+  { id: 'list', label: '顺序轮流 (List)', desc: '严格按在场成员列表依次轮流发言' },
+  { id: 'pooled', label: '公平池 (Pooled)', desc: '本轮未发言的成员优先，全员说满一轮后重置' },
+  { id: 'manual', label: '手动点名 (Manual)', desc: '仅触发明确点名或指定发言的角色' },
+];
+
+export const TavernGroupStrategyModal: React.FC<TavernGroupStrategyModalProps> = ({
+  open,
+  onClose,
+  participants,
+  settings,
+  onChange,
+}) => {
+  if (!open) return null;
+  const content = (
+    <div
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[85vh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-100 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-pink-100 bg-pink-50/50 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <Users className="h-4 w-4 text-pink-500" />
+            <span className="text-xs font-black text-slate-800">ST 1.19 群聊编排与健谈度设置</span>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="overflow-y-auto p-4 space-y-4">
+          <div className="space-y-1.5">
+            <div className="text-[10.5px] font-black text-slate-700">发言触发策略（Activation Strategy）</div>
+            <div className="grid grid-cols-1 gap-1.5">
+              {STRATEGY_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onChange({ ...settings, activationStrategy: opt.id })}
+                  className={`rounded-xl border px-3 py-2 text-left transition ${
+                    settings.activationStrategy === opt.id
+                      ? 'border-pink-400 bg-pink-50 text-pink-900'
+                      : 'border-slate-200 bg-white text-slate-700 hover:border-pink-200'
+                  }`}
+                >
+                  <div className="text-[11px] font-black">{opt.label}</div>
+                  <div className="text-[9.5px] text-slate-500">{opt.desc}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-[10.5px] font-black text-slate-700">群聊设定注入模式（Generation Mode）</div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => onChange({ ...settings, generationMode: 'append' })}
+                className={`rounded-xl border px-3 py-2 text-left text-[10px] transition ${
+                  settings.generationMode === 'append' ? 'border-pink-400 bg-pink-50 font-black text-pink-800' : 'border-slate-200 text-slate-600'
+                }`}
+              >
+                <div>拼合所有在场成员</div>
+                <div className="mt-0.5 text-[9px] font-normal text-slate-500">角色彼此了解对方人设</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => onChange({ ...settings, generationMode: 'swap' })}
+                className={`rounded-xl border px-3 py-2 text-left text-[10px] transition ${
+                  settings.generationMode === 'swap' ? 'border-pink-400 bg-pink-50 font-black text-pink-800' : 'border-slate-200 text-slate-600'
+                }`}
+              >
+                <div>仅当前发言人 (Swap)</div>
+                <div className="mt-0.5 text-[9px] font-normal text-slate-500">省 Token，单人独立视角</div>
+              </button>
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 text-[10.5px] font-bold text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.allowSelfResponses}
+              onChange={(e) => onChange({ ...settings, allowSelfResponses: e.target.checked })}
+              className="h-3.5 w-3.5 rounded accent-pink-500"
+            />
+            允许同一角色连续发言（allow_self_responses）
+          </label>
+
+          <div className="space-y-2 border-t border-pink-100 pt-3">
+            <div className="text-[10.5px] font-black text-slate-700">角色健谈度（Talkativeness）</div>
+            {participants.map((card) => {
+              const val = getEffectiveTalkativeness(card, settings);
+              return (
+                <div key={card.id} className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px] font-bold text-slate-700">
+                    <span>{card.nickname || card.name}</span>
+                    <span className="font-mono text-pink-600">{Math.round(val * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={Math.round(val * 100)}
+                    onChange={(e) => onChange({
+                      ...settings,
+                      talkativenessByCard: {
+                        ...settings.talkativenessByCard,
+                        [card.id]: Number(e.target.value) / 100,
+                      },
+                    })}
+                    className="w-full accent-pink-500"
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 4. ST 1.19 Token 计数器与角色卡/上下文构成分析仪
+// ============================================================
+
+export interface TavernTokenCounterModalProps {
+  open: boolean;
+  cardName: string;
+  report: TavernTokenBreakdownReport | null;
+  onClose: () => void;
+}
+
+export const TavernTokenCounterModal: React.FC<TavernTokenCounterModalProps> = ({
+  open,
+  cardName,
+  report,
+  onClose,
+}) => {
+  const [scratchText, setScratchText] = useState('');
+  const scratchTokens = useMemo(() => estimateTavernTokens(scratchText), [scratchText]);
+  if (!open) return null;
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-100 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-pink-100 bg-pink-50/60 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <Calculator className="h-4 w-4 text-pink-500" />
+            <span className="text-xs font-black text-slate-800">Token 计数器与上下文构成 · {cardName}</span>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="overflow-y-auto p-4 space-y-4">
+          {report && (
+            <div className="space-y-3 rounded-2xl border border-pink-100 bg-pink-50/30 p-3">
+              <div className="flex items-baseline justify-between">
+                <div>
+                  <div className="text-[10px] font-bold text-slate-500">当前会话估算总占用</div>
+                  <div className="text-lg font-black text-slate-800">
+                    {report.totalTokens.toLocaleString()} <span className="text-[11px] font-bold text-slate-500">/ {report.contextWindowTokens.toLocaleString()} tok</span>
+                  </div>
+                </div>
+                <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-black ${
+                  report.usageRatio >= 0.85 ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'
+                }`}>
+                  占窗口 {Math.round(report.usageRatio * 100)}%
+                </span>
+              </div>
+              <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200 flex">
+                {report.sections.filter((s) => s.tokens > 0).map((sec) => (
+                  <div
+                    key={sec.id}
+                    style={{ width: `${Math.max(1.5, sec.percent)}%`, backgroundColor: sec.color }}
+                    title={`${sec.label}: ${sec.tokens} tok (${sec.percent}%)`}
+                  />
+                ))}
+              </div>
+              <div className="space-y-1.5">
+                {report.sections.map((sec) => (
+                  <div key={sec.id} className="flex items-center justify-between text-[10.5px]">
+                    <span className="flex items-center gap-1.5 font-bold text-slate-700">
+                      <span className="inline-block h-2.5 w-2.5 rounded-full" style={{ backgroundColor: sec.color }} />
+                      {sec.label}
+                    </span>
+                    <span className="font-mono text-slate-600">
+                      {sec.tokens.toLocaleString()} tok · {sec.chars.toLocaleString()} 字 ({sec.percent}%)
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-[11px] font-black text-slate-700">自由文本 Token 测算器（粘贴任意文本实时计算）</label>
+              <span className="rounded-full bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-black text-indigo-700">
+                {scratchTokens.toLocaleString()} tok · {scratchText.length.toLocaleString()} 字
+              </span>
+            </div>
+            <textarea
+              rows={5}
+              value={scratchText}
+              onChange={(e) => setScratchText(e.target.value)}
+              placeholder="在此粘贴角色设定、世界书条目或破甲提示词，实时查看中英校准 Token 估算…"
+              className="w-full resize-y rounded-2xl border border-slate-200 bg-slate-50/70 p-3 text-xs text-slate-800 outline-none focus:border-pink-400 focus:bg-white"
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 5. ST 1.19 Data Maid 存储空间体检与安全清理管家
+// ============================================================
+
+export interface TavernDataMaidModalProps {
+  open: boolean;
+  validCardIds: string[];
+  onClose: () => void;
+  onCleaned?: (removedCount: number, freedBytes: number) => void;
+}
+
+export const TavernDataMaidModal: React.FC<TavernDataMaidModalProps> = ({
+  open,
+  validCardIds,
+  onClose,
+  onCleaned,
+}) => {
+  const [refreshTick, setRefreshTick] = useState(0);
+  const report = useMemo(() => (open ? scanTavernStorageDataMaid(validCardIds) : null), [open, validCardIds, refreshTick]);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [resultNotice, setResultNotice] = useState('');
+
+  if (!open || !report) return null;
+
+  const toggleKey = (key: string) => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const selectAllSafe = () => {
+    setSelectedKeys(new Set(report.items.filter((i) => i.safeToDelete).map((i) => i.storageKey)));
+  };
+
+  const handleClean = () => {
+    const keys = [...selectedKeys];
+    if (keys.length === 0) return;
+    const res = cleanTavernStorageKeys(keys);
+    setSelectedKeys(new Set());
+    setResultNotice(`已安全清理 ${res.removedCount} 项，释放 ${formatBytesReadable(res.freedBytes)}`);
+    setRefreshTick((t) => t + 1);
+    onCleaned?.(res.removedCount, res.freedBytes);
+  };
+
+  const usagePct = Math.min(100, Math.round((report.totalLocalStorageBytes / report.estimatedQuotaBytes) * 100));
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-100 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-pink-100 bg-pink-50/60 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <HardDrive className="h-4 w-4 text-pink-500" />
+            <span className="text-xs font-black text-slate-800">存储空间管家（ST Data Maid）</span>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="overflow-y-auto p-4 space-y-3">
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-3 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] font-bold text-slate-700">
+              <span>本地 LocalStorage 已用：{formatBytesReadable(report.totalLocalStorageBytes)}</span>
+              <span className="text-emerald-600">可安全释放：{formatBytesReadable(report.reclaimableBytes)}</span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+              <div
+                className={`h-full transition-all ${usagePct >= 80 ? 'bg-rose-500' : 'bg-pink-500'}`}
+                style={{ width: `${Math.max(3, usagePct)}%` }}
+              />
+            </div>
+          </div>
+
+          {resultNotice && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] font-bold text-emerald-700">
+              {resultNotice}
+            </div>
+          )}
+
+          <div className="flex items-center justify-between">
+            <span className="text-[10.5px] font-black text-slate-700">扫描到 {report.items.length} 个可关注项目</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={selectAllSafe}
+                className="rounded-lg border border-pink-200 bg-pink-50 px-2 py-1 text-[10px] font-bold text-pink-700 hover:bg-pink-100"
+              >
+                全选安全可清项
+              </button>
+              <button
+                type="button"
+                disabled={selectedKeys.size === 0}
+                onClick={handleClean}
+                className="flex items-center gap-1 rounded-lg bg-rose-500 px-2.5 py-1 text-[10px] font-bold text-white disabled:opacity-40"
+              >
+                <Trash2 className="h-3 w-3" />
+                清理已选 ({selectedKeys.size})
+              </button>
+            </div>
+          </div>
+
+          {report.items.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-200 py-8 text-center text-xs text-slate-500">
+              本地存储非常干净，暂未发现孤立存档或冗余缓存！
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {report.items.map((item) => {
+                const checked = selectedKeys.has(item.storageKey);
+                return (
+                  <label
+                    key={item.id}
+                    className={`flex items-start gap-2.5 rounded-2xl border p-2.5 cursor-pointer transition ${
+                      checked ? 'border-rose-300 bg-rose-50/50' : 'border-slate-200 bg-white hover:border-pink-200'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleKey(item.storageKey)}
+                      className="mt-1 h-3.5 w-3.5 accent-rose-500"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-[11px] font-black text-slate-800">{item.label}</span>
+                        <span className="shrink-0 font-mono text-[10px] font-bold text-pink-600">{formatBytesReadable(item.bytes)}</span>
+                      </div>
+                      <p className="mt-0.5 text-[10px] text-slate-500">{item.detail}</p>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 6. ST 1.19 Logprobs 逐词采样概率查看器
+// ============================================================
+
+export interface TavernLogprobsModalProps {
+  open: boolean;
+  logprobs: TavernMessageTokenLogprob[];
+  onClose: () => void;
+}
+
+export const TavernLogprobsModal: React.FC<TavernLogprobsModalProps> = ({
+  open,
+  logprobs,
+  onClose,
+}) => {
+  const [selectedIndex, setSelectedIndex] = useState<number>(0);
+  if (!open) return null;
+
+  const probOf = (lp: number) => Math.max(0, Math.min(100, Math.exp(lp) * 100));
+  const selected = logprobs[selectedIndex] || logprobs[0];
+
+  const badgeColor = (pct: number) => {
+    if (pct >= 80) return 'bg-emerald-100 text-emerald-900 border-emerald-200';
+    if (pct >= 45) return 'bg-amber-100 text-amber-900 border-amber-200';
+    return 'bg-rose-100 text-rose-900 border-rose-200';
+  };
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-indigo-100 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-indigo-100 bg-indigo-50/60 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <Activity className="h-4 w-4 text-indigo-600" />
+            <span className="text-xs font-black text-slate-800">逐词概率分布（Logprobs · 共 {logprobs.length} tokens）</span>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="overflow-y-auto p-4 space-y-3">
+          <div className="text-[10px] text-slate-500">
+            点击任意词元查看模型当时考虑的 Top 候选词与概率（绿≥80% · 黄≥45% · 红&lt;45%）。
+          </div>
+          <div className="flex flex-wrap gap-1 rounded-2xl border border-slate-200 bg-slate-50 p-3 font-mono text-xs leading-relaxed">
+            {logprobs.map((item, idx) => {
+              const pct = probOf(item.logprob);
+              const active = idx === selectedIndex;
+              return (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => setSelectedIndex(idx)}
+                  className={`rounded border px-1 py-0.5 transition ${badgeColor(pct)} ${active ? 'ring-2 ring-indigo-500 font-black' : ''}`}
+                >
+                  {item.token.replace(/\n/g, '↵')}
+                </button>
+              );
+            })}
+          </div>
+
+          {selected && (
+            <div className="rounded-2xl border border-indigo-100 bg-indigo-50/40 p-3 space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-black text-indigo-900">
+                <span>选中词元：<code className="rounded bg-white px-1.5 py-0.5">{JSON.stringify(selected.token)}</code></span>
+                <span>选中概率：{probOf(selected.logprob).toFixed(1)}% (logprob {selected.logprob.toFixed(3)})</span>
+              </div>
+              {selected.topLogprobs && selected.topLogprobs.length > 0 && (
+                <div className="space-y-1">
+                  {selected.topLogprobs.map((alt, i) => {
+                    const p = probOf(alt.logprob);
+                    return (
+                      <div key={i} className="flex items-center gap-2 text-[10.5px]">
+                        <code className="w-24 truncate rounded bg-white px-1.5 py-0.5 text-slate-700">{JSON.stringify(alt.token)}</code>
+                        <div className="h-2 flex-1 overflow-hidden rounded-full bg-white">
+                          <div className="h-full bg-indigo-500" style={{ width: `${Math.max(1, p)}%` }} />
+                        </div>
+                        <span className="w-12 text-right font-mono text-slate-600">{p.toFixed(1)}%</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 7. ST 1.19 角色专属媒体画廊（extensions/gallery）
+// ============================================================
+
+export interface TavernGalleryMediaItem {
+  id: string;
+  url: string;
+  label: string;
+  source: 'uploaded' | 'generated' | 'card_asset';
+  timestamp?: number;
+}
+
+export interface TavernGalleryModalProps {
+  open: boolean;
+  cardName: string;
+  items: TavernGalleryMediaItem[];
+  onClose: () => void;
+  onPreview: (url: string) => void;
+  onDownload?: (url: string) => void;
+}
+
+export const TavernGalleryModal: React.FC<TavernGalleryModalProps> = ({
+  open,
+  cardName,
+  items,
+  onClose,
+  onPreview,
+  onDownload,
+}) => {
+  const [filter, setFilter] = useState<'all' | 'uploaded' | 'generated' | 'card_asset'>('all');
+  const visible = useMemo(
+    () => (filter === 'all' ? items : items.filter((it) => it.source === filter)),
+    [items, filter],
+  );
+  if (!open) return null;
+
+  const sourceBadge: Record<TavernGalleryMediaItem['source'], string> = {
+    uploaded: '上传',
+    generated: 'AI 生图',
+    card_asset: '卡内素材',
+  };
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-pink-100 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-pink-100 bg-pink-50/60 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <ImageIcon className="h-4 w-4 text-pink-500" />
+            <span className="text-xs font-black text-slate-800">{cardName} · 媒体画廊 ({items.length})</span>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5 border-b border-slate-100 px-4 py-2">
+          {([
+            ['all', '全部'],
+            ['generated', 'AI 生图'],
+            ['uploaded', '对话上传'],
+            ['card_asset', '角色卡立绘/表情'],
+          ] as const).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setFilter(id)}
+              className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold transition ${
+                filter === id ? 'bg-pink-500 text-white' : 'border border-pink-100 bg-pink-50/60 text-pink-700'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="overflow-y-auto p-4">
+          {visible.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-200 py-10 text-center text-xs text-slate-500">
+              当前分类下还没有图片素材。
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+              {visible.map((item) => (
+                <div key={item.id} className="group relative overflow-hidden rounded-2xl border border-pink-100 bg-slate-50">
+                  <button
+                    type="button"
+                    onClick={() => onPreview(item.url)}
+                    className="block aspect-square w-full overflow-hidden"
+                  >
+                    <img src={item.url} alt={item.label} className="h-full w-full object-cover transition group-hover:scale-105" />
+                  </button>
+                  <div className="flex items-center justify-between gap-1 bg-white/95 px-2 py-1.5">
+                    <span className="truncate text-[9.5px] font-bold text-slate-700" title={item.label}>
+                      {sourceBadge[item.source]} · {item.label}
+                    </span>
+                    {onDownload && (
+                      <button
+                        type="button"
+                        onClick={() => onDownload(item.url)}
+                        aria-label="下载图片"
+                        className="shrink-0 rounded-lg p-1 text-slate-500 hover:bg-pink-50 hover:text-pink-600"
+                      >
+                        <Download className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+

@@ -1,113 +1,104 @@
-import React, { useState } from 'react';
-import { ChevronDown } from 'lucide-react';
-import {
-  storySegments,
-  type ImmersiveMemoryFacts,
-  type ImmersiveStoryView,
-} from '../../core/tavern/immersiveStory';
+import React, { useId, useState } from 'react';
+import { ChevronDown, Settings2 } from 'lucide-react';
+import { storySegments, type ImmersiveMemoryFacts, type ImmersiveStoryView } from '../../core/tavern/immersiveStory';
+import { DEFAULT_IMMERSIVE_TEMPLATE, IMMERSIVE_TEMPLATES, immersiveTemplateColors, type ImmersiveTemplate } from '../../core/tavern/immersiveTemplates';
+import { IMMERSIVE_PLAYER_FIELDS, IMMERSIVE_PLAYER_KEYS } from '../../core/tavern/immersivePlayerStatus';
+import { ImmersiveGroupActivity, ImmersiveSketchActivity } from './ImmersiveTemplatePlay';
+import { TavernMessageContent } from './TavernMessageContent';
+import './immersiveStory.css';
 
 interface ImmersiveStoryCardProps {
   view: ImmersiveStoryView;
   memory: ImmersiveMemoryFacts;
+  template?: ImmersiveTemplate;
   onPickMove: (text: string) => void;
+  onOpenGroupSettings?: () => void;
+  fontSize?: number;
+  searchQuery?: string;
 }
 
 const Section: React.FC<{
-  id: string;
-  title: string;
-  subtitle: string;
-  open: boolean;
-  onToggle: () => void;
-  children: React.ReactNode;
-}> = ({ id, title, subtitle, open, onToggle, children }) => (
-  <section className="overflow-hidden rounded-xl border border-rose-300/40 bg-[#4a1028]/80 text-rose-50">
-    <button
-      type="button"
-      aria-expanded={open}
-      aria-controls={id}
-      onClick={onToggle}
-      className="flex w-full min-w-0 items-center gap-2 px-3 py-2 text-left"
-    >
-      <span className="min-w-0 flex-1">
-        <span className="block text-[12px] font-bold leading-tight">{title}</span>
-        <span className="block text-[8px] font-semibold uppercase tracking-[0.16em] text-amber-200/90">{subtitle}</span>
-      </span>
-      <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-rose-100 transition ${open ? 'rotate-180' : ''}`} />
-    </button>
-    {open && (
-      <div id={id} className="space-y-1 border-t border-rose-200/20 px-3 py-2 text-[11px] leading-relaxed text-rose-50/95">
-        {children}
-      </div>
-    )}
-  </section>
-);
-
-const statusLines = (view: ImmersiveStoryView): Array<[string, string]> => (
-  [
-    ['时间', view.status.time],
-    ['地点', view.status.place],
-    ['衣着', view.status.outfit],
-    ['心情', view.status.mood],
-    ['内心', view.status.inner],
-  ] as Array<[string, string]>
-).filter((entry) => entry[1]);
-
-export const ImmersiveStoryCard: React.FC<ImmersiveStoryCardProps> = ({ view, memory, onPickMove }) => {
-  const [open, setOpen] = useState({ status: false, group: false, sketch: false, memory: false, moves: true });
-  const toggle = (key: keyof typeof open) => setOpen((current) => ({ ...current, [key]: !current[key] }));
-  const lines = statusLines(view);
-
+  id: string; title: string; subtitle: string; open: boolean; onToggle: () => void;
+  onSettings?: () => void; children: React.ReactNode;
+}> = ({ id, title, subtitle, open, onToggle, onSettings, children }) => {
+  const [visited, setVisited] = useState(false);
   return (
-    <div className="min-w-0 space-y-2 rounded-xl bg-[#2a0a16]/92 p-2.5">
-      <div className="whitespace-pre-wrap break-words text-[13px] leading-7 text-rose-50/90">
-        {storySegments(view.body).map((segment, index) => (
-          <span key={`${segment.kind}-${index}`} className={segment.kind === 'dialogue' ? 'text-white' : 'text-rose-100/75'}>
-            {segment.text}
-          </span>
-        ))}
-      </div>
-      <Section id="immersive-status" title="状态栏" subtitle="Status" open={open.status} onToggle={() => toggle('status')}>
-        {lines.length === 0 ? <p>这次回复没有给出剧情状态。</p> : lines.map(([label, value]) => (
-          <p key={label} className="break-words"><span className="text-amber-100/80">{label}：</span>{value}</p>
-        ))}
+  <section className="story-section">
+    <div className="story-section-heading">
+      <button type="button" aria-expanded={open} aria-controls={id} onClick={() => { setVisited(true); onToggle(); }} className="story-section-toggle">
+        <span className="story-section-title">{title}</span>
+        {subtitle && <span className="story-section-subtitle">{subtitle}</span>}
+        <ChevronDown size={13} className={open ? 'story-chevron-open' : ''} aria-hidden="true" />
+      </button>
+      {onSettings && <button type="button" className="story-settings-button" onClick={onSettings} aria-label="剧情群聊设置" title="设置群名、成员与人物设定"><Settings2 size={14} /></button>}
+    </div>
+    <div id={id} hidden={!open} className="story-section-content">{(open || visited) && children}</div>
+  </section>
+  );
+};
+
+const Prose: React.FC<{ text: string; searchQuery?: string }> = ({ text, searchQuery = '' }) => <>
+  {storySegments(text).flatMap((segment, index) => segment.kind === 'dialogue'
+    ? [<blockquote key={`dialogue-${index}`}><TavernMessageContent content={segment.text} searchQuery={searchQuery} enabled={false} isUser={false} isDark /></blockquote>]
+    : segment.text.split(/\r?\n/).filter(line => line.trim()).map((line, part) => <p key={`prose-${index}-${part}`}><TavernMessageContent content={line} searchQuery={searchQuery} enabled={false} isUser={false} isDark /></p>))}
+</>;
+
+export const ImmersiveStoryCard: React.FC<ImmersiveStoryCardProps> = ({ view, memory, template = IMMERSIVE_TEMPLATES[DEFAULT_IMMERSIVE_TEMPLATE], onPickMove, onOpenGroupSettings, fontSize = 14, searchQuery = '' }) => {
+  const prefix = useId();
+  const [open, setOpen] = useState({ status: false, group: false, sketch: false, memory: false, moves: false });
+  const toggle = (key: keyof typeof open) => setOpen(current => ({ ...current, [key]: !current[key] }));
+  const { status } = view;
+  const style = {
+    '--story-font-size': `${fontSize}px`,
+    ...immersiveTemplateColors(template),
+  } as React.CSSProperties;
+  const rows = IMMERSIVE_PLAYER_KEYS.flatMap(key => {
+    const value = view.playerStatus[key];
+    return value ? [{ key, label: IMMERSIVE_PLAYER_FIELDS[key].label, value }] : [];
+  });
+  const groupLabel = template === IMMERSIVE_TEMPLATES.classic ? view.groupTitle || template.group[0] : template.group[0];
+  return <article className="immersive-story" style={style}>
+    {(status.date || status.time || status.clock) && <header className="story-date-header">
+      <span className="story-date-diamond" aria-hidden="true">◆</span>
+      <div className="story-date">{status.date || status.time}</div>
+      {(status.weekday || status.season) && <div className="story-season">{[status.weekday, status.season].filter(Boolean).join(' · ')}</div>}
+      {status.clock && <time className="story-clock">{status.clock}</time>}
+    </header>}
+    <div className="story-prose"><Prose text={view.body} searchQuery={searchQuery} /></div>
+    <div className="story-sections">
+      <Section id={`${prefix}-status`} title="玩家状态栏" subtitle="Player status" open={open.status} onToggle={() => toggle('status')}>
+        {rows.length ? <dl className="story-table">
+          {rows.map(row => <div key={row.key}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}
+        </dl> : <p className="story-empty">本轮没有记录玩家状态。</p>}
       </Section>
-      <Section id="immersive-group" title="角色群聊" subtitle="Group chat" open={open.group} onToggle={() => toggle('group')}>
-        {view.group.length === 0 ? <p>这张角色卡没有可单独发言的配角。</p> : view.group.map((line) => (
-          <p key={`${line.name}-${line.line}`} className="break-words"><span className="text-amber-100/80">{line.name}：</span>{line.line}</p>
-        ))}
+      <Section id={`${prefix}-group`} title={groupLabel} subtitle={template.group[1]} open={open.group} onToggle={() => toggle('group')} onSettings={onOpenGroupSettings}>
+        <div className="story-scene-caption"><span>{view.groupTitle || groupLabel} · {new Set(view.group.map(line => line.name)).size} 人</span>{view.groupTime && <time>{view.groupTime}</time>}</div>
+        {view.group.length
+          ? <ImmersiveGroupActivity key={`${template.groupPlay}-${JSON.stringify(view.group)}`} mode={template.groupPlay} lines={view.group} />
+          : <p className="story-empty">本回合暂无{template.group[0]}。可在设置中选择成员。</p>}
       </Section>
-      <Section id="immersive-sketch" title="小剧场" subtitle="Sketch" open={open.sketch} onToggle={() => toggle('sketch')}>
-        <p className="break-words">{view.sketch || '这次没有场外小剧场。'}</p>
+      <Section id={`${prefix}-sketch`} title={template.sketch[0]} subtitle={template.sketch[1]} open={open.sketch} onToggle={() => toggle('sketch')}>
+        {view.sketch
+          ? <ImmersiveSketchActivity key={`${template.sketchPlay}-${view.sketch}`} mode={template.sketchPlay} text={view.sketch} />
+          : <p className="story-empty">本回合暂无{template.sketch[0]}。</p>}
       </Section>
-      <Section id="immersive-memory" title="记忆区" subtitle="Memory" open={open.memory} onToggle={() => toggle('memory')}>
-        {!memory.enabled && <p>长期记忆没有注入当前对话。</p>}
-        {memory.pinned && <p className="break-words"><span className="text-amber-100/80">固定事实：</span>{memory.pinned}</p>}
-        {memory.summaryInjected ? (
-          <p className="break-words"><span className="text-amber-100/80">当前分支摘要：</span>{memory.summary}</p>
-        ) : (
-          <p>当前分支还没有可注入的剧情摘要。</p>
-        )}
-        {memory.staleSummary && <p className="break-words">来源原文已经变化，旧摘要没有注入：{memory.staleSummary}</p>}
-        {memory.unplaced && <p className="break-words">未归属旧摘要不会自动混入：{memory.unplaced}</p>}
-        <p>
-          {memory.autoOn
-            ? `自动整理已开启，每 ${memory.autoEvery} 条新回复才尝试更新。当前还有 ${memory.pendingCount} 条未纳入摘要。`
-            : `自动整理没有开启。当前有 ${memory.pendingCount} 条回复还没纳入摘要。`}
-        </p>
+      <Section id={`${prefix}-memory`} title={template.memory[0]} subtitle={template.memory[1]} open={open.memory} onToggle={() => toggle('memory')}>
+        <dl className="story-table story-memory-table">
+          {memory.pinned && <div><dt>固定事实</dt><dd>{memory.pinned}</dd></div>}
+          <div><dt>已整合</dt><dd>{memory.summaryInjected ? memory.summary : memory.enabled ? '当前分支还没有可注入的摘要。' : '长期记忆已关闭，摘要未注入。'}</dd></div>
+          <div><dt>待整合</dt><dd>{memory.pendingPreview || '暂无待整理的对话。'}</dd></div>
+          <div><dt>整理进度</dt><dd className="story-progress">{memory.pendingReplies ?? 0} / {memory.autoEvery}<span>{memory.autoOn ? '条角色回复 · 自动整理已开启' : '条角色回复 · 自动整理关闭'}</span></dd></div>
+        </dl>
+        {memory.staleSummary && <p className="story-memory-note">原文已变化，旧摘要未注入：{memory.staleSummary}</p>}
+        {memory.unplaced && <p className="story-memory-note">未归属摘要：{memory.unplaced}</p>}
+        <p className="story-footnote">待整合 {memory.pendingCount} 条对话 · 进度来自当前分支的实际记录</p>
       </Section>
-      <Section id="immersive-moves" title="下一步" subtitle="Your move" open={open.moves} onToggle={() => toggle('moves')}>
-        {view.moves.length === 0 ? <p>没有建议的下一步，可以直接输入。</p> : view.moves.map((move) => (
-          <button
-            key={move}
-            type="button"
-            onClick={() => onPickMove(move)}
-            className="block w-full break-words rounded-lg border border-rose-200/30 bg-white/10 px-2 py-1.5 text-left text-rose-50 hover:bg-white/15"
-          >
-            {move}
-          </button>
-        ))}
-        <p className="text-[9px] text-rose-100/70">点一条只填入输入框，可以修改后再发送。</p>
+      <Section id={`${prefix}-moves`} title={template.moves[0]} subtitle={template.moves[1]} open={open.moves} onToggle={() => toggle('moves')}>
+        {view.moves.length ? <ol className="story-moves">{view.moves.map((move, index) => <li key={move}>
+          <button type="button" onClick={() => onPickMove(move)}><span className={`story-move-number story-move-${index}`}>{index + 1}</span><span>{move}</span></button>
+        </li>)}</ol> : <p className="story-empty">本回合暂无建议，可直接输入。</p>}
+        <p className="story-footnote">点击后填入输入框，编辑后自行发送。</p>
       </Section>
     </div>
-  );
+  </article>;
 };

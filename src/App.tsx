@@ -10,13 +10,13 @@ import { FloatingPipWindow } from './components/FloatingPipWindow';
 import { GlobalUpdateChecker } from './components/GlobalUpdateChecker';
 import { ensureAppBackListener, handleEscape } from './core/platform/overlayBack';
 import { useBackLayer } from './components/tavern/useOverlayBack';
-import { ChatView } from './views/ChatView';
+const MatchView = lazy(() => import('./views/MatchView').then((module) => ({ default: module.MatchView })));
 const FemboyTrainingView = lazy(() => import('./views/FemboyTrainingView').then((module) => ({ default: module.FemboyTrainingView })));
 const DisciplineHubView = lazy(() => import('./views/DisciplineHubView').then((module) => ({ default: module.DisciplineHubView })));
 const SpaceHubView = lazy(() => import('./views/SpaceHubView').then((module) => ({ default: module.SpaceHubView })));
 const TavernView = lazy(() => import('./views/TavernView').then((module) => ({ default: module.TavernView })));
 import {
-  MessageSquare,
+  Shuffle,
   Sparkles,
   Sliders,
   Crown,
@@ -249,8 +249,8 @@ export const App: React.FC = () => {
     },
     {
       id: 'chat',
-      label: '伴侣',
-      icon: MessageSquare,
+      label: '匹配',
+      icon: Shuffle,
       isActive: activeTab === 'chat',
       action: () => setActiveTab('chat'),
     },
@@ -309,10 +309,10 @@ export const App: React.FC = () => {
 
       {/* 主视图区域 (自适应填满剩余空间，杜绝双滚动条) */}
       <main className="flex-1 min-h-0 flex flex-col relative overflow-hidden">
-        {/* 安装提示占住自己的高度，不盖住二级导航和训练日程开关 */}
+        {/* 安装提示占住自己的高度，不盖住二级导航 */}
         <PWAInstallBanner />
         <Suspense fallback={<div className="flex-1 grid place-items-center text-sm font-semibold text-slate-500">正在打开…</div>}>
-          {activeTab === 'chat' && <ChatView />}
+          {activeTab === 'chat' && <MatchView />}
           {activeTab === 'tavern' && <TavernView />}
           {(activeTab === 'femboy_training' || activeTab === ('dungeon' as any)) && (
             <div className="flex-1 min-h-0 overflow-y-auto pb-24 overscroll-contain">

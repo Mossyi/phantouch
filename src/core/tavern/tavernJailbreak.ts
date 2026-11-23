@@ -1,0 +1,2314 @@
+import { expandTavernMacros, type TavernMacroContext } from './tavernMacros';
+import { estimateTavernTokenCount } from './tavernMemory';
+import { findUnclosedPrefillTag, stripCustomHiddenTags } from './tavernTextSanitizer';
+import { importStRegexScripts, type SillyTavernRegexScript } from './tavernRegexScripts';
+
+export const TAVERN_JAILBREAK_STORAGE_KEY = 'ycy_tavern_jailbreak_config_v1';
+export const TAVERN_JAILBREAK_EVENT = 'ycy:tavern-jailbreak-changed';
+export const TAVERN_JAILBREAK_MAX_PRESETS = 20;
+export const TAVERN_JAILBREAK_MAX_ENTRIES = 80;
+export const TAVERN_JAILBREAK_MAX_NAME_LENGTH = 64;
+export const TAVERN_JAILBREAK_MAX_FIELD_LENGTH = 20_000;
+export const TAVERN_JAILBREAK_MAX_PREFILL_LENGTH = 4_000;
+export const TAVERN_JAILBREAK_MAX_DEPTH = 20;
+export const TAVERN_JAILBREAK_MAX_STOP_STRINGS = 4;
+
+export type TavernJailbreakRole = 'system' | 'user' | 'assistant';
+export type TavernJailbreakPostRole = 'system' | 'user';
+export type TavernJailbreakPosition = 'before_system' | 'after_system' | 'in_chat' | 'prefill';
+export type TavernJailbreakPostProcessing = 'none' | 'merge' | 'semi_strict' | 'strict' | 'single_user';
+export type TavernJailbreakMarkerId = 'worldbook' | 'char_card' | 'player_profile' | 'memory' | 'chat_history';
+export type TavernJailbreakTrigger = 'normal' | 'continue' | 'regenerate' | 'group' | 'impersonate' | 'quiet';
+
+export const TAVERN_JAILBREAK_POSITION_LABELS: Record<TavernJailbreakPosition, string> = {
+  before_system: '前置系统（角色设定前）',
+  after_system: '后置系统（设定后 / 历史前）',
+  in_chat: '聊天内深度注入 (@D)',
+  prefill: '末尾回复预填 (Prefill)',
+};
+
+export const TAVERN_JAILBREAK_MARKER_LABELS: Record<TavernJailbreakMarkerId, string> = {
+  worldbook: '世界书（角色卡 + 共享）',
+  char_card: '角色卡主体设定',
+  player_profile: '玩家身份设定',
+  memory: '长期记忆 / 日记',
+  chat_history: '聊天历史记录',
+};
+
+export const TAVERN_JAILBREAK_TRIGGER_LABELS: Record<TavernJailbreakTrigger, string> = {
+  normal: '正常对话',
+  continue: '续写',
+  regenerate: '重生成',
+  group: '群聊',
+  impersonate: '代写玩家',
+  quiet: '静默生成',
+};
+
+export interface TavernJailbreakMarkerSlots {
+  worldbook?: string;
+  char_card?: string;
+  player_profile?: string;
+  memory?: string;
+  extra_system?: string;
+}
+
+export const TAVERN_JAILBREAK_POST_PROCESSING_META: Record<
+  TavernJailbreakPostProcessing,
+  { label: string; hint: string }
+> = {
+  none: { label: '原样发送', hint: '保留全部条目的原始角色与分段，不做合并' },
+  merge: { label: '合并相邻同角色（推荐）', hint: '相邻同角色自动合并，兼容多数 OpenAI / 中转接口' },
+  semi_strict: { label: '半严格（Claude / Gemini / DeepSeek）', hint: '仅顶部保留 1 条 system，历史中/末尾的 system 转为 user 再合并' },
+  strict: { label: '严格交替', hint: '半严格 + 确保首条对话为 user（开场白前自动补起始 user）' },
+  single_user: { label: '单 User 压扁', hint: '将所有历史与指令合并为单条 user 消息（兼容特殊接口）' },
+};
+
+export interface TavernJailbreakImportedSamplers {
+  temperature?: number;
+  topP?: number;
+  maxTokens?: number;
+  frequencyPenalty?: number;
+  presencePenalty?: number;
+  topK?: number;
+  minP?: number;
+  repetitionPenalty?: number;
+  seed?: number;
+}
+
+export interface TavernJailbreakEntry {
+  id: string;
+  name: string;
+  enabled: boolean;
+  role: TavernJailbreakRole;
+  position: TavernJailbreakPosition;
+  /** 仅 position === 'in_chat' 时生效：0 = 紧贴最新消息末尾，N = 从末尾往前数第 N 条 */
+  depth: number;
+  /** 同深度下的注入顺序（对应 SillyTavern injection_order，升序，默认 100） */
+  order?: number;
+  /** 可选结构槽位标记（对应 SillyTavern marker）：把角色卡、世界书、记忆、历史当普通积木自由混排 */
+  marker?: TavernJailbreakMarkerId;
+  /** 可选触发场景白名单（留空表示全部回合触发）：normal / continue / regenerate / group */
+  triggers?: TavernJailbreakTrigger[];
+  /** ST 1.19 forbid_overrides：为 true 时禁止角色卡 system_prompt / post_history_instructions 覆写本条目 */
+  forbidOverrides?: boolean;
+  content: string;
+}
+
+export interface TavernJailbreakPreset {
+  id: string;
+  name: string;
+  /** 可选模型适配备注，如 Claude / Gemini / DeepSeek */
+  modelHint: string;
+  /** 可选模型关键词自动匹配（英文逗号分隔，如 claude, sonnet, opus）；启用自动匹配时命中当前模型会自动切到此方案 */
+  modelMatch: string;
+  /** 消息后处理策略（SillyTavern Prompt Post-Processing） */
+  postProcessing: TavernJailbreakPostProcessing;
+  /** 是否把末尾回复预填文本拼回显示在模型回复开头（若预填打开了隐藏思考标签则不会拼回） */
+  prependPrefillToReply: boolean;
+  /** 自定义输出隐藏 XML 标签名列表（如 cot、scratchpad、analysis），流式与成文均自动剔除 */
+  stripTags: string[];
+  /** 自定义停止词（最多 4 条，支持 \n 与 {{char}}/{{user}} 宏，对应 OpenAI stop 参数） */
+  stopStrings: string[];
+  /** 若从 SillyTavern 预设导入，保留其建议采样参数供用户一键同步 */
+  importedSamplers?: TavernJailbreakImportedSamplers;
+  /** ST 1.19 预设自带正则脚本（SCRIPT_TYPES.PRESET，来自 extensions.regex_scripts） */
+  regexScripts?: SillyTavernRegexScript[];
+  /** ST 1.19 世界书/场景/性格包装模板（如 `[Details: {0}]` 或 `<worldbook>{0}</worldbook>`） */
+  wiFormat?: string;
+  scenarioFormat?: string;
+  personalityFormat?: string;
+  /** ST 1.19 角色名行为：-1=不带名, 0=默认, 1=API name字段, 2=正文前缀 "Name: " */
+  namesBehavior?: -1 | 0 | 1 | 2;
+  /** ST 1.19 续写/代我回复/新对话/群聊引导提示词 */
+  continueNudgePrompt?: string;
+  impersonationPrompt?: string;
+  newChatPrompt?: string;
+  newGroupChatPrompt?: string;
+  groupNudgePrompt?: string;
+  /** 多条目有序提示词积木列表 */
+  entries: TavernJailbreakEntry[];
+  updatedAt: number;
+}
+
+export interface TavernJailbreakConfig {
+  enabled: boolean;
+  /** 是否按当前模型 ID 自动匹配设置了 modelMatch 关键词的方案（未命中时回落至手动选中的 activePresetId） */
+  autoMatchByModel: boolean;
+  /** 是否同时作用于 AI 伴侣主聊天（开启后酒馆与 AI 伴侣共享同一套自定义编排，不改写本地硬件安全上限） */
+  applyToCompanion: boolean;
+  activePresetId: string;
+  presets: TavernJailbreakPreset[];
+}
+
+export interface TavernJailbreakMessage {
+  id?: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  /** 可选发言人名称（ST 1.19 names_behavior=1 API name 字段 / names_behavior=2 正文前缀） */
+  name?: string;
+  images?: string[];
+  timestamp?: number;
+}
+
+export interface CompiledTavernJailbreakPayload<T extends TavernJailbreakMessage = TavernJailbreakMessage> {
+  systemPrompt: string;
+  messages: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })>;
+  appliedEntryCount: number;
+  activePresetName: string;
+  matchedByModel: boolean;
+  activePrefillText: string;
+  prependPrefillToReply: boolean;
+  stripTags: string[];
+  stopStrings: string[];
+  postProcessing: TavernJailbreakPostProcessing;
+  interleavedMode: boolean;
+}
+
+export interface TavernJailbreakPreviewItem {
+  role: TavernJailbreakRole;
+  source: string;
+  content: string;
+  chars: number;
+}
+
+const DEFAULT_PRESET_ID = 'jb_default';
+const SAFE_TAG_REGEX = /^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/;
+
+const sanitizeId = (value: unknown, fallback: string): string => {
+  if (typeof value !== 'string') return fallback;
+  const cleaned = value.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  return cleaned || fallback;
+};
+
+const sanitizeName = (value: unknown, fallback: string): string => {
+  if (typeof value !== 'string') return fallback;
+  const cleaned = value.trim().slice(0, TAVERN_JAILBREAK_MAX_NAME_LENGTH);
+  return cleaned || fallback;
+};
+
+const sanitizeRole = (value: unknown, fallback: TavernJailbreakRole = 'system'): TavernJailbreakRole => {
+  if (typeof value !== 'string') return fallback;
+  const lower = value.trim().toLowerCase();
+  if (lower === 'system' || lower === 'developer') return 'system';
+  if (lower === 'user' || lower === 'human') return 'user';
+  if (lower === 'assistant' || lower === 'bot' || lower === 'model' || lower === 'ai') return 'assistant';
+  return fallback;
+};
+
+const sanitizePosition = (value: unknown, fallback: TavernJailbreakPosition = 'in_chat'): TavernJailbreakPosition => (
+  value === 'before_system' || value === 'after_system' || value === 'in_chat' || value === 'prefill'
+    ? value
+    : fallback
+);
+
+const sanitizePostProcessing = (value: unknown): TavernJailbreakPostProcessing => (
+  value === 'none' || value === 'merge' || value === 'semi_strict' || value === 'strict' || value === 'single_user'
+    ? value
+    : 'merge'
+);
+
+const sanitizeMarker = (value: unknown): TavernJailbreakMarkerId | undefined => (
+  value === 'worldbook' || value === 'char_card' || value === 'player_profile' || value === 'memory' || value === 'chat_history'
+    ? value
+    : undefined
+);
+
+export const sanitizeTriggers = (value: unknown): TavernJailbreakTrigger[] | undefined => {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const seen = new Set<TavernJailbreakTrigger>();
+  const out: TavernJailbreakTrigger[] = [];
+  for (const item of value) {
+    const raw = String(item || '').trim().toLowerCase();
+    const mapped: TavernJailbreakTrigger | null = raw === 'normal'
+      ? 'normal'
+      : raw === 'continue'
+        ? 'continue'
+        : (raw === 'regenerate' || raw === 'swipe')
+          ? 'regenerate'
+          : raw === 'group'
+            ? 'group'
+            : raw === 'impersonate'
+              ? 'impersonate'
+              : raw === 'quiet'
+                ? 'quiet'
+                : null;
+    if (!mapped || seen.has(mapped)) continue;
+    seen.add(mapped);
+    out.push(mapped);
+  }
+  return out.length > 0 && out.length < 4 ? out : undefined;
+};
+
+export const sanitizeStopStrings = (value: unknown): string[] => {
+  let rawList: unknown[] = [];
+  if (Array.isArray(value)) {
+    rawList = value;
+  } else if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) rawList = parsed;
+      } catch {
+        rawList = trimmed.split(/\r?\n/);
+      }
+    } else {
+      rawList = trimmed.split(/\r?\n/);
+    }
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of rawList) {
+    if (typeof item !== 'string') continue;
+    const bounded = item.slice(0, 120);
+    if (!bounded || seen.has(bounded)) continue;
+    seen.add(bounded);
+    out.push(bounded);
+    if (out.length >= TAVERN_JAILBREAK_MAX_STOP_STRINGS) break;
+  }
+  return out;
+};
+
+const boundedDepth = (value: unknown, fallback = 0): number => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed)
+    ? Math.min(TAVERN_JAILBREAK_MAX_DEPTH, Math.max(0, Math.round(parsed)))
+    : fallback;
+};
+
+const boundedOrder = (value: unknown, fallback = 100): number => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.min(10_000, Math.max(-10_000, Math.round(parsed))) : fallback;
+};
+
+export const sanitizeStripTags = (value: unknown): string[] => {
+  const rawList = Array.isArray(value)
+    ? value
+    : typeof value === 'string'
+      ? value.split(/[,，\s]+/)
+      : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of rawList) {
+    const clean = String(item || '').trim().replace(/^<\/?|\s*>?$/g, '');
+    if (!SAFE_TAG_REGEX.test(clean)) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= 16) break;
+  }
+  return out;
+};
+
+const sanitizeImportedSamplers = (value: unknown): TavernJailbreakImportedSamplers | undefined => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const out: TavernJailbreakImportedSamplers = {};
+  const bound = (v: unknown, min: number, max: number, decimals = 2): number | undefined => {
+    if (v === null || v === undefined || v === '') return undefined;
+    const n = Number(v);
+    if (!Number.isFinite(n)) return undefined;
+    const clamped = Math.min(max, Math.max(min, n));
+    const scale = 10 ** decimals;
+    return Math.round(clamped * scale) / scale;
+  };
+  const temperature = bound(raw.temperature, 0, 2);
+  const topP = bound(raw.topP ?? raw.top_p, 0.05, 1);
+  const maxTokens = bound(raw.maxTokens ?? raw.openai_max_tokens ?? raw.max_tokens, 128, 8_192, 0);
+  const frequencyPenalty = bound(raw.frequencyPenalty ?? raw.frequency_penalty, 0, 2);
+  const presencePenalty = bound(raw.presencePenalty ?? raw.presence_penalty, 0, 2);
+  const topK = bound(raw.topK ?? raw.top_k, 1, 500, 0);
+  const minP = bound(raw.minP ?? raw.min_p, 0, 1, 3);
+  const repetitionPenalty = bound(raw.repetitionPenalty ?? raw.repetition_penalty, 0.5, 2, 3);
+  const rawSeed = raw.seed;
+  const seedNum = Number(rawSeed);
+  const seed = rawSeed !== undefined && rawSeed !== null && rawSeed !== '' && Number.isInteger(seedNum) && seedNum >= 0 && seedNum <= 2_147_483_647
+    ? seedNum
+    : undefined;
+  if (temperature !== undefined) out.temperature = temperature;
+  if (topP !== undefined) out.topP = topP;
+  if (maxTokens !== undefined) out.maxTokens = maxTokens;
+  if (frequencyPenalty !== undefined) out.frequencyPenalty = frequencyPenalty;
+  if (presencePenalty !== undefined) out.presencePenalty = presencePenalty;
+  if (topK !== undefined) out.topK = topK;
+  if (minP !== undefined) out.minP = minP;
+  if (repetitionPenalty !== undefined) out.repetitionPenalty = repetitionPenalty;
+  if (seed !== undefined) out.seed = seed;
+  return Object.keys(out).length > 0 ? out : undefined;
+};
+
+export const createMarkerTavernJailbreakEntry = (
+  marker: TavernJailbreakMarkerId,
+  enabled = true,
+): TavernJailbreakEntry => ({
+  id: `marker_${marker}`,
+  name: TAVERN_JAILBREAK_MARKER_LABELS[marker],
+  enabled,
+  role: 'system',
+  position: marker === 'chat_history' ? 'in_chat' : 'after_system',
+  depth: 0,
+  order: 100,
+  marker,
+  content: '',
+});
+
+export const hasInterleavedMarkers = (preset: TavernJailbreakPreset | null | undefined): boolean => (
+  Boolean(preset?.entries.some((entry) => Boolean(entry.marker)))
+);
+
+const ALL_MARKER_IDS: TavernJailbreakMarkerId[] = [
+  'worldbook',
+  'char_card',
+  'player_profile',
+  'memory',
+  'chat_history',
+];
+
+/**
+ * 将普通四区方案一键升级为「全积木混排模式」，或补全已被移除的缺失结构槽位。
+ */
+export const convertPresetToInterleavedMarkers = (preset: TavernJailbreakPreset): TavernJailbreakPreset => {
+  const existingMarkers = new Set(
+    preset.entries.map((e) => e.marker).filter((m): m is TavernJailbreakMarkerId => Boolean(m)),
+  );
+  if (existingMarkers.size >= ALL_MARKER_IDS.length) return preset;
+
+  if (existingMarkers.size === 0) {
+    const beforeSys = preset.entries.filter((e) => e.position === 'before_system');
+    const afterSys = preset.entries.filter((e) => e.position === 'after_system');
+    const inChat = preset.entries.filter((e) => e.position === 'in_chat');
+    const prefills = preset.entries.filter((e) => e.position === 'prefill');
+    const nextEntries: TavernJailbreakEntry[] = [
+      ...beforeSys,
+      createMarkerTavernJailbreakEntry('worldbook', true),
+      createMarkerTavernJailbreakEntry('char_card', true),
+      createMarkerTavernJailbreakEntry('player_profile', true),
+      createMarkerTavernJailbreakEntry('memory', true),
+      ...afterSys,
+      createMarkerTavernJailbreakEntry('chat_history', true),
+      ...inChat,
+      ...prefills,
+    ].slice(0, TAVERN_JAILBREAK_MAX_ENTRIES);
+    return {
+      ...preset,
+      entries: nextEntries,
+      updatedAt: Date.now(),
+    };
+  }
+
+  // 已有部分槽位（如从 SillyTavern 导入或误删了某个槽位）：在合理位置补齐缺失槽位
+  const nextEntries = [...preset.entries];
+  const missingSystemMarkers = (['worldbook', 'char_card', 'player_profile', 'memory'] as const)
+    .filter((m) => !existingMarkers.has(m))
+    .map((m) => createMarkerTavernJailbreakEntry(m, true));
+  if (missingSystemMarkers.length > 0) {
+    const anchorIdx = nextEntries.findIndex((e) => e.marker === 'char_card' || e.marker === 'chat_history');
+    if (anchorIdx >= 0) {
+      nextEntries.splice(anchorIdx, 0, ...missingSystemMarkers);
+    } else {
+      nextEntries.unshift(...missingSystemMarkers);
+    }
+  }
+  if (!existingMarkers.has('chat_history')) {
+    const firstPostIdx = nextEntries.findIndex((e) => !e.marker && (e.position === 'in_chat' || e.position === 'prefill'));
+    const histMarker = createMarkerTavernJailbreakEntry('chat_history', true);
+    if (firstPostIdx >= 0) {
+      nextEntries.splice(firstPostIdx, 0, histMarker);
+    } else {
+      nextEntries.push(histMarker);
+    }
+  }
+  return {
+    ...preset,
+    entries: nextEntries.slice(0, TAVERN_JAILBREAK_MAX_ENTRIES),
+    updatedAt: Date.now(),
+  };
+};
+
+export const createEmptyTavernJailbreakEntry = (
+  overrides: Partial<TavernJailbreakEntry> = {},
+): TavernJailbreakEntry => {
+  const marker = sanitizeMarker(overrides.marker);
+  if (marker) {
+    return {
+      ...createMarkerTavernJailbreakEntry(marker, overrides.enabled !== false),
+      id: sanitizeId(overrides.id, `marker_${marker}`),
+      name: sanitizeName(overrides.name, TAVERN_JAILBREAK_MARKER_LABELS[marker]),
+    };
+  }
+  const position = sanitizePosition(overrides.position, 'in_chat');
+  const defaultRole: TavernJailbreakRole = position === 'prefill' ? 'assistant' : 'system';
+  const triggers = sanitizeTriggers(overrides.triggers);
+  return {
+    id: sanitizeId(overrides.id, `entry_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+    name: sanitizeName(overrides.name, '新提示词条目'),
+    enabled: overrides.enabled !== false,
+    role: position === 'prefill' ? 'assistant' : sanitizeRole(overrides.role, defaultRole),
+    position,
+    depth: position === 'in_chat' ? boundedDepth(overrides.depth, 0) : 0,
+    order: boundedOrder(overrides.order, 100),
+    ...(triggers ? { triggers } : {}),
+    ...(overrides.forbidOverrides === true ? { forbidOverrides: true } : {}),
+    content: typeof overrides.content === 'string'
+      ? overrides.content.slice(0, position === 'prefill' ? TAVERN_JAILBREAK_MAX_PREFILL_LENGTH : TAVERN_JAILBREAK_MAX_FIELD_LENGTH)
+      : '',
+  };
+};
+
+export const createStarterEntries = (): TavernJailbreakEntry[] => [
+  {
+    id: 'entry_prefix',
+    name: '前置主提示词',
+    enabled: true,
+    role: 'system',
+    position: 'before_system',
+    depth: 0,
+    order: 100,
+    content: '',
+  },
+  {
+    id: 'entry_post',
+    name: '后置深度指令',
+    enabled: true,
+    role: 'system',
+    position: 'in_chat',
+    depth: 0,
+    order: 100,
+    content: '',
+  },
+  {
+    id: 'entry_prefill',
+    name: '回复预填（可选）',
+    enabled: true,
+    role: 'assistant',
+    position: 'prefill',
+    depth: 0,
+    order: 100,
+    content: '',
+  },
+];
+
+export const createEmptyTavernJailbreakPreset = (
+  name = '默认方案',
+  id = `jb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+): TavernJailbreakPreset => ({
+  id: sanitizeId(id, DEFAULT_PRESET_ID),
+  name: sanitizeName(name, '默认方案'),
+  modelHint: '',
+  modelMatch: '',
+  postProcessing: 'merge',
+  prependPrefillToReply: false,
+  stripTags: [],
+  stopStrings: [],
+  entries: createStarterEntries(),
+  updatedAt: Date.now(),
+});
+
+export const DEFAULT_TAVERN_JAILBREAK_CONFIG: TavernJailbreakConfig = {
+  enabled: false,
+  autoMatchByModel: true,
+  applyToCompanion: true,
+  activePresetId: DEFAULT_PRESET_ID,
+  presets: [
+    {
+      id: DEFAULT_PRESET_ID,
+      name: '默认方案',
+      modelHint: '',
+      modelMatch: '',
+      postProcessing: 'merge',
+      prependPrefillToReply: false,
+      stripTags: [],
+      stopStrings: [],
+      entries: createStarterEntries(),
+      updatedAt: 0,
+    },
+  ],
+};
+
+export const normalizeTavernJailbreakEntry = (
+  value: unknown,
+  index = 0,
+): TavernJailbreakEntry => {
+  const raw = value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+  const marker = sanitizeMarker(raw.marker);
+  if (marker) {
+    return {
+      ...createMarkerTavernJailbreakEntry(marker, raw.enabled !== false),
+      id: sanitizeId(raw.id, `marker_${marker}`),
+      name: sanitizeName(raw.name, TAVERN_JAILBREAK_MARKER_LABELS[marker]),
+    };
+  }
+  const position = sanitizePosition(raw.position, 'in_chat');
+  const maxLen = position === 'prefill' ? TAVERN_JAILBREAK_MAX_PREFILL_LENGTH : TAVERN_JAILBREAK_MAX_FIELD_LENGTH;
+  const triggers = sanitizeTriggers(raw.triggers);
+  return {
+    id: sanitizeId(raw.id, `entry_${index + 1}`),
+    name: sanitizeName(raw.name, `条目 ${index + 1}`),
+    enabled: raw.enabled !== false,
+    role: position === 'prefill' ? 'assistant' : sanitizeRole(raw.role, 'system'),
+    position,
+    depth: position === 'in_chat' ? boundedDepth(raw.depth, 0) : 0,
+    order: boundedOrder(raw.order, 100),
+    ...(triggers ? { triggers } : {}),
+    ...(raw.forbidOverrides === true || raw.forbid_overrides === true ? { forbidOverrides: true } : {}),
+    content: typeof raw.content === 'string' ? raw.content.slice(0, maxLen) : '',
+  };
+};
+
+const migrateLegacyFieldsToEntries = (raw: Record<string, unknown>): TavernJailbreakEntry[] => {
+  const prefix = typeof raw.systemPrefix === 'string' ? raw.systemPrefix.slice(0, TAVERN_JAILBREAK_MAX_FIELD_LENGTH) : '';
+  const post = typeof raw.postHistoryPrompt === 'string' ? raw.postHistoryPrompt.slice(0, TAVERN_JAILBREAK_MAX_FIELD_LENGTH) : '';
+  const postRole: TavernJailbreakRole = raw.postHistoryRole === 'user' ? 'user' : 'system';
+  const prefill = typeof raw.assistantPrefill === 'string' ? raw.assistantPrefill.slice(0, TAVERN_JAILBREAK_MAX_PREFILL_LENGTH) : '';
+  return [
+    { id: 'entry_prefix', name: '前置主提示词', enabled: true, role: 'system', position: 'before_system', depth: 0, order: 100, content: prefix },
+    { id: 'entry_post', name: '后置深度指令', enabled: true, role: postRole, position: 'in_chat', depth: 0, order: 100, content: post },
+    { id: 'entry_prefill', name: '回复预填（可选）', enabled: true, role: 'assistant', position: 'prefill', depth: 0, order: 100, content: prefill },
+  ];
+};
+
+export const normalizeTavernJailbreakPreset = (
+  value: unknown,
+  fallbackIndex = 0,
+): TavernJailbreakPreset => {
+  const raw = value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+  const fallbackId = fallbackIndex === 0 ? DEFAULT_PRESET_ID : `jb_preset_${fallbackIndex + 1}`;
+  const fallbackName = fallbackIndex === 0 ? '默认方案' : `方案 ${fallbackIndex + 1}`;
+  const updatedAtRaw = Number(raw.updatedAt);
+
+  let entries: TavernJailbreakEntry[];
+  if (Array.isArray(raw.entries)) {
+    const seen = new Set<string>();
+    const seenMarkers = new Set<TavernJailbreakMarkerId>();
+    entries = [];
+    for (let i = 0; i < Math.min(raw.entries.length, TAVERN_JAILBREAK_MAX_ENTRIES); i += 1) {
+      const normalized = normalizeTavernJailbreakEntry(raw.entries[i], i);
+      if (normalized.marker) {
+        if (seenMarkers.has(normalized.marker)) continue;
+        seenMarkers.add(normalized.marker);
+      }
+      let uniqueId = normalized.id;
+      let suffix = 2;
+      while (seen.has(uniqueId)) {
+        uniqueId = `${normalized.id.slice(0, 56)}_${suffix}`;
+        suffix += 1;
+      }
+      seen.add(uniqueId);
+      entries.push(uniqueId === normalized.id ? normalized : { ...normalized, id: uniqueId });
+    }
+  } else if (
+    typeof raw.systemPrefix === 'string'
+    || typeof raw.postHistoryPrompt === 'string'
+    || typeof raw.assistantPrefill === 'string'
+  ) {
+    entries = migrateLegacyFieldsToEntries(raw);
+  } else {
+    entries = createStarterEntries();
+  }
+
+  const importedSamplers = sanitizeImportedSamplers(raw.importedSamplers);
+  const regexScripts = Array.isArray(raw.regexScripts)
+    ? importStRegexScripts(raw.regexScripts)
+    : (raw.extensions && typeof raw.extensions === 'object' && Array.isArray((raw.extensions as Record<string, unknown>).regex_scripts)
+      ? importStRegexScripts((raw.extensions as Record<string, unknown>).regex_scripts)
+      : []);
+  const cleanOptStr = (v: unknown, maxLen: number): string | undefined => (
+    typeof v === 'string' && v.trim() ? v.slice(0, maxLen) : undefined
+  );
+  const wiFormat = cleanOptStr(raw.wiFormat ?? raw.wi_format, 500);
+  const scenarioFormat = cleanOptStr(raw.scenarioFormat ?? raw.scenario_format, 500);
+  const personalityFormat = cleanOptStr(raw.personalityFormat ?? raw.personality_format, 500);
+  const rawNamesBehavior = Number(raw.namesBehavior ?? raw.names_behavior);
+  const namesBehavior: TavernJailbreakPreset['namesBehavior'] = (
+    rawNamesBehavior === -1 || rawNamesBehavior === 0 || rawNamesBehavior === 1 || rawNamesBehavior === 2
+      ? rawNamesBehavior
+      : undefined
+  );
+  const continueNudgePrompt = cleanOptStr(raw.continueNudgePrompt ?? raw.continue_nudge_prompt, 4_000);
+  const impersonationPrompt = cleanOptStr(raw.impersonationPrompt ?? raw.impersonation_prompt, 4_000);
+  const newChatPrompt = cleanOptStr(raw.newChatPrompt ?? raw.new_chat_prompt, 2_000);
+  const newGroupChatPrompt = cleanOptStr(raw.newGroupChatPrompt ?? raw.new_group_chat_prompt, 2_000);
+  const groupNudgePrompt = cleanOptStr(raw.groupNudgePrompt ?? raw.group_nudge_prompt, 2_000);
+
+  return {
+    id: sanitizeId(raw.id, fallbackId),
+    name: sanitizeName(raw.name, fallbackName),
+    modelHint: typeof raw.modelHint === 'string' ? raw.modelHint.trim().slice(0, 48) : '',
+    modelMatch: typeof raw.modelMatch === 'string' ? raw.modelMatch.trim().slice(0, 120) : '',
+    postProcessing: sanitizePostProcessing(raw.postProcessing),
+    prependPrefillToReply: raw.prependPrefillToReply === true,
+    stripTags: sanitizeStripTags(raw.stripTags),
+    stopStrings: sanitizeStopStrings(raw.stopStrings),
+    ...(importedSamplers ? { importedSamplers } : {}),
+    ...(regexScripts.length > 0 ? { regexScripts } : {}),
+    ...(wiFormat ? { wiFormat } : {}),
+    ...(scenarioFormat ? { scenarioFormat } : {}),
+    ...(personalityFormat ? { personalityFormat } : {}),
+    ...(namesBehavior !== undefined ? { namesBehavior } : {}),
+    ...(continueNudgePrompt ? { continueNudgePrompt } : {}),
+    ...(impersonationPrompt ? { impersonationPrompt } : {}),
+    ...(newChatPrompt ? { newChatPrompt } : {}),
+    ...(newGroupChatPrompt ? { newGroupChatPrompt } : {}),
+    ...(groupNudgePrompt ? { groupNudgePrompt } : {}),
+    entries,
+    updatedAt: Number.isFinite(updatedAtRaw) && updatedAtRaw > 0 ? Math.round(updatedAtRaw) : 0,
+  };
+};
+
+export const normalizeTavernJailbreakConfig = (value: unknown): TavernJailbreakConfig => {
+  const raw = value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+  const rawPresets = Array.isArray(raw.presets) ? raw.presets.slice(0, TAVERN_JAILBREAK_MAX_PRESETS) : [];
+  const seenIds = new Set<string>();
+  const presets: TavernJailbreakPreset[] = [];
+  for (let i = 0; i < rawPresets.length; i += 1) {
+    const normalized = normalizeTavernJailbreakPreset(rawPresets[i], i);
+    let uniqueId = normalized.id;
+    let suffix = 2;
+    while (seenIds.has(uniqueId)) {
+      uniqueId = `${normalized.id.slice(0, 56)}_${suffix}`;
+      suffix += 1;
+    }
+    seenIds.add(uniqueId);
+    presets.push(uniqueId === normalized.id ? normalized : { ...normalized, id: uniqueId });
+  }
+  if (presets.length === 0) {
+    presets.push(normalizeTavernJailbreakPreset(DEFAULT_TAVERN_JAILBREAK_CONFIG.presets[0], 0));
+  }
+  const requestedActiveId = typeof raw.activePresetId === 'string' ? raw.activePresetId.trim() : '';
+  const activePresetId = presets.some((preset) => preset.id === requestedActiveId)
+    ? requestedActiveId
+    : presets[0].id;
+  return {
+    enabled: raw.enabled === true,
+    autoMatchByModel: raw.autoMatchByModel !== false,
+    applyToCompanion: raw.applyToCompanion !== false,
+    activePresetId,
+    presets,
+  };
+};
+
+export const loadTavernJailbreakConfig = (): TavernJailbreakConfig => {
+  if (typeof localStorage === 'undefined') {
+    return normalizeTavernJailbreakConfig(DEFAULT_TAVERN_JAILBREAK_CONFIG);
+  }
+  try {
+    const raw = localStorage.getItem(TAVERN_JAILBREAK_STORAGE_KEY);
+    if (!raw) return normalizeTavernJailbreakConfig(DEFAULT_TAVERN_JAILBREAK_CONFIG);
+    return normalizeTavernJailbreakConfig(JSON.parse(raw));
+  } catch {
+    return normalizeTavernJailbreakConfig(DEFAULT_TAVERN_JAILBREAK_CONFIG);
+  }
+};
+
+export const trySaveTavernJailbreakConfig = (
+  value: unknown,
+  options?: { silent?: boolean },
+): { config: TavernJailbreakConfig; persisted: boolean } => {
+  const normalized = normalizeTavernJailbreakConfig(value);
+  let persisted = true;
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(TAVERN_JAILBREAK_STORAGE_KEY, JSON.stringify(normalized));
+    } catch {
+      persisted = false;
+    }
+  }
+  if (!options?.silent && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    try {
+      window.dispatchEvent(new CustomEvent(TAVERN_JAILBREAK_EVENT, { detail: normalized }));
+    } catch {
+      // ignore in non-DOM test environments
+    }
+  }
+  return { config: normalized, persisted };
+};
+
+export const saveTavernJailbreakConfig = (
+  value: unknown,
+  options?: { silent?: boolean },
+): TavernJailbreakConfig => trySaveTavernJailbreakConfig(value, options).config;
+
+export const getActiveTavernJailbreakPreset = (
+  value: unknown,
+): TavernJailbreakPreset | null => {
+  const config = normalizeTavernJailbreakConfig(value);
+  return config.presets.find((preset) => preset.id === config.activePresetId) ?? config.presets[0] ?? null;
+};
+
+/**
+ * 解析当前生效方案：若开启 autoMatchByModel 且传入了当前模型名，优先命中配置了 modelMatch 关键词的方案，否则回落到手动选中的方案。
+ */
+export const resolveActiveTavernJailbreakPreset = (
+  value: unknown,
+  currentModelId?: string,
+): { preset: TavernJailbreakPreset | null; matchedByModel: boolean; matchedKeyword?: string } => {
+  const config = normalizeTavernJailbreakConfig(value);
+  const modelLower = String(currentModelId || '').trim().toLowerCase();
+  if (config.autoMatchByModel && modelLower) {
+    for (const preset of config.presets) {
+      const keywords = preset.modelMatch
+        .split(/[,，\n]+/)
+        .map((k) => k.trim().toLowerCase())
+        .filter(Boolean);
+      const hit = keywords.find((kw) => modelLower.includes(kw));
+      if (hit) {
+        return { preset, matchedByModel: true, matchedKeyword: hit };
+      }
+    }
+  }
+  return {
+    preset: getActiveTavernJailbreakPreset(config),
+    matchedByModel: false,
+  };
+};
+
+export const countActivePresetEntries = (preset: TavernJailbreakPreset | null | undefined): number => {
+  if (!preset) return 0;
+  return preset.entries.filter((entry) => !entry.marker && entry.enabled && entry.content.trim().length > 0).length;
+};
+
+export const estimatePresetTokens = (preset: TavernJailbreakPreset | null | undefined): number => {
+  if (!preset) return 0;
+  return preset.entries.reduce((sum, entry) => (
+    !entry.marker && entry.enabled && entry.content.trim()
+      ? sum + estimateTavernTokenCount(entry.content) + 6
+      : sum
+  ), 0);
+};
+
+export const estimateTavernJailbreakReserveTokens = (
+  value: unknown,
+  currentModelId?: string,
+): number => {
+  const config = normalizeTavernJailbreakConfig(value);
+  if (!config.enabled) return 0;
+  const { preset } = resolveActiveTavernJailbreakPreset(config, currentModelId);
+  return Math.min(32_768, estimatePresetTokens(preset));
+};
+
+export const hasActiveTavernJailbreakContent = (
+  value: unknown,
+  currentModelId?: string,
+): boolean => {
+  const config = normalizeTavernJailbreakConfig(value);
+  if (!config.enabled) return false;
+  const { preset } = resolveActiveTavernJailbreakPreset(config, currentModelId);
+  return countActivePresetEntries(preset) > 0;
+};
+
+export interface PresetMacroExtraContext extends TavernMacroContext {
+  lastUserMessage?: string;
+  lastCharMessage?: string;
+}
+
+const expandBalancedPresetMacros = (
+  input: string,
+  macroContext: PresetMacroExtraContext,
+  vars: Map<string, string>,
+  depth = 0,
+): string => {
+  if (!input || depth > 4) return input;
+  let out = '';
+  let i = 0;
+  const len = input.length;
+
+  while (i < len) {
+    const openIdx = input.indexOf('{{', i);
+    if (openIdx < 0) {
+      out += input.slice(i);
+      break;
+    }
+    out += input.slice(i, openIdx);
+
+    // 扫描匹配的平衡 `}}`，支持嵌套宏（如 {{setvar::k::你好 {{user}}}} 与 {{// 注释 {{char}}}}）
+    let braceDepth = 1;
+    let j = openIdx + 2;
+    let closeIdx = -1;
+    while (j < len - 1) {
+      if (input[j] === '{' && input[j + 1] === '{') {
+        braceDepth += 1;
+        j += 2;
+      } else if (input[j] === '}' && input[j + 1] === '}') {
+        braceDepth -= 1;
+        if (braceDepth === 0) {
+          closeIdx = j;
+          break;
+        }
+        j += 2;
+      } else {
+        j += 1;
+      }
+    }
+    if (closeIdx < 0) {
+      out += input.slice(openIdx);
+      break;
+    }
+
+    const inner = input.slice(openIdx + 2, closeIdx);
+    i = closeIdx + 2;
+
+    // 1. 注释宏 {{// ...}}（含内部被注释掉的嵌套宏，整体丢弃且不执行副作用）
+    if (inner.startsWith('//')) continue;
+
+    // 2. 变量写入 {{setvar::key::value}} / {{setglobalvar::key::value}}
+    const setMatch = inner.match(/^(?:setvar|setglobalvar)::([^:]+)::([\s\S]*)$/i);
+    if (setMatch) {
+      const cleanKey = setMatch[1].trim();
+      const evaluatedVal = expandBalancedPresetMacros(setMatch[2], macroContext, vars, depth + 1);
+      if (cleanKey && (vars.has(cleanKey) || vars.size < 64)) {
+        vars.set(cleanKey, evaluatedVal.slice(0, 4_000));
+      }
+      continue;
+    }
+
+    // 3. 变量增减 {{addvar::k::n}} / {{incvar::k}} / {{decvar::k}}（含 global 变体）
+    const addMatch = inner.match(/^(?:addvar|addglobalvar)::([^:]+)::(-?\d+(?:\.\d+)?)$/i);
+    if (addMatch) {
+      const cleanKey = addMatch[1].trim();
+      const cur = Number(vars.get(cleanKey) ?? 0);
+      if (cleanKey && Number.isFinite(cur) && (vars.has(cleanKey) || vars.size < 64)) {
+        vars.set(cleanKey, String(cur + Number(addMatch[2])));
+      }
+      continue;
+    }
+    const incMatch = inner.match(/^(?:incvar|incglobalvar)::([\s\S]+)$/i);
+    if (incMatch) {
+      const cleanKey = incMatch[1].trim();
+      const cur = Number(vars.get(cleanKey) ?? 0);
+      const next = Number.isFinite(cur) ? cur + 1 : 1;
+      if (cleanKey && (vars.has(cleanKey) || vars.size < 64)) vars.set(cleanKey, String(next));
+      out += String(next);
+      continue;
+    }
+    const decMatch = inner.match(/^(?:decvar|decglobalvar)::([\s\S]+)$/i);
+    if (decMatch) {
+      const cleanKey = decMatch[1].trim();
+      const cur = Number(vars.get(cleanKey) ?? 0);
+      const next = Number.isFinite(cur) ? cur - 1 : -1;
+      if (cleanKey && (vars.has(cleanKey) || vars.size < 64)) vars.set(cleanKey, String(next));
+      out += String(next);
+      continue;
+    }
+
+    // 4. 变量读取 {{getvar::key}} / {{getglobalvar::key}}
+    const getMatch = inner.match(/^(?:getvar|getglobalvar)::([\s\S]+)$/i);
+    if (getMatch) {
+      out += vars.get(getMatch[1].trim()) ?? '';
+      continue;
+    }
+
+    // 5. 上下文最新消息宏
+    const lowerInner = inner.trim().toLowerCase();
+    if (lowerInner === 'lastusermessage') {
+      out += (macroContext.lastUserMessage || '').slice(0, 4_000);
+      continue;
+    }
+    if (lowerInner === 'lastcharmessage') {
+      out += (macroContext.lastCharMessage || '').slice(0, 4_000);
+      continue;
+    }
+
+    // 6. 掷骰宏 {{roll:d20}} / {{roll:2d6}}
+    const rollMatch = inner.match(/^roll:(\d{0,2})d(\d{1,4})$/i);
+    if (rollMatch) {
+      const count = Math.min(20, Math.max(1, Number(rollMatch[1]) || 1));
+      const sides = Math.min(1000, Math.max(2, Number(rollMatch[2]) || 20));
+      let total = 0;
+      for (let r = 0; r < count; r += 1) total += Math.floor(Math.random() * sides) + 1;
+      out += String(total);
+      continue;
+    }
+
+    // 7. {{newline}}
+    if (lowerInner === 'newline') {
+      out += '\n';
+      continue;
+    }
+
+    // 8. 其他宏（如 {{char}} / {{user}} / {{random::...}} / {{trim}}）：先展开其内部可能嵌套的预设宏，再交由后续步骤处理
+    const expandedInner = inner.includes('{{')
+      ? expandBalancedPresetMacros(inner, macroContext, vars, depth + 1)
+      : inner;
+    out += `{{${expandedInner}}}`;
+  }
+
+  return out;
+};
+
+/**
+ * 展开 SillyTavern 预设常用宏（单遍从左到右平衡括号解析，支持嵌套宏）：
+ * - {{// 注释}}（剥离，含嵌套宏）
+ * - {{setvar::k::v}} / {{getvar::k}} / {{setglobalvar::k::v}} / {{getglobalvar::k}}
+ * - {{addvar::k::n}} / {{incvar::k}} / {{decvar::k}}（含 global 变体）
+ * - {{lastUserMessage}} / {{lastCharMessage}} / {{roll:NdM}}
+ * - {{newline}} / {{trim}}
+ * - {{char}} / {{user}} / {{time}} / {{date}} / {{weekday}} / {{random::a::b}}
+ */
+export const expandPresetMacros = (
+  template: string,
+  macroContext: PresetMacroExtraContext = {},
+  vars: Map<string, string> = new Map(),
+): string => {
+  if (!template) return '';
+  let text = expandBalancedPresetMacros(template, macroContext, vars, 0);
+  // {{trim}}（SillyTavern 语义：剥离 {{trim}} 两侧的空白与换行）
+  text = text.replace(/\s*\{\{trim\}\}\s*/gi, '');
+  // 复用酒馆标准宏
+  return expandTavernMacros(text, macroContext).trim();
+};
+
+const expandStopStrings = (
+  rawStops: string[],
+  macroContext: PresetMacroExtraContext = {},
+  vars: Map<string, string> = new Map(),
+): string[] => {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of rawStops) {
+    if (typeof raw !== 'string' || !raw) continue;
+    let text = raw
+      .replace(/\\n/g, '\n')
+      .replace(/\\r/g, '\r')
+      .replace(/\\t/g, '\t')
+      .replace(/\{\{(?:getvar|getglobalvar)::([^}]+)\}\}/gi, (_, key: string) => vars.get(key.trim()) ?? '');
+    text = expandTavernMacros(text, macroContext).slice(0, 120);
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    out.push(text);
+    if (out.length >= TAVERN_JAILBREAK_MAX_STOP_STRINGS) break;
+  }
+  return out;
+};
+
+const mergeAdjacentMessages = <T extends TavernJailbreakMessage>(
+  list: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })>,
+): Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })> => {
+  const out: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })> = [];
+  for (const item of list) {
+    const prev = out[out.length - 1];
+    if (prev && prev.role === item.role) {
+      const mergedContent = [prev.content, item.content].filter((part) => part && part.trim()).join('\n\n');
+      const prevImages = Array.isArray(prev.images) ? prev.images : [];
+      const nextImages = Array.isArray(item.images) ? item.images : [];
+      const mergedImages = prevImages.length || nextImages.length ? [...prevImages, ...nextImages].slice(0, 3) : undefined;
+      out[out.length - 1] = {
+        ...prev,
+        content: mergedContent,
+        ...(mergedImages ? { images: mergedImages } : {}),
+      };
+    } else {
+      out.push({ ...item });
+    }
+  }
+  return out;
+};
+
+const applyPromptPostProcessing = <T extends TavernJailbreakMessage>(
+  systemPrompt: string,
+  messages: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })>,
+  mode: TavernJailbreakPostProcessing,
+  trailingPrefillCount: number,
+): { systemPrompt: string; messages: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })> } => {
+  if (mode === 'none') return { systemPrompt, messages };
+
+  let nextSystem = systemPrompt;
+  const working = messages.map((m) => ({ ...m }));
+
+  // 把位于最顶部的连续 system 消息吸收入顶部 systemPrompt，避免出现重复的顶部 system
+  const leadingSystemParts: string[] = [];
+  while (working.length > 0 && working[0].role === 'system') {
+    const first = working.shift()!;
+    if (first.content.trim()) leadingSystemParts.push(first.content.trim());
+  }
+  if (leadingSystemParts.length > 0) {
+    nextSystem = [nextSystem, ...leadingSystemParts].filter(Boolean).join('\n\n');
+  }
+
+  if (mode === 'merge') {
+    return { systemPrompt: nextSystem, messages: mergeAdjacentMessages(working) };
+  }
+
+  if (mode === 'semi_strict' || mode === 'strict') {
+    const converted = working.map((msg) => (
+      msg.role === 'system' ? { ...msg, role: 'user' as const } : msg
+    ));
+    let merged = mergeAdjacentMessages(converted);
+    if (mode === 'strict' && (merged.length === 0 || merged[0].role !== 'user')) {
+      merged = [
+        {
+          id: `jb_strict_start_${Date.now()}`,
+          role: 'user',
+          content: '[Start a new Chat]',
+          timestamp: Date.now(),
+        },
+        ...merged,
+      ];
+    }
+    return { systemPrompt: nextSystem, messages: merged };
+  }
+
+  // single_user：将系统设定与全部对话（除显式末尾 prefill 外）压扁为单条 user 消息
+  const splitAt = trailingPrefillCount > 0 ? Math.max(0, working.length - trailingPrefillCount) : working.length;
+  const bodyMessages = working.slice(0, splitAt);
+  const prefillMessages = working.slice(splitAt);
+  const collectedImages: string[] = [];
+  const blocks: string[] = [];
+  if (nextSystem.trim()) blocks.push(nextSystem.trim());
+  for (const msg of bodyMessages) {
+    if (Array.isArray(msg.images)) {
+      for (const img of msg.images) {
+        if (collectedImages.length < 3) collectedImages.push(img);
+      }
+    }
+    const label = msg.role === 'user' ? 'User' : msg.role === 'assistant' ? 'Assistant' : 'System';
+    if (msg.content.trim()) blocks.push(`${label}: ${msg.content.trim()}`);
+  }
+  const squashedUser: TavernJailbreakMessage & { id: string; timestamp: number } = {
+    id: `jb_single_user_${Date.now()}`,
+    role: 'user',
+    content: blocks.join('\n\n') || '[Start a new Chat]',
+    ...(collectedImages.length > 0 ? { images: collectedImages } : {}),
+    timestamp: Date.now(),
+  };
+  const mergedPrefill = mergeAdjacentMessages(prefillMessages);
+  return {
+    systemPrompt: '',
+    messages: [squashedUser, ...mergedPrefill],
+  };
+};
+
+const appendTailReminderToList = <T extends TavernJailbreakMessage>(
+  list: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })>,
+  tailReminder: string,
+  now: number,
+  mergeIntoLastUser: boolean,
+): void => {
+  if (!tailReminder) return;
+  if (mergeIntoLastUser && list.length > 0 && list[list.length - 1].role === 'user') {
+    const last = list[list.length - 1];
+    list[list.length - 1] = {
+      ...last,
+      content: [last.content, tailReminder].filter((part) => part && part.trim()).join('\n\n'),
+    };
+  } else {
+    list.push({
+      id: `jb_ic_tail_reminder_${now}`,
+      role: 'user',
+      content: tailReminder,
+      timestamp: now,
+    });
+  }
+};
+
+/**
+ * 统一编译破甲/自定义提示词预设：
+ * - 支持按当前模型 ID 自动匹配方案
+ * - 支持全积木混排（SillyTavern Markers：世界书/角色卡/玩家身份/长期记忆/聊天历史自由插队）与经典四区模式
+ * - 支持按触发场景过滤条目（normal / continue / regenerate / group）
+ * - 支持聊天内任意深度注入 (@D0..@D20，同深度按 order 升序)、末尾预填与自定义停止词
+ * - 按预设策略执行消息后处理（merge / semi_strict / strict / single_user）
+ * - 可选 tailReminder 锚点（如沉浸剧情排版提醒），紧贴对话末尾与所有 @D0 条目之后、Assistant Prefill 之前
+ * - 纯函数，不修改原消息数组
+ */
+export interface TavernDepthInjectedMessage {
+  id: string;
+  depth: number;
+  role: TavernJailbreakRole;
+  order: number;
+  content: string;
+}
+
+const injectDepthEntriesIntoMessages = <T extends TavernJailbreakMessage>(
+  messages: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })>,
+  depthEntries: TavernDepthInjectedMessage[] | undefined,
+  now: number,
+): Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })> => {
+  if (!depthEntries || depthEntries.length === 0) return messages;
+  const buckets = new Map<number, Array<{ order: number; seq: number; msg: TavernJailbreakMessage & { id: string; timestamp: number } }>>();
+  depthEntries.forEach((entry, seq) => {
+    if (!entry.content.trim()) return;
+    const depth = Math.min(20, Math.max(0, Math.round(entry.depth)));
+    const targetIdx = Math.max(0, messages.length - depth);
+    const bucket = buckets.get(targetIdx) ?? [];
+    bucket.push({
+      order: entry.order,
+      seq,
+      msg: { id: `jb_ic_${entry.id}_${now}`, role: entry.role, content: entry.content, timestamp: now },
+    });
+    buckets.set(targetIdx, bucket);
+  });
+  const out: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })> = [];
+  for (let i = 0; i <= messages.length; i += 1) {
+    const bucket = buckets.get(i);
+    if (bucket) {
+      bucket
+        .slice()
+        .sort((a, b) => (a.order !== b.order ? a.order - b.order : a.seq - b.seq))
+        .forEach((item) => out.push(item.msg));
+    }
+    if (i < messages.length) out.push(messages[i]);
+  }
+  return out;
+};
+
+export const getActivePresetRegexScripts = (
+  configValue: unknown,
+  currentModelId?: string,
+): SillyTavernRegexScript[] => {
+  const config = normalizeTavernJailbreakConfig(configValue);
+  if (!config.enabled) return [];
+  const { preset } = resolveActiveTavernJailbreakPreset(config, currentModelId);
+  return preset?.regexScripts?.length ? preset.regexScripts : [];
+};
+
+/**
+ * ST 1.19 `wi_format` / `scenario_format` / `personality_format` 包装函数：
+ * 将模板中的 `{0}` 替换为实际文本（若模板未包含 `{0}` 且文本非空则拼接）。
+ */
+export const applyStFormatWrapper = (
+  template: string | undefined,
+  value: string,
+  macroContext?: TavernMacroContext,
+): string => {
+  const cleanVal = typeof value === 'string' ? value.trim() : '';
+  if (!cleanVal) return '';
+  const tpl = typeof template === 'string' ? template.trim() : '';
+  if (!tpl || tpl === '{0}') return cleanVal;
+  const expandedTpl = macroContext ? expandTavernMacros(tpl, macroContext) : tpl;
+  if (expandedTpl.includes('{0}')) {
+    return expandedTpl.replace(/\{0\}/g, () => cleanVal);
+  }
+  return `${expandedTpl}\n${cleanVal}`;
+};
+
+const sanitizeApiSpeakerName = (raw: string): string => {
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 64);
+  return cleaned || 'speaker';
+};
+
+/**
+ * ST 1.19 `names_behavior`（-1=不带名, 0=默认, 1=API name字段, 2=正文前缀 "Name: "）
+ * 仅作用于真实对话消息（跳过 jb_ 合成系统/预填条目）。
+ */
+export const applyNamesBehaviorToMessages = <T extends TavernJailbreakMessage>(
+  messages: T[],
+  namesBehavior: TavernJailbreakPreset['namesBehavior'],
+  names: { char?: string; user?: string },
+): T[] => {
+  if (namesBehavior !== 1 && namesBehavior !== 2) return messages;
+  const charName = (names.char || '').trim();
+  const userName = (names.user || '').trim();
+  return messages.map((msg) => {
+    if (msg.role === 'system') return msg;
+    if (typeof msg.id === 'string' && /^(?:jb_|depth_)/.test(msg.id)) return msg;
+    const speaker = (msg.name || (msg.role === 'user' ? userName : charName)).trim();
+    if (!speaker) return msg;
+    if (namesBehavior === 1) {
+      return { ...msg, name: sanitizeApiSpeakerName(speaker) };
+    }
+    const prefix = `${speaker}: `;
+    if (msg.content.startsWith(prefix) || msg.content.startsWith(`${speaker}：`)) {
+      return msg;
+    }
+    return { ...msg, content: `${prefix}${msg.content}` };
+  });
+};
+
+/**
+ * 获取当前生效预设的 ST 1.19 引导提示词（续写 / 代我回复 / 群聊引导 / 格式包装器）
+ */
+export const getActivePresetNudgePrompts = (
+  configValue: unknown,
+  currentModelId?: string,
+): {
+  wiFormat?: string;
+  scenarioFormat?: string;
+  personalityFormat?: string;
+  namesBehavior?: -1 | 0 | 1 | 2;
+  continueNudgePrompt?: string;
+  impersonationPrompt?: string;
+  newChatPrompt?: string;
+  newGroupChatPrompt?: string;
+  groupNudgePrompt?: string;
+} => {
+  const normalized = normalizeTavernJailbreakConfig(configValue);
+  if (!normalized.enabled) return {};
+  const { preset } = resolveActiveTavernJailbreakPreset(normalized, currentModelId);
+  if (!preset) return {};
+  return {
+    wiFormat: preset.wiFormat,
+    scenarioFormat: preset.scenarioFormat,
+    personalityFormat: preset.personalityFormat,
+    namesBehavior: preset.namesBehavior,
+    continueNudgePrompt: preset.continueNudgePrompt,
+    impersonationPrompt: preset.impersonationPrompt,
+    newChatPrompt: preset.newChatPrompt,
+    newGroupChatPrompt: preset.newGroupChatPrompt,
+    groupNudgePrompt: preset.groupNudgePrompt,
+  };
+};
+
+export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(input: {
+  systemPrompt: string;
+  messages: T[];
+  config: unknown;
+  macroContext?: TavernMacroContext;
+  currentModelId?: string;
+  trigger?: TavernJailbreakTrigger;
+  markerSlots?: TavernJailbreakMarkerSlots;
+  tailReminder?: string;
+  depthEntries?: TavernDepthInjectedMessage[];
+  initialVariables?: Record<string, string>;
+  /** ST 1.19 角色卡覆盖指令（遵循预设条目 forbidOverrides 与 {{original}} 合并语义） */
+  cardOverrides?: {
+    systemPrompt?: string;
+    postHistoryInstructions?: string;
+  };
+}): CompiledTavernJailbreakPayload<T> => {
+  const baseSystem = String(input.systemPrompt || '').trim();
+  let baseMessages: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })> = injectDepthEntriesIntoMessages(
+    Array.isArray(input.messages) ? [...input.messages] : [],
+    input.depthEntries,
+    Date.now(),
+  );
+  const tailReminder = typeof input.tailReminder === 'string' ? input.tailReminder.trim() : '';
+  const config = normalizeTavernJailbreakConfig(input.config);
+  const { preset, matchedByModel } = resolveActiveTavernJailbreakPreset(config, input.currentModelId);
+
+  if (!config.enabled || !preset) {
+    if (tailReminder) {
+      appendTailReminderToList(baseMessages, tailReminder, Date.now(), true);
+    }
+    return {
+      systemPrompt: baseSystem,
+      messages: baseMessages,
+      appliedEntryCount: 0,
+      activePresetName: preset?.name || '',
+      matchedByModel: false,
+      activePrefillText: '',
+      prependPrefillToReply: false,
+      stripTags: [],
+      stopStrings: [],
+      postProcessing: 'none',
+      interleavedMode: false,
+    };
+  }
+
+  if (preset.namesBehavior === 1 || preset.namesBehavior === 2) {
+    baseMessages = applyNamesBehaviorToMessages(baseMessages, preset.namesBehavior, {
+      char: input.macroContext?.char,
+      user: input.macroContext?.user,
+    });
+  }
+
+  const activeTrigger: TavernJailbreakTrigger = input.trigger ?? 'normal';
+  const matchesTrigger = (entry: TavernJailbreakEntry): boolean => (
+    !entry.triggers || entry.triggers.length === 0 || entry.triggers.includes(activeTrigger)
+  );
+
+  let lastUserMessage = '';
+  let lastCharMessage = '';
+  for (let i = baseMessages.length - 1; i >= 0; i -= 1) {
+    const m = baseMessages[i];
+    if (!lastUserMessage && m.role === 'user' && m.content.trim()) lastUserMessage = m.content.trim();
+    if (!lastCharMessage && m.role === 'assistant' && m.content.trim()) lastCharMessage = m.content.trim();
+    if (lastUserMessage && lastCharMessage) break;
+  }
+
+  const vars = new Map<string, string>(
+    input.initialVariables ? Object.entries(input.initialVariables) : [],
+  );
+  const macroContext: PresetMacroExtraContext = {
+    ...(input.macroContext ?? {}),
+    lastUserMessage,
+    lastCharMessage,
+  };
+  const now = Date.now();
+  const useInterleaved = preset.entries.some((entry) => Boolean(entry.marker));
+
+  const cardSystemOverride = input.cardOverrides?.systemPrompt?.trim() || '';
+  const cardPostHistoryOverride = input.cardOverrides?.postHistoryInstructions?.trim() || '';
+  let appliedSystemOverride = false;
+  let appliedPostOverride = false;
+
+  const expandEntryWithCardOverride = (entry: TavernJailbreakEntry): string => {
+    const originalExpanded = expandPresetMacros(entry.content, macroContext, vars);
+    if (entry.forbidOverrides === true) return originalExpanded;
+
+    const isMainSlot = !appliedSystemOverride
+      && Boolean(cardSystemOverride)
+      && (entry.id === 'st_main' || entry.id === 'entry_prefix' || entry.position === 'before_system');
+    if (isMainSlot) {
+      appliedSystemOverride = true;
+      return expandPresetMacros(cardSystemOverride, { ...macroContext, original: originalExpanded }, vars);
+    }
+
+    const isPostSlot = !appliedPostOverride
+      && Boolean(cardPostHistoryOverride)
+      && (
+        entry.id === 'st_jailbreak'
+        || entry.id.startsWith('st_post_history')
+        || entry.id === 'entry_post'
+        || (entry.position === 'in_chat' && boundedDepth(entry.depth, 0) === 0 && entry.role === 'system')
+      );
+    if (isPostSlot) {
+      appliedPostOverride = true;
+      return expandPresetMacros(cardPostHistoryOverride, { ...macroContext, original: originalExpanded }, vars);
+    }
+    return originalExpanded;
+  };
+
+  if (useInterleaved) {
+    const presentMarkers = new Set<TavernJailbreakMarkerId>(
+      preset.entries.map((e) => e.marker).filter((m): m is TavernJailbreakMarkerId => Boolean(m)),
+    );
+    const chatHistoryMarkerIdx = preset.entries.findIndex((e) => e.marker === 'chat_history');
+    const slotMap: Record<Exclude<TavernJailbreakMarkerId, 'chat_history'>, string> = input.markerSlots
+      ? {
+          worldbook: applyStFormatWrapper(preset.wiFormat, String(input.markerSlots.worldbook || '').trim(), macroContext),
+          char_card: String(input.markerSlots.char_card || '').trim(),
+          player_profile: String(input.markerSlots.player_profile || '').trim(),
+          memory: String(input.markerSlots.memory || '').trim(),
+        }
+      : {
+          worldbook: '',
+          char_card: baseSystem,
+          player_profile: '',
+          memory: '',
+        };
+    const unassignedParts: string[] = [];
+    for (const slotKey of ['worldbook', 'player_profile', 'memory'] as const) {
+      if (!presentMarkers.has(slotKey) && slotMap[slotKey]) {
+        unassignedParts.push(slotMap[slotKey]);
+      }
+    }
+    if (input.markerSlots?.extra_system?.trim()) {
+      unassignedParts.push(input.markerSlots.extra_system.trim());
+    }
+
+    const inChatBuckets = new Map<number, Array<{ order: number; seq: number; msg: TavernJailbreakMessage & { id: string; timestamp: number } }>>();
+    const prefillMsgs: Array<TavernJailbreakMessage & { id: string; timestamp: number }> = [];
+    const sequence: Array<
+      | { kind: 'marker'; marker: TavernJailbreakMarkerId; index: number }
+      | { kind: 'msg'; msg: TavernJailbreakMessage & { id: string; timestamp: number } }
+    > = [];
+    let appliedEntryCount = 0;
+
+    preset.entries.forEach((entry, index) => {
+      if (!entry.enabled) return;
+      if (entry.marker) {
+        sequence.push({ kind: 'marker', marker: entry.marker, index });
+        return;
+      }
+      if (!matchesTrigger(entry) || !entry.content.trim()) return;
+      const expanded = expandEntryWithCardOverride(entry);
+      if (!expanded) return;
+      appliedEntryCount += 1;
+
+      if (entry.position === 'prefill') {
+        prefillMsgs.push({ id: `jb_pf_${index}_${now}`, role: 'assistant', content: expanded, timestamp: now + index + 1 });
+      } else if (
+        entry.position === 'in_chat'
+        && (boundedDepth(entry.depth, 0) > 0 || chatHistoryMarkerIdx < 0 || index < chatHistoryMarkerIdx)
+      ) {
+        const targetIndex = Math.max(0, baseMessages.length - boundedDepth(entry.depth, 0));
+        const bucket = inChatBuckets.get(targetIndex) ?? [];
+        bucket.push({
+          order: boundedOrder(entry.order, 100),
+          seq: index,
+          msg: { id: `jb_ic_${index}_${now}`, role: entry.role, content: expanded, timestamp: now },
+        });
+        inChatBuckets.set(targetIndex, bucket);
+      } else {
+        sequence.push({
+          kind: 'msg',
+          msg: { id: `jb_il_${index}_${now}`, role: entry.role, content: expanded, timestamp: now },
+        });
+      }
+    });
+
+    const orderedMessages: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })> = [];
+    const emitChatHistory = () => {
+      for (let i = 0; i <= baseMessages.length; i += 1) {
+        const bucket = inChatBuckets.get(i);
+        if (bucket) {
+          bucket
+            .slice()
+            .sort((a, b) => (a.order !== b.order ? a.order - b.order : a.seq - b.seq))
+            .forEach((item) => orderedMessages.push(item.msg));
+        }
+        if (i < baseMessages.length) orderedMessages.push(baseMessages[i]);
+      }
+    };
+
+    let charCardEmitted = false;
+    let chatHistoryEmitted = false;
+    if (!presentMarkers.has('char_card')) {
+      const fallbackCard = [slotMap.char_card, ...unassignedParts].filter(Boolean).join('\n\n');
+      if (fallbackCard) {
+        orderedMessages.push({
+          id: `jb_mk_char_card_fb_${now}`,
+          role: 'system',
+          content: fallbackCard,
+          timestamp: now,
+        });
+      }
+      charCardEmitted = true;
+    }
+
+    for (const item of sequence) {
+      if (item.kind === 'msg') {
+        orderedMessages.push(item.msg);
+      } else if (item.marker === 'chat_history') {
+        emitChatHistory();
+        chatHistoryEmitted = true;
+      } else if (item.marker === 'char_card') {
+        const text = [slotMap.char_card, ...unassignedParts].filter(Boolean).join('\n\n');
+        if (text) {
+          orderedMessages.push({
+            id: `jb_mk_char_card_${item.index}_${now}`,
+            role: 'system',
+            content: text,
+            timestamp: now,
+          });
+        }
+        charCardEmitted = true;
+      } else {
+        const text = slotMap[item.marker];
+        if (text) {
+          orderedMessages.push({
+            id: `jb_mk_${item.marker}_${item.index}_${now}`,
+            role: 'system',
+            content: text,
+            timestamp: now,
+          });
+        }
+      }
+    }
+
+    // 若 char_card 槽位存在但被用户关闭，仍保留 runtime 附加系统说明（如沉浸剧情格式、硬件通知）
+    if (!charCardEmitted && input.markerSlots?.extra_system?.trim()) {
+      orderedMessages.unshift({
+        id: `jb_mk_extra_sys_${now}`,
+        role: 'system',
+        content: input.markerSlots.extra_system.trim(),
+        timestamp: now,
+      });
+    }
+    if (!chatHistoryEmitted && !presentMarkers.has('chat_history')) {
+      emitChatHistory();
+    }
+
+    if (tailReminder) {
+      appendTailReminderToList(orderedMessages, tailReminder, now, preset.postProcessing === 'none');
+    }
+
+    const activePrefillText = prefillMsgs.map((m) => m.content).join('\n\n');
+    if (prefillMsgs.length > 0) {
+      orderedMessages.push(...prefillMsgs);
+    }
+
+    let initialSystem = '';
+    const workingMessages = [...orderedMessages];
+    if (preset.postProcessing === 'none' && workingMessages.length > 0 && workingMessages[0].role === 'system') {
+      initialSystem = workingMessages.shift()!.content;
+    }
+
+    const processed = applyPromptPostProcessing(
+      initialSystem,
+      workingMessages,
+      preset.postProcessing,
+      prefillMsgs.length,
+    );
+
+    return {
+      systemPrompt: processed.systemPrompt,
+      messages: processed.messages,
+      appliedEntryCount,
+      activePresetName: preset.name,
+      matchedByModel,
+      activePrefillText,
+      prependPrefillToReply: preset.prependPrefillToReply,
+      stripTags: preset.stripTags,
+      stopStrings: expandStopStrings(preset.stopStrings, macroContext, vars),
+      postProcessing: preset.postProcessing,
+      interleavedMode: true,
+    };
+  }
+
+  // 标准四区模式（向后兼容不含 Marker 的预设）
+  const beforeSystemSys: string[] = [];
+  const beforeSystemMsgs: Array<TavernJailbreakMessage & { id: string; timestamp: number }> = [];
+  const afterSystemSys: string[] = [];
+  const afterSystemMsgs: Array<TavernJailbreakMessage & { id: string; timestamp: number }> = [];
+  const inChatBuckets = new Map<number, Array<{ order: number; seq: number; msg: TavernJailbreakMessage & { id: string; timestamp: number } }>>();
+  const prefillMsgs: Array<TavernJailbreakMessage & { id: string; timestamp: number }> = [];
+
+  let appliedEntryCount = 0;
+
+  preset.entries.forEach((entry, index) => {
+    if (!entry.enabled || entry.marker || !matchesTrigger(entry) || !entry.content.trim()) return;
+    const expanded = expandEntryWithCardOverride(entry);
+    if (!expanded) return;
+    appliedEntryCount += 1;
+
+    if (entry.position === 'before_system') {
+      if (entry.role === 'system') {
+        beforeSystemSys.push(expanded);
+      } else {
+        beforeSystemMsgs.push({ id: `jb_bs_${index}_${now}`, role: entry.role, content: expanded, timestamp: now });
+      }
+    } else if (entry.position === 'after_system') {
+      if (entry.role === 'system' && preset.postProcessing !== 'none') {
+        afterSystemSys.push(expanded);
+      } else {
+        afterSystemMsgs.push({ id: `jb_as_${index}_${now}`, role: entry.role, content: expanded, timestamp: now });
+      }
+    } else if (entry.position === 'in_chat') {
+      const targetIndex = Math.max(0, baseMessages.length - boundedDepth(entry.depth, 0));
+      const bucket = inChatBuckets.get(targetIndex) ?? [];
+      bucket.push({
+        order: boundedOrder(entry.order, 100),
+        seq: index,
+        msg: { id: `jb_ic_${index}_${now}`, role: entry.role, content: expanded, timestamp: now },
+      });
+      inChatBuckets.set(targetIndex, bucket);
+    } else if (entry.position === 'prefill') {
+      prefillMsgs.push({ id: `jb_pf_${index}_${now}`, role: 'assistant', content: expanded, timestamp: now + index + 1 });
+    }
+  });
+
+  const combinedSystem = [
+    ...beforeSystemSys,
+    baseSystem,
+    ...afterSystemSys,
+  ].filter(Boolean).join('\n\n');
+
+  const assembled: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })> = [
+    ...beforeSystemMsgs,
+    ...afterSystemMsgs,
+  ];
+
+  for (let i = 0; i <= baseMessages.length; i += 1) {
+    const bucket = inChatBuckets.get(i);
+    if (bucket) {
+      bucket
+        .slice()
+        .sort((a, b) => (a.order !== b.order ? a.order - b.order : a.seq - b.seq))
+        .forEach((item) => assembled.push(item.msg));
+    }
+    if (i < baseMessages.length) assembled.push(baseMessages[i]);
+  }
+
+  if (tailReminder) {
+    appendTailReminderToList(assembled, tailReminder, now, preset.postProcessing === 'none');
+  }
+
+  const activePrefillText = prefillMsgs.map((m) => m.content).join('\n\n');
+  if (prefillMsgs.length > 0) {
+    assembled.push(...prefillMsgs);
+  }
+
+  const processed = applyPromptPostProcessing(
+    combinedSystem,
+    assembled,
+    preset.postProcessing,
+    prefillMsgs.length,
+  );
+
+  return {
+    systemPrompt: processed.systemPrompt,
+    messages: processed.messages,
+    appliedEntryCount,
+    activePresetName: preset.name,
+    matchedByModel,
+    activePrefillText,
+    prependPrefillToReply: preset.prependPrefillToReply,
+    stripTags: preset.stripTags,
+    stopStrings: expandStopStrings(preset.stopStrings, macroContext, vars),
+    postProcessing: preset.postProcessing,
+    interleavedMode: false,
+  };
+};
+
+/**
+ * 若用户开启了「将预填文本拼回回复开头」，在模型未重复输出该前缀且预填不是未闭合思考标签时自动拼接。
+ */
+export const stitchTavernJailbreakPrefill = (
+  reply: string,
+  prefillText: string,
+  shouldPrepend: boolean,
+  stripTags: string[] = [],
+): string => {
+  const cleanReply = String(reply || '');
+  const cleanPrefill = String(prefillText || '').trim();
+  // 若正文尚为空（例如仍在流式输出被隐藏的思考段，或清洗后无可见正文），绝不提前拼出孤立前缀
+  if (!shouldPrepend || !cleanPrefill || !cleanReply.trim()) return cleanReply;
+  // 若预填打开了思考/隐藏 XML 标签（如 `<thinking>`），绝不把标签原样拼回正文
+  if (findUnclosedPrefillTag(cleanPrefill, stripTags)) return cleanReply;
+  // 若预填内包含已闭合的思考/自定义隐藏标签（如 `<thinking>...</thinking>\n「`），剥离隐藏段后只拼回可见前缀
+  const visiblePrefill = stripCustomHiddenTags(cleanPrefill, stripTags, false).trim();
+  if (!visiblePrefill) return cleanReply;
+  if (cleanReply.trimStart().startsWith(visiblePrefill)) return cleanReply;
+  return `${visiblePrefill}${cleanReply}`;
+};
+
+/**
+ * 统一处理模型返回文本（流式或最终成文）：
+ * 1. 自动清理预设指定的隐藏标签与由 Prefill 打开的思考块
+ * 2. 若启用了预填回拼且非隐藏标签，自动衔接预填文本
+ */
+export const processReplyWithJailbreakPreset = (
+  rawReply: string,
+  compiled: Pick<CompiledTavernJailbreakPayload, 'activePrefillText' | 'prependPrefillToReply' | 'stripTags'>,
+  isStreaming = false,
+): string => {
+  const cleaned = stripCustomHiddenTags(
+    rawReply,
+    compiled.stripTags,
+    isStreaming,
+    compiled.activePrefillText,
+  );
+  return stitchTavernJailbreakPrefill(
+    cleaned,
+    compiled.activePrefillText,
+    compiled.prependPrefillToReply,
+    compiled.stripTags,
+  );
+};
+
+/**
+ * 构建可视化「最终请求消息结构预览」，方便用户核对给不同模型发送的精确角色序列与位置。
+ */
+export const buildTavernJailbreakPreview = (
+  config: unknown,
+  macroContext: TavernMacroContext = { char: 'Ren', user: '旅人' },
+  currentModelId?: string,
+  trigger: TavernJailbreakTrigger = 'normal',
+): TavernJailbreakPreviewItem[] => {
+  const sampleHistory: TavernJailbreakMessage[] = [
+    { id: 'preview_a1', role: 'assistant', content: '（示例：角色开场白 / 历史回复）' },
+    { id: 'preview_u1', role: 'user', content: '（示例：你的最新一条发言）' },
+  ];
+  const compiled = compileTavernJailbreakPayload({
+    systemPrompt: '（角色卡设定、记忆、世界书等系统提示词）',
+    messages: sampleHistory,
+    config,
+    macroContext,
+    currentModelId,
+    trigger,
+    markerSlots: {
+      worldbook: '（示例：已触发的角色卡 / 共享世界书条目）',
+      char_card: '（示例：角色卡人设、性格与场景设定）',
+      player_profile: '（示例：玩家身份与称呼设定）',
+      memory: '（示例：长期记忆摘要与日记片段）',
+    },
+  });
+  const items: TavernJailbreakPreviewItem[] = [];
+  if (compiled.systemPrompt.trim()) {
+    items.push({
+      role: 'system',
+      source: '顶部 System Prompt',
+      content: compiled.systemPrompt,
+      chars: compiled.systemPrompt.length,
+    });
+  }
+  compiled.messages.forEach((msg, index) => {
+    const id = msg.id || '';
+    const source = id.startsWith('jb_pf_')
+      ? '末尾预填 (Prefill)'
+      : id.startsWith('jb_ic_')
+        ? '聊天内深度注入'
+        : id.startsWith('jb_mk_worldbook_')
+          ? '📌 世界书槽位'
+          : id.startsWith('jb_mk_char_card_')
+            ? '📌 角色卡槽位'
+            : id.startsWith('jb_mk_player_profile_')
+              ? '📌 玩家身份槽位'
+              : id.startsWith('jb_mk_memory_')
+                ? '📌 长期记忆槽位'
+                : id.startsWith('jb_il_')
+                  ? '混排自定义条目'
+                  : id.startsWith('jb_bs_') || id.startsWith('jb_as_')
+                    ? '系统区条目'
+                    : id.startsWith('jb_strict_')
+                      ? '严格模式起始占位'
+                      : id.startsWith('jb_single_user_')
+                        ? '单 User 压扁体'
+                        : `示例消息 #${index + 1}`;
+    items.push({
+      role: msg.role,
+      source,
+      content: msg.content,
+      chars: msg.content.length,
+    });
+  });
+  return items;
+};
+
+// ─── 兼容旧版辅助函数 ──────────────────────────────────────────────────────────
+
+export const applyTavernJailbreakToSystemPrompt = (
+  systemPrompt: string,
+  value: unknown,
+  macroContext: TavernMacroContext = {},
+): string => compileTavernJailbreakPayload({
+  systemPrompt,
+  messages: [],
+  config: value,
+  macroContext,
+}).systemPrompt;
+
+export const applyTavernJailbreakToMessages = <T extends TavernJailbreakMessage>(
+  messages: T[],
+  value: unknown,
+  macroContext: TavernMacroContext = {},
+): Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })> => compileTavernJailbreakPayload({
+  systemPrompt: '',
+  messages,
+  config: value,
+  macroContext,
+}).messages;
+
+// ─── SillyTavern / RisuAI / 原生 JSON 导入导出 ─────────────────────────────────
+
+const SILLYTAVERN_MARKER_MAP: Record<string, TavernJailbreakMarkerId> = {
+  worldInfoBefore: 'worldbook',
+  worldInfoAfter: 'worldbook',
+  personaDescription: 'player_profile',
+  charDescription: 'char_card',
+  charPersonality: 'char_card',
+  scenario: 'char_card',
+  dialogueExamples: 'char_card',
+  memory: 'memory',
+  chatHistory: 'chat_history',
+};
+
+const parseSillyTavernPreset = (
+  obj: Record<string, unknown>,
+  fallbackName: string,
+): { preset: TavernJailbreakPreset; skippedMarkers: number } => {
+  const rawPrompts = Array.isArray(obj.prompts) ? obj.prompts : [];
+  const promptMap = new Map<string, Record<string, unknown>>();
+  for (const item of rawPrompts) {
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const rec = item as Record<string, unknown>;
+      const id = typeof rec.identifier === 'string' ? rec.identifier : '';
+      if (id) promptMap.set(id, rec);
+    }
+  }
+
+  let orderedRefs: Array<{ identifier: string; enabled: boolean }> = [];
+  if (Array.isArray(obj.prompt_order) && obj.prompt_order.length > 0) {
+    const groups = obj.prompt_order.filter(
+      (g): g is Record<string, unknown> => Boolean(
+        g && typeof g === 'object' && Array.isArray((g as any).order) && (g as any).order.length > 0,
+      ),
+    );
+    // 对齐 SillyTavern PromptManager 规范：100001 是当前预设主顺序，100000 仅作旧版回退，最后回退最长分组
+    const chosen = groups.find((g) => Number(g.character_id) === 100001)
+      ?? groups.find((g) => Number(g.character_id) === 100000)
+      ?? groups.reduce<Record<string, unknown> | undefined>((best, cur) => {
+        const bestLen = Array.isArray(best?.order) ? (best.order as unknown[]).length : -1;
+        const curLen = Array.isArray(cur.order) ? (cur.order as unknown[]).length : 0;
+        return curLen >= bestLen ? cur : best;
+      }, undefined);
+    if (chosen && Array.isArray(chosen.order)) {
+      orderedRefs = chosen.order
+        .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object' && typeof (o as any).identifier === 'string'))
+        .map((o) => ({ identifier: String(o.identifier), enabled: o.enabled !== false }));
+    }
+  }
+  if (orderedRefs.length === 0) {
+    const ST_UTILITY_ONLY_IDS = new Set(['impersonation', 'quietPrompt', 'groupNudge', 'continueNudge']);
+    orderedRefs = rawPrompts
+      .filter((p): p is Record<string, unknown> => Boolean(
+        p && typeof p === 'object' && typeof (p as any).identifier === 'string' && !ST_UTILITY_ONLY_IDS.has(String((p as any).identifier)),
+      ))
+      .map((p) => ({ identifier: String(p.identifier), enabled: p.enabled !== false }));
+  }
+
+  let phase: 'before_char' | 'after_char' | 'after_history' = 'before_char';
+  let skippedMarkers = 0;
+  const insertedMarkers = new Map<TavernJailbreakMarkerId, number>();
+  const entries: TavernJailbreakEntry[] = [];
+
+  for (const ref of orderedRefs) {
+    const raw = promptMap.get(ref.identifier);
+    if (!raw) continue;
+
+    const mappedMarker = SILLYTAVERN_MARKER_MAP[ref.identifier];
+    if (mappedMarker) {
+      if (mappedMarker === 'chat_history') {
+        phase = 'after_history';
+      } else if (phase === 'before_char') {
+        phase = 'after_char';
+      }
+      const existingIdx = insertedMarkers.get(mappedMarker);
+      if (existingIdx === undefined) {
+        if (entries.length < TAVERN_JAILBREAK_MAX_ENTRIES) {
+          insertedMarkers.set(mappedMarker, entries.length);
+          entries.push(createMarkerTavernJailbreakEntry(mappedMarker, ref.enabled));
+        }
+      } else if (!entries[existingIdx].enabled && ref.enabled) {
+        // 原槽位处于禁用状态（如 worldInfoBefore 禁用而 worldInfoAfter 启用），将槽位移动到实际启用的位置
+        entries.splice(existingIdx, 1);
+        for (const [k, v] of insertedMarkers.entries()) {
+          if (v > existingIdx) insertedMarkers.set(k, v - 1);
+        }
+        insertedMarkers.set(mappedMarker, entries.length);
+        entries.push(createMarkerTavernJailbreakEntry(mappedMarker, true));
+        skippedMarkers += 1;
+      } else {
+        skippedMarkers += 1;
+      }
+      continue;
+    }
+
+    if (raw.marker === true) {
+      skippedMarkers += 1;
+      continue;
+    }
+
+    const content = typeof raw.content === 'string' ? raw.content : '';
+    if (!content.trim()) continue;
+    if (entries.length >= TAVERN_JAILBREAK_MAX_ENTRIES) break;
+
+    const role = sanitizeRole(raw.role, 'system');
+    const isInChat = Number(raw.injection_position) === 1;
+    let position: TavernJailbreakPosition;
+    let depth = 0;
+    if (isInChat) {
+      position = 'in_chat';
+      depth = boundedDepth(raw.injection_depth, 0);
+    } else if (phase === 'before_char') {
+      position = 'before_system';
+    } else if (phase === 'after_char') {
+      position = 'after_system';
+    } else {
+      position = 'in_chat';
+      depth = 0;
+    }
+
+    const hasRawTriggerFilter = Array.isArray(raw.injection_trigger) && raw.injection_trigger.length > 0;
+    const mappedTriggers = sanitizeTriggers(raw.injection_trigger);
+    // 若原条目仅面向 impersonate / quiet 等特殊动作（无匹配触发器），默认停用防止污染常规对话
+    const effectiveEnabled = hasRawTriggerFilter && !mappedTriggers ? false : ref.enabled;
+
+    entries.push(createEmptyTavernJailbreakEntry({
+      id: `st_${sanitizeId(ref.identifier, String(entries.length + 1))}`,
+      name: sanitizeName(raw.name, ref.identifier || `条目 ${entries.length + 1}`),
+      enabled: effectiveEnabled,
+      role,
+      position,
+      depth,
+      order: boundedOrder(raw.injection_order, 100),
+      triggers: mappedTriggers,
+      forbidOverrides: raw.forbid_overrides === true,
+      content,
+    }));
+  }
+
+  // 若最后一个位于末尾（跳过 @D>0 历史内插条目）且角色为 assistant 的非槽位条目是预填，提升为 prefill 位置方便识别
+  const lastTailIdx = [...entries].reverse().findIndex(
+    (e) => !e.marker && e.enabled && !(e.position === 'in_chat' && e.depth > 0),
+  );
+  if (lastTailIdx >= 0) {
+    const actualIdx = entries.length - 1 - lastTailIdx;
+    const candidate = entries[actualIdx];
+    if (candidate.position === 'in_chat' && candidate.depth === 0 && candidate.role === 'assistant') {
+      entries[actualIdx] = { ...candidate, position: 'prefill', depth: 0 };
+    }
+  }
+
+  let postProcessing: TavernJailbreakPostProcessing = 'merge';
+  const rawPostProc = typeof obj.prompt_post_processing === 'string' ? obj.prompt_post_processing.toLowerCase() : '';
+  if (rawPostProc === 'none') postProcessing = 'none';
+  else if (rawPostProc === 'merge' || obj.squash_system_messages === true) postProcessing = 'merge';
+  else if (rawPostProc === 'semi' || rawPostProc === 'semi_strict') postProcessing = 'semi_strict';
+  else if (rawPostProc === 'strict') postProcessing = 'strict';
+  else if (rawPostProc === 'single' || rawPostProc === 'single_user') postProcessing = 'single_user';
+
+  if (
+    typeof obj.post_history_instructions === 'string'
+    && obj.post_history_instructions.trim()
+    && entries.length < TAVERN_JAILBREAK_MAX_ENTRIES
+    && !entries.some((e) => e.content.trim() === String(obj.post_history_instructions).trim())
+  ) {
+    entries.push(createEmptyTavernJailbreakEntry({
+      id: `st_post_history_${entries.length + 1}`,
+      name: '后置指令 (Post-History)',
+      enabled: true,
+      role: 'system',
+      position: 'in_chat',
+      depth: 0,
+      order: 100,
+      content: obj.post_history_instructions.trim(),
+    }));
+  }
+
+  const importedSamplers = sanitizeImportedSamplers(obj);
+  const stopStrings = sanitizeStopStrings(obj.custom_stopping_strings ?? obj.stopping_strings);
+  const meta = (obj.phantouch_meta && typeof obj.phantouch_meta === 'object' && !Array.isArray(obj.phantouch_meta))
+    ? (obj.phantouch_meta as Record<string, unknown>)
+    : null;
+  const fallbackModelHint = typeof obj.model === 'string' && obj.model.trim()
+    ? obj.model.trim().slice(0, 64)
+    : 'SillyTavern 导入';
+
+  const presetRegexScripts = importStRegexScripts(
+    (obj.extensions && typeof obj.extensions === 'object' ? (obj.extensions as Record<string, unknown>).regex_scripts : undefined)
+    ?? obj.regex_scripts,
+  );
+  const optStr = (v: unknown, maxLen: number): string | undefined => (
+    typeof v === 'string' && v.trim() ? v.slice(0, maxLen) : undefined
+  );
+  const wiFormat = optStr(obj.wi_format, 500);
+  const scenarioFormat = optStr(obj.scenario_format, 500);
+  const personalityFormat = optStr(obj.personality_format, 500);
+  const rawNamesBehavior = Number(obj.names_behavior);
+  const namesBehavior: TavernJailbreakPreset['namesBehavior'] = (
+    rawNamesBehavior === -1 || rawNamesBehavior === 0 || rawNamesBehavior === 1 || rawNamesBehavior === 2
+      ? rawNamesBehavior
+      : undefined
+  );
+  const continueNudgePrompt = optStr(obj.continue_nudge_prompt, 4_000);
+  const impersonationPrompt = optStr(obj.impersonation_prompt, 4_000);
+  const newChatPrompt = optStr(obj.new_chat_prompt, 2_000);
+  const newGroupChatPrompt = optStr(obj.new_group_chat_prompt, 2_000);
+  const groupNudgePrompt = optStr(obj.group_nudge_prompt, 2_000);
+
+  const preset: TavernJailbreakPreset = {
+    id: `jb_st_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    name: sanitizeName(obj.name, fallbackName || 'SillyTavern 预设'),
+    modelHint: typeof meta?.modelHint === 'string' && meta.modelHint.trim()
+      ? meta.modelHint.trim().slice(0, 64)
+      : fallbackModelHint,
+    modelMatch: typeof meta?.modelMatch === 'string' ? meta.modelMatch.trim().slice(0, 200) : '',
+    postProcessing,
+    prependPrefillToReply: meta?.prependPrefillToReply === true,
+    stripTags: sanitizeStripTags(meta?.stripTags),
+    stopStrings,
+    ...(importedSamplers ? { importedSamplers } : {}),
+    ...(presetRegexScripts.length > 0 ? { regexScripts: presetRegexScripts } : {}),
+    ...(wiFormat ? { wiFormat } : {}),
+    ...(scenarioFormat ? { scenarioFormat } : {}),
+    ...(personalityFormat ? { personalityFormat } : {}),
+    ...(namesBehavior !== undefined ? { namesBehavior } : {}),
+    ...(continueNudgePrompt ? { continueNudgePrompt } : {}),
+    ...(impersonationPrompt ? { impersonationPrompt } : {}),
+    ...(newChatPrompt ? { newChatPrompt } : {}),
+    ...(newGroupChatPrompt ? { newGroupChatPrompt } : {}),
+    ...(groupNudgePrompt ? { groupNudgePrompt } : {}),
+    entries: entries.length > 0 ? entries : createStarterEntries(),
+    updatedAt: Date.now(),
+  };
+  return { preset, skippedMarkers };
+};
+
+const RISU_MARKER_MAP: Record<string, TavernJailbreakMarkerId> = {
+  lorebook: 'worldbook',
+  description: 'char_card',
+  persona: 'player_profile',
+  memory: 'memory',
+  chat: 'chat_history',
+};
+
+const parseRisuPreset = (
+  obj: Record<string, unknown>,
+  fallbackName: string,
+): TavernJailbreakPreset => {
+  const rawList = Array.isArray(obj.promptTemplate) ? obj.promptTemplate : [];
+  let seenChat = false;
+  const seenMarkers = new Set<TavernJailbreakMarkerId>();
+  const entries: TavernJailbreakEntry[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const type = String(rec.type || '');
+    const mappedMarker = RISU_MARKER_MAP[type];
+    if (mappedMarker) {
+      if (mappedMarker === 'chat_history') seenChat = true;
+      if (!seenMarkers.has(mappedMarker) && entries.length < TAVERN_JAILBREAK_MAX_ENTRIES) {
+        seenMarkers.add(mappedMarker);
+        entries.push(createMarkerTavernJailbreakEntry(mappedMarker, true));
+      }
+      continue;
+    }
+    const text = typeof rec.text === 'string' ? rec.text : '';
+    if (!text.trim() || entries.length >= TAVERN_JAILBREAK_MAX_ENTRIES) continue;
+    const role = sanitizeRole(rec.role === 'bot' ? 'assistant' : rec.role, 'system');
+    const isJailbreak = type === 'jailbreak';
+    entries.push(createEmptyTavernJailbreakEntry({
+      id: `risu_${entries.length + 1}`,
+      name: sanitizeName(rec.name, isJailbreak ? '后置指令' : `Risu 条目 ${entries.length + 1}`),
+      enabled: true,
+      role,
+      position: isJailbreak || seenChat ? 'in_chat' : 'before_system',
+      depth: 0,
+      content: text,
+    }));
+  }
+  const lastTailIdx = [...entries].reverse().findIndex(
+    (e) => !e.marker && e.enabled && !(e.position === 'in_chat' && e.depth > 0),
+  );
+  if (lastTailIdx >= 0) {
+    const actualIdx = entries.length - 1 - lastTailIdx;
+    const candidate = entries[actualIdx];
+    if (candidate.position === 'in_chat' && candidate.depth === 0 && candidate.role === 'assistant') {
+      entries[actualIdx] = { ...candidate, position: 'prefill', depth: 0 };
+    }
+  }
+  return {
+    id: `jb_risu_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    name: sanitizeName(obj.name, fallbackName || 'RisuAI 预设'),
+    modelHint: 'RisuAI 导入',
+    modelMatch: '',
+    postProcessing: 'merge',
+    prependPrefillToReply: false,
+    stripTags: [],
+    stopStrings: sanitizeStopStrings(obj.custom_stopping_strings ?? obj.stopping_strings ?? obj.stopStrings),
+    entries: entries.length > 0 ? entries : createStarterEntries(),
+    updatedAt: Date.now(),
+  };
+};
+
+export interface TavernJailbreakImportResult {
+  config: TavernJailbreakConfig;
+  importedCount: number;
+  detectedFormat?: 'sillytavern' | 'risuai' | 'phantouch';
+  importedEntryCount?: number;
+  skippedMarkers?: number;
+  error?: string;
+}
+
+const parseRelaxedPresetJson = (rawText: string): unknown => {
+  const cleaned = String(rawText || '').replace(/^\uFEFF/, '').trim();
+  if (!cleaned) throw new Error('empty');
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    // 兼容从 ChatGPT / 论坛直接复制的 ```json ... ``` Markdown 代码块或附带前后说明文字的 JSON
+    const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenceMatch?.[1]) {
+      try {
+        return JSON.parse(fenceMatch[1].trim());
+      } catch {
+        // continue to brace extraction
+      }
+    }
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+    }
+    throw new Error('invalid');
+  }
+};
+
+/**
+ * 统一导入 JSON：原生兼容 SillyTavern Chat Completion 预设、RisuAI 预设、以及幻触自身方案格式。
+ */
+export const importTavernJailbreakJson = (
+  currentConfig: TavernJailbreakConfig,
+  jsonText: string,
+  fallbackName = '导入方案',
+): TavernJailbreakImportResult => {
+  let parsed: unknown;
+  try {
+    parsed = parseRelaxedPresetJson(jsonText);
+  } catch {
+    return { config: currentConfig, importedCount: 0, error: 'JSON 格式无效，请检查文件内容。' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { config: currentConfig, importedCount: 0, error: '导入内容必须是 JSON 对象。' };
+  }
+  const obj = parsed as Record<string, unknown>;
+  const base = normalizeTavernJailbreakConfig(currentConfig);
+  const availableSlots = Math.max(0, TAVERN_JAILBREAK_MAX_PRESETS - base.presets.length);
+  if (availableSlots === 0) {
+    return { config: base, importedCount: 0, error: `最多只能保存 ${TAVERN_JAILBREAK_MAX_PRESETS} 套方案，请先删除旧方案。` };
+  }
+
+  const cleanFallbackName = fallbackName.replace(/\.json$/i, '').trim() || '导入方案';
+
+  // 1. SillyTavern Chat Completion Preset JSON
+  if (Array.isArray(obj.prompts)) {
+    const { preset, skippedMarkers } = parseSillyTavernPreset(obj, cleanFallbackName);
+    const merged = normalizeTavernJailbreakConfig({
+      ...base,
+      activePresetId: preset.id,
+      presets: [...base.presets, preset],
+    });
+    return {
+      config: merged,
+      importedCount: 1,
+      detectedFormat: 'sillytavern',
+      importedEntryCount: preset.entries.filter((e) => !e.marker && e.content.trim()).length,
+      skippedMarkers,
+    };
+  }
+
+  // 2. RisuAI Prompt Template JSON
+  if (Array.isArray(obj.promptTemplate)) {
+    const preset = parseRisuPreset(obj, cleanFallbackName);
+    const merged = normalizeTavernJailbreakConfig({
+      ...base,
+      activePresetId: preset.id,
+      presets: [...base.presets, preset],
+    });
+    return {
+      config: merged,
+      importedCount: 1,
+      detectedFormat: 'risuai',
+      importedEntryCount: preset.entries.filter((e) => !e.marker && e.content.trim()).length,
+    };
+  }
+
+  // 3. 幻触原生配置 / 单方案 JSON（兼容 v1 三字段与 v2/v3 entries[]）
+  const incomingRaw: unknown[] = Array.isArray(obj.presets)
+    ? obj.presets
+    : (Array.isArray(obj.entries)
+      || typeof obj.systemPrefix === 'string'
+      || typeof obj.postHistoryPrompt === 'string'
+      || typeof obj.assistantPrefill === 'string'
+      || typeof obj.name === 'string')
+      ? [obj]
+      : [];
+
+  if (incomingRaw.length === 0) {
+    return { config: currentConfig, importedCount: 0, error: '未识别到有效预设（支持 SillyTavern / RisuAI / 幻触预设 JSON）。' };
+  }
+
+  const added: TavernJailbreakPreset[] = [];
+  for (let i = 0; i < Math.min(incomingRaw.length, availableSlots); i += 1) {
+    const rawItem = incomingRaw[i] as Record<string, unknown>;
+    const normalized = normalizeTavernJailbreakPreset(
+      { ...rawItem, name: typeof rawItem?.name === 'string' && rawItem.name.trim() ? rawItem.name : cleanFallbackName },
+      base.presets.length + i,
+    );
+    added.push({
+      ...normalized,
+      id: `jb_imp_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+      updatedAt: Date.now(),
+    });
+  }
+
+  const merged = normalizeTavernJailbreakConfig({
+    ...base,
+    activePresetId: added[0]?.id ?? base.activePresetId,
+    presets: [...base.presets, ...added],
+  });
+  return {
+    config: merged,
+    importedCount: added.length,
+    detectedFormat: 'phantouch',
+    importedEntryCount: added.reduce((sum, p) => sum + p.entries.filter((e) => !e.marker && e.content.trim()).length, 0),
+  };
+};
+
+const EXPORT_MARKER_IDENTIFIER: Record<TavernJailbreakMarkerId, { identifier: string; name: string }> = {
+  worldbook: { identifier: 'worldInfoBefore', name: 'World Info' },
+  char_card: { identifier: 'charDescription', name: 'Char Description' },
+  player_profile: { identifier: 'personaDescription', name: 'Persona Description' },
+  memory: { identifier: 'memory', name: 'Memory' },
+  chat_history: { identifier: 'chatHistory', name: 'Chat History' },
+};
+
+/**
+ * 导出当前方案为 SillyTavern 兼容 Chat Completion Preset JSON，方便与酒馆社区互通。
+ */
+export const exportPresetAsSillyTavernJson = (preset: TavernJailbreakPreset): string => {
+  const prompts: Array<Record<string, unknown>> = [];
+  const order: Array<{ identifier: string; enabled: boolean }> = [];
+
+  const pushEntry = (entry: TavernJailbreakEntry, injectionPosition: 0 | 1) => {
+    prompts.push({
+      identifier: entry.id,
+      name: entry.name,
+      role: entry.role,
+      content: entry.content,
+      system_prompt: false,
+      marker: false,
+      injection_position: injectionPosition,
+      injection_depth: entry.position === 'in_chat' ? entry.depth : 0,
+      injection_order: boundedOrder(entry.order, 100),
+      ...(entry.forbidOverrides === true ? { forbid_overrides: true } : {}),
+      ...(entry.triggers && entry.triggers.length > 0 ? { injection_trigger: entry.triggers } : {}),
+    });
+    order.push({ identifier: entry.id, enabled: entry.enabled });
+  };
+
+  if (hasInterleavedMarkers(preset)) {
+    const chatHistIdx = preset.entries.findIndex((e) => e.marker === 'chat_history');
+    preset.entries.forEach((entry, idx) => {
+      if (entry.marker) {
+        const meta = EXPORT_MARKER_IDENTIFIER[entry.marker];
+        prompts.push({ identifier: meta.identifier, name: meta.name, system_prompt: true, marker: true });
+        order.push({ identifier: meta.identifier, enabled: entry.enabled });
+      } else {
+        const forceInChat = entry.position === 'in_chat' && (entry.depth > 0 || chatHistIdx < 0 || idx < chatHistIdx);
+        pushEntry(entry, forceInChat ? 1 : 0);
+      }
+    });
+  } else {
+    const beforeSys = preset.entries.filter((e) => e.position === 'before_system');
+    const afterSys = preset.entries.filter((e) => e.position === 'after_system');
+    const inChat = preset.entries.filter((e) => e.position === 'in_chat');
+    const prefills = preset.entries.filter((e) => e.position === 'prefill');
+
+    beforeSys.forEach((e) => pushEntry(e, 0));
+    for (const marker of ['worldInfoBefore', 'charDescription', 'charPersonality', 'scenario']) {
+      prompts.push({ identifier: marker, name: marker, system_prompt: true, marker: true });
+      order.push({ identifier: marker, enabled: true });
+    }
+    afterSys.forEach((e) => pushEntry(e, 0));
+    prompts.push({ identifier: 'chatHistory', name: 'Chat History', system_prompt: true, marker: true });
+    order.push({ identifier: 'chatHistory', enabled: true });
+    inChat.forEach((e) => pushEntry(e, e.depth > 0 ? 1 : 0));
+    prefills.forEach((e) => pushEntry(e, 0));
+  }
+
+  const phantouchMeta: Record<string, unknown> = {};
+  if (preset.stripTags.length > 0) phantouchMeta.stripTags = preset.stripTags;
+  if (preset.prependPrefillToReply) phantouchMeta.prependPrefillToReply = true;
+  if (preset.modelMatch.trim()) phantouchMeta.modelMatch = preset.modelMatch.trim();
+  if (preset.modelHint.trim()) phantouchMeta.modelHint = preset.modelHint.trim();
+
+  return JSON.stringify({
+    name: preset.name,
+    prompt_post_processing: preset.postProcessing,
+    squash_system_messages: preset.postProcessing !== 'none',
+    ...(preset.stopStrings.length > 0 ? { custom_stopping_strings: JSON.stringify(preset.stopStrings) } : {}),
+    ...(preset.importedSamplers?.temperature !== undefined ? { temperature: preset.importedSamplers.temperature } : {}),
+    ...(preset.importedSamplers?.topP !== undefined ? { top_p: preset.importedSamplers.topP } : {}),
+    ...(preset.importedSamplers?.maxTokens !== undefined ? { openai_max_tokens: preset.importedSamplers.maxTokens } : {}),
+    ...(preset.importedSamplers?.frequencyPenalty !== undefined ? { frequency_penalty: preset.importedSamplers.frequencyPenalty } : {}),
+    ...(preset.importedSamplers?.presencePenalty !== undefined ? { presence_penalty: preset.importedSamplers.presencePenalty } : {}),
+    ...(preset.importedSamplers?.topK !== undefined ? { top_k: preset.importedSamplers.topK } : {}),
+    ...(preset.importedSamplers?.minP !== undefined ? { min_p: preset.importedSamplers.minP } : {}),
+    ...(preset.importedSamplers?.repetitionPenalty !== undefined ? { repetition_penalty: preset.importedSamplers.repetitionPenalty } : {}),
+    ...(preset.importedSamplers?.seed !== undefined ? { seed: preset.importedSamplers.seed } : {}),
+    ...(Object.keys(phantouchMeta).length > 0 ? { phantouch_meta: phantouchMeta } : {}),
+    ...(preset.regexScripts?.length ? { extensions: { regex_scripts: preset.regexScripts } } : {}),
+    ...(preset.wiFormat ? { wi_format: preset.wiFormat } : {}),
+    ...(preset.scenarioFormat ? { scenario_format: preset.scenarioFormat } : {}),
+    ...(preset.personalityFormat ? { personality_format: preset.personalityFormat } : {}),
+    ...(preset.namesBehavior !== undefined ? { names_behavior: preset.namesBehavior } : {}),
+    ...(preset.continueNudgePrompt ? { continue_nudge_prompt: preset.continueNudgePrompt } : {}),
+    ...(preset.impersonationPrompt ? { impersonation_prompt: preset.impersonationPrompt } : {}),
+    ...(preset.newChatPrompt ? { new_chat_prompt: preset.newChatPrompt } : {}),
+    ...(preset.newGroupChatPrompt ? { new_group_chat_prompt: preset.newGroupChatPrompt } : {}),
+    ...(preset.groupNudgePrompt ? { group_nudge_prompt: preset.groupNudgePrompt } : {}),
+    prompts,
+    prompt_order: [{ character_id: 100001, order }],
+  }, null, 2);
+};

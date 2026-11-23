@@ -64,6 +64,7 @@ export async function restoreBackupPackage(bundle: BackupPackage, mode: 'merge' 
   if (mode === 'merge') {
     for (const item of repository.sessions) delete payload.snapshot[`ycy_tavern_chat_${item.cardId}`];
     for (const item of repository.archives) delete payload.snapshot[`ycy_tavern_archives_${item.cardId}`];
+    for (const item of repository.branchLibraries) delete payload.snapshot[`ycy_tavern_branch_library_${item.cardId}`];
   }
   const json = JSON.stringify(payload);
   const previous = new Map<string, string | null>();

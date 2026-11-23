@@ -1,6 +1,9 @@
 export type TavernGenerationPresetId = 'creative' | 'balanced' | 'precise' | 'longform' | 'custom';
 export type TavernPromptSectionId = 'player' | 'memory' | 'style' | 'worldbook' | 'diary';
 
+export type TavernContinuePostfix = 'none' | 'space' | 'newline' | 'double_newline';
+export type TavernSendIfEmptyMode = 'off' | 'nudge' | 'silent';
+
 export interface TavernGenerationConfig {
   presetId: TavernGenerationPresetId;
   temperature: number;
@@ -12,6 +15,38 @@ export interface TavernGenerationConfig {
   presencePenalty?: number;
   promptOrder: TavernPromptSectionId[];
   enabledPromptSections: TavernPromptSectionId[];
+  /** ST 1.19 `trim_sentences`：输出触顶截断半句时自动修剪至上一完整句尾 */
+  trimIncompleteSentences?: boolean;
+  /** ST 1.19 `reasoning.add_to_prompts`：将最近 N 轮助手思维链重新带入上下文以维持推理连贯 */
+  reasoningAddToPrompts?: boolean;
+  /** ST 1.19 `reasoning.max_additions`：最多回传几轮思维链（1..10，默认 1） */
+  reasoningMaxAdditions?: number;
+  /** ST 1.19 自定义思考块起始标签（默认 `<think>`） */
+  reasoningPrefix?: string;
+  /** ST 1.19 自定义思考块结束标签（默认 `</think>`） */
+  reasoningSuffix?: string;
+  /** ST 1.19 `auto_continue`：截断或未达目标字数时自动无缝续写 */
+  autoContinueEnabled?: boolean;
+  /** 自动续写目标最小字数（0 = 仅在半句截断时自动续写；200..4000 = 兼顾目标长度） */
+  autoContinueTargetChars?: number;
+  /** 单回合最多自动续写轮数（1..3，默认 2，防死循环） */
+  autoContinueMaxSteps?: number;
+  /** ST 1.19 `continue_prefill`：续写时直接将末尾未完成回复作为 assistant 预填，不额外追加 user 催促 */
+  continuePrefill?: boolean;
+  /** ST 1.19 `continue_postfix`：续写新段拼接分隔符（默认 none） */
+  continuePostfix?: TavernContinuePostfix;
+  /** ST 1.19 `send_if_empty`：空输入框点击发送时的推进模式（关闭 / 发送自定义推进语 / 静默续演不插用户气泡） */
+  sendIfEmptyMode?: TavernSendIfEmptyMode;
+  /** 空发送自定义推进语（默认 `[Continue]`） */
+  sendIfEmptyText?: string;
+  /** ST 1.19 `smooth_streaming`：流式回复平滑逐字缓冲渲染 */
+  smoothStreaming?: boolean;
+  /** ST 1.19 对话引号高亮与旁白斜体柔化排版开关 */
+  quoteHighlight?: boolean;
+  /** ST 1.19 `extensions/caption`：上传图片自动生成文字描述，便于纯文本模型和长历史记忆图片 */
+  autoCaptionEnabled?: boolean;
+  /** ST 1.19 `wrap_in_quotes`：玩家发送普通纯台词时自动包裹中文双引号“...” */
+  wrapInQuotes?: boolean;
 }
 
 export const TAVERN_PROMPT_SECTION_LABELS: Record<TavernPromptSectionId, string> = {
@@ -85,7 +120,57 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     enabledPromptSections: raw.enabledPromptSections === undefined
       ? [...TAVERN_PROMPT_SECTION_IDS]
       : normalizeSections(raw.enabledPromptSections, false),
+    ...(raw.trimIncompleteSentences === true ? { trimIncompleteSentences: true } : {}),
+    ...(raw.reasoningAddToPrompts === true ? { reasoningAddToPrompts: true } : {}),
+    ...(raw.reasoningMaxAdditions !== undefined
+      ? { reasoningMaxAdditions: finiteNumber(raw.reasoningMaxAdditions, 1, 1, 10, 0) }
+      : {}),
+    ...(typeof raw.reasoningPrefix === 'string' && raw.reasoningPrefix.trim()
+      ? { reasoningPrefix: raw.reasoningPrefix.trim().slice(0, 40) }
+      : {}),
+    ...(typeof raw.reasoningSuffix === 'string' && raw.reasoningSuffix.trim()
+      ? { reasoningSuffix: raw.reasoningSuffix.trim().slice(0, 40) }
+      : {}),
+    ...(raw.autoContinueEnabled === true ? { autoContinueEnabled: true } : {}),
+    ...(raw.autoContinueTargetChars !== undefined
+      ? { autoContinueTargetChars: finiteNumber(raw.autoContinueTargetChars, 0, 0, 4_000, 0) }
+      : {}),
+    ...(raw.autoContinueMaxSteps !== undefined
+      ? { autoContinueMaxSteps: finiteNumber(raw.autoContinueMaxSteps, 2, 1, 3, 0) }
+      : {}),
+    ...(raw.continuePrefill === true ? { continuePrefill: true } : {}),
+    ...(raw.continuePostfix === 'none' || raw.continuePostfix === 'space' || raw.continuePostfix === 'newline' || raw.continuePostfix === 'double_newline'
+      ? { continuePostfix: raw.continuePostfix }
+      : {}),
+    ...(raw.sendIfEmptyMode === 'off' || raw.sendIfEmptyMode === 'nudge' || raw.sendIfEmptyMode === 'silent'
+      ? { sendIfEmptyMode: raw.sendIfEmptyMode }
+      : {}),
+    ...(typeof raw.sendIfEmptyText === 'string' && raw.sendIfEmptyText.trim()
+      ? { sendIfEmptyText: raw.sendIfEmptyText.trim().slice(0, 200) }
+      : {}),
+    ...(raw.smoothStreaming === true ? { smoothStreaming: true } : {}),
+    ...(raw.quoteHighlight === true ? { quoteHighlight: true } : {}),
+    ...(raw.autoCaptionEnabled === true ? { autoCaptionEnabled: true } : {}),
+    ...(raw.wrapInQuotes === true ? { wrapInQuotes: true } : {}),
   };
+};
+
+/**
+ * ST 1.19 `wrap_in_quotes`：自动用中文双引号包裹普通台词；
+ * 若已含引号、动作星号、心理括号、OOC 或斜杠命令则原样保持。
+ */
+export const applyWrapInQuotes = (text: string): string => {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  if (/^[/（(【[*“"「『]/.test(trimmed) || /[”"」』*]$/.test(trimmed)) return trimmed;
+  return `“${trimmed}”`;
+};
+
+export const getContinuePostfixString = (postfix?: TavernContinuePostfix): string => {
+  if (postfix === 'space') return ' ';
+  if (postfix === 'newline') return '\n';
+  if (postfix === 'double_newline') return '\n\n';
+  return '';
 };
 
 export const applyTavernGenerationPreset = (

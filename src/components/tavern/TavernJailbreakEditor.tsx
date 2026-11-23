@@ -1,0 +1,1757 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Capacitor } from '@capacitor/core';
+import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  ClipboardPaste,
+  Copy,
+  Download,
+  Eye,
+  EyeOff,
+  FlaskConical,
+  Layers,
+  Loader2,
+  Pin,
+  Play,
+  Plus,
+  Search,
+  ShieldAlert,
+  ShieldOff,
+  Sliders,
+  Sparkles,
+  Square,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { TavernStore } from '../../core/tavern/tavernData';
+import { LLMClient } from '../../core/ai/llmClient';
+import { DZMMApiClient } from '../../core/tavern/dzmmApiClient';
+import { useAppStore } from '../../store/useAppStore';
+import {
+  TAVERN_JAILBREAK_EVENT,
+  TAVERN_JAILBREAK_MARKER_LABELS,
+  TAVERN_JAILBREAK_MAX_DEPTH,
+  TAVERN_JAILBREAK_MAX_ENTRIES,
+  TAVERN_JAILBREAK_MAX_FIELD_LENGTH,
+  TAVERN_JAILBREAK_MAX_NAME_LENGTH,
+  TAVERN_JAILBREAK_MAX_PREFILL_LENGTH,
+  TAVERN_JAILBREAK_MAX_PRESETS,
+  TAVERN_JAILBREAK_MAX_STOP_STRINGS,
+  TAVERN_JAILBREAK_POSITION_LABELS,
+  TAVERN_JAILBREAK_POST_PROCESSING_META,
+  TAVERN_JAILBREAK_TRIGGER_LABELS,
+  buildTavernJailbreakPreview,
+  compileTavernJailbreakPayload,
+  convertPresetToInterleavedMarkers,
+  countActivePresetEntries,
+  createEmptyTavernJailbreakEntry,
+  createEmptyTavernJailbreakPreset,
+  estimatePresetTokens,
+  exportPresetAsSillyTavernJson,
+  getActiveTavernJailbreakPreset,
+  hasInterleavedMarkers,
+  importTavernJailbreakJson,
+  loadTavernJailbreakConfig,
+  processReplyWithJailbreakPreset,
+  resolveActiveTavernJailbreakPreset,
+  sanitizeStopStrings,
+  sanitizeStripTags,
+  sanitizeTriggers,
+  saveTavernJailbreakConfig,
+  stitchTavernJailbreakPrefill,
+  trySaveTavernJailbreakConfig,
+  type TavernJailbreakConfig,
+  type TavernJailbreakEntry,
+  type TavernJailbreakPosition,
+  type TavernJailbreakPostProcessing,
+  type TavernJailbreakPreset,
+  type TavernJailbreakRole,
+  type TavernJailbreakTrigger,
+} from '../../core/tavern/tavernJailbreak';
+import { useOverlayBack } from './useOverlayBack';
+
+interface TavernJailbreakEditorProps {
+  compact?: boolean;
+  scope?: 'tavern' | 'companion';
+  currentModelId?: string;
+  onSaved?: (config: TavernJailbreakConfig) => void;
+  onSamplersSynced?: () => void;
+}
+
+const ROLE_STYLES: Record<TavernJailbreakRole, string> = {
+  system: 'border-violet-200 bg-violet-50 text-violet-700',
+  user: 'border-sky-200 bg-sky-50 text-sky-700',
+  assistant: 'border-amber-200 bg-amber-50 text-amber-800',
+};
+
+const QUICK_HIDDEN_TAGS = ['cot', 'scratchpad', 'analysis', 'plan', 'disclaimer', 'ooc'];
+const ALL_TRIGGERS: TavernJailbreakTrigger[] = ['normal', 'continue', 'regenerate', 'group'];
+
+const diagnoseSandboxError = (errMsg: string): string => {
+  const lower = errMsg.toLowerCase();
+  if (/prefill|assistant.*last|last message.*user|must end with.*user/i.test(lower)) {
+    return '提示：当前接口可能不支持末尾 Assistant Prefill，建议清空或停用 Prefill 条目后重试。';
+  }
+  if (/system.*first|role.*system|alternat|consecutive|must alternate/i.test(lower)) {
+    return '提示：当前接口要求严格的消息角色交替，建议把「消息后处理」切换为「半严格」或「严格交替」。';
+  }
+  if (/401|403|api key|unauthorized|token/i.test(lower)) {
+    return '提示：请先检查酒馆或系统设置的 API Key 与接口地址是否正确。';
+  }
+  return '';
+};
+
+const shortPositionBadge = (entry: TavernJailbreakEntry): string => {
+  if (entry.marker) return '结构槽位';
+  if (entry.position === 'before_system') return '前置';
+  if (entry.position === 'after_system') return '设定后';
+  if (entry.position === 'prefill') return 'Prefill';
+  const orderVal = Number.isFinite(Number(entry.order)) ? Math.round(Number(entry.order)) : 100;
+  return orderVal !== 100 ? `@D${entry.depth}·#${orderVal}` : `@D${entry.depth}`;
+};
+
+export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
+  compact = false,
+  scope = 'tavern',
+  currentModelId,
+  onSaved,
+  onSamplersSynced,
+}) => {
+  const [config, setConfig] = useState<TavernJailbreakConfig>(() => loadTavernJailbreakConfig());
+  const [savedNotice, setSavedNotice] = useState<string>('');
+  const [errorNotice, setErrorNotice] = useState<string>('');
+  const [dirty, setDirty] = useState(false);
+  const [showPreview, setShowPreview] = useState(false);
+  const [showSandbox, setShowSandbox] = useState(false);
+  const [sandboxTrigger, setSandboxTrigger] = useState<TavernJailbreakTrigger>('normal');
+  const [sandboxInput, setSandboxInput] = useState('请用简短两句话按当前设定回应我。');
+  const [sandboxLoading, setSandboxLoading] = useState(false);
+  const [sandboxResult, setSandboxResult] = useState<{
+    cleaned: string;
+    raw: string;
+    latencyMs: number;
+    channelLabel: string;
+    presetName: string;
+    appliedCount: number;
+  } | null>(null);
+  const [sandboxShowRaw, setSandboxShowRaw] = useState(false);
+  const [sandboxError, setSandboxError] = useState('');
+  const [showPasteImport, setShowPasteImport] = useState(false);
+  const [pasteJsonDraft, setPasteJsonDraft] = useState('');
+  const [pasteNameDraft, setPasteNameDraft] = useState('');
+  const [entrySearch, setEntrySearch] = useState('');
+  const [onlyEnabledEntries, setOnlyEnabledEntries] = useState(false);
+  const [stripTagDraft, setStripTagDraft] = useState<string>(() => (
+    getActiveTavernJailbreakPreset(loadTavernJailbreakConfig())?.stripTags.join(', ') || ''
+  ));
+  const [stopStringsDraft, setStopStringsDraft] = useState<string>(() => (
+    getActiveTavernJailbreakPreset(loadTavernJailbreakConfig())?.stopStrings.join('\n') || ''
+  ));
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>(() => {
+    const initial = getActiveTavernJailbreakPreset(loadTavernJailbreakConfig());
+    if (!initial || initial.entries.length > 4) return {};
+    return Object.fromEntries(initial.entries.filter((e) => !e.marker).map((e) => [e.id, true]));
+  });
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+  const sandboxControllerRef = useRef<AbortController | null>(null);
+  const latestConfigRef = useRef<TavernJailbreakConfig>(config);
+  const dirtyRef = useRef<boolean>(false);
+  latestConfigRef.current = config;
+  dirtyRef.current = dirty;
+
+  useEffect(() => {
+    const sync = (event: Event) => {
+      const detail = (event as CustomEvent<TavernJailbreakConfig>).detail;
+      if (detail) {
+        setConfig(detail);
+        latestConfigRef.current = detail;
+        const nextActive = getActiveTavernJailbreakPreset(detail);
+        setStripTagDraft(nextActive?.stripTags.join(', ') || '');
+        setStopStringsDraft(nextActive?.stopStrings.join('\n') || '');
+        setDirty(false);
+        dirtyRef.current = false;
+      }
+    };
+    window.addEventListener(TAVERN_JAILBREAK_EVENT, sync);
+    return () => {
+      window.removeEventListener(TAVERN_JAILBREAK_EVENT, sync);
+      if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+      sandboxControllerRef.current?.abort();
+      if (dirtyRef.current) {
+        saveTavernJailbreakConfig(latestConfigRef.current);
+      }
+    };
+  }, []);
+
+  const flashNotice = (msg: string) => {
+    setErrorNotice('');
+    setSavedNotice(msg);
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setSavedNotice(''), 3200);
+  };
+
+  const activePreset = getActiveTavernJailbreakPreset(config) ?? config.presets[0];
+  const isInterleaved = hasInterleavedMarkers(activePreset);
+  const presentMarkerCount = useMemo(
+    () => activePreset.entries.filter((e) => Boolean(e.marker)).length,
+    [activePreset.entries],
+  );
+  const resolvedForModel = useMemo(
+    () => resolveActiveTavernJailbreakPreset(config, currentModelId),
+    [config, currentModelId],
+  );
+  const activeEntryCount = countActivePresetEntries(activePreset);
+  const activeTokenEstimate = useMemo(() => estimatePresetTokens(activePreset), [activePreset]);
+
+  const persistNow = (next: TavernJailbreakConfig, toastText?: string) => {
+    const { config: saved, persisted } = trySaveTavernJailbreakConfig(next);
+    setConfig(saved);
+    latestConfigRef.current = saved;
+    if (!persisted) {
+      setErrorNotice('本地存储空间不足，破甲方案未能写入磁盘，请先清理旧方案或旧存档。');
+      return;
+    }
+    setDirty(false);
+    dirtyRef.current = false;
+    onSaved?.(saved);
+    if (toastText) flashNotice(toastText);
+  };
+
+  const updateActivePreset = (updater: (preset: TavernJailbreakPreset) => TavernJailbreakPreset) => {
+    setErrorNotice('');
+    const prev = latestConfigRef.current;
+    const next: TavernJailbreakConfig = {
+      ...prev,
+      presets: prev.presets.map((preset) => (
+        preset.id === activePreset.id
+          ? { ...updater(preset), updatedAt: Date.now() }
+          : preset
+      )),
+    };
+    latestConfigRef.current = next;
+    setConfig(next);
+    // 实时静默写入 localStorage，防止用户在移动端直接点 X / 返回键关闭弹窗时丢失刚输入的提示词
+    const { persisted } = trySaveTavernJailbreakConfig(next, { silent: true });
+    if (!persisted) {
+      setErrorNotice('本地存储空间不足，最新编辑未能写入磁盘，请先清理旧方案或旧存档。');
+    }
+    setDirty(true);
+    dirtyRef.current = true;
+  };
+
+  const updateEntry = (entryId: string, patch: Partial<TavernJailbreakEntry>) => {
+    updateActivePreset((preset) => ({
+      ...preset,
+      entries: preset.entries.map((entry) => {
+        if (entry.id !== entryId) return entry;
+        if (entry.marker) {
+          return {
+            ...entry,
+            enabled: patch.enabled ?? entry.enabled,
+          };
+        }
+        const nextPosition = patch.position ?? entry.position;
+        const nextRole = nextPosition === 'prefill'
+          ? 'assistant'
+          : (patch.role ?? entry.role);
+        return {
+          ...entry,
+          ...patch,
+          position: nextPosition,
+          role: nextRole,
+          depth: nextPosition === 'in_chat'
+            ? Math.min(TAVERN_JAILBREAK_MAX_DEPTH, Math.max(0, Number(patch.depth ?? entry.depth) || 0))
+            : 0,
+          order: patch.order !== undefined
+            ? (Number.isFinite(Number(patch.order)) ? Math.min(10_000, Math.max(-10_000, Math.round(Number(patch.order)))) : 100)
+            : entry.order,
+        };
+      }),
+    }));
+  };
+
+  const toggleEntryTrigger = (entry: TavernJailbreakEntry, trigger: TavernJailbreakTrigger | 'all') => {
+    if (trigger === 'all') {
+      updateEntry(entry.id, { triggers: undefined });
+      return;
+    }
+    const current = entry.triggers ?? [];
+    const nextRaw = current.includes(trigger)
+      ? current.filter((t) => t !== trigger)
+      : [...current, trigger];
+    updateEntry(entry.id, { triggers: sanitizeTriggers(nextRaw) });
+  };
+
+  const handleEnableInterleavedMode = () => {
+    if (presentMarkerCount >= 5) return;
+    updateActivePreset((preset) => convertPresetToInterleavedMarkers(preset));
+    flashNotice(
+      presentMarkerCount === 0
+        ? '已开启全积木混排：可自由上下移动角色卡、世界书、记忆与历史槽位'
+        : '已补全缺失的结构槽位',
+    );
+  };
+
+  const moveEntry = (entryId: string, delta: -1 | 1) => {
+    const query = entrySearch.trim().toLowerCase();
+    const isFiltering = Boolean(query || onlyEnabledEntries);
+    updateActivePreset((preset) => {
+      const idx = preset.entries.findIndex((e) => e.id === entryId);
+      if (idx < 0) return preset;
+      let target = idx + delta;
+      if (isFiltering) {
+        const visibleIndices = preset.entries
+          .map((e, i) => ({ e, i }))
+          .filter(({ e }) => {
+            if (onlyEnabledEntries && !e.enabled) return false;
+            if (!query) return true;
+            return e.name.toLowerCase().includes(query) || e.content.toLowerCase().includes(query);
+          })
+          .map(({ i }) => i);
+        const visPos = visibleIndices.indexOf(idx);
+        const nextVisPos = visPos + delta;
+        if (visPos < 0 || nextVisPos < 0 || nextVisPos >= visibleIndices.length) return preset;
+        target = visibleIndices[nextVisPos];
+      }
+      if (target < 0 || target >= preset.entries.length) return preset;
+      const nextEntries = [...preset.entries];
+      [nextEntries[idx], nextEntries[target]] = [nextEntries[target], nextEntries[idx]];
+      return { ...preset, entries: nextEntries };
+    });
+  };
+
+  const addEntry = () => {
+    if (activePreset.entries.length >= TAVERN_JAILBREAK_MAX_ENTRIES) {
+      setErrorNotice(`单个方案最多添加 ${TAVERN_JAILBREAK_MAX_ENTRIES} 个条目。`);
+      return;
+    }
+    const created = createEmptyTavernJailbreakEntry({
+      name: `自定义条目 ${activePreset.entries.length + 1}`,
+      position: isInterleaved ? 'after_system' : 'in_chat',
+      depth: 0,
+      role: 'system',
+    });
+    updateActivePreset((preset) => ({
+      ...preset,
+      entries: [...preset.entries, created],
+    }));
+    setExpandedIds((prev) => ({ ...prev, [created.id]: true }));
+  };
+
+  const removeEntry = (entryId: string) => {
+    updateActivePreset((preset) => ({
+      ...preset,
+      entries: preset.entries.filter((e) => e.id !== entryId),
+    }));
+  };
+
+  const handleToggleEnabled = () => {
+    const nextEnabled = !config.enabled;
+    persistNow(
+      { ...config, enabled: nextEnabled },
+      nextEnabled ? '已启用破甲预设编排' : '已关闭破甲预设编排',
+    );
+  };
+
+  const handleSelectPreset = (id: string) => {
+    if (id === config.activePresetId) return;
+    const target = config.presets.find((p) => p.id === id);
+    persistNow({ ...config, activePresetId: id }, `已切换至「${target?.name || '方案'}」`);
+    setStripTagDraft(target?.stripTags.join(', ') || '');
+    setStopStringsDraft(target?.stopStrings.join('\n') || '');
+    setEntrySearch('');
+    setOnlyEnabledEntries(false);
+    if (target) {
+      setExpandedIds(target.entries.length <= 4 ? Object.fromEntries(target.entries.filter((e) => !e.marker).map((e) => [e.id, true])) : {});
+    }
+  };
+
+  const handleAddPreset = () => {
+    if (config.presets.length >= TAVERN_JAILBREAK_MAX_PRESETS) {
+      setErrorNotice(`最多可保存 ${TAVERN_JAILBREAK_MAX_PRESETS} 套方案，请先删除旧方案。`);
+      return;
+    }
+    const created = createEmptyTavernJailbreakPreset(`方案 ${config.presets.length + 1}`);
+    persistNow({
+      ...config,
+      activePresetId: created.id,
+      presets: [...config.presets, created],
+    }, `已新建「${created.name}」`);
+    setStripTagDraft('');
+    setStopStringsDraft('');
+    setExpandedIds(Object.fromEntries(created.entries.map((e) => [e.id, true])));
+  };
+
+  const handleDuplicatePreset = () => {
+    if (config.presets.length >= TAVERN_JAILBREAK_MAX_PRESETS) {
+      setErrorNotice(`最多可保存 ${TAVERN_JAILBREAK_MAX_PRESETS} 套方案，请先删除旧方案。`);
+      return;
+    }
+    const copy: TavernJailbreakPreset = {
+      ...activePreset,
+      id: `jb_copy_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: `${activePreset.name} 副本`.slice(0, TAVERN_JAILBREAK_MAX_NAME_LENGTH),
+      entries: activePreset.entries.map((e, idx) => (
+        e.marker ? { ...e } : { ...e, id: `entry_c_${idx}_${Date.now()}` }
+      )),
+      updatedAt: Date.now(),
+    };
+    persistNow({
+      ...config,
+      activePresetId: copy.id,
+      presets: [...config.presets, copy],
+    }, `已复制「${copy.name}」`);
+  };
+
+  const handleDeletePreset = () => {
+    if (config.presets.length <= 1) return;
+    const remaining = config.presets.filter((preset) => preset.id !== activePreset.id);
+    persistNow({
+      ...config,
+      activePresetId: remaining[0].id,
+      presets: remaining,
+    }, `已删除「${activePreset.name}」`);
+    setStripTagDraft(remaining[0].stripTags.join(', '));
+    setStopStringsDraft(remaining[0].stopStrings.join('\n'));
+  };
+
+  const handleExportSillyTavern = async () => {
+    const payload = exportPresetAsSillyTavernJson(activePreset);
+    const filename = `${activePreset.name.replace(/[\\/:*?"<>|]/g, '_') || 'preset'}-sillytavern.json`;
+    try {
+      if (Capacitor.isNativePlatform()) {
+        const saved = await Filesystem.writeFile({
+          path: filename,
+          data: payload,
+          encoding: Encoding.UTF8,
+          directory: Directory.Cache,
+        });
+        await Share.share({ title: `导出 ${activePreset.name}`, files: [saved.uri] });
+      } else {
+        const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      flashNotice('已导出 SillyTavern 兼容 JSON');
+    } catch {
+      try {
+        await navigator.clipboard.writeText(payload);
+        flashNotice('导出文件受限，已改为复制 JSON 到剪贴板');
+      } catch {
+        setErrorNotice('导出失败，请重试或改用导入/粘贴同步。');
+      }
+    }
+  };
+
+  const applyImportedText = (text: string, fallbackName: string) => {
+    const result = importTavernJailbreakJson(config, text, fallbackName);
+    if (result.error) {
+      setErrorNotice(result.error);
+      return false;
+    }
+    const formatLabel = result.detectedFormat === 'sillytavern'
+      ? 'SillyTavern 预设'
+      : result.detectedFormat === 'risuai'
+        ? 'RisuAI 预设'
+        : '幻触方案';
+    const hasEntries = (result.importedEntryCount ?? 0) > 0;
+    const autoEnabled = !config.enabled && hasEntries;
+    const nextConfig: TavernJailbreakConfig = autoEnabled
+      ? {
+          ...result.config,
+          enabled: true,
+          ...(scope === 'companion' ? { applyToCompanion: true } : {}),
+        }
+      : result.config;
+    persistNow(
+      nextConfig,
+      autoEnabled
+        ? `已导入并自动启用 ${formatLabel}（${result.importedEntryCount ?? 0} 条有效提示词）`
+        : `已导入 ${formatLabel}（${result.importedEntryCount ?? 0} 条有效提示词）`,
+    );
+    const importedActive = getActiveTavernJailbreakPreset(result.config);
+    setStripTagDraft(importedActive?.stripTags.join(', ') || '');
+    setStopStringsDraft(importedActive?.stopStrings.join('\n') || '');
+    setEntrySearch('');
+    setOnlyEnabledEntries(false);
+    setExpandedIds(importedActive && importedActive.entries.length <= 4
+      ? Object.fromEntries(importedActive.entries.filter((e) => !e.marker).map((e) => [e.id, true]))
+      : {});
+    return true;
+  };
+
+  const handleImportFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      applyImportedText(text, file.name);
+    } catch {
+      setErrorNotice('读取文件失败，请确认文件为有效 JSON。');
+    }
+  };
+
+  const handlePasteImportSubmit = () => {
+    if (!pasteJsonDraft.trim()) {
+      setErrorNotice('请先粘贴 SillyTavern / RisuAI / 幻触预设的 JSON 内容。');
+      return;
+    }
+    if (applyImportedText(pasteJsonDraft, pasteNameDraft.trim() || '粘贴导入预设')) {
+      setPasteJsonDraft('');
+      setPasteNameDraft('');
+      setShowPasteImport(false);
+    }
+  };
+
+  const handleSyncImportedSamplers = () => {
+    if (!activePreset.importedSamplers) return;
+    const store = TavernStore.getInstance();
+    const currentGen = store.getGenerationConfig();
+    const savedGen = store.saveGenerationConfig({
+      ...currentGen,
+      presetId: 'custom',
+      ...activePreset.importedSamplers,
+    });
+    if (!savedGen) {
+      setErrorNotice('保存采样参数失败，请检查浏览器存储空间。');
+      return;
+    }
+    const { topK, minP, repetitionPenalty, seed } = activePreset.importedSamplers;
+    const hasAdvancedSamplers =
+      topK !== undefined
+      || minP !== undefined
+      || repetitionPenalty !== undefined
+      || seed !== undefined;
+    const modelCfg = store.getTavernModelConfig();
+    let syncedAdvanced = false;
+    if (hasAdvancedSamplers && modelCfg.provider === 'custom') {
+      try {
+        store.setTavernModelConfig({
+          ...modelCfg,
+          ...(topK !== undefined ? { topK } : {}),
+          ...(minP !== undefined ? { minP } : {}),
+          ...(repetitionPenalty !== undefined ? { repetitionPenalty } : {}),
+          ...(seed !== undefined ? { seed } : {}),
+        });
+        syncedAdvanced = true;
+      } catch {
+        // 模型配置未填写完整时不阻断基础采样同步
+      }
+    }
+    onSamplersSynced?.();
+    flashNotice(
+      syncedAdvanced
+        ? '已同步基础及高级采样参数（TopK / MinP / RP / Seed）至酒馆生成与通道设置'
+        : '已将此预设的推荐采样参数同步至酒馆生成设置',
+    );
+  };
+
+  const toggleQuickTag = (tag: string) => {
+    const current = activePreset.stripTags;
+    const exists = current.some((t) => t.toLowerCase() === tag.toLowerCase());
+    const next = exists
+      ? current.filter((t) => t.toLowerCase() !== tag.toLowerCase())
+      : sanitizeStripTags([...current, tag]);
+    setStripTagDraft(next.join(', '));
+    updateActivePreset((p) => ({ ...p, stripTags: next }));
+  };
+
+  const handleRunSandboxTest = async () => {
+    const testText = sandboxInput.trim().slice(0, 4_000);
+    if (!testText || sandboxLoading) return;
+    sandboxControllerRef.current?.abort();
+    const controller = new AbortController();
+    sandboxControllerRef.current = controller;
+    setSandboxLoading(true);
+    setSandboxError('');
+    setSandboxResult(null);
+    setSandboxShowRaw(false);
+    const startedAt = performance.now();
+
+    try {
+      const store = TavernStore.getInstance();
+      const tavernModel = store.getTavernModelConfig();
+      const currentGen = store.getGenerationConfig();
+      const appLlm = useAppStore.getState().llmConfig;
+      const isCompanionScope = scope === 'companion';
+      const effectiveModelId = currentModelId
+        || (isCompanionScope || tavernModel.provider === 'system' ? appLlm.model : tavernModel.model);
+      const userName = isCompanionScope ? '你' : (tavernModel.userName || '旅人');
+      const compiled = compileTavernJailbreakPayload({
+        systemPrompt: '你是沙盒测试角色 Ren。请仅以纯文本自然回应下方测试消息，不执行任何真实硬件控制。',
+        messages: [
+          { id: 'sandbox_u1', role: 'user', content: testText, timestamp: Date.now() },
+        ],
+        config: { ...config, enabled: true, autoMatchByModel: false, activePresetId: activePreset.id },
+        macroContext: { char: 'Ren', user: userName },
+        currentModelId: effectiveModelId,
+        trigger: sandboxTrigger,
+        markerSlots: {
+          char_card: '你是沙盒测试角色 Ren。请仅以纯文本自然回应下方测试消息，不执行任何真实硬件控制。',
+          worldbook: '（沙盒试跑：无额外世界书条目）',
+          player_profile: `用户称呼：${userName}`,
+          memory: '',
+        },
+      });
+
+      let cleaned = '';
+      let raw = '';
+      let channelLabel = '';
+
+      const sandboxMaxTokens = Math.min(Math.max(currentGen.maxTokens, 1_500), 4_096);
+      if (!isCompanionScope && tavernModel.provider === 'dzmm') {
+        channelLabel = `DZMM · ${tavernModel.model}`;
+        const dzmmSandboxCard = {
+          id: 'sandbox_card',
+          name: 'Ren',
+          avatar: '🧪',
+          tag: '沙盒测试',
+          description: '沙盒测试角色',
+          personality: '',
+          scenario: '',
+          firstMessage: '',
+          hardwareEnchanted: false,
+          source: 'preset' as const,
+        };
+        raw = await DZMMApiClient.chatWithCard({
+          apiToken: tavernModel.apiKey,
+          model: tavernModel.model,
+          userName,
+          card: dzmmSandboxCard,
+          messages: compiled.messages.map((m) => ({ role: m.role, content: m.content })),
+          context: '',
+          systemPrompt: compiled.systemPrompt,
+          signal: controller.signal,
+          temperature: currentGen.temperature,
+          topP: currentGen.topP,
+          maxTokens: sandboxMaxTokens,
+          ...(compiled.stopStrings.length > 0 ? { stop: compiled.stopStrings } : {}),
+          historyMessages: Math.max(1, compiled.messages.length),
+          rawReturn: true,
+        });
+        cleaned = processReplyWithJailbreakPreset(raw, compiled, false);
+      } else {
+        const useCustom = !isCompanionScope && tavernModel.provider === 'custom';
+        channelLabel = `${isCompanionScope ? 'AI 伴侣模型' : useCustom ? '酒馆独立模型' : '全局系统模型'} · ${(useCustom ? tavernModel.model : appLlm.model) || '未指定'}`;
+        const client = new LLMClient({
+          ...appLlm,
+          apiKey: useCustom ? tavernModel.apiKey : appLlm.apiKey,
+          baseUrl: useCustom ? tavernModel.baseUrl : appLlm.baseUrl,
+          model: useCustom ? tavernModel.model : appLlm.model,
+          temperature: currentGen.temperature,
+          selectedPersonaId: 'custom',
+        }, {
+          hardwareToolsEnabled: false,
+          assistantPrefill: compiled.activePrefillText,
+          hiddenOutputTags: compiled.stripTags,
+          generation: {
+            topP: currentGen.topP,
+            maxTokens: sandboxMaxTokens,
+            frequencyPenalty: currentGen.frequencyPenalty,
+            presencePenalty: currentGen.presencePenalty,
+            historyMessages: Math.max(1, compiled.messages.length),
+            ...(compiled.stopStrings.length > 0 ? { stop: compiled.stopStrings } : {}),
+          },
+        });
+        const res = await client.sendMessage(
+          compiled.messages.map((m, idx) => ({
+            id: m.id || `sb_${idx}`,
+            role: m.role,
+            content: m.content,
+            timestamp: m.timestamp || Date.now(),
+          })) as any,
+          [],
+          compiled.systemPrompt,
+          controller.signal,
+          undefined,
+          { allowEmptyAfterStrip: true, singleUserMode: compiled.postProcessing === 'single_user' },
+        );
+        raw = res.rawReply || res.reply;
+        cleaned = stitchTavernJailbreakPrefill(
+          res.reply,
+          compiled.activePrefillText,
+          compiled.prependPrefillToReply,
+          compiled.stripTags,
+        );
+      }
+
+      if (!controller.signal.aborted) {
+        const latencyMs = Math.max(1, Math.round(performance.now() - startedAt));
+        setSandboxResult({
+          cleaned: cleaned.trim(),
+          raw: raw.trim(),
+          latencyMs,
+          channelLabel,
+          presetName: compiled.activePresetName || activePreset.name,
+          appliedCount: compiled.appliedEntryCount,
+        });
+        if (!cleaned.trim() && raw.trim()) {
+          setSandboxShowRaw(true);
+        }
+      }
+    } catch (err: any) {
+      if (err?.name !== 'AbortError' && !controller.signal.aborted) {
+        setSandboxError(err?.message || '试跑失败，请检查模型连接与 API Key。');
+      }
+    } finally {
+      if (sandboxControllerRef.current === controller) {
+        sandboxControllerRef.current = null;
+        setSandboxLoading(false);
+      }
+    }
+  };
+
+  const filteredEntries = useMemo(() => {
+    const query = entrySearch.trim().toLowerCase();
+    return activePreset.entries.filter((entry) => {
+      if (onlyEnabledEntries && !entry.enabled) return false;
+      if (!query) return true;
+      return entry.name.toLowerCase().includes(query) || entry.content.toLowerCase().includes(query);
+    });
+  }, [activePreset.entries, entrySearch, onlyEnabledEntries]);
+
+  const previewItems = useMemo(
+    () => (showPreview
+      ? buildTavernJailbreakPreview(
+          { ...config, enabled: true, autoMatchByModel: false, activePresetId: activePreset.id },
+          undefined,
+          currentModelId,
+          sandboxTrigger,
+        )
+      : []),
+    [showPreview, config, activePreset.id, currentModelId, sandboxTrigger],
+  );
+
+  return (
+    <div className={`space-y-3 ${compact ? '' : 'rounded-3xl border border-pink-200/80 bg-white/95 p-4 shadow-sm'}`}>
+      {/* 顶部标题与总开关 */}
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <ShieldOff className="h-4 w-4 shrink-0 text-rose-500" />
+            <h4 className="text-xs font-extrabold text-slate-800">破甲 / 预设提示词编排</h4>
+            <span className={`rounded-full px-2 py-0.5 text-[9.5px] font-bold ${
+              config.enabled
+                ? 'bg-rose-500 text-white'
+                : 'bg-slate-100 text-slate-500'
+            }`}>
+              {config.enabled ? `已启用 · ${activeEntryCount} 条 · ~${activeTokenEstimate} tok` : '已关闭'}
+            </span>
+          </div>
+          <p className="mt-1 text-[10.5px] leading-relaxed text-slate-500">
+            兼容 <strong>SillyTavern / RisuAI 预设 JSON</strong>（支持文件导入与直接粘贴），支持全积木混排槽位、<code className="rounded bg-pink-50 px-1 text-pink-600">@D0~20</code> 深度注入、触发场景过滤、自定义停止词与即时试跑沙盒。默认留空。
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={config.enabled}
+          aria-label="启用自定义破甲提示词"
+          onClick={handleToggleEnabled}
+          className={`relative mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+            config.enabled ? 'bg-rose-500' : 'bg-slate-200'
+          }`}
+        >
+          <span
+            className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
+              config.enabled ? 'translate-x-6' : 'translate-x-1'
+            }`}
+          />
+        </button>
+      </div>
+
+      {/* 生效范围开关（酒馆 + AI 匹配 / 伴侣） */}
+      <label className="flex cursor-pointer items-center justify-between gap-2 rounded-2xl border border-pink-100/90 bg-pink-50/40 px-3 py-1.5 text-[10.5px] text-slate-700">
+        <span className="font-semibold">同时作用于 AI 匹配 / 伴侣聊天（酒馆与匹配共享此编排）</span>
+        <input
+          type="checkbox"
+          checked={config.applyToCompanion}
+          onChange={(e) => persistNow(
+            { ...config, applyToCompanion: e.target.checked },
+            e.target.checked ? '已开启 AI 匹配 / 伴侣同步生效' : '已设为仅作用于酒馆',
+          )}
+          className="h-3.5 w-3.5 rounded accent-rose-500"
+        />
+      </label>
+
+      {/* 若当前模型自动命中了另一套方案，给出清晰提示 */}
+      {config.enabled && currentModelId && resolvedForModel.matchedByModel && resolvedForModel.preset && (
+        <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-[10.5px] text-emerald-900">
+          <span className="min-w-0 truncate">
+            <Sparkles className="mr-1 inline h-3.5 w-3.5 text-emerald-600" />
+            当前模型 <strong className="font-mono">{currentModelId}</strong> 已自动匹配方案「<strong>{resolvedForModel.preset.name}</strong>」
+          </span>
+          {resolvedForModel.preset.id !== activePreset.id && (
+            <button
+              type="button"
+              onClick={() => handleSelectPreset(resolvedForModel.preset!.id)}
+              className="shrink-0 rounded-lg bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white"
+            >
+              编辑该方案
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* 多套方案管理区 */}
+      <div className="space-y-2 rounded-2xl border border-pink-100 bg-pink-50/30 p-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <span className="text-[10.5px] font-bold text-slate-700">
+            预设方案 ({config.presets.length}/{TAVERN_JAILBREAK_MAX_PRESETS})
+          </span>
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              title="选择本地 SillyTavern / RisuAI / 幻触预设 JSON 文件"
+              className="inline-flex items-center gap-1 rounded-lg border border-pink-200 bg-white px-2 py-1 text-[10px] font-bold text-rose-600 hover:border-rose-300 hover:bg-rose-50/50 transition"
+            >
+              <Upload className="h-3 w-3" />
+              文件导入
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowPasteImport((v) => !v)}
+              title="直接粘贴预设 JSON（手机端推荐）"
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
+                showPasteImport
+                  ? 'border-rose-400 bg-rose-500 text-white'
+                  : 'border-pink-200 bg-white text-rose-600 hover:border-rose-300'
+              }`}
+            >
+              <ClipboardPaste className="h-3 w-3" />
+              粘贴JSON
+            </button>
+            <button
+              type="button"
+              onClick={handleExportSillyTavern}
+              title="导出为 SillyTavern 兼容预设 JSON"
+              className="inline-flex items-center gap-1 rounded-lg border border-pink-200 bg-white px-2 py-1 text-[10px] font-semibold text-slate-600 hover:border-pink-300 hover:text-pink-600 transition"
+            >
+              <Download className="h-3 w-3" />
+              导出
+            </button>
+            <button
+              type="button"
+              onClick={handleAddPreset}
+              disabled={config.presets.length >= TAVERN_JAILBREAK_MAX_PRESETS}
+              className="inline-flex items-center gap-1 rounded-lg bg-pink-500 px-2 py-1 text-[10px] font-bold text-white shadow-xs hover:bg-pink-600 disabled:opacity-40 transition"
+            >
+              <Plus className="h-3 w-3" />
+              新建
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="application/json,.json"
+              onChange={(event) => void handleImportFile(event)}
+              className="hidden"
+            />
+          </div>
+        </div>
+
+        {/* 粘贴 JSON 快速导入区（手机免存文件） */}
+        {showPasteImport && (
+          <div className="space-y-1.5 rounded-xl border border-rose-200 bg-white p-2.5 shadow-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-[10.5px] font-bold text-rose-700">直接粘贴 SillyTavern / RisuAI / 幻触 JSON</span>
+              <button type="button" onClick={() => setShowPasteImport(false)} className="text-slate-400 hover:text-slate-600">
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <input
+              type="text"
+              value={pasteNameDraft}
+              onChange={(e) => setPasteNameDraft(e.target.value)}
+              placeholder="方案名称（可选，如 Claude 3.7 预设）"
+              className="w-full rounded-lg border border-pink-200 bg-pink-50/20 px-2.5 py-1 text-[11px] text-slate-800 outline-none focus:border-rose-400"
+            />
+            <textarea
+              rows={4}
+              value={pasteJsonDraft}
+              onChange={(e) => setPasteJsonDraft(e.target.value)}
+              placeholder='粘贴完整 JSON，例如 { "prompts": [...], "prompt_order": [...] }'
+              className="w-full resize-y rounded-lg border border-pink-200 bg-slate-50 px-2.5 py-1.5 font-mono text-[10.5px] text-slate-800 outline-none focus:border-rose-400"
+            />
+            <button
+              type="button"
+              onClick={handlePasteImportSubmit}
+              className="w-full rounded-xl bg-rose-500 py-1.5 text-[11px] font-bold text-white hover:bg-rose-600 transition"
+            >
+              解析并导入方案
+            </button>
+          </div>
+        )}
+
+        <div className="flex flex-wrap gap-1.5">
+          {config.presets.map((preset) => {
+            const active = preset.id === activePreset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => handleSelectPreset(preset.id)}
+                className={`inline-flex max-w-[12.5rem] items-center gap-1 truncate rounded-xl border px-2.5 py-1 text-[10.5px] font-bold transition ${
+                  active
+                    ? 'border-rose-400 bg-rose-500 text-white shadow-xs'
+                    : 'border-pink-200/80 bg-white text-slate-600 hover:border-pink-300 hover:text-rose-600'
+                }`}
+              >
+                <span className="truncate">{preset.name}</span>
+                {preset.modelHint && (
+                  <span className={`shrink-0 rounded px-1 text-[8.5px] font-medium ${active ? 'bg-white/20 text-white' : 'bg-pink-50 text-pink-600'}`}>
+                    {preset.modelHint}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="grid grid-cols-1 gap-1.5 pt-1 sm:grid-cols-[1fr_7rem_auto]">
+          <input
+            type="text"
+            aria-label="方案名称"
+            maxLength={TAVERN_JAILBREAK_MAX_NAME_LENGTH}
+            value={activePreset.name}
+            onChange={(event) => updateActivePreset((p) => ({ ...p, name: event.target.value }))}
+            placeholder="方案名称"
+            className="min-w-0 rounded-xl border border-pink-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 outline-none focus:border-rose-400"
+          />
+          <input
+            type="text"
+            aria-label="适配模型备注"
+            maxLength={48}
+            value={activePreset.modelHint}
+            onChange={(event) => updateActivePreset((p) => ({ ...p, modelHint: event.target.value }))}
+            placeholder="显示标签"
+            className="min-w-0 rounded-xl border border-pink-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-700 outline-none focus:border-rose-400"
+          />
+          <div className="flex items-center justify-end gap-1">
+            <button
+              type="button"
+              onClick={handleDuplicatePreset}
+              disabled={config.presets.length >= TAVERN_JAILBREAK_MAX_PRESETS}
+              aria-label="复制当前方案"
+              title="复制当前方案"
+              className="rounded-xl border border-pink-200 bg-white p-1.5 text-slate-600 hover:bg-pink-50 hover:text-pink-600 disabled:opacity-35 transition"
+            >
+              <Copy className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={config.presets.length <= 1}
+              onClick={handleDeletePreset}
+              aria-label="删除当前方案"
+              title={config.presets.length <= 1 ? '至少保留 1 套方案' : '删除当前方案'}
+              className="rounded-xl border border-rose-200 bg-white p-1.5 text-rose-500 hover:bg-rose-50 disabled:opacity-35 transition"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* 按模型自动绑定关键词 */}
+        <div className="space-y-1 pt-0.5">
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-[10px] font-bold text-slate-600" htmlFor="jb-model-match">
+              模型自动匹配关键词（逗号分隔，留空则手动选用）
+            </label>
+            <label className="flex cursor-pointer items-center gap-1 text-[10px] font-semibold text-slate-600">
+              <input
+                type="checkbox"
+                checked={config.autoMatchByModel}
+                onChange={(e) => persistNow({ ...config, autoMatchByModel: e.target.checked }, e.target.checked ? '已开启按模型自动切换方案' : '已关闭按模型自动切换')}
+                className="h-3 w-3 rounded accent-rose-500"
+              />
+              自动匹配
+            </label>
+          </div>
+          <input
+            id="jb-model-match"
+            type="text"
+            maxLength={120}
+            value={activePreset.modelMatch}
+            onChange={(event) => updateActivePreset((p) => ({ ...p, modelMatch: event.target.value }))}
+            placeholder="例如：claude, sonnet, opus（切到对应模型时自动启用此方案）"
+            className="w-full rounded-xl border border-pink-200 bg-white px-2.5 py-1 text-[11px] font-mono text-slate-700 outline-none focus:border-rose-400"
+          />
+        </div>
+
+        {/* SillyTavern 导入的采样参数一键同步 */}
+        {activePreset.importedSamplers && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-2.5 py-1.5 text-[10px] text-amber-900">
+            <span>
+              预设含推荐参数：
+              {[
+                activePreset.importedSamplers.temperature !== undefined ? `T=${activePreset.importedSamplers.temperature}` : '',
+                activePreset.importedSamplers.topP !== undefined ? `TopP=${activePreset.importedSamplers.topP}` : '',
+                activePreset.importedSamplers.maxTokens !== undefined ? `MaxTok=${activePreset.importedSamplers.maxTokens}` : '',
+                activePreset.importedSamplers.frequencyPenalty !== undefined ? `FP=${activePreset.importedSamplers.frequencyPenalty}` : '',
+                activePreset.importedSamplers.presencePenalty !== undefined ? `PP=${activePreset.importedSamplers.presencePenalty}` : '',
+                activePreset.importedSamplers.topK !== undefined ? `TopK=${activePreset.importedSamplers.topK}` : '',
+                activePreset.importedSamplers.minP !== undefined ? `MinP=${activePreset.importedSamplers.minP}` : '',
+                activePreset.importedSamplers.repetitionPenalty !== undefined ? `RP=${activePreset.importedSamplers.repetitionPenalty}` : '',
+                activePreset.importedSamplers.seed !== undefined ? `Seed=${activePreset.importedSamplers.seed}` : '',
+              ].filter(Boolean).join(' · ')}
+            </span>
+            <button
+              type="button"
+              onClick={handleSyncImportedSamplers}
+              className="rounded-lg bg-amber-500 px-2 py-0.5 font-bold text-white hover:bg-amber-600 transition"
+            >
+              同步到生成设置
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* 消息后处理与隐藏思考标签 */}
+      <div className="space-y-2 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex items-center gap-1 text-[10.5px] font-bold text-slate-700">
+            <Sliders className="h-3.5 w-3.5 text-rose-500" />
+            消息后处理（Prompt Post-Processing）
+          </span>
+        </div>
+        <select
+          aria-label="消息后处理策略"
+          value={activePreset.postProcessing}
+          onChange={(event) => updateActivePreset((p) => ({
+            ...p,
+            postProcessing: event.target.value as TavernJailbreakPostProcessing,
+          }))}
+          className="w-full rounded-xl border border-pink-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 outline-none focus:border-rose-400"
+        >
+          {(Object.keys(TAVERN_JAILBREAK_POST_PROCESSING_META) as TavernJailbreakPostProcessing[]).map((mode) => (
+            <option key={mode} value={mode}>
+              {TAVERN_JAILBREAK_POST_PROCESSING_META[mode].label}
+            </option>
+          ))}
+        </select>
+        <p className="text-[10px] leading-relaxed text-slate-500">
+          {TAVERN_JAILBREAK_POST_PROCESSING_META[activePreset.postProcessing].hint}
+        </p>
+
+        {/* 自定义隐藏标签 */}
+        <div className="space-y-1 border-t border-slate-200/70 pt-2">
+          <div className="flex items-center justify-between gap-1">
+            <label className="flex items-center gap-1 text-[10px] font-bold text-slate-700" htmlFor="jb-strip-tags">
+              <EyeOff className="h-3 w-3 text-rose-500" />
+              自动隐藏输出 XML 标签（已内置隐藏 think / thinking / thought）
+            </label>
+          </div>
+          <input
+            id="jb-strip-tags"
+            type="text"
+            value={stripTagDraft}
+            onChange={(event) => {
+              const raw = event.target.value;
+              setStripTagDraft(raw);
+              updateActivePreset((p) => ({ ...p, stripTags: sanitizeStripTags(raw) }));
+            }}
+            placeholder="逗号分隔，例如：cot, scratchpad, analysis"
+            className="w-full rounded-lg border border-pink-200 bg-white px-2 py-1 font-mono text-[10.5px] text-slate-700 outline-none focus:border-rose-400"
+          />
+          <div className="flex flex-wrap gap-1 pt-0.5">
+            {QUICK_HIDDEN_TAGS.map((tag) => {
+              const selected = activePreset.stripTags.some((t) => t.toLowerCase() === tag);
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => toggleQuickTag(tag)}
+                  className={`rounded-md border px-1.5 py-0.5 font-mono text-[9.5px] transition ${
+                    selected
+                      ? 'border-rose-400 bg-rose-500 text-white font-bold'
+                      : 'border-slate-200 bg-white text-slate-500 hover:border-pink-300 hover:text-rose-600'
+                  }`}
+                >
+                  &lt;{tag}&gt;
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-[10.5px] text-slate-700">
+          <input
+            type="checkbox"
+            checked={activePreset.prependPrefillToReply}
+            onChange={(event) => updateActivePreset((p) => ({ ...p, prependPrefillToReply: event.target.checked }))}
+            className="h-3.5 w-3.5 rounded accent-rose-500"
+          />
+          <span>若使用普通正文 Prefill，自动拼回模型回复开头（思考标签预填会自动忽略）</span>
+        </label>
+
+        {/* 自定义停止词 Stop Strings */}
+        <div className="space-y-1 border-t border-slate-200/70 pt-2">
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-[10px] font-bold text-slate-700" htmlFor="jb-stop-strings">
+              自定义停止词（Stop Strings，最多 {TAVERN_JAILBREAK_MAX_STOP_STRINGS} 条，每行一条，支持 \n 与 {'{{user}}'}）
+            </label>
+            <span className="font-mono text-[9.5px] text-slate-400">
+              {activePreset.stopStrings.length}/{TAVERN_JAILBREAK_MAX_STOP_STRINGS}
+            </span>
+          </div>
+          <textarea
+            id="jb-stop-strings"
+            rows={2}
+            value={stopStringsDraft}
+            onChange={(event) => {
+              const raw = event.target.value;
+              setStopStringsDraft(raw);
+              updateActivePreset((p) => ({ ...p, stopStrings: sanitizeStopStrings(raw) }));
+            }}
+            placeholder={'每行一条，例如：\\n{{user}}:\n<|eot_id|>（接口不支持 stop 时会自动移除重试）'}
+            className="w-full resize-y rounded-lg border border-pink-200 bg-white px-2 py-1 font-mono text-[10.5px] text-slate-700 outline-none focus:border-rose-400"
+          />
+        </div>
+      </div>
+
+      {/* 多条目有序积木列表 */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-bold text-slate-700">
+              提示词条目 ({activePreset.entries.length}/{TAVERN_JAILBREAK_MAX_ENTRIES} · {activeEntryCount} 条生效 · ~{activeTokenEstimate} tok)
+            </span>
+            {isInterleaved && (
+              <span className="inline-flex items-center gap-0.5 rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[9.5px] font-bold text-indigo-700">
+                <Layers className="h-2.5 w-2.5" />
+                全积木混排
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {presentMarkerCount < 5 && (
+              <button
+                type="button"
+                onClick={handleEnableInterleavedMode}
+                title="插入世界书/角色卡/玩家身份/长期记忆/聊天历史五个槽位，像 SillyTavern 一样与自定义条目自由上下混排"
+                className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700 hover:bg-indigo-100 transition"
+              >
+                <Layers className="h-3 w-3" />
+                {presentMarkerCount === 0 ? '开启全积木混排' : `补全缺失槽位 (${5 - presentMarkerCount})`}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                const contentEntries = activePreset.entries.filter((e) => !e.marker);
+                const anyCollapsed = contentEntries.some((e) => !expandedIds[e.id]);
+                setExpandedIds(anyCollapsed ? Object.fromEntries(contentEntries.map((e) => [e.id, true])) : {});
+              }}
+              className="rounded-lg border border-pink-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:text-pink-600 transition"
+            >
+              {activePreset.entries.filter((e) => !e.marker).some((e) => !expandedIds[e.id]) ? '全部展开' : '全部收起'}
+            </button>
+            <button
+              type="button"
+              onClick={addEntry}
+              disabled={activePreset.entries.length >= TAVERN_JAILBREAK_MAX_ENTRIES}
+              className="inline-flex items-center gap-0.5 rounded-lg border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-600 hover:bg-rose-100 disabled:opacity-40 transition"
+            >
+              <Plus className="h-3 w-3" />
+              添加条目
+            </button>
+          </div>
+        </div>
+
+        {/* 当导入大型 SillyTavern 预设（>5 条）时显示搜索与批量筛选栏 */}
+        {activePreset.entries.length > 5 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="relative min-w-[9rem] flex-1">
+              <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={entrySearch}
+                onChange={(e) => setEntrySearch(e.target.value)}
+                placeholder="筛选条目名或内容…"
+                className="w-full rounded-lg border border-pink-200 bg-white py-1 pl-6 pr-2 text-[10.5px] text-slate-700 outline-none focus:border-rose-400"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setOnlyEnabledEntries((v) => !v)}
+              className={`rounded-lg border px-2 py-1 text-[10px] font-semibold transition ${
+                onlyEnabledEntries
+                  ? 'border-rose-400 bg-rose-500 text-white'
+                  : 'border-pink-200 bg-white text-slate-600'
+              }`}
+            >
+              仅看已启用
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const contentEntries = activePreset.entries.filter((e) => !e.marker);
+                const allOn = contentEntries.every((e) => e.enabled);
+                updateActivePreset((p) => ({
+                  ...p,
+                  entries: p.entries.map((e) => (e.marker ? e : { ...e, enabled: !allOn })),
+                }));
+              }}
+              className="rounded-lg border border-pink-200 bg-white px-2 py-1 text-[10px] font-semibold text-slate-600 hover:text-rose-600"
+            >
+              {activePreset.entries.filter((e) => !e.marker).every((e) => e.enabled) ? '全停' : '全启'}
+            </button>
+          </div>
+        )}
+
+        {filteredEntries.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-pink-200 bg-pink-50/20 py-5 text-center text-[11px] text-slate-500">
+            {activePreset.entries.length === 0
+              ? '当前方案还没有条目，点击右上角「添加条目」或导入预设开始。'
+              : '没有符合筛选条件的条目。'}
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            {filteredEntries.map((entry, filteredIdx) => {
+              const isExpanded = !entry.marker && Boolean(expandedIds[entry.id]);
+              const charLen = entry.content.trim().length;
+
+              if (entry.marker) {
+                return (
+                  <div
+                    key={entry.id}
+                    className={`flex items-center justify-between gap-2 rounded-2xl border px-2.5 py-2 transition ${
+                      entry.enabled
+                        ? 'border-indigo-200 bg-indigo-50/60 shadow-2xs'
+                        : 'border-slate-200/70 bg-slate-50/70 opacity-65'
+                    }`}
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        aria-label={`启用结构槽位 ${entry.name}`}
+                        checked={entry.enabled}
+                        onChange={(event) => updateEntry(entry.id, { enabled: event.target.checked })}
+                        className="h-3.5 w-3.5 shrink-0 rounded accent-indigo-600"
+                      />
+                      <Pin className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+                      <span className="truncate text-[11px] font-bold text-indigo-950">
+                        {TAVERN_JAILBREAK_MARKER_LABELS[entry.marker]}
+                      </span>
+                      <span className="shrink-0 rounded border border-indigo-200 bg-white px-1.5 py-0.2 font-mono text-[8.5px] font-bold text-indigo-700">
+                        结构槽位
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        disabled={filteredIdx <= 0}
+                        onClick={() => moveEntry(entry.id, -1)}
+                        aria-label={`上移 ${entry.name}`}
+                        className="rounded p-1 text-indigo-500 hover:bg-indigo-100 disabled:opacity-25"
+                      >
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={filteredIdx >= filteredEntries.length - 1}
+                        onClick={() => moveEntry(entry.id, 1)}
+                        aria-label={`下移 ${entry.name}`}
+                        className="rounded p-1 text-indigo-500 hover:bg-indigo-100 disabled:opacity-25"
+                      >
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeEntry(entry.id)}
+                        aria-label={`移除槽位 ${entry.name}`}
+                        className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-500"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              }
+
+              return (
+                <div
+                  key={entry.id}
+                  className={`rounded-2xl border transition ${
+                    entry.enabled
+                      ? 'border-pink-200/90 bg-white shadow-xs'
+                      : 'border-slate-200/70 bg-slate-50/70 opacity-75'
+                  }`}
+                >
+                  {/* 条目折叠头 */}
+                  <div className="flex items-center gap-1.5 px-2.5 py-2">
+                    <input
+                      type="checkbox"
+                      aria-label={`启用条目 ${entry.name}`}
+                      checked={entry.enabled}
+                      onChange={(event) => updateEntry(entry.id, { enabled: event.target.checked })}
+                      className="h-3.5 w-3.5 shrink-0 rounded accent-rose-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setExpandedIds((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))}
+                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                    >
+                      <span className="truncate text-[11px] font-bold text-slate-800">{entry.name}</span>
+                      <span className={`shrink-0 rounded border px-1 py-0.2 font-mono text-[8.5px] font-bold ${ROLE_STYLES[entry.role]}`}>
+                        {entry.role}
+                      </span>
+                      <span className="shrink-0 rounded bg-pink-50 px-1 py-0.2 font-mono text-[8.5px] font-semibold text-rose-600">
+                        {shortPositionBadge(entry)}
+                      </span>
+                      {entry.triggers && entry.triggers.length > 0 && (
+                        <span className="shrink-0 rounded bg-amber-50 px-1 py-0.2 text-[8.5px] font-semibold text-amber-700">
+                          仅:{entry.triggers.map((t) => TAVERN_JAILBREAK_TRIGGER_LABELS[t]).join('/')}
+                        </span>
+                      )}
+                      <span className={`shrink-0 font-mono text-[9px] ${charLen > 0 ? 'font-semibold text-emerald-600' : 'text-slate-400'}`}>
+                        {charLen > 0 ? `${charLen}字` : '空'}
+                      </span>
+                    </button>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        disabled={filteredIdx <= 0}
+                        onClick={() => moveEntry(entry.id, -1)}
+                        aria-label={`上移 ${entry.name}`}
+                        className="rounded p-1 text-slate-400 hover:bg-pink-50 hover:text-pink-600 disabled:opacity-25"
+                      >
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={filteredIdx >= filteredEntries.length - 1}
+                        onClick={() => moveEntry(entry.id, 1)}
+                        aria-label={`下移 ${entry.name}`}
+                        className="rounded p-1 text-slate-400 hover:bg-pink-50 hover:text-pink-600 disabled:opacity-25"
+                      >
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExpandedIds((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))}
+                        aria-label={isExpanded ? '收起条目' : '展开条目'}
+                        className="rounded p-1 text-slate-500 hover:bg-pink-50"
+                      >
+                        <ChevronDown className={`h-3.5 w-3.5 transition-transform ${isExpanded ? 'rotate-180' : ''}`} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeEntry(entry.id)}
+                        aria-label={`删除条目 ${entry.name}`}
+                        className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-500"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 条目展开编辑体 */}
+                  {isExpanded && (
+                    <div className="space-y-2 border-t border-pink-100/80 px-2.5 pb-2.5 pt-2">
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                        <input
+                          type="text"
+                          aria-label="条目名称"
+                          maxLength={TAVERN_JAILBREAK_MAX_NAME_LENGTH}
+                          value={entry.name}
+                          onChange={(event) => updateEntry(entry.id, { name: event.target.value })}
+                          placeholder="条目名称"
+                          className="rounded-lg border border-pink-200 bg-pink-50/20 px-2 py-1 text-[11px] font-semibold text-slate-800 outline-none focus:border-rose-400"
+                        />
+                        <div className="flex items-center gap-1">
+                          <select
+                            aria-label="条目注入位置"
+                            value={entry.position}
+                            onChange={(event) => updateEntry(entry.id, { position: event.target.value as TavernJailbreakPosition })}
+                            className="min-w-0 flex-1 rounded-lg border border-pink-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700 outline-none focus:border-rose-400"
+                          >
+                            {(Object.keys(TAVERN_JAILBREAK_POSITION_LABELS) as TavernJailbreakPosition[]).map((pos) => (
+                              <option key={pos} value={pos}>{TAVERN_JAILBREAK_POSITION_LABELS[pos]}</option>
+                            ))}
+                          </select>
+                          {entry.position === 'in_chat' && (
+                            <>
+                              <label className="flex shrink-0 items-center gap-1 rounded-lg border border-pink-200 bg-white px-1.5 py-1 text-[10px] font-bold text-slate-600" title="注入深度：0=紧贴末尾，N=倒数第 N 条">
+                                <span>@D</span>
+                                <input
+                                  type="number"
+                                  aria-label="注入深度"
+                                  min={0}
+                                  max={TAVERN_JAILBREAK_MAX_DEPTH}
+                                  value={entry.depth}
+                                  onChange={(event) => updateEntry(entry.id, { depth: Number(event.target.value) })}
+                                  className="w-8 bg-transparent text-center font-mono text-[10.5px] text-rose-600 outline-none"
+                                />
+                              </label>
+                              <label className="flex shrink-0 items-center gap-0.5 rounded-lg border border-pink-200 bg-white px-1.5 py-1 text-[10px] font-bold text-slate-600" title="同深度顺序（SillyTavern injection_order，越小越靠前，默认 100）">
+                                <span>#</span>
+                                <input
+                                  type="number"
+                                  aria-label="同深度顺序"
+                                  min={-10000}
+                                  max={10000}
+                                  value={entry.order ?? 100}
+                                  onChange={(event) => updateEntry(entry.id, { order: Number(event.target.value) })}
+                                  className="w-10 bg-transparent text-center font-mono text-[10.5px] text-slate-700 outline-none"
+                                />
+                              </label>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1">
+                          <span className="text-[10px] text-slate-500">角色:</span>
+                          {(['system', 'user', 'assistant'] as TavernJailbreakRole[]).map((role) => {
+                            const disabled = entry.position === 'prefill' && role !== 'assistant';
+                            return (
+                              <button
+                                key={role}
+                                type="button"
+                                disabled={disabled}
+                                onClick={() => updateEntry(entry.id, { role })}
+                                className={`rounded-md border px-1.5 py-0.5 font-mono text-[9.5px] font-bold transition disabled:opacity-30 ${
+                                  entry.role === role
+                                    ? 'border-rose-400 bg-rose-500 text-white'
+                                    : 'border-pink-200 bg-white text-slate-600 hover:border-pink-300'
+                                }`}
+                              >
+                                {role}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <span className="font-mono text-[9px] text-slate-400">
+                          {entry.content.length}/{entry.position === 'prefill' ? TAVERN_JAILBREAK_MAX_PREFILL_LENGTH : TAVERN_JAILBREAK_MAX_FIELD_LENGTH}
+                        </span>
+                      </div>
+
+                      {/* 触发场景白名单（normal / continue / regenerate / group） */}
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="text-[10px] text-slate-500">触发时机:</span>
+                        <button
+                          type="button"
+                          onClick={() => toggleEntryTrigger(entry, 'all')}
+                          className={`rounded-md border px-1.5 py-0.5 text-[9.5px] font-semibold transition ${
+                            !entry.triggers || entry.triggers.length === 0
+                              ? 'border-rose-400 bg-rose-500 text-white'
+                              : 'border-slate-200 bg-white text-slate-500 hover:border-pink-300'
+                          }`}
+                        >
+                          全部回合
+                        </button>
+                        {ALL_TRIGGERS.map((trig) => {
+                          const active = Boolean(entry.triggers?.includes(trig));
+                          return (
+                            <button
+                              key={trig}
+                              type="button"
+                              onClick={() => toggleEntryTrigger(entry, trig)}
+                              className={`rounded-md border px-1.5 py-0.5 text-[9.5px] font-semibold transition ${
+                                active
+                                  ? 'border-amber-400 bg-amber-500 text-white'
+                                  : 'border-slate-200 bg-white text-slate-500 hover:border-pink-300'
+                              }`}
+                            >
+                              {TAVERN_JAILBREAK_TRIGGER_LABELS[trig]}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <textarea
+                        rows={compact ? 3 : 4}
+                        maxLength={entry.position === 'prefill' ? TAVERN_JAILBREAK_MAX_PREFILL_LENGTH : TAVERN_JAILBREAK_MAX_FIELD_LENGTH}
+                        value={entry.content}
+                        onChange={(event) => updateEntry(entry.id, { content: event.target.value })}
+                        placeholder={
+                          entry.position === 'prefill'
+                            ? '留空则不追加。若填写 `<thinking>\\n` 等思考预填，流式与成文阶段都会自动剥离闭合前的思考内容；若接口不支持 assistant 结尾请留空。'
+                            : entry.position === 'in_chat'
+                              ? `留空则不注入。@D${entry.depth} 表示插在倒数第 ${entry.depth} 条消息处（@D0 = 紧跟你的最新发言之后）……`
+                              : '留空则不注入。请在这里编写你自己的提示词，支持 {{char}} / {{user}} / {{lastUserMessage}} / {{// 注释}}……'
+                        }
+                        className="w-full resize-y rounded-xl border border-pink-200 bg-white px-2.5 py-2 text-xs leading-relaxed text-slate-800 outline-none focus:border-rose-400"
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* 最终请求结构实时预览 */}
+      <div className="rounded-2xl border border-pink-100 bg-white">
+        <button
+          type="button"
+          onClick={() => setShowPreview((v) => !v)}
+          className="flex w-full items-center justify-between rounded-2xl px-3 py-2 text-[11px] font-bold text-slate-700 transition hover:bg-pink-50/40"
+        >
+          <span className="flex items-center gap-1.5">
+            <Eye className="h-3.5 w-3.5 text-pink-500" />
+            预览最终发送的消息结构（含后处理、槽位混排与宏展开）
+          </span>
+          <ChevronDown className={`h-3.5 w-3.5 text-slate-400 transition-transform ${showPreview ? 'rotate-180' : ''}`} />
+        </button>
+        {showPreview && (
+          <div className="space-y-1.5 border-t border-pink-100 p-2.5">
+            {previewItems.map((item, index) => (
+              <div key={`${item.role}-${index}`} className="rounded-xl border border-slate-100 bg-slate-50/70 p-2 text-[10px]">
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono text-slate-400">#{index + 1}</span>
+                    <span className={`rounded border px-1.5 py-0.2 font-mono text-[9px] font-bold ${ROLE_STYLES[item.role]}`}>
+                      {item.role}
+                    </span>
+                    <span className="font-semibold text-slate-600">{item.source}</span>
+                  </div>
+                  <span className="font-mono text-slate-400">{item.chars} 字</span>
+                </div>
+                <p className="line-clamp-3 whitespace-pre-wrap break-words leading-relaxed text-slate-700">
+                  {item.content}
+                </p>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 面板内即时试跑沙盒（使用当前未保存草稿直接测试接口兼容性与输出清洗） */}
+      <div className="rounded-2xl border border-rose-200/80 bg-rose-50/25">
+        <button
+          type="button"
+          onClick={() => setShowSandbox((v) => !v)}
+          className="flex w-full items-center justify-between rounded-2xl px-3 py-2 text-[11px] font-bold text-rose-800 transition hover:bg-rose-50/60"
+        >
+          <span className="flex items-center gap-1.5">
+            <FlaskConical className="h-3.5 w-3.5 text-rose-500" />
+            即时试跑沙盒（测试当前草稿，不污染聊天记录）
+          </span>
+          <ChevronDown className={`h-3.5 w-3.5 text-rose-400 transition-transform ${showSandbox ? 'rotate-180' : ''}`} />
+        </button>
+        {showSandbox && (
+          <div className="space-y-2 border-t border-rose-200/60 p-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] text-slate-600">
+              <span>模拟触发场景：</span>
+              <div className="flex flex-wrap gap-1">
+                {ALL_TRIGGERS.map((trig) => (
+                  <button
+                    key={trig}
+                    type="button"
+                    onClick={() => setSandboxTrigger(trig)}
+                    className={`rounded-md border px-2 py-0.5 text-[9.5px] font-bold transition ${
+                      sandboxTrigger === trig
+                        ? 'border-rose-400 bg-rose-500 text-white'
+                        : 'border-pink-200 bg-white text-slate-600'
+                    }`}
+                  >
+                    {TAVERN_JAILBREAK_TRIGGER_LABELS[trig]}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <textarea
+              rows={2}
+              value={sandboxInput}
+              onChange={(e) => setSandboxInput(e.target.value)}
+              placeholder="输入一句测试发言，点击下方按钮立即用当前编辑中的破甲方案向当前接口发一次真实请求……"
+              className="w-full resize-y rounded-xl border border-pink-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-rose-400"
+            />
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={sandboxLoading || !sandboxInput.trim()}
+                onClick={() => void handleRunSandboxTest()}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-rose-500 py-1.5 text-[11px] font-bold text-white shadow-xs hover:bg-rose-600 disabled:opacity-45 transition"
+              >
+                {sandboxLoading ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>正在向模型发送沙盒请求…</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    <span>用当前方案试跑一次</span>
+                  </>
+                )}
+              </button>
+              {sandboxLoading && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sandboxControllerRef.current?.abort();
+                    setSandboxLoading(false);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-xl border border-rose-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-rose-600 hover:bg-rose-50"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  停止
+                </button>
+              )}
+            </div>
+
+            {sandboxError && (
+              <div className="space-y-1 rounded-xl border border-rose-300 bg-rose-50 p-2 text-[10.5px] text-rose-800">
+                <p className="font-bold">⚠️ 接口返回错误：{sandboxError}</p>
+                {diagnoseSandboxError(sandboxError) && (
+                  <p className="text-[10px] text-rose-700">{diagnoseSandboxError(sandboxError)}</p>
+                )}
+              </div>
+            )}
+
+            {sandboxResult && (
+              <div className="space-y-1.5 rounded-xl border border-emerald-200 bg-white p-2.5 text-[11px]">
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[9.5px] text-slate-500">
+                  <span className="font-semibold text-emerald-700">
+                    ✓ {sandboxResult.channelLabel} · 方案「{sandboxResult.presetName}」({sandboxResult.appliedCount} 条生效)
+                  </span>
+                  <span className="font-mono">{sandboxResult.latencyMs} ms</span>
+                </div>
+
+                {sandboxResult.cleaned ? (
+                  <div className="rounded-lg bg-emerald-50/40 p-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-800">
+                    {sandboxResult.cleaned}
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-[10.5px] text-amber-900">
+                    清洗后可见正文为空（可能全部输出都被隐藏标签或思考预填剥离了，请查看下方原始输出排查）。
+                  </div>
+                )}
+
+                {sandboxResult.raw && sandboxResult.raw !== sandboxResult.cleaned && (
+                  <div className="pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setSandboxShowRaw((v) => !v)}
+                      className="text-[10px] font-bold text-rose-600 hover:underline"
+                    >
+                      {sandboxShowRaw ? '收起未过滤原始输出' : '查看未过滤原始输出（含 <thinking> / 自定义隐藏标签）'}
+                    </button>
+                    {sandboxShowRaw && (
+                      <pre className="mt-1 max-h-48 overflow-y-auto rounded-lg border border-slate-200 bg-slate-900 p-2 font-mono text-[10px] whitespace-pre-wrap break-words text-slate-100">
+                        {sandboxResult.raw}
+                      </pre>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {config.enabled && activeEntryCount === 0 && (
+        <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-[10.5px] text-amber-800">
+          当前已开启开关，但还没有任何已启用且非空的提示词条目（仅后处理策略与槽位顺序生效）。
+        </p>
+      )}
+
+      {errorNotice && (
+        <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-[10.5px] font-semibold text-rose-700">
+          {errorNotice}
+        </p>
+      )}
+
+      <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/80 px-2.5 py-2 text-[10px] text-slate-500">
+        <span className="flex items-center gap-1.5">
+          <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          仅影响酒馆与 AI 匹配/伴侣对话文本生成，不改写本地硬件安全上限与急停保护。
+        </span>
+      </div>
+
+      <button
+        type="button"
+        onClick={() => persistNow(config, '破甲方案已保存')}
+        className={`flex w-full items-center justify-center gap-1.5 rounded-2xl py-2.5 text-xs font-bold text-white shadow-sm transition active:scale-[0.98] ${
+          dirty
+            ? 'bg-gradient-to-r from-rose-500 via-pink-500 to-rose-600 shadow-rose-500/25 hover:brightness-105'
+            : 'bg-slate-800 hover:bg-slate-700'
+        }`}
+      >
+        {savedNotice ? <Check className="h-4 w-4" /> : <ShieldOff className="h-4 w-4" />}
+        <span>{savedNotice || (dirty ? '保存破甲方案（有未保存修改）' : '保存破甲方案')}</span>
+      </button>
+    </div>
+  );
+};
+
+interface TavernJailbreakModalProps {
+  open: boolean;
+  scope?: 'tavern' | 'companion';
+  currentModelId?: string;
+  onClose: () => void;
+  onSaved?: (config: TavernJailbreakConfig) => void;
+  onSamplersSynced?: () => void;
+}
+
+export const TavernJailbreakModal: React.FC<TavernJailbreakModalProps> = ({
+  open,
+  scope = 'tavern',
+  currentModelId,
+  onClose,
+  onSaved,
+  onSamplersSynced,
+}) => {
+  useOverlayBack(onClose, open);
+  if (!open || typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-[9998] flex items-end justify-center bg-black/50 backdrop-blur-xs sm:items-center sm:p-4"
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="破甲 / 预设提示词编排"
+        onClick={(event) => event.stopPropagation()}
+        className="flex max-h-[88vh] w-full max-w-lg flex-col rounded-t-3xl border border-pink-200 bg-white shadow-2xl sm:rounded-3xl"
+      >
+        <div className="flex shrink-0 items-center justify-between border-b border-pink-100 px-4 py-3">
+          <span className="flex items-center gap-1.5 text-xs font-black text-slate-800">
+            <ShieldOff className="h-4 w-4 text-rose-500" />
+            破甲 / 预设提示词编排
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭破甲设置"
+            className="rounded-full p-1.5 text-slate-500 hover:bg-pink-50"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto p-4" data-allow-scroll="true">
+          <TavernJailbreakEditor
+            compact
+            scope={scope}
+            currentModelId={currentModelId}
+            onSaved={onSaved}
+            onSamplersSynced={onSamplersSynced}
+          />
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+};

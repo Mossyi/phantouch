@@ -1,7 +1,33 @@
 const TAVERN_CHAT_DATABASE = 'ycy_tavern_chat_repository';
-const TAVERN_CHAT_DATABASE_VERSION = 2;
+const TAVERN_CHAT_DATABASE_VERSION = 4;
 const TAVERN_SESSION_STORE = 'sessions';
 const TAVERN_ARCHIVE_STORE = 'archives';
+const TAVERN_BRANCH_STORE = 'branchLibraries';
+const TAVERN_KV_BLOB_STORE = 'kvBlobs';
+
+export interface TavernKvBlobRecord {
+  key: string;
+  value: string;
+  updatedAt: number;
+  byteSize: number;
+}
+
+export interface TavernStorageStats {
+  localStorageBytes: number;
+  localStorageKeys: number;
+  indexedDbBytes: number;
+  sessionCount: number;
+  archiveCount: number;
+  branchCount: number;
+  blobCount: number;
+  blobs: Array<{ key: string; bytes: number; updatedAt: number }>;
+}
+
+export interface TavernBranchRecord {
+  cardId: string;
+  library: unknown;
+  revision: number;
+}
 
 export interface TavernSessionRecord {
   cardId: string;
@@ -20,6 +46,8 @@ export interface TavernArchiveRecord {
 let databasePromise: Promise<IDBDatabase | null> | null = null;
 const sessionWriteQueues = new Map<string, Promise<boolean>>();
 const archiveWriteQueues = new Map<string, Promise<boolean>>();
+const branchWriteQueues = new Map<string, Promise<boolean>>();
+const kvBlobWriteQueues = new Map<string, Promise<boolean>>();
 
 const openTavernChatDatabase = (): Promise<IDBDatabase | null> => {
   if (databasePromise) return databasePromise;
@@ -37,6 +65,12 @@ const openTavernChatDatabase = (): Promise<IDBDatabase | null> => {
         }
         if (!database.objectStoreNames.contains(TAVERN_ARCHIVE_STORE)) {
           database.createObjectStore(TAVERN_ARCHIVE_STORE, { keyPath: 'cardId' });
+        }
+        if (!database.objectStoreNames.contains(TAVERN_BRANCH_STORE)) {
+          database.createObjectStore(TAVERN_BRANCH_STORE, { keyPath: 'cardId' });
+        }
+        if (!database.objectStoreNames.contains(TAVERN_KV_BLOB_STORE)) {
+          database.createObjectStore(TAVERN_KV_BLOB_STORE, { keyPath: 'key' });
         }
       };
       request.onsuccess = () => {
@@ -61,15 +95,35 @@ const waitForSessionWrites = async (cardId: string) => {
   if (pending) await pending.catch(() => false);
 };
 
-export const exportTavernRepository = async (): Promise<{ sessions: TavernSessionRecord[]; archives: TavernArchiveRecord[] }> => {
-  await Promise.all([...sessionWriteQueues.values(), ...archiveWriteQueues.values()]);
+export const exportTavernRepository = async (): Promise<{
+  sessions: TavernSessionRecord[];
+  archives: TavernArchiveRecord[];
+  branchLibraries: TavernBranchRecord[];
+  kvBlobs: TavernKvBlobRecord[];
+}> => {
+  await Promise.all([
+    ...sessionWriteQueues.values(),
+    ...archiveWriteQueues.values(),
+    ...branchWriteQueues.values(),
+    ...kvBlobWriteQueues.values(),
+  ]);
   const database = await openTavernChatDatabase();
   if (!database) throw new Error('聊天数据库暂不可用，请重试后再备份。');
   return new Promise((resolve, reject) => {
-    const tx = database.transaction([TAVERN_SESSION_STORE, TAVERN_ARCHIVE_STORE], 'readonly');
+    const stores = [TAVERN_SESSION_STORE, TAVERN_ARCHIVE_STORE, TAVERN_BRANCH_STORE];
+    const hasKvBlobs = database.objectStoreNames.contains(TAVERN_KV_BLOB_STORE);
+    if (hasKvBlobs) stores.push(TAVERN_KV_BLOB_STORE);
+    const tx = database.transaction(stores, 'readonly');
     const sessions = tx.objectStore(TAVERN_SESSION_STORE).getAll();
     const archives = tx.objectStore(TAVERN_ARCHIVE_STORE).getAll();
-    tx.oncomplete = () => resolve({ sessions: sessions.result, archives: archives.result });
+    const branchLibraries = tx.objectStore(TAVERN_BRANCH_STORE).getAll();
+    const kvBlobs = hasKvBlobs ? tx.objectStore(TAVERN_KV_BLOB_STORE).getAll() : null;
+    tx.oncomplete = () => resolve({
+      sessions: sessions.result,
+      archives: archives.result,
+      branchLibraries: branchLibraries.result,
+      kvBlobs: kvBlobs ? kvBlobs.result : [],
+    });
     tx.onerror = () => reject(tx.error || new Error('读取聊天数据库失败'));
     tx.onabort = () => reject(new Error('读取聊天数据库已取消'));
   });
@@ -84,6 +138,65 @@ const enqueueSessionWrite = (cardId: string, operation: () => Promise<boolean>):
   });
   return next;
 };
+
+const enqueueBranchWrite = (cardId: string, operation: () => Promise<boolean>): Promise<boolean> => {
+  const previous = branchWriteQueues.get(cardId) || Promise.resolve(true);
+  const next = previous.catch(() => false).then(operation).catch(() => false);
+  branchWriteQueues.set(cardId, next);
+  void next.finally(() => {
+    if (branchWriteQueues.get(cardId) === next) branchWriteQueues.delete(cardId);
+  });
+  return next;
+};
+
+export const loadTavernBranchRecord = async (cardId: string): Promise<TavernBranchRecord | null> => {
+  await branchWriteQueues.get(cardId);
+  const database = await openTavernChatDatabase();
+  if (!database) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = database.transaction(TAVERN_BRANCH_STORE, 'readonly');
+      const request = tx.objectStore(TAVERN_BRANCH_STORE).get(cardId);
+      tx.oncomplete = () => {
+        const record = request.result;
+        resolve(record?.cardId === cardId && Number.isSafeInteger(record.revision) ? record : null);
+      };
+      tx.onerror = tx.onabort = () => resolve(null);
+    } catch { resolve(null); }
+  });
+};
+
+export const saveTavernBranchRecord = (record: TavernBranchRecord): Promise<boolean> => enqueueBranchWrite(record.cardId, async () => {
+  const database = await openTavernChatDatabase();
+  if (!database) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = database.transaction(TAVERN_BRANCH_STORE, 'readwrite');
+      const store = tx.objectStore(TAVERN_BRANCH_STORE);
+      const read = store.get(record.cardId);
+      let applied = false;
+      // A delayed write from another view must not replace a newer saved setting.
+      read.onsuccess = () => {
+        if (!read.result || read.result.revision <= record.revision) { store.put(record); applied = true; }
+      };
+      tx.oncomplete = () => resolve(applied);
+      tx.onerror = tx.onabort = () => resolve(false);
+    } catch { resolve(false); }
+  });
+});
+
+export const deleteTavernBranchRecord = (cardId: string): Promise<boolean> => enqueueBranchWrite(cardId, async () => {
+  const database = await openTavernChatDatabase();
+  if (!database) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = database.transaction(TAVERN_BRANCH_STORE, 'readwrite');
+      tx.objectStore(TAVERN_BRANCH_STORE).delete(cardId);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = tx.onabort = () => resolve(false);
+    } catch { resolve(false); }
+  });
+});
 
 const writeSessionRecord = async (record: TavernSessionRecord): Promise<boolean> => {
   const database = await openTavernChatDatabase();
@@ -239,3 +352,162 @@ export const deleteTavernArchiveRecord = (cardId: string): Promise<boolean> => e
     }
   });
 });
+
+const enqueueKvBlobWrite = (key: string, operation: () => Promise<boolean>): Promise<boolean> => {
+  const previous = kvBlobWriteQueues.get(key) || Promise.resolve(true);
+  const next = previous.catch(() => false).then(operation).catch(() => false);
+  kvBlobWriteQueues.set(key, next);
+  void next.finally(() => {
+    if (kvBlobWriteQueues.get(key) === next) kvBlobWriteQueues.delete(key);
+  });
+  return next;
+};
+
+export const saveTavernKvBlob = (key: string, value: string, updatedAt = Date.now()): Promise<boolean> => {
+  const safeKey = String(key || '').trim().slice(0, 160);
+  if (!safeKey) return Promise.resolve(false);
+  const byteSize = typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(value).byteLength : value.length * 2;
+  return enqueueKvBlobWrite(safeKey, async () => {
+    const database = await openTavernChatDatabase();
+    if (!database || !database.objectStoreNames.contains(TAVERN_KV_BLOB_STORE)) return false;
+    return new Promise((resolve) => {
+      try {
+        const tx = database.transaction(TAVERN_KV_BLOB_STORE, 'readwrite');
+        tx.objectStore(TAVERN_KV_BLOB_STORE).put({
+          key: safeKey,
+          value,
+          updatedAt,
+          byteSize,
+        } satisfies TavernKvBlobRecord);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = tx.onabort = () => resolve(false);
+      } catch {
+        resolve(false);
+      }
+    });
+  });
+};
+
+export const loadTavernKvBlob = async (key: string): Promise<TavernKvBlobRecord | null> => {
+  const safeKey = String(key || '').trim().slice(0, 160);
+  if (!safeKey) return null;
+  await kvBlobWriteQueues.get(safeKey)?.catch(() => false);
+  const database = await openTavernChatDatabase();
+  if (!database || !database.objectStoreNames.contains(TAVERN_KV_BLOB_STORE)) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = database.transaction(TAVERN_KV_BLOB_STORE, 'readonly');
+      const request = tx.objectStore(TAVERN_KV_BLOB_STORE).get(safeKey);
+      tx.oncomplete = () => {
+        const record = request.result as Partial<TavernKvBlobRecord> | undefined;
+        if (!record || record.key !== safeKey || typeof record.value !== 'string') {
+          resolve(null);
+          return;
+        }
+        resolve({
+          key: safeKey,
+          value: record.value,
+          updatedAt: Number.isFinite(Number(record.updatedAt)) ? Number(record.updatedAt) : 0,
+          byteSize: Number.isFinite(Number(record.byteSize)) ? Number(record.byteSize) : record.value.length * 2,
+        });
+      };
+      tx.onerror = tx.onabort = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+};
+
+export const deleteTavernKvBlob = (key: string): Promise<boolean> => {
+  const safeKey = String(key || '').trim().slice(0, 160);
+  if (!safeKey) return Promise.resolve(false);
+  return enqueueKvBlobWrite(safeKey, async () => {
+    const database = await openTavernChatDatabase();
+    if (!database || !database.objectStoreNames.contains(TAVERN_KV_BLOB_STORE)) return false;
+    return new Promise((resolve) => {
+      try {
+        const tx = database.transaction(TAVERN_KV_BLOB_STORE, 'readwrite');
+        tx.objectStore(TAVERN_KV_BLOB_STORE).delete(safeKey);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = tx.onabort = () => resolve(false);
+      } catch {
+        resolve(false);
+      }
+    });
+  });
+};
+
+export const listTavernKvBlobs = async (): Promise<TavernKvBlobRecord[]> => {
+  await Promise.all([...kvBlobWriteQueues.values()].map((p) => p.catch(() => false)));
+  const database = await openTavernChatDatabase();
+  if (!database || !database.objectStoreNames.contains(TAVERN_KV_BLOB_STORE)) return [];
+  return new Promise((resolve) => {
+    try {
+      const tx = database.transaction(TAVERN_KV_BLOB_STORE, 'readonly');
+      const request = tx.objectStore(TAVERN_KV_BLOB_STORE).getAll();
+      tx.oncomplete = () => {
+        const rows = Array.isArray(request.result) ? request.result : [];
+        resolve(rows.filter((r): r is TavernKvBlobRecord => Boolean(r && typeof r.key === 'string' && typeof r.value === 'string')));
+      };
+      tx.onerror = tx.onabort = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+};
+
+const estimateSerializedBytes = (value: unknown): number => {
+  try {
+    const str = typeof value === 'string' ? value : JSON.stringify(value);
+    return typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(str).byteLength : str.length * 2;
+  } catch {
+    return 0;
+  }
+};
+
+export const getTavernStorageStats = async (): Promise<TavernStorageStats> => {
+  let localStorageBytes = 0;
+  let localStorageKeys = 0;
+  if (typeof localStorage !== 'undefined') {
+    try {
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (!key) continue;
+        const val = localStorage.getItem(key) || '';
+        localStorageKeys += 1;
+        localStorageBytes += (key.length + val.length) * 2;
+      }
+    } catch {}
+  }
+
+  let indexedDbBytes = 0;
+  let sessionCount = 0;
+  let archiveCount = 0;
+  let branchCount = 0;
+  let blobs: Array<{ key: string; bytes: number; updatedAt: number }> = [];
+  try {
+    const repo = await exportTavernRepository();
+    sessionCount = repo.sessions.length;
+    archiveCount = repo.archives.length;
+    branchCount = repo.branchLibraries.length;
+    for (const s of repo.sessions) indexedDbBytes += estimateSerializedBytes(s.messages);
+    for (const a of repo.archives) indexedDbBytes += estimateSerializedBytes(a.archives);
+    for (const b of repo.branchLibraries) indexedDbBytes += estimateSerializedBytes(b.library);
+    blobs = repo.kvBlobs.map((blob) => {
+      const bytes = blob.byteSize || estimateSerializedBytes(blob.value);
+      indexedDbBytes += bytes;
+      return { key: blob.key, bytes, updatedAt: blob.updatedAt };
+    });
+  } catch {}
+
+  return {
+    localStorageBytes,
+    localStorageKeys,
+    indexedDbBytes,
+    sessionCount,
+    archiveCount,
+    branchCount,
+    blobCount: blobs.length,
+    blobs,
+  };
+};

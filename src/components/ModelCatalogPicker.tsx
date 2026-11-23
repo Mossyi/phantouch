@@ -10,10 +10,18 @@ import {
 interface ModelCatalogPickerProps {
   baseUrl: string;
   apiKey: string;
+  protocol?: 'openai' | 'anthropic' | 'gemini';
+  customHeaders?: Record<string, string>;
   onSelect: (modelId: string) => void;
 }
 
-export const ModelCatalogPicker: React.FC<ModelCatalogPickerProps> = ({ baseUrl, apiKey, onSelect }) => {
+export const ModelCatalogPicker: React.FC<ModelCatalogPickerProps> = ({
+  baseUrl,
+  apiKey,
+  protocol = 'openai',
+  customHeaders,
+  onSelect,
+}) => {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [models, setModels] = useState<string[]>([]);
@@ -21,8 +29,8 @@ export const ModelCatalogPicker: React.FC<ModelCatalogPickerProps> = ({ baseUrl,
   const [message, setMessage] = useState('');
   const [notice, setNotice] = useState('');
   const abortRef = useRef<AbortController | null>(null);
-  const requestRef = useRef({ baseUrl, apiKey });
-  requestRef.current = { baseUrl, apiKey };
+  const requestRef = useRef({ baseUrl, apiKey, protocol });
+  requestRef.current = { baseUrl, apiKey, protocol };
 
   useOverlayBack(() => setOpen(false), open);
 
@@ -36,17 +44,23 @@ export const ModelCatalogPicker: React.FC<ModelCatalogPickerProps> = ({ baseUrl,
     setQuery('');
     setMessage('');
     setNotice('');
-  }, [baseUrl, apiKey]);
+  }, [baseUrl, apiKey, protocol]);
 
   const loadModels = async () => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    const started = { baseUrl, apiKey };
+    const started = { baseUrl, apiKey, protocol };
     setLoading(true);
     setMessage('');
     setNotice('');
-    const result = await fetchOpenAIModelCatalog({ baseUrl, apiKey, signal: controller.signal });
+    const result = await fetchOpenAIModelCatalog({
+      baseUrl,
+      apiKey,
+      protocol,
+      customHeaders,
+      signal: controller.signal,
+    });
     if (!shouldApplyCatalogResult(started, requestRef.current, controller.signal.aborted)) return;
     setLoading(false);
     if (!result.ok) {

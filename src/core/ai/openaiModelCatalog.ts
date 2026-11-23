@@ -44,7 +44,10 @@ const scrubSecret = (message: string, secret: string): string => {
 };
 
 /** 只在用户写下的这一个服务上拼 /models，不改主机，也不追加别的域名。 */
-export const resolveOpenAIModelsUrl = (value: unknown): { url: string } | ModelCatalogFailure => {
+export const resolveOpenAIModelsUrl = (
+  value: unknown,
+  protocol: 'openai' | 'anthropic' | 'gemini' = 'openai',
+): { url: string } | ModelCatalogFailure => {
   const parsed = parseCustomModelApiBaseUrl(value);
   if (!parsed) {
     return {
@@ -65,23 +68,35 @@ export const resolveOpenAIModelsUrl = (value: unknown): { url: string } | ModelC
   path = path.replace(/\/chat\/completions$/i, '');
   path = path.replace(/\/completions$/i, '');
   path = path.replace(/\/responses$/i, '');
+  path = path.replace(/\/messages$/i, '');
   path = path.replace(/\/models$/i, '');
   path = path.replace(/\/+$/, '');
+  if (protocol === 'anthropic' && !/\/v\d+$/i.test(path)) {
+    path = `${path}/v1`;
+  } else if (protocol === 'gemini' && !/\/v\d+(?:beta\d?)?$/i.test(path)) {
+    path = `${path}/v1beta`;
+  }
   url.pathname = `${path}/models`;
   url.search = '';
   url.hash = '';
   return { url: url.toString() };
 };
 
-const readModelId = (item: unknown): string => {
+const readModelId = (item: unknown, protocol: 'openai' | 'anthropic' | 'gemini' = 'openai'): string => {
   if (typeof item === 'string') return item.trim().slice(0, MAX_ID_LENGTH);
   if (!item || typeof item !== 'object' || Array.isArray(item)) return '';
   const record = item as Record<string, unknown>;
   const raw = record.id ?? record.name ?? record.model;
-  return typeof raw === 'string' ? raw.trim().replace(/[\u0000-\u001f]/g, '').slice(0, MAX_ID_LENGTH) : '';
+  if (typeof raw !== 'string') return '';
+  let cleaned = raw.trim().replace(/[\u0000-\u001f]/g, '').slice(0, MAX_ID_LENGTH);
+  if (protocol === 'gemini') cleaned = cleaned.replace(/^models\//i, '');
+  return cleaned;
 };
 
-export const parseOpenAIModelCatalog = (text: string): { models: string[] } | ModelCatalogFailure => {
+export const parseOpenAIModelCatalog = (
+  text: string,
+  protocol: 'openai' | 'anthropic' | 'gemini' = 'openai',
+): { models: string[] } | ModelCatalogFailure => {
   let payload: unknown;
   try {
     payload = JSON.parse(text);
@@ -103,7 +118,7 @@ export const parseOpenAIModelCatalog = (text: string): { models: string[] } | Mo
   const models: string[] = [];
   const seen = new Set<string>();
   for (const item of list) {
-    const id = readModelId(item);
+    const id = readModelId(item, protocol);
     if (!id || seen.has(id)) continue;
     seen.add(id);
     models.push(id);
@@ -146,20 +161,36 @@ const describeThrown = (error: unknown, secret: string): ModelCatalogFailure => 
 export interface FetchModelCatalogOptions {
   baseUrl: string;
   apiKey?: string;
+  protocol?: 'openai' | 'anthropic' | 'gemini';
+  customHeaders?: Record<string, string>;
   signal?: AbortSignal;
   fetchText?: typeof fetchTextWithTimeout;
 }
 
 export const fetchOpenAIModelCatalog = async (options: FetchModelCatalogOptions): Promise<ModelCatalogResult> => {
-  const resolved = resolveOpenAIModelsUrl(options.baseUrl);
+  const protocol = options.protocol || 'openai';
+  const resolved = resolveOpenAIModelsUrl(options.baseUrl, protocol);
   if (!('url' in resolved)) return resolved;
   const secret = typeof options.apiKey === 'string' ? options.apiKey.trim().slice(0, 1000) : '';
   const localHost = isPrivateNetworkHost(new URL(resolved.url).hostname);
   if (!secret && !localHost) {
     return { ok: false, code: 'missing-key', message: '请先填写这个地址对应的 API Key，再获取模型列表。', requestUrl: resolved.url };
   }
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (secret) headers.Authorization = `Bearer ${secret}`;
+  const headers: Record<string, string> = {
+    ...(options.customHeaders || {}),
+    Accept: 'application/json',
+  };
+  if (secret) {
+    if (protocol === 'anthropic') {
+      headers['x-api-key'] = secret;
+      headers['anthropic-version'] = headers['anthropic-version'] || '2023-06-01';
+      headers['anthropic-dangerous-direct-browser-access'] = 'true';
+    } else if (protocol === 'gemini') {
+      headers['x-goog-api-key'] = secret;
+    } else {
+      headers.Authorization = `Bearer ${secret}`;
+    }
+  }
   try {
     const fetchText = options.fetchText || fetchTextWithTimeout;
     const { response, text } = await fetchText(resolved.url, {
@@ -169,7 +200,7 @@ export const fetchOpenAIModelCatalog = async (options: FetchModelCatalogOptions)
       redirect: 'error',
     }, { timeoutMs: 15_000, maxBytes: 1_000_000, timeoutMessage: '获取模型列表超过 15 秒' });
     if (!response.ok) return { ...describeModelCatalogHttpStatus(response.status), requestUrl: resolved.url };
-    const parsed = parseOpenAIModelCatalog(text);
+    const parsed = parseOpenAIModelCatalog(text, protocol);
     if (!('models' in parsed)) return { ...parsed, requestUrl: resolved.url };
     return { ok: true, models: parsed.models, requestUrl: resolved.url, notice: MODEL_CATALOG_LIMITATION };
   } catch (error) {
@@ -179,10 +210,13 @@ export const fetchOpenAIModelCatalog = async (options: FetchModelCatalogOptions)
 
 /** 旧请求回来时，地址、密钥或协议已经变了就不要回填。 */
 export const shouldApplyCatalogResult = (
-  started: { baseUrl: string; apiKey: string },
-  current: { baseUrl: string; apiKey: string },
+  started: { baseUrl: string; apiKey: string; protocol?: string },
+  current: { baseUrl: string; apiKey: string; protocol?: string },
   aborted: boolean,
-): boolean => !aborted && started.baseUrl === current.baseUrl && started.apiKey === current.apiKey;
+): boolean => !aborted
+  && started.baseUrl === current.baseUrl
+  && started.apiKey === current.apiKey
+  && (started.protocol || 'openai') === (current.protocol || 'openai');
 
 export const applyPickedModelId = (input: {
   pickedId: string;

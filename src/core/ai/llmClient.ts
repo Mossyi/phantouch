@@ -6,7 +6,30 @@ import { buildCustomModelChatUrl, isLocalApiBaseUrl, isVolcengineArkPlanApiBaseU
 import { normalizeLlmConfig } from '../llmConfig';
 import { fetchTextStreamWithTimeout, fetchTextWithTimeout } from '../httpClient';
 import { penaltyKeysToDrop, samplingPenaltyFields, type PenaltyParameterKey } from './llmRequestPenalties';
-import { stripThinkingArtifacts, deduplicateRepetitiveText } from '../tavern/tavernTextSanitizer';
+import { stripCustomHiddenTags, deduplicateRepetitiveText, extractThinkingArtifacts } from '../tavern/tavernTextSanitizer';
+import {
+  applyExcludeBodyParams,
+  applyOpenRouterClaudeCaching,
+  callOrStreamAnthropicAPI,
+  callOrStreamGeminiAPI,
+  callOrStreamKoboldAPI,
+  extractOpenAiLogprobs,
+  isKoboldNativeEndpoint,
+  type LlmApiProtocol,
+  type LlmReasoningEffort,
+  type LlmTokenLogprob,
+  type LlmUsageStats,
+  type LlmWebCitation,
+} from './nativeProviderAdapters';
+import {
+  buildTextCompletionsUrl,
+  compileInstructPrompt,
+  normalizeInstructTemplate,
+  type InstructTemplateId,
+} from './instructTemplates';
+
+export type { LlmApiProtocol, LlmReasoningEffort, LlmTokenLogprob, LlmUsageStats, LlmWebCitation } from './nativeProviderAdapters';
+export type { InstructTemplateId } from './instructTemplates';
 
 export interface NormalizedLlmToolCall {
   id: string;
@@ -20,7 +43,116 @@ export interface LlmGenerationOptions {
   historyMessages: number;
   frequencyPenalty?: number;
   presencePenalty?: number;
+  stop?: string[];
+  protocol?: LlmApiProtocol;
+  reasoningEffort?: LlmReasoningEffort;
+  thinkingBudget?: number;
+  enablePromptCache?: boolean;
+  promptCacheTtl?: '5m' | '1h';
+  enableWebSearch?: boolean;
+  enableLogprobs?: boolean;
+  excludeBodyParams?: string[];
+  openRouterMiddleOut?: 'auto' | 'on' | 'off';
+  openRouterProviders?: string[];
+  topK?: number;
+  minP?: number;
+  repetitionPenalty?: number;
+  seed?: number;
+  logitBias?: Record<string, number>;
+  dryMultiplier?: number;
+  dryBase?: number;
+  dryAllowedLength?: number;
+  xtcProbability?: number;
+  xtcThreshold?: number;
+  dynamicTemperature?: boolean;
+  minTemp?: number;
+  maxTemp?: number;
+  cfgScale?: number;
+  negativePrompt?: string;
+  instructTemplate?: InstructTemplateId;
+  customHeaders?: Record<string, string>;
+  customBody?: Record<string, unknown>;
 }
+
+export interface LlmSendRuntimeOptions {
+  forceCustomSystemPrompt?: boolean;
+  assistantPrefill?: string;
+  hiddenOutputTags?: string[];
+  stop?: string[];
+  historyMessages?: number;
+  allowEmptyAfterStrip?: boolean;
+  singleUserMode?: boolean;
+  customTools?: Array<Record<string, unknown>>;
+  customToolExecutor?: (name: string, args: Record<string, any>) => Promise<{ success: boolean; summary: string }>;
+}
+
+interface LlmCallRuntimeContext {
+  assistantPrefill?: string;
+  hiddenOutputTags: string[];
+  stop: string[];
+  customTools?: Array<Record<string, unknown>>;
+}
+
+export const extractOpenAIUsageStats = (rawUsage: unknown, model?: string): LlmUsageStats | undefined => {
+  if (!rawUsage || typeof rawUsage !== 'object' || Array.isArray(rawUsage)) return undefined;
+  const u = rawUsage as Record<string, any>;
+  const promptTokens = Number(u.prompt_tokens ?? u.input_tokens);
+  const completionTokens = Number(u.completion_tokens ?? u.output_tokens);
+  const totalTokens = Number(u.total_tokens);
+  const cachedTokens = Number(
+    u.prompt_tokens_details?.cached_tokens
+    ?? u.input_tokens_details?.cached_tokens
+    ?? u.prompt_cache_hit_tokens
+    ?? u.cache_read_input_tokens,
+  );
+  if (!Number.isFinite(promptTokens) && !Number.isFinite(completionTokens) && !Number.isFinite(totalTokens)) {
+    return undefined;
+  }
+  return {
+    ...(Number.isFinite(promptTokens) && promptTokens >= 0 ? { promptTokens: Math.round(promptTokens) } : {}),
+    ...(Number.isFinite(completionTokens) && completionTokens >= 0 ? { completionTokens: Math.round(completionTokens) } : {}),
+    ...(Number.isFinite(totalTokens) && totalTokens >= 0
+      ? { totalTokens: Math.round(totalTokens) }
+      : (Number.isFinite(promptTokens) && Number.isFinite(completionTokens)
+        ? { totalTokens: Math.round(promptTokens + completionTokens) }
+        : {})),
+    ...(Number.isFinite(cachedTokens) && cachedTokens > 0 ? { cachedTokens: Math.round(cachedTokens) } : {}),
+    ...(model ? { model } : {}),
+  };
+};
+
+const shouldDropExtraParams = (status: number, responseText: string): boolean => {
+  if (status !== 400 && status !== 422) return false;
+  return /stream_options|include_usage|reasoning_effort|top_k|min_p|repetition_penalty|seed|logit_bias|dry_multiplier|dry_base|dry_allowed_length|xtc_probability|xtc_threshold|dynamic_temperature|min_temp|max_temp|guidance_scale|negative_prompt|unknown field|unrecognized|extra_forbidden|not permitted|unsupported/i.test(String(responseText || ''));
+};
+
+export const normalizeStopStrings = (value: unknown): string[] => {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const bounded = item.slice(0, 120);
+    if (!bounded || seen.has(bounded)) continue;
+    seen.add(bounded);
+    out.push(bounded);
+    if (out.length >= 4) break;
+  }
+  return out;
+};
+
+export const shouldDropStopParameter = (status: number, responseText: string): boolean => {
+  if (status !== 400 && status !== 422) return false;
+  return /\bstop(?:ping)?\b/i.test(String(responseText || ''));
+};
+
+export const shouldDropTopPParameter = (status: number, responseText: string): boolean => {
+  if (status !== 400 && status !== 422) return false;
+  const text = String(responseText || '');
+  return /\btop_p\b/i.test(text) && (
+    /cannot both be specified|both.*cannot|mutually exclusive|not support|unsupported|unknown parameter|unrecognized|invalid parameter|not allowed|disabled|不支持|不能同时|冲突/i.test(text)
+  );
+};
 
 export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOptions => {
   const raw = value && typeof value === 'object' && !Array.isArray(value)
@@ -31,6 +163,47 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
   const historyMessages = Number(raw.historyMessages);
   const freq = Number(raw.frequencyPenalty);
   const pres = Number(raw.presencePenalty);
+  const stop = normalizeStopStrings(raw.stop);
+  const protocol: LlmApiProtocol | undefined = raw.protocol === 'anthropic' || raw.protocol === 'gemini' || raw.protocol === 'openai' || raw.protocol === 'text_completion'
+    ? raw.protocol
+    : undefined;
+  const reasoningEffort: LlmReasoningEffort | undefined = ['none', 'minimal', 'low', 'medium', 'high'].includes(String(raw.reasoningEffort))
+    ? raw.reasoningEffort as LlmReasoningEffort
+    : undefined;
+  const thinkingBudget = Number(raw.thinkingBudget);
+  const topK = Number(raw.topK);
+  const minP = Number(raw.minP);
+  const repetitionPenalty = Number(raw.repetitionPenalty);
+  const seedNum = Number(raw.seed);
+  const seed = raw.seed !== undefined && raw.seed !== null && (raw.seed as unknown) !== '' && Number.isInteger(seedNum) && seedNum >= 0 && seedNum <= 2_147_483_647
+    ? seedNum
+    : undefined;
+  const instructTemplate = normalizeInstructTemplate(raw.instructTemplate);
+  const dryMultiplier = Number(raw.dryMultiplier);
+  const dryBase = Number(raw.dryBase);
+  const dryAllowedLength = Number(raw.dryAllowedLength);
+  const xtcProbability = Number(raw.xtcProbability);
+  const xtcThreshold = Number(raw.xtcThreshold);
+  const minTemp = Number(raw.minTemp);
+  const maxTemp = Number(raw.maxTemp);
+  const cfgScale = Number(raw.cfgScale);
+  const negativePrompt = typeof raw.negativePrompt === 'string' && raw.negativePrompt.trim()
+    ? raw.negativePrompt.trim().slice(0, 2_000)
+    : undefined;
+  let logitBias: Record<string, number> | undefined;
+  if (raw.logitBias && typeof raw.logitBias === 'object' && !Array.isArray(raw.logitBias)) {
+    const cleanBias: Record<string, number> = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(raw.logitBias)) {
+      if (count >= 64) break;
+      const key = String(k || '').trim().slice(0, 40);
+      const val = Number(v);
+      if (!key || !Number.isFinite(val)) continue;
+      cleanBias[key] = Math.min(100, Math.max(-100, Math.round(val * 100) / 100));
+      count += 1;
+    }
+    if (count > 0) logitBias = cleanBias;
+  }
   return {
     topP: Number.isFinite(topP) ? Math.min(1, Math.max(0.05, topP)) : 0.9,
     maxTokens: Number.isFinite(maxTokens) ? Math.min(8_192, Math.max(128, Math.round(maxTokens))) : 3_000,
@@ -41,15 +214,109 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
     ...(Object.prototype.hasOwnProperty.call(raw, 'presencePenalty') && Number.isFinite(pres)
       ? { presencePenalty: Math.min(2, Math.max(-2, pres)) }
       : {}),
+    ...(stop.length > 0 ? { stop } : {}),
+    ...(protocol ? { protocol } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+    ...(Number.isFinite(thinkingBudget) && thinkingBudget > 0 ? { thinkingBudget: Math.min(32_768, Math.max(128, Math.round(thinkingBudget))) } : {}),
+    ...(raw.enablePromptCache === true ? { enablePromptCache: true } : {}),
+    ...(raw.promptCacheTtl === '1h' || raw.promptCacheTtl === '5m' ? { promptCacheTtl: raw.promptCacheTtl } : {}),
+    ...(raw.enableWebSearch === true ? { enableWebSearch: true } : {}),
+    ...(raw.enableLogprobs === true ? { enableLogprobs: true } : {}),
+    ...(raw.openRouterMiddleOut === 'auto' || raw.openRouterMiddleOut === 'on' || raw.openRouterMiddleOut === 'off'
+      ? { openRouterMiddleOut: raw.openRouterMiddleOut }
+      : {}),
+    ...(Array.isArray(raw.openRouterProviders)
+      ? {
+          openRouterProviders: [...new Set(
+            raw.openRouterProviders
+              .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+              .map((s) => s.trim().slice(0, 60)),
+          )].slice(0, 10),
+        }
+      : {}),
+    ...(Array.isArray(raw.excludeBodyParams)
+      ? {
+          excludeBodyParams: [...new Set(
+            raw.excludeBodyParams
+              .filter((s): s is string => typeof s === 'string' && /^[a-zA-Z0-9_.-]{1,64}$/.test(s.trim()))
+              .map((s) => s.trim()),
+          )].slice(0, 24),
+        }
+      : {}),
+    ...(Number.isFinite(topK) && topK >= 1 ? { topK: Math.min(500, Math.round(topK)) } : {}),
+    ...(Number.isFinite(minP) && minP >= 0 && minP <= 1 ? { minP: Math.round(minP * 1000) / 1000 } : {}),
+    ...(Number.isFinite(repetitionPenalty) && repetitionPenalty >= 0.5 && repetitionPenalty <= 2 ? { repetitionPenalty: Math.round(repetitionPenalty * 1000) / 1000 } : {}),
+    ...(seed !== undefined ? { seed } : {}),
+    ...(logitBias ? { logitBias } : {}),
+    ...(Number.isFinite(dryMultiplier) && dryMultiplier > 0 && dryMultiplier <= 5 ? { dryMultiplier: Math.round(dryMultiplier * 100) / 100 } : {}),
+    ...(Number.isFinite(dryBase) && dryBase >= 1 && dryBase <= 4 ? { dryBase: Math.round(dryBase * 100) / 100 } : {}),
+    ...(Number.isFinite(dryAllowedLength) && dryAllowedLength >= 1 && dryAllowedLength <= 20 ? { dryAllowedLength: Math.round(dryAllowedLength) } : {}),
+    ...(Number.isFinite(xtcProbability) && xtcProbability > 0 && xtcProbability <= 1 ? { xtcProbability: Math.round(xtcProbability * 1000) / 1000 } : {}),
+    ...(Number.isFinite(xtcThreshold) && xtcThreshold >= 0 && xtcThreshold <= 0.5 ? { xtcThreshold: Math.round(xtcThreshold * 1000) / 1000 } : {}),
+    ...(raw.dynamicTemperature === true ? { dynamicTemperature: true } : {}),
+    ...(Number.isFinite(minTemp) && minTemp >= 0 && minTemp <= 2 ? { minTemp: Math.round(minTemp * 100) / 100 } : {}),
+    ...(Number.isFinite(maxTemp) && maxTemp >= 0 && maxTemp <= 5 ? { maxTemp: Math.round(maxTemp * 100) / 100 } : {}),
+    ...(Number.isFinite(cfgScale) && cfgScale > 1 && cfgScale <= 10 ? { cfgScale: Math.round(cfgScale * 100) / 100 } : {}),
+    ...(negativePrompt ? { negativePrompt } : {}),
+    ...(instructTemplate ? { instructTemplate } : {}),
+    ...(raw.customHeaders && typeof raw.customHeaders === 'object' && !Array.isArray(raw.customHeaders) ? { customHeaders: raw.customHeaders } : {}),
+    ...(raw.customBody && typeof raw.customBody === 'object' && !Array.isArray(raw.customBody) ? { customBody: raw.customBody } : {}),
+  };
+};
+
+const buildAdvancedOpenAiSamplerBody = (gen: LlmGenerationOptions, baseUrl = ''): Record<string, unknown> => {
+  const isOpenRouter = /openrouter\.ai/i.test(baseUrl);
+  const openRouterExtras: Record<string, unknown> = isOpenRouter
+    ? {
+        ...(gen.openRouterMiddleOut === 'on' ? { transforms: ['middle-out'] } : gen.openRouterMiddleOut === 'off' ? { transforms: [] } : {}),
+        ...(gen.openRouterProviders && gen.openRouterProviders.length > 0
+          ? { provider: { order: gen.openRouterProviders, allow_fallbacks: true } }
+          : {}),
+        ...(gen.reasoningEffort && gen.reasoningEffort !== 'none'
+          ? { reasoning: { effort: gen.reasoningEffort } }
+          : {}),
+      }
+    : {};
+  return {
+    ...(gen.customBody || {}),
+    ...openRouterExtras,
+    ...(gen.reasoningEffort && gen.reasoningEffort !== 'none' ? { reasoning_effort: gen.reasoningEffort } : {}),
+  ...(typeof gen.topK === 'number' ? { top_k: gen.topK } : {}),
+  ...(typeof gen.minP === 'number' ? { min_p: gen.minP } : {}),
+  ...(typeof gen.repetitionPenalty === 'number' ? { repetition_penalty: gen.repetitionPenalty } : {}),
+  ...(typeof gen.seed === 'number' ? { seed: gen.seed } : {}),
+  ...(gen.logitBias ? { logit_bias: gen.logitBias } : {}),
+  ...(typeof gen.dryMultiplier === 'number' && gen.dryMultiplier > 0 ? {
+    dry_multiplier: gen.dryMultiplier,
+    ...(typeof gen.dryBase === 'number' ? { dry_base: gen.dryBase } : {}),
+    ...(typeof gen.dryAllowedLength === 'number' ? { dry_allowed_length: gen.dryAllowedLength } : {}),
+  } : {}),
+  ...(typeof gen.xtcProbability === 'number' && gen.xtcProbability > 0 ? {
+    xtc_probability: gen.xtcProbability,
+    ...(typeof gen.xtcThreshold === 'number' ? { xtc_threshold: gen.xtcThreshold } : {}),
+  } : {}),
+  ...(gen.dynamicTemperature ? {
+    dynamic_temperature: true,
+    ...(typeof gen.minTemp === 'number' ? { min_temp: gen.minTemp } : {}),
+    ...(typeof gen.maxTemp === 'number' ? { max_temp: gen.maxTemp } : {}),
+  } : {}),
+  ...(typeof gen.cfgScale === 'number' && gen.cfgScale > 1 ? {
+    guidance_scale: gen.cfgScale,
+    ...(gen.negativePrompt ? { negative_prompt: gen.negativePrompt } : {}),
+  } : {}),
   };
 };
 
 interface CompatibleAssistantMessage {
   content: string | null;
+  raw_content?: string;
   tool_calls?: unknown[];
   reasoning_content?: string;
   reasoning_details?: unknown[];
   responses_output?: unknown[];
+  usage?: LlmUsageStats;
+  logprobs?: LlmTokenLogprob[];
+  citations?: LlmWebCitation[];
 }
 
 export const normalizeLlmRequestTemperature = (model: unknown, value: unknown): number => {
@@ -384,12 +651,26 @@ export class LLMClient {
   private deviceManager: DeviceManager;
   private hardwareToolsEnabled: boolean;
   private generation: LlmGenerationOptions;
+  private assistantPrefill?: string;
+  private hiddenOutputTags: string[];
 
-  constructor(config: LLMConfig, options: { hardwareToolsEnabled?: boolean; generation?: Partial<LlmGenerationOptions> } = {}) {
+  constructor(
+    config: LLMConfig,
+    options: {
+      hardwareToolsEnabled?: boolean;
+      generation?: Partial<LlmGenerationOptions>;
+      assistantPrefill?: string;
+      hiddenOutputTags?: string[];
+    } = {},
+  ) {
     this.config = normalizeLlmConfig(config);
     this.deviceManager = DeviceManager.getInstance();
     this.hardwareToolsEnabled = options.hardwareToolsEnabled ?? true;
     this.generation = normalizeLlmGenerationOptions(options.generation);
+    this.assistantPrefill = typeof options.assistantPrefill === 'string' && options.assistantPrefill.trim()
+      ? options.assistantPrefill
+      : undefined;
+    this.hiddenOutputTags = Array.isArray(options.hiddenOutputTags) ? options.hiddenOutputTags : [];
   }
 
   updateConfig(config: Partial<LLMConfig>) {
@@ -409,12 +690,39 @@ export class LLMClient {
     customSystemPrompt?: string,
     signal?: AbortSignal,
     onTextDelta?: (fullText: string) => void,
-  ): Promise<{ reply: string; toolLogs: ToolActionLog[] }> {
+    runtimeOptions?: LlmSendRuntimeOptions,
+  ): Promise<{
+    reply: string;
+    rawReply: string;
+    toolLogs: ToolActionLog[];
+    thinking?: string;
+    usage?: LlmUsageStats;
+    citations?: LlmWebCitation[];
+    logprobs?: LlmTokenLogprob[];
+  }> {
     if (!this.config.apiKey && !isLocalApiBaseUrl(this.config.baseUrl)) {
       throw new Error('请先在【设置】页面配置 AI 模型的 API Key。');
     }
+    const requestStartedAt = performance.now();
 
-    const systemPrompt = getPersonaPrompt(this.config.selectedPersonaId, customPersonas, customSystemPrompt);
+    const effectivePrefill = runtimeOptions?.assistantPrefill !== undefined
+      ? (runtimeOptions.assistantPrefill.trim() ? runtimeOptions.assistantPrefill : undefined)
+      : this.assistantPrefill;
+    const effectiveHiddenTags = runtimeOptions?.hiddenOutputTags !== undefined
+      ? runtimeOptions.hiddenOutputTags
+      : this.hiddenOutputTags;
+    const effectiveStop = runtimeOptions?.stop !== undefined
+      ? normalizeStopStrings(runtimeOptions.stop)
+      : (this.generation.stop ?? []);
+    const effectiveHistoryLimit = typeof runtimeOptions?.historyMessages === 'number' && Number.isFinite(runtimeOptions.historyMessages)
+      ? Math.min(2_000, Math.max(1, Math.round(runtimeOptions.historyMessages)))
+      : this.generation.historyMessages;
+
+    const useCustomPromptDirectly = (this.config.selectedPersonaId === 'custom' || runtimeOptions?.forceCustomSystemPrompt === true)
+      && typeof customSystemPrompt === 'string';
+    const systemPrompt = useCustomPromptDirectly
+      ? customSystemPrompt
+      : getPersonaPrompt(this.config.selectedPersonaId, customPersonas, customSystemPrompt);
     const deviceState = this.deviceManager.getState();
 
     // 只有明确开启硬件联动的会话才能看到设备状态与工具。
@@ -440,22 +748,43 @@ export class LLMClient {
     const systemContext = `${systemPrompt}${hardwareContext}`;
 
     // 格式化 OpenAI 消息数组
-    const apiMessages: any[] = [
-      { role: 'system', content: systemContext }
-    ];
+    const historySlice = history.slice(-effectiveHistoryLimit);
+    const foldPureTextIntoSingleUser = Boolean(
+      runtimeOptions?.singleUserMode
+      && !this.hardwareToolsEnabled
+      && !systemPrompt.trim()
+      && historySlice.length > 0
+      && historySlice[0]?.role === 'user',
+    );
+    const apiMessages: any[] = foldPureTextIntoSingleUser
+      ? []
+      : [{ role: 'system', content: systemContext }];
 
-    const historySlice = history.slice(-this.generation.historyMessages);
-    // 找到当前请求切片中最后一条用户消息的索引
+    // 找到当前请求切片中最后一条真实用户消息的索引（跳过破甲在 @D0 注入的纯文本 user 条目，防止 postProcessing='none' 时把用户刚发的图片当历史丢弃）
     let lastUserIndex = -1;
     for (let i = historySlice.length - 1; i >= 0; i--) {
-      if (historySlice[i]?.role === 'user') {
+      if (historySlice[i]?.role === 'user' && !/^jb_(?:ic|il|bs|as)_/.test(String(historySlice[i]?.id || ''))) {
         lastUserIndex = i;
         break;
+      }
+    }
+    if (lastUserIndex < 0) {
+      for (let i = historySlice.length - 1; i >= 0; i--) {
+        if (historySlice[i]?.role === 'user') {
+          lastUserIndex = i;
+          break;
+        }
       }
     }
 
     for (let index = 0; index < historySlice.length; index++) {
       const msg = historySlice[index];
+      const prefixHardwareNote = foldPureTextIntoSingleUser && index === 0
+        ? `${hardwareContext.trim()}\n\n`
+        : '';
+      const rawMsgName = typeof (msg as any).name === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test((msg as any).name.trim())
+        ? (msg as any).name.trim()
+        : undefined;
       if (msg.role === 'user') {
         // 关键防护：仅最新一轮用户发言附带图片；历史轮次均转为纯文本，彻底杜绝非多模态模型被历史图片持续报错卡死
         const isLatestUserTurn = index === lastUserIndex;
@@ -465,7 +794,7 @@ export class LLMClient {
         if (msgImages.length > 0) {
           const rawText = String(msg.content ?? '').trim();
           const contentParts: any[] = [
-            { type: 'text', text: (rawText || '（请查看附带的图片并结合剧情作出回应）').slice(0, 50_000) },
+            { type: 'text', text: `${prefixHardwareNote}${rawText || '（请查看附带的图片并结合剧情作出回应）'}`.slice(0, 200_000) },
           ];
           for (const imgUrl of msgImages) {
             contentParts.push({
@@ -473,27 +802,118 @@ export class LLMClient {
               image_url: { url: imgUrl },
             });
           }
-          apiMessages.push({ role: 'user', content: contentParts });
+          apiMessages.push({ role: 'user', ...(rawMsgName ? { name: rawMsgName } : {}), content: contentParts });
         } else {
-          apiMessages.push({ role: 'user', content: String(msg.content).slice(0, 50_000) });
+          apiMessages.push({ role: 'user', ...(rawMsgName ? { name: rawMsgName } : {}), content: `${prefixHardwareNote}${String(msg.content)}`.slice(0, 200_000) });
         }
       } else if (msg.role === 'assistant') {
-        apiMessages.push({ role: 'assistant', content: String(msg.content).slice(0, 50_000) });
+        apiMessages.push({ role: 'assistant', ...(rawMsgName ? { name: rawMsgName } : {}), content: String(msg.content).slice(0, 200_000) });
       } else if (msg.role === 'system') {
-        apiMessages.push({ role: 'system', content: String(msg.content).slice(0, 12_000) });
+        apiMessages.push({ role: 'system', content: String(msg.content).slice(0, 80_000) });
       }
     }
 
     const toolLogs: ToolActionLog[] = [];
+    const activeProtocol: LlmApiProtocol = this.generation.protocol || 'openai';
+    const isKoboldRoute = activeProtocol === 'text_completion' && isKoboldNativeEndpoint(this.config.baseUrl);
+    if (activeProtocol === 'anthropic' || activeProtocol === 'gemini' || isKoboldRoute) {
+      const rawBaseUrl = parseCustomModelApiBaseUrl(this.config.baseUrl);
+      if (!rawBaseUrl) throw new Error('API 地址无效：只支持 http 或 https，且不能包含账号密码、查询串或片段');
+      const nativeParams = {
+        baseUrl: rawBaseUrl,
+        apiKey: this.config.apiKey,
+        model: this.config.model,
+        messages: apiMessages,
+        temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature),
+        topP: this.generation.topP,
+        topK: this.generation.topK,
+        seed: this.generation.seed,
+        maxTokens: this.generation.maxTokens,
+        stop: effectiveStop,
+        reasoningEffort: this.generation.reasoningEffort,
+        thinkingBudget: this.generation.thinkingBudget,
+        enablePromptCache: this.generation.enablePromptCache,
+        promptCacheTtl: this.generation.promptCacheTtl,
+        enableWebSearch: this.generation.enableWebSearch,
+        excludeBodyParams: this.generation.excludeBodyParams,
+        customHeaders: this.generation.customHeaders,
+        customBody: this.generation.customBody,
+        signal,
+        onTextDelta: onTextDelta
+          ? (fullText: string) => onTextDelta(stripCustomHiddenTags(fullText, effectiveHiddenTags, true, effectivePrefill))
+          : undefined,
+      };
+      const nativeResult = activeProtocol === 'anthropic'
+        ? await callOrStreamAnthropicAPI(nativeParams)
+        : activeProtocol === 'gemini'
+          ? await callOrStreamGeminiAPI(nativeParams)
+          : await callOrStreamKoboldAPI(
+              {
+                ...nativeParams,
+                instructTemplate: this.generation.instructTemplate,
+                minP: this.generation.minP,
+                repetitionPenalty: this.generation.repetitionPenalty,
+                dryMultiplier: this.generation.dryMultiplier,
+                dryBase: this.generation.dryBase,
+                dryAllowedLength: this.generation.dryAllowedLength,
+                xtcProbability: this.generation.xtcProbability,
+                xtcThreshold: this.generation.xtcThreshold,
+              },
+              Boolean(onTextDelta),
+            );
+      const latencyMs = Math.max(1, Math.round(performance.now() - requestStartedAt));
+      const cleanNativeReply = stripCustomHiddenTags(nativeResult.content, effectiveHiddenTags, false, effectivePrefill).trim().slice(0, 200_000);
+      const tagThinking = extractThinkingArtifacts(nativeResult.content, effectiveHiddenTags, effectivePrefill);
+      const mergedThinking = [nativeResult.thinking, tagThinking].filter(Boolean).join('\n\n').trim().slice(0, 40_000) || undefined;
+      const completionTokens = nativeResult.usage?.completionTokens;
+      const usage: LlmUsageStats = {
+        ...(nativeResult.usage || {}),
+        latencyMs,
+        ...(completionTokens && latencyMs > 0 ? { tokensPerSec: Math.round((completionTokens / (latencyMs / 1000)) * 10) / 10 } : {}),
+        model: this.config.model,
+      };
+      if (!cleanNativeReply && !(runtimeOptions?.allowEmptyAfterStrip && nativeResult.content.trim())) {
+        throw new Error('大模型未返回有效文本内容');
+      }
+      return {
+        reply: deduplicateRepetitiveText(cleanNativeReply),
+        rawReply: nativeResult.content.trim().slice(0, 200_000),
+        toolLogs,
+        ...(mergedThinking ? { thinking: mergedThinking } : {}),
+        usage,
+        ...(nativeResult.citations && nativeResult.citations.length > 0 ? { citations: nativeResult.citations } : {}),
+      };
+    }
+
     let preservedReply = '';
+    let preservedRawReply = '';
+    let preservedThinking = '';
+    let latestUsage: LlmUsageStats | undefined;
+    let latestLogprobs: LlmTokenLogprob[] | undefined;
+    let latestCitations: LlmWebCitation[] | undefined;
     let currentIteration = 0;
     let aiSafetyStopTriggered = false;
     const maxIterations = 5; // 防止无限递归工具调用
+    const customTools = Array.isArray(runtimeOptions?.customTools) && runtimeOptions!.customTools.length > 0
+      ? runtimeOptions!.customTools
+      : undefined;
+    const customToolNames = new Set(
+      (customTools || [])
+        .map((t: any) => String(t?.function?.name || t?.name || '').trim())
+        .filter(Boolean),
+    );
+    const hasActiveTools = this.hardwareToolsEnabled || Boolean(customTools);
 
     while (currentIteration < maxIterations) {
       currentIteration++;
 
       if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
+      const iterationCallCtx: LlmCallRuntimeContext = {
+        assistantPrefill: currentIteration === 1 ? effectivePrefill : undefined,
+        hiddenOutputTags: effectiveHiddenTags,
+        stop: effectiveStop,
+        ...(customTools ? { customTools } : {}),
+      };
       // Tool calls stay buffered until the SSE response finishes, so incomplete JSON
       // can never reach a hardware action while ordinary text appears immediately.
       let message: CompatibleAssistantMessage | null = null;
@@ -503,9 +923,10 @@ export class LLMClient {
               apiMessages,
               signal,
               (iterationText) => onTextDelta(mergeLlmReplySegments(preservedReply, iterationText)),
-              this.hardwareToolsEnabled,
+              hasActiveTools,
+              iterationCallCtx,
             )
-          : await this.callOpenAICompatibleAPI(apiMessages, signal);
+          : await this.callOpenAICompatibleAPI(apiMessages, signal, iterationCallCtx);
       } catch (firstError: any) {
         if (signal?.aborted) throw firstError;
         const hadImage = hasImageParts(apiMessages);
@@ -517,9 +938,10 @@ export class LLMClient {
                 apiMessages,
                 signal,
                 (iterationText) => onTextDelta(mergeLlmReplySegments(preservedReply, iterationText)),
-                this.hardwareToolsEnabled,
+                hasActiveTools,
+                iterationCallCtx,
               )
-            : await this.callOpenAICompatibleAPI(apiMessages, signal);
+            : await this.callOpenAICompatibleAPI(apiMessages, signal, iterationCallCtx);
         } else {
           throw firstError;
         }
@@ -541,9 +963,18 @@ export class LLMClient {
         if (toolLogs.length + normalizedToolCalls.calls.length > 12) {
           throw new Error('模型本轮累计工具调用超过 12 个，已拒绝继续执行');
         }
+        // 若首轮请求末尾带有 Assistant Prefill 消息，吸收或移除该尾随 assistant 占位，避免工具回传后出现连续两条 assistant 消息导致第 2 轮 400 报错
+        const tailMsg = apiMessages.at(-1);
+        if (tailMsg && tailMsg.role === 'assistant' && !Array.isArray(tailMsg.tool_calls)) {
+          apiMessages.pop();
+        }
         apiMessages.push(buildAssistantToolHistoryMessage(message, normalizedToolCalls.calls));
         if (typeof message.content === 'string' && message.content.trim()) {
           preservedReply = mergeLlmReplySegments(preservedReply, message.content);
+        }
+        const rawSegment = typeof message.raw_content === 'string' ? message.raw_content : message.content;
+        if (typeof rawSegment === 'string' && rawSegment.trim()) {
+          preservedRawReply = mergeLlmReplySegments(preservedRawReply, rawSegment);
         }
 
         for (const tc of normalizedToolCalls.calls) {
@@ -559,14 +990,17 @@ export class LLMClient {
           }
 
           if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
-          // 执行工具动作
+          // 执行工具动作：优先路由酒馆自定义纯文字工具（不触碰硬件 DeviceManager）
+          const isCustomTool = customToolNames.has(fnName) && typeof runtimeOptions?.customToolExecutor === 'function';
           const execResult = !argsValid
             ? { success: false, summary: '工具参数不是有效的 JSON 对象，未执行' }
-            : !this.hardwareToolsEnabled && fnName !== 'get_device_status'
-              ? { success: false, summary: '硬件调控已被用户关闭（纯文字安全模式），指令已忽略' }
-              : aiSafetyStopTriggered && fnName !== 'get_device_status'
-                ? { success: false, summary: '本轮已执行 AI 安全停止，后续硬件指令已忽略' }
-                : await this.executeTool(fnName, fnArgs);
+            : isCustomTool
+              ? await runtimeOptions!.customToolExecutor!(fnName, fnArgs)
+              : !this.hardwareToolsEnabled && fnName !== 'get_device_status'
+                ? { success: false, summary: '硬件调控已被用户关闭（纯文字安全模式），指令已忽略' }
+                : aiSafetyStopTriggered && fnName !== 'get_device_status'
+                  ? { success: false, summary: '本轮已执行 AI 安全停止，后续硬件指令已忽略' }
+                  : await this.executeTool(fnName, fnArgs);
           if (fnName === 'emergency_stop' && execResult.success) {
             aiSafetyStopTriggered = true;
           }
@@ -581,26 +1015,54 @@ export class LLMClient {
           };
           toolLogs.push(log);
 
-          // 添加 Tool 结果消息给模型
+          // 添加 Tool 结果消息给模型（酒馆自定义工具不泄露硬件状态）
           apiMessages.push({
             role: 'tool',
             tool_call_id: tc.id,
-            content: JSON.stringify({
-              success: execResult.success,
-              result: execResult.summary,
-              currentState: this.deviceManager.getState()
-            })
+            content: JSON.stringify(
+              isCustomTool
+                ? { success: execResult.success, result: execResult.summary }
+                : { success: execResult.success, result: execResult.summary, currentState: this.deviceManager.getState() },
+            )
           });
         }
       } else {
         // 普通文本回复
-        if (typeof message.content !== 'string' || !message.content.trim()) {
+        if (typeof message.reasoning_content === 'string' && message.reasoning_content.trim()) {
+          preservedThinking = [preservedThinking, message.reasoning_content.trim()].filter(Boolean).join('\n\n');
+        }
+        if (message.usage) latestUsage = message.usage;
+        if (message.logprobs && message.logprobs.length > 0) latestLogprobs = message.logprobs;
+        if (message.citations && message.citations.length > 0) latestCitations = message.citations;
+        const rawPiece = typeof message.raw_content === 'string'
+          ? message.raw_content
+          : (typeof message.content === 'string' ? message.content : '');
+        const combinedRawReply = mergeLlmReplySegments(preservedRawReply, rawPiece);
+        const hasValidCleanReply = typeof message.content === 'string' && message.content.trim().length > 0;
+        if (!hasValidCleanReply && !(runtimeOptions?.allowEmptyAfterStrip && combinedRawReply.trim().length > 0)) {
           throw new Error('大模型未返回有效文本内容');
         }
-        const combinedReply = mergeLlmReplySegments(preservedReply, message.content);
+        const combinedReply = hasValidCleanReply
+          ? mergeLlmReplySegments(preservedReply, message.content!)
+          : preservedReply;
+        const latencyMs = Math.max(1, Math.round(performance.now() - requestStartedAt));
+        const tagThinking = extractThinkingArtifacts(combinedRawReply, effectiveHiddenTags, effectivePrefill);
+        const mergedThinking = [preservedThinking, tagThinking].filter(Boolean).join('\n\n').trim().slice(0, 40_000) || undefined;
+        const completionTokens = latestUsage?.completionTokens;
+        const usage: LlmUsageStats = {
+          ...(latestUsage || {}),
+          latencyMs,
+          ...(completionTokens && latencyMs > 0 ? { tokensPerSec: Math.round((completionTokens / (latencyMs / 1000)) * 10) / 10 } : {}),
+          model: this.config.model,
+        };
         return {
-          reply: stripThinkingArtifacts(combinedReply, false).trim().slice(0, 200_000),
-          toolLogs
+          reply: stripCustomHiddenTags(combinedReply, effectiveHiddenTags, false).trim().slice(0, 200_000),
+          rawReply: combinedRawReply.trim().slice(0, 200_000),
+          toolLogs,
+          ...(mergedThinking ? { thinking: mergedThinking } : {}),
+          usage,
+          ...(latestCitations ? { citations: latestCitations } : {}),
+          ...(latestLogprobs ? { logprobs: latestLogprobs } : {}),
         };
       }
     }
@@ -699,13 +1161,27 @@ export class LLMClient {
     }
   }
 
-  private async callOpenAICompatibleAPI(messages: any[], signal?: AbortSignal): Promise<CompatibleAssistantMessage | null> {
+  private async callOpenAICompatibleAPI(
+    messages: any[],
+    signal: AbortSignal | undefined,
+    callCtx: LlmCallRuntimeContext,
+  ): Promise<CompatibleAssistantMessage | null> {
     const rawUrl = parseCustomModelApiBaseUrl(this.config.baseUrl);
     if (!rawUrl) throw new Error('API 地址无效：只支持 http 或 https，且不能包含账号密码、查询串或片段');
     const useResponsesApi = isVolcengineArkPlanApiBaseUrl(rawUrl);
+    const activeInstruct = !useResponsesApi && !this.hardwareToolsEnabled
+      ? (this.generation.instructTemplate && this.generation.instructTemplate !== 'off'
+          ? this.generation.instructTemplate
+          : (this.generation.protocol === 'text_completion' ? 'chatml' : undefined))
+      : undefined;
+    const compiledInstruct = activeInstruct
+      ? compileInstructPrompt(activeInstruct, messages, callCtx.assistantPrefill)
+      : undefined;
     const url = useResponsesApi
       ? (rawUrl.endsWith('/responses') ? rawUrl : `${rawUrl}/responses`)
-      : buildCustomModelChatUrl(rawUrl);
+      : activeInstruct
+        ? buildTextCompletionsUrl(rawUrl)
+        : buildCustomModelChatUrl(rawUrl);
     if (!url) throw new Error('API 地址无效：只支持 http 或 https，且不能包含账号密码、查询串或片段');
 
     const headers = {
@@ -714,28 +1190,76 @@ export class LLMClient {
       ...(new URL(rawUrl).hostname.toLowerCase() === 'generativelanguage.googleapis.com'
         ? { 'x-goog-api-client': 'yiciyuan-openai/1.0.0' }
         : {}),
+      ...(this.generation.customHeaders || {}),
     };
     const penalties: Partial<Record<PenaltyParameterKey, number>> = useResponsesApi ? {} : { ...samplingPenaltyFields(this.generation) };
+    let activeStop = useResponsesApi
+      ? []
+      : [...new Set([...callCtx.stop, ...(compiledInstruct?.stop || [])])].slice(0, 4);
+    const combinedTools = [
+      ...(this.hardwareToolsEnabled ? LLM_TOOLS : []),
+      ...(callCtx.customTools || []),
+    ];
+    let includeTopP = !useResponsesApi;
+    let includeExtraParams = !useResponsesApi;
+    let includeOpenRouterCache = !useResponsesApi && !compiledInstruct && this.generation.enablePromptCache === true;
+    let includeLogprobs = !useResponsesApi && !compiledInstruct && this.generation.enableLogprobs === true;
+    let includeWebSearch = !useResponsesApi && !compiledInstruct && this.generation.enableWebSearch === true;
     let droppedPenalty = false;
+    let droppedStop = false;
+    let droppedTopP = false;
+    let droppedExtra = false;
+    let droppedOpenRouterCache = false;
+    let droppedLogprobs = false;
+    let droppedWebSearch = false;
     let responseText = '';
     let resp: Response | null = null;
     while (resp === null || !resp.ok) {
-      const body = useResponsesApi
+      const extraBody: Record<string, unknown> = includeExtraParams
+        ? buildAdvancedOpenAiSamplerBody(this.generation, rawUrl)
+        : {};
+      const openRouterCached = includeOpenRouterCache
+        ? applyOpenRouterClaudeCaching(messages, rawUrl, this.config.model || '')
+        : { messages, applied: false };
+      const webSearchExtra: Record<string, unknown> = includeWebSearch
+        ? (/openrouter\.ai/i.test(rawUrl)
+            ? { plugins: [{ id: 'web' }] }
+            : /search/i.test(this.config.model || '')
+              ? { web_search_options: {} }
+              : {})
+        : {};
+      const rawBody = useResponsesApi
         ? {
             model: this.config.model || 'doubao-seed-2.1-lite',
             input: convertChatMessagesToResponsesInput(messages),
             max_output_tokens: this.generation.maxTokens,
             ...(this.hardwareToolsEnabled ? { tools: getResponsesTools() } : {}),
           }
-        : {
-            model: this.config.model || 'deepseek-chat',
-            messages,
-            ...(this.hardwareToolsEnabled ? { tools: LLM_TOOLS } : {}),
-            temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature),
-            top_p: this.generation.topP,
-            max_tokens: this.generation.maxTokens,
-            ...penalties,
-          };
+        : compiledInstruct
+          ? {
+              ...extraBody,
+              model: this.config.model || 'deepseek-chat',
+              prompt: compiledInstruct.prompt,
+              temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature),
+              ...(includeTopP ? { top_p: this.generation.topP } : {}),
+              max_tokens: this.generation.maxTokens,
+              ...penalties,
+              ...(activeStop.length > 0 ? { stop: activeStop } : {}),
+            }
+          : {
+              ...extraBody,
+              ...webSearchExtra,
+              model: this.config.model || 'deepseek-chat',
+              messages: openRouterCached.messages,
+              ...(combinedTools.length > 0 ? { tools: combinedTools } : {}),
+              temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature),
+              ...(includeTopP ? { top_p: this.generation.topP } : {}),
+              max_tokens: this.generation.maxTokens,
+              ...penalties,
+              ...(activeStop.length > 0 ? { stop: activeStop } : {}),
+              ...(includeLogprobs ? { logprobs: true, top_logprobs: 5 } : {}),
+            };
+      const body = applyExcludeBodyParams(rawBody, this.generation.excludeBodyParams);
       const result = await fetchTextWithTimeout(
         url,
         { method: 'POST', headers, body: JSON.stringify(body), signal },
@@ -744,10 +1268,44 @@ export class LLMClient {
       resp = result.response;
       responseText = result.text;
       if (resp.ok || useResponsesApi) break;
+      let retried = false;
+      if (!droppedLogprobs && includeLogprobs && resp.status === 400 && /logprobs|top_logprobs/i.test(responseText)) {
+        includeLogprobs = false;
+        droppedLogprobs = true;
+        retried = true;
+      }
+      if (!droppedWebSearch && includeWebSearch && resp.status === 400 && /plugins|web_search/i.test(responseText)) {
+        includeWebSearch = false;
+        droppedWebSearch = true;
+        retried = true;
+      }
+      if (!droppedOpenRouterCache && openRouterCached.applied && resp.status === 400 && /cache_control|content.*array|invalid_request/i.test(responseText)) {
+        includeOpenRouterCache = false;
+        droppedOpenRouterCache = true;
+        retried = true;
+      }
       const rejected = penaltyKeysToDrop(resp.status, responseText, Object.keys(penalties), false);
-      if (droppedPenalty || rejected.length === 0) break;
-      for (const key of rejected) delete penalties[key];
-      droppedPenalty = true;
+      if (!droppedPenalty && rejected.length > 0) {
+        for (const key of rejected) delete penalties[key];
+        droppedPenalty = true;
+        retried = true;
+      }
+      if (!droppedStop && activeStop.length > 0 && shouldDropStopParameter(resp.status, responseText)) {
+        activeStop = [];
+        droppedStop = true;
+        retried = true;
+      }
+      if (!droppedTopP && includeTopP && shouldDropTopPParameter(resp.status, responseText)) {
+        includeTopP = false;
+        droppedTopP = true;
+        retried = true;
+      }
+      if (!droppedExtra && includeExtraParams && Object.keys(extraBody).length > 0 && shouldDropExtraParams(resp.status, responseText)) {
+        includeExtraParams = false;
+        droppedExtra = true;
+        retried = true;
+      }
+      if (!retried) break;
     }
     if (!resp?.ok) {
       let errMsg = responseText.slice(0, 2000);
@@ -767,10 +1325,22 @@ export class LLMClient {
       const parsed = JSON.parse(responseText);
       const rawMessage = useResponsesApi
         ? normalizeOpenAIResponsesMessage(parsed)
-        : (Array.isArray(parsed?.choices) ? parsed.choices[0]?.message || null : null);
+        : (Array.isArray(parsed?.choices)
+          ? (parsed.choices[0]?.message || (typeof parsed.choices[0]?.text === 'string' ? { content: parsed.choices[0].text } : null))
+          : null);
       if (rawMessage && typeof rawMessage.content === 'string') {
-        rawMessage.content = stripThinkingArtifacts(rawMessage.content, false);
+        rawMessage.raw_content = rawMessage.content;
+        rawMessage.content = stripCustomHiddenTags(
+          rawMessage.content,
+          callCtx.hiddenOutputTags,
+          false,
+          callCtx.assistantPrefill,
+        );
       }
+      const usage = extractOpenAIUsageStats(parsed?.usage, this.config.model);
+      if (rawMessage && usage) rawMessage.usage = usage;
+      const parsedLogprobs = !useResponsesApi ? extractOpenAiLogprobs(parsed?.choices?.[0]?.logprobs) : [];
+      if (rawMessage && parsedLogprobs.length > 0) rawMessage.logprobs = parsedLogprobs;
       return rawMessage;
     } catch {
       throw new Error('API 返回的不是有效 JSON');
@@ -782,17 +1352,28 @@ export class LLMClient {
     signal: AbortSignal | undefined,
     onTextDelta: (fullText: string) => void,
     includeTools: boolean,
+    callCtx: LlmCallRuntimeContext,
   ): Promise<CompatibleAssistantMessage> {
     const rawUrl = parseCustomModelApiBaseUrl(this.config.baseUrl);
     if (!rawUrl) throw new Error('API 地址无效：只支持 http 或 https，且不能包含账号密码、查询串或片段');
     if (isVolcengineArkPlanApiBaseUrl(rawUrl)) {
-      return this.streamOpenAIResponsesAPI(messages, signal, onTextDelta, includeTools, rawUrl);
+      return this.streamOpenAIResponsesAPI(messages, signal, onTextDelta, includeTools, rawUrl, callCtx);
     }
-    const url = buildCustomModelChatUrl(rawUrl);
+    const activeInstruct = !includeTools
+      ? (this.generation.instructTemplate && this.generation.instructTemplate !== 'off'
+          ? this.generation.instructTemplate
+          : (this.generation.protocol === 'text_completion' ? 'chatml' : undefined))
+      : undefined;
+    const compiledInstruct = activeInstruct
+      ? compileInstructPrompt(activeInstruct, messages, callCtx.assistantPrefill)
+      : undefined;
+    const url = activeInstruct ? buildTextCompletionsUrl(rawUrl) : buildCustomModelChatUrl(rawUrl);
     if (!url) throw new Error('API 地址无效：只支持 http 或 https，且不能包含账号密码、查询串或片段');
     let buffer = '';
     let reply = '';
     let reasoningContent = '';
+    let streamedUsage: LlmUsageStats | undefined;
+    const streamedLogprobs: LlmTokenLogprob[] = [];
     const streamedReasoningDetails = new Map<number, Record<string, unknown>>();
     const streamedToolCalls = new Map<number, {
       id?: string;
@@ -808,11 +1389,23 @@ export class LLMClient {
       if (!data || data === '[DONE]') return;
       try {
         const parsed = JSON.parse(data);
-        const delta = parsed?.choices?.[0]?.delta;
-        const content = delta?.content;
+        const eventUsage = extractOpenAIUsageStats(parsed?.usage, this.config.model);
+        if (eventUsage) streamedUsage = eventUsage;
+        const choice0 = parsed?.choices?.[0];
+        if (choice0?.logprobs && streamedLogprobs.length < 400) {
+          const piece = extractOpenAiLogprobs(choice0.logprobs);
+          for (const lp of piece) {
+            if (streamedLogprobs.length >= 400) break;
+            streamedLogprobs.push(lp);
+          }
+        }
+        const delta = choice0?.delta;
+        const content = typeof delta?.content === 'string'
+          ? delta.content
+          : (typeof choice0?.text === 'string' ? choice0.text : undefined);
         if (typeof content === 'string' && content) {
           reply += content;
-          onTextDelta(stripThinkingArtifacts(reply, true));
+          onTextDelta(stripCustomHiddenTags(reply, callCtx.hiddenOutputTags, true, callCtx.assistantPrefill));
         }
         if (typeof delta?.reasoning_content === 'string' && delta.reasoning_content) {
           reasoningContent = `${reasoningContent}${delta.reasoning_content}`.slice(0, 500_000);
@@ -873,22 +1466,74 @@ export class LLMClient {
       ...(new URL(rawUrl).hostname.toLowerCase() === 'generativelanguage.googleapis.com'
         ? { 'x-goog-api-client': 'yiciyuan-openai/1.0.0' }
         : {}),
+      ...(this.generation.customHeaders || {}),
     };
+    const combinedTools = [
+      ...(this.hardwareToolsEnabled ? LLM_TOOLS : []),
+      ...(callCtx.customTools || []),
+    ];
     const penalties: Partial<Record<PenaltyParameterKey, number>> = { ...samplingPenaltyFields(this.generation) };
+    let activeStop = [...new Set([...callCtx.stop, ...(compiledInstruct?.stop || [])])].slice(0, 4);
+    let includeTopP = true;
+    let includeStreamOptions = true;
+    let includeExtraParams = true;
+    let includeOpenRouterCache = !compiledInstruct && this.generation.enablePromptCache === true;
+    let includeLogprobs = !compiledInstruct && this.generation.enableLogprobs === true;
+    let includeWebSearch = !compiledInstruct && this.generation.enableWebSearch === true;
     let droppedPenalty = false;
+    let droppedStop = false;
+    let droppedTopP = false;
+    let droppedStreamOptions = false;
+    let droppedExtra = false;
+    let droppedOpenRouterCache = false;
+    let droppedLogprobs = false;
+    let droppedWebSearch = false;
     let resp: Response | null = null;
     let responseText = '';
     while (resp === null || !resp.ok) {
-      const body = {
-        model: this.config.model || 'deepseek-chat',
-        messages,
-        temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature),
-        top_p: this.generation.topP,
-        max_tokens: this.generation.maxTokens,
-        ...penalties,
-        stream: true,
-        ...(includeTools ? { tools: LLM_TOOLS } : {}),
-      };
+      // 每次重试前清空上次 400 错误体残留在 SSE buffer 中的非流式 JSON，避免污染重试后的首个 data: 事件
+      buffer = '';
+      const extraBody: Record<string, unknown> = includeExtraParams
+        ? buildAdvancedOpenAiSamplerBody(this.generation, rawUrl)
+        : {};
+      const openRouterCached = includeOpenRouterCache
+        ? applyOpenRouterClaudeCaching(messages, rawUrl, this.config.model || '')
+        : { messages, applied: false };
+      const webSearchExtra: Record<string, unknown> = includeWebSearch
+        ? (/openrouter\.ai/i.test(rawUrl)
+            ? { plugins: [{ id: 'web' }] }
+            : /search/i.test(this.config.model || '')
+              ? { web_search_options: {} }
+              : {})
+        : {};
+      const rawBody = compiledInstruct
+        ? {
+            ...extraBody,
+            model: this.config.model || 'deepseek-chat',
+            prompt: compiledInstruct.prompt,
+            temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature),
+            ...(includeTopP ? { top_p: this.generation.topP } : {}),
+            max_tokens: this.generation.maxTokens,
+            ...penalties,
+            ...(activeStop.length > 0 ? { stop: activeStop } : {}),
+            stream: true,
+          }
+        : {
+            ...extraBody,
+            ...webSearchExtra,
+            model: this.config.model || 'deepseek-chat',
+            messages: openRouterCached.messages,
+            temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature),
+            ...(includeTopP ? { top_p: this.generation.topP } : {}),
+            max_tokens: this.generation.maxTokens,
+            ...penalties,
+            ...(activeStop.length > 0 ? { stop: activeStop } : {}),
+            stream: true,
+            ...(includeStreamOptions ? { stream_options: { include_usage: true } } : {}),
+            ...(includeTools && combinedTools.length > 0 ? { tools: combinedTools } : {}),
+            ...(includeLogprobs ? { logprobs: true, top_logprobs: 5 } : {}),
+          };
+      const body = applyExcludeBodyParams(rawBody, this.generation.excludeBodyParams);
       const result = await fetchTextStreamWithTimeout(
         url,
         { method: 'POST', headers, body: JSON.stringify(body), signal },
@@ -898,10 +1543,51 @@ export class LLMClient {
       resp = result.response;
       responseText = result.text;
       if (resp.ok || reply) break;
+      let retried = false;
+      if (!droppedLogprobs && includeLogprobs && resp.status === 400 && /logprobs|top_logprobs/i.test(responseText)) {
+        includeLogprobs = false;
+        droppedLogprobs = true;
+        retried = true;
+      }
+      if (!droppedWebSearch && includeWebSearch && resp.status === 400 && /plugins|web_search/i.test(responseText)) {
+        includeWebSearch = false;
+        droppedWebSearch = true;
+        retried = true;
+      }
+      if (!droppedOpenRouterCache && openRouterCached.applied && resp.status === 400 && /cache_control|content.*array|invalid_request/i.test(responseText)) {
+        includeOpenRouterCache = false;
+        droppedOpenRouterCache = true;
+        retried = true;
+      }
       const rejected = penaltyKeysToDrop(resp.status, responseText, Object.keys(penalties), reply.length > 0);
-      if (droppedPenalty || rejected.length === 0) break;
-      for (const key of rejected) delete penalties[key];
-      droppedPenalty = true;
+      if (!droppedPenalty && rejected.length > 0) {
+        for (const key of rejected) delete penalties[key];
+        droppedPenalty = true;
+        retried = true;
+      }
+      if (!droppedStop && activeStop.length > 0 && shouldDropStopParameter(resp.status, responseText)) {
+        activeStop = [];
+        droppedStop = true;
+        retried = true;
+      }
+      if (!droppedTopP && includeTopP && shouldDropTopPParameter(resp.status, responseText)) {
+        includeTopP = false;
+        droppedTopP = true;
+        retried = true;
+      }
+      if (!droppedStreamOptions && includeStreamOptions && /stream_options|include_usage/i.test(responseText)) {
+        includeStreamOptions = false;
+        droppedStreamOptions = true;
+        retried = true;
+      }
+      if (!droppedExtra && includeExtraParams && (Object.keys(extraBody).length > 0 || includeStreamOptions) && shouldDropExtraParams(resp.status, responseText)) {
+        includeExtraParams = false;
+        includeStreamOptions = false;
+        droppedExtra = true;
+        droppedStreamOptions = true;
+        retried = true;
+      }
+      if (!retried) break;
     }
     consumeChunk('\n\n');
     if (!resp?.ok) {
@@ -925,20 +1611,27 @@ export class LLMClient {
         .sort(([left], [right]) => left - right)
         .map(([, detail]) => detail);
       return {
-        content: stripThinkingArtifacts(reply, false),
+        content: stripCustomHiddenTags(reply, callCtx.hiddenOutputTags, false, callCtx.assistantPrefill),
+        raw_content: reply,
         ...(tool_calls.length > 0 ? { tool_calls } : {}),
         ...(reasoningContent ? { reasoning_content: reasoningContent } : {}),
         ...(reasoning_details.length > 0 ? { reasoning_details } : {}),
+        ...(streamedUsage ? { usage: streamedUsage } : {}),
+        ...(streamedLogprobs.length > 0 ? { logprobs: streamedLogprobs } : {}),
       };
     }
     try {
       const fallbackMessage = JSON.parse(responseText)?.choices?.[0]?.message;
       const fallback = fallbackMessage?.content;
-      if (typeof fallback === 'string' && fallback) {
-        onTextDelta(stripThinkingArtifacts(fallback, false));
+      const cleanedFallback = typeof fallback === 'string'
+        ? stripCustomHiddenTags(fallback, callCtx.hiddenOutputTags, false, callCtx.assistantPrefill)
+        : '';
+      if (typeof fallback === 'string' && cleanedFallback) {
+        onTextDelta(cleanedFallback);
       }
       return {
-        content: typeof fallback === 'string' ? stripThinkingArtifacts(fallback, false) : '',
+        content: cleanedFallback,
+        ...(typeof fallback === 'string' ? { raw_content: fallback } : {}),
         ...(Array.isArray(fallbackMessage?.tool_calls) ? { tool_calls: fallbackMessage.tool_calls } : {}),
         ...(typeof fallbackMessage?.reasoning_content === 'string' ? { reasoning_content: fallbackMessage.reasoning_content } : {}),
         ...(Array.isArray(fallbackMessage?.reasoning_details) ? { reasoning_details: fallbackMessage.reasoning_details } : {}),
@@ -953,6 +1646,7 @@ export class LLMClient {
     onTextDelta: (fullText: string) => void,
     includeTools: boolean,
     rawUrl: string,
+    callCtx: LlmCallRuntimeContext,
   ): Promise<CompatibleAssistantMessage> {
     const url = rawUrl.endsWith('/responses') ? rawUrl : `${rawUrl}/responses`;
     let buffer = '';
@@ -971,7 +1665,7 @@ export class LLMClient {
         const parsed = JSON.parse(data);
         if (parsed?.type === 'response.output_text.delta' && typeof parsed.delta === 'string') {
           reply += parsed.delta;
-          onTextDelta(stripThinkingArtifacts(reply, true));
+          onTextDelta(stripCustomHiddenTags(reply, callCtx.hiddenOutputTags, true, callCtx.assistantPrefill));
           return;
         }
         if (parsed?.type === 'response.output_item.added' || parsed?.type === 'response.output_item.done') {
@@ -1066,8 +1760,8 @@ export class LLMClient {
         .map(([, item]) => item),
     });
     const rawContent = reply || normalized.content || '';
-    const content = stripThinkingArtifacts(rawContent, false);
+    const content = stripCustomHiddenTags(rawContent, callCtx.hiddenOutputTags, false, callCtx.assistantPrefill);
     if (!reply && content) onTextDelta(content);
-    return { ...normalized, content };
+    return { ...normalized, content, raw_content: rawContent };
   }
 }

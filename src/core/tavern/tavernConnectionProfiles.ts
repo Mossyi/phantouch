@@ -1,0 +1,353 @@
+import { parseCustomModelApiBaseUrl } from '../apiBaseUrl';
+import { normalizeInstructTemplate, type InstructTemplateId } from '../ai/instructTemplates';
+import type { TavernApiProtocol, TavernModelConfig, TavernReasoningEffort } from './tavernTypes';
+
+export const TAVERN_CONNECTION_PROFILES_KEY = 'ycy_tavern_connection_profiles_v1';
+export const MAX_TAVERN_CONNECTION_PROFILES = 20;
+
+const DZMM_CARD_CHAT_BASE_URL = 'https://api.sillytraven.dev/api/xiaoshuoai/ext/v2';
+const BLOCKED_HEADER_KEYS = new Set(['host', 'content-length', 'transfer-encoding', 'connection', 'origin', 'referer']);
+const BLOCKED_BODY_KEYS = new Set(['messages', 'contents', 'input', 'model', 'stream', 'tools', 'system', 'systemInstruction']);
+
+export interface TavernConnectionProfile {
+  id: string;
+  name: string;
+  provider: 'dzmm' | 'custom';
+  protocol: TavernApiProtocol;
+  baseUrl: string;
+  apiKey: string;
+  rememberApiKey: boolean;
+  model: string;
+  userName: string;
+  reasoningEffort?: TavernReasoningEffort;
+  thinkingBudget?: number;
+  enablePromptCache?: boolean;
+  topK?: number;
+  minP?: number;
+  repetitionPenalty?: number;
+  seed?: number;
+  logitBias?: Record<string, number>;
+  dryMultiplier?: number;
+  dryBase?: number;
+  dryAllowedLength?: number;
+  xtcProbability?: number;
+  xtcThreshold?: number;
+  dynamicTemperature?: boolean;
+  minTemp?: number;
+  maxTemp?: number;
+  cfgScale?: number;
+  negativePrompt?: string;
+  instructTemplate?: InstructTemplateId;
+  customHeaders?: Record<string, string>;
+  customBody?: Record<string, unknown>;
+  updatedAt: number;
+}
+
+const transientProfileKeys = new Map<string, string>();
+
+const sanitizeId = (value: unknown, fallback: string): string => {
+  const s = typeof value === 'string' ? value.trim() : '';
+  return /^[a-zA-Z0-9_-]{1,80}$/.test(s) ? s : fallback;
+};
+
+export const normalizeProtocol = (value: unknown): TavernApiProtocol => (
+  value === 'anthropic' || value === 'gemini' || value === 'text_completion' ? value : 'openai'
+);
+
+export const normalizeReasoningEffort = (value: unknown): TavernReasoningEffort | undefined => (
+  value === 'none' || value === 'minimal' || value === 'low' || value === 'medium' || value === 'high'
+    ? value
+    : undefined
+);
+
+export const normalizeThinkingBudget = (value: unknown): number | undefined => {
+  if (value === undefined || value === null || value === '') return undefined;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return undefined;
+  return Math.min(32_768, Math.max(128, Math.round(num)));
+};
+
+export const normalizeBoundedNumber = (value: unknown, min: number, max: number, decimals = 3): number | undefined => {
+  if (value === undefined || value === null || value === '') return undefined;
+  const num = Number(value);
+  if (!Number.isFinite(num)) return undefined;
+  const clamped = Math.min(max, Math.max(min, num));
+  const scale = 10 ** decimals;
+  return Math.round(clamped * scale) / scale;
+};
+
+export const normalizeSeed = (value: unknown): number | undefined => {
+  if (value === undefined || value === null || value === '') return undefined;
+  const num = Number(value);
+  if (!Number.isInteger(num) || num < 0 || num > 2_147_483_647) return undefined;
+  return num;
+};
+
+export const normalizeLogitBias = (value: unknown): Record<string, number> | undefined => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const out: Record<string, number> = {};
+  let count = 0;
+  for (const [rawKey, rawVal] of Object.entries(value as Record<string, unknown>)) {
+    if (count >= 64) break;
+    const key = String(rawKey || '').trim().slice(0, 40);
+    if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    const num = Number(rawVal);
+    if (!Number.isFinite(num)) continue;
+    out[key] = Math.min(100, Math.max(-100, Math.round(num * 100) / 100));
+    count += 1;
+  }
+  return count > 0 ? out : undefined;
+};
+
+export const normalizeCustomHeaders = (value: unknown): Record<string, string> | undefined => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const [rawKey, rawVal] of Object.entries(value as Record<string, unknown>)) {
+    if (count >= 10) break;
+    const key = String(rawKey || '').trim().slice(0, 80);
+    if (!key || !/^[a-zA-Z0-9_-]+$/.test(key) || BLOCKED_HEADER_KEYS.has(key.toLowerCase())) continue;
+    if (typeof rawVal !== 'string') continue;
+    const val = rawVal.replace(/[\r\n]/g, '').trim().slice(0, 500);
+    if (!val) continue;
+    out[key] = val;
+    count += 1;
+  }
+  return count > 0 ? out : undefined;
+};
+
+export const normalizeCustomBody = (value: unknown): Record<string, unknown> | undefined => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const out: Record<string, unknown> = {};
+  let count = 0;
+  for (const [rawKey, rawVal] of Object.entries(value as Record<string, unknown>)) {
+    if (count >= 20) break;
+    const key = String(rawKey || '').trim().slice(0, 80);
+    if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype' || BLOCKED_BODY_KEYS.has(key)) continue;
+    if (rawVal === undefined) continue;
+    out[key] = rawVal;
+    count += 1;
+  }
+  if (count === 0) return undefined;
+  try {
+    const serialized = JSON.stringify(out);
+    if (serialized.length > 8_000) return undefined;
+    return JSON.parse(serialized) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+};
+
+export const normalizeConnectionProfile = (value: unknown, index = 0): TavernConnectionProfile | null => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const provider: 'dzmm' | 'custom' = raw.provider === 'dzmm' ? 'dzmm' : 'custom';
+  const baseUrl = provider === 'dzmm'
+    ? DZMM_CARD_CHAT_BASE_URL
+    : parseCustomModelApiBaseUrl(raw.baseUrl);
+  if (!baseUrl) return null;
+  const id = sanitizeId(raw.id, `conn_${Date.now().toString(36)}_${index}`);
+  const rememberApiKey = raw.rememberApiKey === true;
+  const storedKey = rememberApiKey && typeof raw.apiKey === 'string' ? raw.apiKey.trim().slice(0, 1000) : '';
+  const model = typeof raw.model === 'string' && raw.model.trim()
+    ? raw.model.trim().slice(0, 200)
+    : (provider === 'dzmm' ? 'nalang-max-0826-16k' : 'gpt-4o');
+  const name = typeof raw.name === 'string' && raw.name.trim()
+    ? raw.name.trim().slice(0, 48)
+    : `${provider === 'dzmm' ? 'DZMM' : normalizeProtocol(raw.protocol).toUpperCase()} · ${model.slice(0, 24)}`;
+  const reasoningEffort = normalizeReasoningEffort(raw.reasoningEffort);
+  const thinkingBudget = normalizeThinkingBudget(raw.thinkingBudget);
+  const topK = normalizeBoundedNumber(raw.topK, 1, 500, 0);
+  const minP = normalizeBoundedNumber(raw.minP, 0, 1, 3);
+  const repetitionPenalty = normalizeBoundedNumber(raw.repetitionPenalty, 0.5, 2, 3);
+  const seed = normalizeSeed(raw.seed);
+  const logitBias = normalizeLogitBias(raw.logitBias);
+  const dryMultiplier = normalizeBoundedNumber(raw.dryMultiplier, 0, 5, 2);
+  const dryBase = normalizeBoundedNumber(raw.dryBase, 1, 4, 2);
+  const dryAllowedLength = normalizeBoundedNumber(raw.dryAllowedLength, 1, 20, 0);
+  const xtcProbability = normalizeBoundedNumber(raw.xtcProbability, 0, 1, 3);
+  const xtcThreshold = normalizeBoundedNumber(raw.xtcThreshold, 0, 0.5, 3);
+  const dynamicTemperature = raw.dynamicTemperature === true;
+  const minTemp = normalizeBoundedNumber(raw.minTemp, 0, 2, 2);
+  const maxTemp = normalizeBoundedNumber(raw.maxTemp, 0, 5, 2);
+  const cfgScale = normalizeBoundedNumber(raw.cfgScale, 1, 10, 2);
+  const negativePrompt = typeof raw.negativePrompt === 'string' && raw.negativePrompt.trim()
+    ? raw.negativePrompt.trim().slice(0, 2_000)
+    : undefined;
+  const instructTemplate = normalizeInstructTemplate(raw.instructTemplate);
+  const customHeaders = normalizeCustomHeaders(raw.customHeaders);
+  const customBody = normalizeCustomBody(raw.customBody);
+  const updatedAtRaw = Number(raw.updatedAt);
+
+  return {
+    id,
+    name,
+    provider,
+    protocol: provider === 'dzmm' ? 'openai' : normalizeProtocol(raw.protocol),
+    baseUrl,
+    apiKey: storedKey,
+    rememberApiKey,
+    model,
+    userName: typeof raw.userName === 'string' && raw.userName.trim() ? raw.userName.trim().slice(0, 40) : '旅人',
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+    ...(thinkingBudget ? { thinkingBudget } : {}),
+    ...(raw.enablePromptCache === true ? { enablePromptCache: true } : {}),
+    ...(topK !== undefined ? { topK } : {}),
+    ...(minP !== undefined ? { minP } : {}),
+    ...(repetitionPenalty !== undefined ? { repetitionPenalty } : {}),
+    ...(seed !== undefined ? { seed } : {}),
+    ...(logitBias ? { logitBias } : {}),
+    ...(dryMultiplier !== undefined && dryMultiplier > 0 ? { dryMultiplier } : {}),
+    ...(dryBase !== undefined ? { dryBase } : {}),
+    ...(dryAllowedLength !== undefined ? { dryAllowedLength } : {}),
+    ...(xtcProbability !== undefined && xtcProbability > 0 ? { xtcProbability } : {}),
+    ...(xtcThreshold !== undefined ? { xtcThreshold } : {}),
+    ...(dynamicTemperature ? { dynamicTemperature: true } : {}),
+    ...(minTemp !== undefined ? { minTemp } : {}),
+    ...(maxTemp !== undefined ? { maxTemp } : {}),
+    ...(cfgScale !== undefined && cfgScale > 1 ? { cfgScale } : {}),
+    ...(negativePrompt ? { negativePrompt } : {}),
+    ...(instructTemplate ? { instructTemplate } : {}),
+    ...(customHeaders ? { customHeaders } : {}),
+    ...(customBody ? { customBody } : {}),
+    updatedAt: Number.isFinite(updatedAtRaw) && updatedAtRaw > 0 ? Math.round(updatedAtRaw) : Date.now(),
+  };
+};
+
+export const loadTavernConnectionProfiles = (): TavernConnectionProfile[] => {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = JSON.parse(localStorage.getItem(TAVERN_CONNECTION_PROFILES_KEY) || '[]');
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const out: TavernConnectionProfile[] = [];
+    for (let i = 0; i < raw.length && out.length < MAX_TAVERN_CONNECTION_PROFILES; i += 1) {
+      const normalized = normalizeConnectionProfile(raw[i], i);
+      if (!normalized || seen.has(normalized.id)) continue;
+      seen.add(normalized.id);
+      const transientKey = transientProfileKeys.get(normalized.id);
+      out.push({
+        ...normalized,
+        apiKey: normalized.apiKey || transientKey || '',
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+};
+
+export const saveTavernConnectionProfiles = (profiles: TavernConnectionProfile[]): boolean => {
+  const sanitized: TavernConnectionProfile[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < profiles.length && sanitized.length < MAX_TAVERN_CONNECTION_PROFILES; i += 1) {
+    const item = profiles[i];
+    const normalized = normalizeConnectionProfile(item, i);
+    if (!normalized || seen.has(normalized.id)) continue;
+    seen.add(normalized.id);
+    if (item.apiKey && !normalized.rememberApiKey) {
+      transientProfileKeys.set(normalized.id, item.apiKey.trim().slice(0, 1000));
+    } else if (normalized.rememberApiKey) {
+      transientProfileKeys.delete(normalized.id);
+    }
+    sanitized.push(normalized);
+  }
+  if (typeof localStorage === 'undefined') return true;
+  try {
+    localStorage.setItem(TAVERN_CONNECTION_PROFILES_KEY, JSON.stringify(sanitized));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export const createConnectionProfileFromConfig = (
+  config: TavernModelConfig,
+  name: string,
+  existingId?: string,
+): TavernConnectionProfile | null => {
+  if (config.provider === 'system') return null;
+  const id = existingId && /^[a-zA-Z0-9_-]{1,80}$/.test(existingId)
+    ? existingId
+    : `conn_${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID().replace(/-/g, '').slice(0, 16) : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`}`;
+  const normalized = normalizeConnectionProfile({
+    ...config,
+    id,
+    name: name.trim() || `${config.provider === 'dzmm' ? 'DZMM' : (config.protocol || 'openai').toUpperCase()} · ${config.model}`,
+    updatedAt: Date.now(),
+  });
+  if (!normalized) return null;
+  return {
+    ...normalized,
+    apiKey: config.apiKey.trim().slice(0, 1000),
+  };
+};
+
+export const upsertTavernConnectionProfile = (
+  profile: TavernConnectionProfile,
+): { profiles: TavernConnectionProfile[]; saved: boolean } => {
+  const current = loadTavernConnectionProfiles();
+  const next = [profile, ...current.filter((item) => item.id !== profile.id)].slice(0, MAX_TAVERN_CONNECTION_PROFILES);
+  const saved = saveTavernConnectionProfiles(next);
+  return { profiles: loadTavernConnectionProfiles(), saved };
+};
+
+export const deleteTavernConnectionProfile = (id: string): TavernConnectionProfile[] => {
+  transientProfileKeys.delete(id);
+  const next = loadTavernConnectionProfiles().filter((item) => item.id !== id);
+  saveTavernConnectionProfiles(next);
+  return loadTavernConnectionProfiles();
+};
+
+export const applyConnectionProfileToConfig = (profile: TavernConnectionProfile): TavernModelConfig => ({
+  provider: profile.provider,
+  protocol: profile.protocol,
+  activeProfileId: profile.id,
+  apiKey: profile.apiKey,
+  baseUrl: profile.baseUrl,
+  model: profile.model,
+  userName: profile.userName,
+  rememberApiKey: profile.rememberApiKey,
+  reasoningEffort: profile.reasoningEffort,
+  thinkingBudget: profile.thinkingBudget,
+  enablePromptCache: profile.enablePromptCache,
+  topK: profile.topK,
+  minP: profile.minP,
+  repetitionPenalty: profile.repetitionPenalty,
+  seed: profile.seed,
+  logitBias: profile.logitBias,
+  dryMultiplier: profile.dryMultiplier,
+  dryBase: profile.dryBase,
+  dryAllowedLength: profile.dryAllowedLength,
+  xtcProbability: profile.xtcProbability,
+  xtcThreshold: profile.xtcThreshold,
+  dynamicTemperature: profile.dynamicTemperature,
+  minTemp: profile.minTemp,
+  maxTemp: profile.maxTemp,
+  cfgScale: profile.cfgScale,
+  negativePrompt: profile.negativePrompt,
+  instructTemplate: profile.instructTemplate,
+  customHeaders: profile.customHeaders,
+  customBody: profile.customBody,
+});
+
+/**
+ * 为酒馆中所有非主回复的辅助请求（记忆摘要、回复建议、AI 写卡、生图提示词、Prompt 试跑、连通性测试）
+ * 统一构造自定义协议与请求头参数，确保切换 Claude / Gemini 原生协议后全部功能一致可用。
+ */
+export const buildTavernAuxiliaryLlmGenerationOptions = (
+  config: TavernModelConfig,
+): {
+  protocol?: TavernApiProtocol;
+  instructTemplate?: InstructTemplateId;
+  customHeaders?: Record<string, string>;
+  customBody?: Record<string, unknown>;
+} | undefined => {
+  if (config.provider !== 'custom') return undefined;
+  return {
+    ...(config.protocol ? { protocol: config.protocol } : {}),
+    ...(config.instructTemplate ? { instructTemplate: config.instructTemplate } : {}),
+    ...(config.customHeaders ? { customHeaders: config.customHeaders } : {}),
+    ...(config.customBody ? { customBody: config.customBody } : {}),
+  };
+};

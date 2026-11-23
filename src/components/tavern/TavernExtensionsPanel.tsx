@@ -1,0 +1,1419 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Brain,
+  Check,
+  Code2,
+  Eye,
+  EyeOff,
+  FileUp,
+  FlaskConical,
+  Languages,
+  Layers,
+  MessageSquarePlus,
+  Pencil,
+  Plus,
+  Power,
+  Puzzle,
+  Save,
+  Trash2,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { TAVERN_CARDS_CHANGED_EVENT, TavernStore } from '../../core/tavern/tavernData';
+import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
+import {
+  InstalledStExtension,
+  MAX_ST_EXTENSIONS,
+  buildStExtensionSandboxDoc,
+  clearStExtensionPromptsFor,
+  loadInstalledStExtensions,
+  parseStExtensionZip,
+  saveInstalledStExtensions,
+  setStExtensionInjectedPrompt,
+} from '../../core/tavern/stExtensionHost';
+import {
+  MAX_ST_REGEX_SCRIPTS,
+  SillyTavernRegexScript,
+  debugStRegexScripts,
+  importStRegexScripts,
+  loadGlobalStRegexScripts,
+  saveGlobalStRegexScripts,
+} from '../../core/tavern/tavernRegexScripts';
+import {
+  MAX_QUICK_REPLY_SETS,
+  TavernQuickReplySet,
+  importSillyTavernQuickReplyJson,
+  loadTavernQuickReplySets,
+  saveTavernQuickReplySets,
+} from '../../core/tavern/tavernQuickReplies';
+import {
+  TavernVectorConfig,
+  loadTavernVectorConfig,
+  saveTavernVectorConfig,
+} from '../../core/tavern/tavernVectorMemory';
+import {
+  TavernTranslationConfig,
+  loadTavernTranslationConfig,
+  saveTavernTranslationConfig,
+} from '../../core/tavern/tavernTranslator';
+import {
+  TAVERN_CUSTOM_TTS_PROVIDER_META,
+  TavernCustomTtsConfig,
+  TavernCustomTtsProvider,
+  getCustomTtsCredentialScope,
+  loadTavernCustomTtsConfig,
+  saveTavernCustomTtsConfig,
+  speakWithCustomTts,
+  stopCustomTtsPlayback,
+} from '../../core/tavern/tavernCustomTts';
+
+export type TavernEcosystemSection = 'plugins' | 'st_regex' | 'quick_replies' | 'vector' | 'translation' | 'custom_tts';
+
+interface StExtensionSandboxCardProps {
+  extension: InstalledStExtension;
+  onUpdateSettings: (id: string, settings: Record<string, unknown>) => void;
+  onNotice: (message: string) => void;
+}
+
+const StExtensionSandboxCard: React.FC<StExtensionSandboxCardProps> = ({
+  extension,
+  onUpdateSettings,
+  onNotice,
+}) => {
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const [height, setHeight] = useState(140);
+  const [lastError, setLastError] = useState('');
+
+  const srcDoc = useMemo(
+    () =>
+      buildStExtensionSandboxDoc(extension, {
+        charName: '角色',
+        userName: '你',
+        characterId: 'settings_preview',
+        messages: [],
+        variables: {},
+      }),
+    [extension.id, extension.entryJs, extension.styleCss, extension.installedAt],
+  );
+
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
+      const data = event.data;
+      if (!data || typeof data !== 'object' || data.__ycyStExt !== true) return;
+      if (data.extensionId !== extension.id) return;
+
+      if (data.type === 'resize' && typeof data.payload === 'number') {
+        const nextH = Math.min(900, Math.max(72, Math.round(data.payload)));
+        setHeight(nextH);
+      } else if (data.type === 'saveSettings' && data.payload && typeof data.payload === 'object' && !Array.isArray(data.payload)) {
+        onUpdateSettings(extension.id, data.payload as Record<string, unknown>);
+      } else if (data.type === 'setExtensionPrompt' && data.payload && typeof data.payload === 'object') {
+        const p = data.payload as Record<string, unknown>;
+        setStExtensionInjectedPrompt({
+          extensionId: extension.id,
+          key: typeof p.key === 'string' && p.key ? p.key : extension.id,
+          content: typeof p.content === 'string' ? p.content : '',
+          position: p.position === 'in_chat' ? 'in_chat' : 'in_prompt',
+          depth: Number.isFinite(Number(p.depth)) ? Number(p.depth) : 0,
+          role: p.role === 'user' || p.role === 'assistant' ? p.role : 'system',
+        });
+      } else if (data.type === 'notice' && typeof data.payload === 'string') {
+        onNotice(`${extension.displayName}：${data.payload.slice(0, 120)}`);
+      } else if (data.type === 'error' && typeof data.payload === 'string') {
+        setLastError(data.payload.slice(0, 220));
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, [extension.id, extension.displayName, onNotice, onUpdateSettings]);
+
+  return (
+    <div className="mt-2.5 overflow-hidden rounded-xl border border-pink-100 bg-slate-50/70">
+      <div className="flex items-center justify-between border-b border-pink-100/80 bg-white/80 px-2.5 py-1.5 text-[9px] text-slate-500">
+        <span>隔离沙盒面板（仅允许脚本，已物理隔离密钥与硬件）</span>
+        <span className="font-mono text-[8px] text-pink-600">sandbox=&quot;allow-scripts&quot;</span>
+      </div>
+      {lastError && (
+        <div className="border-b border-rose-100 bg-rose-50 px-2.5 py-1.5 text-[9px] font-bold text-rose-600">
+          插件运行提示：{lastError}
+        </div>
+      )}
+      <iframe
+        ref={iframeRef}
+        title={`st-extension-${extension.id}`}
+        sandbox="allow-scripts"
+        srcDoc={srcDoc}
+        style={{ height: `${height}px` }}
+        className="w-full border-0 bg-transparent"
+      />
+    </div>
+  );
+};
+
+interface TavernExtensionsPanelProps {
+  section: TavernEcosystemSection;
+}
+
+const placementBadgeText = (code: number): string => {
+  if (code === 1) return '用户输入';
+  if (code === 2) return 'AI 回复';
+  if (code === 3) return '斜杠命令';
+  if (code === 5) return '世界书';
+  return `位置 ${code}`;
+};
+
+export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ section }) => {
+  const [notice, setNotice] = useState('');
+  const noticeTimerRef = useRef<number | null>(null);
+
+  // 1. ST 前端插件宿主机
+  const [extensions, setExtensions] = useState<InstalledStExtension[]>(() => loadInstalledStExtensions());
+  const [expandedExtIds, setExpandedExtIds] = useState<Record<string, boolean>>({});
+  const extZipRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const onHydrated = () => {
+      setExtensions(loadInstalledStExtensions());
+    };
+    window.addEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, onHydrated);
+    return () => window.removeEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, onHydrated);
+  }, []);
+
+  // 2. ST 正则脚本 (regex_scripts)
+  const [stRegexScripts, setStRegexScripts] = useState<SillyTavernRegexScript[]>(() => loadGlobalStRegexScripts());
+  const [regexDraft, setRegexDraft] = useState<SillyTavernRegexScript | null>(null);
+  const stRegexFileRef = useRef<HTMLInputElement>(null);
+  const [regexDebugInput, setRegexDebugInput] = useState('');
+  const [regexDebugPlacement, setRegexDebugPlacement] = useState<'ai_output' | 'user_input' | 'world_info' | 'reasoning'>('ai_output');
+  const [regexDebugMode, setRegexDebugMode] = useState<'display' | 'prompt'>('display');
+  const [regexDebugDepth, setRegexDebugDepth] = useState<number>(0);
+  const regexDebugTrace = useMemo(() => {
+    if (!regexDebugInput) return null;
+    const activeScripts = regexDraft ? [regexDraft] : stRegexScripts;
+    return debugStRegexScripts(regexDebugInput, activeScripts, {
+      placement: regexDebugPlacement,
+      mode: regexDebugMode,
+      depth: regexDebugDepth,
+      macroContext: { char: '测试角色', user: '旅人' },
+    });
+  }, [regexDebugInput, regexDebugPlacement, regexDebugMode, regexDebugDepth, regexDraft, stRegexScripts]);
+
+  // 3. Quick Replies
+  const [qrSets, setQrSets] = useState<TavernQuickReplySet[]>(() => loadTavernQuickReplySets());
+  const [newQrLabel, setNewQrLabel] = useState('');
+  const [newQrMessage, setNewQrMessage] = useState('');
+  const [newQrPreventAuto, setNewQrPreventAuto] = useState(false);
+  const [bindingSetId, setBindingSetId] = useState<string | null>(null);
+  const [availableCards, setAvailableCards] = useState(() => TavernStore.getInstance().getCards());
+  const qrFileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const onCardsChanged = () => setAvailableCards(TavernStore.getInstance().getCards());
+    window.addEventListener(TAVERN_CARDS_CHANGED_EVENT, onCardsChanged);
+    return () => window.removeEventListener(TAVERN_CARDS_CHANGED_EVENT, onCardsChanged);
+  }, []);
+
+  // 4. 向量语义记忆 (Embedding RAG)
+  const [vectorConfig, setVectorConfig] = useState<TavernVectorConfig>(() => loadTavernVectorConfig());
+  const [showVectorKey, setShowVectorKey] = useState(false);
+
+  // 5. 内置双语翻译
+  const [translationConfig, setTranslationConfig] = useState<TavernTranslationConfig>(() => loadTavernTranslationConfig());
+
+  // 6. 自定义通用 TTS + 流式分句语音
+  const [customTtsConfig, setCustomTtsConfig] = useState<TavernCustomTtsConfig>(() => loadTavernCustomTtsConfig());
+  const [showTtsKey, setShowTtsKey] = useState(false);
+  const [ttsTesting, setTtsTesting] = useState(false);
+
+  useEffect(() => () => {
+    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    stopCustomTtsPlayback();
+  }, []);
+
+  const flashNotice = (msg: string) => {
+    setNotice(msg);
+    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => {
+      noticeTimerRef.current = null;
+      setNotice('');
+    }, 2800);
+  };
+
+  // --- ST Extensions handlers ---
+  const commitExtensions = (next: InstalledStExtension[], msg?: string) => {
+    if (!saveInstalledStExtensions(next)) {
+      flashNotice('本地存储空间不足，插件保存失败');
+      return;
+    }
+    setExtensions(next);
+    if (msg) flashNotice(msg);
+  };
+
+  const handleImportExtensionZip = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      if (file.size > 12_000_000) throw new Error('插件包不能超过 12 MB');
+      const parsed = await parseStExtensionZip(await file.arrayBuffer());
+      const filtered = extensions.filter((item) => item.id !== parsed.id);
+      if (filtered.length >= MAX_ST_EXTENSIONS) {
+        throw new Error(`最多安装 ${MAX_ST_EXTENSIONS} 个 ST 插件`);
+      }
+      commitExtensions([parsed, ...filtered], `已安装 ST 插件「${parsed.displayName}」`);
+      setExpandedExtIds((prev) => ({ ...prev, [parsed.id]: true }));
+    } catch (error) {
+      flashNotice(error instanceof Error ? error.message : 'ST 插件包解析失败');
+    } finally {
+      event.target.value = '';
+    }
+  };
+
+  const handleUpdateExtensionSettings = (id: string, settings: Record<string, unknown>) => {
+    setExtensions((prev) => {
+      const next = prev.map((item) => (item.id === id ? { ...item, settings } : item));
+      saveInstalledStExtensions(next);
+      return next;
+    });
+  };
+
+  const toggleExtensionEnabled = (ext: InstalledStExtension) => {
+    const nextEnabled = !ext.enabled;
+    if (!nextEnabled) clearStExtensionPromptsFor(ext.id);
+    commitExtensions(
+      extensions.map((item) => (item.id === ext.id ? { ...item, enabled: nextEnabled } : item)),
+      `${ext.displayName} 已${nextEnabled ? '启用' : '停用'}`,
+    );
+  };
+
+  const removeExtension = (ext: InstalledStExtension) => {
+    if (!window.confirm(`确定卸载 ST 插件「${ext.displayName}」吗？`)) return;
+    clearStExtensionPromptsFor(ext.id);
+    commitExtensions(extensions.filter((item) => item.id !== ext.id), `已卸载「${ext.displayName}」`);
+  };
+
+  // --- ST Regex handlers ---
+  const commitStRegex = (next: SillyTavernRegexScript[], msg?: string) => {
+    if (!saveGlobalStRegexScripts(next)) {
+      flashNotice('本地存储失败，ST 正则脚本未保存');
+      return;
+    }
+    setStRegexScripts(next);
+    if (msg) flashNotice(msg);
+  };
+
+  const handleImportStRegex = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      if (file.size > 4_000_000) throw new Error('ST 正则文件不能超过 4 MB');
+      const imported = importStRegexScripts(JSON.parse(await file.text()));
+      if (imported.length === 0) throw new Error('未识别到有效的 SillyTavern regex_scripts');
+      const byId = new Map(stRegexScripts.map((s) => [s.id, s]));
+      let added = 0;
+      imported.forEach((script) => {
+        if (byId.size >= MAX_ST_REGEX_SCRIPTS && !byId.has(script.id)) return;
+        byId.set(script.id, script);
+        added += 1;
+      });
+      commitStRegex([...byId.values()], `已导入 ${added} 条 ST 正则脚本`);
+    } catch (error) {
+      flashNotice(error instanceof Error ? error.message : 'ST 正则导入失败');
+    } finally {
+      event.target.value = '';
+    }
+  };
+
+  // --- Quick Replies handlers ---
+  const commitQrSets = (next: TavernQuickReplySet[], msg?: string) => {
+    if (!saveTavernQuickReplySets(next)) {
+      flashNotice('快捷回复保存失败');
+      return;
+    }
+    setQrSets(next);
+    if (msg) flashNotice(msg);
+  };
+
+  const handleImportQuickReplies = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      if (file.size > 2_000_000) throw new Error('快捷回复文件不能超过 2 MB');
+      const imported = importSillyTavernQuickReplyJson(JSON.parse(await file.text()));
+      if (imported.length === 0) throw new Error('未识别到有效的 Quick Replies 数据');
+      const merged = [...imported, ...qrSets].slice(0, MAX_QUICK_REPLY_SETS);
+      commitQrSets(merged, `已导入 ${imported.length} 组快捷回复`);
+    } catch (error) {
+      flashNotice(error instanceof Error ? error.message : 'Quick Replies 导入失败');
+    } finally {
+      event.target.value = '';
+    }
+  };
+
+  const handleAddQuickReplyButton = () => {
+    const label = newQrLabel.trim();
+    const message = newQrMessage.trim();
+    if (!label || !message) {
+      flashNotice('请填写按钮名称与发送内容');
+      return;
+    }
+    const customSetId = 'qrset_custom_default';
+    const existing = qrSets.find((s) => s.id === customSetId);
+    const newItem = {
+      id: `qr_${Date.now().toString(36)}`,
+      label: label.slice(0, 40),
+      message: message.slice(0, 4000),
+      ...(newQrPreventAuto ? { preventAutoExecute: true } : {}),
+    };
+    const nextSets = existing
+      ? qrSets.map((s) => (s.id === customSetId ? { ...s, items: [...s.items, newItem], updatedAt: Date.now() } : s))
+      : [{ id: customSetId, name: '常用快捷指令', enabled: true, items: [newItem], updatedAt: Date.now() }, ...qrSets];
+    commitQrSets(nextSets, `已添加快捷按钮「${label}」`);
+    setNewQrLabel('');
+    setNewQrMessage('');
+    setNewQrPreventAuto(false);
+  };
+
+  const handleSaveRegexDraft = () => {
+    if (!regexDraft) return;
+    if (!regexDraft.scriptName.trim() || !regexDraft.findRegex.trim()) {
+      flashNotice('请填写脚本名称和正则表达式');
+      return;
+    }
+    const placement = regexDraft.placement.length > 0 ? regexDraft.placement : [2];
+    const clean: SillyTavernRegexScript = {
+      ...regexDraft,
+      scriptName: regexDraft.scriptName.trim().slice(0, 100),
+      findRegex: regexDraft.findRegex.trim().slice(0, 2000),
+      placement,
+    };
+    const exists = stRegexScripts.some((s) => s.id === clean.id);
+    if (!exists && stRegexScripts.length >= MAX_ST_REGEX_SCRIPTS) {
+      flashNotice(`最多保存 ${MAX_ST_REGEX_SCRIPTS} 条 ST 正则脚本`);
+      return;
+    }
+    const next = exists
+      ? stRegexScripts.map((s) => (s.id === clean.id ? clean : s))
+      : [clean, ...stRegexScripts];
+    commitStRegex(next, exists ? 'ST 正则脚本已更新' : 'ST 正则脚本已创建');
+    setRegexDraft(null);
+  };
+
+  const handleRemoveQuickReplyItem = (setId: string, itemId: string) => {
+    const next = qrSets
+      .map((s) => (s.id === setId ? { ...s, items: s.items.filter((it) => it.id !== itemId), updatedAt: Date.now() } : s))
+      .filter((s) => s.items.length > 0);
+    commitQrSets(next, '已移除快捷按钮');
+  };
+
+  const handleToggleQrSetCardBinding = (setId: string, cardId: string) => {
+    const next = qrSets.map((s) => {
+      if (s.id !== setId) return s;
+      const current = s.boundCardIds || [];
+      const updated = current.includes(cardId)
+        ? current.filter((id) => id !== cardId)
+        : [...current, cardId];
+      return { ...s, boundCardIds: updated.length > 0 ? updated : undefined, updatedAt: Date.now() };
+    });
+    commitQrSets(next, '已更新角色卡绑定范围');
+  };
+
+  // --- Vector RAG handlers ---
+  const handleSaveVectorConfig = () => {
+    const saved = saveTavernVectorConfig(vectorConfig);
+    setVectorConfig(saved);
+    flashNotice(saved.enabled ? '向量语义记忆已启用并保存' : '向量语义记忆配置已保存');
+  };
+
+  return (
+    <div className="space-y-4 text-[#263247]">
+      {notice && (
+        <div className="flex items-center gap-1.5 rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-[10px] font-bold text-emerald-700">
+          <Check className="h-3.5 w-3.5 shrink-0" />
+          <span>{notice}</span>
+        </div>
+      )}
+
+      {section === 'plugins' && (
+        <>
+          <input ref={extZipRef} type="file" accept=".zip,application/zip" onChange={handleImportExtensionZip} className="hidden" />
+          <section className="rounded-[26px] border border-pink-200 bg-gradient-to-br from-[#fff5f9] via-white to-[#f6f5ff] p-4 shadow-[0_12px_30px_rgba(147,51,106,0.08)]">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="flex items-center gap-1.5 text-sm font-black text-[#6f234b]">
+                  <Puzzle className="h-4 w-4 text-pink-500" />
+                  SillyTavern 前端插件宿主机
+                </h3>
+                <p className="mt-1 text-[10px] leading-relaxed text-[#7c5368]">
+                  支持导入标准 ST 插件 <code>.zip</code>（含 <code>manifest.json</code>）。内置 <code>SillyTavern.getContext()</code>、<code>eventSource</code>、<code>setExtensionPrompt</code>、<code>TavernHelper</code> 与轻量 jQuery 兼容层。
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={extensions.length >= MAX_ST_EXTENSIONS}
+                onClick={() => extZipRef.current?.click()}
+                className="flex shrink-0 items-center gap-1 rounded-xl bg-pink-500 px-3 py-2 text-[10px] font-black text-white shadow-sm disabled:opacity-40"
+              >
+                <FileUp className="h-3.5 w-3.5" />
+                导入 .zip
+              </button>
+            </div>
+            <div className="mt-2.5 rounded-xl bg-amber-50 px-3 py-2 text-[9px] leading-relaxed text-amber-800">
+              安全沙盒隔离：第三方插件运行在独立无同源权限的 iframe 沙盒内，无法读取你的 API Key、本地隐私记录或蓝牙硬件控制接口。
+            </div>
+          </section>
+
+          <section className="space-y-2.5">
+            <div className="flex items-center justify-between px-1">
+              <h4 className="text-xs font-black text-[#6f234b]">已安装插件 ({extensions.length}/{MAX_ST_EXTENSIONS})</h4>
+            </div>
+            {extensions.map((ext) => {
+              const expanded = Boolean(expandedExtIds[ext.id]);
+              return (
+                <article
+                  key={ext.id}
+                  className={`rounded-2xl border p-3.5 ${ext.enabled ? 'border-pink-200 bg-white' : 'border-slate-200 bg-slate-50 opacity-65'}`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h5 className="text-xs font-black text-[#53213c]">{ext.displayName}</h5>
+                        <span className="rounded bg-pink-50 px-1.5 py-0.5 text-[8px] font-bold text-pink-700">v{ext.version}</span>
+                        {ext.author && <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[8px] font-bold text-slate-500">{ext.author}</span>}
+                      </div>
+                      {ext.description && <p className="mt-1 text-[10px] leading-relaxed text-slate-500">{ext.description}</p>}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedExtIds((prev) => ({ ...prev, [ext.id]: !prev[ext.id] }))}
+                        className="rounded-lg border border-pink-100 bg-pink-50/70 px-2 py-1 text-[9px] font-black text-pink-700"
+                      >
+                        {expanded ? '收起面板' : '插件面板'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleExtensionEnabled(ext)}
+                        aria-label={`${ext.enabled ? '停用' : '启用'} ${ext.displayName}`}
+                        className={`rounded-lg border p-1.5 ${ext.enabled ? 'border-emerald-200 bg-emerald-50 text-emerald-600' : 'border-slate-200 bg-white text-slate-400'}`}
+                      >
+                        <Power className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeExtension(ext)}
+                        aria-label={`卸载 ${ext.displayName}`}
+                        className="rounded-lg border border-rose-100 bg-white p-1.5 text-rose-500"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  {ext.enabled && expanded && (
+                    <StExtensionSandboxCard
+                      extension={ext}
+                      onUpdateSettings={handleUpdateExtensionSettings}
+                      onNotice={flashNotice}
+                    />
+                  )}
+                </article>
+              );
+            })}
+            {extensions.length === 0 && (
+              <div className="rounded-2xl border border-dashed border-pink-200 bg-white p-7 text-center text-[10px] text-slate-500">
+                还没有安装 SillyTavern 前端插件。点击右上角导入包含 <code>manifest.json</code> 的插件 <code>.zip</code> 包即可启用。
+              </div>
+            )}
+          </section>
+        </>
+      )}
+
+      {section === 'st_regex' && (
+        <>
+          <input ref={stRegexFileRef} type="file" accept=".json,application/json" onChange={handleImportStRegex} className="hidden" />
+          <section className="rounded-[26px] border border-violet-200 bg-gradient-to-br from-[#f6f3ff] via-white to-[#fdf4ff] p-4 shadow-[0_12px_30px_rgba(91,33,182,0.08)]">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="flex items-center gap-1.5 text-sm font-black text-[#4c2479]">
+                  <Code2 className="h-4 w-4 text-violet-500" />
+                  SillyTavern 正则脚本 (regex_scripts)
+                </h3>
+                <p className="mt-1 text-[10px] leading-relaxed text-[#6b5384]">
+                  原生兼容 ST 导出的正则 JSON 与角色卡内置 <code>extensions.regex_scripts</code>。支持 <code>markdownOnly</code>（仅美化渲染，含 HTML 状态栏卡片沙盒）与 <code>promptOnly</code>（仅改写提示词）。
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setRegexDraft({
+                    id: `st_rx_${Date.now().toString(36)}`,
+                    scriptName: '',
+                    findRegex: '',
+                    replaceString: '',
+                    trimStrings: [],
+                    placement: [2],
+                    disabled: false,
+                    markdownOnly: true,
+                    promptOnly: false,
+                  })}
+                  className="flex items-center gap-1 rounded-xl border border-violet-200 bg-white px-2.5 py-2 text-[10px] font-black text-violet-700 shadow-xs"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  新建
+                </button>
+                <button
+                  type="button"
+                  onClick={() => stRegexFileRef.current?.click()}
+                  className="flex items-center gap-1 rounded-xl bg-violet-600 px-3 py-2 text-[10px] font-black text-white shadow-sm"
+                >
+                  <FileUp className="h-3.5 w-3.5" />
+                  导入 JSON
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {regexDraft && (
+            <section className="space-y-2.5 rounded-2xl border-2 border-violet-300 bg-[#fbf8ff] p-3.5">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-black text-[#4c2479]">
+                  {stRegexScripts.some((s) => s.id === regexDraft.id) ? '编辑' : '新建'} ST 正则脚本
+                </h4>
+                <button type="button" onClick={() => setRegexDraft(null)} aria-label="关闭正则编辑" className="text-slate-400 hover:text-slate-700">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <input
+                value={regexDraft.scriptName}
+                onChange={(e) => setRegexDraft({ ...regexDraft, scriptName: e.target.value })}
+                maxLength={100}
+                placeholder="脚本名称（例如：剥离历史状态栏 / 美化状态卡片）"
+                className="w-full rounded-xl border border-violet-100 bg-white px-2.5 py-2 text-xs font-bold"
+              />
+              <label className="block text-[9.5px] font-bold text-[#6b5384]">
+                查找正则（支持 <code>/pattern/flags</code> 或裸正则）
+                <input
+                  value={regexDraft.findRegex}
+                  onChange={(e) => setRegexDraft({ ...regexDraft, findRegex: e.target.value })}
+                  maxLength={2000}
+                  placeholder="/<status>[\s\S]*?<\/status>/gi"
+                  className="mt-1 w-full rounded-xl border border-violet-100 bg-white px-2.5 py-2 font-mono text-xs"
+                />
+              </label>
+              <label className="block text-[9.5px] font-bold text-[#6b5384]">
+                替换为（支持 <code>$1</code>、<code>{'{{match}}'}</code> 或 HTML 卡片代码；留空表示删除）
+                <textarea
+                  value={regexDraft.replaceString}
+                  onChange={(e) => setRegexDraft({ ...regexDraft, replaceString: e.target.value })}
+                  rows={3}
+                  className="mt-1 w-full resize-y rounded-xl border border-violet-100 bg-white px-2.5 py-2 font-mono text-xs"
+                />
+              </label>
+              <div className="flex flex-wrap gap-3 text-[10px] font-bold text-[#5b3d7a]">
+                <label className="flex items-center gap-1">
+                  <input
+                    type="checkbox"
+                    checked={regexDraft.placement.includes(1)}
+                    onChange={(e) => setRegexDraft({
+                      ...regexDraft,
+                      placement: e.target.checked
+                        ? [...new Set([...regexDraft.placement, 1])]
+                        : regexDraft.placement.filter((p) => p !== 1),
+                    })}
+                    className="accent-violet-600"
+                  />
+                  用户输入
+                </label>
+                <label className="flex items-center gap-1">
+                  <input
+                    type="checkbox"
+                    checked={regexDraft.placement.includes(2)}
+                    onChange={(e) => setRegexDraft({
+                      ...regexDraft,
+                      placement: e.target.checked
+                        ? [...new Set([...regexDraft.placement, 2])]
+                        : regexDraft.placement.filter((p) => p !== 2),
+                    })}
+                    className="accent-violet-600"
+                  />
+                  AI 回复
+                </label>
+                <label className="flex items-center gap-1">
+                  <input
+                    type="checkbox"
+                    checked={regexDraft.markdownOnly}
+                    onChange={(e) => setRegexDraft({ ...regexDraft, markdownOnly: e.target.checked })}
+                    className="accent-violet-600"
+                  />
+                  仅美化显示 (markdownOnly)
+                </label>
+                <label className="flex items-center gap-1">
+                  <input
+                    type="checkbox"
+                    checked={regexDraft.promptOnly}
+                    onChange={(e) => setRegexDraft({ ...regexDraft, promptOnly: e.target.checked })}
+                    className="accent-violet-600"
+                  />
+                  仅发给 AI 时生效 (promptOnly)
+                </label>
+              </div>
+              <button
+                type="button"
+                onClick={handleSaveRegexDraft}
+                className="flex w-full items-center justify-center gap-1 rounded-xl bg-violet-600 py-2 text-[10.5px] font-black text-white"
+              >
+                <Save className="h-3.5 w-3.5" />
+                保存 ST 正则脚本
+              </button>
+            </section>
+          )}
+
+          {/* ST 1.19 正则实时调试台 (extensions/regex/debugger.html) */}
+          <section className="rounded-2xl border border-indigo-200 bg-indigo-50/45 p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-black text-indigo-900">
+                <FlaskConical className="h-4 w-4 text-indigo-600" />
+                ST 正则实时调试台（Debugger）
+              </div>
+              <span className="text-[9.5px] font-bold text-indigo-600">
+                {regexDraft ? '正在单独调试草稿脚本' : `按顺序调试全部 ${stRegexScripts.length} 条脚本`}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+              <select
+                value={regexDebugPlacement}
+                onChange={(e) => setRegexDebugPlacement(e.target.value as 'ai_output' | 'user_input' | 'world_info' | 'reasoning')}
+                className="rounded-xl border border-indigo-200 bg-white px-2 py-1 font-bold text-slate-700"
+              >
+                <option value="ai_output">AI 输出 (2)</option>
+                <option value="user_input">用户输入 (1)</option>
+                <option value="world_info">世界书 (5)</option>
+                <option value="reasoning">思维链 (6)</option>
+              </select>
+              <select
+                value={regexDebugMode}
+                onChange={(e) => setRegexDebugMode(e.target.value as 'display' | 'prompt')}
+                className="rounded-xl border border-indigo-200 bg-white px-2 py-1 font-bold text-slate-700"
+              >
+                <option value="display">界面展示 (display)</option>
+                <option value="prompt">发给模型 (prompt)</option>
+              </select>
+              <label className="flex items-center justify-center gap-1 rounded-xl border border-indigo-200 bg-white px-2 py-1 font-bold text-slate-700">
+                <span>深度@D</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  value={regexDebugDepth}
+                  onChange={(e) => setRegexDebugDepth(Math.max(0, Math.min(50, Number(e.target.value) || 0)))}
+                  className="w-10 text-center font-mono outline-none"
+                />
+              </label>
+            </div>
+            <textarea
+              rows={3}
+              value={regexDebugInput}
+              onChange={(e) => setRegexDebugInput(e.target.value)}
+              placeholder="粘贴一段 AI 输出或状态栏原文，实时查看每条 ST 正则的命中情况、捕获样例与最终替换结果…"
+              className="w-full resize-y rounded-xl border border-indigo-200 bg-white p-2.5 font-mono text-[10.5px] text-slate-800 outline-none focus:border-indigo-400"
+            />
+            {regexDebugTrace && (
+              <div className="space-y-2 rounded-xl border border-indigo-100 bg-white p-2.5 text-[10px]">
+                <div className="flex items-center justify-between border-b border-indigo-50 pb-1.5 font-bold text-slate-700">
+                  <span>最终替换输出（命中 {regexDebugTrace.matchedScriptCount} 条脚本）</span>
+                  <span className="font-mono text-[9.5px] text-slate-400">{regexDebugTrace.input.length} → {regexDebugTrace.output.length} 字</span>
+                </div>
+                <pre className="max-h-36 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-2 font-mono text-[10px] text-slate-800">
+                  {regexDebugTrace.output || '（替换结果为空）'}
+                </pre>
+                {regexDebugTrace.steps.length > 0 && (
+                  <div className="space-y-1 pt-1">
+                    {regexDebugTrace.steps.map((step) => (
+                      <div key={step.scriptId} className="flex flex-wrap items-center justify-between gap-1 rounded-lg border border-slate-100 px-2 py-1">
+                        <span className="font-bold text-slate-700">{step.scriptName}</span>
+                        <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                          step.status === 'matched'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : step.status === 'invalid'
+                              ? 'bg-rose-100 text-rose-700'
+                              : 'bg-slate-100 text-slate-500'
+                        }`}>
+                          {step.status === 'matched'
+                            ? `命中 ${step.matchCount} 次`
+                            : step.status === 'no_match'
+                              ? '未命中'
+                              : step.reason || '已跳过'}
+                        </span>
+                        {step.sampleMatches.length > 0 && (
+                          <div className="w-full truncate font-mono text-[9px] text-indigo-600">
+                            捕获样例：{step.sampleMatches.join(' | ')}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
+          <section className="space-y-2.5">
+            <div className="flex items-center justify-between px-1">
+              <h4 className="text-xs font-black text-[#4c2479]">全局 ST 正则脚本 ({stRegexScripts.length}/{MAX_ST_REGEX_SCRIPTS})</h4>
+            </div>
+            {stRegexScripts.map((script) => (
+              <article
+                key={script.id}
+                className={`rounded-2xl border p-3.5 ${!script.disabled ? 'border-violet-200 bg-white' : 'border-slate-200 bg-slate-50 opacity-60'}`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <h5 className="text-[11px] font-black text-[#4c2479]">{script.scriptName}</h5>
+                      {script.markdownOnly && (
+                        <span className="rounded bg-fuchsia-50 px-1.5 py-0.5 text-[8px] font-bold text-fuchsia-700">仅美化渲染</span>
+                      )}
+                      {script.promptOnly && (
+                        <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[8px] font-bold text-amber-700">仅改写提示词</span>
+                      )}
+                      {script.placement.map((code) => (
+                        <span key={code} className="rounded bg-violet-50 px-1.5 py-0.5 text-[8px] font-bold text-violet-700">
+                          {placementBadgeText(code)}
+                        </span>
+                      ))}
+                    </div>
+                    <p className="mt-1.5 truncate font-mono text-[9px] text-slate-500">{script.findRegex}</p>
+                  </div>
+                  <div className="flex shrink-0 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setRegexDraft({ ...script, placement: [...script.placement], trimStrings: [...script.trimStrings] })}
+                      aria-label={`编辑 ${script.scriptName}`}
+                      className="rounded-lg border border-violet-100 bg-white p-1.5 text-violet-600"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        commitStRegex(
+                          stRegexScripts.map((item) => (item.id === script.id ? { ...item, disabled: !item.disabled } : item)),
+                          `${script.scriptName} 已${script.disabled ? '启用' : '停用'}`,
+                        )
+                      }
+                      aria-label={`${script.disabled ? '启用' : '停用'} ${script.scriptName}`}
+                      className={`rounded-lg border p-1.5 ${!script.disabled ? 'border-emerald-200 bg-emerald-50 text-emerald-600' : 'border-slate-200 bg-white text-slate-400'}`}
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!window.confirm(`确定删除 ST 正则脚本「${script.scriptName}」吗？`)) return;
+                        commitStRegex(stRegexScripts.filter((item) => item.id !== script.id), '脚本已删除');
+                      }}
+                      aria-label={`删除 ${script.scriptName}`}
+                      className="rounded-lg border border-rose-100 bg-white p-1.5 text-rose-500"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </article>
+            ))}
+            {stRegexScripts.length === 0 && (
+              <div className="rounded-2xl border border-dashed border-violet-200 bg-white p-7 text-center text-[10px] text-slate-500">
+                还没有导入全局 ST 正则脚本。角色卡自带的 <code>regex_scripts</code> 会在导入角色卡时自动生效，无需重复导入。
+              </div>
+            )}
+          </section>
+        </>
+      )}
+
+      {section === 'quick_replies' && (
+        <>
+          <input ref={qrFileRef} type="file" accept=".json,application/json" onChange={handleImportQuickReplies} className="hidden" />
+          <section className="rounded-[26px] border border-amber-200 bg-gradient-to-br from-[#fffbeb] via-white to-[#fff5f5] p-4 shadow-[0_12px_30px_rgba(180,83,9,0.07)]">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="flex items-center gap-1.5 text-sm font-black text-[#78350f]">
+                  <MessageSquarePlus className="h-4 w-4 text-amber-500" />
+                  Quick Replies 快捷回复栏
+                </h3>
+                <p className="mt-1 text-[10px] leading-relaxed text-[#92613b]">
+                  兼容 SillyTavern Quick Replies <code>.json</code> 导入，也可直接新建常用快捷按钮，显示在酒馆聊天输入框上方一键触发。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => qrFileRef.current?.click()}
+                className="flex shrink-0 items-center gap-1 rounded-xl bg-amber-500 px-3 py-2 text-[10px] font-black text-white shadow-sm"
+              >
+                <FileUp className="h-3.5 w-3.5" />
+                导入 ST QR
+              </button>
+            </div>
+
+            <div className="mt-3 space-y-2 rounded-2xl border border-amber-100 bg-white/90 p-3">
+              <div className="text-[10px] font-black text-[#78350f]">快速新建快捷按钮</div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[140px_1fr]">
+                <input
+                  value={newQrLabel}
+                  onChange={(e) => setNewQrLabel(e.target.value)}
+                  maxLength={40}
+                  placeholder="按钮名（如：推进剧情）"
+                  className="rounded-xl border border-amber-100 bg-white px-2.5 py-2 text-xs font-bold"
+                />
+                <input
+                  value={newQrMessage}
+                  onChange={(e) => setNewQrMessage(e.target.value)}
+                  maxLength={4000}
+                  placeholder="点击后发送的文本或 /setvar 指令"
+                  className="rounded-xl border border-amber-100 bg-white px-2.5 py-2 text-xs"
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-1.5 text-[10px] font-bold text-[#78350f]">
+                  <input
+                    type="checkbox"
+                    checked={newQrPreventAuto}
+                    onChange={(e) => setNewQrPreventAuto(e.target.checked)}
+                    className="accent-amber-500"
+                  />
+                  仅填入输入框不自动发送
+                </label>
+                <button
+                  type="button"
+                  onClick={handleAddQuickReplyButton}
+                  className="flex items-center gap-1 rounded-xl bg-[#78350f] px-3 py-1.5 text-[10px] font-black text-white"
+                >
+                  <Plus className="h-3 w-3" />
+                  添加按钮
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section className="space-y-2.5">
+            <div className="flex items-center justify-between px-1">
+              <h4 className="text-xs font-black text-[#78350f]">快捷回复集 ({qrSets.length}/{MAX_QUICK_REPLY_SETS})</h4>
+            </div>
+            {qrSets.map((set) => (
+              <article
+                key={set.id}
+                className={`rounded-2xl border p-3.5 ${set.enabled ? 'border-amber-200 bg-white' : 'border-slate-200 bg-slate-50 opacity-60'}`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Layers className="h-3.5 w-3.5 text-amber-500" />
+                    <h5 className="text-xs font-black text-[#78350f]">{set.name}</h5>
+                    <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[8px] font-bold text-amber-700">{set.items.length} 个按钮</span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setBindingSetId(bindingSetId === set.id ? null : set.id)}
+                      className="rounded-lg border border-amber-200 bg-amber-50/70 px-2 py-1 text-[9px] font-black text-amber-800"
+                    >
+                      {set.boundCardIds?.length ? `绑定 ${set.boundCardIds.length} 角色` : '全局生效'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        commitQrSets(
+                          qrSets.map((item) => (item.id === set.id ? { ...item, enabled: !item.enabled } : item)),
+                          `${set.name} 已${set.enabled ? '停用' : '启用'}`,
+                        )
+                      }
+                      aria-label={`${set.enabled ? '停用' : '启用'} ${set.name}`}
+                      className={`rounded-lg border p-1.5 ${set.enabled ? 'border-emerald-200 bg-emerald-50 text-emerald-600' : 'border-slate-200 bg-white text-slate-400'}`}
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!window.confirm(`确定删除快捷回复集「${set.name}」吗？`)) return;
+                        commitQrSets(qrSets.filter((item) => item.id !== set.id), '快捷回复集已删除');
+                      }}
+                      aria-label={`删除 ${set.name}`}
+                      className="rounded-lg border border-rose-100 bg-white p-1.5 text-rose-500"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+                {bindingSetId === set.id && (
+                  <div className="mt-2 rounded-xl border border-amber-100 bg-amber-50/40 p-2.5">
+                    <div className="text-[9px] font-bold text-amber-900">选择限定生效的角色（都不勾 = 全部角色通用）：</div>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {availableCards.map((card) => {
+                        const checked = Boolean(set.boundCardIds?.includes(card.id));
+                        return (
+                          <button
+                            key={card.id}
+                            type="button"
+                            onClick={() => handleToggleQrSetCardBinding(set.id, card.id)}
+                            className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
+                              checked
+                                ? 'border-amber-500 bg-amber-500 text-white'
+                                : 'border-amber-200 bg-white text-amber-800 hover:bg-amber-50'
+                            }`}
+                          >
+                            {card.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {set.items.map((item) => (
+                    <span
+                      key={item.id}
+                      title={item.message}
+                      className="inline-flex items-center gap-1 rounded-full border border-amber-100 bg-amber-50/70 pl-2.5 pr-1.5 py-1 text-[9px] font-bold text-[#78350f]"
+                    >
+                      <span>{item.label}</span>
+                      {item.preventAutoExecute && <span className="text-[8px] text-amber-600">（预填）</span>}
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveQuickReplyItem(set.id, item.id)}
+                        aria-label={`删除快捷按钮 ${item.label}`}
+                        className="rounded-full p-0.5 text-amber-500 hover:bg-rose-100 hover:text-rose-600"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              </article>
+            ))}
+            {qrSets.length === 0 && (
+              <div className="rounded-2xl border border-dashed border-amber-200 bg-white p-7 text-center text-[10px] text-slate-500">
+                还没有快捷回复按钮。可直接在上方新建，或导入 SillyTavern 的 Quick Replies JSON 文件。
+              </div>
+            )}
+          </section>
+        </>
+      )}
+
+      {section === 'vector' && (
+        <section className="rounded-[26px] border border-emerald-200 bg-gradient-to-br from-[#f2fdf7] via-white to-[#effaf9] p-4 shadow-[0_12px_30px_rgba(16,120,90,0.08)]">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h3 className="flex items-center gap-1.5 text-sm font-black text-[#185947]">
+                <Brain className="h-4 w-4 text-emerald-600" />
+                向量语义记忆 (Embedding RAG)
+              </h3>
+              <p className="mt-1 text-[10px] leading-relaxed text-[#4c7568]">
+                使用 OpenAI 兼容 <code>/embeddings</code> 接口（如硅基流动 <code>BAAI/bge-m3</code>、OpenAI <code>text-embedding-3-small</code> 或本地 Ollama），配合 IndexedDB 本地缓存，自动从长对话历史中召回语义最相关的旧剧情片段。
+              </p>
+            </div>
+            <label className="flex shrink-0 items-center gap-1.5 rounded-xl border border-emerald-200 bg-white px-2.5 py-1.5 text-[10px] font-black text-[#185947]">
+              <input
+                type="checkbox"
+                checked={vectorConfig.enabled}
+                onChange={(e) => setVectorConfig((prev) => ({ ...prev, enabled: e.target.checked }))}
+                className="accent-emerald-600"
+              />
+              启用
+            </label>
+          </div>
+
+          <div className="mt-3.5 space-y-2.5">
+            <label className="block text-[10px] font-bold text-[#3f675b]">
+              Embedding API Base URL
+              <input
+                value={vectorConfig.baseUrl}
+                onChange={(e) => setVectorConfig((prev) => ({ ...prev, baseUrl: e.target.value }))}
+                placeholder="https://api.siliconflow.cn/v1"
+                className="mt-1 w-full rounded-xl border border-emerald-100 bg-white px-3 py-2 font-mono text-xs"
+              />
+            </label>
+
+            <label className="block text-[10px] font-bold text-[#3f675b]">
+              Embedding 模型名
+              <input
+                value={vectorConfig.model}
+                onChange={(e) => setVectorConfig((prev) => ({ ...prev, model: e.target.value }))}
+                placeholder="BAAI/bge-m3"
+                className="mt-1 w-full rounded-xl border border-emerald-100 bg-white px-3 py-2 font-mono text-xs"
+              />
+            </label>
+
+            <label className="block text-[10px] font-bold text-[#3f675b]">
+              API Key（本地 Ollama 可留空）
+              <div className="mt-1 flex items-center gap-1.5">
+                <input
+                  type={showVectorKey ? 'text' : 'password'}
+                  value={vectorConfig.apiKey}
+                  onChange={(e) => setVectorConfig((prev) => ({ ...prev, apiKey: e.target.value }))}
+                  placeholder="sk-..."
+                  className="min-w-0 flex-1 rounded-xl border border-emerald-100 bg-white px-3 py-2 font-mono text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowVectorKey((v) => !v)}
+                  aria-label={showVectorKey ? '隐藏 API Key' : '显示 API Key'}
+                  className="rounded-xl border border-emerald-100 bg-white p-2 text-emerald-700"
+                >
+                  {showVectorKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </label>
+
+            <label className="flex items-center gap-1.5 text-[10px] font-bold text-[#3f675b]">
+              <input
+                type="checkbox"
+                checked={vectorConfig.rememberApiKey}
+                onChange={(e) => setVectorConfig((prev) => ({ ...prev, rememberApiKey: e.target.checked }))}
+                className="accent-emerald-600"
+              />
+              持久化记住 Embedding API Key（否则仅本次会话有效）
+            </label>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="block text-[10px] font-bold text-[#3f675b]">
+                召回条数 (Top-K: {vectorConfig.topK})
+                <input
+                  type="number"
+                  min={1}
+                  max={8}
+                  value={vectorConfig.topK}
+                  onChange={(e) => setVectorConfig((prev) => ({ ...prev, topK: Number(e.target.value) || 3 }))}
+                  className="mt-1 w-full rounded-xl border border-emerald-100 bg-white px-3 py-2 text-xs"
+                />
+              </label>
+              <label className="block text-[10px] font-bold text-[#3f675b]">
+                最低相似度阈值 ({vectorConfig.minScore})
+                <input
+                  type="number"
+                  min={0.1}
+                  max={0.95}
+                  step={0.05}
+                  value={vectorConfig.minScore}
+                  onChange={(e) => setVectorConfig((prev) => ({ ...prev, minScore: Number(e.target.value) || 0.35 }))}
+                  className="mt-1 w-full rounded-xl border border-emerald-100 bg-white px-3 py-2 text-xs"
+                />
+              </label>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleSaveVectorConfig}
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2.5 text-[11px] font-black text-white shadow-sm"
+            >
+              <Save className="h-3.5 w-3.5" />
+              保存向量语义记忆配置
+            </button>
+          </div>
+        </section>
+      )}
+
+      {section === 'translation' && (
+        <section className="rounded-[26px] border border-sky-200 bg-gradient-to-br from-[#f2f9ff] via-white to-[#f6f4ff] p-4 shadow-[0_12px_30px_rgba(2,132,199,0.08)]">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h3 className="flex items-center gap-1.5 text-sm font-black text-[#124b6e]">
+                <Languages className="h-4 w-4 text-sky-600" />
+                内置双语翻译管线
+              </h3>
+              <p className="mt-1 text-[10px] leading-relaxed text-[#4f7289]">
+                适合玩英文/日文角色卡，或用英文提示词获得更高 Claude/Gemini 文笔与破甲稳定性。翻译复用当前酒馆模型通道，不污染原文上下文。
+              </p>
+            </div>
+            <label className="flex shrink-0 items-center gap-1.5 rounded-xl border border-sky-200 bg-white px-2.5 py-1.5 text-[10px] font-black text-[#124b6e]">
+              <input
+                type="checkbox"
+                checked={translationConfig.enabled}
+                onChange={(e) => setTranslationConfig((prev) => ({ ...prev, enabled: e.target.checked }))}
+                className="accent-sky-600"
+              />
+              启用自动翻译
+            </label>
+          </div>
+
+          <div className="mt-3.5 space-y-3">
+            <label className="block text-[10px] font-bold text-[#355c74]">
+              自动翻译玩家输入（发给 AI 前）
+              <select
+                value={translationConfig.translateInputTo}
+                onChange={(e) => setTranslationConfig((prev) => ({ ...prev, translateInputTo: e.target.value as TavernTranslationConfig['translateInputTo'] }))}
+                className="mt-1 w-full rounded-xl border border-sky-100 bg-white px-3 py-2 text-xs text-slate-800"
+              >
+                <option value="off">关闭（原文发送）</option>
+                <option value="en">自动译为英文发送 (English)</option>
+                <option value="ja">自动译为日文发送 (日本語)</option>
+              </select>
+            </label>
+
+            <label className="block text-[10px] font-bold text-[#355c74]">
+              自动翻译 AI 回复（展示给玩家）
+              <select
+                value={translationConfig.translateOutputTo}
+                onChange={(e) => setTranslationConfig((prev) => ({ ...prev, translateOutputTo: e.target.value as TavernTranslationConfig['translateOutputTo'] }))}
+                className="mt-1 w-full rounded-xl border border-sky-100 bg-white px-3 py-2 text-xs text-slate-800"
+              >
+                <option value="zh-CN">自动译为简体中文</option>
+                <option value="off">关闭（仅手点消息下方“译”按需翻译）</option>
+              </select>
+            </label>
+
+            <label className="block text-[10px] font-bold text-[#355c74]">
+              译文显示方式
+              <select
+                value={translationConfig.displayMode}
+                onChange={(e) => setTranslationConfig((prev) => ({ ...prev, displayMode: e.target.value as TavernTranslationConfig['displayMode'] }))}
+                className="mt-1 w-full rounded-xl border border-sky-100 bg-white px-3 py-2 text-xs text-slate-800"
+              >
+                <option value="bilingual">双语对照（原文 + 译文同屏）</option>
+                <option value="translated_only">优先显示译文（可随时点击切换原文）</option>
+              </select>
+            </label>
+
+            <button
+              type="button"
+              onClick={() => {
+                const saved = saveTavernTranslationConfig(translationConfig);
+                setTranslationConfig(saved);
+                flashNotice(saved.enabled ? '双语翻译已启用并保存' : '双语翻译设置已保存（仍可在任意消息下点“译”手动翻译）');
+              }}
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-sky-600 py-2.5 text-[11px] font-black text-white shadow-sm"
+            >
+              <Save className="h-3.5 w-3.5" />
+              保存双语翻译设置
+            </button>
+          </div>
+        </section>
+      )}
+
+      {section === 'custom_tts' && (
+        <section className="rounded-[26px] border border-purple-200 bg-gradient-to-br from-[#faf5ff] via-white to-[#fff1f8] p-4 shadow-[0_12px_30px_rgba(147,51,234,0.08)]">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h3 className="flex items-center gap-1.5 text-sm font-black text-[#4c1d95]">
+                <Volume2 className="h-4 w-4 text-purple-600" />
+                自定义 TTS 与流式分句播报
+              </h3>
+              <p className="mt-1 text-[10px] leading-relaxed text-[#6b4d8b]">
+                支持接入 GPT-SoVITS、Fish Audio、OpenAI 兼容 TTS、ElevenLabs 等外部音色，并支持在 AI 流式打字时按自然句边生成边播放语音。
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-3.5 space-y-3">
+            <label className="flex items-start gap-2 rounded-2xl border border-purple-200 bg-purple-50/70 p-2.5 text-[10.5px] text-[#4c1d95] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={customTtsConfig.streamingSpeech}
+                onChange={(e) => setCustomTtsConfig((prev) => ({ ...prev, streamingSpeech: e.target.checked }))}
+                className="mt-0.5 h-3.5 w-3.5 accent-purple-600"
+              />
+              <span>
+                <strong>启用流式分句边生成边播</strong>：开启语音自动播放后，无需等待整段回复生成完毕，每写完一句台词即刻加入语音队列朗读（自动跳过思维链、状态栏与代码）。
+              </span>
+            </label>
+
+            <label className="block text-[10px] font-bold text-[#58337a]">
+              语音合成引擎通道
+              <select
+                value={customTtsConfig.provider}
+                onChange={(e) => {
+                  const nextProvider = e.target.value as TavernCustomTtsProvider;
+                  const meta = TAVERN_CUSTOM_TTS_PROVIDER_META[nextProvider];
+                  setCustomTtsConfig((prev) => {
+                    const nextDraft = {
+                      ...prev,
+                      provider: nextProvider,
+                      baseUrl: meta.defaultUrl,
+                      model: meta.defaultModel,
+                      voiceId: meta.defaultVoice,
+                    };
+                    return getCustomTtsCredentialScope(prev) === getCustomTtsCredentialScope(nextDraft)
+                      ? nextDraft
+                      : { ...nextDraft, apiKey: '', rememberApiKey: false };
+                  });
+                }}
+                className="mt-1 w-full rounded-xl border border-purple-100 bg-white px-3 py-2 text-xs text-slate-800"
+              >
+                {(Object.keys(TAVERN_CUSTOM_TTS_PROVIDER_META) as TavernCustomTtsProvider[]).map((prov) => (
+                  <option key={prov} value={prov}>
+                    {TAVERN_CUSTOM_TTS_PROVIDER_META[prov].label}
+                  </option>
+                ))}
+              </select>
+              <span className="mt-1 block text-[9.5px] font-normal text-[#735494]">
+                {TAVERN_CUSTOM_TTS_PROVIDER_META[customTtsConfig.provider].hint}
+              </span>
+            </label>
+
+            {customTtsConfig.provider !== 'off' && (
+              <>
+                <label className="block text-[10px] font-bold text-[#58337a]">
+                  接口地址 (Base URL)
+                  <input
+                    value={customTtsConfig.baseUrl}
+                    onChange={(e) => setCustomTtsConfig((prev) => {
+                      const next = { ...prev, baseUrl: e.target.value };
+                      return getCustomTtsCredentialScope(prev) === getCustomTtsCredentialScope(next)
+                        ? next
+                        : { ...next, apiKey: '', rememberApiKey: false };
+                    })}
+                    placeholder={TAVERN_CUSTOM_TTS_PROVIDER_META[customTtsConfig.provider].defaultUrl}
+                    className="mt-1 w-full rounded-xl border border-purple-100 bg-white px-3 py-2 font-mono text-xs text-slate-800"
+                  />
+                </label>
+
+                <label className="block text-[10px] font-bold text-[#58337a]">
+                  API Key（本地 GPT-SoVITS 可留空）
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <input
+                      type={showTtsKey ? 'text' : 'password'}
+                      value={customTtsConfig.apiKey}
+                      onChange={(e) => setCustomTtsConfig((prev) => ({ ...prev, apiKey: e.target.value }))}
+                      placeholder="sk-... / xi-api-key"
+                      className="flex-1 rounded-xl border border-purple-100 bg-white px-3 py-2 font-mono text-xs text-slate-800"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowTtsKey((v) => !v)}
+                      aria-label={showTtsKey ? '隐藏 API Key' : '显示 API Key'}
+                      className="rounded-xl border border-purple-100 bg-white p-2 text-purple-700"
+                    >
+                      {showTtsKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </label>
+
+                <label className="flex items-center gap-1.5 text-[10px] font-bold text-[#58337a]">
+                  <input
+                    type="checkbox"
+                    checked={customTtsConfig.rememberApiKey}
+                    onChange={(e) => setCustomTtsConfig((prev) => ({ ...prev, rememberApiKey: e.target.checked }))}
+                    className="accent-purple-600"
+                  />
+                  在此设备记住 TTS API Key
+                </label>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <label className="block text-[10px] font-bold text-[#58337a]">
+                    模型 ID
+                    <input
+                      value={customTtsConfig.model}
+                      onChange={(e) => setCustomTtsConfig((prev) => ({ ...prev, model: e.target.value }))}
+                      placeholder="tts-1"
+                      className="mt-1 w-full rounded-xl border border-purple-100 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800"
+                    />
+                  </label>
+                  <label className="block text-[10px] font-bold text-[#58337a]">
+                    {customTtsConfig.provider === 'fish_audio' ? 'Reference ID' : '音色 Voice ID'}
+                    <input
+                      value={customTtsConfig.voiceId}
+                      onChange={(e) => setCustomTtsConfig((prev) => ({ ...prev, voiceId: e.target.value }))}
+                      placeholder="alloy / reference_id"
+                      className="mt-1 w-full rounded-xl border border-purple-100 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800"
+                    />
+                  </label>
+                  <label className="block text-[10px] font-bold text-[#58337a]">
+                    语速 ({customTtsConfig.speed}x)
+                    <input
+                      type="number"
+                      min={0.5}
+                      max={2}
+                      step={0.1}
+                      value={customTtsConfig.speed}
+                      onChange={(e) => setCustomTtsConfig((prev) => ({ ...prev, speed: Number(e.target.value) || 1.0 }))}
+                      className="mt-1 w-full rounded-xl border border-purple-100 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800"
+                    />
+                  </label>
+                </div>
+
+                {customTtsConfig.provider === 'gpt_sovits' && (
+                  <div className="space-y-2 rounded-2xl border border-purple-100 bg-white/80 p-2.5">
+                    <div className="grid grid-cols-[1fr_auto] gap-2">
+                      <label className="block text-[10px] font-bold text-[#58337a]">
+                        参考音频路径 (ref_audio_path)
+                        <input
+                          value={customTtsConfig.refAudioPath || ''}
+                          onChange={(e) => setCustomTtsConfig((prev) => ({ ...prev, refAudioPath: e.target.value }))}
+                          placeholder="例如：ref/char_happy.wav"
+                          className="mt-1 w-full rounded-xl border border-purple-100 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800"
+                        />
+                      </label>
+                      <label className="block text-[10px] font-bold text-[#58337a]">
+                        语种
+                        <select
+                          value={customTtsConfig.textLang || 'zh'}
+                          onChange={(e) => setCustomTtsConfig((prev) => ({ ...prev, textLang: e.target.value as TavernCustomTtsConfig['textLang'] }))}
+                          className="mt-1 w-full rounded-xl border border-purple-100 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+                        >
+                          <option value="zh">中文 (zh)</option>
+                          <option value="ja">日语 (ja)</option>
+                          <option value="en">英语 (en)</option>
+                          <option value="auto">自动 (auto)</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label className="block text-[10px] font-bold text-[#58337a]">
+                      参考音频对应文本 (prompt_text)
+                      <input
+                        value={customTtsConfig.promptText || ''}
+                        onChange={(e) => setCustomTtsConfig((prev) => ({ ...prev, promptText: e.target.value }))}
+                        placeholder="填写参考音频里说的那句话"
+                        className="mt-1 w-full rounded-xl border border-purple-100 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+                      />
+                    </label>
+                  </div>
+                )}
+              </>
+            )}
+
+            <div className="grid grid-cols-[auto_1fr] gap-2">
+              {customTtsConfig.provider !== 'off' && (
+                <button
+                  type="button"
+                  disabled={ttsTesting}
+                  onClick={async () => {
+                    setTtsTesting(true);
+                    try {
+                      const saved = saveTavernCustomTtsConfig(customTtsConfig);
+                      setCustomTtsConfig(saved);
+                      await speakWithCustomTts('你好呀，这是一段自定义角色语音通道连通性测试。', saved);
+                      flashNotice('自定义 TTS 试听播放完成');
+                    } catch (err) {
+                      flashNotice(err instanceof Error ? err.message : '自定义 TTS 试听失败');
+                    } finally {
+                      setTtsTesting(false);
+                    }
+                  }}
+                  className="flex items-center justify-center gap-1 rounded-xl border border-purple-200 bg-white px-3 py-2.5 text-[11px] font-black text-purple-700 hover:bg-purple-50 disabled:opacity-50"
+                >
+                  <Volume2 className="h-3.5 w-3.5" />
+                  {ttsTesting ? '合成中…' : '试听测试'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const saved = saveTavernCustomTtsConfig(customTtsConfig);
+                  setCustomTtsConfig(saved);
+                  flashNotice(
+                    saved.provider !== 'off'
+                      ? `已启用 ${TAVERN_CUSTOM_TTS_PROVIDER_META[saved.provider].label}${saved.streamingSpeech ? '（含流式分句播报）' : ''}`
+                      : `已保存语音配置${saved.streamingSpeech ? '（已启用流式分句边生成边播）' : ''}`,
+                  );
+                }}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-purple-600 py-2.5 text-[11px] font-black text-white shadow-sm"
+              >
+                <Save className="h-3.5 w-3.5" />
+                保存 TTS 与流式播报设置
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+};

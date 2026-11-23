@@ -1,7 +1,52 @@
+import { expandTavernMacros, type TavernMacroContext } from './tavernMacros';
+import { readLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
+import { immersiveHistoryText } from './immersiveEnvelope';
+import { applyStRegexScripts, type SillyTavernRegexScript } from './tavernRegexScripts';
+
 export const TAVERN_WORLDBOOK_STORAGE_KEY = 'ycy_tavern_worldbooks';
-export const MAX_TAVERN_WORLDBOOKS = 20;
-export const MAX_TAVERN_WORLDBOOK_ENTRIES = 200;
-export const MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH = 16_000;
+export const TAVERN_WORLDBOOKS_CHANGED_EVENT = 'ycy:tavern-worldbooks-changed';
+export const MAX_TAVERN_WORLDBOOKS = 50;
+export const MAX_TAVERN_WORLDBOOK_ENTRIES = 500;
+export const MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH = 48_000;
+export const DEFAULT_TAVERN_WORLDBOOK_TOKEN_BUDGET = 8_192;
+
+export type TavernWorldbookPosition =
+  | 'before_char'
+  | 'after_char'
+  | 'before_an'
+  | 'after_an'
+  | 'in_chat'
+  | 'before_em'
+  | 'after_em'
+  | 'outlet';
+export type TavernWorldbookSelectiveLogic = 'and_any' | 'and_all' | 'not_any' | 'not_all';
+export type TavernWorldbookRole = 'system' | 'user' | 'assistant';
+export type TavernWorldbookTrigger = 'normal' | 'continue' | 'regenerate' | 'impersonate' | 'quiet';
+
+export interface TavernWorldbookCharacterFilter {
+  isExclude?: boolean;
+  names?: string[];
+  tags?: string[];
+}
+
+export interface TavernWorldbookScanData {
+  personaDescription?: string;
+  characterDescription?: string;
+  characterPersonality?: string;
+  characterDepthPrompt?: string;
+  scenario?: string;
+  creatorNotes?: string;
+  characterName?: string;
+  characterTags?: string[];
+  trigger?: TavernWorldbookTrigger;
+}
+
+export interface TavernWorldbookDroppedMatch {
+  bookId: string;
+  bookName: string;
+  entryName: string;
+  reason: 'token_budget' | 'total_limit';
+}
 
 export interface TavernWorldbookEntry {
   id: string;
@@ -10,17 +55,84 @@ export interface TavernWorldbookEntry {
   secondaryKeywords: string[];
   content: string;
   enabled: boolean;
+  /** SillyTavern 蓝灯常驻条目：为 true 时无需命中关键词每轮自动注入 */
+  constant?: boolean;
   priority: number;
   caseSensitive: boolean;
+  /** 注入位置：角色卡前 / 角色卡后 / AN前后 / 聊天历史深度 @D / 范例前后 / Outlet 宏插槽 */
+  position?: TavernWorldbookPosition;
+  /** 仅当 position === 'outlet' 时生效，对应 ST 1.19 `{{outlet::name}}` */
+  outletName?: string;
+  /** 仅当 position === 'in_chat' 时生效（0..20） */
+  depth?: number;
+  /** 仅当 position === 'in_chat' 时生效 */
+  role?: TavernWorldbookRole;
+  /** 次关键词逻辑（对齐 SillyTavern selectiveLogic） */
+  selectiveLogic?: TavernWorldbookSelectiveLogic;
+  /** 整词匹配（避免英文子串误命中） */
+  matchWholeWords?: boolean;
+  /** 关键词启用正则匹配（支持 `/pattern/flags`） */
+  useRegex?: boolean;
+  /** 概率触发（0-100，默认 100） */
+  probability?: number;
+  /** 粘性回合数：命中后持续生效 N 轮 */
+  sticky?: number;
+  /** 冷却回合数：结束后冷却 N 轮不再触发 */
+  cooldown?: number;
+  /** 延迟消息数：对话达到 N 条消息后才允许触发 */
+  delay?: number;
+  /** 排除递归扫描（不会被其他条目正文递归触发） */
+  excludeRecursion?: boolean;
+  /** 阻止进一步递归（本条目正文不再级联触发其他条目，对应 ST prevent_recursion） */
+  preventRecursion?: boolean;
+  /** 延迟到递归轮次触发（true = 第1层递归，或 1..3 指定层级） */
+  delayUntilRecursion?: boolean | number;
+  /** 单条目独立扫描深度（1..40），覆盖世界书全局 scanDepth */
+  scanDepth?: number;
+  /** ST 1.19 互斥分组（逗号分隔，同组内每轮仅命中 1 条） */
+  group?: string;
+  groupOverride?: boolean;
+  groupWeight?: number;
+  useGroupScoring?: boolean;
+  /** ST 1.19 忽略单书 Token 预算（核心设定/状态栏规则永不被挤掉） */
+  ignoreBudget?: boolean;
+  /** ST 1.19 触发场景白名单 */
+  triggers?: TavernWorldbookTrigger[];
+  /** ST 1.19 条目级角色过滤 */
+  characterFilter?: TavernWorldbookCharacterFilter;
+  /** ST 1.19 扩展扫描源开关 */
+  matchPersonaDescription?: boolean;
+  matchCharacterDescription?: boolean;
+  matchCharacterPersonality?: boolean;
+  matchCharacterDepthPrompt?: boolean;
+  matchScenario?: boolean;
+  matchCreatorNotes?: boolean;
+  /** CCv3 装饰器（@@activate / @@dont_activate） */
+  decorators?: string[];
+  /** ST 1.19 向量语义激活（无需字面关键词，语义相似度达标即触发） */
+  vectorized?: boolean;
+  /** ST 1.19 自动化脚本触发 ID */
+  automationId?: string;
 }
+
+export type TavernWorldbookInsertionStrategy = 'even' | 'character_first' | 'global_first';
 
 export interface TavernWorldbook {
   id: string;
   name: string;
   description: string;
   enabled: boolean;
+  /** 绑定的角色卡 ID 列表；为空或未设置表示全局生效 */
+  boundCardIds?: string[];
+  /** 是否允许递归扫描（A 条目触发后其正文继续触发 B 条目，最多 3 层） */
+  recursiveScan?: boolean;
   scanDepth: number;
   tokenBudget: number;
+  /** ST 1.19 最小激活条目数（不足时自动加深扫描直至 minActivationsDepthMax） */
+  minActivations?: number;
+  minActivationsDepthMax?: number;
+  /** ST 1.19 插入优先策略（均衡 / 角色书优先 / 全局书优先） */
+  insertionStrategy?: TavernWorldbookInsertionStrategy;
   entries: TavernWorldbookEntry[];
   createdAt: number;
   updatedAt: number;
@@ -32,6 +144,109 @@ export interface TavernWorldbookMatch {
   entry: TavernWorldbookEntry;
 }
 
+export interface TavernWorldbookDepthEntry {
+  id: string;
+  depth: number;
+  role: TavernWorldbookRole;
+  order: number;
+  content: string;
+}
+
+export interface TavernWorldbookMatchOptions {
+  cardId?: string;
+  /** ST 1.19 `chat_metadata.world_info`：当前会话独立绑定的世界书 ID 列表 */
+  chatBoundWorldbookIds?: string[];
+  /** ST 1.19 `persona.lorebook`：当前玩家人设绑定的世界书 ID 列表 */
+  personaBoundWorldbookIds?: string[];
+  /** ST 1.19 全局最小激活条目数与最大兜底深度 */
+  minActivations?: number;
+  minActivationsDepthMax?: number;
+  /** ST 1.19 插入策略 */
+  insertionStrategy?: TavernWorldbookInsertionStrategy;
+  /** 外部真实向量检索命中的条目键（`${bookId}::${entryId}`） */
+  vectorMatchedEntryKeys?: Set<string>;
+  /** 向量语义激活阈值（默认 0.20） */
+  vectorThreshold?: number;
+  /** 固定随机数源（用于确定性单元测试） */
+  rng?: () => number;
+  /** 当前会话唯一键（用于粘性 sticky 与冷却 cooldown 计数） */
+  sessionKey?: string;
+  /** 是否更新 sticky/cooldown 运行状态（预览试跑时设为 false） */
+  commitTimingState?: boolean;
+  /** 可选宏上下文（用于展开关键词中的 {{user}} / {{char}}） */
+  macroContext?: TavernMacroContext;
+  /** ST 1.19 扩展扫描数据（玩家人设、角色描述/性格/场景/注释、角色过滤、触发场景） */
+  scanData?: TavernWorldbookScanData;
+  /** ST 1.19 WORLD_INFO (placement=5) 正则脚本列表 */
+  worldInfoRegexScripts?: SillyTavernRegexScript[];
+  /** ST 1.19 `world_info_include_names`：扫描消息时连带说话人名称（如 `清寒: ...`） */
+  includeNames?: boolean;
+  /** ST 1.19 额外纳入扫描缓冲区的文本（例如 Author's Note `scan: true` 或 `/inject scan=true`） */
+  extraScanTexts?: string[];
+  /** ST 1.19 动态百分比预算上限（如 contextPercent=25 表示不超过上下文窗口的 25%） */
+  contextPercent?: number;
+  contextWindowTokens?: number;
+}
+
+interface EntryTimingState {
+  stickyUntilTurn?: number;
+  cooldownUntilTurn?: number;
+}
+
+const WORLDBOOK_TIMING_STORAGE_KEY = 'ycy_tavern_wi_timing_v1';
+const MAX_PERSISTED_TIMING_SESSIONS = 60;
+const runtimeTimingStore = new Map<string, Map<string, EntryTimingState>>();
+let timingHydrated = false;
+
+const hydrateTimingStoreOnce = () => {
+  if (timingHydrated) return;
+  timingHydrated = true;
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(WORLDBOOK_TIMING_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    for (const [sessKey, entriesObj] of Object.entries(parsed as Record<string, unknown>).slice(-MAX_PERSISTED_TIMING_SESSIONS)) {
+      if (!entriesObj || typeof entriesObj !== 'object' || Array.isArray(entriesObj)) continue;
+      const map = new Map<string, EntryTimingState>();
+      for (const [entryKey, val] of Object.entries(entriesObj as Record<string, unknown>)) {
+        if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+        const v = val as Record<string, unknown>;
+        const stickyUntilTurn = Number.isInteger(v.stickyUntilTurn) ? Number(v.stickyUntilTurn) : undefined;
+        const cooldownUntilTurn = Number.isInteger(v.cooldownUntilTurn) ? Number(v.cooldownUntilTurn) : undefined;
+        if (stickyUntilTurn !== undefined || cooldownUntilTurn !== undefined) {
+          map.set(entryKey, { ...(stickyUntilTurn !== undefined ? { stickyUntilTurn } : {}), ...(cooldownUntilTurn !== undefined ? { cooldownUntilTurn } : {}) });
+        }
+      }
+      if (map.size > 0) runtimeTimingStore.set(sessKey, map);
+    }
+  } catch {}
+};
+
+const persistTimingStore = () => {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    while (runtimeTimingStore.size > MAX_PERSISTED_TIMING_SESSIONS) {
+      const oldest = runtimeTimingStore.keys().next().value;
+      if (oldest !== undefined) runtimeTimingStore.delete(oldest);
+      else break;
+    }
+    const serialized: Record<string, Record<string, EntryTimingState>> = {};
+    for (const [sessKey, map] of runtimeTimingStore.entries()) {
+      if (map.size > 0) serialized[sessKey] = Object.fromEntries(map.entries());
+    }
+    localStorage.setItem(WORLDBOOK_TIMING_STORAGE_KEY, JSON.stringify(serialized));
+  } catch {}
+};
+
+export const resetWorldbookTimingState = (sessionKey?: string) => {
+  hydrateTimingStoreOnce();
+  if (sessionKey) runtimeTimingStore.delete(sessionKey);
+  else runtimeTimingStore.clear();
+  persistTimingStore();
+};
+
 const cleanText = (value: unknown, maxLength: number): string => (
   typeof value === 'string' ? value.trim().slice(0, maxLength) : ''
 );
@@ -42,17 +257,28 @@ const clampInteger = (value: unknown, minimum: number, maximum: number, fallback
 };
 
 const safeId = (value: unknown, fallback: string): string => {
-  const id = cleanText(value, 160);
+  const raw = typeof value === 'number' && Number.isFinite(value) ? String(Math.trunc(value)) : value;
+  const id = cleanText(raw, 160);
   return /^[a-zA-Z0-9_-]{1,160}$/.test(id) ? id : fallback;
 };
 
-const uniqueStrings = (value: unknown, maximum = 30): string[] => {
+const REGEX_KEYWORD_RE = /^\s*\/[\s\S]+\/[gimsuydv]{0,8}\s*$/;
+
+const splitKeywordToken = (item: string): string[] => {
+  const trimmed = item.trim();
+  if (!trimmed) return [];
+  // 正则关键词（如 /sword{1,3}/i 或 /a,b/）不得按逗号/分号切碎
+  if (REGEX_KEYWORD_RE.test(trimmed)) return [trimmed];
+  return trimmed.split(/[,，;；\n]+/);
+};
+
+const uniqueStrings = (value: unknown, maximum = 40): string[] => {
   const source = Array.isArray(value)
-    ? value
-    : typeof value === 'string' ? value.split(/[,，\n]+/) : [];
+    ? value.flatMap((item) => (typeof item === 'string' ? splitKeywordToken(item) : []))
+    : typeof value === 'string' ? splitKeywordToken(value) : [];
   return [...new Set(source
     .filter((item): item is string => typeof item === 'string')
-    .map((item) => item.trim().slice(0, 100))
+    .map((item) => item.trim().slice(0, 160))
     .filter(Boolean))].slice(0, maximum);
 };
 
@@ -63,6 +289,98 @@ const createId = (prefix: string): string => {
   return `${prefix}_${suffix}`.slice(0, 160);
 };
 
+const mapPositionValue = (candidate: unknown): TavernWorldbookPosition | null => {
+  if (candidate === 'before_char' || candidate === 0 || candidate === '0') return 'before_char';
+  if (candidate === 'after_char' || candidate === 1 || candidate === '1') return 'after_char';
+  if (candidate === 'before_an' || candidate === 'an_top' || candidate === 2 || candidate === '2') return 'before_an';
+  if (candidate === 'after_an' || candidate === 'an_bottom' || candidate === 3 || candidate === '3') return 'after_an';
+  if (candidate === 'in_chat' || candidate === 'at_depth' || candidate === 4 || candidate === '4') return 'in_chat';
+  if (candidate === 'before_em' || candidate === 'em_top' || candidate === 5 || candidate === '5') return 'before_em';
+  if (candidate === 'after_em' || candidate === 'em_bottom' || candidate === 6 || candidate === '6') return 'after_em';
+  if (candidate === 'outlet' || candidate === 7 || candidate === '7') return 'outlet';
+  return null;
+};
+
+const VALID_WB_TRIGGERS = new Set<TavernWorldbookTrigger>(['normal', 'continue', 'regenerate', 'impersonate', 'quiet']);
+
+const parseWorldbookTriggers = (value: unknown): TavernWorldbookTrigger[] | undefined => {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const out: TavernWorldbookTrigger[] = [];
+  for (const item of value) {
+    const raw = String(item || '').trim().toLowerCase();
+    const mapped = raw === 'swipe' ? 'regenerate' : raw;
+    if (VALID_WB_TRIGGERS.has(mapped as TavernWorldbookTrigger) && !out.includes(mapped as TavernWorldbookTrigger)) {
+      out.push(mapped as TavernWorldbookTrigger);
+    }
+  }
+  return out.length > 0 ? out : undefined;
+};
+
+const parseCharacterFilter = (value: unknown): TavernWorldbookCharacterFilter | undefined => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const names = uniqueStrings(raw.names, 40);
+  const tags = uniqueStrings(raw.tags, 40);
+  if (names.length === 0 && tags.length === 0) return undefined;
+  return {
+    ...(raw.isExclude === true ? { isExclude: true } : {}),
+    ...(names.length > 0 ? { names } : {}),
+    ...(tags.length > 0 ? { tags } : {}),
+  };
+};
+
+const extractDecoratorsFromContent = (rawContent: string, explicitDecorators?: unknown): { decorators: string[]; body: string } => {
+  const found: string[] = [];
+  if (Array.isArray(explicitDecorators)) {
+    for (const d of explicitDecorators) {
+      if (typeof d === 'string' && d.trim().startsWith('@@')) {
+        const clean = d.trim().toLowerCase().slice(0, 60);
+        if (!found.includes(clean)) found.push(clean);
+      }
+    }
+  }
+  const lines = rawContent.split(/\r?\n/);
+  let startIdx = 0;
+  while (startIdx < lines.length) {
+    const trimmed = lines[startIdx].trim();
+    if (/^@@(?:activate|dont_activate)\b/i.test(trimmed)) {
+      const clean = trimmed.split(/\s+/)[0].toLowerCase();
+      if (!found.includes(clean)) found.push(clean);
+      startIdx += 1;
+      continue;
+    }
+    break;
+  }
+  return {
+    decorators: found,
+    body: startIdx > 0 ? lines.slice(startIdx).join('\n').trim() : rawContent,
+  };
+};
+
+const parsePosition = (rawPos: unknown, extPos?: unknown): TavernWorldbookPosition => {
+  // Character Card V2/V3 规范里顶层 position 只能写 before_char/after_char，
+  // 真实的 SillyTavern 7 档位 (0..6，含 @D=4、AN 前后=2/3、EM 前后=5/6) 存在 extensions.position 里，因此优先读取 extPos。
+  const fromExt = extPos !== undefined && extPos !== null && extPos !== '' ? mapPositionValue(extPos) : null;
+  if (fromExt) return fromExt;
+  const fromRaw = mapPositionValue(rawPos);
+  if (fromRaw) return fromRaw;
+  return 'after_char';
+};
+
+const parseRole = (rawRole: unknown): TavernWorldbookRole => {
+  if (rawRole === 'user' || rawRole === 1 || rawRole === '1') return 'user';
+  if (rawRole === 'assistant' || rawRole === 2 || rawRole === '2') return 'assistant';
+  return 'system';
+};
+
+// 对齐 SillyTavern 官方枚举：0 = AND_ANY, 1 = NOT_ALL, 2 = NOT_ANY, 3 = AND_ALL
+const parseSelectiveLogic = (rawLogic: unknown): TavernWorldbookSelectiveLogic => {
+  if (rawLogic === 'and_all' || rawLogic === 3 || rawLogic === '3') return 'and_all';
+  if (rawLogic === 'not_all' || rawLogic === 1 || rawLogic === '1') return 'not_all';
+  if (rawLogic === 'not_any' || rawLogic === 2 || rawLogic === '2') return 'not_any';
+  return 'and_any';
+};
+
 export const createTavernWorldbook = (name = '新世界书'): TavernWorldbook => {
   const now = Date.now();
   return {
@@ -70,8 +388,9 @@ export const createTavernWorldbook = (name = '新世界书'): TavernWorldbook =>
     name: cleanText(name, 100) || '新世界书',
     description: '',
     enabled: true,
+    recursiveScan: true,
     scanDepth: 8,
-    tokenBudget: 2048,
+    tokenBudget: DEFAULT_TAVERN_WORLDBOOK_TOKEN_BUDGET,
     entries: [],
     createdAt: now,
     updatedAt: now,
@@ -85,8 +404,19 @@ export const createTavernWorldbookEntry = (): TavernWorldbookEntry => ({
   secondaryKeywords: [],
   content: '',
   enabled: true,
+  constant: false,
   priority: 5,
   caseSensitive: false,
+  position: 'after_char',
+  depth: 0,
+  role: 'system',
+  selectiveLogic: 'and_any',
+  matchWholeWords: false,
+  useRegex: false,
+  probability: 100,
+  sticky: 0,
+  cooldown: 0,
+  delay: 0,
 });
 
 export const normalizeTavernWorldbookEntry = (
@@ -95,18 +425,96 @@ export const normalizeTavernWorldbookEntry = (
 ): TavernWorldbookEntry | null => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
+  const ext = raw.extensions && typeof raw.extensions === 'object' && !Array.isArray(raw.extensions)
+    ? raw.extensions as Record<string, unknown>
+    : {};
+  const constant = raw.constant === true;
+  const vectorized = raw.vectorized === true || ext.vectorized === true;
+  const automationId = cleanText(raw.automationId ?? raw.automation_id ?? ext.automation_id, 80);
   const keywords = uniqueStrings(raw.keywords ?? raw.keys ?? raw.key);
-  const content = cleanText(raw.content, 8_000);
-  if (keywords.length === 0 || !content) return null;
+  const rawContentStr = cleanText(raw.content, 12_000);
+  const { decorators } = extractDecoratorsFromContent(rawContentStr, raw.decorators ?? ext.decorators);
+  const hasActivateDecorator = decorators.includes('@@activate');
+  if ((!constant && !vectorized && !hasActivateDecorator && keywords.length === 0) || !rawContentStr) return null;
+  const position = parsePosition(raw.position, ext.position);
+  const outletName = cleanText(raw.outletName ?? ext.outletName ?? raw.outlet_name ?? ext.outlet_name, 80);
+  const depth = clampInteger(ext.depth ?? raw.depth, 0, 20, 0);
+  const role = parseRole(ext.role ?? raw.role);
+  const selectiveLogic = parseSelectiveLogic(ext.selectiveLogic ?? raw.selectiveLogic);
+  const useProb = raw.useProbability === false || ext.useProbability === false ? false : true;
+  const probability = !useProb ? 100 : clampInteger(ext.probability ?? raw.probability, 0, 100, 100);
+  const sticky = clampInteger(ext.sticky ?? raw.sticky, 0, 50, 0);
+  const cooldown = clampInteger(ext.cooldown ?? raw.cooldown, 0, 50, 0);
+  const delay = clampInteger(ext.delay ?? raw.delay, 0, 200, 0);
+  const matchWholeWords = raw.matchWholeWords === true || raw.match_whole_words === true || ext.match_whole_words === true;
+  const useRegex = raw.useRegex === true || raw.use_regex === true;
+  const excludeRecursion = raw.excludeRecursion === true || raw.exclude_recursion === true || ext.exclude_recursion === true;
+  const preventRecursion = raw.preventRecursion === true || raw.prevent_recursion === true || ext.prevent_recursion === true;
+  const rawDelayRec = ext.delay_until_recursion ?? raw.delayUntilRecursion ?? raw.delay_until_recursion;
+  const delayUntilRecursion: boolean | number | undefined = rawDelayRec === true
+    ? true
+    : (Number.isFinite(Number(rawDelayRec)) && Number(rawDelayRec) >= 1 ? Math.min(3, Math.round(Number(rawDelayRec))) : undefined);
+  const rawEntryScanDepth = ext.scan_depth ?? raw.scanDepth ?? raw.scan_depth;
+  const entryScanDepth = rawEntryScanDepth !== null && rawEntryScanDepth !== undefined && rawEntryScanDepth !== '' && Number.isFinite(Number(rawEntryScanDepth)) && Number(rawEntryScanDepth) >= 1
+    ? Math.min(40, Math.round(Number(rawEntryScanDepth)))
+    : undefined;
+  const group = cleanText(raw.group ?? ext.group, 120);
+  const groupOverride = raw.groupOverride === true || raw.group_override === true || ext.group_override === true;
+  const rawGroupWeight = ext.group_weight ?? raw.groupWeight ?? raw.group_weight;
+  const groupWeight = rawGroupWeight !== undefined && rawGroupWeight !== null && rawGroupWeight !== '' && Number.isFinite(Number(rawGroupWeight))
+    ? Math.min(1000, Math.max(1, Math.round(Number(rawGroupWeight))))
+    : undefined;
+  const useGroupScoring = raw.useGroupScoring === true || raw.use_group_scoring === true || ext.use_group_scoring === true;
+  const ignoreBudget = raw.ignoreBudget === true || raw.ignore_budget === true || ext.ignore_budget === true;
+  const triggers = parseWorldbookTriggers(ext.triggers ?? raw.triggers);
+  const characterFilter = parseCharacterFilter(ext.characterFilter ?? raw.characterFilter);
+  const matchPersonaDescription = raw.matchPersonaDescription === true || ext.match_persona_description === true;
+  const matchCharacterDescription = raw.matchCharacterDescription === true || ext.match_character_description === true;
+  const matchCharacterPersonality = raw.matchCharacterPersonality === true || ext.match_character_personality === true;
+  const matchCharacterDepthPrompt = raw.matchCharacterDepthPrompt === true || ext.match_character_depth_prompt === true;
+  const matchScenario = raw.matchScenario === true || ext.match_scenario === true;
+  const matchCreatorNotes = raw.matchCreatorNotes === true || ext.match_creator_notes === true;
+
   return {
     id: safeId(raw.id ?? raw.uid, `worldentry_${index}`),
-    name: cleanText(raw.name ?? raw.comment, 100),
+    name: cleanText(raw.comment ?? raw.name, 100),
     keywords,
     secondaryKeywords: uniqueStrings(raw.secondaryKeywords ?? raw.secondary_keys ?? raw.keysecondary),
-    content,
+    content: rawContentStr,
     enabled: raw.enabled !== false && raw.disable !== true,
-    priority: clampInteger(raw.priority ?? raw.order, 1, 100, 5),
-    caseSensitive: raw.caseSensitive === true || raw.case_sensitive === true,
+    ...(constant ? { constant: true } : {}),
+    priority: clampInteger(raw.priority ?? raw.order ?? raw.insertion_order, 0, 9_999, 100),
+    caseSensitive: raw.caseSensitive === true || raw.case_sensitive === true || ext.case_sensitive === true,
+    ...(position !== 'after_char' ? { position } : {}),
+    ...(position === 'outlet' && outletName ? { outletName } : {}),
+    ...(position === 'in_chat' ? { depth, role } : {}),
+    ...(selectiveLogic !== 'and_any' ? { selectiveLogic } : {}),
+    ...(matchWholeWords ? { matchWholeWords: true } : {}),
+    ...(useRegex ? { useRegex: true } : {}),
+    ...(probability < 100 ? { probability } : {}),
+    ...(sticky > 0 ? { sticky } : {}),
+    ...(cooldown > 0 ? { cooldown } : {}),
+    ...(delay > 0 ? { delay } : {}),
+    ...(excludeRecursion ? { excludeRecursion: true } : {}),
+    ...(preventRecursion ? { preventRecursion: true } : {}),
+    ...(delayUntilRecursion !== undefined ? { delayUntilRecursion } : {}),
+    ...(entryScanDepth !== undefined ? { scanDepth: entryScanDepth } : {}),
+    ...(group ? { group } : {}),
+    ...(groupOverride ? { groupOverride: true } : {}),
+    ...(groupWeight !== undefined && groupWeight !== 100 ? { groupWeight } : {}),
+    ...(useGroupScoring ? { useGroupScoring: true } : {}),
+    ...(ignoreBudget ? { ignoreBudget: true } : {}),
+    ...(triggers ? { triggers } : {}),
+    ...(characterFilter ? { characterFilter } : {}),
+    ...(matchPersonaDescription ? { matchPersonaDescription: true } : {}),
+    ...(matchCharacterDescription ? { matchCharacterDescription: true } : {}),
+    ...(matchCharacterPersonality ? { matchCharacterPersonality: true } : {}),
+    ...(matchCharacterDepthPrompt ? { matchCharacterDepthPrompt: true } : {}),
+    ...(matchScenario ? { matchScenario: true } : {}),
+    ...(matchCreatorNotes ? { matchCreatorNotes: true } : {}),
+    ...(decorators.length > 0 ? { decorators } : {}),
+    ...(vectorized ? { vectorized: true } : {}),
+    ...(automationId ? { automationId } : {}),
   };
 };
 
@@ -128,13 +536,30 @@ export const normalizeTavernWorldbook = (value: unknown, index = 0): TavernWorld
   });
   const now = Date.now();
   const createdAt = clampInteger(raw.createdAt, 1, Number.MAX_SAFE_INTEGER, now);
+  const boundCardIds = Array.isArray(raw.boundCardIds)
+    ? [...new Set(raw.boundCardIds.filter((item): item is string => typeof item === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(item.trim())).map((item) => item.trim()))].slice(0, 50)
+    : undefined;
+  const recursiveScan = raw.recursiveScan === true || raw.recursive_scanning === true;
+  const minActivations = clampInteger(raw.minActivations ?? raw.min_activations, 0, 50, 0);
+  const minActivationsDepthMax = clampInteger(raw.minActivationsDepthMax ?? raw.min_activations_depth_max, 0, 100, 0);
+  const rawStrategy = String(raw.insertionStrategy ?? raw.insertion_strategy ?? '').trim();
+  const insertionStrategy: TavernWorldbookInsertionStrategy | undefined = (
+    rawStrategy === 'character_first' || rawStrategy === 'global_first' || rawStrategy === 'even'
+      ? rawStrategy
+      : undefined
+  );
   return {
     id: safeId(raw.id, `worldbook_${index}_${now.toString(36)}`),
     name: cleanText(raw.name, 100) || `世界书 ${index + 1}`,
     description: cleanText(raw.description, 500),
     enabled: raw.enabled !== false,
+    ...(boundCardIds && boundCardIds.length > 0 ? { boundCardIds } : {}),
+    recursiveScan,
     scanDepth: clampInteger(raw.scanDepth ?? raw.scan_depth, 1, 40, 8),
-    tokenBudget: clampInteger(raw.tokenBudget ?? raw.token_budget, 128, 8_192, 2_048),
+    tokenBudget: clampInteger(raw.tokenBudget ?? raw.token_budget, 128, 8_192, DEFAULT_TAVERN_WORLDBOOK_TOKEN_BUDGET),
+    ...(minActivations > 0 ? { minActivations } : {}),
+    ...(minActivationsDepthMax > 0 ? { minActivationsDepthMax } : {}),
+    ...(insertionStrategy && insertionStrategy !== 'even' ? { insertionStrategy } : {}),
     entries,
     createdAt,
     updatedAt: clampInteger(raw.updatedAt, createdAt, Number.MAX_SAFE_INTEGER, createdAt),
@@ -158,7 +583,7 @@ export const normalizeTavernWorldbooks = (value: unknown): TavernWorldbook[] => 
 
 export const loadTavernWorldbooks = (): TavernWorldbook[] => {
   try {
-    return normalizeTavernWorldbooks(JSON.parse(localStorage.getItem(TAVERN_WORLDBOOK_STORAGE_KEY) || '[]'));
+    return normalizeTavernWorldbooks(JSON.parse(readLargeTavernValue(TAVERN_WORLDBOOK_STORAGE_KEY) || '[]'));
   } catch {
     return [];
   }
@@ -166,69 +591,623 @@ export const loadTavernWorldbooks = (): TavernWorldbook[] => {
 
 export const saveTavernWorldbooks = (books: unknown): boolean => {
   try {
-    localStorage.setItem(TAVERN_WORLDBOOK_STORAGE_KEY, JSON.stringify(normalizeTavernWorldbooks(books)));
-    return true;
+    const persisted = writeLargeTavernValue(
+      TAVERN_WORLDBOOK_STORAGE_KEY,
+      JSON.stringify(normalizeTavernWorldbooks(books)),
+    ).persisted;
+    if (persisted && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(TAVERN_WORLDBOOKS_CHANGED_EVENT));
+    }
+    return persisted;
   } catch {
     return false;
   }
 };
 
-const containsKeyword = (text: string, keyword: string, caseSensitive: boolean): boolean => (
-  caseSensitive ? text.includes(keyword) : text.toLocaleLowerCase().includes(keyword.toLocaleLowerCase())
-);
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-const messageContent = (value: unknown): string => {
+const compileSafeWorldbookRegex = (keyword: string, caseSensitive: boolean): RegExp | null => {
+  let pattern = keyword;
+  let flags = caseSensitive ? '' : 'i';
+  const slashMatch = keyword.match(/^\/([\s\S]+)\/([gimsuy]{0,6})$/);
+  if (slashMatch) {
+    pattern = slashMatch[1];
+    flags = slashMatch[2].replace(/[gy]/g, '');
+  }
+  if (!pattern || pattern.length > 200) return null;
+  // 拒绝易触发灾难性回溯的嵌套量词模式
+  if (/\([^)]*[+*][^)]*\)[+*]/.test(pattern) || /\([^)]*\|[^)]*\)[+*]{1,2}/.test(pattern)) return null;
+  try {
+    return new RegExp(pattern, flags);
+  } catch {
+    return null;
+  }
+};
+
+const expandKeyword = (keyword: string, macroContext?: TavernMacroContext): string => {
+  if (!keyword) return '';
+  if (!macroContext || !keyword.includes('{{')) return keyword;
+  return expandTavernMacros(keyword, macroContext).trim();
+};
+
+const containsKeyword = (
+  text: string,
+  rawKeyword: string,
+  entry: Pick<TavernWorldbookEntry, 'caseSensitive' | 'matchWholeWords' | 'useRegex'>,
+  macroContext?: TavernMacroContext,
+): boolean => {
+  const keyword = expandKeyword(rawKeyword, macroContext);
+  if (!keyword) return false;
+  if (entry.useRegex || (/^\/.+\/[a-z]*$/i.test(keyword) && keyword.length >= 3)) {
+    const regex = compileSafeWorldbookRegex(keyword, entry.caseSensitive);
+    if (regex) return regex.test(text);
+  }
+  if (entry.matchWholeWords) {
+    // 对齐 ST `world-info.js`：英文单词及英文多词短语（如 "silver sword"）使用 ASCII 词边界，
+    // 中文/日文/韩文等非拉丁字符不强行套用 \b 以免误杀。
+    const startsAsciiWord = /^[a-zA-Z0-9_]/.test(keyword);
+    const endsAsciiWord = /[a-zA-Z0-9_]$/.test(keyword);
+    if (startsAsciiWord || endsAsciiWord) {
+      const prefix = startsAsciiWord ? '(?<![a-zA-Z0-9_])' : '';
+      const suffix = endsAsciiWord ? '(?![a-zA-Z0-9_])' : '';
+      const regex = new RegExp(`${prefix}${escapeRegExp(keyword)}${suffix}`, entry.caseSensitive ? '' : 'i');
+      return regex.test(text);
+    }
+  }
+  return entry.caseSensitive
+    ? text.includes(keyword)
+    : text.toLocaleLowerCase().includes(keyword.toLocaleLowerCase());
+};
+
+const matchesSecondaryKeywords = (
+  text: string,
+  entry: TavernWorldbookEntry,
+  macroContext?: TavernMacroContext,
+): boolean => {
+  if (entry.secondaryKeywords.length === 0) return true;
+  const logic: TavernWorldbookSelectiveLogic = entry.selectiveLogic || 'and_any';
+  const hits = entry.secondaryKeywords.map((kw) => containsKeyword(text, kw, entry, macroContext));
+  if (logic === 'and_all') return hits.every(Boolean);
+  if (logic === 'not_any') return hits.every((hit) => !hit);
+  if (logic === 'not_all') return !hits.every(Boolean);
+  return hits.some(Boolean);
+};
+
+const messageContent = (value: unknown, includeNames = false, macroContext?: TavernMacroContext): string => {
   if (typeof value === 'string') return value;
   if (!value || typeof value !== 'object') return '';
-  return cleanText((value as Record<string, unknown>).content, 20_000);
+  const { content, role, name } = value as Record<string, unknown>;
+  const body = role === 'assistant' && typeof content === 'string' ? immersiveHistoryText(content) : content;
+  const cleaned = cleanText(body, 20_000);
+  if (!includeNames || !cleaned) return cleaned;
+  const speakerName = typeof name === 'string' && name.trim()
+    ? name.trim()
+    : (role === 'user' ? (macroContext?.user || '') : role === 'assistant' ? (macroContext?.char || '') : '');
+  return speakerName ? `${speakerName}: ${cleaned}` : cleaned;
+};
+
+const matchesCharacterFilter = (
+  entry: TavernWorldbookEntry,
+  scanData?: TavernWorldbookScanData,
+): boolean => {
+  const filter = entry.characterFilter;
+  if (!filter || !scanData) return true;
+  const names = (filter.names || []).map((n) => n.toLocaleLowerCase());
+  const tags = (filter.tags || []).map((t) => t.toLocaleLowerCase());
+  if (names.length === 0 && tags.length === 0) return true;
+  const charName = (scanData.characterName || '').trim().toLocaleLowerCase();
+  const charTags = (scanData.characterTags || []).map((t) => t.trim().toLocaleLowerCase());
+  const hitName = Boolean(charName && names.includes(charName));
+  const hitTag = tags.some((t) => charTags.includes(t));
+  const hit = hitName || hitTag;
+  return filter.isExclude ? !hit : hit;
+};
+
+const buildEntryExtraScanText = (
+  entry: TavernWorldbookEntry,
+  scanData?: TavernWorldbookScanData,
+): string => {
+  if (!scanData) return '';
+  const parts: string[] = [];
+  if (entry.matchPersonaDescription && scanData.personaDescription) parts.push(scanData.personaDescription);
+  if (entry.matchCharacterDescription && scanData.characterDescription) parts.push(scanData.characterDescription);
+  if (entry.matchCharacterPersonality && scanData.characterPersonality) parts.push(scanData.characterPersonality);
+  if (entry.matchCharacterDepthPrompt && scanData.characterDepthPrompt) parts.push(scanData.characterDepthPrompt);
+  if (entry.matchScenario && scanData.scenario) parts.push(scanData.scenario);
+  if (entry.matchCreatorNotes && scanData.creatorNotes) parts.push(scanData.creatorNotes);
+  return parts.join('\n');
+};
+
+const countKeywordScore = (
+  text: string,
+  entry: TavernWorldbookEntry,
+  macroContext?: TavernMacroContext,
+): number => {
+  let score = 0;
+  for (const kw of entry.keywords) {
+    if (containsKeyword(text, kw, entry, macroContext)) score += 1;
+  }
+  for (const kw of entry.secondaryKeywords) {
+    if (containsKeyword(text, kw, entry, macroContext)) score += 1;
+  }
+  return score;
+};
+
+const resolveInclusionGroups = (
+  candidates: Array<{ match: TavernWorldbookMatch; score: number }>,
+  rng: () => number,
+): TavernWorldbookMatch[] => {
+  const grouped = new Map<string, number[]>();
+  candidates.forEach((item, idx) => {
+    const rawGroup = item.match.entry.group;
+    if (!rawGroup) return;
+    const names = rawGroup.split(/[,，]+/).map((g) => g.trim()).filter(Boolean);
+    for (const name of names) {
+      const list = grouped.get(name) || [];
+      list.push(idx);
+      grouped.set(name, list);
+    }
+  });
+  if (grouped.size === 0) return candidates.map((c) => c.match);
+
+  const droppedIndices = new Set<number>();
+  for (const indices of grouped.values()) {
+    const alive = indices.filter((idx) => !droppedIndices.has(idx));
+    if (alive.length <= 1) continue;
+
+    // 1. groupOverride 优先：按 priority 降序，其次 groupWeight 降序
+    const overrides = alive.filter((idx) => candidates[idx].match.entry.groupOverride === true);
+    let winner: number;
+    if (overrides.length > 0) {
+      overrides.sort((a, b) => {
+        const prioDiff = candidates[b].match.entry.priority - candidates[a].match.entry.priority;
+        if (prioDiff !== 0) return prioDiff;
+        return (candidates[b].match.entry.groupWeight ?? 100) - (candidates[a].match.entry.groupWeight ?? 100);
+      });
+      winner = overrides[0];
+    } else if (alive.some((idx) => candidates[idx].match.entry.useGroupScoring === true)) {
+      // 2. 关键词命中分（useGroupScoring）：高分胜出，同分按 groupWeight / priority
+      const sorted = [...alive].sort((a, b) => {
+        const scoreDiff = candidates[b].score - candidates[a].score;
+        if (scoreDiff !== 0) return scoreDiff;
+        const weightDiff = (candidates[b].match.entry.groupWeight ?? 100) - (candidates[a].match.entry.groupWeight ?? 100);
+        if (weightDiff !== 0) return weightDiff;
+        return candidates[b].match.entry.priority - candidates[a].match.entry.priority;
+      });
+      winner = sorted[0];
+    } else {
+      // 3. 按 groupWeight 加权随机抽选（对齐 ST 1.19 checkWorldInfoGroups）
+      const totalWeight = alive.reduce((sum, idx) => sum + (candidates[idx].match.entry.groupWeight ?? 100), 0);
+      let roll = rng() * totalWeight;
+      winner = alive[alive.length - 1];
+      for (const idx of alive) {
+        roll -= candidates[idx].match.entry.groupWeight ?? 100;
+        if (roll <= 0) {
+          winner = idx;
+          break;
+        }
+      }
+    }
+    for (const idx of alive) {
+      if (idx !== winner) droppedIndices.add(idx);
+    }
+  }
+
+  return candidates
+    .filter((_c, idx) => !droppedIndices.has(idx))
+    .map((c) => c.match);
+};
+
+/**
+ * 轻量级中英双语语义余弦相似度（用于 ST 1.19 `vectorized: true` 世界书条目的离线零延迟兜底召回）：
+ * 中文切 2-gram、英文按词根切词，计算归一化 TF 余弦相似度，无需额外依赖。
+ */
+export const computeWorldbookLexicalCosine = (a: string, b: string): number => {
+  const tokenize = (text: string): Map<string, number> => {
+    const map = new Map<string, number>();
+    const norm = text.toLowerCase().replace(/[^\u4e00-\u9fa5a-z0-9]+/g, ' ').trim();
+    if (!norm) return map;
+    for (const part of norm.split(/\s+/)) {
+      if (!part) continue;
+      if (/^[\u4e00-\u9fa5]+$/.test(part)) {
+        if (part.length === 1) {
+          map.set(part, (map.get(part) || 0) + 1);
+        } else {
+          for (let i = 0; i < part.length - 1; i += 1) {
+            const bg = part.slice(i, i + 2);
+            map.set(bg, (map.get(bg) || 0) + 1);
+          }
+        }
+      } else if (part.length >= 2) {
+        map.set(part, (map.get(part) || 0) + 1);
+      }
+    }
+    return map;
+  };
+  const va = tokenize(a);
+  const vb = tokenize(b);
+  if (va.size === 0 || vb.size === 0) return 0;
+  let dot = 0;
+  let magA = 0;
+  let magB = 0;
+  for (const [tok, count] of va.entries()) {
+    magA += count * count;
+    const other = vb.get(tok);
+    if (other) dot += count * other;
+  }
+  for (const count of vb.values()) magB += count * count;
+  if (magA === 0 || magB === 0) return 0;
+  return dot / (Math.sqrt(magA) * Math.sqrt(magB));
 };
 
 export const matchTavernWorldbooks = (
   booksValue: unknown,
   messagesValue: unknown,
+  options: TavernWorldbookMatchOptions = {},
 ): TavernWorldbookMatch[] => {
+  hydrateTimingStoreOnce();
   const books = normalizeTavernWorldbooks(booksValue);
   const messages = Array.isArray(messagesValue) ? messagesValue : [messagesValue];
-  const matches: TavernWorldbookMatch[] = [];
-  for (const book of books) {
-    if (!book.enabled) continue;
-    const scanText = messages.slice(-book.scanDepth).map(messageContent).filter(Boolean).join('\n');
-    if (!scanText) continue;
-    for (const entry of book.entries) {
-      if (!entry.enabled) continue;
-      const primaryHit = entry.keywords.some((keyword) => containsKeyword(scanText, keyword, entry.caseSensitive));
-      const secondaryHit = entry.secondaryKeywords.length === 0
-        || entry.secondaryKeywords.some((keyword) => containsKeyword(scanText, keyword, entry.caseSensitive));
-      if (primaryHit && secondaryHit) matches.push({ bookId: book.id, bookName: book.name, entry });
+  const turnCount = messages.length;
+  const rng = options.rng || Math.random;
+  const includeNames = options.includeNames === true;
+  const globalExtraScan = (options.extraScanTexts || []).map((t) => String(t || '').trim()).filter(Boolean).join('\n');
+  const chatBoundSet = new Set(options.chatBoundWorldbookIds || []);
+  const personaBoundSet = new Set(options.personaBoundWorldbookIds || []);
+  const vectorThreshold = typeof options.vectorThreshold === 'number' && Number.isFinite(options.vectorThreshold)
+    ? Math.min(0.95, Math.max(0.05, options.vectorThreshold))
+    : 0.18;
+  const sessionStates = options.sessionKey
+    ? (runtimeTimingStore.get(options.sessionKey) || (() => {
+        const created = new Map<string, EntryTimingState>();
+        runtimeTimingStore.set(options.sessionKey!, created);
+        return created;
+      })())
+    : null;
+  let timingDirty = false;
+
+  const activeBooks = books.filter((book) => {
+    const explicitlyBound = chatBoundSet.has(book.id) || personaBoundSet.has(book.id);
+    if (!book.enabled && !explicitlyBound) return false;
+    if (explicitlyBound) return true;
+    if (options.cardId && book.boundCardIds && book.boundCardIds.length > 0 && !book.boundCardIds.includes(options.cardId)) {
+      return false;
+    }
+    return true;
+  });
+
+  const candidates: Array<{ match: TavernWorldbookMatch; score: number; isCharBound: boolean }> = [];
+  const matchedIds = new Set<string>();
+
+  const runScanPass = (depthBonus: number) => {
+    for (const book of activeBooks) {
+      const isCharBound = Boolean(
+        (options.cardId && book.boundCardIds?.includes(options.cardId))
+        || chatBoundSet.has(book.id)
+        || personaBoundSet.has(book.id),
+      );
+      const effectiveBookDepth = Math.min(messages.length || 1, book.scanDepth + depthBonus);
+      const baseScanText = messages.slice(-effectiveBookDepth).map((m) => messageContent(m, includeNames, options.macroContext)).filter(Boolean).join('\n');
+      const maxPasses = book.recursiveScan === true ? 3 : 1;
+      let recursionText = '';
+
+      for (let pass = 0; pass < maxPasses; pass += 1) {
+        let newlyAddedText = '';
+        for (const entry of book.entries) {
+          const key = `${book.id}::${entry.id}`;
+          if (!entry.enabled || matchedIds.has(key)) continue;
+          if (pass > 0 && entry.excludeRecursion) continue;
+
+          if (entry.delayUntilRecursion !== undefined && entry.delayUntilRecursion !== false) {
+            const reqPass = entry.delayUntilRecursion === true ? 1 : Math.max(1, Number(entry.delayUntilRecursion) || 1);
+            if (pass < reqPass) continue;
+          }
+
+          const { decorators, body: cleanBody } = extractDecoratorsFromContent(entry.content, entry.decorators);
+          if (decorators.includes('@@dont_activate')) continue;
+          const forceActivate = decorators.includes('@@activate');
+
+          if (entry.triggers && entry.triggers.length > 0 && options.scanData?.trigger && !entry.triggers.includes(options.scanData.trigger)) {
+            continue;
+          }
+          if (!matchesCharacterFilter(entry, options.scanData)) continue;
+          if (entry.delay && entry.delay > 0 && turnCount < entry.delay) continue;
+
+          const timing = sessionStates?.get(key);
+          const isStickyActive = Boolean(timing?.stickyUntilTurn && turnCount <= timing.stickyUntilTurn);
+          const isOnCooldown = Boolean(
+            !isStickyActive
+            && timing?.cooldownUntilTurn
+            && turnCount <= timing.cooldownUntilTurn,
+          );
+          if (isOnCooldown) continue;
+
+          const entryDepth = entry.scanDepth ? Math.min(messages.length || 1, entry.scanDepth + depthBonus) : effectiveBookDepth;
+          const entryBaseScan = entryDepth !== effectiveBookDepth
+            ? messages.slice(-entryDepth).map((m) => messageContent(m, includeNames, options.macroContext)).filter(Boolean).join('\n')
+            : baseScanText;
+          const extraScan = buildEntryExtraScanText(entry, options.scanData);
+          const effectiveScanText = [entryBaseScan, globalExtraScan, extraScan, recursionText].filter(Boolean).join('\n');
+
+          let triggered = false;
+          let hitScore = 0;
+          if (entry.constant || forceActivate || isStickyActive) {
+            triggered = true;
+            hitScore = entry.constant || forceActivate ? 100 : 1;
+          } else if (entry.vectorized === true) {
+            // ST 1.19 向量语义触发：优先使用外部稠密向量召回集合，未提供时启用本地中英双语 n-gram 余弦相似度
+            const externallyMatched = Boolean(options.vectorMatchedEntryKeys?.has(key));
+            if (externallyMatched) {
+              triggered = true;
+              hitScore = 50;
+            } else if (effectiveScanText) {
+              const docText = `${entry.name} ${entry.keywords.join(' ')} ${cleanBody.slice(0, 600)}`;
+              const sim = computeWorldbookLexicalCosine(effectiveScanText, docText);
+              if (sim >= vectorThreshold) {
+                const prob = entry.probability ?? 100;
+                if (prob >= 100 || rng() * 100 < prob) {
+                  triggered = true;
+                  hitScore = Math.max(1, Math.round(sim * 100));
+                }
+              }
+            }
+          } else if (effectiveScanText) {
+            const primaryHit = entry.keywords.some((keyword) => containsKeyword(effectiveScanText, keyword, entry, options.macroContext));
+            if (primaryHit && matchesSecondaryKeywords(effectiveScanText, entry, options.macroContext)) {
+              const prob = entry.probability ?? 100;
+              if (prob >= 100 || rng() * 100 < prob) {
+                triggered = true;
+                hitScore = countKeywordScore(effectiveScanText, entry, options.macroContext);
+              }
+            }
+          }
+
+          if (!triggered) continue;
+          matchedIds.add(key);
+          candidates.push({
+            match: {
+              bookId: book.id,
+              bookName: book.name,
+              entry: cleanBody !== entry.content ? { ...entry, content: cleanBody } : entry,
+            },
+            score: hitScore,
+            isCharBound,
+          });
+          if (!entry.constant && !entry.preventRecursion && !entry.excludeRecursion) {
+            newlyAddedText = newlyAddedText ? `${newlyAddedText}\n${cleanBody}` : cleanBody;
+          }
+
+          if (options.commitTimingState && sessionStates && !isStickyActive && !entry.constant) {
+            const stickyTurns = entry.sticky || 0;
+            const cooldownTurns = entry.cooldown || 0;
+            if (stickyTurns > 0 || cooldownTurns > 0) {
+              const stickyEnd = stickyTurns > 0 ? turnCount + stickyTurns - 1 : turnCount;
+              sessionStates.set(key, {
+                ...(stickyTurns > 0 ? { stickyUntilTurn: stickyEnd } : {}),
+                ...(cooldownTurns > 0 ? { cooldownUntilTurn: stickyEnd + cooldownTurns } : {}),
+              });
+              timingDirty = true;
+            }
+          }
+        }
+        if (!newlyAddedText) break;
+        recursionText = recursionText ? `${recursionText}\n${newlyAddedText}` : newlyAddedText;
+      }
+    }
+  };
+
+  runScanPass(0);
+  if (timingDirty) persistTimingStore();
+
+  // ST 1.19 `minActivations` + `minActivationsDepthMax` 兜底加深扫描
+  const targetMinActivations = Math.max(
+    options.minActivations ?? 0,
+    ...activeBooks.map((b) => b.minActivations ?? 0),
+  );
+  const depthCap = Math.max(
+    options.minActivationsDepthMax ?? 0,
+    ...activeBooks.map((b) => b.minActivationsDepthMax ?? 0),
+  );
+  if (targetMinActivations > 0 && candidates.length < targetMinActivations && messages.length > 0) {
+    const maxExtraDepth = depthCap > 0 ? depthCap : Math.min(messages.length, 40);
+    for (let bonus = 2; bonus <= maxExtraDepth && candidates.length < targetMinActivations; bonus += 2) {
+      runScanPass(bonus);
     }
   }
-  return matches.sort((left, right) => right.entry.priority - left.entry.priority);
+
+  // 解析 ST 1.19 互斥分组（Inclusion Groups）
+  const resolvedMatches = resolveInclusionGroups(candidates, rng);
+  const charBoundMap = new Map<string, boolean>();
+  for (const c of candidates) {
+    charBoundMap.set(`${c.match.bookId}::${c.match.entry.id}`, c.isCharBound);
+  }
+  const strategy: TavernWorldbookInsertionStrategy = options.insertionStrategy
+    || activeBooks.find((b) => b.insertionStrategy && b.insertionStrategy !== 'even')?.insertionStrategy
+    || 'even';
+
+  // 蓝灯常驻（constant）与 ignoreBudget 核心规则/状态栏优先保护，其次遵循 insertionStrategy（角色书优先 / 全局书优先 / 均衡）
+  return resolvedMatches.sort((left, right) => {
+    const ignoreDiff = Number(Boolean(right.entry.ignoreBudget)) - Number(Boolean(left.entry.ignoreBudget));
+    if (ignoreDiff !== 0) return ignoreDiff;
+    const constDiff = Number(Boolean(right.entry.constant)) - Number(Boolean(left.entry.constant));
+    if (constDiff !== 0) return constDiff;
+    if (strategy === 'character_first' || strategy === 'global_first') {
+      const leftBound = Number(Boolean(charBoundMap.get(`${left.bookId}::${left.entry.id}`)));
+      const rightBound = Number(Boolean(charBoundMap.get(`${right.bookId}::${right.entry.id}`)));
+      const boundDiff = strategy === 'character_first' ? (rightBound - leftBound) : (leftBound - rightBound);
+      if (boundDiff !== 0) return boundDiff;
+    }
+    return right.entry.priority - left.entry.priority;
+  });
+};
+
+export const buildTavernWorldbookInjection = (
+  booksValue: unknown,
+  messagesValue: unknown,
+  macroContext?: TavernMacroContext,
+  options: TavernWorldbookMatchOptions = {},
+): {
+  topContext: string;
+  beforeCharContext: string;
+  afterCharContext: string;
+  beforeAnContext: string;
+  afterAnContext: string;
+  beforeEmContext: string;
+  afterEmContext: string;
+  outletEntries: Record<string, string>;
+  depthEntries: TavernWorldbookDepthEntry[];
+  matches: TavernWorldbookMatch[];
+  droppedMatches: TavernWorldbookDroppedMatch[];
+  /** ST 1.19：本轮激活条目携带的 automationId 列表（自动触发匹配 Quick Reply） */
+  automationIds: string[];
+} => {
+  const books = normalizeTavernWorldbooks(booksValue);
+  const matches = matchTavernWorldbooks(books, messagesValue, {
+    ...options,
+    macroContext: options.macroContext ?? macroContext,
+  });
+  if (matches.length === 0) {
+    return {
+      topContext: '',
+      beforeCharContext: '',
+      afterCharContext: '',
+      beforeAnContext: '',
+      afterAnContext: '',
+      beforeEmContext: '',
+      afterEmContext: '',
+      outletEntries: {},
+      depthEntries: [],
+      matches: [],
+      droppedMatches: [],
+      automationIds: [],
+    };
+  }
+  const usedByBook = new Map<string, number>();
+  const beforeSections: string[] = [];
+  const afterSections: string[] = [];
+  const beforeAnSections: string[] = [];
+  const afterAnSections: string[] = [];
+  const beforeEmSections: string[] = [];
+  const afterEmSections: string[] = [];
+  const outletBuckets: Record<string, string[]> = {};
+  const depthEntries: TavernWorldbookDepthEntry[] = [];
+  const droppedMatches: TavernWorldbookDroppedMatch[] = [];
+  const automationIdSet = new Set<string>();
+  let totalChars = 0;
+
+  for (const match of matches) {
+    const book = books.find((candidate) => candidate.id === match.bookId);
+    if (!book) continue;
+    const dynamicTokenBudget = (
+      typeof options.contextPercent === 'number'
+      && options.contextPercent > 0
+      && typeof options.contextWindowTokens === 'number'
+      && options.contextWindowTokens >= 512
+    )
+      ? Math.max(128, Math.min(book.tokenBudget, Math.floor((options.contextWindowTokens * Math.min(100, options.contextPercent)) / 100)))
+      : book.tokenBudget;
+    const budget = dynamicTokenBudget * 4;
+    const used = usedByBook.get(book.id) || 0;
+    const entryTitle = match.entry.name || match.entry.keywords[0] || '常驻设定';
+    const heading = `【${book.name} · ${entryTitle}】\n`;
+    const ignoreBookBudget = match.entry.ignoreBudget === true;
+    const bookRemaining = ignoreBookBudget ? MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH : (budget - used);
+    const totalRemaining = MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH - totalChars;
+    const remaining = Math.min(bookRemaining, totalRemaining);
+    if (remaining <= heading.length + 8) {
+      droppedMatches.push({
+        bookId: book.id,
+        bookName: book.name,
+        entryName: entryTitle,
+        reason: totalRemaining <= bookRemaining ? 'total_limit' : 'token_budget',
+      });
+      continue;
+    }
+    if (match.entry.automationId && match.entry.automationId.trim()) {
+      automationIdSet.add(match.entry.automationId.trim());
+    }
+    let expanded = macroContext ? expandTavernMacros(match.entry.content, macroContext) : match.entry.content;
+    if (options.worldInfoRegexScripts && options.worldInfoRegexScripts.length > 0) {
+      expanded = applyStRegexScripts(expanded, options.worldInfoRegexScripts, {
+        placement: 'world_info',
+        mode: 'prompt',
+        macroContext: options.macroContext ?? macroContext,
+      });
+    }
+    const block = `${heading}${expanded.slice(0, remaining - heading.length)}`;
+    if (!ignoreBookBudget) {
+      usedByBook.set(book.id, used + block.length);
+    }
+    totalChars += block.length + 2;
+
+    if (match.entry.position === 'outlet' && match.entry.outletName) {
+      const key = match.entry.outletName.trim();
+      outletBuckets[key] = outletBuckets[key] || [];
+      outletBuckets[key].push(expanded.slice(0, remaining));
+    } else if (match.entry.position === 'in_chat') {
+      depthEntries.push({
+        id: `wb_d_${match.bookId}_${match.entry.id}`,
+        depth: match.entry.depth ?? 0,
+        role: match.entry.role || 'system',
+        order: match.entry.priority,
+        content: block,
+      });
+    } else if (match.entry.position === 'before_char') {
+      beforeSections.push(block);
+    } else if (match.entry.position === 'before_an') {
+      beforeAnSections.push(block);
+    } else if (match.entry.position === 'after_an') {
+      afterAnSections.push(block);
+    } else if (match.entry.position === 'before_em') {
+      beforeEmSections.push(block);
+    } else if (match.entry.position === 'after_em') {
+      afterEmSections.push(block);
+    } else {
+      afterSections.push(block);
+    }
+  }
+
+  const outletEntries: Record<string, string> = {};
+  for (const [key, list] of Object.entries(outletBuckets)) {
+    outletEntries[key] = list.join('\n\n').slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
+  }
+
+  const beforeCharContext = beforeSections.join('\n\n').slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
+  const afterCharContext = afterSections.join('\n\n').slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
+  const beforeAnContext = beforeAnSections.join('\n\n').slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
+  const afterAnContext = afterAnSections.join('\n\n').slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
+  const beforeEmContext = beforeEmSections.join('\n\n').slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
+  const afterEmContext = afterEmSections.join('\n\n').slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
+  const topContext = [
+    beforeCharContext,
+    afterCharContext,
+    beforeEmContext,
+    afterEmContext,
+    beforeAnContext,
+    afterAnContext,
+  ].filter(Boolean).join('\n\n').slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
+  return {
+    topContext,
+    beforeCharContext,
+    afterCharContext,
+    beforeAnContext,
+    afterAnContext,
+    beforeEmContext,
+    afterEmContext,
+    outletEntries,
+    depthEntries,
+    matches,
+    droppedMatches,
+    automationIds: [...automationIdSet],
+  };
 };
 
 export const buildTavernWorldbookContext = (
   booksValue: unknown,
   messagesValue: unknown,
-): string => {
-  const books = normalizeTavernWorldbooks(booksValue);
-  const matches = matchTavernWorldbooks(books, messagesValue);
-  if (matches.length === 0) return '';
-  const usedByBook = new Map<string, number>();
-  const sections: string[] = [];
-  for (const match of matches) {
-    const book = books.find((candidate) => candidate.id === match.bookId);
-    if (!book) continue;
-    const budget = book.tokenBudget * 4;
-    const used = usedByBook.get(book.id) || 0;
-    const heading = `【${book.name} · ${match.entry.name || match.entry.keywords[0]}】\n`;
-    const remaining = Math.min(budget - used, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH - sections.join('\n\n').length);
-    if (remaining <= heading.length + 8) continue;
-    const block = `${heading}${match.entry.content.slice(0, remaining - heading.length)}`;
-    sections.push(block);
-    usedByBook.set(book.id, used + block.length);
-    if (sections.join('\n\n').length >= MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH) break;
-  }
-  return sections.join('\n\n').slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
-};
+  macroContext?: TavernMacroContext,
+  options: TavernWorldbookMatchOptions = {},
+): string => buildTavernWorldbookInjection(booksValue, messagesValue, macroContext, options).topContext;
 
 export const importTavernWorldbooks = (value: unknown): TavernWorldbook[] => {
   if (!value || typeof value !== 'object') return [];
@@ -257,6 +1236,27 @@ export const importTavernWorldbooks = (value: unknown): TavernWorldbook[] => {
     : [];
 };
 
+const exportPositionNumber = (position?: TavernWorldbookPosition): number => {
+  switch (position) {
+    case 'before_char': return 0;
+    case 'before_an': return 2;
+    case 'after_an': return 3;
+    case 'in_chat': return 4;
+    case 'before_em': return 5;
+    case 'after_em': return 6;
+    case 'outlet': return 7;
+    default: return 1;
+  }
+};
+
+const exportRoleNumber = (role?: TavernWorldbookRole): number => (
+  role === 'user' ? 1 : role === 'assistant' ? 2 : 0
+);
+
+const exportSelectiveLogicNumber = (logic?: TavernWorldbookSelectiveLogic): number => (
+  logic === 'not_all' ? 1 : logic === 'not_any' ? 2 : logic === 'and_all' ? 3 : 0
+);
+
 export const exportTavernWorldbook = (bookValue: unknown): Record<string, unknown> | null => {
   const book = normalizeTavernWorldbook(bookValue, 0);
   if (!book) return null;
@@ -265,7 +1265,8 @@ export const exportTavernWorldbook = (bookValue: unknown): Record<string, unknow
     description: book.description,
     scan_depth: book.scanDepth,
     token_budget: book.tokenBudget,
-    recursive_scanning: false,
+    recursive_scanning: book.recursiveScan === true,
+    ...(book.boundCardIds ? { boundCardIds: book.boundCardIds } : {}),
     extensions: {},
     entries: book.entries.map((entry, index) => ({
       uid: index,
@@ -273,13 +1274,250 @@ export const exportTavernWorldbook = (bookValue: unknown): Record<string, unknow
       keysecondary: entry.secondaryKeywords,
       comment: entry.name,
       content: entry.content,
-      constant: false,
+      constant: Boolean(entry.constant),
       selective: entry.secondaryKeywords.length > 0,
+      selectiveLogic: exportSelectiveLogicNumber(entry.selectiveLogic),
       order: entry.priority,
-      position: 0,
+      position: exportPositionNumber(entry.position),
+      depth: entry.depth ?? 0,
+      role: exportRoleNumber(entry.role),
+      probability: entry.probability ?? 100,
+      useProbability: (entry.probability ?? 100) < 100,
+      sticky: entry.sticky ?? 0,
+      cooldown: entry.cooldown ?? 0,
+      delay: entry.delay ?? 0,
+      matchWholeWords: Boolean(entry.matchWholeWords),
+      useRegex: Boolean(entry.useRegex),
+      excludeRecursion: Boolean(entry.excludeRecursion),
+      preventRecursion: Boolean(entry.preventRecursion),
+      ...(entry.outletName ? { outletName: entry.outletName } : {}),
+      ...(entry.group ? { group: entry.group } : {}),
+      ...(entry.groupOverride ? { groupOverride: true } : {}),
+      ...(entry.groupWeight !== undefined ? { groupWeight: entry.groupWeight } : {}),
+      ...(entry.useGroupScoring ? { useGroupScoring: true } : {}),
+      ...(entry.ignoreBudget ? { ignoreBudget: true } : {}),
+      ...(entry.delayUntilRecursion !== undefined ? { delayUntilRecursion: entry.delayUntilRecursion } : {}),
+      ...(entry.scanDepth !== undefined ? { scanDepth: entry.scanDepth } : {}),
+      ...(entry.triggers ? { triggers: entry.triggers } : {}),
+      ...(entry.characterFilter ? { characterFilter: entry.characterFilter } : {}),
+      ...(entry.vectorized ? { vectorized: true } : {}),
+      ...(entry.automationId ? { automationId: entry.automationId, automation_id: entry.automationId } : {}),
       disable: !entry.enabled,
       case_sensitive: entry.caseSensitive,
-      extensions: {},
+      extensions: {
+        position: exportPositionNumber(entry.position),
+        ...(entry.outletName ? { outletName: entry.outletName } : {}),
+        depth: entry.depth ?? 0,
+        role: exportRoleNumber(entry.role),
+        selectiveLogic: exportSelectiveLogicNumber(entry.selectiveLogic),
+        match_whole_words: Boolean(entry.matchWholeWords),
+        probability: entry.probability ?? 100,
+        useProbability: (entry.probability ?? 100) < 100,
+        sticky: entry.sticky ?? 0,
+        cooldown: entry.cooldown ?? 0,
+        delay: entry.delay ?? 0,
+        exclude_recursion: Boolean(entry.excludeRecursion),
+        prevent_recursion: Boolean(entry.preventRecursion),
+        ...(entry.delayUntilRecursion !== undefined ? { delay_until_recursion: entry.delayUntilRecursion } : {}),
+        ...(entry.scanDepth !== undefined ? { scan_depth: entry.scanDepth } : {}),
+        ...(entry.group ? { group: entry.group } : {}),
+        ...(entry.groupOverride ? { group_override: true } : {}),
+        ...(entry.groupWeight !== undefined ? { group_weight: entry.groupWeight } : {}),
+        ...(entry.useGroupScoring ? { use_group_scoring: true } : {}),
+        ...(entry.ignoreBudget ? { ignore_budget: true } : {}),
+        ...(entry.triggers ? { triggers: entry.triggers } : {}),
+        ...(entry.characterFilter ? { characterFilter: entry.characterFilter } : {}),
+        ...(entry.matchPersonaDescription ? { match_persona_description: true } : {}),
+        ...(entry.matchCharacterDescription ? { match_character_description: true } : {}),
+        ...(entry.matchCharacterPersonality ? { match_character_personality: true } : {}),
+        ...(entry.matchCharacterDepthPrompt ? { match_character_depth_prompt: true } : {}),
+        ...(entry.matchScenario ? { match_scenario: true } : {}),
+        ...(entry.matchCreatorNotes ? { match_creator_notes: true } : {}),
+      },
     })),
   };
+};
+
+export interface CardEmbeddedWorldbookSource {
+  id: string;
+  name: string;
+  linkedWorldbookId?: string;
+  worldBookName?: string;
+  worldBookScanDepth?: number;
+  worldBookTokenBudget?: number;
+  worldBookRecursiveScan?: boolean;
+  worldBookEntries?: Array<{
+    id?: string;
+    name?: string;
+    keywords: string[];
+    secondaryKeywords?: string[];
+    content: string;
+    enabled: boolean;
+    constant?: boolean;
+    caseSensitive?: boolean;
+    order?: number;
+    priority?: number;
+    position?: TavernWorldbookPosition;
+    outletName?: string;
+    depth?: number;
+    role?: TavernWorldbookRole;
+    selectiveLogic?: TavernWorldbookSelectiveLogic;
+    matchWholeWords?: boolean;
+    useRegex?: boolean;
+    probability?: number;
+    sticky?: number;
+    cooldown?: number;
+    delay?: number;
+    excludeRecursion?: boolean;
+    preventRecursion?: boolean;
+    delayUntilRecursion?: boolean | number;
+    scanDepth?: number;
+    group?: string;
+    groupOverride?: boolean;
+    groupWeight?: number;
+    useGroupScoring?: boolean;
+    ignoreBudget?: boolean;
+    triggers?: TavernWorldbookTrigger[];
+    characterFilter?: TavernWorldbookCharacterFilter;
+    matchPersonaDescription?: boolean;
+    matchCharacterDescription?: boolean;
+    matchCharacterPersonality?: boolean;
+    matchCharacterDepthPrompt?: boolean;
+    matchScenario?: boolean;
+    matchCreatorNotes?: boolean;
+    decorators?: string[];
+  }>;
+}
+
+/**
+ * 将角色卡内置的 `character_book`（worldBookEntries）同步导入到「世界书管理器」，
+ * 自动绑定 `boundCardIds: [card.id]`，支持在世界书页自由编辑/开关/搜索，同时杜绝重复导入或双份注入。
+ */
+export const syncCardEmbeddedWorldbook = (
+  card: CardEmbeddedWorldbookSource,
+): { book: TavernWorldbook | null; created: boolean; saved: boolean } => {
+  if (!card.worldBookEntries?.length) {
+    return { book: null, created: false, saved: false };
+  }
+  const existingBooks = loadTavernWorldbooks();
+  const bookName = cleanText(card.worldBookName, 100) || `${cleanText(card.name, 70) || '角色'} · 世界书`;
+  const existingIdx = existingBooks.findIndex((b) =>
+    (card.linkedWorldbookId && b.id === card.linkedWorldbookId)
+    || (b.boundCardIds?.length === 1 && b.boundCardIds[0] === card.id && b.name === bookName),
+  );
+  const now = Date.now();
+  const targetId = existingIdx >= 0 ? existingBooks[existingIdx].id : createId('worldbook');
+  const normalized = normalizeTavernWorldbook({
+    id: targetId,
+    name: bookName,
+    description: `随角色卡「${card.name}」自动导入的专属世界书`,
+    enabled: existingIdx >= 0 ? existingBooks[existingIdx].enabled : true,
+    boundCardIds: [card.id],
+    recursiveScan: card.worldBookRecursiveScan === true,
+    scanDepth: card.worldBookScanDepth ?? 8,
+    tokenBudget: card.worldBookTokenBudget ?? DEFAULT_TAVERN_WORLDBOOK_TOKEN_BUDGET,
+    entries: card.worldBookEntries.map((e, idx) => ({
+      id: e.id || `wb_${idx}`,
+      name: e.name || e.keywords[0] || `条目 ${idx + 1}`,
+      keywords: e.keywords,
+      secondaryKeywords: e.secondaryKeywords || [],
+      content: e.content,
+      enabled: e.enabled !== false,
+      constant: e.constant === true,
+      priority: e.order ?? e.priority ?? 100,
+      caseSensitive: e.caseSensitive === true,
+      position: e.position || 'before_char',
+      ...(e.outletName ? { outletName: e.outletName } : {}),
+      depth: e.depth ?? 0,
+      role: e.role || 'system',
+      selectiveLogic: e.selectiveLogic || 'and_any',
+      matchWholeWords: e.matchWholeWords === true,
+      useRegex: e.useRegex === true,
+      probability: e.probability ?? 100,
+      sticky: e.sticky ?? 0,
+      cooldown: e.cooldown ?? 0,
+      delay: e.delay ?? 0,
+      excludeRecursion: e.excludeRecursion === true,
+      preventRecursion: e.preventRecursion === true,
+      ...(e.delayUntilRecursion !== undefined ? { delayUntilRecursion: e.delayUntilRecursion } : {}),
+      ...(e.scanDepth !== undefined ? { scanDepth: e.scanDepth } : {}),
+      ...(e.group ? { group: e.group } : {}),
+      ...(e.groupOverride ? { groupOverride: true } : {}),
+      ...(e.groupWeight !== undefined ? { groupWeight: e.groupWeight } : {}),
+      ...(e.useGroupScoring ? { useGroupScoring: true } : {}),
+      ...(e.ignoreBudget ? { ignoreBudget: true } : {}),
+      ...(e.triggers ? { triggers: e.triggers } : {}),
+      ...(e.characterFilter ? { characterFilter: e.characterFilter } : {}),
+      ...(e.matchPersonaDescription ? { matchPersonaDescription: true } : {}),
+      ...(e.matchCharacterDescription ? { matchCharacterDescription: true } : {}),
+      ...(e.matchCharacterPersonality ? { matchCharacterPersonality: true } : {}),
+      ...(e.matchCharacterDepthPrompt ? { matchCharacterDepthPrompt: true } : {}),
+      ...(e.matchScenario ? { matchScenario: true } : {}),
+      ...(e.matchCreatorNotes ? { matchCreatorNotes: true } : {}),
+      ...(e.decorators ? { decorators: e.decorators } : {}),
+    })),
+    createdAt: existingIdx >= 0 ? existingBooks[existingIdx].createdAt : now,
+    updatedAt: now,
+  }, 0);
+
+  if (!normalized || normalized.entries.length === 0) {
+    return { book: null, created: false, saved: false };
+  }
+
+  let nextBooks: TavernWorldbook[];
+  if (existingIdx >= 0) {
+    nextBooks = existingBooks.map((b, i) => (i === existingIdx ? normalized : b));
+  } else {
+    if (existingBooks.length >= MAX_TAVERN_WORLDBOOKS) {
+      return { book: normalized, created: false, saved: false };
+    }
+    nextBooks = [normalized, ...existingBooks];
+  }
+
+  const saved = saveTavernWorldbooks(nextBooks);
+  return { book: normalized, created: existingIdx < 0, saved };
+};
+
+/**
+ * 批量导入外部世界书并可选绑定到指定角色卡（用于“导入角色卡时连带选中世界书 JSON”或 ZIP 角色包）。
+ */
+export const importAndBindWorldbooksToCard = (
+  importedBooks: readonly TavernWorldbook[],
+  cardId?: string,
+): { added: TavernWorldbook[]; saved: boolean } => {
+  if (!importedBooks.length) return { added: [], saved: false };
+  const existing = loadTavernWorldbooks();
+  const capacity = Math.max(0, MAX_TAVERN_WORLDBOOKS - existing.length);
+  const toAdd = importedBooks.slice(0, capacity).map((book) => ({
+    ...book,
+    id: existing.some((item) => item.id === book.id) ? createId('worldbook') : book.id,
+    ...(cardId ? { boundCardIds: [...new Set([...(book.boundCardIds || []), cardId])] } : {}),
+    updatedAt: Date.now(),
+  }));
+  if (!toAdd.length) return { added: [], saved: false };
+  const saved = saveTavernWorldbooks([...toAdd, ...existing]);
+  return { added: toAdd, saved };
+};
+
+/**
+ * 删除角色卡时同步解除或清理其专属绑定的世界书（若世界书还绑定了其他角色则仅解绑，不误删共享书）。
+ */
+export const unbindOrRemoveWorldbooksForCard = (cardId: string): boolean => {
+  const existing = loadTavernWorldbooks();
+  if (!existing.length) return false;
+  let changed = false;
+  const next: TavernWorldbook[] = [];
+  for (const book of existing) {
+    if (!book.boundCardIds?.includes(cardId)) {
+      next.push(book);
+      continue;
+    }
+    changed = true;
+    const remaining = book.boundCardIds.filter((id) => id !== cardId);
+    if (remaining.length > 0) {
+      next.push({ ...book, boundCardIds: remaining, updatedAt: Date.now() });
+    }
+    // 若该世界书仅绑定了被删除的这张角色卡，则一并清理，避免残留垃圾书
+  }
+  return changed ? saveTavernWorldbooks(next) : false;
 };

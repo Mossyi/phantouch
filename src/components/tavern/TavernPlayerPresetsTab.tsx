@@ -17,11 +17,15 @@ import {
   X,
 } from 'lucide-react';
 import { TavernStore } from '../../core/tavern/tavernData';
-import { MAX_TAVERN_PLAYER_PRESETS } from '../../core/tavern/tavernPlayerPresets';
-import { TavernPlayerPreset, TavernPlayerProfile } from '../../core/tavern/tavernTypes';
+import {
+  MAX_TAVERN_PLAYER_PRESETS,
+  TAVERN_PERSONA_POSITION_LABELS,
+} from '../../core/tavern/tavernPlayerPresets';
+import { loadTavernWorldbooks } from '../../core/tavern/tavernWorldbooks';
+import { TavernPersonaInjectionPosition, TavernPlayerPreset, TavernPlayerProfile } from '../../core/tavern/tavernTypes';
 
 type Panel = 'identity' | 'presets';
-type PresetDraft = Pick<TavernPlayerPreset, 'id' | 'name' | 'description' | 'prompt' | 'enabled'>;
+type PresetDraft = Pick<TavernPlayerPreset, 'id' | 'name' | 'description' | 'prompt' | 'enabled' | 'boundCardIds' | 'boundWorldbookIds' | 'position' | 'depth' | 'role'>;
 
 const EMPTY_DRAFT: PresetDraft = {
   id: '',
@@ -29,6 +33,11 @@ const EMPTY_DRAFT: PresetDraft = {
   description: '',
   prompt: '',
   enabled: true,
+  boundCardIds: undefined,
+  boundWorldbookIds: undefined,
+  position: 'in_prompt',
+  depth: 2,
+  role: 'system',
 };
 
 export const TavernPlayerPresetsTab: React.FC = () => {
@@ -237,6 +246,98 @@ export const TavernPlayerPresetsTab: React.FC = () => {
                   <textarea value={draft.prompt} onChange={(event) => setDraft({ ...draft, prompt: event.target.value })} maxLength={8_000} rows={7} placeholder="描述这个预设下玩家的身份、称呼、性格、关系或互动偏好。不要要求 AI 代替玩家发言。" className="mt-1 w-full resize-y rounded-xl border border-pink-100 bg-white p-2.5 text-xs leading-6 text-slate-800" />
                   <span className="mt-1 block text-right text-[9px] font-medium text-slate-400">{draft.prompt.length}/8000</span>
                 </label>
+                <div className="space-y-1.5 rounded-xl border border-pink-100 bg-white/90 p-2.5">
+                  <span className="block text-[9.5px] font-black text-slate-700">绑定指定角色卡（留空 = 全局对所有角色生效）</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {store.getCards().map((card) => {
+                      const selected = Boolean(draft.boundCardIds?.includes(card.id));
+                      return (
+                        <button
+                          key={card.id}
+                          type="button"
+                          onClick={() => {
+                            const current = draft.boundCardIds || [];
+                            const next = selected ? current.filter((id) => id !== card.id) : [...current, card.id];
+                            setDraft({ ...draft, boundCardIds: next.length > 0 ? next : undefined });
+                          }}
+                          className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
+                            selected
+                              ? 'border-pink-500 bg-pink-500 text-white'
+                              : 'border-pink-100 bg-pink-50/50 text-slate-600 hover:border-pink-300'
+                          }`}
+                        >
+                          {card.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                {loadTavernWorldbooks().length > 0 && (
+                  <div className="space-y-1.5 rounded-xl border border-indigo-100 bg-white/90 p-2.5">
+                    <span className="block text-[9.5px] font-black text-slate-700">绑定人设专属世界书（ST 1.19：启用此人设时自动激活）</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {loadTavernWorldbooks().map((book) => {
+                        const selected = Boolean(draft.boundWorldbookIds?.includes(book.id));
+                        return (
+                          <button
+                            key={book.id}
+                            type="button"
+                            onClick={() => {
+                              const current = draft.boundWorldbookIds || [];
+                              const next = selected ? current.filter((id) => id !== book.id) : [...current, book.id];
+                              setDraft({ ...draft, boundWorldbookIds: next.length > 0 ? next : undefined });
+                            }}
+                            className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
+                              selected
+                                ? 'border-indigo-500 bg-indigo-500 text-white'
+                                : 'border-indigo-100 bg-indigo-50/50 text-slate-600 hover:border-indigo-300'
+                            }`}
+                          >
+                            {book.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+                <div className="space-y-1.5 rounded-xl border border-emerald-100 bg-white/90 p-2.5">
+                  <span className="block text-[9.5px] font-black text-slate-700">注入位置（ST 1.19 Persona Position）</span>
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                    <select
+                      value={draft.position || 'in_prompt'}
+                      onChange={(event) => setDraft({ ...draft, position: event.target.value as TavernPersonaInjectionPosition })}
+                      className="rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[10px] font-bold text-slate-700 outline-none"
+                    >
+                      {(Object.entries(TAVERN_PERSONA_POSITION_LABELS) as Array<[TavernPersonaInjectionPosition, string]>).map(([val, label]) => (
+                        <option key={val} value={val}>{label}</option>
+                      ))}
+                    </select>
+                    {draft.position === 'at_depth' && (
+                      <div className="flex items-center gap-1.5">
+                        <label className="flex items-center gap-1 text-[9.5px] font-bold text-slate-600">
+                          深度@D
+                          <input
+                            type="number"
+                            min={0}
+                            max={20}
+                            value={draft.depth ?? 2}
+                            onChange={(event) => setDraft({ ...draft, depth: Math.min(20, Math.max(0, Math.round(Number(event.target.value) || 0))) })}
+                            className="w-12 rounded-lg border border-emerald-200 bg-white px-1.5 py-0.5 text-center font-mono text-[10px]"
+                          />
+                        </label>
+                        <select
+                          value={draft.role || 'system'}
+                          onChange={(event) => setDraft({ ...draft, role: event.target.value as 'system' | 'user' | 'assistant' })}
+                          className="rounded-lg border border-emerald-200 bg-white px-1.5 py-0.5 text-[9.5px] font-bold text-slate-700"
+                        >
+                          <option value="system">system</option>
+                          <option value="user">user</option>
+                          <option value="assistant">assistant</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                </div>
                 <label className="flex items-center gap-2 text-[10px] font-bold text-slate-600"><input type="checkbox" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} className="accent-pink-500" />保存后立即启用</label>
                 <button type="button" onClick={savePreset} className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 py-2.5 text-[11px] font-black text-white shadow-sm shadow-pink-500/20 active:scale-95"><Save className="h-3.5 w-3.5" />保存玩家预设</button>
               </div>
@@ -258,13 +359,25 @@ export const TavernPlayerPresetsTab: React.FC = () => {
                       </button>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
-                          <h4 className="truncate text-[11px] font-black text-slate-800">{preset.name}</h4>
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <h4 className="truncate text-[11px] font-black text-slate-800">{preset.name}</h4>
+                            {preset.boundCardIds && preset.boundCardIds.length > 0 && (
+                              <span className="shrink-0 rounded-full border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[8px] font-bold text-violet-700">
+                                绑定 {preset.boundCardIds.length} 角色
+                              </span>
+                            )}
+                            {preset.boundWorldbookIds && preset.boundWorldbookIds.length > 0 && (
+                              <span className="shrink-0 rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[8px] font-bold text-indigo-700">
+                                {preset.boundWorldbookIds.length} 世界书
+                              </span>
+                            )}
+                          </div>
                           <span className={`shrink-0 rounded-full px-2 py-0.5 text-[8.5px] font-black ${preset.enabled ? 'bg-pink-100 text-pink-700 border border-pink-200' : 'bg-slate-100 text-slate-500'}`}>{preset.enabled ? '已启用' : '已关闭'}</span>
                         </div>
                         {preset.description && <p className="mt-1 text-[9px] font-medium leading-relaxed text-slate-500">{preset.description}</p>}
                         <p className="mt-2 line-clamp-3 whitespace-pre-wrap text-[10px] font-medium leading-relaxed text-slate-600">{preset.prompt}</p>
                         <div className="mt-2 flex justify-end gap-1">
-                          <button type="button" onClick={() => setDraft({ id: preset.id, name: preset.name, description: preset.description, prompt: preset.prompt, enabled: preset.enabled })} className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-[9px] font-bold text-slate-600 hover:bg-pink-50 hover:text-pink-600"><Pencil className="h-3 w-3" />编辑</button>
+                          <button type="button" onClick={() => setDraft({ id: preset.id, name: preset.name, description: preset.description, prompt: preset.prompt, enabled: preset.enabled, boundCardIds: preset.boundCardIds, boundWorldbookIds: preset.boundWorldbookIds, position: preset.position || 'in_prompt', depth: preset.depth ?? 2, role: preset.role || 'system' })} className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-[9px] font-bold text-slate-600 hover:bg-pink-50 hover:text-pink-600"><Pencil className="h-3 w-3" />编辑</button>
                           <button type="button" onClick={() => deletePreset(preset)} className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-[9px] font-bold text-rose-600 hover:bg-rose-50"><Trash2 className="h-3 w-3" />删除</button>
                         </div>
                       </div>

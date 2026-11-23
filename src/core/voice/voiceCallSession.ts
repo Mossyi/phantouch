@@ -362,7 +362,7 @@ export class VoiceCallSession {
       let streamed = false;
       const reply = await this.deps.sendTurn(text, {
         onVisibleText: (visible) => {
-          if (turn !== this.turnId) return;
+          if (turn !== this.turnId || !visible || !visible.trim()) return;
           if (!streamed) markLatency('firstTextMs');
           streamed = true;
           segmenter.push(visible).forEach((sentence) => queue.enqueue(sentence));

@@ -228,38 +228,260 @@ export interface TavernMessageContentProps {
   isUser?: boolean;
   isDark?: boolean;
   isStreaming?: boolean;
+  onSelectOption?: (text: string) => void;
 }
 
-export const TavernMessageContent: React.FC<TavernMessageContentProps> = React.memo(({
-  content,
-  searchQuery = '',
-  enabled = true,
-  isUser = false,
-  isDark = false,
-  isStreaming = false,
-}) => {
-  const sanitizedContent = useMemo(
-    () => sanitizeTavernVisibleContent(content, isStreaming),
-    [content, isStreaming],
-  );
+export interface StatusPanelSection {
+  title: string;
+  lines: Array<{ label?: string; value: string }>;
+}
 
-  const tokens = useMemo(
-    () => {
-      if (!enabled || !sanitizedContent) return [];
-      return isStreaming
-        ? parseNarrativeTokens(sanitizedContent)
-        : getCachedNarrativeTokens(sanitizedContent);
-    },
-    [enabled, sanitizedContent, isStreaming],
-  );
+type RichBlock =
+  | { kind: 'text'; value: string }
+  | { kind: 'details'; summary: string; body: string }
+  | { kind: 'statusblock'; sections: StatusPanelSection[] }
+  | { kind: 'options'; items: string[] }
+  | { kind: 'code'; lang: string; value: string }
+  | { kind: 'hr' }
+  | { kind: 'table'; headers: string[]; rows: string[][] }
+  | { kind: 'image'; alt: string; src: string };
 
-  if (!sanitizedContent) return null;
+const SAFE_MARKDOWN_IMAGE_RE = /!\[([^\]]{0,120})\]\(((?:data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]{8,420000}|https:\/\/[^\s)]{4,1000}))\)/i;
+const STATUS_BLOCK_TAG_RE = /<\s*(?:StatusBlock|status_block|status_panel|char_status)\b[^>]*>[\s\S]*?<\s*\/\s*(?:StatusBlock|status_block|status_panel|char_status)\s*>/i;
+const STANDALONE_STATUS_TAG_RE = /<\s*status[1-9]\b[^>]*>[\s\S]*?<\s*\/\s*status[1-9]\s*>/i;
+const OPTIONS_BLOCK_TAG_RE = /<\s*(?:options|choices)\b[^>]*>[\s\S]*?<\s*\/\s*(?:options|choices)\s*>/i;
 
-  // 未启用语法高亮时，回退到经典纯文本 + 搜索高亮
+/**
+ * 仅用于前端展示层的轻量清理：
+ * - 隐藏未被正则隐藏的 MVU 变量更新块 <UpdateVariable> / <JSONPatch>
+ * - 隐藏因超过 maxDepth 或未启用正则而残留的 <StatusPlaceHolderImpl/> / <Map/> 占位符
+ * - 拆包像素酒馆 / DeepSeek 官方提示词常用的 <content>...</content> 外壳
+ * - 隐藏 HTML 注释 <!-- ... -->
+ * 注意：绝不修改原始 msg.content，保证 MVU 解析与导出完整。
+ */
+export const cleanTavernDisplayMarkup = (raw: string, isStreaming = false): string => {
+  if (!raw) return '';
+  let text = raw
+    .replace(/<\s*UpdateVariable\b[^>]*>[\s\S]*?<\s*\/\s*UpdateVariable\s*>/gi, '')
+    .replace(/<\s*JSONPatch\b[^>]*>[\s\S]*?<\s*\/\s*JSONPatch\s*>/gi, '')
+    .replace(/<\s*(?:StatusPlaceHolderImpl|Map)\b[^>]*\/?\s*>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<\s*\/?\s*content\b[^>]*>/gi, '');
+
+  if (isStreaming) {
+    text = text
+      .replace(/<\s*UpdateVariable\b[^>]*>[\s\S]*$/gi, '')
+      .replace(/<\s*JSONPatch\b[^>]*>[\s\S]*$/gi, '');
+  }
+
+  return text.replace(/\n{3,}/g, '\n\n').trim();
+};
+
+export const parseOptionBlockItems = (rawBlock: string): string[] => {
+  const inner = rawBlock
+    .replace(/^<\s*(?:options|choices)\b[^>]*>/i, '')
+    .replace(/<\s*\/\s*(?:options|choices)\s*>$/i, '')
+    .trim();
+  if (!inner) return [];
+
+  const tagged: string[] = [];
+  const childRe = /<\s*(?:option|choice|item|li)\b[^>]*>([\s\S]*?)<\s*\/\s*(?:option|choice|item|li)\s*>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = childRe.exec(inner)) !== null) {
+    const cleaned = m[1].replace(/<[^>]*>/g, '').trim();
+    if (cleaned) tagged.push(cleaned);
+  }
+  if (tagged.length > 0) return tagged.slice(0, 8);
+
+  return inner
+    .split(/\r?\n/)
+    .map((line) => line
+      .trim()
+      .replace(/^(?:[-*•·]+|\d+[.)、]|[A-Da-d][.)、]|【\d+】|\[\d+\])\s*/, '')
+      .replace(/<[^>]*>/g, '')
+      .trim())
+    .filter((line) => line.length >= 2 && line.length <= 240)
+    .slice(0, 8);
+};
+
+const unwrapCodeFences = (raw: string): string => raw
+  .trim()
+  .replace(/^```[a-zA-Z0-9_-]*[ \t]*\r?\n/, '')
+  .replace(/\r?\n[ \t]*```[ \t]*$/, '')
+  .trim();
+
+export const parseStatusBlockSections = (rawXml: string): StatusPanelSection[] => {
+  const inner = rawXml
+    .replace(/^<\s*(?:StatusBlock|status_block|status_panel|char_status)\b[^>]*>/i, '')
+    .replace(/<\s*\/\s*(?:StatusBlock|status_block|status_panel|char_status)\s*>$/i, '')
+    .trim();
+  const subMatches: Array<{ tag: string; body: string }> = [];
+  const subRe = /<\s*(status[1-9]|[a-zA-Z][a-zA-Z0-9_-]{0,24})\b[^>]*>([\s\S]*?)<\s*\/\s*\1\s*>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = subRe.exec(inner)) !== null) {
+    const cleanedBody = unwrapCodeFences(m[2]);
+    if (cleanedBody) subMatches.push({ tag: m[1], body: cleanedBody });
+  }
+  const chunks = subMatches.length > 0
+    ? subMatches
+    : [{ tag: 'status', body: unwrapCodeFences(inner) }].filter((c) => Boolean(c.body));
+
+  return chunks.map((chunk, idx) => {
+    const rawLines = chunk.body.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    let title = idx === 0 && /^status1$/i.test(chunk.tag) ? '当前状态' : `状态栏 ${idx + 1}`;
+    const lines: Array<{ label?: string; value: string }> = [];
+    for (const rawLine of rawLines) {
+      const line = rawLine.replace(/^[-*•·]+\s+/, '').trim();
+      if (!line) continue;
+      const headingMatch = /^#{1,4}\s+(.{1,24})$/.exec(line);
+      if (headingMatch?.[1]?.trim() && lines.length === 0) {
+        title = headingMatch[1].trim();
+        continue;
+      }
+      const nameMatch = /^(?:姓名|名称|角色|人物)\s*[:：]\s*([^,，\n]{1,32})/.exec(line);
+      if (nameMatch?.[1]?.trim() && !/^[?？]+$/.test(nameMatch[1].trim())) {
+        title = nameMatch[1].trim();
+      } else if (/^(?:\[[^\]]{1,24}\]|【[^】]{1,24}】)$/.test(line) && lines.length === 0) {
+        title = line.slice(1, -1).trim();
+        continue;
+      }
+      const kv = /^([^:：\n]{1,20})\s*[:：]\s*(.+)$/.exec(line);
+      if (kv && !/^https?$/i.test(kv[1].trim())) {
+        lines.push({ label: kv[1].trim(), value: kv[2].trim() });
+      } else {
+        lines.push({ value: line });
+      }
+    }
+    return { title, lines };
+  }).filter((sec) => sec.lines.length > 0);
+};
+
+const hasRichMarkdownBlocks = (text: string): boolean => (
+  STATUS_BLOCK_TAG_RE.test(text)
+  || STANDALONE_STATUS_TAG_RE.test(text)
+  || OPTIONS_BLOCK_TAG_RE.test(text)
+  || /<\s*details\b[\s\S]*?<\s*\/\s*details\s*>/i.test(text)
+  || /^```/m.test(text)
+  || /^\s*(?:---|\*\*\*|___)\s*$/m.test(text)
+  || /^\|.+\|[ \t]*\r?\n\|[ \t:|-]+\|/m.test(text)
+  || SAFE_MARKDOWN_IMAGE_RE.test(text)
+);
+
+export const splitRichMarkdownBlocks = (text: string): RichBlock[] => {
+  const blocks: RichBlock[] = [];
+  const pattern = /(<\s*(?:StatusBlock|status_block|status_panel|char_status)\b[^>]*>[\s\S]*?<\s*\/\s*(?:StatusBlock|status_block|status_panel|char_status)\s*>|(?:<\s*status[1-9]\b[^>]*>[\s\S]*?<\s*\/\s*status[1-9]\s*>\s*)+|<\s*(?:options|choices)\b[^>]*>[\s\S]*?<\s*\/\s*(?:options|choices)\s*>|<\s*details\b[^>]*>[\s\S]*?<\s*\/\s*details\s*>|```[a-zA-Z0-9_-]*[ \t]*\r?\n[\s\S]*?\r?\n[ \t]*```[ \t]*)/gi;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  const pushPlainWithLines = (segment: string) => {
+    if (!segment) return;
+    const lines = segment.split(/\r?\n/);
+    let buffer: string[] = [];
+    const flushBuffer = () => {
+      const joined = buffer.join('\n');
+      if (joined) blocks.push({ kind: 'text', value: joined });
+      buffer = [];
+    };
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (/^\s*(?:---|\*\*\*|___)\s*$/.test(line)) {
+        flushBuffer();
+        blocks.push({ kind: 'hr' });
+        continue;
+      }
+      const imgMatch = SAFE_MARKDOWN_IMAGE_RE.exec(line);
+      if (imgMatch) {
+        const before = line.slice(0, imgMatch.index).trim();
+        const after = line.slice(imgMatch.index + imgMatch[0].length).trim();
+        if (before) buffer.push(before);
+        flushBuffer();
+        blocks.push({ kind: 'image', alt: imgMatch[1] || '场景插图', src: imgMatch[2] });
+        if (after) buffer.push(after);
+        continue;
+      }
+      if (
+        line.trim().startsWith('|')
+        && line.trim().endsWith('|')
+        && i + 1 < lines.length
+        && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])
+      ) {
+        flushBuffer();
+        const parseRow = (rowLine: string) => rowLine.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());
+        const headers = parseRow(line);
+        i += 2;
+        const rows: string[][] = [];
+        while (i < lines.length && lines[i].trim().startsWith('|') && lines[i].trim().endsWith('|')) {
+          rows.push(parseRow(lines[i]));
+          i += 1;
+        }
+        i -= 1;
+        blocks.push({ kind: 'table', headers, rows });
+        continue;
+      }
+      buffer.push(line);
+    }
+    flushBuffer();
+  };
+
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      pushPlainWithLines(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith('```')) {
+      const trimmedToken = token.trim();
+      const firstNewline = trimmedToken.indexOf('\n');
+      const lang = trimmedToken.slice(3, firstNewline).trim();
+      const codeBody = trimmedToken.slice(firstNewline + 1).replace(/\r?\n[ \t]*```[ \t]*$/, '');
+      blocks.push({ kind: 'code', lang, value: codeBody });
+    } else if (/^<\s*(?:StatusBlock|status_block|status_panel|char_status|status[1-9])\b/i.test(token)) {
+      const sections = parseStatusBlockSections(token);
+      if (sections.length > 0) {
+        blocks.push({ kind: 'statusblock', sections });
+      }
+    } else if (/^<\s*(?:options|choices)\b/i.test(token)) {
+      const items = parseOptionBlockItems(token);
+      if (items.length > 0) {
+        blocks.push({ kind: 'options', items });
+      }
+    } else {
+      const summaryMatch = token.match(/<\s*summary\b[^>]*>([\s\S]*?)<\s*\/\s*summary\s*>/i);
+      const summary = summaryMatch ? summaryMatch[1].replace(/<[^>]*>/g, '').trim() : '展开详情';
+      const innerBody = token
+        .replace(/^<\s*details\b[^>]*>/i, '')
+        .replace(/<\s*\/\s*details\s*>$/i, '')
+        .replace(/<\s*summary\b[^>]*>[\s\S]*?<\s*\/\s*summary\s*>/i, '')
+        .trim();
+      blocks.push({ kind: 'details', summary: summary || '展开详情', body: innerBody });
+    }
+    lastIndex = pattern.lastIndex;
+  }
+  if (lastIndex < text.length) {
+    pushPlainWithLines(text.slice(lastIndex));
+  }
+  return blocks;
+};
+
+const InlineNarrativeRenderer: React.FC<{
+  text: string;
+  searchQuery: string;
+  enabled: boolean;
+  isUser: boolean;
+  isDark: boolean;
+  isStreaming: boolean;
+}> = ({ text, searchQuery, enabled, isUser, isDark, isStreaming }) => {
+  const tokens = useMemo(() => {
+    if (!enabled || !text) return [];
+    return isStreaming ? parseNarrativeTokens(text) : getCachedNarrativeTokens(text);
+  }, [enabled, text, isStreaming]);
+
+  if (!text) return null;
+
   if (!enabled) {
     return (
       <>
-        {highlightMessage(sanitizedContent, searchQuery).map((part, index) => (
+        {highlightMessage(text, searchQuery).map((part, index) => (
           part.hit ? (
             <mark key={index} className="bg-amber-200 text-slate-950 rounded-sm">
               {part.text}
@@ -287,7 +509,6 @@ export const TavernMessageContent: React.FC<TavernMessageContentProps> = React.m
           )
         ));
 
-        // 1. 肢体动作 (*...* / **...** / _..._)：低饱和钢蓝斜体，作为次要叙述退后一层
         if (token.type === 'action') {
           const actionClass = isUser
             ? 'italic font-medium text-sky-100'
@@ -301,7 +522,6 @@ export const TavernMessageContent: React.FC<TavernMessageContentProps> = React.m
           );
         }
 
-        // 2. 心理活动/神态细节 (（...） / (...))：柔和紫罗兰斜体
         if (token.type === 'thought') {
           const thoughtClass = isUser
             ? 'italic font-medium text-purple-200'
@@ -315,7 +535,6 @@ export const TavernMessageContent: React.FC<TavernMessageContentProps> = React.m
           );
         }
 
-        // 3. 对话台词 (“...” / "..." / 「...」)：深玫红半粗，是阅读主体；不加字距、不用粗体，长段落读起来不累
         if (token.type === 'dialogue') {
           const dialogueClass = isUser
             ? 'font-bold text-rose-200 tracking-wide'
@@ -329,7 +548,6 @@ export const TavernMessageContent: React.FC<TavernMessageContentProps> = React.m
           );
         }
 
-        // 4. 场景状态/判定提示 (【...】 / [...])：沉稳墨绿
         if (token.type === 'bracket') {
           const bracketClass = isUser
             ? 'font-mono font-medium text-emerald-200 text-[0.95em]'
@@ -343,7 +561,6 @@ export const TavernMessageContent: React.FC<TavernMessageContentProps> = React.m
           );
         }
 
-        // 5. 常规背景叙事文本：在浅底采用高清晰石墨炭黑 (text-slate-800)，在深底采用明亮浅灰 (text-slate-200)
         const normalClass = isUser
           ? 'font-normal text-white'
           : isDark
@@ -356,5 +573,192 @@ export const TavernMessageContent: React.FC<TavernMessageContentProps> = React.m
         );
       })}
     </>
+  );
+};
+
+export const TavernMessageContent: React.FC<TavernMessageContentProps> = React.memo(({
+  content,
+  searchQuery = '',
+  enabled = true,
+  isUser = false,
+  isDark = false,
+  isStreaming = false,
+  onSelectOption,
+}) => {
+  const sanitizedContent = useMemo(() => {
+    const visible = sanitizeTavernVisibleContent(content, isStreaming);
+    return isUser ? visible : cleanTavernDisplayMarkup(visible, isStreaming);
+  }, [content, isStreaming, isUser]);
+
+  const richBlocks = useMemo(
+    () => (!isStreaming && sanitizedContent && hasRichMarkdownBlocks(sanitizedContent) ? splitRichMarkdownBlocks(sanitizedContent) : null),
+    [sanitizedContent, isStreaming],
+  );
+
+  if (!sanitizedContent) return null;
+
+  if (!richBlocks) {
+    return (
+      <InlineNarrativeRenderer
+        text={sanitizedContent}
+        searchQuery={searchQuery}
+        enabled={enabled}
+        isUser={isUser}
+        isDark={isDark}
+        isStreaming={isStreaming}
+      />
+    );
+  }
+
+  return (
+    <span className="block space-y-2">
+      {richBlocks.map((block, idx) => {
+        if (block.kind === 'hr') {
+          return <hr key={idx} className={`my-2 border-0 border-t ${isDark ? 'border-rose-200/25' : 'border-pink-200/80'}`} />;
+        }
+        if (block.kind === 'image') {
+          return (
+            <img
+              key={idx}
+              src={block.src}
+              alt={block.alt}
+              loading="lazy"
+              className="my-1.5 max-h-72 w-auto max-w-full rounded-xl border border-pink-200/50 object-contain shadow-sm"
+            />
+          );
+        }
+        if (block.kind === 'code') {
+          return (
+            <pre key={idx} className="overflow-x-auto rounded-xl bg-slate-900/90 p-2.5 font-mono text-[10.5px] leading-relaxed text-slate-100">
+              <code>{block.value}</code>
+            </pre>
+          );
+        }
+        if (block.kind === 'table') {
+          return (
+            <div key={idx} className="overflow-x-auto rounded-xl border border-pink-200/70">
+              <table className="w-full border-collapse text-[11px]">
+                <thead className={isDark ? 'bg-white/10 text-rose-100' : 'bg-pink-50/80 text-slate-700'}>
+                  <tr>
+                    {block.headers.map((h, hi) => (
+                      <th key={hi} className="border-b border-pink-200/60 px-2 py-1 text-left font-bold">{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {block.rows.map((row, ri) => (
+                    <tr key={ri} className={ri % 2 ? (isDark ? 'bg-white/5' : 'bg-slate-50/60') : ''}>
+                      {row.map((cell, ci) => (
+                        <td key={ci} className="border-t border-pink-100/60 px-2 py-1">{cell}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+        if (block.kind === 'options') {
+          return (
+            <div
+              key={idx}
+              className={`rounded-2xl border p-2 space-y-1.5 ${isDark ? 'border-amber-300/25 bg-black/30' : 'border-pink-200/80 bg-pink-50/45'}`}
+            >
+              <div className={`text-[10px] font-black tracking-wide ${isDark ? 'text-amber-200/90' : 'text-pink-700'}`}>
+                ✦ 剧情行动选项
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {block.items.map((item, oIdx) => (
+                  <button
+                    key={oIdx}
+                    type="button"
+                    disabled={!onSelectOption}
+                    onClick={() => onSelectOption?.(item)}
+                    className={`w-full rounded-xl border px-2.5 py-1.5 text-left text-[11px] font-medium transition-all ${
+                      isDark
+                        ? 'border-rose-200/20 bg-white/5 text-rose-100 hover:border-amber-300/50 hover:bg-white/10'
+                        : 'border-pink-200/80 bg-white/90 text-slate-700 hover:border-pink-400 hover:bg-pink-50/70 hover:text-pink-800 shadow-2xs'
+                    } ${onSelectOption ? 'cursor-pointer active:scale-[0.99]' : 'cursor-default opacity-85'}`}
+                  >
+                    <span className={`mr-1.5 font-mono text-[10px] font-bold ${isDark ? 'text-amber-300' : 'text-pink-500'}`}>
+                      {oIdx + 1}.
+                    </span>
+                    {item}
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
+        }
+        if (block.kind === 'statusblock') {
+          return (
+            <details
+              key={idx}
+              open
+              className={`rounded-2xl border overflow-hidden ${isDark ? 'border-amber-300/25 bg-black/35 text-rose-100' : 'border-pink-200/90 bg-gradient-to-b from-pink-50/70 to-white/95 text-slate-700 shadow-xs'}`}
+            >
+              <summary className={`cursor-pointer select-none px-3 py-1.5 text-[11px] font-black flex items-center justify-between ${isDark ? 'bg-white/5 text-amber-200' : 'bg-pink-50/90 text-pink-700'}`}>
+                <span>📋 角色状态面板（{block.sections.map((s) => s.title).join(' · ')}）</span>
+              </summary>
+              <div className={`grid gap-2 p-2.5 ${block.sections.length > 1 ? 'sm:grid-cols-2' : 'grid-cols-1'}`}>
+                {block.sections.map((section, sIdx) => (
+                  <div
+                    key={sIdx}
+                    className={`rounded-xl border p-2 space-y-1 text-[11px] ${isDark ? 'border-rose-200/15 bg-white/5' : 'border-pink-100 bg-white/90'}`}
+                  >
+                    <div className={`text-[10.5px] font-black pb-1 border-b ${isDark ? 'border-rose-200/15 text-amber-200' : 'border-pink-100 text-rose-600'}`}>
+                      {section.title}
+                    </div>
+                    <div className="space-y-0.5 leading-relaxed">
+                      {section.lines.map((line, lIdx) => (
+                        <div key={lIdx} className="break-words">
+                          {line.label ? (
+                            <>
+                              <span className={`font-bold ${isDark ? 'text-rose-200/80' : 'text-slate-500'}`}>{line.label}：</span>
+                              <span className={isDark ? 'text-slate-100' : 'text-slate-800'}>{line.value}</span>
+                            </>
+                          ) : (
+                            <span className={isDark ? 'text-rose-100/85' : 'text-slate-600'}>{line.value}</span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </details>
+          );
+        }
+        if (block.kind === 'details') {
+          return (
+            <details key={idx} className={`rounded-xl border px-2.5 py-1.5 ${isDark ? 'border-rose-300/25 bg-black/25 text-rose-100' : 'border-pink-200/80 bg-pink-50/40 text-slate-700'}`}>
+              <summary className="cursor-pointer select-none text-[11px] font-bold">{block.summary}</summary>
+              <div className="mt-1.5 whitespace-pre-wrap border-t border-current/10 pt-1.5 text-[11px]">
+                <InlineNarrativeRenderer
+                  text={block.body}
+                  searchQuery={searchQuery}
+                  enabled={enabled}
+                  isUser={isUser}
+                  isDark={isDark}
+                  isStreaming={false}
+                />
+              </div>
+            </details>
+          );
+        }
+        return (
+          <span key={idx} className="block whitespace-pre-wrap">
+            <InlineNarrativeRenderer
+              text={block.value}
+              searchQuery={searchQuery}
+              enabled={enabled}
+              isUser={isUser}
+              isDark={isDark}
+              isStreaming={false}
+            />
+          </span>
+        );
+      })}
+    </span>
   );
 });

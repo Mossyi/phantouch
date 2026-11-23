@@ -18,7 +18,7 @@ function setupLocalStorage() {
   return map;
 }
 
-test('酒馆好感状态栏已移除：不评分、不注入提示，旧档字段保留且日程仍可加载', async () => {
+test('酒馆旧好感状态栏已移除，旧档字段和训练日程数据可正常读取', async () => {
   const { readFileSync, existsSync } = await import('node:fs');
   assert.equal(existsSync('src/components/tavern/TavernStatusHudBar.tsx'), false);
   assert.equal(existsSync('src/core/tavern/tavernStatusHud.ts'), false);
@@ -26,7 +26,6 @@ test('酒馆好感状态栏已移除：不评分、不注入提示，旧档字�
   for (const gone of ['TavernStatusHudBar', 'buildStatusPromptInstruction', 'parseAndApplyStatusUpdate', 'loadCharacterStats', '好感', '角色心境', '展开属性栏']) {
     assert.equal(chat.includes(gone), false, gone);
   }
-  assert.ok(chat.includes('TavernRpgHud'), '日程条仍在聊天页');
 
   const rpgSource = readFileSync('src/core/tavern/tavernRpg.ts', 'utf8');
   assert.equal(rpgSource.includes('STATUS'), false);
