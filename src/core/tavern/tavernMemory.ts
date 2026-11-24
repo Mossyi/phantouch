@@ -49,6 +49,14 @@ export interface TavernMemoryState {
   contextWindowTokens?: number;
   /** 角色卡专属最大携带历史消息条数（20..2,000 条；缺省时跟随全局设置） */
   historyMessages?: number;
+  /** ST 1.19 `extensions/memory: memoryFrozen`：锁定当前摘要，防止自动总结覆写用户手动精修的剧情笔记 */
+  memoryFrozen?: boolean;
+  /** ST 1.19 `extensions/memory: scan`：允许长期记忆摘要参与世界书关键词扫描，自动唤醒旧人物/地名设定 */
+  scanSummaryForWorldInfo?: boolean;
+  /** ST 1.19 `extensions/memory: SkipWIAN`：总结时跳过世界书与作者注释背景，防止把世界观误总结为刚发生的剧情 */
+  skipWorldInfoAndNoteInSummary?: boolean;
+  /** ST 1.19 `extensions/memory: promptForceWords`：按新增对话字数阈值自动触发总结（0=关闭，500..20000 字） */
+  promptForceWords?: number;
 }
 
 export const TAVERN_MEMORY_SUMMARY_PRESETS: Array<{ id: string; label: string; prompt: string }> = [
@@ -149,6 +157,12 @@ export const normalizeTavernMemoryState = (value: unknown): TavernMemoryState =>
       : {}),
     ...(raw.historyMessages !== undefined && raw.historyMessages !== null && Number.isFinite(Number(raw.historyMessages)) && Number(raw.historyMessages) > 0
       ? { historyMessages: Math.min(2_000, Math.max(20, Math.round(Number(raw.historyMessages)))) }
+      : {}),
+    ...(raw.memoryFrozen === true ? { memoryFrozen: true } : {}),
+    ...(raw.scanSummaryForWorldInfo === true ? { scanSummaryForWorldInfo: true } : {}),
+    ...(raw.skipWorldInfoAndNoteInSummary === false ? { skipWorldInfoAndNoteInSummary: false } : raw.skipWorldInfoAndNoteInSummary === true ? { skipWorldInfoAndNoteInSummary: true } : {}),
+    ...(raw.promptForceWords !== undefined && raw.promptForceWords !== null && Number.isFinite(Number(raw.promptForceWords)) && Number(raw.promptForceWords) > 0
+      ? { promptForceWords: Math.min(20_000, Math.max(500, Math.round(Number(raw.promptForceWords)))) }
       : {}),
   };
 };
@@ -279,9 +293,17 @@ export const shouldAutoSummarizeTavernMemory = (
   value: unknown,
 ): boolean => {
   const state = normalizeTavernMemoryState(value);
-  if (!state.enabled || !state.autoSummarize) return false;
+  if (!state.enabled || !state.autoSummarize || state.memoryFrozen) return false;
   const pending = getTavernMemoryPendingMessages(messages, state, 100);
-  return pending.filter((message) => message.role === 'assistant').length >= state.autoEveryMessages;
+  if (pending.length === 0) return false;
+  if (pending.filter((message) => message.role === 'assistant').length >= state.autoEveryMessages) {
+    return true;
+  }
+  if (state.promptForceWords && state.promptForceWords >= 500) {
+    const pendingChars = pending.reduce((sum, m) => sum + cleanText(m.content, 8_000).length, 0);
+    if (pendingChars >= state.promptForceWords) return true;
+  }
+  return false;
 };
 
 export const buildTavernMemorySummaryRequest = (
@@ -316,8 +338,10 @@ export const applyTavernMemorySummary = (
   throughMessageId?: unknown,
   originalSummary?: unknown,
   updatedAt = Date.now(),
+  options?: { force?: boolean },
 ): TavernMemoryState => {
   const state = normalizeTavernMemoryState(value);
+  if (state.memoryFrozen && !options?.force) return state;
   const nextSummary = cleanText(stripThinkingArtifacts(typeof summary === 'string' ? summary : '', false), TAVERN_MEMORY_SUMMARY_MAX_LENGTH);
   if (!nextSummary) return state;
   if (originalSummary !== undefined && state.summary !== originalSummary) return state;

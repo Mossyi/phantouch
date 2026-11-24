@@ -1818,3 +1818,108 @@ export const batchReplaceWorldbookEntries = (
     replacementCount,
   };
 };
+
+export interface TavernWorldbookSimulatedHit {
+  bookId: string;
+  bookName: string;
+  entryId: string;
+  entryName: string;
+  matchedKeyword: string;
+  position: TavernWorldbookPosition;
+  depth?: number;
+  order: number;
+  constant: boolean;
+  estimatedTokens: number;
+  preview: string;
+}
+
+export interface TavernWorldbookSimulationReport {
+  injected: TavernWorldbookSimulatedHit[];
+  dropped: TavernWorldbookDroppedMatch[];
+  totalEstimatedTokens: number;
+  totalBooksScanned: number;
+  totalEnabledEntries: number;
+}
+
+/**
+ * ST 1.19 世界书实时触发模拟器（Dry-Run Tester）：
+ * 纯只读沙盒推演，使用临时 sessionKey 并在结束时立即清理，绝不污染真实会话的 Sticky / Cooldown 计时状态。
+ */
+export const simulateTavernWorldbooks = (
+  booksValue: unknown,
+  sampleText: string,
+  options?: {
+    cardId?: string;
+    characterName?: string;
+    characterTags?: string[];
+    globalTokenCap?: number;
+    macroContext?: TavernMacroContext;
+  },
+): TavernWorldbookSimulationReport => {
+  const books = normalizeTavernWorldbooks(booksValue);
+  const activeBooks = books.filter((b) => {
+    const bound = b.boundCardIds || [];
+    return b.enabled && (bound.length === 0 || (options?.cardId ? bound.includes(options.cardId) : true));
+  });
+  const totalEnabledEntries = activeBooks.reduce(
+    (sum, b) => sum + b.entries.filter((e) => e.enabled && e.content.trim()).length,
+    0,
+  );
+  const drySessionKey = `__wb_dryrun_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const messages = String(sampleText || '')
+    .split(/\n{2,}/)
+    .map((chunk) => chunk.trim())
+    .filter(Boolean)
+    .map((content, idx) => ({ role: idx % 2 === 0 ? 'user' : 'assistant', content }));
+  const sampleLower = String(sampleText || '').toLowerCase();
+  try {
+    const result = buildTavernWorldbookInjection(
+      activeBooks,
+      messages.length > 0 ? messages : [{ role: 'user', content: '' }],
+      options?.macroContext,
+      {
+        cardId: options?.cardId,
+        globalTokenCap: options?.globalTokenCap,
+        sessionKey: drySessionKey,
+        commitTimingState: false,
+        scanData: {
+          characterName: options?.characterName,
+          characterTags: options?.characterTags,
+        },
+      },
+    );
+    const droppedSet = new Set(result.droppedMatches.map((d) => `${d.bookName}::${d.entryName}`));
+    const injected: TavernWorldbookSimulatedHit[] = result.matches
+      .filter((m) => !droppedSet.has(`${m.bookName}::${m.entry.name || m.entry.id}`))
+      .map((m) => {
+        const cleanContent = m.entry.content.trim();
+        const estimatedTokens = Math.max(1, Math.ceil(cleanContent.length / 2.2));
+        const hitKw = m.entry.constant
+          ? '常驻'
+          : (m.entry.keywords.find((kw) => kw && sampleLower.includes(kw.toLowerCase())) || m.entry.keywords[0] || '语义/递归');
+        return {
+          bookId: m.bookId,
+          bookName: m.bookName,
+          entryId: m.entry.id,
+          entryName: m.entry.name || m.entry.keywords[0] || m.entry.id,
+          matchedKeyword: hitKw,
+          position: m.entry.position || 'after_char',
+          depth: m.entry.depth,
+          order: m.entry.priority ?? 100,
+          constant: Boolean(m.entry.constant),
+          estimatedTokens,
+          preview: cleanContent.replace(/\s+/g, ' ').slice(0, 140),
+        };
+      });
+    const totalEstimatedTokens = injected.reduce((sum, item) => sum + item.estimatedTokens, 0);
+    return {
+      injected,
+      dropped: result.droppedMatches,
+      totalEstimatedTokens,
+      totalBooksScanned: activeBooks.length,
+      totalEnabledEntries,
+    };
+  } finally {
+    resetWorldbookTimingState(drySessionKey);
+  }
+};

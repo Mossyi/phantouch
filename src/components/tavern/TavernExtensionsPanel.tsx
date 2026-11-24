@@ -796,6 +796,15 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                   />
                   仅发给 AI 时生效 (promptOnly)
                 </label>
+                <label className="flex items-center gap-1">
+                  <input
+                    type="checkbox"
+                    checked={regexDraft.runOnEdit === true}
+                    onChange={(e) => setRegexDraft({ ...regexDraft, runOnEdit: e.target.checked })}
+                    className="accent-violet-600"
+                  />
+                  手动改楼时也运行 (runOnEdit)
+                </label>
               </div>
               <button
                 type="button"
@@ -1627,6 +1636,16 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                 <option value="bilingual">双语对照（原文 + 译文同屏）</option>
                 <option value="translated_only">优先显示译文（可随时点击切换原文）</option>
               </select>
+            </label>
+
+            <label className="flex items-center justify-between rounded-xl border border-sky-100 bg-sky-50/40 px-3 py-2 text-[10.5px] font-bold text-[#2b4d63] cursor-pointer">
+              <span>同步翻译 AI 思维链（CoT / Reasoning）</span>
+              <input
+                type="checkbox"
+                checked={translationConfig.translateReasoning === true}
+                onChange={(e) => setTranslationConfig((prev) => ({ ...prev, translateReasoning: e.target.checked }))}
+                className="h-3.5 w-3.5 accent-sky-600"
+              />
             </label>
 
             <button

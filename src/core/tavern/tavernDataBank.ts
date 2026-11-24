@@ -1,4 +1,11 @@
 import { readLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
+import {
+  cosineSimilarity,
+  embedTextsWithCache,
+  fetchOpenAIEmbeddings,
+  loadTavernVectorConfig,
+  type TavernVectorConfig,
+} from './tavernVectorMemory';
 
 export const TAVERN_DATA_BANK_KEY = 'ycy_tavern_data_bank_v1';
 export const MAX_DATA_BANK_DOCS = 24;
@@ -189,6 +196,7 @@ export interface DataBankSearchHit {
   chunkId: string;
   text: string;
   score: number;
+  matchType?: 'keyword' | 'vector' | 'hybrid';
 }
 
 export const queryTavernDataBank = (
@@ -243,6 +251,131 @@ export const buildTavernDataBankContext = (
   const context = [
     '【知识库参考资料（Data Bank 检索）】',
     ...hits.map((h) => `[${h.docTitle}] ${h.text}`),
+  ].join('\n\n').slice(0, 5_000);
+  return { context, hits };
+};
+
+/**
+ * ST 1.19 `extensions/vectors` Data Bank 混合语义向量检索：
+ * 结合本地关键词匹配 + Embedding 余弦相似度，在配置向量模型时大幅提升长篇设定集与攻略召回准确度；
+ * 未配置或向量请求异常时自动静默回退到本地关键词检索。
+ */
+export const queryTavernDataBankHybridAsync = async (
+  queryText: string,
+  cardId?: string,
+  options?: {
+    topK?: number;
+    minScore?: number;
+    vectorConfig?: TavernVectorConfig;
+    docsOverride?: TavernDataBankDoc[];
+    embedder?: (texts: string[]) => Promise<number[][]>;
+    signal?: AbortSignal;
+  },
+): Promise<DataBankSearchHit[]> => {
+  const topK = Math.min(8, Math.max(1, options?.topK ?? 3));
+  const minScore = options?.minScore ?? 0.28;
+  const allDocs = options?.docsOverride ?? loadTavernDataBankDocs();
+  const docs = allDocs.filter(
+    (doc) => doc.enabled && (doc.boundCardIds.length === 0 || (cardId && doc.boundCardIds.includes(cardId))),
+  );
+  if (docs.length === 0 || !queryText.trim()) return [];
+
+  const vCfg = options?.vectorConfig ?? loadTavernVectorConfig();
+  const canEmbed = Boolean(options?.embedder || (vCfg.enabled && vCfg.apiKey.trim() && vCfg.baseUrl.trim()));
+  if (!canEmbed) {
+    return queryTavernDataBank(queryText, cardId, { topK }).map((h) => ({ ...h, matchType: 'keyword' }));
+  }
+
+  // 先做本地关键词打分 Map，便于混合加权融合
+  const queryTokens = tokenizeText(queryText);
+  const querySet = new Set(queryTokens);
+  const flatChunks: Array<{ doc: TavernDataBankDoc; chunk: TavernDataBankChunk; kwScore: number }> = [];
+  for (const doc of docs) {
+    for (const chunk of doc.chunks) {
+      let overlap = 0;
+      if (querySet.size > 0 && chunk.tokens.length > 0) {
+        for (const tok of chunk.tokens) {
+          if (querySet.has(tok)) overlap += 1;
+        }
+      }
+      const denom = Math.sqrt(Math.max(1, Math.min(48, querySet.size)) * Math.max(8, Math.min(80, chunk.tokens.length)));
+      const kwScore = overlap > 0 ? Math.min(1, overlap / denom) : 0;
+      flatChunks.push({ doc, chunk, kwScore });
+    }
+  }
+  const capped = flatChunks.slice(0, 120);
+  if (capped.length === 0) return [];
+
+  try {
+    let queryVec: number[] | undefined;
+    let chunkVecs: Array<number[] | null>;
+    if (options?.embedder) {
+      const allVecs = await options.embedder([queryText.slice(0, 2_000), ...capped.map((c) => c.chunk.text)]);
+      queryVec = allVecs[0];
+      chunkVecs = allVecs.slice(1).map((v) => (Array.isArray(v) && v.length > 0 ? v : null));
+    } else {
+      const [qVecs, cVecs] = await Promise.all([
+        fetchOpenAIEmbeddings([queryText.slice(0, 2_000)], vCfg, options?.signal),
+        embedTextsWithCache(
+          'databank',
+          capped.map((c) => ({ id: `${c.doc.id}::${c.chunk.id}`, text: c.chunk.text })),
+          vCfg,
+          options?.signal,
+        ),
+      ]);
+      queryVec = qVecs[0];
+      chunkVecs = cVecs;
+    }
+    if (!queryVec || queryVec.length === 0) {
+      return queryTavernDataBank(queryText, cardId, { topK }).map((h) => ({ ...h, matchType: 'keyword' }));
+    }
+
+    const hits: DataBankSearchHit[] = [];
+    for (let i = 0; i < capped.length; i += 1) {
+      const entry = capped[i];
+      const vec = chunkVecs[i];
+      const vecScore = vec ? Math.max(0, cosineSimilarity(queryVec, vec)) : 0;
+      const hybridScore = Math.round((vecScore * 0.78 + entry.kwScore * 0.22) * 1000) / 1000;
+      if (hybridScore >= minScore || entry.kwScore >= 0.25) {
+        const matchType: 'keyword' | 'vector' | 'hybrid' = (
+          vecScore >= minScore && entry.kwScore >= 0.08
+            ? 'hybrid'
+            : vecScore >= minScore
+              ? 'vector'
+              : 'keyword'
+        );
+        hits.push({
+          docId: entry.doc.id,
+          docTitle: entry.doc.title,
+          chunkId: entry.chunk.id,
+          text: entry.chunk.text,
+          score: Math.max(hybridScore, Math.round(entry.kwScore * 1000) / 1000),
+          matchType,
+        });
+      }
+    }
+    return hits.sort((a, b) => b.score - a.score).slice(0, topK);
+  } catch {
+    return queryTavernDataBank(queryText, cardId, { topK }).map((h) => ({ ...h, matchType: 'keyword' }));
+  }
+};
+
+export const buildTavernDataBankHybridContextAsync = async (
+  queryText: string,
+  cardId?: string,
+  options?: {
+    topK?: number;
+    vectorConfig?: TavernVectorConfig;
+    docsOverride?: TavernDataBankDoc[];
+    embedder?: (texts: string[]) => Promise<number[][]>;
+    signal?: AbortSignal;
+  },
+): Promise<{ context: string; hits: DataBankSearchHit[] }> => {
+  const hits = await queryTavernDataBankHybridAsync(queryText, cardId, options);
+  if (hits.length === 0) return { context: '', hits: [] };
+  const context = [
+    '【知识库参考资料（Data Bank 混合检索）】',
+    ...hits.map((h) => `[${h.docTitle}${h.matchType === 'hybrid' ? ' · 混合' : h.matchType === 'vector' ? ' · 语义' : ''}] ${h.text}`),
   ].join('\n\n').slice(0, 5_000);
   return { context, hits };
 };

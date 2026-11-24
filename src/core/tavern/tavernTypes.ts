@@ -199,6 +199,8 @@ export interface TavernMessageUsage {
 
 export type TavernApiProtocol = 'openai' | 'anthropic' | 'gemini' | 'text_completion';
 export type TavernReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high';
+export type TavernVerbosityLevel = 'auto' | 'low' | 'medium' | 'high';
+export type TavernImageResolution = 'auto' | 'low' | 'high';
 export type TavernInstructTemplate = 'off' | 'chatml' | 'llama3' | 'alpaca' | 'vicuna' | 'mistral';
 
 /** ST 1.19 `swipe_info`：按候选回复（Swipe）独立隔离思维链、耗时与表情，切 Swipe 不串台 */
@@ -241,6 +243,8 @@ export interface TavernSession {
     usage?: TavernMessageUsage;
     /** 内置双语翻译译文（不污染原始消息与上下文） */
     translatedContent?: string;
+    /** ST 1.19 `extensions/translate`: 思维链思考过程的独立译文 */
+    translatedThinking?: string;
     /** ST 1.19 联网搜索引用来源（Gemini Grounding / Web Search） */
     citations?: TavernMessageCitation[];
     /** ST 1.19 逐词对数概率（OpenAI Logprobs） */
@@ -276,6 +280,10 @@ export interface TavernModelConfig {
   userName: string;
   rememberApiKey: boolean;
   reasoningEffort?: TavernReasoningEffort;
+  /** ST 1.19 `openai.js: verbosity`：回复详略度（OpenAI GPT-5 / 推理系列） */
+  verbosity?: TavernVerbosityLevel;
+  /** ST 1.19 `openai.js: request_image_resolution`：多模态识图分辨率档位（low 可省 ~90% 图片 Token） */
+  requestImageResolution?: TavernImageResolution;
   thinkingBudget?: number;
   enablePromptCache?: boolean;
   promptCacheTtl?: '5m' | '1h';

@@ -236,6 +236,8 @@ export const applyStRegexScripts = (
     mode: 'display' | 'prompt';
     depth?: number;
     macroContext?: TavernMacroContext;
+    /** ST 1.19 `extensions/regex: isEdit`：为 true 时仅执行标记了 `runOnEdit: true` 的正则脚本 */
+    isEdit?: boolean;
   },
 ): string => {
   if (typeof input !== 'string' || !input || !Array.isArray(scripts) || scripts.length === 0) {
@@ -247,6 +249,7 @@ export const applyStRegexScripts = (
   for (const script of scripts) {
     if (!script || script.disabled) continue;
     if (!script.placement.includes(placementCode)) continue;
+    if (options.isEdit && !script.runOnEdit) continue;
     if (options.mode === 'prompt' && script.markdownOnly && !script.promptOnly) continue;
     if (options.mode === 'display' && script.promptOnly && !script.markdownOnly) continue;
     if (typeof options.depth === 'number') {

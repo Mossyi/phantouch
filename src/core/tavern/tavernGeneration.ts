@@ -128,6 +128,10 @@ export interface TavernGenerationConfig {
   emotionClassifierMode?: TavernEmotionClassifierMode;
   /** ST 1.19 `fallback_expression`：未识别出明确情绪时的默认兜底表情 */
   fallbackEmotion?: 'neutral' | 'smile' | 'blush' | 'aroused' | 'angry' | 'sad' | 'shocked' | 'smug';
+  /** ST 1.19 `hotswap_enabled`：在聊天顶部显示星标/置顶角色的 1 秒快切头像栏 */
+  showHotswapBar?: boolean;
+  /** ST 1.19 `extensions/vectors` Data Bank 混合语义向量检索开关 */
+  dataBankVectorRag?: boolean;
 }
 
 export const DEFAULT_AUTO_SWIPE_BLACKLIST: string[] = [
@@ -332,6 +336,8 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(typeof raw.fallbackEmotion === 'string' && ['neutral', 'smile', 'blush', 'aroused', 'angry', 'sad', 'shocked', 'smug'].includes(raw.fallbackEmotion) && raw.fallbackEmotion !== 'neutral'
       ? { fallbackEmotion: raw.fallbackEmotion as TavernGenerationConfig['fallbackEmotion'] }
       : {}),
+    ...(raw.showHotswapBar === true ? { showHotswapBar: true } : {}),
+    ...(raw.dataBankVectorRag === true ? { dataBankVectorRag: true } : {}),
   };
 };
 

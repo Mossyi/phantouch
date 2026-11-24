@@ -25,9 +25,9 @@ import {
   Check,
   LayoutGrid,
 } from 'lucide-react';
-import { TavernCharacterCard } from '../../core/tavern/tavernTypes';
+import { TavernCharacterCard, type TavernEmotionKey } from '../../core/tavern/tavernTypes';
 import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
-import { resolveActiveCardSprite } from '../../core/tavern/tavernEmotions';
+import { deduceTavernEmotion, resolveActiveCardSprite } from '../../core/tavern/tavernEmotions';
 import { applyCollapseNewlines, applyMarkdownEscapeStrings, fixGeneratedMarkdown, type TavernChatDisplayMode } from '../../core/tavern/tavernGeneration';
 import { isSentenceTruncated } from '../../core/tavern/tavernTextSanitizer';
 import { TavernMessageContent, cleanTavernDisplayMarkup } from './TavernMessageContent';
@@ -347,6 +347,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   return (
     <div
       ref={(node) => onNodeRef(msg.id, node)}
+      style={!isLocated ? { contentVisibility: 'auto', containIntrinsicSize: 'auto 120px' } : undefined}
       className={`flex ${isDocumentMode ? 'justify-stretch w-full' : (isUser ? 'justify-end' : 'justify-start')} ${showImmersive || isDocumentMode ? 'w-full' : 'gap-2'} ${isLocated ? 'ring-2 ring-amber-500 rounded-2xl' : ''} ${bulkSelectMode && isBulkSelected ? 'rounded-2xl bg-pink-50/70 ring-1 ring-pink-300 p-1' : ''}`}
     >
       {bulkSelectMode && onToggleBulkSelect && (
@@ -517,8 +518,16 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                   </div>
                 </div>
               ) : (
-                <div className={`border-t px-2.5 py-2 whitespace-pre-wrap font-mono text-[9.5px] leading-relaxed max-h-60 overflow-y-auto ${showImmersive ? 'border-rose-300/20 text-rose-100/80' : 'border-purple-200/60 text-slate-600 bg-white/70'}`}>
-                  {msg.thinking}
+                <div className={`border-t px-2.5 py-2 whitespace-pre-wrap font-mono text-[9.5px] leading-relaxed max-h-60 overflow-y-auto space-y-2 ${showImmersive ? 'border-rose-300/20 text-rose-100/80' : 'border-purple-200/60 text-slate-600 bg-white/70'}`}>
+                  <div>{msg.thinking}</div>
+                  {msg.translatedThinking && (
+                    <div className={`rounded-lg border px-2 py-1.5 font-sans text-[10px] leading-relaxed ${showImmersive ? 'border-amber-300/30 bg-amber-950/30 text-amber-100' : 'border-sky-200/80 bg-sky-50/75 text-slate-700'}`}>
+                      <div className="mb-0.5 flex items-center gap-1 text-[8.5px] font-bold text-sky-700">
+                        <Languages className="h-2.5 w-2.5" />思考过程译文
+                      </div>
+                      {msg.translatedThinking}
+                    </div>
+                  )}
                 </div>
               )
             )}
@@ -948,3 +957,102 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
     </div>
   );
 }, areTavernMessageItemPropsEqual);
+
+export interface TavernStreamingBubbleProps {
+  activeCard: TavernCharacterCard;
+  immersiveStory: boolean;
+  fontSize: number;
+  narrativeHighlight: boolean;
+  fallbackEmotion: TavernEmotionKey;
+  getText: () => string;
+  subscribe: (listener: (text: string) => void) => () => void;
+}
+
+/**
+ * 隔离式流式吐字气泡：直接订阅 ref 推送的流式文本，
+ * 让 9,000+ 行的父组件 TavernChatTab 在流式吐字期间实现 0 次重渲染，大幅降低手机端掉帧与发热。
+ */
+export const TavernStreamingBubble = React.memo(({
+  activeCard,
+  immersiveStory,
+  fontSize,
+  narrativeHighlight,
+  fallbackEmotion,
+  getText,
+  subscribe,
+}: TavernStreamingBubbleProps) => {
+  const [text, setText] = React.useState<string>(() => getText());
+  const [emotion, setEmotion] = React.useState<TavernEmotionKey>(fallbackEmotion);
+  const lastEmotionAtRef = React.useRef<number>(0);
+
+  React.useEffect(() => {
+    setText(getText());
+    return subscribe((next) => {
+      setText(next);
+      const now = Date.now();
+      if (next && now - lastEmotionAtRef.current >= 400) {
+        lastEmotionAtRef.current = now;
+        setEmotion(deduceTavernEmotion({ text: next, fallbackEmotion }).emotion);
+      } else if (!next) {
+        setEmotion(fallbackEmotion);
+      }
+    });
+  }, [subscribe, getText, fallbackEmotion]);
+
+  if (!text) {
+    return (
+      <div className="liquid-glass flex items-center gap-2 text-xs text-pink-600 p-2.5 rounded-2xl w-fit animate-pulse shadow-xs">
+        <Sparkles className="w-3.5 h-3.5 animate-spin text-pink-500" />
+        <span>{activeCard.name} 正在编写回复...</span>
+      </div>
+    );
+  }
+
+  if (immersiveStory) {
+    return (
+      <div className="w-full max-w-full rounded-xl border story-template-message px-3.5 py-3 shadow-[0_14px_34px_rgba(24,6,11,.32)]">
+        <div className="mb-2 flex items-center justify-between border-b border-rose-200/15 pb-1.5 text-[10px] font-bold tracking-wide text-rose-200/80">
+          <span className="flex items-center gap-2">
+            <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-md border border-amber-200/30 bg-rose-950/80 text-xs">
+              <TavernAvatar avatar={resolveActiveCardSprite(activeCard, emotion)} name={activeCard.name} />
+            </span>
+            <Sparkles className="h-3 w-3 animate-pulse text-amber-300" />
+            <span>{activeCard.name} · 沉浸演绎中</span>
+          </span>
+        </div>
+        <p className="whitespace-pre-wrap font-sans leading-relaxed" style={{ fontSize: `${fontSize}px` }}>
+          <TavernMessageContent
+            content={text}
+            searchQuery=""
+            enabled={narrativeHighlight}
+            isUser={false}
+            isDark={true}
+            isStreaming={true}
+          />
+          <span className="ml-1 inline-block h-3 w-1 animate-pulse bg-amber-300 align-middle" />
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex justify-start gap-2">
+      <div className="w-8 h-8 rounded-xl bg-pink-50 border border-white/90 flex items-center justify-center text-lg shrink-0 overflow-hidden shadow-xs">
+        <TavernAvatar avatar={resolveActiveCardSprite(activeCard, emotion)} name={activeCard.name} />
+      </div>
+      <div className="liquid-bubble-ai max-w-[85%] rounded-2xl p-3 text-xs leading-relaxed text-slate-800 shadow-md">
+        <p className="whitespace-pre-wrap font-sans">
+          <TavernMessageContent
+            content={text}
+            searchQuery=""
+            enabled={narrativeHighlight}
+            isUser={false}
+            isDark={false}
+            isStreaming={true}
+          />
+          <span className="ml-1 inline-block h-3 w-1 animate-pulse bg-pink-500 align-middle" />
+        </p>
+      </div>
+    </div>
+  );
+});

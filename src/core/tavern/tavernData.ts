@@ -420,6 +420,8 @@ export const normalizeTavernModelConfig = (value: unknown): TavernModelConfig =>
       : DEFAULT_TAVERN_MODEL_CONFIG.userName,
     rememberApiKey,
     ...(reasoningEffort ? { reasoningEffort } : {}),
+    ...(raw.verbosity === 'auto' || raw.verbosity === 'low' || raw.verbosity === 'medium' || raw.verbosity === 'high' ? { verbosity: raw.verbosity } : {}),
+    ...(raw.requestImageResolution === 'auto' || raw.requestImageResolution === 'low' || raw.requestImageResolution === 'high' ? { requestImageResolution: raw.requestImageResolution } : {}),
     ...(thinkingBudget ? { thinkingBudget } : {}),
     ...(raw.enablePromptCache === true ? { enablePromptCache: true } : {}),
     ...(raw.promptCacheTtl === '1h' || raw.promptCacheTtl === '5m' ? { promptCacheTtl: raw.promptCacheTtl } : {}),
@@ -917,6 +919,9 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
     const translatedContent = typeof message.translatedContent === 'string' && message.translatedContent.trim()
       ? message.translatedContent.trim().slice(0, 200_000)
       : undefined;
+    const translatedThinking = typeof message.translatedThinking === 'string' && message.translatedThinking.trim()
+      ? message.translatedThinking.trim().slice(0, 40_000)
+      : undefined;
     const citations = Array.isArray(message.citations)
       ? message.citations
           .filter((c: any) => c && typeof c.url === 'string' && /^https?:\/\//i.test(c.url))
@@ -988,6 +993,7 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
       thinking,
       usage,
       ...(translatedContent ? { translatedContent } : {}),
+      ...(translatedThinking ? { translatedThinking } : {}),
       ...(citations && citations.length > 0 ? { citations } : {}),
       ...(logprobs && logprobs.length > 0 ? { logprobs } : {}),
       ...(imageCaptions && imageCaptions.length > 0 ? { imageCaptions } : {}),
@@ -1078,6 +1084,8 @@ export class TavernStore {
   private archiveMutations = new Map<string, Promise<unknown>>();
   private sessionMirrorOwners = new Map<string, symbol>();
   private sessionMemoryCache = new Map<string, TavernStoredMessage[]>();
+  /** 引用级去重：防止 handler 手动保存后 useEffect([messages]) 用同一数组引用重复全量序列化与写盘 */
+  private lastSavedSessionRef = new Map<string, unknown>();
 
   // Queue the complete read/modify/write, not just the final IndexedDB put.
   private updateArchives<T>(cardId: string, operation: () => Promise<T>): Promise<T> {
@@ -1864,6 +1872,7 @@ export class TavernStore {
     const safeCardId = safeTavernId(cardId);
     if (!safeCardId) return false;
     this.sessionMirrorOwners.delete(safeCardId);
+    this.lastSavedSessionRef.delete(safeCardId);
     const normalized = normalizeTavernMessages(messages);
     this.sessionMemoryCache.set(safeCardId, normalized);
     const saved = this.writeSessionMirror(safeCardId, JSON.stringify(normalized));
@@ -1874,9 +1883,15 @@ export class TavernStore {
   async saveSessionAsync(cardId: string, messages: unknown): Promise<boolean> {
     const safeCardId = safeTavernId(cardId);
     if (!safeCardId) return false;
+    if (Array.isArray(messages) && this.lastSavedSessionRef.get(safeCardId) === messages) {
+      return true;
+    }
     const normalized = normalizeTavernMessages(messages);
     // [] is an explicit empty chat (for example after /del), not an invalid payload.
     if (normalized.length === 0 && !(Array.isArray(messages) && messages.length === 0)) return false;
+    if (Array.isArray(messages)) {
+      this.lastSavedSessionRef.set(safeCardId, messages);
+    }
     this.sessionMemoryCache.set(safeCardId, normalized);
     const serialized = JSON.stringify(normalized);
     const owner = Symbol(safeCardId);
@@ -1922,6 +1937,7 @@ export class TavernStore {
     if (!safeCardId) return;
     this.sessionMirrorOwners.delete(safeCardId);
     this.sessionMemoryCache.delete(safeCardId);
+    this.lastSavedSessionRef.delete(safeCardId);
     const deletedAt = Date.now();
     try {
       localStorage.setItem(tavernSessionDeletedKey(safeCardId), String(deletedAt));

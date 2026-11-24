@@ -408,6 +408,7 @@ export interface TavernGroupStrategyModalProps {
   participants: TavernCharacterCard[];
   settings: TavernGroupChatSettings;
   onChange: (next: TavernGroupChatSettings) => void;
+  onReorderParticipant?: (cardId: string, direction: 'up' | 'down') => void;
 }
 
 const STRATEGY_OPTIONS: Array<{ id: TavernGroupActivationStrategy; label: string; desc: string }> = [
@@ -423,6 +424,7 @@ export const TavernGroupStrategyModal: React.FC<TavernGroupStrategyModalProps> =
   participants,
   settings,
   onChange,
+  onReorderParticipant,
 }) => {
   if (!open) return null;
   const content = (
@@ -467,28 +469,67 @@ export const TavernGroupStrategyModal: React.FC<TavernGroupStrategyModalProps> =
 
           <div className="space-y-1.5">
             <div className="text-[10.5px] font-black text-slate-700">群聊设定注入模式（Generation Mode）</div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-1.5">
               <button
                 type="button"
                 onClick={() => onChange({ ...settings, generationMode: 'append' })}
-                className={`rounded-xl border px-3 py-2 text-left text-[10px] transition ${
+                className={`rounded-xl border px-2.5 py-2 text-left text-[9.5px] transition ${
                   settings.generationMode === 'append' ? 'border-pink-400 bg-pink-50 font-black text-pink-800' : 'border-slate-200 text-slate-600'
                 }`}
               >
-                <div>拼合所有在场成员</div>
-                <div className="mt-0.5 text-[9px] font-normal text-slate-500">角色彼此了解对方人设</div>
+                <div>拼合在场</div>
+                <div className="mt-0.5 text-[8.5px] font-normal text-slate-500">了解未禁言同伴</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => onChange({ ...settings, generationMode: 'append_disabled' })}
+                className={`rounded-xl border px-2.5 py-2 text-left text-[9.5px] transition ${
+                  settings.generationMode === 'append_disabled' ? 'border-pink-400 bg-pink-50 font-black text-pink-800' : 'border-slate-200 text-slate-600'
+                }`}
+              >
+                <div>含禁言在场</div>
+                <div className="mt-0.5 text-[8.5px] font-normal text-slate-500">禁言者仍在视野内</div>
               </button>
               <button
                 type="button"
                 onClick={() => onChange({ ...settings, generationMode: 'swap' })}
-                className={`rounded-xl border px-3 py-2 text-left text-[10px] transition ${
+                className={`rounded-xl border px-2.5 py-2 text-left text-[9.5px] transition ${
                   settings.generationMode === 'swap' ? 'border-pink-400 bg-pink-50 font-black text-pink-800' : 'border-slate-200 text-slate-600'
                 }`}
               >
-                <div>仅当前发言人 (Swap)</div>
-                <div className="mt-0.5 text-[9px] font-normal text-slate-500">省 Token，单人独立视角</div>
+                <div>仅发言人</div>
+                <div className="mt-0.5 text-[8.5px] font-normal text-slate-500">Swap 省 Token</div>
               </button>
             </div>
+            {settings.generationMode !== 'swap' && (
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <input
+                  type="text"
+                  value={settings.joinPrefix || ''}
+                  onChange={(e) => onChange({ ...settings, joinPrefix: e.target.value || undefined })}
+                  placeholder="同伴前缀（可选，支持 {{char}}）"
+                  className="rounded-lg border border-slate-200 px-2 py-1 text-[9.5px] text-slate-700 outline-none focus:border-pink-400"
+                />
+                <input
+                  type="text"
+                  value={settings.joinSuffix || ''}
+                  onChange={(e) => onChange({ ...settings, joinSuffix: e.target.value || undefined })}
+                  placeholder="同伴后缀（可选）"
+                  className="rounded-lg border border-slate-200 px-2 py-1 text-[9.5px] text-slate-700 outline-none focus:border-pink-400"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-1">
+            <div className="text-[10.5px] font-black text-slate-700">群聊公共场景与背景（Group Scenario）</div>
+            <textarea
+              rows={2}
+              value={settings.groupScenario || ''}
+              onChange={(e) => onChange({ ...settings, groupScenario: e.target.value || undefined })}
+              placeholder="可选：描述所有角色共处的舞台、时间与共同事件（全员共享可见）"
+              className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 text-[10px] text-slate-700 outline-none focus:border-pink-400"
+            />
           </div>
 
           <label className="flex items-center gap-2 text-[10.5px] font-bold text-slate-700 cursor-pointer">
@@ -519,13 +560,37 @@ export const TavernGroupStrategyModal: React.FC<TavernGroupStrategyModalProps> =
           </div>
 
           <div className="space-y-2 border-t border-pink-100 pt-3">
-            <div className="text-[10.5px] font-black text-slate-700">角色健谈度（Talkativeness）</div>
-            {participants.map((card) => {
+            <div className="text-[10.5px] font-black text-slate-700">角色健谈度与轮流顺序（Talkativeness & Order）</div>
+            {participants.map((card, idx) => {
               const val = getEffectiveTalkativeness(card, settings);
               return (
                 <div key={card.id} className="space-y-1">
                   <div className="flex items-center justify-between text-[10px] font-bold text-slate-700">
-                    <span>{card.nickname || card.name}</span>
+                    <span className="flex items-center gap-1.5">
+                      <span>{idx + 1}. {card.nickname || card.name}</span>
+                      {onReorderParticipant && participants.length > 1 && (
+                        <span className="inline-flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => onReorderParticipant(card.id, 'up')}
+                            title="上移发言顺序"
+                            className="rounded border border-slate-200 px-1 text-[9px] text-slate-500 hover:border-pink-300 hover:text-pink-600 disabled:opacity-30"
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === participants.length - 1}
+                            onClick={() => onReorderParticipant(card.id, 'down')}
+                            title="下移发言顺序"
+                            className="rounded border border-slate-200 px-1 text-[9px] text-slate-500 hover:border-pink-300 hover:text-pink-600 disabled:opacity-30"
+                          >
+                            ↓
+                          </button>
+                        </span>
+                      )}
+                    </span>
                     <span className="font-mono text-pink-600">{Math.round(val * 100)}%</span>
                   </div>
                   <input

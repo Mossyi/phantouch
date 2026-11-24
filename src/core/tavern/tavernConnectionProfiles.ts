@@ -21,6 +21,8 @@ export interface TavernConnectionProfile {
   model: string;
   userName: string;
   reasoningEffort?: TavernReasoningEffort;
+  verbosity?: 'auto' | 'low' | 'medium' | 'high';
+  requestImageResolution?: 'auto' | 'low' | 'high';
   thinkingBudget?: number;
   enablePromptCache?: boolean;
   promptCacheTtl?: '5m' | '1h';
@@ -232,6 +234,8 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
     model,
     userName: typeof raw.userName === 'string' && raw.userName.trim() ? raw.userName.trim().slice(0, 40) : '旅人',
     ...(reasoningEffort ? { reasoningEffort } : {}),
+    ...(raw.verbosity === 'auto' || raw.verbosity === 'low' || raw.verbosity === 'medium' || raw.verbosity === 'high' ? { verbosity: raw.verbosity } : {}),
+    ...(raw.requestImageResolution === 'auto' || raw.requestImageResolution === 'low' || raw.requestImageResolution === 'high' ? { requestImageResolution: raw.requestImageResolution } : {}),
     ...(thinkingBudget ? { thinkingBudget } : {}),
     ...(raw.enablePromptCache === true ? { enablePromptCache: true } : {}),
     ...(promptCacheTtl ? { promptCacheTtl } : {}),
@@ -363,6 +367,8 @@ export const applyConnectionProfileToConfig = (profile: TavernConnectionProfile)
   userName: profile.userName,
   rememberApiKey: profile.rememberApiKey,
   reasoningEffort: profile.reasoningEffort,
+  verbosity: profile.verbosity,
+  requestImageResolution: profile.requestImageResolution,
   thinkingBudget: profile.thinkingBudget,
   enablePromptCache: profile.enablePromptCache,
   promptCacheTtl: profile.promptCacheTtl,

@@ -375,3 +375,51 @@ export const recallSemanticTavernHistory = async (
 
   return { hits, context };
 };
+
+/**
+ * 通用带缓存文本向量化（供 Data Bank 资料库与世界书等复用，命中 IndexedDB/内存缓存时 0 网络请求）。
+ */
+export const embedTextsWithCache = async (
+  namespace: string,
+  items: Array<{ id: string; text: string }>,
+  config: Pick<TavernVectorConfig, 'baseUrl' | 'apiKey' | 'model'>,
+  signal?: AbortSignal,
+): Promise<Array<number[] | null>> => {
+  if (items.length === 0) return [];
+  const results: Array<number[] | null> = new Array(items.length).fill(null);
+  const missing: Array<{ idx: number; item: { id: string; text: string }; key: string; hash: string }> = [];
+
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    const hash = contentHash(item.text);
+    const key = `${namespace}::${config.model}::${item.id}`;
+    const cached = await getCachedVector(key);
+    if (cached && cached.hash === hash && cached.vector.length > 0) {
+      results[i] = cached.vector;
+    } else {
+      missing.push({ idx: i, item, key, hash });
+    }
+  }
+
+  for (let offset = 0; offset < missing.length; offset += 24) {
+    const batch = missing.slice(offset, offset + 24);
+    const embedded = await fetchOpenAIEmbeddings(batch.map((b) => b.item.text), config, signal);
+    for (let j = 0; j < batch.length; j += 1) {
+      const vec = embedded[j];
+      if (!vec || vec.length === 0) continue;
+      const entry = batch[j];
+      results[entry.idx] = vec;
+      await putCachedVector({
+        key: entry.key,
+        cardId: namespace,
+        messageId: entry.item.id,
+        model: config.model,
+        hash: entry.hash,
+        vector: vec,
+        updatedAt: Date.now(),
+      });
+    }
+  }
+
+  return results;
+};

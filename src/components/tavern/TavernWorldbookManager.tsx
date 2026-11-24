@@ -38,6 +38,7 @@ import {
   matchTavernWorldbooks,
   normalizeTavernWorldbooks,
   saveTavernWorldbooks,
+  simulateTavernWorldbooks,
   syncCardEmbeddedWorldbook,
 } from '../../core/tavern/tavernWorldbooks';
 import { TAVERN_CARDS_CHANGED_EVENT, TavernStore } from '../../core/tavern/tavernData';
@@ -68,6 +69,8 @@ export const TavernWorldbookManager: React.FC = () => {
     conflicts: WorldbookImportConflictItem[];
   } | null>(null);
   const [showBatchReplace, setShowBatchReplace] = useState(false);
+  const [showSimulator, setShowSimulator] = useState(false);
+  const [simSampleText, setSimSampleText] = useState('');
   const [batchFindText, setBatchFindText] = useState('');
   const [batchReplaceText, setBatchReplaceText] = useState('');
   const [batchReplaceScope, setBatchReplaceScope] = useState<'all' | 'content' | 'keywords' | 'name'>('all');
@@ -1102,8 +1105,63 @@ export const TavernWorldbookManager: React.FC = () => {
                     >
                       批量替换
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowSimulator((v) => !v)}
+                      className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
+                        showSimulator
+                          ? 'border-emerald-500 bg-emerald-600 text-white'
+                          : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                      }`}
+                    >
+                      🧪 触发测试
+                    </button>
                   </div>
                 </div>
+                {showSimulator && (() => {
+                  const report = simulateTavernWorldbooks([selected], simSampleText);
+                  return (
+                    <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/50 p-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-black text-emerald-900">世界书实时触发模拟器（只读演练，不污染对话冷却）</span>
+                        <span className="font-mono text-[9px] font-bold text-emerald-700">
+                          命中 {report.injected.length} 条 · ~{report.totalEstimatedTokens} tok
+                        </span>
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={simSampleText}
+                        onChange={(e) => setSimSampleText(e.target.value)}
+                        placeholder="输入一段模拟聊天文本（空行分隔多轮），立即预览哪些词条会被命中及原因…"
+                        className="w-full rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-[10px] text-slate-800 outline-none focus:border-emerald-400"
+                      />
+                      {report.injected.length === 0 ? (
+                        <p className="text-[9.5px] text-slate-500">当前文本未命中任何词条（扫描了 {report.totalEnabledEntries} 条已启用词条）。</p>
+                      ) : (
+                        <div className="max-h-40 space-y-1 overflow-y-auto">
+                          {report.injected.map((hit) => (
+                            <div key={`${hit.bookId}_${hit.entryId}`} className="rounded-lg border border-emerald-200/80 bg-white px-2 py-1.5 text-[9.5px]">
+                              <div className="flex flex-wrap items-center justify-between gap-1">
+                                <span className="font-black text-slate-800">{hit.entryName}</span>
+                                <span className="flex items-center gap-1 font-mono text-[8.5px] text-emerald-700">
+                                  <span className="rounded bg-emerald-100 px-1 py-0.5">{hit.constant ? '蓝灯常驻' : `词:${hit.matchedKeyword}`}</span>
+                                  <span className="rounded bg-slate-100 px-1 py-0.5 text-slate-600">{hit.position}{hit.position === 'in_chat' ? `@D${hit.depth ?? 4}` : ''}</span>
+                                  <span>~{hit.estimatedTokens}t</span>
+                                </span>
+                              </div>
+                              <p className="mt-0.5 truncate text-[9px] text-slate-500">{hit.preview}</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {report.dropped.length > 0 && (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[9px] text-amber-800">
+                          ⚠️ {report.dropped.length} 条因预算上限未注入：{report.dropped.map((d) => `${d.entryName}(${d.reason})`).join('、')}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 {showBatchReplace && (() => {
                   const preview = batchFindText
                     ? batchReplaceWorldbookEntries(selected, {

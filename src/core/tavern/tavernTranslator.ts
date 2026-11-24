@@ -9,6 +9,8 @@ export interface TavernTranslationConfig {
   translateInputTo: 'off' | 'en' | 'ja';
   /** 自动把 AI 的外文回复翻译成中文展示 */
   translateOutputTo: 'off' | 'zh-CN';
+  /** ST 1.19 `extensions/translate`：同步翻译思维链（CoT / Reasoning）块 */
+  translateReasoning: boolean;
   /** 译文展示方式：双语对照 或 仅看译文（可一键切换原文） */
   displayMode: TavernTranslationDisplayMode;
 }
@@ -17,6 +19,7 @@ export const DEFAULT_TAVERN_TRANSLATION_CONFIG: TavernTranslationConfig = {
   enabled: false,
   translateInputTo: 'off',
   translateOutputTo: 'zh-CN',
+  translateReasoning: false,
   displayMode: 'bilingual',
 };
 
@@ -28,6 +31,7 @@ export const normalizeTavernTranslationConfig = (value: unknown): TavernTranslat
     enabled: raw.enabled === true,
     translateInputTo: raw.translateInputTo === 'en' || raw.translateInputTo === 'ja' ? raw.translateInputTo : 'off',
     translateOutputTo: raw.translateOutputTo === 'off' ? 'off' : 'zh-CN',
+    translateReasoning: raw.translateReasoning === true,
     displayMode: raw.displayMode === 'translated_only' ? 'translated_only' : 'bilingual',
   };
 };
@@ -74,3 +78,18 @@ export const cleanTranslatedOutput = (raw: string): string => (
     .replace(/^(?:翻译|译文|Translation)\s*[:：]\s*/i, '')
     .trim()
 );
+
+/** ST 1.19 `extensions/translate: translateIncomingMessageReasoning` 思维链独立翻译提示词 */
+export const buildTavernThinkingTranslationPrompt = (
+  thinkingText: string,
+  targetLang: 'en' | 'ja' | 'zh-CN' = 'zh-CN',
+): { systemPrompt: string; userPrompt: string } => {
+  const langLabel = targetLang === 'en' ? 'concise English' : (targetLang === 'ja' ? 'natural Japanese' : '清晰准确的简体中文');
+  return {
+    systemPrompt: [
+      `Translate the following AI internal reasoning / chain-of-thought notes into ${langLabel}.`,
+      'Preserve bullet points and analytical structure faithfully. Output ONLY the translated text with no extra commentary.',
+    ].join('\n'),
+    userPrompt: String(thinkingText || '').slice(0, 12_000),
+  };
+};

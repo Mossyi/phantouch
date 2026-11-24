@@ -1173,6 +1173,34 @@ export const TavernApiTab: React.FC = () => {
                       </div>
                     </div>
 
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="text-[10.5px] font-bold text-slate-700">回复详略度 (verbosity · GPT-5)</label>
+                        <select
+                          value={config.verbosity || 'auto'}
+                          onChange={(event) => setConfig({ ...config, verbosity: event.target.value === 'auto' ? undefined : event.target.value as TavernModelConfig['verbosity'] })}
+                          className="mt-1 w-full rounded-xl border border-pink-100 bg-white px-2.5 py-1.5 text-[11px] text-slate-800 outline-none focus:border-pink-400"
+                        >
+                          <option value="auto">默认 (auto)</option>
+                          <option value="low">精简 (low)</option>
+                          <option value="medium">适中 (medium)</option>
+                          <option value="high">详尽 (high)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-[10.5px] font-bold text-slate-700">发图识图分辨率 (省 Token)</label>
+                        <select
+                          value={config.requestImageResolution || 'auto'}
+                          onChange={(event) => setConfig({ ...config, requestImageResolution: event.target.value === 'auto' ? undefined : event.target.value as TavernModelConfig['requestImageResolution'] })}
+                          className="mt-1 w-full rounded-xl border border-pink-100 bg-white px-2.5 py-1.5 text-[11px] text-slate-800 outline-none focus:border-pink-400"
+                        >
+                          <option value="auto">自动 (auto)</option>
+                          <option value="low">省流低清 (~85 tok/图)</option>
+                          <option value="high">高清细节 (high)</option>
+                        </select>
+                      </div>
+                    </div>
+
                     <div className="grid grid-cols-4 gap-2">
                       <div>
                         <label className="text-[10px] font-bold text-slate-600">Top-K</label>
@@ -2139,6 +2167,30 @@ export const TavernApiTab: React.FC = () => {
                       className="h-3.5 w-3.5 rounded accent-rose-500"
                     />
                     消息底部显示估算 Token 数与生成耗时（message_token_count_enabled）
+                  </label>
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.showHotswapBar === true}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        showHotswapBar: event.target.checked || undefined,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    聊天顶部显示星标角色快切栏（ST Hotswap）
+                  </label>
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.dataBankVectorRag === true}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        dataBankVectorRag: event.target.checked || undefined,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    知识库 Data Bank 启用混合语义向量检索
                   </label>
                 </div>
                 <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">

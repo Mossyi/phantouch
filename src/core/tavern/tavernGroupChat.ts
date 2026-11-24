@@ -2,7 +2,7 @@ import { expandTavernMacros, type TavernMacroContext } from './tavernMacros';
 import type { TavernCharacterCard } from './tavernTypes';
 
 export type TavernGroupActivationStrategy = 'natural' | 'list' | 'manual' | 'pooled';
-export type TavernGroupGenerationMode = 'swap' | 'append';
+export type TavernGroupGenerationMode = 'swap' | 'append' | 'append_disabled';
 
 export interface TavernGroupChatSettings {
   activationStrategy: TavernGroupActivationStrategy;
@@ -16,6 +16,12 @@ export interface TavernGroupChatSettings {
   pooledSpokenIds: string[];
   /** list（顺序轮流）模式下的游标索引 */
   listCursor: number;
+  /** ST 1.19 `generation_mode_join_prefix`：拼接同伴角色卡时的前置模板（支持 {{char}} 等宏） */
+  joinPrefix?: string;
+  /** ST 1.19 `generation_mode_join_suffix`：拼接同伴角色卡时的后置模板 */
+  joinSuffix?: string;
+  /** ST 1.19 群聊独立公共场景/背景设定 */
+  groupScenario?: string;
 }
 
 export const DEFAULT_TAVERN_GROUP_CHAT_SETTINGS: TavernGroupChatSettings = {
@@ -44,7 +50,13 @@ export const normalizeTavernGroupChatSettings = (value: unknown): TavernGroupCha
   const activationStrategy: TavernGroupActivationStrategy = (
     strat === 'list' || strat === 'manual' || strat === 'pooled' ? strat : 'natural'
   );
-  const generationMode: TavernGroupGenerationMode = raw.generationMode === 'swap' ? 'swap' : 'append';
+  const generationMode: TavernGroupGenerationMode = (
+    raw.generationMode === 'swap'
+      ? 'swap'
+      : raw.generationMode === 'append_disabled'
+        ? 'append_disabled'
+        : 'append'
+  );
   const talkativenessByCard: Record<string, number> = {};
   if (raw.talkativenessByCard && typeof raw.talkativenessByCard === 'object' && !Array.isArray(raw.talkativenessByCard)) {
     for (const [k, v] of Object.entries(raw.talkativenessByCard as Record<string, unknown>).slice(0, 32)) {
@@ -63,6 +75,15 @@ export const normalizeTavernGroupChatSettings = (value: unknown): TavernGroupCha
   const autoModeDelaySec = Number.isFinite(rawDelay) && rawDelay > 0
     ? Math.min(60, Math.max(3, Math.round(rawDelay)))
     : 6;
+  const joinPrefix = typeof raw.joinPrefix === 'string' && raw.joinPrefix.trim()
+    ? raw.joinPrefix.slice(0, 200)
+    : undefined;
+  const joinSuffix = typeof raw.joinSuffix === 'string' && raw.joinSuffix.trim()
+    ? raw.joinSuffix.slice(0, 200)
+    : undefined;
+  const groupScenario = typeof raw.groupScenario === 'string' && raw.groupScenario.trim()
+    ? raw.groupScenario.trim().slice(0, 2_000)
+    : undefined;
   return {
     activationStrategy,
     generationMode,
@@ -71,6 +92,9 @@ export const normalizeTavernGroupChatSettings = (value: unknown): TavernGroupCha
     talkativenessByCard,
     pooledSpokenIds,
     listCursor,
+    ...(joinPrefix ? { joinPrefix } : {}),
+    ...(joinSuffix ? { joinSuffix } : {}),
+    ...(groupScenario ? { groupScenario } : {}),
   };
 };
 
@@ -248,18 +272,47 @@ export const buildGroupAppendContext = (params: {
   generationMode: TavernGroupGenerationMode;
   macroContext?: TavernMacroContext;
   groupNudgePrompt?: string;
+  joinPrefix?: string;
+  joinSuffix?: string;
+  groupScenario?: string;
 }): string => {
-  const { speaker, participants, mutedIds = [], generationMode, macroContext, groupNudgePrompt } = params;
+  const {
+    speaker,
+    participants,
+    mutedIds = [],
+    generationMode,
+    macroContext,
+    groupNudgePrompt,
+    joinPrefix,
+    joinSuffix,
+    groupScenario,
+  } = params;
   const mutedSet = new Set(mutedIds);
-  const others = participants.filter((c) => c.id !== speaker.id && !mutedSet.has(c.id));
+  const includeMuted = generationMode === 'append_disabled';
+  const others = participants.filter((c) => c.id !== speaker.id && (includeMuted || !mutedSet.has(c.id)));
   const parts: string[] = [];
 
-  if (generationMode === 'append' && others.length > 0) {
+  if (groupScenario?.trim()) {
+    const expandedScenario = expandTavernMacros(groupScenario.trim(), {
+      ...macroContext,
+      char: speaker.nickname || speaker.name,
+    }).trim();
+    if (expandedScenario) {
+      parts.push(`【群聊公共场景与背景】\n${expandedScenario}`);
+    }
+  }
+
+  if ((generationMode === 'append' || generationMode === 'append_disabled') && others.length > 0) {
     const peerLines = others.map((peer) => {
       const label = peer.nickname || peer.name;
-      const desc = expandTavernMacros(peer.description || '', macroContext).trim().slice(0, 600);
-      const pers = expandTavernMacros(peer.personality || '', macroContext).trim().slice(0, 300);
-      return `【在场同伴：${label}】\n${[pers ? `性格：${pers}` : '', desc ? `设定：${desc}` : ''].filter(Boolean).join('\n')}`;
+      const peerCtx: TavernMacroContext = { ...macroContext, char: label };
+      const desc = expandTavernMacros(peer.description || '', peerCtx).trim().slice(0, 600);
+      const pers = expandTavernMacros(peer.personality || '', peerCtx).trim().slice(0, 300);
+      const mutedTag = mutedSet.has(peer.id) ? '（当前禁言/暂未发言但在场）' : '';
+      const prefix = joinPrefix ? expandTavernMacros(joinPrefix, peerCtx) : '';
+      const suffix = joinSuffix ? expandTavernMacros(joinSuffix, peerCtx) : '';
+      const body = `【在场同伴：${label}${mutedTag}】\n${[pers ? `性格：${pers}` : '', desc ? `设定：${desc}` : ''].filter(Boolean).join('\n')}`;
+      return `${prefix}${body}${suffix}`.trim();
     });
     parts.push(`【当前群聊在场角色设定（供你了解同伴，严禁替他们发言）】\n${peerLines.join('\n\n')}`);
   }
@@ -273,6 +326,23 @@ export const buildGroupAppendContext = (params: {
   if (expandedNudge) parts.push(expandedNudge);
 
   return parts.join('\n\n');
+};
+
+/**
+ * ST 1.19 `group-chats.js` 成员顺序上移/下移（在 LIST 顺序轮流模式下决定发言顺序）。
+ */
+export const reorderGroupParticipants = (
+  participantIds: readonly string[],
+  targetId: string,
+  direction: 'up' | 'down',
+): string[] => {
+  const list = [...participantIds];
+  const idx = list.indexOf(targetId);
+  if (idx < 0) return list;
+  const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+  if (swapIdx < 0 || swapIdx >= list.length) return list;
+  [list[idx], list[swapIdx]] = [list[swapIdx], list[idx]];
+  return list;
 };
 
 /**

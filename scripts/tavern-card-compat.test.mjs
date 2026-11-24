@@ -3553,3 +3553,161 @@ test('SillyTavern 1.19.1 十七期 2：Quick Reply 二级嵌套子菜单 (contex
   assert.equal(res.pipe, 'deleted:顾绮');
   assert.deepEqual(deletedTargets, ['顾绮']);
 });
+
+
+test('SillyTavern 1.19.1 十八期：记忆锁定/字数总结/摘要扫世界书、群聊 APPEND_DISABLED/排序、runOnEdit、verbosity/识图分辨率与 /delswipe|/checkpoint|/backtomain|/bg', async () => {
+  const mem = await load('../src/core/tavern/tavernMemory.ts');
+  const grp = await load('../src/core/tavern/tavernGroupChat.ts');
+  const rx = await load('../src/core/tavern/tavernRegexScripts.ts');
+  const prof = await load('../src/core/tavern/tavernConnectionProfiles.ts');
+  const slash = await load('../src/core/tavern/tavernSlashCommands.ts');
+
+  // 1. 记忆：memoryFrozen / promptForceWords / scanSummaryForWorldInfo / skipWorldInfoAndNoteInSummary
+  const memState = mem.normalizeTavernMemoryState({
+    enabled: true,
+    autoSummarize: true,
+    autoEveryMessages: 12,
+    memoryFrozen: true,
+    scanSummaryForWorldInfo: true,
+    skipWorldInfoAndNoteInSummary: true,
+    promptForceWords: 600,
+    summary: '旧摘要',
+  });
+  assert.equal(memState.memoryFrozen, true);
+  assert.equal(memState.scanSummaryForWorldInfo, true);
+  assert.equal(memState.promptForceWords, 600);
+  const longMsgs = [
+    { id: 'm1', role: 'user', content: '甲'.repeat(400) },
+    { id: 'm2', role: 'assistant', content: '乙'.repeat(400) },
+  ];
+  assert.equal(mem.shouldAutoSummarizeTavernMemory(longMsgs, memState), false, '锁定摘要后不应自动总结');
+  assert.equal(mem.applyTavernMemorySummary(memState, '覆盖内容', 'm2').summary, '旧摘要', '锁定摘要后普通更新不得覆写');
+  assert.equal(mem.applyTavernMemorySummary(memState, '强制覆盖', 'm2', undefined, Date.now(), { force: true }).summary, '强制覆盖');
+  const unfrozenState = { ...memState, memoryFrozen: false };
+  assert.equal(mem.shouldAutoSummarizeTavernMemory(longMsgs, unfrozenState), true, '超过 promptForceWords 阈值应自动触发总结');
+
+  // 2. 群聊：append_disabled + joinPrefix/joinSuffix + groupScenario + reorderGroupParticipants
+  const c1 = { id: 'a', name: '清寒', description: '冷冽剑修', personality: '沉静' };
+  const c2 = { id: 'b', name: '顾绮', description: '红衣魅影', personality: '慵懒' };
+  const c3 = { id: 'c', name: '林月', description: '药师少女', personality: '温柔' };
+  const appendCtx = grp.buildGroupAppendContext({
+    speaker: c1,
+    participants: [c1, c2, c3],
+    mutedIds: ['b'],
+    generationMode: 'append_disabled',
+    joinPrefix: '--- {{char}} ---\n',
+    joinSuffix: '\n=== END ===',
+    groupScenario: '深夜雨中的破庙，三人暂避风雪。',
+  });
+  assert.ok(appendCtx.includes('深夜雨中的破庙'), '群聊公共场景应注入');
+  assert.ok(appendCtx.includes('顾绮（当前禁言/暂未发言但在场）'), 'append_disabled 应保留禁言成员但在场提示');
+  assert.ok(appendCtx.includes('--- 顾绮 ---'), 'joinPrefix 应展开 {{char}}');
+  assert.ok(appendCtx.includes('=== END ==='), 'joinSuffix 应拼接');
+  assert.deepEqual(grp.reorderGroupParticipants(['a', 'b', 'c'], 'c', 'up'), ['a', 'c', 'b']);
+  assert.deepEqual(grp.reorderGroupParticipants(['a', 'b', 'c'], 'a', 'down'), ['b', 'a', 'c']);
+
+  // 3. ST 正则 runOnEdit（isEdit: true 仅执行勾选了 runOnEdit 的脚本）
+  const scripts = [
+    rx.normalizeStRegexScript({ id: 's1', scriptName: '常规', findRegex: '/foo/g', replaceString: 'BAR', placement: [2], runOnEdit: false }),
+    rx.normalizeStRegexScript({ id: 's2', scriptName: '编辑生效', findRegex: '/baz/g', replaceString: 'QUX', placement: [2], runOnEdit: true }),
+  ];
+  const editedOut = rx.applyStRegexScripts('foo baz', scripts, { placement: 'ai_output', mode: 'display', isEdit: true });
+  assert.equal(editedOut, 'foo QUX');
+
+  // 4. 连接方案往返保留 verbosity 与 requestImageResolution
+  const normalizedProfile = prof.normalizeConnectionProfile({
+    id: 'p18',
+    name: 'GPT5 Vision',
+    provider: 'custom',
+    protocol: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-5',
+    verbosity: 'low',
+    requestImageResolution: 'low',
+  });
+  assert.equal(normalizedProfile?.verbosity, 'low');
+  assert.equal(normalizedProfile?.requestImageResolution, 'low');
+  const appliedCfg = prof.applyConnectionProfileToConfig(normalizedProfile);
+  assert.equal(appliedCfg.verbosity, 'low');
+  assert.equal(appliedCfg.requestImageResolution, 'low');
+
+  // 5. 斜杠命令 /delswipe /checkpoint /backtomain /bg
+  const calls = [];
+  const host = {
+    getVariables: () => ({}),
+    setVariable: () => {},
+    getMacroContext: () => ({ char: '清寒', user: '旅人' }),
+    notice: () => {},
+    insertSystemNote: () => {},
+    sendMessage: () => {},
+    continueLast: () => {},
+    impersonate: () => {},
+    setHideRecent: () => {},
+    deleteCurrentSwipe: () => { calls.push('delswipe'); return 'ok:delswipe'; },
+    createCheckpoint: (title) => { calls.push(`cp:${title || ''}`); return `ok:cp:${title || ''}`; },
+    backToMainChat: () => { calls.push('back'); return 'ok:back'; },
+    setCardBackground: (u) => { calls.push(`bg:${u}`); return `ok:bg:${u}`; },
+  };
+  await slash.executeTavernSlashScript('/delswipe', host);
+  await slash.executeTavernSlashScript('/checkpoint 雨夜分歧点', host);
+  await slash.executeTavernSlashScript('/backtomain', host);
+  await slash.executeTavernSlashScript('/bg https://example.com/scene.jpg', host);
+  assert.deepEqual(calls, ['delswipe', 'cp:雨夜分歧点', 'back', 'bg:https://example.com/scene.jpg']);
+});
+
+test('SillyTavern 1.19.1 十九期：Data Bank 混合语义向量 RAG、世界书实时触发模拟器、思考过程译文持久化与 Hotswap 配置', async () => {
+  const db = await load('../src/core/tavern/tavernDataBank.ts');
+  const wb = await load('../src/core/tavern/tavernWorldbooks.ts');
+  const tr = await load('../src/core/tavern/tavernTranslator.ts');
+  const gen = await load('../src/core/tavern/tavernGeneration.ts');
+  const data = await load('../src/core/tavern/tavernData.ts');
+
+  // 1. Data Bank 混合语义向量 RAG（无字面重合时靠语义向量召回）
+  const doc = db.createTavernDataBankDoc('星海编年史', '苍穹议会位于悬浮岛核心，执政官掌管跃迁信标钥匙。\n\n黑市酒馆藏在地下三层，专门交易古代遗物。');
+  assert.ok(doc);
+  const hybridHits = await db.queryTavernDataBankHybridAsync('去哪里找跃迁传送装置？', undefined, {
+    docsOverride: [doc],
+    topK: 2,
+    minScore: 0.3,
+    embedder: async (texts) => texts.map((t, idx) => (idx === 0 || t.includes('跃迁信标') ? [1, 0, 0] : [0, 1, 0])),
+  });
+  assert.ok(hybridHits.length >= 1);
+  assert.ok(hybridHits[0].text.includes('跃迁信标'));
+  assert.ok(hybridHits[0].matchType === 'vector' || hybridHits[0].matchType === 'hybrid');
+
+  // 2. 世界书只读触发模拟器（不污染全局定时状态）
+  const testBook = wb.normalizeTavernWorldbook({
+    id: 'wb_sim',
+    name: '模拟书',
+    enabled: true,
+    tokenBudget: 80,
+    entries: [
+      { id: 'e1', name: '常驻背景', keywords: [], constant: true, content: '这是一条常驻世界背景。', enabled: true, order: 100 },
+      { id: 'e2', name: '霜雪剑', keywords: ['霜雪剑'], content: '霜雪剑乃昆仑神兵，出鞘寒气逼人。', enabled: true, order: 90, sticky: 3 },
+      { id: 'e3', name: '未命中条目', keywords: ['火山'], content: '火山喷发', enabled: true, order: 80 },
+    ],
+  });
+  const simReport = wb.simulateTavernWorldbooks([testBook], '她拔出了腰间的霜雪剑。');
+  assert.equal(simReport.totalBooksScanned, 1);
+  assert.equal(simReport.totalEnabledEntries, 3);
+  assert.equal(simReport.injected.length, 2);
+  assert.ok(simReport.injected.some((h) => h.entryId === 'e1' && h.constant === true));
+  assert.ok(simReport.injected.some((h) => h.entryId === 'e2' && h.matchedKeyword === '霜雪剑'));
+  assert.ok(simReport.totalEstimatedTokens > 0);
+
+  // 3. 翻译配置 translateReasoning + 思考译文构建与消息持久化
+  const trCfg = tr.normalizeTavernTranslationConfig({ enabled: true, translateReasoning: true });
+  assert.equal(trCfg.translateReasoning, true);
+  const thPrompt = tr.buildTavernThinkingTranslationPrompt('Step 1: analyze emotion', 'zh-CN');
+  assert.ok(thPrompt.userPrompt.includes('Step 1'));
+
+  const normMsgs = data.normalizeTavernMessages([
+    { id: 'a1', role: 'assistant', content: 'Hello', thinking: 'Reasoning...', translatedContent: '你好', translatedThinking: '推理中……' },
+  ]);
+  assert.equal(normMsgs[0].translatedThinking, '推理中……');
+
+  // 4. Generation 十九期配置项
+  const genCfg = gen.normalizeTavernGenerationConfig({ showHotswapBar: true, dataBankVectorRag: true });
+  assert.equal(genCfg.showHotswapBar, true);
+  assert.equal(genCfg.dataBankVectorRag, true);
+});

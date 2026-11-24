@@ -46,6 +46,8 @@ export interface LlmGenerationOptions {
   stop?: string[];
   protocol?: LlmApiProtocol;
   reasoningEffort?: LlmReasoningEffort;
+  verbosity?: 'auto' | 'low' | 'medium' | 'high';
+  requestImageResolution?: 'auto' | 'low' | 'high';
   thinkingBudget?: number;
   enablePromptCache?: boolean;
   promptCacheTtl?: '5m' | '1h';
@@ -125,7 +127,7 @@ export const extractOpenAIUsageStats = (rawUsage: unknown, model?: string): LlmU
 
 const shouldDropExtraParams = (status: number, responseText: string): boolean => {
   if (status !== 400 && status !== 422) return false;
-  return /stream_options|include_usage|reasoning_effort|top_k|min_p|repetition_penalty|seed|logit_bias|dry_multiplier|dry_base|dry_allowed_length|xtc_probability|xtc_threshold|dynamic_temperature|min_temp|max_temp|guidance_scale|negative_prompt|unknown field|unrecognized|extra_forbidden|not permitted|unsupported/i.test(String(responseText || ''));
+  return /stream_options|include_usage|reasoning_effort|verbosity|top_k|min_p|repetition_penalty|seed|logit_bias|dry_multiplier|dry_base|dry_allowed_length|xtc_probability|xtc_threshold|dynamic_temperature|min_temp|max_temp|guidance_scale|negative_prompt|unknown field|unrecognized|extra_forbidden|not permitted|unsupported/i.test(String(responseText || ''));
 };
 
 export const normalizeStopStrings = (value: unknown): string[] => {
@@ -219,6 +221,12 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
     ...(stop.length > 0 ? { stop } : {}),
     ...(protocol ? { protocol } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),
+    ...(raw.verbosity === 'low' || raw.verbosity === 'medium' || raw.verbosity === 'high' || raw.verbosity === 'auto'
+      ? { verbosity: raw.verbosity }
+      : {}),
+    ...(raw.requestImageResolution === 'low' || raw.requestImageResolution === 'high' || raw.requestImageResolution === 'auto'
+      ? { requestImageResolution: raw.requestImageResolution }
+      : {}),
     ...(Number.isFinite(thinkingBudget) && thinkingBudget > 0 ? { thinkingBudget: Math.min(32_768, Math.max(128, Math.round(thinkingBudget))) } : {}),
     ...(raw.enablePromptCache === true ? { enablePromptCache: true } : {}),
     ...(raw.promptCacheTtl === '1h' || raw.promptCacheTtl === '5m' ? { promptCacheTtl: raw.promptCacheTtl } : {}),
@@ -301,6 +309,7 @@ const buildAdvancedOpenAiSamplerBody = (gen: LlmGenerationOptions, baseUrl = '')
     ...(gen.customBody || {}),
     ...openRouterExtras,
     ...(gen.reasoningEffort && gen.reasoningEffort !== 'none' ? { reasoning_effort: gen.reasoningEffort } : {}),
+    ...(gen.verbosity && gen.verbosity !== 'auto' ? { verbosity: gen.verbosity } : {}),
   ...(typeof gen.topK === 'number' ? { top_k: gen.topK } : {}),
   ...(typeof gen.minP === 'number' ? { min_p: gen.minP } : {}),
   ...(typeof gen.repetitionPenalty === 'number' ? { repetition_penalty: gen.repetitionPenalty } : {}),
@@ -817,9 +826,12 @@ export class LLMClient {
             { type: 'text', text: `${prefixHardwareNote}${rawText || '（请查看附带的图片并结合剧情作出回应）'}`.slice(0, 200_000) },
           ];
           for (const imgUrl of msgImages) {
+            const imgDetail = this.generation.requestImageResolution && this.generation.requestImageResolution !== 'auto'
+              ? this.generation.requestImageResolution
+              : undefined;
             contentParts.push({
               type: 'image_url',
-              image_url: { url: imgUrl },
+              image_url: { url: imgUrl, ...(imgDetail ? { detail: imgDetail } : {}) },
             });
           }
           apiMessages.push({ role: 'user', ...(rawMsgName ? { name: rawMsgName } : {}), content: contentParts });
