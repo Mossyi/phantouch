@@ -1438,6 +1438,7 @@ export class TavernStore {
     if (!this.cards.some((card) => card.id === id)) return;
     this.activeCardId = id;
     this.saveMeta();
+    this.emitCardsChanged();
   }
 
   addCard(card: TavernCharacterCard) {

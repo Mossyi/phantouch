@@ -818,19 +818,23 @@ export function extractReasoningFromHistoryMessages<
 const sanitizeCssDeclarations = (decls: string): string => (
   decls
     .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/[<>]/g, '')
     .split(';')
     .map((line) => line.trim())
     .filter((line) => {
       if (!line || !line.includes(':')) return false;
       const lower = line.toLowerCase();
       if (
-        lower.includes('url(')
+        lower.includes('\\')
+        || /\burl\s*\(/i.test(lower)
+        || /\bimage-set\s*\(/i.test(lower)
         || lower.includes('://')
-        || lower.includes('expression(')
+        || /\bexpression\s*\(/i.test(lower)
         || lower.includes('javascript:')
-        || lower.includes('behavior:')
+        || /\bbehavior\s*:/i.test(lower)
         || lower.includes('-moz-binding')
         || lower.includes('@import')
+        || /\bposition\s*:\s*fixed\b/i.test(lower)
       ) {
         return false;
       }
@@ -841,6 +845,7 @@ const sanitizeCssDeclarations = (decls: string): string => (
 
 const prefixScopedSelectors = (rawSelectors: string, scopePrefix: string): string => (
   rawSelectors
+    .replace(/[<>\\]/g, '')
     .split(',')
     .map((sel) => sel.trim())
     .filter(Boolean)

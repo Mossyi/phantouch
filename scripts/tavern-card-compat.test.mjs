@@ -4041,3 +4041,43 @@ test('SillyTavern 1.19.1 收官细节打磨：角色卡 extensions.fav↔pinned�
     'FOO',
   );
 });
+
+
+test('五轮深度排障 第 1 轮回归：/buttons|/fuzzy 含空格 JSON 数组解析与内联 <style> 逃逸/fixed/url绕过拦截', async () => {
+  const slash = await load('../src/core/tavern/tavernSlashCommands.ts');
+  const san = await load('../src/core/tavern/tavernTextSanitizer.ts');
+
+  // 1. /buttons & /fuzzy labels=[...] / list=[...] 含空格时不再截断
+  let capturedButtons = null;
+  const btnRes = await slash.executeTavernSlashScript('/buttons labels=["Go left", "Stay here"] 请选择方向', {
+    charName: '清寒',
+    userName: '旅人',
+    getVariables: () => ({}),
+    updateVariables: () => {},
+    notice: () => {},
+    promptButtons: async (prompt, labels) => {
+      capturedButtons = { prompt, labels };
+      return labels[1];
+    },
+  });
+  assert.deepEqual(capturedButtons, { prompt: '请选择方向', labels: ['Go left', 'Stay here'] });
+  assert.equal(btnRes.pipe, 'Stay here');
+
+  const fuzzyRes = await slash.executeTavernSlashScript('/fuzzy list=["Red Apple", "Green Pear"] pear', {
+    charName: '清寒',
+    userName: '旅人',
+    getVariables: () => ({}),
+    updateVariables: () => {},
+    notice: () => {},
+  });
+  assert.equal(fuzzyRes.pipe, 'Green Pear');
+
+  // 2. extractScopedInlineStyles 拦截 CSS 反斜杠转义、空格 url (、image-set、position:fixed 与 </style> 逃逸
+  const evil = `<custom-style>.a { background: u\\72 l(https://evil.test/x); content: "ok"; position: fixed; color: #f43f5e; background-image: url (https://evil.test/y); list-style-image: image-set(url(a)); }</custom-style>安全正文`;
+  const scoped = san.extractScopedInlineStyles(evil, 'msg_sec');
+  assert.equal(scoped.cleanedText, '安全正文');
+  assert.equal(scoped.scopedCss.includes('evil.test'), false);
+  assert.equal(scoped.scopedCss.includes('position: fixed'), false);
+  assert.equal(scoped.scopedCss.includes('image-set'), false);
+  assert.ok(scoped.scopedCss.includes('color: #f43f5e'));
+});

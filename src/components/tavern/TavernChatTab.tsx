@@ -302,7 +302,15 @@ import {
   type TavernNotepadState,
 } from '../../core/tavern/tavernNotepad';
 import { buildTavernContextWindow } from '../../core/tavern/tavernContext';
-import { loadTavernWorldbooks, saveTavernWorldbooks } from '../../core/tavern/tavernWorldbooks';
+import {
+  TAVERN_WORLDBOOK_STORAGE_KEY,
+  TAVERN_WORLDBOOKS_CHANGED_EVENT,
+  loadTavernWorldbooks,
+  saveTavernWorldbooks,
+} from '../../core/tavern/tavernWorldbooks';
+import { TAVERN_SYNC_MUTATION_EVENT } from '../../core/tavern/tavernSyncEvents';
+import { TAVERN_QUICK_REPLIES_STORAGE_KEY } from '../../core/tavern/tavernQuickReplies';
+import { TAVERN_ST_REGEX_STORAGE_KEY } from '../../core/tavern/tavernRegexScripts';
 import { applyTavernTextRules, loadTavernTextRules } from '../../core/tavern/tavernTextRules';
 import {
   buildTavernDiagnosticReport,
@@ -588,6 +596,23 @@ const PHONE_CALL_PROMPT = `【语音通话模式】你正在和对方用手机�
 
 const formatCallDuration = (seconds: number) => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 
+class LazyOverlayBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  componentDidCatch(error: unknown) {
+    console.error('[TavernChatTab] 懒加载弹窗异常:', error);
+  }
+  render() {
+    if (this.state.hasError) return null;
+    return <Suspense fallback={null}>{this.props.children}</Suspense>;
+  }
+}
+
 export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, onSelectCard }) => {
   const store = TavernStore.getInstance();
   const lorebookEngine = HardwareLorebookEngine.getInstance();
@@ -682,9 +707,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   }, []);
   const [vnStreamingReply, setVnStreamingReply] = useState('');
   const showVnStageRef = useRef(false);
+  const streamingReplyRef = useRef('');
+  const streamingShownRef = useRef('');
+  const streamRafRef = useRef<number | null>(null);
+  const smoothShownLenRef = useRef(0);
   const streamingListenersRef = useRef<Set<(text: string) => void>>(new Set());
   const emitStreamingReply = useCallback((text: string) => {
-    streamingReplyRef.current = text;
+    streamingShownRef.current = text;
     streamingListenersRef.current.forEach((listener) => listener(text));
     if (showVnStageRef.current) setVnStreamingReply(text);
     if (text && !userScrolledUpRef.current && store.getGenerationConfig().autoScrollToBottom !== false && chatContainerRef.current) {
@@ -697,7 +726,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       streamingListenersRef.current.delete(listener);
     };
   }, []);
-  const getStreamingReplyText = useCallback(() => streamingReplyRef.current, []);
+  const getStreamingReplyText = useCallback(() => streamingShownRef.current, []);
+  const resetStreamingReply = useCallback(() => {
+    if (streamRafRef.current !== null) {
+      cancelAnimationFrame(streamRafRef.current);
+      streamRafRef.current = null;
+    }
+    smoothShownLenRef.current = 0;
+    streamingReplyRef.current = '';
+    emitStreamingReply('');
+  }, [emitStreamingReply]);
   const setStreamingReply = emitStreamingReply;
   const [showSpriteWidget, setShowSpriteWidget] = useState<boolean>(() => {
     try {
@@ -853,8 +891,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     setRegeneratingMessageId(null);
     setContinuingMessageId(null);
     setPendingAutoSwipe(null);
-    streamingReplyRef.current = '';
-    setStreamingReply('');
+    resetStreamingReply();
     messagesRef.current = backup.messages;
     setMessages(backup.messages);
     void store.saveSessionAsync(activeCard.id, backup.messages);
@@ -1031,13 +1068,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   };
 
   const toggleHideMessageFromAi = (messageId: string) => {
-    let nextHidden = false;
+    const existing = messagesRef.current.find((m) => m.id === messageId);
+    if (!existing) return;
+    const nextHidden = !existing.hiddenFromAi;
     setMessages((current) => {
-      const next = current.map((m) => {
-        if (m.id !== messageId) return m;
-        nextHidden = !m.hiddenFromAi;
-        return { ...m, hiddenFromAi: nextHidden || undefined };
-      });
+      const next = current.map((m) => (m.id === messageId ? { ...m, hiddenFromAi: nextHidden || undefined } : m));
+      messagesRef.current = next;
       void store.saveSessionAsync(activeCard.id, next);
       noteMemorySourcesChanged(next);
       return next;
@@ -1226,7 +1262,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   useEffect(() => {
     setVisibleHistoryCount(store.getGenerationConfig().chatDisplayTruncation ?? 50);
   }, [activeCard.id, generationConfigVersion]);
-  const streamRafRef = useRef<number | null>(null);
   const messageNodes = useRef<Map<string, HTMLElement>>(new Map());
   const bookmarkedIdSet = useMemo(() => new Set(bookmarks.map((b) => b.id)), [bookmarks]);
 
@@ -1284,19 +1319,42 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     return messages.slice(-visibleHistoryCount);
   }, [messages, visibleHistoryCount]);
 
+  const pendingLocateIdRef = useRef<string | null>(null);
   const locateMessage = (id: string) => {
     setLocatedMessage(id);
-    const targetIndex = messages.findIndex((m) => m.id === id);
+    pendingLocateIdRef.current = id;
+    const list = messagesRef.current;
+    const targetIndex = list.findIndex((m) => m.id === id);
     if (targetIndex >= 0) {
-      const requiredCount = messages.length - targetIndex + 10;
+      if (targetIndex < list.length - 1) {
+        userScrolledUpRef.current = true;
+      }
+      const requiredCount = list.length - targetIndex + 10;
       if (requiredCount > visibleHistoryCount) {
-        setVisibleHistoryCount(Math.min(messages.length, requiredCount));
+        setVisibleHistoryCount(Math.min(list.length, requiredCount));
+        return;
       }
     }
     requestAnimationFrame(() => {
-      messageNodes.current.get(id)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const node = messageNodes.current.get(id);
+      if (node) {
+        pendingLocateIdRef.current = null;
+        node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
     });
   };
+  useEffect(() => {
+    const targetId = pendingLocateIdRef.current;
+    if (!targetId) return;
+    const raf = requestAnimationFrame(() => {
+      const node = messageNodes.current.get(targetId);
+      if (node) {
+        pendingLocateIdRef.current = null;
+        node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [locatedMessage, visibleHistoryCount, renderedMessages.length]);
   const toggleBookmark = (message: { id: string; content: string; role: string }) => {
     try {
       const isBookmarked = bookmarkedIdSet.has(message.id);
@@ -1314,18 +1372,37 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [regeneratingMessageId, setRegeneratingMessageId] = useState<string | null>(null);
   const [continuingMessageId, setContinuingMessageId] = useState<string | null>(null);
   const [slashDialog, setSlashDialog] = useState<
-    | { kind: 'buttons'; prompt: string; labels: string[]; resolve: (v: string | null) => void }
-    | { kind: 'input'; prompt: string; value: string; resolve: (v: string | null) => void }
+    | { kind: 'buttons'; prompt: string; labels: string[] }
+    | { kind: 'input'; prompt: string; value: string }
     | null
   >(null);
+  const slashDialogResolveRef = useRef<((v: string | null) => void) | null>(null);
+  const closeSlashDialog = useCallback((value: string | null) => {
+    const resolver = slashDialogResolveRef.current;
+    slashDialogResolveRef.current = null;
+    setSlashDialog(null);
+    resolver?.(value);
+  }, []);
   const openSlashButtonsDialog = useCallback((prompt: string, labels: string[]) => (
     new Promise<string | null>((resolve) => {
-      setSlashDialog({ kind: 'buttons', prompt, labels, resolve });
+      if (slashDialogResolveRef.current) {
+        const prev = slashDialogResolveRef.current;
+        slashDialogResolveRef.current = null;
+        prev(null);
+      }
+      slashDialogResolveRef.current = resolve;
+      setSlashDialog({ kind: 'buttons', prompt, labels });
     })
   ), []);
   const openSlashInputDialog = useCallback((prompt: string, defaultValue?: string) => (
     new Promise<string | null>((resolve) => {
-      setSlashDialog({ kind: 'input', prompt, value: defaultValue || '', resolve });
+      if (slashDialogResolveRef.current) {
+        const prev = slashDialogResolveRef.current;
+        slashDialogResolveRef.current = null;
+        prev(null);
+      }
+      slashDialogResolveRef.current = resolve;
+      setSlashDialog({ kind: 'input', prompt, value: defaultValue || '' });
     })
   ), []);
 
@@ -1357,6 +1434,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   useOverlayBack(() => setEditingMessage(null), Boolean(editingMessage));
   useOverlayBack(() => setAssistantMessageMenu(null), Boolean(assistantMessageMenu));
   useOverlayBack(() => setPreviewModalImage(null), Boolean(previewModalImage));
+  useOverlayBack(() => closeSlashDialog(null), Boolean(slashDialog));
   const [groupParticipantIds, setGroupParticipantIds] = useState<string[]>(() => store.getGroupScene(activeCard.id).participantIds);
   const [suggestionPanel, setSuggestionPanel] = useState<{
     messageId: string;
@@ -1381,7 +1459,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const memoryEpochRef = useRef(0);
   const messagesRef = useRef<ChatMsg[]>([]);
   messagesRef.current = messages;
-  const streamingReplyRef = useRef('');
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const archiveImportInputRef = useRef<HTMLInputElement | null>(null);
@@ -1389,8 +1466,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const ttsSequenceRef = useRef(0);
   const sessionSaveFailedRef = useRef(false);
   const sessionSaveSequenceRef = useRef(0);
-
-  const smoothShownLenRef = useRef(0);
 
   const smoothStreamCfgRef = useRef<{ enabled: boolean; speed: number }>({
     enabled: false,
@@ -1437,16 +1512,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     streamRafRef.current = requestAnimationFrame(tick);
   }, [emitStreamingReply, store]);
 
-  const resetStreamingReply = useCallback(() => {
-    if (streamRafRef.current !== null) {
-      cancelAnimationFrame(streamRafRef.current);
-      streamRafRef.current = null;
-    }
-    smoothShownLenRef.current = 0;
-    streamingReplyRef.current = '';
-    setStreamingReply('');
-  }, []);
-
   const modelProvider = store.getTavernModelConfig().provider;
   const globalGenerationConfig = store.getGenerationConfig();
   const generationConfig = resolveCardGenerationConfig(
@@ -1460,7 +1525,35 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     return () => window.removeEventListener(TAVERN_CARDS_CHANGED_EVENT, onCardsChanged);
   }, []);
   const availableCards = useMemo(() => store.getCards(), [store, cardsVersion]);
-  const slashScriptRunningRef = useRef(false);
+  const slashScriptDepthRef = useRef(0);
+  const [externalConfigVersion, setExternalConfigVersion] = useState(0);
+  useEffect(() => {
+    const bump = () => setExternalConfigVersion((v) => v + 1);
+    const onStorage = (e: StorageEvent) => {
+      if (
+        !e.key
+        || e.key === TAVERN_QUICK_REPLIES_STORAGE_KEY
+        || e.key === TAVERN_ST_REGEX_STORAGE_KEY
+        || e.key === TAVERN_WORLDBOOK_STORAGE_KEY
+      ) {
+        bump();
+      }
+    };
+    const onSyncMutation = (e: Event) => {
+      const kind = (e as CustomEvent<{ kind?: string }>).detail?.kind;
+      if (!kind || kind === 'presets' || kind === 'worldbooks') bump();
+    };
+    window.addEventListener('storage', onStorage);
+    window.addEventListener(TAVERN_WORLDBOOKS_CHANGED_EVENT, bump);
+    window.addEventListener(TAVERN_SYNC_MUTATION_EVENT, onSyncMutation);
+    window.addEventListener(TAVERN_CARDS_CHANGED_EVENT, bump);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener(TAVERN_WORLDBOOKS_CHANGED_EVENT, bump);
+      window.removeEventListener(TAVERN_SYNC_MUTATION_EVENT, onSyncMutation);
+      window.removeEventListener(TAVERN_CARDS_CHANGED_EVENT, bump);
+    };
+  }, []);
   const groupParticipants = useMemo(
     () => groupParticipantIds
       .map((id) => availableCards.find((card) => card.id === id))
@@ -1625,8 +1718,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     memorySummaryControllerRef.current?.abort();
     memoryEpochRef.current += 1;
     requestControllerRef.current = null;
-    streamingReplyRef.current = '';
-    setStreamingReply('');
+    resetStreamingReply();
+    closeSlashDialog(null);
+    slashScriptDepthRef.current = 0;
     setIsLoading(false);
     isLoadingRef.current = false;
     setIsVoiceListening(false);
@@ -1651,6 +1745,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     setVisibleHistoryCount(50);
     setShowGroupModal(false);
     setShowVnStage(false);
+    showVnStageRef.current = false;
+    setVnStreamingReply('');
     setGroupParticipantIds(store.getGroupScene(activeCard.id).participantIds);
     try {
       const savedGroupOpts = JSON.parse(localStorage.getItem(`ycy_tavern_group_opts_${activeCard.id}`) || '{}');
@@ -1831,6 +1927,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     if (streamRafRef.current !== null) {
       cancelAnimationFrame(streamRafRef.current);
       streamRafRef.current = null;
+    }
+    if (slashDialogResolveRef.current) {
+      const r = slashDialogResolveRef.current;
+      slashDialogResolveRef.current = null;
+      r(null);
     }
     requestControllerRef.current?.abort();
     suggestionControllerRef.current?.abort();
@@ -2192,12 +2293,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       ...getActivePresetRegexScripts(jailbreakConfig, jailbreakModelId),
       ...(scopedRegexMuted ? [] : (activeCard.regexScripts || [])),
     ],
-    [activeCard.id, activeCard.regexScripts, scopedRegexMuted, jailbreakConfig, jailbreakModelId],
+    [activeCard.id, activeCard.regexScripts, scopedRegexMuted, jailbreakConfig, jailbreakModelId, externalConfigVersion],
   );
 
   const activeQuickReplies = useMemo(
     () => getActiveQuickRepliesForCard(loadTavernQuickReplySets(), activeCard.id),
-    [activeCard.id],
+    [activeCard.id, externalConfigVersion],
   );
 
   const sandboxLorebookEntries = useMemo(() => {
@@ -2228,7 +2329,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       }
     }
     return out;
-  }, [activeCard.id]);
+  }, [activeCard.id, externalConfigVersion]);
 
   const sandboxContext = useMemo(() => ({
     charName: activeCard.nickname || activeCard.name,
@@ -3138,8 +3239,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     const spokenReplies: Array<{ text: string; speaker: TavernCharacterCard }> = [];
     setIsLoading(true);
     isLoadingRef.current = true;
-    streamingReplyRef.current = '';
-    setStreamingReply('');
+    resetStreamingReply();
     try {
       const activeSession = branchLibraryRef.current ? activeBranchSession(branchLibraryRef.current) : null;
       const activeImmersiveEnabled = activeSession ? activeSession.immersiveStory === true : immersiveStory;
@@ -3616,9 +3716,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
       if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !isEditable && !isLoadingRef.current && !editingMessage && !showMemoryModal && !showNotepadModal && !insertMsgTarget) {
         const lastAi = [...messagesRef.current].reverse().find((m) => m.role === 'assistant');
-        if (lastAi && lastAi.candidateReplies && lastAi.candidateReplies.length > 1) {
+        if (lastAi && ((lastAi.candidateReplies && lastAi.candidateReplies.length > 1) || event.key === 'ArrowRight')) {
           event.preventDefault();
-          switchAssistantCandidate(lastAi.id, event.key === 'ArrowLeft' ? -1 : 1);
+          stableMsgHandlers.onSwitchCandidate(lastAi.id, event.key === 'ArrowLeft' ? -1 : 1);
         }
       }
     };
@@ -3777,6 +3877,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   };
 
   const switchAssistantCandidate = (messageId: string, direction: -1 | 1) => {
+    if (regeneratingMessageId === messageId || continuingMessageId === messageId) return;
     const curList = messagesRef.current;
     const targetMsg = curList.find((m) => m.id === messageId);
     const lastAssistant = [...curList].reverse().find((m) => m.role === 'assistant');
@@ -3788,7 +3889,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       && curList.length > 1
       && store.getGenerationConfig().swipeRightToGenerate !== false
       && !isLoadingRef.current
+      && !requestControllerRef.current
       && !regeneratingMessageId
+      && !continuingMessageId
     ) {
       const replies = targetMsg.candidateReplies && targetMsg.candidateReplies.length > 0
         ? targetMsg.candidateReplies
@@ -3802,8 +3905,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       }
     }
     let switchedOpeningContent: string | null = null;
+    if (curList.length === 1 && curList[0]?.id === messageId && targetMsg?.candidateReplies && targetMsg.candidateReplies.length >= 2) {
+      const curIdx = Number.isInteger(targetMsg.activeCandidateIndex)
+        ? Math.max(0, Math.min(targetMsg.candidateReplies.length - 1, targetMsg.activeCandidateIndex!))
+        : Math.max(0, targetMsg.candidateReplies.indexOf(targetMsg.content));
+      const nextIdx = (curIdx + direction + targetMsg.candidateReplies.length) % targetMsg.candidateReplies.length;
+      switchedOpeningContent = targetMsg.candidateReplies[nextIdx] ?? null;
+    }
     setMessages((current) => {
-      const isOpeningSwitch = current.length === 1 && current[0]?.id === messageId;
       const updated = current.map((message) => {
         if (message.id !== messageId || !message.candidateReplies || message.candidateReplies.length < 2) return message;
         const currentIndex = Number.isInteger(message.activeCandidateIndex)
@@ -3811,7 +3920,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           : Math.max(0, message.candidateReplies.indexOf(message.content));
         const nextIndex = (currentIndex + direction + message.candidateReplies.length) % message.candidateReplies.length;
         const nextContent = message.candidateReplies[nextIndex];
-        if (isOpeningSwitch) switchedOpeningContent = nextContent;
         const speaker = getMessageSpeaker(message);
         const swipeInfo = Array.from({ length: message.candidateReplies.length }, (_, idx) => (
           idx === currentIndex
@@ -3839,6 +3947,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           emotion: nextEmotion,
         };
       });
+      messagesRef.current = updated;
       void store.saveSessionAsync(activeCard.id, updated);
       noteMemorySourcesChanged(updated);
       return updated;
@@ -3850,9 +3959,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   };
 
   const selectAssistantCandidate = (messageId: string, targetIndex: number) => {
+    if (regeneratingMessageId === messageId || continuingMessageId === messageId) return;
+    const curList = messagesRef.current;
+    const targetMsg = curList.find((m) => m.id === messageId);
     let switchedOpeningContent: string | null = null;
+    if (curList.length === 1 && curList[0]?.id === messageId && targetMsg?.candidateReplies && targetMsg.candidateReplies.length >= 2) {
+      const nextIdx = Math.min(targetMsg.candidateReplies.length - 1, Math.max(0, targetIndex));
+      switchedOpeningContent = targetMsg.candidateReplies[nextIdx] ?? null;
+    }
     setMessages((current) => {
-      const isOpeningSwitch = current.length === 1 && current[0]?.id === messageId;
       const updated = current.map((message) => {
         if (message.id !== messageId || !message.candidateReplies || message.candidateReplies.length < 2) return message;
         const currentIndex = Number.isInteger(message.activeCandidateIndex)
@@ -3860,7 +3975,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           : Math.max(0, message.candidateReplies.indexOf(message.content));
         const nextIndex = Math.min(message.candidateReplies.length - 1, Math.max(0, targetIndex));
         const nextContent = message.candidateReplies[nextIndex];
-        if (isOpeningSwitch) switchedOpeningContent = nextContent;
         const speaker = getMessageSpeaker(message);
         const swipeInfo = Array.from({ length: message.candidateReplies.length }, (_, idx) => (
           idx === currentIndex
@@ -3888,6 +4002,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           emotion: nextEmotion,
         };
       });
+      messagesRef.current = updated;
       void store.saveSessionAsync(activeCard.id, updated);
       noteMemorySourcesChanged(updated);
       return updated;
@@ -4541,8 +4656,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     const candidateSlashText = (forcedPrompt ?? input).trim();
     const isOocTurn = forcedOoc ?? isOOCMode;
     if (!isOocTurn && isTavernSlashScript(candidateSlashText)) {
-      if (slashScriptRunningRef.current) return;
-      slashScriptRunningRef.current = true;
+      if (slashScriptDepthRef.current >= 2) return;
+      slashScriptDepthRef.current += 1;
       if (!forcedPrompt) setInput('');
       let liveVars: TavernVariableMap = { ...chatVariables };
       try {
@@ -4796,21 +4911,24 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         },
         switchPersona: (query) => {
           const profile = store.getPlayerProfile();
+          const personaSessKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
           const q = query.trim().toLowerCase();
           if (!q) {
-            const lockedId = getChatLockedPersonaId(activeCard.id);
+            const lockedId = getChatLockedPersonaId(personaSessKey);
             const lockedName = lockedId ? profile.presets.find((p) => p.id === lockedId)?.name : '';
             if (profile.presets.length === 0) return '尚未创建玩家人设预设（可在人设页新建或由角色卡转换）';
             return `${lockedName ? `当前锁定：${lockedName} · ` : ''}可用人设：${profile.presets.map((p) => p.name).join('、')}`;
           }
           if (q === 'unlock' || q === 'none' || q === '解锁' || q === '取消') {
-            setChatLockedPersonaId(activeCard.id, null);
+            setChatLockedPersonaId(personaSessKey, null);
+            setLockedPersonaId(null);
             return '已取消当前对话的人设锁定（恢复跟随全局/角色绑定人设）';
           }
           const matched = profile.presets.find((p) => p.name.toLowerCase() === q)
             || profile.presets.find((p) => p.name.toLowerCase().includes(q));
           if (!matched) return `未找到匹配「${query}」的玩家人设`;
-          setChatLockedPersonaId(activeCard.id, matched.id);
+          setChatLockedPersonaId(personaSessKey, matched.id);
+          setLockedPersonaId(matched.id);
           return `已将当前对话玩家人设锁定为「${matched.name}」`;
         },
         toggleWorldbook: (query) => {
@@ -4993,15 +5111,21 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           void store.saveChatArchiveAsync(activeCard.id, history, 'checkpoint', label, {
             parentArchiveId: activeArchiveId || undefined,
             branchMemory: branchLibraryRef.current ? archiveBranchSnapshot(branchLibraryRef.current, history) : undefined,
-          }).then(() => refreshArchives());
+          }).then((saved) => {
+            if (!saved) {
+              showFeatureNotice('检查点保存失败，请检查本地存储空间');
+              return;
+            }
+            void refreshArchives();
+          });
           return `已在当前进度打下检查点「${label}」（未跳出当前对话）`;
         },
         backToMainChat: () => {
           const curArch = activeArchiveId ? archives.find((a) => a.id === activeArchiveId) : undefined;
           const parent = curArch?.parentArchiveId ? archives.find((a) => a.id === curArch.parentArchiveId) : undefined;
           if (!parent) return '当前已在主线或未找到父级主线存档';
-          restoreArchive(parent);
-          return `已返回主线存档「${parent.title}」`;
+          const ok = restoreArchive(parent);
+          return ok ? `已返回主线存档「${parent.title}」` : '已取消返回主线存档';
         },
         setCardBackground: (urlOrClear) => {
           const v = urlOrClear.trim();
@@ -5042,7 +5166,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         promptInput: openSlashInputDialog,
       });
       } finally {
-        slashScriptRunningRef.current = false;
+        slashScriptDepthRef.current = Math.max(0, slashScriptDepthRef.current - 1);
       }
       return;
     }
@@ -5101,8 +5225,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     isLoadingRef.current = true;
     setIsLoading(true);
     setPendingAutoSwipe(null);
-    streamingReplyRef.current = '';
-    setStreamingReply('');
+    resetStreamingReply();
     let userMsg: ChatMsg | null = null;
     try {
       // ST 1.19 `extensions/caption`：若开启自动识图描述且本轮附带图片，先生成简洁描述写入消息元数据
@@ -6164,10 +6287,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
       if (!isOOC && !voiceTurnRef.current && requestAlive()) {
         const textBody = immersiveBodyText(reply);
-        const swipe = currentGenerationConfig.autoSwipeEnabled && evaluateAutoSwipeTrigger(textBody, currentGenerationConfig).triggered;
+        const swipe = currentGenerationConfig.autoSwipeEnabled
+          && (replyUsage?.finishReason === 'content_filter' || evaluateAutoSwipeTrigger(textBody, currentGenerationConfig).triggered);
         const targetChars = currentGenerationConfig.autoContinueTargetChars ?? 0;
         const extend = currentGenerationConfig.autoContinueEnabled
-          && (isSentenceTruncated(textBody) || (targetChars > 0 && textBody.length < targetChars));
+          && (replyUsage?.finishReason === 'length' || isSentenceTruncated(textBody) || (targetChars > 0 && textBody.length < targetChars));
         if (swipe || extend) setPendingAutoSwipe({
           cardId: requestCardId,
           sessionId: branchLibraryRef.current?.activeSessionId,
@@ -6269,18 +6393,19 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       if (!ownsRequest() || !sameHistory()) return;
       if (e?.name === 'AbortError' || requestController.signal.aborted) {
         const partialReply = sanitizeTavernVisibleContent(streamingReplyRef.current, false).trim();
-        if (partialReply && activeCardIdRef.current === activeCard.id) {
+        if (partialReply) {
           const stoppedMsg: ChatMsg = {
             id: createMessageId('msg_stopped'),
             role: 'assistant',
             content: partialReply,
             isSeseBoosted,
           };
-          setMessages((prev) => {
-            const next = [...prev, stoppedMsg];
-            void store.saveSessionAsync(activeCard.id, next);
-            return next;
-          });
+          const next = [...messagesRef.current, stoppedMsg];
+          void store.saveSessionAsync(requestCardId, next);
+          if (activeCardIdRef.current === requestCardId) {
+            messagesRef.current = next;
+            setMessages(next);
+          }
         }
         return;
       }
@@ -6292,29 +6417,29 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         : `（酒馆连接异常: ${e.message}。请检查【官网/迁移】中的模型通道与 Token，或【系统设置】中的通用模型配置）`;
       // 保留已流式生成的部分回复，避免网络中断时丢失 AI 已输出的内容
       const partialStreamContent = sanitizeTavernVisibleContent(streamingReplyRef.current, false).trim();
-      setMessages((prev) => {
-        const next = [...prev];
-        if (partialStreamContent && partialStreamContent.length > 2) {
-          next.push({
-            id: createMessageId('msg_partial'),
-            role: 'assistant' as const,
-            content: partialStreamContent + '\n\n（⚠️ 以上内容在生成中断前已接收）',
-            isSeseBoosted,
-          });
-        }
+      const next = [...messagesRef.current];
+      if (partialStreamContent && partialStreamContent.length > 2) {
         next.push({
-          id: createMessageId('msg_err'),
+          id: createMessageId('msg_partial'),
           role: 'assistant' as const,
-          content: errorDetail,
+          content: partialStreamContent + '\n\n（⚠️ 以上内容在生成中断前已接收）',
+          isSeseBoosted,
         });
-        void store.saveSessionAsync(activeCard.id, next);
-        return next;
+      }
+      next.push({
+        id: createMessageId('msg_err'),
+        role: 'assistant' as const,
+        content: errorDetail,
       });
+      void store.saveSessionAsync(requestCardId, next);
+      if (activeCardIdRef.current === requestCardId) {
+        messagesRef.current = next;
+        setMessages(next);
+      }
     } finally {
       if (requestControllerRef.current === requestController) {
         requestControllerRef.current = null;
-        streamingReplyRef.current = '';
-        setStreamingReply('');
+        resetStreamingReply();
         setIsLoading(false);
         isLoadingRef.current = false;
       }
@@ -6694,8 +6819,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
   const startNewConversation = async () => {
     if (!confirm(`开始与【${activeCard.name}】的新对话吗？当前内容会先自动存档。`)) return;
-    streamingReplyRef.current = '';
-    setStreamingReply('');
+    resetStreamingReply();
     requestControllerRef.current?.abort();
     requestControllerRef.current = null;
     isLoadingRef.current = false;
@@ -6752,15 +6876,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     if (lastMessage) void forkBranchFromMessage(lastMessage);
   };
 
-  const restoreArchive = (archive: TavernChatArchive) => {
-    if (!confirm(`恢复存档“${archive.title}”吗？当前未保存内容会被替换。`)) return;
+  const restoreArchive = (archive: TavernChatArchive): boolean => {
+    if (!confirm(`恢复存档“${archive.title}”吗？当前未保存内容会被替换。`)) return false;
     const library = branchLibraryRef.current;
     if (!library || !commitLibrary(restoreBranchSnapshot(library, archive.branchMemory, archive.messages), true, archive.messages)) {
       showFeatureNotice('存档的分支设置恢复失败，未替换当前对话');
-      return;
+      return false;
     }
-    streamingReplyRef.current = '';
-    setStreamingReply('');
+    resetStreamingReply();
     requestControllerRef.current?.abort();
     requestControllerRef.current = null;
     isLoadingRef.current = false;
@@ -6779,7 +6902,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     setActiveArchiveId(archive.id);
     setIsLoading(false);
     setShowArchives(false);
+    setShowBranchTree(false);
     showFeatureNotice('存档已恢复，可以从这里继续剧情');
+    return true;
   };
 
   const deleteArchive = async (archive: TavernChatArchive) => {
@@ -7362,7 +7487,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       {generationConfig.customCss && (
         <style data-tavern-custom-css="">{sanitizeTavernCustomCss(generationConfig.customCss)}</style>
       )}
-      {storyHubTab && <Suspense fallback={null}><TavernStoryHub
+      {storyHubTab && <LazyOverlayBoundary><TavernStoryHub
         key={`${activeCard.id}_${branchLibraryRef.current?.activeSessionId || ''}`}
         initialTab={storyHubTab} card={activeCard} group={immersiveGroup} state={storyPlay} messages={messages}
         templateId={immersiveTemplateId} onApplyTemplate={updateImmersiveStory}
@@ -7373,8 +7498,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         onLocate={id => { closeStoryHub(); locateMessage(id); }}
         onGroupSettings={() => { closeStoryHub(); openImmersiveGroupSettings(); }}
         audio={sceneAudio} onClose={closeStoryHub}
-      /></Suspense>}
-      {groupSettingsDraft && <Suspense fallback={null}><ImmersiveGroupSettingsPanel
+      /></LazyOverlayBoundary>}
+      {groupSettingsDraft && <LazyOverlayBoundary><ImmersiveGroupSettingsPanel
         value={groupSettingsDraft} protagonist={activeCard.name} cards={availableCards}
         onClose={closeImmersiveGroupSettings}
         onGenerateMember={async (brief, currentDraft) => {
@@ -7401,7 +7526,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           showFeatureNotice('剧情群聊设置已保存，下个回合生效');
           return true;
         }}
-      /></Suspense>}
+      /></LazyOverlayBoundary>}
       <input ref={archiveImportInputRef} type="file" accept="application/json,.json,.jsonl,text/plain" onChange={(event) => void importChatLibrary(event)} className="hidden" />
 
       {/* 角色专属场景背景壁纸 (带深度暗色遮罩与柔和模糊，保证气泡与文字超高对比度) */}
@@ -7461,7 +7586,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             </button>
           )}
           <button
-            onClick={() => { showVnStageRef.current = true; setVnStreamingReply(streamingReplyRef.current); setShowVnStage(true); }}
+            onClick={() => { showVnStageRef.current = true; setVnStreamingReply(streamingShownRef.current || streamingReplyRef.current); setShowVnStage(true); }}
             className="p-1.5 rounded-xl border border-white/80 bg-white/90 text-slate-500 hover:text-amber-600 hover:border-amber-200 text-[10px] transition-all shadow-xs liquid-btn"
             title="全屏 VN 视觉小说舞台"
             aria-label="进入全屏 VN 视觉小说舞台"
@@ -7538,7 +7663,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 <button
                   key={card.id}
                   type="button"
-                  onClick={() => { if (!isCurrent) store.setActiveCard(card.id); }}
+                  onClick={() => {
+                    if (isCurrent) return;
+                    if (onSelectCard) onSelectCard(card);
+                    else store.setActiveCard(card.id);
+                  }}
                   className={`flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[9.5px] font-bold transition ${
                     isCurrent
                       ? 'border-pink-400 bg-pink-500 text-white shadow-xs'
@@ -7559,7 +7688,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       {/* ST 1.19 `bookmarks.js: backToMainChat` 分支顶部一键返回主线对话快捷条 */}
       {(() => {
         const curArch = activeArchiveId ? archives.find((a) => a.id === activeArchiveId) : undefined;
-        const parentArch = curArch?.parentArchiveId ? archives.find((a) => a.id === curArch.parentArchiveId) : undefined;
+        const parentArch = curArch?.kind === 'branch' && curArch.parentArchiveId ? archives.find((a) => a.id === curArch.parentArchiveId) : undefined;
         if (!curArch || !parentArch) return null;
         return (
           <div className="relative z-10 shrink-0 flex items-center justify-between gap-2 border-b border-indigo-200/70 bg-indigo-50/90 px-3 py-1 text-[10px] text-indigo-800 backdrop-blur-xs">
@@ -7612,7 +7741,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       )}
 
       {drillOpen && (
-        <Suspense fallback={null}>
+        <LazyOverlayBoundary>
         <ObedienceDrillOverlay
           name={activeCard.name}
           avatar={activeCard.avatar}
@@ -7635,11 +7764,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           onEmergencyStop={() => void useAppStore.getState().triggerEmergencyStop()}
           onClose={handleDrillClose}
         />
-        </Suspense>
+        </LazyOverlayBoundary>
       )}
 
       {phoneCall && (
-        <Suspense fallback={null}>
+        <LazyOverlayBoundary>
         <PhoneCallOverlay
           name={activeCard.name}
           avatar={activeCard.avatar}
@@ -7652,7 +7781,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           onEnd={handlePhoneCallEnd}
           onEmergencyStop={() => void useAppStore.getState().triggerEmergencyStop()}
         />
-        </Suspense>
+        </LazyOverlayBoundary>
       )}
 
       {/* 世界书触发浮动通知 */}
@@ -8339,7 +8468,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
             <button onClick={() => { setShowActionMenu((value) => !value); setShowQuickMenu(false); }} aria-label="打开会话工具" className={`liquid-btn shrink-0 rounded-2xl border p-2.5 transition-all ${showActionMenu ? 'border-pink-300 bg-pink-50 text-pink-600 shadow-sm' : 'border-white/80 bg-white/90 text-slate-600 hover:border-pink-200 hover:text-pink-600 shadow-xs'}`}><Grid2X2 className="h-4 w-4" /></button>
 
-            {isLoading ? (
+            {(isLoading || Boolean(regeneratingMessageId) || Boolean(continuingMessageId)) ? (
               <button
                 type="button"
                 onClick={() => { setPendingAutoSwipe(null); requestControllerRef.current?.abort(); }}
@@ -8879,7 +9008,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       />
 
       {showBranchTree && (
-        <Suspense fallback={null}>
+        <LazyOverlayBoundary>
           <TavernBranchTreeModal
             open={showBranchTree}
             archives={archives}
@@ -8887,11 +9016,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             onRestore={restoreArchive}
             onClose={() => setShowBranchTree(false)}
           />
-        </Suspense>
+        </LazyOverlayBoundary>
       )}
 
       {showJailbreakModal && (
-        <Suspense fallback={null}>
+        <LazyOverlayBoundary>
           <TavernJailbreakModal
             open={showJailbreakModal}
             currentModelId={jailbreakModelId}
@@ -8899,10 +9028,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             onSaved={setJailbreakConfig}
             onSamplersSynced={() => setGenerationConfigVersion((v) => v + 1)}
           />
-        </Suspense>
+        </LazyOverlayBoundary>
       )}
       {showVariablesModal && (
-        <Suspense fallback={null}>
+        <LazyOverlayBoundary>
           <TavernVariablesModal
             open={showVariablesModal}
             variables={chatVariables}
@@ -8911,17 +9040,17 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             onUpdate={updateChatVariables}
             onClose={() => setShowVariablesModal(false)}
           />
-        </Suspense>
+        </LazyOverlayBoundary>
       )}
 
       {showPromptInspector && (
-        <Suspense fallback={null}>
+        <LazyOverlayBoundary>
           <TavernPromptInspectorModal
             open={showPromptInspector}
             snapshot={inspectedPromptSnapshot || lastSentPromptSnapshot}
             onClose={() => { setShowPromptInspector(false); setInspectedPromptSnapshot(null); }}
           />
-        </Suspense>
+        </LazyOverlayBoundary>
       )}
 
       {showAuthorNoteModal && (
@@ -9857,7 +9986,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         </div>
       )}
 
-      <Suspense fallback={null}>
+      <LazyOverlayBoundary>
       {(() => {
         const swipeTarget = swipeGridMessageId ? messages.find((m) => m.id === swipeGridMessageId) : null;
         if (!swipeTarget || !swipeTarget.candidateReplies || swipeTarget.candidateReplies.length < 2) return null;
@@ -10059,10 +10188,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           }}
         />
       )}
-      </Suspense>
+      </LazyOverlayBoundary>
 
       {showVnStage && (
-        <Suspense fallback={null}>
+        <LazyOverlayBoundary>
           <TavernVnStage
             open={showVnStage}
             onClose={() => { showVnStageRef.current = false; setShowVnStage(false); }}
@@ -10075,13 +10204,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             userName={store.getTavernModelConfig().userName || '旅人'}
             onSend={(text) => void (isGroupScene ? handleGroupSend(text, false) : handleSend(text, false))}
           />
-        </Suspense>
+        </LazyOverlayBoundary>
       )}
 
       {slashDialog && typeof document !== 'undefined' && createPortal(
         <div
           className="fixed inset-0 z-[9995] flex items-center justify-center bg-slate-900/55 p-4 backdrop-blur-sm"
-          onClick={() => { slashDialog.resolve(null); setSlashDialog(null); }}
+          onClick={() => closeSlashDialog(null)}
         >
           <div
             className="w-full max-w-sm rounded-3xl border border-pink-100 bg-white p-4 shadow-2xl space-y-3"
@@ -10093,7 +10222,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               </span>
               <button
                 type="button"
-                onClick={() => { slashDialog.resolve(null); setSlashDialog(null); }}
+                onClick={() => closeSlashDialog(null)}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
               >
                 <X className="h-4 w-4" />
@@ -10106,7 +10235,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   <button
                     key={`${idx}_${label}`}
                     type="button"
-                    onClick={() => { slashDialog.resolve(label); setSlashDialog(null); }}
+                    onClick={() => closeSlashDialog(label)}
                     className="w-full rounded-xl border border-pink-200 bg-pink-50/70 px-3 py-2 text-left text-[11px] font-bold text-pink-900 hover:bg-pink-100 active:scale-[0.98] transition"
                   >
                     {label}
@@ -10117,8 +10246,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  slashDialog.resolve(slashDialog.value);
-                  setSlashDialog(null);
+                  closeSlashDialog(slashDialog.value);
                 }}
                 className="space-y-2.5"
               >
@@ -10133,7 +10261,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 <div className="flex justify-end gap-2">
                   <button
                     type="button"
-                    onClick={() => { slashDialog.resolve(null); setSlashDialog(null); }}
+                    onClick={() => closeSlashDialog(null)}
                     className="rounded-xl border border-slate-200 px-3 py-1.5 text-[10.5px] font-bold text-slate-600"
                   >
                     取消

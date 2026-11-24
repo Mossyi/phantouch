@@ -465,6 +465,30 @@ const parseNamedArgsAndRest = (argStr: string): { named: Record<string, string>;
         }
       }
       if (str[idx] === q) idx += 1;
+    } else if (str[idx] === '[') {
+      // 支持 JSON 数组值内含空格（如 labels=["Go left", "Stay here"]）
+      let depth = 0;
+      let inQuote: string | null = null;
+      while (idx < str.length) {
+        const ch = str[idx];
+        val += ch;
+        idx += 1;
+        if (inQuote) {
+          if (ch === '\\' && idx < str.length) {
+            val += str[idx];
+            idx += 1;
+          } else if (ch === inQuote) {
+            inQuote = null;
+          }
+        } else if (ch === '"' || ch === '\'') {
+          inQuote = ch;
+        } else if (ch === '[') {
+          depth += 1;
+        } else if (ch === ']') {
+          depth -= 1;
+          if (depth <= 0) break;
+        }
+      }
     } else {
       while (idx < str.length && !/\s/.test(str[idx])) {
         val += str[idx];

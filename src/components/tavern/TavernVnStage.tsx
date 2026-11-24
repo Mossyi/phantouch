@@ -89,7 +89,7 @@ const cleanVnDialogueText = (raw: string): string => {
   let text = immersiveStreamingText(stripThinkingArtifacts(raw || '', false));
   // 剥离社区角色卡附带的 HTML 状态栏、样式与变量标签，防止 ADV 对话框裸露源码
   text = text
-    .replace(/<(?:style|script|UpdateVariable|status_block|status|details)[^>]*>[\s\S]*?<\/(?:style|script|UpdateVariable|status_block|status|details)>/gi, '')
+    .replace(/<(?:custom-style|style|script|UpdateVariable|status_block|status|details)[^>]*>[\s\S]*?<\/(?:custom-style|style|script|UpdateVariable|status_block|status|details)>/gi, '')
     .replace(/```(?:html|xml|json)[\s\S]*?```/gi, '')
     .replace(/<\/?(?:div|span|section|table|tr|td|th|thead|tbody|p|br|hr|ul|ol|li|b|strong|i|em|h[1-6]|img|svg|path|button|a|blockquote|pre|code)[^>]*>/gi, '\n')
     .replace(/\n{3,}/g, '\n\n')

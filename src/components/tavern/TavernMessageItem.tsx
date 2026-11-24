@@ -860,7 +860,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
               )}
               <button
                 onClick={() => void onRegenerateMessage(msg)}
-                disabled={Boolean(regeneratingMessageId) || isLoading}
+                disabled={Boolean(regeneratingMessageId) || Boolean(continuingMessageId) || isLoading}
                 aria-label={regeneratingMessageId === msg.id ? '正在重新生成' : '重新生成回复'}
                 title="重新生成回复（仅文本，不重放硬件动作）"
                 className={actionBtnClass}
@@ -889,7 +889,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                 <RotateCcw className="h-3 w-3" />
                 <span>帮我想想</span>
               </button>
-              <button onClick={() => void onCopyMessage(visibleText)} aria-label="复制回复" title="复制回复" className={actionBtnClass}><Copy className="h-3.5 w-3.5" /></button>
+              <button onClick={() => void onCopyMessage(displayProseText)} aria-label="复制回复" title="复制回复" className={actionBtnClass}><Copy className="h-3.5 w-3.5" /></button>
               {onTranslateMessage && (
                 <button
                   onClick={() => void onTranslateMessage(msg)}
@@ -905,7 +905,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                   <Languages className={`h-3.5 w-3.5 ${translatingMessageId === msg.id ? 'animate-pulse' : ''}`} />
                 </button>
               )}
-              <button onClick={() => onSpeak(ttsNarrateTranslatedOnly && msg.translatedContent ? msg.translatedContent : visibleText, msg.speakerCardId)} aria-label="朗读回复" title="朗读回复" className={actionBtnClass}><Volume2 className="h-3.5 w-3.5" /></button>
+              <button onClick={() => onSpeak(ttsNarrateTranslatedOnly && msg.translatedContent ? msg.translatedContent : displayProseText, msg.speakerCardId)} aria-label="朗读回复" title="朗读回复" className={actionBtnClass}><Volume2 className="h-3.5 w-3.5" /></button>
               <button onClick={() => onSaveCheckpoint(msg)} aria-label="保存消息检查点" title="保存到这条回复并创建分支检查点" className={actionBtnClass}><GitBranch className="h-3.5 w-3.5" /></button>
               {onCutFromMessage && (
                 <button
@@ -1061,7 +1061,7 @@ export const TavernStreamingBubble = React.memo(({
       <div className="w-8 h-8 rounded-xl bg-pink-50 border border-white/90 flex items-center justify-center text-lg shrink-0 overflow-hidden shadow-xs">
         <TavernAvatar avatar={resolveActiveCardSprite(activeCard, emotion)} name={activeCard.name} />
       </div>
-      <div className="liquid-bubble-ai max-w-[85%] rounded-2xl p-3 text-xs leading-relaxed text-slate-800 shadow-md">
+      <div className="liquid-bubble-ai max-w-[85%] rounded-2xl p-3 leading-relaxed text-slate-800 shadow-md" style={{ fontSize: `${fontSize}px` }}>
         <p className="whitespace-pre-wrap font-sans">
           <TavernMessageContent
             content={text}
