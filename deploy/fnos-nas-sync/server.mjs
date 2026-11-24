@@ -478,6 +478,7 @@ const buildAdminHtml = () => `<!doctype html>
   const KIND_LABELS = { card: '角色卡', session: '聊天记录', archive: '历史存档', worldbooks: '世界书', presets: '预设/正则' };
   let selectedDiskId = '';
   let currentOverview = null;
+  let subdirInitialized = false;
 
   const fmtBytes = (b) => {
     if (!b || b <= 0) return '0 B';
@@ -518,7 +519,10 @@ const buildAdminHtml = () => `<!doctype html>
     $('statOrigin').textContent = window.location.origin;
     $('historyMaxInput').value = String(data.maxHistoryVersions ?? 10);
     if (!selectedDiskId) selectedDiskId = data.activeDiskId || (data.disks[0] && data.disks[0].id) || '';
-    if (!$('subdirInput').value && data.activeSubdir) $('subdirInput').value = data.activeSubdir;
+    if (!subdirInitialized) {
+      subdirInitialized = true;
+      $('subdirInput').value = data.activeSubdir || '';
+    }
 
     const totalItems = (data.vaults || []).reduce((s, v) => s + v.activeItemCount, 0);
     const totalBytes = (data.vaults || []).reduce((s, v) => s + v.totalBytes, 0);
@@ -728,7 +732,11 @@ export function createNasSyncServer(options) {
     : (process.env.STORAGE_ROOTS_DIR ? path.resolve(process.env.STORAGE_ROOTS_DIR) : '');
   const configDir = path.resolve(options?.configDir ?? process.env.CONFIG_DIR ?? path.join(initialDataDir, '.ycy-sync-config'));
   const settingsFile = path.join(configDir, 'settings.json');
-  let maxHistoryVersions = Math.max(0, Math.min(50, Number(options?.maxHistoryVersions ?? process.env.MAX_HISTORY_VERSIONS ?? 10) || 10));
+  const rawMaxHistory = options?.maxHistoryVersions ?? process.env.MAX_HISTORY_VERSIONS;
+  const parsedMaxHistory = rawMaxHistory !== undefined && rawMaxHistory !== '' ? Number(rawMaxHistory) : 10;
+  let maxHistoryVersions = Number.isFinite(parsedMaxHistory)
+    ? Math.max(0, Math.min(50, Math.round(parsedMaxHistory)))
+    : 10;
   const maxBodyBytes = Math.max(1024 * 1024, Number(options?.maxBodyBytes ?? process.env.MAX_BODY_BYTES ?? 24 * 1024 * 1024) || 24 * 1024 * 1024);
   const corsOrigin = String(options?.corsOrigin ?? process.env.CORS_ORIGIN ?? '*');
 
@@ -743,7 +751,7 @@ export function createNasSyncServer(options) {
   let activeDataDir = initialDataDir;
   let activeDiskId = 'default';
   let activeSubdir = '';
-  let settingsLoaded = false;
+  let settingsLoadPromise = null;
 
   const discoverStorageDisks = async () => {
     const disks = [];
@@ -787,9 +795,7 @@ export function createNasSyncServer(options) {
     return enriched;
   };
 
-  const ensureSettingsLoaded = async () => {
-    if (settingsLoaded) return;
-    settingsLoaded = true;
+  const loadSettingsOnce = async () => {
     const saved = await readJsonSafe(settingsFile, null);
     if (!saved || typeof saved !== 'object') {
       const disks = await discoverStorageDisks();
@@ -816,6 +822,13 @@ export function createNasSyncServer(options) {
         activeSubdir = typeof saved.activeSubdir === 'string' ? saved.activeSubdir : '';
       }
     }
+  };
+
+  const ensureSettingsLoaded = async () => {
+    if (!settingsLoadPromise) {
+      settingsLoadPromise = loadSettingsOnce();
+    }
+    await settingsLoadPromise;
   };
 
   const persistSettings = async () => {
@@ -1181,6 +1194,9 @@ export function createNasSyncServer(options) {
             sendJson(res, 400, { ok: false, error: '无法写入目标子目录，请检查权限' });
             return;
           }
+
+          // 等待所有正在落盘的同步队列完成，避免切盘迁移时读到半写状态
+          await Promise.all([...vaultQueues.values()].map((p) => p.catch(() => {})));
 
           const previousDir = activeDataDir;
           let migratedFiles = 0;

@@ -631,3 +631,63 @@ test('Anti-overwrite shrink guard: accidentally clearing chat on phone NEVER ove
     await srv.close();
   }
 });
+
+test('Audit regressions: bare IP auto-http, /admin suffix strip, MAX_HISTORY_VERSIONS=0, explicit_reset clear on pull', async () => {
+  // 1. Bare LAN IP auto-prepends http:// and strips /admin or /health suffixes
+  assert.equal(remoteSync.normalizeNasEndpointUrl('192.168.1.50:8788', 'nas_server'), 'http://192.168.1.50:8788');
+  assert.equal(remoteSync.normalizeNasEndpointUrl('http://192.168.1.50:8788/admin/', 'nas_server'), 'http://192.168.1.50:8788');
+  assert.equal(remoteSync.normalizeNasEndpointUrl('http://100.64.0.8:8788/health', 'nas_server'), 'http://100.64.0.8:8788');
+
+  // 2. MAX_HISTORY_VERSIONS=0 is honored instead of falling back to 10
+  const passphrase = 'Audit-Regression-2026!';
+  const srv = await startTempServer(passphrase, { maxHistoryVersions: 0 });
+  try {
+    const pingRes = await fetch(`${srv.baseUrl}/api/v1/ping`, {
+      headers: await syncCrypto.signSyncRequest({
+        method: 'GET',
+        path: '/api/v1/ping',
+        passphrase,
+        vaultId: 'default',
+      }),
+    });
+    const pingJson = await pingRes.json();
+    assert.equal(pingJson.maxHistoryVersions, 0);
+
+    // 3. Restoring a session from NAS clears ycy_tavern_explicit_reset_<cardId>
+    globalThis.localStorage.clear();
+    const store = tavernData.TavernStore.getInstance();
+    await store.hydrateLargeData();
+    const cardId = 'card_reset_flag_test';
+    await store.addCardAsync({
+      id: cardId,
+      name: '重置标记测试卡',
+      avatar: '✨',
+      tagline: '验证恢复后清理显式重置标记',
+      description: '测试',
+      greeting: '你好',
+      source: 'custom',
+      lastChattedAt: Date.now(),
+    });
+    await store.saveSessionAsync(cardId, [
+      { id: 'm1', role: 'assistant', content: '你好', timestamp: Date.now() - 1000 },
+      { id: 'm2', role: 'user', content: '测试消息', timestamp: Date.now() },
+    ]);
+    const config = remoteSync.saveTavernNasSyncConfig({
+      enabled: true,
+      mode: 'nas_server',
+      endpointUrl: srv.baseUrl,
+      vaultId: 'default',
+      passphrase,
+    });
+    await remoteSync.pushTavernDataToNas({ fullScan: true, configOverride: config });
+
+    store.clearSession(cardId);
+    globalThis.localStorage.setItem(`ycy_tavern_explicit_reset_${cardId}`, '1');
+    const pullRes = await remoteSync.pullTavernDataFromNas('merge', config);
+    assert.equal(pullRes.ok, true);
+    assert.equal(pullRes.sessionsRestored, 1);
+    assert.equal(globalThis.localStorage.getItem(`ycy_tavern_explicit_reset_${cardId}`), null);
+  } finally {
+    await srv.close();
+  }
+});

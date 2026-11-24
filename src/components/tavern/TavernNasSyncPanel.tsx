@@ -74,15 +74,21 @@ export function TavernNasSyncPanel() {
   };
 
   const persistCurrentConfig = (override?: Partial<TavernNasSyncConfig>): TavernNasSyncConfig => {
-    const next = saveTavernNasSyncConfig({
+    const mergedRaw = {
       ...config,
       ...(override || {}),
       scope: {
         ...config.scope,
         ...(override?.scope || {}),
       },
-    });
-    setConfig(next);
+    };
+    const next = saveTavernNasSyncConfig(mergedRaw);
+    // 若用户刚填到一半的地址还不合法，保留输入框里的草稿，不要失焦瞬间清空
+    setConfig(
+      mergedRaw.endpointUrl.trim() && !next.endpointUrl
+        ? { ...next, endpointUrl: mergedRaw.endpointUrl }
+        : next,
+    );
     return next;
   };
 

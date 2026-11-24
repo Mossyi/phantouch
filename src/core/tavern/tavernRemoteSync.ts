@@ -18,6 +18,7 @@ import {
 import {
   loadChatWorldbookIds,
   saveChatWorldbookIds,
+  TAVERN_CARDS_CHANGED_EVENT,
   TavernStore,
   type TavernChatArchive,
   type TavernStoredMessage,
@@ -216,6 +217,22 @@ export const parseSyncItemKey = (key: string): { kind: TavernSyncItemKind; id: s
 
 export const makeSyncItemKey = (kind: TavernSyncItemKind, id: string): string => `${kind}:${id}`;
 
+export const normalizeNasEndpointUrl = (value: unknown, mode: TavernNasSyncMode = 'nas_server'): string => {
+  if (typeof value !== 'string') return '';
+  let raw = value.trim().replace(/\/+$/, '');
+  if (!raw) return '';
+  // 允许用户直接填局域网/Tailscale 地址（如 192.168.1.50:8788），自动补全 http://
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(raw) && /^[a-zA-Z0-9.-]+(?::\d{1,5})?(?:\/.*)?$/.test(raw)) {
+    raw = `http://${raw}`;
+  }
+  const parsed = parseCustomModelApiBaseUrl(raw);
+  if (!parsed) return '';
+  if (mode === 'nas_server') {
+    return parsed.replace(/\/(?:admin|health)$/i, '');
+  }
+  return parsed;
+};
+
 export const normalizeTavernNasSyncConfig = (value: unknown): TavernNasSyncConfig => {
   const raw = value && typeof value === 'object' && !Array.isArray(value)
     ? value as Partial<TavernNasSyncConfig>
@@ -224,14 +241,13 @@ export const normalizeTavernNasSyncConfig = (value: unknown): TavernNasSyncConfi
     ? raw.scope as Partial<TavernNasSyncScope>
     : {};
   const mode: TavernNasSyncMode = raw.mode === 'webdav' ? 'webdav' : 'nas_server';
-  const endpointRaw = typeof raw.endpointUrl === 'string' ? raw.endpointUrl.trim().replace(/\/+$/, '') : '';
-  const parsedEndpoint = endpointRaw ? parseCustomModelApiBaseUrl(endpointRaw) : null;
+  const parsedEndpoint = normalizeNasEndpointUrl(raw.endpointUrl, mode);
   const debounce = Number(raw.debounceMs);
 
   return {
     enabled: raw.enabled === true,
     mode,
-    endpointUrl: parsedEndpoint || '',
+    endpointUrl: parsedEndpoint,
     vaultId: normalizeSyncVaultId(raw.vaultId),
     passphrase: typeof raw.passphrase === 'string' ? raw.passphrase.slice(0, 256) : '',
     webdavUsername: typeof raw.webdavUsername === 'string' ? raw.webdavUsername.trim().slice(0, 128) : '',
@@ -1122,6 +1138,9 @@ export const pullTavernDataFromNas = async (
               || (localCount <= 1 && remoteCount > 1)
               || remoteCount > localCount;
             if (shouldApply) {
+              if (typeof localStorage !== 'undefined') {
+                try { localStorage.removeItem(`ycy_tavern_explicit_reset_${item.id}`); } catch {}
+              }
               await store.saveSessionAsync(item.id, remoteSession.messages);
               if (remoteSession.memory) store.saveMemory(item.id, remoteSession.memory);
               if (remoteSession.authorNote) store.saveAuthorNote(item.id, remoteSession.authorNote);
@@ -1225,6 +1244,12 @@ export const pullTavernDataFromNas = async (
         }
       }
     });
+
+    if ((result.sessionsRestored > 0 || result.archivesRestored > 0) && typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+      try {
+        window.dispatchEvent(new CustomEvent(TAVERN_CARDS_CHANGED_EVENT));
+      } catch {}
+    }
 
     saveTavernNasSyncState({
       lastSyncAt: Date.now(),
