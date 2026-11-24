@@ -246,14 +246,14 @@ export function TavernNasSyncPanel() {
         <button
           type="button"
           className={config.mode === 'nas_server' ? 'ui-button py-1.5 text-xs' : 'ui-button-secondary py-1.5 text-xs'}
-          onClick={() => updateConfig({ mode: 'nas_server' })}
+          onClick={() => persistCurrentConfig({ mode: 'nas_server' })}
         >
           飞牛 NAS Docker（推荐）
         </button>
         <button
           type="button"
           className={config.mode === 'webdav' ? 'ui-button py-1.5 text-xs' : 'ui-button-secondary py-1.5 text-xs'}
-          onClick={() => updateConfig({ mode: 'webdav' })}
+          onClick={() => persistCurrentConfig({ mode: 'webdav' })}
         >
           NAS WebDAV（密文）
         </button>

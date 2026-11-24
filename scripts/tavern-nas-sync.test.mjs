@@ -691,3 +691,126 @@ test('Audit regressions: bare IP auto-http, /admin suffix strip, MAX_HISTORY_VER
     await srv.close();
   }
 });
+
+test('Deep audit regressions: malformed peer-container cookies, reserved subdir vaults, empty-disk fullScan re-upload, and mid-upload dirty retention', async () => {
+  const passphrase = 'DeepAudit-SecondPass-2026!';
+  const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ycy-deep-audit-'));
+  const configDir = path.join(workspaceRoot, 'config');
+  const storageRootsDir = path.join(workspaceRoot, 'storage');
+  const disk1 = path.join(storageRootsDir, '盘1-主存储');
+  const disk2 = path.join(storageRootsDir, '盘2-空盘');
+  await fs.mkdir(disk1, { recursive: true });
+  await fs.mkdir(disk2, { recursive: true });
+
+  const srv = await startTempServer(passphrase, { dataDir: disk1, storageRootsDir, configDir });
+  try {
+    // 1. Login and send malformed unrelated cookie from another Docker app sharing the same NAS IP
+    const chJson = await (await fetch(`${srv.baseUrl}/admin/api/challenge`, { method: 'POST', body: '{}' })).json();
+    const authKeyHex = deriveServerAuthKeyHex(passphrase);
+    const proof = crypto.createHmac('sha256', Buffer.from(authKeyHex, 'hex')).update(chJson.challenge, 'utf8').digest('hex');
+    const loginRes = await fetch(`${srv.baseUrl}/admin/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challengeId: chJson.challengeId, proof }),
+    });
+    const sessionCookie = (loginRes.headers.get('set-cookie') || '').split(';')[0];
+    const overviewRes = await fetch(`${srv.baseUrl}/admin/api/overview`, {
+      headers: { Cookie: `fnos_other_app=broken%ZZvalue; ${sessionCookie}` },
+    });
+    assert.equal(overviewRes.status, 200);
+
+    // 2. Reserved subdir name 'vaults' is rejected to prevent recursive copy loop
+    const badSubdirRes = await fetch(`${srv.baseUrl}/admin/api/storage/select`, {
+      method: 'POST',
+      headers: { Cookie: sessionCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ diskId: 'mount:盘1-主存储', subdir: 'vaults', migrateData: true }),
+    });
+    assert.equal(badSubdirRes.status, 400);
+
+    // 3. Push card to disk1 -> switch NAS to empty disk2 WITHOUT migrating -> fullScan re-uploads everything!
+    globalThis.localStorage.clear();
+    const store = tavernData.TavernStore.getInstance();
+    await store.hydrateLargeData();
+    const cardId = 'card_empty_disk_reupload';
+    await store.addCardAsync({
+      id: cardId,
+      name: '换空盘重传验证卡',
+      avatar: '💾',
+      tagline: '验证远端清单实时比对',
+      description: '切到空盘后应重新上传',
+      greeting: '你好',
+      source: 'custom',
+      lastChattedAt: Date.now(),
+    });
+    const config = remoteSync.saveTavernNasSyncConfig({
+      enabled: true,
+      mode: 'nas_server',
+      endpointUrl: srv.baseUrl,
+      vaultId: 'default',
+      passphrase,
+      realtimeAutoSync: false,
+    });
+    const firstPush = await remoteSync.pushTavernDataToNas({ fullScan: true, configOverride: config });
+    assert.equal(firstPush.ok, true);
+    assert.ok(firstPush.uploaded >= 1);
+
+    // Switch NAS to empty disk2 without migrating
+    const switchRes = await fetch(`${srv.baseUrl}/admin/api/storage/select`, {
+      method: 'POST',
+      headers: { Cookie: sessionCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ diskId: 'mount:盘2-空盘', subdir: '', migrateData: false }),
+    });
+    assert.equal(switchRes.status, 200);
+
+    // Tapping fullScan again detects disk2 is empty and re-uploads instead of skipping via stale local hashes!
+    const rePush = await remoteSync.pushTavernDataToNas({ fullScan: true, configOverride: config });
+    assert.equal(rePush.ok, true);
+    assert.ok(rePush.uploaded >= 1, `expected fullScan to re-upload onto empty disk2, got uploaded=${rePush.uploaded}`);
+
+    // 4. Mid-upload new mutation is preserved in pendingKeys rather than wiped when in-flight push finishes
+    const card2Id = 'card_mid_upload_new';
+    await store.addCardAsync({
+      id: card2Id,
+      name: '上传中途新改卡',
+      avatar: '⚡',
+      tagline: '测试并发入队不丢',
+      description: '测试',
+      greeting: '嗨',
+      source: 'custom',
+      lastChattedAt: Date.now(),
+    });
+    remoteSync.queueTavernSyncMutation({ kind: 'card', id: cardId, action: 'upsert' });
+    let injectedMidFlight = false;
+    remoteSync.setTavernSyncHttpTransport(async (req) => {
+      if (!injectedMidFlight && req.method === 'PUT') {
+        injectedMidFlight = true;
+        remoteSync.queueTavernSyncMutation({ kind: 'card', id: card2Id, action: 'upsert' });
+      }
+      const res = await fetch(req.url, {
+        method: req.method,
+        headers: req.headers,
+        body: req.method === 'GET' || req.method === 'DELETE' ? undefined : req.body,
+      });
+      return { status: res.status, text: await res.text() };
+    });
+    try {
+      // Change description (a persisted TavernCharacterCard field) so PUT actually executes
+      await store.upsertCardFromSyncAsync({
+        ...store.getCards().find((c) => c.id === cardId),
+        description: '更新后触发真正 PUT 的新设定',
+      });
+      await remoteSync.pushTavernDataToNas({ fullScan: false, configOverride: config });
+      assert.equal(injectedMidFlight, true, 'expected PUT transport to run and inject mid-flight mutation');
+      const postState = remoteSync.loadTavernNasSyncState();
+      assert.ok(
+        postState.pendingKeys.includes(`card:${card2Id}`),
+        `expected mid-upload key card:${card2Id} to remain pending, got ${JSON.stringify(postState.pendingKeys)}`,
+      );
+    } finally {
+      remoteSync.setTavernSyncHttpTransport(null);
+    }
+  } finally {
+    await srv.close();
+    await fs.rm(workspaceRoot, { recursive: true, force: true });
+  }
+});

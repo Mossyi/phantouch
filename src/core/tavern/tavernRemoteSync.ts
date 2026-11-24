@@ -83,6 +83,7 @@ export interface TavernNasSyncState {
   lastSyncAt: number;
   lastStatus: 'idle' | 'syncing' | 'ok' | 'error';
   lastError: string;
+  targetFingerprint: string;
   itemHashes: Record<string, string>;
   itemMessageCounts: Record<string, number>;
   lastProtectedCount: number;
@@ -198,6 +199,7 @@ export const DEFAULT_TAVERN_NAS_SYNC_STATE: TavernNasSyncState = {
   lastSyncAt: 0,
   lastStatus: 'idle',
   lastError: '',
+  targetFingerprint: '',
   itemHashes: {},
   itemMessageCounts: {},
   lastProtectedCount: 0,
@@ -307,6 +309,7 @@ export const loadTavernNasSyncState = (): TavernNasSyncState => {
         ? parsed.lastStatus
         : 'idle',
       lastError: typeof parsed.lastError === 'string' ? parsed.lastError.slice(0, 400) : '',
+      targetFingerprint: typeof parsed.targetFingerprint === 'string' ? parsed.targetFingerprint.slice(0, 128) : '',
       itemHashes: parsed.itemHashes && typeof parsed.itemHashes === 'object' && !Array.isArray(parsed.itemHashes)
         ? parsed.itemHashes as Record<string, string>
         : {},
@@ -877,18 +880,32 @@ export const testNasSyncConnection = async (
   }
 };
 
+const computeTargetFingerprint = (config: TavernNasSyncConfig): string =>
+  sha256Hex(`${config.mode}|${config.endpointUrl}|${config.vaultId}`);
+
+const keyMutationVersions = new Map<string, number>();
 let activePushPromise: Promise<TavernNasPushResult> | null = null;
+let activePushIsFullScan = false;
 
 /**
  * 增量加密推送至飞牛 NAS / WebDAV。
- * - `fullScan: true` 会扫描全部已启用的本地条目，只上传内容哈希发生变化的条目；
+ * - `fullScan: true` 会先比对远端实际清单，扫描全部已启用的本地条目，只上传缺失或内容哈希发生变化的条目；
  * - `fullScan: false` 仅推送实时变更队列中的待同步条目。
  */
 export const pushTavernDataToNas = async (options?: {
   fullScan?: boolean;
   configOverride?: TavernNasSyncConfig;
 }): Promise<TavernNasPushResult> => {
-  if (activePushPromise) return activePushPromise;
+  if (activePushPromise) {
+    if (options?.fullScan && !activePushIsFullScan) {
+      await activePushPromise.catch(() => {});
+    } else {
+      return activePushPromise;
+    }
+  }
+
+  const isFullScan = Boolean(options?.fullScan);
+  activePushIsFullScan = isFullScan;
 
   const task = (async (): Promise<TavernNasPushResult> => {
     const config = options?.configOverride
@@ -913,50 +930,79 @@ export const pushTavernDataToNas = async (options?: {
     }
 
     const state = loadTavernNasSyncState();
+    const targetFingerprint = computeTargetFingerprint(config);
+    const targetChanged = Boolean(state.targetFingerprint && state.targetFingerprint !== targetFingerprint);
     saveTavernNasSyncState({ lastStatus: 'syncing', lastError: '' });
 
-    const nextHashes: Record<string, string> = { ...state.itemHashes };
-    const nextMessageCounts: Record<string, number> = { ...state.itemMessageCounts };
-    const remainingPending = new Set<string>(state.pendingKeys);
-    const remainingDeletes = new Set<string>(state.pendingDeletes);
+    const nextHashes: Record<string, string> = targetChanged ? {} : { ...state.itemHashes };
+    const nextMessageCounts: Record<string, number> = targetChanged ? {} : { ...state.itemMessageCounts };
+    const processedKeyVersions = new Map<string, number>();
+    const processedDeletes = new Set<string>();
+
+    const mergePendingAfterPush = () => {
+      const latest = loadTavernNasSyncState();
+      const mergedPending = new Set<string>(latest.pendingKeys);
+      for (const [doneKey, seenVer] of processedKeyVersions.entries()) {
+        // 若上传期间该条目被用户再次修改，保留在队列中等待下一轮推送，绝不丢改动！
+        if ((keyMutationVersions.get(doneKey) || 0) === seenVer) {
+          mergedPending.delete(doneKey);
+        }
+      }
+      const mergedDeletes = new Set<string>(latest.pendingDeletes);
+      if (!config.allowRemoteDelete) {
+        mergedDeletes.clear();
+      } else {
+        for (const delKey of processedDeletes) mergedDeletes.delete(delKey);
+      }
+      return { mergedPending, mergedDeletes };
+    };
 
     try {
-      const targetKeys = options?.fullScan
-        ? [...new Set([...await collectAllLocalKeys(config.scope), ...remainingPending])]
-        : [...remainingPending];
+      const targetKeys = isFullScan
+        ? [...new Set([...await collectAllLocalKeys(config.scope), ...state.pendingKeys])]
+        : [...state.pendingKeys];
 
-      let webdavManifest: Record<string, RemoteManifestItem> | undefined;
-      if (config.mode === 'webdav' && (targetKeys.length > 0 || remainingDeletes.size > 0)) {
-        webdavManifest = await fetchRemoteManifest(config);
+      let remoteManifest: Record<string, RemoteManifestItem> | undefined;
+      if ((isFullScan || config.mode === 'webdav') && (targetKeys.length > 0 || state.pendingDeletes.length > 0)) {
+        remoteManifest = await fetchRemoteManifest(config);
       }
+      const webdavManifest = config.mode === 'webdav' ? remoteManifest : undefined;
 
       for (const key of targetKeys) {
+        const seenVersion = keyMutationVersions.get(key) || 0;
         const parsed = parseSyncItemKey(key);
         if (!parsed || !isKindEnabled(config.scope, parsed.kind)) {
-          remainingPending.delete(key);
+          processedKeyVersions.set(key, seenVersion);
           continue;
         }
         try {
           const built = await buildLocalItemPayload(parsed.kind, parsed.id);
           if (!built) {
-            remainingPending.delete(key);
+            processedKeyVersions.set(key, seenVersion);
             result.skipped += 1;
             continue;
           }
           const counts = extractPayloadCounts(parsed.kind, built.payload);
           const previousCount = Number(nextMessageCounts[key] || 0);
-          const remoteMeta = webdavManifest?.[key];
+          const remoteMeta = remoteManifest?.[key];
 
-          // 本地防误清保护：若聊天记录或存档相比已同步版本变空/大幅缩水，绝不覆盖 NAS 远端备份
+          // 本地防误清保护：若聊天记录或存档相比已同步版本或远端清单变空/大幅缩水，绝不覆盖 NAS 远端备份
           if (shouldProtectExistingBackup(parsed.kind, counts, previousCount, remoteMeta)) {
-            remainingPending.delete(key);
+            processedKeyVersions.set(key, seenVersion);
             result.protectedCount += 1;
             continue;
           }
 
           const contentHash = computeDeterministicHash(parsed.kind, built.payload);
-          if (nextHashes[key] === contentHash) {
-            remainingPending.delete(key);
+          const remoteMatchesHash = remoteManifest
+            ? Boolean(remoteMeta && !remoteMeta.deleted && remoteMeta.contentHash === contentHash)
+            : nextHashes[key] === contentHash;
+          if (remoteMatchesHash) {
+            nextHashes[key] = contentHash;
+            if (counts.messageCount !== undefined) {
+              nextMessageCounts[key] = Math.max(previousCount, counts.messageCount);
+            }
+            processedKeyVersions.set(key, seenVersion);
             result.skipped += 1;
             continue;
           }
@@ -972,7 +1018,7 @@ export const pushTavernDataToNas = async (options?: {
             webdavManifest,
           );
           if (uploadRes.protected) {
-            remainingPending.delete(key);
+            processedKeyVersions.set(key, seenVersion);
             result.protectedCount += 1;
             continue;
           }
@@ -980,8 +1026,8 @@ export const pushTavernDataToNas = async (options?: {
           if (counts.messageCount !== undefined) {
             nextMessageCounts[key] = Math.max(previousCount, counts.messageCount);
           }
-          remainingPending.delete(key);
-          remainingDeletes.delete(key);
+          processedKeyVersions.set(key, seenVersion);
+          processedDeletes.add(key);
           result.uploaded += 1;
         } catch (error) {
           result.failed += 1;
@@ -990,21 +1036,18 @@ export const pushTavernDataToNas = async (options?: {
         }
       }
 
-      if (!config.allowRemoteDelete) {
-        // 默认开启防误删保护：不向 NAS 发送删除请求，远端备份永久保留
-        remainingDeletes.clear();
-      } else {
-        for (const delKey of [...remainingDeletes]) {
+      if (config.allowRemoteDelete) {
+        for (const delKey of [...state.pendingDeletes]) {
           const parsed = parseSyncItemKey(delKey);
           if (!parsed || !isKindEnabled(config.scope, parsed.kind)) {
-            remainingDeletes.delete(delKey);
+            processedDeletes.add(delKey);
             continue;
           }
           try {
             await deleteSingleItem(config, parsed.kind, parsed.id, webdavManifest);
             delete nextHashes[delKey];
             delete nextMessageCounts[delKey];
-            remainingDeletes.delete(delKey);
+            processedDeletes.add(delKey);
             result.deleted += 1;
           } catch (error) {
             result.failed += 1;
@@ -1018,27 +1061,36 @@ export const pushTavernDataToNas = async (options?: {
         await saveWebdavManifest(config, webdavManifest);
       }
 
+      const { mergedPending, mergedDeletes } = mergePendingAfterPush();
       saveTavernNasSyncState({
         lastSyncAt: result.failed === 0 ? Date.now() : state.lastSyncAt,
         lastStatus: result.failed === 0 ? 'ok' : 'error',
         lastError: result.errors[0] || '',
+        targetFingerprint,
         itemHashes: nextHashes,
         itemMessageCounts: nextMessageCounts,
         lastProtectedCount: result.protectedCount,
-        pendingKeys: [...remainingPending],
-        pendingDeletes: [...remainingDeletes],
+        pendingKeys: [...mergedPending],
+        pendingDeletes: [...mergedDeletes],
       });
+
+      // 若本次上传期间又有新改动入队，自动预约下一轮防抖同步
+      if (config.enabled && config.realtimeAutoSync && (mergedPending.size > 0 || mergedDeletes.size > 0) && result.failed === 0) {
+        scheduleDebouncedSync(config.debounceMs);
+      }
       return result;
     } catch (error) {
       const msg = error instanceof Error ? error.message : '同步失败';
+      const { mergedPending, mergedDeletes } = mergePendingAfterPush();
       saveTavernNasSyncState({
         lastStatus: 'error',
         lastError: msg,
+        targetFingerprint,
         itemHashes: nextHashes,
         itemMessageCounts: nextMessageCounts,
         lastProtectedCount: result.protectedCount,
-        pendingKeys: [...remainingPending],
-        pendingDeletes: [...remainingDeletes],
+        pendingKeys: [...mergedPending],
+        pendingDeletes: [...mergedDeletes],
       });
       return { ...result, ok: false, failed: result.failed + 1, errors: [...result.errors, msg] };
     }
@@ -1048,7 +1100,10 @@ export const pushTavernDataToNas = async (options?: {
   try {
     return await task;
   } finally {
-    if (activePushPromise === task) activePushPromise = null;
+    if (activePushPromise === task) {
+      activePushPromise = null;
+      activePushIsFullScan = false;
+    }
   }
 };
 
@@ -1293,6 +1348,7 @@ export const queueTavernSyncMutation = (detail: Pick<TavernSyncMutationDetail, '
   } else {
     pendingDeletes.delete(key);
     pendingKeys.add(key);
+    keyMutationVersions.set(key, (keyMutationVersions.get(key) || 0) + 1);
   }
 
   saveTavernNasSyncState({

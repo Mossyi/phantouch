@@ -118,7 +118,12 @@ const parseCookies = (cookieHeader) => {
     if (idx <= 0) continue;
     const key = part.slice(0, idx).trim();
     const val = part.slice(idx + 1).trim();
-    if (key) out[key] = decodeURIComponent(val);
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
   }
   return out;
 };
@@ -136,6 +141,10 @@ const sanitizeSubdir = (raw) => {
     return null;
   }
   if (!/^[a-zA-Z0-9_\u4e00-\u9fa5.-]{1,64}$/.test(trimmed) || trimmed === '.' || trimmed === '..') {
+    return null;
+  }
+  // 禁止将子目录命名为保留目录 vaults / items / history，防止同盘迁移递归套娃
+  if (['vaults', 'items', 'history', '.ycy-sync-config'].includes(trimmed.toLowerCase())) {
     return null;
   }
   return trimmed;
@@ -177,14 +186,19 @@ const probeDirectoryStats = async (dirPath) => {
 };
 
 const copyDirectoryRecursive = async (srcDir, destDir) => {
+  const resolvedSrc = path.resolve(srcDir);
+  const resolvedDest = path.resolve(destDir);
+  if (isPathInside(resolvedSrc, resolvedDest)) {
+    throw new Error('目标目录不能位于源目录内部');
+  }
   let copiedFiles = 0;
   let copiedBytes = 0;
-  const entries = await fs.readdir(srcDir, { withFileTypes: true }).catch(() => []);
-  await fs.mkdir(destDir, { recursive: true });
+  const entries = await fs.readdir(resolvedSrc, { withFileTypes: true }).catch(() => []);
+  await fs.mkdir(resolvedDest, { recursive: true });
 
   for (const entry of entries) {
-    const srcPath = path.join(srcDir, entry.name);
-    const destPath = path.join(destDir, entry.name);
+    const srcPath = path.join(resolvedSrc, entry.name);
+    const destPath = path.join(resolvedDest, entry.name);
     if (entry.isDirectory()) {
       const sub = await copyDirectoryRecursive(srcPath, destPath);
       copiedFiles += sub.copiedFiles;
@@ -617,7 +631,7 @@ const buildAdminHtml = () => `<!doctype html>
               method: 'POST',
               body: JSON.stringify({ vault, kind, id, filename: snap.filename }),
             });
-            showNotice('回滚成功！现在可在手机 App 中点击「从 NAS 恢复」拉取该历史版本。', 'ok');
+            showNotice('回滚成功！若手机已清空请点「从 NAS 合并恢复」；若要覆盖手机端较新内容请点「从 NAS 覆盖恢复」。', 'ok');
             await loadOverview();
           } catch (err) {
             showNotice('回滚失败：' + err.message, 'err');
