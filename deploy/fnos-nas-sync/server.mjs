@@ -61,6 +61,7 @@ const isValidEnvelope = (value, expectedVaultId) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   return value.v === PROTOCOL_VERSION
     && value.alg === ALGORITHM
+    && (value.enc === undefined || value.enc === 'gzip')
     && value.vault === expectedVaultId
     && typeof value.salt === 'string' && /^[0-9a-f]{32}$/i.test(value.salt)
     && typeof value.iv === 'string' && /^[0-9a-f]{32}$/i.test(value.iv)
@@ -71,26 +72,30 @@ const isValidEnvelope = (value, expectedVaultId) => {
 const readBodyBuffer = (req, maxBytes) => new Promise((resolve, reject) => {
   const chunks = [];
   let total = 0;
-  let aborted = false;
+  let tooLarge = false;
 
   req.on('data', (chunk) => {
-    if (aborted) return;
     total += chunk.length;
     if (total > maxBytes) {
-      aborted = true;
+      if (!tooLarge) {
+        tooLarge = true;
+        chunks.length = 0;
+      }
+      return;
+    }
+    if (!tooLarge) chunks.push(chunk);
+  });
+  req.on('end', () => {
+    if (tooLarge) {
       const error = new Error('Payload too large');
       error.statusCode = 413;
       reject(error);
-      req.destroy();
       return;
     }
-    chunks.push(chunk);
-  });
-  req.on('end', () => {
-    if (!aborted) resolve(Buffer.concat(chunks));
+    resolve(Buffer.concat(chunks));
   });
   req.on('error', (error) => {
-    if (!aborted) reject(error);
+    reject(error);
   });
 });
 
@@ -751,7 +756,7 @@ export function createNasSyncServer(options) {
   let maxHistoryVersions = Number.isFinite(parsedMaxHistory)
     ? Math.max(0, Math.min(50, Math.round(parsedMaxHistory)))
     : 10;
-  const maxBodyBytes = Math.max(1024 * 1024, Number(options?.maxBodyBytes ?? process.env.MAX_BODY_BYTES ?? 24 * 1024 * 1024) || 24 * 1024 * 1024);
+  const maxBodyBytes = Math.max(1024 * 1024, Number(options?.maxBodyBytes ?? process.env.MAX_BODY_BYTES ?? 64 * 1024 * 1024) || 64 * 1024 * 1024);
   const corsOrigin = String(options?.corsOrigin ?? process.env.CORS_ORIGIN ?? '*');
 
   const authKeyHex = deriveServerAuthKeyHex(passphrase);
@@ -1532,6 +1537,11 @@ export function createNasSyncServer(options) {
     }
   });
 
+  // 防止移动网络/5G 或加密耗时稍长时 Node 默认 5 秒 keepAliveTimeout 提前断开导致 Android OkHttp 报 unexpected end of stream
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 70_000;
+  server.requestTimeout = 180_000;
+
   return server;
 }
 
@@ -1551,6 +1561,14 @@ if (isMainModule) {
   }
 
   const server = createNasSyncServer({ passphrase, dataDir, storageRootsDir, configDir });
+  const shutdown = () => {
+    server.closeAllConnections?.();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 2000).unref();
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+
   server.listen(port, host, () => {
     console.log(`[ycy-nas-sync] 已启动监听 http://${host}:${port}`);
     console.log(`[ycy-nas-sync] 网页管理控制台: http://你的飞牛IP:${port}/`);

@@ -6,6 +6,7 @@ import {
   isValidEncryptedEnvelope,
   normalizeSyncVaultId,
   sha256Hex,
+  sha256HexAsync,
   signSyncRequest,
   type YcyEncryptedEnvelope,
 } from './tavernSyncCrypto';
@@ -345,6 +346,34 @@ const saveTavernNasSyncState = (patch: Partial<TavernNasSyncState>): TavernNasSy
   return next;
 };
 
+let liveProgressText = '';
+
+export const getTavernNasSyncProgress = (): string => liveProgressText;
+
+const setLiveProgress = (text: string) => {
+  if (liveProgressText === text) return;
+  liveProgressText = text;
+  emitStatusChanged();
+};
+
+const yieldToUi = (): Promise<void> => new Promise((resolve) => {
+  setTimeout(resolve, 0);
+});
+
+const isTransientNetworkError = (error: unknown): boolean => {
+  const msg = String(error instanceof Error ? error.message : error || '').toLowerCase();
+  return msg.includes('unexpected end of stream')
+    || msg.includes('connection reset')
+    || msg.includes('econnreset')
+    || msg.includes('broken pipe')
+    || msg.includes('socket')
+    || msg.includes('failed to fetch')
+    || msg.includes('network')
+    || msg.includes('timeout')
+    || msg.includes('aborted')
+    || msg.includes('eof');
+};
+
 const emitStatusChanged = () => {
   if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
     try {
@@ -366,12 +395,17 @@ export const setTavernSyncHttpTransport = (transport: TavernSyncHttpTransport | 
 };
 
 const defaultHttpTransport: TavernSyncHttpTransport = async (req) => {
-  const timeoutMs = req.timeoutMs ?? 20_000;
+  const timeoutMs = req.timeoutMs ?? (req.method === 'PUT' ? 60_000 : 25_000);
   if (Capacitor.isNativePlatform()) {
+    const nativeHeaders: Record<string, string> = {
+      ...(req.headers || {}),
+      // Android OkHttp 在 5G/DDNS 下复用空闲长连接容易触发 unexpected end of stream，大体积 PUT 显式使用独立短连接
+      ...(req.method === 'PUT' ? { Connection: 'close' } : {}),
+    };
     const response = await CapacitorHttp.request({
       method: req.method,
       url: req.url,
-      headers: req.headers,
+      headers: nativeHeaders,
       data: req.body,
       responseType: 'text',
       connectTimeout: timeoutMs,
@@ -456,30 +490,44 @@ const requestNasApi = async (
   bodyObj?: unknown,
 ): Promise<{ status: number; json: Record<string, unknown> | null; text: string }> => {
   const body = bodyObj !== undefined ? JSON.stringify(bodyObj) : '';
-  const signedHeaders = await signSyncRequest({
-    method,
-    path: apiPath,
-    body,
-    passphrase: config.passphrase,
-    vaultId: config.vaultId,
-  });
-  const headers: Record<string, string> = {
-    ...signedHeaders,
-    ...(body ? { 'Content-Type': 'application/json; charset=utf-8' } : {}),
-  };
-  const response = await performHttp({
-    method,
-    url: `${config.endpointUrl}${apiPath}`,
-    headers,
-    body: body || undefined,
-  });
-  let json: Record<string, unknown> | null = null;
-  try {
-    json = response.text ? JSON.parse(response.text) : null;
-  } catch {
-    json = null;
+  const maxAttempts = 3;
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      const signedHeaders = await signSyncRequest({
+        method,
+        path: apiPath,
+        body,
+        passphrase: config.passphrase,
+        vaultId: config.vaultId,
+      });
+      const headers: Record<string, string> = {
+        ...signedHeaders,
+        ...(body ? { 'Content-Type': 'application/json; charset=utf-8' } : {}),
+      };
+      const response = await performHttp({
+        method,
+        url: `${config.endpointUrl}${apiPath}`,
+        headers,
+        body: body || undefined,
+      });
+      let json: Record<string, unknown> | null = null;
+      try {
+        json = response.text ? JSON.parse(response.text) : null;
+      } catch {
+        json = null;
+      }
+      return { status: response.status, json, text: response.text };
+    } catch (error) {
+      lastError = error;
+      if (attempt + 1 >= maxAttempts || !isTransientNetworkError(error)) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 400 : 1200));
+    }
   }
-  return { status: response.status, json, text: response.text };
+  throw lastError instanceof Error ? lastError : new Error('网络请求失败');
 };
 
 const isKindEnabled = (scope: TavernNasSyncScope, kind: TavernSyncItemKind): boolean => {
@@ -561,20 +609,20 @@ const buildLocalItemPayload = async (
   return null;
 };
 
-const computeDeterministicHash = (kind: TavernSyncItemKind, payload: unknown): string => {
+const computeDeterministicHashAsync = async (kind: TavernSyncItemKind, payload: unknown): Promise<string> => {
   if (kind === 'session' && payload && typeof payload === 'object') {
     const { updatedAt: _ignored, ...rest } = payload as SyncedSessionPayload;
-    return sha256Hex(JSON.stringify(rest));
+    return sha256HexAsync(JSON.stringify(rest));
   }
   if (kind === 'presets' && payload && typeof payload === 'object') {
     const { updatedAt: _ignored, ...rest } = payload as SyncedPresetsPayload;
-    return sha256Hex(JSON.stringify(rest));
+    return sha256HexAsync(JSON.stringify(rest));
   }
   if (kind === 'archive' && payload && typeof payload === 'object') {
     const { updatedAt: _ignored, ...rest } = payload as SyncedArchivePayload;
-    return sha256Hex(JSON.stringify(rest));
+    return sha256HexAsync(JSON.stringify(rest));
   }
-  return sha256Hex(JSON.stringify(payload));
+  return sha256HexAsync(JSON.stringify(payload));
 };
 
 const collectAllLocalKeys = async (scope: TavernNasSyncScope): Promise<string[]> => {
@@ -964,17 +1012,22 @@ export const pushTavernDataToNas = async (options?: {
 
       let remoteManifest: Record<string, RemoteManifestItem> | undefined;
       if ((isFullScan || config.mode === 'webdav') && (targetKeys.length > 0 || state.pendingDeletes.length > 0)) {
+        setLiveProgress('正在比对 NAS 远端清单…');
         remoteManifest = await fetchRemoteManifest(config);
       }
       const webdavManifest = config.mode === 'webdav' ? remoteManifest : undefined;
 
-      for (const key of targetKeys) {
+      for (let idx = 0; idx < targetKeys.length; idx += 1) {
+        const key = targetKeys[idx];
         const seenVersion = keyMutationVersions.get(key) || 0;
         const parsed = parseSyncItemKey(key);
         if (!parsed || !isKindEnabled(config.scope, parsed.kind)) {
           processedKeyVersions.set(key, seenVersion);
           continue;
         }
+        // 每处理 1 项主动让出主线程一帧，保证手机界面滑动与按钮响应完全流畅不卡顿
+        await yieldToUi();
+        setLiveProgress(`正在加密同步 ${idx + 1}/${targetKeys.length}…`);
         try {
           const built = await buildLocalItemPayload(parsed.kind, parsed.id);
           if (!built) {
@@ -993,7 +1046,7 @@ export const pushTavernDataToNas = async (options?: {
             continue;
           }
 
-          const contentHash = computeDeterministicHash(parsed.kind, built.payload);
+          const contentHash = await computeDeterministicHashAsync(parsed.kind, built.payload);
           const remoteMatchesHash = remoteManifest
             ? Boolean(remoteMeta && !remoteMeta.deleted && remoteMeta.contentHash === contentHash)
             : nextHashes[key] === contentHash;
@@ -1062,6 +1115,23 @@ export const pushTavernDataToNas = async (options?: {
       }
 
       const { mergedPending, mergedDeletes } = mergePendingAfterPush();
+      let remoteItemCount = state.remoteItemCount;
+      let remoteTotalBytes = state.remoteTotalBytes;
+      if (config.mode === 'nas_server' && (result.uploaded > 0 || result.deleted > 0 || isFullScan)) {
+        try {
+          const pingRes = await requestNasApi(config, 'GET', '/api/v1/ping');
+          if (pingRes.status >= 200 && pingRes.status < 300 && pingRes.json?.ok) {
+            remoteItemCount = Number(pingRes.json.itemCount || 0);
+            remoteTotalBytes = Number(pingRes.json.totalBytes || 0);
+          }
+        } catch {}
+      } else if (webdavManifest) {
+        const active = Object.values(webdavManifest).filter((item) => !item.deleted);
+        remoteItemCount = active.length;
+        remoteTotalBytes = active.reduce((sum, item) => sum + (Number(item.size) || 0), 0);
+      }
+
+      setLiveProgress('');
       saveTavernNasSyncState({
         lastSyncAt: result.failed === 0 ? Date.now() : state.lastSyncAt,
         lastStatus: result.failed === 0 ? 'ok' : 'error',
@@ -1072,6 +1142,8 @@ export const pushTavernDataToNas = async (options?: {
         lastProtectedCount: result.protectedCount,
         pendingKeys: [...mergedPending],
         pendingDeletes: [...mergedDeletes],
+        remoteItemCount,
+        remoteTotalBytes,
       });
 
       // 若本次上传期间又有新改动入队，自动预约下一轮防抖同步
@@ -1082,6 +1154,7 @@ export const pushTavernDataToNas = async (options?: {
     } catch (error) {
       const msg = error instanceof Error ? error.message : '同步失败';
       const { mergedPending, mergedDeletes } = mergePendingAfterPush();
+      setLiveProgress('');
       saveTavernNasSyncState({
         lastStatus: 'error',
         lastError: msg,
@@ -1152,8 +1225,11 @@ export const pullTavernDataFromNas = async (
     const nextMessageCounts: Record<string, number> = { ...state.itemMessageCounts };
 
     await runWithoutSyncEcho(async () => {
-      for (const item of entries) {
+      for (let idx = 0; idx < entries.length; idx += 1) {
+        const item = entries[idx];
         const key = makeSyncItemKey(item.kind, item.id);
+        await yieldToUi();
+        setLiveProgress(`正在解密恢复 ${idx + 1}/${entries.length}…`);
         try {
           const envelope = await fetchRemoteEnvelope(config, item.kind, item.id);
           if (!envelope) {
@@ -1175,7 +1251,7 @@ export const pullTavernDataFromNas = async (
             } else {
               result.skipped += 1;
             }
-            nextHashes[key] = computeDeterministicHash('card', remoteCard);
+            nextHashes[key] = await computeDeterministicHashAsync('card', remoteCard);
             continue;
           }
 
@@ -1209,7 +1285,7 @@ export const pullTavernDataFromNas = async (
             } else {
               result.skipped += 1;
             }
-            nextHashes[key] = computeDeterministicHash('session', remoteSession);
+            nextHashes[key] = await computeDeterministicHashAsync('session', remoteSession);
             nextMessageCounts[key] = Math.max(Number(nextMessageCounts[key] || 0), remoteSession.messages.length);
             continue;
           }
@@ -1235,7 +1311,7 @@ export const pullTavernDataFromNas = async (
                 result.skipped += 1;
               }
             }
-            nextHashes[key] = computeDeterministicHash('archive', remoteArchivePayload);
+            nextHashes[key] = await computeDeterministicHashAsync('archive', remoteArchivePayload);
             nextMessageCounts[key] = Math.max(Number(nextMessageCounts[key] || 0), remoteArchives.length);
             continue;
           }
@@ -1264,7 +1340,7 @@ export const pullTavernDataFromNas = async (
                 result.skipped += 1;
               }
             }
-            nextHashes[key] = computeDeterministicHash('worldbooks', remoteBooks);
+            nextHashes[key] = await computeDeterministicHashAsync('worldbooks', remoteBooks);
             continue;
           }
 
@@ -1290,7 +1366,7 @@ export const pullTavernDataFromNas = async (
               store.saveGenerationConfig(remotePresets.generationConfig);
             }
             result.presetsRestored += 1;
-            nextHashes[key] = computeDeterministicHash('presets', remotePresets);
+            nextHashes[key] = await computeDeterministicHashAsync('presets', remotePresets);
           }
         } catch (error) {
           result.failed += 1;
@@ -1306,6 +1382,7 @@ export const pullTavernDataFromNas = async (
       } catch {}
     }
 
+    setLiveProgress('');
     saveTavernNasSyncState({
       lastSyncAt: Date.now(),
       lastStatus: result.failed === 0 ? 'ok' : 'error',
@@ -1316,6 +1393,7 @@ export const pullTavernDataFromNas = async (
     });
     return result;
   } catch (error) {
+    setLiveProgress('');
     const msg = error instanceof Error ? error.message : '拉取恢复失败';
     saveTavernNasSyncState({ lastStatus: 'error', lastError: msg });
     return { ...result, ok: false, failed: result.failed + 1, errors: [...result.errors, msg] };

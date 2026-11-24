@@ -14,6 +14,7 @@ import {
   Server,
 } from 'lucide-react';
 import {
+  getTavernNasSyncProgress,
   loadTavernNasSyncConfig,
   loadTavernNasSyncState,
   pullTavernDataFromNas,
@@ -44,6 +45,7 @@ const formatSyncTime = (ts: number) => {
 export function TavernNasSyncPanel() {
   const [config, setConfig] = useState<TavernNasSyncConfig>(() => loadTavernNasSyncConfig());
   const [syncState, setSyncState] = useState<TavernNasSyncState>(() => loadTavernNasSyncState());
+  const [progressText, setProgressText] = useState<string>(() => getTavernNasSyncProgress());
   const [showPassphrase, setShowPassphrase] = useState(false);
   const [busyAction, setBusyAction] = useState<'test' | 'push' | 'pull_merge' | 'pull_overwrite' | null>(null);
   const [confirmOverwrite, setConfirmOverwrite] = useState(false);
@@ -53,6 +55,7 @@ export function TavernNasSyncPanel() {
   useEffect(() => {
     const unsubscribe = subscribeTavernNasSyncStatus(() => {
       setSyncState(loadTavernNasSyncState());
+      setProgressText(getTavernNasSyncProgress());
     });
     return unsubscribe;
   }, []);
@@ -476,9 +479,9 @@ export function TavernNasSyncPanel() {
         </div>
       )}
 
-      {(notice || syncState.lastError) && (
+      {(progressText || notice || syncState.lastError) && (
         <p className="ui-muted text-xs break-words" role="status">
-          {notice || `最近异常：${syncState.lastError}`}
+          {progressText || notice || `最近异常：${syncState.lastError}`}
         </p>
       )}
 

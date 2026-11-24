@@ -3045,7 +3045,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
       const errorMsg: ChatMsg = {
         id: createMessageId('scene_error'),
         role: 'assistant',
-        content: `（多人酒馆连接异常：${error?.message || '未知错误'}）`,
+        content: `（${isGroupScene ? '多人酒馆' : '酒馆'}连接异常：${error?.message || '未知错误'}）`,
         timestamp: Date.now(),
         speakerCardId: activeCard.id,
       };

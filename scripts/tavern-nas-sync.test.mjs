@@ -814,3 +814,76 @@ test('Deep audit regressions: malformed peer-container cookies, reserved subdir 
     await fs.rm(workspaceRoot, { recursive: true, force: true });
   }
 });
+
+test('Performance & reliability: large archives use Gzip+WebCrypto (>70% smaller) and auto-retry OkHttp unexpected end of stream', async () => {
+  const passphrase = 'Perf-Gzip-Retry-2026!';
+  // 1. Large repetitive archive JSON compresses dramatically with gzip
+  const largePayload = {
+    cardId: 'card_big',
+    archives: Array.from({ length: 20 }, (_, i) => ({
+      id: `arch_${i}`,
+      title: `长剧情存档 ${i}`,
+      messages: Array.from({ length: 10 }, (__, j) => ({
+        id: `m_${i}_${j}`,
+        role: j % 2 === 0 ? 'user' : 'assistant',
+        content: '这是一段很长的中文剧情对话记录，用于验证 Gzip 压缩叠加原生 WebCrypto 加密后的体积缩减与无损还原。'.repeat(8),
+      })),
+    })),
+  };
+  const rawSize = Buffer.byteLength(JSON.stringify(largePayload), 'utf8');
+  const envelope = await syncCrypto.encryptSyncPayload(largePayload, passphrase, 'perf_vault');
+  assert.equal(envelope.enc, 'gzip');
+  assert.ok(envelope.ct.length < rawSize * 0.25, `expected gzip ciphertext < 25% of raw size (${rawSize}), got ${envelope.ct.length}`);
+  const restored = await syncCrypto.decryptSyncPayload(envelope, passphrase, 'perf_vault');
+  assert.deepEqual(restored, largePayload);
+
+  // 2. Transient OkHttp "unexpected end of stream" auto-retries with fresh nonce and succeeds
+  const srv = await startTempServer(passphrase);
+  try {
+    globalThis.localStorage.clear();
+    const store = tavernData.TavernStore.getInstance();
+    await store.hydrateLargeData();
+    const cardId = 'card_retry_eof';
+    await store.addCardAsync({
+      id: cardId,
+      name: '断流自动重试验证卡',
+      avatar: '🚀',
+      description: '超长设定内容'.repeat(400),
+      greeting: '你好',
+      source: 'custom',
+      lastChattedAt: Date.now(),
+    });
+    const config = remoteSync.saveTavernNasSyncConfig({
+      enabled: true,
+      mode: 'nas_server',
+      endpointUrl: srv.baseUrl,
+      vaultId: 'default',
+      passphrase,
+      realtimeAutoSync: false,
+    });
+    let putFailuresInjected = 0;
+    remoteSync.setTavernSyncHttpTransport(async (req) => {
+      if (req.method === 'PUT' && putFailuresInjected < 1) {
+        putFailuresInjected += 1;
+        throw new Error('unexpected end of stream on com.android.okhttp.Address@34cfa848');
+      }
+      const res = await fetch(req.url, {
+        method: req.method,
+        headers: req.headers,
+        body: req.method === 'GET' || req.method === 'DELETE' ? undefined : req.body,
+      });
+      return { status: res.status, text: await res.text() };
+    });
+    try {
+      const pushRes = await remoteSync.pushTavernDataToNas({ fullScan: true, configOverride: config });
+      assert.equal(putFailuresInjected, 1);
+      assert.equal(pushRes.ok, true);
+      assert.equal(pushRes.failed, 0);
+      assert.ok(pushRes.uploaded >= 1);
+    } finally {
+      remoteSync.setTavernSyncHttpTransport(null);
+    }
+  } finally {
+    await srv.close();
+  }
+});
