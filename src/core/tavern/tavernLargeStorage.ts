@@ -11,6 +11,9 @@ export const LARGE_TAVERN_STORAGE_KEYS = [
   'ycy_tavern_worldbooks',
   'ycy_tavern_immersive_templates',
   'ycy_tavern_data_bank_v1',
+  'ycy_tavern_jailbreak_config_v1',
+  'ycy_tavern_st_regex_v1',
+  'ycy_tavern_quick_replies_v1',
 ] as const;
 
 export type LargeTavernStorageKey = (typeof LARGE_TAVERN_STORAGE_KEYS)[number];
@@ -18,10 +21,52 @@ export type LargeTavernStorageKey = (typeof LARGE_TAVERN_STORAGE_KEYS)[number];
 export const TAVERN_LARGE_STORAGE_HYDRATED_EVENT = 'ycy:tavern-storage-hydrated';
 
 /**
- * 单键超过 200K 字符（~400KB UTF-16）时不再镜像写入 localStorage，完全交由 IndexedDB 承接。
- * 这样可避免角色卡/世界书/插件挤爆浏览器 5MB localStorage 配额，导致其他轻量配置保存失败。
+ * 单键超过 40K 字符（~80KB UTF-16）时不再镜像写入 5MB 上限的 localStorage，完全交由 IndexedDB（1GB+ 磁盘配额）承接。
+ * 这样可彻底杜绝破甲词/角色卡/世界书/备份挤爆 localStorage 导致“本地存储空间不足”。
  */
-export const LOCAL_STORAGE_MIRROR_MAX_CHARS = 200_000;
+export const LOCAL_STORAGE_MIRROR_MAX_CHARS = 40_000;
+
+let persistRequested = false;
+const requestPersistentStorageQuota = () => {
+  if (persistRequested) return;
+  persistRequested = true;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.persist === 'function') {
+      void navigator.storage.persist().catch(() => {});
+    }
+  } catch {}
+};
+
+/**
+ * 主动回收已在 IndexedDB 安全落盘的 localStorage 镜像键，为轻量配置腾出配额，防止 5MB 上限触发 QuotaExceededError。
+ */
+export const reclaimLocalStorageMirrors = (): number => {
+  if (typeof localStorage === 'undefined' || typeof indexedDB === 'undefined') return 0;
+  let freedChars = 0;
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k) keys.push(k);
+    }
+    for (const k of keys) {
+      const isLargeKey = (LARGE_TAVERN_STORAGE_KEYS as readonly string[]).includes(k)
+        || k.startsWith('ycy_tavern_auto_backups_');
+      const isOffloadedSession = k.startsWith('ycy_tavern_chat_')
+        && localStorage.getItem(`ycy_tavern_session_idb_${k.slice('ycy_tavern_chat_'.length)}`) === '1';
+      if (!isLargeKey && !isOffloadedSession) continue;
+      const val = localStorage.getItem(k);
+      if (!val || val.length <= 20_000) continue;
+      // 仅当该键已被 IndexedDB 记录（或缓存持有）时才清理 localStorage 镜像，绝不丢数据
+      if (isOffloadedSession || hydratedCache.has(k) || localStorage.getItem(tsKeyFor(k))) {
+        freedChars += val.length;
+        localStorage.removeItem(k);
+        lastMirroredLocalValue.delete(k);
+      }
+    }
+  } catch {}
+  return freedChars;
+};
 
 const hydratedCache = new Map<string, string>();
 const lastMirroredLocalValue = new Map<string, string>();
@@ -74,7 +119,8 @@ const mirrorToLocalStorageSafely = (key: string, serialized: string, now: number
       try { localStorage.setItem(tsKeyFor(key), String(now)); } catch {}
       return { localSaved: true, offloadedToIdb: false };
     } catch {
-      // localStorage 触发 QuotaExceededError：释放该键占用，完全交由 IndexedDB 承接
+      // localStorage 触发 QuotaExceededError：回收其他大键镜像并释放本键占用，完全交由 IndexedDB 承接
+      reclaimLocalStorageMirrors();
       lastMirroredLocalValue.delete(key);
       try { localStorage.removeItem(key); } catch {}
       try { localStorage.setItem(tsKeyFor(key), String(now)); } catch {}
@@ -186,9 +232,19 @@ export const hydrateLargeTavernStorage = async (): Promise<{ hydratedKeys: strin
       return { hydratedKeys, migratedKeys };
     }
 
+    requestPersistentStorageQuota();
     const blobs = await listTavernKvBlobs();
     const blobMap = new Map(blobs.map((b) => [b.key, b]));
     const keysToProcess = new Set<string>([...LARGE_TAVERN_STORAGE_KEYS, ...blobMap.keys()]);
+    // 一并自动迁移旧版 localStorage 中的滚动防误删自动备份，释放 5MB localStorage 空间
+    if (typeof localStorage !== 'undefined') {
+      try {
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('ycy_tavern_auto_backups_')) keysToProcess.add(k);
+        }
+      } catch {}
+    }
 
     for (const key of keysToProcess) {
       const blob = blobMap.get(key);

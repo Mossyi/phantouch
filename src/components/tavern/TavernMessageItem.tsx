@@ -357,7 +357,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   return (
     <div
       ref={(node) => onNodeRef(msg.id, node)}
-      style={!isLocated ? { contentVisibility: 'auto', containIntrinsicSize: 'auto 120px' } : undefined}
+      style={{ contain: 'layout style' }}
       className={`flex ${isDocumentMode ? 'justify-stretch w-full' : (isUser ? 'justify-end' : 'justify-start')} ${showImmersive || isDocumentMode ? 'w-full' : 'gap-2'} ${isLocated ? 'ring-2 ring-amber-500 rounded-2xl' : ''} ${bulkSelectMode && isBulkSelected ? 'rounded-2xl bg-pink-50/70 ring-1 ring-pink-300 p-1' : ''}`}
     >
       {bulkSelectMode && onToggleBulkSelect && (

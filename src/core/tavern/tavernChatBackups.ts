@@ -1,4 +1,5 @@
 import { estimateTavernTokenCount } from './tavernMemory';
+import { readLargeTavernValue, removeLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
 import type { TavernStoredMessage } from './tavernData';
 import type { TavernCharacterCard } from './tavernTypes';
 
@@ -61,9 +62,9 @@ const compactMessagesForBackup = (messages: TavernBackupMessageInput[]): TavernS
 
 export const loadTavernAutoBackups = (cardId: string): TavernAutoBackupSnapshot[] => {
   const key = safeKey(cardId);
-  if (!key || typeof localStorage === 'undefined') return [];
+  if (!key) return [];
   try {
-    const raw = localStorage.getItem(key);
+    const raw = readLargeTavernValue(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -79,7 +80,7 @@ export const loadTavernAutoBackups = (cardId: string): TavernAutoBackupSnapshot[
 
 /**
  * 对齐 SillyTavern `chat-backups.js`：在清空对话、裁剪 `/cut`、批量删除或覆盖导入前，
- * 自动落盘滚动防误删快照（最多保留最近 5 份）。
+ * 自动落盘滚动防误删快照（最多保留最近 5 份，优先 IndexedDB 1GB+ 存储）。
  */
 export const saveTavernAutoBackup = (
   cardId: string,
@@ -101,14 +102,10 @@ export const saveTavernAutoBackup = (
   };
   const existing = loadTavernAutoBackups(cardId);
   const next = [snapshot, ...existing].slice(0, MAX_TAVERN_AUTO_BACKUPS);
-  if (typeof localStorage !== 'undefined') {
+  if (typeof localStorage !== 'undefined' || typeof indexedDB !== 'undefined') {
     for (let limit = next.length; limit >= 1; limit -= 1) {
-      try {
-        localStorage.setItem(key, JSON.stringify(next.slice(0, limit)));
-        return snapshot;
-      } catch {
-        // 配额紧张时逐步缩减历史快照份数，确保最新一次防误删备份写成功
-      }
+      const res = writeLargeTavernValue(key, JSON.stringify(next.slice(0, limit)));
+      if (res.persisted) return snapshot;
     }
   }
   return null;
@@ -118,12 +115,8 @@ export const deleteTavernAutoBackup = (cardId: string, backupId: string): Tavern
   const key = safeKey(cardId);
   if (!key) return [];
   const next = loadTavernAutoBackups(cardId).filter((b) => b.id !== backupId);
-  if (typeof localStorage !== 'undefined') {
-    try {
-      if (next.length === 0) localStorage.removeItem(key);
-      else localStorage.setItem(key, JSON.stringify(next));
-    } catch {}
-  }
+  if (next.length === 0) removeLargeTavernValue(key);
+  else writeLargeTavernValue(key, JSON.stringify(next));
   return next;
 };
 

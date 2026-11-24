@@ -358,7 +358,7 @@ export const buildTavernSandboxSrcDoc = (
   const trimmedHtml = String(html || '').trim();
   const isFullHtmlDoc = /^(?:<!doctype\s+html\b|<\s*html\b)/i.test(trimmedHtml);
   if (isFullHtmlDoc) {
-    const injectStyle = '<style>html,body{margin:0;padding:0;background:transparent;overflow-x:hidden;}</style>';
+    const injectStyle = '<style>html,body{margin:0;padding:0;background:transparent;overflow-x:hidden;touch-action:pan-y !important;overscroll-behavior:auto;}</style>';
     if (/<head\b[^>]*>/i.test(trimmedHtml)) {
       return trimmedHtml.replace(/<head\b[^>]*>/i, (headTag) => `${headTag}\n${injectStyle}\n${bridgeScript}`);
     }
@@ -374,7 +374,7 @@ export const buildTavernSandboxSrcDoc = (
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <style>
-  html, body { margin: 0; padding: 0; background: transparent; color: #1e293b; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 13px; line-height: 1.55; overflow-x: hidden; word-break: break-word; }
+  html, body { margin: 0; padding: 0; background: transparent; color: #1e293b; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 13px; line-height: 1.55; overflow-x: hidden; word-break: break-word; touch-action: pan-y !important; overscroll-behavior: auto; }
   img { max-width: 100%; height: auto; }
   table { border-collapse: collapse; width: 100%; }
   th, td { border: 1px solid rgba(148,163,184,0.35); padding: 4px 8px; text-align: left; }

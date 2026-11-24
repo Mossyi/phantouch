@@ -269,14 +269,25 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
     ...(typeof raw.drySequenceBreakers === 'string' && raw.drySequenceBreakers.trim() ? { drySequenceBreakers: raw.drySequenceBreakers.trim().slice(0, 200) } : {}),
     ...(xtcProbability !== undefined && xtcProbability > 0 ? { xtcProbability } : {}),
     ...(xtcThreshold !== undefined ? { xtcThreshold } : {}),
-    ...(normalizeBoundedNumber(raw.topNSigma, 0, 5, 2) !== undefined && Number(raw.topNSigma) > 0 ? { topNSigma: normalizeBoundedNumber(raw.topNSigma, 0, 5, 2) } : {}),
-    ...(normalizeBoundedNumber(raw.typicalP, 0, 1, 3) !== undefined && Number(raw.typicalP) > 0 && Number(raw.typicalP) < 1 ? { typicalP: normalizeBoundedNumber(raw.typicalP, 0, 1, 3) } : {}),
-    ...(normalizeBoundedNumber(raw.topA, 0, 1, 3) !== undefined && Number(raw.topA) > 0 ? { topA: normalizeBoundedNumber(raw.topA, 0, 1, 3) } : {}),
-    ...(normalizeBoundedNumber(raw.tfsZ, 0, 1, 3) !== undefined && Number(raw.tfsZ) > 0 && Number(raw.tfsZ) < 1 ? { tfsZ: normalizeBoundedNumber(raw.tfsZ, 0, 1, 3) } : {}),
-    ...(normalizeBoundedNumber(raw.smoothingFactor, 0, 2, 2) !== undefined && Number(raw.smoothingFactor) > 0 ? { smoothingFactor: normalizeBoundedNumber(raw.smoothingFactor, 0, 2, 2) } : {}),
-    ...(raw.mirostatMode === 1 || raw.mirostatMode === 2 ? { mirostatMode: raw.mirostatMode } : {}),
-    ...(normalizeBoundedNumber(raw.mirostatTau, 0, 10, 2) !== undefined && Number(raw.mirostatTau) > 0 ? { mirostatTau: normalizeBoundedNumber(raw.mirostatTau, 0, 10, 2) } : {}),
-    ...(normalizeBoundedNumber(raw.mirostatEta, 0, 1, 3) !== undefined && Number(raw.mirostatEta) > 0 ? { mirostatEta: normalizeBoundedNumber(raw.mirostatEta, 0, 1, 3) } : {}),
+    ...(() => {
+      const topNSigma = normalizeBoundedNumber(raw.topNSigma, 0, 5, 2);
+      const typicalP = normalizeBoundedNumber(raw.typicalP, 0, 1, 3);
+      const topA = normalizeBoundedNumber(raw.topA, 0, 1, 3);
+      const tfsZ = normalizeBoundedNumber(raw.tfsZ, 0, 1, 3);
+      const smoothingFactor = normalizeBoundedNumber(raw.smoothingFactor, 0, 2, 2);
+      const mirostatTau = normalizeBoundedNumber(raw.mirostatTau, 0, 10, 2);
+      const mirostatEta = normalizeBoundedNumber(raw.mirostatEta, 0, 1, 3);
+      return {
+        ...(topNSigma !== undefined && topNSigma > 0 ? { topNSigma } : {}),
+        ...(typicalP !== undefined && typicalP > 0 && typicalP < 1 ? { typicalP } : {}),
+        ...(topA !== undefined && topA > 0 ? { topA } : {}),
+        ...(tfsZ !== undefined && tfsZ > 0 && tfsZ < 1 ? { tfsZ } : {}),
+        ...(smoothingFactor !== undefined && smoothingFactor > 0 ? { smoothingFactor } : {}),
+        ...(raw.mirostatMode === 1 || raw.mirostatMode === 2 ? { mirostatMode: raw.mirostatMode } : {}),
+        ...(mirostatTau !== undefined && mirostatTau > 0 ? { mirostatTau } : {}),
+        ...(mirostatEta !== undefined && mirostatEta > 0 ? { mirostatEta } : {}),
+      };
+    })(),
     ...(raw.banEosToken === true ? { banEosToken: true } : {}),
     ...(dynamicTemperature ? { dynamicTemperature: true } : {}),
     ...(minTemp !== undefined ? { minTemp } : {}),
@@ -321,9 +332,9 @@ export const saveTavernConnectionProfiles = (profiles: TavernConnectionProfile[]
     const normalized = normalizeConnectionProfile(item, i);
     if (!normalized || seen.has(normalized.id)) continue;
     seen.add(normalized.id);
-    if (item.apiKey && !normalized.rememberApiKey) {
+    if (item.apiKey && item.apiKey.trim() && !normalized.rememberApiKey) {
       transientProfileKeys.set(normalized.id, item.apiKey.trim().slice(0, 1000));
-    } else if (normalized.rememberApiKey) {
+    } else {
       transientProfileKeys.delete(normalized.id);
     }
     sanitized.push(normalized);

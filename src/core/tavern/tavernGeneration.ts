@@ -503,9 +503,9 @@ export const playTavernReplyChime = (): boolean => {
  */
 export const fixGeneratedMarkdown = (text: string, forDisplay = true): string => {
   if (typeof text !== 'string' || !text) return '';
-  return transformOutsideMarkdownCode(text, (part) => {
+  // 1. 剥离成对 *...* / **...** / _..._ 内侧多余空白（跳过代码块与行内代码）
+  const trimmedSpacing = transformOutsideMarkdownCode(text, (part) => {
     let result = part;
-    // 1. 剥离成对 *...* / **...** / _..._ 内侧多余空白
     const formatRegex = /(?<!\\)([*_]{1,2})([\s\S]*?)(?<!\\)\1/gm;
     const matches: RegExpExecArray[] = [];
     let match: RegExpExecArray | null;
@@ -522,27 +522,42 @@ export const fixGeneratedMarkdown = (text: string, forDisplay = true): string =>
       );
       result = result.slice(0, m.index) + replacement + result.slice(m.index + matchText.length);
     }
-    if (!forDisplay) return result;
-
-    // Complete unfinished emphasis and quotes only in prose spans.
-    const lines = result.split('\n');
-    for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
-      let fixedLine = line;
-      // 跳过无序列表项 "* item"
-      const listPrefixStripped = /^\s*\*\s+/.test(fixedLine) ? fixedLine.replace(/^\s*\*\s+/, '') : fixedLine;
-      const starCount = (listPrefixStripped.match(/(?<!\\)\*/g) || []).length;
-      if (starCount > 0 && starCount % 2 === 1) {
-        fixedLine = `${fixedLine.trimEnd()}*`;
-      }
-      const quoteCount = (fixedLine.match(/"/g) || []).length;
-      if (quoteCount > 0 && quoteCount % 2 === 1) {
-        fixedLine = `${fixedLine.trimEnd()}"`;
-      }
-      lines[i] = fixedLine;
-    }
-    return lines.join('\n');
+    return result;
   }, forDisplay);
+
+  if (!forDisplay) return trimmedSpacing;
+
+  // 2. 整行奇偶配对补全落单的 * 与 "：仅排除行内 `code` 内容计数，避免跨行内代码的成对引号/星号被误拆
+  const lines = trimmedSpacing.split('\n');
+  let fence = '';
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (fence) {
+      const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/.exec(line)?.[1];
+      if (closing && closing[0] === fence[0] && closing.length >= fence.length) fence = '';
+      continue;
+    }
+    const opening = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)/.exec(line);
+    if (opening && !(opening[1][0] === '`' && opening[2].includes('`'))) {
+      fence = opening[1];
+      continue;
+    }
+    let fixedLine = line;
+    const withoutInlineCode = fixedLine.replace(/(?<!`)(`+)(?!`)[^\r\n]*?\1(?!`)/g, '');
+    const listPrefixStripped = /^\s*\*\s+/.test(withoutInlineCode)
+      ? withoutInlineCode.replace(/^\s*\*\s+/, '')
+      : withoutInlineCode;
+    const starCount = (listPrefixStripped.match(/(?<!\\)\*/g) || []).length;
+    if (starCount > 0 && starCount % 2 === 1) {
+      fixedLine = `${fixedLine.trimEnd()}*`;
+    }
+    const quoteCount = (withoutInlineCode.match(/"/g) || []).length;
+    if (quoteCount > 0 && quoteCount % 2 === 1) {
+      fixedLine = `${fixedLine.trimEnd()}"`;
+    }
+    lines[i] = fixedLine;
+  }
+  return lines.join('\n');
 };
 
 /**

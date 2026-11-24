@@ -2,13 +2,14 @@ import { expandTavernMacros, type TavernMacroContext } from './tavernMacros';
 import { estimateTavernTokenCount } from './tavernMemory';
 import { findUnclosedPrefillTag, stripCustomHiddenTags } from './tavernTextSanitizer';
 import { importStRegexScripts, type SillyTavernRegexScript } from './tavernRegexScripts';
+import { readLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
 
 export const TAVERN_JAILBREAK_STORAGE_KEY = 'ycy_tavern_jailbreak_config_v1';
 export const TAVERN_JAILBREAK_EVENT = 'ycy:tavern-jailbreak-changed';
-export const TAVERN_JAILBREAK_MAX_PRESETS = 20;
-export const TAVERN_JAILBREAK_MAX_ENTRIES = 80;
+export const TAVERN_JAILBREAK_MAX_PRESETS = 60;
+export const TAVERN_JAILBREAK_MAX_ENTRIES = 120;
 export const TAVERN_JAILBREAK_MAX_NAME_LENGTH = 64;
-export const TAVERN_JAILBREAK_MAX_FIELD_LENGTH = 20_000;
+export const TAVERN_JAILBREAK_MAX_FIELD_LENGTH = 50_000;
 export const TAVERN_JAILBREAK_MAX_PREFILL_LENGTH = 4_000;
 export const TAVERN_JAILBREAK_MAX_DEPTH = 20;
 export const TAVERN_JAILBREAK_MAX_STOP_STRINGS = 4;
@@ -239,7 +240,7 @@ export const sanitizeTriggers = (value: unknown): TavernJailbreakTrigger[] | und
     seen.add(mapped);
     out.push(mapped);
   }
-  return out.length > 0 && out.length < 4 ? out : undefined;
+  return out.length > 0 && out.length < 6 ? out : undefined;
 };
 
 export const sanitizeStopStrings = (value: unknown): string[] => {
@@ -702,11 +703,8 @@ export const normalizeTavernJailbreakConfig = (value: unknown): TavernJailbreakC
 };
 
 export const loadTavernJailbreakConfig = (): TavernJailbreakConfig => {
-  if (typeof localStorage === 'undefined') {
-    return normalizeTavernJailbreakConfig(DEFAULT_TAVERN_JAILBREAK_CONFIG);
-  }
   try {
-    const raw = localStorage.getItem(TAVERN_JAILBREAK_STORAGE_KEY);
+    const raw = readLargeTavernValue(TAVERN_JAILBREAK_STORAGE_KEY);
     if (!raw) return normalizeTavernJailbreakConfig(DEFAULT_TAVERN_JAILBREAK_CONFIG);
     return normalizeTavernJailbreakConfig(JSON.parse(raw));
   } catch {
@@ -720,12 +718,9 @@ export const trySaveTavernJailbreakConfig = (
 ): { config: TavernJailbreakConfig; persisted: boolean } => {
   const normalized = normalizeTavernJailbreakConfig(value);
   let persisted = true;
-  if (typeof localStorage !== 'undefined') {
-    try {
-      localStorage.setItem(TAVERN_JAILBREAK_STORAGE_KEY, JSON.stringify(normalized));
-    } catch {
-      persisted = false;
-    }
+  if (typeof localStorage !== 'undefined' || typeof indexedDB !== 'undefined') {
+    const res = writeLargeTavernValue(TAVERN_JAILBREAK_STORAGE_KEY, JSON.stringify(normalized));
+    persisted = res.persisted;
   }
   if (!options?.silent && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     try {
@@ -1316,8 +1311,9 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
   const tailReminder = typeof input.tailReminder === 'string' ? input.tailReminder.trim() : '';
   const config = normalizeTavernJailbreakConfig(input.config);
   const { preset, matchedByModel } = resolveActiveTavernJailbreakPreset(config, input.currentModelId);
-  const effectiveNamesBehavior = input.namesBehaviorOverride !== undefined ? input.namesBehaviorOverride : preset?.namesBehavior;
-  const shouldSquashSystem = Boolean(input.squashSystemMessages || preset?.squashSystemMessages);
+  const activePreset = config.enabled ? preset : null;
+  const effectiveNamesBehavior = input.namesBehaviorOverride !== undefined ? input.namesBehaviorOverride : activePreset?.namesBehavior;
+  const shouldSquashSystem = Boolean(input.squashSystemMessages || activePreset?.squashSystemMessages);
 
   if (!config.enabled || !preset) {
     if (effectiveNamesBehavior === 1 || effectiveNamesBehavior === 2) {
@@ -1381,34 +1377,39 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
 
   const cardSystemOverride = input.cardOverrides?.systemPrompt?.trim() || '';
   const cardPostHistoryOverride = input.cardOverrides?.postHistoryInstructions?.trim() || '';
-  let appliedSystemOverride = false;
-  let appliedPostOverride = false;
+  const activeNonMarkerEntries = preset.entries.filter((e) => !e.marker && e.enabled && matchesTrigger(e));
+  const mainSlotTargetId = cardSystemOverride
+    ? (
+        activeNonMarkerEntries.find((e) => e.id === 'st_main' || e.id === 'entry_prefix')?.id
+        || activeNonMarkerEntries.find((e) => e.position === 'before_system')?.id
+        || null
+      )
+    : null;
+  const postSlotTargetId = cardPostHistoryOverride
+    ? (
+        activeNonMarkerEntries.find((e) => e.id === 'st_jailbreak' || e.id.startsWith('st_post_history') || e.id === 'entry_post')?.id
+        || activeNonMarkerEntries.find((e) => e.position === 'in_chat' && boundedDepth(e.depth, 0) === 0 && e.role === 'system')?.id
+        || null
+      )
+    : null;
 
   const expandEntryWithCardOverride = (entry: TavernJailbreakEntry): string => {
-    const originalExpanded = expandPresetMacros(entry.content, macroContext, vars);
-    if (entry.forbidOverrides === true) return originalExpanded;
-
-    const isMainSlot = !appliedSystemOverride
-      && Boolean(cardSystemOverride)
-      && (entry.id === 'st_main' || entry.id === 'entry_prefix' || entry.position === 'before_system');
-    if (isMainSlot) {
-      appliedSystemOverride = true;
+    if (entry.forbidOverrides === true) {
+      return expandPresetMacros(entry.content, macroContext, vars);
+    }
+    if (mainSlotTargetId && entry.id === mainSlotTargetId && cardSystemOverride) {
+      const originalExpanded = /\{\{original\}\}/i.test(cardSystemOverride)
+        ? expandPresetMacros(entry.content, macroContext, vars)
+        : '';
       return expandPresetMacros(cardSystemOverride, { ...macroContext, original: originalExpanded }, vars);
     }
-
-    const isPostSlot = !appliedPostOverride
-      && Boolean(cardPostHistoryOverride)
-      && (
-        entry.id === 'st_jailbreak'
-        || entry.id.startsWith('st_post_history')
-        || entry.id === 'entry_post'
-        || (entry.position === 'in_chat' && boundedDepth(entry.depth, 0) === 0 && entry.role === 'system')
-      );
-    if (isPostSlot) {
-      appliedPostOverride = true;
+    if (postSlotTargetId && entry.id === postSlotTargetId && cardPostHistoryOverride) {
+      const originalExpanded = /\{\{original\}\}/i.test(cardPostHistoryOverride)
+        ? expandPresetMacros(entry.content, macroContext, vars)
+        : '';
       return expandPresetMacros(cardPostHistoryOverride, { ...macroContext, original: originalExpanded }, vars);
     }
-    return originalExpanded;
+    return expandPresetMacros(entry.content, macroContext, vars);
   };
 
   if (useInterleaved) {
@@ -1943,10 +1944,15 @@ const parseSillyTavernPreset = (
       depth = 0;
     }
 
-    const hasRawTriggerFilter = Array.isArray(raw.injection_trigger) && raw.injection_trigger.length > 0;
+    const rawTriggerList = Array.isArray(raw.injection_trigger) ? raw.injection_trigger : [];
+    const hasRawTriggerFilter = rawTriggerList.length > 0;
+    const knownTriggers = new Set(['normal', 'continue', 'regenerate', 'swipe', 'group', 'impersonate', 'quiet']);
+    const hasRecognizedTrigger = hasRawTriggerFilter && rawTriggerList.some(
+      (item: unknown) => knownTriggers.has(String(item || '').trim().toLowerCase()),
+    );
     const mappedTriggers = sanitizeTriggers(raw.injection_trigger);
-    // 若原条目仅面向 impersonate / quiet 等特殊动作（无匹配触发器），默认停用防止污染常规对话
-    const effectiveEnabled = hasRawTriggerFilter && !mappedTriggers ? false : ref.enabled;
+    // 仅当原条目声明了完全无法识别的触发器列表时默认停用，全部 6 种触发器均有效时保留启用
+    const effectiveEnabled = hasRawTriggerFilter && !hasRecognizedTrigger ? false : ref.enabled;
 
     entries.push(createEmptyTavernJailbreakEntry({
       id: `st_${sanitizeId(ref.identifier, String(entries.length + 1))}`,
@@ -1977,10 +1983,11 @@ const parseSillyTavernPreset = (
   let postProcessing: TavernJailbreakPostProcessing = 'merge';
   const rawPostProc = typeof obj.prompt_post_processing === 'string' ? obj.prompt_post_processing.toLowerCase() : '';
   if (rawPostProc === 'none') postProcessing = 'none';
-  else if (rawPostProc === 'merge' || obj.squash_system_messages === true) postProcessing = 'merge';
+  else if (rawPostProc === 'merge') postProcessing = 'merge';
   else if (rawPostProc === 'semi' || rawPostProc === 'semi_strict') postProcessing = 'semi_strict';
   else if (rawPostProc === 'strict') postProcessing = 'strict';
   else if (rawPostProc === 'single' || rawPostProc === 'single_user') postProcessing = 'single_user';
+  else if (obj.squash_system_messages === true) postProcessing = 'merge';
 
   if (
     typeof obj.post_history_instructions === 'string'
@@ -2334,7 +2341,7 @@ export const exportPresetAsSillyTavernJson = (preset: TavernJailbreakPreset): st
   return JSON.stringify({
     name: preset.name,
     prompt_post_processing: preset.postProcessing,
-    squash_system_messages: preset.postProcessing !== 'none',
+    squash_system_messages: preset.squashSystemMessages === true,
     ...(preset.stopStrings.length > 0 ? { custom_stopping_strings: JSON.stringify(preset.stopStrings) } : {}),
     ...(preset.importedSamplers?.temperature !== undefined ? { temperature: preset.importedSamplers.temperature } : {}),
     ...(preset.importedSamplers?.topP !== undefined ? { top_p: preset.importedSamplers.topP } : {}),

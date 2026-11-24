@@ -4081,3 +4081,187 @@ test('五轮深度排障 第 1 轮回归：/buttons|/fuzzy 含空格 JSON 数组
   assert.equal(scoped.scopedCss.includes('image-set'), false);
   assert.ok(scoped.scopedCss.includes('color: #f43f5e'));
 });
+
+
+test('五轮深度排障 第 2 轮回归：LLM 适配器(OpenRouter/Gemini/Kobold/exclude/usage/multimodal)、连接方案、上下文与破甲编排修复', async () => {
+  const llm = await load('../src/core/ai/llmClient.ts');
+  const adapters = await load('../src/core/ai/nativeProviderAdapters.ts');
+  const prof = await load('../src/core/tavern/tavernConnectionProfiles.ts');
+  const ctx = await load('../src/core/tavern/tavernContext.ts');
+  const jb = await load('../src/core/tavern/tavernJailbreak.ts');
+  const gen = await load('../src/core/tavern/tavernGeneration.ts');
+
+  // 1. extractOpenAIUsageStats 不再把 null 误转为 0
+  assert.equal(llm.extractOpenAIUsageStats({ prompt_tokens: null, completion_tokens: null, total_tokens: null }), undefined);
+
+  // 2. normalizeLlmGenerationOptions 不再把 minP: null 误转为 0
+  const opt = llm.normalizeLlmGenerationOptions({ minP: null, xtcThreshold: '', minTemp: null, maxTemp: null });
+  assert.equal(opt.minP, undefined);
+  assert.equal(opt.xtcThreshold, undefined);
+
+  // 3. isMultimodalUnsupportedError 不再误判 429 4000 tokens 限流或 context_length_exceeded
+  assert.equal(llm.isMultimodalUnsupportedError(new Error('429 rate limit: 4000 tokens exceeded')), false);
+  assert.equal(llm.isMultimodalUnsupportedError(new Error('HTTP 400 maximum context length exceeded')), false);
+  assert.equal(llm.isMultimodalUnsupportedError(new Error('image_url must be a string')), true);
+
+  // 4. normalizeLlmFinishReason 识别 Responses API max_output_tokens
+  assert.equal(adapters.normalizeLlmFinishReason('max_output_tokens'), 'length');
+
+  // 5. applyExcludeBodyParams 支持点分路径且保护 input
+  const excl = adapters.applyExcludeBodyParams(
+    { model: 'm', input: 'hi', provider: { quantizations: ['fp8'], order: ['x'] } },
+    ['input', 'provider.quantizations'],
+  );
+  assert.equal(excl.input, 'hi');
+  assert.deepEqual(excl.provider, { order: ['x'] });
+
+  // 6. applyOpenRouterClaudeCaching 不改写 Llama 等非 Claude/Gemini 模型
+  const nonClaude = adapters.applyOpenRouterClaudeCaching(
+    [{ role: 'system', content: 'hello' }],
+    'https://openrouter.ai/api/v1',
+    'meta-llama/llama-3.3-70b-instruct',
+  );
+  assert.equal(nonClaude.applied, false);
+  assert.equal(typeof nonClaude.messages[0].content, 'string');
+
+  // 7. KoboldCPP 透传全部 10 项本地发烧级采样器
+  const kbPayload = adapters.buildKoboldTextCompletionPayload({
+    baseUrl: 'http://127.0.0.1:5001',
+    apiKey: '',
+    model: 'local',
+    messages: [{ role: 'user', content: 'hi' }],
+    temperature: 0.7,
+    maxTokens: 256,
+    topNSigma: 1.5,
+    typicalP: 0.9,
+    topA: 0.2,
+    tfsZ: 0.95,
+    smoothingFactor: 0.3,
+    mirostatMode: 2,
+    mirostatTau: 5,
+    mirostatEta: 0.1,
+    banEosToken: true,
+    dryMultiplier: 0.8,
+    drySequenceBreakers: '["\\n", ":"]',
+  });
+  assert.equal(kbPayload.nsigma, 1.5);
+  assert.equal(kbPayload.typical, 0.9);
+  assert.equal(kbPayload.mirostat, 2);
+  assert.equal(kbPayload.ban_eos_token, true);
+  assert.deepEqual(kbPayload.dry_sequence_breakers, ['\n', ':']);
+
+  // 8. buildTavernContextWindow 过滤 hiddenFromAi 且紧预算下保留多图末条消息
+  const ctxRes = ctx.buildTavernContextWindow({
+    systemPrompt: '设'.repeat(10_000),
+    messages: [
+      { role: 'user', content: '隐藏消息', hiddenFromAi: true },
+      { role: 'user', content: '看图', images: ['https://a.png', 'https://b.png', 'https://c.png'] },
+    ],
+    generation: { contextWindowTokens: 4096, maxTokens: 1024, historyMessages: 20 },
+  });
+  assert.equal(ctxRes.messages.length, 1);
+  assert.equal(ctxRes.messages[0].images.length, 3);
+
+  // 9. sanitizeTriggers 支持 4/5 项触发器不过滤，forbidOverrides 不泄露给兄弟条目，strict 往返不降级为 merge
+  assert.deepEqual(jb.sanitizeTriggers(['normal', 'continue', 'regenerate', 'group']), ['normal', 'continue', 'regenerate', 'group']);
+  const presetCfg = jb.normalizeTavernJailbreakConfig({
+    enabled: true,
+    activePresetId: 'p1',
+    presets: [{
+      id: 'p1',
+      name: 'StrictPreset',
+      postProcessing: 'strict',
+      entries: [
+        { id: 'st_main', name: 'Main', enabled: true, role: 'system', position: 'before_system', depth: 0, order: 1, forbidOverrides: true, content: 'MAIN_LOCKED' },
+        { id: 'st_aux', name: 'Aux', enabled: true, role: 'system', position: 'before_system', depth: 0, order: 2, content: 'AUX_STYLE' },
+      ],
+    }],
+  });
+  const compiledJb = jb.compileTavernJailbreakPayload({
+    config: presetCfg,
+    systemPrompt: 'CARD_BASE',
+    messages: [{ role: 'user', content: 'hi' }],
+    cardOverrides: { systemPrompt: 'CARD_OVERRIDE' },
+  });
+  assert.ok(compiledJb.systemPrompt.includes('MAIN_LOCKED'));
+  assert.ok(compiledJb.systemPrompt.includes('AUX_STYLE'));
+  assert.equal(compiledJb.systemPrompt.includes('CARD_OVERRIDE'), false);
+
+  const exportedPreset = jb.exportPresetAsSillyTavernJson(presetCfg.presets[0]);
+  const reimported = jb.importTavernJailbreakJson(jb.normalizeTavernJailbreakConfig({}), exportedPreset);
+  const reimportedPreset = reimported.config.presets.find((p) => p.id === reimported.config.activePresetId);
+  assert.ok(reimportedPreset);
+  assert.equal(reimportedPreset.postProcessing, 'strict');
+
+  // 10. fixGeneratedMarkdown 不破坏跨行内代码的成对引号/星号
+  assert.equal(gen.fixGeneratedMarkdown('He said "hello `code` world"', true), 'He said "hello `code` world"');
+  assert.equal(gen.fixGeneratedMarkdown('*she ran `ls` quietly*', true), '*she ran `ls` quietly*');
+
+  // 11. saveTavernConnectionProfiles 清空临时 API Key 后不再复活
+  const lsMap = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (lsMap.has(k) ? lsMap.get(k) : null),
+    setItem: (k, v) => { lsMap.set(k, String(v)); },
+    removeItem: (k) => { lsMap.delete(k); },
+    clear: () => { lsMap.clear(); },
+  };
+  prof.saveTavernConnectionProfiles([{
+    id: 'p_tmp',
+    name: 'Temp',
+    provider: 'custom',
+    protocol: 'openai',
+    baseUrl: 'https://api.example.com/v1',
+    model: 'gpt-4o',
+    apiKey: 'sk-secret',
+    rememberApiKey: false,
+    updatedAt: Date.now(),
+  }]);
+  assert.equal(prof.loadTavernConnectionProfiles()[0].apiKey, 'sk-secret');
+  prof.saveTavernConnectionProfiles([{
+    id: 'p_tmp',
+    name: 'Temp',
+    provider: 'custom',
+    protocol: 'openai',
+    baseUrl: 'https://api.example.com/v1',
+    model: 'gpt-4o',
+    apiKey: '',
+    rememberApiKey: false,
+    updatedAt: Date.now(),
+  }]);
+  assert.equal(prof.loadTavernConnectionProfiles()[0].apiKey, '');
+
+  // 12. 1GB+ IndexedDB 扩容：即使 localStorage 抛出 QuotaExceededError，破甲预设仍可落盘并无损读回
+  const lsMod = await load('../src/core/tavern/tavernLargeStorage.ts');
+  lsMod.resetLargeTavernStorageCache();
+  assert.ok(lsMod.LARGE_TAVERN_STORAGE_KEYS.includes(jb.TAVERN_JAILBREAK_STORAGE_KEY));
+  const origIdb = globalThis.indexedDB;
+  const origLs = globalThis.localStorage;
+  try {
+    globalThis.indexedDB = { open: () => ({}) };
+    globalThis.localStorage = {
+      length: 0,
+      key: () => null,
+      getItem: () => null,
+      setItem: () => { throw new Error('QuotaExceededError'); },
+      removeItem: () => {},
+      clear: () => {},
+    };
+    const bigSave = jb.trySaveTavernJailbreakConfig({
+      enabled: true,
+      activePresetId: 'big_1',
+      presets: [{
+        id: 'big_1',
+        name: '超大破甲预设',
+        entries: [{ id: 'e1', name: '主条目', enabled: true, role: 'system', position: 'before_system', depth: 0, order: 1, content: 'A'.repeat(45_000) }],
+      }],
+    }, { silent: true });
+    assert.equal(bigSave.persisted, true);
+    const reloaded = jb.loadTavernJailbreakConfig();
+    assert.equal(reloaded.presets[0].name, '超大破甲预设');
+    assert.equal(reloaded.presets[0].entries[0].content.length, 45_000);
+  } finally {
+    globalThis.indexedDB = origIdb;
+    globalThis.localStorage = origLs;
+    lsMod.resetLargeTavernStorageCache();
+  }
+});

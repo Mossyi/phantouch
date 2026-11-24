@@ -78,16 +78,44 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
     contextWindowTokens - reservedOutputTokens - runtimeReserveTokens - CONTEXT_SAFETY_RESERVE_TOKENS,
   );
   const promptTokens = estimateTavernTokenCount(input.systemPrompt);
-  // Even an oversized character prompt must not turn a user request into a
-  // system-only call. Keep a small final-turn allowance and report overflow.
-  let remainingHistoryTokens = Math.max(256, inputBudgetTokens - promptTokens);
-  const source = Array.isArray(input.messages)
-    ? input.messages
-      .filter((message) => message && ['user', 'assistant', 'system'].includes(message.role) && typeof message.content === 'string' && (message.content.trim() || Boolean((message as any).images?.length)))
-      .slice(-generation.historyMessages)
+  const validMessages = Array.isArray(input.messages)
+    ? input.messages.filter((message) => (
+        message
+        && !(message as any).hiddenFromAi
+        && ['user', 'assistant', 'system'].includes(message.role)
+        && typeof message.content === 'string'
+        && (message.content.trim() || Boolean((message as any).images?.length))
+      ))
     : [];
+  // 按非 system 对话消息计 historyMessages，防止在 insertionDepth === historyMessages 时把末尾作者注释截断
+  const source: T[] = [];
+  let convCount = 0;
+  for (let i = validMessages.length - 1; i >= 0; i -= 1) {
+    const msg = validMessages[i];
+    if (msg.role === 'system') {
+      if (convCount <= generation.historyMessages) source.push(msg);
+      continue;
+    }
+    if (convCount >= generation.historyMessages) break;
+    source.push(msg);
+    convCount += 1;
+  }
+  source.reverse();
   const selected = new Map<number, T>();
   let truncatedMessages = 0;
+
+  let latestConversationIndex = -1;
+  for (let index = source.length - 1; index >= 0; index -= 1) {
+    if (source[index].role !== 'system') {
+      latestConversationIndex = index;
+      break;
+    }
+  }
+  const latestImageTokens = latestConversationIndex >= 0 && Array.isArray((source[latestConversationIndex] as any).images)
+    ? ((source[latestConversationIndex] as any).images.length * 128)
+    : 0;
+  const minLatestBudget = Math.max(256, latestImageTokens + MESSAGE_OVERHEAD_TOKENS + 32);
+  let remainingHistoryTokens = Math.max(minLatestBudget, inputBudgetTokens - promptTokens);
 
   const includeMessage = (index: number, allowTruncation: boolean) => {
     if (selected.has(index) || remainingHistoryTokens <= MESSAGE_OVERHEAD_TOKENS) return;
@@ -102,23 +130,25 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
     }
     if (!allowTruncation) return;
     const availableTextTokens = remainingHistoryTokens - MESSAGE_OVERHEAD_TOKENS - imageTokens;
-    if (availableTextTokens <= 0) return;
-    const truncated = truncateTextToTokenBudget(message.content, availableTextTokens);
-    if (!truncated) return;
+    if (availableTextTokens <= 0) {
+      if (index === latestConversationIndex && imageTokens > 0) {
+        selected.set(index, { ...message, content: '' });
+        remainingHistoryTokens = Math.max(0, remainingHistoryTokens - imageTokens - MESSAGE_OVERHEAD_TOKENS);
+        if (message.content.trim()) truncatedMessages += 1;
+      }
+      return;
+    }
+    const truncated = message.content.trim()
+      ? truncateTextToTokenBudget(message.content, availableTextTokens)
+      : '';
+    if (!truncated && imageTokens === 0) return;
     selected.set(index, { ...message, content: truncated });
     remainingHistoryTokens -= estimateTavernTokenCount(truncated) + imageTokens + MESSAGE_OVERHEAD_TOKENS;
-    truncatedMessages += 1;
+    if (truncated !== message.content) truncatedMessages += 1;
   };
 
-  let latestConversationIndex = -1;
-  for (let index = source.length - 1; index >= 0; index -= 1) {
-    if (source[index].role !== 'system') {
-      latestConversationIndex = index;
-      break;
-    }
-  }
   const latestMessageReserve = latestConversationIndex >= 0
-    ? Math.max(0, Math.min(256, remainingHistoryTokens))
+    ? Math.max(0, Math.min(minLatestBudget, remainingHistoryTokens))
     : 0;
   remainingHistoryTokens -= latestMessageReserve;
   for (let index = source.length - 1; index >= 0; index -= 1) {

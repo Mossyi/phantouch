@@ -161,11 +161,8 @@ export const App: React.FC = () => {
     };
     window.addEventListener('orientationchange', handleOrientationChange);
 
-    // 捕获阶段拦截：若非允许滚动的内部容器产生任何滚动，强制归零，防止父容器被上推产生空白
+    // 捕获阶段拦截：先快速放行内部合法滚动容器（避免聊天列表每帧触发 window.scrollY 同步布局读取），其余容器强制归零
     const handleOuterScroll = (e?: Event) => {
-      if (window.scrollY !== 0 || window.scrollX !== 0) {
-        window.scrollTo(0, 0);
-      }
       const target = e?.target;
       if (target && target instanceof HTMLElement) {
         const tag = target.tagName;
@@ -182,6 +179,9 @@ export const App: React.FC = () => {
         }
         if (target.scrollTop !== 0) target.scrollTop = 0;
         if (target.scrollLeft !== 0) target.scrollLeft = 0;
+      }
+      if (window.scrollY !== 0 || window.scrollX !== 0) {
+        window.scrollTo(0, 0);
       }
     };
 
@@ -209,6 +209,7 @@ export const App: React.FC = () => {
       window.removeEventListener('orientationchange', handleOrientationChange);
       window.removeEventListener('focusin', handleFocusCheck);
       window.removeEventListener('focusout', handleFocusCheck);
+      window.removeEventListener('scroll', handleOuterScroll, { capture: true });
       window.removeEventListener('focusin', resetNonScrollContainers, { capture: true });
     };
   }, []);

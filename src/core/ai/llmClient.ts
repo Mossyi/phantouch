@@ -112,10 +112,11 @@ interface LlmCallRuntimeContext {
 export const extractOpenAIUsageStats = (rawUsage: unknown, model?: string): LlmUsageStats | undefined => {
   if (!rawUsage || typeof rawUsage !== 'object' || Array.isArray(rawUsage)) return undefined;
   const u = rawUsage as Record<string, any>;
-  const promptTokens = Number(u.prompt_tokens ?? u.input_tokens);
-  const completionTokens = Number(u.completion_tokens ?? u.output_tokens);
-  const totalTokens = Number(u.total_tokens);
-  const cachedTokens = Number(
+  const parseTok = (v: unknown): number => (v === null || v === undefined || v === '' ? NaN : Number(v));
+  const promptTokens = parseTok(u.prompt_tokens ?? u.input_tokens);
+  const completionTokens = parseTok(u.completion_tokens ?? u.output_tokens);
+  const totalTokens = parseTok(u.total_tokens);
+  const cachedTokens = parseTok(
     u.prompt_tokens_details?.cached_tokens
     ?? u.input_tokens_details?.cached_tokens
     ?? u.prompt_cache_hit_tokens
@@ -139,7 +140,7 @@ export const extractOpenAIUsageStats = (rawUsage: unknown, model?: string): LlmU
 
 const shouldDropExtraParams = (status: number, responseText: string): boolean => {
   if (status !== 400 && status !== 422) return false;
-  return /stream_options|include_usage|reasoning_effort|verbosity|top_k|min_p|repetition_penalty|seed|logit_bias|dry_multiplier|dry_base|dry_allowed_length|dry_sequence_breakers|xtc_probability|xtc_threshold|top_n_sigma|typical_p|top_a|tfs_z|smoothing_factor|mirostat|ban_eos_token|dynamic_temperature|min_temp|max_temp|guidance_scale|negative_prompt|unknown field|unrecognized|extra_forbidden|not permitted|unsupported/i.test(String(responseText || ''));
+  return /reasoning_effort|verbosity|top_k|min_p|repetition_penalty|seed|logit_bias|dry_multiplier|dry_base|dry_allowed_length|dry_sequence_breakers|xtc_probability|xtc_threshold|top_n_sigma|typical_p|top_a|tfs_z|smoothing_factor|mirostat|ban_eos_token|dynamic_temperature|min_temp|max_temp|guidance_scale|negative_prompt|unknown field|unrecognized|extra_forbidden|not permitted|unsupported/i.test(String(responseText || ''));
 };
 
 export const normalizeStopStrings = (value: unknown): string[] => {
@@ -186,23 +187,24 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
   const reasoningEffort: LlmReasoningEffort | undefined = ['none', 'minimal', 'low', 'medium', 'high'].includes(String(raw.reasoningEffort))
     ? raw.reasoningEffort as LlmReasoningEffort
     : undefined;
-  const thinkingBudget = Number(raw.thinkingBudget);
-  const topK = Number(raw.topK);
-  const minP = Number(raw.minP);
-  const repetitionPenalty = Number(raw.repetitionPenalty);
-  const seedNum = Number(raw.seed);
-  const seed = raw.seed !== undefined && raw.seed !== null && (raw.seed as unknown) !== '' && Number.isInteger(seedNum) && seedNum >= 0 && seedNum <= 2_147_483_647
+  const parseOptNum = (v: unknown): number => (v === undefined || v === null || v === '' ? NaN : Number(v));
+  const thinkingBudget = parseOptNum(raw.thinkingBudget);
+  const topK = parseOptNum(raw.topK);
+  const minP = parseOptNum(raw.minP);
+  const repetitionPenalty = parseOptNum(raw.repetitionPenalty);
+  const seedNum = parseOptNum(raw.seed);
+  const seed = Number.isInteger(seedNum) && seedNum >= 0 && seedNum <= 2_147_483_647
     ? seedNum
     : undefined;
   const instructTemplate = normalizeInstructTemplate(raw.instructTemplate);
-  const dryMultiplier = Number(raw.dryMultiplier);
-  const dryBase = Number(raw.dryBase);
-  const dryAllowedLength = Number(raw.dryAllowedLength);
-  const xtcProbability = Number(raw.xtcProbability);
-  const xtcThreshold = Number(raw.xtcThreshold);
-  const minTemp = Number(raw.minTemp);
-  const maxTemp = Number(raw.maxTemp);
-  const cfgScale = Number(raw.cfgScale);
+  const dryMultiplier = parseOptNum(raw.dryMultiplier);
+  const dryBase = parseOptNum(raw.dryBase);
+  const dryAllowedLength = parseOptNum(raw.dryAllowedLength);
+  const xtcProbability = parseOptNum(raw.xtcProbability);
+  const xtcThreshold = parseOptNum(raw.xtcThreshold);
+  const minTemp = parseOptNum(raw.minTemp);
+  const maxTemp = parseOptNum(raw.maxTemp);
+  const cfgScale = parseOptNum(raw.cfgScale);
   const negativePrompt = typeof raw.negativePrompt === 'string' && raw.negativePrompt.trim()
     ? raw.negativePrompt.trim().slice(0, 2_000)
     : undefined;
@@ -330,7 +332,7 @@ const buildAdvancedOpenAiSamplerBody = (gen: LlmGenerationOptions, baseUrl = '')
   return {
     ...(gen.customBody || {}),
     ...openRouterExtras,
-    ...(gen.reasoningEffort && gen.reasoningEffort !== 'none' ? { reasoning_effort: gen.reasoningEffort } : {}),
+    ...(!isOpenRouter && gen.reasoningEffort && gen.reasoningEffort !== 'none' ? { reasoning_effort: gen.reasoningEffort } : {}),
     ...(gen.verbosity && gen.verbosity !== 'auto' ? { verbosity: gen.verbosity } : {}),
   ...(typeof gen.topK === 'number' ? { top_k: gen.topK } : {}),
   ...(typeof gen.minP === 'number' ? { min_p: gen.minP } : {}),
@@ -416,6 +418,21 @@ export const isMultimodalUnsupportedError = (err: any): boolean => {
   const msg = String(err?.message || err || '').toLowerCase();
   const status = Number(err?.status || err?.statusCode || 0);
   if (
+    msg.includes('rate limit')
+    || msg.includes('rate_limit')
+    || msg.includes('quota')
+    || msg.includes('context length')
+    || msg.includes('context_length')
+    || msg.includes('maximum context')
+    || msg.includes('model_not_found')
+    || msg.includes('model not found')
+    || msg.includes('unauthorized')
+    || status === 429
+    || /\b429\b/.test(msg)
+  ) {
+    return false;
+  }
+  if (
     msg.includes('image') ||
     msg.includes('vision') ||
     msg.includes('multimodal') ||
@@ -424,10 +441,7 @@ export const isMultimodalUnsupportedError = (err: any): boolean => {
     msg.includes('must be string') ||
     msg.includes('expected a string') ||
     msg.includes('type array') ||
-    msg.includes('not support') ||
-    status === 400 ||
-    status === 422 ||
-    /400|422/.test(msg)
+    (msg.includes('not support') && (status === 400 || status === 422 || /\b(?:400|422)\b/.test(msg)))
   ) {
     return true;
   }
@@ -893,6 +907,12 @@ export class LLMClient {
     if (activeProtocol === 'anthropic' || activeProtocol === 'gemini' || isKoboldRoute) {
       const rawBaseUrl = parseCustomModelApiBaseUrl(this.config.baseUrl);
       if (!rawBaseUrl) throw new Error('API 地址无效：只支持 http 或 https，且不能包含账号密码、查询串或片段');
+      const isAnthropicThinkingActive = activeProtocol === 'anthropic' && (
+        (typeof this.generation.thinkingBudget === 'number' && this.generation.thinkingBudget >= 1024)
+        || (/claude-(?:opus-4-[67]|sonnet-4-6|opus-5|sonnet-5|fable)/i.test(this.config.model || '')
+          && Boolean(this.generation.reasoningEffort && this.generation.reasoningEffort !== 'none'))
+      );
+      const nativeStripPrefill = isAnthropicThinkingActive ? undefined : effectivePrefill;
       const nativeParams = {
         baseUrl: rawBaseUrl,
         apiKey: this.config.apiKey,
@@ -914,7 +934,7 @@ export class LLMClient {
         customBody: this.generation.customBody,
         signal,
         onTextDelta: onTextDelta
-          ? (fullText: string) => onTextDelta(stripCustomHiddenTags(fullText, effectiveHiddenTags, true, effectivePrefill))
+          ? (fullText: string) => onTextDelta(stripCustomHiddenTags(fullText, effectiveHiddenTags, true, nativeStripPrefill))
           : undefined,
       };
       const nativeResult = activeProtocol === 'anthropic'
@@ -930,14 +950,24 @@ export class LLMClient {
                 dryMultiplier: this.generation.dryMultiplier,
                 dryBase: this.generation.dryBase,
                 dryAllowedLength: this.generation.dryAllowedLength,
+                drySequenceBreakers: this.generation.drySequenceBreakers,
                 xtcProbability: this.generation.xtcProbability,
                 xtcThreshold: this.generation.xtcThreshold,
+                topNSigma: this.generation.topNSigma,
+                typicalP: this.generation.typicalP,
+                topA: this.generation.topA,
+                tfsZ: this.generation.tfsZ,
+                smoothingFactor: this.generation.smoothingFactor,
+                mirostatMode: this.generation.mirostatMode,
+                mirostatTau: this.generation.mirostatTau,
+                mirostatEta: this.generation.mirostatEta,
+                banEosToken: this.generation.banEosToken,
               },
               Boolean(onTextDelta),
             );
       const latencyMs = Math.max(1, Math.round(performance.now() - requestStartedAt));
-      const cleanNativeReply = stripCustomHiddenTags(nativeResult.content, effectiveHiddenTags, false, effectivePrefill).trim().slice(0, 200_000);
-      const tagThinking = extractThinkingArtifacts(nativeResult.content, effectiveHiddenTags, effectivePrefill);
+      const cleanNativeReply = stripCustomHiddenTags(nativeResult.content, effectiveHiddenTags, false, nativeStripPrefill).trim().slice(0, 200_000);
+      const tagThinking = extractThinkingArtifacts(nativeResult.content, effectiveHiddenTags, nativeStripPrefill);
       const mergedThinking = [nativeResult.thinking, tagThinking].filter(Boolean).join('\n\n').trim().slice(0, 40_000) || undefined;
       const completionTokens = nativeResult.usage?.completionTokens;
       const usage: LlmUsageStats = {
@@ -1102,8 +1132,19 @@ export class LLMClient {
         }
       } else {
         // 普通文本回复
-        if (typeof message.reasoning_content === 'string' && message.reasoning_content.trim()) {
-          preservedThinking = [preservedThinking, message.reasoning_content.trim()].filter(Boolean).join('\n\n');
+        const directReasoning = typeof message.reasoning_content === 'string' && message.reasoning_content.trim()
+          ? message.reasoning_content.trim()
+          : (typeof (message as any).reasoning === 'string' && (message as any).reasoning.trim()
+              ? (message as any).reasoning.trim()
+              : (Array.isArray(message.reasoning_details)
+                  ? message.reasoning_details
+                      .map((d: any) => (typeof d?.text === 'string' ? d.text : (typeof d?.summary === 'string' ? d.summary : '')))
+                      .filter(Boolean)
+                      .join('\n')
+                      .trim()
+                  : ''));
+        if (directReasoning) {
+          preservedThinking = [preservedThinking, directReasoning].filter(Boolean).join('\n\n');
         }
         if (message.usage) latestUsage = message.usage;
         if (message.logprobs && message.logprobs.length > 0) latestLogprobs = message.logprobs;
@@ -1343,25 +1384,25 @@ export class LLMClient {
       responseText = result.text;
       if (resp.ok || useResponsesApi) break;
       let retried = false;
-      if (!droppedLogprobs && includeLogprobs && resp.status === 400 && /logprobs|top_logprobs/i.test(responseText)) {
+      const isBadRequest = resp.status === 400 || resp.status === 422;
+      if (!droppedLogprobs && includeLogprobs && isBadRequest && /logprobs|top_logprobs/i.test(responseText)) {
         includeLogprobs = false;
         droppedLogprobs = true;
         retried = true;
       }
-      if (!droppedWebSearch && includeWebSearch && resp.status === 400 && /plugins|web_search/i.test(responseText)) {
+      if (!droppedWebSearch && includeWebSearch && isBadRequest && /plugins|web_search/i.test(responseText)) {
         includeWebSearch = false;
         droppedWebSearch = true;
         retried = true;
       }
-      if (!droppedOpenRouterCache && openRouterCached.applied && resp.status === 400 && /cache_control|content.*array|invalid_request/i.test(responseText)) {
+      if (!droppedOpenRouterCache && openRouterCached.applied && isBadRequest && /cache_control|content.*array|invalid_request|must be a? ?string|expected string/i.test(responseText)) {
         includeOpenRouterCache = false;
         droppedOpenRouterCache = true;
         retried = true;
       }
       const rejected = penaltyKeysToDrop(resp.status, responseText, Object.keys(penalties), false);
-      if (!droppedPenalty && rejected.length > 0) {
+      if (rejected.length > 0) {
         for (const key of rejected) delete penalties[key];
-        droppedPenalty = true;
         retried = true;
       }
       if (!droppedStop && activeStop.length > 0 && shouldDropStopParameter(resp.status, responseText)) {
@@ -1473,7 +1514,7 @@ export class LLMClient {
       try {
         const parsed = JSON.parse(data);
         const eventUsage = extractOpenAIUsageStats(parsed?.usage, this.config.model);
-        if (eventUsage) streamedUsage = eventUsage;
+        if (eventUsage) streamedUsage = { ...(streamedUsage || {}), ...eventUsage };
         const choice0 = parsed?.choices?.[0];
         if (choice0?.finish_reason) {
           streamedFinishReason = normalizeLlmFinishReason(choice0.finish_reason) ?? streamedFinishReason;
@@ -1493,14 +1534,19 @@ export class LLMClient {
           reply += content;
           onTextDelta(stripCustomHiddenTags(reply, callCtx.hiddenOutputTags, true, callCtx.assistantPrefill));
         }
-        if (typeof delta?.reasoning_content === 'string' && delta.reasoning_content) {
-          reasoningContent = `${reasoningContent}${delta.reasoning_content}`.slice(0, 500_000);
+        const reasoningDelta = typeof delta?.reasoning_content === 'string'
+          ? delta.reasoning_content
+          : (typeof delta?.reasoning === 'string' ? delta.reasoning : '');
+        if (reasoningDelta) {
+          reasoningContent = `${reasoningContent}${reasoningDelta}`.slice(0, 500_000);
         }
         if (Array.isArray(delta?.reasoning_details)) {
           for (let detailIndex = 0; detailIndex < Math.min(delta.reasoning_details.length, 20); detailIndex++) {
             const detail = delta.reasoning_details[detailIndex];
             if (!detail || typeof detail !== 'object' || Array.isArray(detail)) continue;
-            const index = Number.isInteger(Number(detail.index)) ? Number(detail.index) : detailIndex;
+            const index = detail.index !== null && detail.index !== undefined && detail.index !== '' && Number.isInteger(Number(detail.index))
+              ? Number(detail.index)
+              : detailIndex;
             if (index < 0 || index >= 20) continue;
             const current = streamedReasoningDetails.get(index) || {};
             const next = { ...current, ...detail } as Record<string, unknown>;
@@ -1537,7 +1583,7 @@ export class LLMClient {
       }
     };
     const consumeChunk = (chunk: string) => {
-      buffer += chunk.replace(/\r\n/g, '\n');
+      buffer = (buffer + chunk).replace(/\r\n/g, '\n');
       let boundary = buffer.indexOf('\n\n');
       while (boundary >= 0) {
         consumeEvent(buffer.slice(0, boundary));
@@ -1561,12 +1607,11 @@ export class LLMClient {
     const penalties: Partial<Record<PenaltyParameterKey, number>> = { ...samplingPenaltyFields(this.generation) };
     let activeStop = [...new Set([...callCtx.stop, ...(compiledInstruct?.stop || [])])].slice(0, 4);
     let includeTopP = true;
-    let includeStreamOptions = true;
+    let includeStreamOptions = !compiledInstruct;
     let includeExtraParams = true;
     let includeOpenRouterCache = !compiledInstruct && this.generation.enablePromptCache === true;
     let includeLogprobs = !compiledInstruct && this.generation.enableLogprobs === true;
     let includeWebSearch = !compiledInstruct && this.generation.enableWebSearch === true;
-    let droppedPenalty = false;
     let droppedStop = false;
     let droppedTopP = false;
     let droppedStreamOptions = false;
@@ -1630,25 +1675,25 @@ export class LLMClient {
       responseText = result.text;
       if (resp.ok || reply) break;
       let retried = false;
-      if (!droppedLogprobs && includeLogprobs && resp.status === 400 && /logprobs|top_logprobs/i.test(responseText)) {
+      const isBadRequest = resp.status === 400 || resp.status === 422;
+      if (!droppedLogprobs && includeLogprobs && isBadRequest && /logprobs|top_logprobs/i.test(responseText)) {
         includeLogprobs = false;
         droppedLogprobs = true;
         retried = true;
       }
-      if (!droppedWebSearch && includeWebSearch && resp.status === 400 && /plugins|web_search/i.test(responseText)) {
+      if (!droppedWebSearch && includeWebSearch && isBadRequest && /plugins|web_search/i.test(responseText)) {
         includeWebSearch = false;
         droppedWebSearch = true;
         retried = true;
       }
-      if (!droppedOpenRouterCache && openRouterCached.applied && resp.status === 400 && /cache_control|content.*array|invalid_request/i.test(responseText)) {
+      if (!droppedOpenRouterCache && openRouterCached.applied && isBadRequest && /cache_control|content.*array|invalid_request|must be a? ?string|expected string/i.test(responseText)) {
         includeOpenRouterCache = false;
         droppedOpenRouterCache = true;
         retried = true;
       }
       const rejected = penaltyKeysToDrop(resp.status, responseText, Object.keys(penalties), reply.length > 0);
-      if (!droppedPenalty && rejected.length > 0) {
+      if (rejected.length > 0) {
         for (const key of rejected) delete penalties[key];
-        droppedPenalty = true;
         retried = true;
       }
       if (!droppedStop && activeStop.length > 0 && shouldDropStopParameter(resp.status, responseText)) {
@@ -1661,16 +1706,14 @@ export class LLMClient {
         droppedTopP = true;
         retried = true;
       }
-      if (!droppedStreamOptions && includeStreamOptions && /stream_options|include_usage/i.test(responseText)) {
+      if (!droppedStreamOptions && includeStreamOptions && isBadRequest && /stream_options|include_usage/i.test(responseText)) {
         includeStreamOptions = false;
         droppedStreamOptions = true;
         retried = true;
       }
-      if (!droppedExtra && includeExtraParams && (Object.keys(extraBody).length > 0 || includeStreamOptions) && shouldDropExtraParams(resp.status, responseText)) {
+      if (!droppedExtra && includeExtraParams && Object.keys(extraBody).length > 0 && shouldDropExtraParams(resp.status, responseText)) {
         includeExtraParams = false;
-        includeStreamOptions = false;
         droppedExtra = true;
-        droppedStreamOptions = true;
         retried = true;
       }
       if (!retried) break;
@@ -1712,20 +1755,37 @@ export class LLMClient {
       };
     }
     try {
-      const fallbackMessage = JSON.parse(responseText)?.choices?.[0]?.message;
-      const fallback = fallbackMessage?.content;
+      const parsedFallback = JSON.parse(responseText);
+      const fallbackChoice = parsedFallback?.choices?.[0];
+      const fallbackMessage = fallbackChoice?.message;
+      const fallback = typeof fallbackMessage?.content === 'string'
+        ? fallbackMessage.content
+        : (typeof fallbackChoice?.text === 'string' ? fallbackChoice.text : undefined);
       const cleanedFallback = typeof fallback === 'string'
         ? stripCustomHiddenTags(fallback, callCtx.hiddenOutputTags, false, callCtx.assistantPrefill)
         : '';
       if (typeof fallback === 'string' && cleanedFallback) {
         onTextDelta(cleanedFallback);
       }
+      const fallbackUsage = extractOpenAIUsageStats(parsedFallback?.usage, this.config.model);
+      const fallbackFinish = normalizeLlmFinishReason(fallbackChoice?.finish_reason);
+      const fallbackLogprobs = extractOpenAiLogprobs(fallbackChoice?.logprobs);
+      const fallbackReasoning = typeof fallbackMessage?.reasoning_content === 'string'
+        ? fallbackMessage.reasoning_content
+        : (typeof fallbackMessage?.reasoning === 'string' ? fallbackMessage.reasoning : undefined);
       return {
         content: cleanedFallback,
         ...(typeof fallback === 'string' ? { raw_content: fallback } : {}),
         ...(Array.isArray(fallbackMessage?.tool_calls) ? { tool_calls: fallbackMessage.tool_calls } : {}),
-        ...(typeof fallbackMessage?.reasoning_content === 'string' ? { reasoning_content: fallbackMessage.reasoning_content } : {}),
+        ...(fallbackReasoning ? { reasoning_content: fallbackReasoning } : {}),
         ...(Array.isArray(fallbackMessage?.reasoning_details) ? { reasoning_details: fallbackMessage.reasoning_details } : {}),
+        ...(fallbackUsage || fallbackFinish ? {
+          usage: {
+            ...(fallbackUsage || { model: this.config.model }),
+            ...(fallbackFinish ? { finishReason: fallbackFinish } : {}),
+          },
+        } : {}),
+        ...(fallbackLogprobs.length > 0 ? { logprobs: fallbackLogprobs } : {}),
       };
     } catch {}
     return { content: '' };
@@ -1781,7 +1841,7 @@ export class LLMClient {
           }
           return;
         }
-        if (parsed?.type === 'response.completed' && parsed.response) {
+        if ((parsed?.type === 'response.completed' || parsed?.type === 'response.incomplete') && parsed.response) {
           completedResponse = parsed.response;
           return;
         }
@@ -1799,7 +1859,7 @@ export class LLMClient {
       }
     };
     const consumeChunk = (chunk: string) => {
-      buffer += chunk.replace(/\r\n/g, '\n');
+      buffer = (buffer + chunk).replace(/\r\n/g, '\n');
       let boundary = buffer.indexOf('\n\n');
       while (boundary >= 0) {
         consumeEvent(buffer.slice(0, boundary));
@@ -1808,13 +1868,13 @@ export class LLMClient {
       }
     };
 
-    const body = {
+    const body = applyExcludeBodyParams({
       model: this.config.model || 'doubao-seed-2.1-lite',
       input: convertChatMessagesToResponsesInput(messages),
       max_output_tokens: this.generation.maxTokens,
       stream: true,
       ...(includeTools ? { tools: getResponsesTools() } : {}),
-    };
+    }, this.generation.excludeBodyParams);
     const { response: resp, text: responseText } = await fetchTextStreamWithTimeout(
       url,
       {
@@ -1853,6 +1913,21 @@ export class LLMClient {
     const rawContent = reply || normalized.content || '';
     const content = stripCustomHiddenTags(rawContent, callCtx.hiddenOutputTags, false, callCtx.assistantPrefill);
     if (!reply && content) onTextDelta(content);
-    return { ...normalized, content, raw_content: rawContent };
+    const respUsage = extractOpenAIUsageStats(completedResponse?.usage, this.config.model);
+    const respFinish = normalizeLlmFinishReason(
+      completedResponse?.incomplete_details?.reason
+      ?? (completedResponse?.status === 'completed' ? 'stop' : undefined),
+    );
+    return {
+      ...normalized,
+      content,
+      raw_content: rawContent,
+      ...(respUsage || respFinish ? {
+        usage: {
+          ...(respUsage || { model: this.config.model }),
+          ...(respFinish ? { finishReason: respFinish } : {}),
+        },
+      } : {}),
+    };
   }
 }

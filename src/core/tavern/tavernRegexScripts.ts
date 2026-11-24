@@ -1,6 +1,7 @@
 import { expandTavernMacros, type TavernMacroContext } from './tavernMacros';
 
 import { emitTavernSyncMutation } from './tavernSyncEvents';
+import { readLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
 
 export const TAVERN_ST_REGEX_STORAGE_KEY = 'ycy_tavern_st_regex_scripts_v1';
 export const TAVERN_SCOPED_REGEX_MUTED_KEY = 'ycy_tavern_scoped_regex_muted_cards_v1';
@@ -114,20 +115,19 @@ export const importStRegexScripts = (value: unknown, cardId?: string): SillyTave
 };
 
 export const loadGlobalStRegexScripts = (): SillyTavernRegexScript[] => {
-  if (typeof localStorage === 'undefined') return [];
   try {
-    return importStRegexScripts(JSON.parse(localStorage.getItem(TAVERN_ST_REGEX_STORAGE_KEY) || '[]'));
+    return importStRegexScripts(JSON.parse(readLargeTavernValue(TAVERN_ST_REGEX_STORAGE_KEY) || '[]'));
   } catch {
     return [];
   }
 };
 
 export const saveGlobalStRegexScripts = (scripts: SillyTavernRegexScript[]): boolean => {
-  if (typeof localStorage === 'undefined') return true;
+  if (typeof localStorage === 'undefined' && typeof indexedDB === 'undefined') return true;
   try {
-    localStorage.setItem(TAVERN_ST_REGEX_STORAGE_KEY, JSON.stringify(importStRegexScripts(scripts)));
-    emitTavernSyncMutation('presets', 'all', 'upsert');
-    return true;
+    const res = writeLargeTavernValue(TAVERN_ST_REGEX_STORAGE_KEY, JSON.stringify(importStRegexScripts(scripts)));
+    if (res.persisted) emitTavernSyncMutation('presets', 'all', 'upsert');
+    return res.persisted;
   } catch {
     return false;
   }

@@ -1,4 +1,5 @@
 import { emitTavernSyncMutation } from './tavernSyncEvents';
+import { readLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
 
 export const TAVERN_QUICK_REPLIES_STORAGE_KEY = 'ycy_tavern_quick_replies_v1';
 export const MAX_QUICK_REPLY_SETS = 12;
@@ -189,9 +190,8 @@ export const importSillyTavernQuickReplyJson = (value: unknown): TavernQuickRepl
 };
 
 export const loadTavernQuickReplySets = (): TavernQuickReplySet[] => {
-  if (typeof localStorage === 'undefined') return [];
   try {
-    const parsed = JSON.parse(localStorage.getItem(TAVERN_QUICK_REPLIES_STORAGE_KEY) || '[]');
+    const parsed = JSON.parse(readLargeTavernValue(TAVERN_QUICK_REPLIES_STORAGE_KEY) || '[]');
     if (!Array.isArray(parsed)) return [];
     return parsed
       .slice(0, MAX_QUICK_REPLY_SETS)
@@ -203,15 +203,15 @@ export const loadTavernQuickReplySets = (): TavernQuickReplySet[] => {
 };
 
 export const saveTavernQuickReplySets = (sets: TavernQuickReplySet[]): boolean => {
-  if (typeof localStorage === 'undefined') return true;
+  if (typeof localStorage === 'undefined' && typeof indexedDB === 'undefined') return true;
   try {
     const normalized = sets
       .slice(0, MAX_QUICK_REPLY_SETS)
       .map((item, i) => normalizeQuickReplySet(item, i))
       .filter((item): item is TavernQuickReplySet => Boolean(item));
-    localStorage.setItem(TAVERN_QUICK_REPLIES_STORAGE_KEY, JSON.stringify(normalized));
-    emitTavernSyncMutation('presets', 'all', 'upsert');
-    return true;
+    const res = writeLargeTavernValue(TAVERN_QUICK_REPLIES_STORAGE_KEY, JSON.stringify(normalized));
+    if (res.persisted) emitTavernSyncMutation('presets', 'all', 'upsert');
+    return res.persisted;
   } catch {
     return false;
   }

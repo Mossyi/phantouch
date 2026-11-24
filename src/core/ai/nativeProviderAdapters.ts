@@ -8,7 +8,7 @@ export type LlmFinishReason = 'stop' | 'length' | 'content_filter' | 'tool_calls
 export const normalizeLlmFinishReason = (raw: unknown): LlmFinishReason | undefined => {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   if (!s) return undefined;
-  if (s === 'length' || s === 'max_tokens') return 'length';
+  if (s === 'length' || s === 'max_tokens' || s === 'max_output_tokens') return 'length';
   if (s === 'content_filter' || s === 'safety' || s === 'recitation' || s === 'prohibited_content' || s === 'blocklist' || s === 'spii' || s === 'refusal') {
     return 'content_filter';
   }
@@ -75,11 +75,12 @@ export interface NativeAdapterResult {
   logprobs?: LlmTokenLogprob[];
 }
 
-const PROTECTED_BODY_KEYS = new Set(['model', 'messages', 'contents', 'prompt', 'stream']);
+const PROTECTED_BODY_KEYS = new Set(['model', 'messages', 'contents', 'prompt', 'input', 'stream']);
+const UNSAFE_PATH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /**
  * ST 1.19 `custom-request.js` 参数排除黑名单：
- * 安全移除请求体（以及 Gemini `generationConfig` 内）被指定剔除的参数，保留必需结构字段。
+ * 安全移除请求体（支持点分路径如 `provider.quantizations` 及 Gemini `generationConfig` 内）被指定剔除的参数，保留必需结构字段。
  */
 export const applyExcludeBodyParams = <T extends Record<string, unknown>>(
   body: T,
@@ -94,12 +95,36 @@ export const applyExcludeBodyParams = <T extends Record<string, unknown>>(
   if (blocked.size === 0) return body;
   const out: Record<string, unknown> = { ...body };
   for (const key of blocked) {
-    delete out[key];
+    if (key.includes('.')) {
+      const parts = key.split('.').filter(Boolean);
+      if (parts.length < 2 || parts.some((p) => UNSAFE_PATH_KEYS.has(p)) || PROTECTED_BODY_KEYS.has(parts[0])) continue;
+      const rootVal = out[parts[0]];
+      if (!rootVal || typeof rootVal !== 'object' || Array.isArray(rootVal)) continue;
+      const clonedRoot: Record<string, unknown> = { ...(rootVal as Record<string, unknown>) };
+      let cursor: Record<string, unknown> = clonedRoot;
+      let valid = true;
+      for (let i = 1; i < parts.length - 1; i += 1) {
+        const next = cursor[parts[i]];
+        if (!next || typeof next !== 'object' || Array.isArray(next)) {
+          valid = false;
+          break;
+        }
+        const clonedNext: Record<string, unknown> = { ...(next as Record<string, unknown>) };
+        cursor[parts[i]] = clonedNext;
+        cursor = clonedNext;
+      }
+      if (valid) {
+        delete cursor[parts[parts.length - 1]];
+        out[parts[0]] = clonedRoot;
+      }
+    } else {
+      delete out[key];
+    }
   }
   if (out.generationConfig && typeof out.generationConfig === 'object' && !Array.isArray(out.generationConfig)) {
     const gc: Record<string, unknown> = { ...(out.generationConfig as Record<string, unknown>) };
     for (const key of blocked) {
-      delete gc[key];
+      if (!key.includes('.')) delete gc[key];
     }
     out.generationConfig = gc;
   }
@@ -321,7 +346,8 @@ export const applyOpenRouterClaudeCaching = (
   if (!Array.isArray(messages) || messages.length === 0) return { messages, applied: false };
   const isOpenRouter = /openrouter\.ai/i.test(baseUrl || '');
   const isClaudeModel = /claude/i.test(model || '');
-  if (!isOpenRouter && !isClaudeModel) return { messages, applied: false };
+  const isOpenRouterGemini = isOpenRouter && /gemini/i.test(model || '');
+  if (!isClaudeModel && !isOpenRouterGemini) return { messages, applied: false };
 
   const cloned = messages.map((msg) => {
     if (!msg || typeof msg !== 'object') return msg;
@@ -432,12 +458,17 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
     ...(params.stop && params.stop.length > 0 ? { stopSequences: params.stop.slice(0, 4) } : {}),
   };
 
-  if (/gemini-3/i.test(params.model || '') && params.reasoningEffort && params.reasoningEffort !== 'none') {
+  const isGemini3 = /gemini-3/i.test(params.model || '');
+  if (isGemini3 && params.reasoningEffort && params.reasoningEffort !== 'none') {
+    const isGemini3Pro = /gemini-3(?:\.\d+)?-pro/i.test(params.model || '');
+    const level = isGemini3Pro
+      ? (params.reasoningEffort === 'minimal' ? 'low' : params.reasoningEffort === 'medium' ? 'high' : params.reasoningEffort)
+      : params.reasoningEffort;
     generationConfig.thinkingConfig = {
-      thinkingLevel: params.reasoningEffort,
+      thinkingLevel: level,
       includeThoughts: true,
     };
-  } else if (typeof params.thinkingBudget === 'number' && params.thinkingBudget >= 0) {
+  } else if (!isGemini3 && typeof params.thinkingBudget === 'number' && params.thinkingBudget >= 0) {
     generationConfig.thinkingConfig = {
       thinkingBudget: Math.min(24_576, Math.max(0, Math.round(params.thinkingBudget))),
       ...(params.thinkingBudget > 0 ? { includeThoughts: true } : {}),
@@ -458,19 +489,23 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
   if (params.enableWebSearch && !existingTools.some((t: any) => t?.google_search || t?.googleSearch)) {
     existingTools.push({ google_search: {} });
   }
+  const customGenCfg = params.customBody?.generationConfig && typeof params.customBody.generationConfig === 'object' && !Array.isArray(params.customBody.generationConfig)
+    ? (params.customBody.generationConfig as Record<string, unknown>)
+    : undefined;
   return applyExcludeBodyParams({
     safetySettings: defaultSafetySettings,
     ...(params.customBody || {}),
     ...(existingTools.length > 0 ? { tools: existingTools } : {}),
     ...(systemJoined ? { systemInstruction: { parts: [{ text: systemJoined }] } } : {}),
     contents,
-    generationConfig,
+    generationConfig: { ...generationConfig, ...(customGenCfg || {}) },
   }, params.excludeBodyParams);
 };
 
 export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams): Promise<NativeAdapterResult> => {
   const url = buildAnthropicEndpointUrl(params.baseUrl);
   const stream = Boolean(params.onTextDelta);
+  const body = buildAnthropicMessagesPayload(params, stream);
   const betaFlags: string[] = [];
   if (params.enablePromptCache && params.promptCacheTtl === '1h') {
     betaFlags.push('extended-cache-ttl-2025-04-11');
@@ -478,7 +513,7 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   if (/claude-(?:opus-4-[67]|sonnet-4-6|opus-5|sonnet-5|fable)/i.test(params.model || '') && params.reasoningEffort && params.reasoningEffort !== 'none' && !(params.thinkingBudget && params.thinkingBudget >= 1024)) {
     betaFlags.push('effort-2025-11-24');
   }
-  if (params.maxTokens > 8_192) {
+  if (Number(body.max_tokens) > 8_192) {
     betaFlags.push('output-128k-2025-02-19');
   }
   const existingBeta = typeof params.customHeaders?.['anthropic-beta'] === 'string'
@@ -493,7 +528,7 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
     ...(params.customHeaders || {}),
     ...(mergedBeta ? { 'anthropic-beta': mergedBeta } : {}),
   };
-  const body = buildAnthropicMessagesPayload(params, stream);
+  const parseOptNum = (v: unknown): number => (v === null || v === undefined || v === '' ? NaN : Number(v));
 
   if (!stream) {
     const { response, text } = await fetchTextWithTimeout(
@@ -511,18 +546,21 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
     const replyText = contentBlocks.filter((b: any) => b?.type === 'text' && typeof b.text === 'string').map((b: any) => b.text).join('');
     const thinkingText = contentBlocks.filter((b: any) => b?.type === 'thinking' && typeof b.thinking === 'string').map((b: any) => b.thinking).join('\n\n');
     const u = parsed?.usage;
-    const promptTokens = Number(u?.input_tokens);
-    const completionTokens = Number(u?.output_tokens);
-    const cachedTokens = Number(u?.cache_read_input_tokens);
-    const cacheCreationTokens = Number(u?.cache_creation_input_tokens);
+    const rawInputTokens = parseOptNum(u?.input_tokens);
+    const completionTokens = parseOptNum(u?.output_tokens);
+    const cachedTokens = parseOptNum(u?.cache_read_input_tokens);
+    const cacheCreationTokens = parseOptNum(u?.cache_creation_input_tokens);
+    const totalInputTokens = Number.isFinite(rawInputTokens)
+      ? rawInputTokens + (Number.isFinite(cachedTokens) && cachedTokens > 0 ? cachedTokens : 0) + (Number.isFinite(cacheCreationTokens) && cacheCreationTokens > 0 ? cacheCreationTokens : 0)
+      : NaN;
     const finishReason = normalizeLlmFinishReason(parsed?.stop_reason);
     return {
       content: replyText,
       thinking: thinkingText,
-      usage: (Number.isFinite(promptTokens) || Number.isFinite(completionTokens) || finishReason) ? {
-        ...(Number.isFinite(promptTokens) ? { promptTokens } : {}),
+      usage: (Number.isFinite(totalInputTokens) || Number.isFinite(completionTokens) || finishReason) ? {
+        ...(Number.isFinite(totalInputTokens) ? { promptTokens: totalInputTokens } : {}),
         ...(Number.isFinite(completionTokens) ? { completionTokens } : {}),
-        ...(Number.isFinite(promptTokens) && Number.isFinite(completionTokens) ? { totalTokens: promptTokens + completionTokens } : {}),
+        ...(Number.isFinite(totalInputTokens) && Number.isFinite(completionTokens) ? { totalTokens: totalInputTokens + completionTokens } : {}),
         ...(Number.isFinite(cachedTokens) && cachedTokens > 0 ? { cachedTokens } : {}),
         ...(Number.isFinite(cacheCreationTokens) && cacheCreationTokens > 0 ? { cacheCreationTokens } : {}),
         ...(finishReason ? { finishReason } : {}),
@@ -534,11 +572,12 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   let buffer = '';
   let reply = '';
   let thinking = '';
-  let promptTokens: number | undefined;
+  let rawInputTokens: number | undefined;
   let completionTokens: number | undefined;
   let cachedTokens: number | undefined;
   let cacheCreationTokens: number | undefined;
   let finishReason: LlmFinishReason | undefined;
+  let streamError = '';
 
   const consumeEvent = (eventBlock: string) => {
     const data = eventBlock
@@ -549,15 +588,17 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
     if (!data || data === '[DONE]') return;
     try {
       const parsed = JSON.parse(data);
-      if (parsed?.type === 'message_start' && parsed?.message?.usage) {
+      if (parsed?.type === 'error') {
+        const errMsg = parsed?.error?.message || parsed?.message || '流式响应中断';
+        streamError = String(errMsg).slice(0, 1000);
+      } else if (parsed?.type === 'message_start' && parsed?.message?.usage) {
         const u = parsed.message.usage;
-        if (Number.isFinite(Number(u.input_tokens))) promptTokens = Number(u.input_tokens);
-        if (Number.isFinite(Number(u.cache_read_input_tokens)) && Number(u.cache_read_input_tokens) > 0) {
-          cachedTokens = Number(u.cache_read_input_tokens);
-        }
-        if (Number.isFinite(Number(u.cache_creation_input_tokens)) && Number(u.cache_creation_input_tokens) > 0) {
-          cacheCreationTokens = Number(u.cache_creation_input_tokens);
-        }
+        const inp = parseOptNum(u.input_tokens);
+        const cr = parseOptNum(u.cache_read_input_tokens);
+        const cc = parseOptNum(u.cache_creation_input_tokens);
+        if (Number.isFinite(inp)) rawInputTokens = inp;
+        if (Number.isFinite(cr) && cr > 0) cachedTokens = cr;
+        if (Number.isFinite(cc) && cc > 0) cacheCreationTokens = cc;
       } else if (parsed?.type === 'content_block_delta' && parsed?.delta) {
         if (parsed.delta.type === 'text_delta' && typeof parsed.delta.text === 'string') {
           reply += parsed.delta.text;
@@ -569,15 +610,22 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
         if (parsed?.delta?.stop_reason) {
           finishReason = normalizeLlmFinishReason(parsed.delta.stop_reason) ?? finishReason;
         }
-        if (parsed?.usage && Number.isFinite(Number(parsed.usage.output_tokens))) {
-          completionTokens = Number(parsed.usage.output_tokens);
+        if (parsed?.usage) {
+          const out = parseOptNum(parsed.usage.output_tokens);
+          if (Number.isFinite(out)) completionTokens = out;
+          const inp = parseOptNum(parsed.usage.input_tokens);
+          if (Number.isFinite(inp)) rawInputTokens = inp;
+          const cr = parseOptNum(parsed.usage.cache_read_input_tokens);
+          if (Number.isFinite(cr) && cr > 0) cachedTokens = cr;
+          const cc = parseOptNum(parsed.usage.cache_creation_input_tokens);
+          if (Number.isFinite(cc) && cc > 0) cacheCreationTokens = cc;
         }
       }
     } catch { /* Ignore non-JSON SSE keepalive */ }
   };
 
   const consumeChunk = (chunk: string) => {
-    buffer += chunk.replace(/\r\n/g, '\n');
+    buffer = (buffer + chunk).replace(/\r\n/g, '\n');
     let idx = buffer.indexOf('\n\n');
     while (idx >= 0) {
       consumeEvent(buffer.slice(0, idx));
@@ -598,6 +646,12 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
     try { detail = JSON.parse(responseText)?.error?.message || detail; } catch {}
     throw new Error(`Claude 原生流式请求失败 (${response.status}): ${detail}`);
   }
+  if (streamError && !reply) {
+    throw new Error(`Claude 原生流式请求失败: ${streamError}`);
+  }
+  const promptTokens = rawInputTokens !== undefined
+    ? rawInputTokens + (cachedTokens || 0) + (cacheCreationTokens || 0)
+    : undefined;
   return {
     content: reply,
     thinking: thinking.trim(),
@@ -647,7 +701,7 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
       }
     }
     const meta = parsed?.usageMetadata;
-    const candidateFinish = normalizeLlmFinishReason(candidates[0]?.finishReason);
+    const candidateFinish = normalizeLlmFinishReason(candidates[0]?.finishReason ?? parsed?.promptFeedback?.blockReason);
     const usage: LlmUsageStats | undefined = (meta || candidateFinish) ? {
       ...(meta && Number.isFinite(Number(meta.promptTokenCount)) ? { promptTokens: Number(meta.promptTokenCount) } : {}),
       ...(meta && Number.isFinite(Number(meta.candidatesTokenCount)) ? { completionTokens: Number(meta.candidatesTokenCount) } : {}),
@@ -702,7 +756,7 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
         reply += extracted.textPiece;
         params.onTextDelta?.(reply);
       }
-      if (extracted.usage) latestUsage = extracted.usage;
+      if (extracted.usage) latestUsage = { ...(latestUsage || {}), ...extracted.usage };
       for (const c of extracted.citations) {
         if (!seenCitationUrls.has(c.url)) {
           seenCitationUrls.add(c.url);
@@ -713,7 +767,7 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
   };
 
   const consumeChunk = (chunk: string) => {
-    buffer += chunk.replace(/\r\n/g, '\n');
+    buffer = (buffer + chunk).replace(/\r\n/g, '\n');
     let idx = buffer.indexOf('\n\n');
     while (idx >= 0) {
       consumeEvent(buffer.slice(0, idx));
@@ -756,23 +810,44 @@ export const buildKoboldGenerateUrl = (baseUrl: string, stream: boolean): string
   return stream ? `${clean}/api/extra/generate/stream` : `${clean}/api/v1/generate`;
 };
 
+type KoboldAdapterParams = NativeAdapterCallParams & {
+  instructTemplate?: InstructTemplateId;
+  minP?: number;
+  repetitionPenalty?: number;
+  dryMultiplier?: number;
+  dryBase?: number;
+  dryAllowedLength?: number;
+  drySequenceBreakers?: string;
+  xtcProbability?: number;
+  xtcThreshold?: number;
+  topNSigma?: number;
+  typicalP?: number;
+  topA?: number;
+  tfsZ?: number;
+  smoothingFactor?: number;
+  mirostatMode?: 0 | 1 | 2;
+  mirostatTau?: number;
+  mirostatEta?: number;
+  banEosToken?: boolean;
+};
+
 export const buildKoboldTextCompletionPayload = (
-  params: NativeAdapterCallParams & {
-    instructTemplate?: InstructTemplateId;
-    minP?: number;
-    repetitionPenalty?: number;
-    dryMultiplier?: number;
-    dryBase?: number;
-    dryAllowedLength?: number;
-    xtcProbability?: number;
-    xtcThreshold?: number;
-  },
+  params: KoboldAdapterParams,
 ): Record<string, unknown> => {
   const tpl: Exclude<InstructTemplateId, 'off'> = params.instructTemplate && params.instructTemplate !== 'off'
     ? params.instructTemplate
     : 'chatml';
   const compiled = compileInstructPrompt(tpl, params.messages);
   const stopSequence = [...new Set([...(params.stop || []), ...compiled.stop])].slice(0, 12);
+  const parsedDryBreakers = params.drySequenceBreakers
+    ? (() => {
+        try {
+          const parsed = JSON.parse(params.drySequenceBreakers);
+          if (Array.isArray(parsed)) return parsed.map(String).slice(0, 16);
+        } catch {}
+        return params.drySequenceBreakers.split(/[,，]+/).map((s) => s.trim()).filter(Boolean).slice(0, 16);
+      })()
+    : undefined;
   return applyExcludeBodyParams({
     ...(params.customBody || {}),
     prompt: compiled.prompt,
@@ -783,23 +858,30 @@ export const buildKoboldTextCompletionPayload = (
     ...(params.minP !== undefined ? { min_p: params.minP } : {}),
     ...(params.repetitionPenalty !== undefined ? { rep_pen: params.repetitionPenalty } : {}),
     ...(params.seed !== undefined ? { sampler_seed: params.seed } : {}),
-    ...(params.dryMultiplier ? { dry_multiplier: params.dryMultiplier, ...(params.dryBase ? { dry_base: params.dryBase } : {}), ...(params.dryAllowedLength ? { dry_allowed_length: params.dryAllowedLength } : {}) } : {}),
+    ...(params.dryMultiplier ? {
+      dry_multiplier: params.dryMultiplier,
+      ...(params.dryBase ? { dry_base: params.dryBase } : {}),
+      ...(params.dryAllowedLength ? { dry_allowed_length: params.dryAllowedLength } : {}),
+      ...(parsedDryBreakers && parsedDryBreakers.length > 0 ? { dry_sequence_breakers: parsedDryBreakers } : {}),
+    } : {}),
     ...(params.xtcProbability ? { xtc_probability: params.xtcProbability, ...(params.xtcThreshold !== undefined ? { xtc_threshold: params.xtcThreshold } : {}) } : {}),
+    ...(typeof params.topNSigma === 'number' && params.topNSigma > 0 ? { nsigma: params.topNSigma } : {}),
+    ...(typeof params.typicalP === 'number' && params.typicalP > 0 && params.typicalP < 1 ? { typical: params.typicalP } : {}),
+    ...(typeof params.topA === 'number' && params.topA > 0 ? { top_a: params.topA } : {}),
+    ...(typeof params.tfsZ === 'number' && params.tfsZ > 0 && params.tfsZ < 1 ? { tfs: params.tfsZ } : {}),
+    ...(typeof params.smoothingFactor === 'number' && params.smoothingFactor > 0 ? { smoothing_factor: params.smoothingFactor } : {}),
+    ...(params.mirostatMode === 1 || params.mirostatMode === 2 ? {
+      mirostat: params.mirostatMode,
+      ...(typeof params.mirostatTau === 'number' ? { mirostat_tau: params.mirostatTau } : {}),
+      ...(typeof params.mirostatEta === 'number' ? { mirostat_eta: params.mirostatEta } : {}),
+    } : {}),
+    ...(params.banEosToken === true ? { ban_eos_token: true } : {}),
     ...(stopSequence.length > 0 ? { stop_sequence: stopSequence } : {}),
   }, params.excludeBodyParams);
 };
 
 export const callOrStreamKoboldAPI = async (
-  params: NativeAdapterCallParams & {
-    instructTemplate?: InstructTemplateId;
-    minP?: number;
-    repetitionPenalty?: number;
-    dryMultiplier?: number;
-    dryBase?: number;
-    dryAllowedLength?: number;
-    xtcProbability?: number;
-    xtcThreshold?: number;
-  },
+  params: KoboldAdapterParams,
   stream: boolean,
 ): Promise<NativeAdapterResult> => {
   const url = buildKoboldGenerateUrl(params.baseUrl, stream);
@@ -845,7 +927,7 @@ export const callOrStreamKoboldAPI = async (
     } catch {}
   };
   const consumeChunk = (chunk: string) => {
-    buffer += chunk.replace(/\r\n/g, '\n');
+    buffer = (buffer + chunk).replace(/\r\n/g, '\n');
     let idx = buffer.indexOf('\n\n');
     while (idx >= 0) {
       consumeEvent(buffer.slice(0, idx));

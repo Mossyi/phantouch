@@ -941,3 +941,26 @@ button[class*="bg-rose-500"] {
   from { width: 100%; }
   to { width: 0%; }
 }
+
+/* 酒馆聊天滚动性能优化：启用 GPU 合成层滚动，移动端移除覆盖在滚动列表之上的重度高斯模糊以消除掉帧卡顿 */
+.tavern-scroll-canvas {
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  overscroll-behavior-y: contain;
+  overflow-anchor: auto;
+  contain: layout style;
+  will-change: scroll-position;
+}
+
+@media (max-width: 768px) {
+  .tavern-chat-root .liquid-glass,
+  .tavern-chat-root .liquid-dock,
+  .tavern-chat-root [class*="backdrop-blur"] {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  .tavern-chat-root .liquid-glass,
+  .tavern-chat-root .liquid-dock {
+    background: rgba(255, 255, 255, 0.96);
+  }
+}
