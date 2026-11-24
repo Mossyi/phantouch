@@ -45,11 +45,12 @@ import { buildTavernAuxiliaryLlmGenerationOptions } from '../../core/tavern/tave
 import { TTSManager } from '../../core/voice/ttsManager';
 import { getTavernTtsVoiceOptions, resolveTavernVoiceConfig } from '../../core/tavern/tavernVoice';
 import { BountyQuestEngine } from '../../core/tavern/bountyQuestEngine';
+import { buildPersonaPresetFromCard } from '../../core/tavern/tavernPlayerPresets';
 import { deleteRpgDataForCard } from '../../core/tavern/tavernRpgSlots';
 import { exportTextFile } from '../../core/ui/exportFile';
 import { useAppStore } from '../../store/useAppStore';
 import { useOverlayBack } from './useOverlayBack';
-import { Download, Upload, Zap, Trash2, WandSparkles, Sparkles, Save, X, RefreshCw, Pencil, Plus, Image as ImageIcon, BookOpen, Volume2, Eye, Check, Search, Star, FileImage, Code2, ClipboardPaste, Copy } from 'lucide-react';
+import { Download, Upload, Zap, Trash2, WandSparkles, Sparkles, Save, X, RefreshCw, Pencil, Plus, Image as ImageIcon, BookOpen, Volume2, Eye, Check, Search, Star, FileImage, Code2, ClipboardPaste, Copy, UserRoundPlus } from 'lucide-react';
 
 const MAX_AVATAR_UPLOAD_BYTES = 5 * 1024 * 1024;
 const MAX_AVATAR_DATA_URL_LENGTH = 280_000;
@@ -2721,6 +2722,24 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
                           className="p-1 text-slate-400 hover:text-pink-600 transition"
                         >
                           <Download className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            const preset = buildPersonaPresetFromCard(card);
+                            const saved = store.upsertPlayerPreset(preset);
+                            if (!saved) {
+                              alert('转换为玩家人设失败（可能已达人设上限或存储空间不足）。');
+                              return;
+                            }
+                            showNotice(`已将「${card.name}」转为玩家人设预设（可在人设页启用）`);
+                          }}
+                          type="button"
+                          aria-label={`将角色 ${card.name} 转为玩家人设`}
+                          title="ST 1.19 一键转为玩家人设（自动互换 {{char}}/{{user}}）"
+                          className="p-1 text-slate-400 hover:text-emerald-600 transition"
+                        >
+                          <UserRoundPlus className="h-3.5 w-3.5" />
                         </button>
                         <button
                           onClick={(event) => {

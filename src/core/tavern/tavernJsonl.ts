@@ -185,21 +185,68 @@ export const exportSillyTavernJsonl = (
   return lines.join('\n');
 };
 
+const escapeHtmlStory = (text: string): string => (
+  String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+);
+
 /**
- * ST 1.19 `chats.js` 可读故事小说导出（Markdown / TXT 剧本格式）：
+ * ST 1.19 `chats.js` 可读故事小说导出（Markdown / TXT / 独立精美 HTML 剧本格式）：
  * 自动过滤对 AI 隐藏的楼层，按角色昵称优雅排版，便于阅读、归档或分享。
  */
 export const exportTavernChatAsStory = (
   card: Pick<TavernCharacterCard, 'id' | 'name' | 'nickname'>,
   userName: string,
   messages: Array<Pick<TavernStoredMessage, 'role' | 'content' | 'timestamp' | 'hiddenFromAi' | 'speakerCardId'>>,
-  format: 'markdown' | 'txt' = 'markdown',
+  format: 'markdown' | 'txt' | 'html' = 'markdown',
   speakerNameMap?: Record<string, string>,
 ): string => {
   const safeUser = (userName || '旅人').trim();
   const safeChar = (card.nickname || card.name || '角色').trim();
   const visible = messages.filter((m) => !m.hiddenFromAi && m.content && m.content.trim());
   const dateStr = new Date().toISOString().slice(0, 10);
+
+  if (format === 'html') {
+    const blocks = visible.map((m, idx) => {
+      const isUser = m.role === 'user';
+      const isSystem = m.role === 'system';
+      const speaker = isUser
+        ? safeUser
+        : isSystem
+          ? '旁白'
+          : (m.speakerCardId && speakerNameMap?.[m.speakerCardId]) || safeChar;
+      const clean = m.content.replace(/<<<YCY_IMMERSIVE>>>[\s\S]*$/i, '').trim();
+      const paragraphs = clean
+        .split(/\n{2,}/)
+        .map((p) => `<p>${escapeHtmlStory(p).replace(/\n/g, '<br/>')}</p>`)
+        .join('');
+      const cls = isUser ? 'msg user' : isSystem ? 'msg sys' : 'msg char';
+      const timeStr = m.timestamp ? new Date(m.timestamp).toLocaleString('zh-CN') : '';
+      return `<article class="${cls}"><header><span class="speaker">${escapeHtmlStory(speaker)}</span><span class="meta">#${idx + 1}${timeStr ? ` · ${escapeHtmlStory(timeStr)}` : ''}</span></header><div class="body">${paragraphs}</div></article>`;
+    }).join('\n');
+    return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>${escapeHtmlStory(safeChar)} · 对话故事集</title>
+<style>
+:root{--bg:#fdf8fa;--card:#ffffff;--text:#1e293b;--muted:#64748b;--accent:#db2777;--user-bg:#fff1f5;--border:#f1dbe5;}
+@media(prefers-color-scheme:dark){:root{--bg:#120d14;--card:#1d1620;--text:#f1f5f9;--muted:#94a3b8;--accent:#f472b6;--user-bg:#2a1724;--border:#352436;}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.8 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;padding:24px 14px 48px}
+main{max-width:760px;margin:0 auto}.hero{border-bottom:1px solid var(--border);padding-bottom:14px;margin-bottom:22px}.hero h1{margin:0 0 6px;font-size:22px;color:var(--accent)}.hero p{margin:0;color:var(--muted);font-size:13px}
+.msg{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:14px 18px;margin-bottom:14px}.msg.user{background:var(--user-bg)}.msg.sys{opacity:.85;font-style:italic}
+.msg header{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px;gap:8px}.speaker{font-weight:700;color:var(--accent);font-size:14px}.meta{color:var(--muted);font-size:12px}
+.body p{margin:0 0 10px}.body p:last-child{margin-bottom:0}
+</style>
+</head>
+<body><main><section class="hero"><h1>${escapeHtmlStory(safeChar)} · 对话故事集</h1><p>玩家：${escapeHtmlStory(safeUser)} · 导出日期：${escapeHtmlStory(dateStr)} · 共 ${visible.length} 幕</p></section>${blocks}</main></body>
+</html>`;
+  }
 
   if (format === 'txt') {
     const header = `《${safeChar} · 对话故事集》\n导出日期：${dateStr} · 共 ${visible.length} 段\n${'='.repeat(36)}\n`;

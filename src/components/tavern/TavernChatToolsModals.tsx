@@ -500,6 +500,23 @@ export const TavernGroupStrategyModal: React.FC<TavernGroupStrategyModalProps> =
             允许同一角色连续发言（allow_self_responses）
           </label>
 
+          <div className="space-y-1 border-t border-pink-100 pt-3">
+            <div className="flex items-center justify-between text-[10.5px] font-black text-slate-700">
+              <span>连续自动演戏间隔（ST Auto-Mode Delay）</span>
+              <span className="font-mono text-pink-600">{settings.autoModeDelaySec ?? 6} 秒</span>
+            </div>
+            <input
+              type="range"
+              min={3}
+              max={60}
+              step={1}
+              value={settings.autoModeDelaySec ?? 6}
+              onChange={(e) => onChange({ ...settings, autoModeDelaySec: Number(e.target.value) })}
+              className="w-full accent-pink-500"
+            />
+            <div className="text-[9px] text-slate-400">在群聊快捷栏点击「自动演戏」后，角色将按此节奏持续接龙，随时可暂停。</div>
+          </div>
+
           <div className="space-y-2 border-t border-pink-100 pt-3">
             <div className="text-[10.5px] font-black text-slate-700">角色健谈度（Talkativeness）</div>
             {participants.map((card) => {

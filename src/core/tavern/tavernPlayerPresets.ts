@@ -1,4 +1,4 @@
-import { TavernPersonaInjectionPosition, TavernPlayerPreset, TavernPlayerProfile } from './tavernTypes';
+import { TavernCharacterCard, TavernPersonaInjectionPosition, TavernPlayerPreset, TavernPlayerProfile } from './tavernTypes';
 
 export const TAVERN_CHAT_PERSONA_LOCK_KEY = 'ycy_tavern_chat_persona_lock_v1';
 export const MAX_TAVERN_PLAYER_PRESETS = 20;
@@ -286,5 +286,35 @@ export const resolveTavernPlayerPromptInjections = (
     beforeAnContext: beforeAnBlocks.join('\n\n').slice(0, MAX_TAVERN_PLAYER_PROMPT_CONTEXT_LENGTH),
     depthEntries,
     activePresets,
+  };
+};
+
+const swapCharUserMacros = (text: string): string => {
+  if (!text) return '';
+  const SENTINEL = '__YCY_SWAP_CHAR_MACRO__';
+  return text
+    .replace(/\{\{\s*char\s*\}\}/gi, SENTINEL)
+    .replace(/\{\{\s*user\s*\}\}/gi, '{{char}}')
+    .replace(new RegExp(SENTINEL, 'g'), '{{user}}');
+};
+
+/**
+ * ST 1.19 `personas.js: convertCharacterToPersona`：
+ * 将任意角色卡一键转换为玩家人设预设（自动互换正文中的 `{{char}}` 与 `{{user}}` 宏）。
+ */
+export const buildPersonaPresetFromCard = (
+  card: Pick<TavernCharacterCard, 'name' | 'nickname' | 'description' | 'personality' | 'tag'>,
+): Pick<TavernPlayerPreset, 'name' | 'description' | 'prompt' | 'enabled'> => {
+  const displayName = (card.nickname || card.name || '玩家人设').trim().slice(0, 80);
+  const sections = [
+    card.description?.trim() ? swapCharUserMacros(card.description.trim()) : '',
+    card.personality?.trim() ? `【性格特征】\n${swapCharUserMacros(card.personality.trim())}` : '',
+  ].filter(Boolean);
+  const prompt = (sections.join('\n\n') || `扮演 ${displayName}。`).slice(0, MAX_TAVERN_PLAYER_PRESET_PROMPT_LENGTH);
+  return {
+    name: displayName,
+    description: `由角色卡「${card.name}」转换${card.tag ? ` · ${card.tag}` : ''}`.slice(0, 300),
+    prompt,
+    enabled: false,
   };
 };

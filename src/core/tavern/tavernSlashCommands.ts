@@ -107,6 +107,10 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'branch', usage: '/branch [分支名]', description: '从当前进度一键分叉并切换至新故事分支', insertText: '/branch ', category: 'chat' },
   { name: 'summarize', usage: '/summarize', description: '立即触发 AI 更新当前分支长期记忆摘要', insertText: '/summarize', category: 'prompt' },
   { name: 'preset', usage: '/preset [名称关键词]', description: '查看或按名称切换破甲/编排预设', insertText: '/preset ', category: 'prompt' },
+  { name: 'profile', usage: '/profile [名称关键词]', description: '查看或一键切换 API 连接方案（自动联动预设）', insertText: '/profile ', category: 'prompt' },
+  { name: 'context', usage: '/context [32k|64k|128k|256k|512k|1m|reset]', description: '查看或单独调整当前角色的上下文上限', insertText: '/context ', category: 'prompt' },
+  { name: 'persona', usage: '/persona [名称关键词 | unlock]', description: '查看、锁定或解锁当前对话的玩家人设', insertText: '/persona ', category: 'prompt' },
+  { name: 'world', usage: '/world [世界书名称]', description: '查看或快速启停共享世界书', insertText: '/world ', category: 'prompt' },
   { name: 'temp', usage: '/temp [0..2]', description: '查看或实时调整生成温度 (Temperature)', insertText: '/temp 0.9', category: 'prompt' },
   { name: 'maxtokens', usage: '/maxtokens [128..8192]', description: '查看或实时调整最大输出 Token', insertText: '/maxtokens 3000', category: 'prompt' },
   { name: 'topp', usage: '/topp [0.05..1]', description: '查看或实时调整 Top-P 采样阈值', insertText: '/topp 0.92', category: 'prompt' },
@@ -262,7 +266,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'pass', 'echo', 'if', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
-  'hide', 'unhide', 'cut', 'del', 'inject', 'flushinject', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
+  'hide', 'unhide', 'cut', 'del', 'inject', 'flushinject', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -297,6 +301,10 @@ export interface TavernSlashScriptHost {
   createBranch?: (title?: string) => void | Promise<void>;
   triggerSummarize?: () => void | Promise<void>;
   switchPreset?: (query: string) => string;
+  switchConnectionProfile?: (query: string) => string;
+  configureCardContext?: (spec: string) => string;
+  switchPersona?: (query: string) => string;
+  toggleWorldbook?: (query: string) => string;
   updateGenerationParam?: (param: 'temperature' | 'maxTokens' | 'topP', value?: number) => string;
   countChatTokens?: () => number;
   copyToClipboard?: (text: string) => void | Promise<void>;
@@ -1279,6 +1287,38 @@ const runPipelineSegments = async (
         }
         break;
       }
+
+      case 'profile': {
+        const query = stripSurroundingQuotes(arg).trim();
+        const res = host.switchConnectionProfile ? host.switchConnectionProfile(query) : '当前环境不支持切换连接方案';
+        state.pipe = res;
+        if (isTopLevelSinglePipeline && res) host.notice(res);
+        break;
+      }
+
+      case 'context': {
+        const spec = stripSurroundingQuotes(arg).trim();
+        const res = host.configureCardContext ? host.configureCardContext(spec) : '当前环境不支持角色上下文配置';
+        state.pipe = res;
+        if (isTopLevelSinglePipeline && res) host.notice(res);
+        break;
+      }
+
+      case 'persona': {
+        const query = stripSurroundingQuotes(arg).trim();
+        const res = host.switchPersona ? host.switchPersona(query) : '当前环境不支持切换玩家人设';
+        state.pipe = res;
+        if (isTopLevelSinglePipeline && res) host.notice(res);
+        break;
+      }
+
+      case 'world': {
+        const query = stripSurroundingQuotes(arg).trim();
+        const res = host.toggleWorldbook ? host.toggleWorldbook(query) : '当前环境不支持世界书切换';
+        state.pipe = res;
+        if (isTopLevelSinglePipeline && res) host.notice(res);
+        break;
+      }
     }
   }
 
@@ -1319,6 +1359,10 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/swipe', insertText: '/swipe right', description: '切换最后一条 AI 消息的候选回复（left/right/序号）' },
   { kind: 'command', token: '/trimtokens', insertText: '/trimtokens 200 ', description: '按 Token 上限安全截断文本或管道值' },
   { kind: 'command', token: '/preset', insertText: '/preset ', description: '查看或切换当前破甲/编排预设' },
+  { kind: 'command', token: '/profile', insertText: '/profile ', description: '查看或一键切换 API 连接方案（自动联动预设）' },
+  { kind: 'command', token: '/context', insertText: '/context ', description: '查看或单独调整当前角色上下文上限（如 128k / reset）' },
+  { kind: 'command', token: '/persona', insertText: '/persona ', description: '查看、锁定或解锁当前对话玩家人设' },
+  { kind: 'command', token: '/world', insertText: '/world ', description: '查看或快速启停共享世界书' },
   { kind: 'command', token: '/temp', insertText: '/temp 0.9', description: '查看或实时调整生成温度 (0..2)' },
   { kind: 'command', token: '/maxtokens', insertText: '/maxtokens 3000', description: '查看或实时调整最大输出 Token' },
   { kind: 'command', token: '/topp', insertText: '/topp 0.92', description: '查看或实时调整 Top-P 采样阈值' },
@@ -1354,31 +1398,85 @@ const MACRO_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'macro', token: '{{banned}}', insertText: '{{banned}}', description: '当前禁词列表' },
 ];
 
+export interface TavernAutocompleteContextOptions {
+  cursorPos?: number;
+  chatVariableKeys?: string[];
+  globalVariableKeys?: string[];
+  outletNames?: string[];
+}
+
 export const getTavernInputAutocompleteSuggestions = (
   input: string,
-): { replaceStart: number; items: TavernAutocompleteSuggestion[] } | null => {
+  options?: TavernAutocompleteContextOptions,
+): { replaceStart: number; replaceEnd: number; items: TavernAutocompleteSuggestion[] } | null => {
   if (typeof input !== 'string' || !input) return null;
-  // 1. 检测末尾 `{{prefix` 宏补全
-  const macroMatch = input.match(/\{\{([a-zA-Z0-9_]*)$/);
+  const cursor = typeof options?.cursorPos === 'number' && Number.isFinite(options.cursorPos)
+    ? Math.max(0, Math.min(input.length, Math.round(options.cursorPos)))
+    : input.length;
+  const head = input.slice(0, cursor);
+  if (!head) return null;
+
+  // 1. 检测光标前 `{{prefix` 宏补全（融合实时会话变量 / 全局变量 / 世界书 Outlet）
+  const macroMatch = head.match(/\{\{([.$a-zA-Z0-9_:\u4e00-\u9fff-]*)$/);
   if (macroMatch) {
     const prefix = macroMatch[1].toLowerCase();
-    const items = MACRO_AUTOCOMPLETE_CATALOG.filter((it) =>
-      !prefix || it.token.toLowerCase().includes(prefix) || it.description.toLowerCase().includes(prefix),
-    ).slice(0, 8);
+    const dynamicItems: TavernAutocompleteSuggestion[] = [];
+    for (const key of (options?.chatVariableKeys || []).slice(0, 16)) {
+      if (!key) continue;
+      dynamicItems.push({
+        kind: 'macro',
+        token: `{{.${key}}}`,
+        insertText: `{{.${key}}}`,
+        description: `当前会话变量 ${key}`,
+      });
+    }
+    for (const key of (options?.globalVariableKeys || []).slice(0, 12)) {
+      if (!key) continue;
+      dynamicItems.push({
+        kind: 'macro',
+        token: `{{$${key}}}`,
+        insertText: `{{$${key}}}`,
+        description: `跨角色全局变量 ${key}`,
+      });
+    }
+    for (const outlet of (options?.outletNames || []).slice(0, 12)) {
+      if (!outlet) continue;
+      dynamicItems.push({
+        kind: 'macro',
+        token: `{{outlet::${outlet}}}`,
+        insertText: `{{outlet::${outlet}}}`,
+        description: `世界书 Outlet 槽位：${outlet}`,
+      });
+    }
+    const merged = [...dynamicItems, ...MACRO_AUTOCOMPLETE_CATALOG];
+    const seen = new Set<string>();
+    const items = merged.filter((it) => {
+      if (seen.has(it.token)) return false;
+      seen.add(it.token);
+      return !prefix || it.token.toLowerCase().includes(prefix) || it.description.toLowerCase().includes(prefix);
+    }).slice(0, 10);
     if (items.length > 0) {
-      return { replaceStart: input.length - macroMatch[0].length, items };
+      return {
+        replaceStart: cursor - macroMatch[0].length,
+        replaceEnd: cursor,
+        items,
+      };
     }
   }
   // 2. 检测行首或管道后 `/prefix` 命令补全
-  const slashMatch = input.match(/(?:^|\|\s*)\/([a-zA-Z]*)$/);
+  const slashMatch = head.match(/(?:^|\|\s*)\/([a-zA-Z]*)$/);
   if (slashMatch) {
     const prefix = slashMatch[1].toLowerCase();
     const slashLen = slashMatch[1].length + 1;
     const items = SLASH_AUTOCOMPLETE_CATALOG.filter((it) =>
       !prefix || it.token.slice(1).toLowerCase().startsWith(prefix) || it.description.toLowerCase().includes(prefix),
-    ).slice(0, 8);
+    ).slice(0, 10);
     if (items.length > 0) {
-      return { replaceStart: input.length - slashLen, items };
+      return {
+        replaceStart: cursor - slashLen,
+        replaceEnd: cursor,
+        items,
+      };
     }
   }
   return null;

@@ -163,6 +163,7 @@ import {
   applyMvuVariableUpdates,
   buildTavernVariablesContext,
   extractInitVarFromWorldbookEntries,
+  loadGlobalTavernVariables,
   mergeTavernVariables,
   normalizeTavernVariables,
   type TavernVariableMap,
@@ -179,6 +180,7 @@ import {
 import { getActiveStExtensionPrompts, loadInstalledStExtensions } from '../../core/tavern/stExtensionHost';
 import { loadTavernVectorConfig, recallSemanticTavernHistory } from '../../core/tavern/tavernVectorMemory';
 import {
+  activateConnectionProfileBoundPreset,
   applyConnectionProfileToConfig,
   buildTavernAuxiliaryLlmGenerationOptions,
   loadTavernConnectionProfiles,
@@ -286,7 +288,7 @@ import {
   type TavernNotepadState,
 } from '../../core/tavern/tavernNotepad';
 import { buildTavernContextWindow } from '../../core/tavern/tavernContext';
-import { loadTavernWorldbooks } from '../../core/tavern/tavernWorldbooks';
+import { loadTavernWorldbooks, saveTavernWorldbooks } from '../../core/tavern/tavernWorldbooks';
 import { applyTavernTextRules, loadTavernTextRules } from '../../core/tavern/tavernTextRules';
 import {
   buildTavernDiagnosticReport,
@@ -709,6 +711,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
   const [memoryState, setMemoryState] = useState<TavernMemoryState>(() => store.getMemory(activeCard.id));
   const [groupChatSettings, setGroupChatSettings] = useState<TavernGroupChatSettings>(() => loadTavernGroupChatSettings(activeCard.id));
   const [showGroupStrategyModal, setShowGroupStrategyModal] = useState(false);
+  const [groupAutoMode, setGroupAutoMode] = useState(false);
+  const groupAutoBanterRef = useRef<(() => Promise<void>) | null>(null);
+  const [inputCursorPos, setInputCursorPos] = useState<number>(0);
+  const [acSelectedIndex, setAcSelectedIndex] = useState<number>(0);
+  const [acUserNavigated, setAcUserNavigated] = useState<boolean>(false);
+  const [acDismissedInput, setAcDismissedInput] = useState<string | null>(null);
   const [swipeGridMessageId, setSwipeGridMessageId] = useState<string | null>(null);
   const [bulkSelectMode, setBulkSelectMode] = useState(false);
   const [bulkSelectedIds, setBulkSelectedIds] = useState<string[]>([]);
@@ -1182,6 +1190,55 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
   const streamRafRef = useRef<number | null>(null);
   const messageNodes = useRef<Map<string, HTMLElement>>(new Map());
   const bookmarkedIdSet = useMemo(() => new Set(bookmarks.map((b) => b.id)), [bookmarks]);
+
+  const activeAutocomplete = useMemo(() => {
+    if (isOOCMode || !input || acDismissedInput === input) return null;
+    if (!input.includes('{{') && !input.includes('/')) return null;
+    const chatVariableKeys = Object.keys(chatVariables);
+    const globalVariableKeys = input.includes('{{') ? Object.keys(loadGlobalTavernVariables()) : [];
+    const outletSet = new Set<string>();
+    if (input.includes('{{')) {
+      for (const entry of activeCard.worldBookEntries || []) {
+        if (entry.enabled && entry.position === 'outlet' && entry.outletName?.trim()) {
+          outletSet.add(entry.outletName.trim());
+        }
+      }
+      for (const book of loadTavernWorldbooks()) {
+        if (!book.enabled) continue;
+        for (const entry of book.entries) {
+          if (entry.enabled && entry.position === 'outlet' && entry.outletName?.trim()) {
+            outletSet.add(entry.outletName.trim());
+          }
+        }
+      }
+    }
+    return getTavernInputAutocompleteSuggestions(input, {
+      cursorPos: inputCursorPos,
+      chatVariableKeys,
+      globalVariableKeys,
+      outletNames: [...outletSet],
+    });
+  }, [isOOCMode, input, inputCursorPos, acDismissedInput, chatVariables, activeCard.worldBookEntries]);
+
+  const applyAutocompleteItem = (
+    ac: NonNullable<typeof activeAutocomplete>,
+    item: NonNullable<typeof activeAutocomplete>['items'][number],
+  ) => {
+    const nextValue = `${input.slice(0, ac.replaceStart)}${item.insertText}${input.slice(ac.replaceEnd)}`;
+    const nextCursor = ac.replaceStart + item.insertText.length;
+    setInput(nextValue);
+    setInputCursorPos(nextCursor);
+    setAcSelectedIndex(0);
+    setAcUserNavigated(false);
+    setAcDismissedInput(null);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        try { el.setSelectionRange(nextCursor, nextCursor); } catch {}
+      }
+    });
+  };
 
   const renderedMessages = useMemo(() => {
     if (messages.length <= visibleHistoryCount) return messages;
@@ -3113,7 +3170,51 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     await appendSafeSceneReplies(messagesRef.current, sequence.slice(0, 6), null);
   };
 
+  groupAutoBanterRef.current = async () => {
+    if (isLoadingRef.current || requestControllerRef.current || regeneratingMessageId || continuingMessageId) return;
+    const lastMsg = [...messagesRef.current].reverse().find((m) => !m.hiddenFromAi);
+    let speakers = selectGroupSpeakers(lastMsg?.content || '');
+    if (speakers.length === 0) {
+      const lastSpeakerId = [...messagesRef.current].reverse().find((m) => m.role === 'assistant')?.speakerCardId;
+      const { speakers: fallbackSpeakers, nextSettings } = selectNextGroupSpeakers({
+        participants: groupParticipants,
+        mutedIds: mutedGroupIds,
+        settings: { ...groupChatSettings, activationStrategy: 'pooled' },
+        latestText: lastMsg?.content || '',
+        lastSpeakerCardId: lastSpeakerId,
+        maxSpeakers: 1,
+      });
+      speakers = fallbackSpeakers;
+      if (nextSettings.pooledSpokenIds !== groupChatSettings.pooledSpokenIds) {
+        const saved = saveTavernGroupChatSettings(activeCard.id, {
+          ...groupChatSettings,
+          pooledSpokenIds: nextSettings.pooledSpokenIds,
+        });
+        setGroupChatSettings(saved);
+      }
+    }
+    if (speakers.length === 0) {
+      setGroupAutoMode(false);
+      return;
+    }
+    await appendSafeSceneReplies(messagesRef.current, [speakers[0]], null);
+  };
+
+  useEffect(() => {
+    setGroupAutoMode(false);
+  }, [activeCard.id, isGroupScene]);
+
+  useEffect(() => {
+    if (!groupAutoMode || !isGroupScene || isLoading || regeneratingMessageId || continuingMessageId) return;
+    const delayMs = Math.min(60, Math.max(3, groupChatSettings.autoModeDelaySec ?? 6)) * 1000;
+    const timer = window.setTimeout(() => {
+      void groupAutoBanterRef.current?.();
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [groupAutoMode, isGroupScene, isLoading, regeneratingMessageId, continuingMessageId, messages.length, groupChatSettings.autoModeDelaySec]);
+
   const handleGroupSend = async (forcedPrompt?: string, forcedOoc?: boolean) => {
+    if (groupAutoMode) setGroupAutoMode(false);
     const rawText = (forcedPrompt !== undefined ? forcedPrompt : input).trim();
     if ((!rawText && attachedImages.length === 0 && attachedTextFiles.length === 0) || isLoading || isLoadingRef.current || requestControllerRef.current) return;
     userScrolledUpRef.current = false;
@@ -4413,6 +4514,96 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
           }
           return cleanTitle;
         },
+        switchConnectionProfile: (query) => {
+          const profiles = loadTavernConnectionProfiles();
+          if (profiles.length === 0) return '尚未保存任何 API 连接方案（请先在设置→模型通道保存方案）';
+          const q = query.trim().toLowerCase();
+          if (!q) {
+            const curId = store.getTavernModelConfig().activeProfileId;
+            return `可用连接方案：${profiles.map((p) => `${p.id === curId ? '★' : ''}${p.name}`).join('、')}`;
+          }
+          const matched = profiles.find((p) => p.name.toLowerCase() === q)
+            || profiles.find((p) => p.name.toLowerCase().includes(q) || p.model.toLowerCase().includes(q));
+          if (!matched) return `未找到匹配「${query}」的连接方案`;
+          try {
+            store.setTavernModelConfig(applyConnectionProfileToConfig(matched));
+            const linkedPreset = activateConnectionProfileBoundPreset(matched);
+            return linkedPreset
+              ? `已切换连接方案「${matched.name}」并联动预设「${linkedPreset}」`
+              : `已切换连接方案「${matched.name}」（${matched.model}）`;
+          } catch (e) {
+            return e instanceof Error ? `切换方案失败：${e.message}` : '切换方案失败';
+          }
+        },
+        configureCardContext: (spec) => {
+          const clean = spec.trim().toLowerCase();
+          if (!clean) {
+            const eff = resolveCardGenerationConfig(store.getGenerationConfig(), memoryState);
+            const scope = memoryState.contextWindowTokens !== undefined || memoryState.historyMessages !== undefined ? '本角色专属' : '跟随全局';
+            return `当前「${activeCard.name}」上下文：${Math.round(eff.contextWindowTokens / 1024)}K Tokens / ${eff.historyMessages} 条历史（${scope}）`;
+          }
+          if (clean === 'reset' || clean === 'global' || clean === '默认' || clean === '全局') {
+            persistMemory({ ...memoryState, contextWindowTokens: undefined, historyMessages: undefined });
+            const g = store.getGenerationConfig();
+            return `已恢复「${activeCard.name}」跟随全局上下文（${Math.round(g.contextWindowTokens / 1024)}K / ${g.historyMessages} 条）`;
+          }
+          const presetMap: Record<string, { tokens: number; messages: number; label: string }> = {
+            '32k': { tokens: 32768, messages: 200, label: '32K' },
+            '64k': { tokens: 65536, messages: 300, label: '64K' },
+            '128k': { tokens: 131072, messages: 400, label: '128K' },
+            '256k': { tokens: 262144, messages: 600, label: '256K' },
+            '512k': { tokens: 524288, messages: 800, label: '512K' },
+            '1m': { tokens: 1048576, messages: 1200, label: '1M' },
+          };
+          const preset = presetMap[clean];
+          if (preset) {
+            persistMemory({ ...memoryState, contextWindowTokens: preset.tokens, historyMessages: preset.messages });
+            return `「${activeCard.name}」专属上下文已设为 ${preset.label} Tokens（${preset.messages} 条历史）`;
+          }
+          const numMatch = clean.match(/^(\d+)(k)?$/);
+          if (numMatch) {
+            const rawNum = Number(numMatch[1]);
+            const tokens = numMatch[2] ? rawNum * 1024 : (rawNum <= 1024 ? rawNum * 1024 : rawNum);
+            const clamped = Math.min(1_048_576, Math.max(4_096, Math.round(tokens)));
+            persistMemory({ ...memoryState, contextWindowTokens: clamped });
+            return `「${activeCard.name}」专属上下文已设为 ${Math.round(clamped / 1024)}K Tokens`;
+          }
+          return '用法：/context [32k|64k|128k|256k|512k|1m|reset]';
+        },
+        switchPersona: (query) => {
+          const profile = store.getPlayerProfile();
+          const q = query.trim().toLowerCase();
+          if (!q) {
+            const lockedId = getChatLockedPersonaId(activeCard.id);
+            const lockedName = lockedId ? profile.presets.find((p) => p.id === lockedId)?.name : '';
+            if (profile.presets.length === 0) return '尚未创建玩家人设预设（可在人设页新建或由角色卡转换）';
+            return `${lockedName ? `当前锁定：${lockedName} · ` : ''}可用人设：${profile.presets.map((p) => p.name).join('、')}`;
+          }
+          if (q === 'unlock' || q === 'none' || q === '解锁' || q === '取消') {
+            setChatLockedPersonaId(activeCard.id, null);
+            return '已取消当前对话的人设锁定（恢复跟随全局/角色绑定人设）';
+          }
+          const matched = profile.presets.find((p) => p.name.toLowerCase() === q)
+            || profile.presets.find((p) => p.name.toLowerCase().includes(q));
+          if (!matched) return `未找到匹配「${query}」的玩家人设`;
+          setChatLockedPersonaId(activeCard.id, matched.id);
+          return `已将当前对话玩家人设锁定为「${matched.name}」`;
+        },
+        toggleWorldbook: (query) => {
+          const books = loadTavernWorldbooks();
+          if (books.length === 0) return '尚未导入任何共享世界书';
+          const q = query.trim().toLowerCase();
+          if (!q) {
+            return `共享世界书：${books.map((b) => `${b.enabled ? '🟢' : '⚪'}${b.name}`).join('、')}`;
+          }
+          const target = books.find((b) => b.name.toLowerCase() === q)
+            || books.find((b) => b.name.toLowerCase().includes(q));
+          if (!target) return `未找到匹配「${query}」的共享世界书`;
+          const nextEnabled = !target.enabled;
+          const updated = books.map((b) => (b.id === target.id ? { ...b, enabled: nextEnabled, updatedAt: Date.now() } : b));
+          saveTavernWorldbooks(updated);
+          return `世界书「${target.name}」已${nextEnabled ? '启用' : '停用'}`;
+        },
       });
       } finally {
         slashScriptRunningRef.current = false;
@@ -4639,9 +4830,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
           )
         : { context: '', hits: [] };
       const allLorebookMatches = combinedWorldbookResult.matches.filter((match) => !match.entry.constant);
-      if (allLorebookMatches.length > 0) {
-        setLorebookToast(`📚 剧情世界书：${allLorebookMatches.slice(0, 4).map((match) => match.entry.name || match.entry.keywords[0] || '常驻设定').join('、')}`);
-        setTimeout(() => setLorebookToast(null), 3000);
+      const droppedCount = combinedWorldbookResult.droppedMatches.length;
+      if (allLorebookMatches.length > 0 || droppedCount > 0) {
+        const hitLabel = allLorebookMatches.length > 0
+          ? `📚 剧情世界书：${allLorebookMatches.slice(0, 4).map((match) => match.entry.name || match.entry.keywords[0] || '常驻设定').join('、')}`
+          : '📚 剧情世界书';
+        const overflowSuffix = droppedCount > 0 ? `（⚠️ ${droppedCount} 条超出预算未注入）` : '';
+        setLorebookToast(`${hitLabel}${overflowSuffix}`);
+        setTimeout(() => setLorebookToast(null), droppedCount > 0 ? 4500 : 3000);
       }
       const activeImmersiveStory = activeSession ? activeSession.immersiveStory === true : immersiveStory;
       const useImmersiveStory = activeImmersiveStory && !isOOC;
@@ -6154,12 +6350,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     }
   };
 
-  const exportCurrentAsStory = async (format: 'markdown' | 'txt' = 'markdown') => {
+  const exportCurrentAsStory = async (format: 'markdown' | 'txt' | 'html' = 'markdown') => {
     const userName = store.getTavernModelConfig().userName || '旅人';
     const speakerNameMap: Record<string, string> = {};
     for (const c of groupParticipants) speakerNameMap[c.id] = c.nickname || c.name;
     const storyText = exportTavernChatAsStory(activeCard, userName, messages as TavernStoredMessage[], format, speakerNameMap);
-    const ext = format === 'markdown' ? 'md' : 'txt';
+    const ext = format === 'markdown' ? 'md' : format === 'html' ? 'html' : 'txt';
+    const mimeType = format === 'html' ? 'text/html;charset=utf-8' : 'text/plain;charset=utf-8';
     const safeName = `${activeCard.name}-story`.replace(/[\\/:*?"<>|]/g, '_').slice(0, 50) || 'tavern-story';
     const fileName = `${safeName}-${new Date().toISOString().slice(0, 10)}.${ext}`;
     try {
@@ -6172,7 +6369,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
         });
         await Share.share({ title: `${activeCard.name} 故事剧本 (.${ext})`, text: '役次元酒馆故事导出', files: [file.uri] });
       } else {
-        const url = URL.createObjectURL(new Blob([storyText], { type: 'text/plain;charset=utf-8' }));
+        const url = URL.createObjectURL(new Blob([storyText], { type: mimeType }));
         const anchor = document.createElement('a');
         anchor.href = url;
         anchor.download = fileName;
@@ -6421,6 +6618,121 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     ...messages,
     { id: 'author_note_next_turn', role: 'user', content: '下一条玩家消息' },
   ]));
+
+  // 零陈旧闭包 + 稳定引用的消息气泡回调代理：避免每次按键/流式吐字重建 20+ 内联闭包击穿 React.memo
+  const bulkSelectedIdSet = useMemo(() => new Set(bulkSelectedIds), [bulkSelectedIds]);
+  const msgHandlersRef = useRef({
+    onNodeRef: (_id: string, _node: HTMLDivElement | null) => {},
+    onTouchStart: (_event: React.TouchEvent<HTMLDivElement>, _message: ChatMsg) => {},
+    onTouchMove: () => {},
+    onTouchEnd: (_event: React.TouchEvent<HTMLDivElement>, _msgId: string, _hasCandidates: boolean) => {},
+    onTouchCancel: () => {},
+    onContextMenu: (_event: React.MouseEvent, _m: ChatMsg) => {},
+    onPreviewImage: (_img: string) => {},
+    onRemoveImage: (_msgId: string, _index: number) => {},
+    onViewFlashImage: (_params: { url: string; saveUrl?: string; msgId: string; ephemeral: boolean }) => {},
+    onDownloadSceneCard: (_url: string) => {},
+    onContinueMessage: (_m: ChatMsg) => {},
+    onRegenerateMessage: (_m: ChatMsg) => {},
+    onRequestSuggestions: (_m: ChatMsg, _batch?: number) => {},
+    onCloseSuggestions: () => {},
+    onSelectSuggestion: (_suggestion: string) => {},
+    onCopyMessage: (_content: string) => {},
+    onSpeak: (_content: string, _speakerCardId?: string) => {},
+    onSaveCheckpoint: (_msg: ChatMsg) => {},
+    onGenerateAiImage: (_m: ChatMsg) => {},
+    onSwitchCandidate: (_msgId: string, _direction: -1 | 1) => {},
+    onDeleteCandidate: (_msgId: string) => {},
+    onTranslateMessage: (_m: ChatMsg) => {},
+    onEditThinking: (_msgId: string, _nextThinking: string) => {},
+    onCutFromMessage: (_msg: ChatMsg) => {},
+    onToggleBulkSelect: (_msgId: string) => {},
+    onOpenSwipeGrid: (_m: ChatMsg) => {},
+    onPickMove: (_text: string) => {},
+    onOpenGroupSettings: () => {},
+  });
+  msgHandlersRef.current = {
+    onNodeRef: (id, node) => {
+      if (node) messageNodes.current.set(id, node);
+      else messageNodes.current.delete(id);
+    },
+    onTouchStart: (event, message) => { handleMessageTouchStart(event, message.id); startAssistantLongPress(event, message); },
+    onTouchMove: clearAssistantLongPress,
+    onTouchEnd: (event, msgId, hasCandidates) => {
+      clearAssistantLongPress();
+      handleMessageTouchEnd(event, msgId, hasCandidates);
+    },
+    onTouchCancel: clearAssistantLongPress,
+    onContextMenu: (event, m) => { openAssistantMessageMenu(m, event.clientX, event.clientY); },
+    onPreviewImage: setPreviewModalImage,
+    onRemoveImage: handleRemoveMessageImage,
+    onViewFlashImage: ({ url, saveUrl, msgId, ephemeral }) => {
+      setViewingFlashImage({ url, saveUrl, msgId, ephemeral });
+      if (ephemeral) setFlashCountdown(5);
+    },
+    onDownloadSceneCard: (url) => { void downloadSceneCard(url); },
+    onContinueMessage: (m) => { void continueAssistantMessage(m); },
+    onRegenerateMessage: (m) => { void regenerateAssistantMessage(m); },
+    onRequestSuggestions: (m, batch) => { void requestReplySuggestions(m, batch); },
+    onCloseSuggestions: () => {
+      suggestionControllerRef.current?.abort();
+      setSuggestionPanel(null);
+    },
+    onSelectSuggestion: selectReplySuggestion,
+    onCopyMessage: (content) => { void copyMessage(content); },
+    onSpeak: handleSpeak,
+    onSaveCheckpoint: saveMessageCheckpoint,
+    onGenerateAiImage: (m) => { void generateAiImageForMessage(m); },
+    onSwitchCandidate: switchAssistantCandidate,
+    onDeleteCandidate: deleteAssistantCandidate,
+    onTranslateMessage: (m) => { void translateSingleMessage(m); },
+    onEditThinking: handleEditMessageThinking,
+    onCutFromMessage: handleCutFromMessage,
+    onToggleBulkSelect: toggleBulkSelectMessage,
+    onOpenSwipeGrid: (m) => { setSwipeGridMessageId(m.id); },
+    onPickMove: fillImmersiveMove,
+    onOpenGroupSettings: openImmersiveGroupSettings,
+  };
+  const stableMsgHandlers = useMemo(() => ({
+    onNodeRef: (id: string, node: HTMLDivElement | null) => msgHandlersRef.current.onNodeRef(id, node),
+    onTouchStart: (event: React.TouchEvent<HTMLDivElement>, message: ChatMsg) => msgHandlersRef.current.onTouchStart(event, message),
+    onTouchMove: () => msgHandlersRef.current.onTouchMove(),
+    onTouchEnd: (event: React.TouchEvent<HTMLDivElement>, msgId: string, hasCandidates: boolean) => msgHandlersRef.current.onTouchEnd(event, msgId, hasCandidates),
+    onTouchCancel: () => msgHandlersRef.current.onTouchCancel(),
+    onContextMenu: (event: React.MouseEvent, m: ChatMsg) => msgHandlersRef.current.onContextMenu(event, m),
+    onPreviewImage: (img: string) => msgHandlersRef.current.onPreviewImage(img),
+    onRemoveImage: (msgId: string, index: number) => msgHandlersRef.current.onRemoveImage(msgId, index),
+    onViewFlashImage: (params: { url: string; saveUrl?: string; msgId: string; ephemeral: boolean }) => msgHandlersRef.current.onViewFlashImage(params),
+    onDownloadSceneCard: (url: string) => msgHandlersRef.current.onDownloadSceneCard(url),
+    onContinueMessage: (m: ChatMsg) => msgHandlersRef.current.onContinueMessage(m),
+    onRegenerateMessage: (m: ChatMsg) => msgHandlersRef.current.onRegenerateMessage(m),
+    onRequestSuggestions: (m: ChatMsg, batch?: number) => msgHandlersRef.current.onRequestSuggestions(m, batch),
+    onCloseSuggestions: () => msgHandlersRef.current.onCloseSuggestions(),
+    onSelectSuggestion: (suggestion: string) => msgHandlersRef.current.onSelectSuggestion(suggestion),
+    onCopyMessage: (content: string) => msgHandlersRef.current.onCopyMessage(content),
+    onSpeak: (content: string, speakerCardId?: string) => msgHandlersRef.current.onSpeak(content, speakerCardId),
+    onSaveCheckpoint: (msg: ChatMsg) => msgHandlersRef.current.onSaveCheckpoint(msg),
+    onGenerateAiImage: (m: ChatMsg) => msgHandlersRef.current.onGenerateAiImage(m),
+    onSwitchCandidate: (msgId: string, direction: -1 | 1) => msgHandlersRef.current.onSwitchCandidate(msgId, direction),
+    onDeleteCandidate: (msgId: string) => msgHandlersRef.current.onDeleteCandidate(msgId),
+    onTranslateMessage: (m: ChatMsg) => msgHandlersRef.current.onTranslateMessage(m),
+    onEditThinking: (msgId: string, nextThinking: string) => msgHandlersRef.current.onEditThinking(msgId, nextThinking),
+    onCutFromMessage: (msg: ChatMsg) => msgHandlersRef.current.onCutFromMessage(msg),
+    onToggleBulkSelect: (msgId: string) => msgHandlersRef.current.onToggleBulkSelect(msgId),
+    onOpenSwipeGrid: (m: ChatMsg) => msgHandlersRef.current.onOpenSwipeGrid(m),
+    onPickMove: (text: string) => msgHandlersRef.current.onPickMove(text),
+    onOpenGroupSettings: () => msgHandlersRef.current.onOpenGroupSettings(),
+  }), []);
+  const immersiveItemProp = useMemo(() => (immersiveStory ? {
+    template: currentTemplate,
+    enabled: true,
+    context: immersiveCast,
+    memory: immersiveMemory,
+    onPickMove: stableMsgHandlers.onPickMove,
+    onOpenGroupSettings: stableMsgHandlers.onOpenGroupSettings,
+  } : null), [immersiveStory, currentTemplate, immersiveCast, immersiveMemory, stableMsgHandlers]);
+  const currentTranslationDisplayMode = loadTavernTranslationConfig().displayMode;
+  const effectiveNarrativeHighlight = chatDisplayConfig.tavernNarrativeHighlight !== false || generationConfig.quoteHighlight === true;
 
   return (
     <div className="tavern-chat-root flex-1 min-h-0 flex flex-col w-full max-w-md mx-auto relative bg-transparent overflow-hidden" style={immersiveColors}>
@@ -6754,64 +7066,43 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
                 isGroupScene={isGroupScene}
                 isLocated={locatedMessage === msg.id}
                 fontSize={chatDisplayConfig.tavernFontSize}
-                narrativeHighlight={chatDisplayConfig.tavernNarrativeHighlight !== false || store.getGenerationConfig().quoteHighlight === true}
+                narrativeHighlight={effectiveNarrativeHighlight}
                 searchQuery={showMessageFinder ? messageQuery : ''}
                 isBookmarked={bookmarkedIdSet.has(msg.id)}
-                continuingMessageId={continuingMessageId}
-                regeneratingMessageId={regeneratingMessageId}
+                continuingMessageId={continuingMessageId === msg.id ? continuingMessageId : null}
+                regeneratingMessageId={regeneratingMessageId === msg.id ? regeneratingMessageId : null}
                 isLoading={isLoading}
-                aiImageGeneratingId={aiImageGeneratingId}
-                suggestionPanel={suggestionPanel}
-                onNodeRef={(id, node) => {
-                  if (node) messageNodes.current.set(id, node);
-                  else messageNodes.current.delete(id);
-                }}
-                onTouchStart={(event, message) => { handleMessageTouchStart(event, message.id); startAssistantLongPress(event, message); }}
-                onTouchMove={clearAssistantLongPress}
-                onTouchEnd={(event, msgId, hasCandidates) => {
-                  clearAssistantLongPress();
-                  handleMessageTouchEnd(event, msgId, hasCandidates);
-                }}
-                onTouchCancel={clearAssistantLongPress}
-                onContextMenu={(event, m) => {
-                  openAssistantMessageMenu(m, event.clientX, event.clientY);
-                }}
-                onPreviewImage={setPreviewModalImage}
-                onRemoveImage={handleRemoveMessageImage}
-                onViewFlashImage={({ url, saveUrl, msgId, ephemeral }) => {
-                  setViewingFlashImage({ url, saveUrl, msgId, ephemeral });
-                  if (ephemeral) setFlashCountdown(5);
-                }}
-                onDownloadSceneCard={(url) => void downloadSceneCard(url)}
-                onContinueMessage={(m) => void continueAssistantMessage(m)}
-                onRegenerateMessage={(m) => void regenerateAssistantMessage(m)}
-                onRequestSuggestions={(m, batch) => void requestReplySuggestions(m, batch)}
-                onCloseSuggestions={() => {
-                  suggestionControllerRef.current?.abort();
-                  setSuggestionPanel(null);
-                }}
-                onSelectSuggestion={selectReplySuggestion}
-                onCopyMessage={(content) => void copyMessage(content)}
-                onSpeak={handleSpeak}
-                onSaveCheckpoint={saveMessageCheckpoint}
-                onGenerateAiImage={(m) => void generateAiImageForMessage(m)}
-                onSwitchCandidate={switchAssistantCandidate}
-                onDeleteCandidate={deleteAssistantCandidate}
-                immersive={immersiveStory ? {
-                  template: currentTemplate,
-                  enabled: true,
-                  context: immersiveCast,
-                  memory: immersiveMemory,
-                  onPickMove: fillImmersiveMove,
-                  onOpenGroupSettings: openImmersiveGroupSettings,
-                } : null}
+                aiImageGeneratingId={aiImageGeneratingId === msg.id ? aiImageGeneratingId : null}
+                suggestionPanel={suggestionPanel?.messageId === msg.id ? suggestionPanel : null}
+                onNodeRef={stableMsgHandlers.onNodeRef}
+                onTouchStart={stableMsgHandlers.onTouchStart}
+                onTouchMove={stableMsgHandlers.onTouchMove}
+                onTouchEnd={stableMsgHandlers.onTouchEnd}
+                onTouchCancel={stableMsgHandlers.onTouchCancel}
+                onContextMenu={stableMsgHandlers.onContextMenu}
+                onPreviewImage={stableMsgHandlers.onPreviewImage}
+                onRemoveImage={stableMsgHandlers.onRemoveImage}
+                onViewFlashImage={stableMsgHandlers.onViewFlashImage}
+                onDownloadSceneCard={stableMsgHandlers.onDownloadSceneCard}
+                onContinueMessage={stableMsgHandlers.onContinueMessage}
+                onRegenerateMessage={stableMsgHandlers.onRegenerateMessage}
+                onRequestSuggestions={stableMsgHandlers.onRequestSuggestions}
+                onCloseSuggestions={stableMsgHandlers.onCloseSuggestions}
+                onSelectSuggestion={stableMsgHandlers.onSelectSuggestion}
+                onCopyMessage={stableMsgHandlers.onCopyMessage}
+                onSpeak={stableMsgHandlers.onSpeak}
+                onSaveCheckpoint={stableMsgHandlers.onSaveCheckpoint}
+                onGenerateAiImage={stableMsgHandlers.onGenerateAiImage}
+                onSwitchCandidate={stableMsgHandlers.onSwitchCandidate}
+                onDeleteCandidate={stableMsgHandlers.onDeleteCandidate}
+                immersive={immersiveItemProp}
                 stRegexScripts={activeStRegexScripts}
                 sandboxContext={{ ...sandboxContext, messageId: msg.id, messageIndex: globalIdx }}
                 autoExpandSandbox={renderedIdx >= renderedMessages.length - 6}
                 messageDepth={Math.max(0, messages.length - 1 - globalIdx)}
-                translationDisplayMode={loadTavernTranslationConfig().displayMode}
-                translatingMessageId={translatingMessageId}
-                onTranslateMessage={(m) => void translateSingleMessage(m)}
+                translationDisplayMode={currentTranslationDisplayMode}
+                translatingMessageId={translatingMessageId === msg.id ? translatingMessageId : null}
+                onTranslateMessage={stableMsgHandlers.onTranslateMessage}
                 onSandboxTriggerSlash={handleSandboxTriggerSlash}
                 onSandboxUpdateVariables={updateChatVariables}
                 onSandboxSetInputText={handleSandboxSetInputText}
@@ -6819,11 +7110,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
                 onSandboxCreateChatMessages={handleSandboxCreateChatMessages}
                 onSandboxDeleteChatMessages={handleSandboxDeleteChatMessages}
                 onSandboxInjectPrompt={handleSandboxInjectPrompt}
-                onEditThinking={handleEditMessageThinking}
-                onCutFromMessage={handleCutFromMessage}
+                onEditThinking={stableMsgHandlers.onEditThinking}
+                onCutFromMessage={stableMsgHandlers.onCutFromMessage}
                 bulkSelectMode={bulkSelectMode}
-                isBulkSelected={bulkSelectedIds.includes(msg.id)}
-                onToggleBulkSelect={toggleBulkSelectMessage}
+                isBulkSelected={bulkSelectedIdSet.has(msg.id)}
+                onToggleBulkSelect={stableMsgHandlers.onToggleBulkSelect}
                 collapseNewlines={generationConfig.collapseNewlines === true}
                 autoFixMarkdown={generationConfig.autoFixMarkdown !== false}
                 chatDisplayMode={generationConfig.chatDisplayMode || 'bubbles'}
@@ -6834,7 +7125,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
                 showTimestamps={generationConfig.showTimestamps === true}
                 reasoningAutoExpand={generationConfig.reasoningAutoExpand === true}
                 showMessageTokenCount={generationConfig.showMessageTokenCount !== false}
-                onOpenSwipeGrid={(m) => setSwipeGridMessageId(m.id)}
+                onOpenSwipeGrid={stableMsgHandlers.onOpenSwipeGrid}
               />
             );
           })}
@@ -7037,6 +7328,31 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
               >
                 🎭 自主飙戏
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const activeMembers = groupParticipants.filter((card) => !mutedGroupIds.includes(card.id));
+                  if (!groupAutoMode && activeMembers.length < 2) {
+                    showFeatureNotice('至少需要 2 位未静音群成员才能开启自动演戏');
+                    return;
+                  }
+                  setGroupAutoMode((prev) => {
+                    const next = !prev;
+                    showFeatureNotice(next
+                      ? `已开启群聊自动演戏（每 ${groupChatSettings.autoModeDelaySec ?? 6} 秒自动接龙，点击暂停）`
+                      : '已暂停群聊自动演戏');
+                    return next;
+                  });
+                }}
+                title="ST 1.19 Group Auto-Mode：角色按设定间隔持续接龙演戏，随时可点停"
+                className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[9px] font-bold transition ${
+                  groupAutoMode
+                    ? 'border-emerald-400 bg-emerald-500 text-white shadow-xs animate-pulse'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                }`}
+              >
+                {groupAutoMode ? `⏸ 停止自动 (${groupChatSettings.autoModeDelaySec ?? 6}s)` : `▶ 自动演戏`}
+              </button>
             </div>
           )}
 
@@ -7101,30 +7417,46 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
             </div>
           )}
 
-          {!isOOCMode && (() => {
-            const ac = getTavernInputAutocompleteSuggestions(input);
-            if (!ac || ac.items.length === 0) return null;
+          {activeAutocomplete && activeAutocomplete.items.length > 0 && (() => {
+            const safeIdx = Math.min(acSelectedIndex, activeAutocomplete.items.length - 1);
             return (
               <div className="mb-1.5 max-h-48 overflow-y-auto rounded-2xl border border-pink-200/90 bg-white/95 p-1.5 shadow-lg backdrop-blur-md">
-                <div className="px-2 pb-1 text-[9px] font-bold text-slate-400">
-                  {ac.items[0].kind === 'macro' ? 'ST 宏实时补全（点击或按 Tab 填入）' : '斜杠命令 / 管道实时补全（点击或按 Tab 填入）'}
+                <div className="flex items-center justify-between px-2 pb-1 text-[9px] font-bold text-slate-400">
+                  <span>
+                    {activeAutocomplete.items[0].kind === 'macro'
+                      ? 'ST 宏 / 实时变量补全（↑↓选择 · Tab/点击填入 · Esc关闭）'
+                      : '斜杠命令 / 管道实时补全（↑↓选择 · Tab/点击填入 · Esc关闭）'}
+                  </span>
+                  <button
+                    type="button"
+                    onMouseDown={(ev) => { ev.preventDefault(); setAcDismissedInput(input); }}
+                    className="rounded px-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                    aria-label="关闭补全"
+                  >
+                    Esc
+                  </button>
                 </div>
                 <div className="space-y-0.5">
-                  {ac.items.map((item) => (
-                    <button
-                      key={item.token}
-                      type="button"
-                      onMouseDown={(ev) => {
-                        ev.preventDefault();
-                        setInput(`${input.slice(0, ac.replaceStart)}${item.insertText}`);
-                        inputRef.current?.focus();
-                      }}
-                      className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left transition hover:bg-pink-50"
-                    >
-                      <span className="font-mono text-[10.5px] font-black text-pink-600">{item.token}</span>
-                      <span className="truncate text-[9.5px] text-slate-500">{item.description}</span>
-                    </button>
-                  ))}
+                  {activeAutocomplete.items.map((item, idx) => {
+                    const isSelected = idx === safeIdx;
+                    return (
+                      <button
+                        key={item.token}
+                        type="button"
+                        onMouseDown={(ev) => {
+                          ev.preventDefault();
+                          applyAutocompleteItem(activeAutocomplete, item);
+                        }}
+                        onMouseEnter={() => { setAcSelectedIndex(idx); setAcUserNavigated(true); }}
+                        className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left transition ${
+                          isSelected ? 'bg-pink-50 ring-1 ring-pink-200' : 'hover:bg-pink-50/70'
+                        }`}
+                      >
+                        <span className="font-mono text-[10.5px] font-black text-pink-600">{item.token}</span>
+                        <span className="truncate text-[9.5px] text-slate-500">{item.description}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             );
@@ -7165,8 +7497,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
               rows={2}
               data-allow-scroll="true"
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                setInput(e.target.value);
+                setInputCursorPos(e.target.selectionStart ?? e.target.value.length);
+                setAcSelectedIndex(0);
+                setAcUserNavigated(false);
+                if (acDismissedInput !== null) setAcDismissedInput(null);
+              }}
+              onSelect={(e) => {
+                setInputCursorPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
+              }}
               onFocus={(e) => {
+                setInputCursorPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
                 try {
                   e.currentTarget.focus({ preventScroll: true });
                 } catch {}
@@ -7205,11 +7547,29 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
                     return;
                   }
                 }
-                if (event.key === 'Tab' && !isOOCMode) {
-                  const ac = getTavernInputAutocompleteSuggestions(input);
-                  if (ac && ac.items.length > 0) {
+                if (activeAutocomplete && activeAutocomplete.items.length > 0) {
+                  if (event.key === 'ArrowDown') {
                     event.preventDefault();
-                    setInput(`${input.slice(0, ac.replaceStart)}${ac.items[0].insertText}`);
+                    setAcSelectedIndex((prev) => (prev + 1) % activeAutocomplete.items.length);
+                    setAcUserNavigated(true);
+                    return;
+                  }
+                  if (event.key === 'ArrowUp') {
+                    event.preventDefault();
+                    setAcSelectedIndex((prev) => (prev - 1 + activeAutocomplete.items.length) % activeAutocomplete.items.length);
+                    setAcUserNavigated(true);
+                    return;
+                  }
+                  if (event.key === 'Escape') {
+                    event.preventDefault();
+                    setAcDismissedInput(input);
+                    setAcUserNavigated(false);
+                    return;
+                  }
+                  if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey && acUserNavigated)) {
+                    event.preventDefault();
+                    const picked = activeAutocomplete.items[Math.min(acSelectedIndex, activeAutocomplete.items.length - 1)];
+                    if (picked) applyAutocompleteItem(activeAutocomplete, picked);
                     return;
                   }
                 }
@@ -7393,6 +7753,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
             >
               <Download className="mx-auto h-5 w-5 text-orange-600" />
               <span className="mt-1.5 block text-[9px] font-bold">导出纯文(.txt)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => { setShowActionMenu(false); void exportCurrentAsStory('html'); }}
+              className="rounded-2xl border border-rose-200 bg-rose-50/70 p-3 text-center text-slate-700 shadow-sm transition-colors hover:bg-rose-100"
+            >
+              <Download className="mx-auto h-5 w-5 text-rose-600" />
+              <span className="mt-1.5 block text-[9px] font-bold">导出网页(.html)</span>
             </button>
             <button
               type="button"

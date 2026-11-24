@@ -1,5 +1,6 @@
 import { parseCustomModelApiBaseUrl } from '../apiBaseUrl';
 import { normalizeInstructTemplate, type InstructTemplateId } from '../ai/instructTemplates';
+import { loadTavernJailbreakConfig, saveTavernJailbreakConfig } from './tavernJailbreak';
 import type { TavernApiProtocol, TavernModelConfig, TavernReasoningEffort } from './tavernTypes';
 
 export const TAVERN_CONNECTION_PROFILES_KEY = 'ycy_tavern_connection_profiles_v1';
@@ -22,6 +23,17 @@ export interface TavernConnectionProfile {
   reasoningEffort?: TavernReasoningEffort;
   thinkingBudget?: number;
   enablePromptCache?: boolean;
+  promptCacheTtl?: '5m' | '1h';
+  enableWebSearch?: boolean;
+  enableLogprobs?: boolean;
+  enableToolCalling?: boolean;
+  excludeBodyParams?: string[];
+  openRouterMiddleOut?: 'auto' | 'on' | 'off';
+  openRouterProviders?: string[];
+  openRouterQuantizations?: string[];
+  openRouterAllowFallbacks?: boolean;
+  /** ST 1.19 `bind_preset_to_connection`：切换该连接方案时自动联动切换的破甲/编排预设 ID */
+  boundPresetId?: string;
   topK?: number;
   minP?: number;
   repetitionPenalty?: number;
@@ -177,6 +189,36 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
   const instructTemplate = normalizeInstructTemplate(raw.instructTemplate);
   const customHeaders = normalizeCustomHeaders(raw.customHeaders);
   const customBody = normalizeCustomBody(raw.customBody);
+  const promptCacheTtl: '5m' | '1h' | undefined = raw.promptCacheTtl === '1h' ? '1h' : (raw.promptCacheTtl === '5m' ? '5m' : undefined);
+  const excludeBodyParams = Array.isArray(raw.excludeBodyParams)
+    ? [...new Set(
+      raw.excludeBodyParams
+        .map((k) => String(k || '').trim())
+        .filter((k) => /^[a-zA-Z0-9_.-]{1,64}$/.test(k)),
+    )].slice(0, 32)
+    : undefined;
+  const openRouterMiddleOut: 'auto' | 'on' | 'off' | undefined = (
+    raw.openRouterMiddleOut === 'on' || raw.openRouterMiddleOut === 'off' || raw.openRouterMiddleOut === 'auto'
+      ? raw.openRouterMiddleOut
+      : undefined
+  );
+  const openRouterProviders = Array.isArray(raw.openRouterProviders)
+    ? [...new Set(
+      raw.openRouterProviders
+        .map((p) => String(p || '').trim().slice(0, 48))
+        .filter(Boolean),
+    )].slice(0, 12)
+    : undefined;
+  const openRouterQuantizations = Array.isArray(raw.openRouterQuantizations)
+    ? [...new Set(
+      raw.openRouterQuantizations
+        .map((q) => String(q || '').trim().slice(0, 24))
+        .filter(Boolean),
+    )].slice(0, 12)
+    : undefined;
+  const boundPresetId = typeof raw.boundPresetId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(raw.boundPresetId.trim())
+    ? raw.boundPresetId.trim()
+    : undefined;
   const updatedAtRaw = Number(raw.updatedAt);
 
   return {
@@ -192,6 +234,16 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
     ...(reasoningEffort ? { reasoningEffort } : {}),
     ...(thinkingBudget ? { thinkingBudget } : {}),
     ...(raw.enablePromptCache === true ? { enablePromptCache: true } : {}),
+    ...(promptCacheTtl ? { promptCacheTtl } : {}),
+    ...(raw.enableWebSearch === true ? { enableWebSearch: true } : {}),
+    ...(raw.enableLogprobs === true ? { enableLogprobs: true } : {}),
+    ...(raw.enableToolCalling === true ? { enableToolCalling: true } : {}),
+    ...(excludeBodyParams && excludeBodyParams.length > 0 ? { excludeBodyParams } : {}),
+    ...(openRouterMiddleOut ? { openRouterMiddleOut } : {}),
+    ...(openRouterProviders && openRouterProviders.length > 0 ? { openRouterProviders } : {}),
+    ...(openRouterQuantizations && openRouterQuantizations.length > 0 ? { openRouterQuantizations } : {}),
+    ...(raw.openRouterAllowFallbacks === false ? { openRouterAllowFallbacks: false } : {}),
+    ...(boundPresetId ? { boundPresetId } : {}),
     ...(topK !== undefined ? { topK } : {}),
     ...(minP !== undefined ? { minP } : {}),
     ...(repetitionPenalty !== undefined ? { repetitionPenalty } : {}),
@@ -265,6 +317,7 @@ export const createConnectionProfileFromConfig = (
   config: TavernModelConfig,
   name: string,
   existingId?: string,
+  boundPresetId?: string,
 ): TavernConnectionProfile | null => {
   if (config.provider === 'system') return null;
   const id = existingId && /^[a-zA-Z0-9_-]{1,80}$/.test(existingId)
@@ -272,6 +325,7 @@ export const createConnectionProfileFromConfig = (
     : `conn_${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID().replace(/-/g, '').slice(0, 16) : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`}`;
   const normalized = normalizeConnectionProfile({
     ...config,
+    ...(boundPresetId ? { boundPresetId } : {}),
     id,
     name: name.trim() || `${config.provider === 'dzmm' ? 'DZMM' : (config.protocol || 'openai').toUpperCase()} · ${config.model}`,
     updatedAt: Date.now(),
@@ -311,6 +365,15 @@ export const applyConnectionProfileToConfig = (profile: TavernConnectionProfile)
   reasoningEffort: profile.reasoningEffort,
   thinkingBudget: profile.thinkingBudget,
   enablePromptCache: profile.enablePromptCache,
+  promptCacheTtl: profile.promptCacheTtl,
+  enableWebSearch: profile.enableWebSearch,
+  enableLogprobs: profile.enableLogprobs,
+  enableToolCalling: profile.enableToolCalling,
+  excludeBodyParams: profile.excludeBodyParams ? [...profile.excludeBodyParams] : undefined,
+  openRouterMiddleOut: profile.openRouterMiddleOut,
+  openRouterProviders: profile.openRouterProviders ? [...profile.openRouterProviders] : undefined,
+  openRouterQuantizations: profile.openRouterQuantizations ? [...profile.openRouterQuantizations] : undefined,
+  openRouterAllowFallbacks: profile.openRouterAllowFallbacks,
   topK: profile.topK,
   minP: profile.minP,
   repetitionPenalty: profile.repetitionPenalty,
@@ -333,13 +396,14 @@ export const applyConnectionProfileToConfig = (profile: TavernConnectionProfile)
 
 /**
  * 为酒馆中所有非主回复的辅助请求（记忆摘要、回复建议、AI 写卡、生图提示词、Prompt 试跑、连通性测试）
- * 统一构造自定义协议与请求头参数，确保切换 Claude / Gemini 原生协议后全部功能一致可用。
+ * 统一构造自定义协议与请求头参数，确保切换 Claude / Gemini 原生协议及参数排除后全部功能一致可用。
  */
 export const buildTavernAuxiliaryLlmGenerationOptions = (
   config: TavernModelConfig,
 ): {
   protocol?: TavernApiProtocol;
   instructTemplate?: InstructTemplateId;
+  excludeBodyParams?: string[];
   customHeaders?: Record<string, string>;
   customBody?: Record<string, unknown>;
 } | undefined => {
@@ -347,7 +411,27 @@ export const buildTavernAuxiliaryLlmGenerationOptions = (
   return {
     ...(config.protocol ? { protocol: config.protocol } : {}),
     ...(config.instructTemplate ? { instructTemplate: config.instructTemplate } : {}),
+    ...(config.excludeBodyParams && config.excludeBodyParams.length > 0 ? { excludeBodyParams: config.excludeBodyParams } : {}),
     ...(config.customHeaders ? { customHeaders: config.customHeaders } : {}),
     ...(config.customBody ? { customBody: config.customBody } : {}),
   };
+};
+
+/**
+ * ST 1.19 `bind_preset_to_connection`：当切换已绑定破甲/编排预设的连接方案时，自动启用并切换到对应预设。
+ * 返回被联动激活的预设名称；未绑定或预设不存在时返回 null。
+ */
+export const activateConnectionProfileBoundPreset = (
+  profile: Pick<TavernConnectionProfile, 'boundPresetId'>,
+): string | null => {
+  if (!profile.boundPresetId) return null;
+  const jb = loadTavernJailbreakConfig();
+  const matched = jb.presets.find((p) => p.id === profile.boundPresetId);
+  if (!matched) return null;
+  saveTavernJailbreakConfig({
+    ...jb,
+    enabled: true,
+    activePresetId: matched.id,
+  });
+  return matched.name;
 };

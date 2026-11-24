@@ -14,6 +14,7 @@ import { INSTRUCT_TEMPLATE_META, type InstructTemplateId } from '../../core/ai/i
 import { getTavernStorageStats, type TavernStorageStats } from '../../core/tavern/tavernChatRepository';
 import { hydrateLargeTavernStorage } from '../../core/tavern/tavernLargeStorage';
 import {
+  activateConnectionProfileBoundPreset,
   applyConnectionProfileToConfig,
   createConnectionProfileFromConfig,
   deleteTavernConnectionProfile,
@@ -24,6 +25,11 @@ import {
   upsertTavernConnectionProfile,
   type TavernConnectionProfile,
 } from '../../core/tavern/tavernConnectionProfiles';
+import {
+  loadTavernJailbreakConfig,
+  TAVERN_JAILBREAK_EVENT,
+  type TavernJailbreakPreset,
+} from '../../core/tavern/tavernJailbreak';
 import { LLMClient } from '../../core/ai/llmClient';
 import {
   applyTavernGenerationPreset,
@@ -95,7 +101,15 @@ export const TavernApiTab: React.FC = () => {
   const [config, setConfig] = useState<TavernModelConfig>(store.getTavernModelConfig());
   const [profiles, setProfiles] = useState<TavernConnectionProfile[]>(() => loadTavernConnectionProfiles());
   const [profileNameInput, setProfileNameInput] = useState('');
+  const [profileBoundPresetId, setProfileBoundPresetId] = useState('');
+  const [jailbreakPresets, setJailbreakPresets] = useState<TavernJailbreakPreset[]>(() => loadTavernJailbreakConfig().presets);
   const [showAdvancedApi, setShowAdvancedApi] = useState(false);
+
+  useEffect(() => {
+    const syncPresets = () => setJailbreakPresets(loadTavernJailbreakConfig().presets);
+    window.addEventListener(TAVERN_JAILBREAK_EVENT, syncPresets);
+    return () => window.removeEventListener(TAVERN_JAILBREAK_EVENT, syncPresets);
+  }, []);
   const [customHeadersText, setCustomHeadersText] = useState(() => (
     store.getTavernModelConfig().customHeaders ? JSON.stringify(store.getTavernModelConfig().customHeaders, null, 2) : ''
   ));
@@ -406,7 +420,12 @@ export const TavernApiTab: React.FC = () => {
       logitBias: parsed.logitBias,
     };
     const label = profileNameInput.trim() || `${effectiveConfig.provider === 'dzmm' ? 'DZMM' : (effectiveConfig.protocol || 'openai').toUpperCase()} · ${effectiveConfig.model.slice(0, 20)}`;
-    const profile = createConnectionProfileFromConfig(effectiveConfig, label);
+    const profile = createConnectionProfileFromConfig(
+      effectiveConfig,
+      label,
+      undefined,
+      profileBoundPresetId || undefined,
+    );
     if (!profile) {
       alert('当前 API 地址无效，无法保存为连接方案。');
       return;
@@ -418,6 +437,7 @@ export const TavernApiTab: React.FC = () => {
     }
     setProfiles(result.profiles);
     setProfileNameInput('');
+    setProfileBoundPresetId('');
     setConfig((current) => ({ ...current, ...effectiveConfig, activeProfileId: profile.id }));
     store.setTavernModelConfig({ ...effectiveConfig, activeProfileId: profile.id });
     setSavedToast(true);
@@ -436,6 +456,8 @@ export const TavernApiTab: React.FC = () => {
       setCustomHeadersError(null);
       setCustomBodyError(null);
       setLogitBiasError(null);
+      const linkedPresetName = activateConnectionProfileBoundPreset(profile);
+      setModelMessage(linkedPresetName ? `已切换方案「${profile.name}」并联动预设「${linkedPresetName}」` : null);
       setTestState({ loading: false });
       setSavedToast(true);
       scheduleToastReset(() => setSavedToast(false));
@@ -675,16 +697,30 @@ export const TavernApiTab: React.FC = () => {
 
           {/* 连接方案快切栏 */}
           <div className="rounded-2xl border border-pink-100 bg-pink-50/35 p-3 space-y-2">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-black text-slate-700">⚡ 已保存连接方案（{profiles.length}/20）</span>
               {config.provider !== 'system' && (
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <input
                     value={profileNameInput}
                     onChange={(event) => setProfileNameInput(event.target.value.slice(0, 48))}
                     placeholder="方案备注名..."
                     className="w-24 rounded-lg border border-pink-200 bg-white px-2 py-1 text-[10px] text-slate-700 outline-none focus:border-pink-400"
                   />
+                  {jailbreakPresets.length > 0 && (
+                    <select
+                      aria-label="绑定破甲预设"
+                      value={profileBoundPresetId}
+                      onChange={(event) => setProfileBoundPresetId(event.target.value)}
+                      className="max-w-[110px] truncate rounded-lg border border-pink-200 bg-white px-1.5 py-1 text-[10px] text-slate-600 outline-none focus:border-pink-400"
+                      title="ST 1.19 bind_preset_to_connection：切换方案时自动联动切换此预设"
+                    >
+                      <option value="">不联动预设</option>
+                      {jailbreakPresets.map((p) => (
+                        <option key={p.id} value={p.id}>联动: {p.name}</option>
+                      ))}
+                    </select>
+                  )}
                   <button
                     type="button"
                     onClick={handleSaveAsProfile}
@@ -699,6 +735,9 @@ export const TavernApiTab: React.FC = () => {
               <div className="flex flex-wrap gap-1.5">
                 {profiles.map((profile) => {
                   const isActive = config.activeProfileId === profile.id && config.provider === profile.provider;
+                  const boundPreset = profile.boundPresetId
+                    ? jailbreakPresets.find((p) => p.id === profile.boundPresetId)
+                    : undefined;
                   return (
                     <div
                       key={profile.id}
@@ -712,9 +751,14 @@ export const TavernApiTab: React.FC = () => {
                         type="button"
                         onClick={() => handleApplyProfile(profile)}
                         className="px-2.5 py-1 text-left"
-                        title={`${profile.protocol.toUpperCase()} · ${profile.model}`}
+                        title={`${profile.protocol.toUpperCase()} · ${profile.model}${boundPreset ? ` · 联动预设: ${boundPreset.name}` : ''}`}
                       >
-                        {profile.name}
+                        <span>{profile.name}</span>
+                        {boundPreset && (
+                          <span className={`ml-1 rounded px-1 py-0.5 text-[8.5px] font-bold ${isActive ? 'bg-white/20 text-white' : 'bg-violet-50 text-violet-600'}`}>
+                            ⇢{boundPreset.name.slice(0, 8)}
+                          </span>
+                        )}
                       </button>
                       <button
                         type="button"

@@ -8,6 +8,8 @@ export interface TavernGroupChatSettings {
   activationStrategy: TavernGroupActivationStrategy;
   generationMode: TavernGroupGenerationMode;
   allowSelfResponses: boolean;
+  /** ST 1.19 `group-chats.js` 群聊连续自动演戏间隔（秒，3..60，默认 6） */
+  autoModeDelaySec?: number;
   /** 每位群成员的健谈度覆盖（0..1，默认取角色卡 talkativeness 或 0.5） */
   talkativenessByCard: Record<string, number>;
   /** pooled（公平池）模式下本轮已发言的成员 ID */
@@ -20,6 +22,7 @@ export const DEFAULT_TAVERN_GROUP_CHAT_SETTINGS: TavernGroupChatSettings = {
   activationStrategy: 'natural',
   generationMode: 'append',
   allowSelfResponses: false,
+  autoModeDelaySec: 6,
   talkativenessByCard: {},
   pooledSpokenIds: [],
   listCursor: 0,
@@ -56,10 +59,15 @@ export const normalizeTavernGroupChatSettings = (value: unknown): TavernGroupCha
   const listCursor = Number.isInteger(Number(raw.listCursor)) && Number(raw.listCursor) >= 0
     ? Number(raw.listCursor)
     : 0;
+  const rawDelay = Number(raw.autoModeDelaySec);
+  const autoModeDelaySec = Number.isFinite(rawDelay) && rawDelay > 0
+    ? Math.min(60, Math.max(3, Math.round(rawDelay)))
+    : 6;
   return {
     activationStrategy,
     generationMode,
     allowSelfResponses: raw.allowSelfResponses === true,
+    autoModeDelaySec,
     talkativenessByCard,
     pooledSpokenIds,
     listCursor,

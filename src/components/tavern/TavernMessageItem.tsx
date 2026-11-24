@@ -133,6 +133,77 @@ export interface TavernMessageItemProps {
   showMessageTokenCount?: boolean;
 }
 
+export const areTavernMessageItemPropsEqual = (
+  prev: TavernMessageItemProps,
+  next: TavernMessageItemProps,
+): boolean => {
+  if (
+    prev.msg !== next.msg
+    || prev.isUser !== next.isUser
+    || prev.messageSpeaker !== next.messageSpeaker
+    || prev.isGroupScene !== next.isGroupScene
+    || prev.isLocated !== next.isLocated
+    || prev.fontSize !== next.fontSize
+    || prev.narrativeHighlight !== next.narrativeHighlight
+    || prev.searchQuery !== next.searchQuery
+    || prev.isBookmarked !== next.isBookmarked
+    || prev.isLoading !== next.isLoading
+    || prev.continuingMessageId !== next.continuingMessageId
+    || prev.regeneratingMessageId !== next.regeneratingMessageId
+    || prev.aiImageGeneratingId !== next.aiImageGeneratingId
+    || prev.translatingMessageId !== next.translatingMessageId
+    || prev.suggestionPanel !== next.suggestionPanel
+    || prev.stRegexScripts !== next.stRegexScripts
+    || prev.autoExpandSandbox !== next.autoExpandSandbox
+    || prev.messageDepth !== next.messageDepth
+    || prev.translationDisplayMode !== next.translationDisplayMode
+    || prev.bulkSelectMode !== next.bulkSelectMode
+    || prev.isBulkSelected !== next.isBulkSelected
+    || prev.collapseNewlines !== next.collapseNewlines
+    || prev.autoFixMarkdown !== next.autoFixMarkdown
+    || prev.chatDisplayMode !== next.chatDisplayMode
+    || prev.showMessageIds !== next.showMessageIds
+    || prev.hideChatAvatars !== next.hideChatAvatars
+    || prev.floorIndex !== next.floorIndex
+    || prev.markdownEscapeStrings !== next.markdownEscapeStrings
+    || prev.showTimestamps !== next.showTimestamps
+    || prev.reasoningAutoExpand !== next.reasoningAutoExpand
+    || prev.showMessageTokenCount !== next.showMessageTokenCount
+  ) {
+    return false;
+  }
+
+  // 浅比对 immersive 与 sandboxContext 字段，避免父级重建壳对象触发整屏 50 条历史气泡重渲染
+  if (prev.immersive !== next.immersive) {
+    if (!prev.immersive || !next.immersive) return false;
+    if (
+      prev.immersive.enabled !== next.immersive.enabled
+      || prev.immersive.template !== next.immersive.template
+      || prev.immersive.context !== next.immersive.context
+      || prev.immersive.memory !== next.immersive.memory
+    ) {
+      return false;
+    }
+  }
+
+  if (prev.sandboxContext !== next.sandboxContext) {
+    if (!prev.sandboxContext || !next.sandboxContext) return false;
+    if (
+      prev.sandboxContext.charName !== next.sandboxContext.charName
+      || prev.sandboxContext.userName !== next.sandboxContext.userName
+      || prev.sandboxContext.messageId !== next.sandboxContext.messageId
+      || prev.sandboxContext.messageIndex !== next.sandboxContext.messageIndex
+      || prev.sandboxContext.variables !== next.sandboxContext.variables
+      || prev.sandboxContext.messages !== next.sandboxContext.messages
+      || prev.sandboxContext.lorebookEntries !== next.sandboxContext.lorebookEntries
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
 export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   msg,
   isUser,
@@ -876,4 +947,4 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
       </div>
     </div>
   );
-});
+}, areTavernMessageItemPropsEqual);

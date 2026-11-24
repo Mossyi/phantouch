@@ -3030,3 +3030,150 @@ test('SillyTavern 1.19.1 十三期 2：聊天文本文档附件（extensions/att
   assert.ok(formatted.includes('<attached_file name="设定集.md">'));
   assert.ok(formatted.includes('# 门派设定\n青云门位于北境。'));
 });
+
+test('SillyTavern 1.19.1 十四期 1：连接方案 9 项高阶参数无损往返 + 联动破甲预设 (bind_preset_to_connection) + 辅助通道 excludeBodyParams', async () => {
+  const storeMap = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (storeMap.has(k) ? storeMap.get(k) : null),
+    setItem: (k, v) => { storeMap.set(k, String(v)); },
+    removeItem: (k) => { storeMap.delete(k); },
+    clear: () => { storeMap.clear(); },
+    key: (i) => Array.from(storeMap.keys())[i] ?? null,
+    get length() { return storeMap.size; },
+  };
+  const conn = await load('../src/core/tavern/tavernConnectionProfiles.ts');
+  const jb = await load('../src/core/tavern/tavernJailbreak.ts');
+
+  const jbCfg = jb.loadTavernJailbreakConfig();
+  const targetPreset = jbCfg.presets[0];
+  assert.ok(targetPreset);
+
+  const richConfig = {
+    provider: 'custom',
+    protocol: 'anthropic',
+    apiKey: 'sk-test-secret',
+    baseUrl: 'https://api.example.com/v1',
+    model: 'claude-3-7-sonnet',
+    userName: '旅人',
+    rememberApiKey: true,
+    enablePromptCache: true,
+    promptCacheTtl: '1h',
+    enableWebSearch: true,
+    enableLogprobs: true,
+    enableToolCalling: true,
+    excludeBodyParams: ['frequency_penalty', 'presence_penalty'],
+    openRouterMiddleOut: 'on',
+    openRouterProviders: ['Anthropic', 'Google'],
+    openRouterQuantizations: ['bf16', 'fp8'],
+    openRouterAllowFallbacks: false,
+  };
+  const profile = conn.createConnectionProfileFromConfig(richConfig, 'Claude 主力', undefined, targetPreset.id);
+  assert.ok(profile);
+  assert.equal(profile.promptCacheTtl, '1h');
+  assert.equal(profile.enableWebSearch, true);
+  assert.equal(profile.enableLogprobs, true);
+  assert.equal(profile.enableToolCalling, true);
+  assert.deepEqual(profile.excludeBodyParams, ['frequency_penalty', 'presence_penalty']);
+  assert.equal(profile.openRouterMiddleOut, 'on');
+  assert.deepEqual(profile.openRouterProviders, ['Anthropic', 'Google']);
+  assert.deepEqual(profile.openRouterQuantizations, ['bf16', 'fp8']);
+  assert.equal(profile.openRouterAllowFallbacks, false);
+  assert.equal(profile.boundPresetId, targetPreset.id);
+
+  const restored = conn.applyConnectionProfileToConfig(profile);
+  assert.equal(restored.promptCacheTtl, '1h');
+  assert.deepEqual(restored.excludeBodyParams, ['frequency_penalty', 'presence_penalty']);
+  assert.equal(restored.openRouterAllowFallbacks, false);
+  assert.deepEqual(restored.openRouterProviders, ['Anthropic', 'Google']);
+
+  const aux = conn.buildTavernAuxiliaryLlmGenerationOptions(restored);
+  assert.deepEqual(aux?.excludeBodyParams, ['frequency_penalty', 'presence_penalty']);
+
+  const activatedName = conn.activateConnectionProfileBoundPreset(profile);
+  assert.equal(activatedName, targetPreset.name);
+  assert.equal(jb.loadTavernJailbreakConfig().activePresetId, targetPreset.id);
+  assert.equal(jb.loadTavernJailbreakConfig().enabled, true);
+});
+
+test('SillyTavern 1.19.1 十四期 2：角色卡一键转玩家人设 ({{char}}↔{{user}} 互换)、群聊 Auto-Mode 延迟、Autocomplete 2.0、新斜杠命令与独立 HTML 导出', async () => {
+  const persona = await load('../src/core/tavern/tavernPlayerPresets.ts');
+  const group = await load('../src/core/tavern/tavernGroupChat.ts');
+  const slash = await load('../src/core/tavern/tavernSlashCommands.ts');
+  const jsonl = await load('../src/core/tavern/tavernJsonl.ts');
+
+  // 1. convertCharacterToPersona 无双替换互换宏
+  const converted = persona.buildPersonaPresetFromCard({
+    name: '虞清寒',
+    nickname: '清寒',
+    tag: '仙侠',
+    description: '{{char}}总是默默保护着{{user}}。',
+    personality: '{{char}}外冷内热，对{{user}}偏心。',
+  });
+  assert.equal(converted.name, '清寒');
+  assert.ok(converted.prompt.includes('{{user}}总是默默保护着{{char}}。'));
+  assert.ok(converted.prompt.includes('{{user}}外冷内热，对{{char}}偏心。'));
+
+  // 2. Group Auto-Mode 间隔边界归一化
+  assert.equal(group.normalizeTavernGroupChatSettings({ autoModeDelaySec: 1 }).autoModeDelaySec, 3);
+  assert.equal(group.normalizeTavernGroupChatSettings({ autoModeDelaySec: 120 }).autoModeDelaySec, 60);
+  assert.equal(group.normalizeTavernGroupChatSettings({}).autoModeDelaySec, 6);
+
+  // 3. 光标感知 + 实时变量/Outlet 宏补全
+  const midInput = '查看当前状态 {{.h 之后的尾巴';
+  const cursorPos = '查看当前状态 {{.h'.length;
+  const ac = slash.getTavernInputAutocompleteSuggestions(midInput, {
+    cursorPos,
+    chatVariableKeys: ['hp', 'mood'],
+    globalVariableKeys: ['era'],
+    outletNames: ['HUD'],
+  });
+  assert.ok(ac);
+  assert.equal(ac.replaceEnd, cursorPos);
+  assert.ok(ac.items.some((it) => it.token === '{{.hp}}'));
+  const applied = `${midInput.slice(0, ac.replaceStart)}${ac.items[0].insertText}${midInput.slice(ac.replaceEnd)}`;
+  assert.ok(applied.endsWith(' 之后的尾巴'), '光标中间补全不得截断光标后的正文');
+
+  const outletAc = slash.getTavernInputAutocompleteSuggestions('{{outlet', {
+    outletNames: ['HUD'],
+  });
+  assert.ok(outletAc?.items.some((it) => it.token === '{{outlet::HUD}}'));
+
+  // 4. 新 STscript 命令 /profile /context /persona /world
+  const calls = [];
+  const host = {
+    getVariables: () => ({}),
+    setVariable: () => {},
+    getMacroContext: () => ({ char: '清寒', user: '旅人' }),
+    notice: (m) => calls.push(`notice:${m}`),
+    insertSystemNote: () => {},
+    sendMessage: () => {},
+    continueLast: () => {},
+    impersonate: () => {},
+    setHideRecent: () => {},
+    switchConnectionProfile: (q) => `profile:${q}`,
+    configureCardContext: (s) => `context:${s}`,
+    switchPersona: (q) => `persona:${q}`,
+    toggleWorldbook: (q) => `world:${q}`,
+  };
+  assert.equal((await slash.executeTavernSlashScript('/context 256k', host)).pipe, 'context:256k');
+  assert.equal((await slash.executeTavernSlashScript('/profile Claude', host)).pipe, 'profile:Claude');
+  assert.equal((await slash.executeTavernSlashScript('/persona 旅人', host)).pipe, 'persona:旅人');
+  assert.equal((await slash.executeTavernSlashScript('/world 设定集', host)).pipe, 'world:设定集');
+
+  // 5. 独立 HTML 故事导出（防 XSS + 跳过 hiddenFromAi）
+  const html = jsonl.exportTavernChatAsStory(
+    { id: 'c1', name: '清寒', nickname: '清寒' },
+    '旅人',
+    [
+      { role: 'user', content: '你好 <script>alert(1)</script>', timestamp: 1700000000000 },
+      { role: 'assistant', content: '隐藏消息不应导出', hiddenFromAi: true, timestamp: 1700000001000 },
+      { role: 'assistant', content: '剑光映雪。\n\n请随我来。', timestamp: 1700000002000 },
+    ],
+    'html',
+  );
+  assert.ok(html.startsWith('<!DOCTYPE html>'));
+  assert.ok(!html.includes('<script>alert(1)</script>'), 'HTML 导出必须转义脚本标签防止 XSS');
+  assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+  assert.ok(!html.includes('隐藏消息不应导出'), '对 AI 隐藏的楼层不应混入故事导出');
+  assert.ok(html.includes('剑光映雪。'));
+});
