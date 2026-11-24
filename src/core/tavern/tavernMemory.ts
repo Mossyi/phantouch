@@ -1,5 +1,6 @@
 import { stripThinkingArtifacts } from './tavernTextSanitizer';
 import { immersiveHistoryText } from './immersiveEnvelope';
+import type { TavernGenerationConfig } from './tavernGeneration';
 
 export const TAVERN_MEMORY_SUMMARY_MAX_LENGTH = 8_000;
 export const TAVERN_MEMORY_PINNED_MAX_LENGTH = 4_000;
@@ -44,6 +45,10 @@ export interface TavernMemoryState {
   injectionRole?: 'system' | 'user' | 'assistant';
   /** ST 1.19 `extensions/memory` 自定义摘要总结提示词（留空使用内置标准剧情总结模板） */
   customSummaryPrompt?: string;
+  /** 角色卡专属上下文窗口上限（4,096..1,048,576 Tokens；缺省时跟随全局设置） */
+  contextWindowTokens?: number;
+  /** 角色卡专属最大携带历史消息条数（20..2,000 条；缺省时跟随全局设置） */
+  historyMessages?: number;
 }
 
 export const TAVERN_MEMORY_SUMMARY_PRESETS: Array<{ id: string; label: string; prompt: string }> = [
@@ -139,6 +144,34 @@ export const normalizeTavernMemoryState = (value: unknown): TavernMemoryState =>
     ...(cleanText(raw.customSummaryPrompt, 1_500)
       ? { customSummaryPrompt: cleanText(raw.customSummaryPrompt, 1_500) }
       : {}),
+    ...(raw.contextWindowTokens !== undefined && raw.contextWindowTokens !== null && Number.isFinite(Number(raw.contextWindowTokens)) && Number(raw.contextWindowTokens) > 0
+      ? { contextWindowTokens: Math.min(1_048_576, Math.max(4_096, Math.round(Number(raw.contextWindowTokens)))) }
+      : {}),
+    ...(raw.historyMessages !== undefined && raw.historyMessages !== null && Number.isFinite(Number(raw.historyMessages)) && Number(raw.historyMessages) > 0
+      ? { historyMessages: Math.min(2_000, Math.max(20, Math.round(Number(raw.historyMessages)))) }
+      : {}),
+  };
+};
+
+/**
+ * 将角色卡专属上下文上限与历史条数覆盖合入全局生成配置（缺省字段自动跟随全局）。
+ */
+export const resolveCardGenerationConfig = (
+  base: TavernGenerationConfig,
+  memory?: Pick<TavernMemoryState, 'contextWindowTokens' | 'historyMessages'> | null,
+): TavernGenerationConfig => {
+  if (!memory) return base;
+  const ctxTokens = memory.contextWindowTokens !== undefined && Number.isFinite(Number(memory.contextWindowTokens)) && Number(memory.contextWindowTokens) > 0
+    ? Math.min(1_048_576, Math.max(4_096, Math.round(Number(memory.contextWindowTokens))))
+    : undefined;
+  const histMsgs = memory.historyMessages !== undefined && Number.isFinite(Number(memory.historyMessages)) && Number(memory.historyMessages) > 0
+    ? Math.min(2_000, Math.max(20, Math.round(Number(memory.historyMessages))))
+    : undefined;
+  if (ctxTokens === undefined && histMsgs === undefined) return base;
+  return {
+    ...base,
+    ...(ctxTokens !== undefined ? { contextWindowTokens: ctxTokens } : {}),
+    ...(histMsgs !== undefined ? { historyMessages: histMsgs } : {}),
   };
 };
 

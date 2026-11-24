@@ -12,6 +12,7 @@ import { normalizeStoryPlayState, reconcileStoryPlayState, type StoryPlayState }
 import { deleteTavernBranchRecord, loadTavernBranchRecord, saveTavernBranchRecord } from './tavernChatRepository';
 import { normalizeImmersiveTemplateId, type ImmersiveTemplateId } from './immersiveTemplates';
 import { normalizeTavernVariables, type TavernVariableMap } from './tavernVariables';
+import { emitTavernSyncMutation } from './tavernSyncEvents';
 
 export const TAVERN_BRANCH_LIBRARY_VERSION = 1;
 export const TAVERN_RECALL_MAX_HITS = 3;
@@ -63,6 +64,10 @@ export interface TavernBranchLibrary {
   pinnedMemory: string;
   unplacedSummary: string;
   unplacedThroughMessageId?: string;
+  /** 角色卡专属上下文上限（跨分支共享，缺省时跟随全局） */
+  contextWindowTokens?: number;
+  /** 角色卡专属历史消息条数上限（跨分支共享，缺省时跟随全局） */
+  historyMessages?: number;
   sessions: BranchSessionMemory[];
 }
 
@@ -170,13 +175,16 @@ export const normalizeBranchLibrary = (value: unknown): TavernBranchLibrary | nu
   if (!sessions.some((session) => session.sessionId === activeSessionId)) {
     sessions.unshift(emptySession(activeSessionId));
   }
-  const pinned = normalizeTavernMemoryState(raw).pinnedMemory;
+  const baseCardMemory = normalizeTavernMemoryState(raw);
+  const pinned = baseCardMemory.pinnedMemory;
   return {
     version: 1,
     activeSessionId,
     pinnedMemory: typeof raw.pinnedMemory === 'string' ? raw.pinnedMemory.trim().slice(0, TAVERN_MEMORY_PINNED_MAX_LENGTH) : pinned,
     unplacedSummary: typeof raw.unplacedSummary === 'string' ? raw.unplacedSummary.trim().slice(0, TAVERN_MEMORY_SUMMARY_MAX_LENGTH) : '',
     unplacedThroughMessageId: cleanId(raw.unplacedThroughMessageId) || undefined,
+    ...(baseCardMemory.contextWindowTokens !== undefined ? { contextWindowTokens: baseCardMemory.contextWindowTokens } : {}),
+    ...(baseCardMemory.historyMessages !== undefined ? { historyMessages: baseCardMemory.historyMessages } : {}),
     sessions: sessions.slice(0, 40),
   };
 };
@@ -206,6 +214,8 @@ export const migrateLegacyBranchMemory = (
     pinnedMemory: state.pinnedMemory,
     unplacedSummary: bound ? '' : state.summary,
     unplacedThroughMessageId: bound ? undefined : through,
+    ...(state.contextWindowTokens !== undefined ? { contextWindowTokens: state.contextWindowTokens } : {}),
+    ...(state.historyMessages !== undefined ? { historyMessages: state.historyMessages } : {}),
     sessions: [session],
   };
 };
@@ -232,6 +242,8 @@ export const projectBranchMemory = (library: TavernBranchLibrary): TavernMemoryS
     recallEnabled: session.recallEnabled,
     blockedMessageIds: session.blockedMessageIds,
     ...(session.episodicChunks && session.episodicChunks.length > 0 ? { episodicChunks: session.episodicChunks } : {}),
+    ...(library.contextWindowTokens !== undefined ? { contextWindowTokens: library.contextWindowTokens } : {}),
+    ...(library.historyMessages !== undefined ? { historyMessages: library.historyMessages } : {}),
     updatedAt: session.updatedAt,
   });
 };
@@ -272,7 +284,14 @@ const withActiveSession = (library: TavernBranchLibrary, session: BranchSessionM
 
 export const replaceActiveBranchMemory = (library: TavernBranchLibrary, next: TavernMemoryState): TavernBranchLibrary => {
   const current = activeBranchSession(library);
-  const normalized = normalizeTavernMemoryState({ ...projectBranchMemory(library), ...next, sessionId: current.sessionId });
+  const mergedInput: TavernMemoryState = {
+    ...projectBranchMemory(library),
+    ...next,
+    contextWindowTokens: next.contextWindowTokens,
+    historyMessages: next.historyMessages,
+    sessionId: current.sessionId,
+  };
+  const normalized = normalizeTavernMemoryState(mergedInput);
   const session = emptySession(current.sessionId, {
     ...current,
     enabled: normalized.enabled,
@@ -289,10 +308,13 @@ export const replaceActiveBranchMemory = (library: TavernBranchLibrary, next: Ta
     episodicChunks: normalized.episodicChunks || [],
     updatedAt: normalized.updatedAt,
   });
+  const baseLib = withActiveSession(library, session);
   return {
-    ...withActiveSession(library, session),
+    ...baseLib,
     pinnedMemory: normalized.pinnedMemory,
     unplacedSummary: normalized.unplacedSummary || library.unplacedSummary,
+    contextWindowTokens: normalized.contextWindowTokens,
+    historyMessages: normalized.historyMessages,
   };
 };
 
@@ -404,11 +426,15 @@ export const mergeImportedBranchLibrary = (
 ): TavernBranchLibrary => {
   const known = new Set(local.sessions.map((session) => session.sessionId));
   const keepLocalUnplaced = local.unplacedSummary.trim().length > 0;
+  const mergedContextWindowTokens = local.contextWindowTokens ?? imported.contextWindowTokens;
+  const mergedHistoryMessages = local.historyMessages ?? imported.historyMessages;
   return {
     ...local,
     pinnedMemory: local.pinnedMemory || imported.pinnedMemory,
     unplacedSummary: keepLocalUnplaced ? local.unplacedSummary : imported.unplacedSummary,
     unplacedThroughMessageId: keepLocalUnplaced ? local.unplacedThroughMessageId : imported.unplacedThroughMessageId,
+    ...(mergedContextWindowTokens !== undefined ? { contextWindowTokens: mergedContextWindowTokens } : {}),
+    ...(mergedHistoryMessages !== undefined ? { historyMessages: mergedHistoryMessages } : {}),
     sessions: [
       ...local.sessions,
       ...imported.sessions.filter((session) => !known.has(session.sessionId)),
@@ -605,7 +631,9 @@ export const saveBranchLibrary = (cardId: string, library: TavernBranchLibrary):
   if (hasIdb) {
     void saveTavernBranchRecord({ cardId, library: stamped, revision: stamped._storageRevision });
   }
-  return localSaved || hasIdb;
+  const ok = localSaved || hasIdb;
+  if (ok) emitTavernSyncMutation('session', cardId, 'upsert');
+  return ok;
 };
 
 export const saveBranchLibraryAsync = async (cardId: string, library: TavernBranchLibrary): Promise<boolean> => {
@@ -613,7 +641,9 @@ export const saveBranchLibraryAsync = async (cardId: string, library: TavernBran
   const localSaved = writeLocalBranchLibrary(cardId, library, stamped);
   const databaseSave = saveTavernBranchRecord({ cardId, library: stamped, revision: stamped._storageRevision });
   // A full localStorage does not imply a full IndexedDB. Acknowledge only durable writes.
-  return localSaved || await databaseSave;
+  const ok = localSaved || await databaseSave;
+  if (ok) emitTavernSyncMutation('session', cardId, 'upsert');
+  return ok;
 };
 
 export const clearBranchLibrary = (cardId: string) => {

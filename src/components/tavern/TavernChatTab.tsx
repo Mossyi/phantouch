@@ -126,6 +126,7 @@ import {
   createEpisodicChunk,
   estimateTavernTokenCount,
   normalizeTavernMemoryState,
+  resolveCardGenerationConfig,
   rollbackTavernMemorySummary,
   shouldAutoSummarizeTavernMemory,
   TAVERN_MEMORY_PINNED_MAX_LENGTH,
@@ -1149,8 +1150,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
       charFirstMessage: activeCard.firstMessage || '',
       charVersion: activeCard.characterVersion || '',
       mesExamples: activeCard.mesExamples || '',
-      maxContext: store.getGenerationConfig().contextWindowTokens,
-      maxPrompt: store.getGenerationConfig().contextWindowTokens,
+      maxContext: resolveCardGenerationConfig(store.getGenerationConfig(), memoryState).contextWindowTokens,
+      maxPrompt: resolveCardGenerationConfig(store.getGenerationConfig(), memoryState).contextWindowTokens,
       maxResponse: store.getGenerationConfig().maxTokens,
       installedExtensions: loadInstalledStExtensions().filter((e) => e.enabled).map((e) => e.name),
       lastMessage: lastMsg ? immersiveHistoryText(lastMsg.content).slice(0, 2000) : '',
@@ -1327,7 +1328,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
   }, []);
 
   const modelProvider = store.getTavernModelConfig().provider;
-  const generationConfig = store.getGenerationConfig();
+  const globalGenerationConfig = store.getGenerationConfig();
+  const generationConfig = resolveCardGenerationConfig(
+    globalGenerationConfig,
+    showMemoryModal ? memoryDraft : memoryState,
+  );
   const [cardsVersion, setCardsVersion] = useState(0);
   useEffect(() => {
     const onCardsChanged = () => setCardsVersion((v) => v + 1);
@@ -1481,7 +1486,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
       promptTokens: result.promptTokens,
       historyTokens: result.historyTokens,
     };
-  }, [showMemoryModal, messages, activeCard, isSeseBoosted, memoryState, authorNoteState, generationConfig, generationConfigVersion]);
+  }, [showMemoryModal, messages, activeCard, isSeseBoosted, memoryState, memoryDraft, authorNoteState, generationConfig, generationConfigVersion]);
 
   // 切换角色时重新加载对应会话。
   useEffect(() => {
@@ -2309,7 +2314,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
   const buildBudgetedHistory = (
     history: ChatMsg[],
     systemPrompt: string,
-    currentGenerationConfig = store.getGenerationConfig(),
+    currentGenerationConfig = resolveCardGenerationConfig(store.getGenerationConfig(), memoryState),
     runtimeReserveTokens = 256,
   ): ChatMsg[] => {
     const visibleHistory = history.filter((message) => !message.hiddenFromAi);
@@ -2334,7 +2339,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     dataBankContext = '',
   ) => {
     const userName = store.getTavernModelConfig().userName;
-    const currentGen = store.getGenerationConfig();
+    const currentGen = store.getEffectiveGenerationConfig(speaker.id);
     const playerContext = buildTavernPlayerPromptContext(store.getPlayerProfile(), activeCard.id);
     const activeGroupModel = store.getTavernModelConfig().provider === 'system' ? llmConfig.model : store.getTavernModelConfig().model;
     const activeScenePresetFormats = getActivePresetNudgePrompts(loadTavernJailbreakConfig(), activeGroupModel);
@@ -2407,7 +2412,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     dataBankContext?: string,
   ) => {
     const userName = store.getTavernModelConfig().userName;
-    const currentGen = store.getGenerationConfig();
+    const currentGen = store.getEffectiveGenerationConfig(speaker.id);
     const roster = participants.map((card) => `${card.name}：${card.personality || card.description || '未填写性格'}`).join('\n');
     const combinedWb = isTavernPromptSectionEnabled(currentGen, 'worldbook')
       ? TavernCardParser.resolveCombinedWorldbookInjection(speaker, loadTavernWorldbooks(), history, { user: userName })
@@ -2471,7 +2476,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     const userName = store.getTavernModelConfig().userName;
     const playerContext = buildTavernPlayerPromptContext(store.getPlayerProfile(), activeCard.id);
     const previewMessages = contextText ? [...messages, { role: 'user' as const, content: contextText }] : messages;
-    const currentGen = store.getGenerationConfig();
+    const currentGen = resolveCardGenerationConfig(store.getGenerationConfig(), memoryState);
     const combinedWb = TavernCardParser.resolveCombinedWorldbookInjection(
       activeCard,
       loadTavernWorldbooks(),
@@ -2530,7 +2535,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     return buildTavernDiagnosticReport({
       prompt,
       messages,
-      generation: store.getGenerationConfig(),
+      generation: resolveCardGenerationConfig(store.getGenerationConfig(), memoryState),
       characterName: activeCard.name,
       groupParticipants: isGroupScene ? groupParticipants.length : 1,
       provider: modelConfig.provider,
@@ -2699,7 +2704,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     },
   ): Promise<string> => {
     const tavernModelConfig = extras?.modelConfigOverride || store.getTavernModelConfig();
-    const currentGenerationConfig = store.getGenerationConfig();
+    const currentGenerationConfig = speaker.id === activeCard.id
+      ? resolveCardGenerationConfig(store.getGenerationConfig(), memoryState)
+      : store.getEffectiveGenerationConfig(speaker.id);
     const textRules = loadTavernTextRules();
     const transformedHistory = history.map((message) => message.role === 'user'
       ? { ...message, content: applyTavernTextRules(message.content, textRules, 'user_prompt').text }
@@ -4421,7 +4428,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
       await handleGroupSend(forcedPrompt, forcedOoc);
       return;
     }
-    const preGenCfg = store.getGenerationConfig();
+    const preGenCfg = resolveCardGenerationConfig(store.getGenerationConfig(), memoryState);
     const initialRawText = (forcedPrompt ?? input).trim();
     const isEmptyTrigger = !initialRawText && attachedImages.length === 0 && attachedTextFiles.length === 0;
     const sendEmptyMode = preGenCfg.sendIfEmptyMode || 'off';
@@ -7872,15 +7879,53 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
             </div>
 
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4" data-allow-scroll="true">
+              {(() => {
+                const hasCardContextOverride = memoryDraft.contextWindowTokens !== undefined || memoryDraft.historyMessages !== undefined;
+                const globalTokensLabel = globalGenerationConfig.contextWindowTokens >= 1048576
+                  ? `${(globalGenerationConfig.contextWindowTokens / 1048576).toFixed(0)}M`
+                  : `${(globalGenerationConfig.contextWindowTokens / 1024).toFixed(0)}K`;
+                const effectiveTokensLabel = generationConfig.contextWindowTokens >= 1048576
+                  ? `${(generationConfig.contextWindowTokens / 1048576).toFixed(0)}M`
+                  : `${(generationConfig.contextWindowTokens / 1024).toFixed(0)}K`;
+                const commitCardContext = (
+                  patch: Pick<TavernMemoryState, 'contextWindowTokens' | 'historyMessages'>,
+                  notice?: string,
+                ) => {
+                  const nextDraft: TavernMemoryState = {
+                    ...memoryDraft,
+                    contextWindowTokens: patch.contextWindowTokens,
+                    historyMessages: patch.historyMessages,
+                  };
+                  const saved = persistMemory(nextDraft);
+                  if (!saved) {
+                    setMemoryDraft(nextDraft);
+                  }
+                  if (notice) showFeatureNotice(notice);
+                };
+                return (
               <div className="rounded-2xl border border-pink-100 bg-white/90 p-3 shadow-xs space-y-2.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] font-black text-slate-800 flex items-center gap-1">
                     <Sparkles className="w-3 h-3 text-pink-500" />
-                    实时上下文容量
+                    实时上下文容量（按角色独立）
                   </span>
-                  <span className="font-mono text-[9px] font-bold text-pink-600 bg-pink-50 px-2 py-0.5 rounded-md border border-pink-100">
-                    上限 {(generationConfig.contextWindowTokens / 1024).toFixed(0)}K Tokens
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className={`font-mono text-[9px] font-bold px-2 py-0.5 rounded-md border ${hasCardContextOverride ? 'text-pink-600 bg-pink-50 border-pink-200' : 'text-slate-600 bg-slate-50 border-slate-200'}`}>
+                      {hasCardContextOverride ? '本角色专属' : '跟随全局'} · {effectiveTokensLabel}
+                    </span>
+                    {hasCardContextOverride && (
+                      <button
+                        type="button"
+                        onClick={() => commitCardContext(
+                          { contextWindowTokens: undefined, historyMessages: undefined },
+                          `已恢复「${activeCard.name}」跟随全局上下文（${globalTokensLabel} / ${globalGenerationConfig.historyMessages} 条）`,
+                        )}
+                        className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[8.5px] font-bold text-slate-600 hover:border-pink-200 hover:text-pink-600 active:scale-95"
+                      >
+                        恢复跟随全局
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-3 gap-2">
@@ -7912,11 +7957,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
                   </div>
                 </div>
 
-                {/* 一键快捷扩容上下文 */}
-                <div className="pt-1 border-t border-pink-50">
-                  <div className="text-[9px] font-bold text-slate-700 mb-1.5 flex items-center justify-between">
-                    <span>一键切换模型上下文上限</span>
-                    <span className="text-[8px] text-slate-400">火山豆包 1M / Kimi / Claude 均支持 128K~1M</span>
+                {/* 本角色专属上下文上限快捷切换 */}
+                <div className="pt-1 border-t border-pink-50 space-y-2">
+                  <div className="text-[9px] font-bold text-slate-700 flex items-center justify-between gap-2">
+                    <span>仅对「{activeCard.name}」生效的上下文上限</span>
+                    <span className="text-[8px] text-slate-400 shrink-0">全局默认 {globalTokensLabel}</span>
                   </div>
                   <div className="grid grid-cols-6 gap-1">
                     {[
@@ -7932,17 +7977,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
                         <button
                           key={preset.value}
                           type="button"
-                          onClick={() => {
-                            const saved = store.saveGenerationConfig({
-                              ...generationConfig,
-                              contextWindowTokens: preset.value,
-                              historyMessages: Math.max(generationConfig.historyMessages, preset.messages),
-                            });
-                            if (saved) {
-                              setGenerationConfigVersion((v) => v + 1);
-                              showFeatureNotice(`上下文上限已设为 ${preset.label} Tokens (${preset.messages} 条历史)`);
-                            }
-                          }}
+                          onClick={() => commitCardContext(
+                            { contextWindowTokens: preset.value, historyMessages: preset.messages },
+                            `「${activeCard.name}」上下文已单独设为 ${preset.label} Tokens（${preset.messages} 条历史），不影响其他角色`,
+                          )}
                           className={`py-1.5 text-[9px] font-black rounded-xl border transition active:scale-95 ${isCurrent ? 'bg-gradient-to-r from-pink-500 to-rose-500 text-white border-pink-500 shadow-xs' : 'bg-white text-slate-600 border-pink-100 hover:border-pink-300 hover:bg-pink-50/30'}`}
                         >
                           {preset.label}
@@ -7950,9 +7988,40 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
                       );
                     })}
                   </div>
-                  <p className="mt-1.5 text-[8px] text-slate-400 leading-relaxed">当前上下文已容纳最近 {contextEstimateStats.includedMessages} 条消息。超出窗口的更早剧情将由下方长期记忆与剧情摘要自动承接。</p>
+                  <label className="block text-[9px] text-slate-600 pt-0.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-slate-700">本角色最大携带历史条数</span>
+                      <span className="font-mono text-[9px] font-bold text-pink-600">
+                        {generationConfig.historyMessages} 条{memoryDraft.historyMessages === undefined ? `（全局默认）` : '（本角色专属）'}
+                      </span>
+                    </div>
+                    <input
+                      aria-label="本角色最大携带历史消息条数"
+                      type="range"
+                      min={20}
+                      max={2000}
+                      step={20}
+                      value={generationConfig.historyMessages}
+                      onChange={(event) => setMemoryDraft({
+                        ...memoryDraft,
+                        historyMessages: Number(event.target.value),
+                      })}
+                      onPointerUp={(event) => commitCardContext({
+                        contextWindowTokens: memoryDraft.contextWindowTokens,
+                        historyMessages: Number((event.currentTarget as HTMLInputElement).value),
+                      })}
+                      onKeyUp={(event) => commitCardContext({
+                        contextWindowTokens: memoryDraft.contextWindowTokens,
+                        historyMessages: Number((event.currentTarget as HTMLInputElement).value),
+                      })}
+                      className="mt-1 w-full accent-pink-500"
+                    />
+                  </label>
+                  <p className="text-[8px] text-slate-400 leading-relaxed">当前上下文已容纳最近 {contextEstimateStats.includedMessages} 条消息。此处修改仅作用于当前角色，其他角色仍各自独立或跟随全局默认；超出窗口的更早剧情由下方长期记忆与剧情摘要自动承接。</p>
                 </div>
               </div>
+                );
+              })()}
 
               <label className="flex items-center justify-between rounded-2xl border border-pink-100 bg-white/90 p-3 text-[10px] font-bold text-slate-800">
                 向角色 Prompt 注入长期记忆
@@ -8677,7 +8746,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
           worldbookText: (activeCard.worldBookEntries || []).filter((e) => e.enabled && e.constant).map((e) => e.content).join('\n'),
           jailbreakText: resolveActiveTavernJailbreakPreset(jailbreakConfig, jailbreakModelId).preset?.entries.filter((e) => e.enabled).map((e) => e.content).join('\n') || '',
           historyMessages: messages,
-          contextWindowTokens: store.getGenerationConfig().contextWindowTokens,
+          contextWindowTokens: generationConfig.contextWindowTokens,
         }) : null}
         onClose={() => setShowTokenCounter(false)}
       />

@@ -43,7 +43,7 @@ import {
   normalizeTavernPlayerPreset,
   normalizeTavernPlayerProfile,
 } from './tavernPlayerPresets';
-import { normalizeTavernMemoryState, TavernMemoryState } from './tavernMemory';
+import { normalizeTavernMemoryState, resolveCardGenerationConfig, TavernMemoryState } from './tavernMemory';
 import { clearBranchLibrary, normalizeArchiveBranchMemory, type ArchiveBranchMemory } from './tavernBranchMemory';
 import { normalizeTavernAuthorNote, TavernAuthorNoteState } from './tavernAuthorNote';
 import { importStRegexScripts } from './tavernRegexScripts';
@@ -1806,6 +1806,16 @@ export class TavernStore {
     } catch {
       return normalizeTavernGenerationConfig(undefined);
     }
+  }
+
+  /**
+   * 获取指定角色卡实际生效的生成与上下文配置：
+   * 若该角色卡在「长期记忆与上下文」中单独设置了上下文上限或历史条数，则优先使用角色专属值，否则跟随全局配置。
+   */
+  getEffectiveGenerationConfig(cardId?: string): TavernGenerationConfig {
+    const base = this.getGenerationConfig();
+    if (!cardId) return base;
+    return resolveCardGenerationConfig(base, this.getMemory(cardId));
   }
 
   saveGenerationConfig(value: unknown): TavernGenerationConfig | null {
