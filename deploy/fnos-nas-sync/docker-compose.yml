@@ -1,0 +1,37 @@
+services:
+  ycy-nas-sync:
+    image: node:20-alpine
+    container_name: ycy-nas-sync
+    restart: unless-stopped
+    working_dir: /app
+    command: ["node", "/app/server.mjs"]
+    ports:
+      - "8788:8788"
+    environment:
+      # 【必填】端到端加密主口令（至少 8 位，需与手机 App 中填写的一致）
+      # 建议在 App 设置页点「生成强口令」后粘贴到这里
+      YCY_SYNC_PASSPHRASE: "请改成你自己的16位以上强口令"
+      PORT: "8788"
+      # 配置文件目录（用于持久化保存你在网页控制台选择的磁盘与设置）
+      CONFIG_DIR: "/config"
+      # 多盘挂载根目录：挂在 /storage/ 下的每个目录都会自动出现在网页控制台的「选择磁盘」列表里
+      STORAGE_ROOTS_DIR: "/storage"
+      # 默认启用目录（首次启动生效，后续以网页控制台切换结果为准）
+      DATA_DIR: "/storage/盘1-主存储"
+      # 每张角色卡 / 聊天记录自动保留的历史加密版本数（防手滑误删，也可在网页端随时改）
+      MAX_HISTORY_VERSIONS: "10"
+      # 单次上传最大体积（默认 24MB，支持超长剧情与高清角色卡）
+      MAX_BODY_BYTES: "25165824"
+    volumes:
+      - ./server.mjs:/app/server.mjs:ro
+      - ./config:/config
+      # 👇 按你的飞牛 NAS 实际磁盘路径挂载（想挂几块盘就加几行，冒号右边名字自定义）
+      - ./data:/storage/盘1-主存储
+      # 示例：如果你有第 2 块盘 /vol2 或外接盘，取消下面注释并改成实际路径即可在网页控制台一键切换：
+      # - /vol2/1000/ycy-sync:/storage/盘2-机械备份盘
+      # - /vol3/1000/ycy-sync:/storage/盘3-外接移动盘
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8788/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

@@ -1,0 +1,1213 @@
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import { parseCustomModelApiBaseUrl } from '../apiBaseUrl';
+import {
+  decryptSyncPayload,
+  encryptSyncPayload,
+  isValidEncryptedEnvelope,
+  normalizeSyncVaultId,
+  sha256Hex,
+  signSyncRequest,
+  type YcyEncryptedEnvelope,
+} from './tavernSyncCrypto';
+import {
+  runWithoutSyncEcho,
+  TAVERN_SYNC_MUTATION_EVENT,
+  type TavernSyncItemKind,
+  type TavernSyncMutationDetail,
+} from './tavernSyncEvents';
+import {
+  loadChatWorldbookIds,
+  saveChatWorldbookIds,
+  TavernStore,
+  type TavernChatArchive,
+  type TavernStoredMessage,
+} from './tavernData';
+import type { TavernCharacterCard, TavernGroupScene, TavernPlayerProfile } from './tavernTypes';
+import type { TavernMemoryState } from './tavernMemory';
+import type { TavernAuthorNoteState } from './tavernAuthorNote';
+import type { TavernGenerationConfig } from './tavernGeneration';
+import {
+  loadTavernWorldbooks,
+  saveTavernWorldbooks,
+  TAVERN_WORLDBOOKS_CHANGED_EVENT,
+  type TavernWorldbook,
+} from './tavernWorldbooks';
+import {
+  loadTavernJailbreakConfig,
+  saveTavernJailbreakConfig,
+  TAVERN_JAILBREAK_EVENT,
+  type TavernJailbreakConfig,
+} from './tavernJailbreak';
+import {
+  loadTavernQuickReplySets,
+  saveTavernQuickReplySets,
+  type TavernQuickReplySet,
+} from './tavernQuickReplies';
+import {
+  loadGlobalStRegexScripts,
+  saveGlobalStRegexScripts,
+  type SillyTavernRegexScript,
+} from './tavernRegexScripts';
+
+export const TAVERN_NAS_SYNC_CONFIG_KEY = 'ycy_tavern_nas_sync_config_v1';
+export const TAVERN_NAS_SYNC_STATE_KEY = 'ycy_tavern_nas_sync_state_v1';
+export const TAVERN_NAS_SYNC_STATUS_EVENT = 'ycy:tavern-nas-sync-status';
+
+export type TavernNasSyncMode = 'nas_server' | 'webdav';
+
+export interface TavernNasSyncScope {
+  syncCards: boolean;
+  syncSessions: boolean;
+  syncArchives: boolean;
+  syncWorldbooks: boolean;
+  syncPresets: boolean;
+}
+
+export interface TavernNasSyncConfig {
+  enabled: boolean;
+  mode: TavernNasSyncMode;
+  endpointUrl: string;
+  vaultId: string;
+  passphrase: string;
+  webdavUsername: string;
+  webdavPassword: string;
+  realtimeAutoSync: boolean;
+  debounceMs: number;
+  scope: TavernNasSyncScope;
+}
+
+export interface TavernNasSyncState {
+  lastSyncAt: number;
+  lastStatus: 'idle' | 'syncing' | 'ok' | 'error';
+  lastError: string;
+  itemHashes: Record<string, string>;
+  pendingKeys: string[];
+  pendingDeletes: string[];
+  remoteItemCount: number;
+  remoteTotalBytes: number;
+}
+
+export interface TavernSyncHttpRequest {
+  method: 'GET' | 'PUT' | 'DELETE' | 'MKCOL' | 'PROPFIND' | 'OPTIONS';
+  url: string;
+  headers?: Record<string, string>;
+  body?: string;
+  timeoutMs?: number;
+}
+
+export interface TavernSyncHttpResponse {
+  status: number;
+  text: string;
+}
+
+export type TavernSyncHttpTransport = (req: TavernSyncHttpRequest) => Promise<TavernSyncHttpResponse>;
+
+export interface TavernNasConnectionTestResult {
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+  itemCount?: number;
+  totalBytes?: number;
+  serverTime?: number;
+}
+
+export interface TavernNasPushResult {
+  ok: boolean;
+  uploaded: number;
+  deleted: number;
+  skipped: number;
+  failed: number;
+  errors: string[];
+}
+
+export interface TavernNasPullResult {
+  ok: boolean;
+  cardsRestored: number;
+  sessionsRestored: number;
+  archivesRestored: number;
+  worldbooksRestored: number;
+  presetsRestored: number;
+  skipped: number;
+  failed: number;
+  errors: string[];
+}
+
+interface RemoteManifestItem {
+  kind: TavernSyncItemKind;
+  id: string;
+  contentHash: string;
+  updatedAt: number;
+  size: number;
+  deleted?: boolean;
+}
+
+interface SyncedSessionPayload {
+  cardId: string;
+  messages: TavernStoredMessage[];
+  memory: TavernMemoryState;
+  authorNote: TavernAuthorNoteState;
+  groupScene: TavernGroupScene;
+  chatWorldbookIds: string[];
+  updatedAt: number;
+}
+
+interface SyncedArchivePayload {
+  cardId: string;
+  archives: TavernChatArchive[];
+  updatedAt: number;
+}
+
+interface SyncedPresetsPayload {
+  jailbreakConfig: TavernJailbreakConfig;
+  quickReplySets: TavernQuickReplySet[];
+  globalRegexScripts: SillyTavernRegexScript[];
+  playerProfile: TavernPlayerProfile;
+  generationConfig: TavernGenerationConfig;
+  updatedAt: number;
+}
+
+export const DEFAULT_TAVERN_NAS_SYNC_CONFIG: TavernNasSyncConfig = {
+  enabled: false,
+  mode: 'nas_server',
+  endpointUrl: '',
+  vaultId: 'default',
+  passphrase: '',
+  webdavUsername: '',
+  webdavPassword: '',
+  realtimeAutoSync: true,
+  debounceMs: 3000,
+  scope: {
+    syncCards: true,
+    syncSessions: true,
+    syncArchives: true,
+    syncWorldbooks: true,
+    syncPresets: true,
+  },
+};
+
+export const DEFAULT_TAVERN_NAS_SYNC_STATE: TavernNasSyncState = {
+  lastSyncAt: 0,
+  lastStatus: 'idle',
+  lastError: '',
+  itemHashes: {},
+  pendingKeys: [],
+  pendingDeletes: [],
+  remoteItemCount: 0,
+  remoteTotalBytes: 0,
+};
+
+const SAFE_ITEM_KEY_RE = /^(card|session|archive|worldbooks|presets):([a-zA-Z0-9_-]{1,160})$/;
+
+export const parseSyncItemKey = (key: string): { kind: TavernSyncItemKind; id: string } | null => {
+  const match = SAFE_ITEM_KEY_RE.exec(key);
+  if (!match) return null;
+  return { kind: match[1] as TavernSyncItemKind, id: match[2] };
+};
+
+export const makeSyncItemKey = (kind: TavernSyncItemKind, id: string): string => `${kind}:${id}`;
+
+export const normalizeTavernNasSyncConfig = (value: unknown): TavernNasSyncConfig => {
+  const raw = value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Partial<TavernNasSyncConfig>
+    : {};
+  const rawScope = raw.scope && typeof raw.scope === 'object' && !Array.isArray(raw.scope)
+    ? raw.scope as Partial<TavernNasSyncScope>
+    : {};
+  const mode: TavernNasSyncMode = raw.mode === 'webdav' ? 'webdav' : 'nas_server';
+  const endpointRaw = typeof raw.endpointUrl === 'string' ? raw.endpointUrl.trim().replace(/\/+$/, '') : '';
+  const parsedEndpoint = endpointRaw ? parseCustomModelApiBaseUrl(endpointRaw) : null;
+  const debounce = Number(raw.debounceMs);
+
+  return {
+    enabled: raw.enabled === true,
+    mode,
+    endpointUrl: parsedEndpoint || '',
+    vaultId: normalizeSyncVaultId(raw.vaultId),
+    passphrase: typeof raw.passphrase === 'string' ? raw.passphrase.slice(0, 256) : '',
+    webdavUsername: typeof raw.webdavUsername === 'string' ? raw.webdavUsername.trim().slice(0, 128) : '',
+    webdavPassword: typeof raw.webdavPassword === 'string' ? raw.webdavPassword.slice(0, 256) : '',
+    realtimeAutoSync: raw.realtimeAutoSync !== false,
+    debounceMs: Number.isFinite(debounce) ? Math.min(30_000, Math.max(1000, Math.round(debounce))) : 3000,
+    scope: {
+      syncCards: rawScope.syncCards !== false,
+      syncSessions: rawScope.syncSessions !== false,
+      syncArchives: rawScope.syncArchives !== false,
+      syncWorldbooks: rawScope.syncWorldbooks !== false,
+      syncPresets: rawScope.syncPresets !== false,
+    },
+  };
+};
+
+export const loadTavernNasSyncConfig = (): TavernNasSyncConfig => {
+  if (typeof localStorage === 'undefined') return { ...DEFAULT_TAVERN_NAS_SYNC_CONFIG, scope: { ...DEFAULT_TAVERN_NAS_SYNC_CONFIG.scope } };
+  try {
+    const raw = localStorage.getItem(TAVERN_NAS_SYNC_CONFIG_KEY);
+    if (!raw) return { ...DEFAULT_TAVERN_NAS_SYNC_CONFIG, scope: { ...DEFAULT_TAVERN_NAS_SYNC_CONFIG.scope } };
+    return normalizeTavernNasSyncConfig(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_TAVERN_NAS_SYNC_CONFIG, scope: { ...DEFAULT_TAVERN_NAS_SYNC_CONFIG.scope } };
+  }
+};
+
+export const saveTavernNasSyncConfig = (config: Partial<TavernNasSyncConfig>): TavernNasSyncConfig => {
+  const current = loadTavernNasSyncConfig();
+  const merged = normalizeTavernNasSyncConfig({
+    ...current,
+    ...config,
+    scope: {
+      ...current.scope,
+      ...(config.scope || {}),
+    },
+  });
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(TAVERN_NAS_SYNC_CONFIG_KEY, JSON.stringify(merged));
+    } catch {}
+  }
+  emitStatusChanged();
+  return merged;
+};
+
+export const loadTavernNasSyncState = (): TavernNasSyncState => {
+  if (typeof localStorage === 'undefined') return { ...DEFAULT_TAVERN_NAS_SYNC_STATE };
+  try {
+    const raw = localStorage.getItem(TAVERN_NAS_SYNC_STATE_KEY);
+    if (!raw) return { ...DEFAULT_TAVERN_NAS_SYNC_STATE };
+    const parsed = JSON.parse(raw) as Partial<TavernNasSyncState>;
+    return {
+      lastSyncAt: Number.isFinite(Number(parsed.lastSyncAt)) ? Number(parsed.lastSyncAt) : 0,
+      lastStatus: parsed.lastStatus === 'ok' || parsed.lastStatus === 'error' || parsed.lastStatus === 'syncing'
+        ? parsed.lastStatus
+        : 'idle',
+      lastError: typeof parsed.lastError === 'string' ? parsed.lastError.slice(0, 400) : '',
+      itemHashes: parsed.itemHashes && typeof parsed.itemHashes === 'object' && !Array.isArray(parsed.itemHashes)
+        ? parsed.itemHashes as Record<string, string>
+        : {},
+      pendingKeys: Array.isArray(parsed.pendingKeys)
+        ? [...new Set(parsed.pendingKeys.filter((item): item is string => typeof item === 'string' && SAFE_ITEM_KEY_RE.test(item)))]
+        : [],
+      pendingDeletes: Array.isArray(parsed.pendingDeletes)
+        ? [...new Set(parsed.pendingDeletes.filter((item): item is string => typeof item === 'string' && SAFE_ITEM_KEY_RE.test(item)))]
+        : [],
+      remoteItemCount: Number.isFinite(Number(parsed.remoteItemCount)) ? Number(parsed.remoteItemCount) : 0,
+      remoteTotalBytes: Number.isFinite(Number(parsed.remoteTotalBytes)) ? Number(parsed.remoteTotalBytes) : 0,
+    };
+  } catch {
+    return { ...DEFAULT_TAVERN_NAS_SYNC_STATE };
+  }
+};
+
+const saveTavernNasSyncState = (patch: Partial<TavernNasSyncState>): TavernNasSyncState => {
+  const next: TavernNasSyncState = {
+    ...loadTavernNasSyncState(),
+    ...patch,
+  };
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(TAVERN_NAS_SYNC_STATE_KEY, JSON.stringify(next));
+    } catch {}
+  }
+  emitStatusChanged();
+  return next;
+};
+
+const emitStatusChanged = () => {
+  if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+    try {
+      window.dispatchEvent(new CustomEvent(TAVERN_NAS_SYNC_STATUS_EVENT));
+    } catch {}
+  }
+};
+
+export const subscribeTavernNasSyncStatus = (listener: () => void): (() => void) => {
+  if (typeof window === 'undefined') return () => {};
+  window.addEventListener(TAVERN_NAS_SYNC_STATUS_EVENT, listener);
+  return () => window.removeEventListener(TAVERN_NAS_SYNC_STATUS_EVENT, listener);
+};
+
+let customTransport: TavernSyncHttpTransport | null = null;
+
+export const setTavernSyncHttpTransport = (transport: TavernSyncHttpTransport | null) => {
+  customTransport = transport;
+};
+
+const defaultHttpTransport: TavernSyncHttpTransport = async (req) => {
+  const timeoutMs = req.timeoutMs ?? 20_000;
+  if (Capacitor.isNativePlatform()) {
+    const response = await CapacitorHttp.request({
+      method: req.method,
+      url: req.url,
+      headers: req.headers,
+      data: req.body,
+      responseType: 'text',
+      connectTimeout: timeoutMs,
+      readTimeout: timeoutMs,
+    });
+    const text = typeof response.data === 'string'
+      ? response.data
+      : response.data !== undefined && response.data !== null
+        ? JSON.stringify(response.data)
+        : '';
+    return { status: response.status, text };
+  }
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const response = await fetch(req.url, {
+      method: req.method,
+      headers: req.headers,
+      body: req.method === 'GET' || req.method === 'DELETE' || req.method === 'OPTIONS' ? undefined : req.body,
+      signal: controller?.signal,
+    });
+    const text = await response.text();
+    return { status: response.status, text };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+};
+
+const performHttp = (req: TavernSyncHttpRequest): Promise<TavernSyncHttpResponse> => {
+  return (customTransport || defaultHttpTransport)(req);
+};
+
+const assertValidSyncConfig = (config: TavernNasSyncConfig) => {
+  if (!config.endpointUrl || !parseCustomModelApiBaseUrl(config.endpointUrl)) {
+    throw new Error('请填写有效的 NAS 服务地址（如 http://192.168.1.50:8788）');
+  }
+  if (!config.passphrase || config.passphrase.length < 8) {
+    throw new Error('请填写至少 8 位的端到端加密口令');
+  }
+};
+
+const encodeBasicAuth = (username: string, password: string): string => {
+  const raw = `${username}:${password}`;
+  if (typeof btoa === 'function') {
+    const bytes = new TextEncoder().encode(raw);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+    return `Basic ${btoa(binary)}`;
+  }
+  return `Basic ${Buffer.from(raw, 'utf8').toString('base64')}`;
+};
+
+const buildWebdavHeaders = (config: TavernNasSyncConfig, extra?: Record<string, string>): Record<string, string> => {
+  const headers: Record<string, string> = { ...(extra || {}) };
+  if (config.webdavUsername || config.webdavPassword) {
+    headers.Authorization = encodeBasicAuth(config.webdavUsername, config.webdavPassword);
+  }
+  return headers;
+};
+
+const ensureWebdavDir = async (config: TavernNasSyncConfig, relativePath: string) => {
+  const segments = relativePath.split('/').filter(Boolean);
+  let acc = config.endpointUrl;
+  for (const segment of segments) {
+    acc = `${acc}/${encodeURIComponent(segment)}`;
+    const res = await performHttp({
+      method: 'MKCOL',
+      url: `${acc}/`,
+      headers: buildWebdavHeaders(config),
+    });
+    if (res.status >= 400 && res.status !== 405 && res.status !== 409) {
+      throw new Error(`WebDAV 创建目录失败（HTTP ${res.status}）`);
+    }
+  }
+};
+
+const requestNasApi = async (
+  config: TavernNasSyncConfig,
+  method: 'GET' | 'PUT' | 'DELETE',
+  apiPath: string,
+  bodyObj?: unknown,
+): Promise<{ status: number; json: Record<string, unknown> | null; text: string }> => {
+  const body = bodyObj !== undefined ? JSON.stringify(bodyObj) : '';
+  const signedHeaders = await signSyncRequest({
+    method,
+    path: apiPath,
+    body,
+    passphrase: config.passphrase,
+    vaultId: config.vaultId,
+  });
+  const headers: Record<string, string> = {
+    ...signedHeaders,
+    ...(body ? { 'Content-Type': 'application/json; charset=utf-8' } : {}),
+  };
+  const response = await performHttp({
+    method,
+    url: `${config.endpointUrl}${apiPath}`,
+    headers,
+    body: body || undefined,
+  });
+  let json: Record<string, unknown> | null = null;
+  try {
+    json = response.text ? JSON.parse(response.text) : null;
+  } catch {
+    json = null;
+  }
+  return { status: response.status, json, text: response.text };
+};
+
+const isKindEnabled = (scope: TavernNasSyncScope, kind: TavernSyncItemKind): boolean => {
+  if (kind === 'card') return scope.syncCards;
+  if (kind === 'session') return scope.syncSessions;
+  if (kind === 'archive') return scope.syncArchives;
+  if (kind === 'worldbooks') return scope.syncWorldbooks;
+  if (kind === 'presets') return scope.syncPresets;
+  return false;
+};
+
+const buildLocalItemPayload = async (
+  kind: TavernSyncItemKind,
+  id: string,
+): Promise<{ payload: unknown; updatedAt: number } | null> => {
+  const store = TavernStore.getInstance();
+  await store.hydrateLargeData();
+
+  if (kind === 'card') {
+    const card = store.getCards().find((item) => item.id === id);
+    if (!card) return null;
+    return {
+      payload: card,
+      updatedAt: Number(card.lastChattedAt || Date.now()),
+    };
+  }
+
+  if (kind === 'session') {
+    const messages = await store.getSessionAsync(id);
+    const memory = store.getMemory(id);
+    const authorNote = store.getAuthorNote(id);
+    const groupScene = store.getGroupScene(id);
+    const chatWorldbookIds = loadChatWorldbookIds(id);
+    if (!messages && !memory.summary && !authorNote.note && chatWorldbookIds.length === 0) {
+      return null;
+    }
+    const payload: SyncedSessionPayload = {
+      cardId: id,
+      messages: messages || [],
+      memory,
+      authorNote,
+      groupScene,
+      chatWorldbookIds,
+      updatedAt: Date.now(),
+    };
+    return { payload, updatedAt: payload.updatedAt };
+  }
+
+  if (kind === 'archive') {
+    const archives = await store.getChatArchivesAsync(id);
+    if (archives.length === 0) return null;
+    const latest = archives.reduce((max, item) => Math.max(max, Number(item.updatedAt || item.createdAt || 0)), 0);
+    const payload: SyncedArchivePayload = {
+      cardId: id,
+      archives,
+      updatedAt: latest || Date.now(),
+    };
+    return { payload, updatedAt: payload.updatedAt };
+  }
+
+  if (kind === 'worldbooks') {
+    const books = loadTavernWorldbooks();
+    return { payload: books, updatedAt: Date.now() };
+  }
+
+  if (kind === 'presets') {
+    // 严格只含提示词/正则/快捷回复/玩家设定/采样参数，绝不含任何 API Key。
+    const payload: SyncedPresetsPayload = {
+      jailbreakConfig: loadTavernJailbreakConfig(),
+      quickReplySets: loadTavernQuickReplySets(),
+      globalRegexScripts: loadGlobalStRegexScripts(),
+      playerProfile: store.getPlayerProfile(),
+      generationConfig: store.getGenerationConfig(),
+      updatedAt: Date.now(),
+    };
+    return { payload, updatedAt: payload.updatedAt };
+  }
+
+  return null;
+};
+
+const computeDeterministicHash = (kind: TavernSyncItemKind, payload: unknown): string => {
+  if (kind === 'session' && payload && typeof payload === 'object') {
+    const { updatedAt: _ignored, ...rest } = payload as SyncedSessionPayload;
+    return sha256Hex(JSON.stringify(rest));
+  }
+  if (kind === 'presets' && payload && typeof payload === 'object') {
+    const { updatedAt: _ignored, ...rest } = payload as SyncedPresetsPayload;
+    return sha256Hex(JSON.stringify(rest));
+  }
+  if (kind === 'archive' && payload && typeof payload === 'object') {
+    const { updatedAt: _ignored, ...rest } = payload as SyncedArchivePayload;
+    return sha256Hex(JSON.stringify(rest));
+  }
+  return sha256Hex(JSON.stringify(payload));
+};
+
+const collectAllLocalKeys = async (scope: TavernNasSyncScope): Promise<string[]> => {
+  const store = TavernStore.getInstance();
+  await store.hydrateLargeData();
+  const cards = store.getCards();
+  const keys: string[] = [];
+
+  for (const card of cards) {
+    if (scope.syncCards) keys.push(makeSyncItemKey('card', card.id));
+    if (scope.syncSessions) keys.push(makeSyncItemKey('session', card.id));
+    if (scope.syncArchives) keys.push(makeSyncItemKey('archive', card.id));
+  }
+  if (scope.syncWorldbooks) keys.push(makeSyncItemKey('worldbooks', 'all'));
+  if (scope.syncPresets) keys.push(makeSyncItemKey('presets', 'all'));
+  return keys;
+};
+
+const uploadSingleItem = async (
+  config: TavernNasSyncConfig,
+  kind: TavernSyncItemKind,
+  id: string,
+  payload: unknown,
+  contentHash: string,
+  updatedAt: number,
+  webdavManifest?: Record<string, RemoteManifestItem>,
+): Promise<void> => {
+  const envelope = await encryptSyncPayload(payload, config.passphrase, config.vaultId);
+
+  if (config.mode === 'nas_server') {
+    const res = await requestNasApi(
+      config,
+      'PUT',
+      `/api/v1/items/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`,
+      { envelope, contentHash, updatedAt },
+    );
+    if (res.status < 200 || res.status >= 300 || !res.json?.ok) {
+      throw new Error(String(res.json?.error || `上传失败（HTTP ${res.status}）`));
+    }
+    return;
+  }
+
+  // WebDAV encrypted mode
+  const dirPath = `${config.vaultId}/items/${kind}`;
+  await ensureWebdavDir(config, dirPath);
+  const serialized = JSON.stringify(envelope);
+  const res = await performHttp({
+    method: 'PUT',
+    url: `${config.endpointUrl}/${encodeURIComponent(config.vaultId)}/items/${encodeURIComponent(kind)}/${encodeURIComponent(id)}.ycyenc`,
+    headers: buildWebdavHeaders(config, { 'Content-Type': 'application/json; charset=utf-8' }),
+    body: serialized,
+  });
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(`WebDAV 上传失败（HTTP ${res.status}）`);
+  }
+  if (webdavManifest) {
+    webdavManifest[makeSyncItemKey(kind, id)] = {
+      kind,
+      id,
+      contentHash,
+      updatedAt,
+      size: serialized.length,
+      deleted: false,
+    };
+  }
+};
+
+const deleteSingleItem = async (
+  config: TavernNasSyncConfig,
+  kind: TavernSyncItemKind,
+  id: string,
+  webdavManifest?: Record<string, RemoteManifestItem>,
+): Promise<void> => {
+  if (config.mode === 'nas_server') {
+    const res = await requestNasApi(
+      config,
+      'DELETE',
+      `/api/v1/items/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`,
+    );
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(String(res.json?.error || `删除失败（HTTP ${res.status}）`));
+    }
+    return;
+  }
+
+  const res = await performHttp({
+    method: 'DELETE',
+    url: `${config.endpointUrl}/${encodeURIComponent(config.vaultId)}/items/${encodeURIComponent(kind)}/${encodeURIComponent(id)}.ycyenc`,
+    headers: buildWebdavHeaders(config),
+  });
+  if (res.status >= 400 && res.status !== 404) {
+    throw new Error(`WebDAV 删除失败（HTTP ${res.status}）`);
+  }
+  if (webdavManifest) {
+    webdavManifest[makeSyncItemKey(kind, id)] = {
+      kind,
+      id,
+      contentHash: '',
+      updatedAt: Date.now(),
+      size: 0,
+      deleted: true,
+    };
+  }
+};
+
+const fetchRemoteManifest = async (config: TavernNasSyncConfig): Promise<Record<string, RemoteManifestItem>> => {
+  if (config.mode === 'nas_server') {
+    const res = await requestNasApi(config, 'GET', '/api/v1/manifest');
+    if (res.status < 200 || res.status >= 300 || !res.json?.ok) {
+      throw new Error(String(res.json?.error || `拉取清单失败（HTTP ${res.status}）`));
+    }
+    const items = res.json.items;
+    return items && typeof items === 'object' && !Array.isArray(items)
+      ? items as Record<string, RemoteManifestItem>
+      : {};
+  }
+
+  const res = await performHttp({
+    method: 'GET',
+    url: `${config.endpointUrl}/${encodeURIComponent(config.vaultId)}/manifest.ycyenc`,
+    headers: buildWebdavHeaders(config),
+  });
+  if (res.status === 404) return {};
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(`WebDAV 读取清单失败（HTTP ${res.status}）`);
+  }
+  return await decryptSyncPayload<Record<string, RemoteManifestItem>>(
+    res.text,
+    config.passphrase,
+    config.vaultId,
+  );
+};
+
+const saveWebdavManifest = async (
+  config: TavernNasSyncConfig,
+  manifest: Record<string, RemoteManifestItem>,
+): Promise<void> => {
+  await ensureWebdavDir(config, config.vaultId);
+  const envelope = await encryptSyncPayload(manifest, config.passphrase, config.vaultId);
+  const res = await performHttp({
+    method: 'PUT',
+    url: `${config.endpointUrl}/${encodeURIComponent(config.vaultId)}/manifest.ycyenc`,
+    headers: buildWebdavHeaders(config, { 'Content-Type': 'application/json; charset=utf-8' }),
+    body: JSON.stringify(envelope),
+  });
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(`WebDAV 更新清单失败（HTTP ${res.status}）`);
+  }
+};
+
+const fetchRemoteEnvelope = async (
+  config: TavernNasSyncConfig,
+  kind: TavernSyncItemKind,
+  id: string,
+): Promise<YcyEncryptedEnvelope | null> => {
+  if (config.mode === 'nas_server') {
+    const res = await requestNasApi(
+      config,
+      'GET',
+      `/api/v1/items/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`,
+    );
+    if (res.status === 404) return null;
+    if (res.status < 200 || res.status >= 300 || !res.json?.ok) {
+      throw new Error(String(res.json?.error || `下载失败（HTTP ${res.status}）`));
+    }
+    return isValidEncryptedEnvelope(res.json.envelope) ? res.json.envelope : null;
+  }
+
+  const res = await performHttp({
+    method: 'GET',
+    url: `${config.endpointUrl}/${encodeURIComponent(config.vaultId)}/items/${encodeURIComponent(kind)}/${encodeURIComponent(id)}.ycyenc`,
+    headers: buildWebdavHeaders(config),
+  });
+  if (res.status === 404) return null;
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(`WebDAV 下载失败（HTTP ${res.status}）`);
+  }
+  const parsed = JSON.parse(res.text);
+  return isValidEncryptedEnvelope(parsed) ? parsed : null;
+};
+
+/**
+ * 测试连接与口令鉴权是否通过。
+ */
+export const testNasSyncConnection = async (
+  overrideConfig?: TavernNasSyncConfig,
+): Promise<TavernNasConnectionTestResult> => {
+  const config = overrideConfig ? normalizeTavernNasSyncConfig(overrideConfig) : loadTavernNasSyncConfig();
+  const startedAt = Date.now();
+  try {
+    assertValidSyncConfig(config);
+    if (config.mode === 'nas_server') {
+      const res = await requestNasApi(config, 'GET', '/api/v1/ping');
+      const latencyMs = Date.now() - startedAt;
+      if (res.status < 200 || res.status >= 300 || !res.json?.ok) {
+        return {
+          ok: false,
+          latencyMs,
+          message: String(res.json?.error || `连接失败（HTTP ${res.status}）`),
+        };
+      }
+      const itemCount = Number(res.json.itemCount || 0);
+      const totalBytes = Number(res.json.totalBytes || 0);
+      saveTavernNasSyncState({ remoteItemCount: itemCount, remoteTotalBytes: totalBytes, lastError: '' });
+      return {
+        ok: true,
+        latencyMs,
+        message: `连接成功（${latencyMs}ms）· 远端已存 ${itemCount} 项密文`,
+        itemCount,
+        totalBytes,
+        serverTime: Number(res.json.serverTime || Date.now()),
+      };
+    }
+
+    await ensureWebdavDir(config, config.vaultId);
+    const manifest = await fetchRemoteManifest(config);
+    const active = Object.values(manifest).filter((item) => !item.deleted);
+    const totalBytes = active.reduce((sum, item) => sum + (Number(item.size) || 0), 0);
+    const latencyMs = Date.now() - startedAt;
+    saveTavernNasSyncState({ remoteItemCount: active.length, remoteTotalBytes: totalBytes, lastError: '' });
+    return {
+      ok: true,
+      latencyMs,
+      message: `WebDAV 连接成功（${latencyMs}ms）· 远端已存 ${active.length} 项密文`,
+      itemCount: active.length,
+      totalBytes,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - startedAt,
+      message: error instanceof Error ? error.message : '无法连接到 NAS 服务',
+    };
+  }
+};
+
+let activePushPromise: Promise<TavernNasPushResult> | null = null;
+
+/**
+ * 增量加密推送至飞牛 NAS / WebDAV。
+ * - `fullScan: true` 会扫描全部已启用的本地条目，只上传内容哈希发生变化的条目；
+ * - `fullScan: false` 仅推送实时变更队列中的待同步条目。
+ */
+export const pushTavernDataToNas = async (options?: {
+  fullScan?: boolean;
+  configOverride?: TavernNasSyncConfig;
+}): Promise<TavernNasPushResult> => {
+  if (activePushPromise) return activePushPromise;
+
+  const task = (async (): Promise<TavernNasPushResult> => {
+    const config = options?.configOverride
+      ? normalizeTavernNasSyncConfig(options.configOverride)
+      : loadTavernNasSyncConfig();
+    const result: TavernNasPushResult = {
+      ok: true,
+      uploaded: 0,
+      deleted: 0,
+      skipped: 0,
+      failed: 0,
+      errors: [],
+    };
+
+    try {
+      assertValidSyncConfig(config);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : '同步配置无效';
+      saveTavernNasSyncState({ lastStatus: 'error', lastError: msg });
+      return { ...result, ok: false, failed: 1, errors: [msg] };
+    }
+
+    const state = loadTavernNasSyncState();
+    saveTavernNasSyncState({ lastStatus: 'syncing', lastError: '' });
+
+    const nextHashes: Record<string, string> = { ...state.itemHashes };
+    const remainingPending = new Set<string>(state.pendingKeys);
+    const remainingDeletes = new Set<string>(state.pendingDeletes);
+
+    try {
+      const targetKeys = options?.fullScan
+        ? [...new Set([...await collectAllLocalKeys(config.scope), ...remainingPending])]
+        : [...remainingPending];
+
+      let webdavManifest: Record<string, RemoteManifestItem> | undefined;
+      if (config.mode === 'webdav' && (targetKeys.length > 0 || remainingDeletes.size > 0)) {
+        webdavManifest = await fetchRemoteManifest(config);
+      }
+
+      for (const key of targetKeys) {
+        const parsed = parseSyncItemKey(key);
+        if (!parsed || !isKindEnabled(config.scope, parsed.kind)) {
+          remainingPending.delete(key);
+          continue;
+        }
+        try {
+          const built = await buildLocalItemPayload(parsed.kind, parsed.id);
+          if (!built) {
+            remainingPending.delete(key);
+            result.skipped += 1;
+            continue;
+          }
+          const contentHash = computeDeterministicHash(parsed.kind, built.payload);
+          if (!options?.fullScan && nextHashes[key] === contentHash) {
+            remainingPending.delete(key);
+            result.skipped += 1;
+            continue;
+          }
+          if (nextHashes[key] === contentHash) {
+            remainingPending.delete(key);
+            result.skipped += 1;
+            continue;
+          }
+
+          await uploadSingleItem(
+            config,
+            parsed.kind,
+            parsed.id,
+            built.payload,
+            contentHash,
+            built.updatedAt,
+            webdavManifest,
+          );
+          nextHashes[key] = contentHash;
+          remainingPending.delete(key);
+          remainingDeletes.delete(key);
+          result.uploaded += 1;
+        } catch (error) {
+          result.failed += 1;
+          result.ok = false;
+          result.errors.push(`${key}: ${error instanceof Error ? error.message : '上传失败'}`);
+        }
+      }
+
+      for (const delKey of [...remainingDeletes]) {
+        const parsed = parseSyncItemKey(delKey);
+        if (!parsed || !isKindEnabled(config.scope, parsed.kind)) {
+          remainingDeletes.delete(delKey);
+          continue;
+        }
+        try {
+          await deleteSingleItem(config, parsed.kind, parsed.id, webdavManifest);
+          delete nextHashes[delKey];
+          remainingDeletes.delete(delKey);
+          result.deleted += 1;
+        } catch (error) {
+          result.failed += 1;
+          result.ok = false;
+          result.errors.push(`delete ${delKey}: ${error instanceof Error ? error.message : '删除失败'}`);
+        }
+      }
+
+      if (config.mode === 'webdav' && webdavManifest && (result.uploaded > 0 || result.deleted > 0)) {
+        await saveWebdavManifest(config, webdavManifest);
+      }
+
+      saveTavernNasSyncState({
+        lastSyncAt: result.failed === 0 ? Date.now() : state.lastSyncAt,
+        lastStatus: result.failed === 0 ? 'ok' : 'error',
+        lastError: result.errors[0] || '',
+        itemHashes: nextHashes,
+        pendingKeys: [...remainingPending],
+        pendingDeletes: [...remainingDeletes],
+      });
+      return result;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : '同步失败';
+      saveTavernNasSyncState({
+        lastStatus: 'error',
+        lastError: msg,
+        itemHashes: nextHashes,
+        pendingKeys: [...remainingPending],
+        pendingDeletes: [...remainingDeletes],
+      });
+      return { ...result, ok: false, failed: result.failed + 1, errors: [...result.errors, msg] };
+    }
+  })();
+
+  activePushPromise = task;
+  try {
+    return await task;
+  } finally {
+    if (activePushPromise === task) activePushPromise = null;
+  }
+};
+
+/**
+ * 从飞牛 NAS / WebDAV 拉取密文并本地校验解密恢复。
+ * - `mode: 'merge'`（推荐）：保留本机独有角色卡与存档，缺失项自动补回，聊天记录自动取更完整/更新版本；
+ * - `mode: 'overwrite'`：以远端解密数据覆盖对应条目。
+ */
+export const pullTavernDataFromNas = async (
+  mode: 'merge' | 'overwrite' = 'merge',
+  overrideConfig?: TavernNasSyncConfig,
+): Promise<TavernNasPullResult> => {
+  const config = overrideConfig ? normalizeTavernNasSyncConfig(overrideConfig) : loadTavernNasSyncConfig();
+  const result: TavernNasPullResult = {
+    ok: true,
+    cardsRestored: 0,
+    sessionsRestored: 0,
+    archivesRestored: 0,
+    worldbooksRestored: 0,
+    presetsRestored: 0,
+    skipped: 0,
+    failed: 0,
+    errors: [],
+  };
+
+  try {
+    assertValidSyncConfig(config);
+    saveTavernNasSyncState({ lastStatus: 'syncing', lastError: '' });
+    const manifest = await fetchRemoteManifest(config);
+    const entries = Object.values(manifest).filter((item) => item && !item.deleted && isKindEnabled(config.scope, item.kind));
+
+    // 先恢复角色卡，再恢复会话与存档，确保关联角色卡已就绪。
+    const orderWeight: Record<TavernSyncItemKind, number> = {
+      card: 0,
+      worldbooks: 1,
+      presets: 2,
+      session: 3,
+      archive: 4,
+    };
+    entries.sort((a, b) => (orderWeight[a.kind] ?? 9) - (orderWeight[b.kind] ?? 9));
+
+    const store = TavernStore.getInstance();
+    await store.hydrateLargeData();
+    const state = loadTavernNasSyncState();
+    const nextHashes: Record<string, string> = { ...state.itemHashes };
+
+    await runWithoutSyncEcho(async () => {
+      for (const item of entries) {
+        const key = makeSyncItemKey(item.kind, item.id);
+        try {
+          const envelope = await fetchRemoteEnvelope(config, item.kind, item.id);
+          if (!envelope) {
+            result.skipped += 1;
+            continue;
+          }
+          const decrypted = await decryptSyncPayload<any>(envelope, config.passphrase, config.vaultId);
+
+          if (item.kind === 'card') {
+            const remoteCard = decrypted as TavernCharacterCard;
+            if (!remoteCard || typeof remoteCard !== 'object' || !remoteCard.id) {
+              result.skipped += 1;
+              continue;
+            }
+            const existing = store.getCards().find((c) => c.id === remoteCard.id);
+            if (!existing || mode === 'overwrite' || Number(remoteCard.lastChattedAt || 0) >= Number(existing.lastChattedAt || 0)) {
+              await store.upsertCardFromSyncAsync(remoteCard);
+              result.cardsRestored += 1;
+            } else {
+              result.skipped += 1;
+            }
+            nextHashes[key] = computeDeterministicHash('card', remoteCard);
+            continue;
+          }
+
+          if (item.kind === 'session') {
+            const remoteSession = decrypted as SyncedSessionPayload;
+            if (!remoteSession || !Array.isArray(remoteSession.messages)) {
+              result.skipped += 1;
+              continue;
+            }
+            const localMessages = await store.getSessionAsync(item.id);
+            const localCount = localMessages?.length ?? 0;
+            const remoteCount = remoteSession.messages.length;
+            const shouldApply = mode === 'overwrite'
+              || localCount === 0
+              || (localCount <= 1 && remoteCount > 1)
+              || remoteCount > localCount;
+            if (shouldApply) {
+              await store.saveSessionAsync(item.id, remoteSession.messages);
+              if (remoteSession.memory) store.saveMemory(item.id, remoteSession.memory);
+              if (remoteSession.authorNote) store.saveAuthorNote(item.id, remoteSession.authorNote);
+              if (remoteSession.groupScene?.participantIds) {
+                store.saveGroupScene(item.id, remoteSession.groupScene.participantIds);
+              }
+              if (Array.isArray(remoteSession.chatWorldbookIds)) {
+                saveChatWorldbookIds(item.id, remoteSession.chatWorldbookIds);
+              }
+              result.sessionsRestored += 1;
+            } else {
+              result.skipped += 1;
+            }
+            nextHashes[key] = computeDeterministicHash('session', remoteSession);
+            continue;
+          }
+
+          if (item.kind === 'archive') {
+            const remoteArchivePayload = decrypted as SyncedArchivePayload;
+            const remoteArchives = Array.isArray(remoteArchivePayload?.archives) ? remoteArchivePayload.archives : [];
+            if (remoteArchives.length === 0) {
+              result.skipped += 1;
+              continue;
+            }
+            if (mode === 'overwrite') {
+              await store.replaceChatArchivesFromSyncAsync(item.id, remoteArchives);
+              result.archivesRestored += remoteArchives.length;
+            } else {
+              const localArchives = await store.getChatArchivesAsync(item.id);
+              const existingIds = new Set(localArchives.map((a) => a.id));
+              const missing = remoteArchives.filter((a) => a && typeof a.id === 'string' && !existingIds.has(a.id));
+              if (missing.length > 0) {
+                await store.replaceChatArchivesFromSyncAsync(item.id, [...missing, ...localArchives]);
+                result.archivesRestored += missing.length;
+              } else {
+                result.skipped += 1;
+              }
+            }
+            nextHashes[key] = computeDeterministicHash('archive', remoteArchivePayload);
+            continue;
+          }
+
+          if (item.kind === 'worldbooks') {
+            const remoteBooks = Array.isArray(decrypted) ? decrypted as TavernWorldbook[] : [];
+            if (mode === 'overwrite') {
+              saveTavernWorldbooks(remoteBooks);
+              result.worldbooksRestored += remoteBooks.length;
+            } else {
+              const localBooks = loadTavernWorldbooks();
+              const byId = new Map(localBooks.map((book) => [book.id, book]));
+              let changed = 0;
+              for (const remoteBook of remoteBooks) {
+                if (!remoteBook?.id) continue;
+                const local = byId.get(remoteBook.id);
+                if (!local || Number(remoteBook.updatedAt || 0) > Number(local.updatedAt || 0)) {
+                  byId.set(remoteBook.id, remoteBook);
+                  changed += 1;
+                }
+              }
+              if (changed > 0) {
+                saveTavernWorldbooks([...byId.values()]);
+                result.worldbooksRestored += changed;
+              } else {
+                result.skipped += 1;
+              }
+            }
+            nextHashes[key] = computeDeterministicHash('worldbooks', remoteBooks);
+            continue;
+          }
+
+          if (item.kind === 'presets') {
+            const remotePresets = decrypted as SyncedPresetsPayload;
+            if (!remotePresets || typeof remotePresets !== 'object') {
+              result.skipped += 1;
+              continue;
+            }
+            if (remotePresets.jailbreakConfig) {
+              saveTavernJailbreakConfig(remotePresets.jailbreakConfig);
+            }
+            if (Array.isArray(remotePresets.quickReplySets)) {
+              saveTavernQuickReplySets(remotePresets.quickReplySets);
+            }
+            if (Array.isArray(remotePresets.globalRegexScripts)) {
+              saveGlobalStRegexScripts(remotePresets.globalRegexScripts);
+            }
+            if (remotePresets.playerProfile) {
+              store.importPlayerProfile(remotePresets.playerProfile);
+            }
+            if (remotePresets.generationConfig) {
+              store.saveGenerationConfig(remotePresets.generationConfig);
+            }
+            result.presetsRestored += 1;
+            nextHashes[key] = computeDeterministicHash('presets', remotePresets);
+          }
+        } catch (error) {
+          result.failed += 1;
+          result.ok = false;
+          result.errors.push(`${key}: ${error instanceof Error ? error.message : '解密或恢复失败'}`);
+        }
+      }
+    });
+
+    saveTavernNasSyncState({
+      lastSyncAt: Date.now(),
+      lastStatus: result.failed === 0 ? 'ok' : 'error',
+      lastError: result.errors[0] || '',
+      itemHashes: nextHashes,
+      remoteItemCount: entries.length,
+    });
+    return result;
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : '拉取恢复失败';
+    saveTavernNasSyncState({ lastStatus: 'error', lastError: msg });
+    return { ...result, ok: false, failed: result.failed + 1, errors: [...result.errors, msg] };
+  }
+};
+
+// ---------------- 实时防抖同步调度器 ----------------
+
+let realtimeStarted = false;
+let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+export const queueTavernSyncMutation = (detail: Pick<TavernSyncMutationDetail, 'kind' | 'id' | 'action'>) => {
+  const config = loadTavernNasSyncConfig();
+  if (!config.enabled || !isKindEnabled(config.scope, detail.kind)) return;
+
+  const key = makeSyncItemKey(detail.kind, detail.id);
+  if (!parseSyncItemKey(key)) return;
+
+  const state = loadTavernNasSyncState();
+  const pendingKeys = new Set(state.pendingKeys);
+  const pendingDeletes = new Set(state.pendingDeletes);
+
+  if (detail.action === 'delete') {
+    pendingKeys.delete(key);
+    pendingDeletes.add(key);
+  } else {
+    pendingDeletes.delete(key);
+    pendingKeys.add(key);
+  }
+
+  saveTavernNasSyncState({
+    pendingKeys: [...pendingKeys],
+    pendingDeletes: [...pendingDeletes],
+  });
+
+  if (!config.realtimeAutoSync) return;
+  scheduleDebouncedSync(config.debounceMs);
+};
+
+const scheduleDebouncedSync = (delayMs: number) => {
+  if (debounceTimer) clearTimeout(debounceTimer);
+  debounceTimer = setTimeout(() => {
+    debounceTimer = null;
+    const config = loadTavernNasSyncConfig();
+    if (!config.enabled || !config.realtimeAutoSync) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    void pushTavernDataToNas({ fullScan: false });
+  }, delayMs);
+};
+
+export const startTavernRealtimeSync = (): (() => void) => {
+  if (realtimeStarted || typeof window === 'undefined') return () => {};
+  realtimeStarted = true;
+
+  const onMutation = (event: Event) => {
+    const detail = (event as CustomEvent<TavernSyncMutationDetail>).detail;
+    if (!detail?.kind || !detail?.id) return;
+    queueTavernSyncMutation(detail);
+  };
+  const onWorldbooksChanged = () => {
+    queueTavernSyncMutation({ kind: 'worldbooks', id: 'all', action: 'upsert' });
+  };
+  const onJailbreakChanged = () => {
+    queueTavernSyncMutation({ kind: 'presets', id: 'all', action: 'upsert' });
+  };
+  const onOnline = () => {
+    const config = loadTavernNasSyncConfig();
+    const state = loadTavernNasSyncState();
+    if (config.enabled && config.realtimeAutoSync && (state.pendingKeys.length > 0 || state.pendingDeletes.length > 0)) {
+      scheduleDebouncedSync(1200);
+    }
+  };
+
+  window.addEventListener(TAVERN_SYNC_MUTATION_EVENT, onMutation);
+  window.addEventListener(TAVERN_WORLDBOOKS_CHANGED_EVENT, onWorldbooksChanged);
+  window.addEventListener(TAVERN_JAILBREAK_EVENT, onJailbreakChanged);
+  window.addEventListener('online', onOnline);
+
+  return () => {
+    realtimeStarted = false;
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    window.removeEventListener(TAVERN_SYNC_MUTATION_EVENT, onMutation);
+    window.removeEventListener(TAVERN_WORLDBOOKS_CHANGED_EVENT, onWorldbooksChanged);
+    window.removeEventListener(TAVERN_JAILBREAK_EVENT, onJailbreakChanged);
+    window.removeEventListener('online', onOnline);
+  };
+};

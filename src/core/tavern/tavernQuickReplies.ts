@@ -1,3 +1,5 @@
+import { emitTavernSyncMutation } from './tavernSyncEvents';
+
 export const TAVERN_QUICK_REPLIES_STORAGE_KEY = 'ycy_tavern_quick_replies_v1';
 export const MAX_QUICK_REPLY_SETS = 12;
 export const MAX_QUICK_REPLIES_PER_SET = 30;
@@ -130,6 +132,7 @@ export const saveTavernQuickReplySets = (sets: TavernQuickReplySet[]): boolean =
       .map((item, i) => normalizeQuickReplySet(item, i))
       .filter((item): item is TavernQuickReplySet => Boolean(item));
     localStorage.setItem(TAVERN_QUICK_REPLIES_STORAGE_KEY, JSON.stringify(normalized));
+    emitTavernSyncMutation('presets', 'all', 'upsert');
     return true;
   } catch {
     return false;

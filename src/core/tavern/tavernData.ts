@@ -63,6 +63,7 @@ import {
   writeLargeTavernValue,
   writeLargeTavernValueAsync,
 } from './tavernLargeStorage';
+import { emitTavernSyncMutation } from './tavernSyncEvents';
 
 /**
  * 单条聊天会话或存档列表超过 150K 字符（~300KB UTF-16）时，不再镜像写入 localStorage，
@@ -1310,6 +1311,7 @@ export class TavernStore {
     try {
       localStorage.setItem('ycy_tavern_player_profile', JSON.stringify(next));
       this.playerProfile = next;
+      emitTavernSyncMutation('presets', 'all', 'upsert');
       return true;
     } catch {
       return false;
@@ -1425,6 +1427,7 @@ export class TavernStore {
     }
     this.saveMeta();
     this.emitCardsChanged();
+    emitTavernSyncMutation('card', normalized.id, 'upsert');
   }
 
   /**
@@ -1440,6 +1443,29 @@ export class TavernStore {
     this.activeCardId = normalized.id;
     const saved = await this.saveCardsAsync();
     this.saveMeta();
+    this.emitCardsChanged();
+    emitTavernSyncMutation('card', normalized.id, 'upsert');
+    return saved;
+  }
+
+  /**
+   * 远端加密同步恢复专用：静默合入角色卡，不强行切走当前正在聊天的 activeCardId。
+   */
+  async upsertCardFromSyncAsync(card: TavernCharacterCard): Promise<boolean> {
+    const normalized = normalizeTavernCard(card);
+    if (!normalized || isHiddenTavernPreset(normalized)) return false;
+    if (!this.cardsHydrated) {
+      await this.hydrateLargeData();
+    }
+    const existingIndex = this.cards.findIndex((item) => item.id === normalized.id);
+    if (existingIndex >= 0) {
+      const next = [...this.cards];
+      next[existingIndex] = normalized;
+      this.cards = next;
+    } else {
+      this.cards = [normalized, ...this.cards];
+    }
+    const saved = await this.saveCardsAsync();
     this.emitCardsChanged();
     return saved;
   }
@@ -1478,6 +1504,11 @@ export class TavernStore {
     if (this.cardsHydrated) this.saveCards();
     this.saveMeta();
     this.emitCardsChanged();
+    if (safeCardId) {
+      emitTavernSyncMutation('card', safeCardId, 'delete');
+      emitTavernSyncMutation('session', safeCardId, 'delete');
+      emitTavernSyncMutation('archive', safeCardId, 'delete');
+    }
     return true;
   }
 
@@ -1487,6 +1518,7 @@ export class TavernStore {
       c.hardwareEnchanted = !c.hardwareEnchanted;
       if (!this.cardsHydrated) this.pendingCardUpserts.set(c.id, { ...c });
       else this.saveCards();
+      emitTavernSyncMutation('card', c.id, 'upsert');
     }
   }
 
@@ -1496,6 +1528,7 @@ export class TavernStore {
     c.pinned = !c.pinned;
     if (!this.cardsHydrated) this.pendingCardUpserts.set(c.id, { ...c });
     else this.saveCards();
+    emitTavernSyncMutation('card', c.id, 'upsert');
     return Boolean(c.pinned);
   }
 
@@ -1505,6 +1538,7 @@ export class TavernStore {
       c.lastChattedAt = Date.now();
       if (!this.cardsHydrated) this.pendingCardUpserts.set(c.id, { ...c });
       else this.saveCards();
+      emitTavernSyncMutation('card', c.id, 'upsert');
     }
   }
 
@@ -1532,6 +1566,7 @@ export class TavernStore {
     if (!this.cardsHydrated) this.pendingCardUpserts.set(next.id, { ...next });
     else this.saveCards();
     this.emitCardsChanged();
+    emitTavernSyncMutation('card', next.id, 'upsert');
     return { ...next };
   }
 
@@ -1708,6 +1743,7 @@ export class TavernStore {
     const memory = normalizeTavernMemoryState(value);
     try {
       localStorage.setItem(`ycy_tavern_memory_${safeCardId}`, JSON.stringify(memory));
+      emitTavernSyncMutation('session', safeCardId, 'upsert');
       return memory;
     } catch {
       return null;
@@ -1719,6 +1755,7 @@ export class TavernStore {
       const safeCardId = safeTavernId(cardId);
       if (!safeCardId) return false;
       localStorage.removeItem(`ycy_tavern_memory_${safeCardId}`);
+      emitTavernSyncMutation('session', safeCardId, 'upsert');
       return true;
     } catch {
       return false;
@@ -1744,6 +1781,7 @@ export class TavernStore {
     });
     try {
       localStorage.setItem(`ycy_tavern_author_note_${safeCardId}`, JSON.stringify(note));
+      emitTavernSyncMutation('session', safeCardId, 'upsert');
       return note;
     } catch {
       return null;
@@ -1755,6 +1793,7 @@ export class TavernStore {
       const safeCardId = safeTavernId(cardId);
       if (!safeCardId) return false;
       localStorage.removeItem(`ycy_tavern_author_note_${safeCardId}`);
+      emitTavernSyncMutation('session', safeCardId, 'upsert');
       return true;
     } catch {
       return false;
@@ -1773,6 +1812,7 @@ export class TavernStore {
     const config = normalizeTavernGenerationConfig(value);
     try {
       localStorage.setItem('ycy_tavern_generation_config', JSON.stringify(config));
+      emitTavernSyncMutation('presets', 'all', 'upsert');
       return config;
     } catch {
       return null;
@@ -1795,6 +1835,7 @@ export class TavernStore {
     const group = normalizeTavernGroupScene({ participantIds }, safeHostCardId, this.cards.map((card) => card.id));
     try {
       localStorage.setItem(`ycy_tavern_group_${safeHostCardId}`, JSON.stringify(group));
+      emitTavernSyncMutation('session', safeHostCardId, 'upsert');
     } catch {}
   }
 
@@ -1815,7 +1856,9 @@ export class TavernStore {
     this.sessionMirrorOwners.delete(safeCardId);
     const normalized = normalizeTavernMessages(messages);
     this.sessionMemoryCache.set(safeCardId, normalized);
-    return this.writeSessionMirror(safeCardId, JSON.stringify(normalized));
+    const saved = this.writeSessionMirror(safeCardId, JSON.stringify(normalized));
+    if (saved) emitTavernSyncMutation('session', safeCardId, 'upsert');
+    return saved;
   }
 
   async saveSessionAsync(cardId: string, messages: unknown): Promise<boolean> {
@@ -1845,6 +1888,7 @@ export class TavernStore {
         const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized);
         if (repositorySaved) {
           finishRepositorySave(true);
+          emitTavernSyncMutation('session', safeCardId, 'upsert');
           return true;
         }
         if (!isCurrent()) return false;
@@ -1855,7 +1899,9 @@ export class TavernStore {
         try { localStorage.setItem(`ycy_tavern_session_idb_${safeCardId}`, '1'); } catch {}
       }
       if (repositorySaved && !localSaved) finishRepositorySave(true);
-      return localSaved || repositorySaved;
+      const ok = localSaved || repositorySaved;
+      if (ok) emitTavernSyncMutation('session', safeCardId, 'upsert');
+      return ok;
     } finally {
       if (isCurrent()) this.sessionMirrorOwners.delete(safeCardId);
     }
@@ -1874,6 +1920,7 @@ export class TavernStore {
       localStorage.removeItem(`ycy_tavern_session_idb_${safeCardId}`);
       localStorage.removeItem(`ycy_tavern_draft_${safeCardId}`);
     } catch {}
+    emitTavernSyncMutation('session', safeCardId, 'delete');
     void deleteTavernSessionRecord(safeCardId).then((deleted) => {
       if (!deleted) return;
       try {
@@ -1914,6 +1961,7 @@ export class TavernStore {
           localStorage.removeItem(`ycy_tavern_archives_${safeCardId}`);
           localStorage.removeItem(tavernArchiveLibraryUpdatedKey(safeCardId));
         } catch {}
+        emitTavernSyncMutation('archive', safeCardId, 'upsert');
         return true;
       }
     }
@@ -1925,7 +1973,19 @@ export class TavernStore {
         localStorage.removeItem(tavernArchiveLibraryUpdatedKey(safeCardId));
       } catch {}
     }
-    return localSaved || repositorySaved;
+    const ok = localSaved || repositorySaved;
+    if (ok) emitTavernSyncMutation('archive', safeCardId, 'upsert');
+    return ok;
+  }
+
+  /**
+   * 远端加密同步恢复专用：直接写入完整存档列表（经过标准化裁剪与上限保护）。
+   */
+  async replaceChatArchivesFromSyncAsync(cardId: string, archives: unknown): Promise<boolean> {
+    const safeCardId = safeTavernId(cardId);
+    if (!safeCardId) return false;
+    const normalized = normalizeTavernChatArchives(archives, safeCardId).slice(0, MAX_TAVERN_CHAT_ARCHIVES);
+    return this.updateArchives(safeCardId, async () => this.persistChatArchivesAsync(safeCardId, normalized));
   }
 
   async getChatArchivesAsync(cardId: string): Promise<TavernChatArchive[]> {
@@ -2152,6 +2212,7 @@ export const saveChatWorldbookIds = (cardId: string, worldbookIds: string[]): st
     try {
       if (next.length === 0) localStorage.removeItem(`${CHAT_WORLDBOOKS_PREFIX}${safeId}`);
       else localStorage.setItem(`${CHAT_WORLDBOOKS_PREFIX}${safeId}`, JSON.stringify(next));
+      emitTavernSyncMutation('session', safeId, 'upsert');
     } catch {}
   }
   return next;

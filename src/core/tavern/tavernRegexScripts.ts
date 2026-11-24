@@ -1,5 +1,7 @@
 import { expandTavernMacros, type TavernMacroContext } from './tavernMacros';
 
+import { emitTavernSyncMutation } from './tavernSyncEvents';
+
 export const TAVERN_ST_REGEX_STORAGE_KEY = 'ycy_tavern_st_regex_scripts_v1';
 export const MAX_ST_REGEX_SCRIPTS = 60;
 export const MAX_ST_REGEX_INPUT = 300_000;
@@ -123,6 +125,7 @@ export const saveGlobalStRegexScripts = (scripts: SillyTavernRegexScript[]): boo
   if (typeof localStorage === 'undefined') return true;
   try {
     localStorage.setItem(TAVERN_ST_REGEX_STORAGE_KEY, JSON.stringify(importStRegexScripts(scripts)));
+    emitTavernSyncMutation('presets', 'all', 'upsert');
     return true;
   } catch {
     return false;

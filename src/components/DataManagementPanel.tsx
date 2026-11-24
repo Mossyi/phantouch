@@ -4,6 +4,7 @@ import { exportTavernRepository } from '../core/tavern/tavernChatRepository';
 import { SignInCodeEngine } from '../core/tavern/signInCodeEngine';
 import { exportTextFile } from '../core/ui/exportFile';
 import { BackupPackagePanel } from './BackupPackagePanel';
+import { TavernNasSyncPanel } from './tavern/TavernNasSyncPanel';
 
 const formatSize = (bytes: number) => bytes >= 1048576 ? `${(bytes / 1048576).toFixed(2)} MB` : `${(bytes / 1024).toFixed(1)} KB`;
 export function DataManagementPanel({ compact = false }: { compact?: boolean }) {
@@ -67,6 +68,7 @@ export function DataManagementPanel({ compact = false }: { compact?: boolean }) 
     <details><summary className="text-xs cursor-pointer">迁移码与粘贴恢复</summary><textarea aria-label="迁移码或备份 JSON" className="mt-2 w-full p-2 text-xs" rows={3} value={migrationText} onChange={e => setMigrationText(e.target.value)} maxLength={7000000} placeholder="粘贴旧版迁移码或备份 JSON" /><div className="flex gap-2"><button className="ui-button-secondary" disabled={busy} onClick={previewCode}>预览恢复</button><button className="ui-button-secondary" disabled={busy} onClick={() => { setBusy(true); void SignInCodeEngine.generateCompleteBackup().then(json => { const bytes = new TextEncoder().encode(json); let binary = ''; for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192)); setMigrationText(btoa(binary)); setNotice('迁移码已生成，请复制文本；较大备份建议使用 JSON 文件。'); }).catch(error => setNotice(error instanceof Error ? error.message : '生成失败')).finally(() => setBusy(false)); }}>生成迁移码</button></div></details>
     {preview && <div className="rounded-xl border border-[var(--line)] p-3 space-y-2 text-xs"><p>备份时间：{preview.date} · {preview.count} 项</p><p>恢复会覆盖本机同名数据，建议先导出当前数据。API Key 不会导入，恢复后需重新配置。</p><div className="flex gap-2"><button className="ui-button" disabled={busy} onClick={() => { const result = SignInCodeEngine.restoreFromCode(preview.json); setNotice(result.message); if (result.success) { setBusy(true); setTimeout(() => window.location.reload(), 1200); } }}>确认恢复</button><button className="ui-button-secondary" onClick={() => setPreview(null)}>取消</button></div></div>}
     {notice && <p className="ui-muted text-xs break-words" role="status">{notice}</p>}
+    <TavernNasSyncPanel />
     <BackupPackagePanel />
   </section>;
 }

@@ -10,6 +10,7 @@ import { FloatingPipWindow } from './components/FloatingPipWindow';
 import { GlobalUpdateChecker } from './components/GlobalUpdateChecker';
 import { ensureAppBackListener, handleEscape } from './core/platform/overlayBack';
 import { useBackLayer } from './components/tavern/useOverlayBack';
+import { startTavernRealtimeSync } from './core/tavern/tavernRemoteSync';
 const MatchView = lazy(() => import('./views/MatchView').then((module) => ({ default: module.MatchView })));
 const FemboyTrainingView = lazy(() => import('./views/FemboyTrainingView').then((module) => ({ default: module.FemboyTrainingView })));
 const DisciplineHubView = lazy(() => import('./views/DisciplineHubView').then((module) => ({ default: module.DisciplineHubView })));
@@ -70,6 +71,9 @@ export const App: React.FC = () => {
       }
     } catch {}
   }, [setActiveTab]);
+
+  // 启动飞牛 NAS / WebDAV 端到端实时加密同步监听器（未开启时零开销）
+  React.useEffect(() => startTavernRealtimeSync(), []);
 
   // 若历史状态保存的是已归入重塑的地牢，自动平滑转至重塑
   React.useEffect(() => {
