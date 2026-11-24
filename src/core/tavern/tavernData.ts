@@ -1920,7 +1920,7 @@ export class TavernStore {
       localStorage.removeItem(`ycy_tavern_session_idb_${safeCardId}`);
       localStorage.removeItem(`ycy_tavern_draft_${safeCardId}`);
     } catch {}
-    emitTavernSyncMutation('session', safeCardId, 'delete');
+    // 注意：手机端清空当前聊天会话绝不自动删除 NAS 远端备份，避免误清聊天时连带清掉远端存档。
     void deleteTavernSessionRecord(safeCardId).then((deleted) => {
       if (!deleted) return;
       try {

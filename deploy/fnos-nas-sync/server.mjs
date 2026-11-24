@@ -1404,11 +1404,39 @@ export function createNasSyncServer(options) {
           const updatedAt = Number.isFinite(clientUpdatedAt) && clientUpdatedAt > 0
             ? Math.min(clientUpdatedAt, Date.now() + CLOCK_SKEW_MS)
             : Date.now();
+          const incomingMessageCount = Number.isFinite(Number(parsedBody?.messageCount))
+            ? Math.max(0, Math.round(Number(parsedBody.messageCount)))
+            : undefined;
+          const incomingUserMessageCount = Number.isFinite(Number(parsedBody?.userMessageCount))
+            ? Math.max(0, Math.round(Number(parsedBody.userMessageCount)))
+            : undefined;
+          const forceOverwrite = parsedBody?.forceOverwrite === true;
 
-          const resultMeta = await runInVaultLock(vaultId, async () => {
+          const writeResult = await runInVaultLock(vaultId, async () => {
             const index = await loadIndex(vaultId);
             const serializedEnvelope = JSON.stringify(envelope);
             const existingMeta = index.items[key];
+
+            // 服务端防误清兜底：若 NAS 上已有真实多轮聊天记录或历史存档，拒绝被空会话/仅开场白静默覆盖！
+            if (!forceOverwrite && existingMeta && !existingMeta.deleted) {
+              if (kind === 'session') {
+                const existingHasRealChat = (Number(existingMeta.userMessageCount) || 0) >= 1
+                  || (Number(existingMeta.messageCount) || 0) >= 2
+                  || (existingMeta.messageCount === undefined && (Number(existingMeta.size) || 0) > 2048);
+                const incomingLooksCleared = (incomingMessageCount !== undefined && incomingMessageCount <= 1 && (incomingUserMessageCount ?? 0) === 0)
+                  || (incomingMessageCount !== undefined && Number(existingMeta.messageCount || 0) >= 4 && incomingMessageCount < Math.floor(Number(existingMeta.messageCount) * 0.5));
+                if (existingHasRealChat && incomingLooksCleared) {
+                  return { protected: true, reason: 'shrink_guard_preserved_session', meta: existingMeta };
+                }
+              }
+              if (kind === 'archive') {
+                const existingArchiveCount = Number(existingMeta.messageCount) || 0;
+                if (existingArchiveCount > 0 && incomingMessageCount !== undefined && incomingMessageCount === 0) {
+                  return { protected: true, reason: 'shrink_guard_preserved_archive', meta: existingMeta };
+                }
+              }
+            }
+
             if (existingMeta && !existingMeta.deleted && existingMeta.contentHash !== contentHash) {
               await archiveExistingBlob(vaultId, kind, id);
             }
@@ -1420,15 +1448,22 @@ export function createNasSyncServer(options) {
               updatedAt,
               serverReceivedAt: Date.now(),
               size: Buffer.byteLength(serializedEnvelope, 'utf8'),
+              ...(incomingMessageCount !== undefined ? { messageCount: incomingMessageCount } : {}),
+              ...(incomingUserMessageCount !== undefined ? { userMessageCount: incomingUserMessageCount } : {}),
               deleted: false,
             };
             index.items[key] = nextMeta;
             index.updatedAt = Date.now();
             await writeFileAtomic(indexPathFor(vaultId), JSON.stringify(index, null, 2));
-            return nextMeta;
+            return { protected: false, meta: nextMeta };
           });
 
-          sendJson(res, 200, { ok: true, meta: resultMeta });
+          sendJson(res, 200, {
+            ok: true,
+            protected: Boolean(writeResult.protected),
+            ...(writeResult.reason ? { reason: writeResult.reason } : {}),
+            meta: writeResult.meta,
+          });
           return;
         }
 

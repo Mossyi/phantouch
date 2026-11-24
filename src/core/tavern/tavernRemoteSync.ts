@@ -72,6 +72,8 @@ export interface TavernNasSyncConfig {
   webdavUsername: string;
   webdavPassword: string;
   realtimeAutoSync: boolean;
+  /** 默认关闭：手机端删除卡片或清空聊天时不自动删除 NAS 备份，防止误删 */
+  allowRemoteDelete: boolean;
   debounceMs: number;
   scope: TavernNasSyncScope;
 }
@@ -81,6 +83,8 @@ export interface TavernNasSyncState {
   lastStatus: 'idle' | 'syncing' | 'ok' | 'error';
   lastError: string;
   itemHashes: Record<string, string>;
+  itemMessageCounts: Record<string, number>;
+  lastProtectedCount: number;
   pendingKeys: string[];
   pendingDeletes: string[];
   remoteItemCount: number;
@@ -116,6 +120,7 @@ export interface TavernNasPushResult {
   uploaded: number;
   deleted: number;
   skipped: number;
+  protectedCount: number;
   failed: number;
   errors: string[];
 }
@@ -138,6 +143,8 @@ interface RemoteManifestItem {
   contentHash: string;
   updatedAt: number;
   size: number;
+  messageCount?: number;
+  userMessageCount?: number;
   deleted?: boolean;
 }
 
@@ -175,6 +182,7 @@ export const DEFAULT_TAVERN_NAS_SYNC_CONFIG: TavernNasSyncConfig = {
   webdavUsername: '',
   webdavPassword: '',
   realtimeAutoSync: true,
+  allowRemoteDelete: false,
   debounceMs: 3000,
   scope: {
     syncCards: true,
@@ -190,6 +198,8 @@ export const DEFAULT_TAVERN_NAS_SYNC_STATE: TavernNasSyncState = {
   lastStatus: 'idle',
   lastError: '',
   itemHashes: {},
+  itemMessageCounts: {},
+  lastProtectedCount: 0,
   pendingKeys: [],
   pendingDeletes: [],
   remoteItemCount: 0,
@@ -227,6 +237,7 @@ export const normalizeTavernNasSyncConfig = (value: unknown): TavernNasSyncConfi
     webdavUsername: typeof raw.webdavUsername === 'string' ? raw.webdavUsername.trim().slice(0, 128) : '',
     webdavPassword: typeof raw.webdavPassword === 'string' ? raw.webdavPassword.slice(0, 256) : '',
     realtimeAutoSync: raw.realtimeAutoSync !== false,
+    allowRemoteDelete: raw.allowRemoteDelete === true,
     debounceMs: Number.isFinite(debounce) ? Math.min(30_000, Math.max(1000, Math.round(debounce))) : 3000,
     scope: {
       syncCards: rawScope.syncCards !== false,
@@ -283,6 +294,10 @@ export const loadTavernNasSyncState = (): TavernNasSyncState => {
       itemHashes: parsed.itemHashes && typeof parsed.itemHashes === 'object' && !Array.isArray(parsed.itemHashes)
         ? parsed.itemHashes as Record<string, string>
         : {},
+      itemMessageCounts: parsed.itemMessageCounts && typeof parsed.itemMessageCounts === 'object' && !Array.isArray(parsed.itemMessageCounts)
+        ? parsed.itemMessageCounts as Record<string, number>
+        : {},
+      lastProtectedCount: Number.isFinite(Number(parsed.lastProtectedCount)) ? Number(parsed.lastProtectedCount) : 0,
       pendingKeys: Array.isArray(parsed.pendingKeys)
         ? [...new Set(parsed.pendingKeys.filter((item): item is string => typeof item === 'string' && SAFE_ITEM_KEY_RE.test(item)))]
         : [],
@@ -559,6 +574,60 @@ const collectAllLocalKeys = async (scope: TavernNasSyncScope): Promise<string[]>
   return keys;
 };
 
+const extractPayloadCounts = (
+  kind: TavernSyncItemKind,
+  payload: unknown,
+): { messageCount?: number; userMessageCount?: number } => {
+  if (kind === 'session' && payload && typeof payload === 'object') {
+    const messages = Array.isArray((payload as SyncedSessionPayload).messages)
+      ? (payload as SyncedSessionPayload).messages
+      : [];
+    const userMessageCount = messages.filter((m) => m && m.role === 'user').length;
+    return { messageCount: messages.length, userMessageCount };
+  }
+  if (kind === 'archive' && payload && typeof payload === 'object') {
+    const archives = Array.isArray((payload as SyncedArchivePayload).archives)
+      ? (payload as SyncedArchivePayload).archives
+      : [];
+    return { messageCount: archives.length };
+  }
+  return {};
+};
+
+const shouldProtectExistingBackup = (
+  kind: TavernSyncItemKind,
+  counts: { messageCount?: number; userMessageCount?: number },
+  previousCount: number,
+  remoteMeta?: RemoteManifestItem,
+): boolean => {
+  const knownRemoteCount = Math.max(previousCount, Number(remoteMeta?.messageCount || 0));
+  const knownRemoteUserCount = Number(remoteMeta?.userMessageCount || 0);
+  const remoteExists = Boolean((remoteMeta && !remoteMeta.deleted) || previousCount > 0);
+
+  if (kind === 'session') {
+    const incomingCount = counts.messageCount ?? 0;
+    const incomingUsers = counts.userMessageCount ?? 0;
+    const incomingIsEmptyOrGreetingOnly = incomingCount === 0 || (incomingCount <= 1 && incomingUsers === 0);
+    // 场景 1：手机端聊天记录变空或只剩开场白，绝不覆盖 NAS 上已存在的真实多轮对话备份！
+    if (incomingIsEmptyOrGreetingOnly && (knownRemoteCount >= 2 || knownRemoteUserCount >= 1 || (remoteExists && Number(remoteMeta?.size || 0) > 2048))) {
+      return true;
+    }
+    // 场景 2：手机端聊天记录突然锐减超过 50%（例如原 20 条突然只剩 2 条），自动保护不静默覆盖！
+    if (knownRemoteCount >= 4 && incomingCount < Math.floor(knownRemoteCount * 0.5)) {
+      return true;
+    }
+  }
+
+  if (kind === 'archive') {
+    const incomingArchiveCount = counts.messageCount ?? 0;
+    if (knownRemoteCount > 0 && incomingArchiveCount === 0) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
 const uploadSingleItem = async (
   config: TavernNasSyncConfig,
   kind: TavernSyncItemKind,
@@ -566,8 +635,14 @@ const uploadSingleItem = async (
   payload: unknown,
   contentHash: string,
   updatedAt: number,
+  counts: { messageCount?: number; userMessageCount?: number },
   webdavManifest?: Record<string, RemoteManifestItem>,
-): Promise<void> => {
+): Promise<{ protected: boolean }> => {
+  const key = makeSyncItemKey(kind, id);
+  if (config.mode === 'webdav' && webdavManifest && shouldProtectExistingBackup(kind, counts, 0, webdavManifest[key])) {
+    return { protected: true };
+  }
+
   const envelope = await encryptSyncPayload(payload, config.passphrase, config.vaultId);
 
   if (config.mode === 'nas_server') {
@@ -575,12 +650,18 @@ const uploadSingleItem = async (
       config,
       'PUT',
       `/api/v1/items/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`,
-      { envelope, contentHash, updatedAt },
+      {
+        envelope,
+        contentHash,
+        updatedAt,
+        ...(counts.messageCount !== undefined ? { messageCount: counts.messageCount } : {}),
+        ...(counts.userMessageCount !== undefined ? { userMessageCount: counts.userMessageCount } : {}),
+      },
     );
     if (res.status < 200 || res.status >= 300 || !res.json?.ok) {
       throw new Error(String(res.json?.error || `上传失败（HTTP ${res.status}）`));
     }
-    return;
+    return { protected: res.json?.protected === true };
   }
 
   // WebDAV encrypted mode
@@ -597,15 +678,18 @@ const uploadSingleItem = async (
     throw new Error(`WebDAV 上传失败（HTTP ${res.status}）`);
   }
   if (webdavManifest) {
-    webdavManifest[makeSyncItemKey(kind, id)] = {
+    webdavManifest[key] = {
       kind,
       id,
       contentHash,
       updatedAt,
       size: serialized.length,
+      ...(counts.messageCount !== undefined ? { messageCount: counts.messageCount } : {}),
+      ...(counts.userMessageCount !== undefined ? { userMessageCount: counts.userMessageCount } : {}),
       deleted: false,
     };
   }
+  return { protected: false };
 };
 
 const deleteSingleItem = async (
@@ -799,6 +883,7 @@ export const pushTavernDataToNas = async (options?: {
       uploaded: 0,
       deleted: 0,
       skipped: 0,
+      protectedCount: 0,
       failed: 0,
       errors: [],
     };
@@ -815,6 +900,7 @@ export const pushTavernDataToNas = async (options?: {
     saveTavernNasSyncState({ lastStatus: 'syncing', lastError: '' });
 
     const nextHashes: Record<string, string> = { ...state.itemHashes };
+    const nextMessageCounts: Record<string, number> = { ...state.itemMessageCounts };
     const remainingPending = new Set<string>(state.pendingKeys);
     const remainingDeletes = new Set<string>(state.pendingDeletes);
 
@@ -841,28 +927,43 @@ export const pushTavernDataToNas = async (options?: {
             result.skipped += 1;
             continue;
           }
-          const contentHash = computeDeterministicHash(parsed.kind, built.payload);
-          if (!options?.fullScan && nextHashes[key] === contentHash) {
+          const counts = extractPayloadCounts(parsed.kind, built.payload);
+          const previousCount = Number(nextMessageCounts[key] || 0);
+          const remoteMeta = webdavManifest?.[key];
+
+          // 本地防误清保护：若聊天记录或存档相比已同步版本变空/大幅缩水，绝不覆盖 NAS 远端备份
+          if (shouldProtectExistingBackup(parsed.kind, counts, previousCount, remoteMeta)) {
             remainingPending.delete(key);
-            result.skipped += 1;
+            result.protectedCount += 1;
             continue;
           }
+
+          const contentHash = computeDeterministicHash(parsed.kind, built.payload);
           if (nextHashes[key] === contentHash) {
             remainingPending.delete(key);
             result.skipped += 1;
             continue;
           }
 
-          await uploadSingleItem(
+          const uploadRes = await uploadSingleItem(
             config,
             parsed.kind,
             parsed.id,
             built.payload,
             contentHash,
             built.updatedAt,
+            counts,
             webdavManifest,
           );
+          if (uploadRes.protected) {
+            remainingPending.delete(key);
+            result.protectedCount += 1;
+            continue;
+          }
           nextHashes[key] = contentHash;
+          if (counts.messageCount !== undefined) {
+            nextMessageCounts[key] = Math.max(previousCount, counts.messageCount);
+          }
           remainingPending.delete(key);
           remainingDeletes.delete(key);
           result.uploaded += 1;
@@ -873,21 +974,27 @@ export const pushTavernDataToNas = async (options?: {
         }
       }
 
-      for (const delKey of [...remainingDeletes]) {
-        const parsed = parseSyncItemKey(delKey);
-        if (!parsed || !isKindEnabled(config.scope, parsed.kind)) {
-          remainingDeletes.delete(delKey);
-          continue;
-        }
-        try {
-          await deleteSingleItem(config, parsed.kind, parsed.id, webdavManifest);
-          delete nextHashes[delKey];
-          remainingDeletes.delete(delKey);
-          result.deleted += 1;
-        } catch (error) {
-          result.failed += 1;
-          result.ok = false;
-          result.errors.push(`delete ${delKey}: ${error instanceof Error ? error.message : '删除失败'}`);
+      if (!config.allowRemoteDelete) {
+        // 默认开启防误删保护：不向 NAS 发送删除请求，远端备份永久保留
+        remainingDeletes.clear();
+      } else {
+        for (const delKey of [...remainingDeletes]) {
+          const parsed = parseSyncItemKey(delKey);
+          if (!parsed || !isKindEnabled(config.scope, parsed.kind)) {
+            remainingDeletes.delete(delKey);
+            continue;
+          }
+          try {
+            await deleteSingleItem(config, parsed.kind, parsed.id, webdavManifest);
+            delete nextHashes[delKey];
+            delete nextMessageCounts[delKey];
+            remainingDeletes.delete(delKey);
+            result.deleted += 1;
+          } catch (error) {
+            result.failed += 1;
+            result.ok = false;
+            result.errors.push(`delete ${delKey}: ${error instanceof Error ? error.message : '删除失败'}`);
+          }
         }
       }
 
@@ -900,6 +1007,8 @@ export const pushTavernDataToNas = async (options?: {
         lastStatus: result.failed === 0 ? 'ok' : 'error',
         lastError: result.errors[0] || '',
         itemHashes: nextHashes,
+        itemMessageCounts: nextMessageCounts,
+        lastProtectedCount: result.protectedCount,
         pendingKeys: [...remainingPending],
         pendingDeletes: [...remainingDeletes],
       });
@@ -910,6 +1019,8 @@ export const pushTavernDataToNas = async (options?: {
         lastStatus: 'error',
         lastError: msg,
         itemHashes: nextHashes,
+        itemMessageCounts: nextMessageCounts,
+        lastProtectedCount: result.protectedCount,
         pendingKeys: [...remainingPending],
         pendingDeletes: [...remainingDeletes],
       });
@@ -967,6 +1078,7 @@ export const pullTavernDataFromNas = async (
     await store.hydrateLargeData();
     const state = loadTavernNasSyncState();
     const nextHashes: Record<string, string> = { ...state.itemHashes };
+    const nextMessageCounts: Record<string, number> = { ...state.itemMessageCounts };
 
     await runWithoutSyncEcho(async () => {
       for (const item of entries) {
@@ -1024,6 +1136,7 @@ export const pullTavernDataFromNas = async (
               result.skipped += 1;
             }
             nextHashes[key] = computeDeterministicHash('session', remoteSession);
+            nextMessageCounts[key] = Math.max(Number(nextMessageCounts[key] || 0), remoteSession.messages.length);
             continue;
           }
 
@@ -1049,6 +1162,7 @@ export const pullTavernDataFromNas = async (
               }
             }
             nextHashes[key] = computeDeterministicHash('archive', remoteArchivePayload);
+            nextMessageCounts[key] = Math.max(Number(nextMessageCounts[key] || 0), remoteArchives.length);
             continue;
           }
 
@@ -1117,6 +1231,7 @@ export const pullTavernDataFromNas = async (
       lastStatus: result.failed === 0 ? 'ok' : 'error',
       lastError: result.errors[0] || '',
       itemHashes: nextHashes,
+      itemMessageCounts: nextMessageCounts,
       remoteItemCount: entries.length,
     });
     return result;
@@ -1144,6 +1259,10 @@ export const queueTavernSyncMutation = (detail: Pick<TavernSyncMutationDetail, '
   const pendingDeletes = new Set(state.pendingDeletes);
 
   if (detail.action === 'delete') {
+    if (!config.allowRemoteDelete || detail.kind === 'session' || detail.kind === 'archive') {
+      // 清空聊天记录或关闭远端删除时，绝不将删除指令入队，完整保留 NAS 备份
+      return;
+    }
     pendingKeys.delete(key);
     pendingDeletes.add(key);
   } else {

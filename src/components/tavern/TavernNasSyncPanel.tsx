@@ -105,7 +105,10 @@ export function TavernNasSyncPanel() {
     try {
       const res = await pushTavernDataToNas({ fullScan: true, configOverride: saved });
       if (res.ok) {
-        setNotice(`推送完成：新上传 ${res.uploaded} 项，删除 ${res.deleted} 项，未变更跳过 ${res.skipped} 项（全程 AES-256 + HMAC 密文）。`);
+        const protectHint = res.protectedCount > 0
+          ? `，已自动保护 ${res.protectedCount} 项 NAS 聊天/存档备份不被空记录覆盖`
+          : '';
+        setNotice(`推送完成：新上传 ${res.uploaded} 项，删除 ${res.deleted} 项，未变更跳过 ${res.skipped} 项${protectHint}（全程 AES-256 + HMAC 密文）。`);
       } else {
         setNotice(`部分推送失败（成功 ${res.uploaded}，失败 ${res.failed}）：${res.errors[0] || '请检查网络与口令'}`);
       }
@@ -355,6 +358,10 @@ export function TavernNasSyncPanel() {
         )}
       </div>
 
+      <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-2.5 py-2 text-[11px] leading-relaxed text-emerald-700 dark:text-emerald-300">
+        🛡️ <strong>防误清保护已生效</strong>：手机端不小心清空聊天、重置回开场白或重装空记录时，客户端与 NAS 服务端双重拦截，<strong>绝不覆盖或删除 NAS 上已有的聊天记录和历史存档</strong>，随时可点「从 NAS 合并恢复」找回。
+      </div>
+
       <div className="rounded-xl border border-[var(--line)] p-2.5 space-y-2 text-xs">
         <label className="flex items-center justify-between gap-2 cursor-pointer">
           <span>数据变更后自动实时增量推送（3 秒防抖）</span>
@@ -362,6 +369,14 @@ export function TavernNasSyncPanel() {
             type="checkbox"
             checked={config.realtimeAutoSync}
             onChange={(e) => persistCurrentConfig({ realtimeAutoSync: e.target.checked })}
+          />
+        </label>
+        <label className="flex items-center justify-between gap-2 cursor-pointer">
+          <span className="ui-muted">删除本机角色卡时同步删除远端（默认关闭，推荐保持关闭）</span>
+          <input
+            type="checkbox"
+            checked={config.allowRemoteDelete}
+            onChange={(e) => persistCurrentConfig({ allowRemoteDelete: e.target.checked })}
           />
         </label>
         <div className="flex flex-wrap gap-x-3 gap-y-1.5 pt-1 border-t border-[var(--line)]">

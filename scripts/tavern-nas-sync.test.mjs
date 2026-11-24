@@ -552,3 +552,82 @@ test('Docker Web Console: zero-cleartext challenge login, multi-disk switch + mi
     await fs.rm(workspaceRoot, { recursive: true, force: true });
   }
 });
+
+test('Anti-overwrite shrink guard: accidentally clearing chat on phone NEVER overwrites or deletes NAS backup', async () => {
+  const passphrase = 'ShrinkGuard-Protect-2026!';
+  const srv = await startTempServer(passphrase);
+
+  try {
+    globalThis.localStorage.clear();
+    const store = tavernData.TavernStore.getInstance();
+    await store.hydrateLargeData();
+
+    const cardId = 'card_protect_chat';
+    await store.addCardAsync({
+      id: cardId,
+      name: '珍贵长剧情角色',
+      avatar: '🌙',
+      tagline: '防误清保护测试',
+      description: '角色卡一直在手机里，只是聊天不小心被清空了',
+      greeting: '你好呀，旅人。',
+      source: 'custom',
+      lastChattedAt: Date.now(),
+    });
+
+    const richMessages = [
+      { id: 'm1', role: 'assistant', content: '你好呀，旅人。', timestamp: Date.now() - 5000 },
+      { id: 'm2', role: 'user', content: '第一轮对话', timestamp: Date.now() - 4000 },
+      { id: 'm3', role: 'assistant', content: '第一轮回复', timestamp: Date.now() - 3000 },
+      { id: 'm4', role: 'user', content: '第二轮珍贵剧情', timestamp: Date.now() - 2000 },
+      { id: 'm5', role: 'assistant', content: '第二轮长篇回复', timestamp: Date.now() - 1000 },
+      { id: 'm6', role: 'user', content: '第三轮关键转折', timestamp: Date.now() },
+    ];
+    await store.saveSessionAsync(cardId, richMessages);
+
+    const config = remoteSync.saveTavernNasSyncConfig({
+      enabled: true,
+      mode: 'nas_server',
+      endpointUrl: srv.baseUrl,
+      vaultId: 'guard_vault',
+      passphrase,
+      realtimeAutoSync: true,
+    });
+
+    // 1. 首次同步：6 条消息安全加密落盘到 NAS
+    const initialPush = await remoteSync.pushTavernDataToNas({ fullScan: true, configOverride: config });
+    assert.equal(initialPush.ok, true);
+    assert.ok(initialPush.uploaded >= 2);
+
+    // 2. 场景 A：手机端误点清空会话（角色卡仍在）
+    store.clearSession(cardId);
+    const pushAfterClear = await remoteSync.pushTavernDataToNas({ fullScan: true, configOverride: config });
+    assert.equal(pushAfterClear.ok, true);
+    assert.equal(pushAfterClear.deleted, 0);
+
+    // 3. 场景 B：重进角色卡后手机本地重新生成了仅 1 条开场白 -> 客户端防误清拦截
+    await store.saveSessionAsync(cardId, [
+      { id: 'fresh_greeting', role: 'assistant', content: '你好呀，旅人。', timestamp: Date.now() },
+    ]);
+    const pushAfterGreeting = await remoteSync.pushTavernDataToNas({ fullScan: true, configOverride: config });
+    assert.equal(pushAfterGreeting.ok, true);
+    assert.ok(pushAfterGreeting.protectedCount >= 1, 'client guard should protect existing NAS session');
+
+    // 4. 场景 C：即使手机本地同步状态缓存也被清掉（模拟重装 App），直接推送 1 条开场白 -> NAS 服务端同样拦截不覆盖！
+    globalThis.localStorage.removeItem(remoteSync.TAVERN_NAS_SYNC_STATE_KEY);
+    const pushFromFreshPhone = await remoteSync.pushTavernDataToNas({ fullScan: true, configOverride: config });
+    assert.equal(pushFromFreshPhone.ok, true);
+    assert.ok(pushFromFreshPhone.protectedCount >= 1, 'server shrink guard should reject empty/greeting overwrite');
+
+    // 5. 场景 D：点「从 NAS 合并恢复」，6 条完整珍贵对话一键秒找回！
+    const pullRes = await remoteSync.pullTavernDataFromNas('merge', config);
+    assert.equal(pullRes.ok, true);
+    assert.equal(pullRes.sessionsRestored, 1);
+
+    const recovered = await store.getSessionAsync(cardId);
+    assert.ok(recovered);
+    assert.equal(recovered.length, 6);
+    assert.equal(recovered[5].content, '第三轮关键转折');
+  } finally {
+    await srv.close();
+  }
+});
