@@ -1,7 +1,7 @@
 {
   "version": "1.1.1",
-  "versionCode": 256,
-  "builtAt": "2026-11-24T04:07:55.013Z",
+  "versionCode": 258,
+  "builtAt": "2026-11-24T09:00:57.780Z",
   "notice": "幻触新版本发布，欢迎体验！",
   "changelog": [
     "**像素酒馆与 MVU 变量卡片深度兼容**：完整支持 `[InitVar]` 禁用条目初始化、无引号中文 `_.set`、`<JSONPatch>`（RFC 6901）、`{{get_message_variable::...}}` 嵌套路径宏与 `<options>` 快捷选项；隔离沙盒内嵌内存 `localStorage` 与 `TavernHelper` 桥接（含受控 `setChatMessages` / `createChatMessages` / `deleteChatMessages` / `getLorebookEntries` / `injectPrompt`），支持正文与多块 HTML/CG 混排拆分与 `pixel_tavern_presets` 推荐预设导入。",
