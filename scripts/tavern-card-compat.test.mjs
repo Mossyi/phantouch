@@ -3895,3 +3895,58 @@ test('SillyTavern 1.19.1 二十一期：交互式 /buttons|/input|/fuzzy、TTS �
   });
   assert.equal(formattedCap, '[旅人 向 清寒 展示画面：月下白梅]');
 });
+
+
+test('SillyTavern 1.19.1 二十二期：本地发烧级采样器往返 (textgen-settings.js) 与轻量卡片内联 <style> 作用域安全隔离 (chats.js)', async () => {
+  const prof = await load('../src/core/tavern/tavernConnectionProfiles.ts');
+  const data = await load('../src/core/tavern/tavernData.ts');
+  const san = await load('../src/core/tavern/tavernTextSanitizer.ts');
+
+  // 1. 10 项本地大模型高级采样器往返持久化
+  const p = prof.normalizeConnectionProfile({
+    id: 'local_r22',
+    name: 'Local Llama.cpp',
+    provider: 'custom',
+    protocol: 'openai',
+    baseUrl: 'http://127.0.0.1:8080/v1',
+    model: 'deepseek-r1-local',
+    dryMultiplier: 0.8,
+    drySequenceBreakers: '["\\n", ":", "*"]',
+    topNSigma: 1.5,
+    typicalP: 0.92,
+    topA: 0.2,
+    tfsZ: 0.95,
+    smoothingFactor: 0.3,
+    mirostatMode: 2,
+    mirostatTau: 5.0,
+    mirostatEta: 0.1,
+    banEosToken: true,
+  });
+  assert.ok(p);
+  assert.equal(p.topNSigma, 1.5);
+  assert.equal(p.typicalP, 0.92);
+  assert.equal(p.topA, 0.2);
+  assert.equal(p.tfsZ, 0.95);
+  assert.equal(p.smoothingFactor, 0.3);
+  assert.equal(p.mirostatMode, 2);
+  assert.equal(p.mirostatTau, 5);
+  assert.equal(p.mirostatEta, 0.1);
+  assert.equal(p.banEosToken, true);
+  assert.equal(p.drySequenceBreakers, '["\\n", ":", "*"]');
+
+  const cfg = data.normalizeTavernModelConfig(prof.applyConnectionProfileToConfig(p));
+  assert.equal(cfg.topNSigma, 1.5);
+  assert.equal(cfg.mirostatMode, 2);
+  assert.equal(cfg.banEosToken, true);
+
+  // 2. 轻量卡片内联 <style>/<custom-style> 安全作用域前缀与危险声明拦截
+  const rawHtml = `<style>@import "https://evil.test/x.css"; body, .card-title { color: #e11d48; background: url(https://evil.test/a.png); font-weight: 700; }</style>你好，旅人。`;
+  const scoped = san.extractScopedInlineStyles(rawHtml, 'msg_123');
+  assert.equal(scoped.cleanedText, '你好，旅人。');
+  assert.equal(scoped.scopedCss.includes('@import'), false);
+  assert.equal(scoped.scopedCss.includes('url('), false);
+  assert.ok(scoped.scopedCss.includes('[data-tavern-msg-scope="msg_123"]'));
+  assert.ok(scoped.scopedCss.includes('[data-tavern-msg-scope="msg_123"] .card-title'));
+  assert.ok(scoped.scopedCss.includes('color: #e11d48'));
+  assert.ok(scoped.scopedCss.includes('font-weight: 700'));
+});

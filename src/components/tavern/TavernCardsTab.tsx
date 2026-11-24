@@ -1029,8 +1029,9 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
       source: editingCard.source,
       creator: editingCard.creator,
       creatorNotes: editingCard.creatorNotes?.trim() ? editingCard.creatorNotes.trim().slice(0, 16_000) : undefined,
-      characterVersion: editingCard.characterVersion ?? cleanCard.characterVersion,
-      talkativeness: editingCard.talkativeness ?? cleanCard.talkativeness,
+      characterVersion: editingCard.characterVersion?.trim() ? editingCard.characterVersion.trim().slice(0, 60) : undefined,
+      talkativeness: editingCard.talkativeness !== undefined ? Math.min(1, Math.max(0, Math.round(editingCard.talkativeness * 100) / 100)) : cleanCard.talkativeness,
+      groupOnlyGreetings: (editingCard.groupOnlyGreetings || []).map((g) => g.trim()).filter(Boolean).slice(0, 20),
     };
     if (savedCard.worldBookEntries?.length && (studioLorebookDirty || !savedCard.linkedWorldbookId)) {
       const synced = syncCardEmbeddedWorldbook(savedCard);
@@ -1950,6 +1951,33 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
                   className="w-full resize-y rounded-xl border border-amber-100 bg-amber-50/30 p-2.5 text-xs leading-relaxed text-slate-800 outline-none focus:border-amber-300 focus:bg-white placeholder:text-slate-400/80"
                 />
               </div>
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <div>
+                  <span className="block text-[9px] font-bold text-slate-600 mb-1">角色卡版本号（character_version）</span>
+                  <input
+                    type="text"
+                    value={editingCard.characterVersion || ''}
+                    onChange={(event) => updateEditingCard('characterVersion', event.target.value)}
+                    maxLength={60}
+                    placeholder="如 v1.2（供 {{char_version}} 宏读取）"
+                    className="w-full rounded-xl border border-pink-100 bg-slate-50/60 px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
+                  />
+                </div>
+                <div>
+                  <span className="block text-[9px] font-bold text-slate-600 mb-1">
+                    群聊默认健谈度（{Math.round((editingCard.talkativeness ?? 0.5) * 100)}%）
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={editingCard.talkativeness ?? 0.5}
+                    onChange={(event) => updateEditingCard('talkativeness', Number(event.target.value))}
+                    className="mt-2 w-full accent-pink-500"
+                  />
+                </div>
+              </div>
             </div>
           )}
 
@@ -1967,16 +1995,117 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
                 />
               </div>
 
-              <div>
-                <span className="block text-[9px] font-bold text-slate-600 mb-1">备用开场白（每行一条）</span>
-                <textarea
-                  value={(editingCard.alternateGreetings || []).join('\n')}
-                  onChange={(event) => updateEditingCard('alternateGreetings', event.target.value.split(/\n+/).map((item) => item.trim()).filter(Boolean).slice(0, 20))}
-                  maxLength={120000}
-                  rows={4}
-                  placeholder="其他不同情境下的开场白备选，每行一条（可选）"
-                  className="w-full resize-y rounded-xl border border-pink-100 bg-slate-50/60 p-2.5 text-xs leading-relaxed text-slate-800 outline-none focus:border-pink-300 focus:bg-white placeholder:text-slate-400/80"
-                />
+              <div className="space-y-2 rounded-2xl border border-pink-100 bg-pink-50/30 p-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-black text-slate-700">
+                    备用开场白（共 {(editingCard.alternateGreetings || []).length} 条 · 支持多段落）
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => updateEditingCard('alternateGreetings', [...(editingCard.alternateGreetings || []), ''].slice(0, 24))}
+                    className="rounded-lg border border-pink-200 bg-white px-2 py-0.5 text-[9.5px] font-bold text-pink-600 hover:bg-pink-50"
+                  >
+                    + 新增一条
+                  </button>
+                </div>
+                {(editingCard.alternateGreetings || []).length === 0 ? (
+                  <p className="text-[9.5px] text-slate-400">暂无备用开场白，点击右上角可添加多情境开场（开新对话时可左右翻页挑选）。</p>
+                ) : (
+                  <div className="space-y-2">
+                    {(editingCard.alternateGreetings || []).map((greeting, idx) => (
+                      <div key={`alt_${idx}`} className="rounded-xl border border-pink-100 bg-white p-2 space-y-1">
+                        <div className="flex items-center justify-between gap-1 text-[9px] font-bold text-slate-500">
+                          <span>备用开场 #{idx + 1}</span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => {
+                                const list = [...(editingCard.alternateGreetings || [])];
+                                [list[idx - 1], list[idx]] = [list[idx], list[idx - 1]];
+                                updateEditingCard('alternateGreetings', list);
+                              }}
+                              className="rounded border border-slate-200 px-1.5 py-0.5 text-slate-500 disabled:opacity-30"
+                            >↑</button>
+                            <button
+                              type="button"
+                              disabled={idx === (editingCard.alternateGreetings || []).length - 1}
+                              onClick={() => {
+                                const list = [...(editingCard.alternateGreetings || [])];
+                                [list[idx], list[idx + 1]] = [list[idx + 1], list[idx]];
+                                updateEditingCard('alternateGreetings', list);
+                              }}
+                              className="rounded border border-slate-200 px-1.5 py-0.5 text-slate-500 disabled:opacity-30"
+                            >↓</button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const list = (editingCard.alternateGreetings || []).filter((_, i) => i !== idx);
+                                updateEditingCard('alternateGreetings', list);
+                              }}
+                              className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-rose-600"
+                            >删除</button>
+                          </div>
+                        </div>
+                        <textarea
+                          value={greeting}
+                          onChange={(event) => {
+                            const list = [...(editingCard.alternateGreetings || [])];
+                            list[idx] = event.target.value;
+                            updateEditingCard('alternateGreetings', list);
+                          }}
+                          maxLength={12000}
+                          rows={3}
+                          placeholder={`输入第 ${idx + 1} 条备用开场白（完整保留换行与多段落）`}
+                          className="w-full resize-y rounded-lg border border-slate-200 bg-slate-50/50 p-2 text-[11px] leading-relaxed text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2 rounded-2xl border border-indigo-100 bg-indigo-50/30 p-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-black text-indigo-900">
+                    群聊专属开场白（CCv3 group_only_greetings · 共 {(editingCard.groupOnlyGreetings || []).length} 条）
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => updateEditingCard('groupOnlyGreetings', [...(editingCard.groupOnlyGreetings || []), ''].slice(0, 20))}
+                    className="rounded-lg border border-indigo-200 bg-white px-2 py-0.5 text-[9.5px] font-bold text-indigo-600 hover:bg-indigo-50"
+                  >
+                    + 新增群开场
+                  </button>
+                </div>
+                {(editingCard.groupOnlyGreetings || []).length > 0 && (
+                  <div className="space-y-2">
+                    {(editingCard.groupOnlyGreetings || []).map((greeting, idx) => (
+                      <div key={`grp_${idx}`} className="rounded-xl border border-indigo-100 bg-white p-2 space-y-1">
+                        <div className="flex items-center justify-between text-[9px] font-bold text-indigo-600">
+                          <span>群聊开场 #{idx + 1}</span>
+                          <button
+                            type="button"
+                            onClick={() => updateEditingCard('groupOnlyGreetings', (editingCard.groupOnlyGreetings || []).filter((_, i) => i !== idx))}
+                            className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-rose-600"
+                          >删除</button>
+                        </div>
+                        <textarea
+                          value={greeting}
+                          onChange={(event) => {
+                            const list = [...(editingCard.groupOnlyGreetings || [])];
+                            list[idx] = event.target.value;
+                            updateEditingCard('groupOnlyGreetings', list);
+                          }}
+                          maxLength={12000}
+                          rows={2}
+                          placeholder="仅在多人剧场群聊场景下触发的开场白"
+                          className="w-full resize-y rounded-lg border border-slate-200 bg-slate-50/50 p-2 text-[11px] leading-relaxed text-slate-800 outline-none focus:border-indigo-300 focus:bg-white"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div>

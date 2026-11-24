@@ -809,3 +809,88 @@ export function extractReasoningFromHistoryMessages<
   });
   return { messages: extractedCount > 0 ? next : [...messages], extractedCount };
 }
+
+// ============================================================
+// ST 1.19 `public/scripts/chats.js: decodeStyleTags`
+// 轻量级角色卡内联 <style>/<custom-style> 安全作用域隔离清洗器
+// ============================================================
+
+const sanitizeCssDeclarations = (decls: string): string => (
+  decls
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .split(';')
+    .map((line) => line.trim())
+    .filter((line) => {
+      if (!line || !line.includes(':')) return false;
+      const lower = line.toLowerCase();
+      if (
+        lower.includes('url(')
+        || lower.includes('://')
+        || lower.includes('expression(')
+        || lower.includes('javascript:')
+        || lower.includes('behavior:')
+        || lower.includes('-moz-binding')
+        || lower.includes('@import')
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .join('; ')
+);
+
+const prefixScopedSelectors = (rawSelectors: string, scopePrefix: string): string => (
+  rawSelectors
+    .split(',')
+    .map((sel) => sel.trim())
+    .filter(Boolean)
+    .map((sel) => {
+      if (/^(?:html|body|:root)\b/i.test(sel)) {
+        return sel.replace(/^(?:html|body|:root)\b/i, scopePrefix);
+      }
+      if (sel.startsWith(scopePrefix)) return sel;
+      return `${scopePrefix} ${sel}`;
+    })
+    .join(', ')
+);
+
+/**
+ * 提取轻量消息里的 `<style>` / `<custom-style>`，剔除危险规则与外链 URL，
+ * 并强制为每条选择器加上单气泡作用域前缀 `[data-tavern-msg-scope="..."]`，
+ * 确保在不启动 iframe 时也能安全呈现角色卡局部排版与配色，且绝不污染宿主页面。
+ */
+export function extractScopedInlineStyles(
+  raw: string,
+  scopeId: string,
+): { cleanedText: string; scopedCss: string } {
+  const src = String(raw || '');
+  if (!/<\s*(?:custom-)?style\b/i.test(src)) {
+    return { cleanedText: src, scopedCss: '' };
+  }
+  const safeScope = String(scopeId || 'msg').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'msg';
+  const scopePrefix = `[data-tavern-msg-scope="${safeScope}"]`;
+  const cssBlocks: string[] = [];
+
+  const cleanedText = src.replace(/<\s*(?:custom-)?style\b[^>]*>([\s\S]*?)<\s*\/\s*(?:custom-)?style\s*>/gi, (_, cssRaw: string) => {
+    const cleaned = String(cssRaw || '')
+      .replace(/<\s*\/?\s*style[^>]*>/gi, '')
+      .replace(/@(?:import|charset|namespace|font-face)\b[^;]*;?/gi, '')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .slice(0, 8_000);
+    const ruleRe = /([^{}@]+)\{([^{}]+)\}/g;
+    let m: RegExpExecArray | null;
+    while ((m = ruleRe.exec(cleaned)) !== null) {
+      const selectors = prefixScopedSelectors(m[1], scopePrefix);
+      const decls = sanitizeCssDeclarations(m[2]);
+      if (selectors && decls) {
+        cssBlocks.push(`${selectors} { ${decls}; }`);
+      }
+    }
+    return '';
+  });
+
+  return {
+    cleanedText: cleanedText.trim(),
+    scopedCss: cssBlocks.join('\n').slice(0, 12_000),
+  };
+}

@@ -29,7 +29,7 @@ import { TavernCharacterCard, type TavernEmotionKey } from '../../core/tavern/ta
 import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
 import { deduceTavernEmotion, resolveActiveCardSprite } from '../../core/tavern/tavernEmotions';
 import { applyCollapseNewlines, applyMarkdownEscapeStrings, fixGeneratedMarkdown, type TavernChatDisplayMode } from '../../core/tavern/tavernGeneration';
-import { isSentenceTruncated } from '../../core/tavern/tavernTextSanitizer';
+import { extractScopedInlineStyles, isSentenceTruncated } from '../../core/tavern/tavernTextSanitizer';
 import { TavernMessageContent, cleanTavernDisplayMarkup } from './TavernMessageContent';
 import { ImmersiveStoryCard } from './ImmersiveStoryCard';
 import { TavernSandboxFrame, type TavernSandboxContextSnapshot } from './TavernSandboxFrame';
@@ -329,6 +329,13 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
     return next;
   }, [baseVisibleText, stRegexScripts, isUser, messageDepth, sandboxContext, collapseNewlines, autoFixMarkdown, markdownEscapeStrings]);
   const showSandboxHtml = !isUser && !showImmersive && Boolean(sandboxContext) && detectRichHtmlCardMarkup(visibleText);
+  const msgScopeId = React.useMemo(() => msg.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'msg', [msg.id]);
+  const scopedStyleResult = React.useMemo(
+    () => (!showSandboxHtml && !isUser ? extractScopedInlineStyles(visibleText, msgScopeId) : { cleanedText: visibleText, scopedCss: '' }),
+    [showSandboxHtml, isUser, visibleText, msgScopeId],
+  );
+  const displayProseText = scopedStyleResult.cleanedText;
+  const scopedInlineCss = scopedStyleResult.scopedCss;
   const mixedSegments = React.useMemo(
     () => (showSandboxHtml ? splitMixedProseAndHtmlSandboxes(visibleText) : []),
     [showSandboxHtml, visibleText],
@@ -677,14 +684,15 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
             )}
           </div>
         ) : msg.content ? (
-          <div className="space-y-1.5">
+          <div className="space-y-1.5" data-tavern-msg-scope={scopedInlineCss ? msgScopeId : undefined}>
+            {scopedInlineCss && <style data-tavern-inline-style="">{scopedInlineCss}</style>}
             {(!msg.translatedContent || translationDisplayMode === 'bilingual' || showOriginalToggle) && (
               <div
                 className="whitespace-pre-wrap font-sans"
                 style={{ fontSize, lineHeight: 1.6 }}
               >
                 <TavernMessageContent
-                  content={visibleText}
+                  content={displayProseText}
                   searchQuery={searchQuery}
                   enabled={narrativeHighlight}
                   isUser={isUser && !msg.isOOC}

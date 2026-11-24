@@ -259,22 +259,20 @@ import {
   saveTavernAutoBackup,
   type TavernAutoBackupSnapshot,
 } from '../../core/tavern/tavernChatBackups';
-import {
-  TavernDataMaidModal,
-  TavernGalleryModal,
-  TavernCreatorNotesModal,
-  TavernGroupStrategyModal,
-  TavernGuidedRegenModal,
-  TavernInjectionsModal,
-  TavernInsertMessageModal,
-  TavernLogprobsModal,
-  TavernNotepadModal,
-  TavernStatsAndBackupModal,
-  TavernSwipePickerModal,
-  TavernTokenCounterModal,
-  TavernWallpaperModal,
-  type TavernGalleryMediaItem,
-} from './TavernChatToolsModals';
+import type { TavernGalleryMediaItem } from './TavernChatToolsModals';
+const TavernDataMaidModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernDataMaidModal })));
+const TavernGalleryModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernGalleryModal })));
+const TavernCreatorNotesModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernCreatorNotesModal })));
+const TavernGroupStrategyModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernGroupStrategyModal })));
+const TavernGuidedRegenModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernGuidedRegenModal })));
+const TavernInjectionsModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernInjectionsModal })));
+const TavernInsertMessageModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernInsertMessageModal })));
+const TavernLogprobsModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernLogprobsModal })));
+const TavernNotepadModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernNotepadModal })));
+const TavernStatsAndBackupModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernStatsAndBackupModal })));
+const TavernSwipePickerModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernSwipePickerModal })));
+const TavernTokenCounterModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernTokenCounterModal })));
+const TavernWallpaperModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernWallpaperModal })));
 import {
   createTavernTextAttachment,
   formatMessageWithTextAttachments,
@@ -2987,8 +2985,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           dryMultiplier: tavernModelConfig.dryMultiplier,
           dryBase: tavernModelConfig.dryBase,
           dryAllowedLength: tavernModelConfig.dryAllowedLength,
+          drySequenceBreakers: tavernModelConfig.drySequenceBreakers,
           xtcProbability: tavernModelConfig.xtcProbability,
           xtcThreshold: tavernModelConfig.xtcThreshold,
+          topNSigma: tavernModelConfig.topNSigma,
+          typicalP: tavernModelConfig.typicalP,
+          topA: tavernModelConfig.topA,
+          tfsZ: tavernModelConfig.tfsZ,
+          smoothingFactor: tavernModelConfig.smoothingFactor,
+          mirostatMode: tavernModelConfig.mirostatMode,
+          mirostatTau: tavernModelConfig.mirostatTau,
+          mirostatEta: tavernModelConfig.mirostatEta,
+          banEosToken: tavernModelConfig.banEosToken,
           dynamicTemperature: tavernModelConfig.dynamicTemperature,
           minTemp: tavernModelConfig.minTemp,
           maxTemp: tavernModelConfig.maxTemp,
@@ -5851,8 +5859,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               dryMultiplier: tavernModelConfig.dryMultiplier,
               dryBase: tavernModelConfig.dryBase,
               dryAllowedLength: tavernModelConfig.dryAllowedLength,
+              drySequenceBreakers: tavernModelConfig.drySequenceBreakers,
               xtcProbability: tavernModelConfig.xtcProbability,
               xtcThreshold: tavernModelConfig.xtcThreshold,
+              topNSigma: tavernModelConfig.topNSigma,
+              typicalP: tavernModelConfig.typicalP,
+              topA: tavernModelConfig.topA,
+              tfsZ: tavernModelConfig.tfsZ,
+              smoothingFactor: tavernModelConfig.smoothingFactor,
+              mirostatMode: tavernModelConfig.mirostatMode,
+              mirostatTau: tavernModelConfig.mirostatTau,
+              mirostatEta: tavernModelConfig.mirostatEta,
+              banEosToken: tavernModelConfig.banEosToken,
               dynamicTemperature: tavernModelConfig.dynamicTemperature,
               minTemp: tavernModelConfig.minTemp,
               maxTemp: tavernModelConfig.maxTemp,
@@ -9826,193 +9844,209 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         </div>
       )}
 
+      <Suspense fallback={null}>
       {(() => {
         const swipeTarget = swipeGridMessageId ? messages.find((m) => m.id === swipeGridMessageId) : null;
+        if (!swipeTarget || !swipeTarget.candidateReplies || swipeTarget.candidateReplies.length < 2) return null;
         return (
           <TavernSwipePickerModal
-            open={Boolean(swipeTarget && swipeTarget.candidateReplies && swipeTarget.candidateReplies.length >= 2)}
+            open={true}
             onClose={() => setSwipeGridMessageId(null)}
-            candidates={swipeTarget?.candidateReplies || []}
-            activeIndex={swipeTarget?.activeCandidateIndex ?? Math.max(0, (swipeTarget?.candidateReplies || []).indexOf(swipeTarget?.content || ''))}
-            swipeInfo={swipeTarget?.swipeInfo}
-            onSelect={(idx) => {
-              if (swipeTarget) selectAssistantCandidate(swipeTarget.id, idx);
-            }}
+            candidates={swipeTarget.candidateReplies}
+            activeIndex={swipeTarget.activeCandidateIndex ?? Math.max(0, swipeTarget.candidateReplies.indexOf(swipeTarget.content || ''))}
+            swipeInfo={swipeTarget.swipeInfo}
+            onSelect={(idx) => selectAssistantCandidate(swipeTarget.id, idx)}
             onDelete={(idx) => {
-              if (!swipeTarget) return;
               selectAssistantCandidate(swipeTarget.id, idx);
               deleteAssistantCandidate(swipeTarget.id);
             }}
-            onTogglePin={(idx) => {
-              if (swipeTarget) togglePinAssistantCandidate(swipeTarget.id, idx);
-            }}
+            onTogglePin={(idx) => togglePinAssistantCandidate(swipeTarget.id, idx)}
             onCopyCandidate={(text) => {
               void copyMessage(text);
             }}
-            onPruneUnpinned={() => {
-              if (swipeTarget) pruneUnpinnedAssistantCandidates(swipeTarget.id);
-            }}
+            onPruneUnpinned={() => pruneUnpinnedAssistantCandidates(swipeTarget.id)}
           />
         );
       })()}
 
-      <TavernStatsAndBackupModal
-        open={statsBackupModal.open}
-        initialTab={statsBackupModal.tab}
-        onClose={() => setStatsBackupModal((prev) => ({ ...prev, open: false }))}
-        stats={computeTavernChatStats(messages, isGroupScene ? groupParticipants : [activeCard], store.getTavernModelConfig().userName || '旅人')}
-        globalStats={globalStats}
-        globalStatsFailed={globalStatsFailed}
-        backups={autoBackups}
-        onRestoreBackup={handleRestoreAutoBackup}
-        onDeleteBackup={handleDeleteAutoBackup}
-      />
+      {statsBackupModal.open && (
+        <TavernStatsAndBackupModal
+          open={true}
+          initialTab={statsBackupModal.tab}
+          onClose={() => setStatsBackupModal((prev) => ({ ...prev, open: false }))}
+          stats={computeTavernChatStats(messages, isGroupScene ? groupParticipants : [activeCard], store.getTavernModelConfig().userName || '旅人')}
+          globalStats={globalStats}
+          globalStatsFailed={globalStatsFailed}
+          backups={autoBackups}
+          onRestoreBackup={handleRestoreAutoBackup}
+          onDeleteBackup={handleDeleteAutoBackup}
+        />
+      )}
 
-      <TavernGroupStrategyModal
-        open={showGroupStrategyModal}
-        onClose={() => setShowGroupStrategyModal(false)}
-        participants={groupParticipants}
-        settings={groupChatSettings}
-        onChange={(next) => {
-          const saved = saveTavernGroupChatSettings(activeCard.id, next);
-          setGroupChatSettings(saved);
-        }}
-        onReorderParticipant={(cardId, direction) => {
-          const nextIds = reorderGroupParticipants(groupParticipantIds, cardId, direction);
-          setGroupParticipantIds(nextIds);
-          store.saveGroupScene(activeCard.id, nextIds);
-        }}
-      />
+      {showGroupStrategyModal && (
+        <TavernGroupStrategyModal
+          open={true}
+          onClose={() => setShowGroupStrategyModal(false)}
+          participants={groupParticipants}
+          settings={groupChatSettings}
+          onChange={(next) => {
+            const saved = saveTavernGroupChatSettings(activeCard.id, next);
+            setGroupChatSettings(saved);
+          }}
+          onReorderParticipant={(cardId, direction) => {
+            const nextIds = reorderGroupParticipants(groupParticipantIds, cardId, direction);
+            setGroupParticipantIds(nextIds);
+            store.saveGroupScene(activeCard.id, nextIds);
+          }}
+        />
+      )}
 
-      <TavernCreatorNotesModal
-        open={showCreatorNotesModal}
-        cardName={activeCard.nickname || activeCard.name}
-        creator={activeCard.creator}
-        version={activeCard.characterVersion}
-        notes={activeCard.creatorNotes || ''}
-        onClose={() => setShowCreatorNotesModal(false)}
-      />
+      {showCreatorNotesModal && (
+        <TavernCreatorNotesModal
+          open={true}
+          cardName={activeCard.nickname || activeCard.name}
+          creator={activeCard.creator}
+          version={activeCard.characterVersion}
+          notes={activeCard.creatorNotes || ''}
+          onClose={() => setShowCreatorNotesModal(false)}
+        />
+      )}
 
-      <TavernTokenCounterModal
-        open={showTokenCounter}
-        cardName={activeCard.nickname || activeCard.name}
-        report={showTokenCounter ? analyzeTavernTokenBreakdown({
-          card: activeCard,
-          playerPrompt: buildTavernPlayerPromptContext(store.getPlayerProfile(), activeCard.id),
-          memoryText: [memoryState.pinnedMemory, memoryState.summary].filter(Boolean).join('\n'),
-          authorNoteText: authorNoteState.enabled ? authorNoteState.note : '',
-          worldbookText: (activeCard.worldBookEntries || []).filter((e) => e.enabled && e.constant).map((e) => e.content).join('\n'),
-          jailbreakText: resolveActiveTavernJailbreakPreset(jailbreakConfig, jailbreakModelId).preset?.entries.filter((e) => e.enabled).map((e) => e.content).join('\n') || '',
-          historyMessages: messages,
-          contextWindowTokens: generationConfig.contextWindowTokens,
-        }) : null}
-        onClose={() => setShowTokenCounter(false)}
-      />
+      {showTokenCounter && (
+        <TavernTokenCounterModal
+          open={true}
+          cardName={activeCard.nickname || activeCard.name}
+          report={analyzeTavernTokenBreakdown({
+            card: activeCard,
+            playerPrompt: buildTavernPlayerPromptContext(store.getPlayerProfile(), activeCard.id),
+            memoryText: [memoryState.pinnedMemory, memoryState.summary].filter(Boolean).join('\n'),
+            authorNoteText: authorNoteState.enabled ? authorNoteState.note : '',
+            worldbookText: (activeCard.worldBookEntries || []).filter((e) => e.enabled && e.constant).map((e) => e.content).join('\n'),
+            jailbreakText: resolveActiveTavernJailbreakPreset(jailbreakConfig, jailbreakModelId).preset?.entries.filter((e) => e.enabled).map((e) => e.content).join('\n') || '',
+            historyMessages: messages,
+            contextWindowTokens: generationConfig.contextWindowTokens,
+          })}
+          onClose={() => setShowTokenCounter(false)}
+        />
+      )}
 
-      <TavernDataMaidModal
-        open={showDataMaid}
-        validCardIds={store.getCards().map((c) => c.id)}
-        onClose={() => setShowDataMaid(false)}
-        onCleaned={(removed, freed) => {
-          showFeatureNotice(`已清理 ${removed} 项冗余数据，释放 ${(freed / 1024).toFixed(1)} KB`);
-        }}
-      />
+      {showDataMaid && (
+        <TavernDataMaidModal
+          open={true}
+          validCardIds={store.getCards().map((c) => c.id)}
+          onClose={() => setShowDataMaid(false)}
+          onCleaned={(removed, freed) => {
+            showFeatureNotice(`已清理 ${removed} 项冗余数据，释放 ${(freed / 1024).toFixed(1)} KB`);
+          }}
+        />
+      )}
 
-      <TavernLogprobsModal
-        open={Boolean(logprobsModalTokens && logprobsModalTokens.length > 0)}
-        logprobs={logprobsModalTokens || []}
-        onClose={() => setLogprobsModalTokens(null)}
-      />
+      {logprobsModalTokens && logprobsModalTokens.length > 0 && (
+        <TavernLogprobsModal
+          open={true}
+          logprobs={logprobsModalTokens}
+          onClose={() => setLogprobsModalTokens(null)}
+        />
+      )}
 
-      <TavernGalleryModal
-        open={showGalleryModal}
-        cardName={activeCard.nickname || activeCard.name}
-        items={galleryMediaItems}
-        onClose={() => setShowGalleryModal(false)}
-        onPreview={(url) => { setShowGalleryModal(false); setPreviewModalImage(url); }}
-        onDownload={(url) => void downloadSceneCard(url)}
-      />
+      {showGalleryModal && (
+        <TavernGalleryModal
+          open={true}
+          cardName={activeCard.nickname || activeCard.name}
+          items={galleryMediaItems}
+          onClose={() => setShowGalleryModal(false)}
+          onPreview={(url) => { setShowGalleryModal(false); setPreviewModalImage(url); }}
+          onDownload={(url) => void downloadSceneCard(url)}
+        />
+      )}
 
-      <TavernNotepadModal
-        open={showNotepadModal}
-        cardName={activeCard.nickname || activeCard.name}
-        value={notepadState}
-        onClose={() => setShowNotepadModal(false)}
-        onSave={(next) => {
-          const saved = saveTavernNotepad(activeCard.id, next);
-          setNotepadState(saved);
-          showFeatureNotice(saved.content.trim()
-            ? (saved.injectToPrompt ? `剧情便签已保存（将在 @D${saved.depth} 注入上下文）` : '剧情便签已保存')
-            : '剧情便签已清空');
-        }}
-      />
+      {showNotepadModal && (
+        <TavernNotepadModal
+          open={true}
+          cardName={activeCard.nickname || activeCard.name}
+          value={notepadState}
+          onClose={() => setShowNotepadModal(false)}
+          onSave={(next) => {
+            const saved = saveTavernNotepad(activeCard.id, next);
+            setNotepadState(saved);
+            showFeatureNotice(saved.content.trim()
+              ? (saved.injectToPrompt ? `剧情便签已保存（将在 @D${saved.depth} 注入上下文）` : '剧情便签已保存')
+              : '剧情便签已清空');
+          }}
+        />
+      )}
 
-      <TavernInsertMessageModal
-        open={Boolean(insertMsgTarget)}
-        position={insertMsgTarget?.position || 'after'}
-        anchorFloor={insertMsgTarget ? Math.max(1, messages.findIndex((m) => m.id === insertMsgTarget.messageId) + 1) : 1}
-        charName={activeCard.nickname || activeCard.name}
-        userName={store.getTavernModelConfig().userName || '旅人'}
-        onClose={() => setInsertMsgTarget(null)}
-        onConfirm={(payload) => {
-          if (insertMsgTarget) {
+      {insertMsgTarget && (
+        <TavernInsertMessageModal
+          open={true}
+          position={insertMsgTarget.position}
+          anchorFloor={Math.max(1, messages.findIndex((m) => m.id === insertMsgTarget.messageId) + 1)}
+          charName={activeCard.nickname || activeCard.name}
+          userName={store.getTavernModelConfig().userName || '旅人'}
+          onClose={() => setInsertMsgTarget(null)}
+          onConfirm={(payload) => {
             insertMessageAtAnchor(insertMsgTarget.messageId, insertMsgTarget.position, payload);
-          }
-        }}
-      />
+          }}
+        />
+      )}
 
-      <TavernGuidedRegenModal
-        open={Boolean(guidedRegenTarget)}
-        charName={activeCard.nickname || activeCard.name}
-        onClose={() => setGuidedRegenTarget(null)}
-        onConfirm={(guidance) => {
-          if (guidedRegenTarget) {
+      {guidedRegenTarget && (
+        <TavernGuidedRegenModal
+          open={true}
+          charName={activeCard.nickname || activeCard.name}
+          onClose={() => setGuidedRegenTarget(null)}
+          onConfirm={(guidance) => {
             void regenerateAssistantMessage(guidedRegenTarget, guidance);
-          }
-        }}
-      />
+          }}
+        />
+      )}
 
-      <TavernWallpaperModal
-        open={showWallpaperModal}
-        charName={activeCard.nickname || activeCard.name}
-        wallpaper={effectiveSceneWallpaper}
-        overlay={effectiveSceneWallpaperOverlay}
-        onClose={() => setShowWallpaperModal(false)}
-        onSave={(nextWallpaper, nextOverlay) => {
-          setCardWallpaperOverride({ wallpaper: nextWallpaper, overlay: nextOverlay });
-          void store.addCardAsync({
-            ...activeCard,
-            sceneWallpaper: nextWallpaper,
-            sceneWallpaperOverlay: nextOverlay,
-          });
-          showFeatureNotice(nextWallpaper ? '场景壁纸与遮罩已应用' : '已恢复默认聊天背景');
-        }}
-      />
+      {showWallpaperModal && (
+        <TavernWallpaperModal
+          open={true}
+          charName={activeCard.nickname || activeCard.name}
+          wallpaper={effectiveSceneWallpaper}
+          overlay={effectiveSceneWallpaperOverlay}
+          onClose={() => setShowWallpaperModal(false)}
+          onSave={(nextWallpaper, nextOverlay) => {
+            setCardWallpaperOverride({ wallpaper: nextWallpaper, overlay: nextOverlay });
+            void store.addCardAsync({
+              ...activeCard,
+              sceneWallpaper: nextWallpaper,
+              sceneWallpaperOverlay: nextOverlay,
+            });
+            showFeatureNotice(nextWallpaper ? '场景壁纸与遮罩已应用' : '已恢复默认聊天背景');
+          }}
+        />
+      )}
 
-      <TavernInjectionsModal
-        open={showInjectionsModal}
-        charName={activeCard.nickname || activeCard.name}
-        injections={getTavernPromptInjections(`${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`)}
-        onClose={() => setShowInjectionsModal(false)}
-        onAdd={(entry) => {
-          const sessKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
-          setTavernPromptInjection(sessKey, entry);
-          setInjectionsVersion((v) => v + 1);
-          showFeatureNotice(`已添加临时提示词注入「${entry.id}」`);
-        }}
-        onDelete={(id) => {
-          const sessKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
-          flushTavernPromptInjections(sessKey, id);
-          setInjectionsVersion((v) => v + 1);
-          showFeatureNotice(`已移除注入规则「${id}」`);
-        }}
-        onClearAll={() => {
-          const sessKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
-          const count = flushTavernPromptInjections(sessKey);
-          setInjectionsVersion((v) => v + 1);
-          showFeatureNotice(`已清空全部 ${count} 条临时注入`);
-        }}
-      />
+      {showInjectionsModal && (
+        <TavernInjectionsModal
+          open={true}
+          charName={activeCard.nickname || activeCard.name}
+          injections={getTavernPromptInjections(`${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`)}
+          onClose={() => setShowInjectionsModal(false)}
+          onAdd={(entry) => {
+            const sessKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
+            setTavernPromptInjection(sessKey, entry);
+            setInjectionsVersion((v) => v + 1);
+            showFeatureNotice(`已添加临时提示词注入「${entry.id}」`);
+          }}
+          onDelete={(id) => {
+            const sessKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
+            flushTavernPromptInjections(sessKey, id);
+            setInjectionsVersion((v) => v + 1);
+            showFeatureNotice(`已移除注入规则「${id}」`);
+          }}
+          onClearAll={() => {
+            const sessKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
+            const count = flushTavernPromptInjections(sessKey);
+            setInjectionsVersion((v) => v + 1);
+            showFeatureNotice(`已清空全部 ${count} 条临时注入`);
+          }}
+        />
+      )}
+      </Suspense>
 
       {showVnStage && (
         <Suspense fallback={null}>

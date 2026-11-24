@@ -44,8 +44,18 @@ export interface TavernConnectionProfile {
   dryMultiplier?: number;
   dryBase?: number;
   dryAllowedLength?: number;
+  drySequenceBreakers?: string;
   xtcProbability?: number;
   xtcThreshold?: number;
+  topNSigma?: number;
+  typicalP?: number;
+  topA?: number;
+  tfsZ?: number;
+  smoothingFactor?: number;
+  mirostatMode?: 0 | 1 | 2;
+  mirostatTau?: number;
+  mirostatEta?: number;
+  banEosToken?: boolean;
   dynamicTemperature?: boolean;
   minTemp?: number;
   maxTemp?: number;
@@ -256,8 +266,18 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
     ...(dryMultiplier !== undefined && dryMultiplier > 0 ? { dryMultiplier } : {}),
     ...(dryBase !== undefined ? { dryBase } : {}),
     ...(dryAllowedLength !== undefined ? { dryAllowedLength } : {}),
+    ...(typeof raw.drySequenceBreakers === 'string' && raw.drySequenceBreakers.trim() ? { drySequenceBreakers: raw.drySequenceBreakers.trim().slice(0, 200) } : {}),
     ...(xtcProbability !== undefined && xtcProbability > 0 ? { xtcProbability } : {}),
     ...(xtcThreshold !== undefined ? { xtcThreshold } : {}),
+    ...(normalizeBoundedNumber(raw.topNSigma, 0, 5, 2) !== undefined && Number(raw.topNSigma) > 0 ? { topNSigma: normalizeBoundedNumber(raw.topNSigma, 0, 5, 2) } : {}),
+    ...(normalizeBoundedNumber(raw.typicalP, 0, 1, 3) !== undefined && Number(raw.typicalP) > 0 && Number(raw.typicalP) < 1 ? { typicalP: normalizeBoundedNumber(raw.typicalP, 0, 1, 3) } : {}),
+    ...(normalizeBoundedNumber(raw.topA, 0, 1, 3) !== undefined && Number(raw.topA) > 0 ? { topA: normalizeBoundedNumber(raw.topA, 0, 1, 3) } : {}),
+    ...(normalizeBoundedNumber(raw.tfsZ, 0, 1, 3) !== undefined && Number(raw.tfsZ) > 0 && Number(raw.tfsZ) < 1 ? { tfsZ: normalizeBoundedNumber(raw.tfsZ, 0, 1, 3) } : {}),
+    ...(normalizeBoundedNumber(raw.smoothingFactor, 0, 2, 2) !== undefined && Number(raw.smoothingFactor) > 0 ? { smoothingFactor: normalizeBoundedNumber(raw.smoothingFactor, 0, 2, 2) } : {}),
+    ...(raw.mirostatMode === 1 || raw.mirostatMode === 2 ? { mirostatMode: raw.mirostatMode } : {}),
+    ...(normalizeBoundedNumber(raw.mirostatTau, 0, 10, 2) !== undefined && Number(raw.mirostatTau) > 0 ? { mirostatTau: normalizeBoundedNumber(raw.mirostatTau, 0, 10, 2) } : {}),
+    ...(normalizeBoundedNumber(raw.mirostatEta, 0, 1, 3) !== undefined && Number(raw.mirostatEta) > 0 ? { mirostatEta: normalizeBoundedNumber(raw.mirostatEta, 0, 1, 3) } : {}),
+    ...(raw.banEosToken === true ? { banEosToken: true } : {}),
     ...(dynamicTemperature ? { dynamicTemperature: true } : {}),
     ...(minTemp !== undefined ? { minTemp } : {}),
     ...(maxTemp !== undefined ? { maxTemp } : {}),
@@ -388,8 +408,18 @@ export const applyConnectionProfileToConfig = (profile: TavernConnectionProfile)
   dryMultiplier: profile.dryMultiplier,
   dryBase: profile.dryBase,
   dryAllowedLength: profile.dryAllowedLength,
+  drySequenceBreakers: profile.drySequenceBreakers,
   xtcProbability: profile.xtcProbability,
   xtcThreshold: profile.xtcThreshold,
+  topNSigma: profile.topNSigma,
+  typicalP: profile.typicalP,
+  topA: profile.topA,
+  tfsZ: profile.tfsZ,
+  smoothingFactor: profile.smoothingFactor,
+  mirostatMode: profile.mirostatMode,
+  mirostatTau: profile.mirostatTau,
+  mirostatEta: profile.mirostatEta,
+  banEosToken: profile.banEosToken,
   dynamicTemperature: profile.dynamicTemperature,
   minTemp: profile.minTemp,
   maxTemp: profile.maxTemp,

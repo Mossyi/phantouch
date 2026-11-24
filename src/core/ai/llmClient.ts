@@ -68,8 +68,18 @@ export interface LlmGenerationOptions {
   dryMultiplier?: number;
   dryBase?: number;
   dryAllowedLength?: number;
+  drySequenceBreakers?: string;
   xtcProbability?: number;
   xtcThreshold?: number;
+  topNSigma?: number;
+  typicalP?: number;
+  topA?: number;
+  tfsZ?: number;
+  smoothingFactor?: number;
+  mirostatMode?: 0 | 1 | 2;
+  mirostatTau?: number;
+  mirostatEta?: number;
+  banEosToken?: boolean;
   dynamicTemperature?: boolean;
   minTemp?: number;
   maxTemp?: number;
@@ -129,7 +139,7 @@ export const extractOpenAIUsageStats = (rawUsage: unknown, model?: string): LlmU
 
 const shouldDropExtraParams = (status: number, responseText: string): boolean => {
   if (status !== 400 && status !== 422) return false;
-  return /stream_options|include_usage|reasoning_effort|verbosity|top_k|min_p|repetition_penalty|seed|logit_bias|dry_multiplier|dry_base|dry_allowed_length|xtc_probability|xtc_threshold|dynamic_temperature|min_temp|max_temp|guidance_scale|negative_prompt|unknown field|unrecognized|extra_forbidden|not permitted|unsupported/i.test(String(responseText || ''));
+  return /stream_options|include_usage|reasoning_effort|verbosity|top_k|min_p|repetition_penalty|seed|logit_bias|dry_multiplier|dry_base|dry_allowed_length|dry_sequence_breakers|xtc_probability|xtc_threshold|top_n_sigma|typical_p|top_a|tfs_z|smoothing_factor|mirostat|ban_eos_token|dynamic_temperature|min_temp|max_temp|guidance_scale|negative_prompt|unknown field|unrecognized|extra_forbidden|not permitted|unsupported/i.test(String(responseText || ''));
 };
 
 export const normalizeStopStrings = (value: unknown): string[] => {
@@ -273,8 +283,18 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
     ...(Number.isFinite(dryMultiplier) && dryMultiplier > 0 && dryMultiplier <= 5 ? { dryMultiplier: Math.round(dryMultiplier * 100) / 100 } : {}),
     ...(Number.isFinite(dryBase) && dryBase >= 1 && dryBase <= 4 ? { dryBase: Math.round(dryBase * 100) / 100 } : {}),
     ...(Number.isFinite(dryAllowedLength) && dryAllowedLength >= 1 && dryAllowedLength <= 20 ? { dryAllowedLength: Math.round(dryAllowedLength) } : {}),
+    ...(typeof raw.drySequenceBreakers === 'string' && raw.drySequenceBreakers.trim() ? { drySequenceBreakers: raw.drySequenceBreakers.trim().slice(0, 200) } : {}),
     ...(Number.isFinite(xtcProbability) && xtcProbability > 0 && xtcProbability <= 1 ? { xtcProbability: Math.round(xtcProbability * 1000) / 1000 } : {}),
     ...(Number.isFinite(xtcThreshold) && xtcThreshold >= 0 && xtcThreshold <= 0.5 ? { xtcThreshold: Math.round(xtcThreshold * 1000) / 1000 } : {}),
+    ...(Number.isFinite(Number(raw.topNSigma)) && Number(raw.topNSigma) > 0 && Number(raw.topNSigma) <= 5 ? { topNSigma: Math.round(Number(raw.topNSigma) * 100) / 100 } : {}),
+    ...(Number.isFinite(Number(raw.typicalP)) && Number(raw.typicalP) > 0 && Number(raw.typicalP) < 1 ? { typicalP: Math.round(Number(raw.typicalP) * 1000) / 1000 } : {}),
+    ...(Number.isFinite(Number(raw.topA)) && Number(raw.topA) > 0 && Number(raw.topA) <= 1 ? { topA: Math.round(Number(raw.topA) * 1000) / 1000 } : {}),
+    ...(Number.isFinite(Number(raw.tfsZ)) && Number(raw.tfsZ) > 0 && Number(raw.tfsZ) < 1 ? { tfsZ: Math.round(Number(raw.tfsZ) * 1000) / 1000 } : {}),
+    ...(Number.isFinite(Number(raw.smoothingFactor)) && Number(raw.smoothingFactor) > 0 && Number(raw.smoothingFactor) <= 2 ? { smoothingFactor: Math.round(Number(raw.smoothingFactor) * 100) / 100 } : {}),
+    ...(raw.mirostatMode === 1 || raw.mirostatMode === 2 ? { mirostatMode: raw.mirostatMode } : {}),
+    ...(Number.isFinite(Number(raw.mirostatTau)) && Number(raw.mirostatTau) > 0 && Number(raw.mirostatTau) <= 10 ? { mirostatTau: Math.round(Number(raw.mirostatTau) * 100) / 100 } : {}),
+    ...(Number.isFinite(Number(raw.mirostatEta)) && Number(raw.mirostatEta) > 0 && Number(raw.mirostatEta) <= 1 ? { mirostatEta: Math.round(Number(raw.mirostatEta) * 1000) / 1000 } : {}),
+    ...(raw.banEosToken === true ? { banEosToken: true } : {}),
     ...(raw.dynamicTemperature === true ? { dynamicTemperature: true } : {}),
     ...(Number.isFinite(minTemp) && minTemp >= 0 && minTemp <= 2 ? { minTemp: Math.round(minTemp * 100) / 100 } : {}),
     ...(Number.isFinite(maxTemp) && maxTemp >= 0 && maxTemp <= 5 ? { maxTemp: Math.round(maxTemp * 100) / 100 } : {}),
@@ -321,11 +341,31 @@ const buildAdvancedOpenAiSamplerBody = (gen: LlmGenerationOptions, baseUrl = '')
     dry_multiplier: gen.dryMultiplier,
     ...(typeof gen.dryBase === 'number' ? { dry_base: gen.dryBase } : {}),
     ...(typeof gen.dryAllowedLength === 'number' ? { dry_allowed_length: gen.dryAllowedLength } : {}),
+    ...(gen.drySequenceBreakers ? {
+      dry_sequence_breakers: (() => {
+        try {
+          const parsed = JSON.parse(gen.drySequenceBreakers);
+          if (Array.isArray(parsed)) return parsed.map(String).slice(0, 16);
+        } catch {}
+        return gen.drySequenceBreakers.split(/[,，]+/).map((s) => s.trim()).filter(Boolean).slice(0, 16);
+      })(),
+    } : {}),
   } : {}),
   ...(typeof gen.xtcProbability === 'number' && gen.xtcProbability > 0 ? {
     xtc_probability: gen.xtcProbability,
     ...(typeof gen.xtcThreshold === 'number' ? { xtc_threshold: gen.xtcThreshold } : {}),
   } : {}),
+  ...(typeof gen.topNSigma === 'number' && gen.topNSigma > 0 ? { top_n_sigma: gen.topNSigma } : {}),
+  ...(typeof gen.typicalP === 'number' && gen.typicalP > 0 && gen.typicalP < 1 ? { typical_p: gen.typicalP } : {}),
+  ...(typeof gen.topA === 'number' && gen.topA > 0 ? { top_a: gen.topA } : {}),
+  ...(typeof gen.tfsZ === 'number' && gen.tfsZ > 0 && gen.tfsZ < 1 ? { tfs_z: gen.tfsZ } : {}),
+  ...(typeof gen.smoothingFactor === 'number' && gen.smoothingFactor > 0 ? { smoothing_factor: gen.smoothingFactor } : {}),
+  ...(gen.mirostatMode === 1 || gen.mirostatMode === 2 ? {
+    mirostat_mode: gen.mirostatMode,
+    ...(typeof gen.mirostatTau === 'number' ? { mirostat_tau: gen.mirostatTau } : {}),
+    ...(typeof gen.mirostatEta === 'number' ? { mirostat_eta: gen.mirostatEta } : {}),
+  } : {}),
+  ...(gen.banEosToken === true ? { ban_eos_token: true } : {}),
   ...(gen.dynamicTemperature ? {
     dynamic_temperature: true,
     ...(typeof gen.minTemp === 'number' ? { min_temp: gen.minTemp } : {}),

@@ -312,8 +312,18 @@ export interface TavernModelConfig {
   dryMultiplier?: number;
   dryBase?: number;
   dryAllowedLength?: number;
+  drySequenceBreakers?: string;
   xtcProbability?: number;
   xtcThreshold?: number;
+  topNSigma?: number;
+  typicalP?: number;
+  topA?: number;
+  tfsZ?: number;
+  smoothingFactor?: number;
+  mirostatMode?: 0 | 1 | 2;
+  mirostatTau?: number;
+  mirostatEta?: number;
+  banEosToken?: boolean;
   dynamicTemperature?: boolean;
   minTemp?: number;
   maxTemp?: number;

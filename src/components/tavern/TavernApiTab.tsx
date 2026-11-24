@@ -1508,6 +1508,112 @@ export const TavernApiTab: React.FC = () => {
                               className="w-full rounded-lg border border-pink-100 bg-white px-2 py-1 text-[10.5px] text-slate-800 outline-none focus:border-pink-400"
                             />
                           )}
+                          <div className="border-t border-pink-100/70 pt-2 space-y-2">
+                            <div className="text-[9.5px] font-black text-slate-600">本地/发烧采样器（llama.cpp / KoboldCPP / TabbyAPI）</div>
+                            <div className="grid grid-cols-3 gap-2">
+                              <div>
+                                <label className="text-[9.5px] text-slate-500">Top-n-Sigma</label>
+                                <input
+                                  type="number" min={0} max={5} step={0.1}
+                                  value={config.topNSigma ?? ''}
+                                  onChange={(e) => setConfig({ ...config, topNSigma: e.target.value ? Number(e.target.value) : undefined })}
+                                  placeholder="关"
+                                  className="mt-0.5 w-full rounded-lg border border-pink-100 bg-white px-2 py-1 font-mono text-[10px]"
+                                />
+                              </div>
+                              <div>
+                                <label className="text-[9.5px] text-slate-500">Typical-P</label>
+                                <input
+                                  type="number" min={0} max={1} step={0.05}
+                                  value={config.typicalP ?? ''}
+                                  onChange={(e) => setConfig({ ...config, typicalP: e.target.value ? Number(e.target.value) : undefined })}
+                                  placeholder="1.0"
+                                  className="mt-0.5 w-full rounded-lg border border-pink-100 bg-white px-2 py-1 font-mono text-[10px]"
+                                />
+                              </div>
+                              <div>
+                                <label className="text-[9.5px] text-slate-500">Top-A</label>
+                                <input
+                                  type="number" min={0} max={1} step={0.05}
+                                  value={config.topA ?? ''}
+                                  onChange={(e) => setConfig({ ...config, topA: e.target.value ? Number(e.target.value) : undefined })}
+                                  placeholder="0"
+                                  className="mt-0.5 w-full rounded-lg border border-pink-100 bg-white px-2 py-1 font-mono text-[10px]"
+                                />
+                              </div>
+                              <div>
+                                <label className="text-[9.5px] text-slate-500">TFS-Z</label>
+                                <input
+                                  type="number" min={0} max={1} step={0.05}
+                                  value={config.tfsZ ?? ''}
+                                  onChange={(e) => setConfig({ ...config, tfsZ: e.target.value ? Number(e.target.value) : undefined })}
+                                  placeholder="1.0"
+                                  className="mt-0.5 w-full rounded-lg border border-pink-100 bg-white px-2 py-1 font-mono text-[10px]"
+                                />
+                              </div>
+                              <div>
+                                <label className="text-[9.5px] text-slate-500">Smoothing</label>
+                                <input
+                                  type="number" min={0} max={2} step={0.05}
+                                  value={config.smoothingFactor ?? ''}
+                                  onChange={(e) => setConfig({ ...config, smoothingFactor: e.target.value ? Number(e.target.value) : undefined })}
+                                  placeholder="0"
+                                  className="mt-0.5 w-full rounded-lg border border-pink-100 bg-white px-2 py-1 font-mono text-[10px]"
+                                />
+                              </div>
+                              <div>
+                                <label className="text-[9.5px] text-slate-500">Mirostat</label>
+                                <select
+                                  value={config.mirostatMode ?? 0}
+                                  onChange={(e) => {
+                                    const m = Number(e.target.value);
+                                    setConfig({ ...config, mirostatMode: m === 1 || m === 2 ? m : undefined });
+                                  }}
+                                  className="mt-0.5 w-full rounded-lg border border-pink-100 bg-white px-1.5 py-1 text-[10px]"
+                                >
+                                  <option value={0}>关闭</option>
+                                  <option value={1}>Mirostat 1</option>
+                                  <option value={2}>Mirostat 2</option>
+                                </select>
+                              </div>
+                            </div>
+                            {(config.mirostatMode === 1 || config.mirostatMode === 2) && (
+                              <div className="grid grid-cols-2 gap-2">
+                                <input
+                                  type="number" min={0} max={10} step={0.5}
+                                  value={config.mirostatTau ?? ''}
+                                  onChange={(e) => setConfig({ ...config, mirostatTau: e.target.value ? Number(e.target.value) : undefined })}
+                                  placeholder="Mirostat Tau (默认 5.0)"
+                                  className="w-full rounded-lg border border-pink-100 bg-white px-2 py-1 font-mono text-[10px]"
+                                />
+                                <input
+                                  type="number" min={0} max={1} step={0.05}
+                                  value={config.mirostatEta ?? ''}
+                                  onChange={(e) => setConfig({ ...config, mirostatEta: e.target.value ? Number(e.target.value) : undefined })}
+                                  placeholder="Mirostat Eta (默认 0.1)"
+                                  className="w-full rounded-lg border border-pink-100 bg-white px-2 py-1 font-mono text-[10px]"
+                                />
+                              </div>
+                            )}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <input
+                                type="text"
+                                value={config.drySequenceBreakers ?? ''}
+                                onChange={(e) => setConfig({ ...config, drySequenceBreakers: e.target.value || undefined })}
+                                placeholder='DRY 断句符（可选，如 ["\n", ":", "*"]）'
+                                className="min-w-[180px] flex-1 rounded-lg border border-pink-100 bg-white px-2 py-1 font-mono text-[10px]"
+                              />
+                              <label className="flex items-center gap-1.5 text-[10px] font-bold text-slate-700 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={config.banEosToken === true}
+                                  onChange={(e) => setConfig({ ...config, banEosToken: e.target.checked || undefined })}
+                                  className="rounded accent-pink-500"
+                                />
+                                禁用 EOS (ban_eos)
+                              </label>
+                            </div>
+                          </div>
                         </div>
                       </div>
                     )}
