@@ -75,6 +75,8 @@ export interface TavernSpeechPrepareOptions {
   narrateMode?: 'all' | 'dialogues_only' | 'quoted_only';
   /** ST 1.19 `skip_codeblocks`：跳过 ``` 与 ~~~ 代码块（默认 true） */
   skipCodeblocks?: boolean;
+  /** ST 1.19 `ignore_brackets`：跳过全角/半角括号与方括号内的心理/旁白描写 */
+  ignoreBrackets?: boolean;
 }
 
 export const prepareTavernSpeechText = (text: unknown, options?: TavernSpeechPrepareOptions): string => {
@@ -95,6 +97,17 @@ export const prepareTavernSpeechText = (text: unknown, options?: TavernSpeechPre
     cleaned = cleaned
       .replace(/```[\s\S]*?```/g, '')
       .replace(/~~~[\s\S]*?~~~/g, '');
+  }
+
+  if (options?.ignoreBrackets) {
+    const strippedBrackets = cleaned
+      .replace(/（[^）\n]{1,300}）/g, ' ')
+      .replace(/\([^)\n]{1,300}\)/g, ' ')
+      .replace(/【[^】\n]{1,200}】/g, ' ')
+      .replace(/\[[^\]\n]{1,200}\]/g, ' ')
+      .replace(/[ \t]{2,}/g, ' ')
+      .trim();
+    if (strippedBrackets) cleaned = strippedBrackets;
   }
 
   if (options?.narrateMode === 'quoted_only') {

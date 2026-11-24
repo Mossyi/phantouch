@@ -131,6 +131,7 @@ export interface TavernMessageItemProps {
   showTimestamps?: boolean;
   reasoningAutoExpand?: boolean;
   showMessageTokenCount?: boolean;
+  ttsNarrateTranslatedOnly?: boolean;
 }
 
 export const areTavernMessageItemPropsEqual = (
@@ -169,6 +170,7 @@ export const areTavernMessageItemPropsEqual = (
     || prev.showTimestamps !== next.showTimestamps
     || prev.reasoningAutoExpand !== next.reasoningAutoExpand
     || prev.showMessageTokenCount !== next.showMessageTokenCount
+    || prev.ttsNarrateTranslatedOnly !== next.ttsNarrateTranslatedOnly
   ) {
     return false;
   }
@@ -271,6 +273,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   showTimestamps = false,
   reasoningAutoExpand = false,
   showMessageTokenCount = true,
+  ttsNarrateTranslatedOnly = false,
 }) => {
   const [thinkingOpen, setThinkingOpen] = React.useState(reasoningAutoExpand);
   React.useEffect(() => {
@@ -894,7 +897,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                   <Languages className={`h-3.5 w-3.5 ${translatingMessageId === msg.id ? 'animate-pulse' : ''}`} />
                 </button>
               )}
-              <button onClick={() => onSpeak(visibleText, msg.speakerCardId)} aria-label="朗读回复" title="朗读回复" className={actionBtnClass}><Volume2 className="h-3.5 w-3.5" /></button>
+              <button onClick={() => onSpeak(ttsNarrateTranslatedOnly && msg.translatedContent ? msg.translatedContent : visibleText, msg.speakerCardId)} aria-label="朗读回复" title="朗读回复" className={actionBtnClass}><Volume2 className="h-3.5 w-3.5" /></button>
               <button onClick={() => onSaveCheckpoint(msg)} aria-label="保存消息检查点" title="保存到这条回复并创建分支检查点" className={actionBtnClass}><GitBranch className="h-3.5 w-3.5" /></button>
               {onCutFromMessage && (
                 <button

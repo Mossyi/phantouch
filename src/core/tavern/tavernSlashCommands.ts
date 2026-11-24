@@ -104,6 +104,9 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'backtomain', usage: '/backtomain', description: 'ST 1.19 从分支/检查点一键返回父级主线对话', insertText: '/backtomain', category: 'chat' },
   { name: 'bg', usage: '/bg [图片URL或 clear]', description: 'ST 1.19 锁定或清除当前角色的专属聊天背景图', insertText: '/bg ', category: 'chat' },
   { name: 'jump', usage: '/jump <楼层号|top|bottom>', description: 'ST 1.19 长对话快速定位跳转到指定楼层（#1 起）', insertText: '/jump ', category: 'chat' },
+  { name: 'buttons', usage: '/buttons labels=["选项A","选项B"] 提示词', description: 'ST 1.19 弹出交互式按钮选择框并将所选文本输出到管道 {{pipe}}', insertText: '/buttons labels=["继续探索","原地观察"] 请选择行动', category: 'script' },
+  { name: 'input', usage: '/input [default=默认值] 提示词', description: 'ST 1.19 弹出交互式文本输入框并将输入内容输出到管道 {{pipe}}', insertText: '/input 请输入内容', category: 'script' },
+  { name: 'fuzzy', usage: '/fuzzy list=["词1","词2"] 查询词', description: 'ST 1.19 在候选列表中模糊匹配最接近项并输出到管道 {{pipe}}', insertText: '/fuzzy list=["选项A","选项B"] ', category: 'script' },
   { name: 'inject', usage: '/inject id=标签 position=chat depth=0 内容', description: 'ST 1.19 动态注入临时提示词（支持 ephemeral=true）', insertText: '/inject id=note position=chat depth=0 ', category: 'prompt' },
   { name: 'flushinject', usage: '/flushinject [id]', description: '清除指定或全部 /inject 临时注入', insertText: '/flushinject ', category: 'prompt' },
   { name: 'listinjects', usage: '/listinjects', description: '查看当前会话生效的 /inject 注入列表', insertText: '/listinjects', category: 'prompt' },
@@ -278,7 +281,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'roll', 'setvar', 'getvar', 'delvar', 'addvar', 'incvar', 'decvar', 'flushvar',
   'setglobalvar', 'getglobalvar', 'addglobalvar', 'incglobalvar', 'decglobalvar', 'flushglobalvar', 'let', 'var',
   'pass', 'echo', 'if', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
-  'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup',
+  'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup', 'buttons', 'input', 'fuzzy',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
   'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
 ]);
@@ -332,6 +335,10 @@ export interface TavernSlashScriptHost {
   backToMainChat?: () => string;
   setCardBackground?: (urlOrClear: string) => string;
   jumpToFloor?: (target: string) => string;
+  /** ST 1.19 `/buttons`：弹出多选按钮交互弹窗，返回所选标签（取消时返回 null） */
+  promptButtons?: (prompt: string, labels: string[]) => Promise<string | null> | string | null;
+  /** ST 1.19 `/input`：弹出文本输入交互弹窗，返回输入内容（取消时返回 null） */
+  promptInput?: (prompt: string, defaultValue?: string) => Promise<string | null> | string | null;
   updateGenerationParam?: (param: 'temperature' | 'maxTokens' | 'topP', value?: number) => string;
   countChatTokens?: () => number;
   copyToClipboard?: (text: string) => void | Promise<void>;
@@ -1518,6 +1525,46 @@ const runPipelineSegments = async (
         }
         break;
       }
+
+      case 'buttons': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const rawLabels = named.labels || named.list || '';
+        const labels = parseSlashStringList(rawLabels);
+        const promptText = stripSurroundingQuotes(positional || state.pipe || '请选择一项').trim();
+        if (labels.length === 0) {
+          host.notice('用法：/buttons labels=["选项1","选项2"] 提示文案');
+          state.pipe = '';
+        } else if (host.promptButtons) {
+          const picked = await host.promptButtons(promptText, labels);
+          state.pipe = picked ?? '';
+        } else {
+          state.pipe = labels[0] || '';
+        }
+        break;
+      }
+
+      case 'input': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const defaultValue = stripSurroundingQuotes(named.default || '').trim() || undefined;
+        const promptText = stripSurroundingQuotes(positional || state.pipe || '请输入内容').trim();
+        if (host.promptInput) {
+          const entered = await host.promptInput(promptText, defaultValue);
+          state.pipe = entered ?? '';
+        } else {
+          state.pipe = defaultValue || '';
+        }
+        break;
+      }
+
+      case 'fuzzy': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const candidates = parseSlashStringList(named.list || named.labels || '');
+        const query = stripSurroundingQuotes(positional || state.pipe || '').trim();
+        const best = fuzzyMatchSlashCandidates(query, candidates);
+        state.pipe = best;
+        if (isTopLevelSinglePipeline) host.notice(best ? `匹配结果：${best}` : '未找到匹配项');
+        break;
+      }
     }
   }
 
@@ -1558,6 +1605,9 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/backtomain', insertText: '/backtomain', description: '从分支/检查点一键返回父级主线对话' },
   { kind: 'command', token: '/bg', insertText: '/bg ', description: '锁定当前角色专属背景图（URL / clear 清除）' },
   { kind: 'command', token: '/jump', insertText: '/jump ', description: '长对话一键跳转到指定楼层（楼层号 / top / bottom）' },
+  { kind: 'command', token: '/buttons', insertText: '/buttons labels=["选项A","选项B"] ', description: '弹出多选按钮交互框并将点击项送入 {{pipe}}' },
+  { kind: 'command', token: '/input', insertText: '/input ', description: '弹出文本输入框并将用户输入送入 {{pipe}}' },
+  { kind: 'command', token: '/fuzzy', insertText: '/fuzzy list=["选项A","选项B"] ', description: '在候选列表中模糊匹配最接近项并输出到 {{pipe}}' },
   { kind: 'command', token: '/cut', insertText: '/cut 0', description: '从指定楼层起截断之后全部对话' },
   { kind: 'command', token: '/count', insertText: '/count', description: '统计当前对话或指定文本的估算 Token 数' },
   { kind: 'command', token: '/copy', insertText: '/copy', description: '复制指定文本、管道值或最后一条回复' },
@@ -1719,4 +1769,72 @@ export const executeTavernSlashScript = async (
     stepsExecuted: state.steps,
     ...(state.abortedReason ? { abortedReason: state.abortedReason } : {}),
   };
+};
+
+/** 解析 `/buttons labels=[...]` 与 `/fuzzy list=[...]` 的 JSON 数组或逗号分隔字符串列表 */
+export const parseSlashStringList = (raw: string): string[] => {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned) return [];
+  const unquoted = (
+    (cleaned.startsWith('"') && cleaned.endsWith('"'))
+    || (cleaned.startsWith("'") && cleaned.endsWith("'"))
+  ) ? cleaned.slice(1, -1).trim() : cleaned;
+  if (unquoted.startsWith('[') && unquoted.endsWith(']')) {
+    try {
+      const parsed = JSON.parse(unquoted);
+      if (Array.isArray(parsed)) {
+        return parsed.map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 24);
+      }
+    } catch {
+      // 回退逗号拆分
+    }
+  }
+  return unquoted
+    .replace(/^\[|\]$/g, '')
+    .split(/[,，|]+/)
+    .map((s) => s.trim().replace(/^["']|["']$/g, '').trim())
+    .filter(Boolean)
+    .slice(0, 24);
+};
+
+/** ST 1.19 `/fuzzy` 模糊匹配：精确 > 前缀 > 子串 > 子序列/字符重合度 */
+export const fuzzyMatchSlashCandidates = (query: string, candidates: readonly string[]): string => {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q || candidates.length === 0) return '';
+  let best = '';
+  let bestScore = 0;
+  for (const cand of candidates) {
+    const c = String(cand || '').trim();
+    if (!c) continue;
+    const cl = c.toLowerCase();
+    let score = 0;
+    if (cl === q) score = 1000;
+    else if (cl.startsWith(q)) score = 700 - (cl.length - q.length);
+    else if (cl.includes(q)) score = 500 - cl.indexOf(q);
+    else {
+      let qi = 0;
+      let matched = 0;
+      for (let i = 0; i < cl.length && qi < q.length; i += 1) {
+        if (cl[i] === q[qi]) {
+          qi += 1;
+          matched += 1;
+        }
+      }
+      if (matched === q.length) {
+        score = 300 - (cl.length - q.length);
+      } else {
+        const qChars = new Set(q.split(''));
+        let overlap = 0;
+        for (const ch of cl) {
+          if (qChars.has(ch)) overlap += 1;
+        }
+        if (overlap > 0) score = Math.round((overlap / Math.max(q.length, cl.length)) * 150);
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = c;
+    }
+  }
+  return bestScore >= 40 ? best : '';
 };

@@ -2619,6 +2619,67 @@ export const TavernApiTab: React.FC = () => {
                       />
                       TTS 自动跳过代码块 (skip_codeblocks)
                     </label>
+                    <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={generationConfig.ttsNarrateTranslatedOnly === true}
+                        onChange={(event) => setGenerationConfig((prev) => ({
+                          ...prev,
+                          ttsNarrateTranslatedOnly: event.target.checked || undefined,
+                        }))}
+                        className="h-3.5 w-3.5 rounded accent-emerald-600"
+                      />
+                      有双语译文时优先朗读中文译文 (narrate_translated_only)
+                    </label>
+                    <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={generationConfig.ttsIgnoreBrackets === true}
+                        onChange={(event) => setGenerationConfig((prev) => ({
+                          ...prev,
+                          ttsIgnoreBrackets: event.target.checked || undefined,
+                        }))}
+                        className="h-3.5 w-3.5 rounded accent-emerald-600"
+                      />
+                      朗读跳过括号内心理/旁白描写 (ignore_brackets)
+                    </label>
+                    <label className="text-[10px] font-semibold text-slate-600">
+                      语音朗读倍速 ({(generationConfig.ttsPlaybackRate ?? 1).toFixed(2)}x)
+                      <input
+                        type="range"
+                        min={0.7}
+                        max={1.8}
+                        step={0.05}
+                        value={generationConfig.ttsPlaybackRate ?? 1}
+                        onChange={(event) => {
+                          const v = Number(event.target.value);
+                          setGenerationConfig((prev) => ({
+                            ...prev,
+                            ttsPlaybackRate: Math.abs(v - 1) < 0.01 ? undefined : v,
+                          }));
+                        }}
+                        className="mt-1 w-full accent-emerald-600"
+                      />
+                    </label>
+                    <label className="text-[10px] font-semibold text-slate-600">
+                      思维链解析模板（ST reasoning.js）
+                      <select
+                        value={generationConfig.reasoningTemplateId || 'auto'}
+                        onChange={(event) => setGenerationConfig((prev) => ({
+                          ...prev,
+                          reasoningTemplateId: event.target.value === 'auto' ? undefined : event.target.value as TavernGenerationConfig['reasoningTemplateId'],
+                        }))}
+                        className="mt-1 w-full rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[10px] text-slate-800 outline-none focus:border-emerald-400"
+                      >
+                        <option value="auto">自动识别全部常见标签（推荐）</option>
+                        <option value="think_xml">DeepSeek / Qwen (&lt;think&gt;...&lt;/think&gt;)</option>
+                        <option value="thinking_xml">Claude (&lt;thinking&gt;...&lt;/thinking&gt;)</option>
+                        <option value="thought_xml">Gemini (&lt;thought&gt;...&lt;/thought&gt;)</option>
+                        <option value="bracket_thought">方括号 ([Thought]...[/Thought])</option>
+                        <option value="thinking_process">纯文本段落 (Thinking Process: ...)</option>
+                        <option value="custom">自定义起止分隔符</option>
+                      </select>
+                    </label>
                   </div>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
                     <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">

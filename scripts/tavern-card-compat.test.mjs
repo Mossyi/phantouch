@@ -3809,3 +3809,89 @@ test('SillyTavern 1.19.1 二十期：多协议 finishReason 截断/审查标准�
   await slash.executeTavernSlashScript('/jump top', host);
   assert.deepEqual(jumped, ['42', 'top']);
 });
+
+
+test('SillyTavern 1.19.1 二十一期：交互式 /buttons|/input|/fuzzy、TTS 跳过括号与倍速/译文朗读、多模板思维链批量清洗与 AI 识图自定义模板', async () => {
+  const slash = await load('../src/core/tavern/tavernSlashCommands.ts');
+  const voice = await load('../src/core/tavern/tavernVoice.ts');
+  const san = await load('../src/core/tavern/tavernTextSanitizer.ts');
+  const cap = await load('../src/core/tavern/tavernImageCaption.ts');
+  const gen = await load('../src/core/tavern/tavernGeneration.ts');
+
+  // 1. 交互式 STscript：/buttons、/input、/fuzzy 管道联动
+  const vars = {};
+  const host = {
+    getVariables: () => ({ ...vars }),
+    setVariable: (k, v) => { vars[k] = v; },
+    updateVariables: (patch) => Object.assign(vars, patch),
+    getMacroContext: () => ({ char: '清寒', user: '旅人', variables: vars }),
+    notice: () => {},
+    insertSystemNote: () => {},
+    sendMessage: () => {},
+    continueLast: () => {},
+    impersonate: () => {},
+    setHideRecent: () => {},
+    promptButtons: async (_prompt, labels) => labels[1] || null,
+    promptInput: async (_prompt, def) => `${def || ''}_ok`,
+  };
+  await slash.executeTavernSlashScript('/buttons labels=["拔剑迎战","转身撤退"] 选择行动 | /setvar choice {{pipe}}', host);
+  assert.equal(vars.choice, '转身撤退');
+  await slash.executeTavernSlashScript('/input default=青鸾 请输入暗号 | /setvar code {{pipe}}', host);
+  assert.equal(vars.code, '青鸾_ok');
+  const fuzzyRes = await slash.executeTavernSlashScript('/fuzzy list=["昆仑剑修","百草药师","天机阵师"] 剑修 | /setvar job {{pipe}}', host);
+  assert.equal(vars.job, '昆仑剑修');
+  assert.ok(fuzzyRes);
+
+  // 2. TTS 跳过括号内心理描写 + 生成配置归一化
+  const ttsOut = voice.prepareTavernSpeechText('（心里暗自紧张）“请跟我来。”【系统提示：好感+1】', { ignoreBrackets: true });
+  assert.equal(ttsOut.includes('心里暗自紧张'), false);
+  assert.equal(ttsOut.includes('系统提示'), false);
+  assert.ok(ttsOut.includes('请跟我来'));
+  const g21 = gen.normalizeTavernGenerationConfig({
+    ttsNarrateTranslatedOnly: true,
+    ttsIgnoreBrackets: true,
+    ttsPlaybackRate: 1.35,
+    reasoningTemplateId: 'bracket_thought',
+  });
+  assert.equal(g21.ttsNarrateTranslatedOnly, true);
+  assert.equal(g21.ttsIgnoreBrackets, true);
+  assert.equal(g21.ttsPlaybackRate, 1.35);
+  assert.equal(g21.reasoningTemplateId, 'bracket_thought');
+
+  // 3. 多模板思维链解析与历史批量提取（含 Swipe 候选）
+  const pBracket = san.parseReasoningByTemplate('[Thought]先安抚对方情绪[/Thought]别怕，我在这里。', 'bracket_thought');
+  assert.equal(pBracket.reasoning, '先安抚对方情绪');
+  assert.equal(pBracket.content, '别怕，我在这里。');
+  const pProcess = san.parseReasoningByTemplate('Thinking Process: Analyze tone and setting.\n\n雨声渐歇，她抬起眼眸。', 'thinking_process');
+  assert.equal(pProcess.reasoning, 'Analyze tone and setting.');
+  assert.equal(pProcess.content, '雨声渐歇，她抬起眼眸。');
+
+  const cleanedHistory = san.extractReasoningFromHistoryMessages([
+    {
+      id: 'a1',
+      role: 'assistant',
+      content: '<think>思考1</think>正文1',
+      candidateReplies: ['<think>思考1</think>正文1', '<think>思考2</think>正文2'],
+      activeCandidateIndex: 0,
+    },
+  ], 'auto');
+  assert.equal(cleanedHistory.extractedCount, 1);
+  assert.equal(cleanedHistory.messages[0].content, '正文1');
+  assert.equal(cleanedHistory.messages[0].thinking, '思考1');
+  assert.equal(cleanedHistory.messages[0].candidateReplies?.[1], '正文2');
+  assert.equal(cleanedHistory.messages[0].swipeInfo?.[1]?.thinking, '思考2');
+
+  // 4. AI 识图自定义提示词与上下文模板
+  const capCfg = cap.normalizeTavernImageCaptionConfig({
+    preset: 'literary',
+    template: '[{{user}} 向 {{char}} 展示画面：{{caption}}]',
+  });
+  assert.equal(capCfg.preset, 'literary');
+  assert.ok(capCfg.prompt.includes('轻小说'));
+  const formattedCap = cap.formatImageCaptionsForContext(['月下白梅'], {
+    user: '旅人',
+    char: '清寒',
+    templateOverride: capCfg.template,
+  });
+  assert.equal(formattedCap, '[旅人 向 清寒 展示画面：月下白梅]');
+});

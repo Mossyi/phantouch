@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback, lazy, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import { draftKey, loadDraft, writePreference } from '../../core/ui/localPreferences';
 import { highlightMessage, loadMessageBookmarks, replaceTextInTavernMessages, toggleMessageBookmark } from '../../core/tavern/messageFinder';
@@ -19,11 +19,12 @@ import { expandTavernMacros, type TavernMacroContext } from '../../core/tavern/t
 import { TavernMessageContent } from './TavernMessageContent';
 import { TavernAvatar } from './TavernAvatar';
 import { TavernMessageItem, TavernStreamingBubble } from './TavernMessageItem';
-import { ImmersiveGroupSettingsPanel } from './ImmersiveGroupSettingsPanel';
 import { DEFAULT_IMMERSIVE_TEMPLATE, getImmersiveTemplate, immersiveTemplateColors, type ImmersiveTemplate, type ImmersiveTemplateId } from '../../core/tavern/immersiveTemplates';
 import { loadImmersiveTemplateLibrary, loadImmersiveTemplateLibraryAsync, saveImmersiveTemplateLibrary } from '../../core/tavern/immersiveTemplateLibrary';
 import { generateImmersiveTemplate } from '../../core/tavern/immersiveTemplateGeneration';
-import { TavernStoryHub, type StoryHubTab } from './TavernStoryHub';
+import type { StoryHubTab } from './TavernStoryHub';
+const ImmersiveGroupSettingsPanel = lazy(() => import('./ImmersiveGroupSettingsPanel').then((m) => ({ default: m.ImmersiveGroupSettingsPanel })));
+const TavernStoryHub = lazy(() => import('./TavernStoryHub').then((m) => ({ default: m.TavernStoryHub })));
 import { useSceneAudio } from './useSceneAudio';
 import { newStoryId, normalizeStoryPlayState, type StoryPlayState } from '../../core/tavern/storyInteractions';
 import { Settings2, BarChart3, CheckSquare, StickyNote, Languages } from 'lucide-react';
@@ -57,8 +58,9 @@ import { LLMClient } from '../../core/ai/llmClient';
 import { TTSManager } from '../../core/voice/ttsManager';
 import { buildSttOptions, describeSttEngine, STTManager } from '../../core/voice/sttManager';
 import type { CallTurnHooks, VoiceCallDeps } from '../../core/voice/voiceCallSession';
-import { PhoneCallOverlay, type PhoneCallDirection, type PhoneCallSummary } from './PhoneCallOverlay';
-import { ObedienceDrillOverlay } from './ObedienceDrillOverlay';
+import type { PhoneCallDirection, PhoneCallSummary } from './PhoneCallOverlay';
+const PhoneCallOverlay = lazy(() => import('./PhoneCallOverlay').then((m) => ({ default: m.PhoneCallOverlay })));
+const ObedienceDrillOverlay = lazy(() => import('./ObedienceDrillOverlay').then((m) => ({ default: m.ObedienceDrillOverlay })));
 import { DRILL_DIFFICULTIES, type DrillSummary } from '../../core/discipline/obedienceDrill';
 import { DeviceManager } from '../../core/deviceManager';
 import { resolveEnabledEmsCeiling } from '../../core/safetyLimits';
@@ -76,6 +78,7 @@ import { applyTavernQuickCommand, TAVERN_QUICK_COMMANDS, TavernQuickCommandId } 
 import {
   sanitizeTavernVisibleContent,
   stripThinkingArtifacts,
+  extractReasoningFromHistoryMessages,
   extractThinkingArtifacts,
   formatReasoningForPrompt,
   isSentenceTruncated,
@@ -194,11 +197,12 @@ import {
   loadTavernConnectionProfiles,
 } from '../../core/tavern/tavernConnectionProfiles';
 import { buildTavernDataBankContext, buildTavernDataBankHybridContextAsync } from '../../core/tavern/tavernDataBank';
-import { TavernVnStage } from './TavernVnStage';
-import { TavernBranchTreeModal } from './TavernBranchTreeModal';
 import { StExtensionRuntimeHost } from './StExtensionRuntimeHost';
-import { TavernVariablesModal } from './TavernVariablesModal';
-import { TavernPromptInspectorModal, type TavernPromptInspectorSnapshot } from './TavernPromptInspectorModal';
+import type { TavernPromptInspectorSnapshot } from './TavernPromptInspectorModal';
+const TavernVnStage = lazy(() => import('./TavernVnStage').then((m) => ({ default: m.TavernVnStage })));
+const TavernBranchTreeModal = lazy(() => import('./TavernBranchTreeModal').then((m) => ({ default: m.TavernBranchTreeModal })));
+const TavernVariablesModal = lazy(() => import('./TavernVariablesModal').then((m) => ({ default: m.TavernVariablesModal })));
+const TavernPromptInspectorModal = lazy(() => import('./TavernPromptInspectorModal').then((m) => ({ default: m.TavernPromptInspectorModal })));
 import { exportSillyTavernJsonl, exportTavernChatAsStory, parseSillyTavernJsonl } from '../../core/tavern/tavernJsonl';
 import {
   consumeEphemeralTavernPromptInjections,
@@ -322,7 +326,7 @@ import {
   type TavernJailbreakConfig,
   type TavernJailbreakTrigger,
 } from '../../core/tavern/tavernJailbreak';
-import { TavernJailbreakModal } from './TavernJailbreakEditor';
+const TavernJailbreakModal = lazy(() => import('./TavernJailbreakEditor').then((m) => ({ default: m.TavernJailbreakModal })));
 import {
   Activity,
   Archive,
@@ -1310,6 +1314,22 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [aiImageGeneratingId, setAiImageGeneratingId] = useState<string | null>(null);
   const [regeneratingMessageId, setRegeneratingMessageId] = useState<string | null>(null);
   const [continuingMessageId, setContinuingMessageId] = useState<string | null>(null);
+  const [slashDialog, setSlashDialog] = useState<
+    | { kind: 'buttons'; prompt: string; labels: string[]; resolve: (v: string | null) => void }
+    | { kind: 'input'; prompt: string; value: string; resolve: (v: string | null) => void }
+    | null
+  >(null);
+  const openSlashButtonsDialog = useCallback((prompt: string, labels: string[]) => (
+    new Promise<string | null>((resolve) => {
+      setSlashDialog({ kind: 'buttons', prompt, labels, resolve });
+    })
+  ), []);
+  const openSlashInputDialog = useCallback((prompt: string, defaultValue?: string) => (
+    new Promise<string | null>((resolve) => {
+      setSlashDialog({ kind: 'input', prompt, value: defaultValue || '', resolve });
+    })
+  ), []);
+
   const [editingMessage, setEditingMessage] = useState<{ id: string; content: string } | null>(null);
   const [assistantMessageMenu, setAssistantMessageMenu] = useState<{ message: ChatMsg; x: number; y: number } | null>(null);
   const [showCardExtractionModal, setShowCardExtractionModal] = useState(false);
@@ -2068,17 +2088,21 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     speaker: TavernCharacterCard,
     customTtsCfg = loadTavernCustomTtsConfig(),
   ) => {
+    const rate = store.getGenerationConfig().ttsPlaybackRate ?? 1;
     if (customTtsCfg.provider !== 'off') {
       try {
-        const played = await speakWithCustomTts(text, customTtsCfg);
+        const played = await speakWithCustomTts(text, customTtsCfg, undefined, rate);
         if (played) return;
       } catch {
         // 自定义 TTS 故障时优雅回退至内置 TTS
       }
     }
+    const baseVoice = resolveTavernNarrationVoiceConfig(speaker.voiceSettings, safetyConfig.ttsEngine);
     await TTSManager.getInstance().speak(
       text,
-      resolveTavernNarrationVoiceConfig(speaker.voiceSettings, safetyConfig.ttsEngine),
+      rate !== 1
+        ? { ...baseVoice, rate: Math.max(0.5, Math.min(2, (baseVoice.rate || 1) * rate)) }
+        : baseVoice,
     );
   };
 
@@ -3019,7 +3043,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     const cleanedHistory = history.map((message, idx) => {
       const depth = history.length - 1 - idx;
       if (message.role === 'user') {
-        const captionSuffix = formatImageCaptionsForContext(message.imageCaptions);
+        const captionSuffix = formatImageCaptionsForContext(message.imageCaptions, { user: userName, char: speaker.nickname || speaker.name });
         const withCaption = captionSuffix ? `${message.content}\n${captionSuffix}` : message.content;
         return {
           ...message,
@@ -3305,7 +3329,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
   const getTtsSpeechOptions = () => {
     const gen = store.getGenerationConfig();
-    return { narrateMode: gen.ttsNarrateMode, skipCodeblocks: gen.ttsSkipCodeblocks };
+    return {
+      narrateMode: gen.ttsNarrateMode,
+      skipCodeblocks: gen.ttsSkipCodeblocks,
+      ignoreBrackets: gen.ttsIgnoreBrackets === true,
+    };
   };
 
   const togglePinAssistantCandidate = (messageId: string, candidateIndex: number) => {
@@ -4998,6 +5026,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           locateMessage(list[targetIdx].id);
           return `已跳转到第 #${targetIdx + 1} 楼`;
         },
+        promptButtons: openSlashButtonsDialog,
+        promptInput: openSlashInputDialog,
       });
       } finally {
         slashScriptRunningRef.current = false;
@@ -5118,7 +5148,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       let transformedMessages = nextMessages.map((message, idx) => {
         const depth = nextMessages.length - 1 - idx;
         if (message.role === 'user') {
-          const captionSuffix = formatImageCaptionsForContext(message.imageCaptions);
+          const captionSuffix = formatImageCaptionsForContext(message.imageCaptions, { user: userName, char: activeCard.nickname || activeCard.name });
           const withCaption = captionSuffix ? `${message.content}\n${captionSuffix}` : message.content;
           return {
             ...message,
@@ -7310,7 +7340,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       {generationConfig.customCss && (
         <style data-tavern-custom-css="">{sanitizeTavernCustomCss(generationConfig.customCss)}</style>
       )}
-      {storyHubTab && <TavernStoryHub
+      {storyHubTab && <Suspense fallback={null}><TavernStoryHub
         key={`${activeCard.id}_${branchLibraryRef.current?.activeSessionId || ''}`}
         initialTab={storyHubTab} card={activeCard} group={immersiveGroup} state={storyPlay} messages={messages}
         templateId={immersiveTemplateId} onApplyTemplate={updateImmersiveStory}
@@ -7321,8 +7351,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         onLocate={id => { closeStoryHub(); locateMessage(id); }}
         onGroupSettings={() => { closeStoryHub(); openImmersiveGroupSettings(); }}
         audio={sceneAudio} onClose={closeStoryHub}
-      />}
-      {groupSettingsDraft && <ImmersiveGroupSettingsPanel
+      /></Suspense>}
+      {groupSettingsDraft && <Suspense fallback={null}><ImmersiveGroupSettingsPanel
         value={groupSettingsDraft} protagonist={activeCard.name} cards={availableCards}
         onClose={closeImmersiveGroupSettings}
         onGenerateMember={async (brief, currentDraft) => {
@@ -7349,7 +7379,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           showFeatureNotice('剧情群聊设置已保存，下个回合生效');
           return true;
         }}
-      />}
+      /></Suspense>}
       <input ref={archiveImportInputRef} type="file" accept="application/json,.json,.jsonl,text/plain" onChange={(event) => void importChatLibrary(event)} className="hidden" />
 
       {/* 角色专属场景背景壁纸 (带深度暗色遮罩与柔和模糊，保证气泡与文字超高对比度) */}
@@ -7560,6 +7590,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       )}
 
       {drillOpen && (
+        <Suspense fallback={null}>
         <ObedienceDrillOverlay
           name={activeCard.name}
           avatar={activeCard.avatar}
@@ -7582,9 +7613,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           onEmergencyStop={() => void useAppStore.getState().triggerEmergencyStop()}
           onClose={handleDrillClose}
         />
+        </Suspense>
       )}
 
       {phoneCall && (
+        <Suspense fallback={null}>
         <PhoneCallOverlay
           name={activeCard.name}
           avatar={activeCard.avatar}
@@ -7597,6 +7630,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           onEnd={handlePhoneCallEnd}
           onEmergencyStop={() => void useAppStore.getState().triggerEmergencyStop()}
         />
+        </Suspense>
       )}
 
       {/* 世界书触发浮动通知 */}
@@ -7757,6 +7791,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 showTimestamps={generationConfig.showTimestamps === true}
                 reasoningAutoExpand={generationConfig.reasoningAutoExpand === true}
                 showMessageTokenCount={generationConfig.showMessageTokenCount !== false}
+                ttsNarrateTranslatedOnly={generationConfig.ttsNarrateTranslatedOnly === true}
                 onOpenSwipeGrid={stableMsgHandlers.onOpenSwipeGrid}
               />
             );
@@ -8381,6 +8416,32 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             </button>
             <button
               type="button"
+              onClick={() => {
+                setShowActionMenu(false);
+                const gen = store.getGenerationConfig();
+                const res = extractReasoningFromHistoryMessages(
+                  messagesRef.current,
+                  gen.reasoningTemplateId || 'auto',
+                  gen.reasoningPrefix,
+                  gen.reasoningSuffix,
+                );
+                if (res.extractedCount === 0) {
+                  showFeatureNotice('历史正文中未发现残留思维链标签');
+                  return;
+                }
+                recordAutoBackupBeforeMutation('批量整理历史思维链前备份', messagesRef.current);
+                messagesRef.current = res.messages;
+                setMessages(res.messages);
+                void store.saveSessionAsync(activeCard.id, res.messages);
+                showFeatureNotice(`已从 ${res.extractedCount} 条历史回复中提取思维链并收进折叠块`);
+              }}
+              className="rounded-2xl border border-purple-200 bg-purple-50/70 p-3 text-center text-slate-700 shadow-sm transition-colors hover:bg-purple-100"
+            >
+              <Brain className="mx-auto h-5 w-5 text-purple-600" />
+              <span className="mt-1.5 block text-[9px] font-bold">整理历史思维链</span>
+            </button>
+            <button
+              type="button"
               onClick={() => { setShowActionMenu(false); void translateWholeChat(); }}
               disabled={Boolean(translatingMessageId) || isLoading}
               className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3 text-center text-slate-700 shadow-sm transition-colors hover:bg-sky-100 disabled:opacity-40"
@@ -8786,35 +8847,51 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         onNotice={showFeatureNotice}
       />
 
-      <TavernBranchTreeModal
-        open={showBranchTree}
-        archives={archives}
-        activeArchiveId={activeArchiveId}
-        onRestore={restoreArchive}
-        onClose={() => setShowBranchTree(false)}
-      />
+      {showBranchTree && (
+        <Suspense fallback={null}>
+          <TavernBranchTreeModal
+            open={showBranchTree}
+            archives={archives}
+            activeArchiveId={activeArchiveId}
+            onRestore={restoreArchive}
+            onClose={() => setShowBranchTree(false)}
+          />
+        </Suspense>
+      )}
 
-      <TavernJailbreakModal
-        open={showJailbreakModal}
-        currentModelId={jailbreakModelId}
-        onClose={closeJailbreakModal}
-        onSaved={setJailbreakConfig}
-        onSamplersSynced={() => setGenerationConfigVersion((v) => v + 1)}
-      />
-      <TavernVariablesModal
-        open={showVariablesModal}
-        variables={chatVariables}
-        hasInitVar={cardHasInitVar}
-        onResetInitVars={handleResetInitVars}
-        onUpdate={updateChatVariables}
-        onClose={() => setShowVariablesModal(false)}
-      />
+      {showJailbreakModal && (
+        <Suspense fallback={null}>
+          <TavernJailbreakModal
+            open={showJailbreakModal}
+            currentModelId={jailbreakModelId}
+            onClose={closeJailbreakModal}
+            onSaved={setJailbreakConfig}
+            onSamplersSynced={() => setGenerationConfigVersion((v) => v + 1)}
+          />
+        </Suspense>
+      )}
+      {showVariablesModal && (
+        <Suspense fallback={null}>
+          <TavernVariablesModal
+            open={showVariablesModal}
+            variables={chatVariables}
+            hasInitVar={cardHasInitVar}
+            onResetInitVars={handleResetInitVars}
+            onUpdate={updateChatVariables}
+            onClose={() => setShowVariablesModal(false)}
+          />
+        </Suspense>
+      )}
 
-      <TavernPromptInspectorModal
-        open={showPromptInspector}
-        snapshot={inspectedPromptSnapshot || lastSentPromptSnapshot}
-        onClose={() => { setShowPromptInspector(false); setInspectedPromptSnapshot(null); }}
-      />
+      {showPromptInspector && (
+        <Suspense fallback={null}>
+          <TavernPromptInspectorModal
+            open={showPromptInspector}
+            snapshot={inspectedPromptSnapshot || lastSentPromptSnapshot}
+            onClose={() => { setShowPromptInspector(false); setInspectedPromptSnapshot(null); }}
+          />
+        </Suspense>
+      )}
 
       {showAuthorNoteModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm">
@@ -9937,17 +10014,96 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         }}
       />
 
-      <TavernVnStage
-        open={showVnStage}
-        onClose={() => { showVnStageRef.current = false; setShowVnStage(false); }}
-        activeCard={activeCard}
-        participants={isGroupScene ? groupParticipants : [activeCard]}
-        messages={messages}
-        streamingReply={showVnStage ? vnStreamingReply : ''}
-        isLoading={isLoading}
-        userName={store.getTavernModelConfig().userName || '旅人'}
-        onSend={(text) => void (isGroupScene ? handleGroupSend(text, false) : handleSend(text, false))}
-      />
+      {showVnStage && (
+        <Suspense fallback={null}>
+          <TavernVnStage
+            open={showVnStage}
+            onClose={() => { showVnStageRef.current = false; setShowVnStage(false); }}
+            activeCard={activeCard}
+            participants={isGroupScene ? groupParticipants : [activeCard]}
+            mutedIds={mutedGroupIds}
+            messages={messages}
+            streamingReply={showVnStage ? vnStreamingReply : ''}
+            isLoading={isLoading}
+            userName={store.getTavernModelConfig().userName || '旅人'}
+            onSend={(text) => void (isGroupScene ? handleGroupSend(text, false) : handleSend(text, false))}
+          />
+        </Suspense>
+      )}
+
+      {slashDialog && typeof document !== 'undefined' && createPortal(
+        <div
+          className="fixed inset-0 z-[9995] flex items-center justify-center bg-slate-900/55 p-4 backdrop-blur-sm"
+          onClick={() => { slashDialog.resolve(null); setSlashDialog(null); }}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl border border-pink-100 bg-white p-4 shadow-2xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-black text-slate-800">
+                {slashDialog.kind === 'buttons' ? '🎭 剧情分支选择 (/buttons)' : '✏️ 脚本输入 (/input)'}
+              </span>
+              <button
+                type="button"
+                onClick={() => { slashDialog.resolve(null); setSlashDialog(null); }}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="whitespace-pre-wrap text-[11px] leading-relaxed text-slate-600">{slashDialog.prompt}</p>
+            {slashDialog.kind === 'buttons' ? (
+              <div className="grid grid-cols-1 gap-1.5 max-h-60 overflow-y-auto">
+                {slashDialog.labels.map((label, idx) => (
+                  <button
+                    key={`${idx}_${label}`}
+                    type="button"
+                    onClick={() => { slashDialog.resolve(label); setSlashDialog(null); }}
+                    className="w-full rounded-xl border border-pink-200 bg-pink-50/70 px-3 py-2 text-left text-[11px] font-bold text-pink-900 hover:bg-pink-100 active:scale-[0.98] transition"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  slashDialog.resolve(slashDialog.value);
+                  setSlashDialog(null);
+                }}
+                className="space-y-2.5"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  value={slashDialog.value}
+                  onChange={(e) => setSlashDialog((prev) => (prev && prev.kind === 'input' ? { ...prev, value: e.target.value } : prev))}
+                  className="w-full rounded-xl border border-pink-200 bg-slate-50 px-3 py-2 text-xs text-slate-800 outline-none focus:border-pink-400 focus:bg-white"
+                  placeholder="请输入…"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => { slashDialog.resolve(null); setSlashDialog(null); }}
+                    className="rounded-xl border border-slate-200 px-3 py-1.5 text-[10.5px] font-bold text-slate-600"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 px-4 py-1.5 text-[10.5px] font-black text-white shadow-sm"
+                  >
+                    确认
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>,
+        document.body,
+      )}
     </div>
   );
 };

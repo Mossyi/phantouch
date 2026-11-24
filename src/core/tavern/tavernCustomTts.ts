@@ -302,6 +302,7 @@ export const speakWithCustomTts = async (
   text: string,
   configOverride?: TavernCustomTtsConfig,
   externalSignal?: AbortSignal,
+  playbackRate?: number,
 ): Promise<boolean> => {
   const cfg = configOverride || loadTavernCustomTtsConfig();
   if (cfg.provider === 'off') return false;
@@ -334,6 +335,9 @@ export const speakWithCustomTts = async (
     const objUrl = URL.createObjectURL(blob);
     activeCustomObjectUrl = objUrl;
     const audio = new Audio(objUrl);
+    if (typeof playbackRate === 'number' && Number.isFinite(playbackRate) && playbackRate > 0) {
+      audio.playbackRate = Math.min(2, Math.max(0.5, playbackRate));
+    }
     activeCustomAudio = audio;
     await new Promise<void>((resolve, reject) => {
       audio.onended = () => resolve();

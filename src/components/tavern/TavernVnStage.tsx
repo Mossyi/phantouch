@@ -32,6 +32,7 @@ export interface TavernVnStageProps {
   onClose: () => void;
   activeCard: TavernCharacterCard;
   participants: TavernCharacterCard[];
+  mutedIds?: string[];
   messages: VnStageMessage[];
   streamingReply: string;
   isLoading: boolean;
@@ -111,6 +112,7 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
   onClose,
   activeCard,
   participants,
+  mutedIds = [],
   messages,
   streamingReply,
   isLoading,
@@ -118,6 +120,7 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
   onSend,
 }) => {
   const [hideHud, setHideHud] = useState(false);
+  const [hideMutedSprites, setHideMutedSprites] = useState(false);
   const [autoAdvance, setAutoAdvance] = useState(false);
   const [showBacklog, setShowBacklog] = useState(false);
   const [draft, setDraft] = useState('');
@@ -184,13 +187,33 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
     return () => window.clearTimeout(timer);
   }, [open, autoAdvance, isLoading, hideHud, showBacklog, paragraphIndex, paragraphs.length]);
 
+  const emotionByCardId = useMemo(() => {
+    const map = new Map<string, TavernEmotionKey>();
+    for (const m of visibleMessages) {
+      if (m.role !== 'assistant' || !m.emotion) continue;
+      map.set(m.speakerCardId || activeCard.id, m.emotion);
+    }
+    return map;
+  }, [visibleMessages, activeCard.id]);
+
   if (!open || typeof document === 'undefined') return null;
 
   const safeIdx = Math.min(paragraphIndex, Math.max(0, paragraphs.length - 1));
   const currentParagraph = paragraphs[safeIdx] || '……';
   const hasMoreParagraphs = safeIdx < paragraphs.length - 1;
   const currentEmotion = latestAssistant?.emotion || 'neutral';
-  const stageCast = participants.length > 1 ? participants.slice(0, 3) : [activeCard];
+  const mutedSet = new Set(mutedIds);
+  const visibleCastPool = participants.length > 1
+    ? participants.filter((c) => !hideMutedSprites || !mutedSet.has(c.id) || c.id === activeSpeaker.id)
+    : [activeCard];
+  const stageCast = (() => {
+    if (visibleCastPool.length <= 4) return visibleCastPool.length > 0 ? visibleCastPool : [activeCard];
+    const head = visibleCastPool.slice(0, 4);
+    if (!head.some((c) => c.id === activeSpeaker.id)) {
+      head[head.length - 1] = activeSpeaker;
+    }
+    return head;
+  })();
   const wallpaper = activeCard.sceneWallpaper;
   const overlayOpacity = typeof activeCard.sceneWallpaperOverlay === 'number' ? activeCard.sceneWallpaperOverlay : 0.45;
 
@@ -246,6 +269,20 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {participants.length > 1 && mutedIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setHideMutedSprites((v) => !v)}
+                className={`flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-bold backdrop-blur-md transition ${
+                  hideMutedSprites
+                    ? 'border-rose-400/50 bg-rose-500/25 text-rose-100'
+                    : 'border-white/15 bg-black/45 text-white/80 hover:bg-black/65'
+                }`}
+                title="隐藏或显示已静音群成员的立绘（ST hideMutedSprites）"
+              >
+                <span>{hideMutedSprites ? '显静音' : '藏静音'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setAutoAdvance((v) => !v)}
@@ -292,30 +329,45 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
         </div>
       )}
 
-      {/* 3. 舞台立绘层（自然占满顶栏与底部对话框之间的区域，支持多角色并排 + 说话人高亮微动） */}
-      <div className="pointer-events-none relative z-10 flex min-h-0 flex-1 items-end justify-center gap-3 px-4 pb-2">
+      {/* 3. 舞台立绘层（支持最多 4 位群聊角色同台并排 + 各自独立情绪 + 说话人高亮微动 + 静音压暗） */}
+      <div className="pointer-events-none relative z-10 flex min-h-0 flex-1 items-end justify-center gap-2 sm:gap-4 px-3 pb-2">
         {stageCast.map((card) => {
           const isSpeaking = card.id === activeSpeaker.id;
-          const portrait = resolveCardPortrait(card, isSpeaking ? currentEmotion : 'neutral');
+          const isMuted = mutedSet.has(card.id);
+          const memberEmotion = isSpeaking ? currentEmotion : (emotionByCardId.get(card.id) || 'neutral');
+          const portrait = resolveCardPortrait(card, memberEmotion);
           return (
             <div
               key={card.id}
-              className={`flex h-full flex-col items-center justify-end transition-all duration-500 ${
+              className={`relative flex h-full flex-col items-center justify-end transition-all duration-500 ${
                 isSpeaking
-                  ? 'z-20 scale-100 opacity-100 translate-y-0'
-                  : 'z-10 scale-90 opacity-55 translate-y-2'
+                  ? 'z-20 scale-105 opacity-100 translate-y-0 brightness-105'
+                  : isMuted
+                    ? 'z-0 scale-85 opacity-35 translate-y-3 grayscale-[40%]'
+                    : 'z-10 scale-92 opacity-70 translate-y-2 brightness-75'
               }`}
             >
               {portrait ? (
                 <img
                   src={portrait}
                   alt={card.name}
-                  className="max-h-full w-auto max-w-[78vw] rounded-2xl object-contain drop-shadow-[0_14px_35px_rgba(0,0,0,0.75)]"
+                  className={`max-h-full w-auto ${stageCast.length > 2 ? 'max-w-[30vw]' : stageCast.length === 2 ? 'max-w-[44vw]' : 'max-w-[78vw]'} rounded-2xl object-contain ${
+                    isSpeaking
+                      ? 'drop-shadow-[0_14px_38px_rgba(244,114,182,0.45)]'
+                      : 'drop-shadow-[0_14px_35px_rgba(0,0,0,0.75)]'
+                  }`}
                 />
               ) : (
-                <div className="mb-6 flex h-40 w-40 items-center justify-center rounded-full border border-white/15 bg-white/10 text-6xl shadow-2xl backdrop-blur-md">
+                <div className="mb-6 flex h-32 w-32 sm:h-40 sm:w-40 items-center justify-center rounded-full border border-white/15 bg-white/10 text-5xl sm:text-6xl shadow-2xl backdrop-blur-md">
                   {card.avatar || '🎭'}
                 </div>
+              )}
+              {stageCast.length > 1 && (
+                <span className={`mt-1 rounded-full px-2 py-0.5 text-[9.5px] font-bold backdrop-blur-md ${
+                  isSpeaking ? 'bg-pink-500/80 text-white shadow-sm' : 'bg-black/50 text-white/75'
+                }`}>
+                  {card.nickname || card.name}{isMuted ? ' · 静音' : ''}
+                </span>
               )}
             </div>
           );

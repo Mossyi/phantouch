@@ -144,6 +144,14 @@ export interface TavernGenerationConfig {
   worldbookDefaultMatchWholeWords?: boolean;
   /** ST 1.19 右滑/右箭头越过最后一条候选时自动生成新候选回复（默认开启） */
   swipeRightToGenerate?: boolean;
+  /** ST 1.19 `extensions/tts: narrate_translated_only`：存在双语译文时优先朗读中文译文 */
+  ttsNarrateTranslatedOnly?: boolean;
+  /** ST 1.19 `extensions/tts: ignore_brackets`：朗读时跳过括号内心理/动作描写（（）/()/【】） */
+  ttsIgnoreBrackets?: boolean;
+  /** ST 1.19 `extensions/tts: playback_rate`：语音朗读倍速（0.7..1.8，默认 1.0） */
+  ttsPlaybackRate?: number;
+  /** ST 1.19 `reasoning.js`：思维链解析模板预设（auto / think_xml / thinking_xml / thought_xml / bracket_thought / thinking_process / custom） */
+  reasoningTemplateId?: 'auto' | 'think_xml' | 'thinking_xml' | 'thought_xml' | 'bracket_thought' | 'thinking_process' | 'custom';
 }
 
 export const DEFAULT_AUTO_SWIPE_BLACKLIST: string[] = [
@@ -362,6 +370,14 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(raw.worldbookDefaultCaseSensitive === true ? { worldbookDefaultCaseSensitive: true } : {}),
     ...(raw.worldbookDefaultMatchWholeWords === true ? { worldbookDefaultMatchWholeWords: true } : {}),
     ...(raw.swipeRightToGenerate === false ? { swipeRightToGenerate: false } : {}),
+    ...(raw.ttsNarrateTranslatedOnly === true ? { ttsNarrateTranslatedOnly: true } : {}),
+    ...(raw.ttsIgnoreBrackets === true ? { ttsIgnoreBrackets: true } : {}),
+    ...(raw.ttsPlaybackRate !== undefined && Number(raw.ttsPlaybackRate) !== 1
+      ? { ttsPlaybackRate: finiteNumber(raw.ttsPlaybackRate, 1, 0.7, 1.8, 2) }
+      : {}),
+    ...(typeof raw.reasoningTemplateId === 'string' && ['think_xml', 'thinking_xml', 'thought_xml', 'bracket_thought', 'thinking_process', 'custom'].includes(raw.reasoningTemplateId)
+      ? { reasoningTemplateId: raw.reasoningTemplateId as TavernGenerationConfig['reasoningTemplateId'] }
+      : {}),
   };
 };
 

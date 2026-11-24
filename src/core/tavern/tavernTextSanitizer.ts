@@ -647,3 +647,165 @@ export function buildContinuationInstruction(truncatedContent: string): string {
   ].filter(Boolean).join('\n');
 }
 
+
+// ============================================================
+// ST 1.19 `public/scripts/reasoning.js` 多模板思维链解析与历史批量提取
+// ============================================================
+
+export type TavernReasoningTemplateId =
+  | 'auto'
+  | 'think_xml'
+  | 'thinking_xml'
+  | 'thought_xml'
+  | 'bracket_thought'
+  | 'thinking_process'
+  | 'custom';
+
+export interface TavernReasoningTemplate {
+  id: TavernReasoningTemplateId;
+  label: string;
+  prefix: string;
+  suffix: string;
+}
+
+export const TAVERN_REASONING_TEMPLATES: TavernReasoningTemplate[] = [
+  { id: 'auto', label: '自动识别全部常见标签（推荐）', prefix: '', suffix: '' },
+  { id: 'think_xml', label: 'DeepSeek / Qwen (<think>...</think>)', prefix: '<think>', suffix: '</think>' },
+  { id: 'thinking_xml', label: 'Claude (<thinking>...</thinking>)', prefix: '<thinking>', suffix: '</thinking>' },
+  { id: 'thought_xml', label: 'Gemini (<thought>...</thought>)', prefix: '<thought>', suffix: '</thought>' },
+  { id: 'bracket_thought', label: '方括号 ([Thought]...[/Thought])', prefix: '[Thought]', suffix: '[/Thought]' },
+  { id: 'thinking_process', label: '纯文本段落 (Thinking Process: ...)', prefix: 'Thinking Process:', suffix: '\n\n' },
+  { id: 'custom', label: '自定义起止分隔符', prefix: '', suffix: '' },
+];
+
+const escapeRegexSimple = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * ST 1.19 `reasoning.js: parseReasoningFromString`：
+ * 按选定模板从正文开头或任意位置提取思维链段落，返回分离后的 `{ reasoning, content }`。
+ */
+export function parseReasoningByTemplate(
+  raw: string,
+  templateId: TavernReasoningTemplateId = 'auto',
+  customPrefix?: string,
+  customSuffix?: string,
+): { reasoning: string; content: string } {
+  const src = String(raw || '');
+  if (!src.trim()) return { reasoning: '', content: src };
+
+  const resolvePairs = (): Array<{ prefix: string; suffix: string }> => {
+    if (templateId === 'custom' && customPrefix?.trim() && customSuffix?.trim()) {
+      return [{ prefix: customPrefix.trim(), suffix: customSuffix.trim() }];
+    }
+    if (templateId !== 'auto' && templateId !== 'custom') {
+      const tpl = TAVERN_REASONING_TEMPLATES.find((t) => t.id === templateId);
+      if (tpl && tpl.prefix && tpl.suffix) return [{ prefix: tpl.prefix, suffix: tpl.suffix }];
+    }
+    const pairs: Array<{ prefix: string; suffix: string }> = [
+      { prefix: '<think>', suffix: '</think>' },
+      { prefix: '<thinking>', suffix: '</thinking>' },
+      { prefix: '<thought>', suffix: '</thought>' },
+      { prefix: '<reasoning>', suffix: '</reasoning>' },
+      { prefix: '[Thought]', suffix: '[/Thought]' },
+    ];
+    if (customPrefix?.trim() && customSuffix?.trim()) {
+      pairs.unshift({ prefix: customPrefix.trim(), suffix: customSuffix.trim() });
+    }
+    return pairs;
+  };
+
+  if (templateId === 'thinking_process') {
+    const match = /^\s*(?:Thinking Process|Reasoning|思考过程)\s*[:：]\s*([\s\S]+?)\n{2,}([\s\S]+)$/i.exec(src);
+    if (match) {
+      return { reasoning: match[1].trim(), content: match[2].trim() };
+    }
+    return { reasoning: '', content: src };
+  }
+
+  let content = src;
+  const extracted: string[] = [];
+  for (const pair of resolvePairs()) {
+    const re = new RegExp(`${escapeRegexSimple(pair.prefix)}([\\s\\S]*?)${escapeRegexSimple(pair.suffix)}`, 'gi');
+    content = content.replace(re, (_, inner: string) => {
+      const clean = String(inner || '').trim();
+      if (clean) extracted.push(clean);
+      return '';
+    });
+  }
+  const reasoning = extracted.join('\n\n').trim();
+  return {
+    reasoning,
+    content: reasoning ? content.trim() : src,
+  };
+}
+
+/**
+ * ST 1.19 `reasoning.js: parseReasoningInSwipes`：
+ * 批量扫描历史助手消息（含全部 Swipe 候选），把残留在正文里的思维链块自动提取进折叠思考区。
+ */
+export function extractReasoningFromHistoryMessages<
+  T extends {
+    role: string;
+    content: string;
+    thinking?: string;
+    candidateReplies?: string[];
+    activeCandidateIndex?: number;
+    swipeInfo?: Array<{ thinking?: string } | undefined>;
+  },
+>(
+  messages: readonly T[],
+  templateId: TavernReasoningTemplateId = 'auto',
+  customPrefix?: string,
+  customSuffix?: string,
+): { messages: T[]; extractedCount: number } {
+  let extractedCount = 0;
+  const next = messages.map((msg) => {
+    if (msg.role !== 'assistant') return msg;
+    let changed = false;
+    let nextContent = msg.content;
+    let nextThinking = msg.thinking;
+    let nextCandidates = msg.candidateReplies;
+    let nextSwipeInfo = msg.swipeInfo;
+
+    const parsedMain = parseReasoningByTemplate(msg.content, templateId, customPrefix, customSuffix);
+    if (parsedMain.reasoning && parsedMain.content) {
+      nextContent = parsedMain.content;
+      nextThinking = nextThinking ? `${nextThinking}\n\n${parsedMain.reasoning}` : parsedMain.reasoning;
+      changed = true;
+    }
+
+    if (Array.isArray(msg.candidateReplies) && msg.candidateReplies.length > 0) {
+      const mappedReplies = [...msg.candidateReplies];
+      const mappedInfo = Array.from({ length: msg.candidateReplies.length }, (_, i) => (
+        msg.swipeInfo?.[i] ? { ...msg.swipeInfo[i] } : undefined
+      ));
+      for (let i = 0; i < mappedReplies.length; i += 1) {
+        const parsedSwipe = parseReasoningByTemplate(mappedReplies[i], templateId, customPrefix, customSuffix);
+        if (parsedSwipe.reasoning && parsedSwipe.content) {
+          mappedReplies[i] = parsedSwipe.content;
+          const prevTh = typeof mappedInfo[i]?.thinking === 'string' ? mappedInfo[i]!.thinking : '';
+          mappedInfo[i] = {
+            ...(mappedInfo[i] || {}),
+            thinking: prevTh ? `${prevTh}\n\n${parsedSwipe.reasoning}` : parsedSwipe.reasoning,
+          };
+          changed = true;
+        }
+      }
+      if (changed) {
+        nextCandidates = mappedReplies;
+        nextSwipeInfo = mappedInfo;
+      }
+    }
+
+    if (!changed) return msg;
+    extractedCount += 1;
+    return {
+      ...msg,
+      content: nextContent,
+      ...(nextThinking ? { thinking: nextThinking } : {}),
+      ...(nextCandidates ? { candidateReplies: nextCandidates } : {}),
+      ...(nextSwipeInfo ? { swipeInfo: nextSwipeInfo } : {}),
+    };
+  });
+  return { messages: extractedCount > 0 ? next : [...messages], extractedCount };
+}

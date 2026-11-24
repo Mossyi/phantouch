@@ -64,6 +64,13 @@ import {
   saveTavernTranslationConfig,
 } from '../../core/tavern/tavernTranslator';
 import {
+  TAVERN_CAPTION_PRESETS,
+  type TavernCaptionPresetId,
+  type TavernImageCaptionConfig,
+  loadTavernImageCaptionConfig,
+  saveTavernImageCaptionConfig,
+} from '../../core/tavern/tavernImageCaption';
+import {
   TAVERN_CUSTOM_TTS_PROVIDER_META,
   TavernCustomTtsConfig,
   TavernCustomTtsProvider,
@@ -173,6 +180,7 @@ const placementBadgeText = (code: number): string => {
 
 export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ section }) => {
   const [notice, setNotice] = useState('');
+  const [captionConfig, setCaptionConfig] = useState<TavernImageCaptionConfig>(() => loadTavernImageCaptionConfig());
   const noticeTimerRef = useRef<number | null>(null);
 
   // 1. ST 前端插件宿主机
@@ -1669,6 +1677,63 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
             >
               <Save className="h-3.5 w-3.5" />
               保存双语翻译设置
+            </button>
+          </div>
+
+          {/* ST 1.19 `extensions/caption` AI 识图自定义提示词与上下文模板 */}
+          <div className="mt-4 space-y-2.5 border-t border-sky-100 pt-4">
+            <div className="text-[11px] font-black text-slate-800">🖼️ AI 识图提示词与模板（ST extensions/caption）</div>
+            <p className="text-[10px] text-slate-500">发送图片给角色时自动生成画面文字记忆，便于纯文本模型或长对话回溯。</p>
+            <label className="block text-[10px] font-bold text-[#355c74]">
+              识图风格预设
+              <select
+                value={captionConfig.preset}
+                onChange={(e) => {
+                  const preset = e.target.value as TavernCaptionPresetId;
+                  setCaptionConfig((prev) => ({
+                    ...prev,
+                    preset,
+                    prompt: preset === 'custom' ? prev.prompt : TAVERN_CAPTION_PRESETS[preset].prompt,
+                  }));
+                }}
+                className="mt-1 w-full rounded-xl border border-sky-100 bg-white px-3 py-2 text-xs text-slate-800"
+              >
+                <option value="objective">客观详述（默认）</option>
+                <option value="literary">二次元 / 轻小说氛围描写</option>
+                <option value="ocr">截图文字 / OCR 提取优先</option>
+                <option value="custom">自定义识图 Prompt</option>
+              </select>
+            </label>
+            <label className="block text-[10px] font-bold text-[#355c74]">
+              识图指令 Prompt
+              <textarea
+                rows={2}
+                value={captionConfig.prompt}
+                onChange={(e) => setCaptionConfig((prev) => ({ ...prev, preset: 'custom', prompt: e.target.value }))}
+                className="mt-1 w-full rounded-xl border border-sky-100 bg-white px-3 py-2 text-[11px] text-slate-800"
+              />
+            </label>
+            <label className="block text-[10px] font-bold text-[#355c74]">
+              上下文注入模板（必须含 {'{{caption}}'}，可选 {'{{user}}'} / {'{{char}}'}）
+              <input
+                type="text"
+                value={captionConfig.template}
+                onChange={(e) => setCaptionConfig((prev) => ({ ...prev, template: e.target.value }))}
+                placeholder="[{{user}} 给 {{char}} 发了一张图片：{{caption}}]"
+                className="mt-1 w-full rounded-xl border border-sky-100 bg-white px-3 py-2 font-mono text-[10.5px] text-slate-800"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => {
+                const saved = saveTavernImageCaptionConfig(captionConfig);
+                setCaptionConfig(saved);
+                flashNotice('AI 识图提示词与模板已保存');
+              }}
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 py-2 text-[11px] font-black text-white shadow-sm"
+            >
+              <Save className="h-3.5 w-3.5" />
+              保存识图模板设置
             </button>
           </div>
         </section>
