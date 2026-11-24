@@ -463,6 +463,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
       ...(editingQrDraft.item.executeOnUser ? { executeOnUser: true } : {}),
       ...(editingQrDraft.item.executeOnAi ? { executeOnAi: true } : {}),
       ...(editingQrDraft.item.executeOnChatChange ? { executeOnChatChange: true } : {}),
+      ...(editingQrDraft.item.executeOnNewChat ? { executeOnNewChat: true } : {}),
       ...(editingQrDraft.item.automationId?.trim() ? { automationId: editingQrDraft.item.automationId.trim().slice(0, 80) } : {}),
     };
     commitQrSets(
@@ -1180,7 +1181,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                 <div className="mt-2.5 flex flex-wrap gap-1.5">
                   {set.items.map((item) => {
                     const isEditing = editingQrDraft?.setId === set.id && editingQrDraft.item.id === item.id;
-                    const hasHooks = Boolean(item.executeOnStartup || item.executeOnUser || item.executeOnAi || item.executeOnChatChange || item.automationId);
+                    const hasHooks = Boolean(item.executeOnStartup || item.executeOnUser || item.executeOnAi || item.executeOnChatChange || item.executeOnNewChat || item.automationId);
                     return (
                       <span
                         key={item.id}
@@ -1323,6 +1324,15 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                           className="accent-emerald-600"
                         />
                         切换对话时执行
+                      </label>
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(editingQrDraft.item.executeOnNewChat)}
+                          onChange={(e) => setEditingQrDraft((prev) => prev ? { ...prev, item: { ...prev.item, executeOnNewChat: e.target.checked || undefined } } : null)}
+                          className="accent-emerald-600"
+                        />
+                        重开新对话时执行
                       </label>
                     </div>
                     <div className="flex justify-end gap-1.5">

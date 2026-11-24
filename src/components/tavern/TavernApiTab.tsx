@@ -2192,6 +2192,86 @@ export const TavernApiTab: React.FC = () => {
                     />
                     知识库 Data Bank 启用混合语义向量检索
                   </label>
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.swipeRightToGenerate !== false}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        swipeRightToGenerate: event.target.checked ? undefined : false,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    在最新 AI 回复末尾右切候选时自动生成新候选（ST Swipe-to-Generate）
+                  </label>
+                </div>
+                <div className="mt-2 rounded-xl border border-amber-200/70 bg-amber-50/45 p-2.5 space-y-2">
+                  <div className="text-[10px] font-black text-amber-900">📚 ST 1.19 世界书全局扫描策略（world-info.js）</div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <label className="block space-y-0.5 text-[9.5px] text-slate-600">
+                      <span className="font-semibold text-slate-700">最少激活条数 (min_activations)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={10}
+                        value={generationConfig.worldbookMinActivations ?? 0}
+                        onChange={(e) => setGenerationConfig((prev) => ({
+                          ...prev,
+                          worldbookMinActivations: Number(e.target.value) > 0 ? Number(e.target.value) : undefined,
+                        }))}
+                        className="w-full rounded-lg border border-amber-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-700"
+                      />
+                    </label>
+                    <label className="block space-y-0.5 text-[9.5px] text-slate-600">
+                      <span className="font-semibold text-slate-700">最大递归层数 (1..5)</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={5}
+                        value={generationConfig.worldbookMaxRecursionSteps ?? 3}
+                        onChange={(e) => setGenerationConfig((prev) => ({
+                          ...prev,
+                          worldbookMaxRecursionSteps: Number(e.target.value) || 3,
+                        }))}
+                        className="w-full rounded-lg border border-amber-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-700"
+                      />
+                    </label>
+                    <label className="block space-y-0.5 text-[9.5px] text-slate-600">
+                      <span className="font-semibold text-slate-700">多书插入优先级</span>
+                      <select
+                        value={generationConfig.worldbookInsertionStrategy || 'even'}
+                        onChange={(e) => setGenerationConfig((prev) => ({
+                          ...prev,
+                          worldbookInsertionStrategy: e.target.value === 'even' ? undefined : e.target.value as TavernGenerationConfig['worldbookInsertionStrategy'],
+                        }))}
+                        className="w-full rounded-lg border border-amber-200 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700"
+                      >
+                        <option value="even">均衡按权重 (even)</option>
+                        <option value="character_first">角色书优先 (character_first)</option>
+                        <option value="global_first">全局书优先 (global_first)</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap gap-3 pt-0.5 text-[10px] font-semibold text-slate-700">
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={generationConfig.worldbookDefaultCaseSensitive === true}
+                        onChange={(e) => setGenerationConfig((prev) => ({ ...prev, worldbookDefaultCaseSensitive: e.target.checked || undefined }))}
+                        className="h-3.5 w-3.5 accent-amber-600"
+                      />
+                      全局默认区分大小写
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={generationConfig.worldbookDefaultMatchWholeWords === true}
+                        onChange={(e) => setGenerationConfig((prev) => ({ ...prev, worldbookDefaultMatchWholeWords: e.target.checked || undefined }))}
+                        className="h-3.5 w-3.5 accent-amber-600"
+                      />
+                      全局默认整词匹配
+                    </label>
+                  </div>
                 </div>
                 <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
                   <input

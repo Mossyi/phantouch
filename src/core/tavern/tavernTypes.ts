@@ -195,6 +195,7 @@ export interface TavernMessageUsage {
   latencyMs?: number;
   tokensPerSec?: number;
   model?: string;
+  finishReason?: 'stop' | 'length' | 'content_filter' | 'tool_calls';
 }
 
 export type TavernApiProtocol = 'openai' | 'anthropic' | 'gemini' | 'text_completion';

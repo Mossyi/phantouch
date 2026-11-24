@@ -163,6 +163,12 @@ export interface TavernWorldbookMatchOptions {
   minActivationsDepthMax?: number;
   /** ST 1.19 插入策略 */
   insertionStrategy?: TavernWorldbookInsertionStrategy;
+  /** ST 1.19 `world_info_max_recursion_steps`：递归扫描最大层数（1..5，默认 3） */
+  maxRecursionSteps?: number;
+  /** ST 1.19 `world_info_case_sensitive`：全局默认区分大小写 */
+  defaultCaseSensitive?: boolean;
+  /** ST 1.19 `world_info_match_whole_words`：全局默认整词匹配 */
+  defaultMatchWholeWords?: boolean;
   /** 外部真实向量检索命中的条目键（`${bookId}::${entryId}`） */
   vectorMatchedEntryKeys?: Set<string>;
   /** 向量语义激活阈值（默认 0.20） */
@@ -892,7 +898,9 @@ export const matchTavernWorldbooks = (
       );
       const effectiveBookDepth = Math.min(messages.length || 1, book.scanDepth + depthBonus);
       const baseScanText = messages.slice(-effectiveBookDepth).map((m) => messageContent(m, includeNames, options.macroContext)).filter(Boolean).join('\n');
-      const maxPasses = book.recursiveScan === true ? 3 : 1;
+      const maxPasses = book.recursiveScan === true
+        ? Math.min(5, Math.max(1, Math.round(options.maxRecursionSteps ?? 3)))
+        : 1;
       let recursionText = '';
 
       for (let pass = 0; pass < maxPasses; pass += 1) {
@@ -956,12 +964,22 @@ export const matchTavernWorldbooks = (
               }
             }
           } else if (effectiveScanText) {
-            const primaryHit = entry.keywords.some((keyword) => containsKeyword(effectiveScanText, keyword, entry, options.macroContext));
-            if (primaryHit && matchesSecondaryKeywords(effectiveScanText, entry, options.macroContext)) {
+            const effectiveMatchEntry = (
+              (!entry.caseSensitive && options.defaultCaseSensitive)
+              || (!entry.matchWholeWords && options.defaultMatchWholeWords)
+            )
+              ? {
+                  ...entry,
+                  caseSensitive: entry.caseSensitive || Boolean(options.defaultCaseSensitive),
+                  matchWholeWords: entry.matchWholeWords || Boolean(options.defaultMatchWholeWords),
+                }
+              : entry;
+            const primaryHit = entry.keywords.some((keyword) => containsKeyword(effectiveScanText, keyword, effectiveMatchEntry, options.macroContext));
+            if (primaryHit && matchesSecondaryKeywords(effectiveScanText, effectiveMatchEntry, options.macroContext)) {
               const prob = entry.probability ?? 100;
               if (prob >= 100 || rng() * 100 < prob) {
                 triggered = true;
-                hitScore = countKeywordScore(effectiveScanText, entry, options.macroContext);
+                hitScore = countKeywordScore(effectiveScanText, effectiveMatchEntry, options.macroContext);
               }
             }
           }

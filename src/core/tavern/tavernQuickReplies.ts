@@ -27,11 +27,13 @@ export interface TavernQuickReplyItem {
   executeOnUser?: boolean;
   executeOnAi?: boolean;
   executeOnChatChange?: boolean;
+  /** ST 1.19 `QuickReply.js: executeOnNewChat`：重开全新对话时自动执行一次 */
+  executeOnNewChat?: boolean;
   /** ST 1.19 世界书 automationId 联动标识（与世界书条目 automationId 匹配时自动执行） */
   automationId?: string;
 }
 
-export type TavernQuickReplyLifecycleTrigger = 'startup' | 'user' | 'ai' | 'chat_change';
+export type TavernQuickReplyLifecycleTrigger = 'startup' | 'user' | 'ai' | 'chat_change' | 'new_chat';
 
 export interface TavernQuickReplySet {
   id: string;
@@ -97,6 +99,7 @@ export const normalizeQuickReplyItem = (value: unknown, index = 0): TavernQuickR
     ...(raw.executeOnUser === true ? { executeOnUser: true } : {}),
     ...(raw.executeOnAi === true ? { executeOnAi: true } : {}),
     ...(raw.executeOnChatChange === true ? { executeOnChatChange: true } : {}),
+    ...(raw.executeOnNewChat === true ? { executeOnNewChat: true } : {}),
     ...(automationIdRaw ? { automationId: automationIdRaw.slice(0, 80) } : {}),
   };
 };
@@ -202,6 +205,7 @@ export const getAutoQuickRepliesForTrigger = (
         || (trigger === 'user' && item.executeOnUser)
         || (trigger === 'ai' && item.executeOnAi)
         || (trigger === 'chat_change' && item.executeOnChatChange)
+        || (trigger === 'new_chat' && item.executeOnNewChat)
       );
       if (matched && item.message.trim()) out.push(item);
     }
@@ -256,6 +260,7 @@ export const exportSillyTavernQuickReplyJson = (set: TavernQuickReplySet): strin
     executeOnUser: Boolean(item.executeOnUser),
     executeOnAi: Boolean(item.executeOnAi),
     executeOnChatChange: Boolean(item.executeOnChatChange),
+    executeOnNewChat: Boolean(item.executeOnNewChat),
     automationId: item.automationId || '',
     preventAutoExecute: Boolean(item.preventAutoExecute),
     ...(item.children && item.children.length > 0 ? { contextList: item.children } : {}),

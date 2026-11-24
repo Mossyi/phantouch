@@ -3,6 +3,19 @@ import { compileInstructPrompt, type InstructTemplateId } from './instructTempla
 
 export type LlmApiProtocol = 'openai' | 'anthropic' | 'gemini' | 'text_completion';
 export type LlmReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high';
+export type LlmFinishReason = 'stop' | 'length' | 'content_filter' | 'tool_calls';
+
+export const normalizeLlmFinishReason = (raw: unknown): LlmFinishReason | undefined => {
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!s) return undefined;
+  if (s === 'length' || s === 'max_tokens') return 'length';
+  if (s === 'content_filter' || s === 'safety' || s === 'recitation' || s === 'prohibited_content' || s === 'blocklist' || s === 'spii' || s === 'refusal') {
+    return 'content_filter';
+  }
+  if (s === 'tool_calls' || s === 'tool_use' || s === 'function_call') return 'tool_calls';
+  if (s === 'stop' || s === 'end_turn' || s === 'stop_sequence') return 'stop';
+  return undefined;
+};
 
 export interface LlmTokenLogprob {
   token: string;
@@ -24,6 +37,8 @@ export interface LlmUsageStats {
   latencyMs?: number;
   tokensPerSec?: number;
   model?: string;
+  /** 标准化结束原因（用于精准检测 max_tokens 截断与安全审查拦截） */
+  finishReason?: LlmFinishReason;
 }
 
 export interface NativeAdapterCallParams {
@@ -500,15 +515,17 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
     const completionTokens = Number(u?.output_tokens);
     const cachedTokens = Number(u?.cache_read_input_tokens);
     const cacheCreationTokens = Number(u?.cache_creation_input_tokens);
+    const finishReason = normalizeLlmFinishReason(parsed?.stop_reason);
     return {
       content: replyText,
       thinking: thinkingText,
-      usage: Number.isFinite(promptTokens) || Number.isFinite(completionTokens) ? {
+      usage: (Number.isFinite(promptTokens) || Number.isFinite(completionTokens) || finishReason) ? {
         ...(Number.isFinite(promptTokens) ? { promptTokens } : {}),
         ...(Number.isFinite(completionTokens) ? { completionTokens } : {}),
         ...(Number.isFinite(promptTokens) && Number.isFinite(completionTokens) ? { totalTokens: promptTokens + completionTokens } : {}),
         ...(Number.isFinite(cachedTokens) && cachedTokens > 0 ? { cachedTokens } : {}),
         ...(Number.isFinite(cacheCreationTokens) && cacheCreationTokens > 0 ? { cacheCreationTokens } : {}),
+        ...(finishReason ? { finishReason } : {}),
         model: params.model,
       } : undefined,
     };
@@ -521,6 +538,7 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   let completionTokens: number | undefined;
   let cachedTokens: number | undefined;
   let cacheCreationTokens: number | undefined;
+  let finishReason: LlmFinishReason | undefined;
 
   const consumeEvent = (eventBlock: string) => {
     const data = eventBlock
@@ -547,8 +565,11 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
         } else if (parsed.delta.type === 'thinking_delta' && typeof parsed.delta.thinking === 'string') {
           thinking += parsed.delta.thinking;
         }
-      } else if (parsed?.type === 'message_delta' && parsed?.usage) {
-        if (Number.isFinite(Number(parsed.usage.output_tokens))) {
+      } else if (parsed?.type === 'message_delta') {
+        if (parsed?.delta?.stop_reason) {
+          finishReason = normalizeLlmFinishReason(parsed.delta.stop_reason) ?? finishReason;
+        }
+        if (parsed?.usage && Number.isFinite(Number(parsed.usage.output_tokens))) {
           completionTokens = Number(parsed.usage.output_tokens);
         }
       }
@@ -580,12 +601,13 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   return {
     content: reply,
     thinking: thinking.trim(),
-    usage: promptTokens !== undefined || completionTokens !== undefined ? {
+    usage: (promptTokens !== undefined || completionTokens !== undefined || finishReason) ? {
       ...(promptTokens !== undefined ? { promptTokens } : {}),
       ...(completionTokens !== undefined ? { completionTokens } : {}),
       ...(promptTokens !== undefined && completionTokens !== undefined ? { totalTokens: promptTokens + completionTokens } : {}),
       ...(cachedTokens !== undefined && cachedTokens > 0 ? { cachedTokens } : {}),
       ...(cacheCreationTokens !== undefined && cacheCreationTokens > 0 ? { cacheCreationTokens } : {}),
+      ...(finishReason ? { finishReason } : {}),
       model: params.model,
     } : undefined,
   };
@@ -625,13 +647,15 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
       }
     }
     const meta = parsed?.usageMetadata;
-    const usage: LlmUsageStats | undefined = meta ? {
-      ...(Number.isFinite(Number(meta.promptTokenCount)) ? { promptTokens: Number(meta.promptTokenCount) } : {}),
-      ...(Number.isFinite(Number(meta.candidatesTokenCount)) ? { completionTokens: Number(meta.candidatesTokenCount) } : {}),
-      ...(Number.isFinite(Number(meta.totalTokenCount)) ? { totalTokens: Number(meta.totalTokenCount) } : {}),
-      ...(Number.isFinite(Number(meta.cachedContentTokenCount)) && Number(meta.cachedContentTokenCount) > 0
+    const candidateFinish = normalizeLlmFinishReason(candidates[0]?.finishReason);
+    const usage: LlmUsageStats | undefined = (meta || candidateFinish) ? {
+      ...(meta && Number.isFinite(Number(meta.promptTokenCount)) ? { promptTokens: Number(meta.promptTokenCount) } : {}),
+      ...(meta && Number.isFinite(Number(meta.candidatesTokenCount)) ? { completionTokens: Number(meta.candidatesTokenCount) } : {}),
+      ...(meta && Number.isFinite(Number(meta.totalTokenCount)) ? { totalTokens: Number(meta.totalTokenCount) } : {}),
+      ...(meta && Number.isFinite(Number(meta.cachedContentTokenCount)) && Number(meta.cachedContentTokenCount) > 0
         ? { cachedTokens: Number(meta.cachedContentTokenCount) }
         : {}),
+      ...(candidateFinish ? { finishReason: candidateFinish } : {}),
       model: params.model,
     } : undefined;
     return { textPiece, thoughtPiece, usage, citations };

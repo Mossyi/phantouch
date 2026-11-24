@@ -822,10 +822,20 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
               {typeof msg.usage?.tokensPerSec === 'number' && msg.usage.tokensPerSec > 0 && (
                 <span>{msg.usage.tokensPerSec} t/s</span>
               )}
+              {msg.usage?.finishReason === 'length' && (
+                <span className={`rounded px-1 py-0.5 font-sans font-bold ${showImmersive ? 'bg-amber-500/25 text-amber-200' : 'bg-amber-100 text-amber-700'}`}>
+                  ✂️ 触达长度上限
+                </span>
+              )}
+              {msg.usage?.finishReason === 'content_filter' && (
+                <span className={`rounded px-1 py-0.5 font-sans font-bold ${showImmersive ? 'bg-rose-500/30 text-rose-200' : 'bg-rose-100 text-rose-700'}`}>
+                  🛡️ 安全拦截
+                </span>
+              )}
             </div>
             )}
             <div className={`flex flex-wrap items-center gap-1 ${showImmersive ? 'text-rose-200/75' : 'text-slate-400'}`}>
-              {isSentenceTruncated(msg.content) && (
+              {(msg.usage?.finishReason === 'length' || isSentenceTruncated(msg.content)) && (
                 <button
                   onClick={() => void onContinueMessage(msg)}
                   disabled={Boolean(continuingMessageId) || Boolean(regeneratingMessageId) || isLoading}

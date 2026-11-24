@@ -103,6 +103,7 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'checkpoint', usage: '/checkpoint [检查点名称]', description: 'ST 1.19 在当前位置创建检查点快照（不跳出当前对话）', insertText: '/checkpoint ', category: 'chat' },
   { name: 'backtomain', usage: '/backtomain', description: 'ST 1.19 从分支/检查点一键返回父级主线对话', insertText: '/backtomain', category: 'chat' },
   { name: 'bg', usage: '/bg [图片URL或 clear]', description: 'ST 1.19 锁定或清除当前角色的专属聊天背景图', insertText: '/bg ', category: 'chat' },
+  { name: 'jump', usage: '/jump <楼层号|top|bottom>', description: 'ST 1.19 长对话快速定位跳转到指定楼层（#1 起）', insertText: '/jump ', category: 'chat' },
   { name: 'inject', usage: '/inject id=标签 position=chat depth=0 内容', description: 'ST 1.19 动态注入临时提示词（支持 ephemeral=true）', insertText: '/inject id=note position=chat depth=0 ', category: 'prompt' },
   { name: 'flushinject', usage: '/flushinject [id]', description: '清除指定或全部 /inject 临时注入', insertText: '/flushinject ', category: 'prompt' },
   { name: 'listinjects', usage: '/listinjects', description: '查看当前会话生效的 /inject 注入列表', insertText: '/listinjects', category: 'prompt' },
@@ -279,7 +280,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'pass', 'echo', 'if', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
-  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'checkpoint', 'backtomain', 'bg', 'inject', 'flushinject', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
+  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -330,6 +331,7 @@ export interface TavernSlashScriptHost {
   createCheckpoint?: (title?: string) => string;
   backToMainChat?: () => string;
   setCardBackground?: (urlOrClear: string) => string;
+  jumpToFloor?: (target: string) => string;
   updateGenerationParam?: (param: 'temperature' | 'maxTokens' | 'topP', value?: number) => string;
   countChatTokens?: () => number;
   copyToClipboard?: (text: string) => void | Promise<void>;
@@ -1502,6 +1504,20 @@ const runPipelineSegments = async (
         }
         break;
       }
+
+      case 'jump': {
+        const rawTarget = stripSurroundingQuotes(arg).trim();
+        if (!rawTarget) {
+          host.notice('用法：/jump <楼层号 | top | bottom>');
+        } else if (host.jumpToFloor) {
+          const res = host.jumpToFloor(rawTarget);
+          state.pipe = res;
+          if (isTopLevelSinglePipeline && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持楼层跳转');
+        }
+        break;
+      }
     }
   }
 
@@ -1541,6 +1557,7 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/checkpoint', insertText: '/checkpoint ', description: '在当前楼层打下检查点快照（不跳出当前对话）' },
   { kind: 'command', token: '/backtomain', insertText: '/backtomain', description: '从分支/检查点一键返回父级主线对话' },
   { kind: 'command', token: '/bg', insertText: '/bg ', description: '锁定当前角色专属背景图（URL / clear 清除）' },
+  { kind: 'command', token: '/jump', insertText: '/jump ', description: '长对话一键跳转到指定楼层（楼层号 / top / bottom）' },
   { kind: 'command', token: '/cut', insertText: '/cut 0', description: '从指定楼层起截断之后全部对话' },
   { kind: 'command', token: '/count', insertText: '/count', description: '统计当前对话或指定文本的估算 Token 数' },
   { kind: 'command', token: '/copy', insertText: '/copy', description: '复制指定文本、管道值或最后一条回复' },

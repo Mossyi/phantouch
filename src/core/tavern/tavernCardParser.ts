@@ -1530,6 +1530,9 @@ export class TavernCardParser {
       minActivations?: number;
       minActivationsDepthMax?: number;
       insertionStrategy?: 'even' | 'character_first' | 'global_first';
+      maxRecursionSteps?: number;
+      defaultCaseSensitive?: boolean;
+      defaultMatchWholeWords?: boolean;
       vectorMatchedEntryKeys?: Set<string>;
       vectorThreshold?: number;
       includeNames?: boolean;
@@ -1652,6 +1655,9 @@ export class TavernCardParser {
       minActivations?: number;
       minActivationsDepthMax?: number;
       insertionStrategy?: 'even' | 'character_first' | 'global_first';
+      maxRecursionSteps?: number;
+      defaultCaseSensitive?: boolean;
+      defaultMatchWholeWords?: boolean;
       vectorMatchedEntryKeys?: Set<string>;
       vectorThreshold?: number;
       includeNames?: boolean;
@@ -1723,6 +1729,9 @@ export class TavernCardParser {
         minActivations: options?.minActivations,
         minActivationsDepthMax: options?.minActivationsDepthMax,
         insertionStrategy: options?.insertionStrategy,
+        maxRecursionSteps: options?.maxRecursionSteps,
+        defaultCaseSensitive: options?.defaultCaseSensitive,
+        defaultMatchWholeWords: options?.defaultMatchWholeWords,
         vectorMatchedEntryKeys: options?.vectorMatchedEntryKeys,
         vectorThreshold: options?.vectorThreshold,
         includeNames: options?.includeNames,

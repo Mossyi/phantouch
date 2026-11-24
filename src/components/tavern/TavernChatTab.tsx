@@ -1442,9 +1442,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   }, []);
   const availableCards = useMemo(() => store.getCards(), [store, cardsVersion]);
   const slashScriptRunningRef = useRef(false);
-  const groupParticipants = groupParticipantIds
-    .map((id) => availableCards.find((card) => card.id === id))
-    .filter((card): card is TavernCharacterCard => Boolean(card));
+  const groupParticipants = useMemo(
+    () => groupParticipantIds
+      .map((id) => availableCards.find((card) => card.id === id))
+      .filter((card): card is TavernCharacterCard => Boolean(card)),
+    [groupParticipantIds, availableCards],
+  );
   const isGroupScene = groupParticipants.length > 1;
   const immersiveMemory = useMemo(() => readImmersiveMemoryFacts(messages, memoryState), [messages, memoryState]);
   const immersiveCast = useMemo(() => ({
@@ -3525,9 +3528,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       && target?.id === pendingAutoSwipe.messageId && target.role === 'assistant';
     const reason = validTarget && target
       ? pendingAutoSwipe.kind === 'swipe'
-        ? cfg.autoSwipeEnabled && evaluateAutoSwipeTrigger(immersiveBodyText(target.content), cfg).triggered
-        : cfg.autoContinueEnabled && (isSentenceTruncated(immersiveBodyText(target.content))
-          || (targetChars > 0 && immersiveBodyText(target.content).length < targetChars))
+        ? cfg.autoSwipeEnabled && (
+            target.usage?.finishReason === 'content_filter'
+            || evaluateAutoSwipeTrigger(immersiveBodyText(target.content), cfg).triggered
+          )
+        : cfg.autoContinueEnabled && (
+            target.usage?.finishReason === 'length'
+            || isSentenceTruncated(immersiveBodyText(target.content))
+            || (targetChars > 0 && immersiveBodyText(target.content).length < targetChars)
+          )
       : false;
     if (!target || !reason || pendingAutoSwipe.remaining <= 0) {
       setPendingAutoSwipe(null);
@@ -3728,6 +3737,30 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   };
 
   const switchAssistantCandidate = (messageId: string, direction: -1 | 1) => {
+    const curList = messagesRef.current;
+    const targetMsg = curList.find((m) => m.id === messageId);
+    const lastAssistant = [...curList].reverse().find((m) => m.role === 'assistant');
+    if (
+      direction === 1
+      && targetMsg
+      && targetMsg.role === 'assistant'
+      && lastAssistant?.id === messageId
+      && curList.length > 1
+      && store.getGenerationConfig().swipeRightToGenerate !== false
+      && !isLoadingRef.current
+      && !regeneratingMessageId
+    ) {
+      const replies = targetMsg.candidateReplies && targetMsg.candidateReplies.length > 0
+        ? targetMsg.candidateReplies
+        : [targetMsg.content];
+      const curIdx = Number.isInteger(targetMsg.activeCandidateIndex)
+        ? Math.max(0, Math.min(replies.length - 1, targetMsg.activeCandidateIndex!))
+        : Math.max(0, replies.indexOf(targetMsg.content));
+      if (curIdx >= replies.length - 1) {
+        void regenerateAssistantMessage(targetMsg);
+        return;
+      }
+    }
     let switchedOpeningContent: string | null = null;
     setMessages((current) => {
       const isOpeningSwitch = current.length === 1 && current[0]?.id === messageId;
@@ -4944,6 +4977,27 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           void store.addCardAsync({ ...activeCard, sceneWallpaper: v });
           return '已锁定当前角色的专属聊天背景图';
         },
+        jumpToFloor: (rawTarget) => {
+          const list = messagesRef.current;
+          if (list.length === 0) return '当前对话为空';
+          const q = rawTarget.trim().toLowerCase();
+          let targetIdx = -1;
+          if (q === 'top' || q === 'first' || q === '顶部' || q === '开头') {
+            targetIdx = 0;
+          } else if (q === 'bottom' || q === 'last' || q === '底部' || q === '末尾') {
+            targetIdx = list.length - 1;
+          } else {
+            const num = Number(q.replace(/^#/, ''));
+            if (Number.isInteger(num) && num >= 1 && num <= list.length) {
+              targetIdx = num - 1;
+            }
+          }
+          if (targetIdx < 0 || !list[targetIdx]) {
+            return `楼层号超出范围（当前共 ${list.length} 楼，请输入 1..${list.length} / top / bottom）`;
+          }
+          locateMessage(list[targetIdx].id);
+          return `已跳转到第 #${targetIdx + 1} 楼`;
+        },
       });
       } finally {
         slashScriptRunningRef.current = false;
@@ -5143,6 +5197,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               extraScanTexts: [authorNoteScanText, summaryScanText, ...slashScanTexts].filter(Boolean),
               contextWindowTokens: currentGenerationConfig.contextWindowTokens,
               globalTokenCap: currentGenerationConfig.worldbookGlobalTokenCap,
+              minActivations: currentGenerationConfig.worldbookMinActivations,
+              maxRecursionSteps: currentGenerationConfig.worldbookMaxRecursionSteps,
+              insertionStrategy: currentGenerationConfig.worldbookInsertionStrategy,
+              defaultCaseSensitive: currentGenerationConfig.worldbookDefaultCaseSensitive,
+              defaultMatchWholeWords: currentGenerationConfig.worldbookDefaultMatchWholeWords,
               worldInfoRegexScripts: currentStRegexScripts,
               scanData: { trigger: (isSilentEmptyAdvance || /^[（(]?\s*继续\s*[)）]?$/.test(rawText.trim())) ? 'continue' : 'normal' },
             },
@@ -6630,6 +6689,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     setIsLoading(false);
     setShowActionMenu(false);
     setActiveArchiveId(null);
+    void runAutoQuickReplies('new_chat');
     showFeatureNotice(hadImmersiveOn
       ? '新对话已开始（沉浸剧情已重置为默认关闭，可在右下角工具重新开启）'
       : '新对话已开始，可翻页挑选不同开场白');

@@ -132,6 +132,18 @@ export interface TavernGenerationConfig {
   showHotswapBar?: boolean;
   /** ST 1.19 `extensions/vectors` Data Bank 混合语义向量检索开关 */
   dataBankVectorRag?: boolean;
+  /** ST 1.19 `world_info_min_activations`：全局最少激活世界书条数（0 = 关闭，1..10） */
+  worldbookMinActivations?: number;
+  /** ST 1.19 `world_info_max_recursion_steps`：世界书递归最大层数（1..5，默认 3） */
+  worldbookMaxRecursionSteps?: number;
+  /** ST 1.19 `world_info_character_strategy`：多本世界书插入优先级（even / character_first / global_first） */
+  worldbookInsertionStrategy?: 'even' | 'character_first' | 'global_first';
+  /** ST 1.19 `world_info_case_sensitive`：世界书全局默认区分大小写 */
+  worldbookDefaultCaseSensitive?: boolean;
+  /** ST 1.19 `world_info_match_whole_words`：世界书全局默认整词匹配 */
+  worldbookDefaultMatchWholeWords?: boolean;
+  /** ST 1.19 右滑/右箭头越过最后一条候选时自动生成新候选回复（默认开启） */
+  swipeRightToGenerate?: boolean;
 }
 
 export const DEFAULT_AUTO_SWIPE_BLACKLIST: string[] = [
@@ -338,6 +350,18 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
       : {}),
     ...(raw.showHotswapBar === true ? { showHotswapBar: true } : {}),
     ...(raw.dataBankVectorRag === true ? { dataBankVectorRag: true } : {}),
+    ...(raw.worldbookMinActivations !== undefined && Number(raw.worldbookMinActivations) > 0
+      ? { worldbookMinActivations: finiteNumber(raw.worldbookMinActivations, 0, 1, 10, 0) }
+      : {}),
+    ...(raw.worldbookMaxRecursionSteps !== undefined && Number(raw.worldbookMaxRecursionSteps) > 0
+      ? { worldbookMaxRecursionSteps: finiteNumber(raw.worldbookMaxRecursionSteps, 3, 1, 5, 0) }
+      : {}),
+    ...(raw.worldbookInsertionStrategy === 'character_first' || raw.worldbookInsertionStrategy === 'global_first'
+      ? { worldbookInsertionStrategy: raw.worldbookInsertionStrategy }
+      : {}),
+    ...(raw.worldbookDefaultCaseSensitive === true ? { worldbookDefaultCaseSensitive: true } : {}),
+    ...(raw.worldbookDefaultMatchWholeWords === true ? { worldbookDefaultMatchWholeWords: true } : {}),
+    ...(raw.swipeRightToGenerate === false ? { swipeRightToGenerate: false } : {}),
   };
 };
 

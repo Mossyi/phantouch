@@ -15,7 +15,9 @@ import {
   callOrStreamKoboldAPI,
   extractOpenAiLogprobs,
   isKoboldNativeEndpoint,
+  normalizeLlmFinishReason,
   type LlmApiProtocol,
+  type LlmFinishReason,
   type LlmReasoningEffort,
   type LlmTokenLogprob,
   type LlmUsageStats,
@@ -1370,7 +1372,15 @@ export class LLMClient {
         );
       }
       const usage = extractOpenAIUsageStats(parsed?.usage, this.config.model);
-      if (rawMessage && usage) rawMessage.usage = usage;
+      const finishReason = normalizeLlmFinishReason(
+        useResponsesApi ? parsed?.incomplete_details?.reason : parsed?.choices?.[0]?.finish_reason,
+      );
+      if (rawMessage && (usage || finishReason)) {
+        rawMessage.usage = {
+          ...(usage || { model: this.config.model }),
+          ...(finishReason ? { finishReason } : {}),
+        };
+      }
       const parsedLogprobs = !useResponsesApi ? extractOpenAiLogprobs(parsed?.choices?.[0]?.logprobs) : [];
       if (rawMessage && parsedLogprobs.length > 0) rawMessage.logprobs = parsedLogprobs;
       return rawMessage;
@@ -1405,6 +1415,7 @@ export class LLMClient {
     let reply = '';
     let reasoningContent = '';
     let streamedUsage: LlmUsageStats | undefined;
+    let streamedFinishReason: LlmFinishReason | undefined;
     const streamedLogprobs: LlmTokenLogprob[] = [];
     const streamedReasoningDetails = new Map<number, Record<string, unknown>>();
     const streamedToolCalls = new Map<number, {
@@ -1424,6 +1435,9 @@ export class LLMClient {
         const eventUsage = extractOpenAIUsageStats(parsed?.usage, this.config.model);
         if (eventUsage) streamedUsage = eventUsage;
         const choice0 = parsed?.choices?.[0];
+        if (choice0?.finish_reason) {
+          streamedFinishReason = normalizeLlmFinishReason(choice0.finish_reason) ?? streamedFinishReason;
+        }
         if (choice0?.logprobs && streamedLogprobs.length < 400) {
           const piece = extractOpenAiLogprobs(choice0.logprobs);
           for (const lp of piece) {
@@ -1648,7 +1662,12 @@ export class LLMClient {
         ...(tool_calls.length > 0 ? { tool_calls } : {}),
         ...(reasoningContent ? { reasoning_content: reasoningContent } : {}),
         ...(reasoning_details.length > 0 ? { reasoning_details } : {}),
-        ...(streamedUsage ? { usage: streamedUsage } : {}),
+        ...(streamedUsage || streamedFinishReason ? {
+          usage: {
+            ...(streamedUsage || { model: this.config.model }),
+            ...(streamedFinishReason ? { finishReason: streamedFinishReason } : {}),
+          },
+        } : {}),
         ...(streamedLogprobs.length > 0 ? { logprobs: streamedLogprobs } : {}),
       };
     }

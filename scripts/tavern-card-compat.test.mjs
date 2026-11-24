@@ -3711,3 +3711,101 @@ test('SillyTavern 1.19.1 十九期：Data Bank 混合语义向量 RAG、世界�
   assert.equal(genCfg.showHotswapBar, true);
   assert.equal(genCfg.dataBankVectorRag, true);
 });
+
+
+test('SillyTavern 1.19.1 二十期：多协议 finishReason 截断/审查标准化、世界书全局扫描规则、QR executeOnNewChat 与 /jump 楼层跳转', async () => {
+  const native = await load('../src/core/ai/nativeProviderAdapters.ts');
+  const data = await load('../src/core/tavern/tavernData.ts');
+  const wb = await load('../src/core/tavern/tavernWorldbooks.ts');
+  const qr = await load('../src/core/tavern/tavernQuickReplies.ts');
+  const gen = await load('../src/core/tavern/tavernGeneration.ts');
+  const slash = await load('../src/core/tavern/tavernSlashCommands.ts');
+
+  // 1. finishReason 跨 OpenAI / Anthropic / Gemini 归一化与消息 usage 持久化
+  assert.equal(native.normalizeLlmFinishReason('length'), 'length');
+  assert.equal(native.normalizeLlmFinishReason('max_tokens'), 'length');
+  assert.equal(native.normalizeLlmFinishReason('MAX_TOKENS'), 'length');
+  assert.equal(native.normalizeLlmFinishReason('SAFETY'), 'content_filter');
+  assert.equal(native.normalizeLlmFinishReason('content_filter'), 'content_filter');
+  assert.equal(native.normalizeLlmFinishReason('tool_use'), 'tool_calls');
+  assert.equal(native.normalizeLlmFinishReason('end_turn'), 'stop');
+
+  const normMsgs = data.normalizeTavernMessages([
+    { id: 'm_len', role: 'assistant', content: '半截句子', usage: { completionTokens: 2048, finishReason: 'length' } },
+  ]);
+  assert.equal(normMsgs[0].usage?.finishReason, 'length');
+
+  // 2. 世界书全局 maxRecursionSteps + defaultCaseSensitive + defaultMatchWholeWords
+  const book = wb.normalizeTavernWorldbook({
+    id: 'wb_r20',
+    name: '递归测试书',
+    enabled: true,
+    recursiveScan: true,
+    entries: [
+      { id: 'r1', name: '入口', keywords: ['Alpha'], content: '提到 Beta', enabled: true, priority: 100 },
+      { id: 'r2', name: '二跳', keywords: ['Beta'], content: '提到 Gamma', enabled: true, priority: 90 },
+      { id: 'r3', name: '三跳', keywords: ['Gamma'], content: '终极秘闻', enabled: true, priority: 80 },
+      { id: 'r4', name: '词边界', keywords: ['cat'], content: '小猫设定', enabled: true, priority: 70 },
+    ],
+  });
+  // maxRecursionSteps=1 仅跑 1 轮，不应递归命中 r2/r3；defaultCaseSensitive=true 不应命中 'alpha'
+  const m1 = wb.matchTavernWorldbooks([book], [{ role: 'user', content: 'alpha catalog' }], {
+    maxRecursionSteps: 1,
+    defaultCaseSensitive: true,
+    defaultMatchWholeWords: true,
+  });
+  assert.equal(m1.length, 0, '区分大小写与整词匹配应拦截 alpha 与 catalog');
+
+  const m2 = wb.matchTavernWorldbooks([book], [{ role: 'user', content: 'Alpha cat' }], {
+    maxRecursionSteps: 4,
+    defaultCaseSensitive: true,
+    defaultMatchWholeWords: true,
+  });
+  assert.equal(m2.length, 4, '4 层递归 + 精确整词应命中全部 4 条');
+
+  // 3. Quick Reply executeOnNewChat 钩子收集与 ST v2 导出往返
+  const qrSets = qr.importSillyTavernQuickReplyJson({
+    name: 'Init Set',
+    qrList: [
+      { label: '开局初始化', message: '/setvar turn 1', executeOnNewChat: true, isHidden: true },
+    ],
+  });
+  assert.equal(qrSets[0].items[0].executeOnNewChat, true);
+  assert.equal(qr.getAutoQuickRepliesForTrigger(qrSets, undefined, 'new_chat').length, 1);
+  const exportedQr = JSON.parse(qr.exportSillyTavernQuickReplyJson(qrSets[0]));
+  assert.equal(exportedQr.qrList[0].executeOnNewChat, true);
+
+  // 4. Generation 二十期配置归一化
+  const g = gen.normalizeTavernGenerationConfig({
+    worldbookMinActivations: 3,
+    worldbookMaxRecursionSteps: 5,
+    worldbookInsertionStrategy: 'character_first',
+    worldbookDefaultCaseSensitive: true,
+    worldbookDefaultMatchWholeWords: true,
+    swipeRightToGenerate: false,
+  });
+  assert.equal(g.worldbookMinActivations, 3);
+  assert.equal(g.worldbookMaxRecursionSteps, 5);
+  assert.equal(g.worldbookInsertionStrategy, 'character_first');
+  assert.equal(g.worldbookDefaultCaseSensitive, true);
+  assert.equal(g.worldbookDefaultMatchWholeWords, true);
+  assert.equal(g.swipeRightToGenerate, false);
+
+  // 5. /jump 楼层跳转斜杠命令
+  const jumped = [];
+  const host = {
+    getVariables: () => ({}),
+    setVariable: () => {},
+    getMacroContext: () => ({ char: '清寒', user: '旅人' }),
+    notice: () => {},
+    insertSystemNote: () => {},
+    sendMessage: () => {},
+    continueLast: () => {},
+    impersonate: () => {},
+    setHideRecent: () => {},
+    jumpToFloor: (t) => { jumped.push(t); return `jump:${t}`; },
+  };
+  await slash.executeTavernSlashScript('/jump 42', host);
+  await slash.executeTavernSlashScript('/jump top', host);
+  assert.deepEqual(jumped, ['42', 'top']);
+});

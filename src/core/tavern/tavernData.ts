@@ -837,6 +837,12 @@ const normalizeMessageUsage = (value: unknown): TavernMessageUsage | undefined =
   const rawTps = Number(raw.tokensPerSec);
   const tokensPerSec = Number.isFinite(rawTps) && rawTps > 0 ? Math.min(10_000, Math.round(rawTps * 10) / 10) : undefined;
   const model = typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim().slice(0, 120) : undefined;
+  const finishReason = (
+    raw.finishReason === 'stop'
+    || raw.finishReason === 'length'
+    || raw.finishReason === 'content_filter'
+    || raw.finishReason === 'tool_calls'
+  ) ? raw.finishReason : undefined;
   if (
     promptTokens === undefined
     && completionTokens === undefined
@@ -844,6 +850,7 @@ const normalizeMessageUsage = (value: unknown): TavernMessageUsage | undefined =
     && cachedTokens === undefined
     && latencyMs === undefined
     && tokensPerSec === undefined
+    && finishReason === undefined
   ) {
     return undefined;
   }
@@ -855,6 +862,7 @@ const normalizeMessageUsage = (value: unknown): TavernMessageUsage | undefined =
     ...(latencyMs !== undefined ? { latencyMs } : {}),
     ...(tokensPerSec !== undefined ? { tokensPerSec } : {}),
     ...(model ? { model } : {}),
+    ...(finishReason ? { finishReason } : {}),
   };
 };
 
