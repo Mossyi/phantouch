@@ -111,6 +111,7 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'context', usage: '/context [32k|64k|128k|256k|512k|1m|reset]', description: '查看或单独调整当前角色的上下文上限', insertText: '/context ', category: 'prompt' },
   { name: 'persona', usage: '/persona [名称关键词 | unlock]', description: '查看、锁定或解锁当前对话的玩家人设', insertText: '/persona ', category: 'prompt' },
   { name: 'world', usage: '/world [世界书名称]', description: '查看或快速启停共享世界书', insertText: '/world ', category: 'prompt' },
+  { name: 'togroup', usage: '/togroup [角色名1,角色名2]', description: 'ST 1.19 单聊一键升级为多人剧场（完整保留历史）', insertText: '/togroup ', category: 'chat' },
   { name: 'temp', usage: '/temp [0..2]', description: '查看或实时调整生成温度 (Temperature)', insertText: '/temp 0.9', category: 'prompt' },
   { name: 'maxtokens', usage: '/maxtokens [128..8192]', description: '查看或实时调整最大输出 Token', insertText: '/maxtokens 3000', category: 'prompt' },
   { name: 'topp', usage: '/topp [0.05..1]', description: '查看或实时调整 Top-P 采样阈值', insertText: '/topp 0.92', category: 'prompt' },
@@ -266,7 +267,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'pass', 'echo', 'if', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
-  'hide', 'unhide', 'cut', 'del', 'inject', 'flushinject', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
+  'hide', 'unhide', 'cut', 'del', 'inject', 'flushinject', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -305,6 +306,7 @@ export interface TavernSlashScriptHost {
   configureCardContext?: (spec: string) => string;
   switchPersona?: (query: string) => string;
   toggleWorldbook?: (query: string) => string;
+  convertToGroup?: (query: string) => string;
   updateGenerationParam?: (param: 'temperature' | 'maxTokens' | 'topP', value?: number) => string;
   countChatTokens?: () => number;
   copyToClipboard?: (text: string) => void | Promise<void>;
@@ -1319,6 +1321,14 @@ const runPipelineSegments = async (
         if (isTopLevelSinglePipeline && res) host.notice(res);
         break;
       }
+
+      case 'togroup': {
+        const query = stripSurroundingQuotes(arg).trim();
+        const res = host.convertToGroup ? host.convertToGroup(query) : '当前环境不支持升级为多人剧场';
+        state.pipe = res;
+        if (isTopLevelSinglePipeline && res) host.notice(res);
+        break;
+      }
     }
   }
 
@@ -1363,6 +1373,7 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/context', insertText: '/context ', description: '查看或单独调整当前角色上下文上限（如 128k / reset）' },
   { kind: 'command', token: '/persona', insertText: '/persona ', description: '查看、锁定或解锁当前对话玩家人设' },
   { kind: 'command', token: '/world', insertText: '/world ', description: '查看或快速启停共享世界书' },
+  { kind: 'command', token: '/togroup', insertText: '/togroup ', description: '单聊一键升级为多人剧场（完整保留历史对话）' },
   { kind: 'command', token: '/temp', insertText: '/temp 0.9', description: '查看或实时调整生成温度 (0..2)' },
   { kind: 'command', token: '/maxtokens', insertText: '/maxtokens 3000', description: '查看或实时调整最大输出 Token' },
   { kind: 'command', token: '/topp', insertText: '/topp 0.92', description: '查看或实时调整 Top-P 采样阈值' },

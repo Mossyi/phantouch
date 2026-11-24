@@ -3177,3 +3177,137 @@ test('SillyTavern 1.19.1 十四期 2：角色卡一键转玩家人设 ({{char}}�
   assert.ok(!html.includes('隐藏消息不应导出'), '对 AI 隐藏的楼层不应混入故事导出');
   assert.ok(html.includes('剑光映雪。'));
 });
+
+test('SillyTavern 1.19.1 十五期 1：单聊无损升群聊 (convertSoloToGroupChat)、/togroup、多候选 n / 代写预填 / 首屏截断配置归一化', async () => {
+  const gen = await load('../src/core/tavern/tavernGeneration.ts');
+  const group = await load('../src/core/tavern/tavernGroupChat.ts');
+  const slash = await load('../src/core/tavern/tavernSlashCommands.ts');
+
+  // 1. upgradeSoloMessagesForGroup 仅给缺失 speakerCardId 的旧助手消息补齐原主角色归属
+  const soloMsgs = [
+    { id: 'm1', role: 'assistant', content: '旧开场白' },
+    { id: 'm2', role: 'user', content: '你好' },
+    { id: 'm3', role: 'assistant', content: '已有归属', speakerCardId: 'other_card' },
+  ];
+  const upgraded = group.upgradeSoloMessagesForGroup(soloMsgs, 'host_card');
+  assert.equal(upgraded.upgradedCount, 1);
+  assert.equal(upgraded.messages[0].speakerCardId, 'host_card');
+  assert.equal(upgraded.messages[1].speakerCardId, undefined);
+  assert.equal(upgraded.messages[2].speakerCardId, 'other_card');
+
+  // 2. GenerationConfig 十五期字段归一化
+  const cfg = gen.normalizeTavernGenerationConfig({
+    candidateCount: 9,
+    assistantImpersonationPrefill: '*我轻轻推开门说道：“',
+    chatDisplayTruncation: 120,
+  });
+  assert.equal(cfg.candidateCount, 4, 'candidateCount 应被安全限制在 1..4');
+  assert.equal(cfg.assistantImpersonationPrefill, '*我轻轻推开门说道：“');
+  assert.equal(cfg.chatDisplayTruncation, 120);
+
+  const cfgDefault = gen.normalizeTavernGenerationConfig({
+    candidateCount: 1,
+    chatDisplayTruncation: 5,
+  });
+  assert.equal(cfgDefault.candidateCount, undefined);
+  assert.equal(cfgDefault.chatDisplayTruncation, 20, 'chatDisplayTruncation 最小 20 层');
+
+  // 3. /togroup 斜杠命令
+  const host = {
+    getVariables: () => ({}),
+    setVariable: () => {},
+    getMacroContext: () => ({ char: '清寒', user: '旅人' }),
+    notice: () => {},
+    insertSystemNote: () => {},
+    sendMessage: () => {},
+    continueLast: () => {},
+    impersonate: () => {},
+    setHideRecent: () => {},
+    convertToGroup: (q) => `togroup:${q}`,
+  };
+  assert.equal((await slash.executeTavernSlashScript('/togroup 顾绮,唐映雪', host)).pipe, 'togroup:顾绮,唐映雪');
+});
+
+test('SillyTavern 1.19.1 十五期 2：世界书导入冲突分析与三种解决策略 (world_import_dialog) + 词条批量查找替换', async () => {
+  const wb = await load('../src/core/tavern/tavernWorldbooks.ts');
+
+  const existingBook = wb.importTavernWorldbooks({
+    name: '修仙设定集',
+    entries: [
+      { uid: 0, comment: '门派', key: ['青云门'], content: '旧青云门位于北境。' },
+      { uid: 1, comment: '灵石', key: ['灵石'], content: '灵石是修行货币。' },
+    ],
+  })[0];
+  existingBook.boundCardIds = ['card_host'];
+
+  const incomingSame = wb.importTavernWorldbooks({
+    name: '修仙设定集',
+    entries: [
+      { uid: 0, comment: '门派', key: ['青云门'], content: '新青云门位于东海之滨。' },
+      { uid: 2, comment: '丹药', key: ['筑基丹'], content: '突破筑基期必备。' },
+    ],
+  })[0];
+  const incomingFresh = wb.importTavernWorldbooks({
+    name: '全新番外书',
+    entries: [{ uid: 0, comment: '番外', key: ['番外'], content: '番外设定。' }],
+  })[0];
+
+  // 1. 冲突检测
+  const analysis = wb.analyzeWorldbookImportConflicts([existingBook], [incomingSame, incomingFresh]);
+  assert.equal(analysis.conflicts.length, 1);
+  assert.equal(analysis.conflicts[0].name, '修仙设定集');
+  assert.equal(analysis.conflicts[0].existingEntryCount, 2);
+  assert.equal(analysis.conflicts[0].incomingEntryCount, 2);
+  assert.equal(analysis.freshBooks.length, 1);
+
+  // 2. merge_entries：更新同名条目 + 追加新条目 + 保留原书 ID 与绑定角色
+  const merged = wb.applyWorldbookImportWithStrategy([existingBook], [incomingSame], 'merge_entries');
+  assert.equal(merged.books.length, 1);
+  assert.equal(merged.books[0].id, existingBook.id);
+  assert.deepEqual(merged.books[0].boundCardIds, ['card_host']);
+  assert.equal(merged.books[0].entries.length, 3);
+  assert.ok(merged.books[0].entries.find((e) => e.name === '门派')?.content.includes('东海之滨'));
+  assert.ok(merged.books[0].entries.some((e) => e.name === '灵石'));
+  assert.ok(merged.books[0].entries.some((e) => e.name === '丹药'));
+
+  // 3. overwrite：替换全部条目但保留原书 ID 与角色绑定
+  const overwritten = wb.applyWorldbookImportWithStrategy([existingBook], [incomingSame], 'overwrite');
+  assert.equal(overwritten.books.length, 1);
+  assert.equal(overwritten.books[0].id, existingBook.id);
+  assert.deepEqual(overwritten.books[0].boundCardIds, ['card_host']);
+  assert.equal(overwritten.books[0].entries.length, 2);
+  assert.ok(!overwritten.books[0].entries.some((e) => e.name === '灵石'));
+
+  // 4. keep_both：保留原书并重命名新导入书
+  const both = wb.applyWorldbookImportWithStrategy([existingBook], [incomingSame], 'keep_both');
+  assert.equal(both.books.length, 2);
+  assert.ok(both.books.some((b) => b.name.includes('(导入)')));
+
+  // 5. 词条批量查找替换（支持正文/关键词/正则捕获组 + 非法正则保护）
+  const replaced = wb.batchReplaceWorldbookEntries(merged.books[0], {
+    find: '青云门',
+    replace: '苍玄宗',
+    scope: 'all',
+  });
+  assert.equal(replaced.error, undefined);
+  assert.equal(replaced.matchedEntries, 1);
+  assert.equal(replaced.replacementCount, 2); // 1 处关键词 + 1 处正文
+  assert.ok(replaced.book.entries[0].keywords.includes('苍玄宗'));
+  assert.ok(replaced.book.entries[0].content.includes('苍玄宗'));
+
+  const regexReplaced = wb.batchReplaceWorldbookEntries(replaced.book, {
+    find: '(筑基)丹',
+    replace: '$1灵丹',
+    useRegex: true,
+    scope: 'keywords',
+  });
+  assert.equal(regexReplaced.replacementCount, 1);
+  assert.ok(regexReplaced.book.entries.find((e) => e.name === '丹药')?.keywords.includes('筑基灵丹'));
+
+  const badRegex = wb.batchReplaceWorldbookEntries(replaced.book, {
+    find: '[unclosed',
+    replace: 'x',
+    useRegex: true,
+  });
+  assert.ok(Boolean(badRegex.error), '非法正则应安全返回错误而非崩溃');
+});

@@ -44,7 +44,7 @@ import {
   parseLorebookAiActionDecisions,
   selectHardwareLorebookActions,
 } from '../../core/tavern/hardwareLorebook';
-import { LorebookEntry, TavernCharacterCard, TavernEmotionKey, TavernModelConfig } from '../../core/tavern/tavernTypes';
+import { LorebookEntry, TavernCharacterCard, TavernEmotionKey, TavernModelConfig, TavernSwipeMeta } from '../../core/tavern/tavernTypes';
 import {
   CANONICAL_TAVERN_EMOTIONS,
   CANONICAL_TAVERN_EMOTION_MAP,
@@ -234,6 +234,7 @@ import {
   loadTavernGroupChatSettings,
   saveTavernGroupChatSettings,
   selectNextGroupSpeakers,
+  upgradeSoloMessagesForGroup,
   type TavernGroupChatSettings,
 } from '../../core/tavern/tavernGroupChat';
 import {
@@ -1186,7 +1187,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
   const [messageQuery, setMessageQuery] = useState('');
   const [locatedMessage, setLocatedMessage] = useState('');
   const [bookmarks, setBookmarks] = useState(() => loadMessageBookmarks(activeCard.id));
-  const [visibleHistoryCount, setVisibleHistoryCount] = useState(50);
+  const [visibleHistoryCount, setVisibleHistoryCount] = useState(() => store.getGenerationConfig().chatDisplayTruncation ?? 50);
+  useEffect(() => {
+    setVisibleHistoryCount(store.getGenerationConfig().chatDisplayTruncation ?? 50);
+  }, [activeCard.id, generationConfigVersion]);
   const streamRafRef = useRef<number | null>(null);
   const messageNodes = useRef<Map<string, HTMLElement>>(new Map());
   const bookmarkedIdSet = useMemo(() => new Set(bookmarks.map((b) => b.id)), [bookmarks]);
@@ -2064,7 +2068,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
   };
 
   const updateGroupParticipants = (ids: string[]) => {
+    const prevCount = groupParticipantIds.length;
     const next = [...new Set([activeCard.id, ...ids])].filter((id) => availableCards.some((card) => card.id === id)).slice(0, 4);
+    if (prevCount <= 1 && next.length > 1) {
+      const upgraded = upgradeSoloMessagesForGroup(messagesRef.current, activeCard.id);
+      if (upgraded.upgradedCount > 0) {
+        messagesRef.current = upgraded.messages;
+        setMessages(upgraded.messages);
+        void store.saveSessionAsync(activeCard.id, upgraded.messages);
+      }
+    }
     setGroupParticipantIds(next);
     store.saveGroupScene(activeCard.id, next);
   };
@@ -4240,6 +4253,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
       const expandedPresetImp = presetImpPrompt
         ? expandTavernMacros(presetImpPrompt, buildRichMacroContext(messages, userName, chatVariables))
         : '';
+      const rawImpPrefill = store.getGenerationConfig().assistantImpersonationPrefill || '';
+      const expandedImpPrefill = rawImpPrefill
+        ? expandTavernMacros(rawImpPrefill, buildRichMacroContext(messages, userName, chatVariables)).trim()
+        : '';
       const recent = messages
         .filter((m) => !m.hiddenFromAi)
         .slice(-10)
@@ -4256,12 +4273,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
         `【当前场景】${activeCard.scenario || activeCard.description.slice(0, 400)}`,
         recent ? `【近期对话】\n${recent}` : '',
         guidance.trim() ? `【玩家指定方向】${guidance.trim()}` : '请结合上下文自然接话。',
+        expandedImpPrefill ? `【请紧接以下开头继续往下写，不要重复开头本身】\n${expandedImpPrefill}` : '',
       ].filter(Boolean).join('\n\n');
       const raw = await runTavernTextModel(systemPrompt, userPrompt, controller.signal, 'impersonate');
       if (controller.signal.aborted || activeCardIdRef.current !== requestCardId) return;
-      const cleaned = sanitizeTavernVisibleContent(stripThinkingArtifacts(raw, false), false)
+      let cleaned = sanitizeTavernVisibleContent(stripThinkingArtifacts(raw, false), false)
         .replace(new RegExp(`^(?:${userName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|玩家|你)\\s*[:：]\\s*`, 'i'), '')
         .trim();
+      if (expandedImpPrefill && cleaned && !cleaned.startsWith(expandedImpPrefill)) {
+        cleaned = `${expandedImpPrefill}${cleaned}`;
+      }
       if (cleaned) {
         setInput(cleaned);
         showFeatureNotice('已代写玩家回复到输入框，可直接修改或发送');
@@ -4603,6 +4624,23 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
           const updated = books.map((b) => (b.id === target.id ? { ...b, enabled: nextEnabled, updatedAt: Date.now() } : b));
           saveTavernWorldbooks(updated);
           return `世界书「${target.name}」已${nextEnabled ? '启用' : '停用'}`;
+        },
+        convertToGroup: (query) => {
+          const others = availableCards.filter((c) => c.id !== activeCard.id);
+          if (others.length === 0) return '角色库里没有其他角色可拉入群聊';
+          const tokens = query.split(/[,，、\s]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+          if (tokens.length === 0) {
+            setShowGroupModal(true);
+            return '已打开多人剧场面板，勾选同伴即可无损升级当前单聊为群聊';
+          }
+          const picked: TavernCharacterCard[] = [];
+          for (const tok of tokens) {
+            const found = others.find((c) => !picked.some((p) => p.id === c.id) && (c.name.toLowerCase().includes(tok) || (c.nickname || '').toLowerCase().includes(tok)));
+            if (found && picked.length < 3) picked.push(found);
+          }
+          if (picked.length === 0) return `未在角色库找到匹配「${query}」的角色`;
+          updateGroupParticipants([activeCard.id, ...picked.map((p) => p.id)]);
+          return `已将当前单聊无损升级为多人剧场（成员：${activeCard.name}、${picked.map((p) => p.name).join('、')}）`;
         },
       });
       } finally {
@@ -5648,6 +5686,81 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
           kind: swipe ? 'swipe' : 'continue',
           remaining: swipe ? 2 : Math.min(3, Math.max(1, currentGenerationConfig.autoContinueMaxSteps ?? 2)),
         });
+
+        // ST 1.19 `openai.js: n`：单次并行生成多条候选回复（不阻塞主回复流式体验、绝不触碰硬件通道）
+        const desiredCandidates = Math.min(4, Math.max(1, Math.round(currentGenerationConfig.candidateCount ?? 1)));
+        if (desiredCandidates > 1 && !activeCard.hardwareEnchanted && !swipe && !extend) {
+          const extraCount = desiredCandidates - 1;
+          const siblingBaseHistory = nextMessages;
+          const siblingCard = activeCard;
+          const primaryReplyText = reply;
+          const primaryMeta: TavernSwipeMeta = {
+            ...(processedThinking ? { thinking: processedThinking } : {}),
+            ...(replyUsage ? { usage: replyUsage } : {}),
+            emotion: deducedEmotion.emotion,
+            timestamp: Date.now(),
+          };
+          const bgController = new AbortController();
+          void Promise.allSettled(
+            Array.from({ length: extraCount }, async () => {
+              let meta: { thinking?: string; usage?: ChatMsg['usage'] } = {};
+              const altText = (await generateSafeSceneReply(
+                siblingCard,
+                siblingBaseHistory,
+                [siblingCard],
+                bgController.signal,
+                null,
+                null,
+                {
+                  generationTrigger: 'regenerate',
+                  onMeta: (m) => { meta = m; },
+                },
+              )).trim();
+              return { text: altText, meta };
+            }),
+          ).then((settled) => {
+            if (activeCardIdRef.current !== requestCardId) return;
+            const seen = new Set<string>([primaryReplyText.trim()]);
+            const extraTexts: string[] = [];
+            const extraMetas: Array<TavernSwipeMeta | undefined> = [];
+            for (const item of settled) {
+              if (item.status !== 'fulfilled') continue;
+              const txt = item.value.text;
+              if (!txt || seen.has(txt)) continue;
+              seen.add(txt);
+              extraTexts.push(txt);
+              const altEmotion = deduceTavernEmotion({ text: txt, hasActivePulse: false }).emotion;
+              extraMetas.push({
+                ...(item.value.meta.thinking ? { thinking: item.value.meta.thinking } : {}),
+                ...(item.value.meta.usage ? { usage: item.value.meta.usage } : {}),
+                emotion: altEmotion,
+                timestamp: Date.now(),
+              });
+            }
+            if (extraTexts.length === 0) return;
+            setMessages((current) => {
+              let found = false;
+              const updated = current.map((m) => {
+                if (m.id !== assistantMessageId) return m;
+                found = true;
+                const existingReplies = m.candidateReplies && m.candidateReplies.length > 0 ? m.candidateReplies : [m.content];
+                const existingMeta = m.swipeInfo && m.swipeInfo.length > 0 ? m.swipeInfo : [primaryMeta];
+                return {
+                  ...m,
+                  candidateReplies: [...existingReplies, ...extraTexts].slice(0, 12),
+                  activeCandidateIndex: m.activeCandidateIndex ?? 0,
+                  swipeInfo: [...existingMeta, ...extraMetas].slice(0, 12),
+                };
+              });
+              if (found) {
+                messagesRef.current = updated;
+                void store.saveSessionAsync(requestCardId, updated);
+              }
+              return updated;
+            });
+            showFeatureNotice(`✨ 已并行生成 ${1 + extraTexts.length} 条候选回复（左右滑动或点网格对比）`);
+          });
+        }
       }
 
       // 5. 完整朗读回复（若已开启流式分句边生成边播且已推入队列，则仅补齐末尾余句，不重复重头播放）。

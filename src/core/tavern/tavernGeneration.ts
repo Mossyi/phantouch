@@ -115,6 +115,12 @@ export interface TavernGenerationConfig {
   reasoningAutoExpand?: boolean;
   /** ST 1.19 `message_token_count_enabled`：每条消息显示估算 Token 数与耗时信息（默认开启，设为 false 隐藏） */
   showMessageTokenCount?: boolean;
+  /** ST 1.19 `openai.js: n`：单次发送并行生成候选回复数（1..4，默认 1；>1 时自动产出多条 Swipe 供切换） */
+  candidateCount?: number;
+  /** ST 1.19 `openai.js: assistant_impersonation`：AI 代写玩家回复时的开头引导预填文本（支持宏） */
+  assistantImpersonationPrefill?: string;
+  /** ST 1.19 `power-user.js: chat_truncation`：长对话首屏默认渲染的最近楼层数（20..500，默认 50） */
+  chatDisplayTruncation?: number;
 }
 
 export const DEFAULT_AUTO_SWIPE_BLACKLIST: string[] = [
@@ -303,6 +309,15 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(raw.quickImpersonate === true ? { quickImpersonate: true } : {}),
     ...(raw.reasoningAutoExpand === true ? { reasoningAutoExpand: true } : {}),
     ...(raw.showMessageTokenCount === false ? { showMessageTokenCount: false } : {}),
+    ...(raw.candidateCount !== undefined && Number(raw.candidateCount) > 1
+      ? { candidateCount: finiteNumber(raw.candidateCount, 1, 1, 4, 0) }
+      : {}),
+    ...(typeof raw.assistantImpersonationPrefill === 'string' && raw.assistantImpersonationPrefill.trim()
+      ? { assistantImpersonationPrefill: raw.assistantImpersonationPrefill.slice(0, 1_000) }
+      : {}),
+    ...(raw.chatDisplayTruncation !== undefined
+      ? { chatDisplayTruncation: finiteNumber(raw.chatDisplayTruncation, 50, 20, 500, 0) }
+      : {}),
   };
 };
 

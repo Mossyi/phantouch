@@ -1956,6 +1956,70 @@ export const TavernApiTab: React.FC = () => {
                       className="mt-1 w-full rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-[10px] text-slate-800 placeholder-slate-400"
                     />
                   </label>
+                  <label className="block text-[10px] text-slate-600 sm:col-span-2">
+                    <span className="font-semibold text-slate-700">「代我回复」开头预填（ST 1.19 assistant_impersonation）</span>
+                    <input
+                      type="text"
+                      maxLength={1000}
+                      value={generationConfig.assistantImpersonationPrefill ?? ''}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        assistantImpersonationPrefill: event.target.value || undefined,
+                      }))}
+                      placeholder="例如：*我微微一笑，看着{{char}}说：“  （留空则自由发挥）"
+                      className="mt-1 w-full rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-[10px] text-slate-800 placeholder-slate-400"
+                    />
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 gap-2 rounded-xl border border-rose-100/80 bg-white/80 p-2.5 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px] font-semibold text-slate-700">
+                      <span>单次并行生成候选数（ST n）</span>
+                      <span className="font-mono text-rose-600">{generationConfig.candidateCount ?? 1} 条</span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {[1, 2, 3, 4].map((count) => {
+                        const active = (generationConfig.candidateCount ?? 1) === count;
+                        return (
+                          <button
+                            key={count}
+                            type="button"
+                            onClick={() => setGenerationConfig((prev) => ({
+                              ...prev,
+                              candidateCount: count > 1 ? count : undefined,
+                            }))}
+                            className={`rounded-lg border py-1 text-[10px] font-black transition ${
+                              active
+                                ? 'border-rose-400 bg-rose-500 text-white'
+                                : 'border-rose-100 bg-white text-slate-600 hover:border-rose-300'
+                            }`}
+                          >
+                            {count === 1 ? '1 (默认)' : `${count} 条`}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="text-[8.5px] text-slate-400">设为 2~4 时每次发送自动并行生成多条 Swipe 候选取用（附魔硬件卡除外）</div>
+                  </div>
+                  <label className="block space-y-1 text-[10px] text-slate-600">
+                    <div className="flex items-center justify-between font-semibold text-slate-700">
+                      <span>首屏默认渲染楼层（chat_truncation）</span>
+                      <span className="font-mono text-rose-600">{generationConfig.chatDisplayTruncation ?? 50} 层</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={20}
+                      max={500}
+                      step={10}
+                      value={generationConfig.chatDisplayTruncation ?? 50}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        chatDisplayTruncation: Number(event.target.value),
+                      }))}
+                      className="w-full accent-rose-500"
+                    />
+                    <div className="text-[8.5px] text-slate-400">数值越小长对话越省内存流畅，更早消息可点顶部按钮随时展开</div>
+                  </label>
                 </div>
                 <div className="grid grid-cols-1 gap-1.5 pt-0.5 sm:grid-cols-2">
                   <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">

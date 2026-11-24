@@ -1540,3 +1540,276 @@ export const exportAllTavernWorldbooksBundle = (books: readonly TavernWorldbook[
   exportedAt: new Date().toISOString(),
   worldbooks: normalizeTavernWorldbooks(books),
 }, null, 2);
+
+export type WorldbookImportConflictStrategy = 'merge_entries' | 'overwrite' | 'keep_both';
+
+export interface WorldbookImportConflictItem {
+  existingId: string;
+  name: string;
+  existingEntryCount: number;
+  incomingEntryCount: number;
+}
+
+/**
+ * ST 1.19 `world_import_dialog`：导入前扫描同名世界书冲突，供用户选择合并 / 覆盖 / 保留两份。
+ */
+export const analyzeWorldbookImportConflicts = (
+  existing: readonly TavernWorldbook[],
+  incoming: readonly TavernWorldbook[],
+): { conflicts: WorldbookImportConflictItem[]; freshBooks: TavernWorldbook[] } => {
+  const byName = new Map<string, TavernWorldbook>();
+  for (const book of existing) {
+    const key = book.name.trim().toLowerCase();
+    if (key && !byName.has(key)) byName.set(key, book);
+  }
+  const conflicts: WorldbookImportConflictItem[] = [];
+  const freshBooks: TavernWorldbook[] = [];
+  for (const inc of incoming) {
+    const key = inc.name.trim().toLowerCase();
+    const hit = key ? byName.get(key) : undefined;
+    if (hit) {
+      conflicts.push({
+        existingId: hit.id,
+        name: inc.name,
+        existingEntryCount: hit.entries.length,
+        incomingEntryCount: inc.entries.length,
+      });
+    } else {
+      freshBooks.push(inc);
+    }
+  }
+  return { conflicts, freshBooks };
+};
+
+/**
+ * 按选定冲突策略合并导入的世界书列表：
+ * - `overwrite`：用新条目覆盖同名书（保留原书 ID 与角色卡绑定）；
+ * - `merge_entries`：同名书按条目名称/关键词去重合并（更新同名条目并追加新条目）；
+ * - `keep_both`：保留现有书，将导入书重命名为「书名 (导入)」并新增。
+ */
+export const applyWorldbookImportWithStrategy = (
+  existing: readonly TavernWorldbook[],
+  incoming: readonly TavernWorldbook[],
+  strategy: WorldbookImportConflictStrategy,
+): { books: TavernWorldbook[]; primarySelectedId: string; importedBookCount: number; totalIncomingEntries: number } => {
+  const now = Date.now();
+  const nextBooks = existing.map((b) => ({ ...b, entries: [...b.entries] }));
+  const byNameIdx = new Map<string, number>();
+  nextBooks.forEach((b, idx) => {
+    const key = b.name.trim().toLowerCase();
+    if (key && !byNameIdx.has(key)) byNameIdx.set(key, idx);
+  });
+
+  const addedBooks: TavernWorldbook[] = [];
+  let primarySelectedId = '';
+  let importedBookCount = 0;
+  let totalIncomingEntries = 0;
+
+  incoming.forEach((rawInc, idx) => {
+    const key = rawInc.name.trim().toLowerCase();
+    const matchIdx = key ? byNameIdx.get(key) : undefined;
+    totalIncomingEntries += rawInc.entries.length;
+
+    if (matchIdx !== undefined && strategy === 'overwrite') {
+      const target = nextBooks[matchIdx];
+      nextBooks[matchIdx] = {
+        ...rawInc,
+        id: target.id,
+        boundCardIds: target.boundCardIds,
+        createdAt: target.createdAt,
+        updatedAt: now,
+      };
+      if (!primarySelectedId) primarySelectedId = target.id;
+      importedBookCount += 1;
+      return;
+    }
+
+    if (matchIdx !== undefined && strategy === 'merge_entries') {
+      const target = nextBooks[matchIdx];
+      const mergedEntries = [...target.entries];
+      const entryKeyOf = (e: TavernWorldbookEntry): string => (
+        e.name.trim().toLowerCase() || e.keywords.map((k) => k.trim().toLowerCase()).sort().join('|')
+      );
+      const idxByEntryKey = new Map<string, number>();
+      mergedEntries.forEach((e, eIdx) => {
+        const ek = entryKeyOf(e);
+        if (ek && !idxByEntryKey.has(ek)) idxByEntryKey.set(ek, eIdx);
+      });
+      for (const incEntry of rawInc.entries) {
+        const ek = entryKeyOf(incEntry);
+        const existingEntryIdx = ek ? idxByEntryKey.get(ek) : undefined;
+        if (existingEntryIdx !== undefined) {
+          mergedEntries[existingEntryIdx] = { ...incEntry, id: mergedEntries[existingEntryIdx].id };
+        } else if (mergedEntries.length < MAX_TAVERN_WORLDBOOK_ENTRIES) {
+          mergedEntries.push({ ...incEntry, id: `${incEntry.id}_m${now.toString(36)}`.slice(0, 160) });
+        }
+      }
+      nextBooks[matchIdx] = {
+        ...target,
+        entries: mergedEntries.slice(0, MAX_TAVERN_WORLDBOOK_ENTRIES),
+        updatedAt: now,
+      };
+      if (!primarySelectedId) primarySelectedId = target.id;
+      importedBookCount += 1;
+      return;
+    }
+
+    // keep_both 或全新书
+    if (nextBooks.length + addedBooks.length >= MAX_TAVERN_WORLDBOOKS) return;
+    const renamed = matchIdx !== undefined ? `${rawInc.name.slice(0, 50)} (导入)` : rawInc.name;
+    const newId = `${rawInc.id}_${now.toString(36)}_${idx}`.slice(0, 160);
+    addedBooks.push({
+      ...rawInc,
+      id: newId,
+      name: renamed,
+      updatedAt: now,
+    });
+    if (!primarySelectedId) primarySelectedId = newId;
+    importedBookCount += 1;
+  });
+
+  const combined = [...addedBooks, ...nextBooks].slice(0, MAX_TAVERN_WORLDBOOKS);
+  return {
+    books: combined,
+    primarySelectedId: primarySelectedId || combined[0]?.id || '',
+    importedBookCount,
+    totalIncomingEntries,
+  };
+};
+
+export interface WorldbookBatchReplaceOptions {
+  find: string;
+  replace: string;
+  useRegex?: boolean;
+  caseSensitive?: boolean;
+  scope?: 'all' | 'content' | 'keywords' | 'name';
+}
+
+export interface WorldbookBatchReplaceResult {
+  book: TavernWorldbook;
+  matchedEntries: number;
+  replacementCount: number;
+  error?: string;
+}
+
+/**
+ * 世界书词条批量查找替换（支持正文 / 关键词 / 名称，支持正则与大小写控制）。
+ */
+export const batchReplaceWorldbookEntries = (
+  book: TavernWorldbook,
+  options: WorldbookBatchReplaceOptions,
+): WorldbookBatchReplaceResult => {
+  const find = String(options.find || '');
+  if (!find) return { book, matchedEntries: 0, replacementCount: 0 };
+  const replace = String(options.replace ?? '');
+  const scope = options.scope || 'all';
+
+  let pattern: RegExp;
+  try {
+    if (options.useRegex) {
+      if (find.length > 200) {
+        return { book, matchedEntries: 0, replacementCount: 0, error: '正则表达式不能超过 200 字符' };
+      }
+      pattern = new RegExp(find, options.caseSensitive ? 'g' : 'gi');
+    } else {
+      const escaped = find.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      pattern = new RegExp(escaped, options.caseSensitive ? 'g' : 'gi');
+    }
+  } catch (e) {
+    return { book, matchedEntries: 0, replacementCount: 0, error: e instanceof Error ? `正则语法错误：${e.message}` : '正则语法错误' };
+  }
+
+  let matchedEntries = 0;
+  let replacementCount = 0;
+
+  const replaceString = (src: string): { next: string; hits: number } => {
+    if (!src) return { next: src, hits: 0 };
+    let hits = 0;
+    const next = src.replace(pattern, (...args) => {
+      hits += 1;
+      if (options.useRegex) {
+        // 支持 $1..$9 捕获组与 $$ 字面量
+        const fullMatch = String(args[0] ?? '');
+        const captures = args.slice(1, -2);
+        return replace.replace(/\$(\$|&|\d)/g, (_, tok) => {
+          if (tok === '$') return '$';
+          if (tok === '&') return fullMatch;
+          const idx = Number(tok) - 1;
+          return typeof captures[idx] === 'string' ? captures[idx] : '';
+        });
+      }
+      return replace;
+    });
+    return { next, hits };
+  };
+
+  const nextEntries = book.entries.map((entry) => {
+    let entryHits = 0;
+    let nextName = entry.name;
+    let nextContent = entry.content;
+    let nextKeywords = entry.keywords;
+    let nextSecondary = entry.secondaryKeywords;
+
+    if (scope === 'all' || scope === 'name') {
+      const r = replaceString(entry.name);
+      if (r.hits > 0) {
+        nextName = r.next.slice(0, 120);
+        entryHits += r.hits;
+      }
+    }
+    if (scope === 'all' || scope === 'content') {
+      const r = replaceString(entry.content);
+      if (r.hits > 0) {
+        nextContent = r.next.slice(0, 12_000);
+        entryHits += r.hits;
+      }
+    }
+    if (scope === 'all' || scope === 'keywords') {
+      let kwChanged = false;
+      const mappedKw = entry.keywords.map((kw) => {
+        const r = replaceString(kw);
+        if (r.hits > 0) {
+          kwChanged = true;
+          entryHits += r.hits;
+          return r.next.trim().slice(0, 120);
+        }
+        return kw;
+      }).filter(Boolean);
+      if (kwChanged) nextKeywords = [...new Set(mappedKw)];
+
+      let secChanged = false;
+      const mappedSec = entry.secondaryKeywords.map((kw) => {
+        const r = replaceString(kw);
+        if (r.hits > 0) {
+          secChanged = true;
+          entryHits += r.hits;
+          return r.next.trim().slice(0, 120);
+        }
+        return kw;
+      }).filter(Boolean);
+      if (secChanged) nextSecondary = [...new Set(mappedSec)];
+    }
+
+    if (entryHits > 0) {
+      matchedEntries += 1;
+      replacementCount += entryHits;
+      return {
+        ...entry,
+        name: nextName,
+        content: nextContent,
+        keywords: nextKeywords,
+        secondaryKeywords: nextSecondary,
+      };
+    }
+    return entry;
+  });
+
+  if (replacementCount === 0) {
+    return { book, matchedEntries: 0, replacementCount: 0 };
+  }
+  return {
+    book: { ...book, entries: nextEntries, updatedAt: Date.now() },
+    matchedEntries,
+    replacementCount,
+  };
+};

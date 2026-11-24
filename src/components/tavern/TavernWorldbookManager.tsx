@@ -22,6 +22,11 @@ import {
   TavernWorldbookPosition,
   TavernWorldbookRole,
   TavernWorldbookSelectiveLogic,
+  WorldbookImportConflictItem,
+  WorldbookImportConflictStrategy,
+  analyzeWorldbookImportConflicts,
+  applyWorldbookImportWithStrategy,
+  batchReplaceWorldbookEntries,
   buildTavernWorldbookContext,
   buildTavernWorldbookInjection,
   createTavernWorldbook,
@@ -58,6 +63,16 @@ export const TavernWorldbookManager: React.FC = () => {
   const [entryQuery, setEntryQuery] = useState('');
   const [entryFilter, setEntryFilter] = useState<'all' | 'enabled' | 'disabled' | 'constant' | 'keyword'>('all');
   const [entrySort, setEntrySort] = useState<'order' | 'priority' | 'name'>('order');
+  const [pendingImport, setPendingImport] = useState<{
+    incoming: TavernWorldbook[];
+    conflicts: WorldbookImportConflictItem[];
+  } | null>(null);
+  const [showBatchReplace, setShowBatchReplace] = useState(false);
+  const [batchFindText, setBatchFindText] = useState('');
+  const [batchReplaceText, setBatchReplaceText] = useState('');
+  const [batchReplaceScope, setBatchReplaceScope] = useState<'all' | 'content' | 'keywords' | 'name'>('all');
+  const [batchReplaceRegex, setBatchReplaceRegex] = useState(false);
+  const [batchReplaceCase, setBatchReplaceCase] = useState(false);
   const dbFileRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const syncBooksFromStorage = () => {
@@ -308,16 +323,31 @@ export const TavernWorldbookManager: React.FC = () => {
         allImported.push(...imported);
       }
       if (allImported.length === 0) throw new Error('没有找到有效的 SillyTavern 世界书或角色卡内置世界书条目');
-      const available = Math.max(0, MAX_TAVERN_WORLDBOOKS - books.length);
-      const accepted = allImported.slice(0, available).map((book, index) => ({ ...book, id: `${book.id}_${Date.now().toString(36)}_${index}`.slice(0, 160) }));
-      if (accepted.length === 0) throw new Error(`最多保存 ${MAX_TAVERN_WORLDBOOKS} 本世界书`);
-      const totalEntries = accepted.reduce((sum, item) => sum + item.entries.length, 0);
-      if (commit([...accepted, ...books], `已导入 ${accepted.length} 本世界书（共 ${totalEntries} 条）`)) setSelectedId(accepted[0].id);
+      const analysis = analyzeWorldbookImportConflicts(books, allImported);
+      if (analysis.conflicts.length > 0) {
+        setPendingImport({ incoming: allImported, conflicts: analysis.conflicts });
+        return;
+      }
+      const res = applyWorldbookImportWithStrategy(books, allImported, 'keep_both');
+      if (res.importedBookCount === 0) throw new Error(`最多保存 ${MAX_TAVERN_WORLDBOOKS} 本世界书`);
+      if (commit(res.books, `已导入 ${res.importedBookCount} 本世界书（共 ${res.totalIncomingEntries} 条）`)) {
+        setSelectedId(res.primarySelectedId);
+      }
     } catch (error) {
       setNotice(error instanceof Error ? error.message : '世界书导入失败');
     } finally {
       event.target.value = '';
     }
+  };
+
+  const resolvePendingImport = (strategy: WorldbookImportConflictStrategy) => {
+    if (!pendingImport) return;
+    const res = applyWorldbookImportWithStrategy(books, pendingImport.incoming, strategy);
+    const label = strategy === 'merge_entries' ? '已合并导入' : strategy === 'overwrite' ? '已覆盖导入' : '已保留两份并导入';
+    if (commit(res.books, `${label} ${res.importedBookCount} 本世界书（共 ${res.totalIncomingEntries} 条）`)) {
+      if (res.primarySelectedId) setSelectedId(res.primarySelectedId);
+    }
+    setPendingImport(null);
   };
 
   const unsyncedCards = availableCards.filter((card) =>
@@ -644,6 +674,61 @@ export const TavernWorldbookManager: React.FC = () => {
             </button>
           </div>
         </div>
+        {pendingImport && (
+          <div className="mt-3 rounded-2xl border border-amber-200 bg-amber-50/90 p-3 space-y-2 shadow-xs">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-black text-amber-900">
+                  ⚠️ 检测到 {pendingImport.conflicts.length} 本同名世界书冲突（ST world_import_dialog）
+                </div>
+                <p className="mt-0.5 text-[9.5px] text-amber-800/90">
+                  本次共待导入 {pendingImport.incoming.length} 本世界书，请选择如何处理同名冲突：
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingImport(null)}
+                aria-label="取消导入"
+                className="rounded-lg p-1 text-amber-700 hover:bg-amber-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="max-h-24 space-y-1 overflow-y-auto rounded-xl bg-white/80 p-2 text-[9.5px] text-slate-700">
+              {pendingImport.conflicts.map((c) => (
+                <div key={c.existingId} className="flex items-center justify-between gap-2">
+                  <span className="truncate font-bold text-slate-800">《{c.name}》</span>
+                  <span className="shrink-0 font-mono text-[9px] text-amber-700">
+                    现有 {c.existingEntryCount} 条 → 新导入 {c.incomingEntryCount} 条
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                onClick={() => resolvePendingImport('merge_entries')}
+                className="rounded-xl bg-amber-600 px-2 py-1.5 text-[10px] font-black text-white shadow-xs hover:bg-amber-700 active:scale-95"
+              >
+                按条目合并（推荐）
+              </button>
+              <button
+                type="button"
+                onClick={() => resolvePendingImport('overwrite')}
+                className="rounded-xl border border-rose-200 bg-rose-50 px-2 py-1.5 text-[10px] font-bold text-rose-700 hover:bg-rose-100 active:scale-95"
+              >
+                覆盖同名书
+              </button>
+              <button
+                type="button"
+                onClick={() => resolvePendingImport('keep_both')}
+                className="rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-[10px] font-bold text-slate-700 hover:bg-slate-50 active:scale-95"
+              >
+                保留两份
+              </button>
+            </div>
+          </div>
+        )}
         <div className="mt-3 flex gap-2 overflow-x-auto pb-1 scrollbar-none">
           {books.map((book) => (
             <button
@@ -1006,8 +1091,97 @@ export const TavernWorldbookManager: React.FC = () => {
                     >
                       批量停用
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowBatchReplace((v) => !v)}
+                      className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
+                        showBatchReplace
+                          ? 'border-violet-400 bg-violet-500 text-white'
+                          : 'border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100'
+                      }`}
+                    >
+                      批量替换
+                    </button>
                   </div>
                 </div>
+                {showBatchReplace && (() => {
+                  const preview = batchFindText
+                    ? batchReplaceWorldbookEntries(selected, {
+                        find: batchFindText,
+                        replace: batchReplaceText,
+                        useRegex: batchReplaceRegex,
+                        caseSensitive: batchReplaceCase,
+                        scope: batchReplaceScope,
+                      })
+                    : null;
+                  return (
+                    <div className="space-y-2 rounded-xl border border-violet-200 bg-violet-50/50 p-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-black text-violet-900">词条批量查找替换（当前书共 {selected.entries.length} 条）</span>
+                        <button type="button" onClick={() => setShowBatchReplace(false)} className="text-slate-400 hover:text-slate-600" aria-label="关闭批量替换"><X className="h-3.5 w-3.5" /></button>
+                      </div>
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                        <input
+                          value={batchFindText}
+                          onChange={(e) => setBatchFindText(e.target.value)}
+                          placeholder="查找文本或正则…"
+                          className="rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-[10px] text-slate-800 outline-none focus:border-violet-400"
+                        />
+                        <input
+                          value={batchReplaceText}
+                          onChange={(e) => setBatchReplaceText(e.target.value)}
+                          placeholder="替换为（留空即删除）…"
+                          className="rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-[10px] text-slate-800 outline-none focus:border-violet-400"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 text-[9.5px] font-bold text-slate-600">
+                          <select
+                            aria-label="替换范围"
+                            value={batchReplaceScope}
+                            onChange={(e) => setBatchReplaceScope(e.target.value as 'all' | 'content' | 'keywords' | 'name')}
+                            className="rounded-lg border border-violet-200 bg-white px-1.5 py-1 text-[9.5px] text-slate-700 outline-none"
+                          >
+                            <option value="all">全部字段</option>
+                            <option value="content">仅正文</option>
+                            <option value="keywords">仅关键词</option>
+                            <option value="name">仅名称</option>
+                          </select>
+                          <label className="flex items-center gap-1 cursor-pointer">
+                            <input type="checkbox" checked={batchReplaceCase} onChange={(e) => setBatchReplaceCase(e.target.checked)} className="accent-violet-500" />
+                            区分大小写
+                          </label>
+                          <label className="flex items-center gap-1 cursor-pointer">
+                            <input type="checkbox" checked={batchReplaceRegex} onChange={(e) => setBatchReplaceRegex(e.target.checked)} className="accent-violet-500" />
+                            正则
+                          </label>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!preview || Boolean(preview.error) || preview.replacementCount === 0}
+                          onClick={() => {
+                            if (!preview || preview.error || preview.replacementCount === 0) return;
+                            const nextBooks = books.map((b) => (b.id === selected.id ? preview.book : b));
+                            commit(nextBooks, `已批量替换 ${preview.matchedEntries} 条设定中的 ${preview.replacementCount} 处匹配`);
+                            setBatchFindText('');
+                            setBatchReplaceText('');
+                          }}
+                          className="rounded-lg bg-violet-600 px-3 py-1 text-[9.5px] font-black text-white shadow-xs hover:bg-violet-700 disabled:opacity-40"
+                        >
+                          执行替换{preview && !preview.error && preview.replacementCount > 0 ? ` (${preview.replacementCount} 处)` : ''}
+                        </button>
+                      </div>
+                      {preview?.error && <div className="text-[9.5px] font-bold text-rose-600">{preview.error}</div>}
+                      {preview && !preview.error && batchFindText && (
+                        <div className="text-[9px] text-violet-700">
+                          {preview.replacementCount > 0
+                            ? `预览：将影响 ${preview.matchedEntries} 条设定，共替换 ${preview.replacementCount} 处。`
+                            : '未在当前世界书中找到匹配项。'}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             )}
             {entryDraft && (

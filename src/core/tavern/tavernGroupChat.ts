@@ -274,3 +274,26 @@ export const buildGroupAppendContext = (params: {
 
   return parts.join('\n\n');
 };
+
+/**
+ * ST 1.19 `bookmarks.js: convertSoloToGroupChat`：
+ * 将单人聊天记录无损升级为多人剧场——为所有尚无发言人标记的旧助手消息补齐原主角色 `speakerCardId`，
+ * 确保进入群聊后每一段旧剧情都准确显示原角色头像与归属。
+ */
+export const upgradeSoloMessagesForGroup = <T extends { role: string; speakerCardId?: string }>(
+  messages: T[],
+  hostCardId: string,
+): { messages: T[]; upgradedCount: number } => {
+  if (!hostCardId || !Array.isArray(messages) || messages.length === 0) {
+    return { messages, upgradedCount: 0 };
+  }
+  let upgradedCount = 0;
+  const next = messages.map((msg) => {
+    if (msg.role === 'assistant' && !msg.speakerCardId) {
+      upgradedCount += 1;
+      return { ...msg, speakerCardId: hostCardId };
+    }
+    return msg;
+  });
+  return { messages: upgradedCount > 0 ? next : messages, upgradedCount };
+};
