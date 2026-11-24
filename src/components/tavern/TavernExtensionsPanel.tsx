@@ -860,10 +860,13 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                 <span>深度@D</span>
                 <input
                   type="number"
-                  min={0}
+                  min={-1}
                   max={50}
                   value={regexDebugDepth}
-                  onChange={(e) => setRegexDebugDepth(Math.max(0, Math.min(50, Number(e.target.value) || 0)))}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    setRegexDebugDepth(Number.isFinite(parsed) ? Math.max(-1, Math.min(50, Math.round(parsed))) : 0);
+                  }}
                   className="w-10 text-center font-mono outline-none"
                 />
               </label>
@@ -1161,6 +1164,47 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl bg-amber-50/50 px-2.5 py-1.5 text-[9.5px] font-bold text-amber-900">
+                  <label className="flex cursor-pointer items-center gap-1" title="ST QuickReplySet disableSend：点击该集合任意按钮时仅填入输入框，不自动发送">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(set.disableSend)}
+                      onChange={(e) =>
+                        commitQrSets(
+                          qrSets.map((item) => (item.id === set.id ? { ...item, disableSend: e.target.checked || undefined, updatedAt: Date.now() } : item)),
+                        )
+                      }
+                      className="accent-amber-600"
+                    />
+                    仅填入不发送
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-1" title="ST QuickReplySet injectInput：点击按钮时将输入框已有草稿与快捷回复文本自动合并">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(set.injectInput)}
+                      onChange={(e) =>
+                        commitQrSets(
+                          qrSets.map((item) => (item.id === set.id ? { ...item, injectInput: e.target.checked || undefined, updatedAt: Date.now() } : item)),
+                        )
+                      }
+                      className="accent-amber-600"
+                    />
+                    合并输入草稿
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-1" title="ST QuickReplySet placeBeforeInput：与合并草稿/仅填入配合，将快捷文本放在草稿前面">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(set.placeBeforeInput)}
+                      onChange={(e) =>
+                        commitQrSets(
+                          qrSets.map((item) => (item.id === set.id ? { ...item, placeBeforeInput: e.target.checked || undefined, updatedAt: Date.now() } : item)),
+                        )
+                      }
+                      className="accent-amber-600"
+                    />
+                    快捷文本前置
+                  </label>
                 </div>
                 {bindingSetId === set.id && (
                   <div className="mt-2 rounded-xl border border-amber-100 bg-amber-50/40 p-2.5">

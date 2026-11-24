@@ -3950,3 +3950,94 @@ test('SillyTavern 1.19.1 二十二期：本地发烧级采样器往返 (textgen-
   assert.ok(scoped.scopedCss.includes('color: #e11d48'));
   assert.ok(scoped.scopedCss.includes('font-weight: 700'));
 });
+
+
+test('SillyTavern 1.19.1 收官细节打磨：角色卡 extensions.fav↔pinned、QuickReplySet 集合级行为开关、正则 minDepth=-1 边界', async () => {
+  const parser = await load('../src/core/tavern/tavernCardParser.ts');
+  const qr = await load('../src/core/tavern/tavernQuickReplies.ts');
+  const rx = await load('../src/core/tavern/tavernRegexScripts.ts');
+
+  // 1. char-data.js extensions.fav ↔ card.pinned 往返
+  const imported = parser.TavernCardParser.parseJsonCard(JSON.stringify({
+    spec: 'chara_card_v2',
+    spec_version: '2.0',
+    data: {
+      name: '星野爱',
+      description: '测试角色',
+      personality: '活泼',
+      scenario: '舞台',
+      first_mes: '你好！',
+      character_version: '2.3',
+      extensions: { fav: true, talkativeness: 0.75 },
+    },
+  }));
+  assert.ok(imported);
+  assert.equal(imported.pinned, true);
+  assert.equal(imported.characterVersion, '2.3');
+  assert.equal(imported.talkativeness, 0.75);
+
+  const exportedRaw = JSON.parse(parser.TavernCardParser.exportJsonCard(imported));
+  assert.equal(exportedRaw.data.extensions.fav, true);
+  assert.equal(exportedRaw.data.character_version, '2.3');
+  assert.equal(exportedRaw.data.extensions.talkativeness, 0.75);
+
+  // 2. QuickReplySet 集合级 disableSend / injectInput / placeBeforeInput 往返与点击解析
+  const qrSets = qr.importSillyTavernQuickReplyJson({
+    version: 2,
+    name: '草稿增强集',
+    disableSend: true,
+    injectInput: true,
+    placeBeforeInput: true,
+    qrList: [
+      { id: 1, label: '加前缀', message: '[动作]' },
+    ],
+  });
+  assert.equal(qrSets.length, 1);
+  assert.equal(qrSets[0].disableSend, true);
+  assert.equal(qrSets[0].injectInput, true);
+  assert.equal(qrSets[0].placeBeforeInput, true);
+
+  const exportedQr = JSON.parse(qr.exportSillyTavernQuickReplyJson(qrSets[0]));
+  assert.equal(exportedQr.disableSend, true);
+  assert.equal(exportedQr.injectInput, true);
+  assert.equal(exportedQr.placeBeforeInput, true);
+
+  const activeItems = qr.getActiveQuickRepliesForCard(qrSets);
+  assert.equal(activeItems.length, 1);
+  assert.equal(activeItems[0].setDisableSend, true);
+  assert.equal(activeItems[0].setInjectInput, true);
+  assert.equal(activeItems[0].setPlaceBeforeInput, true);
+
+  const resBefore = qr.resolveQuickReplyClick(activeItems[0], '推开门');
+  assert.equal(resBefore.text, '[动作] 推开门');
+  assert.equal(resBefore.shouldSend, false);
+
+  const resAfterSend = qr.resolveQuickReplyClick(
+    { message: '（轻笑）', setInjectInput: true, setPlaceBeforeInput: false },
+    '你好',
+  );
+  assert.equal(resAfterSend.text, '你好 （轻笑）');
+  assert.equal(resAfterSend.shouldSend, true);
+
+  // 3. 正则引擎 minDepth: -1 保留与 depth: -1 执行边界
+  const scripts = rx.importStRegexScripts([
+    {
+      scriptName: '瞬时深度正则',
+      findRegex: '/FOO/g',
+      replaceString: 'BAR',
+      placement: [2],
+      minDepth: -1,
+      maxDepth: 2,
+    },
+  ]);
+  assert.equal(scripts.length, 1);
+  assert.equal(scripts[0].minDepth, -1);
+  assert.equal(
+    rx.applyStRegexScripts('FOO', scripts, { placement: 'ai_output', mode: 'display', depth: -1 }),
+    'BAR',
+  );
+  assert.equal(
+    rx.applyStRegexScripts('FOO', scripts, { placement: 'ai_output', mode: 'display', depth: 3 }),
+    'FOO',
+  );
+});

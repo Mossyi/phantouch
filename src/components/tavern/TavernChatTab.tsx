@@ -185,7 +185,8 @@ import {
   getAutoQuickRepliesForTrigger,
   getQuickRepliesByAutomationIds,
   loadTavernQuickReplySets,
-  type TavernQuickReplyItem,
+  resolveQuickReplyClick,
+  type ResolvedTavernQuickReply,
   type TavernQuickReplyLifecycleTrigger,
 } from '../../core/tavern/tavernQuickReplies';
 import { getActiveStExtensionPrompts, loadInstalledStExtensions } from '../../core/tavern/stExtensionHost';
@@ -2268,16 +2269,19 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     inputRef.current?.focus();
   }, []);
 
-  const handleQuickReplyClick = (item: TavernQuickReplyItem) => {
+  const handleQuickReplyClick = (item: ResolvedTavernQuickReply) => {
     if (isLoading) return;
-    const text = item.message.trim();
-    if (!text) return;
-    if (item.preventAutoExecute) {
-      setInput(text);
+    const resolved = resolveQuickReplyClick(item, input);
+    if (!resolved.text) return;
+    if (!resolved.shouldSend) {
+      setInput(resolved.text);
       inputRef.current?.focus();
       return;
     }
-    void handleSend(text);
+    if (item.setInjectInput && input.trim()) {
+      setInput('');
+    }
+    void handleSend(resolved.text);
   };
 
   const saveStoryPlay = (next: StoryPlayState) => {
@@ -8016,7 +8020,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                         disabled={isLoading}
                         onClick={() => {
                           setOpenQrMenuId(null);
-                          handleQuickReplyClick({ id: sub.id, label: sub.label, message: sub.message, title: sub.title, preventAutoExecute: sub.preventAutoExecute });
+                          handleQuickReplyClick({
+                            id: sub.id,
+                            label: sub.label,
+                            message: sub.message,
+                            title: sub.title,
+                            preventAutoExecute: sub.preventAutoExecute,
+                            setDisableSend: openParent.setDisableSend,
+                            setInjectInput: openParent.setInjectInput,
+                            setPlaceBeforeInput: openParent.setPlaceBeforeInput,
+                          });
                         }}
                         title={sub.title || sub.message}
                         className="rounded-full border border-amber-300 bg-white px-2.5 py-0.5 text-[9.5px] font-bold text-amber-900 hover:bg-amber-100 active:scale-95 disabled:opacity-40"

@@ -548,14 +548,17 @@ export class TavernCardParser {
           ? { characterVersion: charData.character_version.trim().slice(0, 64) }
           : {}),
         ...(() => {
-          const rawTalk = Number(
-            (charData.extensions && typeof charData.extensions === 'object'
-              ? (charData.extensions as Record<string, unknown>).talkativeness
-              : undefined) ?? charData.talkativeness,
-          );
-          return Number.isFinite(rawTalk) && rawTalk >= 0 && rawTalk <= 1
-            ? { talkativeness: Math.round(rawTalk * 100) / 100 }
-            : {};
+          const ext = charData.extensions && typeof charData.extensions === 'object'
+            ? (charData.extensions as Record<string, unknown>)
+            : undefined;
+          const rawTalk = Number(ext?.talkativeness ?? charData.talkativeness);
+          const rawFav = ext?.fav ?? charData.fav ?? data?.fav;
+          return {
+            ...(Number.isFinite(rawTalk) && rawTalk >= 0 && rawTalk <= 1
+              ? { talkativeness: Math.round(rawTalk * 100) / 100 }
+              : {}),
+            ...(rawFav === true ? { pinned: true } : {}),
+          };
         })(),
         source: 'imported_json',
       };
@@ -720,8 +723,12 @@ export class TavernCardParser {
         scene_wallpaper: card.sceneWallpaper,
         scene_wallpaper_overlay: card.sceneWallpaperOverlay,
         expressions: card.expressions,
-        character_version: '1.0',
+        character_version: card.characterVersion || '1.0',
         extensions: {
+          fav: Boolean(card.pinned),
+          ...(typeof card.talkativeness === 'number' && Number.isFinite(card.talkativeness)
+            ? { talkativeness: card.talkativeness }
+            : {}),
           ...(card.regexScripts?.length ? { regex_scripts: card.regexScripts } : {}),
           ...(card.pixelTavernPresets?.length
             ? {

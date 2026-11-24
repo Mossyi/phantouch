@@ -54,7 +54,7 @@ export const normalizeStRegexScript = (value: unknown, index = 0, cardId?: strin
     : [];
   const minDepth = raw.minDepth === null || raw.minDepth === undefined || raw.minDepth === ''
     ? null
-    : (Number.isFinite(Number(raw.minDepth)) ? Math.max(0, Math.round(Number(raw.minDepth))) : null);
+    : (Number.isFinite(Number(raw.minDepth)) ? Math.max(-1, Math.round(Number(raw.minDepth))) : null);
   const maxDepth = raw.maxDepth === null || raw.maxDepth === undefined || raw.maxDepth === ''
     ? null
     : (Number.isFinite(Number(raw.maxDepth)) ? Math.max(0, Math.round(Number(raw.maxDepth))) : null);

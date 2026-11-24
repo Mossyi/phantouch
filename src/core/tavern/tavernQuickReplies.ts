@@ -40,9 +40,46 @@ export interface TavernQuickReplySet {
   name: string;
   enabled: boolean;
   boundCardIds?: string[];
+  /** ST 1.19 `QuickReplySet.js`: 整组仅填入输入框不自动发送 */
+  disableSend?: boolean;
+  /** ST 1.19 `QuickReplySet.js`: 点击时将当前输入框草稿合并进快捷回复文本 */
+  injectInput?: boolean;
+  /** ST 1.19 `QuickReplySet.js`: 与 injectInput / disableSend 配合，为 true 时将快捷回复放在现有草稿前面 */
+  placeBeforeInput?: boolean;
   items: TavernQuickReplyItem[];
   updatedAt: number;
 }
+
+export interface ResolvedTavernQuickReply extends TavernQuickReplyItem {
+  setDisableSend?: boolean;
+  setInjectInput?: boolean;
+  setPlaceBeforeInput?: boolean;
+}
+
+export interface QuickReplyClickResolution {
+  text: string;
+  shouldSend: boolean;
+}
+
+/**
+ * ST 1.19 `QuickReplySet.js` 点击行为解析：
+ * 结合集合级 `disableSend` / `injectInput` / `placeBeforeInput` 与按钮级 `preventAutoExecute`，
+ * 计算最终文本以及是否立即发送。
+ */
+export const resolveQuickReplyClick = (
+  item: Pick<ResolvedTavernQuickReply, 'message' | 'preventAutoExecute' | 'setDisableSend' | 'setInjectInput' | 'setPlaceBeforeInput'>,
+  currentInput = '',
+): QuickReplyClickResolution => {
+  const qrText = (item.message || '').trim();
+  const draft = (currentInput || '').trim();
+  if (!qrText) return { text: draft, shouldSend: false };
+  let text = qrText;
+  if (draft && (item.setInjectInput || item.setDisableSend)) {
+    text = item.setPlaceBeforeInput ? `${qrText} ${draft}` : `${draft} ${qrText}`;
+  }
+  const shouldSend = !(item.preventAutoExecute === true || item.setDisableSend === true);
+  return { text, shouldSend };
+};
 
 const createId = (prefix: string): string => {
   const suffix = typeof crypto !== 'undefined' && crypto.randomUUID
@@ -130,6 +167,9 @@ export const normalizeQuickReplySet = (value: unknown, index = 0): TavernQuickRe
     name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 60) : `快捷回复集 ${index + 1}`,
     enabled: raw.enabled !== false,
     ...(boundCardIds && boundCardIds.length > 0 ? { boundCardIds } : {}),
+    ...(raw.disableSend === true ? { disableSend: true } : {}),
+    ...(raw.injectInput === true ? { injectInput: true } : {}),
+    ...(raw.placeBeforeInput === true ? { placeBeforeInput: true } : {}),
     items,
     updatedAt: Number.isFinite(Number(raw.updatedAt)) && Number(raw.updatedAt) > 0 ? Math.round(Number(raw.updatedAt)) : Date.now(),
   };
@@ -177,13 +217,20 @@ export const saveTavernQuickReplySets = (sets: TavernQuickReplySet[]): boolean =
   }
 };
 
-export const getActiveQuickRepliesForCard = (sets: TavernQuickReplySet[], cardId?: string): TavernQuickReplyItem[] => {
-  const out: TavernQuickReplyItem[] = [];
+export const getActiveQuickRepliesForCard = (sets: TavernQuickReplySet[], cardId?: string): ResolvedTavernQuickReply[] => {
+  const out: ResolvedTavernQuickReply[] = [];
   for (const set of sets) {
     if (!set.enabled) continue;
     if (cardId && set.boundCardIds && set.boundCardIds.length > 0 && !set.boundCardIds.includes(cardId)) continue;
     for (const item of set.items) {
-      if (!item.isHidden) out.push(item);
+      if (!item.isHidden) {
+        out.push({
+          ...item,
+          ...(set.disableSend ? { setDisableSend: true } : {}),
+          ...(set.injectInput ? { setInjectInput: true } : {}),
+          ...(set.placeBeforeInput ? { setPlaceBeforeInput: true } : {}),
+        });
+      }
     }
   }
   return out.slice(0, 40);
@@ -247,9 +294,9 @@ export const getQuickRepliesByAutomationIds = (
 export const exportSillyTavernQuickReplyJson = (set: TavernQuickReplySet): string => JSON.stringify({
   version: 2,
   name: set.name,
-  disableSend: false,
-  placeBeforeInput: false,
-  injectInput: false,
+  disableSend: Boolean(set.disableSend),
+  placeBeforeInput: Boolean(set.placeBeforeInput),
+  injectInput: Boolean(set.injectInput),
   qrList: set.items.map((item, idx) => ({
     id: idx + 1,
     label: item.label,
