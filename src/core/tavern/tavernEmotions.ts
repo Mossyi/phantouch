@@ -63,6 +63,27 @@ const EMOTION_SYNONYM_MAP: Record<string, TavernEmotionKey> = {
   tease: 'smug',
   teasing: 'smug',
   playful: 'smug',
+  平静: 'neutral',
+  默认: 'neutral',
+  微笑: 'smile',
+  开心: 'smile',
+  愉悦: 'smile',
+  害羞: 'blush',
+  脸红: 'blush',
+  动情: 'aroused',
+  沉沦: 'aroused',
+  生气: 'angry',
+  愤怒: 'angry',
+  薄怒: 'angry',
+  难过: 'sad',
+  委屈: 'sad',
+  悲伤: 'sad',
+  震惊: 'shocked',
+  惊讶: 'shocked',
+  错愕: 'shocked',
+  戏谑: 'smug',
+  得意: 'smug',
+  坏笑: 'smug',
 };
 
 const EMOTION_REGEX_MAP: Array<{ key: TavernEmotionKey; regex: RegExp }> = [
@@ -122,9 +143,13 @@ export function deduceTavernEmotion(params: {
   text?: string;
   hardwareActive?: boolean;
   hasActivePulse?: boolean;
+  fallbackEmotion?: TavernEmotionKey;
 }): EmotionDeductionResult {
   const rawReply = params.reply ?? params.text ?? '';
   const hardwareActive = params.hardwareActive ?? params.hasActivePulse ?? false;
+  const fallback: TavernEmotionKey = params.fallbackEmotion && TAVERN_EMOTION_KEYS.includes(params.fallbackEmotion)
+    ? params.fallbackEmotion
+    : 'neutral';
 
   // 1. 显式内嵌标签捕获与清洗
   const tagMatch = /(?:<!--\s*EMOTION:\s*([a-zA-Z_-]+)\s*-->|\[\s*EMOTION:\s*([a-zA-Z_-]+)\s*\]|<\s*EMOTION:\s*([a-zA-Z_-]+)\s*>)/i.exec(rawReply);
@@ -161,10 +186,56 @@ export function deduceTavernEmotion(params: {
 
   // 5. 缺省回退
   return {
-    emotion: 'neutral',
+    emotion: fallback,
     cleanedReply: rawReply,
     source: 'fallback',
   };
+}
+
+/**
+ * ST 1.19 `extensions/expressions/index.js: DEFAULT_LLM_PROMPT`：
+ * 构造超轻量单字情绪分类提示词，用于文言/含蓄/隐喻回复的精准差分立绘切换。
+ */
+export function buildLlmEmotionClassifyPrompt(
+  replyText: string,
+  availableKeys?: TavernEmotionKey[],
+): { systemPrompt: string; userPrompt: string } {
+  const validKeys = availableKeys && availableKeys.length > 0
+    ? availableKeys.filter((k) => TAVERN_EMOTION_KEYS.includes(k))
+    : TAVERN_EMOTION_KEYS;
+  const labels = (validKeys.length > 0 ? validKeys : TAVERN_EMOTION_KEYS).join(', ');
+  return {
+    systemPrompt: `Classify the character's dominant emotion in the message. Reply with ONLY ONE label from this list: ${labels}. Do not explain or output punctuation.`,
+    userPrompt: String(replyText || '').trim().slice(-1_200),
+  };
+}
+
+/**
+ * 解析 LLM 返回的情绪标签（支持英文同义词与中文标签，自动校验是否在可用差分范围内）。
+ */
+export function parseLlmEmotionLabel(
+  raw: string,
+  allowedKeys?: TavernEmotionKey[],
+): TavernEmotionKey | null {
+  const cleaned = String(raw || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .trim()
+    .toLowerCase();
+  if (!cleaned) return null;
+  const allowed = allowedKeys && allowedKeys.length > 0 ? new Set(allowedKeys) : null;
+  const tokens = cleaned.split(/[\s,.;:!?'"`()\[\]{}\n，。！？：；“”‘’]+/).filter(Boolean);
+  for (const tok of tokens) {
+    const mapped = EMOTION_SYNONYM_MAP[tok];
+    if (mapped && (!allowed || allowed.has(mapped))) {
+      return mapped;
+    }
+  }
+  for (const [alias, key] of Object.entries(EMOTION_SYNONYM_MAP)) {
+    if (cleaned.includes(alias) && (!allowed || allowed.has(key))) {
+      return key;
+    }
+  }
+  return null;
 }
 
 /**

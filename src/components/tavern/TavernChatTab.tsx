@@ -46,9 +46,11 @@ import {
 } from '../../core/tavern/hardwareLorebook';
 import { LorebookEntry, TavernCharacterCard, TavernEmotionKey, TavernModelConfig, TavernSwipeMeta } from '../../core/tavern/tavernTypes';
 import {
+  buildLlmEmotionClassifyPrompt,
   CANONICAL_TAVERN_EMOTIONS,
   CANONICAL_TAVERN_EMOTION_MAP,
   deduceTavernEmotion,
+  parseLlmEmotionLabel,
   resolveActiveCardSprite,
 } from '../../core/tavern/tavernEmotions';
 import { LLMClient } from '../../core/ai/llmClient';
@@ -721,6 +723,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [groupChatSettings, setGroupChatSettings] = useState<TavernGroupChatSettings>(() => loadTavernGroupChatSettings(activeCard.id));
   const [showGroupStrategyModal, setShowGroupStrategyModal] = useState(false);
   const [showCreatorNotesModal, setShowCreatorNotesModal] = useState(false);
+  const [openQrMenuId, setOpenQrMenuId] = useState<string | null>(null);
   const [scopedRegexMuted, setScopedRegexMuted] = useState(() => isCardScopedRegexMuted(activeCard.id));
   useEffect(() => {
     setScopedRegexMuted(isCardScopedRegexMuted(activeCard.id));
@@ -4761,6 +4764,34 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           if (saved) setGenerationConfigVersion((v) => v + 1);
           return mode === 'document' ? '已切换为小说文档阅读排版 (/flat)' : '已切换为气泡对话排版 (/bubble)';
         },
+        deleteMessagesByName: (targetName) => {
+          const q = targetName.trim().toLowerCase();
+          const curUser = (store.getTavernModelConfig().userName || '旅人').trim().toLowerCase();
+          const isUserTarget = q === 'user' || q === '玩家' || q === '我' || q === curUser;
+          const matchedCardIds = new Set(
+            availableCards
+              .filter((c) => c.name.toLowerCase() === q || (c.nickname || '').toLowerCase() === q || c.name.toLowerCase().includes(q))
+              .map((c) => c.id),
+          );
+          const before = messagesRef.current;
+          const remaining = before.filter((m) => {
+            if (isUserTarget) return m.role !== 'user';
+            if (m.role !== 'assistant') return true;
+            const sid = m.speakerCardId || activeCard.id;
+            return !matchedCardIds.has(sid);
+          });
+          const removedCount = before.length - remaining.length;
+          if (removedCount === 0) return `未找到属于「${targetName}」的消息`;
+          const safeNext = remaining.length > 0 ? remaining : before.slice(0, 1);
+          const actualRemoved = before.length - safeNext.length;
+          if (actualRemoved === 0) return `仅剩首条消息，已保留以免清空对话`;
+          recordAutoBackupBeforeMutation(`/delname ${targetName} 前自动备份`, before);
+          messagesRef.current = safeNext;
+          setMessages(safeNext);
+          void store.saveSessionAsync(activeCard.id, safeNext);
+          noteMemorySourcesChanged(safeNext);
+          return `已删除属于「${targetName}」的 ${actualRemoved} 条消息（已自动备份）`;
+        },
       });
       } finally {
         slashScriptRunningRef.current = false;
@@ -5132,15 +5163,48 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       }
 
       let semanticRecallContext = '';
-      if (!isOOC && isTavernPromptSectionEnabled(currentGenerationConfig, 'memory') && loadTavernVectorConfig().enabled) {
-        const recentVisibleIds = visibleMessagesForScan.slice(-8).map((m) => m.id);
-        const semanticResult = await recallSemanticTavernHistory(activeCard.id, visibleMessagesForScan, rawText, {
+      const activeVectorConfig = loadTavernVectorConfig();
+      if (!isOOC && isTavernPromptSectionEnabled(currentGenerationConfig, 'memory') && activeVectorConfig.enabled) {
+        const protectCount = activeVectorConfig.protectRecent ?? 8;
+        const recentVisibleIds = protectCount > 0 ? visibleMessagesForScan.slice(-protectCount).map((m) => m.id) : [];
+        const queryCount = Math.max(1, Math.min(6, activeVectorConfig.queryMessages ?? 2));
+        const multiQueryText = [
+          ...visibleMessagesForScan
+            .slice(-queryCount)
+            .map((m) => (m.role === 'assistant' ? immersiveHistoryText(m.content) : m.content).trim()),
+          rawText.trim(),
+        ].filter(Boolean).join('\n');
+        const semanticResult = await recallSemanticTavernHistory(activeCard.id, visibleMessagesForScan, multiQueryText || rawText, {
+          config: activeVectorConfig,
           excludeMessageIds: recentVisibleIds,
           blockedMessageIds: memoryState.blockedMessageIds,
           signal: requestController.signal,
         }).catch(() => ({ hits: [], context: '' }));
         if (!requestAlive()) return;
         semanticRecallContext = semanticResult.context;
+        if (activeVectorConfig.includeWorldInfo && semanticResult.hits.length > 0 && isTavernPromptSectionEnabled(currentGenerationConfig, 'worldbook')) {
+          const wiExtra = TavernCardParser.resolveCombinedWorldbookInjection(
+            activeCard,
+            sharedWorldbooks,
+            visibleMessagesForScan,
+            turnRichMacroCtx,
+            {
+              sessionKey: worldbookSessionKey,
+              commitTimingState: false,
+              chatBoundWorldbookIds,
+              personaBoundWorldbookIds,
+              includeNames: true,
+              wiFormat: presetFormats.wiFormat,
+              extraScanTexts: [semanticResult.hits.map((h) => h.excerpt).join('\n')],
+              contextWindowTokens: currentGenerationConfig.contextWindowTokens,
+              globalTokenCap: currentGenerationConfig.worldbookGlobalTokenCap,
+              worldInfoRegexScripts: currentStRegexScripts,
+            },
+          );
+          if (wiExtra.afterCharContext && !combinedWorldbookResult.afterCharContext.includes(wiExtra.afterCharContext.slice(0, 60))) {
+            combinedWorldbookResult.afterCharContext = [combinedWorldbookResult.afterCharContext, wiExtra.afterCharContext].filter(Boolean).join('\n\n');
+          }
+        }
       }
 
       const effectiveMemoryContext = [memoryContext, semanticRecallContext, variablesContext].filter(Boolean).join('\n\n');
@@ -5718,6 +5782,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       const deducedEmotion = deduceTavernEmotion({
         text: reply,
         hasActivePulse: !useImmersiveStory && !roundEmergencyStopped && activeCard.hardwareEnchanted,
+        fallbackEmotion: currentGenerationConfig.fallbackEmotion,
       });
 
       if (expandedUserBias && currentGenerationConfig.showUserPromptBias !== false && !detectRichHtmlCardMarkup(reply)) {
@@ -5789,6 +5854,35 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       BountyQuestEngine.getInstance().incrementProgress('tavern_chat');
       maybeAutoUpdateMemory(completedMessages);
       void runAutoQuickReplies('ai');
+
+      // ST 1.19 `extensions/expressions`：若启用 AI 语义情绪分类且本卡配有多张差分立绘，后台超轻量单字精准校正立绘
+      if (
+        !isOOC
+        && currentGenerationConfig.emotionClassifierMode === 'llm'
+        && deducedEmotion.source !== 'tag'
+        && deducedEmotion.source !== 'hardware'
+        && activeCard.expressions
+      ) {
+        const uploadedKeys = (Object.keys(activeCard.expressions) as TavernEmotionKey[])
+          .filter((k) => Boolean(activeCard.expressions?.[k]?.trim()));
+        if (uploadedKeys.length >= 2) {
+          const { systemPrompt: emoSys, userPrompt: emoUser } = buildLlmEmotionClassifyPrompt(immersiveBodyText(reply), uploadedKeys);
+          const emoController = new AbortController();
+          void runTavernTextModel(emoSys, emoUser, emoController.signal, 'emotion_classify')
+            .then((rawLabel) => {
+              if (activeCardIdRef.current !== requestCardId) return;
+              const classified = parseLlmEmotionLabel(rawLabel, uploadedKeys);
+              if (!classified || classified === deducedEmotion.emotion) return;
+              setMessages((current) => {
+                const updated = current.map((m) => (m.id === assistantMessageId ? { ...m, emotion: classified } : m));
+                messagesRef.current = updated;
+                void store.saveSessionAsync(requestCardId, updated);
+                return updated;
+              });
+            })
+            .catch(() => {});
+        }
+      }
       if (currentGenerationConfig.playMessageSound && !voiceTurnRef.current) {
         playTavernReplyChime();
       }
@@ -6415,6 +6509,26 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const deleteArchive = async (archive: TavernChatArchive) => {
     if (!confirm(`删除存档“${archive.title}”吗？`)) return;
     if (await store.deleteChatArchiveAsync(activeCard.id, archive.id)) await refreshArchives();
+  };
+
+  const duplicateArchive = async (archive: TavernChatArchive) => {
+    const copyTitle = `${archive.title.slice(0, 68)} (副本)`;
+    const cloned = await store.saveChatArchiveAsync(
+      activeCard.id,
+      archive.messages,
+      archive.kind,
+      copyTitle,
+      {
+        parentArchiveId: archive.id,
+        branchMemory: archive.branchMemory,
+      },
+    );
+    if (cloned) {
+      await refreshArchives();
+      showFeatureNotice(`已复制存档「${copyTitle}」`);
+    } else {
+      showFeatureNotice('存档复制失败，本地存储空间可能不足');
+    }
   };
 
   const saveMessageCheckpoint = async (message: ChatMsg) => {
@@ -7600,22 +7714,70 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             </div>
           )}
 
-          {activeQuickReplies.length > 0 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto px-1 scrollbar-none">
-              {activeQuickReplies.map((qr) => (
-                <button
-                  key={qr.id}
-                  type="button"
-                  disabled={isLoading}
-                  onClick={() => handleQuickReplyClick(qr)}
-                  title={qr.title || qr.message}
-                  className="shrink-0 rounded-full border border-amber-200/90 bg-amber-50/85 px-2.5 py-1 text-[9.5px] font-bold text-amber-900 shadow-xs transition hover:bg-amber-100 active:scale-95 disabled:opacity-40"
-                >
-                  {qr.label}
-                </button>
-              ))}
-            </div>
-          )}
+          {activeQuickReplies.length > 0 && (() => {
+            const openParent = openQrMenuId ? activeQuickReplies.find((q) => q.id === openQrMenuId && q.children && q.children.length > 0) : null;
+            return (
+              <div className="space-y-1">
+                {openParent && openParent.children && (
+                  <div className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-amber-200 bg-amber-50/95 px-2.5 py-2 shadow-sm">
+                    <span className="text-[9px] font-black text-amber-800">{openParent.label} ▸</span>
+                    {openParent.children.map((sub) => (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        disabled={isLoading}
+                        onClick={() => {
+                          setOpenQrMenuId(null);
+                          handleQuickReplyClick({ id: sub.id, label: sub.label, message: sub.message, title: sub.title, preventAutoExecute: sub.preventAutoExecute });
+                        }}
+                        title={sub.title || sub.message}
+                        className="rounded-full border border-amber-300 bg-white px-2.5 py-0.5 text-[9.5px] font-bold text-amber-900 hover:bg-amber-100 active:scale-95 disabled:opacity-40"
+                      >
+                        {sub.label}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setOpenQrMenuId(null)}
+                      aria-label="收起快捷子菜单"
+                      className="ml-auto rounded-lg p-0.5 text-amber-700 hover:bg-amber-100"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                )}
+                <div className="flex items-center gap-1.5 overflow-x-auto px-1 scrollbar-none">
+                  {activeQuickReplies.map((qr) => {
+                    const hasSubMenu = Boolean(qr.children && qr.children.length > 0);
+                    const isMenuOpen = openQrMenuId === qr.id;
+                    return (
+                      <button
+                        key={qr.id}
+                        type="button"
+                        disabled={isLoading}
+                        onClick={() => {
+                          if (hasSubMenu) {
+                            setOpenQrMenuId(isMenuOpen ? null : qr.id);
+                          } else {
+                            setOpenQrMenuId(null);
+                            handleQuickReplyClick(qr);
+                          }
+                        }}
+                        title={qr.title || qr.message || `${qr.label}（${qr.children?.length || 0} 项子菜单）`}
+                        className={`shrink-0 rounded-full border px-2.5 py-1 text-[9.5px] font-bold shadow-xs transition active:scale-95 disabled:opacity-40 ${
+                          isMenuOpen
+                            ? 'border-amber-400 bg-amber-500 text-white'
+                            : 'border-amber-200/90 bg-amber-50/85 text-amber-900 hover:bg-amber-100'
+                        }`}
+                      >
+                        {qr.label}{hasSubMenu ? ` ▾` : ''}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
 
 
           {/* 待发送图片缩略图 */}
@@ -8343,7 +8505,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                         )}
                         <p className="mt-1 text-[9px] text-slate-500">{archive.messages.length} 条消息{parent ? ` · 来自「${parent.title}」` : archive.parentArchiveId ? ' · 来源存档已删除' : ' · 根节点'}</p>
                       </div>
-                      <button onClick={() => deleteArchive(archive)} aria-label={`删除存档 ${archive.title}`} className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 className="h-3.5 w-3.5" /></button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button onClick={() => void duplicateArchive(archive)} title="复制存档副本 (duplicateChat)" aria-label={`复制存档 ${archive.title}`} className="rounded-lg p-1.5 text-slate-400 hover:bg-amber-50 hover:text-amber-600"><Copy className="h-3.5 w-3.5" /></button>
+                        <button onClick={() => deleteArchive(archive)} aria-label={`删除存档 ${archive.title}`} className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 className="h-3.5 w-3.5" /></button>
+                      </div>
                     </div>
                     {normalizedArchiveSearch && <ArchiveMessageMatches key={normalizedArchiveSearch} messages={archive.messages} query={archiveSearch} />}
                     <div className="mt-2 grid grid-cols-[1fr_auto] gap-2">

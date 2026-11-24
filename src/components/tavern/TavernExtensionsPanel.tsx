@@ -438,8 +438,17 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
     if (!editingQrDraft) return;
     const label = editingQrDraft.item.label.trim().slice(0, 40);
     const message = editingQrDraft.item.message.trim().slice(0, 4000);
-    if (!label || !message) {
-      flashNotice('请填写按钮名称与指令内容');
+    const cleanChildren = (editingQrDraft.item.children || [])
+      .map((c, idx) => ({
+        id: c.id || `qrsub_${Date.now().toString(36)}_${idx}`,
+        label: c.label.trim().slice(0, 40),
+        message: c.message.trim().slice(0, 4000),
+        ...(c.preventAutoExecute ? { preventAutoExecute: true } : {}),
+      }))
+      .filter((c) => c.label && c.message)
+      .slice(0, 16);
+    if (!label || (!message && cleanChildren.length === 0)) {
+      flashNotice('请填写按钮名称与指令内容（或添加至少一条子菜单项）');
       return;
     }
     const cleanItem: TavernQuickReplyItem = {
@@ -449,6 +458,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
       ...(editingQrDraft.item.title?.trim() ? { title: editingQrDraft.item.title.trim().slice(0, 120) } : {}),
       ...(editingQrDraft.item.preventAutoExecute ? { preventAutoExecute: true } : {}),
       ...(editingQrDraft.item.isHidden ? { isHidden: true } : {}),
+      ...(cleanChildren.length > 0 ? { children: cleanChildren } : {}),
       ...(editingQrDraft.item.executeOnStartup ? { executeOnStartup: true } : {}),
       ...(editingQrDraft.item.executeOnUser ? { executeOnUser: true } : {}),
       ...(editingQrDraft.item.executeOnAi ? { executeOnAi: true } : {}),
@@ -1187,7 +1197,13 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                         </button>
                         <button
                           type="button"
-                          onClick={() => setEditingQrDraft(isEditing ? null : { setId: set.id, item: { ...item } })}
+                          onClick={() => setEditingQrDraft(isEditing ? null : {
+                            setId: set.id,
+                            item: {
+                              ...item,
+                              children: item.children ? item.children.map((c) => ({ ...c })) : undefined,
+                            },
+                          })}
                           aria-label={`编辑快捷按钮 ${item.label}`}
                           className="rounded-full p-0.5 text-amber-600 hover:bg-amber-200/70"
                         >
@@ -1308,6 +1324,67 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                       >
                         取消
                       </button>
+                      <div className="col-span-full space-y-1.5 rounded-xl border border-amber-200/80 bg-white/85 p-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[9.5px] font-black text-amber-900">
+                            二级嵌套子菜单（ST contextList · {editingQrDraft.item.children?.length || 0}/16）
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setEditingQrDraft((prev) => {
+                              if (!prev) return null;
+                              const cur = prev.item.children || [];
+                              if (cur.length >= 16) return prev;
+                              return {
+                                ...prev,
+                                item: {
+                                  ...prev.item,
+                                  children: [...cur, { id: `qrsub_${Date.now().toString(36)}_${cur.length}`, label: '', message: '' }],
+                                },
+                              };
+                            })}
+                            className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 text-[9px] font-bold text-amber-800 hover:bg-amber-100"
+                          >
+                            + 添加子项
+                          </button>
+                        </div>
+                        {(editingQrDraft.item.children || []).map((child, cIdx) => (
+                          <div key={child.id || cIdx} className="flex items-center gap-1">
+                            <input
+                              value={child.label}
+                              onChange={(e) => setEditingQrDraft((prev) => {
+                                if (!prev) return null;
+                                const nextChildren = (prev.item.children || []).map((c, i) => (i === cIdx ? { ...c, label: e.target.value.slice(0, 40) } : c));
+                                return { ...prev, item: { ...prev.item, children: nextChildren } };
+                              })}
+                              placeholder="子按钮名"
+                              className="w-24 rounded-lg border border-amber-200 bg-white px-2 py-1 text-[9.5px]"
+                            />
+                            <input
+                              value={child.message}
+                              onChange={(e) => setEditingQrDraft((prev) => {
+                                if (!prev) return null;
+                                const nextChildren = (prev.item.children || []).map((c, i) => (i === cIdx ? { ...c, message: e.target.value.slice(0, 4000) } : c));
+                                return { ...prev, item: { ...prev.item, children: nextChildren } };
+                              })}
+                              placeholder="发送内容或 /命令"
+                              className="min-w-0 flex-1 rounded-lg border border-amber-200 bg-white px-2 py-1 font-mono text-[9.5px]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setEditingQrDraft((prev) => {
+                                if (!prev) return null;
+                                const nextChildren = (prev.item.children || []).filter((_, i) => i !== cIdx);
+                                return { ...prev, item: { ...prev.item, children: nextChildren.length > 0 ? nextChildren : undefined } };
+                              })}
+                              aria-label="删除子项"
+                              className="rounded p-1 text-rose-500 hover:bg-rose-50"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
                       <button
                         type="button"
                         onClick={handleSaveQrItemDraft}
@@ -1421,7 +1498,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                 最低相似度阈值 ({vectorConfig.minScore})
                 <input
                   type="number"
-                  min={0.1}
+                  min={0.05}
                   max={0.95}
                   step={0.05}
                   value={vectorConfig.minScore}
@@ -1430,6 +1507,54 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                 />
               </label>
             </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <label className="block text-[9.5px] font-bold text-[#3f675b]">
+                分块大小 (0=整条)
+                <input
+                  type="number"
+                  min={0}
+                  max={2000}
+                  step={50}
+                  value={vectorConfig.chunkSize}
+                  onChange={(e) => setVectorConfig((prev) => ({ ...prev, chunkSize: Number(e.target.value) || 0 }))}
+                  className="mt-1 w-full rounded-xl border border-emerald-100 bg-white px-2.5 py-1.5 text-xs"
+                />
+              </label>
+              <label className="block text-[9.5px] font-bold text-[#3f675b]">
+                跳过最近 N 条
+                <input
+                  type="number"
+                  min={0}
+                  max={30}
+                  step={1}
+                  value={vectorConfig.protectRecent}
+                  onChange={(e) => setVectorConfig((prev) => ({ ...prev, protectRecent: Math.max(0, Number(e.target.value) || 0) }))}
+                  className="mt-1 w-full rounded-xl border border-emerald-100 bg-white px-2.5 py-1.5 text-xs"
+                />
+              </label>
+              <label className="block text-[9.5px] font-bold text-[#3f675b]">
+                查询拼接条数
+                <input
+                  type="number"
+                  min={1}
+                  max={6}
+                  step={1}
+                  value={vectorConfig.queryMessages}
+                  onChange={(e) => setVectorConfig((prev) => ({ ...prev, queryMessages: Math.max(1, Math.min(6, Number(e.target.value) || 2)) }))}
+                  className="mt-1 w-full rounded-xl border border-emerald-100 bg-white px-2.5 py-1.5 text-xs"
+                />
+              </label>
+            </div>
+            <label className="flex items-center gap-2 text-[10px] font-bold text-[#3f675b] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={vectorConfig.includeWorldInfo === true}
+                onChange={(e) => setVectorConfig((prev) => ({ ...prev, includeWorldInfo: e.target.checked }))}
+                className="h-3.5 w-3.5 accent-emerald-600"
+              />
+              召回的语义片段也参与世界书关键词触发（ST include_wi）
+            </label>
 
             <button
               type="button"

@@ -3465,3 +3465,91 @@ test('SillyTavern 1.19.1 十六期 2：全局标签重命名/合并/删除 (tags
     'mode:bubbles',
   ]);
 });
+
+test('SillyTavern 1.19.1 十七期 1：语义向量分块/阈值/保护窗口 (extensions/vectors) 与 AI 情绪立绘分类器 (extensions/expressions)', async () => {
+  const vec = await load('../src/core/tavern/tavernVectorMemory.ts');
+  const emo = await load('../src/core/tavern/tavernEmotions.ts');
+  const gen = await load('../src/core/tavern/tavernGeneration.ts');
+
+  // 1. 向量精细配置归一化
+  const vCfg = vec.normalizeTavernVectorConfig({
+    enabled: true,
+    chunkSize: 300,
+    chunkOverlap: 15,
+    protectRecent: 10,
+    queryMessages: 4,
+    includeWorldInfo: true,
+    minScore: 0.2,
+  });
+  assert.equal(vCfg.chunkSize, 300);
+  assert.equal(vCfg.chunkOverlap, 15);
+  assert.equal(vCfg.protectRecent, 10);
+  assert.equal(vCfg.queryMessages, 4);
+  assert.equal(vCfg.includeWorldInfo, true);
+  assert.equal(vCfg.minScore, 0.2);
+
+  // 2. 长消息递归分块（保留段落/句尾边界 + 重叠）
+  const longProse = Array.from({ length: 12 }, (_, i) => `第${i + 1}段剧情：我们在北城古塔下发现了青铜钥匙，上面刻着古老符文。`).join('\n');
+  const chunks = vec.splitTextIntoVectorChunks(longProse, 200, 15);
+  assert.ok(chunks.length >= 2, '超过 chunkSize 的长剧情应被切分为多个语义块');
+  assert.ok(chunks.every((c) => c.length <= 200));
+  assert.deepEqual(vec.splitTextIntoVectorChunks(longProse, 0), [longProse], 'chunkSize=0 时整条不切分');
+
+  // 3. AI 情绪立绘分类器 + 默认兜底表情
+  assert.equal(emo.deduceTavernEmotion({ text: '风吹过窗棂。', fallbackEmotion: 'smile' }).emotion, 'smile');
+  const prompt = emo.buildLlmEmotionClassifyPrompt('她垂眸不语，指尖却微颤。', ['neutral', 'blush', 'sad']);
+  assert.ok(prompt.systemPrompt.includes('neutral, blush, sad'));
+  assert.equal(emo.parseLlmEmotionLabel('  "joy"! ', ['neutral', 'smile', 'sad']), 'smile');
+  assert.equal(emo.parseLlmEmotionLabel('<think>思考</think>害羞', ['neutral', 'blush', 'sad']), 'blush');
+  assert.equal(emo.parseLlmEmotionLabel('angry', ['neutral', 'smile']), null, '不在角色已上传差分集合内的标签应被安全忽略');
+
+  const gCfg = gen.normalizeTavernGenerationConfig({ emotionClassifierMode: 'llm', fallbackEmotion: 'smug' });
+  assert.equal(gCfg.emotionClassifierMode, 'llm');
+  assert.equal(gCfg.fallbackEmotion, 'smug');
+});
+
+test('SillyTavern 1.19.1 十七期 2：Quick Reply 二级嵌套子菜单 (contextList) 往返与 /delname 按名删楼', async () => {
+  const qr = await load('../src/core/tavern/tavernQuickReplies.ts');
+  const slash = await load('../src/core/tavern/tavernSlashCommands.ts');
+
+  // 1. ST v2 contextList 导入与导出无损往返（纯折叠文件夹型父按钮可省略顶层 message）
+  const sets = qr.importSillyTavernQuickReplyJson({
+    name: '战斗宏合集',
+    qrList: [
+      {
+        label: '⚔️ 战斗动作',
+        message: '',
+        contextList: [
+          { label: '拔剑攻击', message: '/roll 1d20 | /send 拔剑斩击({{pipe}})' },
+          { label: '防御格挡', message: '/send 举盾格挡', preventAutoExecute: true },
+        ],
+      },
+    ],
+  });
+  assert.equal(sets.length, 1);
+  assert.equal(sets[0].items.length, 1);
+  assert.equal(sets[0].items[0].children?.length, 2);
+  assert.equal(sets[0].items[0].children?.[1].preventAutoExecute, true);
+
+  const exported = JSON.parse(qr.exportSillyTavernQuickReplyJson(sets[0]));
+  assert.equal(exported.qrList[0].contextList.length, 2);
+  assert.equal(exported.qrList[0].contextList[0].label, '拔剑攻击');
+
+  // 2. /delname 命令调用
+  const deletedTargets = [];
+  const host = {
+    getVariables: () => ({}),
+    setVariable: () => {},
+    getMacroContext: () => ({ char: '清寒', user: '旅人' }),
+    notice: () => {},
+    insertSystemNote: () => {},
+    sendMessage: () => {},
+    continueLast: () => {},
+    impersonate: () => {},
+    setHideRecent: () => {},
+    deleteMessagesByName: (name) => { deletedTargets.push(name); return `deleted:${name}`; },
+  };
+  const res = await slash.executeTavernSlashScript('/delname 顾绮', host);
+  assert.equal(res.pipe, 'deleted:顾绮');
+  assert.deepEqual(deletedTargets, ['顾绮']);
+});

@@ -7,6 +7,7 @@ export type TavernExampleDialogueMode = 'normal' | 'pin' | 'strip';
 export type TavernChatDisplayMode = 'bubbles' | 'document';
 export type TavernSendOnEnterMode = 'auto' | 'enabled' | 'disabled';
 export type TavernTtsNarrateMode = 'all' | 'dialogues_only' | 'quoted_only';
+export type TavernEmotionClassifierMode = 'local' | 'llm';
 
 export interface TavernGenerationConfig {
   presetId: TavernGenerationPresetId;
@@ -123,6 +124,10 @@ export interface TavernGenerationConfig {
   chatDisplayTruncation?: number;
   /** ST 1.19 `world-info.js: world_info_budget_cap`：多本世界书合计总 Token 预算封顶（0 = 不限；512..32768） */
   worldbookGlobalTokenCap?: number;
+  /** ST 1.19 `extensions/expressions`：差分立绘情绪识别方式（local 本地规则 / llm 主模型轻量单字语义分类） */
+  emotionClassifierMode?: TavernEmotionClassifierMode;
+  /** ST 1.19 `fallback_expression`：未识别出明确情绪时的默认兜底表情 */
+  fallbackEmotion?: 'neutral' | 'smile' | 'blush' | 'aroused' | 'angry' | 'sad' | 'shocked' | 'smug';
 }
 
 export const DEFAULT_AUTO_SWIPE_BLACKLIST: string[] = [
@@ -322,6 +327,10 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
       : {}),
     ...(raw.worldbookGlobalTokenCap !== undefined && Number(raw.worldbookGlobalTokenCap) > 0
       ? { worldbookGlobalTokenCap: finiteNumber(raw.worldbookGlobalTokenCap, 0, 512, 32_768, 0) }
+      : {}),
+    ...(raw.emotionClassifierMode === 'llm' ? { emotionClassifierMode: 'llm' } : {}),
+    ...(typeof raw.fallbackEmotion === 'string' && ['neutral', 'smile', 'blush', 'aroused', 'angry', 'sad', 'shocked', 'smug'].includes(raw.fallbackEmotion) && raw.fallbackEmotion !== 'neutral'
+      ? { fallbackEmotion: raw.fallbackEmotion as TavernGenerationConfig['fallbackEmotion'] }
       : {}),
   };
 };

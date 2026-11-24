@@ -2044,6 +2044,40 @@ export const TavernApiTab: React.FC = () => {
                     />
                     <div className="text-[8.5px] text-slate-400">同时启用多本共享世界书时防止设定挤爆对话历史（标有「免预算」的核心条目仍受保护）</div>
                   </label>
+                  <label className="block space-y-1 text-[10px] text-slate-600">
+                    <span className="font-semibold text-slate-700">立绘情绪识别引擎（ST expressions）</span>
+                    <select
+                      value={generationConfig.emotionClassifierMode || 'local'}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        emotionClassifierMode: event.target.value === 'llm' ? 'llm' : undefined,
+                      }))}
+                      className="w-full rounded-lg border border-rose-200 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700"
+                    >
+                      <option value="local">本地关键词/标签极速识别（默认，零额外消耗）</option>
+                      <option value="llm">AI 语义单字精准分类（适合文言/含蓄描写）</option>
+                    </select>
+                  </label>
+                  <label className="block space-y-1 text-[10px] text-slate-600">
+                    <span className="font-semibold text-slate-700">默认兜底表情（fallback_expression）</span>
+                    <select
+                      value={generationConfig.fallbackEmotion || 'neutral'}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        fallbackEmotion: event.target.value === 'neutral' ? undefined : event.target.value as TavernGenerationConfig['fallbackEmotion'],
+                      }))}
+                      className="w-full rounded-lg border border-rose-200 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700"
+                    >
+                      <option value="neutral">😐 平静 / 默认</option>
+                      <option value="smile">😊 微笑 / 愉悦</option>
+                      <option value="blush">😳 害羞 / 脸红</option>
+                      <option value="smug">😏 戏谑 / 坏笑</option>
+                      <option value="sad">🥺 委屈 / 泪光</option>
+                      <option value="angry">😠 薄怒 / 严厉</option>
+                      <option value="shocked">😲 震惊 / 错愕</option>
+                      <option value="aroused">🥵 动情 / 沉沦</option>
+                    </select>
+                  </label>
                 </div>
                 <div className="grid grid-cols-1 gap-1.5 pt-0.5 sm:grid-cols-2">
                   <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">

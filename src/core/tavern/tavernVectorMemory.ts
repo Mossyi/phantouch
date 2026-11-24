@@ -15,6 +15,16 @@ export interface TavernVectorConfig {
   model: string;
   topK: number;
   minScore: number;
+  /** ST 1.19 `message_chunk_size`：单条长消息语义分块字符上限（0 = 不分块，150..2000，默认 400） */
+  chunkSize: number;
+  /** ST 1.19 `overlap_percent`：相邻分块重叠比例（0..30%，默认 10） */
+  chunkOverlap: number;
+  /** ST 1.19 `protect`：保护最近 N 条对话不参与向量召回（默认 8） */
+  protectRecent: number;
+  /** ST 1.19 `query_messages`：拼接最近 N 条消息作为语义检索查询（1..6，默认 2） */
+  queryMessages: number;
+  /** ST 1.19 `include_wi`：是否允许向量召回片段附带参与世界书关键词扫描 */
+  includeWorldInfo: boolean;
 }
 
 export const DEFAULT_TAVERN_VECTOR_CONFIG: TavernVectorConfig = {
@@ -25,6 +35,11 @@ export const DEFAULT_TAVERN_VECTOR_CONFIG: TavernVectorConfig = {
   model: 'BAAI/bge-m3',
   topK: 3,
   minScore: 0.35,
+  chunkSize: 400,
+  chunkOverlap: 10,
+  protectRecent: 8,
+  queryMessages: 2,
+  includeWorldInfo: false,
 };
 
 let transientVectorApiKey = '';
@@ -37,6 +52,13 @@ export const normalizeTavernVectorConfig = (value: unknown): TavernVectorConfig 
   const rememberApiKey = raw.rememberApiKey === true;
   const topK = Number(raw.topK);
   const minScore = Number(raw.minScore);
+  const chunkSizeRaw = Number(raw.chunkSize);
+  const chunkOverlapRaw = Number(raw.chunkOverlap);
+  const protectRaw = Number(raw.protectRecent);
+  const queryMsgRaw = Number(raw.queryMessages);
+  const chunkSize = Number.isFinite(chunkSizeRaw)
+    ? (chunkSizeRaw <= 0 ? 0 : Math.min(2_000, Math.max(150, Math.round(chunkSizeRaw))))
+    : DEFAULT_TAVERN_VECTOR_CONFIG.chunkSize;
   return {
     enabled: raw.enabled === true,
     baseUrl,
@@ -44,8 +66,57 @@ export const normalizeTavernVectorConfig = (value: unknown): TavernVectorConfig 
     rememberApiKey,
     model: typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim().slice(0, 160) : DEFAULT_TAVERN_VECTOR_CONFIG.model,
     topK: Number.isFinite(topK) ? Math.min(8, Math.max(1, Math.round(topK))) : 3,
-    minScore: Number.isFinite(minScore) ? Math.min(0.95, Math.max(0.1, Math.round(minScore * 100) / 100)) : 0.35,
+    minScore: Number.isFinite(minScore) ? Math.min(0.95, Math.max(0.05, Math.round(minScore * 100) / 100)) : 0.35,
+    chunkSize,
+    chunkOverlap: Number.isFinite(chunkOverlapRaw) ? Math.min(30, Math.max(0, Math.round(chunkOverlapRaw))) : 10,
+    protectRecent: Number.isFinite(protectRaw) ? Math.min(30, Math.max(0, Math.round(protectRaw))) : 8,
+    queryMessages: Number.isFinite(queryMsgRaw) ? Math.min(6, Math.max(1, Math.round(queryMsgRaw))) : 2,
+    includeWorldInfo: raw.includeWorldInfo === true,
   };
+};
+
+/**
+ * ST 1.19 `extensions/vectors/index.js: splitRecursive`：
+ * 按段落与句末标点将长消息切分为带重叠窗口的语义块，避免 1000+ 字剧情被稀释成单一模糊向量。
+ */
+export const splitTextIntoVectorChunks = (
+  text: string,
+  chunkSize: number,
+  overlapPercent = 10,
+): string[] => {
+  const clean = String(text || '').trim();
+  if (!clean) return [];
+  if (!Number.isFinite(chunkSize) || chunkSize <= 0 || clean.length <= chunkSize) {
+    return [clean];
+  }
+  const safeSize = Math.min(2_000, Math.max(150, Math.round(chunkSize)));
+  const overlapChars = Math.min(Math.floor(safeSize * 0.35), Math.round((safeSize * Math.max(0, Math.min(30, overlapPercent))) / 100));
+  const chunks: string[] = [];
+  let start = 0;
+  while (start < clean.length && chunks.length < 8) {
+    const hardEnd = Math.min(clean.length, start + safeSize);
+    let cut = hardEnd;
+    if (hardEnd < clean.length) {
+      const windowText = clean.slice(start, hardEnd);
+      const minCutOffset = Math.floor(safeSize * 0.55);
+      let bestBreak = -1;
+      for (const sep of ['\n\n', '\n', '。', '！', '？', '. ', '! ', '? ']) {
+        const idx = windowText.lastIndexOf(sep);
+        if (idx >= minCutOffset) {
+          bestBreak = idx + sep.length;
+          break;
+        }
+      }
+      if (bestBreak > 0) cut = start + bestBreak;
+    }
+    const piece = clean.slice(start, cut).trim();
+    if (piece.length >= 6) chunks.push(piece);
+    if (cut >= clean.length) break;
+    const nextStart = Math.max(start + 1, cut - overlapChars);
+    if (nextStart <= start) break;
+    start = nextStart;
+  }
+  return chunks.length > 0 ? chunks : [clean.slice(0, safeSize)];
 };
 
 export const loadTavernVectorConfig = (): TavernVectorConfig => {
@@ -205,26 +276,39 @@ export const recallSemanticTavernHistory = async (
   if (!config.enabled || !query.trim() || (!config.apiKey.trim() && !/localhost|127\.0\.0\.1/i.test(config.baseUrl))) {
     return { hits: [], context: '' };
   }
-  const excluded = new Set([...(options.excludeMessageIds || []), ...(options.blockedMessageIds || [])]);
-  const corpus = messages
+  const protectedRecentIds = config.protectRecent > 0
+    ? messages.filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.hiddenFromAi).slice(-config.protectRecent).map((m) => m.id)
+    : [];
+  const excluded = new Set([
+    ...protectedRecentIds,
+    ...(options.excludeMessageIds || []),
+    ...(options.blockedMessageIds || []),
+  ]);
+  const corpus: Array<{ id: string; chunkIdx: number; role: 'user' | 'assistant'; text: string }> = [];
+  const eligibleMsgs = messages
     .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.hiddenFromAi && !excluded.has(m.id))
-    .slice(-120)
-    .map((m) => ({
-      id: m.id,
-      role: m.role as 'user' | 'assistant',
-      text: (m.role === 'assistant' ? immersiveHistoryText(m.content) : m.content).trim().slice(0, 1_500),
-    }))
-    .filter((m) => m.text.length >= 6);
+    .slice(-120);
+  for (const m of eligibleMsgs) {
+    const cleanText = (m.role === 'assistant' ? immersiveHistoryText(m.content) : m.content).trim().slice(0, 3_000);
+    if (cleanText.length < 6) continue;
+    const chunks = splitTextIntoVectorChunks(cleanText, config.chunkSize, config.chunkOverlap);
+    chunks.forEach((chunk, chunkIdx) => {
+      if (chunk.length >= 6) {
+        corpus.push({ id: m.id, chunkIdx, role: m.role as 'user' | 'assistant', text: chunk });
+      }
+    });
+  }
+  const cappedCorpus = corpus.slice(-160);
 
-  if (corpus.length === 0) return { hits: [], context: '' };
+  if (cappedCorpus.length === 0) return { hits: [], context: '' };
 
-  const missing: Array<{ idx: number; item: typeof corpus[number]; key: string; hash: string }> = [];
-  const vectors: Array<number[] | null> = new Array(corpus.length).fill(null);
+  const missing: Array<{ idx: number; item: typeof cappedCorpus[number]; key: string; hash: string }> = [];
+  const vectors: Array<number[] | null> = new Array(cappedCorpus.length).fill(null);
 
-  for (let i = 0; i < corpus.length; i += 1) {
-    const item = corpus[i];
+  for (let i = 0; i < cappedCorpus.length; i += 1) {
+    const item = cappedCorpus[i];
     const hash = contentHash(item.text);
-    const key = `${cardId}::${config.model}::${item.id}`;
+    const key = `${cardId}::${config.model}::${item.id}#${item.chunkIdx}`;
     const cached = await getCachedVector(key);
     if (cached && cached.hash === hash && cached.vector.length > 0) {
       vectors[i] = cached.vector;
@@ -233,7 +317,7 @@ export const recallSemanticTavernHistory = async (
     }
   }
 
-  // 单次最多增量嵌入 16 条历史 + 1 条 query，控制延迟与成本
+  // 单次最多增量嵌入 16 个分块 + 1 条 query，控制延迟与成本
   const toEmbed = missing.slice(-16);
   const batchInputs = [query.trim().slice(0, 1_500), ...toEmbed.map((m) => m.item.text)];
   const embedded = await fetchOpenAIEmbeddings(batchInputs, config, options.signal);
@@ -256,12 +340,18 @@ export const recallSemanticTavernHistory = async (
     }
   }
 
-  const scored = corpus
-    .map((item, i) => ({
-      item,
-      score: vectors[i] ? cosineSimilarity(queryVec, vectors[i]!) : 0,
-    }))
-    .filter((entry) => entry.score >= config.minScore)
+  // 同消息多块命中时仅保留最高分片段，避免同一条楼层重复占满 TopK
+  const bestByMsg = new Map<string, { item: typeof cappedCorpus[number]; score: number }>();
+  for (let i = 0; i < cappedCorpus.length; i += 1) {
+    const score = vectors[i] ? cosineSimilarity(queryVec, vectors[i]!) : 0;
+    if (score < config.minScore) continue;
+    const item = cappedCorpus[i];
+    const prev = bestByMsg.get(item.id);
+    if (!prev || score > prev.score) {
+      bestByMsg.set(item.id, { item, score });
+    }
+  }
+  const scored = [...bestByMsg.values()]
     .sort((a, b) => b.score - a.score)
     .slice(0, config.topK);
 

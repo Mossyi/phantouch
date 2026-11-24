@@ -4,6 +4,14 @@ export const TAVERN_QUICK_REPLIES_STORAGE_KEY = 'ycy_tavern_quick_replies_v1';
 export const MAX_QUICK_REPLY_SETS = 12;
 export const MAX_QUICK_REPLIES_PER_SET = 30;
 
+export interface TavernQuickReplySubItem {
+  id: string;
+  label: string;
+  message: string;
+  title?: string;
+  preventAutoExecute?: boolean;
+}
+
 export interface TavernQuickReplyItem {
   id: string;
   label: string;
@@ -12,6 +20,8 @@ export interface TavernQuickReplyItem {
   /** true 时仅填入输入框不自动发送（对齐 SillyTavern preventAutoExecute） */
   preventAutoExecute?: boolean;
   isHidden?: boolean;
+  /** ST 1.19 `QuickReply.js: contextList` 二级嵌套子菜单项（最多 16 条） */
+  children?: TavernQuickReplySubItem[];
   /** ST 1.19 Quick Reply 自动生命周期钩子（支持隐形后台自动跑 STscript） */
   executeOnStartup?: boolean;
   executeOnUser?: boolean;
@@ -39,12 +49,36 @@ const createId = (prefix: string): string => {
   return `${prefix}_${suffix}`;
 };
 
+const normalizeQuickReplySubItems = (raw: unknown): TavernQuickReplySubItem[] | undefined => {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: TavernQuickReplySubItem[] = [];
+  raw.slice(0, 16).forEach((entry, idx) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return;
+    const obj = entry as Record<string, unknown>;
+    const label = typeof obj.label === 'string' ? obj.label.trim().slice(0, 40) : '';
+    const message = typeof obj.message === 'string' ? obj.message.trim().slice(0, 4_000) : '';
+    if (!label || !message) return;
+    const id = typeof obj.id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(obj.id.trim())
+      ? obj.id.trim()
+      : `qrsub_${idx}_${label.slice(0, 6).replace(/[^a-zA-Z0-9]/g, '') || idx}`;
+    out.push({
+      id,
+      label,
+      message,
+      ...(typeof obj.title === 'string' && obj.title.trim() ? { title: obj.title.trim().slice(0, 120) } : {}),
+      ...(obj.preventAutoExecute === true ? { preventAutoExecute: true } : {}),
+    });
+  });
+  return out.length > 0 ? out : undefined;
+};
+
 export const normalizeQuickReplyItem = (value: unknown, index = 0): TavernQuickReplyItem | null => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
   const label = typeof raw.label === 'string' ? raw.label.trim().slice(0, 40) : '';
   const message = typeof raw.message === 'string' ? raw.message.trim().slice(0, 4_000) : '';
-  if (!label || !message) return null;
+  const children = normalizeQuickReplySubItems(raw.children ?? raw.contextList);
+  if (!label || (!message && (!children || children.length === 0))) return null;
   const id = typeof raw.id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(raw.id.trim())
     ? raw.id.trim()
     : `qr_${index}_${label.slice(0, 8).replace(/[^a-zA-Z0-9]/g, '') || index}`;
@@ -58,6 +92,7 @@ export const normalizeQuickReplyItem = (value: unknown, index = 0): TavernQuickR
     ...(typeof raw.title === 'string' && raw.title.trim() ? { title: raw.title.trim().slice(0, 120) } : {}),
     ...(raw.preventAutoExecute === true ? { preventAutoExecute: true } : {}),
     ...(raw.isHidden === true || raw.invisible === true ? { isHidden: true } : {}),
+    ...(children ? { children } : {}),
     ...(raw.executeOnStartup === true ? { executeOnStartup: true } : {}),
     ...(raw.executeOnUser === true ? { executeOnUser: true } : {}),
     ...(raw.executeOnAi === true ? { executeOnAi: true } : {}),
@@ -223,5 +258,6 @@ export const exportSillyTavernQuickReplyJson = (set: TavernQuickReplySet): strin
     executeOnChatChange: Boolean(item.executeOnChatChange),
     automationId: item.automationId || '',
     preventAutoExecute: Boolean(item.preventAutoExecute),
+    ...(item.children && item.children.length > 0 ? { contextList: item.children } : {}),
   })),
 }, null, 2);

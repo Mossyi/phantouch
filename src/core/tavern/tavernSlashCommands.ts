@@ -98,6 +98,7 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'unhide', usage: '/unhide [N | 起始-结束]', description: '取消隐藏最近 N 条或楼层区间（如 /unhide 0-20）', insertText: '/unhide 0-10', category: 'chat' },
   { name: 'cut', usage: '/cut <楼层号>', description: '删除指定楼层及之后的全部消息（0 起）', insertText: '/cut ', category: 'chat' },
   { name: 'del', usage: '/del [N]', description: '删除末尾 N 条消息（默认 1）', insertText: '/del 1', category: 'chat' },
+  { name: 'delname', usage: '/delname <角色名|user>', description: 'ST 1.19 按发言人名称批量清理对应消息（自动备份）', insertText: '/delname ', category: 'chat' },
   { name: 'inject', usage: '/inject id=标签 position=chat depth=0 内容', description: 'ST 1.19 动态注入临时提示词（支持 ephemeral=true）', insertText: '/inject id=note position=chat depth=0 ', category: 'prompt' },
   { name: 'flushinject', usage: '/flushinject [id]', description: '清除指定或全部 /inject 临时注入', insertText: '/flushinject ', category: 'prompt' },
   { name: 'listinjects', usage: '/listinjects', description: '查看当前会话生效的 /inject 注入列表', insertText: '/listinjects', category: 'prompt' },
@@ -274,7 +275,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'pass', 'echo', 'if', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
-  'hide', 'unhide', 'cut', 'del', 'inject', 'flushinject', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
+  'hide', 'unhide', 'cut', 'del', 'delname', 'inject', 'flushinject', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -320,6 +321,7 @@ export interface TavernSlashScriptHost {
   switchToCharacter?: (query: string) => string;
   regenerateLast?: () => Promise<void> | void;
   setChatDisplayMode?: (mode: 'bubbles' | 'document') => string;
+  deleteMessagesByName?: (name: string) => string;
   updateGenerationParam?: (param: 'temperature' | 'maxTokens' | 'topP', value?: number) => string;
   countChatTokens?: () => number;
   copyToClipboard?: (text: string) => void | Promise<void>;
@@ -1432,6 +1434,20 @@ const runPipelineSegments = async (
         if (isTopLevelSinglePipeline && res) host.notice(res);
         break;
       }
+
+      case 'delname': {
+        const target = stripSurroundingQuotes(arg).trim();
+        if (!target) {
+          host.notice('用法：/delname <角色名 或 user>');
+        } else if (host.deleteMessagesByName) {
+          const res = host.deleteMessagesByName(target);
+          state.pipe = res;
+          if (isTopLevelSinglePipeline && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持按名称删除消息');
+        }
+        break;
+      }
     }
   }
 
@@ -1466,6 +1482,7 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/hide', insertText: '/hide 0-10', description: '对 AI 隐藏最近 N 条或楼层区间（如 0-20）' },
   { kind: 'command', token: '/unhide', insertText: '/unhide 0-10', description: '恢复最近 N 条或楼层区间对 AI 可见' },
   { kind: 'command', token: '/del', insertText: '/del 1', description: '删除末尾 N 条消息（自动备份）' },
+  { kind: 'command', token: '/delname', insertText: '/delname ', description: '按角色名或玩家名批量删除对应消息（自动备份）' },
   { kind: 'command', token: '/cut', insertText: '/cut 0', description: '从指定楼层起截断之后全部对话' },
   { kind: 'command', token: '/count', insertText: '/count', description: '统计当前对话或指定文本的估算 Token 数' },
   { kind: 'command', token: '/copy', insertText: '/copy', description: '复制指定文本、管道值或最后一条回复' },
