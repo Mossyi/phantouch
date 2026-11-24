@@ -72,7 +72,7 @@ export const TavernView: React.FC = () => {
 
       {/* 渲染具体的子模块 */}
       {activeSubTab === 'chat' ? (
-        <TavernChatTab key={activeCard.id} activeCard={activeCard} onOpenCardWriter={(brief) => {
+        <TavernChatTab key={activeCard.id} activeCard={activeCard} onSelectCard={handleSelectCard} onOpenCardWriter={(brief) => {
           if (brief) {
             setConversationWriterRequest((current) => ({ id: (current?.id ?? 0) + 1, brief }));
           } else {

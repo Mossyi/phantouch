@@ -39,6 +39,7 @@ import {
   formatBytesReadable,
   scanTavernStorageDataMaid,
 } from '../../core/tavern/tavernDataMaid';
+import { TavernMessageContent } from './TavernMessageContent';
 
 export interface TavernSwipePickerModalProps {
   open: boolean;
@@ -1784,3 +1785,75 @@ export const TavernInjectionsModal: React.FC<TavernInjectionsModalProps> = ({
   return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };
 
+
+// ============================================================
+// 11. ST 1.19 角色卡作者说明阅读浮窗（chats.js: formatCreatorNotes）
+// ============================================================
+
+export interface TavernCreatorNotesModalProps {
+  open: boolean;
+  cardName: string;
+  creator?: string;
+  version?: string;
+  notes: string;
+  onClose: () => void;
+}
+
+export const TavernCreatorNotesModal: React.FC<TavernCreatorNotesModalProps> = ({
+  open,
+  cardName,
+  creator,
+  version,
+  notes,
+  onClose,
+}) => {
+  const [copied, setCopied] = useState(false);
+  if (!open) return null;
+  const content = (
+    <div
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-amber-100 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-amber-100 bg-amber-50/70 px-4 py-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-xs font-black text-slate-800">
+              <StickyNote className="h-4 w-4 shrink-0 text-amber-600" />
+              <span className="truncate">{cardName} · 作者说明</span>
+            </div>
+            {(creator || version) && (
+              <div className="mt-0.5 text-[9.5px] text-slate-500">
+                {creator ? `作者：${creator}` : ''}{creator && version ? ' · ' : ''}{version ? `版本：${version}` : ''}
+              </div>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard?.writeText(notes).then(() => {
+                  setCopied(true);
+                  window.setTimeout(() => setCopied(false), 1600);
+                });
+              }}
+              className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-white px-2.5 py-1 text-[10px] font-bold text-amber-700 hover:bg-amber-50"
+            >
+              {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+              {copied ? '已复制' : '复制'}
+            </button>
+            <button type="button" onClick={onClose} aria-label="关闭作者说明" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+        <div className="overflow-y-auto p-4 text-xs leading-relaxed text-slate-700" data-allow-scroll="true">
+          <TavernMessageContent content={notes} isUser={false} />
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};

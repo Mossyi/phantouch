@@ -1658,6 +1658,7 @@ export class TavernCardParser {
       extraScanTexts?: string[];
       contextPercent?: number;
       contextWindowTokens?: number;
+      globalTokenCap?: number;
       wiFormat?: string;
     },
   ): {
@@ -1728,6 +1729,7 @@ export class TavernCardParser {
         extraScanTexts: options?.extraScanTexts,
         contextPercent: options?.contextPercent,
         contextWindowTokens: options?.contextWindowTokens,
+        globalTokenCap: options?.globalTokenCap,
         wiFormat: options?.wiFormat,
       },
     );

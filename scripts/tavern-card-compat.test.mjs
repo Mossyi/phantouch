@@ -3311,3 +3311,157 @@ test('SillyTavern 1.19.1 十五期 2：世界书导入冲突分析与三种解�
   });
   assert.ok(Boolean(badRegex.error), '非法正则应安全返回错误而非崩溃');
 });
+
+test('SillyTavern 1.19.1 十六期 1：上下文连续裁剪修复（防时间线空洞）、作者注释突破 500 条限制、全局世界书预算封顶与单卡内置正则静音', async () => {
+  const ctxMod = await load('../src/core/tavern/tavernContext.ts');
+  const anMod = await load('../src/core/tavern/tavernAuthorNote.ts');
+  const wbMod = await load('../src/core/tavern/tavernWorldbooks.ts');
+  const rxMod = await load('../src/core/tavern/tavernRegexScripts.ts');
+  const genMod = await load('../src/core/tavern/tavernGeneration.ts');
+
+  // 1. 严格连续裁剪：遇到超预算的中间长消息时必须立即停止，绝不跳过去塞更早的短消息制造断片空洞
+  const msgs = [
+    { role: 'user', content: '很早的短消息1' },
+    { role: 'assistant', content: '很早的短消息2' },
+    { role: 'user', content: '超长阻断消息：' + '这是一段极长的剧情正文。'.repeat(600) },
+    { role: 'assistant', content: '最近回复A' },
+    { role: 'user', content: '最新输入B' },
+  ];
+  const windowed = ctxMod.buildTavernContextWindow({
+    messages: msgs,
+    systemPrompt: '系统设定',
+    generation: { contextWindowTokens: 4_096, maxTokens: 1_024, historyMessages: 50 },
+    runtimeReserveTokens: 256,
+  });
+  const contents = windowed.messages.map((m) => m.content);
+  assert.ok(contents.includes('最新输入B'));
+  assert.ok(contents.includes('最近回复A'));
+  assert.equal(contents.includes('很早的短消息1'), false, '遇到超预算长消息后不应跨过去塞入更早短消息导致时间线空洞');
+  assert.equal(contents.includes('很早的短消息2'), false, '遇到超预算长消息后不应跨过去塞入更早短消息导致时间线空洞');
+
+  // 2. Author's Note 支持 >500 条历史窗口（对齐 512K/1M 上下文）
+  const longHistory = Array.from({ length: 650 }, (_, i) => ({
+    id: `m_${i}`,
+    role: i % 2 === 0 ? 'user' : 'assistant',
+    content: `消息 ${i}`,
+  }));
+  const injectedAn = anMod.injectTavernAuthorNote(
+    longHistory,
+    { enabled: true, note: '保持悬疑氛围', insertionDepth: 2, frequency: 1 },
+    800,
+  );
+  assert.equal(injectedAn.length, 651);
+  assert.ok(injectedAn[injectedAn.length - 3].content.includes('保持悬疑氛围'));
+
+  // 3. 多世界书全局总预算封顶 (world_info_budget_cap) + ignoreBudget 保护
+  assert.equal(genMod.normalizeTavernGenerationConfig({ worldbookGlobalTokenCap: 2048 }).worldbookGlobalTokenCap, 2048);
+  const books = wbMod.importTavernWorldbooks({
+    worldbooks: [
+      {
+        id: 'wb1',
+        name: '世界书甲',
+        enabled: true,
+        scanDepth: 4,
+        tokenBudget: 4096,
+        entries: [
+          { id: 'e1', name: '条目甲1', keywords: ['触发'], content: '甲'.repeat(1600), enabled: true, priority: 100 },
+          { id: 'e2', name: '条目甲2', keywords: ['触发'], content: '乙'.repeat(1600), enabled: true, priority: 50 },
+        ],
+      },
+      {
+        id: 'wb2',
+        name: '世界书乙',
+        enabled: true,
+        scanDepth: 4,
+        tokenBudget: 4096,
+        entries: [
+          { id: 'e3', name: '普通超标条目', keywords: ['触发'], content: '丙'.repeat(1600), enabled: true, priority: 10 },
+          { id: 'e4', name: '免预算核心', keywords: ['触发'], content: '核心规则必留', enabled: true, priority: 5, ignoreBudget: true },
+        ],
+      },
+    ],
+  });
+  const capped = wbMod.buildTavernWorldbookInjection(books, [{ role: 'user', content: '触发' }], undefined, {
+    globalTokenCap: 512, // 512 * 4 = 2048 chars 全局封顶
+  });
+  assert.ok(capped.afterCharContext.includes('条目甲1'));
+  assert.ok(capped.afterCharContext.includes('核心规则必留'), 'ignoreBudget 条目必须绕过全局封顶保持注入');
+  assert.ok(capped.droppedMatches.some((d) => d.entryName === '普通超标条目' && d.reason === 'total_limit'));
+
+  // 4. 单卡内置正则静音开关 (isCardScopedRegexMuted / setCardScopedRegexMuted)
+  const storeMap = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (storeMap.has(k) ? storeMap.get(k) : null),
+    setItem: (k, v) => { storeMap.set(k, String(v)); },
+    removeItem: (k) => { storeMap.delete(k); },
+    clear: () => { storeMap.clear(); },
+    key: (i) => Array.from(storeMap.keys())[i] ?? null,
+    get length() { return storeMap.size; },
+  };
+  assert.equal(rxMod.isCardScopedRegexMuted('card_a'), false);
+  rxMod.setCardScopedRegexMuted('card_a', true);
+  assert.equal(rxMod.isCardScopedRegexMuted('card_a'), true);
+  assert.equal(rxMod.isCardScopedRegexMuted('card_b'), false);
+  rxMod.setCardScopedRegexMuted('card_a', false);
+  assert.equal(rxMod.isCardScopedRegexMuted('card_a'), false);
+});
+
+test('SillyTavern 1.19.1 十六期 2：全局标签重命名/合并/删除 (tags.js) 与 7 个高频剧情斜杠命令 (/ask /sendas /comment /go /regen /bubble /flat)', async () => {
+  const { renameOrMergeTavernCardTag } = await load('../src/core/tavern/tavernData.ts');
+  const slash = await load('../src/core/tavern/tavernSlashCommands.ts');
+
+  // 1. 标签重命名/合并去重 + 全局删除
+  const cards = [
+    { id: 'c1', name: '甲', tag: '纯爱向 / 仙侠', tags: ['纯爱向', '仙侠'] },
+    { id: 'c2', name: '乙', tag: '纯爱 / 纯爱向', tags: ['纯爱', '纯爱向'] },
+    { id: 'c3', name: '丙', tag: '科幻', tags: ['科幻'] },
+  ];
+  const merged = renameOrMergeTavernCardTag(cards, '纯爱向', '纯爱');
+  assert.equal(merged.affectedCount, 2);
+  assert.deepEqual(merged.cards[0].tags, ['纯爱', '仙侠']);
+  assert.deepEqual(merged.cards[1].tags, ['纯爱'], '合并同名标签后应自动去重');
+  assert.deepEqual(merged.cards[2].tags, ['科幻']);
+
+  const deleted = renameOrMergeTavernCardTag(merged.cards, '纯爱', '');
+  assert.equal(deleted.affectedCount, 2);
+  assert.deepEqual(deleted.cards[0].tags, ['仙侠']);
+  assert.deepEqual(deleted.cards[1].tags, []);
+  assert.equal(deleted.cards[1].tag, '自定义');
+
+  // 2. 7 个高频 ST 1.19.1 斜杠命令
+  const log = [];
+  const host = {
+    getVariables: () => ({}),
+    setVariable: () => {},
+    getMacroContext: () => ({ char: '清寒', user: '旅人' }),
+    notice: () => {},
+    insertSystemNote: () => {},
+    sendMessage: () => {},
+    continueLast: () => {},
+    impersonate: () => {},
+    setHideRecent: () => {},
+    askGuestCharacter: async (name, prompt) => { log.push(`ask:${name}:${prompt}`); return `ok:${name}`; },
+    sendAsCharacter: (name, body) => { log.push(`sendas:${name}:${body}`); return 'sent'; },
+    insertComment: (text) => { log.push(`comment:${text}`); },
+    switchToCharacter: (q) => { log.push(`go:${q}`); return `switched:${q}`; },
+    regenerateLast: async () => { log.push('regen'); },
+    setChatDisplayMode: (mode) => { log.push(`mode:${mode}`); return mode; },
+  };
+  await slash.executeTavernSlashScript('/ask 顾绮 进来打个招呼', host);
+  await slash.executeTavernSlashScript('/sendas name="路人甲" 前方山路塌方了！', host);
+  await slash.executeTavernSlashScript('/comment 这里埋一个伏笔', host);
+  await slash.executeTavernSlashScript('/go 唐映雪', host);
+  await slash.executeTavernSlashScript('/regen', host);
+  await slash.executeTavernSlashScript('/flat', host);
+  await slash.executeTavernSlashScript('/bubble', host);
+
+  assert.deepEqual(log, [
+    'ask:顾绮:进来打个招呼',
+    'sendas:路人甲:前方山路塌方了！',
+    'comment:这里埋一个伏笔',
+    'go:唐映雪',
+    'regen',
+    'mode:document',
+    'mode:bubbles',
+  ]);
+});

@@ -109,7 +109,7 @@ export const injectTavernAuthorNote = <T extends TavernAuthorNoteMessage>(
   const context = buildTavernAuthorNoteContext(state, messages, macroContext);
   if (!context) return [...messages];
   const historyLimit = Number.isFinite(Number(historyMessages))
-    ? Math.min(500, Math.max(1, Math.round(Number(historyMessages))))
+    ? Math.min(2_000, Math.max(1, Math.round(Number(historyMessages))))
     : messages.length;
   const splitIndex = Math.max(0, messages.length - historyLimit);
   const olderMessages = messages.slice(0, splitIndex);

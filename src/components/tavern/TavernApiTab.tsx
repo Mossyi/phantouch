@@ -2020,6 +2020,30 @@ export const TavernApiTab: React.FC = () => {
                     />
                     <div className="text-[8.5px] text-slate-400">数值越小长对话越省内存流畅，更早消息可点顶部按钮随时展开</div>
                   </label>
+                  <label className="block space-y-1 text-[10px] text-slate-600 sm:col-span-2">
+                    <div className="flex items-center justify-between font-semibold text-slate-700">
+                      <span>多世界书全局总预算封顶（ST world_info_budget_cap）</span>
+                      <span className="font-mono text-rose-600">
+                        {generationConfig.worldbookGlobalTokenCap ? `${generationConfig.worldbookGlobalTokenCap} Tokens` : '不限（按各书独立预算）'}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={16384}
+                      step={512}
+                      value={generationConfig.worldbookGlobalTokenCap ?? 0}
+                      onChange={(event) => {
+                        const v = Number(event.target.value);
+                        setGenerationConfig((prev) => ({
+                          ...prev,
+                          worldbookGlobalTokenCap: v > 0 ? v : undefined,
+                        }));
+                      }}
+                      className="w-full accent-rose-500"
+                    />
+                    <div className="text-[8.5px] text-slate-400">同时启用多本共享世界书时防止设定挤爆对话历史（标有「免预算」的核心条目仍受保护）</div>
+                  </label>
                 </div>
                 <div className="grid grid-cols-1 gap-1.5 pt-0.5 sm:grid-cols-2">
                   <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">

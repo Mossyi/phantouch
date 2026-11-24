@@ -112,6 +112,13 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'persona', usage: '/persona [名称关键词 | unlock]', description: '查看、锁定或解锁当前对话的玩家人设', insertText: '/persona ', category: 'prompt' },
   { name: 'world', usage: '/world [世界书名称]', description: '查看或快速启停共享世界书', insertText: '/world ', category: 'prompt' },
   { name: 'togroup', usage: '/togroup [角色名1,角色名2]', description: 'ST 1.19 单聊一键升级为多人剧场（完整保留历史）', insertText: '/togroup ', category: 'chat' },
+  { name: 'ask', usage: '/ask <角色名> [提示]', description: 'ST 1.19 临时召唤角色库中任意角色客串发言一轮', insertText: '/ask ', category: 'chat' },
+  { name: 'sendas', usage: '/sendas name="角色名" 文本', description: 'ST 1.19 以任意指定角色/旁白身份插入一条消息（不触发 AI）', insertText: '/sendas name="" ', category: 'chat' },
+  { name: 'comment', usage: '/comment 批注内容', description: 'ST 1.19 插入一条仅本地可见、对 AI 隐藏的戏外批注', insertText: '/comment ', category: 'chat' },
+  { name: 'go', usage: '/go <角色名>', description: 'ST 1.19 聊天内一键切换到角色库中的另一位角色', insertText: '/go ', category: 'chat' },
+  { name: 'regen', usage: '/regen', description: 'ST 1.19 快捷重生成最后一条 AI 回复', insertText: '/regen', category: 'chat' },
+  { name: 'bubble', usage: '/bubble', description: 'ST 1.19 切换聊天为气泡排版模式', insertText: '/bubble', category: 'chat' },
+  { name: 'flat', usage: '/flat', description: 'ST 1.19 切换聊天为小说文档阅读模式', insertText: '/flat', category: 'chat' },
   { name: 'temp', usage: '/temp [0..2]', description: '查看或实时调整生成温度 (Temperature)', insertText: '/temp 0.9', category: 'prompt' },
   { name: 'maxtokens', usage: '/maxtokens [128..8192]', description: '查看或实时调整最大输出 Token', insertText: '/maxtokens 3000', category: 'prompt' },
   { name: 'topp', usage: '/topp [0.05..1]', description: '查看或实时调整 Top-P 采样阈值', insertText: '/topp 0.92', category: 'prompt' },
@@ -267,7 +274,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'pass', 'echo', 'if', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
-  'hide', 'unhide', 'cut', 'del', 'inject', 'flushinject', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
+  'hide', 'unhide', 'cut', 'del', 'inject', 'flushinject', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -307,6 +314,12 @@ export interface TavernSlashScriptHost {
   switchPersona?: (query: string) => string;
   toggleWorldbook?: (query: string) => string;
   convertToGroup?: (query: string) => string;
+  askGuestCharacter?: (targetName: string, prompt: string) => Promise<string> | string;
+  sendAsCharacter?: (speakerName: string, text: string) => string;
+  insertComment?: (text: string) => void;
+  switchToCharacter?: (query: string) => string;
+  regenerateLast?: () => Promise<void> | void;
+  setChatDisplayMode?: (mode: 'bubbles' | 'document') => string;
   updateGenerationParam?: (param: 'temperature' | 'maxTokens' | 'topP', value?: number) => string;
   countChatTokens?: () => number;
   copyToClipboard?: (text: string) => void | Promise<void>;
@@ -1329,6 +1342,96 @@ const runPipelineSegments = async (
         if (isTopLevelSinglePipeline && res) host.notice(res);
         break;
       }
+
+      case 'ask': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const namedTarget = stripSurroundingQuotes((named.name || named.char || '').trim());
+        let targetName = namedTarget;
+        let promptText = positional.trim();
+        if (!targetName) {
+          const splitMatch = promptText.match(/^([^\s]+)(?:\s+([\s\S]*))?$/);
+          if (splitMatch) {
+            targetName = stripSurroundingQuotes(splitMatch[1]).trim();
+            promptText = (splitMatch[2] || '').trim();
+          }
+        }
+        if (!targetName) {
+          host.notice('用法：/ask <角色名> [客串发言提示]');
+        } else if (host.askGuestCharacter) {
+          const res = await host.askGuestCharacter(targetName, promptText);
+          state.pipe = res || '';
+          if (isTopLevelSinglePipeline && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持客串发言');
+        }
+        break;
+      }
+
+      case 'sendas': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        let speakerName = stripSurroundingQuotes((named.name || named.char || '').trim());
+        let body = positional.trim();
+        if (!speakerName) {
+          const splitMatch = body.match(/^([^\s]+)\s+([\s\S]+)$/);
+          if (splitMatch) {
+            speakerName = stripSurroundingQuotes(splitMatch[1]).trim();
+            body = splitMatch[2].trim();
+          }
+        }
+        body = stripSurroundingQuotes(body) || state.pipe;
+        if (!speakerName || !body) {
+          host.notice('用法：/sendas name="角色名" 消息内容');
+        } else if (host.sendAsCharacter) {
+          const res = host.sendAsCharacter(speakerName, body);
+          state.pipe = body;
+          if (isTopLevelSinglePipeline && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /sendas');
+        }
+        break;
+      }
+
+      case 'comment': {
+        const noteText = stripSurroundingQuotes(arg).trim() || state.pipe;
+        if (!noteText) {
+          host.notice('用法：/comment 戏外批注内容（仅本地显示，对 AI 隐藏）');
+        } else if (host.insertComment) {
+          host.insertComment(noteText);
+          state.pipe = noteText;
+          if (isTopLevelSinglePipeline) host.notice('已插入本地戏外批注（对 AI 隐藏）');
+        } else {
+          host.insertSystemNote(`💬 [批注] ${noteText}`);
+          state.pipe = noteText;
+        }
+        break;
+      }
+
+      case 'go': {
+        const query = stripSurroundingQuotes(arg).trim();
+        const res = host.switchToCharacter ? host.switchToCharacter(query) : '当前环境不支持快捷切角色';
+        state.pipe = res;
+        if (isTopLevelSinglePipeline && res) host.notice(res);
+        break;
+      }
+
+      case 'regen':
+      case 'regenerate': {
+        if (host.regenerateLast) {
+          await host.regenerateLast();
+        } else {
+          host.notice('当前环境不支持快捷重生成');
+        }
+        break;
+      }
+
+      case 'bubble':
+      case 'flat': {
+        const mode = cmd === 'flat' ? 'document' : 'bubbles';
+        const res = host.setChatDisplayMode ? host.setChatDisplayMode(mode) : `已切换为${mode === 'document' ? '小说文档' : '气泡'}排版`;
+        state.pipe = res;
+        if (isTopLevelSinglePipeline && res) host.notice(res);
+        break;
+      }
     }
   }
 
@@ -1374,6 +1477,13 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/persona', insertText: '/persona ', description: '查看、锁定或解锁当前对话玩家人设' },
   { kind: 'command', token: '/world', insertText: '/world ', description: '查看或快速启停共享世界书' },
   { kind: 'command', token: '/togroup', insertText: '/togroup ', description: '单聊一键升级为多人剧场（完整保留历史对话）' },
+  { kind: 'command', token: '/ask', insertText: '/ask ', description: '临时召唤任意角色客串发言一轮（无需拉群）' },
+  { kind: 'command', token: '/sendas', insertText: '/sendas name="" ', description: '以任意角色/旁白身份插入消息（不触发 AI）' },
+  { kind: 'command', token: '/comment', insertText: '/comment ', description: '插入仅本地可见、对 AI 隐藏的戏外批注' },
+  { kind: 'command', token: '/go', insertText: '/go ', description: '聊天框内一键切换到另一位角色' },
+  { kind: 'command', token: '/regen', insertText: '/regen', description: '快捷重生成最后一条 AI 回复' },
+  { kind: 'command', token: '/bubble', insertText: '/bubble', description: '切换为气泡对话排版' },
+  { kind: 'command', token: '/flat', insertText: '/flat', description: '切换为小说文档阅读排版' },
   { kind: 'command', token: '/temp', insertText: '/temp 0.9', description: '查看或实时调整生成温度 (0..2)' },
   { kind: 'command', token: '/maxtokens', insertText: '/maxtokens 3000', description: '查看或实时调整最大输出 Token' },
   { kind: 'command', token: '/topp', insertText: '/topp 0.92', description: '查看或实时调整 Top-P 采样阈值' },

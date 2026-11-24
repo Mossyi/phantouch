@@ -4,7 +4,7 @@ import { TavernAvatar } from './TavernAvatar';
 import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
-import { TAVERN_CARDS_CHANGED_EVENT, TavernStore } from '../../core/tavern/tavernData';
+import { TAVERN_CARDS_CHANGED_EVENT, TavernStore, renameOrMergeTavernCardTag } from '../../core/tavern/tavernData';
 import { TavernCardParser, cloneTavernCharacterCard, parsePixelTavernPluginJson, type PixelTavernPluginBundle } from '../../core/tavern/tavernCardParser';
 import { TavernCharacterCard, TavernEmotionKey } from '../../core/tavern/tavernTypes';
 import { estimateTavernTokens } from '../../core/tavern/tavernContext';
@@ -50,7 +50,8 @@ import { deleteRpgDataForCard } from '../../core/tavern/tavernRpgSlots';
 import { exportTextFile } from '../../core/ui/exportFile';
 import { useAppStore } from '../../store/useAppStore';
 import { useOverlayBack } from './useOverlayBack';
-import { Download, Upload, Zap, Trash2, WandSparkles, Sparkles, Save, X, RefreshCw, Pencil, Plus, Image as ImageIcon, BookOpen, Volume2, Eye, Check, Search, Star, FileImage, Code2, ClipboardPaste, Copy, UserRoundPlus } from 'lucide-react';
+import { TavernCreatorNotesModal } from './TavernChatToolsModals';
+import { Download, Upload, Zap, Trash2, WandSparkles, Sparkles, Save, X, RefreshCw, Pencil, Plus, Image as ImageIcon, BookOpen, Volume2, Eye, Check, Search, Star, FileImage, Code2, ClipboardPaste, Copy, UserRoundPlus, StickyNote, Tags } from 'lucide-react';
 
 const MAX_AVATAR_UPLOAD_BYTES = 5 * 1024 * 1024;
 const MAX_AVATAR_DATA_URL_LENGTH = 280_000;
@@ -154,12 +155,16 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
   const [bulkMode, setBulkMode] = useState(false);
   const [bulkSelectedIds, setBulkSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkTagDraft, setBulkTagDraft] = useState('');
+  const [showTagManager, setShowTagManager] = useState(false);
+  const [editingTagSource, setEditingTagSource] = useState<string | null>(null);
+  const [editingTagTarget, setEditingTagTarget] = useState('');
+  const [viewingNotesCard, setViewingNotesCard] = useState<TavernCharacterCard | null>(null);
   const [showJsonPaste, setShowJsonPaste] = useState(false);
   const [pastedJsonText, setPastedJsonText] = useState('');
   const [jsonPasteError, setJsonPasteError] = useState<string | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
 
-  const allCardTags = useMemo(() => {
+  const allCardTagEntries = useMemo(() => {
     const counts = new Map<string, number>();
     for (const card of cards) {
       const list = [...new Set([...(card.tags || []), ...card.tag.split('/').map((t) => t.trim())])].filter(Boolean);
@@ -167,11 +172,29 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
         counts.set(tag, (counts.get(tag) || 0) + 1);
       }
     }
-    return [...counts.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 18)
-      .map(([tag]) => tag);
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
   }, [cards]);
+
+  const allCardTags = useMemo(
+    () => allCardTagEntries.slice(0, 18).map(([tag]) => tag),
+    [allCardTagEntries],
+  );
+
+  const handleApplyGlobalTagChange = async (fromTag: string, toTag: string) => {
+    const res = renameOrMergeTavernCardTag(cards, fromTag, toTag);
+    if (res.affectedCount === 0) return;
+    for (const updated of res.updatedCards) {
+      await store.addCardAsync(updated);
+    }
+    setCards(store.getCards());
+    setIncludedTags((prev) => prev.map((t) => (t === fromTag ? toTag : t)).filter(Boolean));
+    setExcludedTags((prev) => prev.map((t) => (t === fromTag ? toTag : t)).filter(Boolean));
+    setEditingTagSource(null);
+    setEditingTagTarget('');
+    showNotice(toTag
+      ? `已将「${fromTag}」重命名/合并为「${toTag}」（影响 ${res.affectedCount} 张卡）`
+      : `已从 ${res.affectedCount} 张角色卡中移除标签「${fromTag}」`);
+  };
 
   const cycleTagFilter = (tag: string) => {
     if (includedTags.includes(tag)) {
@@ -1005,6 +1028,7 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
       hardwareEnchanted: editingCard.hardwareEnchanted,
       source: editingCard.source,
       creator: editingCard.creator,
+      creatorNotes: editingCard.creatorNotes?.trim() ? editingCard.creatorNotes.trim().slice(0, 16_000) : undefined,
       characterVersion: editingCard.characterVersion ?? cleanCard.characterVersion,
       talkativeness: editingCard.talkativeness ?? cleanCard.talkativeness,
     };
@@ -1911,6 +1935,21 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
                   className="w-full resize-y rounded-xl border border-pink-100 bg-slate-50/60 p-2.5 text-xs leading-relaxed text-slate-800 outline-none focus:border-pink-300 focus:bg-white placeholder:text-slate-400/80"
                 />
               </div>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between">
+                  <span className="text-[10.5px] font-black text-slate-700">作者说明 / 使用指南（Creator Notes，不发给 AI）</span>
+                  <span className="text-[9px] text-slate-400">{(editingCard.creatorNotes || '').length}/16000</span>
+                </div>
+                <textarea
+                  value={editingCard.creatorNotes || ''}
+                  onChange={(event) => updateEditingCard('creatorNotes', event.target.value)}
+                  maxLength={16000}
+                  rows={4}
+                  placeholder="记录推荐模型、破甲预设、触发词、状态栏用法或防雷提示（支持 Markdown，导入 ST V2/V3 角色卡会自动读取）"
+                  className="w-full resize-y rounded-xl border border-amber-100 bg-amber-50/30 p-2.5 text-xs leading-relaxed text-slate-800 outline-none focus:border-amber-300 focus:bg-white placeholder:text-slate-400/80"
+                />
+              </div>
             </div>
           )}
 
@@ -2571,7 +2610,86 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
                   );
                 })}
               </div>
-              <p className="text-[8.5px] text-slate-400">多标签组合：点1次包含(+)、点2次排除(-)、点3次清除</p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[8.5px] text-slate-400">多标签组合：点1次包含(+)、点2次排除(-)、点3次清除</p>
+                <button
+                  type="button"
+                  onClick={() => setShowTagManager((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
+                    showTagManager
+                      ? 'border-violet-400 bg-violet-500 text-white'
+                      : 'border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100'
+                  }`}
+                >
+                  <Tags className="h-3 w-3" />
+                  {showTagManager ? '收起标签管理' : '管理标签'}
+                </button>
+              </div>
+              {showTagManager && (
+                <div className="space-y-1.5 rounded-xl border border-violet-200 bg-violet-50/50 p-2.5">
+                  <div className="flex items-center justify-between text-[10px] font-black text-violet-900">
+                    <span>全局标签管理（共 {allCardTagEntries.length} 个标签 · 可重命名/合并/删除）</span>
+                    <button type="button" onClick={() => setShowTagManager(false)} className="text-slate-400 hover:text-slate-600" aria-label="关闭标签管理"><X className="h-3.5 w-3.5" /></button>
+                  </div>
+                  <div className="max-h-40 space-y-1 overflow-y-auto pr-1">
+                    {allCardTagEntries.map(([tag, count]) => (
+                      <div key={tag} className="flex items-center justify-between gap-2 rounded-lg border border-violet-100 bg-white px-2 py-1 text-[10px]">
+                        {editingTagSource === tag ? (
+                          <div className="flex flex-1 items-center gap-1.5">
+                            <input
+                              value={editingTagTarget}
+                              onChange={(e) => setEditingTagTarget(e.target.value.slice(0, 24))}
+                              placeholder="输入新标签名（同名即合并）…"
+                              className="min-w-0 flex-1 rounded border border-violet-300 px-2 py-0.5 text-[10px] text-slate-800 outline-none"
+                            />
+                            <button
+                              type="button"
+                              disabled={!editingTagTarget.trim() || editingTagTarget.trim() === tag}
+                              onClick={() => void handleApplyGlobalTagChange(tag, editingTagTarget.trim())}
+                              className="rounded bg-violet-600 px-2 py-0.5 text-[9px] font-black text-white disabled:opacity-40"
+                            >
+                              确定
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => { setEditingTagSource(null); setEditingTagTarget(''); }}
+                              className="rounded border border-slate-200 px-1.5 py-0.5 text-[9px] text-slate-500"
+                            >
+                              取消
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <span className="truncate font-bold text-slate-700">
+                              {tag} <span className="font-mono text-[9px] text-slate-400">({count})</span>
+                            </span>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => { setEditingTagSource(tag); setEditingTagTarget(tag); }}
+                                className="rounded bg-violet-50 px-1.5 py-0.5 text-[9px] font-bold text-violet-700 hover:bg-violet-100"
+                              >
+                                重命名/合并
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (window.confirm(`确定从 ${count} 张角色卡中移除标签「${tag}」吗？`)) {
+                                    void handleApplyGlobalTagChange(tag, '');
+                                  }
+                                }}
+                                className="rounded bg-rose-50 px-1.5 py-0.5 text-[9px] font-bold text-rose-600 hover:bg-rose-100"
+                              >
+                                删除
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
           {bulkMode && (
@@ -2723,6 +2841,20 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
                         >
                           <Download className="h-3.5 w-3.5" />
                         </button>
+                        {card.creatorNotes?.trim() && (
+                          <button
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setViewingNotesCard(card);
+                            }}
+                            type="button"
+                            aria-label={`查看 ${card.name} 作者说明`}
+                            title="查看角色卡作者说明 / 使用指南 (Creator Notes)"
+                            className="p-1 text-amber-500 hover:text-amber-600 transition"
+                          >
+                            <StickyNote className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <button
                           onClick={(event) => {
                             event.stopPropagation();
@@ -2886,6 +3018,14 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
           })}
         </div>
       </section>
+      <TavernCreatorNotesModal
+        open={Boolean(viewingNotesCard)}
+        cardName={viewingNotesCard?.nickname || viewingNotesCard?.name || ''}
+        creator={viewingNotesCard?.creator}
+        version={viewingNotesCard?.characterVersion}
+        notes={viewingNotesCard?.creatorNotes || ''}
+        onClose={() => setViewingNotesCard(null)}
+      />
     </div>
   );
 };

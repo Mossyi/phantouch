@@ -126,8 +126,12 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
   }
   remainingHistoryTokens += latestMessageReserve;
   if (latestConversationIndex >= 0) includeMessage(latestConversationIndex, true);
+  // 严格从最新楼层连续向前装填（对齐 SillyTavern）：遇到首条超出剩余预算的历史消息立即停止，
+  // 杜绝跳过长消息却塞入更早短消息导致的“时间线中间断片空洞”。
   for (let index = source.length - 1; index >= 0; index -= 1) {
-    if (source[index].role !== 'system') includeMessage(index, false);
+    if (source[index].role === 'system' || index === latestConversationIndex) continue;
+    includeMessage(index, false);
+    if (!selected.has(index)) break;
   }
 
   const messages = [...selected.entries()]

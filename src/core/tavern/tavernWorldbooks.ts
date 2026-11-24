@@ -186,6 +186,8 @@ export interface TavernWorldbookMatchOptions {
   /** ST 1.19 动态百分比预算上限（如 contextPercent=25 表示不超过上下文窗口的 25%） */
   contextPercent?: number;
   contextWindowTokens?: number;
+  /** ST 1.19 `world_info_budget_cap`：跨全部世界书合计的总 Token 预算封顶（0 或未设置表示不额外封顶） */
+  globalTokenCap?: number;
   /** ST 1.19 预设 `wi_format` 包装模板（含 `{0}` 占位符，如 `[World Info:\n{0}]`） */
   wiFormat?: string;
 }
@@ -1095,6 +1097,9 @@ export const buildTavernWorldbookInjection = (
   const depthEntries: TavernWorldbookDepthEntry[] = [];
   const droppedMatches: TavernWorldbookDroppedMatch[] = [];
   const automationIdSet = new Set<string>();
+  const globalCharCap = typeof options.globalTokenCap === 'number' && Number.isFinite(options.globalTokenCap) && options.globalTokenCap > 0
+    ? Math.min(MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH, Math.max(512, Math.round(options.globalTokenCap)) * 4)
+    : MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH;
   let totalChars = 0;
 
   for (const match of matches) {
@@ -1114,7 +1119,7 @@ export const buildTavernWorldbookInjection = (
     const heading = `【${book.name} · ${entryTitle}】\n`;
     const ignoreBookBudget = match.entry.ignoreBudget === true;
     const bookRemaining = ignoreBookBudget ? MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH : (budget - used);
-    const totalRemaining = MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH - totalChars;
+    const totalRemaining = (ignoreBookBudget ? MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH : globalCharCap) - totalChars;
     const remaining = Math.min(bookRemaining, totalRemaining);
     if (remaining <= heading.length + 8) {
       droppedMatches.push({

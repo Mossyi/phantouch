@@ -3,6 +3,7 @@ import { expandTavernMacros, type TavernMacroContext } from './tavernMacros';
 import { emitTavernSyncMutation } from './tavernSyncEvents';
 
 export const TAVERN_ST_REGEX_STORAGE_KEY = 'ycy_tavern_st_regex_scripts_v1';
+export const TAVERN_SCOPED_REGEX_MUTED_KEY = 'ycy_tavern_scoped_regex_muted_cards_v1';
 export const MAX_ST_REGEX_SCRIPTS = 60;
 export const MAX_ST_REGEX_INPUT = 300_000;
 export const MAX_ST_REGEX_REPLACE_LENGTH = 120_000;
@@ -126,6 +127,37 @@ export const saveGlobalStRegexScripts = (scripts: SillyTavernRegexScript[]): boo
   try {
     localStorage.setItem(TAVERN_ST_REGEX_STORAGE_KEY, JSON.stringify(importStRegexScripts(scripts)));
     emitTavernSyncMutation('presets', 'all', 'upsert');
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * ST 1.19 `regex/engine.js: isScopedScriptsAllowed`：按角色卡一键静音/启用卡内自带正则脚本（不破坏原卡）。
+ */
+export const loadMutedScopedRegexCardIds = (): string[] => {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const parsed = JSON.parse(localStorage.getItem(TAVERN_SCOPED_REGEX_MUTED_KEY) || '[]');
+    return Array.isArray(parsed)
+      ? [...new Set(parsed.filter((id): id is string => typeof id === 'string' && Boolean(id.trim())))]
+      : [];
+  } catch {
+    return [];
+  }
+};
+
+export const isCardScopedRegexMuted = (cardId: string): boolean => (
+  Boolean(cardId && loadMutedScopedRegexCardIds().includes(cardId))
+);
+
+export const setCardScopedRegexMuted = (cardId: string, muted: boolean): boolean => {
+  if (!cardId || typeof localStorage === 'undefined') return false;
+  const current = loadMutedScopedRegexCardIds().filter((id) => id !== cardId);
+  const next = muted ? [...current, cardId].slice(-200) : current;
+  try {
+    localStorage.setItem(TAVERN_SCOPED_REGEX_MUTED_KEY, JSON.stringify(next));
     return true;
   } catch {
     return false;

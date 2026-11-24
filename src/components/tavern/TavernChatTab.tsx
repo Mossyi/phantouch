@@ -168,7 +168,13 @@ import {
   normalizeTavernVariables,
   type TavernVariableMap,
 } from '../../core/tavern/tavernVariables';
-import { applyStRegexScripts, detectRichHtmlCardMarkup, loadGlobalStRegexScripts } from '../../core/tavern/tavernRegexScripts';
+import {
+  applyStRegexScripts,
+  detectRichHtmlCardMarkup,
+  isCardScopedRegexMuted,
+  loadGlobalStRegexScripts,
+  setCardScopedRegexMuted,
+} from '../../core/tavern/tavernRegexScripts';
 import {
   getActiveQuickRepliesForCard,
   getAutoQuickRepliesForTrigger,
@@ -249,6 +255,7 @@ import {
 import {
   TavernDataMaidModal,
   TavernGalleryModal,
+  TavernCreatorNotesModal,
   TavernGroupStrategyModal,
   TavernGuidedRegenModal,
   TavernInjectionsModal,
@@ -366,6 +373,7 @@ import { useOverlayBack } from './useOverlayBack';
 interface Props {
   activeCard: TavernCharacterCard;
   onOpenCardWriter: (brief?: string) => void;
+  onSelectCard?: (card: TavernCharacterCard) => void;
 }
 
 export interface ChatMsg extends Omit<TavernStoredMessage, 'timestamp'> {
@@ -574,7 +582,7 @@ const PHONE_CALL_PROMPT = `【语音通话模式】你正在和对方用手机�
 
 const formatCallDuration = (seconds: number) => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 
-export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter }) => {
+export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, onSelectCard }) => {
   const store = TavernStore.getInstance();
   const lorebookEngine = HardwareLorebookEngine.getInstance();
   const { llmConfig, safetyConfig, chatDisplayConfig } = useAppStore();
@@ -712,6 +720,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
   const [memoryState, setMemoryState] = useState<TavernMemoryState>(() => store.getMemory(activeCard.id));
   const [groupChatSettings, setGroupChatSettings] = useState<TavernGroupChatSettings>(() => loadTavernGroupChatSettings(activeCard.id));
   const [showGroupStrategyModal, setShowGroupStrategyModal] = useState(false);
+  const [showCreatorNotesModal, setShowCreatorNotesModal] = useState(false);
+  const [scopedRegexMuted, setScopedRegexMuted] = useState(() => isCardScopedRegexMuted(activeCard.id));
+  useEffect(() => {
+    setScopedRegexMuted(isCardScopedRegexMuted(activeCard.id));
+  }, [activeCard.id]);
   const [groupAutoMode, setGroupAutoMode] = useState(false);
   const groupAutoBanterRef = useRef<(() => Promise<void>) | null>(null);
   const [inputCursorPos, setInputCursorPos] = useState<number>(0);
@@ -2133,9 +2146,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
     () => [
       ...loadGlobalStRegexScripts(),
       ...getActivePresetRegexScripts(jailbreakConfig, jailbreakModelId),
-      ...(activeCard.regexScripts || []),
+      ...(scopedRegexMuted ? [] : (activeCard.regexScripts || [])),
     ],
-    [activeCard.id, activeCard.regexScripts, jailbreakConfig, jailbreakModelId],
+    [activeCard.id, activeCard.regexScripts, scopedRegexMuted, jailbreakConfig, jailbreakModelId],
   );
 
   const activeQuickReplies = useMemo(
@@ -4642,6 +4655,112 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
           updateGroupParticipants([activeCard.id, ...picked.map((p) => p.id)]);
           return `已将当前单聊无损升级为多人剧场（成员：${activeCard.name}、${picked.map((p) => p.name).join('、')}）`;
         },
+        askGuestCharacter: async (targetName, prompt) => {
+          const q = targetName.trim().toLowerCase();
+          const guest = availableCards.find((c) => c.name.toLowerCase() === q || (c.nickname || '').toLowerCase() === q)
+            || availableCards.find((c) => c.name.toLowerCase().includes(q) || (c.nickname || '').toLowerCase().includes(q));
+          if (!guest) return `未在角色库找到名为「${targetName}」的角色`;
+          if (isLoading || isLoadingRef.current || requestControllerRef.current) return '当前正在生成回复，请稍候再试';
+          const controller = new AbortController();
+          requestControllerRef.current = controller;
+          setIsLoading(true);
+          try {
+            showFeatureNotice(`正在召唤「${guest.name}」临时客串发言…`);
+            let meta: { thinking?: string; usage?: ChatMsg['usage'] } = {};
+            const reply = (await generateSafeSceneReply(
+              guest,
+              messagesRef.current,
+              [...new Set([activeCard, guest])],
+              controller.signal,
+              null,
+              prompt ? `【客串指令】请以 ${guest.name} 的身份临时出场回应：${prompt}` : `【客串指令】请以 ${guest.name} 的身份临时出场接话一轮。`,
+              {
+                modelConfigOverride: resolveSpeakerModelConfig(guest.id),
+                onMeta: (m) => { meta = m; },
+              },
+            )).trim();
+            if (controller.signal.aborted || !reply) return '客串角色未返回内容';
+            const guestMsg: ChatMsg = {
+              id: createMessageId(),
+              role: 'assistant',
+              content: reply,
+              speakerCardId: guest.id,
+              timestamp: Date.now(),
+              emotion: deduceTavernEmotion({ text: reply, hasActivePulse: false }).emotion,
+              ...(meta.thinking ? { thinking: meta.thinking } : {}),
+              ...(meta.usage ? { usage: meta.usage } : {}),
+            };
+            const next = [...messagesRef.current, guestMsg];
+            messagesRef.current = next;
+            setMessages(next);
+            void store.saveSessionAsync(activeCard.id, next);
+            return `「${guest.name}」已完成客串发言`;
+          } catch (e) {
+            return e instanceof Error ? `客串发言失败：${e.message}` : '客串发言失败';
+          } finally {
+            if (requestControllerRef.current === controller) requestControllerRef.current = null;
+            setIsLoading(false);
+          }
+        },
+        sendAsCharacter: (speakerName, text) => {
+          const q = speakerName.trim().toLowerCase();
+          const matchedCard = availableCards.find((c) => c.name.toLowerCase() === q || (c.nickname || '').toLowerCase() === q)
+            || availableCards.find((c) => c.name.toLowerCase().includes(q) || (c.nickname || '').toLowerCase().includes(q));
+          const isNarrator = !matchedCard && /^(?:system|narrator|旁白|系统)$/i.test(speakerName.trim());
+          const body = matchedCard || isNarrator ? text : `【${speakerName.trim()}】\n${text}`;
+          const inserted: ChatMsg = {
+            id: createMessageId(),
+            role: isNarrator ? 'system' : 'assistant',
+            content: body,
+            ...(matchedCard ? { speakerCardId: matchedCard.id } : {}),
+            timestamp: Date.now(),
+          };
+          const next = [...messagesRef.current, inserted];
+          messagesRef.current = next;
+          setMessages(next);
+          void store.saveSessionAsync(activeCard.id, next);
+          return `已以「${matchedCard ? matchedCard.name : speakerName.trim()}」身份插入消息`;
+        },
+        insertComment: (text) => {
+          const noteMsg: ChatMsg = {
+            id: createMessageId(),
+            role: 'system',
+            content: `💬 [批注] ${text}`,
+            hiddenFromAi: true,
+            timestamp: Date.now(),
+          };
+          const next = [...messagesRef.current, noteMsg];
+          messagesRef.current = next;
+          setMessages(next);
+          void store.saveSessionAsync(activeCard.id, next);
+        },
+        switchToCharacter: (query) => {
+          const q = query.trim().toLowerCase();
+          if (!q) return `可切换角色：${availableCards.slice(0, 10).map((c) => c.name).join('、')}`;
+          const target = availableCards.find((c) => c.name.toLowerCase() === q || (c.nickname || '').toLowerCase() === q)
+            || availableCards.find((c) => c.name.toLowerCase().includes(q) || (c.nickname || '').toLowerCase().includes(q));
+          if (!target) return `未在角色库找到匹配「${query}」的角色`;
+          if (target.id === activeCard.id) return `当前已经在「${target.name}」的对话中`;
+          if (onSelectCard) {
+            onSelectCard(target);
+            return `已切换到角色「${target.name}」`;
+          }
+          store.setActiveCard(target.id);
+          return `已切换活动角色为「${target.name}」`;
+        },
+        regenerateLast: async () => {
+          const lastAi = [...messagesRef.current].reverse().find((m) => m.role === 'assistant');
+          if (!lastAi) {
+            showFeatureNotice('当前没有可重生成的 AI 回复');
+            return;
+          }
+          await regenerateAssistantMessage(lastAi);
+        },
+        setChatDisplayMode: (mode) => {
+          const saved = store.saveGenerationConfig({ ...store.getGenerationConfig(), chatDisplayMode: mode });
+          if (saved) setGenerationConfigVersion((v) => v + 1);
+          return mode === 'document' ? '已切换为小说文档阅读排版 (/flat)' : '已切换为气泡对话排版 (/bubble)';
+        },
       });
       } finally {
         slashScriptRunningRef.current = false;
@@ -4756,7 +4875,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
       const currentStRegexScripts = [
         ...loadGlobalStRegexScripts(),
         ...getActivePresetRegexScripts(loadTavernJailbreakConfig(), jailbreakModelId),
-        ...(activeCard.regexScripts || []),
+        ...(scopedRegexMuted ? [] : (activeCard.regexScripts || [])),
       ];
       const preSendMacroCtx = buildRichMacroContext(nextMessages, userName, chatVariables);
       let transformedMessages = nextMessages.map((message, idx) => {
@@ -4837,6 +4956,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
               wiFormat: presetFormats.wiFormat,
               extraScanTexts: [authorNoteScanText, ...slashScanTexts].filter(Boolean),
               contextWindowTokens: currentGenerationConfig.contextWindowTokens,
+              globalTokenCap: currentGenerationConfig.worldbookGlobalTokenCap,
               worldInfoRegexScripts: currentStRegexScripts,
               scanData: { trigger: (isSilentEmptyAdvance || /^[（(]?\s*继续\s*[)）]?$/.test(rawText.trim())) ? 'continue' : 'normal' },
             },
@@ -6939,6 +7059,17 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
 
         {/* 常用会话状态；导演笔记与调试收纳在底部工具菜单 */}
         <div className="flex items-center gap-1.5 shrink-0">
+          {activeCard.creatorNotes?.trim() && (
+            <button
+              type="button"
+              onClick={() => setShowCreatorNotesModal(true)}
+              className="p-1.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 text-[10px] transition-all shadow-xs liquid-btn"
+              title="查看角色卡作者说明 (Creator Notes)"
+              aria-label="查看角色卡作者说明"
+            >
+              <StickyNote className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             onClick={() => setShowVnStage(true)}
             className="p-1.5 rounded-xl border border-white/80 bg-white/90 text-slate-500 hover:text-amber-600 hover:border-amber-200 text-[10px] transition-all shadow-xs liquid-btn"
@@ -7875,6 +8006,26 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
               <Download className="mx-auto h-5 w-5 text-rose-600" />
               <span className="mt-1.5 block text-[9px] font-bold">导出网页(.html)</span>
             </button>
+            {(activeCard.regexScripts?.length || 0) > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !scopedRegexMuted;
+                  setCardScopedRegexMuted(activeCard.id, next);
+                  setScopedRegexMuted(next);
+                  setShowActionMenu(false);
+                  showFeatureNotice(next
+                    ? `已静音「${activeCard.name}」的 ${activeCard.regexScripts?.length} 条内置正则脚本`
+                    : `已重新启用「${activeCard.name}」的内置正则脚本`);
+                }}
+                className={`rounded-2xl border p-3 text-center shadow-sm transition-colors ${scopedRegexMuted ? 'border-rose-300 bg-rose-50 text-rose-800' : 'border-violet-200 bg-violet-50/70 text-slate-700 hover:bg-violet-100'}`}
+              >
+                <Braces className={`mx-auto h-5 w-5 ${scopedRegexMuted ? 'text-rose-500' : 'text-violet-600'}`} />
+                <span className="mt-1.5 block text-[9px] font-bold">
+                  {scopedRegexMuted ? '内置正则已静音' : `卡内正则 (${activeCard.regexScripts?.length})`}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => { setShowActionMenu(false); setShowFormatBar((v) => !v); }}
@@ -9214,6 +9365,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter })
           const saved = saveTavernGroupChatSettings(activeCard.id, next);
           setGroupChatSettings(saved);
         }}
+      />
+
+      <TavernCreatorNotesModal
+        open={showCreatorNotesModal}
+        cardName={activeCard.nickname || activeCard.name}
+        creator={activeCard.creator}
+        version={activeCard.characterVersion}
+        notes={activeCard.creatorNotes || ''}
+        onClose={() => setShowCreatorNotesModal(false)}
       />
 
       <TavernTokenCounterModal

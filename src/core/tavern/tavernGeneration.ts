@@ -121,6 +121,8 @@ export interface TavernGenerationConfig {
   assistantImpersonationPrefill?: string;
   /** ST 1.19 `power-user.js: chat_truncation`：长对话首屏默认渲染的最近楼层数（20..500，默认 50） */
   chatDisplayTruncation?: number;
+  /** ST 1.19 `world-info.js: world_info_budget_cap`：多本世界书合计总 Token 预算封顶（0 = 不限；512..32768） */
+  worldbookGlobalTokenCap?: number;
 }
 
 export const DEFAULT_AUTO_SWIPE_BLACKLIST: string[] = [
@@ -317,6 +319,9 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
       : {}),
     ...(raw.chatDisplayTruncation !== undefined
       ? { chatDisplayTruncation: finiteNumber(raw.chatDisplayTruncation, 50, 20, 500, 0) }
+      : {}),
+    ...(raw.worldbookGlobalTokenCap !== undefined && Number(raw.worldbookGlobalTokenCap) > 0
+      ? { worldbookGlobalTokenCap: finiteNumber(raw.worldbookGlobalTokenCap, 0, 512, 32_768, 0) }
       : {}),
   };
 };

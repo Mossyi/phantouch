@@ -2227,3 +2227,50 @@ export const saveChatWorldbookIds = (cardId: string, worldbookIds: string[]): st
   }
   return next;
 };
+
+/**
+ * ST 1.19 `tags.js` 全局标签管理：跨全部角色卡重命名/合并或删除指定标签（自动去重并同步 `card.tag` 摘要）。
+ */
+export const renameOrMergeTavernCardTag = (
+  cards: readonly TavernCharacterCard[],
+  rawFromTag: string,
+  rawToTag = '',
+): { cards: TavernCharacterCard[]; affectedCount: number; updatedCards: TavernCharacterCard[] } => {
+  const from = String(rawFromTag || '').trim();
+  const to = String(rawToTag || '').trim().slice(0, 24);
+  if (!from || from === to) {
+    return { cards: [...cards], affectedCount: 0, updatedCards: [] };
+  }
+  const fromLower = from.toLowerCase();
+  const updatedCards: TavernCharacterCard[] = [];
+  const nextCards = cards.map((card) => {
+    const existingList = [
+      ...(card.tags || []),
+      ...String(card.tag || '').split('/').map((s) => s.trim()),
+    ].filter(Boolean);
+    const hasMatch = existingList.some((t) => t.toLowerCase() === fromLower);
+    if (!hasMatch) return card;
+
+    const dedup = new Map<string, string>();
+    for (const t of existingList) {
+      const candidate = t.toLowerCase() === fromLower ? to : t;
+      if (!candidate) continue;
+      const key = candidate.toLowerCase();
+      if (!dedup.has(key)) dedup.set(key, candidate);
+    }
+    const nextTags = [...dedup.values()].slice(0, 20);
+    const nextTagStr = nextTags.slice(0, 3).join(' / ') || '自定义';
+    const nextCard: TavernCharacterCard = {
+      ...card,
+      tag: nextTagStr,
+      tags: nextTags,
+    };
+    updatedCards.push(nextCard);
+    return nextCard;
+  });
+  return {
+    cards: nextCards,
+    affectedCount: updatedCards.length,
+    updatedCards,
+  };
+};
