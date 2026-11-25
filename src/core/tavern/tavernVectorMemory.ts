@@ -90,7 +90,8 @@ export const splitTextIntoVectorChunks = (
     return [clean];
   }
   const safeSize = Math.min(2_000, Math.max(150, Math.round(chunkSize)));
-  const overlapChars = Math.min(Math.floor(safeSize * 0.35), Math.round((safeSize * Math.max(0, Math.min(30, overlapPercent))) / 100));
+  const safeOverlapPct = Number.isFinite(overlapPercent) ? Math.max(0, Math.min(30, overlapPercent)) : 10;
+  const overlapChars = Math.min(Math.floor(safeSize * 0.35), Math.round((safeSize * safeOverlapPct) / 100));
   const chunks: string[] = [];
   let start = 0;
   while (start < clean.length && chunks.length < 8) {
@@ -150,12 +151,20 @@ export const cosineSimilarity = (a: number[], b: number[]): number => {
   let normA = 0;
   let normB = 0;
   for (let i = 0; i < a.length; i += 1) {
-    dot += a[i] * b[i];
-    normA += a[i] * a[i];
-    normB += b[i] * b[i];
+    const ai = a[i];
+    const bi = b[i];
+    if (!Number.isFinite(ai) || !Number.isFinite(bi)) return 0;
+    dot += ai * bi;
+    normA += ai * ai;
+    normB += bi * bi;
   }
-  if (normA <= 0 || normB <= 0) return 0;
-  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+  if (!Number.isFinite(dot) || !Number.isFinite(normA) || !Number.isFinite(normB) || normA <= 0 || normB <= 0) {
+    return 0;
+  }
+  const denom = Math.sqrt(normA) * Math.sqrt(normB);
+  if (!Number.isFinite(denom) || denom <= 0) return 0;
+  const sim = dot / denom;
+  return Number.isFinite(sim) ? sim : 0;
 };
 
 const contentHash = (text: string): string => {
@@ -174,23 +183,49 @@ interface CachedVectorRecord {
   updatedAt: number;
 }
 
+const MAX_MEMORY_VECTOR_CACHE = 1000;
 const memoryVectorCache = new Map<string, CachedVectorRecord>();
-
-const openVectorDb = (): Promise<IDBDatabase | null> => new Promise((resolve) => {
-  if (typeof indexedDB === 'undefined') return resolve(null);
-  try {
-    const req = indexedDB.open(VECTOR_DB_NAME, 1);
-    req.onupgradeneeded = () => {
-      if (!req.result.objectStoreNames.contains(VECTOR_STORE_NAME)) {
-        req.result.createObjectStore(VECTOR_STORE_NAME, { keyPath: 'key' });
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = req.onblocked = () => resolve(null);
-  } catch {
-    resolve(null);
+const setMemoryVectorCache = (key: string, rec: CachedVectorRecord) => {
+  if (memoryVectorCache.has(key)) memoryVectorCache.delete(key);
+  memoryVectorCache.set(key, rec);
+  if (memoryVectorCache.size > MAX_MEMORY_VECTOR_CACHE) {
+    const oldest = memoryVectorCache.keys().next().value;
+    if (oldest !== undefined) memoryVectorCache.delete(oldest);
   }
-});
+};
+
+let vectorDbPromise: Promise<IDBDatabase | null> | null = null;
+const openVectorDb = (): Promise<IDBDatabase | null> => {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  if (vectorDbPromise) return vectorDbPromise;
+  vectorDbPromise = new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(VECTOR_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(VECTOR_STORE_NAME)) {
+          req.result.createObjectStore(VECTOR_STORE_NAME, { keyPath: 'key' });
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onclose = () => { vectorDbPromise = null; };
+        db.onversionchange = () => {
+          vectorDbPromise = null;
+          try { db.close(); } catch {}
+        };
+        resolve(db);
+      };
+      req.onerror = req.onblocked = () => {
+        vectorDbPromise = null;
+        resolve(null);
+      };
+    } catch {
+      vectorDbPromise = null;
+      resolve(null);
+    }
+  });
+  return vectorDbPromise;
+};
 
 const getCachedVector = async (key: string): Promise<CachedVectorRecord | null> => {
   const inMem = memoryVectorCache.get(key);
@@ -203,7 +238,7 @@ const getCachedVector = async (key: string): Promise<CachedVectorRecord | null> 
       const req = tx.objectStore(VECTOR_STORE_NAME).get(key);
       tx.oncomplete = () => {
         const rec = req.result as CachedVectorRecord | undefined;
-        if (rec && Array.isArray(rec.vector)) memoryVectorCache.set(key, rec);
+        if (rec && Array.isArray(rec.vector)) setMemoryVectorCache(key, rec);
         resolve(rec || null);
       };
       tx.onerror = tx.onabort = () => resolve(null);
@@ -214,7 +249,7 @@ const getCachedVector = async (key: string): Promise<CachedVectorRecord | null> 
 };
 
 const putCachedVector = async (record: CachedVectorRecord): Promise<void> => {
-  memoryVectorCache.set(record.key, record);
+  setMemoryVectorCache(record.key, record);
   const db = await openVectorDb();
   if (!db) return;
   await new Promise<void>((resolve) => {
@@ -256,9 +291,19 @@ export const fetchOpenAIEmbeddings = async (
   if (!response.ok) throw new Error(`Embedding 请求失败 (${response.status})`);
   const parsed = JSON.parse(text);
   const data = Array.isArray(parsed?.data) ? parsed.data : [];
-  return data
-    .sort((a: any, b: any) => Number(a?.index ?? 0) - Number(b?.index ?? 0))
-    .map((item: any) => (Array.isArray(item?.embedding) ? item.embedding.map(Number) : []));
+  const out: number[][] = Array.from({ length: texts.length }, () => []);
+  for (let pos = 0; pos < data.length; pos += 1) {
+    const item = data[pos];
+    const hasExplicitIdx = item?.index !== undefined && item?.index !== null && item?.index !== '';
+    const idx = hasExplicitIdx ? Number(item.index) : pos;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= texts.length) continue;
+    if (!Array.isArray(item?.embedding)) continue;
+    const vec = item.embedding.map(Number);
+    if (vec.length > 0 && vec.every((n: number) => Number.isFinite(n))) {
+      out[idx] = vec;
+    }
+  }
+  return out;
 };
 
 export const recallSemanticTavernHistory = async (
@@ -305,10 +350,11 @@ export const recallSemanticTavernHistory = async (
   const missing: Array<{ idx: number; item: typeof cappedCorpus[number]; key: string; hash: string }> = [];
   const vectors: Array<number[] | null> = new Array(cappedCorpus.length).fill(null);
 
+  const endpointTag = contentHash(config.baseUrl.trim().toLowerCase());
   for (let i = 0; i < cappedCorpus.length; i += 1) {
     const item = cappedCorpus[i];
     const hash = contentHash(item.text);
-    const key = `${cardId}::${config.model}::${item.id}#${item.chunkIdx}`;
+    const key = `${cardId}::${endpointTag}::${config.model}::${item.id}#${item.chunkIdx}`;
     const cached = await getCachedVector(key);
     if (cached && cached.hash === hash && cached.vector.length > 0) {
       vectors[i] = cached.vector;
@@ -344,7 +390,7 @@ export const recallSemanticTavernHistory = async (
   const bestByMsg = new Map<string, { item: typeof cappedCorpus[number]; score: number }>();
   for (let i = 0; i < cappedCorpus.length; i += 1) {
     const score = vectors[i] ? cosineSimilarity(queryVec, vectors[i]!) : 0;
-    if (score < config.minScore) continue;
+    if (!Number.isFinite(score) || score < config.minScore) continue;
     const item = cappedCorpus[i];
     const prev = bestByMsg.get(item.id);
     if (!prev || score > prev.score) {
@@ -389,10 +435,11 @@ export const embedTextsWithCache = async (
   const results: Array<number[] | null> = new Array(items.length).fill(null);
   const missing: Array<{ idx: number; item: { id: string; text: string }; key: string; hash: string }> = [];
 
+  const endpointTag = contentHash(config.baseUrl.trim().toLowerCase());
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
     const hash = contentHash(item.text);
-    const key = `${namespace}::${config.model}::${item.id}`;
+    const key = `${namespace}::${endpointTag}::${config.model}::${item.id}`;
     const cached = await getCachedVector(key);
     if (cached && cached.hash === hash && cached.vector.length > 0) {
       results[i] = cached.vector;

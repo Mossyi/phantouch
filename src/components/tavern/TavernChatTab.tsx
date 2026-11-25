@@ -2593,7 +2593,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       })) return false;
       const cleanSummary = stripThinkingArtifacts(reply, false).trim().replace(/^```(?:text|markdown)?\s*/i, '').replace(/\s*```$/, '').trim();
       const latestMemory = projectBranchMemory(branchLibraryRef.current);
-      const next = applyTavernMemorySummary(latestMemory, cleanSummary, request.throughMessageId, normalized.summary);
+      const next = applyTavernMemorySummary(latestMemory, cleanSummary, request.throughMessageId, normalized.summary, Date.now(), { force: !silent });
+      if (next === latestMemory) return false;
       next.summaryFingerprint = requestFingerprint || undefined;
       next.summaryValid = undefined;
       if (!next.summary || !persistMemory(next)) throw new Error('模型没有返回可保存的摘要');
@@ -2624,12 +2625,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     systemPrompt: string,
     currentGenerationConfig = resolveCardGenerationConfig(store.getGenerationConfig(), memoryState),
     runtimeReserveTokens = 256,
+    macroContext?: TavernMacroContext,
   ): ChatMsg[] => {
     const visibleHistory = history.filter((message) => !message.hiddenFromAi);
     const historyWithAuthorNote = injectTavernAuthorNote(
       visibleHistory.map(message => message.role === 'assistant' ? { ...message, content: immersiveHistoryText(message.content) } : message),
       authorNoteState,
       currentGenerationConfig.historyMessages,
+      macroContext,
     ) as ChatMsg[];
     return buildTavernContextWindow({
       messages: historyWithAuthorNote,
@@ -3069,7 +3072,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         speaker.description,
         speaker.personality,
         speaker.scenario,
-      ].filter(Boolean).join('\n\n'), currentGenerationConfig, 384 + jbReserveTokens));
+      ].filter(Boolean).join('\n\n'), currentGenerationConfig, 384 + jbReserveTokens, jbMacroCtx));
       const compiled = compileTavernJailbreakPayload({
         systemPrompt: rawSystemPrompt,
         messages: budgeted,
@@ -3114,7 +3117,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     }
 
     const useCustomModel = tavernModelConfig.provider === 'custom';
-    const budgeted = prependSceneBoundary(buildBudgetedHistory(transformedHistory, rawSystemPrompt, currentGenerationConfig, 512 + jbReserveTokens));
+    const budgeted = prependSceneBoundary(buildBudgetedHistory(transformedHistory, rawSystemPrompt, currentGenerationConfig, 512 + jbReserveTokens, jbMacroCtx));
     const compiled = compileTavernJailbreakPayload({
       systemPrompt: rawSystemPrompt,
       messages: budgeted,
@@ -5856,7 +5859,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           activeCard.description,
           activeCard.personality,
           activeCard.scenario,
-        ].filter(Boolean).join('\n\n'), currentGenerationConfig, 384 + jbReserveTokens + depthReserveTokens));
+        ].filter(Boolean).join('\n\n'), currentGenerationConfig, 384 + jbReserveTokens + depthReserveTokens, jbMacroCtx));
         const compiled = compileTavernJailbreakPayload({
           systemPrompt: rawDzmmSystemPrompt,
           messages: budgetedMessages,
@@ -5957,6 +5960,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           rawEffectiveFullSystemPrompt,
           currentGenerationConfig,
           (activeCard.hardwareEnchanted ? 768 : 384) + jbReserveTokens + depthReserveTokens,
+          jbMacroCtx,
         ));
         const compiled = compileTavernJailbreakPayload({
           systemPrompt: rawEffectiveFullSystemPrompt,

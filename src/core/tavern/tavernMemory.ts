@@ -143,7 +143,7 @@ export const normalizeTavernMemoryState = (value: unknown): TavernMemoryState =>
     ...(raw.injectionPosition === 'in_prompt' || raw.injectionPosition === 'before_prompt' || raw.injectionPosition === 'in_chat'
       ? { injectionPosition: raw.injectionPosition }
       : {}),
-    ...(raw.injectionDepth !== undefined && Number.isFinite(Number(raw.injectionDepth))
+    ...(raw.injectionDepth !== undefined && raw.injectionDepth !== null && raw.injectionDepth !== '' && Number.isFinite(Number(raw.injectionDepth))
       ? { injectionDepth: Math.min(20, Math.max(0, Math.round(Number(raw.injectionDepth)))) }
       : {}),
     ...(raw.injectionRole === 'system' || raw.injectionRole === 'user' || raw.injectionRole === 'assistant'
@@ -350,7 +350,9 @@ export const applyTavernMemorySummary = (
     previousSummary: state.summary,
     summary: nextSummary,
     summarizedThroughMessageId: cleanText(throughMessageId, 200) || state.summarizedThroughMessageId,
+    summaryFingerprint: undefined,
     summaryValid: undefined,
+    staleSummary: '',
     updatedAt,
   });
 };
@@ -362,6 +364,10 @@ export const rollbackTavernMemorySummary = (value: unknown): TavernMemoryState =
     ...state,
     summary: state.previousSummary,
     previousSummary: state.summary,
+    summarizedThroughMessageId: undefined,
+    summaryFingerprint: undefined,
+    summaryValid: undefined,
+    staleSummary: '',
     updatedAt: Date.now(),
   });
 };

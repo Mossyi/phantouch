@@ -338,43 +338,7 @@ export const expandTavernMacros = (
   result = result.replace(/\{\{(?:\/\/|comment:)[\s\S]*?\}\}/gi, '');
   result = result.replace(/\{\{noop\}\}/gi, '');
 
-  // 1. 随机选项宏：{{random::a::b::c}} 或 {{random:a,b,c}}
-  result = result.replace(
-    /\{\{random(?:::|:)([^}]+)\}\}/gi,
-    (_, choicesRaw: string) => {
-      const choices = choicesRaw
-        .split(/::|,/)
-        .map((item) => item.trim())
-        .filter(Boolean);
-      if (choices.length === 0) return '';
-      const chosen = choices[Math.floor(Math.random() * choices.length)];
-      return chosen || '';
-    },
-  );
-
-  // 1.5 确定性种子抽选宏（ST 1.19 `{{pick::a::b::c}}`，保持 Prompt Cache 命中稳定）
-  let pickOccurrence = 0;
-  result = result.replace(
-    /\{\{pick(?:::|:)([^}]+)\}\}/gi,
-    (_, choicesRaw: string) => {
-      const choices = choicesRaw
-        .split(/::|,/)
-        .map((item) => item.trim())
-        .filter(Boolean);
-      if (choices.length === 0) return '';
-      const seedStr = `${context.pickSeed ?? `${charName}::${userName}`}::${pickOccurrence++}::${choicesRaw}`;
-      const idx = fnv1aHash32(seedStr) % choices.length;
-      return choices[idx] || '';
-    },
-  );
-
-  // 2. 掷骰宏：{{roll:1d20}} / {{roll::2d6+3}}
-  result = result.replace(/\{\{roll(?:::|:)([^}]+)\}\}/gi, (full, expr: string) => {
-    const rolled = evaluateTavernDiceRoll(expr);
-    return rolled ? String(rolled.total) : full;
-  });
-
-  // 3. 基础角色、时间、群聊与环境宏（先于变量赋值与条件判断展开，确保 {{setvar::x::{{char}}}} 等嵌套可用）
+  // 1-2. 基础角色、时间、群聊与环境宏（先于变量赋值、条件判断、随机与掷骰展开，确保 {{setvar::x::{{char}}}} / {{random::{{getvar::a}}::b}} 等嵌套可用）
   result = result.replace(/\{\{char\}\}/gi, () => charName);
   result = result.replace(/<(?:char|bot)>/gi, () => charName);
   result = result.replace(/\{\{user\}\}/gi, () => userName);
@@ -492,29 +456,46 @@ export const expandTavernMacros = (
     context.onGlobalVariableChange?.(key, value);
   };
 
+  const readOwnString = (store: Record<string, string>, key: string): string => (
+    Object.prototype.hasOwnProperty.call(store, key) && typeof store[key] === 'string'
+      ? store[key]
+      : ''
+  );
+
   const applyVarOps = (seg: string, vars: Record<string, string> | undefined, allowWrites: boolean): string => {
-    const varMacroRe = /\{\{(setvar|addvar|incvar|decvar|deletevar|flushvar|hasvar|varexists|getvar|get_message_variable|get_var|getvarindex|setvarindex|getvarkey|setvarkey|setglobalvar|addglobalvar|incglobalvar|decglobalvar|deleteglobalvar|flushglobalvar|hasglobalvar|globalvarexists|getglobalvar|getglobalvarindex|setglobalvarindex|getglobalvarkey|setglobalvarkey)::([^{}]*)\}\}/gi;
+    // 将 ST 1.19 简写读取 `{{.localVar}}` / `{{$globalVar}}` 合入同一单遍正则，确保与 setvar/incvar 严格按从左到右源码顺序求值
+    const varMacroRe = /\{\{(?:(setvar|addvar|incvar|decvar|deletevar|flushvar|hasvar|varexists|getvar|get_message_variable|get_var|getvarindex|setvarindex|getvarkey|setvarkey|setglobalvar|addglobalvar|incglobalvar|decglobalvar|deleteglobalvar|flushglobalvar|hasglobalvar|globalvarexists|getglobalvar|getglobalvarindex|setglobalvarindex|getglobalvarkey|setglobalvarkey)::([^{}]*)|([.$])([a-zA-Z0-9_.\u4e00-\u9fff-]{1,120}))\}\}/gi;
     let out = seg;
     // 最多 3 轮以支持 {{setvar::a::{{getvar::b}}}} 等内层先求值的嵌套宏，同轮严格按从左到右顺序执行
     for (let pass = 0; pass < 3; pass += 1) {
-      const next = out.replace(varMacroRe, (full, rawOp: string, rawArgs: string) => {
-        const op = rawOp.toLowerCase();
+      const next = out.replace(varMacroRe, (full, rawOp: string | undefined, rawArgs: string | undefined, shortPrefix: string | undefined, shortKey: string | undefined) => {
+        if (shortPrefix && shortKey) {
+          if (shortPrefix === '.') {
+            return vars ? resolveNestedVariablePath(vars, shortKey, userName) : full;
+          }
+          const gvars = ensureGlobalVars();
+          const fromGlobal = resolveNestedVariablePath(gvars, shortKey, userName);
+          if (fromGlobal) return fromGlobal;
+          return vars ? resolveNestedVariablePath(vars, shortKey, userName) : '';
+        }
+        const op = (rawOp || '').toLowerCase();
+        const argsStr = rawArgs ?? '';
         const isGlobal = op.includes('globalvar');
         const isWrite = op.startsWith('set') || op.startsWith('add') || op.startsWith('inc') || op.startsWith('dec') || op.startsWith('delete') || op.startsWith('flush');
         if (isWrite && !allowWrites) return full;
         if (!isGlobal && !vars) return full;
 
         const splitTwo = (): [string, string] | null => {
-          const idx = rawArgs.indexOf('::');
+          const idx = argsStr.indexOf('::');
           if (idx < 0) return null;
-          return [rawArgs.slice(0, idx), rawArgs.slice(idx + 2)];
+          return [argsStr.slice(0, idx), argsStr.slice(idx + 2)];
         };
         const splitThree = (): [string, string, string] | null => {
-          const idx1 = rawArgs.indexOf('::');
+          const idx1 = argsStr.indexOf('::');
           if (idx1 < 0) return null;
-          const idx2 = rawArgs.indexOf('::', idx1 + 2);
+          const idx2 = argsStr.indexOf('::', idx1 + 2);
           if (idx2 < 0) return null;
-          return [rawArgs.slice(0, idx1), rawArgs.slice(idx1 + 2, idx2), rawArgs.slice(idx2 + 2)];
+          return [argsStr.slice(0, idx1), argsStr.slice(idx1 + 2, idx2), argsStr.slice(idx2 + 2)];
         };
         const parseJsonVal = (rawVal: string): unknown => {
           const t = rawVal.trim();
@@ -529,8 +510,8 @@ export const expandTavernMacros = (
           return typeof val === 'object' ? JSON.stringify(val) : String(val);
         };
         const readStructured = (store: Record<string, string>, varKey: string, subKey: string, isIndex: boolean): string => {
-          const raw = store[varKey];
-          if (typeof raw !== 'string' || !raw.trim()) return '';
+          const raw = readOwnString(store, varKey);
+          if (!raw.trim()) return '';
           try {
             const parsed = JSON.parse(raw);
             if (isIndex && Array.isArray(parsed)) {
@@ -556,8 +537,9 @@ export const expandTavernMacros = (
           commit: (k: string, v: string) => void,
         ) => {
           let parsed: unknown;
+          const existingRaw = readOwnString(store, varKey);
           try {
-            parsed = store[varKey] ? JSON.parse(store[varKey]) : (isIndex ? [] : {});
+            parsed = existingRaw ? JSON.parse(existingRaw) : (isIndex ? [] : {});
           } catch {
             parsed = isIndex ? [] : {};
           }
@@ -594,7 +576,7 @@ export const expandTavernMacros = (
           if (!pair) return full;
           const key = safeVarKey(pair[0].slice(0, 80));
           if (key && vars) {
-            const curRaw = vars[key] ?? '';
+            const curRaw = readOwnString(vars, key);
             const deltaRaw = pair[1];
             const curTrim = curRaw.trim();
             const deltaTrim = deltaRaw.trim();
@@ -609,16 +591,17 @@ export const expandTavernMacros = (
           return '';
         }
         if (op === 'incvar' || op === 'decvar') {
-          const key = safeVarKey(rawArgs.slice(0, 80));
+          const key = safeVarKey(argsStr.slice(0, 80));
           if (!key || !vars) return '';
-          const cur = Number(vars[key] || 0);
+          const curRaw = readOwnString(vars, key);
+          const cur = Number(curRaw || 0);
           const nextVal = String((Number.isFinite(cur) ? cur : 0) + (op === 'incvar' ? 1 : -1));
           vars[key] = nextVal;
           context.onVariableChange?.(key, nextVal);
           return nextVal;
         }
         if (op === 'deletevar' || op === 'flushvar') {
-          const key = safeVarKey(rawArgs.slice(0, 80));
+          const key = safeVarKey(argsStr.slice(0, 80));
           if (key && vars) {
             delete vars[key];
             context.onVariableChange?.(key, null);
@@ -626,13 +609,13 @@ export const expandTavernMacros = (
           return '';
         }
         if (op === 'hasvar' || op === 'varexists') {
-          const key = rawArgs.slice(0, 120).trim();
+          const key = argsStr.slice(0, 120).trim();
           return key && vars && (Object.prototype.hasOwnProperty.call(vars, key) || Boolean(resolveNestedVariablePath(vars, key, userName)))
             ? 'true'
             : 'false';
         }
         if (op === 'getvar' || op === 'get_message_variable' || op === 'get_var') {
-          return vars ? resolveNestedVariablePath(vars, rawArgs.slice(0, 120), userName) : full;
+          return vars ? resolveNestedVariablePath(vars, argsStr.slice(0, 120), userName) : full;
         }
         if (op === 'getvarindex' || op === 'getvarkey') {
           const pair = splitTwo();
@@ -667,7 +650,7 @@ export const expandTavernMacros = (
           const key = safeVarKey(pair[0].slice(0, 80));
           if (key) {
             const gvars = ensureGlobalVars();
-            const curRaw = gvars[key] ?? '';
+            const curRaw = readOwnString(gvars, key);
             const deltaRaw = pair[1];
             const curTrim = curRaw.trim();
             const deltaTrim = deltaRaw.trim();
@@ -681,29 +664,30 @@ export const expandTavernMacros = (
           return '';
         }
         if (op === 'incglobalvar' || op === 'decglobalvar') {
-          const key = safeVarKey(rawArgs.slice(0, 80));
+          const key = safeVarKey(argsStr.slice(0, 80));
           if (!key) return '';
           const gvars = ensureGlobalVars();
-          const cur = Number(gvars[key] || 0);
+          const curRaw = readOwnString(gvars, key);
+          const cur = Number(curRaw || 0);
           const nextVal = String((Number.isFinite(cur) ? cur : 0) + (op === 'incglobalvar' ? 1 : -1));
           commitGlobalVar(key, nextVal);
           return nextVal;
         }
         if (op === 'deleteglobalvar' || op === 'flushglobalvar') {
-          const key = safeVarKey(rawArgs.slice(0, 80));
+          const key = safeVarKey(argsStr.slice(0, 80));
           if (key) commitGlobalVar(key, null);
           return '';
         }
         if (op === 'hasglobalvar' || op === 'globalvarexists') {
           const gvars = ensureGlobalVars();
-          const key = rawArgs.slice(0, 120).trim();
+          const key = argsStr.slice(0, 120).trim();
           return key && Object.prototype.hasOwnProperty.call(gvars, key) ? 'true' : 'false';
         }
         if (op === 'getglobalvar') {
           const gvars = ensureGlobalVars();
-          const fromGlobal = resolveNestedVariablePath(gvars, rawArgs.slice(0, 120), userName);
+          const fromGlobal = resolveNestedVariablePath(gvars, argsStr.slice(0, 120), userName);
           if (fromGlobal) return fromGlobal;
-          return vars ? resolveNestedVariablePath(vars, rawArgs.slice(0, 120), userName) : '';
+          return vars ? resolveNestedVariablePath(vars, argsStr.slice(0, 120), userName) : '';
         }
         if (op === 'getglobalvarindex' || op === 'getglobalvarkey') {
           const pair = splitTwo();
@@ -725,16 +709,6 @@ export const expandTavernMacros = (
       if (next === out) break;
       out = next;
     }
-    // ST 1.19 Macro Engine 2.0 变量简写宏：`{{.localVar}}` 与 `{{$globalVar}}`
-    out = out.replace(/\{\{([.$])([a-zA-Z0-9_.\u4e00-\u9fff-]{1,120})\}\}/g, (full, prefix: string, rawKey: string) => {
-      if (prefix === '.') {
-        return vars ? resolveNestedVariablePath(vars, rawKey, userName) : full;
-      }
-      const gvars = ensureGlobalVars();
-      const fromGlobal = resolveNestedVariablePath(gvars, rawKey, userName);
-      if (fromGlobal) return fromGlobal;
-      return vars ? resolveNestedVariablePath(vars, rawKey, userName) : '';
-    });
     return out;
   };
 
@@ -791,27 +765,6 @@ export const expandTavernMacros = (
     return inverted ? isFalsy : !isFalsy;
   };
 
-  // ST 1.19 Macro Engine 2.0 作用域条件块：`{{if condition}}then{{else}}other{{/if}}`
-  const expandSt119Conditionals = (input: string, vars: Record<string, string> | undefined): string => {
-    let out = input;
-    for (let pass = 0; pass < 6; pass += 1) {
-      const next = out.replace(
-        /\{\{if\s+([^{}]+?)\}\}((?:(?!\{\{if\s)[\s\S])*?)\{\{\/if\}\}/gi,
-        (_m, condRaw: string, body: string) => {
-          const truthy = resolveSt119ConditionValue(condRaw, vars);
-          const elseIdx = body.search(/\{\{else\}\}/i);
-          const chosen = elseIdx >= 0
-            ? (truthy ? body.slice(0, elseIdx) : body.slice(elseIdx + '{{else}}'.length))
-            : (truthy ? body : '');
-          return chosen.trim();
-        },
-      );
-      if (next === out) break;
-      out = next;
-    }
-    return out;
-  };
-
   const findIfOpenTagEnd = (text: string, startIdx: number): number => {
     let i = startIdx + 2;
     let braceDepth = 1;
@@ -830,64 +783,146 @@ export const expandTavernMacros = (
     return -1;
   };
 
-  const applyVarOpsOutsideIfBodies = (text: string, vars: Record<string, string> | undefined): string => {
-    if (!/\{\{#?if\b/i.test(text)) {
-      return applyVarOps(text, vars, true);
+  /**
+   * 统一由外向内（outside-in）扫描与求值 `{{#if ...}}`（RisuAI CBS）与 `{{if ...}}`（ST 1.19 Macro Engine 2.0），
+   * 同步按从左到右源码顺序执行变量读写宏，彻底消除：
+   * - 空条件 `{{if }}` 不匹配；
+   * - 嵌套 `{{if}}` 内层条件先于外层 `{{setvar}}` 求值或死锁；
+   * - `{{#if}}` 与 `{{if}}` 混排错配 `{{/if}}`；
+   * - 未闭合 `{{if}}` 导致后续全部宏失效。
+   */
+  const evaluateMacroSegment = (text: string, vars: Record<string, string> | undefined, depth = 0): string => {
+    if (!text) return '';
+    if (depth > 12) return expandRisuConditionals(applyVarOps(text, vars, true));
+
+    const openTagRe = /\{\{(#if(?:_pure)?|if)(?=[\s}])|\{\{\/if\}\}/gi;
+    if (!/\{\{#?if(?=[\s}])/i.test(text)) {
+      return expandRisuConditionals(applyVarOps(text, vars, true));
     }
+
     let out = '';
-    let depth = 0;
     let cursor = 0;
-    const tagRe = /\{\{(?:#if(?:_pure)?|if\s+)|\{\{\/if\}\}/gi;
-    let match: RegExpExecArray | null;
-    while ((match = tagRe.exec(text)) !== null) {
-      const idx = match.index;
-      if (/^\{\{\/if\}\}$/i.test(match[0])) {
-        if (depth > 0) {
-          depth -= 1;
-          if (depth === 0) {
-            out += text.slice(cursor, idx + match[0].length);
-            cursor = idx + match[0].length;
-          }
-        }
+
+    while (cursor < text.length) {
+      openTagRe.lastIndex = cursor;
+      let openMatch: RegExpExecArray | null = null;
+      while ((openMatch = openTagRe.exec(text)) !== null) {
+        if (openMatch[1]) break;
+      }
+      if (!openMatch) {
+        out += expandRisuConditionals(applyVarOps(text.slice(cursor), vars, true));
+        break;
+      }
+
+      const openStart = openMatch.index;
+      if (openStart > cursor) {
+        out += expandRisuConditionals(applyVarOps(text.slice(cursor, openStart), vars, true));
+      }
+
+      const headerEnd = findIfOpenTagEnd(text, openStart);
+      if (headerEnd < 0) {
+        // 未闭合开标签，保留字面文本并继续处理后续内容
+        out += text.slice(openStart, openStart + openMatch[0].length);
+        cursor = openStart + openMatch[0].length;
         continue;
       }
-      if (depth === 0) {
-        out += applyVarOps(text.slice(cursor, idx), vars, true);
-        const headerEnd = findIfOpenTagEnd(text, idx);
-        if (headerEnd > idx) {
-          // 仅对顶层 {{#if ...}} 的条件头执行只读变量替换，分支体留到条件折叠后再按顺序求值
-          out += applyVarOps(text.slice(idx, headerEnd), vars, false);
-          cursor = headerEnd;
-          tagRe.lastIndex = headerEnd;
-        } else {
-          cursor = idx;
+
+      const isRisuIf = openMatch[1].startsWith('#');
+      // 在平衡嵌套深度下定位匹配的 `{{/if}}` 与顶层 `{{:else}}` / `{{else}}`
+      const scanRe = /\{\{(#if(?:_pure)?|if)(?=[\s}])|\{\{\/if\}\}|\{\{:else\}\}|\{\{else\}\}/gi;
+      scanRe.lastIndex = headerEnd;
+      let nestedDepth = 1;
+      let topElseStart = -1;
+      let topElseEnd = -1;
+      let closeStart = -1;
+      let closeEnd = -1;
+      let tok: RegExpExecArray | null;
+      while ((tok = scanRe.exec(text)) !== null) {
+        if (tok[1]) {
+          const innerHeaderEnd = findIfOpenTagEnd(text, tok.index);
+          nestedDepth += 1;
+          if (innerHeaderEnd > tok.index) scanRe.lastIndex = innerHeaderEnd;
+        } else if (/^\{\{\/if\}\}$/i.test(tok[0])) {
+          nestedDepth -= 1;
+          if (nestedDepth === 0) {
+            closeStart = tok.index;
+            closeEnd = tok.index + tok[0].length;
+            break;
+          }
+        } else if (nestedDepth === 1 && topElseStart < 0) {
+          const isRisuElse = /^\{\{:else\}\}$/i.test(tok[0]);
+          if (isRisuIf ? isRisuElse : !isRisuElse) {
+            topElseStart = tok.index;
+            topElseEnd = tok.index + tok[0].length;
+          }
         }
       }
-      depth += 1;
+
+      if (closeStart < 0) {
+        // 未闭合的 if 块：原样保留开标签，避免屏蔽其后的所有变量/宏
+        out += text.slice(openStart, headerEnd);
+        cursor = headerEnd;
+        continue;
+      }
+
+      // 仅对条件表达式做只读变量与 CBS 表达式求值（不执行副作用写入）
+      const rawCondInner = text.slice(openStart + openMatch[0].length, headerEnd - 2);
+      const evalCondStr = expandRisuConditionals(applyVarOps(rawCondInner, vars, false)).trim();
+      let truthy = false;
+      if (isRisuIf) {
+        truthy = evalCondStr && /^[0-9.\s+\-*/%><=!&|()]+$/.test(evalCondStr)
+          ? isTruthyCbs(evaluateSafeCbsExpression(evalCondStr))
+          : isTruthyCbs(evalCondStr);
+      } else {
+        truthy = resolveSt119ConditionValue(evalCondStr, vars);
+      }
+
+      const trueBranch = topElseStart >= 0 ? text.slice(headerEnd, topElseStart) : text.slice(headerEnd, closeStart);
+      const falseBranch = topElseStart >= 0 ? text.slice(topElseEnd, closeStart) : '';
+      const chosenRaw = truthy ? trueBranch : falseBranch;
+      const evaluatedChosen = evaluateMacroSegment(chosenRaw, vars, depth + 1);
+      out += isRisuIf ? evaluatedChosen : evaluatedChosen.trim();
+      cursor = closeEnd;
     }
-    out += depth === 0 ? applyVarOps(text.slice(cursor), vars, true) : text.slice(cursor);
+
     return out;
   };
 
-  const hasAnyVarMacros = Boolean(context.variables)
-    || /\{\{(?:(?:set|add|inc|dec|has|delete|flush|get)globalvar(?:index|key)?|globalvarexists)::/i.test(result)
-    || /\{\{[.$][a-zA-Z0-9_.\u4e00-\u9fff-]+\}\}/.test(result)
-    || /\{\{if\s/i.test(result);
-  if (hasAnyVarMacros) {
-    for (let round = 0; round < 6; round += 1) {
-      const prev = result;
-      result = applyVarOpsOutsideIfBodies(result, context.variables);
-      result = expandRisuConditionals(result);
-      result = expandSt119Conditionals(result, context.variables);
-      if (result === prev) break;
-    }
-    if (globalVarsDirty && globalVarsCache && !context.globalVariables) {
-      saveGlobalTavernVariables(globalVarsCache);
-    }
-  } else {
-    result = expandRisuConditionals(result);
-    result = expandSt119Conditionals(result, context.variables);
+  result = evaluateMacroSegment(result, context.variables, 0);
+  if (globalVarsDirty && globalVarsCache && !context.globalVariables) {
+    saveGlobalTavernVariables(globalVarsCache);
   }
+
+  // 7.2 随机选项 / 确定性抽选 / 掷骰宏（在基础宏与变量/条件求值后执行，支持嵌套 {{getvar}}，且 :: 模式下保留选项内逗号）
+  const splitChoices = (raw: string): string[] => (
+    (raw.includes('::') ? raw.split('::') : raw.split(','))
+      .map((item) => item.trim())
+      .filter(Boolean)
+  );
+  result = result.replace(
+    /\{\{random(?:::|:)([^{}]+)\}\}/gi,
+    (_, choicesRaw: string) => {
+      const choices = splitChoices(choicesRaw);
+      if (choices.length === 0) return '';
+      const chosen = choices[Math.floor(Math.random() * choices.length)];
+      return chosen || '';
+    },
+  );
+  let pickOccurrence = 0;
+  result = result.replace(
+    /\{\{pick(?:::|:)([^{}]+)\}\}/gi,
+    (_, choicesRaw: string) => {
+      const choices = splitChoices(choicesRaw);
+      if (choices.length === 0) return '';
+      const seedStr = `${context.pickSeed ?? `${charName}::${userName}`}::${pickOccurrence++}::${choicesRaw}`;
+      const idx = fnv1aHash32(seedStr) % choices.length;
+      return choices[idx] || '';
+    },
+  );
+  result = result.replace(/\{\{roll(?:::|:)([^{}]+)\}\}/gi, (full, expr: string) => {
+    const rolled = evaluateTavernDiceRoll(expr);
+    return rolled ? String(rolled.total) : full;
+  });
 
   // 7.5 文本工具宏 {{reverse::...}}
   result = result.replace(/\{\{reverse(?:::|:)([^}]{1,500})\}\}/gi, (_m, rawStr: string) => [...rawStr].reverse().join(''));
@@ -897,16 +932,19 @@ export const expandTavernMacros = (
     const assets = context.v3Assets;
     result = result.replace(/\{\{img::([^}]{1,120})\}\}/gi, (_m, rawName: string) => {
       const key = rawName.trim();
-      const hit = assets[key]
-        || Object.entries(assets).find(([k]) => k.toLowerCase() === key.toLowerCase())?.[1];
+      const ownHit = Object.prototype.hasOwnProperty.call(assets, key) && typeof assets[key] === 'string'
+        ? assets[key]
+        : undefined;
+      const hit = ownHit
+        || Object.entries(assets).find(([k, v]) => typeof v === 'string' && k.toLowerCase() === key.toLowerCase())?.[1];
       return hit ? `![${key}](${hit})` : '';
     });
   }
 
-  // 8. 空白排版宏（支持 {{newline::N}} / {{space::N}} / 作用域 {{trim}}...{{/trim}} / {{trim}}）
+  // 8. 空白排版宏（支持 {{newline::N}} / {{space::N}} / 作用域 {{trim}}...{{/trim}} / 独立 {{trim}}）
   result = result.replace(/\{\{newline(?:::(\d{1,2}))?\}\}/gi, (_m, n?: string) => '\n'.repeat(Math.min(10, Math.max(1, Number(n) || 1))));
   result = result.replace(/\{\{space(?:::(\d{1,2}))?\}\}/gi, (_m, n?: string) => ' '.repeat(Math.min(20, Math.max(1, Number(n) || 1))));
-  result = result.replace(/\{\{trim\}\}([\s\S]*?)\{\{\/trim\}\}/gi, (_m, inner: string) => inner.trim());
+  result = result.replace(/\{\{trim\}\}((?:(?!\{\{trim\}\})[\s\S])*?)\{\{\/trim\}\}/gi, (_m, inner: string) => inner.trim());
   result = result.replace(/[ \t\r\n]*\{\{trim\}\}[ \t\r\n]*/gi, '');
 
   return result.slice(0, 100_000);

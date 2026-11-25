@@ -50,8 +50,8 @@ export const chunkDataBankText = (
 ): TavernDataBankChunk[] => {
   const text = String(rawText || '').replace(/\r\n/g, '\n').trim().slice(0, MAX_DATA_BANK_DOC_CHARS);
   if (!text) return [];
-  const safeSize = Math.min(1_500, Math.max(180, Math.round(chunkSize)));
-  const safeOverlap = Math.min(Math.floor(safeSize / 2), Math.max(0, Math.round(overlap)));
+  const safeSize = Number.isFinite(chunkSize) ? Math.min(1_500, Math.max(180, Math.round(chunkSize))) : 500;
+  const safeOverlap = Number.isFinite(overlap) ? Math.min(Math.floor(safeSize * 0.35), Math.max(0, Math.round(overlap))) : 80;
 
   const chunks: TavernDataBankChunk[] = [];
   let cursor = 0;
@@ -77,7 +77,8 @@ export const chunkDataBankText = (
       index += 1;
     }
     if (end >= text.length) break;
-    cursor = Math.max(cursor + 1, end - safeOverlap);
+    const minStride = Math.max(1, Math.floor((end - cursor) * 0.5));
+    cursor = Math.max(cursor + minStride, end - safeOverlap);
   }
   return chunks;
 };
@@ -202,9 +203,9 @@ export interface DataBankSearchHit {
 export const queryTavernDataBank = (
   queryText: string,
   cardId?: string,
-  options?: { topK?: number; minScore?: number },
+  options?: { topK?: number; minScore?: number; docsOverride?: TavernDataBankDoc[] },
 ): DataBankSearchHit[] => {
-  const docs = loadTavernDataBankDocs().filter(
+  const docs = (options?.docsOverride ?? loadTavernDataBankDocs()).filter(
     (doc) => doc.enabled && (doc.boundCardIds.length === 0 || (cardId && doc.boundCardIds.includes(cardId))),
   );
   if (docs.length === 0) return [];
@@ -281,16 +282,19 @@ export const queryTavernDataBankHybridAsync = async (
   if (docs.length === 0 || !queryText.trim()) return [];
 
   const vCfg = options?.vectorConfig ?? loadTavernVectorConfig();
-  const canEmbed = Boolean(options?.embedder || (vCfg.enabled && vCfg.apiKey.trim() && vCfg.baseUrl.trim()));
+  const hasAuthOrLocal = Boolean(vCfg.apiKey.trim() || /localhost|127\.0\.0\.1/i.test(vCfg.baseUrl));
+  const canEmbed = Boolean(options?.embedder || (vCfg.enabled && vCfg.baseUrl.trim() && hasAuthOrLocal));
   if (!canEmbed) {
-    return queryTavernDataBank(queryText, cardId, { topK }).map((h) => ({ ...h, matchType: 'keyword' }));
+    return queryTavernDataBank(queryText, cardId, { topK, docsOverride: options?.docsOverride }).map((h) => ({ ...h, matchType: 'keyword' }));
   }
 
-  // 先做本地关键词打分 Map，便于混合加权融合
+  // 先做本地关键词打分 Map，并按「高关键词命中优先 + 跨文档轮询覆盖」挑选最多 120 块做向量化，避免第 1 篇长文档挤占全部名额
   const queryTokens = tokenizeText(queryText);
   const querySet = new Set(queryTokens);
-  const flatChunks: Array<{ doc: TavernDataBankDoc; chunk: TavernDataBankChunk; kwScore: number }> = [];
+  const byDoc: Array<Array<{ doc: TavernDataBankDoc; chunk: TavernDataBankChunk; kwScore: number; key: string }>> = [];
+  const flatChunks: Array<{ doc: TavernDataBankDoc; chunk: TavernDataBankChunk; kwScore: number; key: string }> = [];
   for (const doc of docs) {
+    const docBucket: Array<{ doc: TavernDataBankDoc; chunk: TavernDataBankChunk; kwScore: number; key: string }> = [];
     for (const chunk of doc.chunks) {
       let overlap = 0;
       if (querySet.size > 0 && chunk.tokens.length > 0) {
@@ -300,10 +304,37 @@ export const queryTavernDataBankHybridAsync = async (
       }
       const denom = Math.sqrt(Math.max(1, Math.min(48, querySet.size)) * Math.max(8, Math.min(80, chunk.tokens.length)));
       const kwScore = overlap > 0 ? Math.min(1, overlap / denom) : 0;
-      flatChunks.push({ doc, chunk, kwScore });
+      const entry = { doc, chunk, kwScore, key: `${doc.id}::${chunk.id}` };
+      docBucket.push(entry);
+      flatChunks.push(entry);
     }
+    if (docBucket.length > 0) byDoc.push(docBucket);
   }
-  const capped = flatChunks.slice(0, 120);
+  const capped: typeof flatChunks = [];
+  const pickedKeys = new Set<string>();
+  const topKwCandidates = flatChunks.filter((c) => c.kwScore > 0).sort((a, b) => b.kwScore - a.kwScore);
+  for (const item of topKwCandidates) {
+    if (capped.length >= 60) break;
+    capped.push(item);
+    pickedKeys.add(item.key);
+  }
+  let round = 0;
+  while (capped.length < 120) {
+    let added = false;
+    for (const bucket of byDoc) {
+      if (round < bucket.length) {
+        const item = bucket[round];
+        if (!pickedKeys.has(item.key)) {
+          capped.push(item);
+          pickedKeys.add(item.key);
+          if (capped.length >= 120) break;
+        }
+        added = true;
+      }
+    }
+    if (!added) break;
+    round += 1;
+  }
   if (capped.length === 0) return [];
 
   try {
@@ -326,15 +357,17 @@ export const queryTavernDataBankHybridAsync = async (
       queryVec = qVecs[0];
       chunkVecs = cVecs;
     }
+    if (options?.signal?.aborted) return [];
     if (!queryVec || queryVec.length === 0) {
-      return queryTavernDataBank(queryText, cardId, { topK }).map((h) => ({ ...h, matchType: 'keyword' }));
+      return queryTavernDataBank(queryText, cardId, { topK, docsOverride: options?.docsOverride }).map((h) => ({ ...h, matchType: 'keyword' }));
     }
 
     const hits: DataBankSearchHit[] = [];
     for (let i = 0; i < capped.length; i += 1) {
       const entry = capped[i];
       const vec = chunkVecs[i];
-      const vecScore = vec ? Math.max(0, cosineSimilarity(queryVec, vec)) : 0;
+      const rawSim = vec ? cosineSimilarity(queryVec, vec) : 0;
+      const vecScore = Number.isFinite(rawSim) ? Math.max(0, rawSim) : 0;
       const hybridScore = Math.round((vecScore * 0.78 + entry.kwScore * 0.22) * 1000) / 1000;
       if (hybridScore >= minScore || entry.kwScore >= 0.25) {
         const matchType: 'keyword' | 'vector' | 'hybrid' = (
@@ -356,7 +389,8 @@ export const queryTavernDataBankHybridAsync = async (
     }
     return hits.sort((a, b) => b.score - a.score).slice(0, topK);
   } catch {
-    return queryTavernDataBank(queryText, cardId, { topK }).map((h) => ({ ...h, matchType: 'keyword' }));
+    if (options?.signal?.aborted) return [];
+    return queryTavernDataBank(queryText, cardId, { topK, docsOverride: options?.docsOverride }).map((h) => ({ ...h, matchType: 'keyword' }));
   }
 };
 

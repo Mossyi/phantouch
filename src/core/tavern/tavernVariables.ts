@@ -175,8 +175,9 @@ export const resolveNestedVariablePath = (
       }
     }
   } else if (Object.prototype.hasOwnProperty.call(variables, 'stat_data')) {
-    // 兼容省略 `stat_data.` 前缀的简写路径（如 {{get_message_variable::好感度}}）
-    return resolveNestedVariablePath(variables, `stat_data.${path}`, userName);
+    // 兼容省略 `stat_data.` 或 `/stat_data` 前缀的简写路径（如 {{get_message_variable::好感度}} 或 /好感度）
+    const prefixedPath = path.startsWith('/') ? `/stat_data${path}` : `stat_data.${path}`;
+    return resolveNestedVariablePath(variables, prefixedPath, userName);
   } else {
     return '';
   }
@@ -347,13 +348,14 @@ const parseBalancedCallArgs = (argText: string): string[] => {
 };
 
 /**
- * 扫描文本中形如 `_.set(...)` / `_.add(...)` 的完整平衡括号调用，避免参数内带 `)` 或 `,` 提前截断。
+ * 按源码出现顺序扫描文本中形如 `_.set(...)` / `_.add(...)` 的完整平衡括号调用，避免参数内带 `)` 或 `,` 提前截断，同时严格保持交错执行顺序。
  */
-const extractBalancedHelperCalls = (body: string, fnName: 'set' | 'add'): string[][] => {
-  const results: string[][] = [];
-  const prefixRe = new RegExp(`_\\.${fnName}\\s*\\(`, 'g');
+const extractBalancedHelperCalls = (body: string): Array<{ fn: 'set' | 'add'; args: string[] }> => {
+  const results: Array<{ fn: 'set' | 'add'; args: string[] }> = [];
+  const prefixRe = /_\.(set|add)\s*\(/g;
   let match: RegExpExecArray | null;
   while ((match = prefixRe.exec(body)) !== null) {
+    const fn = match[1] as 'set' | 'add';
     const startIdx = match.index + match[0].length;
     let i = startIdx;
     let depth = 1;
@@ -377,7 +379,7 @@ const extractBalancedHelperCalls = (body: string, fnName: 'set' | 'add'): string
     }
     if (depth === 0) {
       const innerArgs = body.slice(startIdx, i - 1);
-      results.push(parseBalancedCallArgs(innerArgs));
+      results.push({ fn, args: parseBalancedCallArgs(innerArgs) });
       prefixRe.lastIndex = i;
     }
   }
@@ -567,15 +569,17 @@ export const applyMvuVariableUpdates = (
     if (unwrapped && typeof unwrapped === 'object' && !Array.isArray(unwrapped)) {
       for (const path of touchedPaths) {
         const segs = path.split('.');
-        if (segs.length === 1 && isSafeSegment(segs[0])) {
-          const val = (unwrapped as Record<string, unknown>)[segs[0]];
-          if (val === undefined || val === null) {
-            delete next[segs[0]];
+        const rootKey = segs[0];
+        if (isSafeSegment(rootKey) && (segs.length === 1 || Object.prototype.hasOwnProperty.call(next, rootKey))) {
+          const val = (unwrapped as Record<string, unknown>)[rootKey];
+          if (val === undefined || val === null || typeof val === 'object') {
+            delete next[rootKey];
           } else if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
-            next[segs[0]] = String(val).slice(0, MAX_TAVERN_VARIABLE_VALUE_LENGTH);
+            next[rootKey] = String(val).slice(0, MAX_TAVERN_VARIABLE_VALUE_LENGTH);
           }
-          changed.add(segs[0]);
-        } else {
+          changed.add(rootKey);
+        }
+        if (segs.length > 1) {
           changed.add(path);
         }
       }
@@ -617,11 +621,12 @@ export const applyMvuVariableUpdates = (
         const computed = Math.round(((Number.isFinite(prevNum) ? prevNum : 0) + delta) * 1000) / 1000;
         if (setNestedJsonPath(statObj, segments, computed)) {
           commitStatData(statObj, [segments.join('.')]);
+          return;
         }
         if (key.startsWith('stat_data.') || segments.length > 1) return;
       }
     }
-    const prev = Number(next[key] ?? 0);
+    const prev = Number(Object.prototype.hasOwnProperty.call(next, key) ? next[key] : 0);
     const computed = Math.round(((Number.isFinite(prev) ? prev : 0) + delta) * 1000) / 1000;
     setKey(key, String(computed), computed);
   };
@@ -688,21 +693,19 @@ export const applyMvuVariableUpdates = (
       } catch { /* Fall through to line-by-line MVU commands */ }
     }
 
-    // 2. 平衡括号解析 MVU `_.set('path', [old,] new)` 与 `_.add('path', delta)`
-    for (const args of extractBalancedHelperCalls(body, 'set')) {
-      if (args.length < 2) continue;
-      const pathKey = parseScalarLiteral(args[0]);
-      // 兼容 3 参数 `_.set(path, oldVal, newVal)`（或 4 参数带原因说明）与 2 参数 `_.set(path, newVal)`
-      const rawNewVal = args.length >= 3 ? args[2] : args[1];
-      const typed = parseLiteralValue(rawNewVal);
-      setKey(pathKey, parseScalarLiteral(rawNewVal), typed);
-    }
-
-    for (const args of extractBalancedHelperCalls(body, 'add')) {
-      if (args.length < 2) continue;
-      const pathKey = parseScalarLiteral(args[0]);
-      const delta = Number(parseLiteralValue(args[1]));
-      if (Number.isFinite(delta)) addKey(pathKey, delta);
+    // 2. 平衡括号按源码顺序解析 MVU `_.set('path', [old,] new)` 与 `_.add('path', delta)`
+    for (const call of extractBalancedHelperCalls(body)) {
+      if (call.args.length < 2) continue;
+      const pathKey = parseScalarLiteral(call.args[0]);
+      if (call.fn === 'set') {
+        // 兼容 3 参数 `_.set(path, oldVal, newVal)`（或 4 参数带原因说明）与 2 参数 `_.set(path, newVal)`
+        const rawNewVal = call.args.length >= 3 ? call.args[2] : call.args[1];
+        const typed = parseLiteralValue(rawNewVal);
+        setKey(pathKey, parseScalarLiteral(rawNewVal), typed);
+      } else {
+        const delta = Number(parseLiteralValue(call.args[1]));
+        if (Number.isFinite(delta)) addKey(pathKey, delta);
+      }
     }
 
     // 3. 兼容简写 `key = value` 或 `key += 5`
@@ -729,15 +732,47 @@ export const applyMvuVariableUpdates = (
     return '';
   });
 
-  // 4. 兼容回复正文中的 SillyTavern 宏写入 `{{setvar::k::v}}` / `{{addvar::k::n}}`
-  cleaned = cleaned.replace(/\{\{(?:setvar|setglobalvar)::([^:}]{1,80})::([^}]{0,2000})\}\}/gi, (_m, k: string, v: string) => {
-    setKey(k, v);
-    return '';
-  });
-  cleaned = cleaned.replace(/\{\{(?:addvar|addglobalvar)::([^:}]{1,80})::(-?\d+(?:\.\d+)?)\}\}/gi, (_m, k: string, n: string) => {
-    addKey(k, Number(n));
-    return '';
-  });
+  // 4. 兼容回复正文中的 SillyTavern 宏写入 `{{setvar::k::v}}` / `{{addvar::k::n}}` / `{{setglobalvar}}` / `{{addglobalvar}}`（单遍按源码顺序执行，全局变量写入全局存储）
+  let globalVarsCache: TavernVariableMap | null = null;
+  let globalVarsDirty = false;
+  const ensureGlobalVars = (): TavernVariableMap => {
+    if (!globalVarsCache) globalVarsCache = loadGlobalTavernVariables();
+    return globalVarsCache;
+  };
+  cleaned = cleaned.replace(
+    /\{\{(setvar|addvar|setglobalvar|addglobalvar)::([^:}]{1,80})::([^}]{0,2000})\}\}/gi,
+    (full, rawOp: string, k: string, rawVal: string) => {
+      const op = rawOp.toLowerCase();
+      if (op === 'setvar') {
+        setKey(k, rawVal);
+        return '';
+      }
+      if (op === 'addvar') {
+        const delta = Number(rawVal.trim());
+        if (!Number.isFinite(delta)) return full;
+        addKey(k, delta);
+        return '';
+      }
+      const key = k.trim().slice(0, 80);
+      if (!key || FORBIDDEN_KEYS.has(key)) return '';
+      const gvars = ensureGlobalVars();
+      if (op === 'setglobalvar') {
+        gvars[key] = rawVal.slice(0, MAX_TAVERN_VARIABLE_VALUE_LENGTH);
+        globalVarsDirty = true;
+        return '';
+      }
+      const delta = Number(rawVal.trim());
+      if (!Number.isFinite(delta)) return full;
+      const prev = Number(Object.prototype.hasOwnProperty.call(gvars, key) ? gvars[key] : 0);
+      const computed = Math.round(((Number.isFinite(prev) ? prev : 0) + delta) * 1000) / 1000;
+      gvars[key] = String(computed);
+      globalVarsDirty = true;
+      return '';
+    },
+  );
+  if (globalVarsDirty && globalVarsCache) {
+    saveGlobalTavernVariables(globalVarsCache);
+  }
 
   return {
     nextVariables: next,

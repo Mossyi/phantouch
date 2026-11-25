@@ -40,6 +40,9 @@ export const DEFAULT_TAVERN_AUTHOR_NOTE: TavernAuthorNoteState = {
 };
 
 const boundedInteger = (value: unknown, fallback: number, min: number, max: number): number => {
+  if (value === null || value === undefined || (typeof value === 'string' && value.trim() === '')) {
+    return fallback;
+  }
   const parsed = Number(value);
   return Number.isFinite(parsed) ? Math.min(max, Math.max(min, Math.round(parsed))) : fallback;
 };

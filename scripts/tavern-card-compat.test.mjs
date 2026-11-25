@@ -4265,3 +4265,181 @@ test('五轮深度排障 第 2 轮回归：LLM 适配器(OpenRouter/Gemini/Kobol
     lsMod.resetLargeTavernStorageCache();
   }
 });
+
+test('五轮深度排障 第 3 轮回归：世界书时序/递归/预算、向量/DataBank 分块、分支记忆 ST1.19 持久化、MVU 变量与 Macro 2.0', async () => {
+  const wb = await load('../src/core/tavern/tavernWorldbooks.ts');
+  const parser = await load('../src/core/tavern/tavernCardParser.ts');
+  const vec = await load('../src/core/tavern/tavernVectorMemory.ts');
+  const db = await load('../src/core/tavern/tavernDataBank.ts');
+  const bm = await load('../src/core/tavern/tavernBranchMemory.ts');
+  const mem = await load('../src/core/tavern/tavernMemory.ts');
+  const an = await load('../src/core/tavern/tavernAuthorNote.ts');
+  const vars = await load('../src/core/tavern/tavernVariables.ts');
+  const macros = await load('../src/core/tavern/tavernMacros.ts');
+
+  // 1. Worldbooks：excludeRecursion 仍可触发下游递归、delayUntilRecursion=3 默认可达、ignoreBudget 不挤占 globalTokenCap、互斥淘汰不写 sticky/cooldown、回退清失效时序
+  const recBook = wb.normalizeTavernWorldbook({
+    id: 'wb_r3_rec',
+    name: '递归与时序书',
+    enabled: true,
+    recursiveScan: true,
+    entries: [
+      { id: 'e0', name: '入口', keywords: ['启程'], content: '触发一跳', enabled: true, excludeRecursion: true, priority: 100 },
+      { id: 'e1', name: '一跳', keywords: ['一跳'], content: '触发二跳', enabled: true, priority: 90 },
+      { id: 'e2', name: '二跳', keywords: ['二跳'], content: '触发三跳', enabled: true, priority: 80 },
+      { id: 'e3', name: '三跳', keywords: ['三跳'], content: '终极三层秘密', enabled: true, delayUntilRecursion: 3, priority: 70 },
+    ],
+  });
+  const recMatches = wb.matchTavernWorldbooks([recBook], [{ role: 'user', content: '我们启程吧' }]);
+  assert.deepEqual(recMatches.map((m) => m.entry.id).sort(), ['e0', 'e1', 'e2', 'e3']);
+
+  const capBook = wb.normalizeTavernWorldbook({
+    id: 'wb_r3_cap',
+    name: '预算书',
+    enabled: true,
+    entries: [
+      { id: 'big_ig', name: '核心规则', keywords: ['开局'], content: 'X'.repeat(3_000), enabled: true, ignoreBudget: true, priority: 100 },
+      { id: 'norm', name: '普通设定', keywords: ['开局'], content: '正常世界观设定内容', enabled: true, priority: 50 },
+    ],
+  });
+  const capInj = wb.buildTavernWorldbookInjection([capBook], [{ role: 'user', content: '开局' }], undefined, { globalTokenCap: 512 });
+  assert.ok(capInj.topContext.includes('正常世界观设定内容'), 'ignoreBudget 大条目不得饿死普通条目的 globalTokenCap');
+
+  const sessKey = 'r3_timing_test';
+  wb.resetWorldbookTimingState(sessKey);
+  const groupTimingBook = wb.normalizeTavernWorldbook({
+    id: 'wb_r3_grp',
+    name: '互斥时序书',
+    enabled: true,
+    entries: [
+      { id: 'win', name: '胜者', keywords: ['抽卡'], content: 'SSR', enabled: true, group: 'g1', groupOverride: true, sticky: 2, cooldown: 2, priority: 100 },
+      { id: 'lose', name: '败者', keywords: ['抽卡'], content: 'N卡', enabled: true, group: 'g1', cooldown: 5, priority: 50 },
+    ],
+  });
+  const turn3 = [{ role: 'user', content: '1' }, { role: 'assistant', content: '2' }, { role: 'user', content: '抽卡' }];
+  const mGrp1 = wb.matchTavernWorldbooks([groupTimingBook], turn3, { sessionKey: sessKey, commitTimingState: true });
+  assert.deepEqual(mGrp1.map((m) => m.entry.id), ['win']);
+  // 历史回退到 1 条消息（小于 activatedAtTurn=3），应忽略过期 sticky/cooldown
+  const rewound = wb.matchTavernWorldbooks([groupTimingBook], [{ role: 'user', content: '无关键词' }], { sessionKey: sessKey, commitTimingState: true });
+  assert.equal(rewound.length, 0, '历史回退后过期 sticky 不应继续强制触发');
+  wb.resetWorldbookTimingState(sessKey);
+
+  // simulateTavernWorldbooks 未传 characterName 时不应把有 characterFilter 的条目误判，且 dropped 按 entryId 过滤
+  const simBook = wb.normalizeTavernWorldbook({
+    id: 'wb_r3_sim',
+    name: '模拟书',
+    enabled: true,
+    entries: [
+      { id: 's1', name: '艾莉丝专属', keywords: ['星辰'], content: '星辰誓言', enabled: true, characterFilter: { names: ['艾莉丝'] } },
+    ],
+  });
+  const simRes = wb.simulateTavernWorldbooks([simBook], '抬头看星辰');
+  assert.equal(simRes.injected.length, 1);
+
+  // resolveCombinedWorldbookInjection 统一合并内置+共享书并共享 globalTokenCap
+  const embeddedCard = {
+    id: 'card_r3',
+    name: '测试卡',
+    description: '',
+    personality: '',
+    scenario: '',
+    firstMessage: '',
+    worldBookEntries: [
+      { id: 'emb_1', name: '内置条', keywords: ['暗号'], content: '内置触发文本', enabled: true, priority: 200 },
+    ],
+  };
+  const sharedBook = wb.normalizeTavernWorldbook({
+    id: 'wb_r3_shared',
+    name: '共享书',
+    enabled: true,
+    entries: [{ id: 'sh_1', name: '共享条', keywords: ['暗号'], content: '共享触发文本', enabled: true, priority: 100 }],
+  });
+  const combined = parser.TavernCardParser.resolveCombinedWorldbookInjection(embeddedCard, [sharedBook], [{ role: 'user', content: '暗号' }]);
+  assert.equal(combined.matches.length, 2);
+
+  // 2. Vector RAG & Data Bank 防护
+  assert.equal(vec.cosineSimilarity([NaN, 1], [1, 1]), 0);
+  assert.equal(vec.cosineSimilarity([Infinity, 1], [1, 1]), 0);
+  assert.equal(vec.splitTextIntoVectorChunks('hello world', 100, Number.NaN).length, 1);
+  const dbChunks = db.chunkDataBankText('ABCDEFGHIJ'.repeat(10), 20, 19);
+  assert.ok(dbChunks.length <= 12, `overlap 过大会被钳位，不应退化为 1 字符步长（实际 ${dbChunks.length}）`);
+
+  // 3. 分支记忆保留 ST 1.19 字段 & 取消勾选不复活 & rollback 清指纹 & AuthorNote null depth 保护
+  let lib = bm.migrateLegacyBranchMemory({
+    enabled: true,
+    autoSummarize: true,
+    autoEveryMessages: 8,
+    memoryFrozen: true,
+    scanSummaryForWorldInfo: true,
+    skipWorldInfoAndNoteInSummary: false,
+    promptForceWords: 1200,
+    customSummaryPrompt: '自定义总结指令',
+    injectionPosition: 'in_chat',
+    injectionDepth: 3,
+    injectionRole: 'assistant',
+  }, []);
+  const proj1 = bm.projectBranchMemory(lib);
+  assert.equal(proj1.memoryFrozen, true);
+  assert.equal(proj1.scanSummaryForWorldInfo, true);
+  assert.equal(proj1.skipWorldInfoAndNoteInSummary, false);
+  assert.equal(proj1.promptForceWords, 1200);
+  assert.equal(proj1.customSummaryPrompt, '自定义总结指令');
+  assert.equal(proj1.injectionPosition, 'in_chat');
+  assert.equal(proj1.injectionDepth, 3);
+  assert.equal(proj1.injectionRole, 'assistant');
+  // 取消勾选 memoryFrozen 后不应被旧状态复活
+  lib = bm.replaceActiveBranchMemory(lib, { ...proj1, memoryFrozen: false, promptForceWords: undefined });
+  const proj2 = bm.projectBranchMemory(lib);
+  assert.equal(proj2.memoryFrozen, undefined);
+  assert.equal(proj2.promptForceWords, undefined);
+  // 归档与恢复保留 autoSummarize/ST 1.19 设置
+  const snap = bm.archiveBranchSnapshot(lib, []);
+  const restoredLib = bm.restoreBranchSnapshot(bm.startFreshBranchSession(lib), snap, []);
+  assert.equal(bm.projectBranchMemory(restoredLib).customSummaryPrompt, '自定义总结指令');
+  assert.equal(bm.projectBranchMemory(restoredLib).autoEveryMessages, 8);
+  // rollback 清空失效指纹与 summaryValid
+  const rolled = mem.rollbackTavernMemorySummary({
+    summary: '新版',
+    previousSummary: '旧版',
+    summarizedThroughMessageId: 'm9',
+    summaryFingerprint: 'deadbeef',
+    summaryValid: false,
+    staleSummary: '过期',
+  });
+  assert.equal(rolled.summary, '旧版');
+  assert.equal(rolled.summaryValid, undefined);
+  assert.equal(rolled.summarizedThroughMessageId, undefined);
+  assert.equal(rolled.summaryFingerprint, undefined);
+  // AuthorNote null/空串 depth 不变 0
+  assert.equal(an.normalizeTavernAuthorNote({ insertionDepth: null, frequency: '' }).insertionDepth, 4);
+  assert.equal(an.normalizeTavernAuthorNote({ insertionDepth: null, frequency: '' }).frequency, 1);
+  assert.equal(mem.normalizeTavernMemoryState({ injectionDepth: null }).injectionDepth, undefined);
+
+  // 4. MVU 变量：不双加、JSONPatch 同步顶层镜像、前导斜杠路径、源码顺序执行
+  const initVars = { stat_data: JSON.stringify({ hp: 10, affection: [20, '初始好感'] }), hp: '10', affection: '20' };
+  assert.equal(vars.resolveNestedVariablePath(initVars, '/hp'), '10');
+  const mvuAdd = vars.applyMvuVariableUpdates("<UpdateVariable>_.add('hp', 5)</UpdateVariable>", initVars);
+  assert.equal(mvuAdd.nextVariables.hp, '15');
+  assert.equal(JSON.parse(mvuAdd.nextVariables.stat_data).hp, 15);
+  const mvuOrder = vars.applyMvuVariableUpdates("<UpdateVariable>_.add('hp', 5)\n_.set('hp', 100)\n_.add('hp', 2)</UpdateVariable>", initVars);
+  assert.equal(mvuOrder.nextVariables.hp, '102');
+  const mvuPatch = vars.applyMvuVariableUpdates('<JSONPatch>[{"op":"replace","path":"/affection/0","value":88}]</JSONPatch>', initVars);
+  assert.equal(mvuPatch.nextVariables.affection, '88');
+  const macroOrder = vars.applyMvuVariableUpdates('{{setvar::gold::10}}{{addvar::gold::5}}{{setvar::gold::1}}{{addvar::gold::3}}', {});
+  assert.equal(macroOrder.nextVariables.gold, '4');
+
+  // 5. Macro Engine 2.0：防 prototype 崩溃、简写顺序求值、由外向内条件块、空条件/未闭合恢复、:: 保留逗号、独立+作用域 trim 不误吞
+  const mv = {};
+  assert.equal(macros.expandTavernMacros('{{addvar::toString::1}}{{getvar::toString}}', { variables: mv }), '1');
+  assert.equal(macros.expandTavernMacros('{{img::toString}}', { v3Assets: {} }), '');
+  assert.equal(macros.expandTavernMacros('{{setvar::x::1}}{{.x}}{{setvar::x::2}}{{.x}}', { variables: {} }), '12');
+  assert.equal(
+    macros.expandTavernMacros('{{if true}}{{setvar::inner::1}}{{if .inner}}OK{{else}}NO{{/if}}{{/if}}', { variables: {} }),
+    'OK',
+  );
+  assert.equal(macros.expandTavernMacros('{{if {{getvar::missing}}}}YES{{else}}EMPTY{{/if}}', { variables: {} }), 'EMPTY');
+  assert.equal(macros.expandTavernMacros('{{if open {{setvar::after::ok}}{{.after}}', { variables: {} }), '{{if open ok');
+  const commaRand = macros.expandTavernMacros('{{pick::Hello, world::Bye, friend}}', { pickSeed: 'fixed' });
+  assert.ok(commaRand === 'Hello, world' || commaRand === 'Bye, friend', `:: 分隔模式应保留逗号（实际 ${commaRand}）`);
+  assert.equal(macros.expandTavernMacros('A {{trim}} B {{trim}}  C  {{/trim}}', {}), 'AB C');
+});

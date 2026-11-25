@@ -36,6 +36,15 @@ export interface BranchSessionMemory {
   variables?: TavernVariableMap;
   /** RisuAI HypaMemory v3 章节分卷记忆 */
   episodicChunks?: TavernEpisodicChunk[];
+  /** ST 1.19 长期记忆扩展设置 */
+  injectionPosition?: 'in_prompt' | 'before_prompt' | 'in_chat';
+  injectionDepth?: number;
+  injectionRole?: 'system' | 'user' | 'assistant';
+  customSummaryPrompt?: string;
+  memoryFrozen?: boolean;
+  scanSummaryForWorldInfo?: boolean;
+  skipWorldInfoAndNoteInSummary?: boolean;
+  promptForceWords?: number;
   updatedAt?: number;
   enabled: boolean;
   autoSummarize: boolean;
@@ -56,6 +65,17 @@ export interface ArchiveBranchMemory {
   storyPlay?: StoryPlayState;
   variables?: TavernVariableMap;
   episodicChunks?: TavernEpisodicChunk[];
+  enabled?: boolean;
+  autoSummarize?: boolean;
+  autoEveryMessages?: number;
+  injectionPosition?: 'in_prompt' | 'before_prompt' | 'in_chat';
+  injectionDepth?: number;
+  injectionRole?: 'system' | 'user' | 'assistant';
+  customSummaryPrompt?: string;
+  memoryFrozen?: boolean;
+  scanSummaryForWorldInfo?: boolean;
+  skipWorldInfoAndNoteInSummary?: boolean;
+  promptForceWords?: number;
 }
 
 export interface TavernBranchLibrary {
@@ -132,6 +152,29 @@ export const memorySourceFingerprint = (
   return hash.toString(16);
 };
 
+const pickSt119MemorySettings = (
+  source: Pick<
+    TavernMemoryState,
+    | 'injectionPosition'
+    | 'injectionDepth'
+    | 'injectionRole'
+    | 'customSummaryPrompt'
+    | 'memoryFrozen'
+    | 'scanSummaryForWorldInfo'
+    | 'skipWorldInfoAndNoteInSummary'
+    | 'promptForceWords'
+  >,
+) => ({
+  ...(source.injectionPosition !== undefined ? { injectionPosition: source.injectionPosition } : {}),
+  ...(source.injectionDepth !== undefined ? { injectionDepth: source.injectionDepth } : {}),
+  ...(source.injectionRole !== undefined ? { injectionRole: source.injectionRole } : {}),
+  ...(source.customSummaryPrompt !== undefined ? { customSummaryPrompt: source.customSummaryPrompt } : {}),
+  ...(source.memoryFrozen === true ? { memoryFrozen: true } : {}),
+  ...(source.scanSummaryForWorldInfo === true ? { scanSummaryForWorldInfo: true } : {}),
+  ...(source.skipWorldInfoAndNoteInSummary !== undefined ? { skipWorldInfoAndNoteInSummary: source.skipWorldInfoAndNoteInSummary } : {}),
+  ...(source.promptForceWords !== undefined ? { promptForceWords: source.promptForceWords } : {}),
+});
+
 const normalizeSession = (value: unknown, fallbackId: string): BranchSessionMemory | null => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
@@ -151,6 +194,7 @@ const normalizeSession = (value: unknown, fallbackId: string): BranchSessionMemo
     enabled: base.enabled,
     autoSummarize: base.autoSummarize,
     autoEveryMessages: base.autoEveryMessages,
+    ...pickSt119MemorySettings(base),
     ...(raw.immersiveStory === true ? { immersiveStory: true } : {}),
     immersiveTemplateId: normalizeImmersiveTemplateId(raw.immersiveTemplateId),
     ...(raw.storyPlay ? { storyPlay: normalizeStoryPlayState(raw.storyPlay) } : {}),
@@ -201,6 +245,7 @@ export const migrateLegacyBranchMemory = (
     enabled: state.enabled,
     autoSummarize: state.autoSummarize,
     autoEveryMessages: state.autoEveryMessages,
+    ...pickSt119MemorySettings(state),
     summary: bound ? state.summary : '',
     previousSummary: bound ? state.previousSummary : '',
     summarizedThroughMessageId: bound ? through : undefined,
@@ -241,6 +286,7 @@ export const projectBranchMemory = (library: TavernBranchLibrary): TavernMemoryS
     sessionId: session.sessionId,
     recallEnabled: session.recallEnabled,
     blockedMessageIds: session.blockedMessageIds,
+    ...pickSt119MemorySettings(session),
     ...(session.episodicChunks && session.episodicChunks.length > 0 ? { episodicChunks: session.episodicChunks } : {}),
     ...(library.contextWindowTokens !== undefined ? { contextWindowTokens: library.contextWindowTokens } : {}),
     ...(library.historyMessages !== undefined ? { historyMessages: library.historyMessages } : {}),
@@ -287,6 +333,19 @@ export const replaceActiveBranchMemory = (library: TavernBranchLibrary, next: Ta
   const mergedInput: TavernMemoryState = {
     ...projectBranchMemory(library),
     ...next,
+    // 显式覆写所有可清空/取消勾选的可选字段，防止旧值被 projectBranchMemory 复活
+    summarizedThroughMessageId: next.summarizedThroughMessageId,
+    summaryFingerprint: next.summaryFingerprint,
+    summaryValid: next.summaryValid,
+    staleSummary: next.staleSummary,
+    injectionPosition: next.injectionPosition,
+    injectionDepth: next.injectionDepth,
+    injectionRole: next.injectionRole,
+    customSummaryPrompt: next.customSummaryPrompt,
+    memoryFrozen: next.memoryFrozen,
+    scanSummaryForWorldInfo: next.scanSummaryForWorldInfo,
+    skipWorldInfoAndNoteInSummary: next.skipWorldInfoAndNoteInSummary,
+    promptForceWords: next.promptForceWords,
     contextWindowTokens: next.contextWindowTokens,
     historyMessages: next.historyMessages,
     sessionId: current.sessionId,
@@ -306,26 +365,36 @@ export const replaceActiveBranchMemory = (library: TavernBranchLibrary, next: Ta
     recallEnabled: normalized.recallEnabled !== false,
     blockedMessageIds: normalized.blockedMessageIds || [],
     episodicChunks: normalized.episodicChunks || [],
+    injectionPosition: normalized.injectionPosition,
+    injectionDepth: normalized.injectionDepth,
+    injectionRole: normalized.injectionRole,
+    customSummaryPrompt: normalized.customSummaryPrompt,
+    memoryFrozen: normalized.memoryFrozen,
+    scanSummaryForWorldInfo: normalized.scanSummaryForWorldInfo,
+    skipWorldInfoAndNoteInSummary: normalized.skipWorldInfoAndNoteInSummary,
+    promptForceWords: normalized.promptForceWords,
     updatedAt: normalized.updatedAt,
   });
   const baseLib = withActiveSession(library, session);
   return {
     ...baseLib,
     pinnedMemory: normalized.pinnedMemory,
-    unplacedSummary: normalized.unplacedSummary || library.unplacedSummary,
+    unplacedSummary: next.unplacedSummary !== undefined ? (normalized.unplacedSummary || '') : library.unplacedSummary,
     contextWindowTokens: normalized.contextWindowTokens,
     historyMessages: normalized.historyMessages,
   };
 };
 
-export const startFreshBranchSession = (library: TavernBranchLibrary): TavernBranchLibrary => (
-  withActiveSession(library, emptySession(createBranchSessionId(), {
-    enabled: activeBranchSession(library).enabled,
-    autoSummarize: activeBranchSession(library).autoSummarize,
-    autoEveryMessages: activeBranchSession(library).autoEveryMessages,
-    recallEnabled: activeBranchSession(library).recallEnabled,
-  }))
-);
+export const startFreshBranchSession = (library: TavernBranchLibrary): TavernBranchLibrary => {
+  const current = activeBranchSession(library);
+  return withActiveSession(library, emptySession(createBranchSessionId(), {
+    enabled: current.enabled,
+    autoSummarize: current.autoSummarize,
+    autoEveryMessages: current.autoEveryMessages,
+    recallEnabled: current.recallEnabled,
+    ...pickSt119MemorySettings(current),
+  }));
+};
 
 export const forkBranchSession = (
   library: TavernBranchLibrary,
@@ -338,6 +407,7 @@ export const forkBranchSession = (
     autoEveryMessages: current.autoEveryMessages,
     recallEnabled: current.recallEnabled,
     blockedMessageIds: current.blockedMessageIds,
+    ...pickSt119MemorySettings(current),
     ...(current.immersiveStory === true ? { immersiveStory: true } : {}),
     immersiveTemplateId: current.immersiveTemplateId,
     ...(current.storyPlay ? { storyPlay: normalizeStoryPlayState(current.storyPlay) } : {}),
@@ -367,6 +437,10 @@ export const archiveBranchSnapshot = (
     summaryValid: true,
     recallEnabled: session.recallEnabled,
     blockedMessageIds: session.blockedMessageIds,
+    enabled: session.enabled,
+    autoSummarize: session.autoSummarize,
+    autoEveryMessages: session.autoEveryMessages,
+    ...pickSt119MemorySettings(session),
     ...(session.immersiveStory === true ? { immersiveStory: true } : {}),
     immersiveTemplateId: session.immersiveTemplateId,
     ...(session.storyPlay ? { storyPlay: normalizeStoryPlayState(session.storyPlay) } : {}),
@@ -378,6 +452,7 @@ export const archiveBranchSnapshot = (
 export const normalizeArchiveBranchMemory = (value: unknown): ArchiveBranchMemory | undefined => {
   const session = normalizeSession(value, '');
   if (!session || !cleanId((value as { sessionId?: unknown })?.sessionId)) return undefined;
+  const raw = value as Record<string, unknown>;
   return {
     sessionId: session.sessionId,
     summary: session.summary,
@@ -387,6 +462,10 @@ export const normalizeArchiveBranchMemory = (value: unknown): ArchiveBranchMemor
     summaryValid: session.summaryValid,
     recallEnabled: session.recallEnabled,
     blockedMessageIds: session.blockedMessageIds,
+    ...(typeof raw.enabled === 'boolean' ? { enabled: session.enabled } : {}),
+    ...(typeof raw.autoSummarize === 'boolean' ? { autoSummarize: session.autoSummarize } : {}),
+    ...(raw.autoEveryMessages !== undefined ? { autoEveryMessages: session.autoEveryMessages } : {}),
+    ...pickSt119MemorySettings(session),
     ...(session.immersiveStory === true ? { immersiveStory: true } : {}),
     immersiveTemplateId: session.immersiveTemplateId,
     ...(session.storyPlay ? { storyPlay: normalizeStoryPlayState(session.storyPlay) } : {}),
@@ -401,7 +480,13 @@ export const restoreBranchSnapshot = (
   messages: Array<Pick<TavernMemoryMessage, 'id' | 'role' | 'content'>>,
 ): TavernBranchLibrary => {
   const sessionId = snapshot?.sessionId || createBranchSessionId();
+  const fallbackSession = library.sessions.find((s) => s.sessionId === sessionId) || activeBranchSession(library);
   const restored = emptySession(sessionId, snapshot ? {
+    enabled: snapshot.enabled ?? fallbackSession.enabled,
+    autoSummarize: snapshot.autoSummarize ?? fallbackSession.autoSummarize,
+    autoEveryMessages: snapshot.autoEveryMessages ?? fallbackSession.autoEveryMessages,
+    ...pickSt119MemorySettings(fallbackSession),
+    ...pickSt119MemorySettings(snapshot),
     summary: snapshot.summary,
     previousSummary: snapshot.previousSummary,
     summarizedThroughMessageId: snapshot.summarizedThroughMessageId,
@@ -414,7 +499,14 @@ export const restoreBranchSnapshot = (
     ...(snapshot.storyPlay ? { storyPlay: normalizeStoryPlayState(snapshot.storyPlay) } : {}),
     ...(snapshot.variables && Object.keys(snapshot.variables).length > 0 ? { variables: normalizeTavernVariables(snapshot.variables) } : {}),
     ...(snapshot.episodicChunks && snapshot.episodicChunks.length > 0 ? { episodicChunks: normalizeTavernMemoryState({ episodicChunks: snapshot.episodicChunks }).episodicChunks } : {}),
-  } : { summary: '', summaryValid: true });
+  } : {
+    enabled: fallbackSession.enabled,
+    autoSummarize: fallbackSession.autoSummarize,
+    autoEveryMessages: fallbackSession.autoEveryMessages,
+    ...pickSt119MemorySettings(fallbackSession),
+    summary: '',
+    summaryValid: true,
+  });
   const reconciled = reconcileBranchSession(restored, messages);
   return withActiveSession(library, reconciled);
 };
