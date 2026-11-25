@@ -11,6 +11,7 @@ import {
   type YcyEncryptedEnvelope,
 } from './tavernSyncCrypto';
 import {
+  isSuppressingSyncEcho,
   runWithoutSyncEcho,
   TAVERN_SYNC_MUTATION_EVENT,
   type TavernSyncItemKind,
@@ -933,6 +934,7 @@ const computeTargetFingerprint = (config: TavernNasSyncConfig): string =>
 
 const keyMutationVersions = new Map<string, number>();
 let activePushPromise: Promise<TavernNasPushResult> | null = null;
+let activePullPromise: Promise<TavernNasPullResult> | null = null;
 let activePushIsFullScan = false;
 
 /**
@@ -944,11 +946,17 @@ export const pushTavernDataToNas = async (options?: {
   fullScan?: boolean;
   configOverride?: TavernNasSyncConfig;
 }): Promise<TavernNasPushResult> => {
-  if (activePushPromise) {
-    if (options?.fullScan && !activePushIsFullScan) {
-      await activePushPromise.catch(() => {});
-    } else {
-      return activePushPromise;
+  while (activePushPromise || activePullPromise) {
+    if (activePullPromise) {
+      await activePullPromise.catch(() => {});
+      continue;
+    }
+    if (activePushPromise) {
+      if (options?.fullScan && !activePushIsFullScan) {
+        await activePushPromise.catch(() => {});
+      } else {
+        return activePushPromise;
+      }
     }
   }
 
@@ -1004,6 +1012,8 @@ export const pushTavernDataToNas = async (options?: {
       }
       return { mergedPending, mergedDeletes };
     };
+
+    let webdavManifestPendingSave = false;
 
     try {
       const targetKeys = isFullScan
@@ -1111,7 +1121,9 @@ export const pushTavernDataToNas = async (options?: {
       }
 
       if (config.mode === 'webdav' && webdavManifest && (result.uploaded > 0 || result.deleted > 0)) {
+        webdavManifestPendingSave = true;
         await saveWebdavManifest(config, webdavManifest);
+        webdavManifestPendingSave = false;
       }
 
       const { mergedPending, mergedDeletes } = mergePendingAfterPush();
@@ -1153,18 +1165,26 @@ export const pushTavernDataToNas = async (options?: {
       return result;
     } catch (error) {
       const msg = error instanceof Error ? error.message : '同步失败';
-      const { mergedPending, mergedDeletes } = mergePendingAfterPush();
       setLiveProgress('');
-      saveTavernNasSyncState({
-        lastStatus: 'error',
-        lastError: msg,
-        targetFingerprint,
-        itemHashes: nextHashes,
-        itemMessageCounts: nextMessageCounts,
-        lastProtectedCount: result.protectedCount,
-        pendingKeys: [...mergedPending],
-        pendingDeletes: [...mergedDeletes],
-      });
+      if (webdavManifestPendingSave) {
+        // WebDAV 清单保存失败时绝不清掉 pendingKeys 或提交 nextHashes，确保下次推送重试更新清单
+        saveTavernNasSyncState({
+          lastStatus: 'error',
+          lastError: msg,
+        });
+      } else {
+        const { mergedPending, mergedDeletes } = mergePendingAfterPush();
+        saveTavernNasSyncState({
+          lastStatus: 'error',
+          lastError: msg,
+          targetFingerprint,
+          itemHashes: nextHashes,
+          itemMessageCounts: nextMessageCounts,
+          lastProtectedCount: result.protectedCount,
+          pendingKeys: [...mergedPending],
+          pendingDeletes: [...mergedDeletes],
+        });
+      }
       return { ...result, ok: false, failed: result.failed + 1, errors: [...result.errors, msg] };
     }
   })();
@@ -1189,6 +1209,12 @@ export const pullTavernDataFromNas = async (
   mode: 'merge' | 'overwrite' = 'merge',
   overrideConfig?: TavernNasSyncConfig,
 ): Promise<TavernNasPullResult> => {
+  while (activePushPromise || activePullPromise) {
+    if (activePullPromise) return activePullPromise;
+    if (activePushPromise) await activePushPromise.catch(() => {});
+  }
+
+  const task = (async (): Promise<TavernNasPullResult> => {
   const config = overrideConfig ? normalizeTavernNasSyncConfig(overrideConfig) : loadTavernNasSyncConfig();
   const result: TavernNasPullResult = {
     ok: true,
@@ -1350,20 +1376,72 @@ export const pullTavernDataFromNas = async (
               result.skipped += 1;
               continue;
             }
-            if (remotePresets.jailbreakConfig) {
-              saveTavernJailbreakConfig(remotePresets.jailbreakConfig);
-            }
-            if (Array.isArray(remotePresets.quickReplySets)) {
-              saveTavernQuickReplySets(remotePresets.quickReplySets);
-            }
-            if (Array.isArray(remotePresets.globalRegexScripts)) {
-              saveGlobalStRegexScripts(remotePresets.globalRegexScripts);
-            }
-            if (remotePresets.playerProfile) {
-              store.importPlayerProfile(remotePresets.playerProfile);
-            }
-            if (remotePresets.generationConfig) {
-              store.saveGenerationConfig(remotePresets.generationConfig);
+            if (mode === 'overwrite') {
+              if (remotePresets.jailbreakConfig) {
+                saveTavernJailbreakConfig(remotePresets.jailbreakConfig);
+              }
+              if (Array.isArray(remotePresets.quickReplySets)) {
+                saveTavernQuickReplySets(remotePresets.quickReplySets);
+              }
+              if (Array.isArray(remotePresets.globalRegexScripts)) {
+                saveGlobalStRegexScripts(remotePresets.globalRegexScripts);
+              }
+              if (remotePresets.playerProfile) {
+                store.importPlayerProfile(remotePresets.playerProfile);
+              }
+              if (remotePresets.generationConfig) {
+                store.saveGenerationConfig(remotePresets.generationConfig);
+              }
+            } else {
+              if (remotePresets.jailbreakConfig) {
+                const localJb = loadTavernJailbreakConfig();
+                const existingIds = new Set(localJb.presets.map((p) => p.id));
+                const missingPresets = (remotePresets.jailbreakConfig.presets || []).filter(
+                  (p) => p && typeof p.id === 'string' && !existingIds.has(p.id),
+                );
+                if (missingPresets.length > 0) {
+                  saveTavernJailbreakConfig({
+                    ...localJb,
+                    presets: [...localJb.presets, ...missingPresets],
+                  });
+                }
+              }
+              if (Array.isArray(remotePresets.quickReplySets)) {
+                const localQr = loadTavernQuickReplySets();
+                const existingIds = new Set(localQr.map((s) => s.id));
+                const missingQr = remotePresets.quickReplySets.filter(
+                  (s) => s && typeof s.id === 'string' && !existingIds.has(s.id),
+                );
+                if (missingQr.length > 0) {
+                  saveTavernQuickReplySets([...localQr, ...missingQr]);
+                }
+              }
+              if (Array.isArray(remotePresets.globalRegexScripts)) {
+                const localRx = loadGlobalStRegexScripts();
+                const existingIds = new Set(localRx.map((s) => s.id));
+                const missingRx = remotePresets.globalRegexScripts.filter(
+                  (s) => s && typeof s.id === 'string' && !existingIds.has(s.id),
+                );
+                if (missingRx.length > 0) {
+                  saveGlobalStRegexScripts([...localRx, ...missingRx]);
+                }
+              }
+              if (remotePresets.playerProfile) {
+                const localProfile = store.getPlayerProfile();
+                const existingIds = new Set((localProfile.presets || []).map((p) => p.id));
+                const missingPlayerPresets = (remotePresets.playerProfile.presets || []).filter(
+                  (p) => p && typeof p.id === 'string' && !existingIds.has(p.id),
+                );
+                const mergedIdentity = localProfile.identity?.trim()
+                  ? localProfile.identity
+                  : (remotePresets.playerProfile.identity || '');
+                if (missingPlayerPresets.length > 0 || (!localProfile.identity?.trim() && mergedIdentity)) {
+                  store.importPlayerProfile({
+                    identity: mergedIdentity,
+                    presets: [...(localProfile.presets || []), ...missingPlayerPresets],
+                  });
+                }
+              }
             }
             result.presetsRestored += 1;
             nextHashes[key] = await computeDeterministicHashAsync('presets', remotePresets);
@@ -1397,6 +1475,14 @@ export const pullTavernDataFromNas = async (
     const msg = error instanceof Error ? error.message : '拉取恢复失败';
     saveTavernNasSyncState({ lastStatus: 'error', lastError: msg });
     return { ...result, ok: false, failed: result.failed + 1, errors: [...result.errors, msg] };
+  }
+  })();
+
+  activePullPromise = task;
+  try {
+    return await task;
+  } finally {
+    if (activePullPromise === task) activePullPromise = null;
   }
 };
 
@@ -1459,9 +1545,11 @@ export const startTavernRealtimeSync = (): (() => void) => {
     queueTavernSyncMutation(detail);
   };
   const onWorldbooksChanged = () => {
+    if (isSuppressingSyncEcho()) return;
     queueTavernSyncMutation({ kind: 'worldbooks', id: 'all', action: 'upsert' });
   };
   const onJailbreakChanged = () => {
+    if (isSuppressingSyncEcho()) return;
     queueTavernSyncMutation({ kind: 'presets', id: 'all', action: 'upsert' });
   };
   const onOnline = () => {

@@ -45,12 +45,16 @@ function setupStorage() {
 const baseBindings = () => ({
   memoryEpochRef: {current:0}, input: '你好', isLoading: false, isLoadingRef: { current: false },
   requestControllerRef: { current: null }, isTavernSlashScript: () => false,
-  attachedImages: [], isOOCMode: false, userScrolledUpRef: {current:true},
-  branchReadyRef: {current: true}, activeCard: {id:'first'}, activeCardIdRef: {current:'first'}, messages: [], messagesRef: {current: []},
+  attachedImages: [], attachedTextFiles: [], isOOCMode: false, userScrolledUpRef: {current:true},
+  branchReadyRef: {current: true}, branchHydrationRef: { current: Promise.resolve() },
+  activeCard: {id:'first'}, activeCardIdRef: {current:'first'}, messages: [], messagesRef: {current: []},
   store: { getGenerationConfig: () => ({ autoCaptionEnabled: true }), getTavernModelConfig: () => ({}), saveSessionAsync: noop },
+  resolveCardGenerationConfig: cfg => cfg, memoryState: {},
   buildRichMacroContext: noop, chatVariables: {}, expandTavernMacros: text => text, llmConfig: {},
-  setIsLoading: noop, setPendingAutoSwipe: noop, streamingReplyRef: {current:''}, setStreamingReply: noop,
-  createMessageId: () => 'msg', setAttachedImages: noop, setInput: noop,
+  formatMessageWithTextAttachments: text => text,
+  setIsLoading: noop, setPendingAutoSwipe: noop, streamingReplyRef: {current:''}, setStreamingReply: noop, resetStreamingReply: noop,
+  groupAutoMode: false, scopedRegexMuted: false,
+  createMessageId: () => 'msg', setAttachedImages: noop, setAttachedTextFiles: noop, setInput: noop,
   setShowQuickMenu: noop, setShowActionMenu: noop, debugPromptOverride: null,
   showFeatureNotice: noop,
 });
@@ -292,6 +296,7 @@ test('二轮：群聊在等模型时删除或编辑历史，旧返回不能覆�
 
 test('二轮：防误删快照写满时不返回假成功', () => {
   setupStorage();
+  globalThis.indexedDB = undefined;
   localStorage.setItem = () => { throw new DOMException('full','QuotaExceededError'); };
   const saved = api.saveTavernAutoBackup('audit_quota_bak','防误删',[{id:'msg',role:'user',content:'正文'}]);
   assert.equal(saved,null);
@@ -408,6 +413,8 @@ test('三轮：编辑第七条候选后旧候选和新候选的思维链不会�
   let actual;
   Object.assign(bindings,{
     editingMessage:{id:'ai',content:'手改回复'}, transformImmersiveBody:(_value,fn)=>fn(), sanitizeTavernVisibleContent:text=>text,
+    applyStRegexScripts:text=>text, activeStRegexScripts:[], loadGlobalStRegexScripts:()=>[], getActivePresetRegexScripts:()=>[],
+    loadTavernJailbreakConfig:()=>({}), jailbreakModelId:'fake',
     getMessageSpeaker:()=>({id:'actor'}), deduceTavernEmotion:()=>({emotion:'neutral'}), setEditingMessage:noop,
     noteMemorySourcesChanged:noop, setMessages:update=>{actual=typeof update==='function'?update(history):update;},
   });

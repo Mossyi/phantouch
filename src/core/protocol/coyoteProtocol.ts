@@ -249,8 +249,12 @@ export class CoyoteV3Protocol {
     const modeB = (Number.isFinite(options.modeB) ? options.modeB! : 3) & 0x03;
     packet[1] = (seq << 4) | (modeA << 2) | modeB;
 
-    const strA = Math.max(0, Math.min(this.MAX_STRENGTH, Math.round(options.strengthA ?? 0)));
-    const strB = Math.max(0, Math.min(this.MAX_STRENGTH, Math.round(options.strengthB ?? 0)));
+    const safeRound = (v: unknown, fallback: number, min: number, max: number) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
+    };
+    const strA = safeRound(options.strengthA, 0, 0, this.MAX_STRENGTH);
+    const strB = safeRound(options.strengthB, 0, 0, this.MAX_STRENGTH);
     packet[2] = strA;
     packet[3] = strB;
 
@@ -261,10 +265,10 @@ export class CoyoteV3Protocol {
     const intB = options.waveIntensityB || [0, 0, 0, 0];
 
     for (let i = 0; i < 4; i++) {
-      packet[4 + i] = Math.max(10, Math.min(240, Math.round(freqA[i] ?? 10)));
-      packet[8 + i] = Math.max(0, Math.min(100, Math.round(intA[i] ?? 0)));
-      packet[12 + i] = Math.max(10, Math.min(240, Math.round(freqB[i] ?? 10)));
-      packet[16 + i] = Math.max(0, Math.min(100, Math.round(intB[i] ?? 0)));
+      packet[4 + i] = safeRound(freqA[i], 10, 10, 240);
+      packet[8 + i] = safeRound(intA[i], 0, 0, 100);
+      packet[12 + i] = safeRound(freqB[i], 10, 10, 240);
+      packet[16 + i] = safeRound(intB[i], 0, 0, 100);
     }
 
     return packet;
@@ -506,7 +510,7 @@ export class DGLabSocketProtocol {
     channel: 1 | 2,
     strength: number
   ): string {
-    const bounded = Math.max(0, Math.min(200, Math.round(strength)));
+    const bounded = Number.isFinite(strength) ? Math.max(0, Math.min(200, Math.round(strength))) : 0;
     return JSON.stringify({
       type: 3,
       clientId,
@@ -529,7 +533,7 @@ export class DGLabSocketProtocol {
     mode: 0 | 1 | 2,
     value: number
   ): string[] {
-    const bounded = Math.max(0, Math.min(200, Math.round(value)));
+    const bounded = Number.isFinite(value) ? Math.max(0, Math.min(200, Math.round(value))) : 0;
     if (mode === 2) return [this.buildSetStrengthMessage(clientId, targetId, channel, bounded)];
     const step = JSON.stringify({
       type: mode === 1 ? 2 : 1,
@@ -647,7 +651,7 @@ export class DGLabSocketProtocol {
       // 强度回传格式: strength-A强度+B强度+A上限+B上限
       if (type === 'msg' && msg.startsWith('strength-')) {
         const parts = msg.replace(/^strength-/, '').split('+').map(Number);
-        if (parts.length >= 4) {
+        if (parts.length >= 4 && parts.slice(0, 4).every(Number.isFinite)) {
           return {
             type: 'strength',
             clientId: data.clientId,

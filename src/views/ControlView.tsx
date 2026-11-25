@@ -175,6 +175,13 @@ export const ControlView: React.FC = () => {
       ? Math.min(safetyConfig.maxEmsStrengthB, Math.max(0, localStrengthB + delta))
       : current.ems.strengthB;
 
+    if (strengthDebounceTimer.current) {
+      clearTimeout(strengthDebounceTimer.current);
+      strengthDebounceTimer.current = null;
+    }
+    if (channel === 'A' || channel === 'AB') pendingStrengthA.current = null;
+    if (channel === 'B' || channel === 'AB') pendingStrengthB.current = null;
+
     if (channel === 'A' || channel === 'AB') setLocalStrengthA(nextA);
     if (channel === 'B' || channel === 'AB') setLocalStrengthB(nextB);
 
@@ -191,6 +198,30 @@ export const ControlView: React.FC = () => {
       }
     });
   };
+
+  // Toy 马达最新值合并队列：确保连续拖动或拖回 0 永远不会因为前一次写入未完成而被丢弃
+  const pendingMotorRef = useRef<{ a: number; b: number; c: number } | null>(null);
+  const motorWritingRef = useRef(false);
+
+  const flushPendingMotor = useCallback(() => {
+    if (motorWritingRef.current) return;
+    const next = pendingMotorRef.current;
+    if (!next) return;
+    pendingMotorRef.current = null;
+    motorWritingRef.current = true;
+    setActionError(null);
+    void deviceManager.setToyMotor(next.a, next.b, next.c)
+      .then((res) => {
+        if (typeof res === 'string' && (res.includes('拒绝执行') || res.includes('拒绝'))) {
+          setActionError(res);
+        }
+      })
+      .catch((error) => setActionError(error?.message || String(error)))
+      .finally(() => {
+        motorWritingRef.current = false;
+        if (pendingMotorRef.current) flushPendingMotor();
+      });
+  }, [deviceManager]);
 
   // Toy 马达控制
   const handleMotorChange = (mKey: 'A' | 'B' | 'C', val: number) => {
@@ -215,7 +246,8 @@ export const ControlView: React.FC = () => {
     useAppStore.setState({
       deviceState: { ...current, toy: { ...current.toy, motorA: mA, motorB: mB, motorC: mC } }
     });
-    runManualAction(() => deviceManager.setToyMotor(mA, mB, mC));
+    pendingMotorRef.current = { a: mA, b: mB, c: mC };
+    flushPendingMotor();
   };
 
   return (

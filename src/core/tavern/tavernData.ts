@@ -1975,7 +1975,7 @@ export class TavernStore {
       try {
         if (typeof indexedDB !== 'undefined' && serialized.length > TAVERN_LOCAL_SESSION_MIRROR_MAX_CHARS) {
           const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized);
-          if (!isCurrent()) return false;
+          if (!isCurrent()) return repositorySaved;
           if (repositorySaved) {
             finishRepositorySave(true);
             emitTavernSyncMutation('session', safeCardId, 'upsert');
@@ -1984,7 +1984,7 @@ export class TavernStore {
         }
         const localSaved = this.writeSessionMirror(safeCardId, serialized);
         const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized);
-        if (!isCurrent()) return false;
+        if (!isCurrent()) return localSaved || repositorySaved;
         if (repositorySaved) {
           try { localStorage.setItem(`ycy_tavern_session_idb_${safeCardId}`, '1'); } catch {}
         }

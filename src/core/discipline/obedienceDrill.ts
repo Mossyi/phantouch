@@ -247,60 +247,63 @@ export class ObedienceDrill {
   }
 
   async run(): Promise<DrillRoundResult[]> {
-    for (let index = 0; index < this.commands.length; index += 1) {
-      if (this.stopped) break;
-      const command = this.commands[index];
-      this.set({ phase: 'speaking', round: index + 1, command, heard: '' });
-      await this.deps.speak(command);
-      if (this.stopped) break;
+    try {
+      for (let index = 0; index < this.commands.length; index += 1) {
+        if (this.stopped) break;
+        const command = this.commands[index];
+        this.set({ phase: 'speaking', round: index + 1, command, heard: '' });
+        await this.deps.speak(command);
+        if (this.stopped) break;
 
-      this.set({ phase: 'listening' });
-      const answer = await this.deps.listen(this.config.answerTimeoutMs);
-      if (this.stopped) break;
+        this.set({ phase: 'listening' });
+        const answer = await this.deps.listen(this.config.answerTimeoutMs);
+        if (this.stopped) break;
 
-      this.set({ phase: 'judging', heard: answer?.text || '' });
-      const timedOut = !answer || !answer.text.trim();
-      const score = timedOut
-        ? { accuracy: 0, speedFactor: 0, score: 0 }
-        : scoreRecitation(command, answer.text, answer.responseMs);
-      const passed = !timedOut && score.score >= this.config.passScore;
+        this.set({ phase: 'judging', heard: answer?.text || '' });
+        const timedOut = !answer || !answer.text.trim();
+        const score = timedOut
+          ? { accuracy: 0, speedFactor: 0, score: 0 }
+          : scoreRecitation(command, answer.text, answer.responseMs);
+        const passed = !timedOut && score.score >= this.config.passScore;
 
-      let punishLevel: number | null = null;
-      const consecutiveFails = passed ? 0 : this.snapshot.consecutiveFails + 1;
-      if (!passed && this.config.consequences.punishOnFail) {
-        // 得分很低（< 50）时多加一档：敷衍比差一点更该罚
-        const extra = !timedOut && score.score < 50 ? 1 : 0;
-        punishLevel = this.punishLevelFor(consecutiveFails - 1 + extra);
+        let punishLevel: number | null = null;
+        const consecutiveFails = passed ? 0 : this.snapshot.consecutiveFails + 1;
+        if (!passed && this.config.consequences.punishOnFail) {
+          // 得分很低（< 50）时多加一档：敷衍比差一点更该罚
+          const extra = !timedOut && score.score < 50 ? 1 : 0;
+          punishLevel = this.punishLevelFor(consecutiveFails - 1 + extra);
+        }
+        const streak = passed ? this.snapshot.streak + 1 : 0;
+        const result: DrillRoundResult = {
+          round: index + 1,
+          command,
+          heard: answer?.text || '',
+          responseMs: answer?.responseMs ?? null,
+          score,
+          passed,
+          timedOut,
+          punishLevel,
+        };
+        this.set({
+          phase: 'feedback',
+          results: [...this.snapshot.results, result],
+          streak,
+          bestStreak: Math.max(this.snapshot.bestStreak, streak),
+          consecutiveFails,
+          nextPunishLevel: this.punishLevelFor(consecutiveFails),
+        });
+
+        const feedback = passed ? pick(DRILL_FEEDBACK.pass, index) : timedOut ? pick(DRILL_FEEDBACK.timeout, index) : pick(DRILL_FEEDBACK.fail, index);
+        const consequence = passed
+          ? (this.config.consequences.rewardOnPass ? this.deps.reward() : Promise.resolve())
+          : (punishLevel !== null && punishLevel > 0 ? this.deps.punish(punishLevel, this.config.consequences.punishSeconds) : Promise.resolve());
+        await Promise.all([this.deps.speak(feedback), consequence.catch((error) => console.warn('服从训练硬件动作失败:', error))]);
       }
-      const streak = passed ? this.snapshot.streak + 1 : 0;
-      const result: DrillRoundResult = {
-        round: index + 1,
-        command,
-        heard: answer?.text || '',
-        responseMs: answer?.responseMs ?? null,
-        score,
-        passed,
-        timedOut,
-        punishLevel,
-      };
-      this.set({
-        phase: 'feedback',
-        results: [...this.snapshot.results, result],
-        streak,
-        bestStreak: Math.max(this.snapshot.bestStreak, streak),
-        consecutiveFails,
-        nextPunishLevel: this.punishLevelFor(consecutiveFails),
-      });
-
-      const feedback = passed ? pick(DRILL_FEEDBACK.pass, index) : timedOut ? pick(DRILL_FEEDBACK.timeout, index) : pick(DRILL_FEEDBACK.fail, index);
-      const consequence = passed
-        ? (this.config.consequences.rewardOnPass ? this.deps.reward() : Promise.resolve())
-        : (punishLevel !== null && punishLevel > 0 ? this.deps.punish(punishLevel, this.config.consequences.punishSeconds) : Promise.resolve());
-      await Promise.all([this.deps.speak(feedback), consequence.catch((error) => console.warn('服从训练硬件动作失败:', error))]);
+      if (!this.stopped) this.set({ phase: 'finished' });
+      return this.snapshot.results;
+    } finally {
+      this.deps.stopOutputs();
     }
-    this.deps.stopOutputs();
-    if (!this.stopped) this.set({ phase: 'finished' });
-    return this.snapshot.results;
   }
 }
 

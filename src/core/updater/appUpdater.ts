@@ -96,8 +96,6 @@ export const checkForUpdates = async (): Promise<CheckUpdateResult> => {
         signal: controller.signal,
         headers: { Accept: 'application/json' },
       });
-      clearTimeout(timeoutId);
-      timeoutId = null;
 
       if (!response.ok) {
         lastError = `HTTP ${response.status} (${response.statusText})`;

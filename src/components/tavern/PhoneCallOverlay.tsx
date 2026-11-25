@@ -68,6 +68,9 @@ export const PhoneCallOverlay: React.FC<PhoneCallOverlayProps> = ({
   const [showCaptions, setShowCaptions] = React.useState(true);
   const endedRef = React.useRef(false);
   const stopToneRef = React.useRef<(() => void) | null>(null);
+  const pickUpTimerRef = React.useRef<number | null>(null);
+  const missedTimerRef = React.useRef<number | null>(null);
+  const closeTimerRef = React.useRef<number | null>(null);
   // 父组件每次重渲染都会传入新的回调；放进 ref，避免响铃 / 接通流程被重新启动
   const onEndRef = React.useRef(onEnd);
   onEndRef.current = onEnd;
@@ -76,18 +79,46 @@ export const PhoneCallOverlay: React.FC<PhoneCallOverlayProps> = ({
 
   React.useEffect(() => session.subscribe(setSnapshot), [session]);
 
+  const clearCallTimers = React.useCallback(() => {
+    if (pickUpTimerRef.current !== null) {
+      window.clearTimeout(pickUpTimerRef.current);
+      pickUpTimerRef.current = null;
+    }
+    if (missedTimerRef.current !== null) {
+      window.clearTimeout(missedTimerRef.current);
+      missedTimerRef.current = null;
+    }
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
   const finish = React.useCallback((summary: Omit<PhoneCallSummary, 'direction'>) => {
     if (endedRef.current) return;
     endedRef.current = true;
+    clearCallTimers();
     stopToneRef.current?.();
     stopToneRef.current = null;
     session.hangUp();
     if (summary.connected) playHangupTone();
     // 留一点时间显示「通话结束」，再关闭界面
-    window.setTimeout(() => onEndRef.current({ direction, ...summary }), summary.connected ? 900 : 300);
-  }, [direction, session]);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      onEndRef.current({ direction, ...summary });
+    }, summary.connected ? 900 : 300);
+  }, [clearCallTimers, direction, session]);
 
   const connect = React.useCallback(() => {
+    if (endedRef.current) return;
+    if (pickUpTimerRef.current !== null) {
+      window.clearTimeout(pickUpTimerRef.current);
+      pickUpTimerRef.current = null;
+    }
+    if (missedTimerRef.current !== null) {
+      window.clearTimeout(missedTimerRef.current);
+      missedTimerRef.current = null;
+    }
     stopToneRef.current?.();
     stopToneRef.current = null;
     void session.connect(openingLineRef.current);
@@ -98,20 +129,37 @@ export const PhoneCallOverlay: React.FC<PhoneCallOverlayProps> = ({
     if (direction === 'outgoing') {
       session.setPhase('ringing_out');
       stopToneRef.current = playRingback();
-      const pickUp = window.setTimeout(connect, 2500 + Math.random() * 2500);
-      return () => window.clearTimeout(pickUp);
+      pickUpTimerRef.current = window.setTimeout(() => {
+        pickUpTimerRef.current = null;
+        connect();
+      }, 2500 + Math.random() * 2500);
+      return () => {
+        if (pickUpTimerRef.current !== null) {
+          window.clearTimeout(pickUpTimerRef.current);
+          pickUpTimerRef.current = null;
+        }
+      };
     }
     session.setPhase('ringing_in');
     stopToneRef.current = playRingtone();
     try { navigator.vibrate?.([600, 400, 600, 400, 600]); } catch {}
-    const missed = window.setTimeout(() => finish({ connected: false, durationSec: 0, missed: true, declined: false }), INCOMING_TIMEOUT_MS);
-    return () => window.clearTimeout(missed);
+    missedTimerRef.current = window.setTimeout(() => {
+      missedTimerRef.current = null;
+      finish({ connected: false, durationSec: 0, missed: true, declined: false });
+    }, INCOMING_TIMEOUT_MS);
+    return () => {
+      if (missedTimerRef.current !== null) {
+        window.clearTimeout(missedTimerRef.current);
+        missedTimerRef.current = null;
+      }
+    };
   }, [connect, direction, finish, session]);
 
   React.useEffect(() => () => {
+    clearCallTimers();
     stopToneRef.current?.();
     session.hangUp();
-  }, [session]);
+  }, [clearCallTimers, session]);
 
   React.useEffect(() => {
     if (!snapshot.connectedAt) return;

@@ -283,6 +283,11 @@ export class VoiceCallSession {
       this.vad.reset();
       this.cancelSpeculative();
       this.utterance = [];
+      if (this.finalTimer) {
+        clearTimeout(this.finalTimer);
+        this.finalTimer = null;
+      }
+      this.finalBuffer = '';
       if (this.snapshot.phase === 'user_speaking') this.set({ phase: 'listening' });
     }
   }
@@ -305,6 +310,11 @@ export class VoiceCallSession {
       this.vad.reset();
       this.utterance = [];
       this.preRoll = [];
+      if (this.finalTimer) {
+        clearTimeout(this.finalTimer);
+        this.finalTimer = null;
+      }
+      this.finalBuffer = '';
     }
     this.deps.stopSpeech();
     this.deps.interruptTurn();
@@ -449,26 +459,38 @@ export class VoiceCallSession {
       stream.getTracks().forEach((track) => track.stop());
       return;
     }
-    const AudioContextCtor = window.AudioContext || (window as any).webkitAudioContext;
-    const context: AudioContext = new AudioContextCtor();
-    await context.resume();
-    const source = context.createMediaStreamSource(stream);
-    const processor = context.createScriptProcessor(2048, 1, 1);
-    const sink = context.createGain();
-    sink.gain.value = 0;
-    this.stream = stream;
-    this.context = context;
-    this.source = source;
-    this.processor = processor;
-    this.sink = sink;
-    this.sampleRate = context.sampleRate;
-    this.preRollFrames = Math.ceil(PRE_ROLL_MS / ((2048 / context.sampleRate) * 1000));
-    processor.onaudioprocess = (event) => {
-      this.processFrame(new Float32Array(event.inputBuffer.getChannelData(0)), Date.now());
-    };
-    source.connect(processor);
-    processor.connect(sink);
-    sink.connect(context.destination);
+    let context: AudioContext | null = null;
+    try {
+      const AudioContextCtor = window.AudioContext || (window as any).webkitAudioContext;
+      context = new AudioContextCtor();
+      await context.resume();
+      if (!this.active) {
+        stream.getTracks().forEach((track) => track.stop());
+        void context.close().catch(() => undefined);
+        return;
+      }
+      const source = context.createMediaStreamSource(stream);
+      const processor = context.createScriptProcessor(2048, 1, 1);
+      const sink = context.createGain();
+      sink.gain.value = 0;
+      this.stream = stream;
+      this.context = context;
+      this.source = source;
+      this.processor = processor;
+      this.sink = sink;
+      this.sampleRate = context.sampleRate;
+      this.preRollFrames = Math.ceil(PRE_ROLL_MS / ((2048 / context.sampleRate) * 1000));
+      processor.onaudioprocess = (event) => {
+        this.processFrame(new Float32Array(event.inputBuffer.getChannelData(0)), Date.now());
+      };
+      source.connect(processor);
+      processor.connect(sink);
+      sink.connect(context.destination);
+    } catch (error) {
+      stream.getTracks().forEach((track) => track.stop());
+      if (context) void context.close().catch(() => undefined);
+      throw error;
+    }
   }
 
   /**
@@ -587,7 +609,7 @@ export class VoiceCallSession {
           const text = this.finalBuffer.trim();
           this.finalBuffer = '';
           this.finalTimer = null;
-          if (text && this.active) this.startTurn(text, true, lastResultAt, Date.now());
+          if (text && this.active && !this.snapshot.muted) this.startTurn(text, true, lastResultAt, Date.now());
         }, 600);
       }
     };
@@ -599,6 +621,9 @@ export class VoiceCallSession {
     recognition.onend = () => {
       // Chrome 在长时间静音后会自动结束识别，通话中需要持续收音
       if (this.active && this.recognition === recognition) {
+        if (this.snapshot.phase === 'user_speaking' && !this.finalTimer && !this.finalBuffer.trim()) {
+          this.set({ phase: 'listening' });
+        }
         try { recognition.start(); } catch {}
       }
     };
@@ -636,7 +661,13 @@ export class VoiceCallSession {
   private requestWakeLock() {
     try {
       void (navigator as any).wakeLock?.request?.('screen')
-        .then((lock: any) => { this.wakeLock = lock; })
+        .then((lock: any) => {
+          if (!this.active) {
+            try { void lock?.release?.(); } catch {}
+            return;
+          }
+          this.wakeLock = lock;
+        })
         .catch(() => undefined);
     } catch {}
   }

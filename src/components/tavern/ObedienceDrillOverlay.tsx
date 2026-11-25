@@ -64,6 +64,8 @@ export const ObedienceDrillOverlay: React.FC<ObedienceDrillOverlayProps> = (prop
   const punishMax = Math.min(settings.consequences.punishMaxLevel, maxAllowed);
   const punishStart = Math.min(settings.consequences.punishStartLevel, punishMax);
 
+  const finishListenRef = React.useRef<(() => void) | null>(null);
+
   const listen = React.useCallback((timeoutMs: number) => new Promise<{ text: string; responseMs: number | null } | null>((resolve) => {
     const stt = STTManager.getInstance();
     const startedAt = Date.now();
@@ -73,11 +75,14 @@ export const ObedienceDrillOverlay: React.FC<ObedienceDrillOverlayProps> = (prop
     const finish = (value: { text: string; responseMs: number | null } | null) => {
       if (settled) return;
       settled = true;
+      if (finishListenRef.current === cancelListen) finishListenRef.current = null;
       window.clearTimeout(silenceTimer);
       window.clearTimeout(hardTimer);
       stt.stopListening();
       resolve(value);
     };
+    const cancelListen = () => finish(null);
+    finishListenRef.current = cancelListen;
     // 没开口：超时算未作答；开口后最多再等 20 秒让你说完
     const silenceTimer = window.setTimeout(() => { if (speechAt === null) finish(null); }, timeoutMs);
     const hardTimer = window.setTimeout(() => stt.finishListening(), timeoutMs + 20_000);
@@ -127,17 +132,25 @@ export const ObedienceDrillOverlay: React.FC<ObedienceDrillOverlayProps> = (prop
       if (results.length > 0) saveDrillSummary(done);
       setSummary(results.length > 0 ? done : null);
       setView('summary');
+    }).catch((err) => {
+      if (drillRef.current !== drill) return;
+      setError(err instanceof Error ? err.message : '训练意外中断');
+      setView('setup');
     });
   };
 
   const stopDrill = () => {
     drillRef.current?.stop();
+    finishListenRef.current?.();
+    finishListenRef.current = null;
     STTManager.getInstance().stopListening();
     stopSpeech();
   };
 
   React.useEffect(() => () => {
     drillRef.current?.stop();
+    finishListenRef.current?.();
+    finishListenRef.current = null;
     STTManager.getInstance().stopListening();
     stopSpeech();
   }, [stopSpeech]);

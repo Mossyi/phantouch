@@ -299,6 +299,7 @@ export class DungeonSaveManager {
     const all = this.getAllSaves();
     const existing = all[scriptId];
     if (!existing || !Number.isInteger(historyIndex) || historyIndex < 0 || historyIndex >= existing.history.length) return null;
+    const restoredRunState = existing.history[historyIndex]?.stateAfter || existing.runState;
     const history = existing.history.slice(0, historyIndex + 1).map((item, idx, arr) => {
       if (idx === arr.length - 1) {
         return { ...item, chosenText: undefined, stateAfter: undefined };
@@ -310,7 +311,7 @@ export class DungeonSaveManager {
       ...existing,
       currentStepId: target.stepId,
       history,
-      runState: normalizeDungeonRunState(target.stateAfter || existing.runState),
+      runState: normalizeDungeonRunState(restoredRunState),
       progressPct: Math.min(existing.progressPct, Math.round((history.length / Math.max(existing.history.length, 1)) * existing.progressPct)),
       lastUpdated: Date.now(),
     };

@@ -384,8 +384,16 @@ export const useAppStore = create<AppStore>((set, get) => {
     ) {
       handsFreeRestartTimer = setTimeout(() => {
         handsFreeRestartTimer = null;
-        if (Date.now() >= suppressHandsFreeRestartUntil && get()?.activeTab === 'chat') {
-          get()?.startVoiceInput?.();
+        const latest = get();
+        if (
+          Date.now() >= suppressHandsFreeRestartUntil &&
+          latest?.safetyConfig?.handsFreeVoiceMode &&
+          latest?.activeTab === 'chat' &&
+          !latest?.isChatLoading &&
+          !latest?.isSpeaking &&
+          !latest?.isListening
+        ) {
+          latest?.startVoiceInput?.();
         }
       }, 500);
     }
@@ -675,7 +683,8 @@ export const useAppStore = create<AppStore>((set, get) => {
           ? get().safetyConfig.siliconflowTtsApiKey || ''
           : get().safetyConfig.ttsEngine === 'volcengine_tts' && isVolcengineArkPlanApiBaseUrl(get().llmConfig.baseUrl)
             ? get().llmConfig.apiKey
-            : ''
+            : '',
+        { force: true },
       );
     },
 
@@ -735,6 +744,11 @@ export const useAppStore = create<AppStore>((set, get) => {
       sttManager.finishListening();
     },
     cancelVoiceInput: () => {
+      suppressHandsFreeRestartUntil = Date.now() + 1500;
+      if (handsFreeRestartTimer) {
+        clearTimeout(handsFreeRestartTimer);
+        handsFreeRestartTimer = null;
+      }
       sttManager.stopListening();
       set({ isListening: false, speechTranscript: '' });
     },

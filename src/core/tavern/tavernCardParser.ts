@@ -769,6 +769,7 @@ export class TavernCardParser {
           yiciyuan: {
             exported_at: new Date().toISOString(),
             hardware_enchanted: false,
+            ...(!/^data:image\//i.test(card.avatar || '') && card.avatar ? { avatar: card.avatar } : {}),
             ...(card.sceneWallpaperOverlay !== undefined ? { sceneWallpaperOverlay: card.sceneWallpaperOverlay } : {}),
             ...(card.rpgTwists?.length ? { rpgTwists: card.rpgTwists } : {}),
           },

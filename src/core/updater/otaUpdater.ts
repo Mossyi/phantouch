@@ -101,13 +101,23 @@ export const checkOtaUpdate = async (): Promise<OtaCheckResult> => {
     const currentVersion = await getOtaCurrentVersion();
     writePreference(PREF_KEY_OTA_LAST_CHECK, Date.now());
     const upToDate = latest?.kind === 'up_to_date' || latest?.error === 'no_new_version_available';
-    if (upToDate || !latest?.url) {
+    if (upToDate) {
       return {
         hasUpdate: false,
         version: latest?.version,
         message: latest?.message,
         currentVersion: currentVersion ?? undefined,
         latest,
+      };
+    }
+    if (latest?.error || !latest?.url) {
+      return {
+        hasUpdate: false,
+        version: latest?.version,
+        message: latest?.message,
+        currentVersion: currentVersion ?? undefined,
+        latest,
+        error: latest?.message || latest?.error || '更新服务未返回有效下载地址',
       };
     }
     return {

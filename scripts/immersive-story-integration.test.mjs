@@ -168,7 +168,10 @@ test('真实请求入口投影历史、注入群聊设定并关闭硬件工具',
   let hardware;
   let provider = 'custom';
   const generate = instantiate('generateSafeSceneReply', {
-    store: { getTavernModelConfig: () => ({ provider, model: 'fixture' }), getGenerationConfig: () => ({}) },
+    activeCard: { id: 'card_1' },
+    memoryState: null,
+    resolveCardGenerationConfig: (cfg) => cfg,
+    store: { getTavernModelConfig: () => ({ provider, model: 'fixture' }), getGenerationConfig: () => ({}), getEffectiveGenerationConfig: () => ({}) },
     loadTavernTextRules: () => [], applyTavernTextRules: text => ({ text }), buildSafeScenePrompt: () => '场景', buildSafeSceneMarkerSlots: () => undefined, resolveTavernDebugSystemPrompt: () => ({ prompt: '场景' }),
     loadTavernJailbreakConfig: jailbreak.loadTavernJailbreakConfig,
     getActivePresetNudgePrompts: jailbreak.getActivePresetNudgePrompts,

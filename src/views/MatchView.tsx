@@ -430,6 +430,8 @@ export const MatchView: React.FC = () => {
   const [favoritesReady, setFavoritesReady] = useState(false);
   const [favoritesNotice, setFavoritesNotice] = useState('');
   const [activeId, setActiveId] = useState<string | null>(null);
+  const activeIdRef = useRef<string | null>(null);
+  activeIdRef.current = activeId;
   const [showStarters, setShowStarters] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [imageDrafts, setImageDrafts] = useState<Partial<Record<string, string>>>({});
@@ -457,11 +459,14 @@ export const MatchView: React.FC = () => {
   const [drawerTab, setDrawerTab] = useState<MatchDrawerTab | null>(null);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const ttsSeqRef = useRef(0);
+  const preparedSpeechRef = useRef<{ cancel: () => void } | null>(null);
   const [voiceListening, setVoiceListening] = useState(false);
   const [voiceProcessing, setVoiceProcessing] = useState(false);
   const [suggestionsByRoom, setSuggestionsByRoom] = useState<Partial<Record<string, string[]>>>({});
   const [suggestLoadingRoom, setSuggestLoadingRoom] = useState<string | null>(null);
   const suggestAbortRef = useRef<AbortController | null>(null);
+  const summaryControllers = useRef(new Map<string, AbortController>());
+  const roomResetEpoch = useRef<Record<string, number>>({});
   const [summarizingRoom, setSummarizingRoom] = useState<string | null>(null);
   const [exportingTavernRoom, setExportingTavernRoom] = useState<string | null>(null);
   const [exportedTavernIds, setExportedTavernIds] = useState<Record<string, boolean>>({});
@@ -486,6 +491,8 @@ export const MatchView: React.FC = () => {
 
   const stopSpeech = useCallback(() => {
     ttsSeqRef.current += 1;
+    preparedSpeechRef.current?.cancel();
+    preparedSpeechRef.current = null;
     stopCustomTtsPlayback();
     TTSManager.getInstance().stop();
     setSpeakingMessageId(null);
@@ -537,7 +544,11 @@ export const MatchView: React.FC = () => {
       requests.current.clear();
       mediaRequests.current.forEach(request => request.abort());
       mediaRequests.current.clear();
+      summaryControllers.current.forEach(controller => controller.abort());
+      summaryControllers.current.clear();
       suggestAbortRef.current?.abort();
+      preparedSpeechRef.current?.cancel();
+      preparedSpeechRef.current = null;
       stopCustomTtsPlayback();
       TTSManager.getInstance().stop();
       STTManager.getInstance().stopListening();
@@ -783,16 +794,18 @@ export const MatchView: React.FC = () => {
     if (!cleanText) return;
 
     const seq = ++ttsSeqRef.current;
+    preparedSpeechRef.current?.cancel();
+    preparedSpeechRef.current = null;
     stopCustomTtsPlayback();
     TTSManager.getInstance().stop();
     TTSManager.getInstance().unlockAudioContext();
     setSpeakingMessageId(message.id);
 
+    let prepared: ReturnType<TTSManager['prepare']> | null = null;
     try {
       const customCfg = loadTavernCustomTtsConfig();
       if (customCfg.provider !== 'off') {
         const played = await speakWithCustomTts(cleanText, customCfg);
-        if (ttsSeqRef.current === seq && mounted.current) setSpeakingMessageId(null);
         if (played) return;
       }
       if (ttsSeqRef.current !== seq) return;
@@ -804,10 +817,15 @@ export const MatchView: React.FC = () => {
         rate: 1,
         pitch: 1,
       };
-      await TTSManager.getInstance().prepare(cleanText, resolvedVoice).play();
+      prepared = TTSManager.getInstance().prepare(cleanText, resolvedVoice);
+      preparedSpeechRef.current = prepared;
+      await prepared.play();
     } catch {
       if (ttsSeqRef.current === seq && mounted.current) showToast('语音朗读失败，请检查语音设置。');
     } finally {
+      if (prepared && preparedSpeechRef.current === prepared) {
+        preparedSpeechRef.current = null;
+      }
       if (ttsSeqRef.current === seq && mounted.current) {
         setSpeakingMessageId(prev => (prev === message.id ? null : prev));
       }
@@ -942,12 +960,15 @@ export const MatchView: React.FC = () => {
     const textCount = room.messages.filter(m => m.imageKind !== 'generated' && m.content.trim()).length;
     const lastSummarized = room.lastSummarizedCount ?? 0;
     if (textCount < 22 || textCount - lastSummarized < 20) return;
+    summaryControllers.current.get(profile.id)?.abort();
     const controller = new AbortController();
+    summaryControllers.current.set(profile.id, controller);
+    const epoch = roomResetEpoch.current[profile.id] || 0;
     void summarizeMatchRoomMemory(profile, room, llmConfig, controller.signal, {
       globalSettings: globalSettingsRef.current,
       connectionProfiles,
     }).then((facts) => {
-      if (!mounted.current || facts.length === 0) return;
+      if (!mounted.current || controller.signal.aborted || (roomResetEpoch.current[profile.id] || 0) !== epoch || facts.length === 0) return;
       const live = roomsRef.current[profile.id];
       if (!live) return;
       const existing = live.memories || [];
@@ -968,7 +989,11 @@ export const MatchView: React.FC = () => {
           lastSummarizedCount: textCount,
         },
       });
-    }).catch(() => undefined);
+    }).catch(() => undefined).finally(() => {
+      if (summaryControllers.current.get(profile.id) === controller) {
+        summaryControllers.current.delete(profile.id);
+      }
+    });
   }, [commitRooms, connectionProfiles, llmConfig]);
 
   const shouldSplitBubblesForRoom = (room: MatchRoom): boolean => {
@@ -986,6 +1011,9 @@ export const MatchView: React.FC = () => {
       if (input !== undefined && !text && !image) return;
       if (input === undefined && roomsRef.current[id].messages.at(-1)?.role !== 'user') return;
     }
+    STTManager.getInstance().stopListening();
+    setVoiceListening(false);
+    setVoiceProcessing(false);
     const controller = new AbortController();
     const message = input !== undefined ? makeMatchMessage('user', text, image ? 'upload' : undefined) : undefined;
     let committed = false;
@@ -1057,7 +1085,7 @@ export const MatchView: React.FC = () => {
       commitRooms({ ...roomsRef.current, [id]: updatedRoom });
       maybeAutoSummarizeMemory(profile, updatedRoom);
 
-      if (globalSettingsRef.current.autoPlayVoice && lastCreated) {
+      if (globalSettingsRef.current.autoPlayVoice && lastCreated && activeIdRef.current === id) {
         void speakMessage(profile, updatedRoom, {
           ...(lastCreated as MatchMessage),
           content: result.reply,
@@ -1087,7 +1115,15 @@ export const MatchView: React.FC = () => {
     const targetIdx = liveRoom.messages.findIndex(m => m.id === targetMessage.id);
     if (targetIdx < 0) return;
 
-    const historyBefore = liveRoom.messages.slice(0, targetIdx);
+    let sliceEnd = targetIdx;
+    while (
+      sliceEnd > 1
+      && liveRoom.messages[sliceEnd - 1]?.role === 'assistant'
+      && liveRoom.messages[sliceEnd - 1]?.imageKind !== 'generated'
+    ) {
+      sliceEnd -= 1;
+    }
+    const historyBefore = liveRoom.messages.slice(0, sliceEnd);
     const controller = new AbortController();
     requests.current.set(id, controller);
     setReplyStates(states => ({ ...states, [id]: 'pending' }));
@@ -1160,13 +1196,16 @@ export const MatchView: React.FC = () => {
     const liveRoom = roomsRef.current[id];
     if (!liveRoom || summarizingRoom) return;
     setSummarizingRoom(id);
+    summaryControllers.current.get(id)?.abort();
     const controller = new AbortController();
+    summaryControllers.current.set(id, controller);
+    const epoch = roomResetEpoch.current[id] || 0;
     try {
       const facts = await summarizeMatchRoomMemory(profile, liveRoom, llmConfig, controller.signal, {
         globalSettings: globalSettingsRef.current,
         connectionProfiles,
       });
-      if (!mounted.current) return;
+      if (!mounted.current || controller.signal.aborted || (roomResetEpoch.current[id] || 0) !== epoch) return;
       if (facts.length === 0) {
         showToast('当前对话还不够长，多聊几句再总结吧。');
         return;
@@ -1194,8 +1233,11 @@ export const MatchView: React.FC = () => {
       });
       showToast(added.length > 0 ? `已提炼 ${added.length} 条新记忆。` : '已有记忆已涵盖当前内容。');
     } catch (error) {
-      if (mounted.current) showToast(describeMatchError(error));
+      if (mounted.current && !controller.signal.aborted) showToast(describeMatchError(error));
     } finally {
+      if (summaryControllers.current.get(id) === controller) {
+        summaryControllers.current.delete(id);
+      }
       if (mounted.current) setSummarizingRoom(null);
     }
   };
@@ -1218,6 +1260,9 @@ export const MatchView: React.FC = () => {
   };
 
   const handleDeleteRoom = (id: string) => {
+    roomResetEpoch.current[id] = (roomResetEpoch.current[id] || 0) + 1;
+    summaryControllers.current.get(id)?.abort();
+    summaryControllers.current.delete(id);
     stopReply(id);
     cancelImage(id);
     if (activeId === id) {
@@ -1239,7 +1284,11 @@ export const MatchView: React.FC = () => {
 
   const handleResetRoom = (profile: MatchProfile, keepMemories: boolean) => {
     const id = profile.id;
+    roomResetEpoch.current[id] = (roomResetEpoch.current[id] || 0) + 1;
+    summaryControllers.current.get(id)?.abort();
+    summaryControllers.current.delete(id);
     stopReply(id);
+    cancelImage(id);
     stopSpeech();
     const live = roomsRef.current[id];
     if (!live) return;
@@ -1262,6 +1311,7 @@ export const MatchView: React.FC = () => {
     const latestAssistantId = (() => {
       for (let i = activeRoom.messages.length - 1; i >= 1; i -= 1) {
         const item = activeRoom.messages[i];
+        if (item.role === 'user') return undefined;
         if (item.role === 'assistant' && item.imageKind !== 'generated') return item.id;
       }
       return undefined;

@@ -44,7 +44,7 @@ test('角色卡导入：V1、损坏 JSON、对象式世界书，以及 PNG 里 c
   assert.equal(TavernCardParser.parseJsonCard('{'), null);
   assert.equal(TavernCardParser.parseJsonCard(''), null);
   assert.equal(TavernCardParser.parseJsonCard('{"spec":"chara_card_v2","data":{}}'), null);
-  assert.equal(TavernCardParser.parseJsonCard(`{"name":"${'书'.repeat(2_000_001)}"}`), null);
+  assert.equal(TavernCardParser.parseJsonCard(`{"name":"${'书'.repeat(6_000_001)}"}`), null);
 
   const v2 = TavernCardParser.parseJsonCard(JSON.stringify({
     spec: 'chara_card_v2',

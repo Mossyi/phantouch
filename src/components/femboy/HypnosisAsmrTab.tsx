@@ -65,13 +65,15 @@ export const HypnosisAsmrTab: React.FC = () => {
 
   const stopLocalAudio = () => localPlayerRef.current?.stop();
 
-  const stopGeneratedTrack = () => {
+  const stopGeneratedTrack = (stopHardware = true) => {
     playbackGenerationRef.current += 1;
     setIsPlaying(false);
     setActiveTrack(null);
     audioEngine.stop();
     TTSManager.getInstance().stop();
-    void DeviceManager.getInstance().emergencyStop();
+    if (stopHardware) {
+      void DeviceManager.getInstance().emergencyStop();
+    }
   };
 
   const playLocalTrack = async (track: LocalAsmrTrack) => { await localPlayerRef.current?.play(track); };
@@ -220,7 +222,7 @@ export const HypnosisAsmrTab: React.FC = () => {
     }
 
     stopLocalAudio();
-    stopGeneratedTrack();
+    stopGeneratedTrack(track.id.startsWith('ai-'));
     setActiveTrack(track);
     setIsPlaying(true);
     setWhisperIndex(0);
@@ -255,7 +257,9 @@ export const HypnosisAsmrTab: React.FC = () => {
     })();
 
     // 3. 第一句耳语
-    void TTSManager.getInstance().speak(track.whisperLines[0]);
+    if (track.whisperLines?.[0]) {
+      void TTSManager.getInstance().speak(track.whisperLines[0]);
+    }
   };
 
   const handleStop = () => {

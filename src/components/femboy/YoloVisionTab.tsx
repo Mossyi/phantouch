@@ -240,8 +240,8 @@ export const YoloVisionTab: React.FC = () => {
                   beggingStartRef.current = Date.now();
               } else if (Date.now() - beggingStartRef.current > 5000) {
                   // 叩首求饶超过5秒，施舍暂停
-                   if (runtimeRef.current.isTimerRunning) {
-                       updateTimerRunning(false);
+                  if (runtimeRef.current.isTimerRunning) {
+                      updateTimerRunning(false);
                       void TTSManager.getInstance().speak('检测到极度臣服叩拜，已允许暂停，时间冻结。');
                       lastSpeakTimeRef.current = Date.now() + 5000;
                   }
@@ -249,8 +249,13 @@ export const YoloVisionTab: React.FC = () => {
                   setFailStreak(0);
                   return; // 叩首状态下跳过后续判定
               }
-              // 在求饶读条的5秒内，不算作违规，但也不流逝时间
-              isPoseValid = true;
+              // 在求饶读条的5秒内，不算作违规，但也冻结时间不继续倒数
+              if (runtimeRef.current.isTimerRunning) {
+                  updateTimerRunning(false);
+              }
+              failStartRef.current = 0;
+              setFailStreak(0);
+              return;
           } else {
               beggingStartRef.current = 0;
               
@@ -265,6 +270,7 @@ export const YoloVisionTab: React.FC = () => {
               
               // 2. 附加校验：绝对静止 (fidgeting)
               if (isPoseValid && runtimeRef.current.strictFidget && data.fidget > 3.0) {
+                  isPoseValid = false;
                   failReason = '身体晃动，绝对静止失败';
               }
               
@@ -340,10 +346,10 @@ export const YoloVisionTab: React.FC = () => {
       setShockLevel(newLvl);
 
       const currentSafety = useAppStore.getState().safetyConfig;
-      const maxShock = Math.min(
-        runtimeRef.current.maxIntensity,
+      const maxShock = resolveEnabledEmsCeiling(
         currentSafety.maxEmsStrengthA,
         currentSafety.maxEmsStrengthB,
+        runtimeRef.current.maxIntensity,
       );
       if (currentSafety.emergencyLock || maxShock <= 0) return;
       const randomIntensity = DeviceManager.getInstance().getRandomEmsStrength(maxShock);

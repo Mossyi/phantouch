@@ -1,5 +1,6 @@
 import { SignInCodeEngine } from '../tavern/signInCodeEngine';
 import { exportTavernRepository } from '../tavern/tavernChatRepository';
+import { writeLargeTavernValueAsync } from '../tavern/tavernLargeStorage';
 import { listLocalAsmrCategories, listLocalAsmrTracks, getLocalAsmrBlob, restoreLocalAsmrLibrary, validateLocalAsmrFile, LocalAsmrCategory, LocalAsmrTrack } from '../asmr/localAudioLibrary';
 
 const MAGIC = 'YCYBK001';
@@ -60,14 +61,16 @@ export async function readBackupPackage(file: Blob): Promise<BackupPackage> {
 export async function restoreBackupPackage(bundle: BackupPackage, mode: 'merge' | 'overwrite'): Promise<void> {
   const payload = JSON.parse(bundle.data);
   const repository = await exportTavernRepository();
-  // IndexedDB-only conversations count as existing data in non-destructive merge mode.
+  // IndexedDB-only conversations and kvBlobs count as existing data in non-destructive merge mode.
   if (mode === 'merge') {
     for (const item of repository.sessions) delete payload.snapshot[`ycy_tavern_chat_${item.cardId}`];
     for (const item of repository.archives) delete payload.snapshot[`ycy_tavern_archives_${item.cardId}`];
     for (const item of repository.branchLibraries) delete payload.snapshot[`ycy_tavern_branch_library_${item.cardId}`];
+    for (const blob of repository.kvBlobs || []) delete payload.snapshot[blob.key];
   }
   const json = JSON.stringify(payload);
   const previous = new Map<string, string | null>();
+  let restoredLargeEntries: Array<[string, string]> = [];
   try {
     await restoreLocalAsmrLibrary(bundle.categories, bundle.tracks, mode, () => {
       for (const key of Object.keys(payload.snapshot)) {
@@ -79,7 +82,11 @@ export async function restoreBackupPackage(bundle: BackupPackage, mode: 'merge' 
       }
       const restored = SignInCodeEngine.restoreFromCode(json, { extended: true, mode });
       if (!restored.success) throw new Error(restored.message);
+      restoredLargeEntries = restored.restoredLargeEntries || [];
     });
+    for (const [key, serialized] of restoredLargeEntries) {
+      await writeLargeTavernValueAsync(key, serialized);
+    }
   } catch (error) {
     try { for (const [key, value] of previous) if (localStorage.getItem(key) !== value) { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value); } }
     catch { throw new Error('恢复失败，且本机空间不足导致回滚不完整，请保留备份文件并清理空间后重试'); }

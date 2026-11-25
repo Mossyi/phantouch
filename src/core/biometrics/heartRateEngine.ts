@@ -26,6 +26,7 @@ export class HeartRateEngine {
   private simulatorTimer: any = null;
   private connectionGeneration = 0;
   private lastAdaptiveCheckTime: number = 0;
+  private lastAdaptiveZone: HeartRateZone | null = null;
   private lastAdaptiveMetricTime: number = 0;
 
   private state: HeartRateState = {
@@ -100,6 +101,7 @@ export class HeartRateEngine {
     this.state.currentZone = this.computeZone(initialBpm);
     this.state.historyBpm = [];
     this.lastAdaptiveCheckTime = 0;
+    this.lastAdaptiveZone = null;
     this.lastAdaptiveMetricTime = this.state.isAutoAdaptiveLoopActive ? Date.now() : 0;
   }
 
@@ -129,9 +131,14 @@ export class HeartRateEngine {
       this.lastAdaptiveMetricTime = 0;
     }
 
-    if (this.state.isAutoAdaptiveLoopActive && now - this.lastAdaptiveCheckTime > 7000) {
-      this.evaluateAdaptiveControl(bpm, zone);
-      this.lastAdaptiveCheckTime = now;
+    if (this.state.isAutoAdaptiveLoopActive) {
+      const isOverload = zone === 'overload_danger';
+      const isEdgeEscalation = zone === 'edge_climax' && this.lastAdaptiveZone !== 'edge_climax';
+      if (isOverload || isEdgeEscalation || now - this.lastAdaptiveCheckTime > 7000) {
+        this.lastAdaptiveZone = zone;
+        this.evaluateAdaptiveControl(bpm, zone);
+        this.lastAdaptiveCheckTime = now;
+      }
     }
 
     this.notify();
@@ -211,8 +218,10 @@ export class HeartRateEngine {
         HEART_RATE_MEASUREMENT_UUID,
         (value) => {
           if (generation !== this.connectionGeneration) return;
+          if (!value || value.byteLength < 2) return;
           const flags = value.getUint8(0);
           const isUint16 = (flags & 0x01) !== 0;
+          if (isUint16 && value.byteLength < 3) return;
           const bpm = isUint16 ? value.getUint16(1, true) : value.getUint8(1);
           if (bpm > 0) {
             this.processBpm(bpm);
@@ -233,6 +242,11 @@ export class HeartRateEngine {
       this.notify();
       return true;
     } catch (err: any) {
+      if (this.nativeDeviceId) {
+        const leakedId = this.nativeDeviceId;
+        this.nativeDeviceId = null;
+        await BleClient.disconnect(leakedId).catch(() => undefined);
+      }
       if (generation !== this.connectionGeneration) return false;
       this.addLog(`❌ 连接手环失败: ${err.message || err}`);
       throw err;
@@ -307,10 +321,11 @@ export class HeartRateEngine {
         if (generation !== this.connectionGeneration) return;
         const target = event.target as { value?: DataView } | null;
         const value = target?.value;
-        if (!value) return;
+        if (!value || value.byteLength < 2) return;
 
         const flags = value.getUint8(0);
         const isUint16 = (flags & 0x01) !== 0;
+        if (isUint16 && value.byteLength < 3) return;
         const bpm = isUint16 ? value.getUint16(1, true) : value.getUint8(1);
 
         if (bpm > 0) {
@@ -335,6 +350,13 @@ export class HeartRateEngine {
       this.notify();
       return true;
     } catch (err: any) {
+      if (this.bluetoothDevice?.gatt?.connected) {
+        try { this.bluetoothDevice.gatt.disconnect(); } catch {}
+      }
+      this.bluetoothDevice = null;
+      this.heartRateCharacteristic = null;
+      this.webHeartRateListener = null;
+      this.webDisconnectListener = null;
       if (generation !== this.connectionGeneration) return false;
       this.addLog(`❌ 连接手环失败: ${err.message}`);
       throw err;
@@ -342,11 +364,13 @@ export class HeartRateEngine {
   }
 
   startSimulator() {
-    this.disconnect();
+    void this.disconnect();
+    const simGen = ++this.connectionGeneration;
 
     this.state.isConnected = true;
     this.state.deviceName = '💓 生物心率模拟器';
     this.state.isSimulator = true;
+    this.state.isAutoAdaptiveLoopActive = false;
     this.resetMeasurements(78);
 
     this.addLog('🎮 虚拟生物心率模拟器已挂载！心率将随刺激动态自然波动。');
@@ -356,6 +380,7 @@ export class HeartRateEngine {
     let trend = 1;
 
     this.simulatorTimer = setInterval(() => {
+      if (simGen !== this.connectionGeneration) return;
       base += trend * (Math.random() * 3 + 1);
       if (base > 145) trend = -1;
       if (base < 72) trend = 1;
@@ -378,12 +403,13 @@ export class HeartRateEngine {
     const next = active !== undefined ? active : !this.state.isAutoAdaptiveLoopActive;
     this.state.isAutoAdaptiveLoopActive = next;
     this.lastAdaptiveMetricTime = next ? Date.now() : 0;
+    this.lastAdaptiveZone = null;
     this.addLog(next ? '🚀 AI 心率自适应调控闭环已开启！' : '⏸️ AI 心率自适应闭环已暂停');
     this.notify();
   }
 
   async disconnect(): Promise<void> {
-    this.connectionGeneration++;
+    const disconnectGen = ++this.connectionGeneration;
     const wasLoopActive = this.state.isAutoAdaptiveLoopActive;
 
     if (this.simulatorTimer) {
@@ -393,6 +419,15 @@ export class HeartRateEngine {
 
     const nativeId = this.nativeDeviceId;
     this.nativeDeviceId = null;
+    const characteristic = this.heartRateCharacteristic;
+    const device = this.bluetoothDevice;
+    const hrListener = this.webHeartRateListener;
+    const disconnectListener = this.webDisconnectListener;
+    this.heartRateCharacteristic = null;
+    this.bluetoothDevice = null;
+    this.webHeartRateListener = null;
+    this.webDisconnectListener = null;
+
     if (this.isNative && nativeId) {
       try {
         await BleClient.stopNotifications(nativeId, HEART_RATE_SERVICE_UUID, HEART_RATE_MEASUREMENT_UUID).catch(() => undefined);
@@ -400,41 +435,41 @@ export class HeartRateEngine {
       } catch {}
     }
 
-    if (this.heartRateCharacteristic) {
+    if (characteristic) {
       try {
-        if (this.webHeartRateListener) {
-          this.heartRateCharacteristic.removeEventListener('characteristicvaluechanged', this.webHeartRateListener);
+        if (hrListener) {
+          characteristic.removeEventListener('characteristicvaluechanged', hrListener);
         }
-        await this.heartRateCharacteristic.stopNotifications().catch(() => undefined);
+        await characteristic.stopNotifications().catch(() => undefined);
       } catch {}
     }
-    if (this.bluetoothDevice && this.webDisconnectListener) {
+    if (device && disconnectListener) {
       try {
-        this.bluetoothDevice.removeEventListener('gattserverdisconnected', this.webDisconnectListener);
-      } catch {}
-    }
-    this.webHeartRateListener = null;
-    this.webDisconnectListener = null;
-
-    if (this.bluetoothDevice && this.bluetoothDevice.gatt?.connected) {
-      try {
-        this.bluetoothDevice.gatt.disconnect();
+        device.removeEventListener('gattserverdisconnected', disconnectListener);
       } catch {}
     }
 
-    this.bluetoothDevice = null;
-    this.heartRateCharacteristic = null;
-    this.state.isConnected = false;
-    this.state.isSimulator = false;
-    this.state.isAutoAdaptiveLoopActive = false;
-    this.state.deviceName = '';
-    this.lastAdaptiveCheckTime = 0;
-    this.lastAdaptiveMetricTime = 0;
+    if (device && device.gatt?.connected) {
+      try {
+        device.gatt.disconnect();
+      } catch {}
+    }
 
     if (wasLoopActive) {
       this.addLog('🛑 心率生理监护中断，已安全切断硬件输出');
       void DeviceManager.getInstance().emergencyStop();
     }
+
+    if (disconnectGen !== this.connectionGeneration) return;
+
+    this.state.isConnected = false;
+    this.state.isSimulator = false;
+    this.state.isAutoAdaptiveLoopActive = false;
+    this.state.deviceName = '';
+    this.lastAdaptiveCheckTime = 0;
+    this.lastAdaptiveZone = null;
+    this.lastAdaptiveMetricTime = 0;
+
     this.notify();
   }
 }

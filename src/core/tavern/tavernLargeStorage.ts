@@ -12,8 +12,10 @@ export const LARGE_TAVERN_STORAGE_KEYS = [
   'ycy_tavern_immersive_templates',
   'ycy_tavern_data_bank_v1',
   'ycy_tavern_jailbreak_config_v1',
-  'ycy_tavern_st_regex_v1',
+  'ycy_tavern_st_regex_scripts_v1',
   'ycy_tavern_quick_replies_v1',
+  'ycy_tavern_ai_matches',
+  'ycy_match_favorites_v1',
 ] as const;
 
 export type LargeTavernStorageKey = (typeof LARGE_TAVERN_STORAGE_KEYS)[number];

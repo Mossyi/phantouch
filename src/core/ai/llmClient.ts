@@ -427,8 +427,12 @@ export const isMultimodalUnsupportedError = (err: any): boolean => {
     || msg.includes('model_not_found')
     || msg.includes('model not found')
     || msg.includes('unauthorized')
+    || msg.includes('invalid_api_key')
+    || msg.includes('authentication')
+    || status === 401
+    || status === 403
     || status === 429
-    || /\b429\b/.test(msg)
+    || /\b(?:401|403|429)\b/.test(msg)
   ) {
     return false;
   }
@@ -441,7 +445,9 @@ export const isMultimodalUnsupportedError = (err: any): boolean => {
     msg.includes('must be string') ||
     msg.includes('expected a string') ||
     msg.includes('type array') ||
-    (msg.includes('not support') && (status === 400 || status === 422 || /\b(?:400|422)\b/.test(msg)))
+    status === 400 ||
+    status === 422 ||
+    /\b(?:400|422)\b/.test(msg)
   ) {
     return true;
   }

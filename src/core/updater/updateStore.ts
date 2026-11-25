@@ -39,15 +39,19 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
     set({ apkChecking: true, notice: '' });
     try {
       const result = await checkForUpdates();
-      set({ apkResult: result, apkChecking: false });
-      if (result.hasUpdate) {
-        set({ modalKind: 'apk' });
+      if (result.error) {
+        set({ apkChecking: false, notice: `检查更新失败：${result.error}` });
+      } else if (result.hasUpdate) {
+        set({ apkResult: result, apkChecking: false, modalKind: 'apk' });
       } else {
         // 结果从“有更新”翻转为“无更新”时（例如已发布的版本被回滚），
         // 必须同步收起仍在提示的弹窗，否则它会继续显示“发现新版本”，与真实状态矛盾。
-        if (get().modalKind === 'apk') set({ modalKind: null });
-        if (result.error) set({ notice: `检查更新失败：${result.error}` });
-        else set({ notice: `当前已是最新版本 (${result.currentVersion})` });
+        set({
+          apkResult: result,
+          apkChecking: false,
+          ...(get().modalKind === 'apk' ? { modalKind: null } : {}),
+          notice: `当前已是最新版本 (${result.currentVersion})`,
+        });
       }
       return result;
     } catch (error) {

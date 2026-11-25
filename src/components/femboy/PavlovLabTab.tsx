@@ -67,7 +67,9 @@ const Panel: React.FC<{ title: string; caption: string; children: React.ReactNod
   return (
     <div className="mb-4" onClickCapture={(event) => {
       if (missingRequirements.length === 0) return;
-      if (!(event.target as HTMLElement).closest('button')) return;
+      const btn = (event.target as HTMLElement).closest('button');
+      if (!btn) return;
+      if (btn.textContent && /(中止|停止|终止|解除|取下|取消|退出)/.test(btn.textContent)) return;
       event.preventDefault();
       event.stopPropagation();
       onUnavailable(`当前缺少：${missingRequirements.map((item) => REQUIREMENT_LABELS[item]).join('、')}。请连接或配置后再开始。`);
@@ -227,7 +229,7 @@ export const PavlovLabTab: React.FC = () => {
     const generation = sessionGenerationRef.current;
 
     void (async () => {
-      await DeviceManager.getInstance().sendEmsWave('AB', randomWave.id);
+      await DeviceManager.getInstance().sendEmsWave('AB', randomWave.id, undefined, { autoStartStrength: false });
       if (generation !== sessionGenerationRef.current) return;
       await DeviceManager.getInstance().setEmsStrength('AB', safeStrength);
       if (generation !== sessionGenerationRef.current) {
@@ -700,7 +702,7 @@ export const PavlovLabTab: React.FC = () => {
               if (generation !== sessionGenerationRef.current) return;
            }
            
-           setTimeout(() => processSentence(idx + 1), 2000);
+           setTimeout(() => processSentence(idx + 2), 2000);
            return;
         }
         
@@ -763,6 +765,12 @@ export const PavlovLabTab: React.FC = () => {
       const AudioContextCls = window.AudioContext || (window as any).webkitAudioContext;
       const actx = new AudioContextCls();
       (window as any)._barkAudioCtx = actx;
+      await actx.resume().catch(() => undefined);
+      if (generation !== sessionGenerationRef.current) {
+        void actx.close().catch(() => undefined);
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       const source = actx.createMediaStreamSource(stream);
       const analyser = actx.createAnalyser();
       source.connect(analyser);
@@ -968,6 +976,12 @@ export const PavlovLabTab: React.FC = () => {
       (window as any)._muzzleStream = stream;
       const actx = new (window.AudioContext || (window as any).webkitAudioContext)();
       (window as any)._muzzleCtx = actx;
+      await actx.resume().catch(() => undefined);
+      if (generation !== sessionGenerationRef.current) {
+        void actx.close().catch(() => undefined);
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       const analyser = actx.createAnalyser();
       const source = actx.createMediaStreamSource(stream);
       source.connect(analyser);
@@ -1102,6 +1116,12 @@ export const PavlovLabTab: React.FC = () => {
       (window as any)._guardStream = stream;
       const actx = new (window.AudioContext || (window as any).webkitAudioContext)();
       (window as any)._guardCtx = actx;
+      await actx.resume().catch(() => undefined);
+      if (generation !== sessionGenerationRef.current) {
+        void actx.close().catch(() => undefined);
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       const analyser = actx.createAnalyser();
       const source = actx.createMediaStreamSource(stream);
       source.connect(analyser);
@@ -1902,7 +1922,7 @@ export const PavlovLabTab: React.FC = () => {
              )}
              <Target className={`w-12 h-12 mx-auto mb-4 ${sessionActive && phase === 'snout' ? 'text-fuchsia-500 animate-pulse' : 'text-slate-600'}`} />
              {sessionActive && phase === 'snout' ? (
-                <button onClick={stopAll} className="w-full py-3 bg-slate-800 text-fuchsia-400 rounded-xl font-bold">中止嗅探</button>
+                <button onClick={stopAll} className="w-full py-3 bg-slate-800 text-fuchsia-400 rounded-xl font-bold relative z-20">中止嗅探</button>
              ) : (
                 <button onClick={startSnout} disabled={sessionActive} className="w-full py-3 bg-fuchsia-600 text-white rounded-xl font-black disabled:opacity-50">开始触点专注</button>
              )}

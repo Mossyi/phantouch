@@ -111,7 +111,7 @@ export class EdgingEngine {
    * 启动高潮剥夺特训
    */
   startEdgingSession(targetRounds: number = 3) {
-    this.stopSession();
+    this.stopSession(this.state.isActive);
     const rounds = Number.isFinite(targetRounds) ? Math.min(20, Math.max(1, Math.round(targetRounds))) : 3;
 
     this.detector.resetCalibration();
@@ -246,7 +246,7 @@ export class EdgingEngine {
   /**
    * 停止特训
    */
-  stopSession() {
+  stopSession(stopHardware: boolean = true) {
     this.sessionGeneration++;
     if (this.cooldownTimer) {
       clearInterval(this.cooldownTimer);
@@ -260,6 +260,8 @@ export class EdgingEngine {
     this.state.isActive = false;
     this.state.currentPhase = 'idle';
     this.notify();
-    void DeviceManager.getInstance().emergencyStop();
+    if (stopHardware) {
+      void DeviceManager.getInstance().emergencyStop();
+    }
   }
 }

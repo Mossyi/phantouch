@@ -57,12 +57,71 @@ const shieldNonThinkingCode = (raw: string, isStreaming = false): { shielded: st
 };
 
 const stripNestedXmlThinkBlocks = (input: string): string => {
-  let out = input;
-  for (let pass = 0; pass < 8; pass += 1) {
-    const next = out.replace(THINK_INNERMOST_BLOCK_REGEX, '');
-    if (next === out) break;
-    out = next;
+  const openOnlyRe = /<+(thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?=\s|>)[^>]*>/gi;
+  const closeOnlyRe = /<+\/+\s*(thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?\s*>+|<+\/+\s*(thinking|think|thought|reasoning|lsp_thinking|seed:think)_never_used_[a-zA-Z0-9_-]*/gi;
+  const combinedRe = new RegExp(`(?:${openOnlyRe.source})|(?:${closeOnlyRe.source})`, 'gi');
+  const tokens: Array<{ kind: 'open' | 'close'; tag: string; start: number; end: number }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = combinedRe.exec(input)) !== null) {
+    const openTag = m[1]?.toLowerCase();
+    const closeTag = (m[2] || m[3])?.toLowerCase();
+    if (openTag) {
+      tokens.push({ kind: 'open', tag: openTag, start: m.index, end: m.index + m[0].length });
+    } else if (closeTag) {
+      tokens.push({ kind: 'close', tag: closeTag, start: m.index, end: m.index + m[0].length });
+    }
   }
+  if (tokens.length === 0) return input;
+
+  // 统计每个标签剩余的闭合次数，用于区分“真正嵌套成对”与“模型误写重复开标签后仅闭合一次”
+  const remainingCloses = new Map<string, number>();
+  for (const tok of tokens) {
+    if (tok.kind === 'close') {
+      remainingCloses.set(tok.tag, (remainingCloses.get(tok.tag) || 0) + 1);
+    }
+  }
+
+  const stack: Array<{ tag: string; start: number }> = [];
+  const removals: Array<[number, number]> = [];
+  for (const tok of tokens) {
+    if (tok.kind === 'open') {
+      stack.push({ tag: tok.tag, start: tok.start });
+    } else {
+      const leftAfterThis = Math.max(0, (remainingCloses.get(tok.tag) || 1) - 1);
+      remainingCloses.set(tok.tag, leftAfterThis);
+      let matchIdx = -1;
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        if (stack[i].tag === tok.tag) {
+          matchIdx = i;
+          break;
+        }
+      }
+      if (matchIdx < 0) continue;
+      // 若后续已无同类闭合标签，合并弹出栈内所有未闭合的同类开标签，防止残留开标签把后续正文吞空
+      let popFrom = matchIdx;
+      if (leftAfterThis === 0) {
+        for (let i = 0; i <= matchIdx; i += 1) {
+          if (stack[i].tag === tok.tag) {
+            popFrom = i;
+            break;
+          }
+        }
+      }
+      const start = stack[popFrom].start;
+      stack.splice(popFrom);
+      if (stack.length === 0) {
+        removals.push([start, tok.end]);
+      }
+    }
+  }
+  if (removals.length === 0) return input;
+  let out = '';
+  let cursor = 0;
+  for (const [start, end] of removals) {
+    if (start > cursor) out += input.slice(cursor, start);
+    if (end > cursor) cursor = end;
+  }
+  if (cursor < input.length) out += input.slice(cursor);
   return out;
 };
 
@@ -142,9 +201,6 @@ export function extractThinkingArtifacts(
       if (!openRegex.test(text)) {
         if (closeRegex.test(text)) {
           text = `<${tag}>${text}`;
-        } else if (isDefaultThink) {
-          // 截断未闭合的 prefill 思考块同样提取进思维链，避免丢失
-          text = `<${tag}>${text}</${tag}>`;
         }
       }
     }
@@ -305,9 +361,6 @@ export function stripCustomHiddenTags(
         : new RegExp(`<\\s*/\\s*${escTag}\\s*>`, 'i');
       if (!openRegex.test(text)) {
         if (closeRegex.test(text)) {
-          text = `<${tag}>${text}`;
-        } else if (isDefaultThink && !isStreaming) {
-          // 截断时模型未输出闭合标签：补全前缀交由 STREAMING_UNCLOSED_THINK_START 统一剥离，避免暴露整段思考
           text = `<${tag}>${text}`;
         } else {
           stillInsidePrefillBlock = true;

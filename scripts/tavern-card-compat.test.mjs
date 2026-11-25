@@ -4590,7 +4590,7 @@ test('五轮深度排障 第 4 轮回归：Regex/STscript/QuickReplies/Sandbox �
   assert.equal(san.stripThinkingArtifacts('<thinking>外层 <thinking>内层</thinking> 仍属思考</thinking>可见正文'), '可见正文');
   assert.equal(san.stripThinkingArtifacts('<seed:think>豆包推理</seed:think>回答内容'), '回答内容');
   assert.equal(san.extractThinkingArtifacts('<seed:think>豆包推理</seed:think>回答内容'), '豆包推理');
-  assert.equal(san.stripCustomHiddenTags('未闭合的预填推理截断', [], false, '<think>\n'), '');
+  assert.equal(san.stripCustomHiddenTags('未闭合的预填推理截断', [], true, '<think>\n'), '');
 
   // 8. 聊天备份与统计：剥离 flashImage.downloadUrl Base64、NaN usage 不污染统计
   const stats = bak.computeTavernChatStats([

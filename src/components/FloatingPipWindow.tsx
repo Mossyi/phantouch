@@ -416,11 +416,13 @@ export const FloatingPipWindow: React.FC = () => {
 
   // 硬件操作快捷增减（安全限幅保护与多通道联动保持）
   const handleEmsStep = (delta: number) => {
-    if (contractState?.isActive) return;
-    const curA = deviceState.ems?.strengthA ?? 0;
-    const curB = deviceState.ems?.strengthB ?? 0;
-    const maxA = safetyConfig.maxEmsStrengthA;
-    const maxB = safetyConfig.maxEmsStrengthB;
+    const liveState = useAppStore.getState();
+    if (liveState.contractState?.isActive) return;
+    if (liveState.safetyConfig.emergencyLock && delta > 0) return;
+    const curA = liveState.deviceState.ems?.strengthA ?? 0;
+    const curB = liveState.deviceState.ems?.strengthB ?? 0;
+    const maxA = liveState.safetyConfig.maxEmsStrengthA;
+    const maxB = liveState.safetyConfig.maxEmsStrengthB;
 
     let nextA = curA;
     let nextB = curB;
@@ -429,13 +431,19 @@ export const FloatingPipWindow: React.FC = () => {
     if (curA > 0 && curB === 0) {
       nextA = Math.max(0, Math.min(maxA, curA + delta));
       useAppStore.setState((prev) => ({
-        deviceState: { ...prev.deviceState, ems: { ...prev.deviceState.ems, strengthA: nextA } },
+        deviceState: {
+          ...prev.deviceState,
+          ems: { ...prev.deviceState.ems, strengthA: nextA, isShocking: nextA > 0 || prev.deviceState.ems.strengthB > 0 },
+        },
       }));
       runManualAction(() => dev.setEmsStrength('A', nextA));
     } else if (curB > 0 && curA === 0) {
       nextB = Math.max(0, Math.min(maxB, curB + delta));
       useAppStore.setState((prev) => ({
-        deviceState: { ...prev.deviceState, ems: { ...prev.deviceState.ems, strengthB: nextB } },
+        deviceState: {
+          ...prev.deviceState,
+          ems: { ...prev.deviceState.ems, strengthB: nextB, isShocking: prev.deviceState.ems.strengthA > 0 || nextB > 0 },
+        },
       }));
       runManualAction(() => dev.setEmsStrength('B', nextB));
     } else {
@@ -445,7 +453,7 @@ export const FloatingPipWindow: React.FC = () => {
       useAppStore.setState((prev) => ({
         deviceState: {
           ...prev.deviceState,
-          ems: { ...prev.deviceState.ems, strengthA: nextA, strengthB: nextB },
+          ems: { ...prev.deviceState.ems, strengthA: nextA, strengthB: nextB, isShocking: nextA > 0 || nextB > 0 },
         },
       }));
       if (nextA === nextB) {
@@ -460,20 +468,22 @@ export const FloatingPipWindow: React.FC = () => {
   };
 
   const handleEmsZero = () => {
-    if (contractState?.isActive) return;
+    if (useAppStore.getState().contractState?.isActive) return;
     useAppStore.setState((prev) => ({
       deviceState: {
         ...prev.deviceState,
-        ems: { ...prev.deviceState.ems, strengthA: 0, strengthB: 0 },
+        ems: { ...prev.deviceState.ems, strengthA: 0, strengthB: 0, activeWaveA: null, activeWaveB: null, isShocking: false },
       },
     }));
     runManualAction(() => dev.setEmsStrength('AB', 0));
   };
 
   const handleMotorStep = (delta: number) => {
-    if (contractState?.isActive) return;
-    const current = useAppStore.getState().deviceState.toy;
-    const nextA = Math.max(0, Math.min(safetyConfig.maxToyMotorARate, current.motorA + delta));
+    const liveState = useAppStore.getState();
+    if (liveState.contractState?.isActive) return;
+    if (liveState.safetyConfig.emergencyLock && delta > 0) return;
+    const current = liveState.deviceState.toy;
+    const nextA = Math.max(0, Math.min(liveState.safetyConfig.maxToyMotorARate, current.motorA + delta));
     useAppStore.setState((prev) => ({
       deviceState: {
         ...prev.deviceState,
@@ -484,14 +494,14 @@ export const FloatingPipWindow: React.FC = () => {
   };
 
   const handleStopMotor = () => {
-    if (contractState?.isActive) return;
+    if (useAppStore.getState().contractState?.isActive) return;
     useAppStore.setState((prev) => ({
       deviceState: {
         ...prev.deviceState,
-        toy: { ...prev.deviceState.toy, motorA: 0, motorB: 0, motorC: 0 },
+        toy: { ...prev.deviceState.toy, motorA: 0, motorB: 0, motorC: 0, activePattern: null, patternRemainingSec: 0, isTurbo: false },
       },
     }));
-    runManualAction(() => dev.setToyMotor(0, 0, 0));
+    runManualAction(() => dev.stopToy());
   };
 
   if (!floatingWindowState.isOpen) {

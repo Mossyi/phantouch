@@ -206,7 +206,16 @@ const createBridgeSocket = (bridge: PlanAsrNativeBridge, url: string, headers: R
       socket.onclose?.();
     },
   };
-  const belongs = (payload: { socketId?: string }) => !socketId || payload.socketId === socketId;
+  const knownBridgeSocketIds = ((globalThis as { __YCY_PLAN_ASR_SOCKET_IDS__?: Set<string> }).__YCY_PLAN_ASR_SOCKET_IDS__ ||= new Set<string>());
+  const belongs = (payload: { socketId?: string }) => {
+    if (socketId) return !payload.socketId || payload.socketId === socketId;
+    if (payload.socketId && knownBridgeSocketIds.has(payload.socketId)) return false;
+    if (payload.socketId) {
+      socketId = payload.socketId;
+      knownBridgeSocketIds.add(socketId);
+    }
+    return true;
+  };
   queueMicrotask(() => {
     void (async () => {
       handles.push(await bridge.addListener('open', (payload) => {
@@ -224,7 +233,7 @@ const createBridgeSocket = (bridge: PlanAsrNativeBridge, url: string, headers: R
         socket.onerror?.(new Error(redactSecret(payload.message || '', headers)));
       }));
       handles.push(await bridge.addListener('close', (payload) => {
-        if (closed || (socketId && payload.socketId && payload.socketId !== socketId)) return;
+        if (closed || !belongs(payload)) return;
         socket.close();
       }));
       if (closed) {
@@ -232,6 +241,7 @@ const createBridgeSocket = (bridge: PlanAsrNativeBridge, url: string, headers: R
         return;
       }
       const opened = await bridge.open({ url, headers, connectTimeoutMs: 12000 });
+      if (opened.socketId) knownBridgeSocketIds.add(opened.socketId);
       if (closed) {
         void bridge.close({ socketId: opened.socketId }).catch(() => undefined);
         handles.splice(0).forEach((handle) => { void handle.remove(); });
@@ -390,7 +400,9 @@ export const transcribePlanAsr = async (input: {
     let settled = false;
     let audioStarted = false;
     let latest = '';
-    const timeout = setTimeout(() => finish(new Error('火山方舟 Plan 语音识别超时')), 25000);
+    const delay = input.segmentDelayMs ?? 200;
+    const timeoutMs = Math.max(25_000, segments.length * delay + 15_000);
+    const timeout = setTimeout(() => finish(new Error('火山方舟 Plan 语音识别超时')), timeoutMs);
     const finish = (error?: Error, text = '') => {
       if (settled) return;
       settled = true;
@@ -410,11 +422,12 @@ export const transcribePlanAsr = async (input: {
     socket.onerror = (error) => finish(new Error(error instanceof Error && error.message ? error.message : '火山方舟 Plan 语音识别连接失败'));
     socket.onclose = () => finish(new Error('火山方舟 Plan 语音识别在返回文本前断开'));
     const sendAudio = async () => {
-      const delay = input.segmentDelayMs ?? 200;
       for (let index = 0; index < segments.length; index += 1) {
-        if (input.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        if (settled || input.signal?.aborted) return;
         const isLast = index === segments.length - 1;
-        socket.send(await buildPlanAsrAudioRequest(index + 2, segments[index], isLast));
+        const frame = await buildPlanAsrAudioRequest(index + 2, segments[index], isLast);
+        if (settled || input.signal?.aborted) return;
+        socket.send(frame);
         if (!isLast) await waitForSegment(delay, input.signal);
       }
     };

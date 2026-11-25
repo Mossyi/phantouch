@@ -7936,7 +7936,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         {/* 消息滚动流 (自适应高度，仅内部滚动，支持长会话窗口化轻量渲染；沉浸模式下横向占满聊天框并切换暗红丝绒画布) */}
         <div
           ref={chatContainerRef}
-          className={`tavern-scroll-canvas flex-1 min-h-0 overflow-y-auto p-3 overscroll-contain ${immersiveStory ? `!px-1.5 !py-2 ${activeCard.sceneWallpaper ? '' : 'story-template-canvas'}` : ''}`}
+          className={`tavern-scroll-canvas flex-1 min-h-0 overflow-y-auto p-3 space-y-3 overscroll-contain ${immersiveStory ? `!px-1.5 !py-2 ${activeCard.sceneWallpaper ? '' : 'story-template-canvas'}` : ''}`}
         >
           <div ref={messagesContentRef} className={immersiveStory ? 'space-y-2.5' : 'space-y-3'}>
           {messages.length > visibleHistoryCount && (

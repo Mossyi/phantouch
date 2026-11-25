@@ -2,7 +2,12 @@ import { exportTavernRepository } from './tavernChatRepository';
 import { branchStorageRevision, stampBranchLibrary } from './tavernBranchMemory';
 import { TAVERN_NOTEPAD_STORAGE_PREFIX, normalizeTavernNotepadState } from './tavernNotepad';
 import { normalizeTavernJailbreakConfig, TAVERN_JAILBREAK_STORAGE_KEY } from './tavernJailbreak';
-import { LARGE_TAVERN_STORAGE_KEYS, getLargeTavernUpdatedAt, writeLargeTavernValue } from './tavernLargeStorage';
+import {
+  LARGE_TAVERN_STORAGE_KEYS,
+  getLargeTavernUpdatedAt,
+  readLargeTavernValue,
+  writeLargeTavernValue,
+} from './tavernLargeStorage';
 
 /**
  * 役次元 · 本地迁移码引擎（Base64 仅用于传输，不是加密）
@@ -54,6 +59,7 @@ export class SignInCodeEngine {
     'ycy_tavern_connection_profiles_v1',
     'ycy_tavern_st_extensions_v1',
     'ycy_tavern_st_regex_scripts_v1',
+    'ycy_tavern_scoped_regex_muted_cards_v1',
     'ycy_tavern_quick_replies_v1',
     'ycy_tavern_vector_config_v1',
     'ycy_tavern_translation_config_v1',
@@ -119,7 +125,8 @@ export class SignInCodeEngine {
       || /^ycy_tavern_stats_[a-zA-Z0-9_-]{1,160}$/.test(key)
       || /^ycy_tavern_group_[a-zA-Z0-9_-]{1,160}$/.test(key)
       || /^ycy_tavern_group_opts_[a-zA-Z0-9_-]{1,160}$/.test(key)
-      || /^ycy_tavern_immersive_group_[a-zA-Z0-9_-]{1,160}$/.test(key);
+      || /^ycy_tavern_immersive_group_[a-zA-Z0-9_-]{1,160}$/.test(key)
+      || /^ycy_tavern_chat_worldbooks_[a-zA-Z0-9_-]{1,160}$/.test(key);
   }
 
   private static redactSecrets(value: unknown, depth = 0): unknown {
@@ -300,7 +307,7 @@ export class SignInCodeEngine {
   /**
    * 通过登录码字符串 / JSON 恢复全量数据
    */
-  static restoreFromCode(codeOrJson: string, options: { extended?: boolean; mode?: 'merge' | 'overwrite'; dryRun?: boolean } = {}): { success: boolean; message: string } {
+  static restoreFromCode(codeOrJson: string, options: { extended?: boolean; mode?: 'merge' | 'overwrite'; dryRun?: boolean } = {}): { success: boolean; message: string; restoredLargeEntries?: Array<[string, string]> } {
     try {
       let jsonStr = codeOrJson.trim();
       if (!jsonStr || jsonStr.length > (options.extended ? 50_000_000 : 5_000_000)) {
@@ -350,7 +357,8 @@ export class SignInCodeEngine {
         if (serialized.length > (options.extended ? 20_000_000 : 2_000_000)) {
           return { success: false, message: `数据项 ${key} 超过 2 MB 安全限制。` };
         }
-        if (options.mode !== 'merge' || localStorage.getItem(key) === null) {
+        const largeKeyExists = localStorage.getItem(key) !== null || readLargeTavernValue(key) !== null;
+        if (options.mode !== 'merge' || !largeKeyExists) {
           const branchCardId = key.match(/^ycy_tavern_branch_library_([a-zA-Z0-9_-]{1,160})$/)?.[1];
           // An intentional restore must outrank a previous IndexedDB fallback.
           if (branchCardId && !options.dryRun) serialized = JSON.stringify(stampBranchLibrary(branchCardId, JSON.parse(serialized)));
@@ -368,12 +376,14 @@ export class SignInCodeEngine {
       });
       const restoredKeys = [...validated.map(([key]) => key), ...restoredRepositoryTimestampKeys];
       const previousValues = restoredKeys.map((key) => [key, localStorage.getItem(key)] as const);
+      const restoredLargeEntries: Array<[string, string]> = [];
       try {
         const largeKeySet = new Set<string>(LARGE_TAVERN_STORAGE_KEYS);
         for (const [key, serialized] of validated) {
           if (largeKeySet.has(key) || key.startsWith('ycy_tavern_immersive_group_')) {
             const res = writeLargeTavernValue(key, serialized);
             if (!res.persisted) throw new Error(`写入 ${key} 失败，本地存储空间不足`);
+            restoredLargeEntries.push([key, serialized]);
           } else {
             localStorage.setItem(key, serialized);
           }
@@ -393,6 +403,7 @@ export class SignInCodeEngine {
       return {
         success: true,
         message: `成功恢复 ${validated.length} 项核心数据（API Key 未导入）！页面即将刷新。`,
+        restoredLargeEntries,
       };
     } catch (e: any) {
       return { success: false, message: `恢复失败: ${e.message}` };

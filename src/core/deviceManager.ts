@@ -194,6 +194,7 @@ export class DeviceManager {
   private toyOperationGeneration = 0;
   private enemaOperationGeneration = 0;
   private emsOperationGeneration = 0;
+  private emergencyStopGeneration = 0;
   private scheduledOutputStopTimers: Partial<Record<'ems' | 'toy', ReturnType<typeof setTimeout>>> = {};
   private scheduledOutputGenerations: Record<'ems' | 'toy', number> = { ems: 0, toy: 0 };
 
@@ -239,12 +240,36 @@ export class DeviceManager {
           this.currentState.deviceId = this.dglabClient.getTargetId();
           this.currentState.lastHeartbeat = Date.now();
         } else if (status === 'waiting_pair') {
+          this.stopDglabStreamLoop();
+          this.clearEmsOperations();
+          this.invalidateScheduledOutputStop('ems');
+          this.currentState.ems.strengthA = 0;
+          this.currentState.ems.strengthB = 0;
+          this.currentState.ems.activeWaveA = null;
+          this.currentState.ems.activeWaveB = null;
+          this.currentState.ems.isShocking = false;
           this.currentState.connectionStatus = 'connecting';
           this.currentState.deviceName = detail || '等待 DG-LAB App 扫码绑定';
         } else if (status === 'disconnected') {
+          this.stopDglabStreamLoop();
+          this.clearEmsOperations();
+          this.invalidateScheduledOutputStop('ems');
+          this.currentState.ems.strengthA = 0;
+          this.currentState.ems.strengthB = 0;
+          this.currentState.ems.activeWaveA = null;
+          this.currentState.ems.activeWaveB = null;
+          this.currentState.ems.isShocking = false;
           this.currentState.connectionStatus = 'disconnected';
           this.currentState.deviceName = 'DG-LAB WebSocket 已断开';
         } else if (status === 'error') {
+          this.stopDglabStreamLoop();
+          this.clearEmsOperations();
+          this.invalidateScheduledOutputStop('ems');
+          this.currentState.ems.strengthA = 0;
+          this.currentState.ems.strengthB = 0;
+          this.currentState.ems.activeWaveA = null;
+          this.currentState.ems.activeWaveB = null;
+          this.currentState.ems.isShocking = false;
           this.currentState.connectionStatus = 'error';
           this.currentState.deviceName = detail || 'DG-LAB 连接异常';
         }
@@ -252,6 +277,23 @@ export class DeviceManager {
       },
       onStrengthUpdate: (strengthA, strengthB, limitA, limitB) => {
         if (this.currentMode !== 'dglab') return;
+        const reportedA = typeof strengthA === 'number' && Number.isFinite(strengthA) ? strengthA : 0;
+        const reportedB = typeof strengthB === 'number' && Number.isFinite(strengthB) ? strengthB : 0;
+        if (this.safetyConfig.emergencyLock) {
+          const nonStaleA = reportedA > 0 && !this.isEmsStaleReport('A', reportedA);
+          const nonStaleB = reportedB > 0 && !this.isEmsStaleReport('B', reportedB);
+          if (nonStaleA || nonStaleB) {
+            void this.dglabClient.emergencyStop().catch(() => undefined);
+          }
+          this.currentState.ems.strengthA = 0;
+          this.currentState.ems.strengthB = 0;
+          this.currentState.ems.isShocking = false;
+          if (typeof limitA === 'number' && Number.isFinite(limitA)) this.currentState.ems.limitA = limitA;
+          if (typeof limitB === 'number' && Number.isFinite(limitB)) this.currentState.ems.limitB = limitB;
+          this.currentState.lastHeartbeat = Date.now();
+          this.notifyState();
+          return;
+        }
         // 安全限制：DG-Lab 回报也必须经过上限校验与急停锁逻辑
         if (typeof strengthA === 'number' && Number.isFinite(strengthA)) {
           if (strengthA > 0) {
@@ -261,6 +303,7 @@ export class DeviceManager {
               if (overLimitA && !this.safetyConfig.emergencyLock) {
                 this.currentState.connectionStatus = 'error';
                 void this.latchEmergencyStop();
+                return;
               }
             }
           } else {
@@ -275,14 +318,15 @@ export class DeviceManager {
               if (overLimitB && !this.safetyConfig.emergencyLock) {
                 this.currentState.connectionStatus = 'error';
                 void this.latchEmergencyStop();
+                return;
               }
             }
           } else {
             this.currentState.ems.strengthB = 0;
           }
         }
-        this.currentState.ems.limitA = limitA;
-        this.currentState.ems.limitB = limitB;
+        if (typeof limitA === 'number' && Number.isFinite(limitA)) this.currentState.ems.limitA = limitA;
+        if (typeof limitB === 'number' && Number.isFinite(limitB)) this.currentState.ems.limitB = limitB;
         this.currentState.ems.isShocking = this.currentState.ems.strengthA > 0 || this.currentState.ems.strengthB > 0;
         this.currentState.lastHeartbeat = Date.now();
         this.notifyState();
@@ -530,14 +574,13 @@ export class DeviceManager {
     const generation = this.hardwareWriteGenerations[channel];
     const guardedWrite = async () => {
       if (generation !== this.hardwareWriteGenerations[channel]) return;
-      await write();
+      await this.withWriteTimeout(channel, write(), generation);
     };
     const pending = this.hardwareWriteQueues[channel].then(guardedWrite, guardedWrite);
-    // 队列必须无条件能继续。这里给每次写入套超时：一旦某次 write() 永不 settle，
-    // 后面排队的指令（含归零）会全部永久卡死，且调用方永远 await 不到结果。
-    const guarded = this.withWriteTimeout(channel, pending, generation);
-    this.hardwareWriteQueues[channel] = guarded.catch(() => undefined);
-    return guarded;
+    // 队列必须无条件能继续。单次写入超时在真正开始执行时才启动，
+    // 避免排在后面的指令因为等待前面写入而在队列中误超时。
+    this.hardwareWriteQueues[channel] = pending.catch(() => undefined);
+    return pending;
   }
 
   /** 调整单次硬件写入的超时（毫秒）。主要供测试与现场排障使用。 */
@@ -1292,6 +1335,18 @@ export class DeviceManager {
       if (emsVer === 'coyote_v2') {
         if (bytes.length === 3) {
           const parsed = CoyoteV2Protocol.parseStrengthPacket(bytes);
+          if (this.safetyConfig.emergencyLock) {
+            const nonStaleA = parsed.strengthA > 0 && !this.isEmsStaleReport('A', parsed.strengthA);
+            const nonStaleB = parsed.strengthB > 0 && !this.isEmsStaleReport('B', parsed.strengthB);
+            if (nonStaleA || nonStaleB) {
+              void this.sendDirectEmsStop().catch(() => undefined);
+            }
+            this.currentState.ems.strengthA = 0;
+            this.currentState.ems.strengthB = 0;
+            this.currentState.ems.isShocking = false;
+            this.notifyState();
+            return;
+          }
           // 安全限制：V2 回报也必须经过上限校验与急停锁逻辑 (与 YCY 分支一致)
           if (parsed.strengthA > 0) {
             const overLimitA = parsed.strengthA > this.safetyConfig.maxEmsStrengthA;
@@ -1300,6 +1355,7 @@ export class DeviceManager {
               if (overLimitA && !this.safetyConfig.emergencyLock) {
                 this.currentState.connectionStatus = 'error';
                 void this.latchEmergencyStop();
+                return;
               }
             }
           } else {
@@ -1312,6 +1368,7 @@ export class DeviceManager {
               if (overLimitB && !this.safetyConfig.emergencyLock) {
                 this.currentState.connectionStatus = 'error';
                 void this.latchEmergencyStop();
+                return;
               }
             }
           } else {
@@ -1328,6 +1385,18 @@ export class DeviceManager {
       } else if (emsVer === 'coyote_v3') {
         const parsed = CoyoteV3Protocol.parseNotifyPacket(bytes);
         if (parsed.type === 'strength') {
+          if (this.safetyConfig.emergencyLock) {
+            const nonStaleA = (parsed.strengthA ?? 0) > 0 && !this.isEmsStaleReport('A', parsed.strengthA ?? 0);
+            const nonStaleB = (parsed.strengthB ?? 0) > 0 && !this.isEmsStaleReport('B', parsed.strengthB ?? 0);
+            if (nonStaleA || nonStaleB) {
+              void this.sendDirectEmsStop().catch(() => undefined);
+            }
+            this.currentState.ems.strengthA = 0;
+            this.currentState.ems.strengthB = 0;
+            this.currentState.ems.isShocking = false;
+            this.notifyState();
+            return;
+          }
           // 迟到的旧 B1（序列号非 0 且不是最近一次改强度指令）描述的是已被覆盖的强度。
           // 若照单全收，推流帧会把它重新发给设备，输出在新旧强度之间来回跳动，
           // 停止后立刻重新开始时还可能被旧的 0 回报整个关掉。这类回报只做超限检查，不回写状态。
@@ -1351,6 +1420,7 @@ export class DeviceManager {
                 if (overLimitA && !this.safetyConfig.emergencyLock) {
                   this.currentState.connectionStatus = 'error';
                   void this.latchEmergencyStop();
+                  return;
                 }
               }
             } else {
@@ -1365,6 +1435,7 @@ export class DeviceManager {
                 if (overLimitB && !this.safetyConfig.emergencyLock) {
                   this.currentState.connectionStatus = 'error';
                   void this.latchEmergencyStop();
+                  return;
                 }
               }
             } else {
@@ -1393,6 +1464,15 @@ export class DeviceManager {
       }
       if (result.type === 'channelA' && result.data) {
         const reportedStrength = result.data.strength;
+        if (this.safetyConfig.emergencyLock) {
+          if (result.data.isActive !== false && typeof reportedStrength === 'number' && Number.isFinite(reportedStrength) && reportedStrength > 0 && !this.isEmsStaleReport('A', reportedStrength)) {
+            void this.sendDirectEmsStop().catch(() => undefined);
+          }
+          this.currentState.ems.strengthA = 0;
+          this.currentState.ems.isShocking = false;
+          this.notifyState();
+          return;
+        }
         if (result.data.isActive === false) {
           this.currentState.ems.strengthA = 0;
         } else if (typeof reportedStrength === 'number' && Number.isFinite(reportedStrength) && reportedStrength > 0) {
@@ -1403,11 +1483,21 @@ export class DeviceManager {
             if (overLimit && !this.safetyConfig.emergencyLock) {
               this.currentState.connectionStatus = 'error';
               void this.latchEmergencyStop();
+              return;
             }
           }
         }
       } else if (result.type === 'channelB' && result.data) {
         const reportedStrength = result.data.strength;
+        if (this.safetyConfig.emergencyLock) {
+          if (result.data.isActive !== false && typeof reportedStrength === 'number' && Number.isFinite(reportedStrength) && reportedStrength > 0 && !this.isEmsStaleReport('B', reportedStrength)) {
+            void this.sendDirectEmsStop().catch(() => undefined);
+          }
+          this.currentState.ems.strengthB = 0;
+          this.currentState.ems.isShocking = false;
+          this.notifyState();
+          return;
+        }
         if (result.data.isActive === false) {
           this.currentState.ems.strengthB = 0;
         } else if (typeof reportedStrength === 'number' && Number.isFinite(reportedStrength) && reportedStrength > 0) {
@@ -1417,6 +1507,7 @@ export class DeviceManager {
             if (overLimit && !this.safetyConfig.emergencyLock) {
               this.currentState.connectionStatus = 'error';
               void this.latchEmergencyStop();
+              return;
             }
           }
         }
@@ -1488,6 +1579,7 @@ export class DeviceManager {
       throw new Error('DG-LAB 郊狼 App 尚未扫码绑定');
     }
     this.invalidateScheduledOutputStop('ems');
+    const stopGen = this.emergencyStopGeneration;
 
     let valA = this.currentState.ems.strengthA;
     let valB = this.currentState.ems.strengthB;
@@ -1522,7 +1614,7 @@ export class DeviceManager {
     this.notifyState();
 
     // 2. 硬件下发 (若已连接真实 BLE / 郊狼 Socket 设备则异步写入协议包)
-    if (this.currentMode === 'ble') {
+    if (this.currentMode === 'ble' && this.bleManagers.ems.isConnected()) {
       try {
         const strengthA = channel === 'A' || channel === 'AB' ? valA : this.currentState.ems.strengthA;
         const strengthB = channel === 'B' || channel === 'AB' ? valB : this.currentState.ems.strengthB;
@@ -1530,6 +1622,9 @@ export class DeviceManager {
         if (ver === 'coyote_v2') {
           const packet = CoyoteV2Protocol.buildStrengthPacket(strengthA, strengthB);
           await this.enqueueHardwareWrite('ems', () => this.bleManagers.ems.sendPacket(packet), true);
+          if (strength > 0 && (stopGen !== this.emergencyStopGeneration || this.safetyConfig.emergencyLock)) {
+            return '急停已触发，已中止本次电击下发';
+          }
           if (strengthA > 0 || strengthB > 0) {
             this.startCoyoteStreamLoop();
           } else {
@@ -1544,6 +1639,9 @@ export class DeviceManager {
             seq: this.nextCoyoteSeq(),
           });
           await this.enqueueHardwareWrite('ems', () => this.bleManagers.ems.sendPacket(packet), true);
+          if (strength > 0 && (stopGen !== this.emergencyStopGeneration || this.safetyConfig.emergencyLock)) {
+            return '急停已触发，已中止本次电击下发';
+          }
           if (strengthA > 0 || strengthB > 0) {
             this.startCoyoteStreamLoop();
             // V3 的强度包本身只携带"强度书签"，波形强度切片默认全 0；
@@ -1577,7 +1675,7 @@ export class DeviceManager {
         await this.latchEmergencyStop();
         throw new Error(`BLE EMS 数据下发失败: ${e instanceof Error ? e.message : String(e)}`);
       }
-    } else if (this.currentMode === 'dglab') {
+    } else if (this.currentMode === 'dglab' && this.dglabClient.isConnected()) {
       try {
         if (channel === 'A' || channel === 'AB') await this.dglabClient.setStrength(1, valA);
         if (channel === 'B' || channel === 'AB') await this.dglabClient.setStrength(2, valB);
@@ -1588,6 +1686,9 @@ export class DeviceManager {
         if (valB <= 0 && (channel === 'B' || channel === 'AB')) {
           await this.dglabClient.clearWave(2);
           this.resetDglabChannel('B');
+        }
+        if (strength > 0 && (stopGen !== this.emergencyStopGeneration || this.safetyConfig.emergencyLock)) {
+          return '急停已触发，已中止本次电击下发';
         }
         if (this.currentState.ems.strengthA > 0 || this.currentState.ems.strengthB > 0) {
           this.startDglabStreamLoop();
@@ -1601,6 +1702,10 @@ export class DeviceManager {
       }
     } else if (this.currentMode === 'bridge' && strength <= 0) {
       await this.triggerBridgeEvent('_stop_all');
+    }
+
+    if (strength > 0 && (stopGen !== this.emergencyStopGeneration || this.safetyConfig.emergencyLock)) {
+      return '急停已触发，已中止本次电击下发';
     }
 
     if (!wasShocking && this.currentState.ems.isShocking) {
@@ -1647,6 +1752,8 @@ export class DeviceManager {
     if (!wave) return `未知波形: ${waveName}`;
     this.invalidateScheduledOutputStop('ems');
     this.clearEmsOperations();
+    const emsGen = this.emsOperationGeneration;
+    const stopGen = this.emergencyStopGeneration;
     const canonicalWaveId = wave.id;
     if (durationSec !== undefined) {
       this.assertFiniteNumber(durationSec, '波形时长');
@@ -1679,6 +1786,9 @@ export class DeviceManager {
         if (configuredFloor > 0) {
           for (const target of silentChannels) {
             await this.setEmsStrength(target, configuredFloor);
+            if (emsGen !== this.emsOperationGeneration || stopGen !== this.emergencyStopGeneration || this.safetyConfig.emergencyLock) {
+              return '电击波形已被新指令或急停中止';
+            }
           }
           autoStartedStrength = Math.max(...silentChannels.map(readStrength));
         }
@@ -1688,6 +1798,10 @@ export class DeviceManager {
         this.reportOutputRefusal('zero_strength', message);
         return message;
       }
+    }
+
+    if (emsGen !== this.emsOperationGeneration || stopGen !== this.emergencyStopGeneration || this.safetyConfig.emergencyLock) {
+      return '电击波形已被新指令或急停中止';
     }
 
     // 2. 硬件下发
@@ -1747,6 +1861,9 @@ export class DeviceManager {
           await this.dglabClient.clearWave(2);
           this.resetDglabChannel('B');
         }
+        if (emsGen !== this.emsOperationGeneration || stopGen !== this.emergencyStopGeneration || this.safetyConfig.emergencyLock) {
+          return '电击波形已被新指令或急停中止';
+        }
         if (this.currentState.ems.strengthA > 0 || this.currentState.ems.strengthB > 0) {
           this.startDglabStreamLoop();
           await this.tickDglabStream();
@@ -1764,17 +1881,24 @@ export class DeviceManager {
       }
     }
 
+    if (emsGen !== this.emsOperationGeneration || stopGen !== this.emergencyStopGeneration || this.safetyConfig.emergencyLock) {
+      return '电击波形已被新指令或急停中止';
+    }
+
     this.triggerHapticFeedback([100, 30, 100, 30, 100]);
     if (this.currentState.ems.isShocking) {
       AchievementEngine.getInstance().checkHardwareAction('ems_wave', canonicalWaveId);
     }
     if (durationSec !== undefined) {
-      const generation = this.emsOperationGeneration;
+      if (this.activeEmsStopTimer) {
+        clearTimeout(this.activeEmsStopTimer);
+        this.activeEmsStopTimer = null;
+      }
       this.activeEmsStopTimer = setTimeout(() => {
-        if (generation === this.emsOperationGeneration) {
+        if (emsGen === this.emsOperationGeneration && stopGen === this.emergencyStopGeneration) {
           void this.setEmsStrength(channel, 0).catch((error) => {
             console.warn('EMS 定时停止失败:', error);
-            if (generation === this.emsOperationGeneration) void this.latchEmergencyStop();
+            if (emsGen === this.emsOperationGeneration) void this.latchEmergencyStop();
           });
         }
       }, durationSec * 1000);
@@ -1800,6 +1924,12 @@ export class DeviceManager {
       throw new Error('玩具蓝牙设备尚未连接');
     }
     this.invalidateScheduledOutputStop('toy');
+    if (isStopping) {
+      this.clearToyOperations();
+      this.currentState.toy.activePattern = null;
+      this.currentState.toy.patternRemainingSec = 0;
+      this.currentState.toy.isTurbo = false;
+    }
 
     // 各通道独立速率截断
     const limitA = this.safetyConfig.maxToyMotorARate ?? 20;
@@ -1941,6 +2071,9 @@ export class DeviceManager {
         await this.latchEmergencyStop();
         throw error;
       }
+      if (generation !== this.toyOperationGeneration || this.safetyConfig.emergencyLock) {
+        return '超频冲刺已被中止';
+      }
       this.turboTimer = setTimeout(() => {
         if (generation === this.toyOperationGeneration) {
           void this.stopToy().catch((error) => {
@@ -1959,6 +2092,9 @@ export class DeviceManager {
       c: this.safetyConfig.maxToyMotorCRate,
     });
     await this.setToyMotor(20, 20, 20);
+    if (generation !== this.toyOperationGeneration || this.safetyConfig.emergencyLock) {
+      return '超频冲刺已被中止';
+    }
     this.triggerHapticFeedback([200, 50, 200, 50, 200]);
 
     this.turboTimer = setTimeout(() => {
@@ -2217,6 +2353,8 @@ export class DeviceManager {
   // ================= 全局一键紧急制动 (E-STOP) =================
 
   async emergencyStop(recordAchievement: boolean = false): Promise<string> {
+    this.emergencyStopGeneration++;
+    const stopGen = this.emergencyStopGeneration;
     const stoppedMode = this.currentMode;
     const staleWrites = this.invalidateQueuedHardwareWrites();
     this.stopCoyoteStreamLoop();
@@ -2227,6 +2365,9 @@ export class DeviceManager {
     this.clearEnemaOperations();
     this.invalidateScheduledOutputStop('ems');
     this.invalidateScheduledOutputStop('toy');
+    const emsGen = this.emsOperationGeneration;
+    const toyGen = this.toyOperationGeneration;
+    const enemaGen = this.enemaOperationGeneration;
 
     // 先同步更新安全状态，避免等待 BLE/网络期间 UI 仍显示设备运行。
     this.currentState.ems.strengthA = 0;
@@ -2290,8 +2431,25 @@ export class DeviceManager {
     }
 
     // An already-running write may finish after the first stop packet. Send a
-    // second stop once the stale queue drains so an old command cannot revive output.
-    void staleWrites.then(stopPhysicalOutputs).catch((error) => {
+    // second stop once the stale queue drains so an old command cannot revive output,
+    // unless a brand-new session/command has already been started afterwards.
+    void staleWrites.then(() => {
+      const noNewSession = (
+        this.currentMode === stoppedMode
+        && this.emergencyStopGeneration === stopGen
+        && this.emsOperationGeneration === emsGen
+        && this.toyOperationGeneration === toyGen
+        && this.enemaOperationGeneration === enemaGen
+        && !this.currentState.ems.isShocking
+        && this.currentState.toy.motorA === 0
+        && this.currentState.toy.motorB === 0
+        && this.currentState.toy.motorC === 0
+        && this.currentState.enema.peristalticState === 0
+        && this.currentState.enema.waterPumpState === 0
+      );
+      if (!noNewSession) return;
+      return stopPhysicalOutputs();
+    }).catch((error) => {
       console.warn('急停补偿指令发送失败:', error);
     });
 

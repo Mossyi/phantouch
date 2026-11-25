@@ -108,6 +108,7 @@ export class DGLabSocketClient {
         };
 
         this.ws.onopen = () => {
+          if (this.ws !== currentWs) return;
           this.updateStatus('waiting_pair', '已连接服务器，等待 DG-LAB App 扫码绑定...');
           this.startHeartbeat();
           assignTimer = setTimeout(settleWithQr, DGLabSocketClient.ID_ASSIGN_WAIT_MS);
@@ -125,27 +126,42 @@ export class DGLabSocketClient {
           } else {
             text = String(event.data || '');
           }
+          if (this.ws !== currentWs) return;
           this.handleIncomingMessage(text);
         };
 
         this.ws.onerror = (err) => {
           console.warn('DG-LAB WebSocket 连接异常:', err);
+          if (assignTimer) {
+            clearTimeout(assignTimer);
+            assignTimer = null;
+          }
+          const isCurrent = this.ws === currentWs;
           if (!isSettled) {
             isSettled = true;
-            this.updateStatus('error', 'WebSocket 连接失败，请检查服务器地址与运行状态');
+            if (isCurrent) {
+              this.updateStatus('error', 'WebSocket 连接失败，请检查服务器地址与运行状态');
+            }
             reject(new Error('WebSocket 连接失败'));
-          } else if (this.ws === currentWs) {
+          } else if (isCurrent) {
             this.updateStatus('error', 'DG-LAB WebSocket 连接异常中断');
           }
         };
 
         this.ws.onclose = () => {
+          if (assignTimer) {
+            clearTimeout(assignTimer);
+            assignTimer = null;
+          }
+          const isCurrent = this.ws === currentWs;
           if (!isSettled) {
             isSettled = true;
-            this.updateStatus('error', 'WebSocket 在完成连接前被关闭');
+            if (isCurrent) {
+              this.updateStatus('error', 'WebSocket 在完成连接前被关闭');
+            }
             reject(new Error('WebSocket 在完成连接前被关闭'));
           }
-          if (this.ws === currentWs) {
+          if (isCurrent) {
             this.stopHeartbeat();
             this.targetId = '';
             // 避免覆盖 onerror 已设置的 error 状态（WebSocket 规范保证 onerror 先于 onclose 触发）

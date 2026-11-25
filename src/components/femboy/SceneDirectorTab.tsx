@@ -132,16 +132,20 @@ export const SceneDirectorTab: React.FC<SceneDirectorTabProps> = ({
   // 记录已经因倒计时归零而推进过的幕，避免同一幕被推进两次。
   const completedStepRef = useRef(-1);
   const toyCadenceRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const emsCueTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onlineGenerationRef = useRef(0);
   const lastEmsAtRef = useRef(0);
   const statsRef = useRef(stats);
   const stepIndexRef = useRef(stepIndex);
   const screenRef = useRef(screen);
+  const pausedRef = useRef(paused);
   const planRef = useRef(plan);
   const intensityScaleRef = useRef(intensityScale);
   const hardwareRef = useRef({ toyEnabled, emsEnabled });
   statsRef.current = stats;
   stepIndexRef.current = stepIndex;
   screenRef.current = screen;
+  pausedRef.current = paused;
   planRef.current = plan;
   intensityScaleRef.current = intensityScale;
   hardwareRef.current = { toyEnabled, emsEnabled };
@@ -159,8 +163,10 @@ export const SceneDirectorTab: React.FC<SceneDirectorTabProps> = ({
   const clearRuntimeTimers = () => {
     if (stepTimerRef.current) clearInterval(stepTimerRef.current);
     if (toyCadenceRef.current) clearInterval(toyCadenceRef.current);
+    if (emsCueTimerRef.current) clearTimeout(emsCueTimerRef.current);
     stepTimerRef.current = null;
     toyCadenceRef.current = null;
+    emsCueTimerRef.current = null;
   };
 
   const stopOutputs = async () => {
@@ -206,13 +212,27 @@ export const SceneDirectorTab: React.FC<SceneDirectorTabProps> = ({
   };
 
   const runEmsCue = async (step: SceneDirectorStep, generation: number) => {
-    if (!hardwareRef.current.emsEnabled || step.emsLevel === 'off' || generation !== runGenerationRef.current) return;
+    if (
+      !hardwareRef.current.emsEnabled
+      || step.emsLevel === 'off'
+      || generation !== runGenerationRef.current
+      || screenRef.current !== 'running'
+      || pausedRef.current
+    ) return;
     const now = Date.now();
     if (now - lastEmsAtRef.current < 10_000) return;
     const manager = DeviceManager.getInstance();
     const currentSafety = manager.getSafetyConfig();
     if (currentSafety.emergencyLock) return;
-    const strength = manager.getRandomEmsStrength(HARDWARE_OUTPUT_CEILING);
+    const channelMax = Math.max(currentSafety.maxEmsStrengthA, currentSafety.maxEmsStrengthB);
+    const absoluteMaximum = Math.min(HARDWARE_OUTPUT_CEILING, channelMax);
+    const levelCeiling = getSceneDirectorLevelCeiling(step.emsLevel, absoluteMaximum);
+    if (levelCeiling <= 0) return;
+    const requestedMaximum = Math.min(
+      absoluteMaximum,
+      Math.max(currentSafety.minEmsStrength, Math.round(levelCeiling * intensityScaleRef.current)),
+    );
+    const strength = manager.getRandomEmsStrength(requestedMaximum);
     if (strength <= 0) return;
     lastEmsAtRef.current = now;
     try {
@@ -224,9 +244,13 @@ export const SceneDirectorTab: React.FC<SceneDirectorTabProps> = ({
         { autoStartStrength: false },
       );
       if (resultRejected(waveResult)) throw new Error(String(waveResult));
+      if (generation !== runGenerationRef.current || screenRef.current !== 'running' || pausedRef.current) {
+        await manager.setEmsStrength('AB', 0);
+        return;
+      }
       const strengthResult = await manager.setEmsStrength('AB', strength);
       if (resultRejected(strengthResult)) throw new Error(String(strengthResult));
-      if (generation !== runGenerationRef.current) {
+      if (generation !== runGenerationRef.current || screenRef.current !== 'running' || pausedRef.current) {
         await manager.setEmsStrength('AB', 0);
         return;
       }
@@ -243,15 +267,20 @@ export const SceneDirectorTab: React.FC<SceneDirectorTabProps> = ({
     if (step.toyLevel !== 'off') {
       void runToyBurst(step, generation);
       toyCadenceRef.current = setInterval(() => {
-        if (screenRef.current === 'running' && !document.hidden) void runToyBurst(step, generation);
+        if (screenRef.current === 'running' && !pausedRef.current && !document.hidden) void runToyBurst(step, generation);
       }, 8_000);
     }
     if (step.emsLevel !== 'off') {
-      window.setTimeout(() => void runEmsCue(step, generation), 1_000);
+      if (emsCueTimerRef.current) clearTimeout(emsCueTimerRef.current);
+      emsCueTimerRef.current = setTimeout(() => {
+        emsCueTimerRef.current = null;
+        if (screenRef.current === 'running' && !pausedRef.current) void runEmsCue(step, generation);
+      }, 1_000);
     }
   };
 
   const buildPlan = () => {
+    onlineGenerationRef.current += 1;
     const next = buildLocalSceneDirectorPlan({ style, theme, relationship, pacing, branchMode, targetMinutes, focusAreas, customPremise });
     setPlan(next);
     setOnlineStatus('已生成本地自适应分镜；离线可用。');
@@ -259,6 +288,7 @@ export const SceneDirectorTab: React.FC<SceneDirectorTabProps> = ({
   };
 
   const generateOnline = async () => {
+    const requestGen = ++onlineGenerationRef.current;
     const fallback = buildLocalSceneDirectorPlan({ style, theme, relationship, pacing, branchMode, targetMinutes, focusAreas, customPremise });
     setPlan(fallback);
     if (!llmConfig.apiKey) {
@@ -276,10 +306,12 @@ export const SceneDirectorTab: React.FC<SceneDirectorTabProps> = ({
         timestamp: Date.now(),
         content: `请根据玩家选择改编这份分镜。剧情主题=${selectedTheme?.title || theme}；角色关系=${selectedRelationship?.title || relationship}；叙事节奏=${selectedPacing?.title || pacing}；分支玩法=${selectedBranch?.title || branchMode}；导演风格=${style}；目标分钟=${targetMinutes}；成长重点=${focusAreas.join('/')}；玩家剧情设定=${customPremise || '无'}；基础分镜=${JSON.stringify(fallback)}`,
       }], customPersonas, `你是互动场景导演。只输出一个 JSON 对象，不要 Markdown。玩家选择的剧情主题、角色关系、叙事节奏和分支玩法必须实际体现在 synopsis、台词与 choice 中。必须保留 version、title、synopsis、steps；steps 为 5-10 项，第一项 kind=checkin，最后一项 kind=review，且必须包含 cooldown。kind 只能是 checkin/warmup/calibration/scene/choice/finale/cooldown/review；toyLevel 和 emsLevel 只能是 off/low/medium/high；不得输出原始强度、设备命令、公开活动、危险动作、诊断或惩罚性超时。choice 至少两个选项，每个选择都必须安全有效，并清楚说明会怎样改变下一幕。`);
+      if (requestGen !== onlineGenerationRef.current || screenRef.current === 'running') return;
       const normalized = parseSceneDirectorPlanJson(result.reply, fallback);
       setPlan(normalized);
       setOnlineStatus(normalized === fallback ? 'AI 返回格式未通过校验，已安全回退本地分镜。' : 'AI 改编完成；所有动作已通过本地白名单校验。');
     } catch (error) {
+      if (requestGen !== onlineGenerationRef.current || screenRef.current === 'running') return;
       setOnlineStatus(`AI 改编失败，已保留本地分镜：${error instanceof Error ? error.message : String(error)}`);
     }
   };
@@ -301,6 +333,7 @@ export const SceneDirectorTab: React.FC<SceneDirectorTabProps> = ({
       setSessionMessage(error);
       return;
     }
+    onlineGenerationRef.current += 1;
     runGenerationRef.current++;
     setStats({ emsActions: 0, toyActions: 0, completedSteps: 0 });
     setStepIndex(0);

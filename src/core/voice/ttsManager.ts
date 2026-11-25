@@ -632,6 +632,7 @@ export class TTSManager {
 
     if (onlineVoice && this.synth) {
       const utterance = new SpeechSynthesisUtterance(text);
+      (window as any).__currentUtterance = utterance;
       utterance.voice = onlineVoice;
       utterance.pitch = Math.min(1.5, resolvedPitch);
       utterance.rate = Math.max(0.6, Math.min(1.5, resolvedRate));
@@ -639,17 +640,23 @@ export class TTSManager {
 
       const succeeded = await new Promise<boolean>((resolve) => {
         let finished = false;
+        let safetyTimer: ReturnType<typeof setTimeout> | null = null;
         const finish = (success = false) => {
           if (finished) return;
           finished = true;
+          if (safetyTimer) clearTimeout(safetyTimer);
           utterance.onend = null;
           utterance.onerror = null;
+          if ((window as any).__currentUtterance === utterance) {
+            (window as any).__currentUtterance = null;
+          }
           if (this.currentPlaybackCancel === finish) this.currentPlaybackCancel = null;
           resolve(success);
         };
         this.currentPlaybackCancel = finish;
         utterance.onend = () => finish(true);
         utterance.onerror = () => finish(false);
+        safetyTimer = setTimeout(() => finish(true), Math.max(4000, text.length * 400));
         try { this.synth!.speak(utterance); } catch { finish(false); }
       });
       return succeeded;
@@ -854,8 +861,9 @@ export class TTSManager {
       },
       play: async () => {
         if (canceled || !cleaned) return;
+        const startGen = this.playbackGeneration;
         const url = audioUrl ? await audioUrl : null;
-        if (canceled) {
+        if (canceled || startGen !== this.playbackGeneration) {
           if (url) URL.revokeObjectURL(url);
           return;
         }
@@ -871,7 +879,7 @@ export class TTSManager {
         try {
           await this.playAudioBlobUrl(url);
         } catch {
-          if (generation === this.playbackGeneration) {
+          if (!canceled && generation === this.playbackGeneration) {
             await this.speak(text, config, undefined, undefined, undefined, undefined, { force: true });
           }
         } finally {

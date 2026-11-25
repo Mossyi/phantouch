@@ -31,14 +31,15 @@ if (typeof globalThis.localStorage === 'undefined') {
 const uiStubPlugin = {
   name: 'stub-ui-deps',
   setup(b) {
-    b.onResolve({ filter: /^(react|react\/jsx-runtime|lucide-react|@capacitor\/.*)$/ }, (args) => ({
+    b.onResolve({ filter: /^(react|react-dom|react\/jsx-runtime|lucide-react|@capacitor\/.*)$/ }, (args) => ({
       path: args.path,
       namespace: 'ui-stub',
     }));
     b.onLoad({ filter: /.*/, namespace: 'ui-stub' }, () => ({
       contents: `
         const noop = () => null;
-        export default { memo: (x) => x, useMemo: (fn) => fn(), useState: (x) => [x, noop], useEffect: noop, useRef: (x) => ({ current: x }) };
+        export default { memo: (x) => x, useMemo: (fn) => fn(), useState: (x) => [x, noop], useEffect: noop, useRef: (x) => ({ current: x }), createPortal: (node) => node };
+        export const createPortal = (node) => node;
         export const useMemo = (fn) => fn();
         export const useState = (x) => [x, noop];
         export const useEffect = noop;
