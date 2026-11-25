@@ -60,7 +60,7 @@ export const TavernView: React.FC = () => {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col w-full overflow-hidden">
-      <div className="subnav-bar relative z-20 shrink-0 px-3 py-2">
+      <div className="subnav-bar relative z-20 shrink-0 px-2.5 py-1">
         <SegmentedTabs
           ariaLabel="酒馆分区"
           items={subTabs}
