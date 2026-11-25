@@ -45,9 +45,13 @@ export interface TavernSandboxFrameProps {
 const sandboxMemoryStorage = new Map<string, string>();
 const sandboxStorageSubscribers = new Set<(key: string, value: string | null) => void>();
 
-const setSandboxMemoryStorageItem = (key: string, value: string | null) => {
+const setSandboxMemoryStorageItem = (
+  key: string,
+  value: string | null,
+  excludeSubscriber?: (key: string, value: string | null) => void,
+) => {
   const safeKey = String(key || '').slice(0, 120);
-  if (!safeKey) return;
+  if (!safeKey || safeKey === '__proto__' || safeKey === 'constructor' || safeKey === 'prototype') return;
   if (value === null) {
     sandboxMemoryStorage.delete(safeKey);
   } else {
@@ -55,8 +59,23 @@ const setSandboxMemoryStorageItem = (key: string, value: string | null) => {
     sandboxMemoryStorage.set(safeKey, String(value).slice(0, 4_000));
   }
   for (const fn of sandboxStorageSubscribers) {
+    if (fn === excludeSubscriber) continue;
     try { fn(safeKey, value); } catch {}
   }
+};
+
+const FORBIDDEN_SANDBOX_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+const sanitizeSandboxVariablePatch = (raw: unknown): Record<string, unknown> | null => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const clean: Record<string, unknown> = {};
+  const entries = Object.entries(raw as Record<string, unknown>).slice(0, 120);
+  for (const [k, v] of entries) {
+    const key = String(k || '').trim().slice(0, 80);
+    if (!key || FORBIDDEN_SANDBOX_KEYS.has(key)) continue;
+    clean[key] = v;
+  }
+  return clean;
 };
 
 /**
@@ -71,19 +90,17 @@ export const buildTavernSandboxSrcDoc = (
 ): string => {
   const hydratedVars = hydrateVariablesForSandbox(context.variables, context.userName);
   const slicedMessages = context.messages.slice(-40);
-  const resolvedCurrentIdx = Math.max(
-    0,
-    slicedMessages.findIndex((m) => m.id === context.messageId) >= 0
-      ? slicedMessages.findIndex((m) => m.id === context.messageId)
-      : slicedMessages.length - 1,
-  );
+  const sliceOffset = Math.max(0, context.messages.length - slicedMessages.length);
+  const foundIdx = slicedMessages.findIndex((m) => m.id === context.messageId);
+  const resolvedLocalIdx = Math.max(0, foundIdx >= 0 ? foundIdx : slicedMessages.length - 1);
+  const resolvedAbsoluteIdx = sliceOffset + resolvedLocalIdx;
   const serializedCtx = JSON.stringify({
     charName: context.charName,
     userName: context.userName,
     messageId: context.messageId,
-    messageIndex: resolvedCurrentIdx,
+    messageIndex: resolvedAbsoluteIdx,
     messages: slicedMessages.map((m, idx) => ({
-      message_id: idx,
+      message_id: sliceOffset + idx,
       id: m.id,
       name: m.role === 'user' ? context.userName : context.charName,
       role: m.role,
@@ -103,7 +120,11 @@ export const buildTavernSandboxSrcDoc = (
       constant: Boolean(e.constant),
     })),
     initialStorage: Object.fromEntries(sandboxMemoryStorage.entries()),
-  }).replace(/<\/script/gi, '<\\/script');
+  })
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
 
   const bridgeScript = `<script>
 (function(){
@@ -151,6 +172,10 @@ export const buildTavernSandboxSrcDoc = (
         sev.newValue = d.value;
         window.dispatchEvent(sev);
       } catch (err) {}
+    } else if (d.type === 'variablesSync' && d.variables && typeof d.variables === 'object') {
+      __ctx.variables = Object.assign({}, d.variables);
+      syncMessageData();
+      emitLocal('mag_variable_update_ended', __ctx.variables);
     }
   });
 
@@ -165,15 +190,21 @@ export const buildTavernSandboxSrcDoc = (
   }
   var helper = {
     getCurrentMessageId: function() { return __ctx.messageIndex; },
-    getLastMessageId: function() { return Math.max(0, __ctx.messages.length - 1); },
+    getLastMessageId: function() { return __ctx.messages.length > 0 ? __ctx.messages[__ctx.messages.length - 1].message_id : 0; },
     getChatMessages: function(range) {
       if (typeof range === 'number') {
-        var idx = range < 0 ? __ctx.messages.length + range : range;
-        return __ctx.messages[idx] ? [__ctx.messages[idx]] : [];
+        if (range < 0) {
+          var negIdx = __ctx.messages.length + range;
+          return __ctx.messages[negIdx] ? [__ctx.messages[negIdx]] : [];
+        }
+        var found = __ctx.messages.filter(function(m) { return m.message_id === range; });
+        return found.length > 0 ? found : [];
       }
       if (typeof range === 'string') {
         var byId = __ctx.messages.filter(function(m) { return m.id === range || String(m.message_id) === range; });
-        return byId.length > 0 ? byId : (__ctx.messages[__ctx.messageIndex] ? [__ctx.messages[__ctx.messageIndex]] : []);
+        if (byId.length > 0) return byId;
+        var cur = __ctx.messages.filter(function(m) { return m.message_id === __ctx.messageIndex; });
+        return cur.length > 0 ? cur : (__ctx.messages.length > 0 ? [__ctx.messages[__ctx.messages.length - 1]] : []);
       }
       return __ctx.messages.slice();
     },
@@ -330,9 +361,16 @@ export const buildTavernSandboxSrcDoc = (
     },
   };
 
+  var __lastReportedHeight = 0;
   function reportHeight() {
-    var h = Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement ? document.documentElement.scrollHeight : 0);
-    if (h > 0) post('resize', Math.min(2600, Math.max(36, h)));
+    if (!document.body) return;
+    var rectH = Math.ceil(document.body.getBoundingClientRect().height || 0);
+    var offsetH = document.body.offsetHeight || 0;
+    var h = Math.min(2600, Math.max(36, Math.max(rectH, offsetH) + 4));
+    if (h > 0 && Math.abs(h - __lastReportedHeight) >= 2) {
+      __lastReportedHeight = h;
+      post('resize', h);
+    }
   }
   document.addEventListener('click', function(ev) {
     var target = ev.target && ev.target.closest ? ev.target.closest('[data-input],[data-choice],[data-option]') : null;
@@ -358,7 +396,7 @@ export const buildTavernSandboxSrcDoc = (
   const trimmedHtml = String(html || '').trim();
   const isFullHtmlDoc = /^(?:<!doctype\s+html\b|<\s*html\b)/i.test(trimmedHtml);
   if (isFullHtmlDoc) {
-    const injectStyle = '<style>html,body{margin:0;padding:0;background:transparent;overflow-x:hidden;touch-action:pan-y !important;overscroll-behavior:auto;}</style>';
+    const injectStyle = '<style>html,body{margin:0;padding:0;height:auto;min-height:0;background:transparent;overflow-x:hidden;touch-action:pan-y !important;overscroll-behavior:auto;}</style>';
     if (/<head\b[^>]*>/i.test(trimmedHtml)) {
       return trimmedHtml.replace(/<head\b[^>]*>/i, (headTag) => `${headTag}\n${injectStyle}\n${bridgeScript}`);
     }
@@ -374,7 +412,7 @@ export const buildTavernSandboxSrcDoc = (
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <style>
-  html, body { margin: 0; padding: 0; background: transparent; color: #1e293b; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 13px; line-height: 1.55; overflow-x: hidden; word-break: break-word; touch-action: pan-y !important; overscroll-behavior: auto; }
+  html, body { margin: 0; padding: 0; height: auto; min-height: 0; background: transparent; color: #1e293b; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 13px; line-height: 1.55; overflow-x: hidden; word-break: break-word; touch-action: pan-y !important; overscroll-behavior: auto; }
   img { max-width: 100%; height: auto; }
   table { border-collapse: collapse; width: 100%; }
   th, td { border: 1px solid rgba(148,163,184,0.35); padding: 4px 8px; text-align: left; }
@@ -399,11 +437,33 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
 }) => {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [height, setHeight] = useState(140);
+  const latestContextRef = useRef(context);
+  latestContextRef.current = context;
+  const selfUpdatedVarsRef = useRef(false);
 
+  // 变量变更通过 postMessage 增量同步给活跃 iframe，不再重建 srcDoc（防止卡片写入变量时无限重载并清空 DOM 状态）
   const srcDoc = useMemo(
-    () => buildTavernSandboxSrcDoc(html, context),
-    [html, context.charName, context.userName, context.messageId, JSON.stringify(context.variables), context.lorebookEntries?.length],
+    () => buildTavernSandboxSrcDoc(html, latestContextRef.current),
+    [html, context.charName, context.userName, context.messageId, context.lorebookEntries?.length],
   );
+
+  const varsSignature = useMemo(() => JSON.stringify(context.variables || {}), [context.variables]);
+  const prevVarsSigRef = useRef(varsSignature);
+  useEffect(() => {
+    if (prevVarsSigRef.current === varsSignature) return;
+    prevVarsSigRef.current = varsSignature;
+    if (selfUpdatedVarsRef.current) {
+      selfUpdatedVarsRef.current = false;
+      return;
+    }
+    try {
+      const hydrated = hydrateVariablesForSandbox(context.variables, context.userName);
+      iframeRef.current?.contentWindow?.postMessage(
+        { __ycySandboxHostSync: true, type: 'variablesSync', variables: hydrated },
+        '*',
+      );
+    } catch {}
+  }, [varsSignature, context.variables, context.userName]);
 
   useEffect(() => {
     const onStorageSync = (key: string, value: string | null) => {
@@ -418,37 +478,82 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
 
     const handleMessage = (event: MessageEvent) => {
       if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
+      if (event.origin !== 'null') return;
       const data = event.data;
       if (!data || typeof data !== 'object' || data.__ycyTavernSandbox !== true) return;
       if (data.type === 'resize' && typeof data.payload === 'number' && Number.isFinite(data.payload)) {
-        setHeight(Math.min(maxHeight, Math.max(40, Math.ceil(data.payload) + 8)));
+        const clamped = Math.min(maxHeight, Math.max(40, Math.ceil(data.payload)));
+        setHeight((prev) => (Math.abs(prev - clamped) >= 2 ? clamped : prev));
       } else if (data.type === 'triggerSlash' && typeof data.payload === 'string') {
-        onTriggerSlash?.(data.payload);
+        const cmd = data.payload.trim().slice(0, 4_000);
+        if (cmd) onTriggerSlash?.(cmd);
       } else if (data.type === 'setInputText' && typeof data.payload === 'string') {
-        onSetInputText?.(data.payload);
+        const txt = data.payload.trim().slice(0, 4_000);
+        if (txt) onSetInputText?.(txt);
       } else if (data.type === 'sandboxStorageSet' && data.payload && typeof data.payload === 'object') {
         const p = data.payload as { key?: unknown; value?: unknown };
         if (typeof p.key === 'string') {
-          setSandboxMemoryStorageItem(p.key, p.value === null ? null : String(p.value));
+          setSandboxMemoryStorageItem(p.key, p.value === null ? null : String(p.value), onStorageSync);
         }
-      } else if (data.type === 'updateVariables' && data.payload && typeof data.payload === 'object') {
-        onUpdateVariables?.(data.payload as Record<string, unknown>, false);
-      } else if (data.type === 'replaceVariables' && data.payload && typeof data.payload === 'object') {
-        onUpdateVariables?.(data.payload as Record<string, unknown>, true);
+      } else if (data.type === 'updateVariables') {
+        const cleanPatch = sanitizeSandboxVariablePatch(data.payload);
+        if (cleanPatch && Object.keys(cleanPatch).length > 0) {
+          selfUpdatedVarsRef.current = true;
+          onUpdateVariables?.(cleanPatch, false);
+        }
+      } else if (data.type === 'replaceVariables') {
+        const cleanPatch = sanitizeSandboxVariablePatch(data.payload);
+        if (cleanPatch) {
+          selfUpdatedVarsRef.current = true;
+          onUpdateVariables?.(cleanPatch, true);
+        }
       } else if (data.type === 'setChatMessages' && Array.isArray(data.payload)) {
-        onSetChatMessages?.(data.payload as Array<{ message_id?: number; id?: string; message: string }>);
+        const safeUpdates = data.payload
+          .slice(0, 10)
+          .map((u: unknown) => {
+            if (!u || typeof u !== 'object' || Array.isArray(u)) return null;
+            const rec = u as Record<string, unknown>;
+            const msg = typeof rec.message === 'string' ? rec.message : (typeof rec.content === 'string' ? rec.content : null);
+            if (msg === null) return null;
+            const msgId = typeof rec.message_id === 'number' && Number.isInteger(rec.message_id) && rec.message_id >= 0
+              ? rec.message_id
+              : undefined;
+            const idStr = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim().slice(0, 160) : undefined;
+            if (msgId === undefined && !idStr) return null;
+            return { message_id: msgId, id: idStr, message: msg.slice(0, 40_000) };
+          })
+          .filter((item: { message_id: number | undefined; id: string | undefined; message: string } | null): item is { message_id: number | undefined; id: string | undefined; message: string } => Boolean(item));
+        if (safeUpdates.length > 0) onSetChatMessages?.(safeUpdates);
       } else if (data.type === 'createChatMessages' && Array.isArray(data.payload)) {
-        onCreateChatMessages?.(data.payload as Array<{ role?: 'user' | 'assistant' | 'system'; message: string }>);
+        const safeItems = data.payload
+          .slice(0, 5)
+          .map((it: unknown) => {
+            if (!it || typeof it !== 'object' || Array.isArray(it)) return null;
+            const rec = it as Record<string, unknown>;
+            const msg = typeof rec.message === 'string' ? rec.message : (typeof rec.content === 'string' ? rec.content : '');
+            if (!msg.trim()) return null;
+            const role: 'user' | 'assistant' | 'system' = rec.role === 'user' || rec.role === 'system' ? rec.role : 'assistant';
+            return { role, message: msg.slice(0, 40_000) };
+          })
+          .filter((item: { role: 'user' | 'assistant' | 'system'; message: string } | null): item is { role: 'user' | 'assistant' | 'system'; message: string } => Boolean(item));
+        if (safeItems.length > 0) onCreateChatMessages?.(safeItems);
       } else if (data.type === 'deleteChatMessages' && Array.isArray(data.payload)) {
-        onDeleteChatMessages?.(data.payload as Array<number | string>);
-      } else if (data.type === 'injectPrompt' && data.payload && typeof data.payload === 'object') {
+        const safeTargets = data.payload
+          .slice(0, 20)
+          .filter((x: unknown): x is number | string => (
+            (typeof x === 'number' && Number.isInteger(x) && x >= 0)
+            || (typeof x === 'string' && x.trim().length > 0 && x.length <= 160)
+          ));
+        if (safeTargets.length > 0) onDeleteChatMessages?.(safeTargets);
+      } else if (data.type === 'injectPrompt' && data.payload && typeof data.payload === 'object' && !Array.isArray(data.payload)) {
         const p = data.payload as Record<string, unknown>;
-        if (typeof p.id === 'string') {
+        if (typeof p.id === 'string' && p.id.trim()) {
+          const rawDepth = typeof p.depth === 'number' && Number.isFinite(p.depth) ? Math.min(20, Math.max(0, Math.round(p.depth))) : 0;
           onInjectPrompt?.({
-            id: p.id,
-            text: typeof p.text === 'string' ? p.text : '',
+            id: p.id.trim().slice(0, 64),
+            text: typeof p.text === 'string' ? p.text.slice(0, 8_000) : '',
             position: p.position === 'before' || p.position === 'after' || p.position === 'none' ? p.position : 'in_chat',
-            depth: typeof p.depth === 'number' ? p.depth : 0,
+            depth: rawDepth,
             role: p.role === 'user' || p.role === 'assistant' ? p.role : 'system',
             ephemeral: p.ephemeral === true,
             scan: p.scan === true,

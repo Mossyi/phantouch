@@ -10,10 +10,40 @@ export interface ParsedSillyTavernJsonl {
   };
 }
 
+const MAX_SAFE_DATE_MS = 8.64e15;
+
+const safeIsoDate = (ts: unknown, fallbackMs = Date.now()): string => {
+  const num = typeof ts === 'number' && Number.isFinite(ts) && Math.abs(ts) <= MAX_SAFE_DATE_MS ? ts : fallbackMs;
+  const d = new Date(num);
+  return Number.isNaN(d.getTime()) ? new Date(fallbackMs).toISOString() : d.toISOString();
+};
+
+const safeLocaleDate = (ts: unknown): string => {
+  if (typeof ts !== 'number' || !Number.isFinite(ts) || Math.abs(ts) > MAX_SAFE_DATE_MS) return '';
+  const d = new Date(ts);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleString('zh-CN');
+};
+
 const parseSendDate = (value: unknown, fallback: number): number => {
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return Math.round(value);
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0 && Math.abs(value) <= MAX_SAFE_DATE_MS) {
+    return Math.round(value);
+  }
   if (typeof value === 'string' && value.trim()) {
-    const parsed = Date.parse(value.trim());
+    const trimmed = value.trim();
+    if (/^\d{10,13}$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (Number.isFinite(n) && n > 0) return trimmed.length <= 10 ? n * 1000 : n;
+    }
+    // SillyTavern 旧版格式：`2024-10-12 @15h 45m 12s 123ms`
+    const stLegacy = trimmed.match(/^(\d{4}-\d{2}-\d{2})\s*@(\d{1,2})h\s*(\d{1,2})m(?:\s*(\d{1,2})s)?(?:\s*(\d{1,3})ms)?/i);
+    if (stLegacy) {
+      const iso = `${stLegacy[1]}T${stLegacy[2].padStart(2, '0')}:${stLegacy[3].padStart(2, '0')}:${(stLegacy[4] || '00').padStart(2, '0')}.${(stLegacy[5] || '000').padStart(3, '0')}`;
+      const legacyTs = Date.parse(iso);
+      if (Number.isFinite(legacyTs) && legacyTs > 0) return legacyTs;
+    }
+    // SillyTavern humanizedDateTime：`October 12, 2024 3:45pm`（am/pm 前无空格会导致 V8 Date.parse 返回 NaN）
+    const normalizedAmPm = trimmed.replace(/(\d)(am|pm)\b/gi, '$1 $2');
+    const parsed = Date.parse(normalizedAmPm);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
   return fallback;
@@ -64,10 +94,13 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
 
     const isUser = obj.is_user === true || obj.role === 'user';
     const isSystem = obj.is_system === true || obj.role === 'system';
-    const role: TavernStoredMessage['role'] = isUser ? 'user' : (isSystem && !obj.name ? 'system' : 'assistant');
     const extra = obj.extra && typeof obj.extra === 'object' && !Array.isArray(obj.extra)
       ? obj.extra as Record<string, unknown>
       : undefined;
+    const rawNameLower = typeof obj.name === 'string' ? obj.name.trim().toLowerCase() : '';
+    const isSystemRole = obj.role === 'system'
+      || (isSystem && (!rawNameLower || rawNameLower === 'system') && extra?.is_hidden !== true);
+    const role: TavernStoredMessage['role'] = isUser ? 'user' : (isSystemRole ? 'system' : 'assistant');
     const hiddenFromAi = isSystem || extra?.is_hidden === true || obj.hiddenFromAi === true;
     const thinking = typeof extra?.reasoning === 'string' && extra.reasoning.trim()
       ? extra.reasoning.trim().slice(0, 40_000)
@@ -92,14 +125,16 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
         const mModel = typeof mExtra?.model === 'string' && mExtra.model.trim()
           ? mExtra.model.trim().slice(0, 120)
           : undefined;
-        const mTokens = Number(mExtra?.token_count);
+        const rawMTokens = mExtra?.token_count;
+        const mTokens = rawMTokens !== null && rawMTokens !== undefined && rawMTokens !== '' ? Number(rawMTokens) : NaN;
+        const validMTokens = Number.isFinite(mTokens) && mTokens > 0 ? Math.round(mTokens) : undefined;
         const mTs = parseSendDate(m.send_date, 0);
-        if (!mThinking && !mModel && !Number.isFinite(mTokens) && !mTs) return undefined;
+        if (!mThinking && !mModel && validMTokens === undefined && !mTs) return undefined;
         return {
           ...(mThinking ? { thinking: mThinking } : {}),
           ...(mModel ? { model: mModel } : {}),
           ...(mTs > 0 ? { timestamp: mTs } : {}),
-          ...(Number.isFinite(mTokens) && mTokens > 0 ? { usage: { completionTokens: Math.round(mTokens), ...(mModel ? { model: mModel } : {}) } } : {}),
+          ...(validMTokens !== undefined ? { usage: { completionTokens: validMTokens, ...(mModel ? { model: mModel } : {}) } } : {}),
         };
       });
       if (parsedSwipeInfo.some(Boolean)) swipeInfo = parsedSwipeInfo;
@@ -107,6 +142,18 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
 
     const selectedMeta = activeCandidateIndex === undefined ? undefined : swipeInfo?.[activeCandidateIndex];
     const displayedThinking = thinking ?? selectedMeta?.thinking;
+    const topModel = typeof extra?.model === 'string' && extra.model.trim()
+      ? extra.model.trim().slice(0, 120)
+      : undefined;
+    const rawTopTokens = extra?.token_count;
+    const topTokensNum = rawTopTokens !== null && rawTopTokens !== undefined && rawTopTokens !== '' ? Number(rawTopTokens) : NaN;
+    const topUsage = (topModel || (Number.isFinite(topTokensNum) && topTokensNum > 0))
+      ? {
+          ...(Number.isFinite(topTokensNum) && topTokensNum > 0 ? { completionTokens: Math.round(topTokensNum) } : {}),
+          ...(topModel ? { model: topModel } : {}),
+        }
+      : undefined;
+    const resolvedUsage = selectedMeta?.usage ?? topUsage;
     messages.push({
       id: `st_jsonl_${i}_${Date.now().toString(36)}`,
       role,
@@ -114,7 +161,7 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
       timestamp: parseSendDate(obj.send_date ?? obj.timestamp, baseTs + i * 1000),
       ...(hiddenFromAi ? { hiddenFromAi: true } : {}),
       ...(displayedThinking ? { thinking: displayedThinking } : {}),
-      ...(selectedMeta?.usage ? { usage: selectedMeta.usage } : {}),
+      ...(resolvedUsage ? { usage: resolvedUsage } : {}),
       ...(candidateReplies ? { candidateReplies } : {}),
       ...(typeof activeCandidateIndex === 'number' && activeCandidateIndex >= 0 ? { activeCandidateIndex } : {}),
       ...(swipeInfo ? { swipeInfo } : {}),
@@ -165,16 +212,16 @@ export const exportSillyTavernJsonl = (
           if (meta.model || meta.usage?.model) mExtra.model = meta.model || meta.usage?.model;
           if (meta.usage?.completionTokens) mExtra.token_count = meta.usage.completionTokens;
           return {
-            ...(meta.timestamp ? { send_date: new Date(meta.timestamp).toISOString() } : {}),
+            ...(meta.timestamp !== undefined ? { send_date: safeIsoDate(meta.timestamp) } : {}),
             ...(Object.keys(mExtra).length > 0 ? { extra: mExtra } : {}),
           };
         })
       : undefined;
     lines.push(JSON.stringify({
-      name: isUser ? safeUser : safeChar,
+      name: msg.role === 'system' ? '' : (isUser ? safeUser : safeChar),
       is_user: isUser,
       is_system: msg.role === 'system' || msg.hiddenFromAi === true,
-      send_date: new Date(msg.timestamp || Date.now()).toISOString(),
+      send_date: safeIsoDate(msg.timestamp),
       mes: msg.content,
       swipes,
       swipe_id: swipeId,
@@ -207,7 +254,13 @@ export const exportTavernChatAsStory = (
 ): string => {
   const safeUser = (userName || '旅人').trim();
   const safeChar = (card.nickname || card.name || '角色').trim();
-  const visible = messages.filter((m) => !m.hiddenFromAi && m.content && m.content.trim());
+  const visible = messages
+    .filter((m) => !m.hiddenFromAi && typeof m.content === 'string')
+    .map((m) => ({
+      ...m,
+      cleanContent: m.content.replace(/<<<YCY_IMMERSIVE>>>[\s\S]*$/i, '').trim(),
+    }))
+    .filter((m) => m.cleanContent.length > 0);
   const dateStr = new Date().toISOString().slice(0, 10);
 
   if (format === 'html') {
@@ -219,13 +272,13 @@ export const exportTavernChatAsStory = (
         : isSystem
           ? '旁白'
           : (m.speakerCardId && speakerNameMap?.[m.speakerCardId]) || safeChar;
-      const clean = m.content.replace(/<<<YCY_IMMERSIVE>>>[\s\S]*$/i, '').trim();
+      const clean = m.cleanContent;
       const paragraphs = clean
         .split(/\n{2,}/)
         .map((p) => `<p>${escapeHtmlStory(p).replace(/\n/g, '<br/>')}</p>`)
         .join('');
       const cls = isUser ? 'msg user' : isSystem ? 'msg sys' : 'msg char';
-      const timeStr = m.timestamp ? new Date(m.timestamp).toLocaleString('zh-CN') : '';
+      const timeStr = safeLocaleDate(m.timestamp);
       return `<article class="${cls}"><header><span class="speaker">${escapeHtmlStory(speaker)}</span><span class="meta">#${idx + 1}${timeStr ? ` · ${escapeHtmlStory(timeStr)}` : ''}</span></header><div class="body">${paragraphs}</div></article>`;
     }).join('\n');
     return `<!DOCTYPE html>
@@ -256,8 +309,7 @@ main{max-width:760px;margin:0 auto}.hero{border-bottom:1px solid var(--border);p
         : m.role === 'system'
           ? '【旁白】'
           : (m.speakerCardId && speakerNameMap?.[m.speakerCardId]) || safeChar;
-      const clean = m.content.replace(/<<<YCY_IMMERSIVE>>>[\s\S]*$/i, '').trim();
-      return `【${speaker}】\n${clean}`;
+      return `【${speaker}】\n${m.cleanContent}`;
     }).join('\n\n---\n\n');
     return `${header}\n${body}\n`;
   }
@@ -269,8 +321,7 @@ main{max-width:760px;margin:0 auto}.hero{border-bottom:1px solid var(--border);p
       : m.role === 'system'
         ? '旁白'
         : (m.speakerCardId && speakerNameMap?.[m.speakerCardId]) || safeChar;
-    const clean = m.content.replace(/<<<YCY_IMMERSIVE>>>[\s\S]*$/i, '').trim();
-    return `### ${speaker}\n\n${clean}`;
+    return `### ${speaker}\n\n${m.cleanContent}`;
   }).join('\n\n---\n\n');
   return `${header}\n${body}\n`;
 };

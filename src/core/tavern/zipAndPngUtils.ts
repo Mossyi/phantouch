@@ -19,6 +19,7 @@ const inflateBytes = async (compressed: Uint8Array, format: 'deflate-raw' | 'def
   const safeCopy = new Uint8Array(compressed.byteLength);
   safeCopy.set(compressed);
   const writePromise = writer.write(safeCopy).then(() => writer.close());
+  writePromise.catch(() => {});
   const reader = ds.readable.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -201,7 +202,27 @@ export const extractPngCardTextChunks = async (
       if (nul > 0) {
         const keyword = latin1.decode(chunk.subarray(0, nul)).toLowerCase();
         if (keyword === 'chara' || keyword === 'ccv3') {
-          found[keyword] = latin1.decode(chunk.subarray(nul + 1));
+          const payloadBytes = chunk.subarray(nul + 1);
+          let firstNonWs = 0;
+          while (firstNonWs < payloadBytes.length && (payloadBytes[firstNonWs] === 0x20 || payloadBytes[firstNonWs] === 0x09 || payloadBytes[firstNonWs] === 0x0a || payloadBytes[firstNonWs] === 0x0d)) {
+            firstNonWs += 1;
+          }
+          // 原始未 Base64 的 UTF-8 JSON 直接按 UTF-8 解码，避免 Latin-1 造成中文乱码
+          found[keyword] = payloadBytes[firstNonWs] === 0x7b
+            ? utf8.decode(payloadBytes)
+            : latin1.decode(payloadBytes);
+        }
+      }
+    } else if (type === 'zTXt' && length > 0 && length <= 8_000_000) {
+      const chunk = bytes.subarray(dataStart, dataEnd);
+      const nul = chunk.indexOf(0);
+      if (nul > 0 && nul + 2 < chunk.length && chunk[nul + 1] === 0) {
+        const keyword = latin1.decode(chunk.subarray(0, nul)).toLowerCase();
+        if (keyword === 'chara' || keyword === 'ccv3') {
+          try {
+            const inflated = await inflateBytes(chunk.subarray(nul + 2), 'deflate', 8_000_000);
+            found[keyword] = utf8.decode(inflated);
+          } catch { /* ignore damaged zTXt */ }
         }
       }
     } else if (type === 'iTXt' && length > 0 && length <= 8_000_000) {

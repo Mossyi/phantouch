@@ -4443,3 +4443,159 @@ test('五轮深度排障 第 3 轮回归：世界书时序/递归/预算、向�
   assert.ok(commaRand === 'Hello, world' || commaRand === 'Bye, friend', `:: 分隔模式应保留逗号（实际 ${commaRand}）`);
   assert.equal(macros.expandTavernMacros('A {{trim}} B {{trim}}  C  {{/trim}}', {}), 'AB C');
 });
+
+test('五轮深度排障 第 4 轮回归：Regex/STscript/QuickReplies/Sandbox 与 CardParser/JSONL/思维链净化/自动备份', async () => {
+  const rx = await load('../src/core/tavern/tavernRegexScripts.ts');
+  const slash = await load('../src/core/tavern/tavernSlashCommands.ts');
+  const qr = await load('../src/core/tavern/tavernQuickReplies.ts');
+  const parser = await load('../src/core/tavern/tavernCardParser.ts');
+  const jsonl = await load('../src/core/tavern/tavernJsonl.ts');
+  const san = await load('../src/core/tavern/tavernTextSanitizer.ts');
+  const bak = await load('../src/core/tavern/tavernChatBackups.ts');
+  const sandbox = await load('../src/components/tavern/TavernSandboxFrame.tsx');
+
+  // 1. Regex：maxDepth=-1 归一为 null、显式 /pat/ 不强制加 g、嵌套 ReDoS 拦截 + 字符类放行、$& / $10 / $0 / placement:[]
+  const rxNeg = rx.normalizeStRegexScript({ findRegex: '/foo/g', replaceString: 'bar', maxDepth: -1, placement: [] });
+  assert.equal(rxNeg.maxDepth, null);
+  assert.deepEqual(rxNeg.placement, []);
+  const wrapRes = rx.applyStRegexScripts('hello', [
+    rx.normalizeStRegexScript({ findRegex: '/([\\s\\S]*)/', replaceString: '<div>$1</div>', placement: [2] }),
+  ], { placement: 'ai_output', mode: 'display' });
+  assert.equal(wrapRes, '<div>hello</div>');
+  const redosBlocked = rx.applyStRegexScripts('aaaaaaaaaaaaaaaaaaaa!', [
+    rx.normalizeStRegexScript({ findRegex: '/((a+))+$/', replaceString: 'X', placement: [2] }),
+    rx.normalizeStRegexScript({ findRegex: '/([a-z+])+/', replaceString: 'OK', placement: [2] }),
+  ], { placement: 'ai_output', mode: 'display' });
+  assert.equal(redosBlocked, 'OK!');
+  const dollarRes = rx.applyStRegexScripts('5', [
+    rx.normalizeStRegexScript({ findRegex: '/(\\d+)/', replaceString: '$&|$10|$0|$99|{{getvar::price}}', placement: [2] }),
+  ], { placement: 'ai_output', mode: 'display', macroContext: { variables: { price: '$10 {{match}}' } } });
+  assert.equal(dollarRes, '5|50|$0|$99|$10 {{match}}');
+
+  // 2. STscript：\| 转义与英文缩写撇号、/if in/nin/空操作数、prototype 防崩溃、/times {: :} 与 0、/mul 尾逗号、/flushinjects
+  assert.deepEqual(slash.splitStScriptPipeline("/echo A \\| B | /send I'm ready | /trigger"), ['/echo A | B', "/send I'm ready", '/trigger']);
+  const vars = { x: '0' };
+  const notices = [];
+  const host = {
+    sessionKey: 'r4_test',
+    charName: '林月',
+    userName: '旅人',
+    getVariables: () => ({ ...vars }),
+    updateVariables: (patch) => {
+      for (const [k, v] of Object.entries(patch)) {
+        if (v === null) delete vars[k];
+        else vars[k] = String(v);
+      }
+    },
+    notice: (m) => notices.push(m),
+    sendMessage: () => {},
+    insertSystemNote: () => {},
+    impersonate: () => {},
+    continueLast: () => {},
+    setHideRecent: () => {},
+  };
+  const ifIn = await slash.executeTavernSlashScript('/if "sword" in "iron sword, shield" {: /pass HIT :} else {: /pass MISS :}', host);
+  assert.equal(ifIn.pipe, 'HIT');
+  const ifEmpty = await slash.executeTavernSlashScript('/if {{getvar::missing}}==1 {: /pass BAD :} else {: /pass GOOD :}', host);
+  assert.equal(ifEmpty.pipe, 'GOOD');
+  const protoSafe = await slash.executeTavernSlashScript('/getvar toString | /trim', host);
+  assert.equal(protoSafe.pipe, '');
+  const timesRes = await slash.executeTavernSlashScript('/times 3 {: /incvar x 1 :}', host);
+  assert.equal(vars.x, '3');
+  assert.equal(timesRes.pipe, '1, 2, 3');
+  await slash.executeTavernSlashScript('/times 0 {: /incvar x 10 :}', host);
+  assert.equal(vars.x, '3');
+  const mulRes = await slash.executeTavernSlashScript('/mul 5, 3,', host);
+  assert.equal(mulRes.pipe, '15');
+  const injRes = await slash.executeTavernSlashScript('/inject id="my rule" 测试注入 | /flushinjects id="my rule"', host);
+  assert.equal(injRes.pipe, '1');
+
+  // 3. QuickReplies：nosend/before/executeOnGroupMemberDraft、不同集合中文条目不撞 ID、boundCardIds 在 cardId=undefined 不泄漏
+  const qrSets = [
+    ...qr.importSillyTavernQuickReplyJson({
+      name: '集合一',
+      nosend: true,
+      before: true,
+      qrList: [{ id: 1, label: '中文甲', message: '/echo 1', automationId: 'auto_1', executeOnGroupMemberDraft: true }],
+    }),
+    ...qr.importSillyTavernQuickReplyJson({
+      name: '集合二',
+      boundCardIds: ['card_only'],
+      qrList: [{ id: 1, label: '中文乙', message: '/echo 2', automationId: 'auto_2' }],
+    }),
+  ];
+  assert.equal(qrSets[0].disableSend, true);
+  assert.equal(qrSets[0].placeBeforeInput, true);
+  assert.equal(qrSets[0].items[0].executeOnGroupMemberDraft, true);
+  assert.notEqual(qrSets[0].items[0].id, qrSets[1].items[0].id);
+  assert.equal(qr.getAutoQuickRepliesForTrigger(qrSets, undefined, 'group_member_draft').length, 1);
+  assert.equal(qr.getActiveQuickRepliesForCard(qrSets, undefined).length, 1, 'boundCardIds 集合在无 cardId 时不应泄漏');
+  assert.equal(qr.getQuickRepliesByAutomationIds(qrSets, 'card_only', ['auto_1', 'auto_2']).length, 2);
+
+  // 4. Sandbox：>40 消息时 message_id 为绝对索引、<!-- <script> 转义防 HTML5 解析器逃逸
+  const manyMsgs = Array.from({ length: 50 }, (_, i) => ({ id: `m_${i}`, role: i % 2 === 0 ? 'user' : 'assistant', content: i === 49 ? '<!-- <script>alert(1)</script>' : `msg ${i}` }));
+  const srcDoc = sandbox.buildTavernSandboxSrcDoc('<div>hi</div>', {
+    charName: '角色',
+    userName: '旅人',
+    messageId: 'm_49',
+    messageIndex: 49,
+    messages: manyMsgs,
+    variables: {},
+  });
+  assert.ok(srcDoc.includes('"messageIndex":49') && srcDoc.includes('"message_id":49'));
+  assert.ok(!srcDoc.includes('<!-- <script>alert(1)'), 'serializedCtx 必须转义 < 和 > 防脚本逃逸');
+
+  // 5. CardParser：before_char 往返不翻转、decorators/vectorized/automationId/rpgTwists 保留、空串 talkativeness 不变 0
+  const rawCard = parser.TavernCardParser.parseJsonCard(JSON.stringify({
+    spec: 'chara_card_v2',
+    data: {
+      name: '导出校验卡',
+      description: 'desc',
+      first_mes: 'hi',
+      extensions: { talkativeness: '', depth_prompt: { prompt: 'dp', depth: '' }, yiciyuan: { rpgTwists: [{ id: 't1', text: '反转' }] } },
+      character_book: {
+        entries: [
+          { keys: ['k'], content: '前置条目', enabled: true, position: 'before_char', extensions: { position: 0 } },
+          { keys: [], content: '纯向量条目', enabled: true, extensions: { vectorized: true, automation_id: 'auto_wb', decorators: ['@@activate'] } },
+        ],
+      },
+    },
+  }));
+  assert.equal(rawCard.talkativeness, undefined);
+  assert.equal(rawCard.depthPrompt?.depth, 4);
+  const reimported = parser.TavernCardParser.parseJsonCard(parser.TavernCardParser.exportJsonCard(rawCard));
+  assert.equal(reimported.worldBookEntries?.length, 2);
+  assert.equal(reimported.worldBookEntries[0].position, undefined, 'before_char 导出后应保持 before_char（缺省）而非翻转为 after_char');
+  assert.equal(reimported.worldBookEntries[1].vectorized, true);
+  assert.equal(reimported.worldBookEntries[1].automationId, 'auto_wb');
+  assert.deepEqual(reimported.rpgTwists, [{ id: 't1', text: '反转' }]);
+
+  // 6. JSONL：ST send_date 解析、system 角色往返不变成 assistant、单条消息保留 extra.model/token_count、非法时间戳不崩溃
+  const exportedJsonl = jsonl.exportSillyTavernJsonl({ name: '莉莉' }, '旅人', [
+    { id: 's1', role: 'system', content: '旁白场景', timestamp: Number.NaN },
+    { id: 'a1', role: 'assistant', content: '你好', timestamp: 1728747912000, usage: { model: 'gpt-4o', completionTokens: 42 } },
+  ]);
+  const parsedJsonl = jsonl.parseSillyTavernJsonl(exportedJsonl);
+  assert.equal(parsedJsonl.messages[0].role, 'system');
+  assert.equal(parsedJsonl.messages[1].usage?.model, 'gpt-4o');
+  assert.equal(parsedJsonl.messages[1].usage?.completionTokens, 42);
+  const stDateParsed = jsonl.parseSillyTavernJsonl('{"name":"莉莉","is_user":false,"send_date":"October 12, 2024 3:45pm","mes":"hi"}');
+  assert.equal(new Date(stDateParsed.messages[0].timestamp).getFullYear(), 2024);
+
+  // 7. 思维链净化：保护 <thoughts> / ```thinkphp / 代码块中的 <think>、嵌套 <thinking> 防泄露、<seed:think> 支持、prefill 截断剥离
+  assert.equal(san.stripThinkingArtifacts('<thoughts>她微微一笑</thoughts> 正文'), '<thoughts>她微微一笑</thoughts> 正文');
+  assert.ok(san.stripThinkingArtifacts('示例:\n```thinkphp\n<?php echo 1; ?>\n```\n结束').includes('<?php echo 1; ?>'));
+  assert.ok(san.stripThinkingArtifacts('代码:\n```xml\n<think>示例</think>\n```').includes('<think>示例</think>'));
+  assert.equal(san.extractThinkingArtifacts('代码:\n```xml\n<think>示例</think>\n```'), '');
+  assert.equal(san.stripThinkingArtifacts('<thinking>外层 <thinking>内层</thinking> 仍属思考</thinking>可见正文'), '可见正文');
+  assert.equal(san.stripThinkingArtifacts('<seed:think>豆包推理</seed:think>回答内容'), '回答内容');
+  assert.equal(san.extractThinkingArtifacts('<seed:think>豆包推理</seed:think>回答内容'), '豆包推理');
+  assert.equal(san.stripCustomHiddenTags('未闭合的预填推理截断', [], false, '<think>\n'), '');
+
+  // 8. 聊天备份与统计：剥离 flashImage.downloadUrl Base64、NaN usage 不污染统计
+  const stats = bak.computeTavernChatStats([
+    { id: '1', role: 'assistant', content: '你好世界', usage: { completionTokens: 0, promptTokens: Number.NaN } },
+  ], [{ id: 'c1', name: '测试' }]);
+  assert.ok(Number.isFinite(stats.estimatedTotalTokens) && stats.estimatedTotalTokens > 0);
+  assert.equal(stats.measuredPromptTokens, 0);
+});

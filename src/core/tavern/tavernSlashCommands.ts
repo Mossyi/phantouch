@@ -200,13 +200,19 @@ export const getTavernPromptInjections = (sessionKey: string): TavernPromptInjec
   return bucket ? [...bucket.values()].filter((item) => item.position !== 'none' && Boolean(item.text)) : [];
 };
 
+const sanitizeInjectionId = (rawId: string): string => (
+  String(rawId || '').replace(/[^a-zA-Z0-9_.-]/g, '').slice(0, 64)
+);
+
 export const flushTavernPromptInjections = (sessionKey: string, id?: string): number => {
   const safeKey = String(sessionKey || 'default').slice(0, 160);
   const bucket = promptInjectionStore.get(safeKey);
   if (!bucket) return 0;
   if (id && id.trim()) {
-    const target = id.trim();
-    return bucket.delete(target) ? 1 : 0;
+    const rawTarget = id.trim();
+    if (bucket.delete(rawTarget)) return 1;
+    const sanitized = sanitizeInjectionId(rawTarget);
+    return sanitized && bucket.delete(sanitized) ? 1 : 0;
   }
   const count = bucket.size;
   bucket.clear();
@@ -283,7 +289,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'pass', 'echo', 'if', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup', 'buttons', 'input', 'fuzzy',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
-  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
+  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -404,10 +410,28 @@ export const splitStScriptPipeline = (script: string): string[] => {
       i += 1;
       continue;
     }
-    if ((ch === '"' || ch === '\'') && blockDepth === 0 && macroDepth === 0) {
-      quote = ch;
-      current += ch;
+    if (ch === '\\' && next === '|' && blockDepth === 0 && macroDepth === 0) {
+      current += '|';
+      i += 1;
       continue;
+    }
+    if (ch === '\\' && next === '\\' && blockDepth === 0 && macroDepth === 0) {
+      current += '\\\\';
+      i += 1;
+      continue;
+    }
+    if (blockDepth === 0 && macroDepth === 0) {
+      if (ch === '"') {
+        quote = ch;
+        current += ch;
+        continue;
+      }
+      // 仅在词边界开启单引号模式，避免英文缩写（如 I'm / don't）把后续整条 `| /trigger` 管道吞成字面量
+      if (ch === '\'' && (i === 0 || /[\s=,\[]/.test(input[i - 1]))) {
+        quote = ch;
+        current += ch;
+        continue;
+      }
     }
 
     if (ch === '|' && blockDepth === 0 && macroDepth === 0) {
@@ -564,9 +588,11 @@ const evaluateCondition = (leftRaw: string, ruleRaw: string, rightRaw: string): 
     case '<=':
       return bothNum ? leftNum <= rightNum : left <= right;
     case 'in':
+      return right.toLowerCase().includes(left.toLowerCase());
+    case 'nin':
+      return !right.toLowerCase().includes(left.toLowerCase());
     case 'contains':
       return left.toLowerCase().includes(right.toLowerCase());
-    case 'nin':
     case 'not_contains':
       return !left.toLowerCase().includes(right.toLowerCase());
     default:
@@ -577,7 +603,7 @@ const evaluateCondition = (leftRaw: string, ruleRaw: string, rightRaw: string): 
 const parseKeyValArg = (arg: string, fallbackPipe: string): { key: string; value: string } | null => {
   const { named, positional } = parseNamedArgsAndRest(arg);
   if (named.key) {
-    return { key: named.key.trim(), value: positional || fallbackPipe };
+    return { key: named.key.trim(), value: positional ? stripSurroundingQuotes(positional) : fallbackPipe };
   }
   const eqMatch = arg.match(/^([a-zA-Z0-9_.\u4e00-\u9fff-]+)\s*=\s*([\s\S]*)$/);
   if (eqMatch) {
@@ -598,6 +624,12 @@ interface ScriptRuntimeState {
   abortedReason?: string;
 }
 
+const readOwnVar = (record: Record<string, string>, key: string): string | undefined => (
+  Object.prototype.hasOwnProperty.call(record, key) && typeof record[key] === 'string'
+    ? record[key]
+    : undefined
+);
+
 const interpolateStepText = (
   text: string,
   state: ScriptRuntimeState,
@@ -605,14 +637,26 @@ const interpolateStepText = (
 ): string => {
   const chatVars = host.getVariables();
   const globalVars = loadGlobalTavernVariables();
-  return text
-    .replace(/\{\{pipe\}\}/gi, () => state.pipe)
-    .replace(/\{\{roll_text\}\}/gi, () => state.lastRollFormatted || state.pipe)
-    .replace(/\{\{char\}\}/gi, () => host.charName || '角色')
-    .replace(/\{\{user\}\}/gi, () => host.userName || '旅人')
-    .replace(/\{\{var::([^}]{1,80})\}\}/gi, (_m, k: string) => state.locals[k.trim()] ?? chatVars[k.trim()] ?? '')
-    .replace(/\{\{getvar::([^}]{1,80})\}\}/gi, (_m, k: string) => chatVars[k.trim()] ?? '')
-    .replace(/\{\{getglobalvar::([^}]{1,80})\}\}/gi, (_m, k: string) => globalVars[k.trim()] ?? '');
+  // 单遍替换：避免 {{pipe}} 中包含 {{getglobalvar::...}} 时被后续替换二次展开泄露数据
+  return text.replace(
+    /\{\{(pipe|roll_text|char|user|(?:var|getvar|getglobalvar)::[^}]{1,80})\}\}/gi,
+    (_full, expr: string) => {
+      const lower = expr.toLowerCase();
+      if (lower === 'pipe') return state.pipe;
+      if (lower === 'roll_text') return state.lastRollFormatted || state.pipe;
+      if (lower === 'char') return host.charName || '角色';
+      if (lower === 'user') return host.userName || '旅人';
+      const sepIdx = expr.indexOf('::');
+      if (sepIdx < 0) return '';
+      const op = expr.slice(0, sepIdx).toLowerCase();
+      const k = expr.slice(sepIdx + 2).trim();
+      if (!k) return '';
+      if (op === 'var') return readOwnVar(state.locals, k) ?? readOwnVar(chatVars, k) ?? '';
+      if (op === 'getvar') return readOwnVar(chatVars, k) ?? '';
+      if (op === 'getglobalvar') return readOwnVar(globalVars, k) ?? '';
+      return '';
+    },
+  );
 };
 
 const runPipelineSegments = async (
@@ -632,6 +676,7 @@ const runPipelineSegments = async (
   let anyHandled = false;
 
   for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+    if (state.abortedReason) break;
     if (state.steps >= MAX_STSCRIPT_STEPS) {
       state.abortedReason = `脚本执行步数已达安全上限 (${MAX_STSCRIPT_STEPS})`;
       break;
@@ -671,11 +716,17 @@ const runPipelineSegments = async (
       if (named.left !== undefined || named.rule !== undefined) {
         condResult = evaluateCondition(named.left ?? state.pipe, named.rule ?? 'eq', named.right ?? '');
       } else {
-        const infix = headerInterpolated.match(/^([\s\S]+?)\s*(==|!=|>=|<=|>|<|\bcontains\b|\beq\b|\bneq\b|\bgt\b|\bgte\b|\blt\b|\blte\b|\bin\b|\bnin\b)\s*([\s\S]+)$/i);
-        if (infix) {
-          condResult = evaluateCondition(infix[1], infix[2], infix[3]);
+        // 优先匹配符号比较运算符（允许空操作数，避免 "==1" 回退成 truthy=true 或正文 "in" 抢先于 "=="）
+        const symInfix = headerInterpolated.match(/^([\s\S]*?)\s*(==|!=|>=|<=|>|<)\s*([\s\S]*)$/);
+        if (symInfix) {
+          condResult = evaluateCondition(symInfix[1], symInfix[2], symInfix[3]);
         } else {
-          condResult = evaluateCondition(headerInterpolated, 'truthy', '');
+          const wordInfix = headerInterpolated.match(/^([\s\S]*?)\s+(contains|not_contains|eq|neq|gt|gte|lt|lte|in|nin)\s+([\s\S]*)$/i);
+          if (wordInfix) {
+            condResult = evaluateCondition(wordInfix[1], wordInfix[2], wordInfix[3]);
+          } else {
+            condResult = evaluateCondition(headerInterpolated, 'truthy', '');
+          }
         }
       }
       const chosen = condResult ? blocks.thenBlock : blocks.elseBlock;
@@ -728,7 +779,7 @@ const runPipelineSegments = async (
         const { named, positional } = parseNamedArgsAndRest(arg);
         const key = (named.key || positional.split(/\s+/)[0] || '').trim();
         if (key) {
-          const val = host.getVariables()[key];
+          const val = readOwnVar(host.getVariables(), key);
           state.pipe = val !== undefined ? val : '';
           if (isStandaloneSingle) {
             host.notice(val !== undefined ? `${key} = ${val}` : `变量 ${key} 未定义`);
@@ -738,7 +789,8 @@ const runPipelineSegments = async (
       }
 
       case 'delvar': {
-        const key = arg.split(/\s+/)[0]?.trim();
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const key = (named.key || positional.split(/\s+/)[0] || '').trim();
         if (key) {
           host.updateVariables({ [key]: null });
           state.pipe = '';
@@ -751,15 +803,26 @@ const runPipelineSegments = async (
       case 'incvar':
       case 'decvar': {
         const { named, positional } = parseNamedArgsAndRest(arg);
-        const parts = positional.split(/\s+/).filter(Boolean);
-        const key = (named.key || parts[0] || '').trim();
-        if (!key) break;
-        const deltaRaw = named.key ? (parts[0] ?? '1') : (parts[1] ?? '1');
-        const currentVal = host.getVariables()[key];
-        const currentNum = Number(currentVal);
-        const deltaNum = Number(deltaRaw);
-        if (cmd === 'addvar' && !Number.isFinite(deltaNum)) {
-          const nextStr = `${currentVal || ''}${stripSurroundingQuotes(deltaRaw)}`;
+        let key = (named.key || '').trim();
+        let restVal = positional;
+        if (!key) {
+          const splitMatch = positional.match(/^([^\s]+)(?:\s+([\s\S]*))?$/);
+          if (splitMatch) {
+            key = splitMatch[1].trim();
+            restVal = (splitMatch[2] ?? '').trim();
+          }
+        }
+        if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') break;
+        const deltaRaw = restVal !== ''
+          ? stripSurroundingQuotes(restVal)
+          : (cmd === 'addvar' && state.pipe !== '' ? state.pipe : '1');
+        const currentVal = readOwnVar(host.getVariables(), key) ?? '';
+        const curTrim = currentVal.trim();
+        const deltaTrim = deltaRaw.trim();
+        const currentNum = curTrim === '' ? 0 : Number(curTrim);
+        const deltaNum = deltaTrim === '' ? NaN : Number(deltaTrim);
+        if (cmd === 'addvar' && (!Number.isFinite(deltaNum) || !Number.isFinite(currentNum))) {
+          const nextStr = `${currentVal}${deltaRaw}`;
           host.updateVariables({ [key]: nextStr });
           state.pipe = nextStr;
         } else {
@@ -802,7 +865,7 @@ const runPipelineSegments = async (
         const { named, positional } = parseNamedArgsAndRest(arg);
         const key = (named.key || positional.split(/\s+/)[0] || '').trim();
         if (key) {
-          const val = loadGlobalTavernVariables()[key];
+          const val = readOwnVar(loadGlobalTavernVariables(), key);
           state.pipe = val !== undefined ? val : '';
           if (isStandaloneSingle) host.notice(val !== undefined ? `全局 ${key} = ${val}` : `全局变量 ${key} 未定义`);
         }
@@ -830,7 +893,7 @@ const runPipelineSegments = async (
       case 'div':
       case 'max':
       case 'min': {
-        const nums = arg.split(/[\s,]+/).map(Number).filter((n) => Number.isFinite(n));
+        const nums = arg.split(/[\s,]+/).filter(Boolean).map(Number).filter((n) => Number.isFinite(n));
         if (nums.length === 1 && Number.isFinite(Number(state.pipe)) && state.pipe !== '') {
           nums.unshift(Number(state.pipe));
         }
@@ -991,9 +1054,11 @@ const runPipelineSegments = async (
         break;
       }
 
-      case 'flushinject': {
+      case 'flushinject':
+      case 'flushinjects': {
         const sessionKey = host.sessionKey || host.charName || 'default';
-        const targetId = stripSurroundingQuotes(arg).trim();
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const targetId = (named.id || stripSurroundingQuotes(positional)).trim();
         const removed = flushTavernPromptInjections(sessionKey, targetId || undefined);
         state.pipe = String(removed);
         if (isStandaloneSingle) {
@@ -1017,13 +1082,34 @@ const runPipelineSegments = async (
       case 'incglobalvar':
       case 'decglobalvar': {
         const gvars = loadGlobalTavernVariables();
-        const parts = arg.trim().split(/\s+/);
-        const key = parts[0]?.trim();
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        let key = (named.key || '').trim();
+        let restVal = positional;
+        if (!key) {
+          const splitMatch = positional.match(/^([^\s]+)(?:\s+([\s\S]*))?$/);
+          if (splitMatch) {
+            key = splitMatch[1].trim();
+            restVal = (splitMatch[2] ?? '').trim();
+          }
+        }
         if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') break;
-        const cur = Number(gvars[key] || 0);
-        const step = parts[1] !== undefined && Number.isFinite(Number(parts[1])) ? Number(parts[1]) : 1;
-        const delta = cmd === 'decglobalvar' ? -step : step;
-        const nextVal = String((Number.isFinite(cur) ? cur : 0) + delta);
+        const deltaRaw = restVal !== ''
+          ? stripSurroundingQuotes(restVal)
+          : (cmd === 'addglobalvar' && state.pipe !== '' ? state.pipe : '1');
+        const currentVal = readOwnVar(gvars, key) ?? '';
+        const curTrim = currentVal.trim();
+        const deltaTrim = deltaRaw.trim();
+        const curNum = curTrim === '' ? 0 : Number(curTrim);
+        const deltaNum = deltaTrim === '' ? NaN : Number(deltaTrim);
+        let nextVal: string;
+        if (cmd === 'addglobalvar' && (!Number.isFinite(deltaNum) || !Number.isFinite(curNum))) {
+          nextVal = `${currentVal}${deltaRaw}`;
+        } else {
+          const base = Number.isFinite(curNum) ? curNum : 0;
+          const step = Number.isFinite(deltaNum) ? deltaNum : 1;
+          const nextNum = cmd === 'decglobalvar' ? base - step : base + step;
+          nextVal = String(Math.round(nextNum * 10000) / 10000);
+        }
         gvars[key] = nextVal;
         saveGlobalTavernVariables(gvars);
         state.pipe = nextVal;
@@ -1033,7 +1119,8 @@ const runPipelineSegments = async (
 
       case 'flushglobalvar': {
         const gvars = loadGlobalTavernVariables();
-        const key = arg.trim();
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const key = (named.key || positional.split(/\s+/)[0] || '').trim();
         if (key) {
           delete gvars[key];
           saveGlobalTavernVariables(gvars);
@@ -1248,10 +1335,17 @@ const runPipelineSegments = async (
       }
 
       case 'times': {
-        const m = rawArg.match(/^(\d{1,2})\s+([\s\S]+)$/);
+        const m = rawArg.match(/^(\S+)\s+([\s\S]+)$/);
         if (m) {
-          const count = Math.min(10, Math.max(1, Number(m[1])));
-          const sub = m[2].trim();
+          const countRaw = interpolateStepText(m[1], state, host).trim();
+          const parsedCount = Number(countRaw);
+          if (!Number.isInteger(parsedCount) || parsedCount <= 0) break;
+          const count = Math.min(10, parsedCount);
+          let sub = m[2].trim();
+          if (sub.startsWith('{:') && sub.endsWith(':}')) {
+            sub = sub.slice(2, -2).trim();
+          }
+          if (!sub) break;
           const results: string[] = [];
           for (let iter = 0; iter < count; iter += 1) {
             if (state.abortedReason) break;
@@ -1270,7 +1364,7 @@ const runPipelineSegments = async (
           ? estimateTavernTokenCount(explicitText)
           : (host.countChatTokens ? host.countChatTokens() : estimateTavernTokenCount(state.pipe));
         state.pipe = String(Math.max(0, Math.round(tokens)));
-        if (isTopLevelSinglePipeline) {
+        if (isStandaloneSingle) {
           host.notice(explicitText ? `文本估算约 ${state.pipe} tokens` : `当前对话估算约 ${state.pipe} tokens`);
         }
         break;
@@ -1302,7 +1396,7 @@ const runPipelineSegments = async (
           const msg = host.swipeLastMessage(target);
           if (typeof msg === 'string') {
             state.pipe = msg;
-            if (isTopLevelSinglePipeline) host.notice(msg);
+            if (isStandaloneSingle) host.notice(msg);
           }
         } else {
           host.notice('当前环境不支持 /swipe 切换候选');
@@ -1339,7 +1433,7 @@ const runPipelineSegments = async (
         } else if (host.renameActiveBranch) {
           const res = host.renameActiveBranch(title);
           state.pipe = typeof res === 'string' ? res : title;
-          if (isTopLevelSinglePipeline) host.notice(`已将当前分支重命名为「${state.pipe}」`);
+          if (isStandaloneSingle) host.notice(`已将当前分支重命名为「${state.pipe}」`);
         } else {
           host.notice('当前环境不支持分支重命名');
         }
@@ -1350,7 +1444,7 @@ const runPipelineSegments = async (
         const query = stripSurroundingQuotes(arg).trim();
         const res = host.switchConnectionProfile ? host.switchConnectionProfile(query) : '当前环境不支持切换连接方案';
         state.pipe = res;
-        if (isTopLevelSinglePipeline && res) host.notice(res);
+        if (isStandaloneSingle && res) host.notice(res);
         break;
       }
 
@@ -1358,7 +1452,7 @@ const runPipelineSegments = async (
         const spec = stripSurroundingQuotes(arg).trim();
         const res = host.configureCardContext ? host.configureCardContext(spec) : '当前环境不支持角色上下文配置';
         state.pipe = res;
-        if (isTopLevelSinglePipeline && res) host.notice(res);
+        if (isStandaloneSingle && res) host.notice(res);
         break;
       }
 
@@ -1366,7 +1460,7 @@ const runPipelineSegments = async (
         const query = stripSurroundingQuotes(arg).trim();
         const res = host.switchPersona ? host.switchPersona(query) : '当前环境不支持切换玩家人设';
         state.pipe = res;
-        if (isTopLevelSinglePipeline && res) host.notice(res);
+        if (isStandaloneSingle && res) host.notice(res);
         break;
       }
 
@@ -1374,7 +1468,7 @@ const runPipelineSegments = async (
         const query = stripSurroundingQuotes(arg).trim();
         const res = host.toggleWorldbook ? host.toggleWorldbook(query) : '当前环境不支持世界书切换';
         state.pipe = res;
-        if (isTopLevelSinglePipeline && res) host.notice(res);
+        if (isStandaloneSingle && res) host.notice(res);
         break;
       }
 
@@ -1382,7 +1476,7 @@ const runPipelineSegments = async (
         const query = stripSurroundingQuotes(arg).trim();
         const res = host.convertToGroup ? host.convertToGroup(query) : '当前环境不支持升级为多人剧场';
         state.pipe = res;
-        if (isTopLevelSinglePipeline && res) host.notice(res);
+        if (isStandaloneSingle && res) host.notice(res);
         break;
       }
 
@@ -1403,7 +1497,7 @@ const runPipelineSegments = async (
         } else if (host.askGuestCharacter) {
           const res = await host.askGuestCharacter(targetName, promptText);
           state.pipe = res || '';
-          if (isTopLevelSinglePipeline && res) host.notice(res);
+          if (isStandaloneSingle && res) host.notice(res);
         } else {
           host.notice('当前环境不支持客串发言');
         }
@@ -1427,7 +1521,7 @@ const runPipelineSegments = async (
         } else if (host.sendAsCharacter) {
           const res = host.sendAsCharacter(speakerName, body);
           state.pipe = body;
-          if (isTopLevelSinglePipeline && res) host.notice(res);
+          if (isStandaloneSingle && res) host.notice(res);
         } else {
           host.notice('当前环境不支持 /sendas');
         }
@@ -1441,7 +1535,7 @@ const runPipelineSegments = async (
         } else if (host.insertComment) {
           host.insertComment(noteText);
           state.pipe = noteText;
-          if (isTopLevelSinglePipeline) host.notice('已插入本地戏外批注（对 AI 隐藏）');
+          if (isStandaloneSingle) host.notice('已插入本地戏外批注（对 AI 隐藏）');
         } else {
           host.insertSystemNote(`💬 [批注] ${noteText}`);
           state.pipe = noteText;
@@ -1453,7 +1547,7 @@ const runPipelineSegments = async (
         const query = stripSurroundingQuotes(arg).trim();
         const res = host.switchToCharacter ? host.switchToCharacter(query) : '当前环境不支持快捷切角色';
         state.pipe = res;
-        if (isTopLevelSinglePipeline && res) host.notice(res);
+        if (isStandaloneSingle && res) host.notice(res);
         break;
       }
 
@@ -1472,7 +1566,7 @@ const runPipelineSegments = async (
         const mode = cmd === 'flat' ? 'document' : 'bubbles';
         const res = host.setChatDisplayMode ? host.setChatDisplayMode(mode) : `已切换为${mode === 'document' ? '小说文档' : '气泡'}排版`;
         state.pipe = res;
-        if (isTopLevelSinglePipeline && res) host.notice(res);
+        if (isStandaloneSingle && res) host.notice(res);
         break;
       }
 
@@ -1483,7 +1577,7 @@ const runPipelineSegments = async (
         } else if (host.deleteMessagesByName) {
           const res = host.deleteMessagesByName(target);
           state.pipe = res;
-          if (isTopLevelSinglePipeline && res) host.notice(res);
+          if (isStandaloneSingle && res) host.notice(res);
         } else {
           host.notice('当前环境不支持按名称删除消息');
         }
@@ -1494,7 +1588,7 @@ const runPipelineSegments = async (
         if (host.deleteCurrentSwipe) {
           const res = host.deleteCurrentSwipe();
           state.pipe = res;
-          if (isTopLevelSinglePipeline && res) host.notice(res);
+          if (isStandaloneSingle && res) host.notice(res);
         } else {
           host.notice('当前环境不支持删除单条候选回复');
         }
@@ -1506,7 +1600,7 @@ const runPipelineSegments = async (
         if (host.createCheckpoint) {
           const res = host.createCheckpoint(title);
           state.pipe = res;
-          if (isTopLevelSinglePipeline && res) host.notice(res);
+          if (isStandaloneSingle && res) host.notice(res);
         } else {
           host.notice('当前环境不支持创建检查点快照');
         }
@@ -1517,7 +1611,7 @@ const runPipelineSegments = async (
         if (host.backToMainChat) {
           const res = host.backToMainChat();
           state.pipe = res;
-          if (isTopLevelSinglePipeline && res) host.notice(res);
+          if (isStandaloneSingle && res) host.notice(res);
         } else {
           host.notice('当前环境不支持返回主线对话');
         }
@@ -1529,7 +1623,7 @@ const runPipelineSegments = async (
         if (host.setCardBackground) {
           const res = host.setCardBackground(rawTarget);
           state.pipe = res;
-          if (isTopLevelSinglePipeline && res) host.notice(res);
+          if (isStandaloneSingle && res) host.notice(res);
         } else {
           host.notice('当前环境不支持切换背景图');
         }
@@ -1543,7 +1637,7 @@ const runPipelineSegments = async (
         } else if (host.jumpToFloor) {
           const res = host.jumpToFloor(rawTarget);
           state.pipe = res;
-          if (isTopLevelSinglePipeline && res) host.notice(res);
+          if (isStandaloneSingle && res) host.notice(res);
         } else {
           host.notice('当前环境不支持楼层跳转');
         }
@@ -1586,7 +1680,7 @@ const runPipelineSegments = async (
         const query = stripSurroundingQuotes(positional || state.pipe || '').trim();
         const best = fuzzyMatchSlashCandidates(query, candidates);
         state.pipe = best;
-        if (isTopLevelSinglePipeline) host.notice(best ? `匹配结果：${best}` : '未找到匹配项');
+        if (isStandaloneSingle) host.notice(best ? `匹配结果：${best}` : '未找到匹配项');
         break;
       }
     }

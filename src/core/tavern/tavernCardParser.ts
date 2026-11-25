@@ -67,6 +67,7 @@ const mapWorldbookPositionValue = (rawPos: unknown): TavernWorldbookPosition | n
 
 const exportWorldbookPositionCode = (position?: TavernWorldbookPosition): number => {
   switch (position) {
+    case undefined:
     case 'before_char': return 0;
     case 'before_an': return 2;
     case 'after_an': return 3;
@@ -76,6 +77,12 @@ const exportWorldbookPositionCode = (position?: TavernWorldbookPosition): number
     case 'outlet': return 7;
     default: return 1;
   }
+};
+
+const toFiniteNumber = (value: unknown): number | undefined => {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return undefined;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
 };
 
 /**
@@ -209,7 +216,7 @@ export class TavernCardParser {
       const position: TavernWorldbookPosition = mapWorldbookPositionValue(rawPos)
         ?? mapWorldbookPositionValue(entry.position)
         ?? 'before_char';
-      const orderNum = Number(entry.insertion_order ?? entry.order ?? entry.priority);
+      const orderNum = toFiniteNumber(entry.insertion_order ?? entry.order ?? entry.priority);
 
       return {
         id: `cardbook_${index}_${String(entry.id ?? entry.uid ?? index).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 60)}`,
@@ -219,7 +226,7 @@ export class TavernCardParser {
         content: normalized.content,
         ...(normalized.constant ? { constant: true } : {}),
         ...(normalized.caseSensitive ? { caseSensitive: true } : {}),
-        ...(Number.isFinite(orderNum) ? { order: Math.min(9999, Math.max(0, Math.round(orderNum))) } : {}),
+        ...(orderNum !== undefined ? { order: Math.min(9999, Math.max(0, Math.round(orderNum))) } : {}),
         ...(position !== 'before_char' ? { position } : {}),
         ...(normalized.outletName ? { outletName: normalized.outletName } : {}),
         ...(normalized.depth !== undefined ? { depth: normalized.depth } : {}),
@@ -262,8 +269,8 @@ export class TavernCardParser {
     const raw = value as Record<string, unknown>;
     const prompt = typeof raw.prompt === 'string' ? raw.prompt.trim().slice(0, 12_000) : '';
     if (!prompt) return undefined;
-    const depthNum = Number(raw.depth);
-    const depth = Number.isFinite(depthNum) ? Math.min(20, Math.max(0, Math.round(depthNum))) : 4;
+    const depthNum = toFiniteNumber(raw.depth);
+    const depth = depthNum !== undefined ? Math.min(20, Math.max(0, Math.round(depthNum))) : 4;
     const roleRaw = raw.role;
     const role: 'system' | 'user' | 'assistant' =
       roleRaw === 'user' || roleRaw === 1 ? 'user' : (roleRaw === 'assistant' || roleRaw === 2 ? 'assistant' : 'system');
@@ -360,7 +367,7 @@ export class TavernCardParser {
   static parseJsonCard(jsonStr: string): TavernCharacterCard | null {
     try {
       const cleanedJson = String(jsonStr || '').replace(/^\uFEFF/, '').trim();
-      if (!cleanedJson || cleanedJson.length > 2_000_000) throw new Error('角色卡 JSON 超过 2 MB 限制');
+      if (!cleanedJson || cleanedJson.length > 6_000_000) throw new Error('角色卡 JSON 超过 6 MB 限制');
       const data = JSON.parse(cleanedJson);
       const charData = data?.data || data?.character || data; // V2/V3、DZMM Studio 与常见社区导出包
       if (!charData || typeof charData !== 'object' || Array.isArray(charData)) return null;
@@ -521,9 +528,9 @@ export class TavernCardParser {
               voiceId: this.cleanText(charData.voice.voice_id || charData.voice.voiceId, '', 200) || undefined,
               voiceName: this.cleanText(charData.voice.voice_name || charData.voice.voiceName || charData.voice.name, '', 100) || undefined,
               profileId: this.cleanText(charData.voice.profile_id || charData.voice.profileId, '', 100) || undefined,
-              speed: Number.isFinite(Number(charData.voice.speed)) ? Math.min(2, Math.max(0.5, Number(charData.voice.speed))) : undefined,
-              pitch: Number.isFinite(Number(charData.voice.pitch)) ? Math.min(2, Math.max(0.5, Number(charData.voice.pitch))) : undefined,
-              gain: Number.isFinite(Number(charData.voice.gain)) ? Math.min(10, Math.max(-10, Number(charData.voice.gain))) : undefined,
+              speed: (() => { const n = toFiniteNumber(charData.voice.speed); return n !== undefined ? Math.min(2, Math.max(0.5, n)) : undefined; })(),
+              pitch: (() => { const n = toFiniteNumber(charData.voice.pitch); return n !== undefined ? Math.min(2, Math.max(0.5, n)) : undefined; })(),
+              gain: (() => { const n = toFiniteNumber(charData.voice.gain); return n !== undefined ? Math.min(10, Math.max(-10, n)) : undefined; })(),
             }
           : undefined,
         dzmmPublishMeta: charData.publish && typeof charData.publish === 'object'
@@ -551,10 +558,10 @@ export class TavernCardParser {
           const ext = charData.extensions && typeof charData.extensions === 'object'
             ? (charData.extensions as Record<string, unknown>)
             : undefined;
-          const rawTalk = Number(ext?.talkativeness ?? charData.talkativeness);
+          const rawTalk = toFiniteNumber(ext?.talkativeness ?? charData.talkativeness);
           const rawFav = ext?.fav ?? charData.fav ?? data?.fav;
           return {
-            ...(Number.isFinite(rawTalk) && rawTalk >= 0 && rawTalk <= 1
+            ...(rawTalk !== undefined && rawTalk >= 0 && rawTalk <= 1
               ? { talkativeness: Math.round(rawTalk * 100) / 100 }
               : {}),
             ...(rawFav === true ? { pinned: true } : {}),
@@ -578,70 +585,25 @@ export class TavernCardParser {
       ? books.find((b) => b.id === card.linkedWorldbookId)
       : undefined;
     const exportEntries = linkedBook?.entries.length
-      ? linkedBook.entries.map((entry, index) => ({
-          keys: entry.keywords,
-          secondary_keys: entry.secondaryKeywords || [],
-          content: entry.content,
-          enabled: entry.enabled,
-          insertion_order: entry.priority ?? index * 10,
-          case_sensitive: entry.caseSensitive === true,
-          use_regex: entry.useRegex === true,
-          constant: Boolean(entry.constant),
-          name: entry.name || entry.keywords[0] || `条目 ${index + 1}`,
-          priority: entry.priority ?? 100,
-          id: index,
-          comment: entry.name || '',
-          selective: Boolean(entry.secondaryKeywords?.length),
-          position: entry.position === 'before_char' ? 'before_char' : 'after_char',
-          extensions: {
-            position: exportWorldbookPositionCode(entry.position),
-            depth: entry.depth ?? 4,
-            role: entry.role === 'user' ? 1 : (entry.role === 'assistant' ? 2 : 0),
-            selectiveLogic: entry.selectiveLogic === 'not_all' ? 1 : (entry.selectiveLogic === 'not_any' ? 2 : (entry.selectiveLogic === 'and_all' ? 3 : 0)),
-            match_whole_words: entry.matchWholeWords === true,
-            probability: entry.probability ?? 100,
-            useProbability: (entry.probability ?? 100) < 100,
-            sticky: entry.sticky ?? 0,
-            cooldown: entry.cooldown ?? 0,
-            delay: entry.delay ?? 0,
-            exclude_recursion: entry.excludeRecursion === true,
-            prevent_recursion: entry.preventRecursion === true,
-            ...(entry.outletName ? { outletName: entry.outletName } : {}),
-            ...(entry.group ? { group: entry.group } : {}),
-            ...(entry.groupOverride ? { group_override: true } : {}),
-            ...(entry.groupWeight !== undefined ? { group_weight: entry.groupWeight } : {}),
-            ...(entry.useGroupScoring ? { use_group_scoring: true } : {}),
-            ...(entry.ignoreBudget ? { ignore_budget: true } : {}),
-            ...(entry.delayUntilRecursion !== undefined ? { delay_until_recursion: entry.delayUntilRecursion } : {}),
-            ...(entry.scanDepth !== undefined ? { scan_depth: entry.scanDepth } : {}),
-            ...(entry.triggers ? { triggers: entry.triggers } : {}),
-            ...(entry.characterFilter ? { characterFilter: entry.characterFilter } : {}),
-            ...(entry.matchPersonaDescription ? { match_persona_description: true } : {}),
-            ...(entry.matchCharacterDescription ? { match_character_description: true } : {}),
-            ...(entry.matchCharacterPersonality ? { match_character_personality: true } : {}),
-            ...(entry.matchCharacterDepthPrompt ? { match_character_depth_prompt: true } : {}),
-            ...(entry.matchScenario ? { match_scenario: true } : {}),
-            ...(entry.matchCreatorNotes ? { match_creator_notes: true } : {}),
-          },
-        }))
-      : card.worldBookEntries?.length
-        ? card.worldBookEntries.map((entry, index) => ({
+      ? linkedBook.entries.map((entry, index) => {
+          const resolvedPos: TavernWorldbookPosition = entry.position ?? 'before_char';
+          return {
             keys: entry.keywords,
             secondary_keys: entry.secondaryKeywords || [],
             content: entry.content,
             enabled: entry.enabled,
-            insertion_order: entry.order ?? index * 10,
+            insertion_order: entry.priority ?? index * 10,
             case_sensitive: entry.caseSensitive === true,
             use_regex: entry.useRegex === true,
             constant: Boolean(entry.constant),
             name: entry.name || entry.keywords[0] || `条目 ${index + 1}`,
-            priority: entry.order ?? 100,
+            priority: entry.priority ?? 100,
             id: index,
             comment: entry.name || '',
             selective: Boolean(entry.secondaryKeywords?.length),
-            position: entry.position === 'before_char' ? 'before_char' : 'after_char',
+            position: resolvedPos === 'before_char' ? 'before_char' : 'after_char',
             extensions: {
-              position: exportWorldbookPositionCode(entry.position),
+              position: exportWorldbookPositionCode(resolvedPos),
               depth: entry.depth ?? 4,
               role: entry.role === 'user' ? 1 : (entry.role === 'assistant' ? 2 : 0),
               selectiveLogic: entry.selectiveLogic === 'not_all' ? 1 : (entry.selectiveLogic === 'not_any' ? 2 : (entry.selectiveLogic === 'and_all' ? 3 : 0)),
@@ -669,8 +631,65 @@ export class TavernCardParser {
               ...(entry.matchCharacterDepthPrompt ? { match_character_depth_prompt: true } : {}),
               ...(entry.matchScenario ? { match_scenario: true } : {}),
               ...(entry.matchCreatorNotes ? { match_creator_notes: true } : {}),
+              ...(entry.decorators?.length ? { decorators: entry.decorators } : {}),
+              ...(entry.vectorized ? { vectorized: true } : {}),
+              ...(entry.automationId ? { automation_id: entry.automationId } : {}),
             },
-          }))
+          };
+        })
+      : card.worldBookEntries?.length
+        ? card.worldBookEntries.map((entry, index) => {
+            const resolvedPos: TavernWorldbookPosition = entry.position ?? 'before_char';
+            return {
+              keys: entry.keywords,
+              secondary_keys: entry.secondaryKeywords || [],
+              content: entry.content,
+              enabled: entry.enabled,
+              insertion_order: entry.order ?? index * 10,
+              case_sensitive: entry.caseSensitive === true,
+              use_regex: entry.useRegex === true,
+              constant: Boolean(entry.constant),
+              name: entry.name || entry.keywords[0] || `条目 ${index + 1}`,
+              priority: entry.order ?? 100,
+              id: index,
+              comment: entry.name || '',
+              selective: Boolean(entry.secondaryKeywords?.length),
+              position: resolvedPos === 'before_char' ? 'before_char' : 'after_char',
+              extensions: {
+                position: exportWorldbookPositionCode(resolvedPos),
+                depth: entry.depth ?? 4,
+                role: entry.role === 'user' ? 1 : (entry.role === 'assistant' ? 2 : 0),
+                selectiveLogic: entry.selectiveLogic === 'not_all' ? 1 : (entry.selectiveLogic === 'not_any' ? 2 : (entry.selectiveLogic === 'and_all' ? 3 : 0)),
+                match_whole_words: entry.matchWholeWords === true,
+                probability: entry.probability ?? 100,
+                useProbability: (entry.probability ?? 100) < 100,
+                sticky: entry.sticky ?? 0,
+                cooldown: entry.cooldown ?? 0,
+                delay: entry.delay ?? 0,
+                exclude_recursion: entry.excludeRecursion === true,
+                prevent_recursion: entry.preventRecursion === true,
+                ...(entry.outletName ? { outletName: entry.outletName } : {}),
+                ...(entry.group ? { group: entry.group } : {}),
+                ...(entry.groupOverride ? { group_override: true } : {}),
+                ...(entry.groupWeight !== undefined ? { group_weight: entry.groupWeight } : {}),
+                ...(entry.useGroupScoring ? { use_group_scoring: true } : {}),
+                ...(entry.ignoreBudget ? { ignore_budget: true } : {}),
+                ...(entry.delayUntilRecursion !== undefined ? { delay_until_recursion: entry.delayUntilRecursion } : {}),
+                ...(entry.scanDepth !== undefined ? { scan_depth: entry.scanDepth } : {}),
+                ...(entry.triggers ? { triggers: entry.triggers } : {}),
+                ...(entry.characterFilter ? { characterFilter: entry.characterFilter } : {}),
+                ...(entry.matchPersonaDescription ? { match_persona_description: true } : {}),
+                ...(entry.matchCharacterDescription ? { match_character_description: true } : {}),
+                ...(entry.matchCharacterPersonality ? { match_character_personality: true } : {}),
+                ...(entry.matchCharacterDepthPrompt ? { match_character_depth_prompt: true } : {}),
+                ...(entry.matchScenario ? { match_scenario: true } : {}),
+                ...(entry.matchCreatorNotes ? { match_creator_notes: true } : {}),
+                ...(entry.decorators?.length ? { decorators: entry.decorators } : {}),
+                ...(entry.vectorized ? { vectorized: true } : {}),
+                ...(entry.automationId ? { automation_id: entry.automationId } : {}),
+              },
+            };
+          })
         : undefined;
 
     const payload = {
@@ -749,11 +768,9 @@ export class TavernCardParser {
           ...(card.depthPrompt?.prompt ? { depth_prompt: card.depthPrompt } : {}),
           yiciyuan: {
             exported_at: new Date().toISOString(),
-            avatar: card.avatar,
             hardware_enchanted: false,
-            sceneWallpaper: card.sceneWallpaper,
-            sceneWallpaperOverlay: card.sceneWallpaperOverlay,
-            expressions: card.expressions,
+            ...(card.sceneWallpaperOverlay !== undefined ? { sceneWallpaperOverlay: card.sceneWallpaperOverlay } : {}),
+            ...(card.rpgTwists?.length ? { rpgTwists: card.rpgTwists } : {}),
           },
         },
       },
@@ -884,6 +901,140 @@ export class TavernCardParser {
     return null;
   }
 
+  private static async parseCharxFromEntries(entries: Map<string, Uint8Array>): Promise<TavernCharacterCard | null> {
+    let cardJsonBytes: Uint8Array | undefined = entries.get('card.json');
+    if (!cardJsonBytes) {
+      for (const [key, val] of entries.entries()) {
+        if (key.toLowerCase() === 'card.json' || key.toLowerCase().endsWith('/card.json')) {
+          cardJsonBytes = val;
+          break;
+        }
+      }
+    }
+    if (!cardJsonBytes) return null;
+    const jsonText = new TextDecoder('utf-8', { fatal: false }).decode(cardJsonBytes).replace(/^\uFEFF/, '');
+    const card = this.parseJsonCard(jsonText);
+    if (!card) return null;
+
+    // 提取主头像、情绪差分立绘与 V3 额外资产（背景/CG/自定义立绘），优先遵循 data.assets 声明的 type 与 name
+    let iconPath = '';
+    let fallbackImagePath = '';
+    const emotionAssets: TavernCharacterExpressions = { ...(card.expressions || {}) };
+    const v3Assets: Record<string, string> = {};
+    const parsedJsonRoot = (() => {
+      try { return JSON.parse(jsonText); } catch { return null; }
+    })();
+    const declaredAssets = Array.isArray(parsedJsonRoot?.data?.assets) ? parsedJsonRoot.data.assets : [];
+    const assetUriNameMap = new Map<string, string>();
+    const declaredIconUris = new Set<string>();
+    const declaredEmotionUris = new Map<string, string>();
+    for (const asset of declaredAssets) {
+      if (!asset || typeof asset !== 'object') continue;
+      const uri = typeof asset.uri === 'string'
+        ? asset.uri.replace(/^(?:embeded|embedded):\/\//i, '').replace(/^__asset:/i, '').replace(/^\.\//, '').toLowerCase()
+        : '';
+      const name = typeof asset.name === 'string' ? asset.name.trim().slice(0, 80) : '';
+      const type = typeof asset.type === 'string' ? asset.type.trim().toLowerCase() : '';
+      if (uri && name) assetUriNameMap.set(uri, name);
+      if (uri && type === 'icon') declaredIconUris.add(uri);
+      if (uri && type === 'emotion') declaredEmotionUris.set(uri, name || uri);
+    }
+
+    // 先确定主头像路径（优先 data.assets[type=icon]），避免把兜底主头像重复塞进 v3Assets 占用双倍空间
+    for (const [entryPath, bytes] of entries.entries()) {
+      const mime = this.guessImageMime(entryPath);
+      if (!mime || bytes.byteLength === 0) continue;
+      const lower = entryPath.toLowerCase();
+      if (!fallbackImagePath) fallbackImagePath = entryPath;
+      if (declaredIconUris.has(lower)) {
+        iconPath = entryPath;
+        break;
+      }
+      if (!iconPath && (lower.includes('assets/icon/') || lower.includes('/main.') || lower.startsWith('icon.'))) {
+        iconPath = entryPath;
+      }
+    }
+    const chosenAvatarPath = iconPath || fallbackImagePath;
+
+    const CHARX_EMOTION_SYNONYMS: Record<string, TavernEmotionKey> = {
+      happy: 'smile',
+      joy: 'smile',
+      shy: 'blush',
+      embarrassed: 'blush',
+      surprised: 'shocked',
+      mad: 'angry',
+      cry: 'sad',
+      tease: 'smug',
+    };
+
+    for (const [entryPath, bytes] of entries.entries()) {
+      const mime = this.guessImageMime(entryPath);
+      if (!mime || bytes.byteLength === 0) continue;
+      const lower = entryPath.toLowerCase();
+      const declaredEmotionName = declaredEmotionUris.get(lower);
+      const isEmotionCandidate = declaredEmotionName !== undefined
+        || lower.includes('emotion')
+        || lower.includes('expression')
+        || lower.includes('sprite');
+      let storedAsEmotion = false;
+      if (isEmotionCandidate) {
+        const searchHint = `${declaredEmotionName || ''} ${lower}`.toLowerCase();
+        const matchedEmotion = TAVERN_EMOTION_KEYS.find((emotion) => searchHint.includes(emotion))
+          || Object.entries(CHARX_EMOTION_SYNONYMS).find(([alias]) => searchHint.includes(alias))?.[1];
+        if (matchedEmotion && !emotionAssets[matchedEmotion] && bytes.byteLength <= 280_000) {
+          emotionAssets[matchedEmotion] = this.bytesToDataUrl(bytes, mime);
+          storedAsEmotion = true;
+        }
+      }
+      if (
+        !storedAsEmotion
+        && entryPath !== chosenAvatarPath
+        && bytes.byteLength <= 300_000
+        && Object.keys(v3Assets).length < 16
+        && !declaredIconUris.has(lower)
+        && !lower.includes('assets/icon/')
+        && !lower.includes('/main.')
+      ) {
+        const declaredName = assetUriNameMap.get(lower);
+        const baseName = entryPath.split('/').pop()?.replace(/\.[a-z0-9]+$/i, '') || entryPath;
+        const assetKey = (declaredName || baseName).slice(0, 80);
+        if (assetKey && !v3Assets[assetKey]) {
+          v3Assets[assetKey] = this.bytesToDataUrl(bytes, mime);
+        }
+      }
+    }
+
+    if (chosenAvatarPath) {
+      const avatarBytes = entries.get(chosenAvatarPath)!;
+      const mime = this.guessImageMime(chosenAvatarPath) || 'image/png';
+      if (typeof document !== 'undefined' && typeof URL !== 'undefined' && typeof File !== 'undefined') {
+        try {
+          const safeCopy = new Uint8Array(avatarBytes.byteLength);
+          safeCopy.set(avatarBytes);
+          const tmpFile = new File([safeCopy], 'avatar.png', { type: mime });
+          card.avatar = await this.createAvatarDataUrl(tmpFile);
+        } catch {
+          if (avatarBytes.byteLength <= 200_000) card.avatar = this.bytesToDataUrl(avatarBytes, mime);
+        }
+      } else if (avatarBytes.byteLength <= 200_000) {
+        card.avatar = this.bytesToDataUrl(avatarBytes, mime);
+      }
+    }
+
+    if (Object.keys(emotionAssets).length > 0) {
+      card.expressions = normalizeExpressions(emotionAssets);
+    }
+    if (Object.keys(v3Assets).length > 0) {
+      card.v3Assets = v3Assets;
+      if (!card.sceneWallpaper) {
+        const bgAsset = Object.entries(v3Assets).find(([k]) => /^(?:bg|background|wallpaper|scene)/i.test(k));
+        if (bgAsset) card.sceneWallpaper = bgAsset[1];
+      }
+    }
+    card.source = 'imported_png';
+    return card;
+  }
+
   /**
    * 解析 Character Card V3 `.charx` 容器（标准 ZIP，内含 card.json、主头像与可选表情差分资产）。
    */
@@ -892,116 +1043,7 @@ export class TavernCardParser {
       const buffer = input instanceof ArrayBuffer ? input : await input.arrayBuffer();
       if (buffer.byteLength > 25 * 1024 * 1024) throw new Error('.charx 文件不能超过 25 MB');
       const entries = await parseZipEntries(buffer);
-      let cardJsonBytes: Uint8Array | undefined = entries.get('card.json');
-      if (!cardJsonBytes) {
-        for (const [key, val] of entries.entries()) {
-          if (key.toLowerCase() === 'card.json' || key.toLowerCase().endsWith('/card.json')) {
-            cardJsonBytes = val;
-            break;
-          }
-        }
-      }
-      if (!cardJsonBytes) return null;
-      const jsonText = new TextDecoder('utf-8', { fatal: false }).decode(cardJsonBytes);
-      const card = this.parseJsonCard(jsonText);
-      if (!card) return null;
-
-      // 提取主头像、情绪差分立绘与 V3 额外资产（背景/CG/自定义立绘）
-      let iconPath = '';
-      let fallbackImagePath = '';
-      const emotionAssets: TavernCharacterExpressions = { ...(card.expressions || {}) };
-      const v3Assets: Record<string, string> = {};
-      const parsedJsonRoot = (() => {
-        try { return JSON.parse(jsonText); } catch { return null; }
-      })();
-      const declaredAssets = Array.isArray(parsedJsonRoot?.data?.assets) ? parsedJsonRoot.data.assets : [];
-      const assetUriNameMap = new Map<string, string>();
-      for (const asset of declaredAssets) {
-        if (!asset || typeof asset !== 'object') continue;
-        const uri = typeof asset.uri === 'string'
-          ? asset.uri.replace(/^(?:embeded|embedded):\/\//i, '').replace(/^__asset:/i, '').replace(/^\.\//, '')
-          : '';
-        const name = typeof asset.name === 'string' ? asset.name.trim().slice(0, 80) : '';
-        if (uri && name) assetUriNameMap.set(uri.toLowerCase(), name);
-      }
-
-      // 先确定主头像路径，避免把兜底主头像重复塞进 v3Assets 占用双倍空间
-      for (const [entryPath, bytes] of entries.entries()) {
-        const mime = this.guessImageMime(entryPath);
-        if (!mime || bytes.byteLength === 0) continue;
-        const lower = entryPath.toLowerCase();
-        if (!fallbackImagePath) fallbackImagePath = entryPath;
-        if (!iconPath && (lower.includes('assets/icon/') || lower.includes('/main.') || lower.startsWith('icon.'))) {
-          iconPath = entryPath;
-        }
-      }
-      const chosenAvatarPath = iconPath || fallbackImagePath;
-
-      for (const [entryPath, bytes] of entries.entries()) {
-        const mime = this.guessImageMime(entryPath);
-        if (!mime || bytes.byteLength === 0) continue;
-        const lower = entryPath.toLowerCase();
-        if (lower.includes('emotion') || lower.includes('expression') || lower.includes('sprite')) {
-          const CHARX_EMOTION_SYNONYMS: Record<string, TavernEmotionKey> = {
-            happy: 'smile',
-            joy: 'smile',
-            shy: 'blush',
-            embarrassed: 'blush',
-            surprised: 'shocked',
-            mad: 'angry',
-            cry: 'sad',
-            tease: 'smug',
-          };
-          const matchedEmotion = TAVERN_EMOTION_KEYS.find((emotion) => lower.includes(emotion))
-            || Object.entries(CHARX_EMOTION_SYNONYMS).find(([alias]) => lower.includes(alias))?.[1];
-          if (matchedEmotion && !emotionAssets[matchedEmotion] && bytes.byteLength <= 280_000) {
-            emotionAssets[matchedEmotion] = this.bytesToDataUrl(bytes, mime);
-          }
-        } else if (
-          entryPath !== chosenAvatarPath
-          && bytes.byteLength <= 300_000
-          && Object.keys(v3Assets).length < 16
-          && !lower.includes('assets/icon/')
-          && !lower.includes('/main.')
-        ) {
-          const declaredName = assetUriNameMap.get(lower);
-          const baseName = entryPath.split('/').pop()?.replace(/\.[a-z0-9]+$/i, '') || entryPath;
-          const assetKey = (declaredName || baseName).slice(0, 80);
-          if (assetKey && !v3Assets[assetKey]) {
-            v3Assets[assetKey] = this.bytesToDataUrl(bytes, mime);
-          }
-        }
-      }
-
-      if (chosenAvatarPath) {
-        const avatarBytes = entries.get(chosenAvatarPath)!;
-        const mime = this.guessImageMime(chosenAvatarPath) || 'image/png';
-        if (typeof document !== 'undefined' && typeof URL !== 'undefined' && typeof File !== 'undefined') {
-          try {
-            const safeCopy = new Uint8Array(avatarBytes.byteLength);
-            safeCopy.set(avatarBytes);
-            const tmpFile = new File([safeCopy], 'avatar.png', { type: mime });
-            card.avatar = await this.createAvatarDataUrl(tmpFile);
-          } catch {
-            if (avatarBytes.byteLength <= 200_000) card.avatar = this.bytesToDataUrl(avatarBytes, mime);
-          }
-        } else if (avatarBytes.byteLength <= 200_000) {
-          card.avatar = this.bytesToDataUrl(avatarBytes, mime);
-        }
-      }
-
-      if (Object.keys(emotionAssets).length > 0) {
-        card.expressions = normalizeExpressions(emotionAssets);
-      }
-      if (Object.keys(v3Assets).length > 0) {
-        card.v3Assets = v3Assets;
-        if (!card.sceneWallpaper) {
-          const bgAsset = Object.entries(v3Assets).find(([k]) => /^(?:bg|background|wallpaper|scene)/i.test(k));
-          if (bgAsset) card.sceneWallpaper = bgAsset[1];
-        }
-      }
-      card.source = 'imported_png';
-      return card;
+      return await this.parseCharxFromEntries(entries);
     } catch (error) {
       console.error('.charx 角色卡解析失败:', error);
       return null;
@@ -1156,13 +1198,18 @@ export class TavernCardParser {
       }
     }
 
+    const v3Data: Record<string, unknown> = {
+      ...v2Obj.data,
+      ...(assetsManifest.length > 0 ? { assets: assetsManifest } : {}),
+    };
+    // 已写入 assets/* 二进制条目的头像/表情不再在 card.json 里重复塞入超大 Base64，避免 .charx 体积暴涨且无法二次导入
+    if (avatarDecoded) v3Data.avatar = 'none';
+    if (assetsManifest.some((a) => a.type === 'emotion')) delete v3Data.expressions;
+
     const v3Json = {
       spec: 'chara_card_v3',
       spec_version: '3.0',
-      data: {
-        ...v2Obj.data,
-        ...(assetsManifest.length > 0 ? { assets: assetsManifest } : {}),
-      },
+      data: v3Data,
     };
     const jsonBytes = new TextEncoder().encode(JSON.stringify(v3Json, null, 2));
     return buildZipBytes([{ path: 'card.json', data: jsonBytes }, ...entries]);
@@ -1251,9 +1298,11 @@ export class TavernCardParser {
       const imagesByDir = new Map<string, string[]>();
       const allImagePaths: string[] = [];
 
+      let charxParsedPath = '';
       if (isSingleCharx) {
-        const charxCard = await this.parseCharxCard(buffer);
+        const charxCard = await this.parseCharxFromEntries(entries);
         if (charxCard) {
+          charxParsedPath = charxJsonPaths[0];
           parsedCardEntries.push({ card: charxCard, dir: dirOf(charxJsonPaths[0]), fromJson: true });
         }
       }
@@ -1273,7 +1322,7 @@ export class TavernCardParser {
       for (const [entryPath, bytes] of validEntryList) {
         const lower = entryPath.toLowerCase();
         if (!lower.endsWith('.json')) continue;
-        if (isSingleCharx && entryPath === charxJsonPaths[0]) continue;
+        if (charxParsedPath && entryPath === charxParsedPath) continue;
         const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes).replace(/^\uFEFF/, '').trim();
         if (!text) continue;
 

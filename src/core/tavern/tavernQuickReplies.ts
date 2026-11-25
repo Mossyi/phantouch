@@ -30,11 +30,13 @@ export interface TavernQuickReplyItem {
   executeOnChatChange?: boolean;
   /** ST 1.19 `QuickReply.js: executeOnNewChat`：重开全新对话时自动执行一次 */
   executeOnNewChat?: boolean;
+  /** ST 1.19 `QuickReply.js: executeOnGroupMemberDraft`：群聊成员草拟发言前触发 */
+  executeOnGroupMemberDraft?: boolean;
   /** ST 1.19 世界书 automationId 联动标识（与世界书条目 automationId 匹配时自动执行） */
   automationId?: string;
 }
 
-export type TavernQuickReplyLifecycleTrigger = 'startup' | 'user' | 'ai' | 'chat_change' | 'new_chat';
+export type TavernQuickReplyLifecycleTrigger = 'startup' | 'user' | 'ai' | 'chat_change' | 'new_chat' | 'group_member_draft';
 
 export interface TavernQuickReplySet {
   id: string;
@@ -92,15 +94,20 @@ const createId = (prefix: string): string => {
 const normalizeQuickReplySubItems = (raw: unknown): TavernQuickReplySubItem[] | undefined => {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const out: TavernQuickReplySubItem[] = [];
-  raw.slice(0, 16).forEach((entry, idx) => {
+  const seen = new Set<string>();
+  raw.slice(0, 16).forEach((entry) => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return;
     const obj = entry as Record<string, unknown>;
     const label = typeof obj.label === 'string' ? obj.label.trim().slice(0, 40) : '';
     const message = typeof obj.message === 'string' ? obj.message.trim().slice(0, 4_000) : '';
     if (!label || !message) return;
-    const id = typeof obj.id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(obj.id.trim())
+    const baseId = typeof obj.id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(obj.id.trim())
       ? obj.id.trim()
-      : `qrsub_${idx}_${label.slice(0, 6).replace(/[^a-zA-Z0-9]/g, '') || idx}`;
+      : createId('qrsub');
+    let id = baseId;
+    let n = 2;
+    while (seen.has(id)) id = `${baseId.slice(0, 70)}_${n++}`;
+    seen.add(id);
     out.push({
       id,
       label,
@@ -112,7 +119,7 @@ const normalizeQuickReplySubItems = (raw: unknown): TavernQuickReplySubItem[] | 
   return out.length > 0 ? out : undefined;
 };
 
-export const normalizeQuickReplyItem = (value: unknown, index = 0): TavernQuickReplyItem | null => {
+export const normalizeQuickReplyItem = (value: unknown, _index = 0): TavernQuickReplyItem | null => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
   const label = typeof raw.label === 'string' ? raw.label.trim().slice(0, 40) : '';
@@ -121,7 +128,7 @@ export const normalizeQuickReplyItem = (value: unknown, index = 0): TavernQuickR
   if (!label || (!message && (!children || children.length === 0))) return null;
   const id = typeof raw.id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(raw.id.trim())
     ? raw.id.trim()
-    : `qr_${index}_${label.slice(0, 8).replace(/[^a-zA-Z0-9]/g, '') || index}`;
+    : createId('qr');
   const automationIdRaw = typeof raw.automationId === 'string'
     ? raw.automationId.trim()
     : (typeof raw.automation_id === 'string' ? raw.automation_id.trim() : '');
@@ -138,6 +145,7 @@ export const normalizeQuickReplyItem = (value: unknown, index = 0): TavernQuickR
     ...(raw.executeOnAi === true ? { executeOnAi: true } : {}),
     ...(raw.executeOnChatChange === true ? { executeOnChatChange: true } : {}),
     ...(raw.executeOnNewChat === true ? { executeOnNewChat: true } : {}),
+    ...(raw.executeOnGroupMemberDraft === true ? { executeOnGroupMemberDraft: true } : {}),
     ...(automationIdRaw ? { automationId: automationIdRaw.slice(0, 80) } : {}),
   };
 };
@@ -153,7 +161,7 @@ export const normalizeQuickReplySet = (value: unknown, index = 0): TavernQuickRe
     if (!item) continue;
     let id = item.id;
     let n = 2;
-    while (seen.has(id)) id = `${item.id}_${n++}`;
+    while (seen.has(id)) id = `${item.id.slice(0, 70)}_${n++}`;
     seen.add(id);
     items.push(id === item.id ? item : { ...item, id });
   }
@@ -168,12 +176,27 @@ export const normalizeQuickReplySet = (value: unknown, index = 0): TavernQuickRe
     name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 60) : `快捷回复集 ${index + 1}`,
     enabled: raw.enabled !== false,
     ...(boundCardIds && boundCardIds.length > 0 ? { boundCardIds } : {}),
-    ...(raw.disableSend === true ? { disableSend: true } : {}),
+    ...(raw.disableSend === true || raw.nosend === true ? { disableSend: true } : {}),
     ...(raw.injectInput === true ? { injectInput: true } : {}),
-    ...(raw.placeBeforeInput === true ? { placeBeforeInput: true } : {}),
+    ...(raw.placeBeforeInput === true || raw.before === true ? { placeBeforeInput: true } : {}),
     items,
     updatedAt: Number.isFinite(Number(raw.updatedAt)) && Number(raw.updatedAt) > 0 ? Math.round(Number(raw.updatedAt)) : Date.now(),
   };
+};
+
+const deduplicateQuickReplySets = (rawSets: unknown[]): TavernQuickReplySet[] => {
+  const seen = new Set<string>();
+  const out: TavernQuickReplySet[] = [];
+  rawSets.slice(0, MAX_QUICK_REPLY_SETS).forEach((item, i) => {
+    const set = normalizeQuickReplySet(item, i);
+    if (!set) return;
+    let id = set.id;
+    let n = 2;
+    while (seen.has(id)) id = `${set.id.slice(0, 70)}_${n++}`;
+    seen.add(id);
+    out.push(id === set.id ? set : { ...set, id });
+  });
+  return out;
 };
 
 export const importSillyTavernQuickReplyJson = (value: unknown): TavernQuickReplySet[] => {
@@ -193,10 +216,7 @@ export const loadTavernQuickReplySets = (): TavernQuickReplySet[] => {
   try {
     const parsed = JSON.parse(readLargeTavernValue(TAVERN_QUICK_REPLIES_STORAGE_KEY) || '[]');
     if (!Array.isArray(parsed)) return [];
-    return parsed
-      .slice(0, MAX_QUICK_REPLY_SETS)
-      .map((item, i) => normalizeQuickReplySet(item, i))
-      .filter((item): item is TavernQuickReplySet => Boolean(item));
+    return deduplicateQuickReplySets(parsed);
   } catch {
     return [];
   }
@@ -205,10 +225,7 @@ export const loadTavernQuickReplySets = (): TavernQuickReplySet[] => {
 export const saveTavernQuickReplySets = (sets: TavernQuickReplySet[]): boolean => {
   if (typeof localStorage === 'undefined' && typeof indexedDB === 'undefined') return true;
   try {
-    const normalized = sets
-      .slice(0, MAX_QUICK_REPLY_SETS)
-      .map((item, i) => normalizeQuickReplySet(item, i))
-      .filter((item): item is TavernQuickReplySet => Boolean(item));
+    const normalized = deduplicateQuickReplySets(sets);
     const res = writeLargeTavernValue(TAVERN_QUICK_REPLIES_STORAGE_KEY, JSON.stringify(normalized));
     if (res.persisted) emitTavernSyncMutation('presets', 'all', 'upsert');
     return res.persisted;
@@ -221,7 +238,7 @@ export const getActiveQuickRepliesForCard = (sets: TavernQuickReplySet[], cardId
   const out: ResolvedTavernQuickReply[] = [];
   for (const set of sets) {
     if (!set.enabled) continue;
-    if (cardId && set.boundCardIds && set.boundCardIds.length > 0 && !set.boundCardIds.includes(cardId)) continue;
+    if (set.boundCardIds && set.boundCardIds.length > 0 && (!cardId || !set.boundCardIds.includes(cardId))) continue;
     for (const item of set.items) {
       if (!item.isHidden) {
         out.push({
@@ -236,7 +253,7 @@ export const getActiveQuickRepliesForCard = (sets: TavernQuickReplySet[], cardId
   return out.slice(0, 40);
 };
 
-/** 收集匹配指定生命周期钩子（startup/user/ai/chat_change）的自动触发快捷脚本（含隐形脚本） */
+/** 收集匹配指定生命周期钩子（startup/user/ai/chat_change/new_chat/group_member_draft）的自动触发快捷脚本（含隐形脚本） */
 export const getAutoQuickRepliesForTrigger = (
   sets: TavernQuickReplySet[],
   cardId: string | undefined,
@@ -245,7 +262,7 @@ export const getAutoQuickRepliesForTrigger = (
   const out: TavernQuickReplyItem[] = [];
   for (const set of sets) {
     if (!set.enabled) continue;
-    if (cardId && set.boundCardIds && set.boundCardIds.length > 0 && !set.boundCardIds.includes(cardId)) continue;
+    if (set.boundCardIds && set.boundCardIds.length > 0 && (!cardId || !set.boundCardIds.includes(cardId))) continue;
     for (const item of set.items) {
       const matched = (
         (trigger === 'startup' && item.executeOnStartup)
@@ -253,6 +270,7 @@ export const getAutoQuickRepliesForTrigger = (
         || (trigger === 'ai' && item.executeOnAi)
         || (trigger === 'chat_change' && item.executeOnChatChange)
         || (trigger === 'new_chat' && item.executeOnNewChat)
+        || (trigger === 'group_member_draft' && item.executeOnGroupMemberDraft)
       );
       if (matched && item.message.trim()) out.push(item);
     }
@@ -272,15 +290,16 @@ export const getQuickRepliesByAutomationIds = (
   const seen = new Set<string>();
   for (const set of sets) {
     if (!set.enabled) continue;
-    if (cardId && set.boundCardIds && set.boundCardIds.length > 0 && !set.boundCardIds.includes(cardId)) continue;
+    if (set.boundCardIds && set.boundCardIds.length > 0 && (!cardId || !set.boundCardIds.includes(cardId))) continue;
     for (const item of set.items) {
-      if (!item.message.trim() || seen.has(item.id)) continue;
+      const dedupKey = `${set.id}::${item.id}`;
+      if (!item.message.trim() || seen.has(dedupKey)) continue;
       if (
         (item.automationId && wanted.has(item.automationId))
         || wanted.has(item.id)
         || wanted.has(item.label)
       ) {
-        seen.add(item.id);
+        seen.add(dedupKey);
         out.push(item);
       }
     }
@@ -295,7 +314,9 @@ export const exportSillyTavernQuickReplyJson = (set: TavernQuickReplySet): strin
   version: 2,
   name: set.name,
   disableSend: Boolean(set.disableSend),
+  nosend: Boolean(set.disableSend),
   placeBeforeInput: Boolean(set.placeBeforeInput),
+  before: Boolean(set.placeBeforeInput),
   injectInput: Boolean(set.injectInput),
   qrList: set.items.map((item, idx) => ({
     id: idx + 1,
@@ -308,6 +329,7 @@ export const exportSillyTavernQuickReplyJson = (set: TavernQuickReplySet): strin
     executeOnAi: Boolean(item.executeOnAi),
     executeOnChatChange: Boolean(item.executeOnChatChange),
     executeOnNewChat: Boolean(item.executeOnNewChat),
+    executeOnGroupMemberDraft: Boolean(item.executeOnGroupMemberDraft),
     automationId: item.automationId || '',
     preventAutoExecute: Boolean(item.preventAutoExecute),
     ...(item.children && item.children.length > 0 ? { contextList: item.children } : {}),

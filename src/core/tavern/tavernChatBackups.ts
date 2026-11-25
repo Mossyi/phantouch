@@ -1,5 +1,12 @@
 import { estimateTavernTokenCount } from './tavernMemory';
-import { readLargeTavernValue, removeLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
+import {
+  hasUnhydratedIdbRecord,
+  readLargeTavernValue,
+  readLargeTavernValueAsync,
+  removeLargeTavernValue,
+  writeLargeTavernValue,
+  writeLargeTavernValueAsync,
+} from './tavernLargeStorage';
 import type { TavernStoredMessage } from './tavernData';
 import type { TavernCharacterCard } from './tavernTypes';
 
@@ -41,20 +48,107 @@ const safeKey = (cardId: string): string => (
 
 export type TavernBackupMessageInput = Omit<TavernStoredMessage, 'timestamp'> & { timestamp?: number };
 
+const sanitizeBackupMessage = (raw: unknown): TavernStoredMessage | null => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const m = raw as Record<string, unknown>;
+  if (typeof m.id !== 'string' || !m.id.trim()) return null;
+  if (m.role !== 'user' && m.role !== 'assistant' && m.role !== 'system') return null;
+  if (typeof m.content !== 'string') return null;
+  return {
+    ...(m as unknown as TavernStoredMessage),
+    timestamp: typeof m.timestamp === 'number' && Number.isFinite(m.timestamp) ? m.timestamp : Date.now(),
+  };
+};
+
+const parseBackupSnapshots = (raw: string | null, expectedCardId: string): TavernAutoBackupSnapshot[] => {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const valid: TavernAutoBackupSnapshot[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      if (typeof rec.id !== 'string' || !rec.id.trim() || !Array.isArray(rec.messages)) continue;
+      if (typeof rec.cardId === 'string' && rec.cardId && rec.cardId !== expectedCardId) continue;
+      const messages = rec.messages.map(sanitizeBackupMessage).filter((m): m is TavernStoredMessage => Boolean(m));
+      if (messages.length === 0) continue;
+      valid.push({
+        id: rec.id.trim(),
+        cardId: expectedCardId,
+        reason: typeof rec.reason === 'string' && rec.reason.trim() ? rec.reason.slice(0, 60) : '自动备份',
+        createdAt: typeof rec.createdAt === 'number' && Number.isFinite(rec.createdAt) ? rec.createdAt : Date.now(),
+        messageCount: messages.length,
+        preview: typeof rec.preview === 'string' ? rec.preview.slice(0, 80) : String(messages[messages.length - 1]?.content || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+        messages,
+      });
+      if (valid.length >= MAX_TAVERN_AUTO_BACKUPS) break;
+    }
+    return valid;
+  } catch {
+    return [];
+  }
+};
+
 const compactMessagesForBackup = (messages: TavernBackupMessageInput[]): TavernStoredMessage[] => {
   let remaining = MAX_SINGLE_BACKUP_CHARS;
   const kept: TavernStoredMessage[] = [];
   for (let i = messages.length - 1; i >= 0 && remaining > 0; i -= 1) {
     const m = messages[i];
-    const content = String(m.content || '').slice(0, Math.min(40_000, remaining));
+    if (!m || typeof m !== 'object') continue;
+    const rawContent = String(m.content || '');
+    const content = rawContent.slice(0, Math.min(40_000, remaining));
     remaining -= content.length;
+
+    const thinking = typeof m.thinking === 'string' && m.thinking
+      ? m.thinking.slice(0, Math.min(12_000, Math.max(0, remaining)))
+      : undefined;
+    if (thinking) remaining = Math.max(0, remaining - Math.min(thinking.length, 4_000));
+
+    let candidateReplies = Array.isArray(m.candidateReplies)
+      ? m.candidateReplies.filter((c): c is string => typeof c === 'string')
+      : undefined;
+    let activeCandidateIndex = m.activeCandidateIndex;
+    if (candidateReplies && candidateReplies.length > 0) {
+      const activeIdx = typeof activeCandidateIndex === 'number' && activeCandidateIndex >= 0 && activeCandidateIndex < candidateReplies.length
+        ? activeCandidateIndex
+        : 0;
+      const totalSwipeChars = candidateReplies.reduce((s, c) => s + c.length, 0);
+      if (totalSwipeChars > remaining + content.length) {
+        // 预算紧张时仅保留当前生效内容，防止旧 swipe 撑爆备份或与截断后 content 失步
+        candidateReplies = undefined;
+        activeCandidateIndex = undefined;
+      } else if (content.length !== rawContent.length) {
+        candidateReplies = candidateReplies.map((c, idx) => (idx === activeIdx ? content : c));
+      }
+      if (candidateReplies) {
+        remaining = Math.max(0, remaining - Math.max(0, totalSwipeChars - content.length));
+      }
+    }
+
+    const safeImages = Array.isArray(m.images)
+      ? m.images.filter((img): img is string => typeof img === 'string' && !img.startsWith('data:'))
+      : undefined;
+    const rawFlash = m.flashImage;
+    let safeFlash = rawFlash;
+    if (rawFlash && typeof rawFlash === 'object') {
+      if (typeof rawFlash.url !== 'string' || rawFlash.url.startsWith('data:')) {
+        safeFlash = undefined;
+      } else if (typeof rawFlash.downloadUrl === 'string' && rawFlash.downloadUrl.startsWith('data:')) {
+        safeFlash = { ...rawFlash, downloadUrl: undefined };
+      }
+    }
+
     kept.push({
       ...m,
       content,
+      ...(thinking !== undefined ? { thinking } : { thinking: undefined }),
+      candidateReplies,
+      activeCandidateIndex,
       timestamp: typeof m.timestamp === 'number' && Number.isFinite(m.timestamp) ? m.timestamp : Date.now(),
-      // 剥离大体积 Base64 图片以保护配额，保留全部文本与思维链
-      images: m.images?.filter((img) => !img.startsWith('data:')),
-      flashImage: m.flashImage?.url.startsWith('data:') ? undefined : m.flashImage,
+      // 剥离大体积 Base64 图片与下载数据 URL 以保护配额，保留全部文本与思维链
+      images: safeImages,
+      flashImage: safeFlash,
     });
   }
   return kept.reverse();
@@ -63,19 +157,7 @@ const compactMessagesForBackup = (messages: TavernBackupMessageInput[]): TavernS
 export const loadTavernAutoBackups = (cardId: string): TavernAutoBackupSnapshot[] => {
   const key = safeKey(cardId);
   if (!key) return [];
-  try {
-    const raw = readLargeTavernValue(key);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((item): item is TavernAutoBackupSnapshot => Boolean(
-        item && typeof item === 'object' && typeof item.id === 'string' && Array.isArray(item.messages),
-      ))
-      .slice(0, MAX_TAVERN_AUTO_BACKUPS);
-  } catch {
-    return [];
-  }
+  return parseBackupSnapshots(readLargeTavernValue(key), cardId);
 };
 
 /**
@@ -90,16 +172,25 @@ export const saveTavernAutoBackup = (
   const key = safeKey(cardId);
   if (!key || !Array.isArray(messages) || messages.length === 0) return null;
   const compact = compactMessagesForBackup(messages);
+  if (compact.length === 0) return null;
   const last = compact[compact.length - 1];
   const snapshot: TavernAutoBackupSnapshot = {
     id: `autobak_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     cardId,
     reason: String(reason || '自动备份').slice(0, 60),
     createdAt: Date.now(),
-    messageCount: messages.length,
+    messageCount: compact.length,
     preview: String(last?.content || '').replace(/\s+/g, ' ').trim().slice(0, 80),
     messages: compact,
   };
+  if (hasUnhydratedIdbRecord(key)) {
+    // 若 IndexedDB 尚未完成水合，异步读取旧快照再合并写入，绝不覆写抹掉旧备份
+    void readLargeTavernValueAsync(key).then((raw) => {
+      const merged = [snapshot, ...parseBackupSnapshots(raw, cardId)].slice(0, MAX_TAVERN_AUTO_BACKUPS);
+      return writeLargeTavernValueAsync(key, JSON.stringify(merged));
+    }).catch(() => {});
+    return snapshot;
+  }
   const existing = loadTavernAutoBackups(cardId);
   const next = [snapshot, ...existing].slice(0, MAX_TAVERN_AUTO_BACKUPS);
   if (typeof localStorage !== 'undefined' || typeof indexedDB !== 'undefined') {
@@ -114,6 +205,14 @@ export const saveTavernAutoBackup = (
 export const deleteTavernAutoBackup = (cardId: string, backupId: string): TavernAutoBackupSnapshot[] => {
   const key = safeKey(cardId);
   if (!key) return [];
+  if (hasUnhydratedIdbRecord(key)) {
+    void readLargeTavernValueAsync(key).then((raw) => {
+      const remaining = parseBackupSnapshots(raw, cardId).filter((b) => b.id !== backupId);
+      if (remaining.length === 0) removeLargeTavernValue(key);
+      else void writeLargeTavernValueAsync(key, JSON.stringify(remaining));
+    }).catch(() => {});
+    return [];
+  }
   const next = loadTavernAutoBackups(cardId).filter((b) => b.id !== backupId);
   if (next.length === 0) removeLargeTavernValue(key);
   else writeLargeTavernValue(key, JSON.stringify(next));
@@ -148,9 +247,15 @@ export const computeTavernChatStats = (
   const speakerMap = new Map<string, { id: string; name: string; count: number; chars: number }>();
 
   for (const msg of messages) {
-    const len = (msg.content || '').length;
+    const contentStr = typeof msg.content === 'string' ? msg.content : '';
+    const len = contentStr.length;
     totalChars += len;
-    estimatedTotalTokens += msg.usage?.completionTokens ?? estimateTavernTokenCount(msg.content || '');
+    const measuredCompletion = typeof msg.usage?.completionTokens === 'number'
+      && Number.isFinite(msg.usage.completionTokens)
+      && msg.usage.completionTokens > 0
+      ? msg.usage.completionTokens
+      : estimateTavernTokenCount(contentStr);
+    estimatedTotalTokens += measuredCompletion;
     if (msg.hiddenFromAi) hiddenMessages += 1;
 
     if (msg.role === 'user') {
@@ -174,14 +279,20 @@ export const computeTavernChatStats = (
     }
 
     if (msg.usage) {
-      if (typeof msg.usage.promptTokens === 'number') measuredPromptTokens += msg.usage.promptTokens;
-      if (typeof msg.usage.completionTokens === 'number') measuredCompletionTokens += msg.usage.completionTokens;
-      if (typeof msg.usage.cachedTokens === 'number') totalCachedTokens += msg.usage.cachedTokens;
-      if (typeof msg.usage.latencyMs === 'number' && msg.usage.latencyMs > 0) {
+      if (typeof msg.usage.promptTokens === 'number' && Number.isFinite(msg.usage.promptTokens) && msg.usage.promptTokens >= 0) {
+        measuredPromptTokens += msg.usage.promptTokens;
+      }
+      if (typeof msg.usage.completionTokens === 'number' && Number.isFinite(msg.usage.completionTokens) && msg.usage.completionTokens >= 0) {
+        measuredCompletionTokens += msg.usage.completionTokens;
+      }
+      if (typeof msg.usage.cachedTokens === 'number' && Number.isFinite(msg.usage.cachedTokens) && msg.usage.cachedTokens >= 0) {
+        totalCachedTokens += msg.usage.cachedTokens;
+      }
+      if (typeof msg.usage.latencyMs === 'number' && Number.isFinite(msg.usage.latencyMs) && msg.usage.latencyMs > 0) {
         latencySum += msg.usage.latencyMs;
         latencyCount += 1;
       }
-      if (typeof msg.usage.tokensPerSec === 'number' && msg.usage.tokensPerSec > 0) {
+      if (typeof msg.usage.tokensPerSec === 'number' && Number.isFinite(msg.usage.tokensPerSec) && msg.usage.tokensPerSec > 0) {
         tpsSum += msg.usage.tokensPerSec;
         tpsCount += 1;
       }
@@ -247,7 +358,12 @@ export const computeGlobalTavernStats = (
     for (const msg of msgs) {
       const content = String(msg.content || '');
       cardChars += content.length;
-      estimatedTotalTokens += msg.usage?.completionTokens ?? estimateTavernTokenCount(content);
+      const measuredCompletion = typeof msg.usage?.completionTokens === 'number'
+        && Number.isFinite(msg.usage.completionTokens)
+        && msg.usage.completionTokens > 0
+        ? msg.usage.completionTokens
+        : estimateTavernTokenCount(content);
+      estimatedTotalTokens += measuredCompletion;
       if (msg.role === 'user') {
         userMessages += 1;
         hasUserTurn = true;

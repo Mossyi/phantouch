@@ -8,27 +8,100 @@
 import { stripRpgTags } from './tavernRpg';
 import { composeImmersiveEnvelope, immersiveBodyText, splitImmersiveReply } from './immersiveEnvelope';
 
-// 匹配成对的思考/推理块（支持多重尖括号，如 <<think>...</think>>、Claude/Gemini <thinking>...</thinking>、HTML实体 &lt;think&gt;，以及特殊模型令牌）
-// 闭合标签强制要求至少一个斜杠 / 并匹配同名标签 \1，避免嵌套/重复开标签（如 <thinking>...<thinking>...</thinking> 或 <thinking>...<think>...</think>...</thinking>）提前截断导致思考泄漏
-const THINK_BLOCK_REGEX = /<+(thinking|think|thought|reasoning|lsp_thinking)(?:_never_used_[a-zA-Z0-9_-]*)?[^>]*>[\s\S]*?<+\/+\s*\1(?:_never_used_[a-zA-Z0-9_-]*)?>*/gi;
-const ESCAPED_THINK_BLOCK_REGEX = /&lt;+(thinking|think|thought|reasoning|lsp_thinking)[^&]*&gt;[\s\S]*?&lt;+\/+\s*\1[^&]*&gt;/gi;
+// 匹配成对的思考/推理块（支持多重尖括号，如 <<think>...</think>>、Claude/Gemini <thinking>/<thought>、豆包 <seed:think>、HTML实体 &lt;think&gt;，以及特殊模型令牌）
+// 严格要求标签名边界，避免误杀 <thoughts>/<thinker> 或 ```thinkphp 代码块；使用内层优先循环处理同名嵌套块防泄露
+const THINK_TAG_ALT = 'thinking|think|thought|reasoning|lsp_thinking|seed:think';
+const THINK_INNERMOST_BLOCK_REGEX = /<+(thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?=\s|>)[^>]*>(?:(?!<+\1(?:_never_used_[a-zA-Z0-9_-]*)?(?=\s|>))[\s\S])*?(?:<+\/+\s*\1(?:_never_used_[a-zA-Z0-9_-]*)?\s*>+|<+\/+\s*\1_never_used_[a-zA-Z0-9_-]*)/gi;
+const ESCAPED_THINK_BLOCK_REGEX = /&lt;+(thinking|think|thought|reasoning|lsp_thinking|seed:think)(?=\s|&gt;)[^&]*&gt;[\s\S]*?&lt;+\/+\s*\1\s*&gt;/gi;
 const BRACKET_THINK_BLOCK_REGEX = /\[(?:THINKING|THINK|thought|reasoning)\][\s\S]*?\[\/(?:THINKING|THINK|thought|reasoning)\]/gi;
 const SPECIAL_TOKEN_THINK_REGEX = /<\|(?:begin_of_thought|thought|thinking)\|?>[\s\S]*?<\|(?:end_of_thought|thought|thinking)\|?>/gi;
-const MARKDOWN_THINK_REGEX = /```(?:thinking|think|thought|reasoning)[\s\S]*?```/gi;
+const MARKDOWN_THINK_REGEX = /```(?:thinking|think|thought|reasoning)(?=[ \t]*\r?\n)[\s\S]*?```/gi;
 
 // 流式传输、网络截断或模型耗尽 Token 时，出现于任何位置尚未闭合的思考块（彻底切除其后所有泄漏内容）
-const UNCLOSED_THINK_ANYWHERE_REGEX = /(?:<+(?:thinking|think|thought|reasoning|lsp_thinking)(?:_never_used_[a-zA-Z0-9_-]*)?[^>]*>|&lt;+(?:thinking|think|thought|reasoning|lsp_thinking)[^&]*&gt;|<\|(?:begin_of_thought|thought|thinking)\|?>|\[(?:THINKING|THINK|thought|reasoning)\]|```(?:thinking|think|thought|reasoning))[\s\S]*$/i;
+const UNCLOSED_THINK_ANYWHERE_REGEX = /(?:<+(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?=\s|>)[^>]*>|&lt;+(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?=\s|&gt;)[^&]*&gt;|<\|(?:begin_of_thought|thought|thinking)\|?>|\[(?:THINKING|THINK|thought|reasoning)\]|```(?:thinking|think|thought|reasoning)(?=[ \t]*\r?\n))[\s\S]*$/i;
 
 // 流式传输中从首部开始尚未闭合的思考块，或模型异常截断时从头到尾未闭合的纯思考内容
-const STREAMING_UNCLOSED_THINK_START = /^\s*(?:<+(?:thinking|think|thought|reasoning|lsp_thinking)(?:_never_used_[a-zA-Z0-9_-]*)?[^>]*>|&lt;+(?:thinking|think|thought|reasoning|lsp_thinking)[^&]*&gt;|<\|(?:begin_of_thought|thought|thinking)\|?>|\[(?:THINKING|THINK|thought|reasoning)\]|```(?:thinking|think|thought|reasoning))[\s\S]*$/i;
+const STREAMING_UNCLOSED_THINK_START = /^\s*(?:<+(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?=\s|>)[^>]*>|&lt;+(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?=\s|&gt;)[^&]*&gt;|<\|(?:begin_of_thought|thought|thinking)\|?>|\[(?:THINKING|THINK|thought|reasoning)\]|```(?:thinking|think|thought|reasoning)(?=[ \t]*\r?\n))[\s\S]*$/i;
 
-// 匹配任何形式的孤立、残留或未闭合 think/thinking/thought/reasoning 标签（无论是否有闭合符号 > 或 HTML 实体）
-const DANGLING_THINK_TAG_REGEX = /(?:<+\/?\s*(?:thinking|think|thought|reasoning|lsp_thinking)(?:_never_used)?[a-zA-Z0-9_-]*>*|&lt;+\/?\s*(?:thinking|think|thought|reasoning|lsp_thinking)[^&]*&gt;*|<\|(?:begin_of_thought|end_of_thought|thought|thinking|im_start|im_end)\|?>*)/gi;
+// 匹配任何形式的孤立、残留或未闭合 think/thinking/thought/reasoning/seed:think 标签（严格标签名边界，不误杀 <thoughts>）
+const DANGLING_THINK_TAG_REGEX = /(?:<+\/?\s*(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)_never_used_[a-zA-Z0-9_-]*>*|<+\/?\s*(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?=\s|>)[^>]*>+|&lt;+\/?\s*(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?=\s|&gt;)[^&]*&gt;+|<\|(?:begin_of_thought|end_of_thought|thought|thinking|im_start|im_end)\|?>*)/gi;
 const DANGLING_BRACKET_THINK_REGEX = /\[\/?(?:THINKING|THINK|thought|reasoning)\]/gi;
 const BARE_THINK_NEVER_USED_REGEX = /\bthink_never_used_[a-zA-Z0-9_-]+\b/gi;
 
-// 流式传输尾部正在输出、尚未补全的思考标签碎片（如 <、<<、<<think 等）
-const STREAMING_PARTIAL_TAG_END = /(?:<+\/?\s*(?:thinking|think|thought|reasoning)(?:_never_used)?[a-zA-Z0-9_-]*>?|&lt;+\/?\s*(?:thinking|think|thought|reasoning)[^&]*&gt;?|\s*<+|\s*&lt;+)$/i;
+// 流式传输尾部正在输出、尚未补全的思考标签碎片（如 <、<<、<<think、</seed:think 等）
+const STREAMING_PARTIAL_TAG_END = /(?:<+\/?\s*(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?:\s[^>]*)?>?|&lt;+\/?\s*(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:\s[^&]*)?&gt;?|\s*<+|\s*&lt;+)$/i;
+
+/**
+ * 在思考标签提取/剥离前临时屏蔽非思考类的 Markdown 代码块（如 ```xml\n<think>...</think>\n```）与行内代码（`<think>`），
+ * 防止教学示例或代码片段中的 `<think>` 被误删或误抽入思维链抽屉。
+ */
+const CODE_SHIELD_OPEN = '\uE002YCYCODE';
+const CODE_SHIELD_CLOSE = '\uE003';
+const shieldNonThinkingCode = (raw: string, isStreaming = false): { shielded: string; restore: (s: string) => string } => {
+  if (!raw.includes('`')) return { shielded: raw, restore: (s) => s };
+  const slots: string[] = [];
+  const stash = (full: string) => {
+    const idx = slots.push(full) - 1;
+    return `${CODE_SHIELD_OPEN}${idx}${CODE_SHIELD_CLOSE}`;
+  };
+  let out = raw.replace(/```(?!(?:thinking|think|thought|reasoning)(?=[ \t]*\r?\n))[^\r\n]*\r?\n[\s\S]*?```/gi, stash);
+  if (isStreaming) {
+    out = out.replace(/```(?!(?:thinking|think|thought|reasoning)(?=[ \t]*\r?\n))[^\r\n]*\r?\n[\s\S]*$/i, stash);
+  }
+  out = out.replace(/`[^`\r\n]+`/g, stash);
+  if (slots.length === 0) return { shielded: raw, restore: (s) => s };
+  return {
+    shielded: out,
+    restore: (s: string) => s.replace(/\uE002YCYCODE(\d+)\uE003/g, (_, i) => slots[Number(i)] ?? ''),
+  };
+};
+
+const stripNestedXmlThinkBlocks = (input: string): string => {
+  let out = input;
+  for (let pass = 0; pass < 8; pass += 1) {
+    const next = out.replace(THINK_INNERMOST_BLOCK_REGEX, '');
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+};
+
+/** 扫描同名可嵌套 XML 思考块（提取最外层完整思维链正文） */
+const extractNestedXmlThinkBlocks = (input: string): string[] => {
+  const results: string[] = [];
+  const tokenRe = /<+(\/?)\s*(thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?:(?=\s|>)[^>]*>+|\b(?=_never_used_))/gi;
+  const openOnlyRe = /<+(thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?=\s|>)[^>]*>/gi;
+  const closeOnlyRe = /<+\/+\s*(thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?\s*>+|<+\/+\s*(thinking|think|thought|reasoning|lsp_thinking|seed:think)_never_used_[a-zA-Z0-9_-]*/gi;
+  void tokenRe;
+  const combinedRe = new RegExp(`(?:${openOnlyRe.source})|(?:${closeOnlyRe.source})`, 'gi');
+  let depth = 0;
+  let rootTag = '';
+  let bodyStart = -1;
+  let m: RegExpExecArray | null;
+  while ((m = combinedRe.exec(input)) !== null) {
+    const openTag = m[1]?.toLowerCase();
+    const closeTag = (m[2] || m[3])?.toLowerCase();
+    if (openTag) {
+      if (depth === 0) {
+        rootTag = openTag;
+        bodyStart = m.index + m[0].length;
+        depth = 1;
+      } else if (openTag === rootTag) {
+        depth += 1;
+      }
+    } else if (closeTag && depth > 0 && closeTag === rootTag) {
+      depth -= 1;
+      if (depth === 0 && bodyStart >= 0) {
+        const inner = input.slice(bodyStart, m.index).trim();
+        if (inner) results.push(inner);
+        rootTag = '';
+        bodyStart = -1;
+      }
+    }
+  }
+  return results;
+};
+void THINK_TAG_ALT;
 
 // 硬件与内部状态标记
 const HARDWARE_MARKER_REGEX = /\[\[YCY_HW:[\s\S]*?\]\]/g;
@@ -54,15 +127,25 @@ export function extractThinkingArtifacts(
   customDelimiter?: { prefix?: string; suffix?: string },
 ): string {
   if (typeof raw !== 'string' || !raw.trim()) return '';
-  let text = raw;
+  const { shielded, restore } = shieldNonThinkingCode(raw, false);
+  let text = shielded;
   const unclosedPrefillTags = findUnclosedPrefillTags(prefill, extraTags);
   if (unclosedPrefillTags.length > 0) {
     for (let i = unclosedPrefillTags.length - 1; i >= 0; i -= 1) {
       const tag = unclosedPrefillTags[i];
-      const openRegex = new RegExp(`^\\s*<\\s*${tag}(?:\\s[^>]*)?>`, 'i');
-      const closeRegex = new RegExp(`<\\s*/\\s*${tag}\\s*>`, 'i');
-      if (!openRegex.test(text) && closeRegex.test(text)) {
-        text = `<${tag}>${text}`;
+      const escapedTag = escapeRegexSimple(tag);
+      const isDefaultThink = DEFAULT_PREFILL_HIDDEN_TAGS.includes(tag.toLowerCase());
+      const openRegex = new RegExp(`^\\s*<+\\s*${escapedTag}(?:_never_used_[a-zA-Z0-9_-]*)?(?:\\s[^>]*)?>`, 'i');
+      const closeRegex = isDefaultThink
+        ? new RegExp(`<+\\s*/+\\s*${escapedTag}(?:_never_used_[a-zA-Z0-9_-]*)?\\s*>+|<+\\s*/+\\s*${escapedTag}_never_used_[a-zA-Z0-9_-]*`, 'i')
+        : new RegExp(`<\\s*/\\s*${escapedTag}\\s*>`, 'i');
+      if (!openRegex.test(text)) {
+        if (closeRegex.test(text)) {
+          text = `<${tag}>${text}`;
+        } else if (isDefaultThink) {
+          // 截断未闭合的 prefill 思考块同样提取进思维链，避免丢失
+          text = `<${tag}>${text}</${tag}>`;
+        }
       }
     }
   }
@@ -72,14 +155,17 @@ export function extractThinkingArtifacts(
     const copy = new RegExp(regex.source, flags);
     let m: RegExpExecArray | null;
     while ((m = copy.exec(text)) !== null) {
-      const val = (m[groupIndex] || '').trim();
+      const val = restore(m[groupIndex] || '').trim();
       if (val) chunks.push(val);
     }
   };
-  collectMatches(/<+(?:thinking|think|thought|reasoning)(?:_never_used_[a-zA-Z0-9_-]*)?[^>]*>([\s\S]*?)<+\/+\s*(?:thinking|think|thought|reasoning)(?:_never_used_[a-zA-Z0-9_-]*)?>*/gi, 1);
+  for (const xmlBlock of extractNestedXmlThinkBlocks(text)) {
+    const val = restore(xmlBlock).trim();
+    if (val) chunks.push(val);
+  }
   collectMatches(/\[(?:THINKING|THINK|thought|reasoning)\]([\s\S]*?)\[\/(?:THINKING|THINK|thought|reasoning)\]/gi, 1);
   collectMatches(/<\|(?:begin_of_thought|thought|thinking)\|?>([\s\S]*?)<\|(?:end_of_thought|thought|thinking)\|?>/gi, 1);
-  collectMatches(/```(?:thinking|think|thought|reasoning)\s*([\s\S]*?)```/gi, 1);
+  collectMatches(/```(?:thinking|think|thought|reasoning)[ \t]*\r?\n([\s\S]*?)```/gi, 1);
 
   if (customDelimiter?.prefix && customDelimiter?.suffix) {
     const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -96,7 +182,8 @@ export function extractThinkingArtifacts(
       .filter((t) => SAFE_TAG_NAME_REGEX.test(t) && !DEFAULT_PREFILL_HIDDEN_TAGS.includes(t.toLowerCase())),
   )].slice(0, 16);
   for (const tag of validExtra) {
-    collectMatches(new RegExp(`<\\s*${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\s*/\\s*${tag}\\s*>`, 'gi'), 1);
+    const escTag = escapeRegexSimple(tag);
+    collectMatches(new RegExp(`<\\s*${escTag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\s*/\\s*${escTag}\\s*>`, 'gi'), 1);
   }
   return [...new Set(chunks)].join('\n\n').trim().slice(0, 40_000);
 }
@@ -123,10 +210,11 @@ export function formatReasoningForPrompt(
  */
 export function stripThinkingArtifacts(raw: string, isStreaming = false): string {
   if (typeof raw !== 'string' || !raw) return '';
-  let text = raw;
+  const { shielded, restore } = shieldNonThinkingCode(raw, isStreaming);
+  let text = shielded;
 
-  // 1. 移除已完成的闭合思考块（标准标签、HTML 转义实体、特殊令牌与代码块）
-  text = text.replace(THINK_BLOCK_REGEX, '');
+  // 1. 移除已完成的闭合思考块（支持同名嵌套块、HTML 转义实体、特殊令牌与代码块）
+  text = stripNestedXmlThinkBlocks(text);
   text = text.replace(ESCAPED_THINK_BLOCK_REGEX, '');
   text = text.replace(BRACKET_THINK_BLOCK_REGEX, '');
   text = text.replace(SPECIAL_TOKEN_THINK_REGEX, '');
@@ -146,14 +234,14 @@ export function stripThinkingArtifacts(raw: string, isStreaming = false): string
   text = text.replace(DANGLING_BRACKET_THINK_REGEX, '');
   text = text.replace(BARE_THINK_NEVER_USED_REGEX, '');
 
-  // 4. 收敛因思考标签被移除后产生的首部空白与大段空行（消除“留空了一大截”断崖）
-  text = text.replace(/^\s+/, '').replace(/\n{3,}/g, '\n\n');
+  // 4. 还原被保护的非思考代码块与行内代码，并收敛首部空白与大段空行
+  text = restore(text).replace(/^\s+/, '').replace(/\n{3,}/g, '\n\n');
 
   return text;
 }
 
-const DEFAULT_PREFILL_HIDDEN_TAGS = ['thinking', 'think', 'thought', 'reasoning'];
-const SAFE_TAG_NAME_REGEX = /^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/;
+const DEFAULT_PREFILL_HIDDEN_TAGS = ['thinking', 'think', 'thought', 'reasoning', 'lsp_thinking', 'seed:think'];
+const SAFE_TAG_NAME_REGEX = /^[a-zA-Z][a-zA-Z0-9_-]{0,20}(?::[a-zA-Z][a-zA-Z0-9_-]{0,20})?$/;
 
 /**
  * 返回 Assistant Prefill 末尾所有尚未闭合的隐藏/思考 XML 标签栈（从外层到内层，例如 `['thinking', 'plan']`）。
@@ -167,7 +255,7 @@ export function findUnclosedPrefillTags(prefill?: string, extraTags: string[] = 
   );
   if (candidateSet.size === 0) return [];
   const stack: string[] = [];
-  const tagRegex = /<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9_-]{0,31})(?:\s[^>]*)?>/g;
+  const tagRegex = /<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9_-]{0,20}(?::[a-zA-Z][a-zA-Z0-9_-]{0,20})?)(?:\s[^>]*)?>/g;
   let match: RegExpExecArray | null;
   while ((match = tagRegex.exec(prefill)) !== null) {
     const isClose = match[1] === '/';
@@ -209,10 +297,17 @@ export function stripCustomHiddenTags(
     let stillInsidePrefillBlock = false;
     for (let i = unclosedPrefillTags.length - 1; i >= 0; i -= 1) {
       const tag = unclosedPrefillTags[i];
-      const openRegex = new RegExp(`^\\s*<\\s*${tag}(?:\\s[^>]*)?>`, 'i');
-      const closeRegex = new RegExp(`<\\s*/\\s*${tag}\\s*>`, 'i');
+      const escTag = escapeRegexSimple(tag);
+      const isDefaultThink = DEFAULT_PREFILL_HIDDEN_TAGS.includes(tag.toLowerCase());
+      const openRegex = new RegExp(`^\\s*<+\\s*${escTag}(?:_never_used_[a-zA-Z0-9_-]*)?(?:\\s[^>]*)?>`, 'i');
+      const closeRegex = isDefaultThink
+        ? new RegExp(`<+\\s*/+\\s*${escTag}(?:_never_used_[a-zA-Z0-9_-]*)?\\s*>+|<+\\s*/+\\s*${escTag}_never_used_[a-zA-Z0-9_-]*`, 'i')
+        : new RegExp(`<\\s*/\\s*${escTag}\\s*>`, 'i');
       if (!openRegex.test(text)) {
         if (closeRegex.test(text)) {
+          text = `<${tag}>${text}`;
+        } else if (isDefaultThink && !isStreaming) {
+          // 截断时模型未输出闭合标签：补全前缀交由 STREAMING_UNCLOSED_THINK_START 统一剥离，避免暴露整段思考
           text = `<${tag}>${text}`;
         } else {
           stillInsidePrefillBlock = true;
@@ -228,37 +323,43 @@ export function stripCustomHiddenTags(
   // 2. 清理标准思考标签（含刚补全的 prefill 思考块）
   text = stripThinkingArtifacts(text, isStreaming);
 
-  // 3. 清理用户预设自定义的隐藏 XML 标签（ReDoS 安全的白名单标签名）
+  // 3. 清理用户预设自定义的隐藏 XML 标签（ReDoS 安全的白名单标签名，同时保护非思考代码块）
   const validExtra = [...new Set(
     extraTags
       .map((t) => String(t || '').trim())
       .filter((t) => SAFE_TAG_NAME_REGEX.test(t) && !DEFAULT_PREFILL_HIDDEN_TAGS.includes(t.toLowerCase())),
   )].slice(0, 16);
 
-  for (const tag of validExtra) {
-    const closedBlock = new RegExp(`<\\s*${tag}(?:\\s[^>]*)?>[\\s\\S]*?<\\s*/\\s*${tag}\\s*>`, 'gi');
-    text = text.replace(closedBlock, '');
-    if (isStreaming) {
-      const unclosedTail = new RegExp(`<\\s*${tag}(?:\\s[^>]*)?>[\\s\\S]*$`, 'i');
-      text = text.replace(unclosedTail, '');
-    } else {
-      const unclosedFromStart = new RegExp(`^\\s*<\\s*${tag}(?:\\s[^>]*)?>[\\s\\S]*$`, 'i');
-      if (unclosedFromStart.test(text)) {
-        text = text.replace(unclosedFromStart, '');
+  if (validExtra.length > 0) {
+    const { shielded, restore } = shieldNonThinkingCode(text, isStreaming);
+    let extraText = shielded;
+    for (const tag of validExtra) {
+      const escTag = escapeRegexSimple(tag);
+      const closedBlock = new RegExp(`<\\s*${escTag}(?:\\s[^>]*)?>[\\s\\S]*?<\\s*/\\s*${escTag}\\s*>`, 'gi');
+      extraText = extraText.replace(closedBlock, '');
+      if (isStreaming) {
+        const unclosedTail = new RegExp(`<\\s*${escTag}(?:\\s[^>]*)?>[\\s\\S]*$`, 'i');
+        extraText = extraText.replace(unclosedTail, '');
+      } else {
+        const unclosedFromStart = new RegExp(`^\\s*<\\s*${escTag}(?:\\s[^>]*)?>[\\s\\S]*$`, 'i');
+        if (unclosedFromStart.test(extraText)) {
+          extraText = extraText.replace(unclosedFromStart, '');
+        }
       }
+      const danglingTag = new RegExp(`<\\s*/?\\s*${escTag}(?:\\s[^>]*)?>`, 'gi');
+      extraText = extraText.replace(danglingTag, '');
     }
-    const danglingTag = new RegExp(`<\\s*/?\\s*${tag}(?:\\s[^>]*)?>`, 'gi');
-    text = text.replace(danglingTag, '');
-  }
 
-  if (isStreaming && validExtra.length > 0) {
-    const partialTailMatch = text.match(/<\s*\/?\s*([a-zA-Z][a-zA-Z0-9_-]{0,31})[^>]*$/);
-    if (partialTailMatch) {
-      const prefix = partialTailMatch[1].toLowerCase();
-      if (validExtra.some((t) => t.toLowerCase().startsWith(prefix))) {
-        text = text.slice(0, partialTailMatch.index);
+    if (isStreaming) {
+      const partialTailMatch = extraText.match(/<\s*\/?\s*([a-zA-Z][a-zA-Z0-9_-]{0,20}(?::[a-zA-Z][a-zA-Z0-9_-]{0,20})?)[^>]*$/);
+      if (partialTailMatch) {
+        const prefix = partialTailMatch[1].toLowerCase();
+        if (validExtra.some((t) => t.toLowerCase().startsWith(prefix))) {
+          extraText = extraText.slice(0, partialTailMatch.index);
+        }
       }
     }
+    text = restore(extraText);
   }
 
   return text.replace(/^\s+/, '').replace(/\n{3,}/g, '\n\n');
@@ -706,6 +807,7 @@ export function parseReasoningByTemplate(
       { prefix: '<thinking>', suffix: '</thinking>' },
       { prefix: '<thought>', suffix: '</thought>' },
       { prefix: '<reasoning>', suffix: '</reasoning>' },
+      { prefix: '<seed:think>', suffix: '</seed:think>' },
       { prefix: '[Thought]', suffix: '[/Thought]' },
     ];
     if (customPrefix?.trim() && customSuffix?.trim()) {
@@ -722,12 +824,13 @@ export function parseReasoningByTemplate(
     return { reasoning: '', content: src };
   }
 
-  let content = src;
+  const { shielded, restore } = shieldNonThinkingCode(src, false);
+  let content = shielded;
   const extracted: string[] = [];
   for (const pair of resolvePairs()) {
     const re = new RegExp(`${escapeRegexSimple(pair.prefix)}([\\s\\S]*?)${escapeRegexSimple(pair.suffix)}`, 'gi');
     content = content.replace(re, (_, inner: string) => {
-      const clean = String(inner || '').trim();
+      const clean = restore(String(inner || '')).trim();
       if (clean) extracted.push(clean);
       return '';
     });
@@ -735,7 +838,7 @@ export function parseReasoningByTemplate(
   const reasoning = extracted.join('\n\n').trim();
   return {
     reasoning,
-    content: reasoning ? content.trim() : src,
+    content: reasoning ? restore(content).trim() : src,
   };
 }
 

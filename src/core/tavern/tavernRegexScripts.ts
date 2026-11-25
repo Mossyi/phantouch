@@ -53,13 +53,21 @@ export const normalizeStRegexScript = (value: unknown, index = 0, cardId?: strin
   const trimStrings = Array.isArray(raw.trimStrings)
     ? raw.trimStrings.filter((s): s is string => typeof s === 'string' && s.length > 0).map((s) => s.slice(0, 200)).slice(0, 20)
     : [];
-  const minDepth = raw.minDepth === null || raw.minDepth === undefined || raw.minDepth === ''
-    ? null
-    : (Number.isFinite(Number(raw.minDepth)) ? Math.max(-1, Math.round(Number(raw.minDepth))) : null);
-  const maxDepth = raw.maxDepth === null || raw.maxDepth === undefined || raw.maxDepth === ''
-    ? null
-    : (Number.isFinite(Number(raw.maxDepth)) ? Math.max(0, Math.round(Number(raw.maxDepth))) : null);
-  const subRaw = Number(raw.substituteRegex);
+  const parseOptionalDepth = (value: unknown, allowNegativeOne: boolean): number | null => {
+    if (value === null || value === undefined || typeof value === 'boolean') return null;
+    if (typeof value === 'string' && value.trim() === '') return null;
+    const n = Number(value);
+    if (!Number.isFinite(n)) return null;
+    const rounded = Math.round(n);
+    if (allowNegativeOne) return Math.max(-1, rounded);
+    // ST 约定 maxDepth < 0（如 -1）表示无深度上限
+    return rounded < 0 ? null : rounded;
+  };
+  const minDepth = parseOptionalDepth(raw.minDepth, true);
+  const maxDepth = parseOptionalDepth(raw.maxDepth, false);
+  const subRaw = raw.substituteRegex === null || raw.substituteRegex === undefined || raw.substituteRegex === '' || typeof raw.substituteRegex === 'boolean'
+    ? NaN
+    : Number(raw.substituteRegex);
   const substituteRegex: 0 | 1 | 2 | undefined = subRaw === 1 || subRaw === 2 ? subRaw : (subRaw === 0 ? 0 : undefined);
 
   return {
@@ -70,7 +78,7 @@ export const normalizeStRegexScript = (value: unknown, index = 0, cardId?: strin
     findRegex,
     replaceString: typeof raw.replaceString === 'string' ? raw.replaceString.slice(0, MAX_ST_REGEX_REPLACE_LENGTH) : '',
     trimStrings,
-    placement: placement.length > 0 ? placement : [2],
+    placement: Array.isArray(raw.placement) ? placement : [2],
     disabled: raw.disabled === true,
     markdownOnly: raw.markdownOnly === true,
     promptOnly: raw.promptOnly === true,
@@ -192,6 +200,67 @@ const getCachedCompiledRegex = (source: string, flags: string): RegExp | null =>
   return compiled;
 };
 
+/**
+ * 线性扫描检测嵌套重复量词（如 `(a+)+`、`((a+))+`、`(a+){2,}`、`(a{1,5})+`），
+ * 正确跳过转义字符与 `[...]` 字符类（避免误杀 `([a-z+])+` 等安全线性正则）。
+ */
+const hasNestedQuantifierRisk = (source: string): boolean => {
+  const stack: boolean[] = [];
+  let inCharClass = false;
+  const isUnboundedOrMultiQuantifier = (str: string, pos: number): number => {
+    const ch = str[pos];
+    if (ch === '+' || ch === '*') return 1;
+    if (ch === '{') {
+      const m = str.slice(pos).match(/^\{(\d+)(?:,(\d*))?\}/);
+      if (m) {
+        const min = Number(m[1]);
+        const hasComma = m[0].includes(',');
+        const max = m[2] ? Number(m[2]) : (hasComma ? Infinity : min);
+        if (max >= 2 || hasComma) return m[0].length;
+      }
+    }
+    return 0;
+  };
+
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === ']') inCharClass = false;
+      continue;
+    }
+    if (ch === '[') {
+      inCharClass = true;
+      continue;
+    }
+    if (ch === '(') {
+      stack.push(false);
+      continue;
+    }
+    if (ch === ')') {
+      const hadInnerQuantifier = stack.pop() || false;
+      const qLen = isUnboundedOrMultiQuantifier(source, i + 1);
+      if (qLen > 0) {
+        if (hadInnerQuantifier) return true;
+        if (stack.length > 0) stack[stack.length - 1] = true;
+        i += qLen;
+      } else if (hadInnerQuantifier && stack.length > 0) {
+        stack[stack.length - 1] = true;
+      }
+      continue;
+    }
+    const qLen = isUnboundedOrMultiQuantifier(source, i);
+    if (qLen > 0) {
+      if (stack.length > 0) stack[stack.length - 1] = true;
+      i += qLen - 1;
+    }
+  }
+  return false;
+};
+
 const compileStRegex = (
   rawPattern: string,
   substituteRegex?: 0 | 1 | 2,
@@ -204,8 +273,8 @@ const compileStRegex = (
   const slashMatch = trimmed.match(/^\/([\s\S]+)\/([dgimsuvy]{0,8})$/);
   if (slashMatch) {
     source = slashMatch[1];
+    // 尊重显式 `/pattern/flags` 的标志位，不再强行追加 `g`，避免整段包装正则 `/([\s\S]*)/` 产生尾部空匹配双份渲染
     flags = slashMatch[2];
-    if (!flags.includes('g')) flags += 'g';
   }
   if (macroContext && (substituteRegex === 1 || substituteRegex === 2) && source.includes('{{')) {
     source = source.replace(/\{\{[^{}]+\}\}/g, (token) => {
@@ -213,8 +282,9 @@ const compileStRegex = (
       return substituteRegex === 2 ? escapeRegexLiteral(expanded) : expanded;
     });
   }
+  if (!source || source.length > 2_000) return null;
   // 拦截极端指数回溯模式，保障手机 WebView 不卡死
-  if (/\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*]/.test(source)) return null;
+  if (hasNestedQuantifierRisk(source)) return null;
   return getCachedCompiledRegex(source, flags);
 };
 
@@ -268,13 +338,21 @@ export const applyStRegexScripts = (
         }
         return out;
       };
-      // 先用占位符保护 {{match}}，对 replaceString 中其余所有 ST 宏（如 {{char}}/{{user}}/{{getvar::...}}）做完整展开
-      const MATCH_TOKEN_PLACEHOLDER = '\uE002YCY_ST_MATCH\uE003';
-      let effectiveReplace = script.replaceString.replace(/\{\{match\}\}/gi, MATCH_TOKEN_PLACEHOLDER);
-      if (options.macroContext && effectiveReplace.includes('{{')) {
-        effectiveReplace = expandTavernMacros(effectiveReplace, options.macroContext);
+      // 先把 replaceString 中除 {{match}} 外的 ST 宏展开结果存入占位符，避免宏展开值含 `$10`/`$&`/`{{match}}` 被二次误解析
+      const expandedMacroSlots: string[] = [];
+      let templateForMatch = script.replaceString;
+      if (options.macroContext && templateForMatch.includes('{{')) {
+        const MATCH_SENTINEL = '\uE002YCY_ST_MATCH\uE003';
+        const shielded = templateForMatch.replace(/\{\{match\}\}/gi, MATCH_SENTINEL);
+        templateForMatch = shielded
+          .replace(/\{\{[^{}]+\}\}/g, (macroTok) => {
+            const val = expandTavernMacros(macroTok, options.macroContext);
+            const idx = expandedMacroSlots.push(val) - 1;
+            return `\uE004YCY_M${idx}\uE005`;
+          })
+          .split(MATCH_SENTINEL)
+          .join('{{match}}');
       }
-      effectiveReplace = effectiveReplace.split(MATCH_TOKEN_PLACEHOLDER).join('{{match}}');
 
       text = text.replace(regex, (...args) => {
         const fullMatch = String(args[0] ?? '');
@@ -285,12 +363,12 @@ export const applyStRegexScripts = (
         const groups = positionalRaw.map((g) => (typeof g === 'string' ? applyTrimStrings(g) : ''));
         const trimmedMatch = applyTrimStrings(fullMatch);
 
-        // 单遍函数式替换：彻底避免 trimmedMatch 含 "$1" / "$100" 时被二次替换污染，并完整支持命名捕获组 $<name>
-        return effectiveReplace.replace(
-          /\{\{match\}\}|\$<([^>]+)>|\$(\d{1,2})|\$\$/gi,
+        // 单遍函数式替换：符合 ECMAScript $& / $1..$99 / $<name> / $$ 规则，且不污染宏展开内容
+        const replaced = templateForMatch.replace(
+          /\{\{match\}\}|\$<([^>]+)>|\$(\d{1,2})|\$&|\$\$/gi,
           (token, namedKey?: string, numStr?: string) => {
             if (token === '$$') return '$';
-            if (token.toLowerCase() === '{{match}}') return trimmedMatch;
+            if (token === '$&' || token.toLowerCase() === '{{match}}') return trimmedMatch;
             if (namedKey !== undefined) {
               const val = namedGroups && Object.prototype.hasOwnProperty.call(namedGroups, namedKey)
                 ? namedGroups[namedKey]
@@ -299,12 +377,21 @@ export const applyStRegexScripts = (
             }
             if (numStr !== undefined) {
               const idx = Number(numStr);
-              if (idx === 0) return trimmedMatch;
-              return groups[idx - 1] ?? '';
+              if (idx >= 1 && idx <= groups.length) return groups[idx - 1];
+              if (numStr.length === 2) {
+                const first = Number(numStr[0]);
+                if (first >= 1 && first <= groups.length) {
+                  return `${groups[first - 1]}${numStr[1]}`;
+                }
+              }
+              return token;
             }
             return token;
           },
         );
+        return expandedMacroSlots.length > 0
+          ? replaced.replace(/\uE004YCY_M(\d+)\uE005/g, (_, idx) => expandedMacroSlots[Number(idx)] ?? '')
+          : replaced;
       });
       if (text.length > MAX_ST_REGEX_INPUT) text = text.slice(0, MAX_ST_REGEX_INPUT);
     } catch {
@@ -396,8 +483,13 @@ export const debugStRegexScripts = (
       const probeRe = new RegExp(regex.source, regex.flags);
       const probeMatches = before.match(probeRe);
       if (probeMatches) {
-        matchCount = probeMatches.length;
-        for (const m of probeMatches.slice(0, 4)) sampleMatches.push(m.slice(0, 120));
+        if (probeRe.global) {
+          matchCount = probeMatches.length;
+          for (const m of probeMatches.slice(0, 4)) sampleMatches.push(m.slice(0, 120));
+        } else {
+          matchCount = 1;
+          sampleMatches.push(String(probeMatches[0] || '').slice(0, 120));
+        }
       }
       const after = applyStRegexScripts(before, [script], options);
       text = after;
