@@ -460,7 +460,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
           </div>
         )}
         {msg.hiddenFromAi && (
-          <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[8.5px] font-bold ${showImmersive ? 'bg-white/10 text-rose-200 border border-white/15' : 'bg-slate-200/80 text-slate-600 border border-slate-300/70'}`}>
+          <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[8.5px] font-bold ${showImmersive ? 'bg-white/10 text-rose-200 border border-white/15' : 'bg-slate-100 text-slate-600 border border-slate-200'}`}>
             <EyeOff className="h-2.5 w-2.5" />已对 AI 隐藏（不计入上下文）
           </span>
         )}
@@ -761,7 +761,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
 
         {/* ST 1.19 自动识图描述标签 */}
         {msg.imageCaptions && msg.imageCaptions.length > 0 && (
-          <div className="mt-1.5 rounded-lg bg-slate-100/80 px-2 py-1 text-[9.5px] text-slate-600">
+          <div className="mt-1.5 rounded-lg border border-pink-100 bg-pink-50/70 px-2 py-1 text-[9.5px] text-slate-600">
             🖼️ 识图记忆：{msg.imageCaptions.join('；')}
           </div>
         )}

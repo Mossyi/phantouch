@@ -148,16 +148,16 @@ export const TavernQuestsTab: React.FC = () => {
                 </div>
 
                 {/* 奖励与操作 */}
-                <div className="pt-2 border-t border-pink-50 flex items-center justify-between">
-                  <div className="text-[10px] text-pink-700 font-bold flex items-center gap-1">
-                    <Award className="w-3.5 h-3.5 text-amber-500" />
-                    <span>奖励: +{q.rewardExp} EXP {q.rewardTitle ? `| 头衔: ${q.rewardTitle}` : ''}</span>
+                <div className="pt-2 border-t border-pink-50 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1 text-[10px] text-pink-700 font-bold flex items-center gap-1">
+                    <Award className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+                    <span className="truncate">奖励: +{q.rewardExp} EXP {q.rewardTitle ? `| 头衔: ${q.rewardTitle}` : ''}</span>
                   </div>
 
-                  <div>
+                  <div className="shrink-0">
                     {isCompleted && (
-                      <span className="text-[10px] font-bold text-slate-500 flex items-center gap-1">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                      <span className="whitespace-nowrap text-[10px] font-bold text-slate-500 flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
                         <span>已完成</span>
                       </span>
                     )}
@@ -165,25 +165,25 @@ export const TavernQuestsTab: React.FC = () => {
                     {isClaimable && (
                       <button
                         onClick={() => handleClaim(q.id)}
-                        className="liquid-btn px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-amber-400 via-rose-500 to-pink-500 text-white font-black text-xs shadow-md shadow-pink-500/25 animate-pulse active:scale-95 transition-all"
+                        className="liquid-btn whitespace-nowrap px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-amber-400 via-rose-500 to-pink-500 text-white font-black text-xs shadow-md shadow-pink-500/25 animate-pulse active:scale-95 transition-all"
                       >
                         🎁 领取赏金
                       </button>
                     )}
 
                     {isInProgress && (
-                      <span className="liquid-chip text-[10px] font-mono text-cyan-700 font-bold px-2.5 py-0.5">
+                      <span className="liquid-chip whitespace-nowrap text-[10px] font-mono text-cyan-700 font-bold px-2.5 py-0.5">
                         ⚡ 挑战进行中
                       </span>
                     )}
 
                     {q.status === 'available' && (
                       isLocked ? (
-                        <span className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1 text-[9px] font-bold text-slate-400"><LockKeyhole className="h-3 w-3" />Lv.{q.requiredLevel} 解锁</span>
+                        <span className="flex items-center gap-1 whitespace-nowrap rounded-xl border border-slate-200 bg-slate-50 px-2 py-1 text-[9px] font-bold text-slate-400"><LockKeyhole className="h-3 w-3 shrink-0" />Lv.{q.requiredLevel} 解锁</span>
                       ) : (
                         <button
                           onClick={() => handleAccept(q.id)}
-                          className="liquid-btn px-3 py-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 hover:from-pink-600 text-white text-xs font-black shadow-xs active:scale-95"
+                          className="liquid-btn whitespace-nowrap px-3 py-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 hover:from-pink-600 text-white text-xs font-black shadow-xs active:scale-95"
                         >
                           接取悬赏
                         </button>

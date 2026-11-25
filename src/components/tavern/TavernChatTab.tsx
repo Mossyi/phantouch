@@ -4542,7 +4542,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
   const openAssistantMessageMenu = (message: ChatMsg, x: number, y: number) => {
     touchStartPosRef.current = null;
-    setAssistantMessageMenu({ message, x: Math.min(Math.max(16, x), window.innerWidth - 200), y: Math.min(Math.max(16, y), window.innerHeight - 260) });
+    const maxMenuH = Math.min(380, Math.round(window.innerHeight * 0.65));
+    setAssistantMessageMenu({
+      message,
+      x: Math.min(Math.max(12, x), Math.max(12, window.innerWidth - 208)),
+      y: Math.min(Math.max(16, y), Math.max(16, window.innerHeight - maxMenuH - 16)),
+    });
   };
 
   const startAssistantLongPress = (event: React.TouchEvent<HTMLDivElement>, message: ChatMsg) => {
@@ -7630,31 +7635,34 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       )}
 
       {/* 🍎 顶部角色信息与工具栏 (Apple Liquid Header) */}
-      <div className="liquid-header relative z-10 shrink-0 flex items-center justify-between px-3.5 py-2">
-        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+      <div className="liquid-header relative z-10 shrink-0 flex items-center justify-between gap-2 px-3 py-2">
+        <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
           <button type="button" aria-label="打开人物档案" onClick={() => setStoryHubTab('profile')} className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-xl text-2xl border border-white/90 shadow-xs">
             <TavernAvatar avatar={resolveActiveCardSprite(activeCard, activeEmotion)} name={activeCard.name} />
           </button>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5">
-              <h3 className="text-xs font-black text-slate-800 truncate">{activeCard.name}</h3>
+          <div className="min-w-0 flex-1 overflow-hidden">
+            <div className="flex items-center gap-1 min-w-0 overflow-hidden">
+              <h3 className="min-w-0 flex-1 text-xs font-black text-slate-800 truncate">{activeCard.name}</h3>
               {activeCard.hardwareEnchanted && (
-                <span className="text-[8.5px] font-mono text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 shrink-0 font-bold">
+                <span className="hidden sm:inline-block text-[8.5px] font-mono text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 shrink-0 font-bold">
                   ⚡ 附魔
                 </span>
               )}
               {modelProvider !== 'system' && (
-                <span className="shrink-0 rounded border border-pink-200 bg-pink-50 px-1.5 py-0.5 text-[8px] font-black text-pink-600">
+                <span className="hidden sm:inline-block shrink-0 rounded border border-pink-200 bg-pink-50 px-1.5 py-0.5 text-[8px] font-black text-pink-600">
                   {modelProvider === 'dzmm' ? 'DZMM' : '自定义'}
                 </span>
               )}
             </div>
-            <p className="text-[10px] text-slate-400 truncate">{isGroupScene ? `群像 · ${groupParticipants.map((card) => card.name).join('、')}` : activeCard.scenario}</p>
+            <p className="text-[10px] text-slate-400 truncate">
+              {activeCard.hardwareEnchanted ? '⚡ ' : ''}
+              {isGroupScene ? `群像 · ${groupParticipants.map((card) => card.name).join('、')}` : activeCard.scenario}
+            </p>
           </div>
         </div>
 
         {/* 常用会话状态；导演笔记与调试收纳在底部工具菜单 */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
           {activeCard.creatorNotes?.trim() && (
             <button
               type="button"
@@ -8969,44 +8977,45 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       )}
 
       {/* 闪照限时查看弹窗 */}
-      {viewingFlashImage && (
-        <div className="fixed inset-0 z-50 bg-black/95 backdrop-blur-xl flex flex-col items-center justify-center p-4 select-none">
+      {viewingFlashImage && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[100] bg-black/95 backdrop-blur-xl flex flex-col items-center justify-center p-4 select-none">
           <div className="text-center space-y-2 mb-4">
             {viewingFlashImage.ephemeral ? <>
               <div className="text-2xl font-black text-pink-400 animate-pulse">倒计时销毁：{flashCountdown} 秒</div>
-              <p className="text-xs text-slate-300">倒计时结束后会移除本地会话中的图片引用，但无法保证清除浏览器缓存。</p>
+              <p className="text-xs text-neutral-300">倒计时结束后会移除本地会话中的图片引用，但无法保证清除浏览器缓存。</p>
             </> : <>
               <div className="text-lg font-black text-cyan-300">本地剧情图卡</div>
-              <p className="text-xs text-slate-400">由当前角色与剧情文字在本机排版生成，不是网络 AI 绘图。</p>
+              <p className="text-xs text-neutral-300">由当前角色与剧情文字在本机排版生成，不是网络 AI 绘图。</p>
             </>}
           </div>
 
           <div className="max-w-xs max-h-[60vh] rounded-3xl overflow-hidden border-2 border-pink-500 shadow-2xl shadow-pink-500/50">
             <img src={viewingFlashImage.url} alt="私密闪照" className="w-full h-full object-cover" />
           </div>
-          {!viewingFlashImage.ephemeral && <div className="mt-4 flex w-full max-w-xs gap-2"><button onClick={() => setViewingFlashImage(null)} className="flex-1 rounded-xl bg-slate-800 py-2.5 text-xs font-bold text-white">关闭</button><button onClick={() => void downloadSceneCard(viewingFlashImage.saveUrl || viewingFlashImage.url)} className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-cyan-600 py-2.5 text-xs font-bold text-white"><Download className="h-4 w-4" />保存</button></div>}
-        </div>
+          {!viewingFlashImage.ephemeral && <div className="mt-4 flex w-full max-w-xs gap-2"><button onClick={() => setViewingFlashImage(null)} className="flex-1 rounded-xl border border-white/25 bg-neutral-800 py-2.5 text-xs font-bold text-white hover:bg-neutral-700">关闭</button><button onClick={() => void downloadSceneCard(viewingFlashImage.saveUrl || viewingFlashImage.url)} className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-cyan-600 py-2.5 text-xs font-bold text-white"><Download className="h-4 w-4" />保存</button></div>}
+        </div>,
+        document.body,
       )}
 
-      {showArchives && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-md">
-          <div className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/95 backdrop-blur-2xl shadow-2xl">
+      {showArchives && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/60 p-3 backdrop-blur-md" onClick={() => setShowArchives(false)}>
+          <div className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/98 backdrop-blur-2xl shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <header className="border-b border-pink-100 px-4 py-3 bg-gradient-to-r from-pink-50/50 via-white to-rose-50/40">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800"><Archive className="h-4 w-4 text-pink-500" />剧情档案库</h3>
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800"><Archive className="h-4 w-4 shrink-0 text-pink-500" />剧情档案库</h3>
                   <p className="mt-1 text-[10px] leading-relaxed text-slate-500">保存 {archives.length}/{MAX_TAVERN_CHAT_ARCHIVES} · 按本地容量保留完整剧情 · 本地图片不复制</p>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex shrink-0 items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => setShowBranchTree(true)}
-                    className="flex items-center gap-1 rounded-xl border border-pink-200 bg-pink-50/90 px-2.5 py-2 text-[10px] font-black text-pink-700 hover:bg-pink-100 shadow-xs"
+                    className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-pink-200 bg-pink-50/90 px-2.5 py-2 text-[10px] font-black text-pink-700 hover:bg-pink-100 shadow-xs"
                   >
-                    <GitBranch className="h-3.5 w-3.5" />
+                    <GitBranch className="h-3.5 w-3.5 shrink-0" />
                     分支树
                   </button>
-                  <button onClick={() => setShowArchives(false)} aria-label="关闭剧情档案库" className="rounded-xl border border-pink-100 bg-white p-2 text-slate-500 hover:text-slate-800 hover:bg-pink-50 shadow-xs"><X className="h-4 w-4" /></button>
+                  <button onClick={() => setShowArchives(false)} aria-label="关闭剧情档案库" className="shrink-0 rounded-xl border border-pink-100 bg-white p-2 text-slate-500 hover:text-slate-800 hover:bg-pink-50 shadow-xs"><X className="h-4 w-4" /></button>
                 </div>
               </div>
               <div className="mt-3 flex items-center gap-2">
@@ -9014,12 +9023,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                   <input value={archiveSearch} onChange={(event) => setArchiveSearch(event.target.value)} placeholder="搜索标题或全部消息..." className="min-w-0 flex-1 bg-transparent text-[11px] text-slate-800 outline-none placeholder:text-slate-400" />
                 </label>
-                <button onClick={() => archiveImportInputRef.current?.click()} className="flex items-center gap-1 rounded-xl border border-pink-200 bg-pink-50/80 px-2.5 py-2 text-[10px] font-bold text-pink-700 hover:bg-pink-100 shadow-xs"><Upload className="h-3.5 w-3.5" />导入 JSON/JSONL</button>
+                <button onClick={() => archiveImportInputRef.current?.click()} className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-pink-200 bg-pink-50/80 px-2.5 py-2 text-[10px] font-bold text-pink-700 hover:bg-pink-100 shadow-xs"><Upload className="h-3.5 w-3.5 shrink-0" />导入</button>
               </div>
               <div className="mt-2 grid grid-cols-3 gap-1.5">
-                <button onClick={() => saveArchive('save')} className="flex items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 py-2 text-[10px] font-black text-white shadow-sm shadow-pink-500/20 active:scale-95"><Save className="h-3.5 w-3.5" />保存当前</button>
-                <button onClick={() => void exportChatLibrary(archives, true)} className="flex items-center justify-center gap-1 rounded-xl bg-white border border-pink-200 py-2 text-[10px] font-black text-pink-700 hover:bg-pink-50 shadow-xs active:scale-95"><Download className="h-3.5 w-3.5" />导出会话库</button>
-                <button onClick={() => void exportCurrentAsJsonl(messages)} className="flex items-center justify-center gap-1 rounded-xl bg-violet-50 border border-violet-200 py-2 text-[10px] font-black text-violet-700 hover:bg-violet-100 shadow-xs active:scale-95"><Download className="h-3.5 w-3.5" />导出 ST .jsonl</button>
+                <button onClick={() => saveArchive('save')} className="flex items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 px-1.5 py-2 text-[10px] font-black text-white shadow-sm shadow-pink-500/20 active:scale-95"><Save className="h-3.5 w-3.5 shrink-0" />保存当前</button>
+                <button onClick={() => void exportChatLibrary(archives, true)} className="flex items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-white border border-pink-200 px-1.5 py-2 text-[10px] font-black text-pink-700 hover:bg-pink-50 shadow-xs active:scale-95"><Download className="h-3.5 w-3.5 shrink-0" />导出库</button>
+                <button onClick={() => void exportCurrentAsJsonl(messages)} className="flex items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-violet-50 border border-violet-200 px-1.5 py-2 text-[10px] font-black text-violet-700 hover:bg-violet-100 shadow-xs active:scale-95"><Download className="h-3.5 w-3.5 shrink-0" />导出 JSONL</button>
               </div>
             </header>
 
@@ -9072,7 +9081,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               })}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
       <StExtensionRuntimeHost
@@ -9132,15 +9142,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         </LazyOverlayBoundary>
       )}
 
-      {showAuthorNoteModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm">
-          <section className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-3xl border-2 border-amber-400 bg-white shadow-2xl">
-            <header className="flex items-start justify-between gap-3 border-b border-slate-700 px-4 py-3">
-              <div>
-                <h3 className="flex items-center gap-1.5 text-sm font-black text-[#1f2937]"><Pencil className="h-4 w-4 text-amber-600" />作者注释 / 场景导演笔记</h3>
+      {showAuthorNoteModal && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm" onClick={() => setShowAuthorNoteModal(false)}>
+          <section className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-amber-300 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <header className="flex items-start justify-between gap-3 border-b border-amber-100 bg-amber-50/40 px-4 py-3">
+              <div className="min-w-0 flex-1">
+                <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800"><Pencil className="h-4 w-4 shrink-0 text-amber-600" />作者注释 / 场景导演笔记</h3>
                 <p className="mt-1 text-[10px] leading-relaxed text-slate-600">控制下一幕方向与文风，按角色独立保存，不写入聊天记录。</p>
               </div>
-              <button onClick={() => setShowAuthorNoteModal(false)} aria-label="关闭作者注释" className="rounded-lg bg-slate-800 p-2 text-slate-300"><X className="h-4 w-4" /></button>
+              <button onClick={() => setShowAuthorNoteModal(false)} aria-label="关闭作者注释" className="shrink-0 rounded-xl border border-amber-200/80 bg-white p-2 text-slate-500 hover:bg-amber-50 hover:text-slate-800"><X className="h-4 w-4" /></button>
             </header>
 
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
@@ -9150,28 +9160,28 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               </label>
 
               <div>
-                <div className="mb-1 flex items-center justify-between"><label htmlFor="tavern-author-note" className="text-[10px] font-black text-[#1f2937]">本轮导演要求</label><span className="text-[9px] text-slate-500">{authorNoteDraft.note.length}/{TAVERN_AUTHOR_NOTE_MAX_LENGTH}</span></div>
-                <textarea id="tavern-author-note" value={authorNoteDraft.note} onChange={(event) => setAuthorNoteDraft({ ...authorNoteDraft, note: event.target.value.slice(0, TAVERN_AUTHOR_NOTE_MAX_LENGTH) })} rows={7} placeholder="例如：下一幕转入雨夜车站；保持克制、悬疑的慢节奏；角色知道真相但暂时不说破；不要替玩家决定行动。" className="w-full resize-y rounded-2xl border border-amber-200 bg-white p-3 text-xs leading-relaxed text-[#1f2937] outline-none focus:border-amber-500" />
+                <div className="mb-1 flex items-center justify-between"><label htmlFor="tavern-author-note" className="text-[10px] font-black text-slate-800">本轮导演要求</label><span className="text-[9px] text-slate-500">{authorNoteDraft.note.length}/{TAVERN_AUTHOR_NOTE_MAX_LENGTH}</span></div>
+                <textarea id="tavern-author-note" value={authorNoteDraft.note} onChange={(event) => setAuthorNoteDraft({ ...authorNoteDraft, note: event.target.value.slice(0, TAVERN_AUTHOR_NOTE_MAX_LENGTH) })} rows={7} placeholder="例如：下一幕转入雨夜车站；保持克制、悬疑的慢节奏；角色知道真相但暂时不说破；不要替玩家决定行动。" className="w-full resize-y rounded-2xl border border-amber-200 bg-white p-3 text-xs leading-relaxed text-slate-800 outline-none focus:border-amber-500" />
               </div>
 
-              <div className="grid grid-cols-1 gap-3 rounded-2xl border border-slate-700 bg-slate-900 p-3">
+              <div className="grid grid-cols-1 gap-3 rounded-2xl border border-amber-200/80 bg-amber-50/40 p-3">
                 <div className="grid grid-cols-2 gap-2">
-                  <label className="text-[10px] font-bold text-slate-100">注入位置（ST 1.19）
+                  <label className="text-[10px] font-bold text-slate-800">注入位置（ST 1.19）
                     <select
                       value={authorNoteDraft.position || 'in_chat'}
                       onChange={(event) => setAuthorNoteDraft({ ...authorNoteDraft, position: event.target.value as TavernAuthorNoteState['position'] })}
-                      className="mt-1 w-full rounded-xl border border-slate-600 bg-slate-800 px-2 py-1.5 text-[10px] text-slate-100"
+                      className="mt-1 w-full rounded-xl border border-amber-200 bg-white px-2 py-1.5 text-[10px] text-slate-800"
                     >
                       <option value="in_chat">聊天深度 @D</option>
                       <option value="before_scenario">场景设定之前</option>
                       <option value="after_scenario">场景设定之后</option>
                     </select>
                   </label>
-                  <label className="text-[10px] font-bold text-slate-100">注入角色
+                  <label className="text-[10px] font-bold text-slate-800">注入角色
                     <select
                       value={authorNoteDraft.role || 'system'}
                       onChange={(event) => setAuthorNoteDraft({ ...authorNoteDraft, role: event.target.value as TavernAuthorNoteState['role'] })}
-                      className="mt-1 w-full rounded-xl border border-slate-600 bg-slate-800 px-2 py-1.5 text-[10px] text-slate-100"
+                      className="mt-1 w-full rounded-xl border border-amber-200 bg-white px-2 py-1.5 text-[10px] text-slate-800"
                     >
                       <option value="system">System</option>
                       <option value="user">User</option>
@@ -9179,26 +9189,26 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                     </select>
                   </label>
                 </div>
-                <label className="flex items-center gap-2 text-[10px] font-bold text-amber-200 cursor-pointer">
+                <label className="flex items-start gap-2 text-[10px] font-bold text-amber-800 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={authorNoteDraft.scan === true}
                     onChange={(event) => setAuthorNoteDraft({ ...authorNoteDraft, scan: event.target.checked })}
-                    className="h-3.5 w-3.5 accent-amber-500"
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-amber-500"
                   />
-                  纳入世界书关键词扫描（作者注释中的词也可触发世界书，支持 &#123;&#123;char&#125;&#125;/&#123;&#123;getvar&#125;&#125; 宏）
+                  <span>纳入世界书关键词扫描（作者注释中的词也可触发世界书，支持 &#123;&#123;char&#125;&#125;/&#123;&#123;getvar&#125;&#125; 宏）</span>
                 </label>
-                <label className="text-[10px] font-bold text-slate-100">注入深度：距最新消息 {authorNoteDraft.insertionDepth} 条
+                <label className="text-[10px] font-bold text-slate-800">注入深度：距最新消息 {authorNoteDraft.insertionDepth} 条
                   <input aria-label="作者注释注入深度" type="range" min="0" max={TAVERN_AUTHOR_NOTE_MAX_DEPTH} value={authorNoteDraft.insertionDepth} onChange={(event) => setAuthorNoteDraft({ ...authorNoteDraft, insertionDepth: Number(event.target.value) })} className="mt-2 w-full accent-amber-500" />
                   <span className="mt-1 block text-[9px] font-normal text-slate-500">0 表示紧贴最新消息；数值越大，注释越靠近较早的剧情。</span>
                 </label>
-                <label className="text-[10px] font-bold text-slate-100">注入频率：每 {authorNoteDraft.frequency} 轮
+                <label className="text-[10px] font-bold text-slate-800">注入频率：每 {authorNoteDraft.frequency} 轮
                   <input aria-label="作者注释注入频率" type="range" min="1" max={TAVERN_AUTHOR_NOTE_MAX_FREQUENCY} value={authorNoteDraft.frequency} onChange={(event) => setAuthorNoteDraft({ ...authorNoteDraft, frequency: Number(event.target.value) })} className="mt-2 w-full accent-amber-500" />
                   <span className="mt-1 block text-[9px] font-normal text-slate-500">按玩家发言轮数计算；设为 1 时每轮生效。</span>
                 </label>
               </div>
 
-              <div className={`rounded-xl border px-3 py-2 text-[10px] font-bold ${nextAuthorNoteWillInject ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : 'border-slate-700 bg-slate-900 text-slate-500'}`}>
+              <div className={`rounded-xl border px-3 py-2 text-[10px] font-bold ${nextAuthorNoteWillInject ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-slate-50 text-slate-600'}`}>
                 {nextAuthorNoteWillInject ? '下一条消息：将注入作者注释' : authorNoteDraft.note ? '下一条消息：未到设定轮次，不注入' : '填写导演要求后才会注入'}
               </div>
 
@@ -9214,12 +9224,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               </div>
             </div>
 
-            <footer className="grid grid-cols-[auto_1fr] gap-2 border-t border-slate-700 px-4 py-3">
-              <button onClick={() => setAuthorNoteDraft({ ...authorNoteDraft, note: '' })} className="rounded-xl border border-slate-700 bg-white px-4 py-2.5 text-xs font-bold text-slate-500">清空</button>
+            <footer className="grid grid-cols-[auto_1fr] gap-2 border-t border-amber-100 bg-white px-4 py-3">
+              <button onClick={() => setAuthorNoteDraft({ ...authorNoteDraft, note: '' })} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50">清空</button>
               <button onClick={saveAuthorNote} className="rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 py-2.5 text-xs font-black text-white">保存作者注释</button>
             </footer>
           </section>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {showMemoryModal && (
@@ -9621,15 +9632,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         </div>
       )}
 
-      {showGroupModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-sm rounded-3xl border border-pink-500/70 bg-slate-900 p-4 shadow-2xl">
+      {showGroupModal && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" onClick={() => setShowGroupModal(false)}>
+          <div className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-sm flex-col overflow-hidden rounded-3xl border border-pink-200 bg-white p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-start justify-between gap-3">
-              <div><h3 className="flex items-center gap-1.5 text-sm font-black text-slate-100"><Users className="h-4 w-4 text-pink-300" />群像场景 / 多人酒馆</h3><p className="mt-1 text-[10px] leading-relaxed text-slate-400">选择 2 到 4 位角色后，每次发送都会按成员顺序生成一轮发言。多人模式固定为纯文本，不会触发硬件世界书。</p></div>
-              <button onClick={() => setShowGroupModal(false)} aria-label="关闭多人酒馆设置" className="rounded-lg bg-slate-800 p-2 text-slate-400"><X className="h-4 w-4" /></button>
+              <div className="min-w-0 flex-1">
+                <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800"><Users className="h-4 w-4 shrink-0 text-pink-500" />群像场景 / 多人酒馆</h3>
+                <p className="mt-1 text-[10px] leading-relaxed text-slate-500">选择 2 到 4 位角色后，每次发送都会按成员顺序生成一轮发言。多人模式固定为纯文本，不会触发硬件世界书。</p>
+              </div>
+              <button onClick={() => setShowGroupModal(false)} aria-label="关闭多人酒馆设置" className="shrink-0 rounded-xl border border-pink-100 bg-pink-50/60 p-2 text-slate-500 hover:bg-pink-100 hover:text-slate-800"><X className="h-4 w-4" /></button>
             </div>
             <div className="mt-3 space-y-1.5">
-              <span className="text-[10px] font-bold text-slate-300">发言策略</span>
+              <span className="text-[10px] font-bold text-slate-700">发言策略</span>
               <div className="grid grid-cols-2 gap-1.5">
                 {([
                   ['sequential', '全员轮流'],
@@ -9643,8 +9657,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                     onClick={() => persistGroupOptions(mode, mutedGroupIds)}
                     className={`rounded-xl border px-2 py-1.5 text-[10px] font-bold transition ${
                       groupReplyStrategy === mode
-                        ? 'border-pink-400 bg-pink-500 text-white'
-                        : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
+                        ? 'border-pink-500 bg-pink-500 text-white shadow-xs'
+                        : 'border-pink-100 bg-white text-slate-700 hover:border-pink-300 hover:bg-pink-50/50'
                     }`}
                   >
                     {label}
@@ -9652,7 +9666,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 ))}
               </div>
             </div>
-            <div className="mt-3 max-h-60 space-y-2 overflow-y-auto pr-1">
+            <div className="mt-3 min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
               {(() => {
                 const connectionProfiles = loadTavernConnectionProfiles();
                 return availableCards.map((card) => {
@@ -9663,19 +9677,19 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 const boundProfileId = cardProfileBindings[card.id] || '';
                 const hasBoundProfile = boundProfileId && connectionProfiles.some((p) => p.id === boundProfileId);
                 return (
-                  <div key={card.id} className={`flex items-center gap-2 rounded-2xl border p-2 transition-colors ${selected ? 'border-pink-500/70 bg-pink-950/50' : 'border-slate-700 bg-slate-950'}`}>
+                  <div key={card.id} className={`flex items-center gap-2 rounded-2xl border p-2 transition-colors ${selected ? 'border-pink-300 bg-pink-50/90 shadow-xs' : 'border-slate-200 bg-white hover:border-pink-200'}`}>
                     <button
                       type="button"
                       onClick={() => updateGroupParticipants(selected ? groupParticipantIds.filter((id) => id !== card.id) : [...groupParticipantIds, card.id])}
                       disabled={isHost || atLimit}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left disabled:cursor-not-allowed disabled:opacity-70"
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left disabled:cursor-not-allowed disabled:opacity-75"
                     >
-                      <div className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-xl text-lg"><TavernAvatar avatar={card.avatar} name={card.name} /></div>
-                      <div className="min-w-0 flex-1"><p className="truncate text-[11px] font-bold text-slate-100">{card.name}{isHost ? '（主角色）' : ''}</p><p className="truncate text-[9px] text-slate-400">{card.tag}</p></div>
-                      {selected && <Check className="h-4 w-4 shrink-0 text-pink-300" />}
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-pink-100 bg-pink-50/50 text-lg"><TavernAvatar avatar={card.avatar} name={card.name} /></div>
+                      <div className="min-w-0 flex-1"><p className="truncate text-[11px] font-bold text-slate-800">{card.name}{isHost ? '（主角色）' : ''}</p><p className="truncate text-[9px] text-slate-500">{card.tag}</p></div>
+                      {selected && <Check className="h-4 w-4 shrink-0 text-pink-500" />}
                     </button>
                     {selected && groupParticipantIds.length > 1 && (
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex shrink-0 items-center gap-1.5">
                         {connectionProfiles.length > 0 && (
                           <select
                             value={hasBoundProfile ? boundProfileId : ''}
@@ -9686,7 +9700,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                               persistGroupOptions(groupReplyStrategy, mutedGroupIds, nextBindings);
                             }}
                             title="为该角色绑定独立模型连接方案"
-                            className="max-w-[90px] rounded-lg border border-slate-700 bg-slate-900 px-1.5 py-1 text-[9px] text-slate-200 outline-none"
+                            className="max-w-[90px] rounded-lg border border-pink-200 bg-white px-1.5 py-1 text-[9px] text-slate-700 outline-none"
                           >
                             <option value="">全局通道</option>
                             {connectionProfiles.map((p) => (
@@ -9699,7 +9713,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                           onClick={() => persistGroupOptions(groupReplyStrategy, muted ? mutedGroupIds.filter((id) => id !== card.id) : [...mutedGroupIds, card.id])}
                           title={muted ? '取消静音' : '静音此成员'}
                           aria-label={`${muted ? '取消静音' : '静音'} ${card.name}`}
-                          className={`rounded-lg p-1.5 ${muted ? 'bg-rose-900/70 text-rose-200' : 'bg-slate-800 text-slate-300 hover:text-white'}`}
+                          className={`rounded-lg border p-1.5 ${muted ? 'border-rose-200 bg-rose-50 text-rose-600' : 'border-slate-200 bg-white text-slate-500 hover:text-pink-600'}`}
                         >
                           {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
                         </button>
@@ -9710,14 +9724,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               });
               })()}
             </div>
-            <div className="mt-3 flex items-center justify-between rounded-xl border border-amber-700/50 bg-amber-950/30 px-3 py-2 text-[9px] text-amber-200"><span>{groupParticipantIds.length > 1 ? `${groupParticipantIds.length} 位成员将在下一轮依次发言` : '当前为单人对谈'}</span><button onClick={() => updateGroupParticipants([activeCard.id])} className="rounded-lg px-2 py-1 font-bold text-amber-100 hover:bg-amber-900/60">恢复单人</button></div>
+            <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[9.5px] font-bold text-amber-800">
+              <span className="min-w-0 truncate">{groupParticipantIds.length > 1 ? `${groupParticipantIds.length} 位成员将在下一轮依次发言` : '当前为单人对谈'}</span>
+              <button onClick={() => updateGroupParticipants([activeCard.id])} className="shrink-0 whitespace-nowrap rounded-lg border border-amber-200 bg-white px-2.5 py-1 font-bold text-amber-700 hover:bg-amber-100">恢复单人</button>
+            </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
-      {showCardExtractionModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm">
-          <section className="flex max-h-[86vh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-300 bg-white shadow-2xl">
+      {showCardExtractionModal && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" onClick={() => setShowCardExtractionModal(false)}>
+          <section className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-300 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <header className="flex items-start justify-between gap-3 border-b border-pink-100 px-4 py-3.5">
               <div>
                 <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800"><IdCard className="h-4 w-4 text-pink-500" />从对话生成角色卡</h3>
@@ -9751,13 +9769,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               <button type="button" onClick={createCardFromConversation} disabled={cardSourceMessageIds.length === 0} className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-pink-500 to-fuchsia-500 py-2.5 text-xs font-black text-white shadow-lg shadow-pink-200 disabled:opacity-40"><Sparkles className="h-4 w-4" />生成角色卡草稿</button>
             </footer>
           </section>
-        </div>
+        </div>,
+        document.body,
       )}
 
-      {assistantMessageMenu && (
+      {assistantMessageMenu && typeof document !== 'undefined' && createPortal(
         <>
-          <button type="button" aria-label="关闭 AI 回复菜单" onClick={() => setAssistantMessageMenu(null)} className="fixed inset-0 z-40 cursor-default" />
-          <div className="fixed z-50 w-48 rounded-2xl border border-pink-200 bg-white p-1.5 shadow-[0_16px_36px_rgba(15,23,42,0.18)]" style={{ left: assistantMessageMenu.x, top: assistantMessageMenu.y }}>
+          <button type="button" aria-label="关闭 AI 回复菜单" onClick={() => setAssistantMessageMenu(null)} className="fixed inset-0 z-[105] cursor-default bg-black/10" />
+          <div className="fixed z-[110] max-h-[65vh] supports-[height:100dvh]:max-h-[65dvh] w-48 overflow-y-auto overscroll-contain rounded-2xl border border-pink-200 bg-white p-1.5 shadow-[0_16px_36px_rgba(15,23,42,0.18)]" style={{ left: assistantMessageMenu.x, top: assistantMessageMenu.y }}>
             <button type="button" onClick={() => { setEditingMessage({ id: assistantMessageMenu.message.id, content: assistantMessageMenu.message.role === 'user' ? assistantMessageMenu.message.content.replace(/^\(OOC:\s*|\)$/g, '') : immersiveBodyText(assistantMessageMenu.message.content) }); setAssistantMessageMenu(null); }} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[11px] font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-600"><Pencil className="h-3.5 w-3.5 text-pink-500" />{assistantMessageMenu.message.role === 'assistant' ? '编辑 AI 回复' : '编辑消息'}</button>
             <button
               type="button"
@@ -9909,29 +9928,31 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               删此楼及之后（回溯）
             </button>
           </div>
-        </>
+        </>,
+        document.body,
       )}
 
-      {editingMessage && (
+      {editingMessage && typeof document !== 'undefined' && createPortal(
         <div
           onClick={() => setEditingMessage(null)}
           className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm pointer-events-auto"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl border border-pink-200/90 bg-white p-5 shadow-2xl backdrop-blur-xl"
+            className="max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-sm overflow-y-auto rounded-3xl border border-pink-200/90 bg-white p-5 shadow-2xl backdrop-blur-xl"
           >
             <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800"><Pencil className="h-4 w-4 text-pink-500" />{messages.find((message) => message.id === editingMessage.id)?.role === 'assistant' ? '编辑 AI 回复' : '编辑消息并重写后续'}</h3>
             <p className="mt-1 text-[10px] leading-relaxed text-slate-500">{messages.find((message) => message.id === editingMessage.id)?.role === 'assistant' ? '保存后仅更新当前 AI 文本并保留为回复候选；不会执行任何硬件动作。' : '当前会话会先保存为分支，再从这条消息重新生成纯文本回复；不会重新执行历史硬件动作。'}</p>
             <textarea value={editingMessage.content} onChange={(event) => setEditingMessage({ ...editingMessage, content: event.target.value })} rows={5} data-allow-scroll="true" className="mt-3 max-h-[40vh] w-full resize-none overflow-y-auto rounded-2xl border border-pink-100 bg-slate-50/60 p-3 text-xs leading-relaxed text-slate-800 outline-none focus:border-pink-300 focus:bg-white" />
             <div className="mt-3 flex gap-2"><button onClick={() => setEditingMessage(null)} className="flex-1 rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50 transition active:scale-95">取消</button><button onClick={() => void commitMessageEdit()} disabled={!editingMessage.content.trim()} className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 py-2.5 text-xs font-black text-white shadow-sm shadow-pink-500/20 disabled:opacity-40 transition active:scale-95"><Check className="h-4 w-4" />{messages.find((message) => message.id === editingMessage.id)?.role === 'assistant' ? '保存回复' : '保存并重写'}</button></div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {/* Prompt Assembly 调试工作台 */}
       {/* 全屏大图预览弹窗 */}
-      {previewModalImage && (
+      {previewModalImage && typeof document !== 'undefined' && createPortal(
         <div
           onClick={() => setPreviewModalImage(null)}
           className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/90 p-4 backdrop-blur-md cursor-zoom-out"
@@ -9939,7 +9960,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           <button
             type="button"
             onClick={() => setPreviewModalImage(null)}
-            className="absolute top-4 right-4 rounded-full bg-slate-900/80 p-2 text-white hover:bg-slate-800"
+            aria-label="关闭大图预览"
+            className="absolute top-[calc(max(1rem,env(safe-area-inset-top)+0.5rem))] right-4 rounded-full border border-white/25 bg-black/75 p-2 text-white hover:bg-black/90"
           >
             <X className="w-5 h-5" />
           </button>
@@ -9948,12 +9970,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             alt="大图预览"
             className="max-h-[90vh] max-w-[90vw] rounded-2xl object-contain shadow-2xl"
           />
-        </div>
+        </div>,
+        document.body,
       )}
 
-      {showAssemblyModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3 backdrop-blur-sm">
-          <div className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/98 backdrop-blur-xl shadow-2xl">
+      {showAssemblyModal && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm" onClick={() => setShowAssemblyModal(false)}>
+          <div className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/98 backdrop-blur-xl shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-start justify-between border-b border-pink-100 px-4 py-3">
               <div>
                 <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800">
@@ -10040,7 +10063,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
             {debugPanel === 'prompt' ? <div className="grid grid-cols-2 gap-2 border-t border-pink-100 p-3"><button onClick={() => setShowAssemblyModal(false)} className="rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50 transition active:scale-95">取消</button><button onClick={applyDebugPromptToNextMessage} disabled={!debugPromptDraft.trim()} className="rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 py-2.5 text-xs font-black text-white shadow-sm shadow-pink-500/20 disabled:opacity-40 transition active:scale-95">应用到下一条</button></div> : <div className="border-t border-pink-100 p-3"><button onClick={() => setShowAssemblyModal(false)} className="w-full rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50 transition active:scale-95">关闭诊断</button></div>}
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {bulkSelectMode && (
@@ -10288,11 +10312,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
       {slashDialog && typeof document !== 'undefined' && createPortal(
         <div
-          className="fixed inset-0 z-[9995] flex items-center justify-center bg-slate-900/55 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-[9995] flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
           onClick={() => closeSlashDialog(null)}
         >
           <div
-            className="w-full max-w-sm rounded-3xl border border-pink-100 bg-white p-4 shadow-2xl space-y-3"
+            className="max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-sm overflow-y-auto rounded-3xl border border-pink-100 bg-white p-4 shadow-2xl space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2">

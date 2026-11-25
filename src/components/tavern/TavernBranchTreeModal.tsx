@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { GitBranch, GitCommitHorizontal, RotateCcw, X } from 'lucide-react';
 import type { TavernChatArchive } from '../../core/tavern/tavernData';
 
@@ -100,17 +101,17 @@ export const TavernBranchTreeModal: React.FC<TavernBranchTreeModalProps> = ({
   const roots = useMemo(() => buildArchiveBranchTree(archives), [archives]);
   if (!open) return null;
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-md">
-      <div className="flex max-h-[88vh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/98 shadow-2xl">
-        <header className="flex items-center justify-between border-b border-pink-100 bg-gradient-to-r from-pink-50/60 via-white to-rose-50/40 px-4 py-3">
-          <div>
+  const modal = (
+    <div className="fixed inset-0 z-[105] flex items-center justify-center bg-black/60 p-3 backdrop-blur-md">
+      <div className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/98 shadow-2xl">
+        <header className="flex items-start justify-between gap-2 border-b border-pink-100 bg-gradient-to-r from-pink-50/60 via-white to-rose-50/40 px-4 py-3">
+          <div className="min-w-0 flex-1">
             <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800">
-              <GitBranch className="h-4 w-4 text-pink-500" />可视化剧情分支树
+              <GitBranch className="h-4 w-4 shrink-0 text-pink-500" />可视化剧情分支树
             </h3>
             <p className="mt-0.5 text-[10px] text-slate-500">按父子血缘展示主线、分支与检查点，点「跳转」即可回溯。</p>
           </div>
-          <button type="button" onClick={onClose} aria-label="关闭分支树" className="rounded-xl border border-pink-100 bg-white p-1.5 text-slate-500 hover:text-slate-800">
+          <button type="button" onClick={onClose} aria-label="关闭分支树" className="shrink-0 rounded-xl border border-pink-100 bg-white p-1.5 text-slate-500 hover:text-slate-800">
             <X className="h-4 w-4" />
           </button>
         </header>
@@ -134,4 +135,5 @@ export const TavernBranchTreeModal: React.FC<TavernBranchTreeModalProps> = ({
       </div>
     </div>
   );
+  return typeof document !== 'undefined' ? createPortal(modal, document.body) : modal;
 };

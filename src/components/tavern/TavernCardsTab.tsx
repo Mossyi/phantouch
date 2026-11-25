@@ -1612,9 +1612,9 @@ export const TavernCardsTab: React.FC<Props> = ({
   return (
     <div className="space-y-4">
       {actionNotice && (
-        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-2xl border border-emerald-200 bg-white/95 backdrop-blur-md px-4 py-2.5 text-xs font-bold text-emerald-800 shadow-xl shadow-emerald-500/10 pointer-events-none transition-all">
+        <div className="fixed top-[calc(max(3.75rem,env(safe-area-inset-top)+3rem))] left-1/2 -translate-x-1/2 z-[120] max-w-[90vw] flex items-center gap-2 rounded-2xl border border-emerald-200 bg-white/95 backdrop-blur-md px-4 py-2.5 text-xs font-bold text-emerald-800 shadow-xl shadow-emerald-500/10 pointer-events-none transition-all">
           <Check className="h-4 w-4 text-emerald-600 shrink-0" />
-          <span>{actionNotice}</span>
+          <span className="truncate">{actionNotice}</span>
         </div>
       )}
       {/* 顶部导入与说明横幅 (Apple Liquid Card，移动端全宽 2x2 按钮网格，绝不裁切) */}
@@ -2809,8 +2809,8 @@ export const TavernCardsTab: React.FC<Props> = ({
 
         {/* 搜索 / 排序 / 标签筛选工具栏 */}
         <div className="space-y-2 rounded-2xl border border-pink-100/90 bg-white/85 p-3 shadow-xs">
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1">
+          <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+            <div className="relative min-w-[160px] flex-1">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
               <input
                 value={cardQuery}
@@ -2819,31 +2819,33 @@ export const TavernCardsTab: React.FC<Props> = ({
                 className="w-full rounded-xl border border-pink-100 bg-slate-50/70 py-1.5 pl-8 pr-3 text-[11px] text-slate-700 outline-none focus:border-pink-300 focus:bg-white"
               />
             </div>
-            <select
-              value={sortMode}
-              onChange={(e) => setSortMode(e.target.value as 'pinned_recent' | 'tokens_desc' | 'name' | 'default')}
-              aria-label="角色卡排序方式"
-              className="rounded-xl border border-pink-100 bg-white px-2.5 py-1.5 text-[10px] font-bold text-slate-700 outline-none focus:border-pink-300"
-            >
-              <option value="pinned_recent">置顶+最近聊天</option>
-              <option value="tokens_desc">按体量 (Token↓)</option>
-              <option value="name">名称排序</option>
-              <option value="default">默认顺序</option>
-            </select>
-            <button
-              type="button"
-              onClick={() => {
-                setBulkMode((prev) => !prev);
-                setBulkSelectedIds(new Set());
-              }}
-              className={`rounded-xl border px-2.5 py-1.5 text-[10px] font-black transition ${
-                bulkMode
-                  ? 'border-pink-500 bg-pink-500 text-white'
-                  : 'border-pink-200 bg-pink-50 text-pink-700 hover:bg-pink-100'
-              }`}
-            >
-              {bulkMode ? '退出批量' : '批量管理'}
-            </button>
+            <div className="flex w-full items-center gap-1.5 sm:w-auto sm:shrink-0">
+              <select
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value as 'pinned_recent' | 'tokens_desc' | 'name' | 'default')}
+                aria-label="角色卡排序方式"
+                className="min-w-0 flex-1 rounded-xl border border-pink-100 bg-white px-2.5 py-1.5 text-[10px] font-bold text-slate-700 outline-none focus:border-pink-300 sm:flex-initial"
+              >
+                <option value="pinned_recent">置顶+最近聊天</option>
+                <option value="tokens_desc">按体量 (Token↓)</option>
+                <option value="name">名称排序</option>
+                <option value="default">默认顺序</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkMode((prev) => !prev);
+                  setBulkSelectedIds(new Set());
+                }}
+                className={`shrink-0 whitespace-nowrap rounded-xl border px-2.5 py-1.5 text-[10px] font-black transition ${
+                  bulkMode
+                    ? 'border-pink-500 bg-pink-500 text-white'
+                    : 'border-pink-200 bg-pink-50 text-pink-700 hover:bg-pink-100'
+                }`}
+              >
+                {bulkMode ? '退出批量' : '批量管理'}
+              </button>
+            </div>
           </div>
           {allCardTags.length > 0 && (
             <div className="space-y-1">
@@ -3050,15 +3052,10 @@ export const TavernCardsTab: React.FC<Props> = ({
                   </div>
 
                   {/* 角色信息 */}
-                  <div className="flex-1 min-w-0 space-y-1">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                        <h4 className="text-xs font-black text-slate-800 truncate">{card.name}</h4>
-                        <span className="liquid-chip text-[9px] font-mono text-pink-700 px-2 py-0.5 shrink-0">
-                          {card.tag.split('/')[0]}
-                        </span>
-                      </div>
-
+                  <div className="flex-1 min-w-0 space-y-1.5">
+                    {/* 第 1 行：角色名 + 置顶星标 + 当前/选中状态，窄屏绝不互相挤压重叠 */}
+                    <div className="flex items-center justify-between gap-1.5 min-w-0">
+                      <h4 className="min-w-0 flex-1 truncate text-xs font-black text-slate-800">{card.name}</h4>
                       <div className="flex shrink-0 items-center gap-1">
                         <button
                           onClick={(event) => handleTogglePin(event, card.id)}
@@ -3077,20 +3074,31 @@ export const TavernCardsTab: React.FC<Props> = ({
                           type="button"
                           aria-pressed={isSelected}
                           aria-label={`选择角色 ${card.name}`}
-                          className={`rounded-xl px-2.5 py-1 text-[9px] font-bold transition active:scale-95 ${
+                          className={`shrink-0 whitespace-nowrap rounded-xl px-2.5 py-0.5 text-[9.5px] font-bold transition active:scale-95 ${
                             isSelected
                               ? 'liquid-pill-active'
-                              : 'liquid-btn border border-white/80 bg-white/70 backdrop-blur-md text-slate-600 hover:text-pink-600 hover:bg-white'
+                              : 'liquid-btn border border-pink-100 bg-white text-slate-600 hover:text-pink-600 hover:bg-pink-50/60'
                           }`}
                         >
                           {isSelected ? '当前' : '选中'}
                         </button>
+                      </div>
+                    </div>
+
+                    {/* 第 2 行：主标签 + 紧凑操作工具栏（自动换行，不裁切、不压标题） */}
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      {card.tag?.split('/')[0]?.trim() ? (
+                        <span className="liquid-chip max-w-[140px] truncate text-[9px] font-mono text-pink-700 px-2 py-0.5">
+                          {card.tag.split('/')[0].trim()}
+                        </span>
+                      ) : <span />}
+                      <div className="flex flex-wrap items-center gap-0.5">
                         <button
                           onClick={(event) => void handleExportCardCharx(event, card)}
                           type="button"
                           aria-label={`导出 .charx 角色卡 ${card.name}`}
                           title="导出 V3 .charx 容器包 (含差分/背景资产)"
-                          className="rounded-md px-1 py-0.5 text-[9px] font-bold text-slate-400 hover:bg-violet-50 hover:text-violet-600 transition"
+                          className="rounded-md px-1.5 py-0.5 text-[9px] font-bold text-slate-500 hover:bg-violet-50 hover:text-violet-600 transition"
                         >
                           V3
                         </button>
@@ -3099,7 +3107,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                           type="button"
                           aria-label={`导出 PNG 角色卡 ${card.name}`}
                           title="导出 SillyTavern 兼容 PNG 卡 (含 V2/V3 元数据)"
-                          className="p-1 text-slate-400 hover:text-violet-600 transition"
+                          className="rounded-md p-1 text-slate-400 hover:bg-violet-50 hover:text-violet-600 transition"
                         >
                           <FileImage className="h-3.5 w-3.5" />
                         </button>
@@ -3108,7 +3116,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                           type="button"
                           aria-label={`导出角色 ${card.name}`}
                           title="导出 Character Card V2 JSON"
-                          className="p-1 text-slate-400 hover:text-pink-600 transition"
+                          className="rounded-md p-1 text-slate-400 hover:bg-pink-50 hover:text-pink-600 transition"
                         >
                           <Download className="h-3.5 w-3.5" />
                         </button>
@@ -3121,7 +3129,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                             type="button"
                             aria-label={`查看 ${card.name} 作者说明`}
                             title="查看角色卡作者说明 / 使用指南 (Creator Notes)"
-                            className="p-1 text-amber-500 hover:text-amber-600 transition"
+                            className="rounded-md p-1 text-amber-500 hover:bg-amber-50 hover:text-amber-600 transition"
                           >
                             <StickyNote className="h-3.5 w-3.5" />
                           </button>
@@ -3140,7 +3148,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                           type="button"
                           aria-label={`将角色 ${card.name} 转为玩家人设`}
                           title="ST 1.19 一键转为玩家人设（自动互换 {{char}}/{{user}}）"
-                          className="p-1 text-slate-400 hover:text-emerald-600 transition"
+                          className="rounded-md p-1 text-slate-400 hover:bg-emerald-50 hover:text-emerald-600 transition"
                         >
                           <UserRoundPlus className="h-3.5 w-3.5" />
                         </button>
@@ -3160,7 +3168,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                           type="button"
                           aria-label={`克隆角色 ${card.name}`}
                           title="克隆角色卡副本（独立会话，默认纯文字）"
-                          className="p-1 text-slate-400 hover:text-sky-600 transition"
+                          className="rounded-md p-1 text-slate-400 hover:bg-sky-50 hover:text-sky-600 transition"
                         >
                           <Copy className="h-3.5 w-3.5" />
                         </button>
@@ -3169,7 +3177,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                           type="button"
                           aria-label={`编辑角色 ${card.name}`}
                           title="DZMM Studio 兼容编辑"
-                          className="p-1 text-slate-400 hover:text-pink-600 transition"
+                          className="rounded-md p-1 text-slate-400 hover:bg-pink-50 hover:text-pink-600 transition"
                         >
                           <Pencil className="h-3.5 w-3.5" />
                         </button>
@@ -3179,7 +3187,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                           disabled={cards.length <= 1}
                           aria-label={`删除角色 ${card.name}`}
                           title={cards.length <= 1 ? '酒馆至少需要保留一张角色卡' : '删除角色卡及其聊天记录'}
-                          className="p-1 text-slate-400 hover:text-rose-500 disabled:cursor-not-allowed disabled:opacity-25 transition"
+                          className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-500 disabled:cursor-not-allowed disabled:opacity-25 transition"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -3254,21 +3262,21 @@ export const TavernCardsTab: React.FC<Props> = ({
                       </div>
                     )}
 
-                    <div className="pt-1.5 flex items-center justify-between">
+                    <div className="pt-1.5 flex flex-wrap items-center justify-between gap-2">
                       {/* 硬件附魔开关 */}
                       <button
                         onClick={(e) => handleToggleEnchant(e, card.id)}
                         type="button"
                         aria-pressed={card.hardwareEnchanted}
                         aria-label={`${card.name}：${card.hardwareEnchanted ? '关闭' : '开启'}硬件联动`}
-                        className={`text-[9.5px] font-bold px-2 py-0.5 rounded-lg border flex items-center gap-1 transition-all ${
+                        className={`shrink-0 whitespace-nowrap text-[9.5px] font-bold px-2 py-0.5 rounded-lg border flex items-center gap-1 transition-all ${
                           card.hardwareEnchanted
                             ? 'bg-amber-50 text-amber-800 border-amber-300 shadow-xs'
                             : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
                         }`}
                       >
-                        <Zap className="w-3 h-3 text-amber-500" />
-                        <span>{card.hardwareEnchanted ? '⚡ 硬件支配已附魔' : '纯文字模式'}</span>
+                        <Zap className="w-3 h-3 text-amber-500 shrink-0" />
+                        <span>{card.hardwareEnchanted ? '⚡ 硬件已附魔' : '纯文字模式'}</span>
                       </button>
 
                       <button
@@ -3277,7 +3285,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                           onSelectCardAndChat(card);
                         }}
                         type="button"
-                        className="px-3 py-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 text-white text-[10px] font-bold shadow-sm shadow-pink-500/20 active:scale-95"
+                        className="shrink-0 whitespace-nowrap px-3 py-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 text-white text-[10px] font-bold shadow-sm shadow-pink-500/20 active:scale-95"
                       >
                         进入酒馆对谈 ➔
                       </button>

@@ -696,17 +696,17 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
         <>
           <input ref={stRegexFileRef} type="file" accept=".json,application/json" onChange={handleImportStRegex} className="hidden" />
           <section className="rounded-[26px] border border-violet-200 bg-gradient-to-br from-[#f6f3ff] via-white to-[#fdf4ff] p-4 shadow-[0_12px_30px_rgba(91,33,182,0.08)]">
-            <div className="flex items-start justify-between gap-3">
-              <div>
+            <div className="flex flex-wrap items-start justify-between gap-2.5">
+              <div className="min-w-0 flex-1">
                 <h3 className="flex items-center gap-1.5 text-sm font-black text-[#4c2479]">
-                  <Code2 className="h-4 w-4 text-violet-500" />
+                  <Code2 className="h-4 w-4 shrink-0 text-violet-500" />
                   SillyTavern 正则脚本 (regex_scripts)
                 </h3>
                 <p className="mt-1 text-[10px] leading-relaxed text-[#6b5384]">
                   原生兼容 ST 导出的正则 JSON 与角色卡内置 <code>extensions.regex_scripts</code>。支持 <code>markdownOnly</code>（仅美化渲染，含 HTML 状态栏卡片沙盒）与 <code>promptOnly</code>（仅改写提示词）。
                 </p>
               </div>
-              <div className="flex shrink-0 items-center gap-1.5">
+              <div className="flex flex-wrap shrink-0 items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => setRegexDraft({
@@ -720,7 +720,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                     markdownOnly: true,
                     promptOnly: false,
                   })}
-                  className="flex items-center gap-1 rounded-xl border border-violet-200 bg-white px-2.5 py-2 text-[10px] font-black text-violet-700 shadow-xs"
+                  className="flex items-center gap-1 whitespace-nowrap rounded-xl border border-violet-200 bg-white px-2.5 py-2 text-[10px] font-black text-violet-700 shadow-xs"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   新建
@@ -728,7 +728,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                 <button
                   type="button"
                   onClick={() => stRegexFileRef.current?.click()}
-                  className="flex items-center gap-1 rounded-xl bg-violet-600 px-3 py-2 text-[10px] font-black text-white shadow-sm"
+                  className="flex items-center gap-1 whitespace-nowrap rounded-xl bg-violet-600 px-3 py-2 text-[10px] font-black text-white shadow-sm"
                 >
                   <FileUp className="h-3.5 w-3.5" />
                   导入 JSON
@@ -737,7 +737,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                   <button
                     type="button"
                     onClick={() => void handleExportAllStRegex()}
-                    className="flex items-center gap-1 rounded-xl border border-violet-200 bg-white px-2.5 py-2 text-[10px] font-black text-violet-700 shadow-xs hover:bg-violet-50"
+                    className="flex items-center gap-1 whitespace-nowrap rounded-xl border border-violet-200 bg-white px-2.5 py-2 text-[10px] font-black text-violet-700 shadow-xs hover:bg-violet-50"
                   >
                     <Download className="h-3.5 w-3.5" />
                     导出 JSON
@@ -1143,11 +1143,11 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                 key={set.id}
                 className={`rounded-2xl border p-3.5 ${set.enabled ? 'border-amber-200 bg-white' : 'border-slate-200 bg-slate-50 opacity-60'}`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <Layers className="h-3.5 w-3.5 text-amber-500" />
-                    <h5 className="text-xs font-black text-[#78350f]">{set.name}</h5>
-                    <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[8px] font-bold text-amber-700">{set.items.length} 个按钮</span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    <Layers className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                    <h5 className="min-w-0 truncate text-xs font-black text-[#78350f]">{set.name}</h5>
+                    <span className="shrink-0 whitespace-nowrap rounded bg-amber-50 px-1.5 py-0.5 text-[8px] font-bold text-amber-700">{set.items.length} 个按钮</span>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
                     <button
@@ -1417,79 +1417,79 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                         重开新对话时执行
                       </label>
                     </div>
-                    <div className="flex justify-end gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setEditingQrDraft(null)}
-                        className="rounded-xl border border-amber-200 bg-white px-3 py-1 text-[10px] font-bold text-slate-600"
-                      >
-                        取消
-                      </button>
-                      <div className="col-span-full space-y-1.5 rounded-xl border border-amber-200/80 bg-white/85 p-2">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[9.5px] font-black text-amber-900">
-                            二级嵌套子菜单（ST contextList · {editingQrDraft.item.children?.length || 0}/16）
-                          </span>
+                    <div className="space-y-1.5 rounded-xl border border-amber-200/80 bg-white/85 p-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[9.5px] font-black text-amber-900">
+                          二级嵌套子菜单（ST contextList · {editingQrDraft.item.children?.length || 0}/16）
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setEditingQrDraft((prev) => {
+                            if (!prev) return null;
+                            const cur = prev.item.children || [];
+                            if (cur.length >= 16) return prev;
+                            return {
+                              ...prev,
+                              item: {
+                                ...prev.item,
+                                children: [...cur, { id: `qrsub_${Date.now().toString(36)}_${cur.length}`, label: '', message: '' }],
+                              },
+                            };
+                          })}
+                          className="shrink-0 whitespace-nowrap rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 text-[9px] font-bold text-amber-800 hover:bg-amber-100"
+                        >
+                          + 添加子项
+                        </button>
+                      </div>
+                      {(editingQrDraft.item.children || []).map((child, cIdx) => (
+                        <div key={child.id || cIdx} className="flex items-center gap-1">
+                          <input
+                            value={child.label}
+                            onChange={(e) => setEditingQrDraft((prev) => {
+                              if (!prev) return null;
+                              const nextChildren = (prev.item.children || []).map((c, i) => (i === cIdx ? { ...c, label: e.target.value.slice(0, 40) } : c));
+                              return { ...prev, item: { ...prev.item, children: nextChildren } };
+                            })}
+                            placeholder="子按钮名"
+                            className="w-24 rounded-lg border border-amber-200 bg-white px-2 py-1 text-[9.5px]"
+                          />
+                          <input
+                            value={child.message}
+                            onChange={(e) => setEditingQrDraft((prev) => {
+                              if (!prev) return null;
+                              const nextChildren = (prev.item.children || []).map((c, i) => (i === cIdx ? { ...c, message: e.target.value.slice(0, 4000) } : c));
+                              return { ...prev, item: { ...prev.item, children: nextChildren } };
+                            })}
+                            placeholder="发送内容或 /命令"
+                            className="min-w-0 flex-1 rounded-lg border border-amber-200 bg-white px-2 py-1 font-mono text-[9.5px]"
+                          />
                           <button
                             type="button"
                             onClick={() => setEditingQrDraft((prev) => {
                               if (!prev) return null;
-                              const cur = prev.item.children || [];
-                              if (cur.length >= 16) return prev;
-                              return {
-                                ...prev,
-                                item: {
-                                  ...prev.item,
-                                  children: [...cur, { id: `qrsub_${Date.now().toString(36)}_${cur.length}`, label: '', message: '' }],
-                                },
-                              };
+                              const nextChildren = (prev.item.children || []).filter((_, i) => i !== cIdx);
+                              return { ...prev, item: { ...prev.item, children: nextChildren.length > 0 ? nextChildren : undefined } };
                             })}
-                            className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 text-[9px] font-bold text-amber-800 hover:bg-amber-100"
+                            aria-label="删除子项"
+                            className="shrink-0 rounded p-1 text-rose-500 hover:bg-rose-50"
                           >
-                            + 添加子项
+                            <X className="h-3 w-3" />
                           </button>
                         </div>
-                        {(editingQrDraft.item.children || []).map((child, cIdx) => (
-                          <div key={child.id || cIdx} className="flex items-center gap-1">
-                            <input
-                              value={child.label}
-                              onChange={(e) => setEditingQrDraft((prev) => {
-                                if (!prev) return null;
-                                const nextChildren = (prev.item.children || []).map((c, i) => (i === cIdx ? { ...c, label: e.target.value.slice(0, 40) } : c));
-                                return { ...prev, item: { ...prev.item, children: nextChildren } };
-                              })}
-                              placeholder="子按钮名"
-                              className="w-24 rounded-lg border border-amber-200 bg-white px-2 py-1 text-[9.5px]"
-                            />
-                            <input
-                              value={child.message}
-                              onChange={(e) => setEditingQrDraft((prev) => {
-                                if (!prev) return null;
-                                const nextChildren = (prev.item.children || []).map((c, i) => (i === cIdx ? { ...c, message: e.target.value.slice(0, 4000) } : c));
-                                return { ...prev, item: { ...prev.item, children: nextChildren } };
-                              })}
-                              placeholder="发送内容或 /命令"
-                              className="min-w-0 flex-1 rounded-lg border border-amber-200 bg-white px-2 py-1 font-mono text-[9.5px]"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => setEditingQrDraft((prev) => {
-                                if (!prev) return null;
-                                const nextChildren = (prev.item.children || []).filter((_, i) => i !== cIdx);
-                                return { ...prev, item: { ...prev.item, children: nextChildren.length > 0 ? nextChildren : undefined } };
-                              })}
-                              aria-label="删除子项"
-                              className="rounded p-1 text-rose-500 hover:bg-rose-50"
-                            >
-                              <X className="h-3 w-3" />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
+                      ))}
+                    </div>
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setEditingQrDraft(null)}
+                        className="whitespace-nowrap rounded-xl border border-amber-200 bg-white px-3 py-1.5 text-[10px] font-bold text-slate-600"
+                      >
+                        取消
+                      </button>
                       <button
                         type="button"
                         onClick={handleSaveQrItemDraft}
-                        className="inline-flex items-center gap-1 rounded-xl bg-[#78350f] px-3 py-1 text-[10px] font-black text-white"
+                        className="inline-flex items-center gap-1 whitespace-nowrap rounded-xl bg-[#78350f] px-3 py-1.5 text-[10px] font-black text-white"
                       >
                         <Save className="h-3 w-3" />
                         保存按钮

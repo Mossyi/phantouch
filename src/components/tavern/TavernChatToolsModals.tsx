@@ -72,7 +72,7 @@ export const TavernSwipePickerModal: React.FC<TavernSwipePickerModalProps> = ({
   ), 0);
   const content = (
     <div
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
@@ -225,35 +225,35 @@ export const TavernStatsAndBackupModal: React.FC<TavernStatsAndBackupModalProps>
   const formatNum = (n: number) => (n >= 10_000 ? `${(n / 10_000).toFixed(2)}万` : n.toLocaleString());
   const content = (
     <div
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
         className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-100 bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-pink-100 bg-pink-50/50 px-4 py-3">
-          <div className="flex gap-1.5">
+        <div className="flex items-center justify-between gap-2 border-b border-pink-100 bg-pink-50/50 px-3 py-3">
+          <div className="flex min-w-0 flex-1 gap-1 overflow-x-auto no-scrollbar">
             <button
               type="button"
               onClick={() => setTab('stats')}
-              className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-black transition ${tab === 'stats' ? 'bg-pink-500 text-white shadow-xs' : 'text-slate-600 hover:bg-white'}`}
+              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-[11px] font-black transition ${tab === 'stats' ? 'bg-pink-500 text-white shadow-xs' : 'text-slate-600 hover:bg-white'}`}
             >
-              <BarChart3 className="h-3.5 w-3.5" />本场统计
+              <BarChart3 className="h-3.5 w-3.5 shrink-0" />本场统计
             </button>
-              <button
-                type="button"
-                onClick={() => setTab('global')}
-                className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-black transition ${tab === 'global' ? 'bg-indigo-500 text-white shadow-xs' : 'text-slate-600 hover:bg-white'}`}
-              >
-                <Users className="h-3.5 w-3.5" />全局酒馆
-              </button>
+            <button
+              type="button"
+              onClick={() => setTab('global')}
+              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-[11px] font-black transition ${tab === 'global' ? 'bg-indigo-500 text-white shadow-xs' : 'text-slate-600 hover:bg-white'}`}
+            >
+              <Users className="h-3.5 w-3.5 shrink-0" />全局酒馆
+            </button>
             <button
               type="button"
               onClick={() => setTab('backups')}
-              className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-black transition ${tab === 'backups' ? 'bg-pink-500 text-white shadow-xs' : 'text-slate-600 hover:bg-white'}`}
+              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-[11px] font-black transition ${tab === 'backups' ? 'bg-pink-500 text-white shadow-xs' : 'text-slate-600 hover:bg-white'}`}
             >
-              <History className="h-3.5 w-3.5" />误删恢复
+              <History className="h-3.5 w-3.5 shrink-0" />误删恢复
               {backups.length > 0 && (
                 <span className={`rounded-full px-1.5 py-0.2 text-[9px] ${tab === 'backups' ? 'bg-white/25 text-white' : 'bg-pink-100 text-pink-600'}`}>
                   {backups.length}
@@ -261,7 +261,7 @@ export const TavernStatsAndBackupModal: React.FC<TavernStatsAndBackupModalProps>
               )}
             </button>
           </div>
-          <button type="button" onClick={onClose} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+          <button type="button" onClick={onClose} aria-label="关闭" className="shrink-0 rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -429,7 +429,7 @@ export const TavernGroupStrategyModal: React.FC<TavernGroupStrategyModalProps> =
   if (!open) return null;
   const content = (
     <div
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
@@ -642,7 +642,7 @@ export const TavernTokenCounterModal: React.FC<TavernTokenCounterModalProps> = (
 
   const content = (
     <div
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
@@ -773,7 +773,7 @@ export const TavernDataMaidModal: React.FC<TavernDataMaidModalProps> = ({
 
   const content = (
     <div
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
@@ -901,7 +901,7 @@ export const TavernLogprobsModal: React.FC<TavernLogprobsModalProps> = ({
 
   const content = (
     <div
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
@@ -1014,7 +1014,7 @@ export const TavernGalleryModal: React.FC<TavernGalleryModalProps> = ({
 
   const content = (
     <div
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
@@ -1122,7 +1122,7 @@ export const TavernNotepadModal: React.FC<TavernNotepadModalProps> = ({
 
   const content = (
     <div
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
@@ -1264,7 +1264,7 @@ export const TavernInsertMessageModal: React.FC<TavernInsertMessageModalProps> =
 
   const content = (
     <div
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
@@ -1377,7 +1377,7 @@ export const TavernGuidedRegenModal: React.FC<TavernGuidedRegenModalProps> = ({
 
   const content = (
     <div
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
@@ -1558,7 +1558,7 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
 
   const content = (
     <div
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
@@ -1704,7 +1704,7 @@ export const TavernInjectionsModal: React.FC<TavernInjectionsModalProps> = ({
 
   const content = (
     <div
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
@@ -1824,7 +1824,7 @@ export const TavernInjectionsModal: React.FC<TavernInjectionsModalProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5 text-[9.5px] font-bold">
                       <span className="rounded bg-cyan-100 px-1.5 py-0.5 font-mono text-cyan-800">{inj.id}</span>
-                      <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-slate-700">
+                      <span className="rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-slate-700">
                         {inj.position === 'in_chat' ? `@D${inj.depth}` : inj.position} · {inj.role}
                       </span>
                       {inj.ephemeral && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-800">单轮</span>}
@@ -1876,7 +1876,7 @@ export const TavernCreatorNotesModal: React.FC<TavernCreatorNotesModalProps> = (
   if (!open) return null;
   const content = (
     <div
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-sm"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
       onClick={onClose}
     >
       <div

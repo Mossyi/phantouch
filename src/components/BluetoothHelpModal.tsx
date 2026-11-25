@@ -12,8 +12,8 @@ export const BluetoothHelpModal: React.FC<BluetoothHelpModalProps> = ({ isOpen, 
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[80] bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
-      <div className="bg-white border border-pink-200 rounded-3xl w-full max-w-sm max-h-[90vh] overflow-y-auto p-5 space-y-4 shadow-2xl relative">
+    <div className="fixed inset-0 z-[95] bg-black/55 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
+      <div className="bg-white border border-pink-200 rounded-3xl w-full max-w-sm max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] overflow-y-auto p-5 space-y-4 shadow-2xl relative">
         <div className="flex items-center justify-between border-b border-pink-100 pb-3">
           <div className="flex items-center gap-2 text-pink-600">
             <AlertTriangle className="w-5 h-5 text-pink-500" />

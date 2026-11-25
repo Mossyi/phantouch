@@ -135,7 +135,7 @@ export const TavernDiaryCapsuleTab: React.FC = () => {
           </div>
 
           <section className="rounded-3xl border border-pink-200 bg-white p-4 shadow-[0_8px_24px_rgba(233,104,146,0.06)] space-y-3">
-            <div className="flex items-center justify-between gap-3"><div><h4 className="text-xs font-black text-slate-800">今日复盘</h4><p className="mt-0.5 text-[9px] text-slate-500">训练数据由你填写，不会虚构设备或心率记录。</p></div><span className="rounded-lg bg-pink-50 px-2 py-1 text-[9px] font-bold text-pink-600">私密本地保存</span></div>
+            <div className="flex items-start justify-between gap-2"><div className="min-w-0 flex-1"><h4 className="text-xs font-black text-slate-800">今日复盘</h4><p className="mt-0.5 text-[9px] text-slate-500">训练数据由你填写，不会虚构设备或心率记录。</p></div><span className="shrink-0 whitespace-nowrap rounded-lg bg-pink-50 px-2 py-1 text-[9px] font-bold text-pink-600">私密本地保存</span></div>
             <div className="grid grid-cols-[1fr_92px_92px] gap-2">
               <label className="text-[9px] font-bold text-slate-500">当前状态<select value={mood} onChange={(event) => setMood(event.target.value)} className="mt-1 w-full rounded-xl border border-pink-200 bg-pink-50/60 p-2 text-xs text-slate-800 outline-none"><option>平静</option><option>期待</option><option>疲惫</option><option>需要放慢</option><option>想继续探索</option></select></label>
               <label className="text-[9px] font-bold text-slate-500">训练分钟<input type="number" min="0" max="1440" value={trainingMinutes} onChange={(event) => setTrainingMinutes(Math.max(0, Number(event.target.value) || 0))} className="mt-1 w-full rounded-xl border border-pink-200 bg-white p-2 text-xs text-slate-800 outline-none" /></label>
@@ -174,10 +174,10 @@ export const TavernDiaryCapsuleTab: React.FC = () => {
                   {diary.content}
                 </p>
 
-                <div className="pt-2 border-t border-pink-50 flex items-center justify-between text-[10px] text-slate-500 font-mono">
-                  <span>⚡ 电击时长: {diary.emsDurationMinutes} 分钟</span>
-                  <span>🛑 急刹避障: {diary.brakeCount} 次</span>
-                  <span>❤️ 服从评分: {diary.obedienceScore}</span>
+                <div className="pt-2 border-t border-pink-50 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[10px] text-slate-500 font-mono">
+                  <span className="whitespace-nowrap">⚡ 电击时长: {diary.emsDurationMinutes} 分钟</span>
+                  <span className="whitespace-nowrap">🛑 急刹避障: {diary.brakeCount} 次</span>
+                  <span className="whitespace-nowrap">❤️ 服从评分: {diary.obedienceScore}</span>
                 </div>
                 <div className="flex items-center justify-between gap-2"><span className={`rounded-lg px-2 py-1 text-[9px] font-bold ${diary.shareWithTavern ? 'bg-cyan-50 text-cyan-700 border border-cyan-200' : 'bg-slate-50 text-slate-500 border border-slate-200'}`}>{diary.shareWithTavern ? '已同步给酒馆对话' : '仅本地保存'}</span><button type="button" onClick={() => handleDeleteDiary(diary.id)} className="flex items-center gap-1 rounded-lg px-2 py-1 text-[9px] font-bold text-rose-600 hover:bg-rose-50 transition-colors"><Trash2 className="h-3 w-3" />删除</button></div>
               </div>
@@ -189,15 +189,15 @@ export const TavernDiaryCapsuleTab: React.FC = () => {
       {/* ================= 赛博时间胶囊 ================= */}
       {activeTab === 'capsules' && (
         <div className="space-y-3">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-[10px] text-pink-600 font-medium">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <span className="min-w-0 flex-1 text-[10px] text-pink-600 font-medium">
               封存顺从誓言与心愿，到期自动解封
             </span>
             <button
               onClick={() => setShowCreateCapsule(true)}
-              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 text-white text-[10px] font-bold shadow-xs flex items-center gap-1 active:scale-95 transition-all"
+              className="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 text-white text-[10px] font-bold shadow-xs flex items-center gap-1 active:scale-95 transition-all"
             >
-              <Plus className="w-3 h-3" />
+              <Plus className="w-3 h-3 shrink-0" />
               <span>封存新胶囊</span>
             </button>
           </div>
@@ -219,14 +219,14 @@ export const TavernDiaryCapsuleTab: React.FC = () => {
                       : 'bg-white/95 border-pink-200'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <h4 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
-                      {cap.isOpened ? <Unlock className="w-3.5 h-3.5 text-emerald-500" /> : <Lock className="w-3.5 h-3.5 text-amber-500" />}
-                      <span>{cap.title}</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="min-w-0 flex-1 text-xs font-black text-slate-800 flex items-center gap-1.5">
+                      {cap.isOpened ? <Unlock className="w-3.5 h-3.5 shrink-0 text-emerald-500" /> : <Lock className="w-3.5 h-3.5 shrink-0 text-amber-500" />}
+                      <span className="truncate">{cap.title}</span>
                     </h4>
 
-                    <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-mono font-bold text-pink-600">
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span className="whitespace-nowrap text-[10px] font-mono font-bold text-pink-600">
                         {cap.isOpened ? '已开启' : isReady ? '🎉 可解封！' : `还有 ${daysLeft} 天`}
                       </span>
                       <button
@@ -267,8 +267,8 @@ export const TavernDiaryCapsuleTab: React.FC = () => {
 
       {/* 封存时间胶囊弹窗 */}
       {showCreateCapsule && (
-        <div className="fixed inset-0 z-[80] bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white/98 border border-pink-200 rounded-3xl p-5 w-full max-w-sm space-y-3.5 shadow-2xl backdrop-blur-xl">
+        <div className="fixed inset-0 z-[95] bg-black/55 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShowCreateCapsule(false)}>
+          <div className="max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] overflow-y-auto bg-white/98 border border-pink-200 rounded-3xl p-5 w-full max-w-sm space-y-3.5 shadow-2xl backdrop-blur-xl" onClick={(e) => e.stopPropagation()}>
             <h3 className="text-sm font-black text-slate-800 flex items-center gap-1.5">
               <Clock className="w-4 h-4 text-pink-500" />
               <span>封存赛博誓言时间胶囊</span>

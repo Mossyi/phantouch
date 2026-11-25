@@ -1347,23 +1347,25 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
                     <button
                       type="button"
                       onClick={() => setExpandedIds((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                      className="flex min-w-0 flex-1 flex-col items-start gap-1 text-left"
                     >
-                      <span className="truncate text-[11px] font-bold text-slate-800">{entry.name}</span>
-                      <span className={`shrink-0 rounded border px-1 py-0.2 font-mono text-[8.5px] font-bold ${ROLE_STYLES[entry.role]}`}>
-                        {entry.role}
-                      </span>
-                      <span className="shrink-0 rounded bg-pink-50 px-1 py-0.2 font-mono text-[8.5px] font-semibold text-rose-600">
-                        {shortPositionBadge(entry)}
-                      </span>
-                      {entry.triggers && entry.triggers.length > 0 && (
-                        <span className="shrink-0 rounded bg-amber-50 px-1 py-0.2 text-[8.5px] font-semibold text-amber-700">
-                          仅:{entry.triggers.map((t) => TAVERN_JAILBREAK_TRIGGER_LABELS[t]).join('/')}
+                      <span className="w-full truncate text-[11px] font-bold text-slate-800">{entry.name}</span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className={`shrink-0 rounded border px-1 py-0.2 font-mono text-[8.5px] font-bold ${ROLE_STYLES[entry.role]}`}>
+                          {entry.role}
                         </span>
-                      )}
-                      <span className={`shrink-0 font-mono text-[9px] ${charLen > 0 ? 'font-semibold text-emerald-600' : 'text-slate-400'}`}>
-                        {charLen > 0 ? `${charLen}字` : '空'}
-                      </span>
+                        <span className="shrink-0 rounded bg-pink-50 px-1 py-0.2 font-mono text-[8.5px] font-semibold text-rose-600">
+                          {shortPositionBadge(entry)}
+                        </span>
+                        {entry.triggers && entry.triggers.length > 0 && (
+                          <span className="shrink-0 rounded bg-amber-50 px-1 py-0.2 text-[8.5px] font-semibold text-amber-700">
+                            仅:{entry.triggers.map((t) => TAVERN_JAILBREAK_TRIGGER_LABELS[t]).join('/')}
+                          </span>
+                        )}
+                        <span className={`shrink-0 font-mono text-[9px] ${charLen > 0 ? 'font-semibold text-emerald-600' : 'text-slate-400'}`}>
+                          {charLen > 0 ? `${charLen}字` : '空'}
+                        </span>
+                      </div>
                     </button>
                     <div className="flex shrink-0 items-center gap-0.5">
                       <button
@@ -1735,10 +1737,10 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
       <button
         type="button"
         onClick={() => persistNow(config, '破甲方案已保存')}
-        className={`flex w-full items-center justify-center gap-1.5 rounded-2xl py-2.5 text-xs font-bold text-white shadow-sm transition active:scale-[0.98] ${
+        className={`flex w-full items-center justify-center gap-1.5 rounded-2xl py-2.5 text-xs font-bold shadow-sm transition active:scale-[0.98] ${
           dirty
-            ? 'bg-gradient-to-r from-rose-500 via-pink-500 to-rose-600 shadow-rose-500/25 hover:brightness-105'
-            : 'bg-slate-800 hover:bg-slate-700'
+            ? 'bg-gradient-to-r from-rose-500 via-pink-500 to-rose-600 text-white shadow-rose-500/25 hover:brightness-105'
+            : 'border border-pink-200 bg-pink-50 text-pink-700 hover:bg-pink-100'
         }`}
       >
         {savedNotice ? <Check className="h-4 w-4" /> : <ShieldOff className="h-4 w-4" />}

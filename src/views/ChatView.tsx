@@ -320,6 +320,16 @@ export const ChatView: React.FC = () => {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col w-full max-w-md mx-auto relative bg-transparent overflow-hidden">
+      {/* 全局点击遮罩置于 .liquid-header 外层，避免 backdrop-filter 截断 fixed inset-0 覆盖范围 */}
+      {(showPersonaMenu || showMoreActions) && (
+        <div
+          className="fixed inset-0 z-20 bg-black/20"
+          onClick={() => {
+            setShowPersonaMenu(false);
+            setShowMoreActions(false);
+          }}
+        />
+      )}
       {/* 顶部角色选择与语音栏 (Apple Liquid Header) */}
       <div className="liquid-header shrink-0 relative z-30 flex items-center justify-between px-3.5 py-2">
         <div className="relative">
@@ -339,16 +349,9 @@ export const ChatView: React.FC = () => {
             <ChevronDown className="ml-0.5 h-3.5 w-3.5 shrink-0 text-[#d94d7f]" />
           </button>
 
-          {/* 角色下拉菜单与背景遮罩 */}
+          {/* 角色下拉菜单 */}
           {showPersonaMenu && (
-            <>
-              {/* 全局点击遮罩：点击任意空白区域自动收起菜单 */}
-              <div
-                className="fixed inset-0 z-40 bg-black/30 backdrop-blur-xs"
-                onClick={() => setShowPersonaMenu(false)}
-              />
-
-              <div className="frosted-feather-glass absolute left-0 top-12 z-50 max-h-[70vh] w-72 space-y-3 overflow-y-auto rounded-3xl p-3 shadow-2xl animate-in fade-in slide-in-from-top-2">
+            <div className="frosted-feather-glass absolute left-0 top-12 z-50 max-h-[70vh] w-72 space-y-3 overflow-y-auto rounded-3xl p-3 shadow-2xl animate-in fade-in slide-in-from-top-2">
                 {/* 新建人格按钮 */}
                 <button
                   onClick={handleOpenCreateModal}
@@ -489,7 +492,6 @@ export const ChatView: React.FC = () => {
                   </div>
                 </div>
               </div>
-            </>
           )}
         </div>
 
@@ -564,12 +566,7 @@ export const ChatView: React.FC = () => {
 
             {/* 更多功能下拉卡片 */}
             {showMoreActions && (
-              <>
-                <div
-                  className="fixed inset-0 z-40 bg-black/20 backdrop-blur-2xs"
-                  onClick={() => setShowMoreActions(false)}
-                />
-                <div className="frosted-feather-glass absolute right-0 top-11 z-50 w-52 space-y-1 rounded-2xl p-2 shadow-2xl border border-white/95 animate-in fade-in slide-in-from-top-2">
+              <div className="frosted-feather-glass absolute right-0 top-11 z-50 w-52 space-y-1 rounded-2xl p-2 shadow-2xl border border-white/95 animate-in fade-in slide-in-from-top-2">
                   <button
                     onClick={() => {
                       setShowMoreActions(false);
@@ -664,7 +661,6 @@ export const ChatView: React.FC = () => {
                     <span>清空聊天历史</span>
                   </button>
                 </div>
-              </>
             )}
           </div>
         </div>

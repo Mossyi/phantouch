@@ -237,7 +237,7 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[9990] flex flex-col justify-between overflow-hidden bg-slate-950 text-white select-none"
+      className="fixed inset-0 z-[9990] flex flex-col justify-between overflow-hidden bg-neutral-950 text-white select-none"
       onClick={handleAdvanceClick}
     >
       {/* 1. 全屏背景层 */}
@@ -251,7 +251,7 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
         <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top,rgba(128,28,58,0.45),rgba(12,7,14,0.96))]" />
       )}
       <div
-        className="pointer-events-none absolute inset-0 bg-slate-950 transition-opacity duration-300"
+        className="pointer-events-none absolute inset-0 bg-black transition-opacity duration-300"
         style={{ opacity: wallpaper ? Math.min(0.82, Math.max(0.2, overlayOpacity)) : 0.35 }}
       />
 
@@ -397,7 +397,7 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
         >
           <div
             onClick={handleAdvanceClick}
-            className="cursor-pointer rounded-2xl border border-amber-200/20 bg-slate-950/80 p-3.5 shadow-[0_12px_40px_rgba(0,0,0,0.65)] backdrop-blur-md sm:p-4"
+            className="cursor-pointer rounded-2xl border border-amber-200/25 bg-neutral-950/85 p-3.5 shadow-[0_12px_40px_rgba(0,0,0,0.65)] backdrop-blur-md sm:p-4"
           >
             <div className="mb-1.5 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -438,7 +438,7 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
               </div>
             </div>
 
-            <div className="min-h-[4.25rem] max-h-36 overflow-y-auto text-[13.5px] leading-relaxed text-slate-100 whitespace-pre-wrap select-text sm:text-[14.5px]">
+            <div className="min-h-[4.25rem] max-h-36 overflow-y-auto text-[13.5px] leading-relaxed text-neutral-100 whitespace-pre-wrap select-text sm:text-[14.5px]">
               {isLoading && !streamingReply.trim() ? '正在构思下一段剧情……' : currentParagraph}
             </div>
           </div>
@@ -451,12 +451,12 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
               onChange={(e) => setDraft(e.target.value)}
               placeholder={`以「${userName}」的身份回应 ${activeSpeaker.name}…`}
               disabled={isLoading}
-              className="flex-1 rounded-xl border border-white/15 bg-black/60 px-3.5 py-2 text-xs text-white placeholder:text-white/45 outline-none backdrop-blur-md focus:border-amber-400/60"
+              className="vn-stage-dark-input flex-1 rounded-xl border border-white/20 bg-black/75 px-3.5 py-2 text-xs text-white placeholder:text-white/50 outline-none backdrop-blur-md focus:border-amber-400/60"
             />
             <button
               type="submit"
               disabled={isLoading || !draft.trim()}
-              className="flex items-center gap-1 rounded-xl bg-gradient-to-r from-rose-500 to-amber-500 px-3.5 py-2 text-xs font-bold text-white shadow disabled:opacity-45"
+              className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-gradient-to-r from-rose-500 to-amber-500 px-3.5 py-2 text-xs font-bold text-white shadow disabled:opacity-45"
             >
               <Send className="h-3.5 w-3.5" />
               <span>发送</span>
@@ -468,14 +468,14 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
       {/* 5. 台词回看 Backlog 弹窗 */}
       {showBacklog && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
           onClick={(e) => {
             e.stopPropagation();
             setShowBacklog(false);
           }}
         >
           <div
-            className="flex max-h-[80vh] w-full max-w-2xl flex-col rounded-2xl border border-white/15 bg-slate-900 text-slate-100 shadow-2xl"
+            className="flex max-h-[80vh] supports-[height:100dvh]:max-h-[80dvh] w-full max-w-2xl flex-col rounded-2xl border border-white/15 bg-neutral-900 text-neutral-100 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
@@ -486,7 +486,7 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
               <button
                 type="button"
                 onClick={() => setShowBacklog(false)}
-                className="rounded-lg p-1 text-white/60 hover:bg-white/10 hover:text-white"
+                className="rounded-lg p-1 text-white/75 hover:bg-white/15 hover:text-white"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -499,7 +499,7 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
                 return (
                   <div key={msg.id} className="rounded-xl border border-white/10 bg-white/5 p-3">
                     <div className="mb-1 text-[11px] font-bold text-rose-300">{speakerName}</div>
-                    <div className="leading-relaxed text-slate-200 whitespace-pre-wrap">
+                    <div className="leading-relaxed text-neutral-200 whitespace-pre-wrap">
                       {msg.role === 'assistant' ? cleanVnDialogueText(msg.content) || '……' : msg.content}
                     </div>
                   </div>

@@ -702,8 +702,19 @@ input[type="radio"] {
 
 /* slate 反转后 slate-100~300 是深墨色，但这些背景/边框类在代码里一律按「浅灰」语义书写，
    不纠正会出现深底深字的芯片与黑色描边。 */
-.bg-slate-100, .hover\:bg-slate-100:hover, .bg-slate-100\/95, .bg-slate-100\/70 { background-color: var(--surface-soft); }
-.bg-slate-200, .hover\:bg-slate-200:hover { background-color: #ece4e9; }
+.bg-slate-100, .hover\:bg-slate-100:hover, .bg-slate-100\/95, .bg-slate-100\/80, .bg-slate-100\/70, .bg-slate-100\/60, .bg-slate-100\/50 { background-color: var(--surface-soft); }
+.bg-slate-200, .hover\:bg-slate-200:hover, .bg-slate-200\/80, .bg-slate-200\/70, .bg-slate-200\/60 { background-color: #ece4e9; }
+
+/* VN 暗黑视觉小说舞台专用输入框：显式豁免全局浅色白底输入框覆盖 */
+input.vn-stage-dark-input {
+  background-color: rgba(15, 12, 18, 0.78) !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.22) !important;
+  caret-color: #fbbf24 !important;
+}
+input.vn-stage-dark-input::placeholder {
+  color: rgba(255, 255, 255, 0.52) !important;
+}
 .bg-slate-300 { background-color: #d8ccd3; }
 .border-slate-100 { border-color: var(--line-soft); }
 .border-slate-200, .border-slate-200\/80, .border-slate-200\/70, .border-slate-200\/50 { border-color: var(--line); }
