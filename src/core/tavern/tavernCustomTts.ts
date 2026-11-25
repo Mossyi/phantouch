@@ -79,6 +79,14 @@ export const TAVERN_CUSTOM_TTS_PROVIDER_META: Record<
 };
 
 let transientCustomTtsApiKey = '';
+let transientCustomTtsScope: string | null = null;
+
+const clampTtsSpeed = (raw: unknown): number => {
+  if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean') return 1.0;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 1.0;
+  return Math.min(2, Math.max(0.5, Math.round(n * 100) / 100));
+};
 
 const sanitizeBaseUrl = (rawUrl: unknown, provider: TavernCustomTtsProvider): string => {
   const fallback = TAVERN_CUSTOM_TTS_PROVIDER_META[provider]?.defaultUrl || DEFAULT_TAVERN_CUSTOM_TTS_CONFIG.baseUrl;
@@ -108,8 +116,7 @@ export const normalizeTavernCustomTtsConfig = (value: unknown): TavernCustomTtsC
   const meta = TAVERN_CUSTOM_TTS_PROVIDER_META[provider];
   const baseUrl = sanitizeBaseUrl(raw.baseUrl, provider);
   const rememberApiKey = provider !== 'off' && raw.rememberApiKey === true;
-  const speedNum = Number(raw.speed);
-  const speed = Number.isFinite(speedNum) ? Math.min(2, Math.max(0.5, Math.round(speedNum * 100) / 100)) : 1.0;
+  const speed = clampTtsSpeed(raw.speed);
   const textLang: TavernCustomTtsConfig['textLang'] = ['zh', 'ja', 'en', 'auto'].includes(String(raw.textLang))
     ? raw.textLang as TavernCustomTtsConfig['textLang']
     : 'zh';
@@ -133,9 +140,13 @@ export const loadTavernCustomTtsConfig = (): TavernCustomTtsConfig => {
   if (typeof localStorage === 'undefined') return { ...DEFAULT_TAVERN_CUSTOM_TTS_CONFIG };
   try {
     const cfg = normalizeTavernCustomTtsConfig(JSON.parse(localStorage.getItem(TAVERN_CUSTOM_TTS_STORAGE_KEY) || '{}'));
+    const scope = getCustomTtsCredentialScope(cfg);
+    const scopedTransientKey = cfg.provider !== 'off' && scope && scope === transientCustomTtsScope
+      ? transientCustomTtsApiKey
+      : '';
     return {
       ...cfg,
-      apiKey: transientCustomTtsApiKey || cfg.apiKey,
+      apiKey: scopedTransientKey || cfg.apiKey,
     };
   } catch {
     return { ...DEFAULT_TAVERN_CUSTOM_TTS_CONFIG };
@@ -156,6 +167,7 @@ export const saveTavernCustomTtsConfig = (value: Partial<TavernCustomTtsConfig>)
     apiKey: incomingKey,
   });
   transientCustomTtsApiKey = normalized.provider === 'off' ? '' : incomingKey;
+  transientCustomTtsScope = normalized.provider === 'off' || !incomingKey ? null : getCustomTtsCredentialScope(normalized);
 
   if (typeof localStorage !== 'undefined') {
     try {
@@ -183,6 +195,7 @@ export const buildCustomTtsRequest = (
   if (!text) throw new Error('朗读文本为空');
   const cleanBase = config.baseUrl.replace(/\/+$/, '');
   const key = config.apiKey.trim();
+  const safeSpeed = clampTtsSpeed(config.speed);
 
   if (config.provider === 'openai') {
     const url = /\/audio\/speech$/i.test(cleanBase)
@@ -199,7 +212,7 @@ export const buildCustomTtsRequest = (
         model: config.model || 'tts-1',
         input: text,
         voice: config.voiceId || 'alloy',
-        speed: config.speed || 1.0,
+        speed: safeSpeed,
         response_format: 'mp3',
       }),
     };
@@ -220,7 +233,7 @@ export const buildCustomTtsRequest = (
         ref_audio_path: config.refAudioPath || '',
         prompt_text: config.promptText || '',
         prompt_lang: config.textLang === 'auto' ? 'zh' : (config.textLang || 'zh'),
-        speed_factor: config.speed || 1.0,
+        speed_factor: safeSpeed,
         media_type: 'wav',
       }),
     };
@@ -250,9 +263,11 @@ export const buildCustomTtsRequest = (
     const voiceId = encodeURIComponent(config.voiceId || '21m00Tcm4TlvDq8ikWAM');
     const url = /\/text-to-speech\//i.test(cleanBase)
       ? cleanBase
-      : (/\/v\d+$/i.test(cleanBase)
-        ? `${cleanBase}/text-to-speech/${voiceId}`
-        : `${cleanBase}/v1/text-to-speech/${voiceId}`);
+      : /\/text-to-speech$/i.test(cleanBase)
+        ? `${cleanBase}/${voiceId}`
+        : (/\/v\d+$/i.test(cleanBase)
+          ? `${cleanBase}/text-to-speech/${voiceId}`
+          : `${cleanBase}/v1/text-to-speech/${voiceId}`);
     return {
       url,
       method: 'POST',
@@ -267,7 +282,7 @@ export const buildCustomTtsRequest = (
         voice_settings: {
           stability: 0.5,
           similarity_boost: 0.75,
-          speed: config.speed || 1.0,
+          speed: safeSpeed,
         },
       }),
     };
@@ -306,6 +321,7 @@ export const speakWithCustomTts = async (
 ): Promise<boolean> => {
   const cfg = configOverride || loadTavernCustomTtsConfig();
   if (cfg.provider === 'off') return false;
+  if (externalSignal?.aborted) return false;
   const cleanText = String(text || '').trim();
   if (!cleanText) return false;
 
@@ -323,6 +339,7 @@ export const speakWithCustomTts = async (
       body: req.body,
       signal: controller.signal,
     });
+    if (controller.signal.aborted) return false;
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '');
       throw new Error(`TTS 请求失败 (${resp.status}): ${errText.slice(0, 160) || resp.statusText}`);
@@ -348,7 +365,12 @@ export const speakWithCustomTts = async (
       }, { once: true });
       void audio.play().catch(reject);
     });
-    return true;
+    return !controller.signal.aborted;
+  } catch (err) {
+    if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      return false;
+    }
+    throw err;
   } finally {
     externalSignal?.removeEventListener('abort', onExternalAbort);
     if (activeCustomAbort === controller) {
@@ -361,23 +383,29 @@ export const speakWithCustomTts = async (
 // 流式分句语音缓冲器（边生成边提取完整自然句，自动跳过思维链、状态栏与代码块）
 // ============================================================
 
-const sanitizeStreamingSpeechSource = (raw: string): string => {
+const sanitizeStreamingSpeechSource = (raw: string, isStreaming: boolean): string => {
   let text = String(raw || '');
-  // 1. 剥离已闭合与未闭合的 <think> / <thinking> / <status> / <style> / <script> / <UpdateVariable> / <JSONPatch> / <options> / <details>
-  text = stripThinkingArtifacts(text, true);
-  text = stripCustomHiddenTags(text, ['status', 'style', 'script', 'UpdateVariable', 'variable_update', 'mvu_update', 'JSONPatch', 'options', 'choices', 'details'], true);
-  // 1.5 剥离社区角色卡的已闭合与流式未闭合 <StatusBlock> / <status1..9> / <status_panel> / <char_status>
+  // 1. 剥离已闭合与（仅在流式中）未闭合的 <think> / <thinking> / <status> / <style> / <script> / <UpdateVariable> / <JSONPatch> / <options> / <details>
+  text = stripThinkingArtifacts(text, isStreaming);
+  text = stripCustomHiddenTags(text, ['status', 'style', 'script', 'UpdateVariable', 'variable_update', 'mvu_update', 'JSONPatch', 'options', 'choices', 'details'], isStreaming);
+  // 1.5 剥离社区角色卡的已闭合与（流式中）未闭合 <StatusBlock> / <status1..9> / <status_panel> / <char_status>
   text = text.replace(/<\s*(?:StatusBlock|status_block|status_panel|char_status)\b[^>]*>[\s\S]*?<\s*\/\s*(?:StatusBlock|status_block|status_panel|char_status)\s*>/gi, ' ');
-  text = text.replace(/<\s*(?:StatusBlock|status_block|status_panel|char_status)\b[^>]*>[\s\S]*$/gi, ' ');
   text = text.replace(/<\s*status[1-9]\b[^>]*>[\s\S]*?<\s*\/\s*status[1-9]\s*>/gi, ' ');
-  text = text.replace(/<\s*status[1-9]\b[^>]*>[\s\S]*$/gi, ' ');
+  if (isStreaming) {
+    text = text.replace(/<\s*(?:StatusBlock|status_block|status_panel|char_status)\b[^>]*>[\s\S]*$/gi, ' ');
+    text = text.replace(/<\s*status[1-9]\b[^>]*>[\s\S]*$/gi, ' ');
+  }
   text = text.replace(/<\s*(?:StatusPlaceHolderImpl|Map)\s*\/?>/gi, ' ');
-  // 2. 剥离已闭合与未闭合的 Markdown 代码块 ```...```
+  // 2. 剥离已闭合与（流式中）未闭合的 Markdown 代码块 ```...```
   text = text.replace(/```[\s\S]*?```/g, ' ');
-  text = text.replace(/```[\s\S]*$/g, ' ');
-  // 3. 剥离已闭合与尾部未闭合的 HTML 标签
-  text = text.replace(/<\/?[a-zA-Z][^>]*>/g, ' ');
-  text = text.replace(/<[a-zA-Z][^>]*$/g, ' ');
+  if (isStreaming) {
+    text = text.replace(/```[\s\S]*$/g, ' ');
+  }
+  // 3. 剥离已闭合的 HTML 标签与（仅流式中）尾部残缺开/闭标签（避免误伤正常文本中的 `x<y`）
+  text = text.replace(/<\/?[a-zA-Z][a-zA-Z0-9:_-]*(?:\s[^<>]*)?\/?>/g, ' ');
+  if (isStreaming) {
+    text = text.replace(/<\/?[a-zA-Z][a-zA-Z0-9:_-]*(?:\s[^<>]{0,120})?$/g, ' ');
+  }
   // 4. 剥离 Markdown 粗体/星号动作包裹符号但保留文字
   text = text.replace(/[*_~`#]+/g, '');
   return text;
@@ -399,7 +427,7 @@ export class StreamingSpeechSentenceBuffer {
    * 喂入当前累积的流式全文，返回本轮新闭合的可朗读句子数组。
    */
   push(cumulativeRawText: string): string[] {
-    const cleaned = sanitizeStreamingSpeechSource(cumulativeRawText);
+    const cleaned = sanitizeStreamingSpeechSource(cumulativeRawText, true);
     if (cleaned.length <= this.consumedCleanLength) return [];
     const unread = cleaned.slice(this.consumedCleanLength);
 
@@ -427,7 +455,7 @@ export class StreamingSpeechSentenceBuffer {
    * 流式生成结束时调用，吐出末尾尚未带句号的余留句子。
    */
   flush(finalRawText: string): string[] {
-    const cleaned = sanitizeStreamingSpeechSource(finalRawText);
+    const cleaned = sanitizeStreamingSpeechSource(finalRawText, false);
     if (cleaned.length <= this.consumedCleanLength) return [];
     const tail = cleaned.slice(this.consumedCleanLength).replace(/\s+/g, ' ').trim();
     this.consumedCleanLength = cleaned.length;

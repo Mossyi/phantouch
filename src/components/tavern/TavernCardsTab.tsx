@@ -5,6 +5,7 @@ import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { TAVERN_CARDS_CHANGED_EVENT, TavernStore, renameOrMergeTavernCardTag } from '../../core/tavern/tavernData';
+import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
 import { TavernCardParser, cloneTavernCharacterCard, parsePixelTavernPluginJson, type PixelTavernPluginBundle } from '../../core/tavern/tavernCardParser';
 import { TavernCharacterCard, TavernEmotionKey } from '../../core/tavern/tavernTypes';
 import { estimateTavernTokens } from '../../core/tavern/tavernContext';
@@ -15,6 +16,7 @@ import {
   importTavernWorldbooks,
   loadTavernWorldbooks,
   syncCardEmbeddedWorldbook,
+  unbindOrRemoveWorldbooksForCard,
 } from '../../core/tavern/tavernWorldbooks';
 import {
   importStRegexScripts,
@@ -118,9 +120,16 @@ interface Props {
   onSelectCardAndChat: (card: TavernCharacterCard) => void;
   openAiWriterRequest?: number;
   conversationWriterRequest?: { id: number; brief: string } | null;
+  onConsumeWriterRequest?: () => void;
 }
 
-export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndChat, openAiWriterRequest = 0, conversationWriterRequest = null }) => {
+export const TavernCardsTab: React.FC<Props> = ({
+  onSelectCard,
+  onSelectCardAndChat,
+  openAiWriterRequest = 0,
+  conversationWriterRequest = null,
+  onConsumeWriterRequest,
+}) => {
   const store = TavernStore.getInstance();
   const llmConfig = useAppStore((state) => state.llmConfig);
   const safetyConfig = useAppStore((state) => state.safetyConfig);
@@ -135,6 +144,9 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
   const [writerError, setWriterError] = useState<string | null>(null);
   const [generatedCard, setGeneratedCard] = useState<TavernCharacterCard | null>(null);
   const [editingCard, setEditingCard] = useState<TavernCharacterCard | null>(null);
+  const [studioGalleryDraft, setStudioGalleryDraft] = useState('');
+  const [studioSuggestedRepliesDraft, setStudioSuggestedRepliesDraft] = useState('');
+  const [studioKeywordDrafts, setStudioKeywordDrafts] = useState<Record<string, string>>({});
   const [studioLorebookDirty, setStudioLorebookDirty] = useState(false);
   const [studioStep, setStudioStep] = useState<'basic' | 'greeting' | 'lorebook' | 'regex' | 'voice' | 'visuals' | 'preview'>('basic');
   const [visualUploadError, setVisualUploadError] = useState<string | null>(null);
@@ -184,7 +196,7 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
     const res = renameOrMergeTavernCardTag(cards, fromTag, toTag);
     if (res.affectedCount === 0) return;
     for (const updated of res.updatedCards) {
-      await store.addCardAsync(updated);
+      await store.upsertCardFromSyncAsync(updated);
     }
     setCards(store.getCards());
     setIncludedTags((prev) => prev.map((t) => (t === fromTag ? toTag : t)).filter(Boolean));
@@ -245,14 +257,14 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
     });
   };
 
-  const handleBulkAddTag = () => {
+  const handleBulkAddTag = async () => {
     const tag = bulkTagDraft.trim().slice(0, 24);
     if (!tag || bulkSelectedIds.size === 0) return;
     let updated = 0;
     for (const card of cards) {
       if (!bulkSelectedIds.has(card.id)) continue;
       const nextTags = [...new Set([...(card.tags || []), tag])].slice(0, 20);
-      store.addCard({ ...card, tags: nextTags });
+      await store.upsertCardFromSyncAsync({ ...card, tags: nextTags });
       updated += 1;
     }
     setCards(store.getCards());
@@ -260,7 +272,7 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
     showNotice(`已为 ${updated} 张角色卡批量添加标签「${tag}」`);
   };
 
-  const handleBulkExportCards = () => {
+  const handleBulkExportCards = async () => {
     const chosen = cards.filter((c) => bulkSelectedIds.has(c.id));
     if (chosen.length === 0) return;
     const bundle = {
@@ -268,32 +280,48 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
       exportedAt: new Date().toISOString(),
       cards: chosen.map((c) => JSON.parse(TavernCardParser.exportJsonCard(c))),
     };
-    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `yiciyuan-cards-batch-${chosen.length}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showNotice(`已批量导出 ${chosen.length} 张角色卡合集 JSON`);
+    try {
+      await exportTextFile(
+        `yiciyuan-cards-batch-${chosen.length}.json`,
+        JSON.stringify(bundle, null, 2),
+        { dialogTitle: `批量导出 ${chosen.length} 张角色卡合集` },
+      );
+      showNotice(`已批量导出 ${chosen.length} 张角色卡合集 JSON`);
+    } catch (error) {
+      const isCanceled = error instanceof Error && /cancel/i.test(error.message);
+      if (!isCanceled) {
+        showNotice(error instanceof Error ? `批量导出失败：${error.message}` : '批量导出失败');
+      }
+    }
   };
 
   const handleBulkDeleteCards = () => {
-    const targets = cards.filter((c) => bulkSelectedIds.has(c.id) && c.id !== 'tavern_card_default');
+    const targets = cards.filter((c) => bulkSelectedIds.has(c.id));
     if (targets.length === 0) {
-      showNotice('未选中可删除的自定义角色卡（内置角色卡受保护）');
+      showNotice('未选中可删除的角色卡');
       return;
     }
-    if (!window.confirm(`确定批量删除已选中的 ${targets.length} 张角色卡吗？`)) return;
+    if (!window.confirm(`确定批量删除已选中的 ${targets.length} 张角色卡吗？（系统至少会保留 1 张可用角色卡）`)) return;
+    let deletedCount = 0;
     for (const card of targets) {
-      store.deleteCard(card.id);
+      if (store.deleteCard(card.id)) {
+        deleteRpgDataForCard(card.id);
+        deletedCount += 1;
+      }
     }
-    setCards(store.getCards());
-    setActiveCardId(store.getActiveCard().id);
+    const remaining = store.getCards();
+    const nextActive = store.getActiveCard();
+    setCards(remaining);
+    setActiveCardId(nextActive.id);
+    onSelectCard(nextActive);
     setBulkSelectedIds(new Set());
-    showNotice(`已批量删除 ${targets.length} 张角色卡`);
+    if (deletedCount === 0) {
+      showNotice('至少需保留 1 张角色卡，未执行删除');
+    } else if (deletedCount < targets.length) {
+      showNotice(`已批量删除 ${deletedCount} 张角色卡（保留最后 1 张不可删）`);
+    } else {
+      showNotice(`已批量删除 ${deletedCount} 张角色卡`);
+    }
   };
   const singleFieldRequestRef = useRef<AbortController | null>(null);
 
@@ -311,17 +339,23 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
     const syncWorldbooks = () => {
       setWorldbooks(loadTavernWorldbooks());
     };
+    const onHydrated = () => {
+      syncCards();
+      syncWorldbooks();
+    };
     void store.hydrateLargeData().then((updated) => {
       if (updated) {
         syncCards();
-        syncWorldbooks();
       }
+      syncWorldbooks();
     });
     window.addEventListener(TAVERN_CARDS_CHANGED_EVENT, syncCards);
     window.addEventListener(TAVERN_WORLDBOOKS_CHANGED_EVENT, syncWorldbooks);
+    window.addEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, onHydrated);
     return () => {
       window.removeEventListener(TAVERN_CARDS_CHANGED_EVENT, syncCards);
       window.removeEventListener(TAVERN_WORLDBOOKS_CHANGED_EVENT, syncWorldbooks);
+      window.removeEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, onHydrated);
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
     };
   }, [store]);
@@ -346,6 +380,7 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
       setWriterError(null);
       setGeneratedCard(null);
       setShowAiWriter(true);
+      onConsumeWriterRequest?.();
     }
   }, [openAiWriterRequest]);
 
@@ -471,6 +506,7 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
     setGeneratedCard(null);
     setAiBrief(conversationWriterRequest.brief);
     setShowAiWriter(true);
+    onConsumeWriterRequest?.();
     void handleGenerateCard(conversationWriterRequest.brief);
   }, [conversationWriterRequest?.id]);
 
@@ -492,7 +528,11 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
       creator: 'AI 角色卡工坊',
       source: 'ai_generated' as const,
     };
-    await store.addCardAsync(savedCard);
+    const persisted = await store.addCardAsync(savedCard);
+    if (!persisted) {
+      setWriterError('角色卡持久化保存失败，请检查设备存储空间后重试');
+      return;
+    }
     BountyQuestEngine.getInstance().incrementProgress('tavern_card');
     setCards(store.getCards());
     setActiveCardId(savedCard.id);
@@ -614,6 +654,7 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
           ...(entry.caseSensitive ? { caseSensitive: true } : {}),
           order: entry.priority,
           ...(entry.position ? { position: entry.position } : {}),
+          ...(entry.outletName ? { outletName: entry.outletName } : {}),
           ...(entry.depth !== undefined ? { depth: entry.depth } : {}),
           ...(entry.role ? { role: entry.role } : {}),
           ...(entry.selectiveLogic ? { selectiveLogic: entry.selectiveLogic } : {}),
@@ -625,9 +666,30 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
           ...(entry.delay ? { delay: entry.delay } : {}),
           ...(entry.excludeRecursion ? { excludeRecursion: true } : {}),
           ...(entry.preventRecursion ? { preventRecursion: true } : {}),
+          ...(entry.delayUntilRecursion !== undefined ? { delayUntilRecursion: entry.delayUntilRecursion } : {}),
+          ...(entry.scanDepth !== undefined ? { scanDepth: entry.scanDepth } : {}),
+          ...(entry.group ? { group: entry.group } : {}),
+          ...(entry.groupOverride ? { groupOverride: true } : {}),
+          ...(entry.groupWeight !== undefined ? { groupWeight: entry.groupWeight } : {}),
+          ...(entry.useGroupScoring ? { useGroupScoring: true } : {}),
+          ...(entry.ignoreBudget ? { ignoreBudget: true } : {}),
+          ...(entry.triggers ? { triggers: [...entry.triggers] } : {}),
+          ...(entry.characterFilter ? { characterFilter: { ...entry.characterFilter } } : {}),
+          ...(entry.matchPersonaDescription ? { matchPersonaDescription: true } : {}),
+          ...(entry.matchCharacterDescription ? { matchCharacterDescription: true } : {}),
+          ...(entry.matchCharacterPersonality ? { matchCharacterPersonality: true } : {}),
+          ...(entry.matchCharacterDepthPrompt ? { matchCharacterDepthPrompt: true } : {}),
+          ...(entry.matchScenario ? { matchScenario: true } : {}),
+          ...(entry.matchCreatorNotes ? { matchCreatorNotes: true } : {}),
+          ...(entry.decorators?.length ? { decorators: [...entry.decorators] } : {}),
+          ...(entry.vectorized ? { vectorized: true } : {}),
+          ...(entry.automationId ? { automationId: entry.automationId } : {}),
         }));
       }
     }
+    setStudioGalleryDraft((cloned.galleryImages || []).join('\n'));
+    setStudioSuggestedRepliesDraft((cloned.suggestedReplies || []).join('\n'));
+    setStudioKeywordDrafts({});
     setEditingCard(cloned);
     setStudioStep('basic');
   };
@@ -654,6 +716,9 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
       source: 'preset',
       creator: '本地创作者',
     };
+    setStudioGalleryDraft('');
+    setStudioSuggestedRepliesDraft('');
+    setStudioKeywordDrafts({});
     setEditingCard(newCard);
     setStudioStep('basic');
     setShowAiWriter(false);
@@ -821,30 +886,35 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
         updateEditingCard('detailedDescription', cleaned.slice(0, 20000));
       } else if (fieldKey === 'suggestedReplies') {
         const lines = cleaned.split(/\n+/).map((l) => l.replace(/^[-*•\d.]+\s*/, '').trim()).filter(Boolean).slice(0, 12);
-        if (lines.length > 0) updateEditingCard('suggestedReplies', lines);
+        if (lines.length > 0) {
+          setStudioSuggestedRepliesDraft(lines.join('\n'));
+          updateEditingCard('suggestedReplies', lines);
+        }
       } else if (fieldKey === 'lorebook') {
+        const appendEntry = (newEntry: { id: string; keywords: string[]; content: string; enabled: boolean }) => {
+          setStudioLorebookDirty(true);
+          setEditingCard((current) => current ? { ...current, worldBookEntries: [...(current.worldBookEntries || []), newEntry] } : current);
+        };
         try {
           const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
           if (jsonMatch) {
             const parsed = JSON.parse(jsonMatch[0]);
             const keywords = Array.isArray(parsed.keywords) ? parsed.keywords.map(String).filter(Boolean) : [editingCard.name || '核心设定'];
             const content = typeof parsed.content === 'string' ? parsed.content.trim() : cleaned;
-            const newEntry = {
+            appendEntry({
               id: `studio_world_${Date.now()}`,
               keywords: keywords.length > 0 ? keywords : ['设定词'],
               content: content || '条目设定内容',
               enabled: true,
-            };
-            updateEditingCard('worldBookEntries', [...(editingCard.worldBookEntries || []), newEntry]);
+            });
           }
         } catch {
-          const newEntry = {
+          appendEntry({
             id: `studio_world_${Date.now()}`,
             keywords: [editingCard.name || '背景设定'],
             content: cleaned.slice(0, 4000),
             enabled: true,
-          };
-          updateEditingCard('worldBookEntries', [...(editingCard.worldBookEntries || []), newEntry]);
+          });
         }
       }
 
@@ -936,11 +1006,13 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
 
   const handleAvatarUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
+    const targetCardId = editingCard?.id;
     event.target.value = '';
-    if (!file) return;
+    if (!file || !targetCardId) return;
     setAvatarUploadError(null);
     try {
-      updateEditingCard('avatar', await createStoredAvatar(file));
+      const stored = await createStoredAvatar(file);
+      setEditingCard((current) => (current && current.id === targetCardId ? { ...current, avatar: stored } : current));
     } catch (error) {
       setAvatarUploadError(error instanceof Error ? error.message : '头像上传失败');
     }
@@ -948,15 +1020,17 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
 
   const handleWallpaperUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
+    const targetCardId = editingCard?.id;
     event.target.value = '';
-    if (!file) return;
+    if (!file || !targetCardId) return;
     setVisualUploadError(null);
     try {
       const stored = await createStoredWallpaper(file);
-      updateEditingCard('sceneWallpaper', stored);
-      if (editingCard?.sceneWallpaperOverlay === undefined) {
-        updateEditingCard('sceneWallpaperOverlay', 0.65);
-      }
+      setEditingCard((current) => (current && current.id === targetCardId ? {
+        ...current,
+        sceneWallpaper: stored,
+        sceneWallpaperOverlay: current.sceneWallpaperOverlay === undefined ? 0.65 : current.sceneWallpaperOverlay,
+      } : current));
     } catch (error) {
       setVisualUploadError(error instanceof Error ? error.message : '壁纸上传失败');
     }
@@ -965,16 +1039,19 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
   const handleSpriteUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     const emotion = uploadingEmotion;
+    const targetCardId = editingCard?.id;
     event.target.value = '';
-    if (!file || !emotion) return;
+    if (!file || !emotion || !targetCardId) return;
     setVisualUploadError(null);
     try {
       const stored = await createStoredSprite(file);
-      const currentExpressions = editingCard?.expressions || {};
-      updateEditingCard('expressions', {
-        ...currentExpressions,
-        [emotion]: stored,
-      });
+      setEditingCard((current) => (current && current.id === targetCardId ? {
+        ...current,
+        expressions: {
+          ...(current.expressions || {}),
+          [emotion]: stored,
+        },
+      } : current));
     } catch (error) {
       setVisualUploadError(error instanceof Error ? error.message : '立绘差分上传失败');
     } finally {
@@ -1001,8 +1078,9 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
 
   const saveStudioCard = async () => {
     if (!editingCard) return;
-    // 传入空数组避免被旧 linkedWorldbookId 覆盖用户在 Studio 中刚编辑好的条目
-    const cleanCard = TavernCardParser.parseJsonCard(TavernCardParser.exportJsonCard(editingCard, []));
+    // 用 Studio 当前编辑的 tag 重建 tags（防止旧 tags 在导出合并时复活已删标签），并传入空数组避免被旧 linkedWorldbookId 覆盖刚编辑的条目
+    const editedTags = editingCard.tag.split('/').map((t) => t.trim()).filter(Boolean);
+    const cleanCard = TavernCardParser.parseJsonCard(TavernCardParser.exportJsonCard({ ...editingCard, tags: editedTags }, []));
     if (!cleanCard) {
       alert('角色名称、简介、性格、场景和开场白至少需要填写其中的基础内容。');
       return;
@@ -1038,6 +1116,10 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
       if (synced.saved && synced.book) {
         savedCard.linkedWorldbookId = synced.book.id;
       }
+    } else if (studioLorebookDirty && savedCard.linkedWorldbookId && !savedCard.worldBookEntries?.length) {
+      // 用户在 Studio 中删空了所有内置世界书条目：同步解除/清理专属世界书绑定，避免旧条目残留复活
+      unbindOrRemoveWorldbooksForCard(savedCard.id);
+      savedCard.linkedWorldbookId = undefined;
     }
     const persisted = await store.addCardAsync(savedCard);
     if (!persisted) {
@@ -1187,6 +1269,9 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
       const shouldUpdate = window.confirm(`检测到已存在同名角色【${sameNameCard.name}】。\n\n• 点击【确定】：覆盖更新该角色设定，并【保留现有会话与记忆】\n• 点击【取消】：导入为独立的新角色`);
       if (shouldUpdate) {
         newCard.id = sameNameCard.id;
+        if (newCard.regexScripts?.length) {
+          newCard.regexScripts = newCard.regexScripts.map((s) => ({ ...s, cardId: newCard.id }));
+        }
         if (sameNameCard.linkedWorldbookId && !newCard.linkedWorldbookId) {
           newCard.linkedWorldbookId = sameNameCard.linkedWorldbookId;
         }
@@ -1285,6 +1370,30 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
       }
 
       if (parsedObj) {
+        if (
+          typeof parsedObj === 'object'
+          && !Array.isArray(parsedObj)
+          && (parsedObj as Record<string, unknown>).format === 'yiciyuan_tavern_cards_bundle_v1'
+          && Array.isArray((parsedObj as Record<string, unknown>).cards)
+        ) {
+          const bundleItems = ((parsedObj as Record<string, unknown>).cards as unknown[])
+            .map((entry) => TavernCardParser.parseJsonCard(JSON.stringify(entry)))
+            .filter((c): c is TavernCharacterCard => Boolean(c));
+          if (bundleItems.length > 0) {
+            let count = 0;
+            for (const c of bundleItems) {
+              if (await commitImportedCard(c, [], { silentNotice: bundleItems.length > 1, skipDuplicatePrompt: bundleItems.length > 2 })) {
+                count += 1;
+              }
+            }
+            if (count > 0) {
+              if (bundleItems.length > 1) showNotice(`已从合集导入 ${count} 张角色卡`);
+              setPastedJsonText('');
+              setShowJsonPaste(false);
+              return;
+            }
+          }
+        }
         const plugin = parsePixelTavernPluginJson(parsedObj);
         if (plugin) {
           const stats = applyCompanionResources({ pixelPlugins: [plugin] });
@@ -1383,6 +1492,17 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
           } else {
             try {
               const parsedObj = JSON.parse(text);
+              if (
+                parsedObj && typeof parsedObj === 'object' && !Array.isArray(parsedObj)
+                && (parsedObj as Record<string, unknown>).format === 'yiciyuan_tavern_cards_bundle_v1'
+                && Array.isArray((parsedObj as Record<string, unknown>).cards)
+              ) {
+                for (const entry of (parsedObj as Record<string, unknown>).cards as unknown[]) {
+                  const cardInBundle = TavernCardParser.parseJsonCard(JSON.stringify(entry));
+                  if (cardInBundle) parsedCards.push({ card: cardInBundle, bundleBooks: [] });
+                }
+                continue;
+              }
               const plugin = parsePixelTavernPluginJson(parsedObj);
               if (plugin) {
                 companionPlugins.push(plugin);
@@ -1432,24 +1552,26 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
               + extraForCard.reduce((sum, b) => sum + b.entries.length, 0);
           }
         }
-        const companionStats = applyCompanionResources({
-          regexScripts: parsedCards.length > 1 ? companionRegex : [],
-          presetJsons: companionPresets,
-          pixelPlugins: companionPlugins,
-          cardId: parsedCards.length === 1 ? parsedCards[0].card.id : undefined,
-        });
-        if (parsedCards.length > 1 && importedCount > 0) {
-          const extras: string[] = [];
-          if (totalWorldbookEntries > 0) extras.push(`同步世界书 ${totalWorldbookEntries} 条`);
-          if (companionStats.presetCount > 0) extras.push(`预设 ${companionStats.presetCount} 套`);
-          if (companionStats.regexCount > 0) extras.push(`正则 ${companionStats.regexCount} 条`);
-          if (companionStats.pluginActionCount > 0) extras.push(`插件指令 ${companionStats.pluginActionCount} 个`);
-          showNotice(`批量导入成功：共 ${importedCount} 张角色卡${extras.length ? `（${extras.join(' · ')}）` : ''}`);
-        } else if (
-          parsedCards.length === 1
-          && (companionStats.presetCount > 0 || companionStats.pluginActionCount > 0)
-        ) {
-          showNotice(`已连带导入随包预设 ${companionStats.presetCount} 套、插件指令 ${companionStats.pluginActionCount} 个`);
+        if (importedCount > 0) {
+          const companionStats = applyCompanionResources({
+            regexScripts: parsedCards.length > 1 ? companionRegex : [],
+            presetJsons: companionPresets,
+            pixelPlugins: companionPlugins,
+            cardId: parsedCards.length === 1 ? parsedCards[0].card.id : undefined,
+          });
+          if (parsedCards.length > 1) {
+            const extras: string[] = [];
+            if (totalWorldbookEntries > 0) extras.push(`同步世界书 ${totalWorldbookEntries} 条`);
+            if (companionStats.presetCount > 0) extras.push(`预设 ${companionStats.presetCount} 套`);
+            if (companionStats.regexCount > 0) extras.push(`正则 ${companionStats.regexCount} 条`);
+            if (companionStats.pluginActionCount > 0) extras.push(`插件指令 ${companionStats.pluginActionCount} 个`);
+            showNotice(`批量导入成功：共 ${importedCount} 张角色卡${extras.length ? `（${extras.join(' · ')}）` : ''}`);
+          } else if (
+            parsedCards.length === 1
+            && (companionStats.presetCount > 0 || companionStats.pluginActionCount > 0)
+          ) {
+            showNotice(`已连带导入随包预设 ${companionStats.presetCount} 套、插件指令 ${companionStats.pluginActionCount} 个`);
+          }
         }
       } else if (companionBooks.length > 0 || companionRegex.length > 0 || companionPresets.length > 0 || companionPlugins.length > 0) {
         let addedBooks = 0;
@@ -1828,8 +1950,13 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
               <div>
                 <label className="block text-[9px] font-bold text-slate-500 mb-1">图库（每行一个 HTTPS 图片地址；本地只保存链接）</label>
                 <textarea
-                  value={(editingCard.galleryImages || []).join('\n')}
-                  onChange={(event) => updateEditingCard('galleryImages', event.target.value.split(/\n+/).map((item) => item.trim()).filter(Boolean).slice(0, 8))}
+                  value={studioGalleryDraft}
+                  onChange={(event) => {
+                    const raw = event.target.value;
+                    setStudioGalleryDraft(raw);
+                    updateEditingCard('galleryImages', raw.split(/\n+/).map((item) => item.trim()).filter(Boolean).slice(0, 8));
+                  }}
+                  onBlur={() => setStudioGalleryDraft((editingCard.galleryImages || []).join('\n'))}
                   rows={2}
                   placeholder="https://example.com/character-cover.webp"
                   className="w-full resize-y rounded-xl border border-pink-100 bg-slate-50/60 p-2.5 text-xs leading-relaxed text-slate-800 outline-none placeholder:text-slate-400 focus:border-pink-300 focus:bg-white"
@@ -1916,8 +2043,13 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
               <div>
                 {renderFieldHeader('建议回复（每行一条，最多 12 条）', 'suggestedReplies', 'AI 生成预设')}
                 <textarea
-                  value={(editingCard.suggestedReplies || []).join('\n')}
-                  onChange={(event) => updateEditingCard('suggestedReplies', event.target.value.split(/\n+/).map((item) => item.trim()).filter(Boolean).slice(0, 12))}
+                  value={studioSuggestedRepliesDraft}
+                  onChange={(event) => {
+                    const raw = event.target.value;
+                    setStudioSuggestedRepliesDraft(raw);
+                    updateEditingCard('suggestedReplies', raw.split(/\n+/).map((item) => item.trim()).filter(Boolean).slice(0, 12));
+                  }}
+                  onBlur={() => setStudioSuggestedRepliesDraft((editingCard.suggestedReplies || []).join('\n'))}
                   maxLength={6000}
                   rows={3}
                   placeholder="开局给玩家的快捷回复气泡选项，每行一条（可选，可点击 AI 自动构思）"
@@ -2168,13 +2300,23 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
                     </button>
                   </div>
                   <input
-                    value={entry.keywords.join(', ')}
+                    value={studioKeywordDrafts[entry.id || String(index)] ?? entry.keywords.join(', ')}
                     onChange={(event) => {
                       const rawInput = event.target.value;
+                      const draftKey = entry.id || String(index);
+                      setStudioKeywordDrafts((prev) => ({ ...prev, [draftKey]: rawInput }));
                       const nextKeywords = /^\s*\/[\s\S]+\/[gimsuydv]{0,8}\s*$/.test(rawInput)
                         ? [rawInput.trim()]
                         : rawInput.split(/[,，;；]+/).map((word) => word.trim()).filter(Boolean).slice(0, 40);
                       updateEditingCard('worldBookEntries', (editingCard.worldBookEntries || []).map((item, itemIndex) => itemIndex === index ? { ...item, keywords: nextKeywords } : item));
+                    }}
+                    onBlur={() => {
+                      const draftKey = entry.id || String(index);
+                      setStudioKeywordDrafts((prev) => {
+                        const next = { ...prev };
+                        delete next[draftKey];
+                        return next;
+                      });
                     }}
                     placeholder={entry.constant ? '蓝灯常驻无需关键词（可留空）' : '关键词，支持中英文逗号分隔'}
                     className="w-full rounded-xl border border-pink-100 bg-slate-50/60 p-2 text-xs text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
@@ -2616,7 +2758,7 @@ export const TavernCardsTab: React.FC<Props> = ({ onSelectCard, onSelectCardAndC
             </div>
           )}
 
-          <div className="mt-4 flex gap-2 border-t border-pink-100 pt-3"><button type="button" onClick={() => setEditingCard(null)} className="flex-1 rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50 transition active:scale-95">取消</button><button type="button" onClick={saveStudioCard} className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 py-2.5 text-xs font-black text-white shadow-sm shadow-pink-500/20 active:scale-95"><Save className="h-4 w-4" />保存本地角色卡</button></div>
+          <div className="mt-4 flex gap-2 border-t border-pink-100 pt-3"><button type="button" onClick={closeStudioEditor} className="flex-1 rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50 transition active:scale-95">取消</button><button type="button" onClick={saveStudioCard} className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 py-2.5 text-xs font-black text-white shadow-sm shadow-pink-500/20 active:scale-95"><Save className="h-4 w-4" />保存本地角色卡</button></div>
         </section>
         </div>,
         document.body,

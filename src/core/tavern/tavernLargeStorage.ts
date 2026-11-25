@@ -50,6 +50,7 @@ export const reclaimLocalStorageMirrors = (): number => {
       if (k) keys.push(k);
     }
     for (const k of keys) {
+      if (k.endsWith('__idb_ts')) continue;
       const isLargeKey = (LARGE_TAVERN_STORAGE_KEYS as readonly string[]).includes(k)
         || k.startsWith('ycy_tavern_auto_backups_');
       const isOffloadedSession = k.startsWith('ycy_tavern_chat_')
@@ -57,8 +58,8 @@ export const reclaimLocalStorageMirrors = (): number => {
       if (!isLargeKey && !isOffloadedSession) continue;
       const val = localStorage.getItem(k);
       if (!val || val.length <= 20_000) continue;
-      // 仅当该键已被 IndexedDB 记录（或缓存持有）时才清理 localStorage 镜像，绝不丢数据
-      if (isOffloadedSession || hydratedCache.has(k) || localStorage.getItem(tsKeyFor(k))) {
+      // 仅当该键的完全相同值已被确认持久化到 IndexedDB 时才清理 localStorage 镜像，绝不丢数据
+      if (isOffloadedSession || confirmedIdbValues.get(k) === val) {
         freedChars += val.length;
         localStorage.removeItem(k);
         lastMirroredLocalValue.delete(k);
@@ -71,15 +72,24 @@ export const reclaimLocalStorageMirrors = (): number => {
 const hydratedCache = new Map<string, string>();
 const lastMirroredLocalValue = new Map<string, string>();
 const blobUpdatedAtCache = new Map<string, number>();
+const confirmedIdbValues = new Map<string, string>();
+const keyMutationEpoch = new Map<string, number>();
 let hydratedCompleted = false;
 let activeHydrationPromise: Promise<{ hydratedKeys: string[]; migratedKeys: string[] }> | null = null;
 
 const tsKeyFor = (key: string) => `${key}__idb_ts`;
+const bumpMutationEpoch = (key: string): number => {
+  const next = (keyMutationEpoch.get(key) || 0) + 1;
+  keyMutationEpoch.set(key, next);
+  return next;
+};
 
 export const resetLargeTavernStorageCache = () => {
   hydratedCache.clear();
   lastMirroredLocalValue.clear();
   blobUpdatedAtCache.clear();
+  confirmedIdbValues.clear();
+  keyMutationEpoch.clear();
   hydratedCompleted = false;
   activeHydrationPromise = null;
 };
@@ -107,10 +117,21 @@ export const readLargeTavernValue = (key: string): string | null => {
 
   const cached = hydratedCache.get(key);
   if (cached !== undefined) {
-    // 若外部（如恢复备份或单元测试）直接覆盖了 localStorage，尊重最新外部写入
+    // 若外部（如恢复备份或单元测试）直接覆盖了 localStorage，尊重最新外部写入并同步时间戳/IDB
     if (localRaw !== null && localRaw !== lastMirroredLocalValue.get(key)) {
+      const now = Date.now();
+      const epoch = bumpMutationEpoch(key);
       hydratedCache.set(key, localRaw);
       lastMirroredLocalValue.set(key, localRaw);
+      blobUpdatedAtCache.set(key, now);
+      if (typeof localStorage !== 'undefined') {
+        try { localStorage.setItem(tsKeyFor(key), String(now)); } catch {}
+      }
+      if (typeof indexedDB !== 'undefined') {
+        void saveTavernKvBlob(key, localRaw, now).then((ok) => {
+          if (ok && keyMutationEpoch.get(key) === epoch) confirmedIdbValues.set(key, localRaw);
+        }).catch(() => {});
+      }
       return localRaw;
     }
     return cached;
@@ -157,8 +178,28 @@ const mirrorToLocalStorageSafely = (key: string, serialized: string, now: number
   return { localSaved: false, offloadedToIdb: true };
 };
 
+const reconcileLocalMirrorFromIdb = (key: string, value: string, updatedAt: number) => {
+  if (typeof localStorage === 'undefined') return;
+  if (value.length <= LOCAL_STORAGE_MIRROR_MAX_CHARS) {
+    try {
+      localStorage.setItem(key, value);
+      localStorage.setItem(tsKeyFor(key), String(updatedAt));
+      lastMirroredLocalValue.set(key, value);
+      return;
+    } catch {
+      // localStorage 配额满时删掉旧副本，避免下次 readLargeTavernValue 误回退到陈旧的 localStorage 数据
+    }
+  }
+  lastMirroredLocalValue.delete(key);
+  try {
+    localStorage.removeItem(key);
+    localStorage.setItem(tsKeyFor(key), String(updatedAt));
+  } catch {}
+};
+
 export const writeLargeTavernValue = (key: string, serialized: string): { persisted: boolean; offloadedToIdb: boolean } => {
   const now = Date.now();
+  const epoch = bumpMutationEpoch(key);
   const hasIdb = typeof indexedDB !== 'undefined';
   const { localSaved, offloadedToIdb } = mirrorToLocalStorageSafely(key, serialized, now, hasIdb);
   if (localSaved || hasIdb) {
@@ -166,7 +207,9 @@ export const writeLargeTavernValue = (key: string, serialized: string): { persis
     blobUpdatedAtCache.set(key, now);
   }
   if (hasIdb) {
-    void saveTavernKvBlob(key, serialized, now);
+    void saveTavernKvBlob(key, serialized, now).then((ok) => {
+      if (ok && keyMutationEpoch.get(key) === epoch) confirmedIdbValues.set(key, serialized);
+    }).catch(() => {});
   }
   return {
     persisted: localSaved || hasIdb,
@@ -182,16 +225,24 @@ export const writeLargeTavernValueAsync = async (
   serialized: string,
 ): Promise<{ persisted: boolean; offloadedToIdb: boolean }> => {
   const now = Date.now();
-  hydratedCache.set(key, serialized);
-  blobUpdatedAtCache.set(key, now);
-
+  const epoch = bumpMutationEpoch(key);
   const hasIdb = typeof indexedDB !== 'undefined';
   let idbSaved = false;
   if (hasIdb) {
     idbSaved = await saveTavernKvBlob(key, serialized, now);
   }
-
-  const { localSaved, offloadedToIdb } = mirrorToLocalStorageSafely(key, serialized, now);
+  if (keyMutationEpoch.get(key) !== epoch) {
+    // 异步落盘期间已有更新的写/删操作，不再用旧快照覆写 localStorage 或内存缓存
+    return { persisted: idbSaved, offloadedToIdb: idbSaved };
+  }
+  if (idbSaved) {
+    confirmedIdbValues.set(key, serialized);
+  }
+  const { localSaved, offloadedToIdb } = mirrorToLocalStorageSafely(key, serialized, now, idbSaved);
+  if (idbSaved || localSaved) {
+    hydratedCache.set(key, serialized);
+    blobUpdatedAtCache.set(key, now);
+  }
   return {
     persisted: idbSaved || localSaved,
     offloadedToIdb: offloadedToIdb && idbSaved,
@@ -199,23 +250,32 @@ export const writeLargeTavernValueAsync = async (
 };
 
 export const readLargeTavernValueAsync = async (key: string): Promise<string | null> => {
+  const epochBefore = keyMutationEpoch.get(key) || 0;
   const syncVal = readLargeTavernValue(key);
   if (typeof indexedDB === 'undefined') return syncVal;
   const blob = await loadTavernKvBlob(key);
+  if ((keyMutationEpoch.get(key) || 0) !== epochBefore) {
+    // 等待 IDB 期间发生了新的写/删，直接返回当前最新缓存
+    return readLargeTavernValue(key);
+  }
   if (!blob) return syncVal;
   const localTs = getLargeTavernUpdatedAt(key);
   if (!syncVal || blob.updatedAt >= localTs) {
     hydratedCache.set(key, blob.value);
     blobUpdatedAtCache.set(key, blob.updatedAt);
+    confirmedIdbValues.set(key, blob.value);
+    reconcileLocalMirrorFromIdb(key, blob.value, blob.updatedAt);
     return blob.value;
   }
   return syncVal;
 };
 
 export const removeLargeTavernValue = (key: string): void => {
+  bumpMutationEpoch(key);
   hydratedCache.delete(key);
   lastMirroredLocalValue.delete(key);
   blobUpdatedAtCache.delete(key);
+  confirmedIdbValues.delete(key);
   if (typeof localStorage !== 'undefined') {
     try {
       localStorage.removeItem(key);
@@ -243,7 +303,7 @@ export const getLargeTavernUpdatedAt = (key: string): number => {
  * 启动或进入酒馆时执行：
  * 1. 从 IndexedDB 回填大容量数据（卡片/插件/世界书/剧情群聊设定）至内存热缓存；
  * 2. 若旧用户数据仅在 localStorage，自动平滑迁移至 IndexedDB；
- * 3. 若旧版 localStorage 残留超过 200K 字符的大数据且已安全存入 IndexedDB，主动释放 localStorage 空间防爆仓。
+ * 3. 若旧版 localStorage 残留超过 40K 字符的大数据且已安全存入 IndexedDB，主动释放 localStorage 空间防爆仓。
  */
 export const hydrateLargeTavernStorage = async (): Promise<{ hydratedKeys: string[]; migratedKeys: string[] }> => {
   if (activeHydrationPromise) return activeHydrationPromise;
@@ -257,20 +317,28 @@ export const hydrateLargeTavernStorage = async (): Promise<{ hydratedKeys: strin
     }
 
     requestPersistentStorageQuota();
+    const initialEpochs = new Map(keyMutationEpoch);
     const blobs = await listTavernKvBlobs();
     const blobMap = new Map(blobs.map((b) => [b.key, b]));
     const keysToProcess = new Set<string>([...LARGE_TAVERN_STORAGE_KEYS, ...blobMap.keys()]);
-    // 一并自动迁移旧版 localStorage 中的滚动防误删自动备份，释放 5MB localStorage 空间
+    // 一并自动迁移旧版 localStorage 中的滚动防误删自动备份（排除 __idb_ts 元数据键），释放 5MB localStorage 空间
     if (typeof localStorage !== 'undefined') {
       try {
         for (let i = 0; i < localStorage.length; i += 1) {
           const k = localStorage.key(i);
-          if (k && k.startsWith('ycy_tavern_auto_backups_')) keysToProcess.add(k);
+          if (k && k.startsWith('ycy_tavern_auto_backups_') && !k.endsWith('__idb_ts')) {
+            keysToProcess.add(k);
+          }
         }
       } catch {}
     }
 
     for (const key of keysToProcess) {
+      if (key.endsWith('__idb_ts')) continue;
+      if ((keyMutationEpoch.get(key) || 0) !== (initialEpochs.get(key) || 0)) {
+        // 水合期间有并发写/删，绝不用旧 IDB 快照回滚或复活已删键
+        continue;
+      }
       const blob = blobMap.get(key);
       let localRaw: string | null = null;
       let localTs = 0;
@@ -281,31 +349,24 @@ export const hydrateLargeTavernStorage = async (): Promise<{ hydratedKeys: strin
           if (Number.isFinite(parsedTs) && parsedTs > 0) localTs = parsedTs;
         } catch {}
       }
+      const effectiveLocalTs = Math.max(localTs, blobUpdatedAtCache.get(key) || 0);
 
-      if (blob && (!localRaw || blob.updatedAt >= localTs)) {
+      if (blob && blob.updatedAt >= effectiveLocalTs) {
         const prev = hydratedCache.get(key);
         hydratedCache.set(key, blob.value);
         blobUpdatedAtCache.set(key, blob.updatedAt);
-        // 若 localStorage 里残留了大体积副本，主动清理为轻量配置腾出配额
-        if (localRaw && localRaw.length > LOCAL_STORAGE_MIRROR_MAX_CHARS && typeof localStorage !== 'undefined') {
-          try {
-            localStorage.removeItem(key);
-            localStorage.setItem(tsKeyFor(key), String(blob.updatedAt));
-            lastMirroredLocalValue.delete(key);
-          } catch {}
-        } else if (localRaw === blob.value) {
-          lastMirroredLocalValue.set(key, blob.value);
-        } else {
-          lastMirroredLocalValue.delete(key);
-        }
+        confirmedIdbValues.set(key, blob.value);
+        reconcileLocalMirrorFromIdb(key, blob.value, blob.updatedAt);
         if (prev !== blob.value) hydratedKeys.push(key);
-      } else if (localRaw && (!blob || localTs > blob.updatedAt)) {
+      } else if (localRaw && (!blob || effectiveLocalTs > blob.updatedAt)) {
         // 平滑迁移旧版 localStorage 大数据到 IndexedDB
-        const now = localTs || Date.now();
+        const now = effectiveLocalTs || Date.now();
+        const preSaveEpoch = keyMutationEpoch.get(key) || 0;
         hydratedCache.set(key, localRaw);
         blobUpdatedAtCache.set(key, now);
         const savedToIdb = await saveTavernKvBlob(key, localRaw, now);
-        if (savedToIdb) {
+        if (savedToIdb && (keyMutationEpoch.get(key) || 0) === preSaveEpoch) {
+          confirmedIdbValues.set(key, localRaw);
           migratedKeys.push(key);
           if (localRaw.length > LOCAL_STORAGE_MIRROR_MAX_CHARS && typeof localStorage !== 'undefined') {
             try {

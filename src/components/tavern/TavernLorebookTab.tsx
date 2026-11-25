@@ -97,6 +97,7 @@ const TavernHardwareLorebookPanel: React.FC = () => {
     const primary = keywords.split(/[,，\s]+/).filter(Boolean);
     const secondary = secondaryKeywords.split(/[,，\s]+/).filter(Boolean);
     if (primary.length === 0 || !content.trim()) return;
+    const isTimedOnly = actionType === 'enema_fill' || actionType === 'enema_drain' || actionType === 'toy_pattern';
     const hardwareAction: NonNullable<LorebookEntry['hardwareAction']> = actionType === 'brake_stop'
       ? { type: 'brake_stop' }
       : {
@@ -104,11 +105,12 @@ const TavernHardwareLorebookPanel: React.FC = () => {
           target: actionType === 'ems_wave' || actionType === 'toy_pattern'
             ? actionTarget
             : actionType === 'ems_strength' ? 'AB' : undefined,
-          stopMode: actionType === 'enema_fill' || actionType === 'enema_drain' ? 'timed' : stopMode,
-          durationSec: actionType === 'enema_fill' || actionType === 'enema_drain' || stopMode === 'timed'
+          stopMode: isTimedOnly ? 'timed' : stopMode,
+          durationSec: isTimedOnly || stopMode === 'timed'
             ? maximumDurationSec
             : undefined,
         };
+    const existingEnabled = editingId ? (entries.find((e) => e.id === editingId)?.enabled ?? true) : true;
     const patch = {
       keywords: primary,
       secondaryKeywords: secondary.length > 0 ? secondary : undefined,
@@ -117,7 +119,7 @@ const TavernHardwareLorebookPanel: React.FC = () => {
       priority,
       cooldownSec,
       hardwareAction,
-      enabled: true,
+      enabled: existingEnabled,
     };
     if (editingId) engine.updateEntry(editingId, patch);
     else engine.addEntry(patch);
@@ -454,7 +456,7 @@ const TavernHardwareLorebookPanel: React.FC = () => {
                     ? '律动使用预设节奏，各马达输出仍受硬件调控上限约束。'
                     : `本规则不保存固定挡位。AI 将在硬件调控的 ${actionType === 'toy_motor' ? `${toyMinimum}-${toyMaximum}` : `${emsMinimum}-${emsMaximum}`} 范围内选择。`}
                 </p>
-                {actionType !== 'enema_fill' && actionType !== 'enema_drain' && (
+                {actionType !== 'enema_fill' && actionType !== 'enema_drain' && actionType !== 'toy_pattern' && (
                   <label className="block text-[10px] font-bold text-slate-500">
                     停止方式
                     <select
@@ -467,7 +469,7 @@ const TavernHardwareLorebookPanel: React.FC = () => {
                     </select>
                   </label>
                 )}
-                {(stopMode === 'timed' || actionType === 'enema_fill' || actionType === 'enema_drain') && (
+                {(stopMode === 'timed' || actionType === 'enema_fill' || actionType === 'enema_drain' || actionType === 'toy_pattern') && (
                   <label className="block text-[10px] font-bold text-slate-500">
                     AI 可选最大时长（秒）
                     <input

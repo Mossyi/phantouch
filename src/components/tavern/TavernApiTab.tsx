@@ -12,7 +12,7 @@ import {
 import { TavernApiProtocol, TavernImageModelConfig, TavernInstructTemplate, TavernModelConfig, TavernReasoningEffort } from '../../core/tavern/tavernTypes';
 import { INSTRUCT_TEMPLATE_META, type InstructTemplateId } from '../../core/ai/instructTemplates';
 import { getTavernStorageStats, type TavernStorageStats } from '../../core/tavern/tavernChatRepository';
-import { hydrateLargeTavernStorage } from '../../core/tavern/tavernLargeStorage';
+import { hydrateLargeTavernStorage, TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
 import {
   activateConnectionProfileBoundPreset,
   applyConnectionProfileToConfig,
@@ -106,10 +106,24 @@ export const TavernApiTab: React.FC = () => {
   const [showAdvancedApi, setShowAdvancedApi] = useState(false);
 
   useEffect(() => {
-    const syncPresets = () => setJailbreakPresets(loadTavernJailbreakConfig().presets);
+    const syncPresets = () => {
+      const presets = loadTavernJailbreakConfig().presets;
+      setJailbreakPresets(presets);
+      setProfileBoundPresetId((prev) => (prev && presets.some((p) => p.id === prev) ? prev : ''));
+    };
     window.addEventListener(TAVERN_JAILBREAK_EVENT, syncPresets);
-    return () => window.removeEventListener(TAVERN_JAILBREAK_EVENT, syncPresets);
+    window.addEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, syncPresets);
+    return () => {
+      window.removeEventListener(TAVERN_JAILBREAK_EVENT, syncPresets);
+      window.removeEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, syncPresets);
+    };
   }, []);
+  const [openRouterProvidersText, setOpenRouterProvidersText] = useState(() => (store.getTavernModelConfig().openRouterProviders || []).join(', '));
+  const [openRouterQuantizationsText, setOpenRouterQuantizationsText] = useState(() => (store.getTavernModelConfig().openRouterQuantizations || []).join(', '));
+  const [excludeBodyParamsText, setExcludeBodyParamsText] = useState(() => (store.getTavernModelConfig().excludeBodyParams || []).join(', '));
+  const [autoSwipeBlacklistText, setAutoSwipeBlacklistText] = useState(() => (store.getGenerationConfig().autoSwipeBlacklist || []).join('\n'));
+  const [customStoppingStringsText, setCustomStoppingStringsText] = useState(() => (store.getGenerationConfig().customStoppingStrings || []).join('\n'));
+  const officialModelsRequestRef = useRef<AbortController | null>(null);
   const [customHeadersText, setCustomHeadersText] = useState(() => (
     store.getTavernModelConfig().customHeaders ? JSON.stringify(store.getTavernModelConfig().customHeaders, null, 2) : ''
   ));
@@ -146,7 +160,7 @@ export const TavernApiTab: React.FC = () => {
   const applyOfficialModels = (models: string[]) => {
     setOfficialModels(models);
     setConfig((current) => {
-      if (models.includes(current.model) || models.length === 0) return current;
+      if (current.provider !== 'dzmm' || models.includes(current.model) || models.length === 0) return current;
       const preferred = models.find((model) => model === 'nalang-max-0826-16k')
         || models.find((model) => model.startsWith('nalang-max'))
         || models[0];
@@ -155,16 +169,23 @@ export const TavernApiTab: React.FC = () => {
   };
 
   const refreshOfficialModels = async () => {
+    officialModelsRequestRef.current?.abort();
+    const controller = new AbortController();
+    officialModelsRequestRef.current = controller;
     setModelsLoading(true);
     setModelMessage(null);
     try {
-      const models = (await DZMMApiClient.listCardChatModels()).map((model) => model.id);
+      const models = (await DZMMApiClient.listCardChatModels(controller.signal)).map((model) => model.id);
+      if (controller.signal.aborted) return;
       applyOfficialModels(models);
       setModelMessage(`已同步 ${models.length} 个 DZMM Card Chat 模型`);
     } catch (error) {
-      setModelMessage(error instanceof Error ? error.message : 'DZMM 模型列表加载失败');
+      if (!controller.signal.aborted) {
+        setModelMessage(error instanceof Error ? error.message : 'DZMM 模型列表加载失败');
+      }
     } finally {
-      setModelsLoading(false);
+      if (officialModelsRequestRef.current === controller) officialModelsRequestRef.current = null;
+      if (!controller.signal.aborted) setModelsLoading(false);
     }
   };
 
@@ -191,6 +212,7 @@ export const TavernApiTab: React.FC = () => {
   }, [config.provider, officialModels.length]);
 
   useEffect(() => () => {
+    officialModelsRequestRef.current?.abort();
     localSdResourceRequestRef.current?.abort();
     testAbortRef.current?.abort();
   }, []);
@@ -320,6 +342,9 @@ export const TavernApiTab: React.FC = () => {
       setCustomHeadersText(next.customHeaders ? JSON.stringify(next.customHeaders, null, 2) : '');
       setCustomBodyText(next.customBody ? JSON.stringify(next.customBody, null, 2) : '');
       setLogitBiasText(next.logitBias ? JSON.stringify(next.logitBias, null, 2) : '');
+      setOpenRouterProvidersText((next.openRouterProviders || []).join(', '));
+      setOpenRouterQuantizationsText((next.openRouterQuantizations || []).join(', '));
+      setExcludeBodyParamsText((next.excludeBodyParams || []).join(', '));
       setSavedToast(true);
       scheduleToastReset(() => setSavedToast(false));
     } catch (error) {
@@ -382,6 +407,7 @@ export const TavernApiTab: React.FC = () => {
               instructTemplate: config.instructTemplate,
               customHeaders: parsed.customHeaders,
               customBody: parsed.customBody,
+              excludeBodyParams: config.excludeBodyParams,
             } : {}),
           },
         });
@@ -439,9 +465,13 @@ export const TavernApiTab: React.FC = () => {
     setProfileNameInput('');
     setProfileBoundPresetId('');
     setConfig((current) => ({ ...current, ...effectiveConfig, activeProfileId: profile.id }));
-    store.setTavernModelConfig({ ...effectiveConfig, activeProfileId: profile.id });
-    setSavedToast(true);
-    scheduleToastReset(() => setSavedToast(false));
+    try {
+      store.setTavernModelConfig({ ...effectiveConfig, activeProfileId: profile.id });
+      setSavedToast(true);
+      scheduleToastReset(() => setSavedToast(false));
+    } catch (error) {
+      setModelMessage(error instanceof Error ? `方案已保存，但尚未激活：${error.message}` : '方案已保存，请补全凭证后点击保存激活');
+    }
   };
 
   const handleApplyProfile = (profile: TavernConnectionProfile) => {
@@ -453,6 +483,9 @@ export const TavernApiTab: React.FC = () => {
       setCustomHeadersText(saved.customHeaders ? JSON.stringify(saved.customHeaders, null, 2) : '');
       setCustomBodyText(saved.customBody ? JSON.stringify(saved.customBody, null, 2) : '');
       setLogitBiasText(saved.logitBias ? JSON.stringify(saved.logitBias, null, 2) : '');
+      setOpenRouterProvidersText((saved.openRouterProviders || []).join(', '));
+      setOpenRouterQuantizationsText((saved.openRouterQuantizations || []).join(', '));
+      setExcludeBodyParamsText((saved.excludeBodyParams || []).join(', '));
       setCustomHeadersError(null);
       setCustomBodyError(null);
       setLogitBiasError(null);
@@ -462,10 +495,18 @@ export const TavernApiTab: React.FC = () => {
       setSavedToast(true);
       scheduleToastReset(() => setSavedToast(false));
     } catch (error) {
-      // 若方案未记住 Key 且为 DZMM，先填进表单让用户补 Key
+      // 若方案未记住 Key 且为 DZMM，先填进表单让用户补 Key，并同步清理所有旧方案残留草稿与报错
       setConfig(nextConfig);
       setCustomHeadersText(nextConfig.customHeaders ? JSON.stringify(nextConfig.customHeaders, null, 2) : '');
       setCustomBodyText(nextConfig.customBody ? JSON.stringify(nextConfig.customBody, null, 2) : '');
+      setLogitBiasText(nextConfig.logitBias ? JSON.stringify(nextConfig.logitBias, null, 2) : '');
+      setOpenRouterProvidersText((nextConfig.openRouterProviders || []).join(', '));
+      setOpenRouterQuantizationsText((nextConfig.openRouterQuantizations || []).join(', '));
+      setExcludeBodyParamsText((nextConfig.excludeBodyParams || []).join(', '));
+      setCustomHeadersError(null);
+      setCustomBodyError(null);
+      setLogitBiasError(null);
+      setTestState({ loading: false });
       if (error instanceof Error) setModelMessage(error.message);
     }
   };
@@ -473,7 +514,11 @@ export const TavernApiTab: React.FC = () => {
   const handleDeleteProfile = (id: string) => {
     setProfiles(deleteTavernConnectionProfile(id));
     if (config.activeProfileId === id) {
-      setConfig((current) => ({ ...current, activeProfileId: undefined }));
+      const next = { ...config, activeProfileId: undefined };
+      setConfig(next);
+      try {
+        store.setTavernModelConfig(next);
+      } catch {}
     }
   };
 
@@ -527,6 +572,8 @@ export const TavernApiTab: React.FC = () => {
       return;
     }
     setGenerationConfig(saved);
+    setAutoSwipeBlacklistText((saved.autoSwipeBlacklist || []).join('\n'));
+    setCustomStoppingStringsText((saved.customStoppingStrings || []).join('\n'));
     setGenerationSavedToast(true);
     scheduleToastReset(() => setGenerationSavedToast(false));
   };
@@ -790,6 +837,7 @@ export const TavernApiTab: React.FC = () => {
                 onClick={() => setConfig((current) => current.provider === provider ? current : ({
                   ...current,
                   provider,
+                  activeProfileId: undefined,
                   apiKey: '',
                   rememberApiKey: false,
                   ...(provider === 'dzmm' ? {
@@ -1100,11 +1148,14 @@ export const TavernApiTab: React.FC = () => {
                             OpenRouter 首选供应商顺序
                             <input
                               type="text"
-                              value={(config.openRouterProviders || []).join(', ')}
+                              value={openRouterProvidersText}
                               onChange={(event) => {
-                                const list = event.target.value.split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
-                                setConfig({ ...config, openRouterProviders: list.length > 0 ? list : undefined });
+                                const raw = event.target.value;
+                                setOpenRouterProvidersText(raw);
+                                const list = raw.split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
+                                setConfig((prev) => ({ ...prev, openRouterProviders: list.length > 0 ? list : undefined }));
                               }}
+                              onBlur={() => setOpenRouterProvidersText((config.openRouterProviders || []).join(', '))}
                               placeholder="例如：Anthropic, Google"
                               className="mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10.5px] text-slate-800"
                             />
@@ -1113,15 +1164,18 @@ export const TavernApiTab: React.FC = () => {
                             OpenRouter 量化精度筛选 (quantizations)
                             <input
                               type="text"
-                              value={(config.openRouterQuantizations || []).join(', ')}
+                              value={openRouterQuantizationsText}
                               onChange={(event) => {
-                                const list = event.target.value
+                                const raw = event.target.value;
+                                setOpenRouterQuantizationsText(raw);
+                                const list = raw
                                   .split(/[,，\s]+/)
                                   .map((s) => s.trim().toLowerCase())
                                   .filter((s) => /^[a-z0-9_-]{2,16}$/.test(s))
                                   .slice(0, 8);
-                                setConfig({ ...config, openRouterQuantizations: list.length > 0 ? list : undefined });
+                                setConfig((prev) => ({ ...prev, openRouterQuantizations: list.length > 0 ? list : undefined }));
                               }}
+                              onBlur={() => setOpenRouterQuantizationsText((config.openRouterQuantizations || []).join(', '))}
                               placeholder="例如：fp8, bf16, fp16"
                               className="mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10.5px] font-mono text-slate-800"
                             />
@@ -1652,10 +1706,14 @@ export const TavernApiTab: React.FC = () => {
                         <label className="text-[10.5px] font-bold text-slate-700">请求体排除参数黑名单 (exclude_body_params)</label>
                         <button
                           type="button"
-                          onClick={() => setConfig({
-                            ...config,
-                            excludeBodyParams: ['temperature', 'top_p', 'frequency_penalty', 'presence_penalty'],
-                          })}
+                          onClick={() => {
+                            const presetExclude = ['temperature', 'top_p', 'frequency_penalty', 'presence_penalty'];
+                            setExcludeBodyParamsText(presetExclude.join(', '));
+                            setConfig({
+                              ...config,
+                              excludeBodyParams: presetExclude,
+                            });
+                          }}
                           className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 text-[9.5px] font-bold text-amber-700 hover:bg-amber-100"
                         >
                           一键适配 o1/o3/推理站
@@ -1663,14 +1721,17 @@ export const TavernApiTab: React.FC = () => {
                       </div>
                       <input
                         type="text"
-                        value={(config.excludeBodyParams || []).join(', ')}
+                        value={excludeBodyParamsText}
                         onChange={(event) => {
-                          const list = event.target.value
+                          const raw = event.target.value;
+                          setExcludeBodyParamsText(raw);
+                          const list = raw
                             .split(/[,，\s]+/)
                             .map((s) => s.trim())
                             .filter(Boolean);
-                          setConfig({ ...config, excludeBodyParams: list.length > 0 ? list : undefined });
+                          setConfig((prev) => ({ ...prev, excludeBodyParams: list.length > 0 ? list : undefined }));
                         }}
+                        onBlur={() => setExcludeBodyParamsText((config.excludeBodyParams || []).join(', '))}
                         placeholder="逗号分隔，例如：temperature, top_p, frequency_penalty, presence_penalty"
                         className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/70 px-2.5 py-1.5 font-mono text-[10.5px] text-slate-800 outline-none focus:border-pink-400 focus:bg-white"
                       />
@@ -1723,7 +1784,20 @@ export const TavernApiTab: React.FC = () => {
         <div className="space-y-4">
         <TavernJailbreakEditor
           currentModelId={config.provider === 'system' ? systemModelId : config.model}
-          onSamplersSynced={() => setGenerationConfig(store.getGenerationConfig())}
+          onSamplersSynced={() => {
+            const nextGen = store.getGenerationConfig();
+            setGenerationConfig(nextGen);
+            setAutoSwipeBlacklistText((nextGen.autoSwipeBlacklist || []).join('\n'));
+            setCustomStoppingStringsText((nextGen.customStoppingStrings || []).join('\n'));
+            const nextCfg = store.getTavernModelConfig();
+            setConfig(nextCfg);
+            setCustomHeadersText(nextCfg.customHeaders ? JSON.stringify(nextCfg.customHeaders, null, 2) : '');
+            setCustomBodyText(nextCfg.customBody ? JSON.stringify(nextCfg.customBody, null, 2) : '');
+            setLogitBiasText(nextCfg.logitBias ? JSON.stringify(nextCfg.logitBias, null, 2) : '');
+            setOpenRouterProvidersText((nextCfg.openRouterProviders || []).join(', '));
+            setOpenRouterQuantizationsText((nextCfg.openRouterQuantizations || []).join(', '));
+            setExcludeBodyParamsText((nextCfg.excludeBodyParams || []).join(', '));
+          }}
         />
         <section className="rounded-3xl border border-pink-100/90 bg-white p-4 sm:p-5 shadow-[0_4px_20px_rgba(233,104,146,0.06)] text-slate-800 space-y-4">
           <div className="flex items-start gap-3">
@@ -2501,9 +2575,11 @@ export const TavernApiTab: React.FC = () => {
                         <span>自定义拒答黑名单（每行或逗号分隔，留空使用内置中英拒答词库）</span>
                         <textarea
                           rows={2}
-                          value={(generationConfig.autoSwipeBlacklist || []).join('\n')}
+                          value={autoSwipeBlacklistText}
                           onChange={(event) => {
-                            const list = event.target.value
+                            const raw = event.target.value;
+                            setAutoSwipeBlacklistText(raw);
+                            const list = raw
                               .split(/[\n,，]+/)
                               .map((item) => item.trim())
                               .filter(Boolean)
@@ -2513,6 +2589,7 @@ export const TavernApiTab: React.FC = () => {
                               autoSwipeBlacklist: list.length > 0 ? list : undefined,
                             }));
                           }}
+                          onBlur={() => setAutoSwipeBlacklistText((generationConfig.autoSwipeBlacklist || []).join('\n'))}
                           placeholder={DEFAULT_AUTO_SWIPE_BLACKLIST.slice(0, 4).join(' / ')}
                           className="mt-1 w-full rounded-lg border border-pink-200 bg-white p-1.5 text-[10px] text-slate-700 outline-none focus:border-pink-400"
                         />
@@ -2641,9 +2718,11 @@ export const TavernApiTab: React.FC = () => {
                     <span>全局自定义停止词（custom_stopping_strings，每行一条，支持 \n 与宏，最多 4 条生效）</span>
                     <textarea
                       rows={2}
-                      value={(generationConfig.customStoppingStrings || []).join('\n')}
+                      value={customStoppingStringsText}
                       onChange={(event) => {
-                        const list = event.target.value
+                        const raw = event.target.value;
+                        setCustomStoppingStringsText(raw);
+                        const list = raw
                           .split('\n')
                           .map((s) => s.trimEnd())
                           .filter((s) => s.length > 0)
@@ -2653,6 +2732,7 @@ export const TavernApiTab: React.FC = () => {
                           customStoppingStrings: list.length > 0 ? list : undefined,
                         }));
                       }}
+                      onBlur={() => setCustomStoppingStringsText((generationConfig.customStoppingStrings || []).join('\n'))}
                       placeholder={'\\n{{user}}:\n</reply>'}
                       className="mt-1 w-full rounded-lg border border-amber-200 bg-white p-1.5 font-mono text-[10px] text-slate-700 outline-none focus:border-amber-400"
                     />

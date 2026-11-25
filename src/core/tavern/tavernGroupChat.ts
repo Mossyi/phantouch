@@ -37,6 +37,7 @@ export const DEFAULT_TAVERN_GROUP_CHAT_SETTINGS: TavernGroupChatSettings = {
 const GROUP_SETTINGS_STORAGE_KEY = 'ycy_tavern_group_chat_settings_v1';
 
 const clampTalk = (v: unknown, fallback = 0.5): number => {
+  if (v === '' || v === null || v === undefined || typeof v === 'boolean') return fallback;
   const n = Number(v);
   if (!Number.isFinite(n)) return fallback;
   return Math.round(Math.min(1, Math.max(0, n)) * 100) / 100;
@@ -178,12 +179,17 @@ export const selectNextGroupSpeakers = (params: {
     if (picked) return { speakers: [picked], nextSettings: settings };
   }
 
+  const safeMaxSpeakers = Number.isFinite(maxSpeakers) ? Math.max(1, Math.floor(maxSpeakers)) : 1;
+  const safeRng = (): number => {
+    const r = rng();
+    return Number.isFinite(r) ? Math.min(0.999999, Math.max(0, r)) : 0;
+  };
   const eligible = (!settings.allowSelfResponses && lastSpeakerCardId && eligibleAll.length > 1)
     ? eligibleAll.filter((c) => c.id !== lastSpeakerCardId)
     : eligibleAll;
 
   if (settings.activationStrategy === 'manual') {
-    const mentioned = findMentionedParticipants(eligibleAll, latestText);
+    const mentioned = findMentionedParticipants(eligible, latestText);
     return {
       speakers: [mentioned[0] || eligible[0]],
       nextSettings: settings,
@@ -191,7 +197,11 @@ export const selectNextGroupSpeakers = (params: {
   }
 
   if (settings.activationStrategy === 'list') {
-    const idx = settings.listCursor % eligibleAll.length;
+    const rawCursor = Number.isInteger(settings.listCursor) && settings.listCursor >= 0 ? settings.listCursor : 0;
+    let idx = rawCursor % eligibleAll.length;
+    if (!settings.allowSelfResponses && eligibleAll.length > 1 && eligibleAll[idx].id === lastSpeakerCardId) {
+      idx = (idx + 1) % eligibleAll.length;
+    }
     const chosen = eligibleAll[idx];
     return {
       speakers: [chosen],
@@ -208,7 +218,7 @@ export const selectNextGroupSpeakers = (params: {
       remaining = eligible;
       nextSpoken = [];
     }
-    const chosen = remaining[Math.floor(Math.min(0.999999, Math.max(0, rng())) * remaining.length)];
+    const chosen = remaining[Math.floor(safeRng() * remaining.length)];
     nextSpoken.push(chosen.id);
     return {
       speakers: [chosen],
@@ -216,21 +226,21 @@ export const selectNextGroupSpeakers = (params: {
     };
   }
 
-  // natural 策略：优先按点名顺序触发，否则按 talkativeness 概率抽选
-  const mentioned = findMentionedParticipants(eligibleAll, latestText);
+  // natural 策略：优先在允许发言池 eligible 内按点名顺序触发（遵守 allowSelfResponses: false，防 Auto-Mode 自言自语死循环），否则按 talkativeness 概率抽选
+  const mentioned = findMentionedParticipants(eligible, latestText);
   if (mentioned.length > 0) {
-    return { speakers: mentioned.slice(0, Math.max(1, maxSpeakers)), nextSettings: settings };
+    return { speakers: mentioned.slice(0, safeMaxSpeakers), nextSettings: settings };
   }
 
   const rolled: TavernCharacterCard[] = [];
   for (const card of eligible) {
     const talk = getEffectiveTalkativeness(card, settings);
-    if (talk > 0 && rng() <= talk) {
+    if (talk > 0 && safeRng() <= talk) {
       rolled.push(card);
     }
   }
   if (rolled.length > 0) {
-    return { speakers: rolled.slice(0, Math.max(1, maxSpeakers)), nextSettings: settings };
+    return { speakers: rolled.slice(0, safeMaxSpeakers), nextSettings: settings };
   }
 
   // 兜底：选健谈度最高或随机一位
@@ -239,6 +249,8 @@ export const selectNextGroupSpeakers = (params: {
   );
   return { speakers: [sortedByTalk[0]], nextSettings: settings };
 };
+
+const escapeMentionRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const findMentionedParticipants = (
   participants: TavernCharacterCard[],
@@ -251,7 +263,15 @@ const findMentionedParticipants = (
     const names = [card.nickname, card.name].filter((n): n is string => Boolean(n && n.trim()));
     let bestPos = Number.POSITIVE_INFINITY;
     for (const rawName of names) {
-      const idx = src.indexOf(rawName.trim().toLowerCase());
+      const needle = rawName.trim().toLowerCase();
+      let idx = -1;
+      if (/^[\x20-\x7e]+$/.test(needle)) {
+        // 纯拉丁/ASCII 名称按词边界匹配，避免 "Al" 误命中 "all" / "Ai" 误命中 "wait"
+        const m = new RegExp(`(?<![a-z0-9])${escapeMentionRegex(needle)}(?![a-z0-9])`, 'i').exec(src);
+        idx = m ? m.index : -1;
+      } else {
+        idx = src.indexOf(needle);
+      }
       if (idx >= 0 && idx < bestPos) bestPos = idx;
     }
     if (Number.isFinite(bestPos)) {
@@ -290,11 +310,16 @@ export const buildGroupAppendContext = (params: {
   const mutedSet = new Set(mutedIds);
   const includeMuted = generationMode === 'append_disabled';
   const others = participants.filter((c) => c.id !== speaker.id && (includeMuted || !mutedSet.has(c.id)));
+  const baseGroupMacroCtx: TavernMacroContext = {
+    group: participants.map((c) => c.nickname || c.name),
+    groupNotMuted: participants.filter((c) => !mutedSet.has(c.id)).map((c) => c.nickname || c.name),
+    ...macroContext,
+  };
   const parts: string[] = [];
 
   if (groupScenario?.trim()) {
     const expandedScenario = expandTavernMacros(groupScenario.trim(), {
-      ...macroContext,
+      ...baseGroupMacroCtx,
       char: speaker.nickname || speaker.name,
     }).trim();
     if (expandedScenario) {
@@ -305,7 +330,7 @@ export const buildGroupAppendContext = (params: {
   if ((generationMode === 'append' || generationMode === 'append_disabled') && others.length > 0) {
     const peerLines = others.map((peer) => {
       const label = peer.nickname || peer.name;
-      const peerCtx: TavernMacroContext = { ...macroContext, char: label };
+      const peerCtx: TavernMacroContext = { ...baseGroupMacroCtx, char: label };
       const desc = expandTavernMacros(peer.description || '', peerCtx).trim().slice(0, 600);
       const pers = expandTavernMacros(peer.personality || '', peerCtx).trim().slice(0, 300);
       const mutedTag = mutedSet.has(peer.id) ? '（当前禁言/暂未发言但在场）' : '';
@@ -320,7 +345,7 @@ export const buildGroupAppendContext = (params: {
   const nudgeRaw = groupNudgePrompt?.trim()
     || `[仅以 {{char}} 的视角和口吻回复下一段，不要替 {{user}} 或其他在场角色（{{notChar}}）代写台词或行动。]`;
   const expandedNudge = expandTavernMacros(nudgeRaw, {
-    ...macroContext,
+    ...baseGroupMacroCtx,
     char: speaker.nickname || speaker.name,
   }).trim();
   if (expandedNudge) parts.push(expandedNudge);

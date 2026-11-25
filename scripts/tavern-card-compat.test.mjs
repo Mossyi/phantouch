@@ -4599,3 +4599,147 @@ test('五轮深度排障 第 4 轮回归：Regex/STscript/QuickReplies/Sandbox �
   assert.ok(Number.isFinite(stats.estimatedTotalTokens) && stats.estimatedTotalTokens > 0);
   assert.equal(stats.measuredPromptTokens, 0);
 });
+
+test('五轮深度排障 第 5 轮回归：大存储竞态/镜像保护、自定义 TTS、识图模板安全、群聊自回防护与翻译围栏', async () => {
+  const ls = await load('../src/core/tavern/tavernLargeStorage.ts');
+  const tts = await load('../src/core/tavern/tavernCustomTts.ts');
+  const cap = await load('../src/core/tavern/tavernImageCaption.ts');
+  const grp = await load('../src/core/tavern/tavernGroupChat.ts');
+  const tr = await load('../src/core/tavern/tavernTranslator.ts');
+
+  // 构造独立 localStorage 桩
+  const storeMap = new Map();
+  const prevLs = globalThis.localStorage;
+  const prevIdb = globalThis.indexedDB;
+  globalThis.localStorage = {
+    getItem: (k) => (storeMap.has(k) ? storeMap.get(k) : null),
+    setItem: (k, v) => { storeMap.set(k, String(v)); },
+    removeItem: (k) => { storeMap.delete(k); },
+    clear: () => { storeMap.clear(); },
+    key: (i) => Array.from(storeMap.keys())[i] ?? null,
+    get length() { return storeMap.size; },
+  };
+
+  try {
+    // 1. tavernLargeStorage：未确认落盘 IDB 的镜像不得被回收，__idb_ts 绝不被误判为业务键
+    ls.resetLargeTavernStorageCache();
+    globalThis.indexedDB = {};
+    const bigPayload = 'A'.repeat(25_000);
+    globalThis.localStorage.setItem('ycy_tavern_worldbooks', bigPayload);
+    globalThis.localStorage.setItem('ycy_tavern_worldbooks__idb_ts', String(Date.now()));
+    const freed = ls.reclaimLocalStorageMirrors();
+    assert.equal(freed, 0, '尚未确认落盘 IndexedDB 的大镜像键不得被静默回收');
+    assert.equal(globalThis.localStorage.getItem('ycy_tavern_worldbooks'), bigPayload);
+    assert.ok(globalThis.localStorage.getItem('ycy_tavern_worldbooks__idb_ts'), '__idb_ts 哨兵键不得被回收');
+
+    // 2. tavernCustomTts：空串 speed 归一为 1.0、ElevenLabs URL 不含尾斜杠、跨渠道不漏 Key、已中止信号直接返回 false、流式朗读保护 x<y
+    const normTts = tts.normalizeTavernCustomTtsConfig({
+      provider: 'elevenlabs',
+      apiKey: 'el-secret-key',
+      baseUrl: 'https://api.elevenlabs.io/v1/text-to-speech',
+      voiceId: 'voice_001',
+      speed: '',
+    });
+    assert.equal(normTts.speed, 1.0);
+    const req = tts.buildCustomTtsRequest(normTts, '你好');
+    assert.equal(req.url, 'https://api.elevenlabs.io/v1/text-to-speech/voice_001');
+    const savedTts = tts.saveTavernCustomTtsConfig({
+      provider: 'elevenlabs',
+      apiKey: 'el-secret-key',
+      rememberApiKey: false,
+      baseUrl: 'https://api.elevenlabs.io/v1/text-to-speech',
+      voiceId: 'voice_001',
+    });
+    assert.equal(savedTts.apiKey, 'el-secret-key');
+    const switchedTts = tts.saveTavernCustomTtsConfig({
+      provider: 'openai',
+      apiKey: '',
+      rememberApiKey: false,
+      baseUrl: 'https://api.openai.com/v1/audio/speech',
+      voiceId: 'alloy',
+    });
+    assert.equal(switchedTts.apiKey, '', '切换 provider/origin 后不得泄漏上一渠道的内存暂存 apiKey');
+    const ac = new AbortController();
+    ac.abort();
+    const spoken = await tts.speakWithCustomTts('测试', normTts, ac.signal);
+    assert.equal(spoken, false, '传入已 aborted 的 AbortSignal 应立即返回 false');
+    const buf = new tts.StreamingSpeechSentenceBuffer(4);
+    const sentences = buf.flush('当 x<y 时，立刻撤退。');
+    assert.equal(sentences.join(''), '当 x<y 时，立刻撤退。', 'flush 不得把数学比较符号 x<y 当作残缺 HTML 标签吞掉');
+
+    // 3. tavernImageCaption：局部保存保留其他字段、切换预设自动更新默认提示词、$$50/$& 无宏二次替换且 templateOverride 强制保留 {{caption}}
+    cap.saveTavernImageCaptionConfig({ preset: 'literary', template: '画面：{{caption}}' });
+    const partialCap = cap.saveTavernImageCaptionConfig({ preset: 'ocr' });
+    assert.equal(partialCap.preset, 'ocr');
+    assert.equal(partialCap.template, '画面：{{caption}}', '局部保存不应重置已有 template');
+    assert.equal(partialCap.prompt, cap.TAVERN_CAPTION_PRESETS.ocr.prompt, '切换预设未传 prompt 时应同步默认提示词');
+    const formattedCap = cap.formatImageCaptionsForContext(
+      ['标价 $$50 & {{char}} $&'],
+      { char: '小雪', user: '旅人', templateOverride: '[图]' },
+    );
+    assert.equal(formattedCap, '[图] 标价 $$50 & {{char}} $&');
+
+    // 4. tavernGroupChat：natural/manual/list 严格遵守 allowSelfResponses=false、talkativeness 空串归 0.5、ASCII 词边界防误匹配、默认 {{notChar}} 生效
+    const groupCards = [
+      { id: 'c1', name: 'Al', talkativeness: '' },
+      { id: 'c2', name: 'Bob', talkativeness: 0.8 },
+    ];
+    const groupCfg = grp.normalizeTavernGroupChatSettings({
+      activationStrategy: 'natural',
+      allowSelfResponses: false,
+      talkativenessByCard: { c1: '', c2: null },
+    });
+    assert.equal(groupCfg.talkativenessByCard.c1, 0.5);
+    assert.equal(groupCfg.talkativenessByCard.c2, 0.5);
+    const natRes = grp.selectNextGroupSpeakers({
+      participants: groupCards,
+      mutedIds: [],
+      settings: groupCfg,
+      latestText: 'Al 看着窗外说 all is well',
+      lastSpeakerCardId: 'c1',
+      rng: () => 0.1,
+    });
+    assert.deepEqual(natRes.speakers.map((c) => c.id), ['c2'], 'natural 模式 allowSelfResponses=false 时不得因自提姓名再次选中自己');
+    const listRes = grp.selectNextGroupSpeakers({
+      participants: groupCards,
+      mutedIds: [],
+      settings: { ...groupCfg, activationStrategy: 'list', listCursor: 0 },
+      latestText: '上一条是 Al 说的',
+      lastSpeakerCardId: 'c1',
+    });
+    assert.deepEqual(listRes.speakers.map((c) => c.id), ['c2'], 'list 模式 allowSelfResponses=false 时应跳过刚发言的角色');
+    const manualRes = grp.selectNextGroupSpeakers({
+      participants: [
+        { id: 'c2', name: 'Bob', talkativeness: 0.8 },
+        { id: 'c1', name: 'Al', talkativeness: 0.5 },
+      ],
+      mutedIds: [],
+      settings: { ...groupCfg, activationStrategy: 'manual', allowSelfResponses: true },
+      latestText: 'all aboard',
+    });
+    assert.deepEqual(manualRes.speakers.map((c) => c.id), ['c2'], '短英文名 Al 不应误匹配到 all，未点名时回退首位 Bob');
+    const grpCtx = grp.buildGroupAppendContext({
+      speaker: groupCards[0],
+      participants: groupCards,
+      generationMode: 'append',
+    });
+    assert.ok(grpCtx.includes('其他在场角色（Bob）'), '未传 macroContext.group 时 {{notChar}} 仍应正确填充');
+
+    // 5. tavernTranslator：局部保存不覆盖其他字段、保留正文末尾合法代码块、剥离外层带连字符语言围栏、null 输入不抛异常
+    tr.saveTavernTranslationConfig({ enabled: true, translateInputTo: 'en', translateReasoning: true });
+    const partialTr = tr.saveTavernTranslationConfig({ displayMode: 'translated_only' });
+    assert.equal(partialTr.enabled, true);
+    assert.equal(partialTr.translateInputTo, 'en');
+    assert.equal(partialTr.translateReasoning, true);
+    assert.equal(partialTr.displayMode, 'translated_only');
+    assert.equal(tr.cleanTranslatedOutput('```zh-CN\n译文：你好世界\n```'), '你好世界');
+    const withTrailingCode = '纸条内容：\n```json\n{"a":1}\n```';
+    assert.equal(tr.cleanTranslatedOutput(withTrailingCode), withTrailingCode, '不得截断正文末尾合法 Markdown 代码块');
+    const safePrompt = tr.buildTavernTranslationPrompt(null, 'zh-CN');
+    assert.equal(safePrompt.userPrompt, '');
+  } finally {
+    ls.resetLargeTavernStorageCache();
+    globalThis.localStorage = prevLs;
+    globalThis.indexedDB = prevIdb;
+  }
+});

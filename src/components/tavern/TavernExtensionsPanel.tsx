@@ -182,6 +182,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
   const [notice, setNotice] = useState('');
   const [captionConfig, setCaptionConfig] = useState<TavernImageCaptionConfig>(() => loadTavernImageCaptionConfig());
   const noticeTimerRef = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
 
   // 1. ST 前端插件宿主机
   const [extensions, setExtensions] = useState<InstalledStExtension[]>(() => loadInstalledStExtensions());
@@ -189,11 +190,18 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
   const extZipRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    isMountedRef.current = true;
     const onHydrated = () => {
       setExtensions(loadInstalledStExtensions());
+      setStRegexScripts(loadGlobalStRegexScripts());
+      setQrSets(loadTavernQuickReplySets());
+      setAvailableCards(TavernStore.getInstance().getCards());
     };
     window.addEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, onHydrated);
-    return () => window.removeEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, onHydrated);
+    return () => {
+      isMountedRef.current = false;
+      window.removeEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, onHydrated);
+    };
   }, []);
 
   // 2. ST 正则脚本 (regex_scripts)
@@ -250,6 +258,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
   }, []);
 
   const flashNotice = (msg: string) => {
+    if (!isMountedRef.current) return;
     setNotice(msg);
     if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
     noticeTimerRef.current = window.setTimeout(() => {
@@ -311,13 +320,14 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
   };
 
   // --- ST Regex handlers ---
-  const commitStRegex = (next: SillyTavernRegexScript[], msg?: string) => {
+  const commitStRegex = (next: SillyTavernRegexScript[], msg?: string): boolean => {
     if (!saveGlobalStRegexScripts(next)) {
       flashNotice('本地存储失败，ST 正则脚本未保存');
-      return;
+      return false;
     }
-    setStRegexScripts(next);
+    setStRegexScripts(loadGlobalStRegexScripts());
     if (msg) flashNotice(msg);
+    return true;
   };
 
   const filteredStRegexScripts = useMemo(() => {
@@ -404,13 +414,14 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
   };
 
   // --- Quick Replies handlers ---
-  const commitQrSets = (next: TavernQuickReplySet[], msg?: string) => {
+  const commitQrSets = (next: TavernQuickReplySet[], msg?: string): boolean => {
     if (!saveTavernQuickReplySets(next)) {
       flashNotice('快捷回复保存失败');
-      return;
+      return false;
     }
-    setQrSets(next);
+    setQrSets(loadTavernQuickReplySets());
     if (msg) flashNotice(msg);
+    return true;
   };
 
   const handleImportQuickReplies = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -420,8 +431,15 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
       if (file.size > 2_000_000) throw new Error('快捷回复文件不能超过 2 MB');
       const imported = importSillyTavernQuickReplyJson(JSON.parse(await file.text()));
       if (imported.length === 0) throw new Error('未识别到有效的 Quick Replies 数据');
-      const merged = [...imported, ...qrSets].slice(0, MAX_QUICK_REPLY_SETS);
-      commitQrSets(merged, `已导入 ${imported.length} 组快捷回复`);
+      const availableSlots = Math.max(0, MAX_QUICK_REPLY_SETS - qrSets.length);
+      if (availableSlots === 0) {
+        flashNotice(`快捷回复集已达上限（${MAX_QUICK_REPLY_SETS} 组），请先删除不需要的旧集合再导入`);
+        return;
+      }
+      const accepted = imported.slice(0, availableSlots);
+      const merged = [...accepted, ...qrSets];
+      const suffix = accepted.length < imported.length ? `（已达 ${MAX_QUICK_REPLY_SETS} 组上限，略过 ${imported.length - accepted.length} 组）` : '';
+      commitQrSets(merged, `已导入 ${accepted.length} 组快捷回复${suffix}`);
     } catch (error) {
       flashNotice(error instanceof Error ? error.message : 'Quick Replies 导入失败');
     } finally {
@@ -474,7 +492,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
       ...(editingQrDraft.item.executeOnNewChat ? { executeOnNewChat: true } : {}),
       ...(editingQrDraft.item.automationId?.trim() ? { automationId: editingQrDraft.item.automationId.trim().slice(0, 80) } : {}),
     };
-    commitQrSets(
+    if (commitQrSets(
       qrSets.map((s) => (
         s.id === editingQrDraft.setId
           ? {
@@ -485,8 +503,9 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
           : s
       )),
       `已更新快捷按钮「${label}」`,
-    );
-    setEditingQrDraft(null);
+    )) {
+      setEditingQrDraft(null);
+    }
   };
 
   const handleAddQuickReplyButton = () => {
@@ -498,6 +517,10 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
     }
     const customSetId = 'qrset_custom_default';
     const existing = qrSets.find((s) => s.id === customSetId);
+    if (!existing && qrSets.length >= MAX_QUICK_REPLY_SETS) {
+      flashNotice(`快捷回复集已达上限（${MAX_QUICK_REPLY_SETS} 组），请先删除一组后再新建按钮`);
+      return;
+    }
     const newItem = {
       id: `qr_${Date.now().toString(36)}`,
       label: label.slice(0, 40),
@@ -507,10 +530,11 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
     const nextSets = existing
       ? qrSets.map((s) => (s.id === customSetId ? { ...s, items: [...s.items, newItem], updatedAt: Date.now() } : s))
       : [{ id: customSetId, name: '常用快捷指令', enabled: true, items: [newItem], updatedAt: Date.now() }, ...qrSets];
-    commitQrSets(nextSets, `已添加快捷按钮「${label}」`);
-    setNewQrLabel('');
-    setNewQrMessage('');
-    setNewQrPreventAuto(false);
+    if (commitQrSets(nextSets, `已添加快捷按钮「${label}」`)) {
+      setNewQrLabel('');
+      setNewQrMessage('');
+      setNewQrPreventAuto(false);
+    }
   };
 
   const handleSaveRegexDraft = () => {
@@ -534,8 +558,9 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
     const next = exists
       ? stRegexScripts.map((s) => (s.id === clean.id ? clean : s))
       : [clean, ...stRegexScripts];
-    commitStRegex(next, exists ? 'ST 正则脚本已更新' : 'ST 正则脚本已创建');
-    setRegexDraft(null);
+    if (commitStRegex(next, exists ? 'ST 正则脚本已更新' : 'ST 正则脚本已创建')) {
+      setRegexDraft(null);
+    }
   };
 
   const handleRemoveQuickReplyItem = (setId: string, itemId: string) => {
@@ -1023,7 +1048,9 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                       type="button"
                       onClick={() => {
                         if (!window.confirm(`确定删除 ST 正则脚本「${script.scriptName}」吗？`)) return;
-                        commitStRegex(stRegexScripts.filter((item) => item.id !== script.id), '脚本已删除');
+                        if (commitStRegex(stRegexScripts.filter((item) => item.id !== script.id), '脚本已删除')) {
+                          setRegexDraft((prev) => (prev?.id === script.id ? null : prev));
+                        }
                       }}
                       aria-label={`删除 ${script.scriptName}`}
                       className="rounded-lg border border-rose-100 bg-white p-1.5 text-rose-500"
@@ -1156,7 +1183,10 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                       type="button"
                       onClick={() => {
                         if (!window.confirm(`确定删除快捷回复集「${set.name}」吗？`)) return;
-                        commitQrSets(qrSets.filter((item) => item.id !== set.id), '快捷回复集已删除');
+                        if (commitQrSets(qrSets.filter((item) => item.id !== set.id), '快捷回复集已删除')) {
+                          setEditingQrDraft((prev) => (prev?.setId === set.id ? null : prev));
+                          setBindingSetId((prev) => (prev === set.id ? null : prev));
+                        }
                       }}
                       aria-label={`删除 ${set.name}`}
                       className="rounded-lg border border-rose-100 bg-white p-1.5 text-rose-500"
@@ -1973,13 +2003,13 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                     setTtsTesting(true);
                     try {
                       const saved = saveTavernCustomTtsConfig(customTtsConfig);
-                      setCustomTtsConfig(saved);
+                      if (isMountedRef.current) setCustomTtsConfig(saved);
                       await speakWithCustomTts('你好呀，这是一段自定义角色语音通道连通性测试。', saved);
                       flashNotice('自定义 TTS 试听播放完成');
                     } catch (err) {
                       flashNotice(err instanceof Error ? err.message : '自定义 TTS 试听失败');
                     } finally {
-                      setTtsTesting(false);
+                      if (isMountedRef.current) setTtsTesting(false);
                     }
                   }}
                   className="flex items-center justify-center gap-1 rounded-xl border border-purple-200 bg-white px-3 py-2.5 text-[11px] font-black text-purple-700 hover:bg-purple-50 disabled:opacity-50"

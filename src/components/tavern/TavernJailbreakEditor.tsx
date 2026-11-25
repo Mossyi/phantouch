@@ -29,6 +29,8 @@ import {
   X,
 } from 'lucide-react';
 import { TavernStore } from '../../core/tavern/tavernData';
+import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
+import { buildTavernAuxiliaryLlmGenerationOptions } from '../../core/tavern/tavernConnectionProfiles';
 import { LLMClient } from '../../core/ai/llmClient';
 import { DZMMApiClient } from '../../core/tavern/dzmmApiClient';
 import { useAppStore } from '../../store/useAppStore';
@@ -178,9 +180,25 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
         dirtyRef.current = false;
       }
     };
+    const onHydrated = () => {
+      if (dirtyRef.current) return;
+      const next = loadTavernJailbreakConfig();
+      setConfig(next);
+      latestConfigRef.current = next;
+      const nextActive = getActiveTavernJailbreakPreset(next);
+      setStripTagDraft(nextActive?.stripTags.join(', ') || '');
+      setStopStringsDraft(nextActive?.stopStrings.join('\n') || '');
+      setExpandedIds(
+        nextActive && nextActive.entries.length <= 4
+          ? Object.fromEntries(nextActive.entries.filter((e) => !e.marker).map((e) => [e.id, true]))
+          : {},
+      );
+    };
     window.addEventListener(TAVERN_JAILBREAK_EVENT, sync);
+    window.addEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, onHydrated);
     return () => {
       window.removeEventListener(TAVERN_JAILBREAK_EVENT, sync);
+      window.removeEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, onHydrated);
       if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
       sandboxControllerRef.current?.abort();
       if (dirtyRef.current) {
@@ -683,6 +701,7 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
           assistantPrefill: compiled.activePrefillText,
           hiddenOutputTags: compiled.stripTags,
           generation: {
+            ...(useCustom ? buildTavernAuxiliaryLlmGenerationOptions(tavernModel) : {}),
             topP: currentGen.topP,
             maxTokens: sandboxMaxTokens,
             frequencyPenalty: currentGen.frequencyPenalty,

@@ -62,8 +62,26 @@ export const loadTavernImageCaptionConfig = (): TavernImageCaptionConfig => {
   }
 };
 
+const mergeCaptionConfigOverride = (
+  base: TavernImageCaptionConfig,
+  override?: Partial<TavernImageCaptionConfig>,
+): TavernImageCaptionConfig => {
+  if (!override) return base;
+  const switchingPresetWithoutPrompt = Boolean(
+    override.preset
+    && override.preset !== 'custom'
+    && override.preset !== base.preset
+    && override.prompt === undefined,
+  );
+  return normalizeTavernImageCaptionConfig({
+    ...base,
+    ...override,
+    ...(switchingPresetWithoutPrompt ? { prompt: TAVERN_CAPTION_PRESETS[override.preset as Exclude<TavernCaptionPresetId, 'custom'>].prompt } : {}),
+  });
+};
+
 export const saveTavernImageCaptionConfig = (value: Partial<TavernImageCaptionConfig>): TavernImageCaptionConfig => {
-  const normalized = normalizeTavernImageCaptionConfig(value);
+  const normalized = mergeCaptionConfigOverride(loadTavernImageCaptionConfig(), value);
   if (typeof localStorage !== 'undefined') {
     try {
       localStorage.setItem(TAVERN_CAPTION_CONFIG_KEY, JSON.stringify(normalized));
@@ -84,10 +102,17 @@ export const generateTavernImageCaption = async (
   signal?: AbortSignal,
   captionConfigOverride?: Partial<TavernImageCaptionConfig>,
 ): Promise<string> => {
-  if (!imageDataUrl || !/^data:image\/|^https?:\/\//i.test(imageDataUrl)) return '';
-  const capCfg = captionConfigOverride
-    ? normalizeTavernImageCaptionConfig({ ...loadTavernImageCaptionConfig(), ...captionConfigOverride })
-    : loadTavernImageCaptionConfig();
+  if (typeof imageDataUrl !== 'string') return '';
+  const trimmedUrl = imageDataUrl.trim();
+  if (!/^data:image\/|^https?:\/\//i.test(trimmedUrl)) return '';
+  let normalizedImageUrl = trimmedUrl;
+  if (/^data:image\//i.test(trimmedUrl)) {
+    const commaIdx = trimmedUrl.indexOf(',');
+    if (commaIdx < 0 || !trimmedUrl.slice(commaIdx + 1).trim()) return '';
+    // 统一 data:image/... 前缀为小写，避免上游大小写敏感校验丢弃图片
+    normalizedImageUrl = `${trimmedUrl.slice(0, commaIdx + 1).toLowerCase()}${trimmedUrl.slice(commaIdx + 1)}`;
+  }
+  const capCfg = mergeCaptionConfigOverride(loadTavernImageCaptionConfig(), captionConfigOverride);
   const client = new LLMClient(config, {
     hardwareToolsEnabled: false,
     generation: {
@@ -106,7 +131,7 @@ export const generateTavernImageCaption = async (
         role: 'user',
         content: capCfg.prompt,
         timestamp: Date.now(),
-        images: [imageDataUrl],
+        images: [normalizedImageUrl],
       },
     ],
     [],
@@ -115,7 +140,7 @@ export const generateTavernImageCaption = async (
     undefined,
     { forceCustomSystemPrompt: true },
   );
-  return res.reply.replace(/\s+/g, ' ').trim().slice(0, 500);
+  return String(res?.reply || '').replace(/\s+/g, ' ').trim().slice(0, 500);
 };
 
 export const formatImageCaptionsForContext = (
@@ -123,16 +148,27 @@ export const formatImageCaptionsForContext = (
   context?: { user?: string; char?: string; templateOverride?: string },
 ): string => {
   if (!Array.isArray(captions) || captions.length === 0) return '';
-  const clean = captions.map((c) => c.trim()).filter(Boolean);
+  const clean = captions
+    .filter((c): c is string => typeof c === 'string')
+    .map((c) => c.trim())
+    .filter(Boolean);
   if (clean.length === 0) return '';
-  const tpl = context?.templateOverride?.trim() || loadTavernImageCaptionConfig().template;
+  let tpl = typeof context?.templateOverride === 'string' && context.templateOverride.trim()
+    ? context.templateOverride.trim().slice(0, 240)
+    : loadTavernImageCaptionConfig().template;
+  if (!/\{\{\s*caption\s*\}\}/i.test(tpl)) {
+    tpl = `${tpl} {{caption}}`;
+  }
   const user = context?.user?.trim() || '玩家';
   const char = context?.char?.trim() || '角色';
   return clean.map((c, idx) => {
-    const rendered = tpl
-      .replace(/\{\{\s*user\s*\}\}/gi, user)
-      .replace(/\{\{\s*char\s*\}\}/gi, char)
-      .replace(/\{\{\s*caption\s*\}\}/gi, c);
+    // 单遍函数式替换，彻底杜绝 $& / $$ 损坏与 user/char 中嵌套 {{caption}} 串扰
+    const rendered = tpl.replace(/\{\{\s*(user|char|caption)\s*\}\}/gi, (_m, key: string) => {
+      const k = key.toLowerCase();
+      if (k === 'user') return user;
+      if (k === 'char') return char;
+      return c;
+    });
     return clean.length > 1 && rendered === `[图片描述：${c}]` ? `[附图${idx + 1}描述：${c}]` : rendered;
   }).join('\n');
 };
