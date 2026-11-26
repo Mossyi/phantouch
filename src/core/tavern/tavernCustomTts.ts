@@ -294,8 +294,43 @@ export const buildCustomTtsRequest = (
 };
 
 let activeCustomAudio: HTMLAudioElement | null = null;
+let sharedCustomAudio: HTMLAudioElement | null = null;
+let customAudioUnlocked = false;
 let activeCustomObjectUrl: string | null = null;
 let activeCustomAbort: AbortController | null = null;
+
+/** 在用户点击发送/朗读手势内预先解锁可复用的自定义 TTS Audio 元素，防止移动端异步回复后被自动播放策略拦截 */
+export const unlockCustomTtsAudio = () => {
+  if (customAudioUnlocked || typeof Audio === 'undefined') return;
+  try {
+    const audio = sharedCustomAudio || new Audio();
+    sharedCustomAudio = audio;
+    if (activeCustomAudio === audio) return;
+    audio.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+    audio.muted = true;
+    audio.setAttribute('playsinline', '');
+    const playResult = audio.play();
+    if (playResult && typeof playResult.then === 'function') {
+      void playResult.then(() => {
+        customAudioUnlocked = true;
+        if (activeCustomAudio !== audio) {
+          try {
+            audio.pause();
+            audio.muted = false;
+          } catch {}
+        }
+      }).catch(() => {
+        if (activeCustomAudio !== audio) {
+          try { audio.muted = false; } catch {}
+        }
+      });
+    } else {
+      customAudioUnlocked = true;
+      audio.pause();
+      audio.muted = false;
+    }
+  } catch {}
+};
 
 export const stopCustomTtsPlayback = () => {
   if (activeCustomAbort) {
@@ -304,8 +339,10 @@ export const stopCustomTtsPlayback = () => {
   }
   if (activeCustomAudio) {
     try {
+      activeCustomAudio.onended = null;
+      activeCustomAudio.onerror = null;
       activeCustomAudio.pause();
-      activeCustomAudio.src = '';
+      activeCustomAudio.removeAttribute('src');
     } catch {}
     activeCustomAudio = null;
   }
@@ -379,9 +416,16 @@ export const speakWithCustomTts = async (
     }
     const objUrl = URL.createObjectURL(blob);
     activeCustomObjectUrl = objUrl;
-    const audio = new Audio(objUrl);
+    const audio = sharedCustomAudio || new Audio();
+    if (!sharedCustomAudio) sharedCustomAudio = audio;
+    audio.muted = false;
+    audio.setAttribute('playsinline', '');
+    audio.src = objUrl;
+    audio.load();
     if (typeof playbackRate === 'number' && Number.isFinite(playbackRate) && playbackRate > 0) {
       audio.playbackRate = Math.min(2, Math.max(0.5, playbackRate));
+    } else {
+      audio.playbackRate = 1;
     }
     activeCustomAudio = audio;
     await new Promise<void>((resolve, reject) => {
@@ -406,6 +450,10 @@ export const speakWithCustomTts = async (
         if (settled) return;
         settled = true;
         cleanupPlayback();
+        if (sharedCustomAudio === audio) {
+          sharedCustomAudio = null;
+          customAudioUnlocked = false;
+        }
         reject(error);
       };
       const onAbort = () => {

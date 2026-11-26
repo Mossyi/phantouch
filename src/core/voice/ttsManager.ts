@@ -56,8 +56,11 @@ export class TTSManager {
   private isSpeakingNow: boolean = false;
   private currentSpokenText: string | null = null;
   private currentAudioElement: HTMLAudioElement | null = null;
+  private sharedAudioElement: HTMLAudioElement | null = null;
   private listeners: Set<SpeakingStateListener> = new Set();
   private isUnlocked: boolean = false;
+  private audioContextUnlocked: boolean = false;
+  private unlockHandler: (() => void) | null = null;
   private playbackGeneration = 0;
   private currentPlaybackCancel: (() => void) | null = null;
   private defaults: {
@@ -90,19 +93,25 @@ export class TTSManager {
         }
       }
 
-      // 绑定首次触摸解锁音频策略
+      // 绑定真实用户激活事件（touchend/click/keydown，避免非激活事件 touchstart 过早移除监听导致移动端永久未解锁）
       const unlock = () => {
         this.unlockAudioContext();
-        if (typeof window?.removeEventListener === 'function') {
-          window.removeEventListener('touchstart', unlock);
-          window.removeEventListener('click', unlock);
-        }
       };
+      this.unlockHandler = unlock;
       if (typeof window?.addEventListener === 'function') {
-        window.addEventListener('touchstart', unlock, { passive: true });
+        window.addEventListener('touchend', unlock, { passive: true });
         window.addEventListener('click', unlock, { passive: true });
+        window.addEventListener('keydown', unlock, { passive: true });
       }
     }
+  }
+
+  private detachUnlockListeners() {
+    if (!this.unlockHandler || typeof window?.removeEventListener !== 'function') return;
+    window.removeEventListener('touchend', this.unlockHandler);
+    window.removeEventListener('click', this.unlockHandler);
+    window.removeEventListener('keydown', this.unlockHandler);
+    this.unlockHandler = null;
   }
 
   static getInstance(): TTSManager {
@@ -132,38 +141,66 @@ export class TTSManager {
   }
 
   /**
-   * 解锁手机移动端浏览器 AudioContext 自动播放策略
+   * 解锁手机移动端浏览器 / Android WebView 自动播放策略，并保留可复用的已解锁 Audio 元素
+   * （避免 LLM 流式生成超过 5 秒激活窗口后，新建 Audio().play() 被 WebView NotAllowedError 拦截）。
    */
   unlockAudioContext() {
     if (this.isUnlocked || typeof window === 'undefined') return;
-    this.isUnlocked = true;
-    try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      if (AudioCtx) {
-        const ctx = new AudioCtx();
-        if (ctx.state === 'suspended') {
-          ctx.resume();
+    if (!this.audioContextUnlocked) {
+      try {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          if (ctx.state === 'suspended') {
+            void ctx.resume().catch(() => undefined);
+          }
+          const buf = ctx.createBuffer(1, 1, 22050);
+          const src = ctx.createBufferSource();
+          src.buffer = buf;
+          src.connect(ctx.destination);
+          src.start(0);
+          src.onended = () => void ctx.close().catch(() => undefined);
+          setTimeout(() => void ctx.close().catch(() => undefined), 1000);
+          this.audioContextUnlocked = true;
         }
-        const buf = ctx.createBuffer(1, 1, 22050);
-        const src = ctx.createBufferSource();
-        src.buffer = buf;
-        src.connect(ctx.destination);
-        src.start(0);
-        src.onended = () => void ctx.close().catch(() => undefined);
-        setTimeout(() => void ctx.close().catch(() => undefined), 1000);
-      }
-    } catch {}
+      } catch {}
+    }
     try {
-      // Some Android WebViews unlock AudioContext but keep HTMLMediaElement muted until
-      // a media element itself has played inside the user's first touch gesture.
-      const primer = new Audio('data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=');
+      if (typeof Audio === 'undefined') {
+        this.isUnlocked = true;
+        this.detachUnlockListeners();
+        return;
+      }
+      // 复用同一个 HTMLAudioElement 在真实用户手势内完成首次 play() 解锁；
+      // 仅在 play() 真正成功后才标记 isUnlocked 并移除监听，防止滚动/非激活触摸误标已解锁。
+      const primer = this.sharedAudioElement || new Audio();
+      this.sharedAudioElement = primer;
+      if (this.currentAudioElement === primer) return;
+      primer.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
       primer.muted = true;
       primer.setAttribute('playsinline', '');
-      void primer.play().then(() => {
+      const playResult = primer.play();
+      if (playResult && typeof playResult.then === 'function') {
+        void playResult.then(() => {
+          this.isUnlocked = true;
+          this.detachUnlockListeners();
+          if (this.currentAudioElement !== primer) {
+            try {
+              primer.pause();
+              primer.muted = false;
+            } catch {}
+          }
+        }).catch(() => {
+          if (this.currentAudioElement !== primer) {
+            try { primer.muted = false; } catch {}
+          }
+        });
+      } else {
+        this.isUnlocked = true;
+        this.detachUnlockListeners();
         primer.pause();
-        primer.removeAttribute('src');
-        primer.load();
-      }).catch(() => undefined);
+        primer.muted = false;
+      }
     } catch {}
   }
 
@@ -807,7 +844,8 @@ export class TTSManager {
 
   private playAudioBlobUrl(url: string): Promise<void> {
     return new Promise((resolve, reject) => {
-      const audio = new Audio();
+      const audio = this.sharedAudioElement || new Audio();
+      if (!this.sharedAudioElement) this.sharedAudioElement = audio;
       this.currentAudioElement = audio;
       let finished = false;
       let safetyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -826,7 +864,16 @@ export class TTSManager {
         audio.onerror = null;
         audio.onloadedmetadata = null;
         URL.revokeObjectURL(url);
-        if (this.currentAudioElement === audio) this.currentAudioElement = null;
+        if (this.currentAudioElement === audio) {
+          try {
+            audio.pause();
+            audio.removeAttribute('src');
+          } catch {}
+          this.currentAudioElement = null;
+        }
+        if (error && this.sharedAudioElement === audio) {
+          this.sharedAudioElement = null;
+        }
         if (this.currentPlaybackCancel === finish) this.currentPlaybackCancel = null;
         if (error) {
           reject(error instanceof Error ? error : new Error('音频播放失败'));
@@ -849,6 +896,7 @@ export class TTSManager {
       };
       scheduleSafetyTimer(90_000);
 
+      audio.muted = false;
       audio.preload = 'auto';
       audio.setAttribute('playsinline', '');
       audio.src = url;

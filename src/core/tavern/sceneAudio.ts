@@ -22,7 +22,8 @@ const openMusicDatabase = (): Promise<IDBDatabase> => new Promise((resolve, reje
 });
 export const validateSceneMusicFile = (file: Pick<File, 'size' | 'type' | 'name'>): string | null => {
   if (!file.size || file.size > 10 * 1024 * 1024) return '请选择不超过 10 MB 的音频文件。';
-  if (!file.type.startsWith('audio/') && !(file.type === '' && /\.(mp3|m4a|wav|ogg|aac|flac)$/i.test(file.name))) return '请选择 MP3、M4A、WAV 等音频文件。';
+  const mime = (file.type || '').toLowerCase();
+  if (!mime.startsWith('audio/') && !((mime === '' || mime === 'application/octet-stream') && /\.(mp3|m4a|wav|ogg|aac|flac)$/i.test(file.name))) return '请选择 MP3、M4A、WAV 等音频文件。';
   return null;
 };
 export const loadSceneMusic = async (cardId: string): Promise<SceneMusic | null> => {

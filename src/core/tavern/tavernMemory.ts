@@ -82,6 +82,7 @@ export interface TavernMemoryMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
   speakerCardId?: string;
+  hiddenFromAi?: boolean;
 }
 
 export const DEFAULT_TAVERN_MEMORY_STATE: TavernMemoryState = {
@@ -284,7 +285,7 @@ export const getTavernMemoryPendingMessages = (
   const state = normalizeTavernMemoryState(value);
   return messages
     .slice(findSummaryStart(messages, state, 200))
-    .filter((message) => (message.role === 'user' || message.role === 'assistant') && cleanText(message.content, 1).length > 0)
+    .filter((message) => !message.hiddenFromAi && (message.role === 'user' || message.role === 'assistant') && cleanText(message.content, 1).length > 0)
     .slice(0, Math.max(1, Math.min(200, Math.round(maxMessages))));
 };
 

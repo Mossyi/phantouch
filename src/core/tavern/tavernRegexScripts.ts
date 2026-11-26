@@ -446,6 +446,7 @@ export const applyStRegexScripts = (
             if (token === '$$') return '$';
             if (token === '$&' || token.toLowerCase() === '{{match}}') return trimmedMatch;
             if (namedKey !== undefined) {
+              if (!hasNamedGroups) return token;
               const val = namedGroups && Object.prototype.hasOwnProperty.call(namedGroups, namedKey)
                 ? namedGroups[namedKey]
                 : undefined;

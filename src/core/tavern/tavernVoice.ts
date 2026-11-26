@@ -105,8 +105,9 @@ export const extractPlainTextFromHtml = (input: string): string => {
 export const prepareTavernSpeechText = (text: unknown, options?: TavernSpeechPrepareOptions): string => {
   if (typeof text !== 'string') return '';
   const body = immersiveBodyText(sanitizeTavernVisibleContent(text, false));
-  // 朗读时跳过社区角色卡常见状态栏、选项列表、MVU变量更新块与折叠摘要块，解包 <content> 正文，只朗读剧情与对白
+  // 朗读时跳过显式情绪标签、社区角色卡常见状态栏、选项列表、MVU变量更新块与折叠摘要块，解包 <content> 正文，只朗读剧情与对白
   let cleaned = body
+    .replace(/\[emotion\s*[:：]\s*[a-zA-Z\u4e00-\u9fff_-]{1,24}\]/gi, ' ')
     .replace(/<\s*(?:StatusBlock|status_block|status_panel|char_status)\b[^>]*>[\s\S]*?<\s*\/\s*(?:StatusBlock|status_block|status_panel|char_status)\s*>/gi, '')
     .replace(/<\s*(?:StatusBlock|status_block|status_panel|char_status)\b[^>]*>[\s\S]*$/gi, '')
     .replace(/<\s*status[1-9]\b[^>]*>[\s\S]*?<\s*\/\s*status[1-9]\s*>/gi, '')

@@ -56,6 +56,7 @@ import {
   resolveActiveCardSprite,
 } from '../../core/tavern/tavernEmotions';
 import { LLMClient } from '../../core/ai/llmClient';
+import { isVolcengineArkPlanApiBaseUrl } from '../../core/apiBaseUrl';
 import { TTSManager } from '../../core/voice/ttsManager';
 import { buildSttOptions, describeSttEngine, STTManager } from '../../core/voice/sttManager';
 import type { CallTurnHooks, VoiceCallDeps } from '../../core/voice/voiceCallSession';
@@ -222,6 +223,7 @@ import {
   loadTavernCustomTtsConfig,
   speakWithCustomTts,
   stopCustomTtsPlayback,
+  unlockCustomTtsAudio,
 } from '../../core/tavern/tavernCustomTts';
 import {
   buildImmersiveStoryPrompt,
@@ -618,7 +620,7 @@ class LazyOverlayBoundary extends React.Component<
 export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, onSelectCard }) => {
   const store = TavernStore.getInstance();
   const lorebookEngine = HardwareLorebookEngine.getInstance();
-  const { llmConfig, safetyConfig, chatDisplayConfig } = useAppStore();
+  const { llmConfig, safetyConfig, setSafetyConfig, chatDisplayConfig } = useAppStore();
 
   const [messages, setMessages] = useState<ChatMsg[]>(() => {
     const saved = store.getSession(activeCard.id);
@@ -2315,6 +2317,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     availableCards.find((card) => card.id === message.speakerCardId) || activeCard
   );
 
+  const resolveTavernBuiltInTtsKey = (liveSafety: typeof safetyConfig): string | undefined => {
+    if (liveSafety.ttsEngine === 'siliconflow') {
+      return liveSafety.siliconflowTtsApiKey || '';
+    }
+    if (liveSafety.ttsEngine === 'volcengine_tts') {
+      const candidates = [store.getTavernModelConfig(), useAppStore.getState().llmConfig];
+      const matched = candidates.find((c) => isVolcengineArkPlanApiBaseUrl(c.baseUrl) && c.apiKey?.trim());
+      return matched?.apiKey?.trim() || '';
+    }
+    return undefined;
+  };
+
   const speakSingleTavernSegment = async (
     text: string,
     speaker: TavernCharacterCard,
@@ -2329,12 +2343,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         // 自定义 TTS 故障时优雅回退至内置 TTS
       }
     }
-    const baseVoice = resolveTavernNarrationVoiceConfig(speaker.voiceSettings, safetyConfig.ttsEngine);
+    const liveSafety = useAppStore.getState().safetyConfig;
+    const baseVoice = resolveTavernNarrationVoiceConfig(speaker.voiceSettings, liveSafety.ttsEngine);
     await TTSManager.getInstance().speak(
       text,
       rate !== 1
         ? { ...baseVoice, rate: Math.max(0.5, Math.min(2, (baseVoice.rate || 1) * rate)) }
         : baseVoice,
+      liveSafety.voiceRate,
+      liveSafety.voicePitch,
+      liveSafety.ttsEngine,
+      resolveTavernBuiltInTtsKey(liveSafety),
+      { force: true },
     );
   };
 
@@ -2342,9 +2362,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     const textRules = loadTavernTextRules();
     const customTtsCfg = loadTavernCustomTtsConfig();
     const ttsOpts = getTtsSpeechOptions();
+    const liveAutoPlay = useAppStore.getState().safetyConfig.autoPlayVoice;
     const prepared = replies
       .map((reply) => ({ ...reply, text: prepareTavernSpeechText(applyTavernTextRules(immersiveBodyText(reply.text), textRules, 'tts').text, ttsOpts) }))
-      .filter((reply) => shouldAutoPlayTavernVoice(safetyConfig.autoPlayVoice, reply.text));
+      .filter((reply) => shouldAutoPlayTavernVoice(liveAutoPlay, reply.text));
     const sequence = ++ttsSequenceRef.current;
     if (prepared.length === 0) return;
     stopCustomTtsPlayback();
@@ -3638,6 +3659,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     if (groupAutoMode) setGroupAutoMode(false);
     const rawText = (forcedPrompt !== undefined ? forcedPrompt : input).trim();
     if ((!rawText && attachedImages.length === 0 && attachedTextFiles.length === 0) || isLoading || isLoadingRef.current || requestControllerRef.current) return;
+    if (typeof useAppStore !== 'undefined' && useAppStore.getState?.().safetyConfig?.autoPlayVoice) {
+      if (typeof TTSManager !== 'undefined') TTSManager.getInstance().unlockAudioContext();
+      if (typeof unlockCustomTtsAudio === 'function') unlockCustomTtsAudio();
+    }
     userScrolledUpRef.current = false;
     const userName = store.getTavernModelConfig().userName || '旅人';
     const expandedText = rawText ? expandTavernMacros(rawText, buildRichMacroContext(messagesRef.current, userName, chatVariables)) : '';
@@ -3757,6 +3782,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     const controller = new AbortController();
     requestControllerRef.current = controller;
     setRegeneratingMessageId(message.id);
+    if (typeof useAppStore !== 'undefined' && useAppStore.getState?.().safetyConfig?.autoPlayVoice) {
+      if (typeof TTSManager !== 'undefined') TTSManager.getInstance().unlockAudioContext();
+      if (typeof unlockCustomTtsAudio === 'function') unlockCustomTtsAudio();
+    }
     userScrolledUpRef.current = false;
     const speaker = getMessageSpeaker(message);
     const activeSession = branchLibraryRef.current ? activeBranchSession(branchLibraryRef.current) : null;
@@ -3999,6 +4028,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     const controller = new AbortController();
     requestControllerRef.current = controller;
     setContinuingMessageId(message.id);
+    if (typeof useAppStore !== 'undefined' && useAppStore.getState?.().safetyConfig?.autoPlayVoice) {
+      if (typeof TTSManager !== 'undefined') TTSManager.getInstance().unlockAudioContext();
+      if (typeof unlockCustomTtsAudio === 'function') unlockCustomTtsAudio();
+    }
 
     const speaker = getMessageSpeaker(message);
     const activeSession = branchLibraryRef.current ? activeBranchSession(branchLibraryRef.current) : null;
@@ -5639,6 +5672,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     const rawText = isEmptyTrigger && sendEmptyMode === 'nudge'
       ? (preGenCfg.sendIfEmptyText?.trim() || '[Continue]')
       : initialRawText;
+    if (!(typeof voiceTurnRef !== 'undefined' && voiceTurnRef.current) && typeof useAppStore !== 'undefined' && useAppStore.getState?.().safetyConfig?.autoPlayVoice) {
+      if (typeof TTSManager !== 'undefined') TTSManager.getInstance().unlockAudioContext();
+      if (typeof unlockCustomTtsAudio === 'function') unlockCustomTtsAudio();
+    }
     userScrolledUpRef.current = false;
 
     const userName = store.getTavernModelConfig().userName || '旅人';
@@ -6201,10 +6238,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       let latestCompiledSnapshot: TavernPromptInspectorSnapshot | null = null;
       const turnStartedAt = performance.now();
 
-      // 流式分句边生成边播控制器（严格遵循全局自动语音开关 + streamingSpeech 开关）
+      // 流式分句边生成边播控制器（严格遵循全局自动语音开关 + streamingSpeech 开关；若开启“仅朗读译文”则等待译文完成后整段播报）
       const turnCustomTts = loadTavernCustomTtsConfig();
+      const willWaitForTranslationTts = !isOOC
+        && !immersiveContext
+        && currentGenerationConfig.ttsNarrateTranslatedOnly === true
+        && translationConfig.enabled
+        && translationConfig.translateOutputTo !== 'off';
       const useStreamingSpeech = !voiceTurnRef.current
-        && safetyConfig.autoPlayVoice
+        && !willWaitForTranslationTts
+        && Boolean(typeof useAppStore !== 'undefined' ? useAppStore.getState?.().safetyConfig?.autoPlayVoice : safetyConfig?.autoPlayVoice)
         && turnCustomTts.streamingSpeech;
       const streamingSpeechBuffer = useStreamingSpeech ? new StreamingSpeechSentenceBuffer(8) : null;
       const streamingSpeechSeq = useStreamingSpeech ? ++ttsSequenceRef.current : 0;
@@ -6910,7 +6953,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       }
 
       // 5. 完整朗读回复（若已开启流式分句边生成边播且已推入队列，则仅补齐末尾余句，不重复重头播放）。
-      const finalSpeechBody = immersiveContext ? immersiveStreamingText(reply) : reply;
+      const finalSpeechBody = currentGenerationConfig.ttsNarrateTranslatedOnly === true && translatedReply
+        ? translatedReply
+        : (immersiveContext ? immersiveStreamingText(reply) : reply);
       if (voiceTurnRef.current) {
         // 通话中由通话会话逐句朗读，这里只把最终回复交回去
         voiceTurnRef.current.reply = finalSpeechBody;
@@ -7003,9 +7048,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     interruptTurn: () => requestControllerRef.current?.abort(),
     waitUntilReady: () => waitForTavernIdle(),
     prepareSpeech: (text) => {
-      const speech = prepareTavernSpeechText(applyTavernTextRules(text, loadTavernTextRules(), 'tts').text);
+      const speech = prepareTavernSpeechText(applyTavernTextRules(text, loadTavernTextRules(), 'tts').text, getTtsSpeechOptions());
       // 不保留括号旁白：电话里只读说出口的话
-      const voice = resolveTavernVoiceConfig(activeCard.voiceSettings, safetyConfig.ttsEngine) || { gender: 'female' as const, rate: 1, pitch: 1 };
+      const liveEngine = useAppStore.getState().safetyConfig.ttsEngine;
+      const voice = resolveTavernVoiceConfig(activeCard.voiceSettings, liveEngine) || { gender: 'female' as const, rate: 1, pitch: 1 };
       return TTSManager.getInstance().prepare(speech, voice);
     },
     stopSpeech: () => TTSManager.getInstance().stop(),
@@ -7091,7 +7137,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
   const speakAsCharacter = (text: string) => {
     const speech = prepareTavernSpeechText(applyTavernTextRules(text, loadTavernTextRules(), 'tts').text, getTtsSpeechOptions());
-    const voice = resolveTavernVoiceConfig(activeCard.voiceSettings, safetyConfig.ttsEngine) || { gender: 'female' as const, rate: 1, pitch: 1 };
+    const liveEngine = useAppStore.getState().safetyConfig.ttsEngine;
+    const voice = resolveTavernVoiceConfig(activeCard.voiceSettings, liveEngine) || { gender: 'female' as const, rate: 1, pitch: 1 };
     return TTSManager.getInstance().prepare(speech, voice).play();
   };
 
@@ -7120,6 +7167,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     const sequence = ++ttsSequenceRef.current;
     stopCustomTtsPlayback();
     TTSManager.getInstance().stop();
+    TTSManager.getInstance().unlockAudioContext();
+    unlockCustomTtsAudio();
     const speechText = prepareTavernSpeechText(applyTavernTextRules(text, loadTavernTextRules(), 'tts').text, getTtsSpeechOptions());
     if (!speechText) return;
     void (async () => {
@@ -8190,6 +8239,33 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             title="重开对话"
           >
             <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const nextAutoPlay = !safetyConfig.autoPlayVoice;
+              setSafetyConfig({ autoPlayVoice: nextAutoPlay });
+              if (nextAutoPlay) {
+                TTSManager.getInstance().unlockAudioContext();
+                unlockCustomTtsAudio();
+                showFeatureNotice('已开启酒馆 AI 回复自动朗读');
+              } else {
+                ttsSequenceRef.current += 1;
+                stopCustomTtsPlayback();
+                TTSManager.getInstance().stop();
+                showFeatureNotice('已关闭酒馆 AI 回复自动朗读');
+              }
+            }}
+            aria-label={safetyConfig.autoPlayVoice ? '关闭自动朗读' : '开启自动朗读'}
+            aria-pressed={safetyConfig.autoPlayVoice}
+            title={safetyConfig.autoPlayVoice ? '自动朗读：已开启（点击静音）' : '自动朗读：已关闭（点击开启）'}
+            className={`rounded-xl border p-1.5 text-[10px] transition-all shadow-xs liquid-btn ${
+              safetyConfig.autoPlayVoice
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                : 'border-white/80 bg-white/90 text-slate-400 hover:border-pink-200 hover:text-pink-600'
+            }`}
+          >
+            {safetyConfig.autoPlayVoice ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
           </button>
           <button
             type="button"

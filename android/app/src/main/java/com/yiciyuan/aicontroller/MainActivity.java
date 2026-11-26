@@ -12,6 +12,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(AppUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            getBridge().getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
+        }
 
         // 这里曾经有一段「debug 包每次启动都清空 serverBasePath」的代码，用于防止历史
         // OTA 热更新包在本地测试时覆盖新编译的代码。它已被移除，原因有两点：

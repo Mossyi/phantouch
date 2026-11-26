@@ -1,11 +1,13 @@
 import { TavernCharacterCard } from './tavernTypes';
 import { stripThinkingArtifacts } from './tavernTextSanitizer';
+import { immersiveHistoryText } from './immersiveEnvelope';
 
 interface ImagePromptMessage {
   id?: string;
   role: string;
   content: string;
   speakerCardId?: string;
+  hiddenFromAi?: boolean;
 }
 
 export const TAVERN_IMAGE_PROMPT_SYSTEM = `你是专业的 AI 绘图正向提示词提炼器。
@@ -27,13 +29,21 @@ export const buildTavernImagePromptRequest = (
     : messages.length - 1;
   const scopedMessages = messages
     .slice(0, sourceIndex >= 0 ? sourceIndex + 1 : messages.length)
-    .filter((message) => (message.role === 'user' || message.role === 'assistant') && cleanContextText(message.content, 1).length > 0)
+    .filter((message) => !message.hiddenFromAi && (message.role === 'user' || message.role === 'assistant'))
+    .map((message) => ({
+      ...message,
+      visibleContent: cleanContextText(
+        message.role === 'assistant' ? immersiveHistoryText(message.content) : message.content,
+        1_200,
+      ),
+    }))
+    .filter((message) => message.visibleContent.length > 0)
     .slice(-12);
   const transcript = scopedMessages.map((message) => {
     const speaker = message.role === 'user'
       ? '{{user}}'
       : message.speakerCardId && message.speakerCardId !== card.id ? `角色(${message.speakerCardId})` : card.name;
-    return `${speaker}：${cleanContextText(message.content, 1_200)}`;
+    return `${speaker}：${message.visibleContent}`;
   }).join('\n');
 
   return [
@@ -79,15 +89,18 @@ export const createFallbackTavernImagePrompt = (
   messages: ImagePromptMessage[],
   sourceMessageId?: string,
 ): string => {
-  const source = messages.find((message) => message.id === sourceMessageId)
-    || [...messages].reverse().find((message) => message.role === 'assistant');
+  const source = messages.find((message) => message.id === sourceMessageId && !message.hiddenFromAi)
+    || [...messages].reverse().find((message) => !message.hiddenFromAi && message.role === 'assistant');
+  const sourceContent = source
+    ? cleanContextText(source.role === 'assistant' ? immersiveHistoryText(source.content) : source.content, 1_000)
+    : '';
   return [
     'cinematic role-playing scene',
     'all human characters are adults aged 21 or older',
     cleanContextText(card.name, 100),
     cleanContextText(card.description, 700),
     cleanContextText(card.scenario, 500),
-    cleanContextText(source?.content, 1_000),
+    sourceContent,
     'coherent character identity',
     'expressive pose and facial expression',
     'detailed environment',
