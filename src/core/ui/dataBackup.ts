@@ -1,6 +1,5 @@
 import { SignInCodeEngine } from '../tavern/signInCodeEngine';
 import { exportTavernRepository } from '../tavern/tavernChatRepository';
-import { writeLargeTavernValueAsync } from '../tavern/tavernLargeStorage';
 import { listLocalAsmrCategories, listLocalAsmrTracks, getLocalAsmrBlob, restoreLocalAsmrLibrary, validateLocalAsmrFile, LocalAsmrCategory, LocalAsmrTrack } from '../asmr/localAudioLibrary';
 
 const MAGIC = 'YCYBK001';
@@ -70,7 +69,7 @@ export async function restoreBackupPackage(bundle: BackupPackage, mode: 'merge' 
   }
   const json = JSON.stringify(payload);
   const previous = new Map<string, string | null>();
-  let restoredLargeEntries: Array<[string, string]> = [];
+  let restoredResult: ReturnType<typeof SignInCodeEngine.restoreFromCode> | null = null;
   try {
     await restoreLocalAsmrLibrary(bundle.categories, bundle.tracks, mode, () => {
       for (const key of Object.keys(payload.snapshot)) {
@@ -82,10 +81,10 @@ export async function restoreBackupPackage(bundle: BackupPackage, mode: 'merge' 
       }
       const restored = SignInCodeEngine.restoreFromCode(json, { extended: true, mode });
       if (!restored.success) throw new Error(restored.message);
-      restoredLargeEntries = restored.restoredLargeEntries || [];
+      restoredResult = restored;
     });
-    for (const [key, serialized] of restoredLargeEntries) {
-      await writeLargeTavernValueAsync(key, serialized);
+    if (restoredResult) {
+      await SignInCodeEngine.flushRestoredAsync(restoredResult);
     }
   } catch (error) {
     try { for (const [key, value] of previous) if (localStorage.getItem(key) !== value) { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value); } }

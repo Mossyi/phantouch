@@ -120,7 +120,7 @@ export const readLargeTavernValue = (key: string): string | null => {
   const cached = hydratedCache.get(key);
   if (cached !== undefined) {
     // 若外部（如恢复备份或单元测试）直接覆盖了 localStorage，尊重最新外部写入并同步时间戳/IDB
-    if (localRaw !== null && localRaw !== lastMirroredLocalValue.get(key)) {
+    if (localRaw !== null && localRaw !== cached && localRaw !== lastMirroredLocalValue.get(key)) {
       const now = Date.now();
       const epoch = bumpMutationEpoch(key);
       hydratedCache.set(key, localRaw);
@@ -365,6 +365,7 @@ export const hydrateLargeTavernStorage = async (): Promise<{ hydratedKeys: strin
         const now = effectiveLocalTs || Date.now();
         const preSaveEpoch = keyMutationEpoch.get(key) || 0;
         hydratedCache.set(key, localRaw);
+        lastMirroredLocalValue.set(key, localRaw);
         blobUpdatedAtCache.set(key, now);
         const savedToIdb = await saveTavernKvBlob(key, localRaw, now);
         if (savedToIdb && (keyMutationEpoch.get(key) || 0) === preSaveEpoch) {

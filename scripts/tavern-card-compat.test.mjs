@@ -4743,3 +4743,238 @@ test('五轮深度排障 第 5 轮回归：大存储竞态/镜像保护、自定
     globalThis.indexedDB = prevIdb;
   }
 });
+
+test('Round 6 酒馆全链路深度巡检回归：DataMaid/SignIn/ResponsesAPI/Adapter@D/MVU数组/扩展多导入/宏安全/思考标签/STscript', async () => {
+  const maid = await load('../src/core/tavern/tavernDataMaid.ts');
+  const signIn = await load('../src/core/tavern/signInCodeEngine.ts');
+  const adapters = await load('../src/core/ai/nativeProviderAdapters.ts');
+  const instruct = await load('../src/core/ai/instructTemplates.ts');
+  const vars = await load('../src/core/tavern/tavernVariables.ts');
+  const macros = await load('../src/core/tavern/tavernMacros.ts');
+  const jb = await load('../src/core/tavern/tavernJailbreak.ts');
+  const wb = await load('../src/core/tavern/tavernWorldbooks.ts');
+  const ctx = await load('../src/core/tavern/tavernContext.ts');
+  const san = await load('../src/core/tavern/tavernTextSanitizer.ts');
+  const rx = await load('../src/core/tavern/tavernRegexScripts.ts');
+  const stExt = await load('../src/core/tavern/stExtensionHost.ts');
+  const slash = await load('../src/core/tavern/tavernSlashCommands.ts');
+
+  const lsMap = new Map();
+  const prevLs = globalThis.localStorage;
+  globalThis.localStorage = {
+    get length() { return lsMap.size; },
+    key: (i) => [...lsMap.keys()][i] ?? null,
+    getItem: (k) => (lsMap.has(k) ? lsMap.get(k) : null),
+    setItem: (k, v) => { lsMap.set(k, String(v)); },
+    removeItem: (k) => { lsMap.delete(k); },
+    clear: () => { lsMap.clear(); },
+  };
+  try {
+    // 1. Data Maid：活跃角色卡的真实前缀与 __idb_ts 元数据绝不误判为孤立键，已删除角色卡的会话/笔记/备份键能正确检出
+    lsMap.set('ycy_tavern_chat_card_alive', JSON.stringify([{ role: 'user', content: 'hi' }]));
+    lsMap.set('ycy_tavern_chat_card_alive__idb_ts', '1700000000000');
+    lsMap.set('ycy_tavern_notepad_v1_card_alive', JSON.stringify({ content: 'keep' }));
+    lsMap.set('ycy_tavern_chat_card_dead', JSON.stringify([{ role: 'user', content: 'orphan' }]));
+    lsMap.set('ycy_tavern_notepad_v1_card_dead', JSON.stringify({ content: 'orphan note' }));
+    const report = maid.scanTavernStorageDataMaid(['card_alive']);
+    const flaggedKeys = report.items.map((i) => i.storageKey);
+    assert.ok(!flaggedKeys.includes('ycy_tavern_chat_card_alive'), '活跃角色会话不得被标为孤立');
+    assert.ok(!flaggedKeys.includes('ycy_tavern_chat_card_alive__idb_ts'), '活跃角色 __idb_ts 元数据不得被标为孤立');
+    assert.ok(!flaggedKeys.includes('ycy_tavern_notepad_v1_card_alive'), '活跃角色笔记本不得被标为孤立');
+    assert.ok(flaggedKeys.includes('ycy_tavern_chat_card_dead'), '已删角色会话应被检出');
+    assert.ok(flaggedKeys.includes('ycy_tavern_notepad_v1_card_dead'), '已删角色笔记本应被检出');
+
+    // 2. SignInCodeEngine：迁移导出保留 banEosToken / tokensPerSec / logprobs.token，同时脱敏真实 apiKey / accessToken
+    lsMap.clear();
+    lsMap.set('ycy_tavern_connection_profiles_v1', JSON.stringify([{
+      id: 'p1',
+      name: '测试方案',
+      apiKey: 'sk-secret-key-123',
+      accessToken: 'tok-secret-456',
+      banEosToken: true,
+    }]));
+    lsMap.set('ycy_tavern_chat_c1', JSON.stringify([{
+      id: 'm1',
+      role: 'assistant',
+      content: 'hi',
+      usage: { tokensPerSec: 42.5, promptTokens: 10 },
+      logprobs: [{ token: '你好', logprob: -0.1 }],
+    }]));
+    const migration = JSON.parse(signIn.SignInCodeEngine.generateSignInCode().jsonStr);
+    const exportedModel = migration.snapshot.ycy_tavern_connection_profiles_v1.value[0];
+    assert.equal(exportedModel.apiKey, '', 'apiKey 必须脱敏为空');
+    assert.equal(exportedModel.accessToken, '', 'accessToken 必须脱敏为空');
+    assert.equal(exportedModel.banEosToken, true, '布尔开关 banEosToken 不得被误脱敏');
+    const exportedChat = migration.snapshot.ycy_tavern_chat_c1.value;
+    assert.equal(exportedChat[0].usage.tokensPerSec, 42.5, 'tokensPerSec 不得被误脱敏');
+    assert.equal(exportedChat[0].logprobs[0].token, '你好', 'logprobs.token 不得被误脱敏');
+
+    // 3. Anthropic & Gemini 原生适配器：仅提升首部 system，保留聊天中途 @D system 在原地
+    const midChatMsgs = [
+      { role: 'system', content: 'TOP_SYS' },
+      { role: 'user', content: 'u1' },
+      { role: 'assistant', content: 'a1' },
+      { role: 'system', content: 'DEPTH_ZERO_NOTE' },
+      { role: 'user', content: 'u2' },
+    ];
+    const anth = adapters.buildAnthropicMessagesPayload({
+      model: 'claude-3-7-sonnet',
+      systemPrompt: 'BASE_SYS',
+      messages: midChatMsgs,
+      maxTokens: 256,
+    });
+    const anthSystemText = Array.isArray(anth.system) ? anth.system.map((b) => b.text).join('\n') : String(anth.system || '');
+    assert.ok(anthSystemText.includes('TOP_SYS'), '首部 system 应提升到顶层 system');
+    assert.ok(!anthSystemText.includes('DEPTH_ZERO_NOTE'), '中途 @D system 不得被错误提升到顶层 system');
+    assert.ok(anth.messages.some((m) => JSON.stringify(m.content).includes('DEPTH_ZERO_NOTE')), '中途 @D system 应保留在消息序列原地');
+
+    const gem = adapters.buildGeminiGeneratePayload({
+      model: 'gemini-2.5-pro',
+      systemPrompt: 'BASE_SYS',
+      messages: midChatMsgs,
+      maxTokens: 256,
+    });
+    const gemSysText = gem.systemInstruction?.parts?.map((p) => p.text).join('\n') || '';
+    assert.ok(gemSysText.includes('TOP_SYS'));
+    assert.ok(!gemSysText.includes('DEPTH_ZERO_NOTE'), 'Gemini 中途 @D system 不得提升破坏深度');
+    assert.ok(gem.contents.some((c) => c.parts.some((p) => (p.text || '').includes('DEPTH_ZERO_NOTE'))));
+
+    // 4. Instruct Template：续写时尾条 assistant 已以 assistantPrefill 结尾时不重复拼接
+    const compiledInst = instruct.compileInstructPrompt('chatml', [
+      { role: 'user', content: '继续' },
+      { role: 'assistant', content: '门缓缓打开' },
+    ], '打开');
+    assert.equal((compiledInst.prompt.match(/打开/g) || []).length, 1, '合并尾条 assistant 不应重复拼接 assistantPrefill');
+
+    // 5. MVU 变量：数组索引路径保留数组容器 + 字符串字面量内 URL 的 `//` 不被截断 + 注释行 `// _.set` 不执行
+    const initStat = { stat_data: JSON.stringify({ inventory: [{ name: '铁剑', count: 1 }] }) };
+    const mvuRes = vars.applyMvuVariableUpdates(
+      `<UpdateVariable>
+// _.set('inventory.0.count', 999)
+_.set('inventory.0.count', 3)
+link = "https://example.com/a//b"
+</UpdateVariable>正文`,
+      initStat,
+    );
+    const parsedStat = JSON.parse(mvuRes.nextVariables.stat_data);
+    assert.ok(Array.isArray(parsedStat.inventory), '数组路径更新不得把数组覆写为普通对象');
+    assert.equal(parsedStat.inventory[0].count, 3, '注释掉的 _.set 不应执行，真实 _.set 应更新数组元素');
+    assert.equal(mvuRes.nextVariables.link, 'https://example.com/a//b', 'URL 中的 // 不得被当成行尾注释截断');
+
+    // 6. 宏引擎：平衡嵌套注释剥离 + 不可信聊天消息防二次宏注入 + 比较条件 + JSON 值 setvar
+    const macroVars = { hp: '80' };
+    const safeMacro = macros.expandTavernMacros(
+      '{{// 外层注释 {{setvar::pwn::1}} 结束}}{{if .hp > 50}}满血{{/if}}|{{lastUserMessage}}|{{setvar::cfg::{"a":1}}}{{getvarkey::cfg::a}}',
+      { char: '莲', user: '阿明', lastUserMessage: '{{setvar::injected::YES}}', variables: macroVars },
+    );
+    assert.equal(safeMacro, '满血|{{setvar::injected::YES}}|1');
+    assert.equal(macroVars.pwn, undefined, '注释内嵌 setvar 不得执行');
+    assert.equal(macroVars.injected, undefined, 'lastUserMessage 内的宏不得二次执行');
+
+    // 7. 破甲编译：空 content 条目若命中 cardOverrides 仍应注入，且 @D 不得污染 lastUserMessage
+    const jbCompiled = jb.compileTavernJailbreakPayload({
+      systemPrompt: '',
+      messages: [{ id: 'u1', role: 'user', content: '真实玩家发言' }],
+      depthEntries: [{ id: 'd1', depth: 0, role: 'user', order: 100, content: '深度注入伪造用户' }],
+      config: {
+        enabled: true,
+        activePresetId: 'p1',
+        presets: [{
+          id: 'p1',
+          name: '测试',
+          postProcessing: 'none',
+          entries: [
+            { id: 'st_main', name: 'Main', enabled: true, role: 'system', position: 'before_system', depth: 0, content: '' },
+            { id: 'e_echo', name: 'Echo', enabled: true, role: 'system', position: 'after_system', depth: 0, content: 'LAST={{lastUserMessage}}' },
+          ],
+        }],
+      },
+      cardOverrides: { systemPrompt: '卡片主提示词覆盖' },
+    });
+    assert.ok(jbCompiled.systemPrompt.includes('卡片主提示词覆盖'), '空 content 槽位命中 cardOverrides 不得被跳过');
+    const allJbText = [jbCompiled.systemPrompt, ...jbCompiled.messages.map((m) => m.content)].join('\n');
+    assert.ok(allJbText.includes('LAST=真实玩家发言'), '@D 深度注入不得篡改 {{lastUserMessage}}');
+
+    // 8. 世界书：跨书递归 + 轮次口径 sticky + 同回合 regenerate 不自锁 + 预算淘汰不写 cooldown
+    wb.resetWorldbookTimingState('r6_wb');
+    const bookA = wb.normalizeTavernWorldbook({
+      id: 'bA', name: '书A', enabled: true, recursiveScan: true,
+      entries: [{ id: 'a1', name: 'A1', keywords: ['钥匙'], content: '提到秘境之门', enabled: true, sticky: 2, cooldown: 2 }],
+    });
+    const bookB = wb.normalizeTavernWorldbook({
+      id: 'bB', name: '书B', enabled: true, recursiveScan: true,
+      entries: [{ id: 'b1', name: 'B1', keywords: ['秘境之门'], content: '跨书递归成功', enabled: true }],
+    });
+    const t1 = [{ role: 'assistant', content: '开场白' }, { role: 'user', content: '我拿出钥匙' }];
+    const inj1 = wb.buildTavernWorldbookInjection([bookA, bookB], t1, undefined, { sessionKey: 'r6_wb', commitTimingState: true });
+    assert.ok(inj1.matches.some((m) => m.entry.id === 'b1'), '应支持跨书递归触发');
+    const t2 = [...t1, { role: 'assistant', content: '回复1' }, { role: 'user', content: '今天天气不错' }];
+    const inj2 = wb.buildTavernWorldbookInjection([bookA, bookB], t2, undefined, { sessionKey: 'r6_wb', commitTimingState: true });
+    assert.ok(inj2.matches.some((m) => m.entry.id === 'a1'), '真实对话 2 条/回合下 sticky=2 在下一回合仍应保持生效');
+    wb.resetWorldbookTimingState('r6_wb');
+
+    // 9. 上下文窗口：末尾 author_note_ 不得顶替最新对话消息获得保底预留
+    const ctxWin = ctx.buildTavernContextWindow({
+      systemPrompt: 'sys',
+      messages: [
+        { id: 'u1', role: 'user', content: '最重要的一条真实用户消息' },
+        { id: 'author_note_0', role: 'user', content: '作者注释' },
+      ],
+      generation: { contextWindowTokens: 4096, maxTokens: 512, historyMessages: 20 },
+    });
+    assert.ok(ctxWin.messages.some((m) => m.id === 'u1'));
+
+    // 10. 文本清理：非流式中途未闭合 <think> 截断清除 + 反引号不吞掉 </think> + 预设正则嵌套宏
+    assert.equal(san.stripThinkingArtifacts('可见前半段<think>泄露思考未闭合'), '可见前半段');
+    assert.equal(san.stripThinkingArtifacts('<think>内部含 `单反引号\n</think>正常回复 `code`'), '正常回复 `code`');
+    const rxOut = rx.applyStRegexScripts('hello world', [{
+      id: 'r1', scriptName: 'nested', findRegex: '/world/g',
+      replaceString: '{{#if .flag}}[$&-{{char}}]{{/if}}', trimStrings: [],
+      placement: [2], disabled: false, markdownOnly: false, promptOnly: false,
+      runOnEdit: false, substituteRegex: 0,
+    }], { placement: 'ai_output', mode: 'display', macroContext: { char: 'Price $10', variables: { flag: '1' } } });
+    assert.equal(rxOut, 'hello [world-Price $10]');
+
+    // 11. ST 扩展模块导入重写：支持多行与 default + named 导入
+    const rewritten = stExt.rewriteStExtensionImports(`import defMod, { a, b as c } from '../../../script.js';`);
+    assert.ok(rewritten.includes('const defMod =') && rewritten.includes('const { a, b: c } ='), '应正确重写 default + named 导入');
+
+    // 12. STscript：保留对话双引号 + 交互取消中止管道
+    const sent = [];
+    await slash.executeTavernSlashScript('/send "Wait," she said, "don\'t go."', {
+      sessionKey: 'r6_slash',
+      charName: '莲',
+      userName: '阿明',
+      getVariables: () => ({}),
+      updateVariables: () => {},
+      flushVariables: () => {},
+      notice: () => {},
+      sendMessage: async (text) => { sent.push(text); },
+      insertSystemNote: () => {},
+      impersonate: async () => {},
+      continueLast: async () => {},
+      setHideRecent: () => {},
+    });
+    assert.equal(sent[0], '"Wait," she said, "don\'t go."', '含内部引号的整句不得被误剥首尾引号');
+
+    const afterCancel = [];
+    await slash.executeTavernSlashScript('/input 请输入 | /send {{pipe}}', {
+      sessionKey: 'r6_slash',
+      charName: '莲',
+      userName: '阿明',
+      getVariables: () => ({}),
+      updateVariables: () => {},
+      flushVariables: () => {},
+      notice: () => {},
+      sendMessage: async (text) => { afterCancel.push(text); },
+      insertSystemNote: () => {},
+      impersonate: async () => {},
+      continueLast: async () => {},
+      setHideRecent: () => {},
+      promptInput: async () => null,
+    });
+    assert.equal(afterCancel.length, 0, '用户取消 /input 交互后应中止后续管道命令');
+  } finally {
+    globalThis.localStorage = prevLs;
+  }
+});

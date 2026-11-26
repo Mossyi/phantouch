@@ -217,7 +217,18 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
     if (!msg || typeof msg !== 'object') continue;
     if (msg.role === 'system' || msg.role === 'developer') {
       const text = typeof msg.content === 'string' ? msg.content.trim() : '';
-      if (text) systemParts.push(text);
+      if (!text) continue;
+      // 仅前导 system 归入顶层 system 参数；对话中途（@D 深度注入/作者注释）转为 user 保持原位置且不破坏 Claude 前缀缓存
+      if (rawTurns.length === 0) {
+        systemParts.push(text);
+        continue;
+      }
+      const prev = rawTurns[rawTurns.length - 1];
+      if (prev && prev.role === 'user') {
+        prev.content.push({ type: 'text', text });
+      } else {
+        rawTurns.push({ role: 'user', content: [{ type: 'text', text }] });
+      }
       continue;
     }
     const role: 'user' | 'assistant' = msg.role === 'assistant' ? 'assistant' : 'user';
@@ -274,21 +285,29 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
     && Boolean(params.reasoningEffort && params.reasoningEffort !== 'none');
   const thinkingActive = thinkingBudget > 0 || useAdaptiveThinking;
 
-  // ST 1.19 `fixThinkingPrefill`：Anthropic 开启思考模式时拒绝末尾 Assistant Prefill，安全转为末尾引导避免 400 报错
+  // ST 1.19 `fixThinkingPrefill`：Anthropic 开启思考模式时拒绝末尾 Assistant Prefill。
+  // 短预填安全转为末尾引导；长历史 assistant 回复（如续写/开场白后继续）保留原轮次并追加 user 续写指示，避免删掉或截断 600 字之外的正文。
   if (thinkingActive && rawTurns.length > 0 && rawTurns[rawTurns.length - 1].role === 'assistant') {
-    const prefillTurn = rawTurns.pop()!;
-    const prefillText = prefillTurn.content
+    const lastTurn = rawTurns[rawTurns.length - 1];
+    const lastText = lastTurn.content
       .filter((b: any) => b?.type === 'text' && typeof b.text === 'string')
       .map((b: any) => b.text)
-      .join('');
-    if (prefillText.trim()) {
-      const guidance = `[Begin your response naturally continuing from: ${prefillText.trim().slice(0, 600)}]`;
-      const prev = rawTurns[rawTurns.length - 1];
-      if (prev && prev.role === 'user') {
-        prev.content.push({ type: 'text', text: guidance });
-      } else {
-        rawTurns.push({ role: 'user', content: [{ type: 'text', text: guidance }] });
+      .join('')
+      .trim();
+    const looksLikeShortPrefill = lastText.length <= 240 && !/[。！？.!?]["”’）)]?$/.test(lastText);
+    if (looksLikeShortPrefill) {
+      rawTurns.pop();
+      if (lastText) {
+        const guidance = `[Begin your response naturally continuing from: ${lastText}]`;
+        const prev = rawTurns[rawTurns.length - 1];
+        if (prev && prev.role === 'user') {
+          prev.content.push({ type: 'text', text: guidance });
+        } else {
+          rawTurns.push({ role: 'user', content: [{ type: 'text', text: guidance }] });
+        }
       }
+    } else {
+      rawTurns.push({ role: 'user', content: [{ type: 'text', text: '[Continue seamlessly from your last sentence without repeating.]' }] });
     }
   }
 
@@ -431,7 +450,18 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
     if (!msg || typeof msg !== 'object') continue;
     if (msg.role === 'system' || msg.role === 'developer') {
       const text = typeof msg.content === 'string' ? msg.content.trim() : '';
-      if (text) systemParts.push(text);
+      if (!text) continue;
+      // 仅前导 system 归入 systemInstruction；对话中 @D 深度注入保留在原位置
+      if (contents.length === 0) {
+        systemParts.push(text);
+        continue;
+      }
+      const prev = contents[contents.length - 1];
+      if (prev && prev.role === 'user') {
+        prev.parts.push({ text });
+      } else {
+        contents.push({ role: 'user', parts: [{ text }] });
+      }
       continue;
     }
     const role: 'user' | 'model' = msg.role === 'assistant' ? 'model' : 'user';
@@ -742,6 +772,7 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
   const collectedCitations: LlmWebCitation[] = [];
   const seenCitationUrls = new Set<string>();
 
+  let streamError = '';
   const consumeEvent = (eventBlock: string) => {
     const data = eventBlock
       .split('\n')
@@ -750,7 +781,17 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
       .join('\n');
     if (!data || data === '[DONE]') return;
     try {
-      const extracted = extractGeminiPayload(JSON.parse(data));
+      const parsed = JSON.parse(data);
+      if (parsed?.error) {
+        const errObj = parsed.error;
+        streamError = typeof errObj?.message === 'string'
+          ? errObj.message.slice(0, 2000)
+          : typeof errObj === 'string'
+            ? errObj.slice(0, 2000)
+            : JSON.stringify(errObj).slice(0, 2000);
+        return;
+      }
+      const extracted = extractGeminiPayload(parsed);
       if (extracted.thoughtPiece) thinking += extracted.thoughtPiece;
       if (extracted.textPiece) {
         reply += extracted.textPiece;
@@ -787,6 +828,9 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
     let detail = responseText.slice(0, 1000);
     try { detail = JSON.parse(responseText)?.error?.message || detail; } catch {}
     throw new Error(`Gemini 原生流式请求失败 (${response.status}): ${detail}`);
+  }
+  if (!reply && streamError) {
+    throw new Error(`Gemini 原生流式返回错误: ${streamError}`);
   }
   return {
     content: reply,

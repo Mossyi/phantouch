@@ -37,10 +37,16 @@ const STREAMING_PARTIAL_TAG_END = /(?:<+\/?\s*(?:thinking|think|thought|reasonin
  */
 const CODE_SHIELD_OPEN = '\uE002YCYCODE';
 const CODE_SHIELD_CLOSE = '\uE003';
+const SHIELD_THINK_CLOSE_RE = /<+\/+\s*(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?:\s*>+|\b)/i;
+const SHIELD_THINK_OPEN_RE = /<+(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?=\s|>)/i;
 const shieldNonThinkingCode = (raw: string, isStreaming = false): { shielded: string; restore: (s: string) => string } => {
   if (!raw.includes('`')) return { shielded: raw, restore: (s) => s };
   const slots: string[] = [];
   const stash = (full: string) => {
+    // 若代码片段跨过了未配对的 `</think>` 闭合标签（例如思考块内部有未闭合反引号并与正文反引号错配），禁止屏蔽以免吞掉思考闭合标签
+    if (SHIELD_THINK_CLOSE_RE.test(full) && !SHIELD_THINK_OPEN_RE.test(full)) {
+      return full;
+    }
     const idx = slots.push(full) - 1;
     return `${CODE_SHIELD_OPEN}${idx}${CODE_SHIELD_CLOSE}`;
   };
@@ -276,13 +282,18 @@ export function stripThinkingArtifacts(raw: string, isStreaming = false): string
   text = text.replace(SPECIAL_TOKEN_THINK_REGEX, '');
   text = text.replace(MARKDOWN_THINK_REGEX, '');
 
+    // 非流式下切除正文后半段未闭合的标准思考块（例如 max_tokens 截断导致尾部泄露），同时豁免非行首的代理残缺双尖括号（如 `前文<<think>后文`）以免误删后文
+  const NON_STREAMING_UNCLOSED_THINK_TAIL_REGEX = /(?:(?<!<)<(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?=\s|>)[^>]*>|(?<!&lt;)&lt;(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?=\s|&gt;)[^&]*&gt;|<\|(?:begin_of_thought|thought|thinking)\|?>|\[(?:THINKING|THINK|thought|reasoning)\]|```(?:thinking|think|thought|reasoning)(?=[ \t]*\r?\n))[\s\S]*$/i;
+
   // 2. 处理尚未闭合的思考块：
-  // 流式中隐藏任何位置出现的未闭合思考内容；或模型输出截断时，如果内容从头到尾为未闭合思考，则彻底隐藏防泄露
+  // 流式中隐藏任何位置出现的未闭合思考内容；非流式下隐藏从首部开始的未闭合思考或中后部标准未闭合思考块（保留代理残缺双尖括号如 `前文<<think>后文` 的后文）
   if (isStreaming) {
     text = text.replace(UNCLOSED_THINK_ANYWHERE_REGEX, '');
     text = text.replace(STREAMING_PARTIAL_TAG_END, '');
   } else if (STREAMING_UNCLOSED_THINK_START.test(text)) {
     text = text.replace(STREAMING_UNCLOSED_THINK_START, '');
+  } else {
+    text = text.replace(NON_STREAMING_UNCLOSED_THINK_TAIL_REGEX, '');
   }
 
   // 3. 清理残留在正文内部或首尾的孤立 think 标签（如 </think_never_used_UUID> 或残留令牌）
@@ -390,15 +401,8 @@ export function stripCustomHiddenTags(
       const escTag = escapeRegexSimple(tag);
       const closedBlock = new RegExp(`<\\s*${escTag}(?:\\s[^>]*)?>[\\s\\S]*?<\\s*/\\s*${escTag}\\s*>`, 'gi');
       extraText = extraText.replace(closedBlock, '');
-      if (isStreaming) {
-        const unclosedTail = new RegExp(`<\\s*${escTag}(?:\\s[^>]*)?>[\\s\\S]*$`, 'i');
-        extraText = extraText.replace(unclosedTail, '');
-      } else {
-        const unclosedFromStart = new RegExp(`^\\s*<\\s*${escTag}(?:\\s[^>]*)?>[\\s\\S]*$`, 'i');
-        if (unclosedFromStart.test(extraText)) {
-          extraText = extraText.replace(unclosedFromStart, '');
-        }
-      }
+      const unclosedTail = new RegExp(`<\\s*${escTag}(?:\\s[^>]*)?>[\\s\\S]*$`, 'i');
+      extraText = extraText.replace(unclosedTail, '');
       const danglingTag = new RegExp(`<\\s*/?\\s*${escTag}(?:\\s[^>]*)?>`, 'gi');
       extraText = extraText.replace(danglingTag, '');
     }

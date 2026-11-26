@@ -16,12 +16,13 @@ import {
   UserRound,
   X,
 } from 'lucide-react';
-import { TavernStore } from '../../core/tavern/tavernData';
+import { TAVERN_CARDS_CHANGED_EVENT, TavernStore } from '../../core/tavern/tavernData';
+import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
 import {
   MAX_TAVERN_PLAYER_PRESETS,
   TAVERN_PERSONA_POSITION_LABELS,
 } from '../../core/tavern/tavernPlayerPresets';
-import { loadTavernWorldbooks } from '../../core/tavern/tavernWorldbooks';
+import { loadTavernWorldbooks, TAVERN_WORLDBOOKS_CHANGED_EVENT } from '../../core/tavern/tavernWorldbooks';
 import { TavernPersonaInjectionPosition, TavernPlayerPreset, TavernPlayerProfile } from '../../core/tavern/tavernTypes';
 
 type Panel = 'identity' | 'presets';
@@ -47,14 +48,27 @@ export const TavernPlayerPresetsTab: React.FC = () => {
   const [identity, setIdentity] = useState(profile.identity);
   const [draft, setDraft] = useState<PresetDraft | null>(null);
   const [notice, setNotice] = useState('');
+  const [, setBindingRefreshTick] = useState(0);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const draftRef = useScrollIntoView<HTMLDivElement>(draft ? (draft.id || 'new-preset') : null);
   useOverlayBack(() => setDraft(null), Boolean(draft));
   // 提示条自动消失的定时器：卸载时清理，并在新提示到来时重置，避免上一条的定时器提前清掉新提示。
   const noticeTimerRef = useRef<number | null>(null);
-  useEffect(() => () => {
-    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
-  }, []);
+  useEffect(() => {
+    const bump = () => {
+      setProfile(store.getPlayerProfile());
+      setBindingRefreshTick((t) => t + 1);
+    };
+    window.addEventListener(TAVERN_CARDS_CHANGED_EVENT, bump);
+    window.addEventListener(TAVERN_WORLDBOOKS_CHANGED_EVENT, bump);
+    window.addEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, bump);
+    return () => {
+      window.removeEventListener(TAVERN_CARDS_CHANGED_EVENT, bump);
+      window.removeEventListener(TAVERN_WORLDBOOKS_CHANGED_EVENT, bump);
+      window.removeEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, bump);
+      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    };
+  }, [store]);
 
   const refresh = () => setProfile(store.getPlayerProfile());
   const showNotice = (message: string) => {

@@ -131,7 +131,7 @@ export const saveInstalledStExtensions = (extensions: InstalledStExtension[]): b
  * 使其在隔离沙盒中直接绑定到我们的 ST 兼容 Shim 对象。
  */
 export const rewriteStExtensionImports = (source: string): string => {
-  const stRelativePattern = /^(\s*)import\s+([\s\S]*?)\s+from\s+['"]((?:\.\.\/)+(?:script|extensions|world-info|popup|utils|power-user|macros|slash-commands\/[a-zA-Z0-9_-]+)\.js)['"]\s*;?/gm;
+  const stRelativePattern = /^([ \t]*)import\s+((?:\*\s+as\s+[A-Za-z_$][\w$]*|\{[^};]*\}|[A-Za-z_$][\w$]*(?:\s*,\s*(?:\{[^};]*\}|\*\s+as\s+[A-Za-z_$][\w$]*))?))\s+from\s+['"]((?:\.\.\/)+(?:script|extensions|world-info|popup|utils|power-user|macros|slash-commands\/[a-zA-Z0-9_-]+)\.js)['"]\s*;?/gm;
   return source.replace(stRelativePattern, (_full, indent: string, clause: string) => {
     const trimmedClause = clause.trim();
     if (trimmedClause.startsWith('{') && trimmedClause.endsWith('}')) {
@@ -142,6 +142,15 @@ export const rewriteStExtensionImports = (source: string): string => {
     if (trimmedClause.startsWith('* as ')) {
       const alias = trimmedClause.slice(5).trim();
       return `${indent}const ${alias} = window.__YCY_ST_SHIM__;`;
+    }
+    const defaultWithNamed = trimmedClause.match(/^([A-Za-z_$][\w$]*)\s*,\s*(\{[\s\S]*\})$/);
+    if (defaultWithNamed) {
+      const bindings = defaultWithNamed[2].slice(1, -1).trim().replace(/\s+as\s+/g, ': ');
+      return `${indent}const ${defaultWithNamed[1]} = window.__YCY_ST_SHIM__;\n${indent}const { ${bindings} } = window.__YCY_ST_SHIM__;`;
+    }
+    const defaultWithNs = trimmedClause.match(/^([A-Za-z_$][\w$]*)\s*,\s*\*\s+as\s+([A-Za-z_$][\w$]*)$/);
+    if (defaultWithNs) {
+      return `${indent}const ${defaultWithNs[1]} = window.__YCY_ST_SHIM__;\n${indent}const ${defaultWithNs[2]} = window.__YCY_ST_SHIM__;`;
     }
     return `${indent}const ${trimmedClause} = window.__YCY_ST_SHIM__;`;
   });
@@ -453,6 +462,9 @@ export const buildStExtensionSandboxDoc = (
   window.addEventListener('error', function(e) {
     post('error', String(e && e.message || '插件脚本运行出错'));
   });
+  window.addEventListener('unhandledrejection', function(e) {
+    post('error', String(e && e.reason && e.reason.message || e && e.reason || '插件异步任务出错'));
+  });
   window.addEventListener('load', function() {
     reportHeight();
     setTimeout(function() { eventSource.emit(event_types.APP_READY); reportHeight(); }, 100);
@@ -460,11 +472,7 @@ export const buildStExtensionSandboxDoc = (
 })();
 </script>
 <script type="module">
-try {
 ${rewrittenJs}
-} catch (err) {
-  try { window.parent.postMessage({ __ycyStExt: true, extensionId: ${JSON.stringify(extension.id)}, type: 'error', payload: String(err && err.message || err) }, '*'); } catch (e) {}
-}
 </script>
 </body>
 </html>`;

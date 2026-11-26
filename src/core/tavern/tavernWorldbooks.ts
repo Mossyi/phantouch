@@ -857,6 +857,58 @@ export const computeWorldbookLexicalCosine = (a: string, b: string): number => {
   return dot / (Math.sqrt(magA) * Math.sqrt(magB));
 };
 
+const computeWorldbookTurnCount = (messages: unknown[]): number => {
+  const hasAssistantMsg = messages.some(
+    (m) => Boolean(m && typeof m === 'object' && (m as { role?: unknown }).role === 'assistant'),
+  );
+  if (!hasAssistantMsg) return messages.length;
+  const userTurns = messages.filter((m) => {
+    if (!m || typeof m !== 'object') return true;
+    const role = (m as { role?: unknown }).role;
+    return role !== 'assistant' && role !== 'system';
+  }).length;
+  return Math.max(1, userTurns);
+};
+
+const commitWorldbookTimingMatches = (
+  sessionKey: string,
+  matches: TavernWorldbookMatch[],
+  turnCount: number,
+  options: {
+    staleTimingKeys?: Set<string>;
+    stickyActiveKeys?: Set<string>;
+  } = {},
+): void => {
+  hydrateTimingStoreOnce();
+  let sessionStates = runtimeTimingStore.get(sessionKey) || null;
+  let timingDirty = false;
+  if (sessionStates && options.staleTimingKeys && options.staleTimingKeys.size > 0) {
+    for (const staleKey of options.staleTimingKeys) {
+      if (sessionStates.delete(staleKey)) timingDirty = true;
+    }
+  }
+  for (const match of matches) {
+    const key = `${match.bookId}::${match.entry.id}`;
+    if (options.stickyActiveKeys?.has(key) || match.entry.constant) continue;
+    const stickyTurns = match.entry.sticky || 0;
+    const cooldownTurns = match.entry.cooldown || 0;
+    if (stickyTurns > 0 || cooldownTurns > 0) {
+      if (!sessionStates) {
+        sessionStates = new Map<string, EntryTimingState>();
+        runtimeTimingStore.set(sessionKey, sessionStates);
+      }
+      const stickyEnd = stickyTurns > 0 ? turnCount + stickyTurns - 1 : turnCount;
+      sessionStates.set(key, {
+        activatedAtTurn: turnCount,
+        ...(stickyTurns > 0 ? { stickyUntilTurn: stickyEnd } : {}),
+        ...(cooldownTurns > 0 ? { cooldownUntilTurn: stickyEnd + cooldownTurns } : {}),
+      });
+      timingDirty = true;
+    }
+  }
+  if (timingDirty) persistTimingStore();
+};
+
 export const matchTavernWorldbooks = (
   booksValue: unknown,
   messagesValue: unknown,
@@ -865,7 +917,8 @@ export const matchTavernWorldbooks = (
   hydrateTimingStoreOnce();
   const books = normalizeTavernWorldbooks(booksValue);
   const messages = Array.isArray(messagesValue) ? messagesValue : [messagesValue];
-  const turnCount = messages.length;
+  const messageCount = messages.length;
+  const turnCount = computeWorldbookTurnCount(messages);
   const rng = options.rng || Math.random;
   const includeNames = options.includeNames === true;
   const globalExtraScan = (options.extraScanTexts || []).map((t) => String(t || '').trim()).filter(Boolean).join('\n');
@@ -877,7 +930,6 @@ export const matchTavernWorldbooks = (
   const existingSessionStates = options.sessionKey
     ? (runtimeTimingStore.get(options.sessionKey) || null)
     : null;
-  let timingDirty = false;
   const staleTimingKeys = new Set<string>();
 
   const activeBooks = books.filter((book) => {
@@ -903,9 +955,16 @@ export const matchTavernWorldbooks = (
     ...activeBooks.map((b) => b.minActivationsDepthMax ?? 0),
   );
   const maxMinActDepth = Math.min(messages.length || 1, depthCap > 0 ? depthCap : 40);
+  const hasAnyRecursiveBook = activeBooks.some((b) => b.recursiveScan === true);
+  const maxGlobalPasses = hasAnyRecursiveBook
+    ? 1 + Math.min(5, Math.max(1, Math.round(options.maxRecursionSteps ?? 3)))
+    : 1;
 
   const runScanPass = (depthBonus: number) => {
-    for (const book of activeBooks) {
+    // 跨书递归：将 pass 与 recursionText 提升到 activeBooks 之上，支持 A 书条目正文触发 B 书递归，
+    // 并在每轮递归后先对本轮新增候选做互斥分组裁决，避免落选条目污染下游递归扫描。
+    let recursionText = '';
+    const bookMetaList = activeBooks.map((book) => {
       const isCharBound = Boolean(
         (options.cardId && book.boundCardIds?.includes(options.cardId))
         || chatBoundSet.has(book.id)
@@ -917,14 +976,13 @@ export const matchTavernWorldbooks = (
         depthBonus > 0 ? Math.min(maxMinActDepth, rawBookDepth) : rawBookDepth,
       );
       const baseScanText = messages.slice(-effectiveBookDepth).map((m) => messageContent(m, includeNames, options.macroContext)).filter(Boolean).join('\n');
-      // pass 0 为首轮扫描，pass 1..maxRecursionSteps 为最多 N 级递归，确保 delayUntilRecursion=3 在默认 3 级递归下可达
-      const maxPasses = book.recursiveScan === true
-        ? 1 + Math.min(5, Math.max(1, Math.round(options.maxRecursionSteps ?? 3)))
-        : 1;
-      let recursionText = '';
+      return { book, isCharBound, rawBookDepth, effectiveBookDepth, baseScanText };
+    });
 
-      for (let pass = 0; pass < maxPasses; pass += 1) {
-        let newlyAddedText = '';
+    for (let pass = 0; pass < maxGlobalPasses; pass += 1) {
+      const passCandidates: Array<{ match: TavernWorldbookMatch; score: number; isCharBound: boolean; wasStickyActive: boolean }> = [];
+      for (const { book, isCharBound, rawBookDepth, effectiveBookDepth, baseScanText } of bookMetaList) {
+        if (pass > 0 && book.recursiveScan !== true) continue;
         for (const entry of book.entries) {
           const key = `${book.id}::${entry.id}`;
           if (!entry.enabled || matchedIds.has(key) || failedProbIds.has(key)) continue;
@@ -943,10 +1001,16 @@ export const matchTavernWorldbooks = (
             continue;
           }
           if (!matchesCharacterFilter(entry, options.scanData)) continue;
-          if (entry.delay && entry.delay > 0 && turnCount < entry.delay) continue;
+          if (entry.delay && entry.delay > 0 && messageCount < entry.delay) continue;
 
           const rawTiming = existingSessionStates?.get(key);
-          const timingStale = Boolean(rawTiming?.activatedAtTurn !== undefined && turnCount < rawTiming.activatedAtTurn);
+          const timingStale = Boolean(
+            rawTiming?.activatedAtTurn !== undefined
+            && (
+              turnCount < rawTiming.activatedAtTurn
+              || (turnCount === rawTiming.activatedAtTurn && options.scanData?.trigger === 'regenerate')
+            ),
+          );
           if (timingStale) staleTimingKeys.add(key);
           const timing = timingStale ? undefined : rawTiming;
           const isStickyActive = Boolean(timing?.stickyUntilTurn && turnCount <= timing.stickyUntilTurn);
@@ -1016,7 +1080,7 @@ export const matchTavernWorldbooks = (
 
           if (!triggered) continue;
           matchedIds.add(key);
-          candidates.push({
+          passCandidates.push({
             match: {
               bookId: book.id,
               bookName: book.name,
@@ -1026,14 +1090,24 @@ export const matchTavernWorldbooks = (
             isCharBound,
             wasStickyActive: isStickyActive,
           });
-          // excludeRecursion 仅禁止“被递归触发”，不禁止本条目正文触发下游递归（那是 preventRecursion 的职责）
-          if (!entry.constant && !entry.preventRecursion) {
-            newlyAddedText = newlyAddedText ? `${newlyAddedText}\n${cleanBody}` : cleanBody;
-          }
         }
-        if (!newlyAddedText) break;
-        recursionText = recursionText ? `${recursionText}\n${newlyAddedText}` : newlyAddedText;
       }
+      if (passCandidates.length === 0) break;
+      const passWinners = resolveInclusionGroups(passCandidates, rng);
+      const passWinnerKeys = new Set(passWinners.map((m) => `${m.bookId}::${m.entry.id}`));
+      let newlyAddedText = '';
+      for (const cand of passCandidates) {
+        const key = `${cand.match.bookId}::${cand.match.entry.id}`;
+        if (!passWinnerKeys.has(key)) continue;
+        candidates.push(cand);
+        // excludeRecursion 仅禁止“被递归触发”，不禁止本条目正文触发下游递归（那是 preventRecursion 的职责）
+        if (!cand.match.entry.constant && !cand.match.entry.preventRecursion) {
+          const body = cand.match.entry.content;
+          newlyAddedText = newlyAddedText ? `${newlyAddedText}\n${body}` : body;
+        }
+      }
+      if (!newlyAddedText) break;
+      recursionText = recursionText ? `${recursionText}\n${newlyAddedText}` : newlyAddedText;
     }
   };
 
@@ -1057,41 +1131,19 @@ export const matchTavernWorldbooks = (
   // 解析 ST 1.19 互斥分组（Inclusion Groups）
   const resolvedMatches = resolveInclusionGroups(candidates, rng);
   const charBoundMap = new Map<string, boolean>();
-  const stickyActiveMap = new Map<string, boolean>();
+  const stickyActiveKeys = new Set<string>();
   for (const c of candidates) {
     const k = `${c.match.bookId}::${c.match.entry.id}`;
     charBoundMap.set(k, c.isCharBound);
-    stickyActiveMap.set(k, c.wasStickyActive);
+    if (c.wasStickyActive) stickyActiveKeys.add(k);
   }
 
   // 仅在最终胜出的条目上提交 sticky/cooldown 状态（覆盖 minActivations 激活，且不污染被互斥分组淘汰的条目）
   if (options.commitTimingState && options.sessionKey) {
-    let sessionStates = existingSessionStates;
-    if (sessionStates && staleTimingKeys.size > 0) {
-      for (const staleKey of staleTimingKeys) {
-        if (sessionStates.delete(staleKey)) timingDirty = true;
-      }
-    }
-    for (const match of resolvedMatches) {
-      const key = `${match.bookId}::${match.entry.id}`;
-      if (stickyActiveMap.get(key) || match.entry.constant) continue;
-      const stickyTurns = match.entry.sticky || 0;
-      const cooldownTurns = match.entry.cooldown || 0;
-      if (stickyTurns > 0 || cooldownTurns > 0) {
-        if (!sessionStates) {
-          sessionStates = new Map<string, EntryTimingState>();
-          runtimeTimingStore.set(options.sessionKey, sessionStates);
-        }
-        const stickyEnd = stickyTurns > 0 ? turnCount + stickyTurns - 1 : turnCount;
-        sessionStates.set(key, {
-          activatedAtTurn: turnCount,
-          ...(stickyTurns > 0 ? { stickyUntilTurn: stickyEnd } : {}),
-          ...(cooldownTurns > 0 ? { cooldownUntilTurn: stickyEnd + cooldownTurns } : {}),
-        });
-        timingDirty = true;
-      }
-    }
-    if (timingDirty) persistTimingStore();
+    commitWorldbookTimingMatches(options.sessionKey, resolvedMatches, turnCount, {
+      staleTimingKeys,
+      stickyActiveKeys,
+    });
   }
   const strategy: TavernWorldbookInsertionStrategy = options.insertionStrategy
     || activeBooks.find((b) => b.insertionStrategy && b.insertionStrategy !== 'even')?.insertionStrategy
@@ -1134,12 +1186,37 @@ export const buildTavernWorldbookInjection = (
   automationIds: string[];
 } => {
   const books = normalizeTavernWorldbooks(booksValue);
+  const messages = Array.isArray(messagesValue) ? messagesValue : [messagesValue];
+  const turnCount = computeWorldbookTurnCount(messages);
   const effectiveMacroContext = options.macroContext ?? macroContext;
+  // 延迟到预算裁剪后仅对实际入选条目提交 sticky/cooldown，避免被预算丢弃的条目误进入冷却或粘性
+  const existingSessionStates = options.sessionKey
+    ? (hydrateTimingStoreOnce(), runtimeTimingStore.get(options.sessionKey) || null)
+    : null;
+  const stickyActiveKeys = new Set<string>();
+  const staleTimingKeys = new Set<string>();
+  if (existingSessionStates) {
+    for (const [key, rawTiming] of existingSessionStates.entries()) {
+      const isStale = Boolean(
+        rawTiming?.activatedAtTurn !== undefined
+        && (
+          turnCount < rawTiming.activatedAtTurn
+          || (turnCount === rawTiming.activatedAtTurn && options.scanData?.trigger === 'regenerate')
+        ),
+      );
+      if (isStale) staleTimingKeys.add(key);
+      else if (rawTiming?.stickyUntilTurn && turnCount <= rawTiming.stickyUntilTurn) stickyActiveKeys.add(key);
+    }
+  }
   const matches = matchTavernWorldbooks(books, messagesValue, {
     ...options,
+    commitTimingState: false,
     macroContext: effectiveMacroContext,
   });
   if (matches.length === 0) {
+    if (options.commitTimingState && options.sessionKey && staleTimingKeys.size > 0) {
+      commitWorldbookTimingMatches(options.sessionKey, [], turnCount, { staleTimingKeys });
+    }
     return {
       topContext: '',
       beforeCharContext: '',
@@ -1164,6 +1241,7 @@ export const buildTavernWorldbookInjection = (
   const afterEmSections: string[] = [];
   const outletBuckets: Record<string, string[]> = {};
   const depthEntries: TavernWorldbookDepthEntry[] = [];
+  const acceptedMatches: TavernWorldbookMatch[] = [];
   const droppedMatches: TavernWorldbookDroppedMatch[] = [];
   const automationIdSet = new Set<string>();
   const globalCharCap = typeof options.globalTokenCap === 'number' && Number.isFinite(options.globalTokenCap) && options.globalTokenCap > 0
@@ -1220,6 +1298,7 @@ export const buildTavernWorldbookInjection = (
       budgetedTotalChars += block.length + 2;
     }
     totalChars += block.length + 2;
+    acceptedMatches.push(match);
 
     if (match.entry.position === 'outlet' && match.entry.outletName) {
       const key = match.entry.outletName.trim();
@@ -1246,6 +1325,13 @@ export const buildTavernWorldbookInjection = (
     } else {
       afterSections.push(block);
     }
+  }
+
+  if (options.commitTimingState && options.sessionKey) {
+    commitWorldbookTimingMatches(options.sessionKey, acceptedMatches, turnCount, {
+      staleTimingKeys,
+      stickyActiveKeys,
+    });
   }
 
   const outletEntries: Record<string, string> = {};

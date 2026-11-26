@@ -903,16 +903,25 @@ export class TavernCardParser {
   }
 
   private static async parseCharxFromEntries(entries: Map<string, Uint8Array>): Promise<TavernCharacterCard | null> {
+    let cardJsonKey = entries.has('card.json') ? 'card.json' : '';
     let cardJsonBytes: Uint8Array | undefined = entries.get('card.json');
     if (!cardJsonBytes) {
       for (const [key, val] of entries.entries()) {
         if (key.toLowerCase() === 'card.json' || key.toLowerCase().endsWith('/card.json')) {
+          cardJsonKey = key;
           cardJsonBytes = val;
           break;
         }
       }
     }
     if (!cardJsonBytes) return null;
+    const rootPrefix = cardJsonKey.includes('/')
+      ? cardJsonKey.slice(0, cardJsonKey.lastIndexOf('/') + 1).toLowerCase()
+      : '';
+    const normalizeRelLower = (entryPath: string): string => {
+      const low = entryPath.toLowerCase();
+      return rootPrefix && low.startsWith(rootPrefix) ? low.slice(rootPrefix.length) : low;
+    };
     const jsonText = new TextDecoder('utf-8', { fatal: false }).decode(cardJsonBytes).replace(/^\uFEFF/, '');
     const card = this.parseJsonCard(jsonText);
     if (!card) return null;
@@ -945,7 +954,7 @@ export class TavernCardParser {
     for (const [entryPath, bytes] of entries.entries()) {
       const mime = this.guessImageMime(entryPath);
       if (!mime || bytes.byteLength === 0) continue;
-      const lower = entryPath.toLowerCase();
+      const lower = normalizeRelLower(entryPath);
       if (!fallbackImagePath) fallbackImagePath = entryPath;
       if (declaredIconUris.has(lower)) {
         iconPath = entryPath;
@@ -971,7 +980,7 @@ export class TavernCardParser {
     for (const [entryPath, bytes] of entries.entries()) {
       const mime = this.guessImageMime(entryPath);
       if (!mime || bytes.byteLength === 0) continue;
-      const lower = entryPath.toLowerCase();
+      const lower = normalizeRelLower(entryPath);
       const declaredEmotionName = declaredEmotionUris.get(lower);
       const isEmotionCandidate = declaredEmotionName !== undefined
         || lower.includes('emotion')

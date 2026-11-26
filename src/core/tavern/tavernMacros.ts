@@ -316,6 +316,92 @@ const expandRisuConditionals = (input: string): string => {
  * `{{lastMessage}}`、`{{lastUserMessage}}`、`{{lastCharMessage}}`、`{{idle_duration}}`、
  * `{{persona}}`、`{{description}}`、`{{personality}}`、`{{scenario}}`、`{{original}}`、`{{getvar::key}}`。
  */
+const stripBalancedMacroComments = (input: string): string => {
+  if (!input.includes('{{')) return input;
+  let out = '';
+  let i = 0;
+  while (i < input.length) {
+    const openIdx = input.indexOf('{{', i);
+    if (openIdx < 0) {
+      out += input.slice(i);
+      break;
+    }
+    const tail = input.slice(openIdx + 2);
+    if (tail.startsWith('//') || /^comment:/i.test(tail)) {
+      out += input.slice(i, openIdx);
+      let depth = 1;
+      let cursor = openIdx + 2;
+      let closeIdx = -1;
+      while (cursor < input.length) {
+        if (input[cursor] === '{' && input[cursor + 1] === '{') {
+          depth += 1;
+          cursor += 2;
+        } else if (input[cursor] === '}' && input[cursor + 1] === '}') {
+          depth -= 1;
+          if (depth === 0) {
+            closeIdx = cursor + 2;
+            break;
+          }
+          cursor += 2;
+        } else {
+          cursor += 1;
+        }
+      }
+      if (closeIdx < 0) {
+        // 未闭合注释保持原样，避免吞掉剩余模板
+        out += input.slice(openIdx, openIdx + 2);
+        i = openIdx + 2;
+      } else {
+        i = closeIdx;
+      }
+    } else {
+      out += input.slice(i, openIdx + 2);
+      i = openIdx + 2;
+    }
+  }
+  return out;
+};
+
+const findBalancedMacroClose = (text: string, openIdx: number): number => {
+  let macroDepth = 1;
+  let singleBraceDepth = 0;
+  let cursor = openIdx + 2;
+  while (cursor < text.length) {
+    if (text[cursor] === '{' && text[cursor + 1] === '{') {
+      macroDepth += 1;
+      cursor += 2;
+    } else if (text[cursor] === '{') {
+      singleBraceDepth += 1;
+      cursor += 1;
+    } else if (text[cursor] === '}' && singleBraceDepth > 0) {
+      singleBraceDepth -= 1;
+      cursor += 1;
+    } else if (text[cursor] === '}' && text[cursor + 1] === '}') {
+      macroDepth -= 1;
+      if (macroDepth === 0) return cursor;
+      cursor += 2;
+    } else {
+      cursor += 1;
+    }
+  }
+  // 容错回退：若参数内存在未闭合的孤立 `{`，退回按双花括号平衡查找
+  macroDepth = 1;
+  cursor = openIdx + 2;
+  while (cursor < text.length) {
+    if (text[cursor] === '{' && text[cursor + 1] === '{') {
+      macroDepth += 1;
+      cursor += 2;
+    } else if (text[cursor] === '}' && text[cursor + 1] === '}') {
+      macroDepth -= 1;
+      if (macroDepth === 0) return cursor;
+      cursor += 2;
+    } else {
+      cursor += 1;
+    }
+  }
+  return -1;
+};
+
 export const expandTavernMacros = (
   template: unknown,
   context: TavernMacroContext = {},
@@ -333,10 +419,23 @@ export const expandTavernMacros = (
 
   let result = template;
 
-  // 0. 注释与空操作宏直接剥离：{{//}}多行注释{{///}} / {{// ...}} / {{comment:...}} / {{noop}}
+  // 0. 注释与空操作宏直接剥离（平衡双花括号，支持注释内部包含嵌套 {{char}}/{{setvar::...}} 不泄露副作用）
   result = result.replace(/\{\{\/\/\}\}[\s\S]*?\{\{\/\/\/\}\}/gi, '');
-  result = result.replace(/\{\{(?:\/\/|comment:)[\s\S]*?\}\}/gi, '');
+  result = stripBalancedMacroComments(result);
   result = result.replace(/\{\{noop\}\}/gi, '');
+
+  // 对来自对话/用户输入的不可信内容宏做占位符隔离，避免消息正文中含 {{setvar::...}}/{{getvar::...}} 被二次当作活宏执行
+  const shieldedChatSlots: string[] = [];
+  const stashUntrustedChatText = (raw: string): string => {
+    if (!raw || !raw.includes('{{')) return raw;
+    const idx = shieldedChatSlots.push(raw) - 1;
+    return `\uE008YCY_CHAT${idx}\uE009`;
+  };
+  const restoreUntrustedChatText = (s: string): string => (
+    shieldedChatSlots.length > 0
+      ? s.replace(/\uE008YCY_CHAT(\d+)\uE009/g, (_, idxStr) => shieldedChatSlots[Number(idxStr)] ?? '')
+      : s
+  );
 
   // 1-2. 基础角色、时间、群聊与环境宏（先于变量赋值、条件判断、随机与掷骰展开，确保 {{setvar::x::{{char}}}} / {{random::{{getvar::a}}::b}} 等嵌套可用）
   result = result.replace(/\{\{char\}\}/gi, () => charName);
@@ -369,7 +468,7 @@ export const expandTavernMacros = (
   if (context.charVersion !== undefined) result = result.replace(/\{\{(?:charVersion|char_version)\}\}/gi, () => context.charVersion || '');
   if (context.mesExamples !== undefined) result = result.replace(/\{\{(?:mesExamples|mesExamplesRaw)\}\}/gi, () => context.mesExamples || '');
   if (context.systemPrompt !== undefined) result = result.replace(/\{\{systemPrompt\}\}/gi, () => context.systemPrompt || '');
-  if (context.input !== undefined) result = result.replace(/\{\{input\}\}/gi, () => context.input || '');
+  if (context.input !== undefined) result = result.replace(/\{\{input\}\}/gi, () => stashUntrustedChatText(context.input || ''));
   if (context.lastGenerationType !== undefined) result = result.replace(/\{\{lastGenerationType\}\}/gi, () => context.lastGenerationType || 'normal');
   if (context.maxPrompt !== undefined || context.maxContext !== undefined) {
     const maxCtx = String(context.maxPrompt ?? context.maxContext ?? 0);
@@ -385,9 +484,9 @@ export const expandTavernMacros = (
   if (context.firstDisplayedMessageId !== undefined) {
     result = result.replace(/\{\{firstDisplayedMessageId\}\}/gi, () => String(context.firstDisplayedMessageId));
   }
-  if (context.lastMessage !== undefined) result = result.replace(/\{\{lastMessage\}\}/gi, () => context.lastMessage || '');
-  if (context.lastUserMessage !== undefined) result = result.replace(/\{\{lastUserMessage\}\}/gi, () => context.lastUserMessage || '');
-  if (context.lastCharMessage !== undefined) result = result.replace(/\{\{lastCharMessage\}\}/gi, () => context.lastCharMessage || '');
+  if (context.lastMessage !== undefined) result = result.replace(/\{\{lastMessage\}\}/gi, () => stashUntrustedChatText(context.lastMessage || ''));
+  if (context.lastUserMessage !== undefined) result = result.replace(/\{\{lastUserMessage\}\}/gi, () => stashUntrustedChatText(context.lastUserMessage || ''));
+  if (context.lastCharMessage !== undefined) result = result.replace(/\{\{lastCharMessage\}\}/gi, () => stashUntrustedChatText(context.lastCharMessage || ''));
   if (context.lastMessageId !== undefined) {
     result = result.replace(/\{\{lastMessageId\}\}/gi, () => String(context.lastMessageId));
     result = result.replace(/\{\{allChatRange\}\}/gi, () => `0-${context.lastMessageId}`);
@@ -462,29 +561,66 @@ export const expandTavernMacros = (
       : ''
   );
 
-  const applyVarOps = (seg: string, vars: Record<string, string> | undefined, allowWrites: boolean): string => {
-    // 将 ST 1.19 简写读取 `{{.localVar}}` / `{{$globalVar}}` 合入同一单遍正则，确保与 setvar/incvar 严格按从左到右源码顺序求值
-    const varMacroRe = /\{\{(?:(setvar|addvar|incvar|decvar|deletevar|flushvar|hasvar|varexists|getvar|get_message_variable|get_var|getvarindex|setvarindex|getvarkey|setvarkey|setglobalvar|addglobalvar|incglobalvar|decglobalvar|deleteglobalvar|flushglobalvar|hasglobalvar|globalvarexists|getglobalvar|getglobalvarindex|setglobalvarindex|getglobalvarkey|setglobalvarkey)::([^{}]*)|([.$])([a-zA-Z0-9_.\u4e00-\u9fff-]{1,120}))\}\}/gi;
-    let out = seg;
-    // 最多 3 轮以支持 {{setvar::a::{{getvar::b}}}} 等内层先求值的嵌套宏，同轮严格按从左到右顺序执行
-    for (let pass = 0; pass < 3; pass += 1) {
-      const next = out.replace(varMacroRe, (full, rawOp: string | undefined, rawArgs: string | undefined, shortPrefix: string | undefined, shortKey: string | undefined) => {
-        if (shortPrefix && shortKey) {
-          if (shortPrefix === '.') {
-            return vars ? resolveNestedVariablePath(vars, shortKey, userName) : full;
-          }
+  const VAR_OP_HEADER_RE = /^(setvar|addvar|incvar|decvar|deletevar|flushvar|hasvar|varexists|getvar|get_message_variable|get_var|getvarindex|setvarindex|getvarkey|setvarkey|setglobalvar|addglobalvar|incglobalvar|decglobalvar|deleteglobalvar|flushglobalvar|hasglobalvar|globalvarexists|getglobalvar|getglobalvarindex|setglobalvarindex|getglobalvarkey|setglobalvarkey)::([\s\S]*)$/i;
+  const SHORT_VAR_RE = /^([.$])([a-zA-Z0-9_.\u4e00-\u9fff-]{1,120})$/;
+
+  const applyVarOps = (seg: string, vars: Record<string, string> | undefined, allowWrites: boolean, depth = 0): string => {
+    if (!seg.includes('{{') || depth > 8) return seg;
+    let out = '';
+    let cursor = 0;
+
+    while (cursor < seg.length) {
+      const openIdx = seg.indexOf('{{', cursor);
+      if (openIdx < 0) {
+        out += seg.slice(cursor);
+        break;
+      }
+      out += seg.slice(cursor, openIdx);
+      const closeIdx = findBalancedMacroClose(seg, openIdx);
+      if (closeIdx < 0) {
+        out += seg.slice(openIdx);
+        break;
+      }
+      const full = seg.slice(openIdx, closeIdx + 2);
+      const inner = seg.slice(openIdx + 2, closeIdx);
+      cursor = closeIdx + 2;
+
+      const shortMatch = inner.match(SHORT_VAR_RE);
+      if (shortMatch) {
+        const shortPrefix = shortMatch[1];
+        const shortKey = shortMatch[2];
+        if (shortPrefix === '.') {
+          out += vars ? resolveNestedVariablePath(vars, shortKey, userName) : full;
+        } else {
           const gvars = ensureGlobalVars();
           const fromGlobal = resolveNestedVariablePath(gvars, shortKey, userName);
-          if (fromGlobal) return fromGlobal;
-          return vars ? resolveNestedVariablePath(vars, shortKey, userName) : '';
+          out += fromGlobal || (vars ? resolveNestedVariablePath(vars, shortKey, userName) : '');
         }
-        const op = (rawOp || '').toLowerCase();
-        const argsStr = rawArgs ?? '';
-        const isGlobal = op.includes('globalvar');
-        const isWrite = op.startsWith('set') || op.startsWith('add') || op.startsWith('inc') || op.startsWith('dec') || op.startsWith('delete') || op.startsWith('flush');
-        if (isWrite && !allowWrites) return full;
-        if (!isGlobal && !vars) return full;
+        continue;
+      }
 
+      const opMatch = inner.match(VAR_OP_HEADER_RE);
+      if (!opMatch) {
+        const expandedInner = inner.includes('{{') ? applyVarOps(inner, vars, allowWrites, depth + 1) : inner;
+        out += `{{${expandedInner}}}`;
+        continue;
+      }
+
+      const op = opMatch[1].toLowerCase();
+      const rawArgs = opMatch[2] ?? '';
+      const isGlobal = op.includes('globalvar');
+      const isWrite = op.startsWith('set') || op.startsWith('add') || op.startsWith('inc') || op.startsWith('dec') || op.startsWith('delete') || op.startsWith('flush');
+      if (isWrite && !allowWrites) {
+        out += full;
+        continue;
+      }
+      if (!isGlobal && !vars) {
+        out += full;
+        continue;
+      }
+      const argsStr = rawArgs.includes('{{') ? applyVarOps(rawArgs, vars, allowWrites, depth + 1) : rawArgs;
+
+      const evalOp = (): string => {
         const splitTwo = (): [string, string] | null => {
           const idx = argsStr.indexOf('::');
           if (idx < 0) return null;
@@ -503,6 +639,9 @@ export const expandTavernMacros = (
           if (t === 'false') return false;
           if (t === 'null') return null;
           if (/^-?\d+(?:\.\d+)?$/.test(t)) return Number(t);
+          if ((t.startsWith('{') && t.endsWith('}')) || (t.startsWith('[') && t.endsWith(']'))) {
+            try { return JSON.parse(t); } catch {}
+          }
           return rawVal;
         };
         const stringifyJsonVal = (val: unknown): string => {
@@ -705,15 +844,34 @@ export const expandTavernMacros = (
           return '';
         }
         return full;
-      });
-      if (next === out) break;
-      out = next;
+      };
+
+      out += evalOp();
     }
     return out;
   };
 
   const resolveSt119ConditionValue = (rawCond: string, vars: Record<string, string> | undefined): boolean => {
     let cond = rawCond.trim();
+    if (!cond) return false;
+    // 若包含比较或逻辑运算符（如 `.hp > 50`、`{{getvar::hp}} >= 10`、`.state == ready`），先展开变量引用再安全求值
+    if (/(?:>=|<=|==|!=|&&|\|\||[><])/.test(cond)) {
+      const resolvedExpr = cond.replace(/(^|[\s(!&|=<>+-])([.$])([a-zA-Z0-9_.\u4e00-\u9fff-]{1,120})/g, (_m, lead: string, prefix: string, k: string) => {
+        const val = prefix === '.'
+          ? (vars ? resolveNestedVariablePath(vars, k, userName) : '')
+          : (resolveNestedVariablePath(ensureGlobalVars(), k, userName) || (vars ? resolveNestedVariablePath(vars, k, userName) : ''));
+        return `${lead}${val === '' ? '0' : val}`;
+      }).trim();
+      if (/^[0-9.\s+\-*/%><=!&|()]+$/.test(resolvedExpr)) {
+        return isTruthyCbs(evaluateSafeCbsExpression(resolvedExpr));
+      }
+      const eqMatch = resolvedExpr.match(/^(.+?)\s*(==|!=)\s*(.+)$/);
+      if (eqMatch) {
+        const stripQ = (s: string) => s.trim().replace(/^(['"])(.*)\1$/, '$2');
+        const eq = stripQ(eqMatch[1]) === stripQ(eqMatch[3]);
+        return eqMatch[2] === '==' ? eq : !eq;
+      }
+    }
     let inverted = false;
     if (cond.startsWith('!')) {
       inverted = true;
@@ -947,5 +1105,5 @@ export const expandTavernMacros = (
   result = result.replace(/\{\{trim\}\}((?:(?!\{\{trim\}\})[\s\S])*?)\{\{\/trim\}\}/gi, (_m, inner: string) => inner.trim());
   result = result.replace(/[ \t\r\n]*\{\{trim\}\}[ \t\r\n]*/gi, '');
 
-  return result.slice(0, 100_000);
+  return restoreUntrustedChatText(result).slice(0, 100_000);
 };

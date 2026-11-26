@@ -261,6 +261,76 @@ const hasNestedQuantifierRisk = (source: string): boolean => {
   return false;
 };
 
+const expandRegexPatternMacros = (
+  source: string,
+  substituteRegex: 1 | 2,
+  macroContext: TavernMacroContext,
+): string => {
+  if (substituteRegex === 1) {
+    return expandTavernMacros(source, macroContext);
+  }
+  // substituteRegex === 2（转义模式）：按顶层平衡宏/条件块整体展开，并对展开结果执行正则字面量转义
+  let out = '';
+  let i = 0;
+  while (i < source.length) {
+    const openIdx = source.indexOf('{{', i);
+    if (openIdx < 0) {
+      out += source.slice(i);
+      break;
+    }
+    out += source.slice(i, openIdx);
+    const isIfOpen = /^\{\{#?if(?=[\s}])/i.test(source.slice(openIdx));
+    if (isIfOpen) {
+      const ifScan = /\{\{#?if(?=[\s}])|\{\{\/if\}\}/gi;
+      ifScan.lastIndex = openIdx;
+      let depth = 0;
+      let endIdx = -1;
+      let m: RegExpExecArray | null;
+      while ((m = ifScan.exec(source)) !== null) {
+        if (/^\{\{\/if\}\}$/i.test(m[0])) {
+          depth -= 1;
+          if (depth === 0) {
+            endIdx = m.index + m[0].length;
+            break;
+          }
+        } else {
+          depth += 1;
+        }
+      }
+      if (endIdx > openIdx) {
+        out += escapeRegexLiteral(expandTavernMacros(source.slice(openIdx, endIdx), macroContext));
+        i = endIdx;
+        continue;
+      }
+    }
+    let depth = 1;
+    let cursor = openIdx + 2;
+    let closeIdx = -1;
+    while (cursor < source.length) {
+      if (source[cursor] === '{' && source[cursor + 1] === '{') {
+        depth += 1;
+        cursor += 2;
+      } else if (source[cursor] === '}' && source[cursor + 1] === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          closeIdx = cursor + 2;
+          break;
+        }
+        cursor += 2;
+      } else {
+        cursor += 1;
+      }
+    }
+    if (closeIdx < 0) {
+      out += source.slice(openIdx);
+      break;
+    }
+    out += escapeRegexLiteral(expandTavernMacros(source.slice(openIdx, closeIdx), macroContext));
+    i = closeIdx;
+  }
+  return out;
+};
+
 const compileStRegex = (
   rawPattern: string,
   substituteRegex?: 0 | 1 | 2,
@@ -277,10 +347,7 @@ const compileStRegex = (
     flags = slashMatch[2];
   }
   if (macroContext && (substituteRegex === 1 || substituteRegex === 2) && source.includes('{{')) {
-    source = source.replace(/\{\{[^{}]+\}\}/g, (token) => {
-      const expanded = expandTavernMacros(token, macroContext);
-      return substituteRegex === 2 ? escapeRegexLiteral(expanded) : expanded;
-    });
+    source = expandRegexPatternMacros(source, substituteRegex, macroContext);
   }
   if (!source || source.length > 2_000) return null;
   // 拦截极端指数回溯模式，保障手机 WebView 不卡死
@@ -338,18 +405,27 @@ export const applyStRegexScripts = (
         }
         return out;
       };
-      // 先把 replaceString 中除 {{match}} 外的 ST 宏展开结果存入占位符，避免宏展开值含 `$10`/`$&`/`{{match}}` 被二次误解析
+      // 先保护 replaceString 中的 {{match}} 与正则反向引用（$1/$&/$<name>/$$），再单遍完整展开嵌套/条件宏，
+      // 并将宏展开结果中可能出现的 `$` 转义为 `$$`，防止宏值含 `$10`/`$&`/`{{match}}` 被二次误解析。
       const expandedMacroSlots: string[] = [];
       let templateForMatch = script.replaceString;
       if (options.macroContext && templateForMatch.includes('{{')) {
         const MATCH_SENTINEL = '\uE002YCY_ST_MATCH\uE003';
-        const shielded = templateForMatch.replace(/\{\{match\}\}/gi, MATCH_SENTINEL);
-        templateForMatch = shielded
-          .replace(/\{\{[^{}]+\}\}/g, (macroTok) => {
-            const val = expandTavernMacros(macroTok, options.macroContext);
-            const idx = expandedMacroSlots.push(val) - 1;
+        const refSlots: string[] = [];
+        const shielded = templateForMatch
+          .replace(/\{\{match\}\}/gi, MATCH_SENTINEL)
+          .replace(/\$<[^>]+>|\$\d{1,2}|\$&|\$\$/g, (refTok) => {
+            const idx = refSlots.push(refTok) - 1;
+            return `\uE006YCY_REF${idx}\uE007`;
+          });
+        const expandedWhole = expandTavernMacros(shielded, options.macroContext);
+        templateForMatch = expandedWhole
+          .replace(/\{\{match\}\}/gi, (lit) => {
+            const idx = expandedMacroSlots.push(lit) - 1;
             return `\uE004YCY_M${idx}\uE005`;
           })
+          .replace(/\$/g, '$$$$')
+          .replace(/\uE006YCY_REF(\d+)\uE007/g, (_, idxStr) => refSlots[Number(idxStr)] ?? '')
           .split(MATCH_SENTINEL)
           .join('{{match}}');
       }

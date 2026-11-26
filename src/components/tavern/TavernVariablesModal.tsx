@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Braces, Plus, RotateCcw, Save, Trash2, X } from 'lucide-react';
 import type { TavernVariableMap } from '../../core/tavern/tavernVariables';
 
@@ -65,7 +66,7 @@ export const TavernVariablesModal: React.FC<TavernVariablesModalProps> = ({
     onUpdate({}, true);
   };
 
-  return (
+  const modalContent = (
     <div className="fixed inset-0 z-[10030] flex items-center justify-center bg-black/65 p-3 backdrop-blur-sm" onClick={onClose}>
       <div
         role="dialog"
@@ -208,4 +209,5 @@ export const TavernVariablesModal: React.FC<TavernVariablesModalProps> = ({
       </div>
     </div>
   );
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };

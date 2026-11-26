@@ -3,6 +3,7 @@ import { estimateTavernTokenCount } from './tavernMemory';
 import { findUnclosedPrefillTag, stripCustomHiddenTags } from './tavernTextSanitizer';
 import { importStRegexScripts, type SillyTavernRegexScript } from './tavernRegexScripts';
 import { readLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
+import { loadGlobalTavernVariables, saveGlobalTavernVariables } from './tavernVariables';
 
 export const TAVERN_JAILBREAK_STORAGE_KEY = 'ycy_tavern_jailbreak_config_v1';
 export const TAVERN_JAILBREAK_EVENT = 'ycy:tavern-jailbreak-changed';
@@ -47,6 +48,8 @@ export const TAVERN_JAILBREAK_TRIGGER_LABELS: Record<TavernJailbreakTrigger, str
 
 export interface TavernJailbreakMarkerSlots {
   worldbook?: string;
+  /** 若调用方已在世界书组装阶段应用过 wiFormat，则置 true 防止编译阶段二次重复包裹 */
+  worldbookFormatted?: boolean;
   char_card?: string;
   player_profile?: string;
   memory?: string;
@@ -810,148 +813,9 @@ export interface PresetMacroExtraContext extends TavernMacroContext {
   lastCharMessage?: string;
 }
 
-const expandBalancedPresetMacros = (
-  input: string,
-  macroContext: PresetMacroExtraContext,
-  vars: Map<string, string>,
-  depth = 0,
-): string => {
-  if (!input || depth > 4) return input;
-  let out = '';
-  let i = 0;
-  const len = input.length;
-
-  while (i < len) {
-    const openIdx = input.indexOf('{{', i);
-    if (openIdx < 0) {
-      out += input.slice(i);
-      break;
-    }
-    out += input.slice(i, openIdx);
-
-    // 扫描匹配的平衡 `}}`，支持嵌套宏（如 {{setvar::k::你好 {{user}}}} 与 {{// 注释 {{char}}}}）
-    let braceDepth = 1;
-    let j = openIdx + 2;
-    let closeIdx = -1;
-    while (j < len - 1) {
-      if (input[j] === '{' && input[j + 1] === '{') {
-        braceDepth += 1;
-        j += 2;
-      } else if (input[j] === '}' && input[j + 1] === '}') {
-        braceDepth -= 1;
-        if (braceDepth === 0) {
-          closeIdx = j;
-          break;
-        }
-        j += 2;
-      } else {
-        j += 1;
-      }
-    }
-    if (closeIdx < 0) {
-      out += input.slice(openIdx);
-      break;
-    }
-
-    const inner = input.slice(openIdx + 2, closeIdx);
-    i = closeIdx + 2;
-
-    // 1. 注释宏 {{// ...}}（含内部被注释掉的嵌套宏，整体丢弃且不执行副作用）
-    if (inner.startsWith('//')) continue;
-
-    // 2. 变量写入 {{setvar::key::value}} / {{setglobalvar::key::value}}
-    const setMatch = inner.match(/^(?:setvar|setglobalvar)::([^:]+)::([\s\S]*)$/i);
-    if (setMatch) {
-      const cleanKey = setMatch[1].trim();
-      const evaluatedVal = expandBalancedPresetMacros(setMatch[2], macroContext, vars, depth + 1);
-      if (cleanKey && (vars.has(cleanKey) || vars.size < 64)) {
-        vars.set(cleanKey, evaluatedVal.slice(0, 4_000));
-      }
-      continue;
-    }
-
-    // 3. 变量增减 {{addvar::k::n}} / {{incvar::k}} / {{decvar::k}}（含 global 变体）
-    const addMatch = inner.match(/^(?:addvar|addglobalvar)::([^:]+)::(-?\d+(?:\.\d+)?)$/i);
-    if (addMatch) {
-      const cleanKey = addMatch[1].trim();
-      const cur = Number(vars.get(cleanKey) ?? 0);
-      if (cleanKey && Number.isFinite(cur) && (vars.has(cleanKey) || vars.size < 64)) {
-        vars.set(cleanKey, String(cur + Number(addMatch[2])));
-      }
-      continue;
-    }
-    const incMatch = inner.match(/^(?:incvar|incglobalvar)::([\s\S]+)$/i);
-    if (incMatch) {
-      const cleanKey = incMatch[1].trim();
-      const cur = Number(vars.get(cleanKey) ?? 0);
-      const next = Number.isFinite(cur) ? cur + 1 : 1;
-      if (cleanKey && (vars.has(cleanKey) || vars.size < 64)) vars.set(cleanKey, String(next));
-      out += String(next);
-      continue;
-    }
-    const decMatch = inner.match(/^(?:decvar|decglobalvar)::([\s\S]+)$/i);
-    if (decMatch) {
-      const cleanKey = decMatch[1].trim();
-      const cur = Number(vars.get(cleanKey) ?? 0);
-      const next = Number.isFinite(cur) ? cur - 1 : -1;
-      if (cleanKey && (vars.has(cleanKey) || vars.size < 64)) vars.set(cleanKey, String(next));
-      out += String(next);
-      continue;
-    }
-
-    // 4. 变量读取 {{getvar::key}} / {{getglobalvar::key}}
-    const getMatch = inner.match(/^(?:getvar|getglobalvar)::([\s\S]+)$/i);
-    if (getMatch) {
-      out += vars.get(getMatch[1].trim()) ?? '';
-      continue;
-    }
-
-    // 5. 上下文最新消息宏
-    const lowerInner = inner.trim().toLowerCase();
-    if (lowerInner === 'lastusermessage') {
-      out += (macroContext.lastUserMessage || '').slice(0, 4_000);
-      continue;
-    }
-    if (lowerInner === 'lastcharmessage') {
-      out += (macroContext.lastCharMessage || '').slice(0, 4_000);
-      continue;
-    }
-
-    // 6. 掷骰宏 {{roll:d20}} / {{roll:2d6}}
-    const rollMatch = inner.match(/^roll:(\d{0,2})d(\d{1,4})$/i);
-    if (rollMatch) {
-      const count = Math.min(20, Math.max(1, Number(rollMatch[1]) || 1));
-      const sides = Math.min(1000, Math.max(2, Number(rollMatch[2]) || 20));
-      let total = 0;
-      for (let r = 0; r < count; r += 1) total += Math.floor(Math.random() * sides) + 1;
-      out += String(total);
-      continue;
-    }
-
-    // 7. {{newline}}
-    if (lowerInner === 'newline') {
-      out += '\n';
-      continue;
-    }
-
-    // 8. 其他宏（如 {{char}} / {{user}} / {{random::...}} / {{trim}}）：先展开其内部可能嵌套的预设宏，再交由后续步骤处理
-    const expandedInner = inner.includes('{{')
-      ? expandBalancedPresetMacros(inner, macroContext, vars, depth + 1)
-      : inner;
-    out += `{{${expandedInner}}}`;
-  }
-
-  return out;
-};
-
 /**
- * 展开 SillyTavern 预设常用宏（单遍从左到右平衡括号解析，支持嵌套宏）：
- * - {{// 注释}}（剥离，含嵌套宏）
- * - {{setvar::k::v}} / {{getvar::k}} / {{setglobalvar::k::v}} / {{getglobalvar::k}}
- * - {{addvar::k::n}} / {{incvar::k}} / {{decvar::k}}（含 global 变体）
- * - {{lastUserMessage}} / {{lastCharMessage}} / {{roll:NdM}}
- * - {{newline}} / {{trim}}
- * - {{char}} / {{user}} / {{time}} / {{date}} / {{weekday}} / {{random::a::b}}
+ * 展开 SillyTavern 预设常用宏（统一委托给 expandTavernMacros，确保条件块 `{{#if}}`/`{{if}}`、
+ * 平衡注释 `{{// ...}}`、局部/全局变量、MVU 嵌套路径与作用域 `{{trim}}...{{/trim}}` 严格按源码顺序求值）：
  */
 export const expandPresetMacros = (
   template: string,
@@ -959,11 +823,23 @@ export const expandPresetMacros = (
   vars: Map<string, string> = new Map(),
 ): string => {
   if (!template) return '';
-  let text = expandBalancedPresetMacros(template, macroContext, vars, 0);
-  // {{trim}}（SillyTavern 语义：剥离 {{trim}} 两侧的空白与换行）
-  text = text.replace(/\s*\{\{trim\}\}\s*/gi, '');
-  // 复用酒馆标准宏
-  return expandTavernMacros(text, macroContext).trim();
+  const localVarsObj: Record<string, string> = { ...(macroContext.variables || {}) };
+  for (const [k, v] of vars.entries()) {
+    localVarsObj[k] = v;
+  }
+  const expanded = expandTavernMacros(template, {
+    ...macroContext,
+    variables: localVarsObj,
+    onVariableChange: (key, value) => {
+      if (value === null) {
+        vars.delete(key);
+      } else if (vars.has(key) || vars.size < 128) {
+        vars.set(key, value.slice(0, 4_000));
+      }
+      macroContext.onVariableChange?.(key, value);
+    },
+  });
+  return expanded.trim();
 };
 
 const expandStopStrings = (
@@ -1355,22 +1231,47 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
     !entry.triggers || entry.triggers.length === 0 || entry.triggers.includes(activeTrigger)
   );
 
+  // 从原始对话历史（注入 @D 世界书/作者注释之前）提取 lastUserMessage / lastCharMessage，防止 @D 条目篡改宏上下文
+  const rawConversationMessages = Array.isArray(input.messages) ? input.messages : [];
   let lastUserMessage = '';
   let lastCharMessage = '';
-  for (let i = baseMessages.length - 1; i >= 0; i -= 1) {
-    const m = baseMessages[i];
+  for (let i = rawConversationMessages.length - 1; i >= 0; i -= 1) {
+    const m = rawConversationMessages[i];
+    const msgId = String(m.id || '');
+    if (msgId.startsWith('jb_') || msgId.startsWith('author_note_')) continue;
     if (!lastUserMessage && m.role === 'user' && m.content.trim()) lastUserMessage = m.content.trim();
     if (!lastCharMessage && m.role === 'assistant' && m.content.trim()) lastCharMessage = m.content.trim();
     if (lastUserMessage && lastCharMessage) break;
+  }
+  if (!lastUserMessage && input.macroContext?.lastUserMessage) {
+    lastUserMessage = input.macroContext.lastUserMessage;
+  }
+  if (!lastCharMessage && input.macroContext?.lastCharMessage) {
+    lastCharMessage = input.macroContext.lastCharMessage;
   }
 
   const vars = new Map<string, string>(
     input.initialVariables ? Object.entries(input.initialVariables) : [],
   );
+  const sharedGlobalVars = input.macroContext?.globalVariables
+    ? input.macroContext.globalVariables
+    : loadGlobalTavernVariables();
+  let sharedGlobalVarsDirty = false;
   const macroContext: PresetMacroExtraContext = {
     ...(input.macroContext ?? {}),
     lastUserMessage,
     lastCharMessage,
+    globalVariables: sharedGlobalVars,
+    onGlobalVariableChange: (k, v) => {
+      sharedGlobalVarsDirty = true;
+      input.macroContext?.onGlobalVariableChange?.(k, v);
+    },
+  };
+  const flushSharedGlobalVars = () => {
+    if (sharedGlobalVarsDirty && !input.macroContext?.globalVariables) {
+      saveGlobalTavernVariables(sharedGlobalVars);
+      sharedGlobalVarsDirty = false;
+    }
   };
   const now = Date.now();
   const useInterleaved = preset.entries.some((entry) => Boolean(entry.marker));
@@ -1392,6 +1293,14 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
         || null
       )
     : null;
+
+  const hasActiveCardOverride = (entry: TavernJailbreakEntry): boolean => (
+    entry.forbidOverrides !== true
+    && Boolean(
+      (mainSlotTargetId && entry.id === mainSlotTargetId && cardSystemOverride)
+      || (postSlotTargetId && entry.id === postSlotTargetId && cardPostHistoryOverride),
+    )
+  );
 
   const expandEntryWithCardOverride = (entry: TavernJailbreakEntry): string => {
     if (entry.forbidOverrides === true) {
@@ -1419,7 +1328,9 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
     const chatHistoryMarkerIdx = preset.entries.findIndex((e) => e.marker === 'chat_history');
     const slotMap: Record<Exclude<TavernJailbreakMarkerId, 'chat_history'>, string> = input.markerSlots
       ? {
-          worldbook: applyStFormatWrapper(preset.wiFormat, String(input.markerSlots.worldbook || '').trim(), macroContext),
+          worldbook: input.markerSlots.worldbookFormatted
+            ? String(input.markerSlots.worldbook || '').trim()
+            : applyStFormatWrapper(preset.wiFormat, String(input.markerSlots.worldbook || '').trim(), macroContext),
           char_card: String(input.markerSlots.char_card || '').trim(),
           player_profile: String(input.markerSlots.player_profile || '').trim(),
           memory: String(input.markerSlots.memory || '').trim(),
@@ -1454,7 +1365,7 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
         sequence.push({ kind: 'marker', marker: entry.marker, index });
         return;
       }
-      if (!matchesTrigger(entry) || !entry.content.trim()) return;
+      if (!matchesTrigger(entry) || (!entry.content.trim() && !hasActiveCardOverride(entry))) return;
       const expanded = expandEntryWithCardOverride(entry);
       if (!expanded) return;
       appliedEntryCount += 1;
@@ -1540,12 +1451,12 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
       }
     }
 
-    // 若 char_card 槽位存在但被用户关闭，仍保留 runtime 附加系统说明（如沉浸剧情格式、硬件通知）
-    if (!charCardEmitted && input.markerSlots?.extra_system?.trim()) {
+    // 若 char_card 槽位存在但被用户关闭，仍保留未分配的世界书/人设/记忆及 runtime 附加系统说明（如沉浸剧情格式、硬件通知）
+    if (!charCardEmitted && unassignedParts.length > 0) {
       orderedMessages.unshift({
         id: `jb_mk_extra_sys_${now}`,
         role: 'system',
-        content: input.markerSlots.extra_system.trim(),
+        content: unassignedParts.join('\n\n'),
         timestamp: now,
       });
     }
@@ -1575,6 +1486,8 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
       prefillMsgs.length,
     );
 
+    const finalStopStrings = expandStopStrings(preset.stopStrings, macroContext, vars);
+    flushSharedGlobalVars();
     return {
       systemPrompt: processed.systemPrompt,
       messages: shouldSquashSystem ? squashConsecutiveSystemMessages(processed.messages) : processed.messages,
@@ -1584,7 +1497,7 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
       activePrefillText,
       prependPrefillToReply: preset.prependPrefillToReply,
       stripTags: preset.stripTags,
-      stopStrings: expandStopStrings(preset.stopStrings, macroContext, vars),
+      stopStrings: finalStopStrings,
       postProcessing: preset.postProcessing,
       interleavedMode: true,
     };
@@ -1601,7 +1514,7 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
   let appliedEntryCount = 0;
 
   preset.entries.forEach((entry, index) => {
-    if (!entry.enabled || entry.marker || !matchesTrigger(entry) || !entry.content.trim()) return;
+    if (!entry.enabled || entry.marker || !matchesTrigger(entry) || (!entry.content.trim() && !hasActiveCardOverride(entry))) return;
     const expanded = expandEntryWithCardOverride(entry);
     if (!expanded) return;
     appliedEntryCount += 1;
@@ -1670,6 +1583,8 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
     prefillMsgs.length,
   );
 
+  const finalStopStrings = expandStopStrings(preset.stopStrings, macroContext, vars);
+  flushSharedGlobalVars();
   return {
     systemPrompt: processed.systemPrompt,
     messages: shouldSquashSystem ? squashConsecutiveSystemMessages(processed.messages) : processed.messages,
@@ -1679,7 +1594,7 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
     activePrefillText,
     prependPrefillToReply: preset.prependPrefillToReply,
     stripTags: preset.stripTags,
-    stopStrings: expandStopStrings(preset.stopStrings, macroContext, vars),
+    stopStrings: finalStopStrings,
     postProcessing: preset.postProcessing,
     interleavedMode: false,
   };

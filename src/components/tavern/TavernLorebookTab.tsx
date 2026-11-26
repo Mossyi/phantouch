@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   HardwareLorebookEngine,
   HARDWARE_LOREBOOK_TOY_PATTERNS,
@@ -324,7 +325,8 @@ const TavernHardwareLorebookPanel: React.FC = () => {
         </div>
       </section>
 
-      {showEditor && (
+      {showEditor && (() => {
+        const editorModal = (
         <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
           <div className="max-h-[86vh] w-full max-w-sm space-y-3 overflow-y-auto rounded-3xl border border-pink-200/90 bg-white/98 p-5 shadow-2xl backdrop-blur-xl">
             <h3 className="text-xs font-black text-slate-800">{editingId ? '编辑' : '新建'}硬件世界书规则</h3>
@@ -501,7 +503,9 @@ const TavernHardwareLorebookPanel: React.FC = () => {
             </div>
           </div>
         </div>
-      )}
+        );
+        return typeof document !== 'undefined' ? createPortal(editorModal, document.body) : editorModal;
+      })()}
     </div>
   );
 };

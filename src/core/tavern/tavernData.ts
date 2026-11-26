@@ -1525,6 +1525,17 @@ export class TavernStore {
     return saved;
   }
 
+  /**
+   * 原地更新角色卡（如关联/解绑世界书），不切换 activeCardId 也不重排卡片顺序。
+   */
+  async updateCardInPlaceAsync(card: TavernCharacterCard): Promise<boolean> {
+    const saved = await this.upsertCardFromSyncAsync(card);
+    if (saved) {
+      emitTavernSyncMutation('card', card.id, 'upsert');
+    }
+    return saved;
+  }
+
   deleteCard(id: string): boolean {
     if (this.cards.length <= 1 || !this.cards.some((card) => card.id === id)) return false;
     this.cards = this.cards.filter((c) => c.id !== id);
@@ -1550,6 +1561,9 @@ export class TavernStore {
         localStorage.removeItem(`ycy_tavern_bookmarks_${safeCardId}`);
         localStorage.removeItem(`ycy_tavern_group_${safeCardId}`);
         localStorage.removeItem(`ycy_tavern_group_opts_${safeCardId}`);
+        localStorage.removeItem(`ycy_tavern_notepad_v1_${safeCardId}`);
+        localStorage.removeItem(`ycy_tavern_chat_worldbooks_${safeCardId}`);
+        removeLargeTavernValue(`ycy_tavern_auto_backups_${safeCardId}`);
         removeLargeTavernValue(`ycy_tavern_immersive_group_${safeCardId}`);
         unbindOrRemoveWorldbooksForCard(safeCardId);
       }
@@ -1583,6 +1597,7 @@ export class TavernStore {
       c.hardwareEnchanted = !c.hardwareEnchanted;
       if (!this.cardsHydrated) this.recordPendingCardPatch(c.id, { hardwareEnchanted: c.hardwareEnchanted });
       else this.saveCards();
+      this.emitCardsChanged();
       emitTavernSyncMutation('card', c.id, 'upsert');
     }
   }
@@ -1593,6 +1608,7 @@ export class TavernStore {
     c.pinned = !c.pinned;
     if (!this.cardsHydrated) this.recordPendingCardPatch(c.id, { pinned: c.pinned });
     else this.saveCards();
+    this.emitCardsChanged();
     emitTavernSyncMutation('card', c.id, 'upsert');
     return Boolean(c.pinned);
   }

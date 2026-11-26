@@ -459,10 +459,28 @@ export const isTavernSlashScript = (rawInput: string): boolean => {
 
 const stripSurroundingQuotes = (value: string): string => {
   const trimmed = value.trim();
-  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith('\'') && trimmed.endsWith('\''))) {
-    return trimmed.slice(1, -1);
+  if (trimmed.length < 2) return trimmed;
+  const quote = trimmed[0];
+  if ((quote !== '"' && quote !== '\'') || trimmed[trimmed.length - 1] !== quote) {
+    return trimmed;
   }
-  return trimmed;
+  // 仅当首尾引号真正包裹整个字符串时才剥离（避免误剥 `"Wait," she said, "don't go."` 中的对话引号）
+  let escaped = false;
+  for (let i = 1; i < trimmed.length - 1; i += 1) {
+    const ch = trimmed[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (ch === quote) {
+      return trimmed;
+    }
+  }
+  return trimmed.slice(1, -1);
 };
 
 const parseNamedArgsAndRest = (argStr: string): { named: Record<string, string>; positional: string } => {
@@ -1654,7 +1672,12 @@ const runPipelineSegments = async (
           state.pipe = '';
         } else if (host.promptButtons) {
           const picked = await host.promptButtons(promptText, labels);
-          state.pipe = picked ?? '';
+          if (picked === null) {
+            state.abortedReason = '用户取消了脚本交互';
+            state.pipe = '';
+            break;
+          }
+          state.pipe = picked;
         } else {
           state.pipe = labels[0] || '';
         }
@@ -1667,7 +1690,12 @@ const runPipelineSegments = async (
         const promptText = stripSurroundingQuotes(positional || state.pipe || '请输入内容').trim();
         if (host.promptInput) {
           const entered = await host.promptInput(promptText, defaultValue);
-          state.pipe = entered ?? '';
+          if (entered === null) {
+            state.abortedReason = '用户取消了脚本交互';
+            state.pipe = '';
+            break;
+          }
+          state.pipe = entered;
         } else {
           state.pipe = defaultValue || '';
         }

@@ -366,7 +366,19 @@ export const buildTavernSandboxSrcDoc = (
     if (!document.body) return;
     var rectH = Math.ceil(document.body.getBoundingClientRect().height || 0);
     var offsetH = document.body.offsetHeight || 0;
-    var h = Math.min(2600, Math.max(36, Math.max(rectH, offsetH) + 4));
+    var contentBottom = 0;
+    var children = document.body.children;
+    for (var ci = 0; ci < children.length; ci++) {
+      var child = children[ci];
+      if (!child || child.tagName === 'SCRIPT' || child.tagName === 'STYLE') continue;
+      var cr = child.getBoundingClientRect();
+      if (cr.height > 0) contentBottom = Math.max(contentBottom, Math.ceil(cr.bottom));
+    }
+    var baseH = Math.max(rectH, offsetH);
+    if (window.innerHeight > 0 && baseH >= window.innerHeight - 1 && contentBottom > 0 && contentBottom < baseH) {
+      baseH = contentBottom;
+    }
+    var h = Math.min(2600, Math.max(36, baseH + 2));
     if (h > 0 && Math.abs(h - __lastReportedHeight) >= 2) {
       __lastReportedHeight = h;
       post('resize', h);
@@ -396,12 +408,15 @@ export const buildTavernSandboxSrcDoc = (
   const trimmedHtml = String(html || '').trim();
   const isFullHtmlDoc = /^(?:<!doctype\s+html\b|<\s*html\b)/i.test(trimmedHtml);
   if (isFullHtmlDoc) {
-    const injectStyle = '<style>html,body{margin:0;padding:0;height:auto;min-height:0;background:transparent;overflow-x:hidden;touch-action:pan-y !important;overscroll-behavior:auto;}</style>';
+    const injectStyle = '<style>html,body{margin:0;padding:0;height:auto !important;min-height:0 !important;background:transparent;overflow-x:hidden;touch-action:pan-y !important;overscroll-behavior:auto;}</style>';
     if (/<head\b[^>]*>/i.test(trimmedHtml)) {
-      return trimmedHtml.replace(/<head\b[^>]*>/i, (headTag) => `${headTag}\n${injectStyle}\n${bridgeScript}`);
+      const withBridge = trimmedHtml.replace(/<head\b[^>]*>/i, (headTag) => `${headTag}\n${bridgeScript}`);
+      return /<\/head>/i.test(withBridge)
+        ? withBridge.replace(/<\/head>/i, (closeHead) => `${injectStyle}\n${closeHead}`)
+        : withBridge.replace(/<head\b[^>]*>/i, (headTag) => `${headTag}\n${injectStyle}`);
     }
     if (/<html\b[^>]*>/i.test(trimmedHtml)) {
-      return trimmedHtml.replace(/<html\b[^>]*>/i, (htmlTag) => `${htmlTag}\n<head>${injectStyle}${bridgeScript}</head>`);
+      return trimmedHtml.replace(/<html\b[^>]*>/i, (htmlTag) => `${htmlTag}\n<head>${bridgeScript}\n${injectStyle}</head>`);
     }
     return `${bridgeScript}\n${trimmedHtml}`;
   }
@@ -497,15 +512,17 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
         }
       } else if (data.type === 'updateVariables') {
         const cleanPatch = sanitizeSandboxVariablePatch(data.payload);
-        if (cleanPatch && Object.keys(cleanPatch).length > 0) {
+        if (cleanPatch && Object.keys(cleanPatch).length > 0 && onUpdateVariables) {
           selfUpdatedVarsRef.current = true;
-          onUpdateVariables?.(cleanPatch, false);
+          onUpdateVariables(cleanPatch, false);
+          window.setTimeout(() => { selfUpdatedVarsRef.current = false; }, 120);
         }
       } else if (data.type === 'replaceVariables') {
         const cleanPatch = sanitizeSandboxVariablePatch(data.payload);
-        if (cleanPatch) {
+        if (cleanPatch && onUpdateVariables) {
           selfUpdatedVarsRef.current = true;
-          onUpdateVariables?.(cleanPatch, true);
+          onUpdateVariables(cleanPatch, true);
+          window.setTimeout(() => { selfUpdatedVarsRef.current = false; }, 120);
         }
       } else if (data.type === 'setChatMessages' && Array.isArray(data.payload)) {
         const safeUpdates = data.payload

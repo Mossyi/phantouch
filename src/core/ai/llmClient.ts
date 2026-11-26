@@ -523,12 +523,20 @@ export const buildAssistantToolHistoryMessage = (
   return historyMessage;
 };
 
-const getResponsesTools = (): Record<string, unknown>[] => LLM_TOOLS.map((tool) => ({
-  type: 'function',
-  name: tool.function.name,
-  description: tool.function.description,
-  parameters: tool.function.parameters,
-}));
+const toResponsesTools = (tools: Array<Record<string, unknown>>): Record<string, unknown>[] => {
+  const out: Record<string, unknown>[] = [];
+  for (const tool of tools as any[]) {
+    const fn = tool?.function;
+    if (!fn || typeof fn.name !== 'string') continue;
+    out.push({
+      type: 'function',
+      name: fn.name,
+      description: typeof fn.description === 'string' ? fn.description : '',
+      parameters: fn.parameters && typeof fn.parameters === 'object' ? fn.parameters : { type: 'object', properties: {} },
+    });
+  }
+  return out;
+};
 
 export const convertChatMessagesToResponsesInput = (messages: any[]): Record<string, unknown>[] => {
   const input: Record<string, unknown>[] = [];
@@ -1073,10 +1081,21 @@ export class LLMClient {
         if (toolLogs.length + normalizedToolCalls.calls.length > 12) {
           throw new Error('模型本轮累计工具调用超过 12 个，已拒绝继续执行');
         }
-        // 若首轮请求末尾带有 Assistant Prefill 消息，吸收或移除该尾随 assistant 占位，避免工具回传后出现连续两条 assistant 消息导致第 2 轮 400 报错
+        // 仅当首轮请求末尾带有显式 Assistant Prefill 占位时移除它，避免续写模式误删真实历史 assistant 消息
         const tailMsg = apiMessages.at(-1);
-        if (tailMsg && tailMsg.role === 'assistant' && !Array.isArray(tailMsg.tool_calls)) {
-          apiMessages.pop();
+        const tailContent = typeof tailMsg?.content === 'string' ? tailMsg.content.trim() : '';
+        if (
+          effectivePrefill
+          && tailMsg
+          && tailMsg.role === 'assistant'
+          && !Array.isArray(tailMsg.tool_calls)
+          && (tailContent === effectivePrefill.trim() || tailContent.endsWith(effectivePrefill.trim()))
+        ) {
+          if (tailContent === effectivePrefill.trim()) {
+            apiMessages.pop();
+          } else {
+            tailMsg.content = tailContent.slice(0, tailContent.length - effectivePrefill.trim().length).trimEnd();
+          }
         }
         apiMessages.push(buildAssistantToolHistoryMessage(message, normalizedToolCalls.calls));
         if (typeof message.content === 'string' && message.content.trim()) {
@@ -1160,7 +1179,8 @@ export class LLMClient {
           : (typeof message.content === 'string' ? message.content : '');
         const combinedRawReply = mergeLlmReplySegments(preservedRawReply, rawPiece);
         const hasValidCleanReply = typeof message.content === 'string' && message.content.trim().length > 0;
-        if (!hasValidCleanReply && !(runtimeOptions?.allowEmptyAfterStrip && combinedRawReply.trim().length > 0)) {
+        const hasPreservedReply = preservedReply.trim().length > 0;
+        if (!hasValidCleanReply && !hasPreservedReply && !(runtimeOptions?.allowEmptyAfterStrip && combinedRawReply.trim().length > 0)) {
           throw new Error('大模型未返回有效文本内容');
         }
         const combinedReply = hasValidCleanReply
@@ -1349,12 +1369,13 @@ export class LLMClient {
               ? { web_search_options: {} }
               : {})
         : {};
+      const responsesTools = toResponsesTools(combinedTools);
       const rawBody = useResponsesApi
         ? {
             model: this.config.model || 'doubao-seed-2.1-lite',
             input: convertChatMessagesToResponsesInput(messages),
             max_output_tokens: this.generation.maxTokens,
-            ...(this.hardwareToolsEnabled ? { tools: getResponsesTools() } : {}),
+            ...(responsesTools.length > 0 ? { tools: responsesTools } : {}),
           }
         : compiledInstruct
           ? {
@@ -1500,6 +1521,7 @@ export class LLMClient {
     if (!url) throw new Error('API 地址无效：只支持 http 或 https，且不能包含账号密码、查询串或片段');
     let buffer = '';
     let reply = '';
+    let streamError = '';
     let reasoningContent = '';
     let streamedUsage: LlmUsageStats | undefined;
     let streamedFinishReason: LlmFinishReason | undefined;
@@ -1519,6 +1541,15 @@ export class LLMClient {
       if (!data || data === '[DONE]') return;
       try {
         const parsed = JSON.parse(data);
+        if (parsed?.error) {
+          const errObj = parsed.error;
+          streamError = typeof errObj?.message === 'string'
+            ? errObj.message.slice(0, 2000)
+            : typeof errObj === 'string'
+              ? errObj.slice(0, 2000)
+              : JSON.stringify(errObj).slice(0, 2000);
+          return;
+        }
         const eventUsage = extractOpenAIUsageStats(parsed?.usage, this.config.model);
         if (eventUsage) streamedUsage = { ...(streamedUsage || {}), ...eventUsage };
         const choice0 = parsed?.choices?.[0];
@@ -1630,6 +1661,7 @@ export class LLMClient {
     while (resp === null || !resp.ok) {
       // 每次重试前清空上次 400 错误体残留在 SSE buffer 中的非流式 JSON，避免污染重试后的首个 data: 事件
       buffer = '';
+      streamError = '';
       const extraBody: Record<string, unknown> = includeExtraParams
         ? buildAdvancedOpenAiSamplerBody(this.generation, rawUrl)
         : {};
@@ -1741,6 +1773,9 @@ export class LLMClient {
     const tool_calls = [...streamedToolCalls.entries()]
       .sort(([left], [right]) => left - right)
       .map(([, toolCall]) => toolCall);
+    if (!reply && tool_calls.length === 0 && streamError) {
+      throw new Error(`API 流式返回错误: ${streamError}`);
+    }
     if (reply || tool_calls.length > 0) {
       const reasoning_details = [...streamedReasoningDetails.entries()]
         .sort(([left], [right]) => left - right)
@@ -1874,12 +1909,18 @@ export class LLMClient {
       }
     };
 
+    const activeResponsesTools = includeTools
+      ? toResponsesTools([
+          ...(this.hardwareToolsEnabled ? LLM_TOOLS : []),
+          ...(Array.isArray(callCtx.customTools) ? callCtx.customTools : []),
+        ])
+      : [];
     const body = applyExcludeBodyParams({
       model: this.config.model || 'doubao-seed-2.1-lite',
       input: convertChatMessagesToResponsesInput(messages),
       max_output_tokens: this.generation.maxTokens,
       stream: true,
-      ...(includeTools ? { tools: getResponsesTools() } : {}),
+      ...(activeResponsesTools.length > 0 ? { tools: activeResponsesTools } : {}),
     }, this.generation.excludeBodyParams);
     const { response: resp, text: responseText } = await fetchTextStreamWithTimeout(
       url,

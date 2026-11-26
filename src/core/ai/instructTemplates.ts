@@ -82,12 +82,19 @@ export const compileInstructPrompt = (
     turns.push({ role, text });
   }
 
-  // 若最后一条是 assistant 且与 prefill 相同或作为预填，拆出作为末尾续写前缀
+  // 若最后一条是 assistant 且与 prefill 相同或以 prefill 结尾（merge 模式），拆出避免重复追加预填
   let trailingPrefill = (assistantPrefill || '').trim();
-  if (turns.length > 0 && turns[turns.length - 1].role === 'assistant' && !trailingPrefill) {
-    trailingPrefill = turns.pop()!.text;
-  } else if (turns.length > 0 && turns[turns.length - 1].role === 'assistant' && trailingPrefill && turns[turns.length - 1].text === trailingPrefill) {
-    turns.pop();
+  if (turns.length > 0 && turns[turns.length - 1].role === 'assistant') {
+    const lastText = turns[turns.length - 1].text;
+    if (!trailingPrefill) {
+      trailingPrefill = turns.pop()!.text;
+    } else if (lastText === trailingPrefill) {
+      turns.pop();
+    } else if (lastText.endsWith(trailingPrefill)) {
+      const stripped = lastText.slice(0, lastText.length - trailingPrefill.length).trimEnd();
+      if (stripped) turns[turns.length - 1].text = stripped;
+      else turns.pop();
+    }
   }
 
   const stop = [...INSTRUCT_TEMPLATE_META[templateId].stop];

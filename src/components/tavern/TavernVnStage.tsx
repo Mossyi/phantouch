@@ -25,6 +25,7 @@ export interface VnStageMessage {
   speakerCardId?: string;
   emotion?: TavernEmotionKey;
   timestamp?: number;
+  activeCandidateIndex?: number;
 }
 
 export interface TavernVnStageProps {
@@ -87,9 +88,10 @@ export const resolveCardPortrait = (card: TavernCharacterCard, emotion?: TavernE
 
 const cleanVnDialogueText = (raw: string): string => {
   let text = immersiveStreamingText(stripThinkingArtifacts(raw || '', false));
-  // 剥离社区角色卡附带的 HTML 状态栏、样式与变量标签，防止 ADV 对话框裸露源码
+  // 剥离社区角色卡附带的 HTML 状态栏、样式与变量标签（使用反向引用 \1 防止跨标签误吞，并过滤流式未闭合尾部）
   text = text
-    .replace(/<(?:custom-style|style|script|UpdateVariable|status_block|status|details)[^>]*>[\s\S]*?<\/(?:custom-style|style|script|UpdateVariable|status_block|status|details)>/gi, '')
+    .replace(/<(custom-style|style|script|UpdateVariable|variable_update|mvu_update|JSONPatch|status_block|StatusBlock|status|details)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<(?:custom-style|style|script|UpdateVariable|variable_update|mvu_update|JSONPatch|status_block|StatusBlock|details)\b[^>]*>[\s\S]*$/gi, '')
     .replace(/```(?:html|xml|json)[\s\S]*?```/gi, '')
     .replace(/<\/?(?:div|span|section|table|tr|td|th|thead|tbody|p|br|hr|ul|ol|li|b|strong|i|em|h[1-6]|img|svg|path|button|a|blockquote|pre|code)[^>]*>/gi, '\n')
     .replace(/\n{3,}/g, '\n\n')
@@ -165,12 +167,14 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
   }, [open, activeCard.id]);
 
   useEffect(() => {
-    const curId = latestAssistant?.id || '';
-    if (curId !== lastAssistantIdRef.current) {
-      lastAssistantIdRef.current = curId;
-      setParagraphIndex(0);
+    const curKey = `${latestAssistant?.id || ''}::${latestAssistant?.activeCandidateIndex ?? 0}`;
+    if (curKey !== lastAssistantIdRef.current) {
+      lastAssistantIdRef.current = curKey;
+      if (!streamingReply.trim()) {
+        setParagraphIndex(0);
+      }
     }
-  }, [latestAssistant?.id]);
+  }, [latestAssistant?.id, latestAssistant?.activeCandidateIndex, streamingReply]);
 
   useEffect(() => {
     if (streamingReply.trim()) {

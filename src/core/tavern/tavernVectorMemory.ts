@@ -448,24 +448,36 @@ export const embedTextsWithCache = async (
     }
   }
 
+  let succeededBatches = 0;
+  let firstError: unknown = null;
   for (let offset = 0; offset < missing.length; offset += 24) {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const batch = missing.slice(offset, offset + 24);
-    const embedded = await fetchOpenAIEmbeddings(batch.map((b) => b.item.text), config, signal);
-    for (let j = 0; j < batch.length; j += 1) {
-      const vec = embedded[j];
-      if (!vec || vec.length === 0) continue;
-      const entry = batch[j];
-      results[entry.idx] = vec;
-      await putCachedVector({
-        key: entry.key,
-        cardId: namespace,
-        messageId: entry.item.id,
-        model: config.model,
-        hash: entry.hash,
-        vector: vec,
-        updatedAt: Date.now(),
-      });
+    try {
+      const embedded = await fetchOpenAIEmbeddings(batch.map((b) => b.item.text), config, signal);
+      succeededBatches += 1;
+      for (let j = 0; j < batch.length; j += 1) {
+        const vec = embedded[j];
+        if (!vec || vec.length === 0) continue;
+        const entry = batch[j];
+        results[entry.idx] = vec;
+        await putCachedVector({
+          key: entry.key,
+          cardId: namespace,
+          messageId: entry.item.id,
+          model: config.model,
+          hash: entry.hash,
+          vector: vec,
+          updatedAt: Date.now(),
+        });
+      }
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      if (firstError === null) firstError = err;
     }
+  }
+  if (missing.length > 0 && succeededBatches === 0 && results.every((r) => r === null) && firstError !== null) {
+    throw firstError;
   }
 
   return results;

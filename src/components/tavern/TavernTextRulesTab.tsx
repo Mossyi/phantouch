@@ -121,11 +121,20 @@ export const TavernTextRulesTab: React.FC = () => {
       const imported = normalizeTavernTextRules(parsed?.rules ?? parsed);
       if (imported.length === 0) throw new Error('文件中没有有效文本规则');
       const byId = new Map(rules.map((rule) => [rule.id, rule]));
-      imported.forEach((rule) => {
-        const id = byId.has(rule.id) ? `${rule.id}_${Date.now().toString(36)}`.slice(0, 160) : rule.id;
+      const baseStamp = Date.now().toString(36);
+      imported.forEach((rule, index) => {
+        let id = rule.id;
+        if (byId.has(id)) {
+          id = `${rule.id}_${baseStamp}_${index}`.slice(0, 160);
+          let suffix = 1;
+          while (byId.has(id)) {
+            id = `${rule.id}_${baseStamp}_${index}_${suffix++}`.slice(0, 160);
+          }
+        }
         if (byId.size < MAX_TAVERN_TEXT_RULES) byId.set(id, { ...rule, id });
       });
-      commit([...byId.values()], `已导入 ${Math.min(imported.length, MAX_TAVERN_TEXT_RULES - rules.length)} 条规则`);
+      const addedCount = Math.max(0, byId.size - rules.length);
+      commit([...byId.values()], `已导入 ${addedCount} 条规则`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : '规则导入失败');
     } finally {

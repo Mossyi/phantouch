@@ -186,7 +186,15 @@ export class DZMMApiClient {
       let detail = '';
       try {
         detail = (await readBoundedBody(100_000)).slice(0, 4_000);
-      } catch {
+      } catch (err) {
+        if (timedOut) {
+          cleanup();
+          throw new Error('DZMM 请求超过 90 秒');
+        }
+        if (options.signal?.aborted) {
+          cleanup();
+          throw err;
+        }
         detail = '';
       }
       const rejected = penaltyKeysToDrop(
@@ -248,6 +256,9 @@ export class DZMMApiClient {
       let text = '';
       try {
         text = await readBoundedBody(5_000_000);
+      } catch (err) {
+        if (timedOut) throw new Error('DZMM 请求超过 90 秒');
+        throw err;
       } finally {
         cleanup();
       }

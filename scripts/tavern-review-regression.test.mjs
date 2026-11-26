@@ -405,9 +405,9 @@ test('三轮：导入含空位和重复候选的聊天时，换条文字和各�
   assert.equal(api.normalizeTavernMessages([m])[0].activeCandidateIndex,1);
 });
 
-test('三轮：编辑第七条候选后旧候选和新候选的思维链不会串位', async () => {
-  const candidates = Array.from({length:6},(_,i)=>'候选'+i);
-  const history = [{id:'ai',role:'assistant',content:'候选5',candidateReplies:candidates,activeCandidateIndex:5,thinking:'思维链5',
+test('三轮：编辑超出上限的候选后旧候选和新候选的思维链不会串位', async () => {
+  const candidates = Array.from({length:12},(_,i)=>'候选'+i);
+  const history = [{id:'ai',role:'assistant',content:'候选11',candidateReplies:candidates,activeCandidateIndex:11,thinking:'思维链11',
     swipeInfo:candidates.map((_,i)=>({thinking:'思维链'+i}))}];
   const bindings={...baseBindings(),messages:history,messagesRef:{current:history},branchLibraryRef:{current:null}};
   let actual;
@@ -419,8 +419,8 @@ test('三轮：编辑第七条候选后旧候选和新候选的思维链不会�
     noteMemorySourcesChanged:noop, setMessages:update=>{actual=typeof update==='function'?update(history):update;},
   });
   await handler('commitMessageEdit',bindings)();
-  assert.deepEqual(actual[0].candidateReplies,['候选1','候选2','候选3','候选4','候选5','手改回复']);
-  assert.deepEqual(actual[0].swipeInfo.map(x=>x?.thinking),['思维链1','思维链2','思维链3','思维链4','思维链5',undefined]);
+  assert.deepEqual(actual[0].candidateReplies,[...candidates.slice(1),'手改回复']);
+  assert.deepEqual(actual[0].swipeInfo.map(x=>x?.thinking),[...candidates.slice(1).map((_,i)=>'思维链'+(i+1)),undefined]);
   assert.equal(actual[0].thinking,undefined);
 });
 

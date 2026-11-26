@@ -150,7 +150,7 @@ export const TavernWorldbookManager: React.FC = () => {
     if (commit(next, '世界书已删除')) {
       setSelectedId(next[0]?.id || '');
       for (const card of linkedCards) {
-        await store.addCardAsync({
+        await store.updateCardInPlaceAsync({
           ...card,
           linkedWorldbookId: undefined,
           worldBookEntries: undefined,
@@ -223,6 +223,7 @@ export const TavernWorldbookManager: React.FC = () => {
       ...(entryDraft.matchScenario ? { matchScenario: true } : {}),
       ...(entryDraft.matchCreatorNotes ? { matchCreatorNotes: true } : {}),
       ...(entryDraft.decorators?.length ? { decorators: entryDraft.decorators } : {}),
+      ...(entryDraft.automationId?.trim() ? { automationId: entryDraft.automationId.trim().slice(0, 120) } : {}),
       ...(isVectorized ? { vectorized: true } : {}),
     };
     const exists = selected.entries.some((item) => item.id === entry.id);
@@ -369,7 +370,7 @@ export const TavernWorldbookManager: React.FC = () => {
       if (res.saved && res.book) {
         syncedCount += 1;
         if (!firstBookId) firstBookId = res.book.id;
-        await store.addCardAsync({ ...card, linkedWorldbookId: res.book.id });
+        await store.updateCardInPlaceAsync({ ...card, linkedWorldbookId: res.book.id });
       }
     }
     const latest = loadTavernWorldbooks();

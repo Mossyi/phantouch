@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, ChevronDown, ChevronRight, Copy, Eye, Search, X } from 'lucide-react';
 import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
 
@@ -95,7 +96,7 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
     } catch {}
   };
 
-  return (
+  const modalContent = (
     <div className="fixed inset-0 z-[10035] flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm" onClick={onClose}>
       <div
         role="dialog"
@@ -216,4 +217,5 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
       </div>
     </div>
   );
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };

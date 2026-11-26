@@ -348,21 +348,67 @@ const parseBalancedCallArgs = (argText: string): string[] => {
 };
 
 /**
+ * 剥离引号外部的 JS 单行 `// ...` 与多行 `/* ... *\/` 注释，保留字符串字面量内的 URL（如 `https://...`）。
+ */
+const stripJsCommentsOutsideStrings = (src: string): string => {
+  let out = '';
+  let i = 0;
+  let quote: '"' | '\'' | '`' | null = null;
+  let escape = false;
+  while (i < src.length) {
+    const ch = src[i];
+    if (escape) {
+      out += ch;
+      escape = false;
+      i += 1;
+      continue;
+    }
+    if (quote) {
+      out += ch;
+      if (ch === '\\') escape = true;
+      else if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === '\'' || ch === '`') {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '/') {
+      while (i < src.length && src[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i += 1;
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+};
+
+/**
  * 按源码出现顺序扫描文本中形如 `_.set(...)` / `_.add(...)` 的完整平衡括号调用，避免参数内带 `)` 或 `,` 提前截断，同时严格保持交错执行顺序。
  */
 const extractBalancedHelperCalls = (body: string): Array<{ fn: 'set' | 'add'; args: string[] }> => {
+  const cleanBody = stripJsCommentsOutsideStrings(body);
   const results: Array<{ fn: 'set' | 'add'; args: string[] }> = [];
   const prefixRe = /_\.(set|add)\s*\(/g;
   let match: RegExpExecArray | null;
-  while ((match = prefixRe.exec(body)) !== null) {
+  while ((match = prefixRe.exec(cleanBody)) !== null) {
     const fn = match[1] as 'set' | 'add';
     const startIdx = match.index + match[0].length;
     let i = startIdx;
     let depth = 1;
     let quote: '"' | '\'' | '`' | null = null;
     let escape = false;
-    while (i < body.length && depth > 0) {
-      const ch = body[i];
+    while (i < cleanBody.length && depth > 0) {
+      const ch = cleanBody[i];
       if (escape) {
         escape = false;
       } else if (quote) {
@@ -378,7 +424,7 @@ const extractBalancedHelperCalls = (body: string): Array<{ fn: 'set' | 'add'; ar
       i += 1;
     }
     if (depth === 0) {
-      const innerArgs = body.slice(startIdx, i - 1);
+      const innerArgs = cleanBody.slice(startIdx, i - 1);
       results.push({ fn, args: parseBalancedCallArgs(innerArgs) });
       prefixRe.lastIndex = i;
     }
@@ -392,16 +438,48 @@ const decodeJsonPointerSegment = (seg: string): string => seg.replace(/~1/g, '/'
 
 const setNestedJsonPath = (root: Record<string, unknown>, segments: string[], value: unknown): boolean => {
   if (segments.length === 0 || segments.some((s) => !isSafeSegment(s))) return false;
-  let cursor: Record<string, unknown> = root;
+  let cursor: Record<string, unknown> | unknown[] = root;
   for (let i = 0; i < segments.length - 1; i += 1) {
     const seg = segments[i];
-    const nextNode = cursor[seg];
-    if (!nextNode || typeof nextNode !== 'object' || Array.isArray(nextNode)) {
-      cursor[seg] = {};
+    const nextSeg = segments[i + 1];
+    const nextIsArrayIdx = /^\d+$/.test(nextSeg);
+    if (Array.isArray(cursor)) {
+      const idx = Number(seg);
+      if (!Number.isInteger(idx) || idx < 0 || idx > 500) return false;
+      const existingNode = cursor[idx];
+      if (!existingNode || typeof existingNode !== 'object') {
+        cursor[idx] = nextIsArrayIdx ? [] : {};
+      }
+      cursor = cursor[idx] as Record<string, unknown> | unknown[];
+    } else {
+      const nextNode = cursor[seg];
+      if (!nextNode || typeof nextNode !== 'object') {
+        cursor[seg] = nextIsArrayIdx ? [] : {};
+      } else if (Array.isArray(nextNode) && !nextIsArrayIdx) {
+        // 若当前节点为数组而下一步不是数字索引，无法按对象属性深入，仅在非 MVU 数组容器时转对象
+        cursor[seg] = {};
+      }
+      cursor = cursor[seg] as Record<string, unknown> | unknown[];
     }
-    cursor = cursor[seg] as Record<string, unknown>;
   }
   const leaf = segments[segments.length - 1];
+  if (Array.isArray(cursor)) {
+    const idx = Number(leaf);
+    if (!Number.isInteger(idx) || idx < 0 || idx > 500) return false;
+    const existing = cursor[idx];
+    if (
+      Array.isArray(existing)
+      && existing.length === 2
+      && typeof existing[1] === 'string'
+      && !Array.isArray(value)
+      && (typeof value !== 'object' || value === null)
+    ) {
+      cursor[idx] = [value, existing[1]];
+    } else {
+      cursor[idx] = value;
+    }
+    return true;
+  }
   const existing = cursor[leaf];
   // 保留 MVU [value, description] 描述包装（仅替换值槽）
   if (
@@ -557,12 +635,19 @@ export const applyMvuVariableUpdates = (
 
   const commitStatData = (statObj: Record<string, unknown>, touchedPaths: string[]) => {
     const serialized = JSON.stringify(statObj);
+    const unwrapped = unwrapMvuTuple(statObj);
+    const displaySerialized = JSON.stringify(unwrapped);
     if (serialized.length <= MAX_TAVERN_VARIABLE_VALUE_LENGTH) {
       next.stat_data = serialized;
       changed.add('stat_data');
+    } else if (displaySerialized.length <= MAX_TAVERN_VARIABLE_VALUE_LENGTH) {
+      // 超限时退回到剥离描述后的紧凑结构，避免 stat_data 停在旧版而 display_data 写入新版导致下一回合状态回滚
+      next.stat_data = displaySerialized;
+      changed.add('stat_data');
+    } else {
+      // 两者均超限：中止写入以保持 stat_data / display_data / 顶层镜像完全一致
+      return;
     }
-    const unwrapped = unwrapMvuTuple(statObj);
-    const displaySerialized = JSON.stringify(unwrapped);
     if (displaySerialized.length <= MAX_TAVERN_VARIABLE_VALUE_LENGTH) {
       next.display_data = displaySerialized;
     }
@@ -708,9 +793,9 @@ export const applyMvuVariableUpdates = (
       }
     }
 
-    // 3. 兼容简写 `key = value` 或 `key += 5`
-    for (const line of body.split(/\r?\n/)) {
-      const cleanLine = line.replace(/\/\/.*$/, '').trim();
+    // 3. 兼容简写 `key = value` 或 `key += 5`（仅剥离引号外的注释，保护 URL 等字符串值）
+    for (const line of stripJsCommentsOutsideStrings(body).split(/\r?\n/)) {
+      const cleanLine = line.trim();
       if (!cleanLine || cleanLine.startsWith('_.')) continue;
       const addEq = cleanLine.match(/^([a-zA-Z0-9_.\u4e00-\u9fff]{1,60})\s*([+-])=\s*(-?\d+(?:\.\d+)?)\s*;?$/);
       if (addEq) {

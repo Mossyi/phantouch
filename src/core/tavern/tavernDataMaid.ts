@@ -4,6 +4,13 @@
  * 世界书时序缓存、草稿与超大历史，按字节体积排序并支持安全勾选释放空间。
  */
 
+import { removeLargeTavernValue } from './tavernLargeStorage';
+import {
+  deleteTavernArchiveRecord,
+  deleteTavernBranchRecord,
+  deleteTavernSessionRecord,
+} from './tavernChatRepository';
+
 export type TavernDataMaidCategory =
   | 'orphan_session'
   | 'auto_backup'
@@ -40,14 +47,27 @@ export const formatBytesReadable = (bytes: number): string => {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 };
 
-const KNOWN_CARD_PREFIXES: Array<{ prefix: string; category: TavernDataMaidCategory; label: string }> = [
-  { prefix: 'ycy_tavern_session_', category: 'orphan_session', label: '孤立聊天记录' },
+const KNOWN_CARD_PREFIXES: Array<{ prefix: string; category: TavernDataMaidCategory; label: string; isSessionBody?: boolean }> = [
+  { prefix: 'ycy_tavern_chat_worldbooks_', category: 'orphan_session', label: '孤立会话世界书绑定' },
+  { prefix: 'ycy_tavern_chat_', category: 'orphan_session', label: '孤立聊天记录', isSessionBody: true },
+  { prefix: 'ycy_tavern_session_updated_', category: 'orphan_session', label: '孤立会话同步时间戳' },
+  { prefix: 'ycy_tavern_session_idb_', category: 'orphan_session', label: '孤立会话冷存储标记' },
+  { prefix: 'ycy_tavern_session_deleted_', category: 'orphan_session', label: '孤立会话删除标记' },
+  { prefix: 'ycy_tavern_session_', category: 'orphan_session', label: '孤立聊天记录', isSessionBody: true },
+  { prefix: 'ycy_tavern_archive_library_updated_', category: 'orphan_session', label: '孤立存档时间戳' },
   { prefix: 'ycy_tavern_archives_', category: 'orphan_session', label: '孤立聊天存档' },
   { prefix: 'ycy_tavern_memory_', category: 'orphan_session', label: '孤立长期记忆' },
+  { prefix: 'ycy_tavern_branch_library_', category: 'orphan_session', label: '孤立分支树' },
   { prefix: 'ycy_tavern_branches_', category: 'orphan_session', label: '孤立分支树' },
   { prefix: 'ycy_tavern_author_note_', category: 'orphan_session', label: '孤立作者注释' },
+  { prefix: 'ycy_tavern_notepad_v1_', category: 'orphan_session', label: '孤立剧情便签' },
+  { prefix: 'ycy_tavern_bookmarks_', category: 'orphan_session', label: '孤立消息书签' },
+  { prefix: 'ycy_tavern_group_opts_', category: 'orphan_session', label: '孤立群聊选项' },
+  { prefix: 'ycy_tavern_group_', category: 'orphan_session', label: '孤立群聊成员' },
+  { prefix: 'ycy_tavern_immersive_group_', category: 'orphan_session', label: '孤立沉浸群聊设定' },
   { prefix: 'ycy_tavern_draft_', category: 'draft', label: '孤立输入草稿' },
   { prefix: 'ycy_tavern_auto_backups_v1_', category: 'auto_backup', label: '防误删自动备份' },
+  { prefix: 'ycy_tavern_auto_backups_', category: 'auto_backup', label: '防误删自动备份' },
 ];
 
 export const scanTavernStorageDataMaid = (validCardIds: readonly string[]): TavernDataMaidReport => {
@@ -118,10 +138,11 @@ export const scanTavernStorageDataMaid = (validCardIds: readonly string[]): Tave
     }
 
     let matchedPrefix = false;
+    const baseKey = key.endsWith('__idb_ts') ? key.slice(0, -'__idb_ts'.length) : key;
     for (const rule of KNOWN_CARD_PREFIXES) {
-      if (!key.startsWith(rule.prefix)) continue;
+      if (!baseKey.startsWith(rule.prefix)) continue;
       matchedPrefix = true;
-      const cardId = key.slice(rule.prefix.length);
+      const cardId = baseKey.slice(rule.prefix.length);
       if (cardId && !validSet.has(cardId)) {
         items.push({
           id: `maid_${key}`,
@@ -133,7 +154,7 @@ export const scanTavernStorageDataMaid = (validCardIds: readonly string[]): Tave
           safeToDelete: true,
           cardId,
         });
-      } else if (rule.prefix === 'ycy_tavern_session_' && bytes >= 180 * 1024) {
+      } else if (rule.isSessionBody && !key.endsWith('__idb_ts') && bytes >= 180 * 1024) {
         items.push({
           id: `maid_${key}`,
           storageKey: key,
@@ -180,7 +201,21 @@ export const cleanTavernStorageKeys = (storageKeys: readonly string[]): { remove
     if (val === null) continue;
     freedBytes += utf16ByteLength(key) + utf16ByteLength(val);
     try {
-      localStorage.removeItem(key);
+      if (key.startsWith('ycy_tavern_auto_backups_') || key.startsWith('ycy_tavern_immersive_group_')) {
+        removeLargeTavernValue(key.endsWith('__idb_ts') ? key.slice(0, -'__idb_ts'.length) : key);
+      } else {
+        localStorage.removeItem(key);
+      }
+      if (key.startsWith('ycy_tavern_chat_') && !key.startsWith('ycy_tavern_chat_worldbooks_')) {
+        const cid = key.slice('ycy_tavern_chat_'.length);
+        if (cid) void deleteTavernSessionRecord(cid).catch(() => undefined);
+      } else if (key.startsWith('ycy_tavern_archives_')) {
+        const cid = key.slice('ycy_tavern_archives_'.length);
+        if (cid) void deleteTavernArchiveRecord(cid).catch(() => undefined);
+      } else if (key.startsWith('ycy_tavern_branch_library_')) {
+        const cid = key.slice('ycy_tavern_branch_library_'.length);
+        if (cid) void deleteTavernBranchRecord(cid).catch(() => undefined);
+      }
       removedCount += 1;
     } catch {}
   }

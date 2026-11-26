@@ -106,13 +106,16 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
 
   let latestConversationIndex = -1;
   for (let index = source.length - 1; index >= 0; index -= 1) {
-    if (source[index].role !== 'system') {
+    if (source[index].role !== 'system' && !String((source[index] as { id?: unknown }).id || '').startsWith('author_note_')) {
       latestConversationIndex = index;
       break;
     }
   }
   const latestImageTokens = latestConversationIndex >= 0 && Array.isArray((source[latestConversationIndex] as any).images)
     ? ((source[latestConversationIndex] as any).images.length * 128)
+    : 0;
+  const latestActualTokens = latestConversationIndex >= 0
+    ? estimateTavernTokenCount(source[latestConversationIndex].content) + latestImageTokens + MESSAGE_OVERHEAD_TOKENS
     : 0;
   const minLatestBudget = Math.max(256, latestImageTokens + MESSAGE_OVERHEAD_TOKENS + 32);
   let remainingHistoryTokens = Math.max(minLatestBudget, inputBudgetTokens - promptTokens);
@@ -147,9 +150,13 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
     if (truncated !== message.content) truncatedMessages += 1;
   };
 
-  const latestMessageReserve = latestConversationIndex >= 0
-    ? Math.max(0, Math.min(minLatestBudget, remainingHistoryTokens))
+  const desiredLatestReserve = latestConversationIndex >= 0
+    ? Math.min(
+        Math.max(minLatestBudget, latestActualTokens),
+        Math.max(minLatestBudget, Math.floor(remainingHistoryTokens * 0.6)),
+      )
     : 0;
+  const latestMessageReserve = Math.max(0, Math.min(desiredLatestReserve, remainingHistoryTokens));
   remainingHistoryTokens -= latestMessageReserve;
   for (let index = source.length - 1; index >= 0; index -= 1) {
     if (source[index].role === 'system') includeMessage(index, true);

@@ -744,6 +744,13 @@ export const TavernDataMaidModal: React.FC<TavernDataMaidModalProps> = ({
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [resultNotice, setResultNotice] = useState('');
 
+  useEffect(() => {
+    if (open) {
+      setSelectedKeys(new Set());
+      setResultNotice('');
+    }
+  }, [open]);
+
   if (!open || !report) return null;
 
   const toggleKey = (key: string) => {
@@ -888,6 +895,11 @@ export const TavernLogprobsModal: React.FC<TavernLogprobsModalProps> = ({
   onClose,
 }) => {
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
+
+  useEffect(() => {
+    if (open) setSelectedIndex(0);
+  }, [open, logprobs]);
+
   if (!open) return null;
 
   const probOf = (lp: number) => Math.max(0, Math.min(100, Math.exp(lp) * 100));
@@ -1384,7 +1396,7 @@ export const TavernGuidedRegenModal: React.FC<TavernGuidedRegenModalProps> = ({
         className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-violet-100 bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-violet-100 bg-violet-50/70 px-4 py-3">
+        <div className="flex shrink-0 items-center justify-between border-b border-violet-100 bg-violet-50/70 px-4 py-3">
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-violet-600" />
             <span className="text-xs font-black text-slate-800">带方向重摇 · {charName}</span>
@@ -1394,7 +1406,7 @@ export const TavernGuidedRegenModal: React.FC<TavernGuidedRegenModalProps> = ({
           </button>
         </div>
 
-        <div className="p-4 space-y-3">
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3">
           <p className="text-[10.5px] leading-relaxed text-slate-500">
             输入临时导演指引重新生成本楼候选（不会插入额外玩家气泡，原有回复会保留在 Swipe 候选中随时切换）。
           </p>
