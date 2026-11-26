@@ -1,6 +1,6 @@
 import { evaluateTavernDiceRoll } from './tavernSlashCommands';
 import { buildTavernDataBankContext } from './tavernDataBank';
-import { TavernVariableMap, mergeTavernVariables } from './tavernVariables';
+import { TavernVariableMap, mergeTavernVariables, resolveNestedVariablePath } from './tavernVariables';
 import { TavernWorldbook, matchTavernWorldbooks } from './tavernWorldbooks';
 
 export interface TavernToolCallContext {
@@ -101,20 +101,26 @@ export const executeTavernBuiltInTool = async (
         if (entries.length === 0) return { success: true, summary: '当前没有已设置的剧情变量。' };
         return { success: true, summary: entries.map(([k, v]) => `${k}=${v}`).join('; ') };
       }
-      const val = vars[key];
+      const hasDirect = Object.prototype.hasOwnProperty.call(vars, key);
+      const val = hasDirect ? vars[key] : resolveNestedVariablePath(vars, key);
       return {
         success: true,
-        summary: val !== undefined ? `${key} = ${val}` : `变量 ${key} 尚未设置。`,
+        summary: hasDirect || val !== '' ? `${key} = ${val}` : `变量 ${key} 尚未设置。`,
       };
     }
 
     case 'set_variable': {
       const key = typeof args.key === 'string' ? args.key.trim().slice(0, 64) : '';
       const value = args.value !== undefined && args.value !== null ? String(args.value).slice(0, 400) : '';
-      if (!key) return { success: false, summary: '缺少变量名 key' };
+      if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        return { success: false, summary: '变量名无效或受系统保护' };
+      }
       const next = mergeTavernVariables(ctx.getVariables(), { [key]: value });
-      ctx.updateVariables({ [key]: next[key] ?? value });
-      return { success: true, summary: `已更新变量 ${key} = ${value}` };
+      if (!Object.prototype.hasOwnProperty.call(next, key)) {
+        return { success: false, summary: `变量 ${key} 未能写入（可能已达变量数量上限）` };
+      }
+      ctx.updateVariables({ [key]: next[key] });
+      return { success: true, summary: `已更新变量 ${key} = ${next[key]}` };
     }
 
     case 'search_lore': {

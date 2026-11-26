@@ -1494,13 +1494,20 @@ export class TavernStore {
     if (!this.cardsHydrated) {
       await this.hydrateLargeData();
     }
+    const prevCards = this.cards;
+    const prevActiveId = this.activeCardId;
     this.cards = [normalized, ...this.cards.filter((item) => item.id !== normalized.id)];
     this.activeCardId = normalized.id;
     const saved = await this.saveCardsAsync();
+    if (!saved) {
+      this.cards = prevCards;
+      this.activeCardId = prevActiveId;
+      return false;
+    }
     this.saveMeta();
     this.emitCardsChanged();
     emitTavernSyncMutation('card', normalized.id, 'upsert');
-    return saved;
+    return true;
   }
 
   /**
@@ -1512,6 +1519,7 @@ export class TavernStore {
     if (!this.cardsHydrated) {
       await this.hydrateLargeData();
     }
+    const prevCards = this.cards;
     const existingIndex = this.cards.findIndex((item) => item.id === normalized.id);
     if (existingIndex >= 0) {
       const next = [...this.cards];
@@ -1521,8 +1529,12 @@ export class TavernStore {
       this.cards = [normalized, ...this.cards];
     }
     const saved = await this.saveCardsAsync();
+    if (!saved) {
+      this.cards = prevCards;
+      return false;
+    }
     this.emitCardsChanged();
-    return saved;
+    return true;
   }
 
   /**

@@ -162,12 +162,16 @@ export interface TavernPromptInjection {
 
 const promptInjectionStore = new Map<string, Map<string, TavernPromptInjection>>();
 
+const sanitizeInjectionId = (rawId: string): string => (
+  String(rawId || '').trim().replace(/[^\p{L}\p{N}_.-]/gu, '').slice(0, 64)
+);
+
 export const setTavernPromptInjection = (
   sessionKey: string,
   entry: Omit<TavernPromptInjection, 'updatedAt'>,
 ): TavernPromptInjection => {
   const safeKey = String(sessionKey || 'default').slice(0, 160);
-  const id = String(entry.id || `inj_${Date.now().toString(36)}`).replace(/[^a-zA-Z0-9_.-]/g, '').slice(0, 64) || 'default';
+  const id = sanitizeInjectionId(entry.id || `inj_${Date.now().toString(36)}`) || 'default';
   const bucket = promptInjectionStore.get(safeKey) || (() => {
     const m = new Map<string, TavernPromptInjection>();
     promptInjectionStore.set(safeKey, m);
@@ -199,10 +203,6 @@ export const getTavernPromptInjections = (sessionKey: string): TavernPromptInjec
   const bucket = promptInjectionStore.get(String(sessionKey || 'default').slice(0, 160));
   return bucket ? [...bucket.values()].filter((item) => item.position !== 'none' && Boolean(item.text)) : [];
 };
-
-const sanitizeInjectionId = (rawId: string): string => (
-  String(rawId || '').replace(/[^a-zA-Z0-9_.-]/g, '').slice(0, 64)
-);
 
 export const flushTavernPromptInjections = (sessionKey: string, id?: string): number => {
   const safeKey = String(sessionKey || 'default').slice(0, 160);

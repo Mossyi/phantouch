@@ -687,7 +687,9 @@ export const expandTavernMacros = (
             const i = Number(subKey.trim());
             if (!Number.isInteger(i) || i < 0 || i > 500) return;
             arr[i] = parseJsonVal(valRaw);
-            commit(varKey, JSON.stringify(arr).slice(0, 8_000));
+            const serialized = JSON.stringify(arr);
+            if (serialized.length > 8_000) return;
+            commit(varKey, serialized);
           } else {
             const sk = safeVarKey(subKey);
             if (!sk) return;
@@ -695,7 +697,9 @@ export const expandTavernMacros = (
               ? { ...(parsed as Record<string, unknown>) }
               : {};
             obj[sk] = parseJsonVal(valRaw);
-            commit(varKey, JSON.stringify(obj).slice(0, 8_000));
+            const serialized = JSON.stringify(obj);
+            if (serialized.length > 8_000) return;
+            commit(varKey, serialized);
           }
         };
 

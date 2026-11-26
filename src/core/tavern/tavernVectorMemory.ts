@@ -120,20 +120,29 @@ export const splitTextIntoVectorChunks = (
   return chunks.length > 0 ? chunks : [clean.slice(0, safeSize)];
 };
 
+let transientVectorApiKeyBaseUrl = '';
+
 export const loadTavernVectorConfig = (): TavernVectorConfig => {
   if (typeof localStorage === 'undefined') return { ...DEFAULT_TAVERN_VECTOR_CONFIG };
   try {
     const cfg = normalizeTavernVectorConfig(JSON.parse(localStorage.getItem(TAVERN_VECTOR_CONFIG_KEY) || '{}'));
-    return { ...cfg, apiKey: transientVectorApiKey || cfg.apiKey };
+    const canReuseTransient = Boolean(transientVectorApiKey)
+      && (!transientVectorApiKeyBaseUrl || transientVectorApiKeyBaseUrl === cfg.baseUrl);
+    return { ...cfg, apiKey: (canReuseTransient ? transientVectorApiKey : '') || cfg.apiKey };
   } catch {
     return { ...DEFAULT_TAVERN_VECTOR_CONFIG };
   }
 };
 
 export const saveTavernVectorConfig = (value: Partial<TavernVectorConfig>): TavernVectorConfig => {
-  const normalized = normalizeTavernVectorConfig(value);
-  const incomingKey = typeof value.apiKey === 'string' ? value.apiKey.trim().slice(0, 1000) : transientVectorApiKey;
+  const current = loadTavernVectorConfig();
+  const normalized = normalizeTavernVectorConfig({ ...current, ...value });
+  const baseUrlChanged = normalized.baseUrl !== current.baseUrl;
+  const incomingKey = typeof value.apiKey === 'string'
+    ? value.apiKey.trim().slice(0, 1000)
+    : (baseUrlChanged ? '' : current.apiKey);
   transientVectorApiKey = incomingKey;
+  transientVectorApiKeyBaseUrl = incomingKey ? normalized.baseUrl : '';
   if (typeof localStorage !== 'undefined') {
     try {
       localStorage.setItem(TAVERN_VECTOR_CONFIG_KEY, JSON.stringify({

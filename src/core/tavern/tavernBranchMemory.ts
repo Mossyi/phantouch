@@ -708,12 +708,17 @@ export const loadBranchLibraryAsync = async (cardId: string, legacy: unknown, me
 };
 
 const writeLocalBranchLibrary = (cardId: string, library: TavernBranchLibrary, stamped: object): boolean => {
-  try { localStorage.setItem(libraryKey(cardId), JSON.stringify(stamped)); }
-  catch { return false; }
-  // This projection only supports older versions; failure cannot undo the canonical save.
+  let localSaved = false;
+  try {
+    localStorage.setItem(libraryKey(cardId), JSON.stringify(stamped));
+    localSaved = true;
+  } catch {
+    localSaved = false;
+  }
+  // 即使完整分支库超出 localStorage 配额，也要尽力刷新轻量的 ycy_tavern_memory_ 投影，避免角色上下文上限与记忆失步
   try { localStorage.setItem(`ycy_tavern_memory_${cardId}`, JSON.stringify(projectBranchMemory(library))); }
   catch {}
-  return true;
+  return localSaved;
 };
 
 export const saveBranchLibrary = (cardId: string, library: TavernBranchLibrary): boolean => {
@@ -740,5 +745,6 @@ export const saveBranchLibraryAsync = async (cardId: string, library: TavernBran
 
 export const clearBranchLibrary = (cardId: string) => {
   try { localStorage.removeItem(libraryKey(cardId)); } catch {}
+  try { localStorage.removeItem(`ycy_tavern_memory_${cardId}`); } catch {}
   void deleteTavernBranchRecord(cardId);
 };

@@ -623,6 +623,12 @@ export const saveTavernWorldbooks = (books: unknown): boolean => {
 
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+const hasUnsafeWorldbookRegex = (pattern: string): boolean => (
+  /\([^)]*[+*][^)]*\)[+*?]/.test(pattern)
+  || /\([^)]*[+*][^)]*\)\{\d+,\d*\}/.test(pattern)
+  || /\([^)]*\|[^)]*\)[+*]{1,2}/.test(pattern)
+);
+
 const compileSafeWorldbookRegex = (keyword: string, caseSensitive: boolean): RegExp | null => {
   let pattern = keyword;
   let flags = caseSensitive ? '' : 'i';
@@ -633,7 +639,7 @@ const compileSafeWorldbookRegex = (keyword: string, caseSensitive: boolean): Reg
   }
   if (!pattern || pattern.length > 200) return null;
   // 拒绝易触发灾难性回溯的嵌套量词模式
-  if (/\([^)]*[+*][^)]*\)[+*]/.test(pattern) || /\([^)]*\|[^)]*\)[+*]{1,2}/.test(pattern)) return null;
+  if (hasUnsafeWorldbookRegex(pattern)) return null;
   try {
     return new RegExp(pattern, flags);
   } catch {
@@ -1878,6 +1884,9 @@ export const batchReplaceWorldbookEntries = (
     if (options.useRegex) {
       if (find.length > 200) {
         return { book, matchedEntries: 0, replacementCount: 0, error: '正则表达式不能超过 200 字符' };
+      }
+      if (hasUnsafeWorldbookRegex(find)) {
+        return { book, matchedEntries: 0, replacementCount: 0, error: '该正则表达式存在回溯卡顿风险，已安全拦截' };
       }
       pattern = new RegExp(find, options.caseSensitive ? 'g' : 'gi');
     } else {

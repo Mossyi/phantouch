@@ -261,15 +261,25 @@ export const TavernCardsTab: React.FC<Props> = ({
     const tag = bulkTagDraft.trim().slice(0, 24);
     if (!tag || bulkSelectedIds.size === 0) return;
     let updated = 0;
+    let failed = 0;
     for (const card of cards) {
       if (!bulkSelectedIds.has(card.id)) continue;
-      const nextTags = [...new Set([...(card.tags || []), tag])].slice(0, 20);
-      await store.upsertCardFromSyncAsync({ ...card, tags: nextTags });
-      updated += 1;
+      const existingTags = card.tags && card.tags.length > 0
+        ? card.tags
+        : card.tag.split('/').map((t) => t.trim()).filter(Boolean);
+      const nextTags = [...new Set([...existingTags, tag])].slice(0, 20);
+      const nextTagLabel = nextTags.join('/').slice(0, 120);
+      const saved = await store.updateCardInPlaceAsync({ ...card, tags: nextTags, tag: nextTagLabel });
+      if (saved) updated += 1;
+      else failed += 1;
     }
     setCards(store.getCards());
     setBulkTagDraft('');
-    showNotice(`已为 ${updated} 张角色卡批量添加标签「${tag}」`);
+    showNotice(
+      failed > 0
+        ? `已为 ${updated} 张角色卡添加标签「${tag}」，${failed} 张保存失败`
+        : `已为 ${updated} 张角色卡批量添加标签「${tag}」`,
+    );
   };
 
   const handleBulkExportCards = async () => {

@@ -105,17 +105,25 @@ export const normalizeTavernPlayerProfile = (value: unknown): TavernPlayerProfil
   };
 };
 
-export const buildTavernPlayerPromptContext = (profile: TavernPlayerProfile, activeCardId?: string): string => {
+export const buildTavernPlayerPromptContext = (
+  profile: TavernPlayerProfile,
+  activeCardId?: string,
+  sessionKey?: string,
+): string => {
   const safeProfile = normalizeTavernPlayerProfile(profile);
-  const enabledPresets = safeProfile.presets
-    .filter((preset) => {
-      if (!preset.enabled) return false;
-      if (preset.boundCardIds && preset.boundCardIds.length > 0) {
-        return Boolean(activeCardId && preset.boundCardIds.includes(activeCardId));
-      }
-      return true;
-    })
-    .sort((a, b) => ((b.boundCardIds?.length ? 1 : 0) - (a.boundCardIds?.length ? 1 : 0)));
+  const lockedId = sessionKey ? getChatLockedPersonaId(sessionKey) : null;
+  const lockedPreset = lockedId ? safeProfile.presets.find((p) => p.id === lockedId) : undefined;
+  const enabledPresets = lockedPreset
+    ? [lockedPreset]
+    : safeProfile.presets
+        .filter((preset) => {
+          if (!preset.enabled) return false;
+          if (preset.boundCardIds && preset.boundCardIds.length > 0) {
+            return Boolean(activeCardId && preset.boundCardIds.includes(activeCardId));
+          }
+          return true;
+        })
+        .sort((a, b) => ((b.boundCardIds?.length ? 1 : 0) - (a.boundCardIds?.length ? 1 : 0)));
   const suffix = '以上内容用于描述玩家身份与偏好。请保持角色自身设定，并在不替玩家擅自发言、行动或决定的前提下自然参考。';
   const contentBudget = MAX_TAVERN_PLAYER_PROMPT_CONTEXT_LENGTH - suffix.length - 4;
   const sections: string[] = [];

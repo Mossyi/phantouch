@@ -767,8 +767,35 @@ export const applyMvuVariableUpdates = (
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           for (const [k, v] of Object.entries(parsed)) {
             if (v === null || v === undefined) {
-              delete next[k];
-              changed.add(k);
+              const delKey = k.trim().slice(0, 80);
+              if (!delKey || FORBIDDEN_KEYS.has(delKey)) continue;
+              if (Object.prototype.hasOwnProperty.call(next, delKey)) {
+                delete next[delKey];
+                changed.add(delKey);
+              }
+              const statObj = loadStatData();
+              if (statObj) {
+                const segs = delKey.startsWith('stat_data.')
+                  ? delKey.slice('stat_data.'.length).split('.')
+                  : delKey.split('.');
+                if (segs.length > 0 && segs.every(isSafeSegment)) {
+                  let cur: Record<string, unknown> = statObj;
+                  let validParent = true;
+                  for (let si = 0; si < segs.length - 1; si += 1) {
+                    const child = cur[segs[si]];
+                    if (!child || typeof child !== 'object' || Array.isArray(child)) {
+                      validParent = false;
+                      break;
+                    }
+                    cur = child as Record<string, unknown>;
+                  }
+                  const leaf = segs[segs.length - 1];
+                  if (validParent && Object.prototype.hasOwnProperty.call(cur, leaf)) {
+                    delete cur[leaf];
+                    commitStatData(statObj, [segs.join('.')]);
+                  }
+                }
+              }
             } else {
               setKey(k, typeof v === 'string' ? v : JSON.stringify(v), v);
             }
