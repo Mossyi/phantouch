@@ -295,7 +295,7 @@ export class AchievementEngine {
     if (target === 'nine_shallow_one_deep') {
       this.unlock('hw_nine_shallow_deep');
     }
-    if (val && val >= 20) {
+    if ((type === 'toy_motor' || type === 'toy_turbo') && Number.isFinite(val) && val! >= 20) {
       this.unlock('hw_turbo_overclock');
     }
     if (type === 'toy_motor' && Number.isFinite(val) && val! > 0) {

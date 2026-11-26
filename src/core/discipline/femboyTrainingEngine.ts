@@ -249,32 +249,32 @@ export class FemboyTrainingEngine {
   }
 
   pauseTask() {
-    if (this.state.activeSession) {
-      this.sessionGeneration++;
-      if (this.timer) {
-        clearInterval(this.timer);
-        this.timer = null;
-      }
-      this.state.activeSession.isPaused = true;
-      void this.stopHardwareOutputs();
-      this.notify();
+    if (!this.state.activeSession || this.state.activeSession.isPaused) return;
+    const elapsedSeconds = Math.floor((Date.now() - this.state.activeSession.startedAt) / 1000);
+    this.state.activeSession.remainingSeconds = Math.max(0, this.state.activeSession.totalSeconds - elapsedSeconds);
+    this.sessionGeneration++;
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
     }
+    this.state.activeSession.isPaused = true;
+    void this.stopHardwareOutputs();
+    this.notify();
   }
 
   resumeTask() {
-    if (this.state.activeSession) {
-      const generation = ++this.sessionGeneration;
-      this.state.activeSession.isPaused = false;
-      this.state.activeSession.startedAt = Date.now() - (this.state.activeSession.totalSeconds - this.state.activeSession.remainingSeconds) * 1000;
-      if (!this.timer) {
-        this.timer = setInterval(() => this.tick(), 1000);
-      }
-      const task = this.getTaskById(this.state.activeSession.taskId);
-      if (task && this.state.activeSession.hardwareEnabled) {
-        void this.applyHardwareConfig(task, this.state.activeSession.remainingSeconds, generation);
-      }
-      this.notify();
+    if (!this.state.activeSession || !this.state.activeSession.isPaused) return;
+    const generation = ++this.sessionGeneration;
+    this.state.activeSession.isPaused = false;
+    this.state.activeSession.startedAt = Date.now() - (this.state.activeSession.totalSeconds - this.state.activeSession.remainingSeconds) * 1000;
+    if (!this.timer) {
+      this.timer = setInterval(() => this.tick(), 1000);
     }
+    const task = this.getTaskById(this.state.activeSession.taskId);
+    if (task && this.state.activeSession.hardwareEnabled) {
+      void this.applyHardwareConfig(task, this.state.activeSession.remainingSeconds, generation);
+    }
+    this.notify();
   }
 
   /**

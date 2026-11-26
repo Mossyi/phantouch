@@ -74,12 +74,18 @@ export async function restoreBackupPackage(bundle: BackupPackage, mode: 'merge' 
     await restoreLocalAsmrLibrary(bundle.categories, bundle.tracks, mode, () => {
       for (const key of Object.keys(payload.snapshot)) {
         previous.set(key, localStorage.getItem(key));
+        const tsMirrorKey = `${key}__idb_ts`;
+        previous.set(tsMirrorKey, localStorage.getItem(tsMirrorKey));
         const sessionId = key.match(/^ycy_tavern_chat_([a-zA-Z0-9_-]{1,160})$/)?.[1];
         const archiveId = key.match(/^ycy_tavern_archives_([a-zA-Z0-9_-]{1,160})$/)?.[1];
+        if (sessionId) {
+          const idbMarkerKey = `ycy_tavern_session_idb_${sessionId}`;
+          previous.set(idbMarkerKey, localStorage.getItem(idbMarkerKey));
+        }
         const timestampKey = sessionId ? `ycy_tavern_session_updated_${sessionId}` : archiveId ? `ycy_tavern_archive_library_updated_${archiveId}` : null;
         if (timestampKey) previous.set(timestampKey, localStorage.getItem(timestampKey));
       }
-      const restored = SignInCodeEngine.restoreFromCode(json, { extended: true, mode });
+      const restored = SignInCodeEngine.restoreFromCode(json, { extended: true, mode, deferRepositoryFlush: true });
       if (!restored.success) throw new Error(restored.message);
       restoredResult = restored;
     });

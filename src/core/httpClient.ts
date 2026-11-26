@@ -171,10 +171,17 @@ export const fetchTextStreamWithTimeout = async (
   let timedOut = false;
   if (externalSignal?.aborted) controller.abort();
   else externalSignal?.addEventListener('abort', relayAbort, { once: true });
-  const timeout = setTimeout(() => {
+  const triggerTimeout = () => {
     timedOut = true;
     controller.abort();
-  }, timeoutMs);
+  };
+  let idleTimeout = setTimeout(triggerTimeout, timeoutMs);
+  const resetIdleTimeout = () => {
+    clearTimeout(idleTimeout);
+    idleTimeout = setTimeout(triggerTimeout, timeoutMs);
+  };
+  const maxTotalMs = Math.min(600_000, Math.max(timeoutMs * 4, timeoutMs));
+  const hardTimeout = maxTotalMs > timeoutMs ? setTimeout(triggerTimeout, maxTotalMs) : null;
 
   try {
     const response = await fetch(requestInput, { ...init, signal: controller.signal });
@@ -201,6 +208,7 @@ export const fetchTextStreamWithTimeout = async (
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        resetIdleTimeout();
         received += value.byteLength;
         if (received > maxBytes) {
           await reader.cancel().catch(() => undefined);
@@ -228,7 +236,8 @@ export const fetchTextStreamWithTimeout = async (
     }
     throw describeNetworkFailure(input, error) || error;
   } finally {
-    clearTimeout(timeout);
+    clearTimeout(idleTimeout);
+    if (hardTimeout) clearTimeout(hardTimeout);
     externalSignal?.removeEventListener('abort', relayAbort);
     controller.abort();
   }

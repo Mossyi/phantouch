@@ -19,6 +19,7 @@ import {
   type DrillSummary,
 } from '../../core/discipline/obedienceDrill';
 import { STTManager, type STTOptions } from '../../core/voice/sttManager';
+import { DeviceManager } from '../../core/deviceManager';
 
 interface ObedienceDrillOverlayProps {
   name: string;
@@ -71,6 +72,7 @@ export const ObedienceDrillOverlay: React.FC<ObedienceDrillOverlayProps> = (prop
     const startedAt = Date.now();
     let speechAt: number | null = null;
     let settled = false;
+    let graceTimer: number | null = null;
     setLiveHeard('');
     const finish = (value: { text: string; responseMs: number | null } | null) => {
       if (settled) return;
@@ -78,14 +80,21 @@ export const ObedienceDrillOverlay: React.FC<ObedienceDrillOverlayProps> = (prop
       if (finishListenRef.current === cancelListen) finishListenRef.current = null;
       window.clearTimeout(silenceTimer);
       window.clearTimeout(hardTimer);
+      if (graceTimer !== null) {
+        window.clearTimeout(graceTimer);
+        graceTimer = null;
+      }
       stt.stopListening();
       resolve(value);
     };
     const cancelListen = () => finish(null);
     finishListenRef.current = cancelListen;
-    // 没开口：超时算未作答；开口后最多再等 20 秒让你说完
+    // 没开口：超时算未作答；开口后最多再等 20 秒让你说完，收尾宽限 5 秒兜底避免 Promise 悬空
     const silenceTimer = window.setTimeout(() => { if (speechAt === null) finish(null); }, timeoutMs);
-    const hardTimer = window.setTimeout(() => stt.finishListening(), timeoutMs + 20_000);
+    const hardTimer = window.setTimeout(() => {
+      stt.finishListening();
+      graceTimer = window.setTimeout(() => finish(null), 5_000);
+    }, timeoutMs + 20_000);
     void stt.startListening(
       (text, isFinal) => {
         setLiveHeard(text);
@@ -96,7 +105,10 @@ export const ObedienceDrillOverlay: React.FC<ObedienceDrillOverlayProps> = (prop
         if (!listening && !processing && (sttError || speechAt !== null)) finish(null);
       },
       { ...sttOptions, onSpeechStart: () => { if (speechAt === null) speechAt = Date.now(); } },
-    );
+    ).catch((err) => {
+      setError(err instanceof Error ? err.message : '无法开启麦克风语音识别');
+      finish(null);
+    });
   }), [sttOptions]);
 
   const start = () => {
@@ -139,21 +151,26 @@ export const ObedienceDrillOverlay: React.FC<ObedienceDrillOverlayProps> = (prop
     });
   };
 
-  const stopDrill = () => {
-    drillRef.current?.stop();
-    finishListenRef.current?.();
-    finishListenRef.current = null;
-    STTManager.getInstance().stopListening();
-    stopSpeech();
-  };
-
-  React.useEffect(() => () => {
+  const stopDrill = React.useCallback(() => {
     drillRef.current?.stop();
     finishListenRef.current?.();
     finishListenRef.current = null;
     STTManager.getInstance().stopListening();
     stopSpeech();
   }, [stopSpeech]);
+
+  const stopDrillRef = React.useRef(stopDrill);
+  stopDrillRef.current = stopDrill;
+
+  React.useEffect(() => {
+    const unsubscribeEmergency = DeviceManager.getInstance().subscribeEmergencyStop(() => {
+      stopDrillRef.current();
+    });
+    return () => {
+      unsubscribeEmergency();
+      stopDrillRef.current();
+    };
+  }, []);
 
   const close = () => {
     stopDrill();

@@ -6,6 +6,7 @@ export interface DGLabSocketCallbacks {
   onStatusChange?: (status: DGLabSocketStatus, detail?: string) => void;
   onStrengthUpdate?: (strengthA: number, strengthB: number, limitA: number, limitB: number) => void;
   onFeedback?: (index: number) => void;
+  onQrUrlUpdate?: (qrUrl: string) => void;
 }
 
 /**
@@ -21,8 +22,11 @@ export class DGLabSocketClient {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private callbacks: DGLabSocketCallbacks = {};
   private onServerAssignedId: ((assignedId: string) => void) | null = null;
+  private activeConnectCleanup: (() => void) | null = null;
   /** 等待服务端下发 clientId 的时长；超时则沿用本地生成的 ID（兼容按路径识别的自建服务端）。 */
   static ID_ASSIGN_WAIT_MS = 1500;
+  /** WebSocket 握手超时时间，防止不可达地址永久悬空 Promise。 */
+  static CONNECT_TIMEOUT_MS = 12_000;
 
   constructor(callbacks?: DGLabSocketCallbacks) {
     if (callbacks) this.callbacks = callbacks;
@@ -93,22 +97,52 @@ export class DGLabSocketClient {
         // 否则 APP 扫码后绑定的是一个不存在的终端（401），所有指令也会被判为非法来源。
         // 少数自建服务端沿用路径里的 ID 且不下发分配消息，因此等待片刻后回退到本地 ID。
         let assignTimer: ReturnType<typeof setTimeout> | null = null;
+        let connectTimer: ReturnType<typeof setTimeout> | null = null;
+        const clearTimers = () => {
+          if (connectTimer) {
+            clearTimeout(connectTimer);
+            connectTimer = null;
+          }
+          if (assignTimer) {
+            clearTimeout(assignTimer);
+            assignTimer = null;
+          }
+        };
+        this.activeConnectCleanup = clearTimers;
         const settleWithQr = () => {
-          if (assignTimer) clearTimeout(assignTimer);
-          assignTimer = null;
+          clearTimers();
           if (!isSettled && this.ws === currentWs) {
             isSettled = true;
             resolve(this.getPairingQrUrl());
           }
         };
         this.onServerAssignedId = (assignedId: string) => {
-          if (this.ws !== currentWs || isSettled) return;
+          if (this.ws !== currentWs || this.targetId) return;
           this.clientId = assignedId;
-          settleWithQr();
+          if (!isSettled) {
+            settleWithQr();
+          } else {
+            this.callbacks.onQrUrlUpdate?.(this.getPairingQrUrl());
+          }
         };
+
+        connectTimer = setTimeout(() => {
+          if (isSettled || this.ws !== currentWs) return;
+          clearTimers();
+          isSettled = true;
+          this.updateStatus('error', 'WebSocket 连接超时，请检查服务器地址与网络状态');
+          try {
+            currentWs.close();
+          } catch {}
+          reject(new Error('WebSocket 连接超时'));
+        }, DGLabSocketClient.CONNECT_TIMEOUT_MS);
 
         this.ws.onopen = () => {
           if (this.ws !== currentWs) return;
+          if (connectTimer) {
+            clearTimeout(connectTimer);
+            connectTimer = null;
+          }
           this.updateStatus('waiting_pair', '已连接服务器，等待 DG-LAB App 扫码绑定...');
           this.startHeartbeat();
           assignTimer = setTimeout(settleWithQr, DGLabSocketClient.ID_ASSIGN_WAIT_MS);
@@ -132,10 +166,7 @@ export class DGLabSocketClient {
 
         this.ws.onerror = (err) => {
           console.warn('DG-LAB WebSocket 连接异常:', err);
-          if (assignTimer) {
-            clearTimeout(assignTimer);
-            assignTimer = null;
-          }
+          clearTimers();
           const isCurrent = this.ws === currentWs;
           if (!isSettled) {
             isSettled = true;
@@ -149,10 +180,7 @@ export class DGLabSocketClient {
         };
 
         this.ws.onclose = () => {
-          if (assignTimer) {
-            clearTimeout(assignTimer);
-            assignTimer = null;
-          }
+          clearTimers();
           const isCurrent = this.ws === currentWs;
           if (!isSettled) {
             isSettled = true;
@@ -314,6 +342,8 @@ export class DGLabSocketClient {
   }
 
   disconnect() {
+    this.activeConnectCleanup?.();
+    this.activeConnectCleanup = null;
     this.onServerAssignedId = null;
     this.stopHeartbeat();
     if (this.ws) {

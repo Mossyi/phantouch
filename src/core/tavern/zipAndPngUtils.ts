@@ -330,7 +330,7 @@ export const embedCardMetadataIntoPng = (
       iendChunk = rawChunk;
       break;
     }
-    if (type === 'tEXt' || type === 'iTXt') {
+    if (type === 'tEXt' || type === 'iTXt' || type === 'zTXt') {
       const data = pngBytes.subarray(offset + 8, offset + 8 + length);
       const nul = data.indexOf(0);
       const kw = nul > 0 ? latin1.decode(data.subarray(0, nul)).toLowerCase() : '';

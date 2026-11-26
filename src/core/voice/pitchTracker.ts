@@ -137,7 +137,9 @@ export class PitchTracker {
 
     const now = performance.now();
     if (now - this.lastAnalysisAt < 80) {
+      if (this.isRunning) {
       this.animationFrameId = requestAnimationFrame(() => this.processAudio());
+    }
       return;
     }
     this.lastAnalysisAt = now;
@@ -163,7 +165,9 @@ export class PitchTracker {
       this.notify({ frequency: 0, noteName: '--', clarity: 0, category: 'deep_male', targetHit: false });
     }
 
-    this.animationFrameId = requestAnimationFrame(() => this.processAudio());
+    if (this.isRunning) {
+      this.animationFrameId = requestAnimationFrame(() => this.processAudio());
+    }
   }
 
   /**

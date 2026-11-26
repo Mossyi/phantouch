@@ -146,6 +146,7 @@ const MatchStoredImage: React.FC<{ message: MatchMessage; onOpen: (data: string)
 
 const MatchImageViewer: React.FC<{ image: string; close: () => void }> = ({ image, close }) => {
   const dialog = useRef<HTMLDialogElement>(null);
+  useBackLayer(true, close);
   useEffect(() => {
     const el = dialog.current;
     if (el && !el.open) el.showModal();
@@ -221,7 +222,7 @@ const MatchToolsBasket: React.FC<{
       if (top !== undefined) panel.style.setProperty('--match-tools-bottom', `${Math.max(12, window.innerHeight - top + 8)}px`);
     };
     position();
-    panel.showModal();
+    if (!panel.open) panel.showModal();
     window.addEventListener('resize', position);
     window.visualViewport?.addEventListener('resize', position);
     return () => {
@@ -322,7 +323,7 @@ const MatchRoomLibrary: React.FC<{
   useBackLayer(true, onClose);
   useEffect(() => {
     const panel = dialog.current;
-    panel?.showModal();
+    if (panel && !panel.open) panel.showModal();
     return () => { if (panel?.open) panel.close(); };
   }, []);
   const matches = useMemo(

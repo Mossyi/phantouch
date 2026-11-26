@@ -132,12 +132,19 @@ export class DZMMApiClient {
     if (options.signal?.aborted) abortFromCaller();
     else options.signal?.addEventListener('abort', abortFromCaller, { once: true });
     let timedOut = false;
-    const timeout = globalThis.setTimeout(() => {
+    const triggerTimeout = () => {
       timedOut = true;
       controller.abort();
-    }, 90_000);
+    };
+    let timeout = globalThis.setTimeout(triggerTimeout, 90_000);
+    const resetIdleTimeout = () => {
+      globalThis.clearTimeout(timeout);
+      timeout = globalThis.setTimeout(triggerTimeout, 90_000);
+    };
+    const hardTimeout = globalThis.setTimeout(triggerTimeout, 600_000);
     const cleanup = () => {
       globalThis.clearTimeout(timeout);
+      globalThis.clearTimeout(hardTimeout);
       options.signal?.removeEventListener('abort', abortFromCaller);
       controller.abort();
     };
@@ -168,17 +175,25 @@ export class DZMMApiClient {
       const decoder = new TextDecoder();
       let total = 0;
       let text = '';
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value.byteLength;
-        if (total > maxBytes) {
-          await reader.cancel();
-          throw new Error('DZMM 响应超过安全大小限制');
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          resetIdleTimeout();
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new Error('DZMM 响应超过安全大小限制');
+          }
+          text += decoder.decode(value, { stream: true });
         }
-        text += decoder.decode(value, { stream: true });
+        return text + decoder.decode();
+      } catch (error) {
+        reader.cancel().catch(() => {});
+        throw error;
+      } finally {
+        reader.releaseLock();
       }
-      return text + decoder.decode();
     };
 
     let firstErrorDetail: string | null = null;
@@ -307,6 +322,7 @@ export class DZMMApiClient {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        resetIdleTimeout();
         pending += decoder.decode(value, { stream: true });
         const lines = pending.split(/\r?\n/);
         pending = lines.pop() || '';
@@ -319,6 +335,7 @@ export class DZMMApiClient {
       if (timedOut) throw new Error('DZMM 请求超过 90 秒');
       throw error;
     } finally {
+      reader.releaseLock();
       cleanup();
     }
     if (options.rawReturn) {

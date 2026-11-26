@@ -6,21 +6,52 @@ import { fetchTextWithTimeout } from '../httpClient';
  * 并与本地/局域网部署的 API-Bridge 或 WebSocket 服务通信
  */
 
+const isPrivateBridgeHost = (hostname: string): boolean => {
+  const host = hostname.toLowerCase();
+  return host === 'localhost'
+    || host === '127.0.0.1'
+    || host === '[::1]'
+    || host === '::1'
+    || /^10\./.test(host)
+    || /^192\.168\./.test(host)
+    || /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    || /^169\.254\./.test(host)
+    || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)
+    || host.endsWith('.local')
+    || host.endsWith('.lan');
+};
+
 export const parseBridgeBaseUrl = (value: unknown): string | null => {
   if (typeof value !== 'string') return null;
   const raw = value.trim().replace(/\/+$/, '');
   if (!raw || raw.length > 2048) return null;
   try {
     const parsed = new URL(raw);
-    const host = parsed.hostname.toLowerCase();
-    const privateHost = host === 'localhost'
-      || host === '127.0.0.1'
-      || host === '[::1]'
-      || /^10\./.test(host)
-      || /^192\.168\./.test(host)
-      || /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+    const privateHost = isPrivateBridgeHost(parsed.hostname);
     if (
       (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && privateHost))
+      || parsed.username
+      || parsed.password
+      || parsed.search
+      || parsed.hash
+    ) {
+      return null;
+    }
+    return raw;
+  } catch {
+    return null;
+  }
+};
+
+export const parseBridgeWsUrl = (value: unknown): string | null => {
+  if (typeof value !== 'string') return null;
+  const raw = value.trim().replace(/\/+$/, '');
+  if (!raw || raw.length > 2048) return null;
+  try {
+    const parsed = new URL(raw);
+    const privateHost = isPrivateBridgeHost(parsed.hostname);
+    if (
+      (parsed.protocol !== 'wss:' && !(parsed.protocol === 'ws:' && privateHost))
       || parsed.username
       || parsed.password
       || parsed.search
@@ -152,14 +183,23 @@ export class YCYIMBridgeClient {
    * 连接 WebSocket 服务（局域网或桥接）
    */
   connectWebSocket(wsUrl: string, onMessage?: (data: any) => void): Promise<void> {
+    const parsedWsUrl = parseBridgeWsUrl(wsUrl);
+    if (!parsedWsUrl) {
+      return Promise.reject(new Error('Bridge WebSocket 地址必须使用 WSS，或使用不含凭据/查询串的本机、局域网 WS 地址'));
+    }
     return new Promise((resolve, reject) => {
       try {
         if (this.ws) {
-          this.ws.close();
+          const prev = this.ws;
+          this.ws = null;
+          this.isConnected = false;
+          try { prev.close(); } catch {}
+        } else {
+          this.isConnected = false;
         }
 
         this.onMessageCallback = onMessage || null;
-        const socket = new WebSocket(wsUrl);
+        const socket = new WebSocket(parsedWsUrl);
         this.ws = socket;
         let settled = false;
         const timeout = setTimeout(() => {

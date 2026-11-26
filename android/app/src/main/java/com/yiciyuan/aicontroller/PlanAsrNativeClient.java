@@ -81,12 +81,16 @@ public final class PlanAsrNativeClient {
         Request.Builder request = new Request.Builder().url(url);
         for (Map.Entry<String, String> entry : accepted.entrySet()) request.header(entry.getKey(), entry.getValue());
         session.watchdog = scheduler.schedule(() -> terminate(session, "火山方舟 Plan 语音识别连接超时"), timeout, TimeUnit.MILLISECONDS);
-        session.socket = scoped.newWebSocket(request.build(), new WebSocketListener() {
+        WebSocket created = scoped.newWebSocket(request.build(), new WebSocketListener() {
             @Override
             public void onOpen(WebSocket webSocket, Response response) {
                 List<byte[]> queued;
                 synchronized (session) {
-                    if (session.terminal.get()) return;
+                    if (session.terminal.get()) {
+                        webSocket.cancel();
+                        return;
+                    }
+                    session.socket = webSocket;
                     session.opened.set(true);
                     cancelWatchdog(session);
                     queued = new ArrayList<>(session.pending);
@@ -124,9 +128,23 @@ public final class PlanAsrNativeClient {
 
             @Override
             public void onFailure(WebSocket webSocket, Throwable error, Response response) {
+                synchronized (session) {
+                    if (session.socket == null) session.socket = webSocket;
+                }
                 terminate(session, error == null ? "" : String.valueOf(error.getMessage()));
             }
         });
+        boolean cancelImmediately = false;
+        synchronized (session) {
+            if (session.terminal.get()) {
+                cancelImmediately = true;
+            } else if (session.socket == null) {
+                session.socket = created;
+            }
+        }
+        if (cancelImmediately && created != null) {
+            created.cancel();
+        }
         return id;
     }
 

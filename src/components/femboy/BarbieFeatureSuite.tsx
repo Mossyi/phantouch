@@ -316,7 +316,7 @@ const MirrorCheck: React.FC<{ state: SuiteState; update: (patch: Partial<SuiteSt
       </div>
       
       {feedback && (
-          <div className="mb-4 text-xs font-bold text-slate-300 bg-black/40 p-3 rounded-xl italic">
+          <div className="mb-4 text-xs font-bold text-slate-200 bg-slate-800 border border-indigo-200/70 p-3 rounded-xl italic">
               " {feedback} "
           </div>
       )}

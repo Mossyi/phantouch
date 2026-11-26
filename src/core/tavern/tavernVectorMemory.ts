@@ -1,4 +1,4 @@
-import { parseCustomModelApiBaseUrl } from '../apiBaseUrl';
+import { parseCustomModelApiBaseUrl, parseLocalNetworkApiBaseUrl } from '../apiBaseUrl';
 import { fetchTextWithTimeout } from '../httpClient';
 import { immersiveHistoryText } from './immersiveEnvelope';
 import type { RecallHit } from './tavernBranchMemory';
@@ -318,7 +318,7 @@ export const recallSemanticTavernHistory = async (
   } = {},
 ): Promise<{ hits: RecallHit[]; context: string }> => {
   const config = options.config || loadTavernVectorConfig();
-  if (!config.enabled || !query.trim() || (!config.apiKey.trim() && !/localhost|127\.0\.0\.1/i.test(config.baseUrl))) {
+  if (!config.enabled || !query.trim() || (!config.apiKey.trim() && !parseLocalNetworkApiBaseUrl(config.baseUrl))) {
     return { hits: [], context: '' };
   }
   const protectedRecentIds = config.protectRecent > 0

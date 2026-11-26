@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   InstalledStExtension,
   buildStExtensionSandboxDoc,
+  clearStExtensionPromptsFor,
   loadInstalledStExtensions,
   saveInstalledStExtensions,
   setStExtensionInjectedPrompt,
@@ -49,11 +50,25 @@ export const StExtensionRuntimeHost: React.FC<StExtensionRuntimeHostProps> = Rea
   );
 
   const iframeRefs = useRef<Map<string, HTMLIFrameElement>>(new Map());
+  const readyIframesRef = useRef<Set<string>>(new Set());
   const callbacksRef = useRef({ onUpdateVariables, onTriggerSlash, onNotice });
   callbacksRef.current = { onUpdateVariables, onTriggerSlash, onNotice };
+  const latestStateRef = useRef({ cardId, charName, userName, messages, variables });
+  latestStateRef.current = { cardId, charName, userName, messages, variables };
 
   const lastMessageIdRef = useRef<string | null>(messages.at(-1)?.id ?? null);
   const lastCardIdRef = useRef<string>(cardId);
+
+  // 卸载、切换角色或关闭插件时清除已注入的旧提示词，防止残留污染其他角色对话
+  useEffect(() => {
+    const activeIds = extensions.map((ext) => ext.id);
+    return () => {
+      for (const id of activeIds) {
+        clearStExtensionPromptsFor(id);
+      }
+      readyIframesRef.current.clear();
+    };
+  }, [extensions, cardId]);
 
   // 为每个已启用插件构建稳定的初始沙盒文档（仅在插件或角色变更时重建）
   const docs = useMemo(
@@ -101,6 +116,12 @@ export const StExtensionRuntimeHost: React.FC<StExtensionRuntimeHostProps> = Rea
       } else if (data.type === 'triggerSlash' && typeof data.payload === 'string') {
         callbacksRef.current.onTriggerSlash(data.payload);
       } else if (data.type === 'saveSettings' && data.payload && typeof data.payload === 'object' && !Array.isArray(data.payload)) {
+        try {
+          const serialized = JSON.stringify(data.payload);
+          if (!serialized || serialized.length > 256_000) return;
+        } catch {
+          return;
+        }
         const all = loadInstalledStExtensions();
         const next = all.map((item) => (item.id === ext.id ? { ...item, settings: data.payload as Record<string, unknown> } : item));
         saveInstalledStExtensions(next);
@@ -127,7 +148,8 @@ export const StExtensionRuntimeHost: React.FC<StExtensionRuntimeHostProps> = Rea
     }));
 
     const postToAll = (msg: Record<string, unknown>) => {
-      for (const iframe of iframeRefs.current.values()) {
+      for (const [extId, iframe] of iframeRefs.current.entries()) {
+        if (!readyIframesRef.current.has(`${extId}_${cardId}`)) continue;
         try {
           iframe.contentWindow?.postMessage({ __ycyStHost: true, ...msg }, '*');
         } catch {
@@ -167,7 +189,38 @@ export const StExtensionRuntimeHost: React.FC<StExtensionRuntimeHostProps> = Rea
           key={`${ext.id}_${cardId}`}
           ref={(node) => {
             if (node) iframeRefs.current.set(ext.id, node);
-            else iframeRefs.current.delete(ext.id);
+            else {
+              iframeRefs.current.delete(ext.id);
+              readyIframesRef.current.delete(`${ext.id}_${cardId}`);
+            }
+          }}
+          onLoad={(event) => {
+            const frameKey = `${ext.id}_${cardId}`;
+            readyIframesRef.current.add(frameKey);
+            const state = latestStateRef.current;
+            const payloadMessages = state.messages.slice(-40).map((m, i) => ({
+              id: m.id,
+              mesid: i,
+              name: m.role === 'user' ? state.userName : state.charName,
+              is_user: m.role === 'user',
+              mes: m.content.slice(0, 8_000),
+              message: m.content.slice(0, 8_000),
+            }));
+            try {
+              event.currentTarget.contentWindow?.postMessage({
+                __ycyStHost: true,
+                type: 'syncContext',
+                payload: { messages: payloadMessages, variables: state.variables },
+              }, '*');
+              event.currentTarget.contentWindow?.postMessage({
+                __ycyStHost: true,
+                type: 'event',
+                eventName: 'chat_id_changed',
+                payload: state.cardId,
+              }, '*');
+            } catch {
+              // 忽略卸载竞态
+            }
           }}
           title={`st-ext-runtime-${ext.id}`}
           sandbox="allow-scripts"

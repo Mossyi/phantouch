@@ -107,7 +107,7 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
 
   useEffect(() => {
     const el = dialogRef.current;
-    el?.showModal();
+    if (el && !el.open) el.showModal();
     return () => { if (el?.open) el.close(); };
   }, []);
 

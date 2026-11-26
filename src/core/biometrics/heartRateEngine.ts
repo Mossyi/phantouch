@@ -182,6 +182,7 @@ export class HeartRateEngine {
   }
 
   private async connectNativeHeartRate(generation: number): Promise<boolean> {
+    let attemptDeviceId: string | null = null;
     try {
       this.addLog('🤖 正在初始化 Android 原生心率扫描...');
       await BleClient.initialize();
@@ -199,6 +200,7 @@ export class HeartRateEngine {
       });
       if (generation !== this.connectionGeneration) return false;
 
+      attemptDeviceId = device.deviceId;
       this.nativeDeviceId = device.deviceId;
       this.addLog(`📱 正在连接蓝牙手环: ${device.name || device.deviceId}...`);
 
@@ -242,10 +244,11 @@ export class HeartRateEngine {
       this.notify();
       return true;
     } catch (err: any) {
-      if (this.nativeDeviceId) {
-        const leakedId = this.nativeDeviceId;
-        this.nativeDeviceId = null;
-        await BleClient.disconnect(leakedId).catch(() => undefined);
+      if (attemptDeviceId) {
+        if (this.nativeDeviceId === attemptDeviceId && generation === this.connectionGeneration) {
+          this.nativeDeviceId = null;
+        }
+        await BleClient.disconnect(attemptDeviceId).catch(() => undefined);
       }
       if (generation !== this.connectionGeneration) return false;
       this.addLog(`❌ 连接手环失败: ${err.message || err}`);
@@ -258,6 +261,7 @@ export class HeartRateEngine {
       throw new Error('当前浏览器未开放 Web Bluetooth 接口。建议安装原生 APK 或使用虚拟心率模拟器。');
     }
 
+    let attemptDevice: any = null;
     try {
       this.addLog('🔍 正在搜索支持标准心率广播 (0x180D) 的蓝牙手环/手表/心率带...');
 
@@ -292,6 +296,7 @@ export class HeartRateEngine {
       }
       if (generation !== this.connectionGeneration) return false;
 
+      attemptDevice = device;
       this.bluetoothDevice = device;
       this.addLog(`📱 发现设备: ${device.name || '蓝牙手环'}，正在握手连接...`);
 
@@ -350,13 +355,15 @@ export class HeartRateEngine {
       this.notify();
       return true;
     } catch (err: any) {
-      if (this.bluetoothDevice?.gatt?.connected) {
-        try { this.bluetoothDevice.gatt.disconnect(); } catch {}
+      if (attemptDevice?.gatt?.connected) {
+        try { attemptDevice.gatt.disconnect(); } catch {}
       }
-      this.bluetoothDevice = null;
-      this.heartRateCharacteristic = null;
-      this.webHeartRateListener = null;
-      this.webDisconnectListener = null;
+      if (generation === this.connectionGeneration) {
+        this.bluetoothDevice = null;
+        this.heartRateCharacteristic = null;
+        this.webHeartRateListener = null;
+        this.webDisconnectListener = null;
+      }
       if (generation !== this.connectionGeneration) return false;
       this.addLog(`❌ 连接手环失败: ${err.message}`);
       throw err;

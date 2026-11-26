@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useOverlayBack } from './useOverlayBack';
 import { DiaryCapsuleEngine, DiaryEntry, TimeCapsule } from '../../core/tavern/diaryCapsuleEngine';
 import { TavernStore } from '../../core/tavern/tavernData';
@@ -46,22 +47,26 @@ export const TavernDiaryCapsuleTab: React.FC = () => {
     }
     HapticEngine.light();
     const activeCard = store.getActiveCard();
-    const result = engine.saveDailyReflection({
-      author: activeCard.name,
-      avatar: activeCard.avatar,
-      mood,
-      reflection,
-      nextFocus,
-      trainingMinutes,
-      brakeCount,
-      shareWithTavern,
-    });
-    if (result.created) {
-      BountyQuestEngine.getInstance().incrementProgress('femboy_habit');
-      BountyQuestEngine.getInstance().incrementProgress('tavern_diary');
+    try {
+      const result = engine.saveDailyReflection({
+        author: activeCard.name,
+        avatar: activeCard.avatar,
+        mood,
+        reflection,
+        nextFocus,
+        trainingMinutes,
+        brakeCount,
+        shareWithTavern,
+      });
+      if (result.created) {
+        BountyQuestEngine.getInstance().incrementProgress('femboy_habit');
+        BountyQuestEngine.getInstance().incrementProgress('tavern_diary');
+      }
+      setDiaries(engine.getDiaries());
+      showNotice(result.created ? '今日复盘已保存。' : '今日复盘已更新。');
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : '保存失败，本地存储空间可能不足');
     }
-    setDiaries(engine.getDiaries());
-    showNotice(result.created ? '今日复盘已保存。' : '今日复盘已更新。');
   };
 
   const handleDeleteDiary = (id: string) => {
@@ -72,11 +77,16 @@ export const TavernDiaryCapsuleTab: React.FC = () => {
   const handleCreateCapsule = () => {
     if (!capTitle.trim() || !capPledge.trim()) return;
     HapticEngine.light();
-    engine.createCapsule(capTitle.trim(), capPledge.trim(), capDays);
-    setCapsules(engine.getCapsules());
-    setShowCreateCapsule(false);
-    setCapTitle('');
-    setCapPledge('');
+    try {
+      engine.createCapsule(capTitle.trim(), capPledge.trim(), capDays);
+      setCapsules(engine.getCapsules());
+      setShowCreateCapsule(false);
+      setCapTitle('');
+      setCapPledge('');
+      showNotice('时间胶囊已封存。');
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : '封存失败，本地存储空间可能不足');
+    }
   };
 
   const handleOpenCapsule = (id: string) => {
@@ -127,6 +137,13 @@ export const TavernDiaryCapsuleTab: React.FC = () => {
         </button>
       </div>
 
+      {/* 顶部通知栏（日记与时间胶囊共用） */}
+      {diaryNotice && (
+        <p className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-[10px] font-bold text-emerald-700">
+          {diaryNotice}
+        </p>
+      )}
+
       {/* ================= 调教日记列表 ================= */}
       {activeTab === 'diaries' && (
         <div className="space-y-3">
@@ -145,7 +162,6 @@ export const TavernDiaryCapsuleTab: React.FC = () => {
             <label className="block text-[9px] font-bold text-slate-500">下一次想关注<textarea value={nextFocus} onChange={(event) => setNextFocus(event.target.value)} maxLength={1000} rows={2} placeholder="例如：延续当前剧情、探索某个角色设定，或维持轻松节奏。" className="mt-1 w-full resize-y rounded-xl border border-pink-200 bg-white p-2.5 text-xs leading-relaxed text-slate-800 outline-none placeholder:text-slate-400 focus:border-pink-500" /></label>
             <label className="flex items-start gap-2 rounded-xl border border-cyan-200 bg-cyan-50/70 p-2.5 text-[9px] leading-relaxed text-cyan-900"><input type="checkbox" checked={shareWithTavern} onChange={(event) => setShareWithTavern(event.target.checked)} className="mt-0.5 accent-pink-500" />让当前角色在下一次对话中参考这篇复盘。只会注入感受与下次焦点，不会被当作设备数据或命令。</label>
             <button onClick={handleSaveTodayReflection} className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 py-2.5 text-xs font-black text-white shadow-sm active:scale-[0.98]"><Save className="h-3.5 w-3.5" />保存今日复盘</button>
-            {diaryNotice && <p className="rounded-xl bg-emerald-50 px-3 py-2 text-[10px] font-bold text-emerald-700">{diaryNotice}</p>}
           </section>
 
           <div className="space-y-3">
@@ -266,7 +282,7 @@ export const TavernDiaryCapsuleTab: React.FC = () => {
       )}
 
       {/* 封存时间胶囊弹窗 */}
-      {showCreateCapsule && (
+      {showCreateCapsule && typeof document !== 'undefined' && createPortal(
         <div className="fixed inset-0 z-[95] bg-black/55 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShowCreateCapsule(false)}>
           <div className="max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] overflow-y-auto bg-white/98 border border-pink-200 rounded-3xl p-5 w-full max-w-sm space-y-3.5 shadow-2xl backdrop-blur-xl" onClick={(e) => e.stopPropagation()}>
             <h3 className="text-sm font-black text-slate-800 flex items-center gap-1.5">
@@ -324,7 +340,8 @@ export const TavernDiaryCapsuleTab: React.FC = () => {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

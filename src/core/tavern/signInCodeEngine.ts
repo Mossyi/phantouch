@@ -321,7 +321,7 @@ export class SignInCodeEngine {
    */
   static restoreFromCode(
     codeOrJson: string,
-    options: { extended?: boolean; mode?: 'merge' | 'overwrite'; dryRun?: boolean } = {},
+    options: { extended?: boolean; mode?: 'merge' | 'overwrite'; dryRun?: boolean; deferRepositoryFlush?: boolean } = {},
   ): {
     success: boolean;
     message: string;
@@ -390,11 +390,15 @@ export class SignInCodeEngine {
 
       const restoredRepositoryTimestampKeys = validated.flatMap(([key]) => {
         const sessionCardId = key.match(/^ycy_tavern_chat_([a-zA-Z0-9_-]{1,160})$/)?.[1];
-        if (sessionCardId) return [`ycy_tavern_session_updated_${sessionCardId}`];
+        if (sessionCardId) return [`ycy_tavern_session_updated_${sessionCardId}`, `ycy_tavern_session_idb_${sessionCardId}`];
         const archiveCardId = key.match(/^ycy_tavern_archives_([a-zA-Z0-9_-]{1,160})$/)?.[1];
         return archiveCardId ? [`ycy_tavern_archive_library_updated_${archiveCardId}`] : [];
       });
-      const restoredKeys = [...validated.map(([key]) => key), ...restoredRepositoryTimestampKeys];
+      const largeKeySetForRollback = new Set<string>(LARGE_TAVERN_STORAGE_KEYS);
+      const restoredLargeTsKeys = validated
+        .filter(([key]) => largeKeySetForRollback.has(key) || key.startsWith('ycy_tavern_immersive_group_'))
+        .map(([key]) => `${key}__idb_ts`);
+      const restoredKeys = [...new Set([...validated.map(([key]) => key), ...restoredRepositoryTimestampKeys, ...restoredLargeTsKeys])];
       const previousValues = restoredKeys.map((key) => [key, localStorage.getItem(key)] as const);
       const restoredLargeEntries: Array<[string, string]> = [];
       const restoredRepositoryEntries: Array<{ kind: 'session' | 'archive' | 'branch'; cardId: string; serialized: string }> = [];
@@ -447,9 +451,10 @@ export class SignInCodeEngine {
         }
         const restoredAt = String(Date.now());
         for (const key of restoredRepositoryTimestampKeys) {
+          if (key.startsWith('ycy_tavern_session_idb_')) continue;
           try { localStorage.setItem(key, restoredAt); } catch {}
         }
-        if (restoredRepositoryEntries.length > 0) {
+        if (restoredRepositoryEntries.length > 0 && !options.deferRepositoryFlush) {
           void SignInCodeEngine.flushRestoredRepositoryEntries(restoredRepositoryEntries).catch(() => undefined);
         }
       } catch (error) {

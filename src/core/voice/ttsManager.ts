@@ -363,6 +363,10 @@ export class TTSManager {
     try {
       const audioUrl = await this.fetchSiliconflowAudioUrl(text, config, apiKey, rate, gain, controller.signal);
       if (!audioUrl) return false;
+      if (controller.signal.aborted) {
+        URL.revokeObjectURL(audioUrl);
+        return false;
+      }
       await this.playAudioBlobUrl(audioUrl);
       return true;
     } catch (error) {
@@ -467,6 +471,10 @@ export class TTSManager {
     try {
       const audioUrl = await this.fetchVolcengineAudioUrl(text, config, apiKey, rate, pitch, gain, controller.signal);
       if (!audioUrl) return false;
+      if (controller.signal.aborted) {
+        URL.revokeObjectURL(audioUrl);
+        return false;
+      }
       await this.playAudioBlobUrl(audioUrl);
       return true;
     } catch {
@@ -612,8 +620,8 @@ export class TTSManager {
     rate: number = 1.0,
     pitch: number = 1.0
   ): Promise<boolean> {
-    const resolvedRate = Math.max(0.5, Math.min(2, (config?.rate || 1.0) * rate));
-    const resolvedPitch = Math.max(0.5, Math.min(2, (config?.pitch || 1.0) * pitch));
+    const resolvedRate = Math.max(0.5, Math.min(2, config?.absoluteTuning ? config.rate : (config?.rate || 1.0) * rate));
+    const resolvedPitch = Math.max(0.5, Math.min(2, config?.absoluteTuning ? config.pitch : (config?.pitch || 1.0) * pitch));
     if (isAndroidNativeApp()) {
       try {
         await NativeTts.speak({ text, lang: 'zh-CN', rate: resolvedRate, pitch: resolvedPitch });
@@ -712,8 +720,8 @@ export class TTSManager {
 
       const basePitch = config?.pitch ?? 1.0;
       const baseRate = config?.rate ?? 1.0;
-      utterance.pitch = Math.max(0.5, Math.min(1.5, basePitch * globalPitch));
-      utterance.rate = Math.max(0.6, Math.min(1.5, baseRate * globalRate));
+      utterance.pitch = Math.max(0.5, Math.min(1.5, config?.absoluteTuning ? basePitch : basePitch * globalPitch));
+      utterance.rate = Math.max(0.6, Math.min(1.5, config?.absoluteTuning ? baseRate : baseRate * globalRate));
       utterance.lang = 'zh-CN';
 
       let isFinished = false;
@@ -802,11 +810,21 @@ export class TTSManager {
       const audio = new Audio();
       this.currentAudioElement = audio;
       let finished = false;
+      let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+      const scheduleSafetyTimer = (ms: number) => {
+        if (safetyTimer) clearTimeout(safetyTimer);
+        safetyTimer = setTimeout(() => finish(new Error('音频播放超时')), ms);
+      };
       const finish = (error?: unknown) => {
         if (finished) return;
         finished = true;
+        if (safetyTimer) {
+          clearTimeout(safetyTimer);
+          safetyTimer = null;
+        }
         audio.onended = null;
         audio.onerror = null;
+        audio.onloadedmetadata = null;
         URL.revokeObjectURL(url);
         if (this.currentAudioElement === audio) this.currentAudioElement = null;
         if (this.currentPlaybackCancel === finish) this.currentPlaybackCancel = null;
@@ -823,6 +841,13 @@ export class TTSManager {
       audio.onended = () => finish();
 
       audio.onerror = () => finish(new Error('音频数据无法在当前设备播放'));
+      audio.onloadedmetadata = () => {
+        if (Number.isFinite(audio.duration) && audio.duration > 0) {
+          const dynamicMs = Math.max(15_000, Math.min(180_000, Math.ceil(audio.duration * 1000) + 10_000));
+          scheduleSafetyTimer(dynamicMs);
+        }
+      };
+      scheduleSafetyTimer(90_000);
 
       audio.preload = 'auto';
       audio.setAttribute('playsinline', '');
@@ -852,19 +877,28 @@ export class TTSManager {
       audioUrl = this.fetchVolcengineAudioUrl(cleaned, config, this.defaults.volcengineApiKey, rate, pitch, gain, controller.signal);
     }
     let canceled = false;
+    let activeGeneration: number | null = null;
+    let urlConsumedByPlayer = false;
     return {
       text: cleaned,
       cancel: () => {
         canceled = true;
         controller.abort();
-        void audioUrl?.then((url) => { if (url) URL.revokeObjectURL(url); });
+        if (activeGeneration !== null && activeGeneration === this.playbackGeneration) {
+          this.stopCurrentPlayback(true);
+        }
+        if (!urlConsumedByPlayer) {
+          void audioUrl?.then((url) => {
+            if (url && !urlConsumedByPlayer) URL.revokeObjectURL(url);
+          });
+        }
       },
       play: async () => {
         if (canceled || !cleaned) return;
         const startGen = this.playbackGeneration;
         const url = audioUrl ? await audioUrl : null;
         if (canceled || startGen !== this.playbackGeneration) {
-          if (url) URL.revokeObjectURL(url);
+          if (url && !urlConsumedByPlayer) URL.revokeObjectURL(url);
           return;
         }
         if (!url) {
@@ -873,9 +907,18 @@ export class TTSManager {
         }
         this.stopCurrentPlayback(false);
         const generation = this.playbackGeneration;
+        activeGeneration = generation;
+        if (isAndroidNativeApp()) {
+          await NativeTts.stop().catch(() => undefined);
+          if (canceled || generation !== this.playbackGeneration) {
+            URL.revokeObjectURL(url);
+            return;
+          }
+        }
         this.isSpeakingNow = true;
         this.currentSpokenText = cleaned;
         this.notify();
+        urlConsumedByPlayer = true;
         try {
           await this.playAudioBlobUrl(url);
         } catch {
@@ -883,6 +926,7 @@ export class TTSManager {
             await this.speak(text, config, undefined, undefined, undefined, undefined, { force: true });
           }
         } finally {
+          if (activeGeneration === generation) activeGeneration = null;
           if (generation === this.playbackGeneration) {
             this.isSpeakingNow = false;
             this.currentSpokenText = null;

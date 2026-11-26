@@ -1,3 +1,4 @@
+import { parseLocalNetworkApiBaseUrl } from '../apiBaseUrl';
 import { readLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
 import {
   cosineSimilarity,
@@ -282,7 +283,7 @@ export const queryTavernDataBankHybridAsync = async (
   if (docs.length === 0 || !queryText.trim()) return [];
 
   const vCfg = options?.vectorConfig ?? loadTavernVectorConfig();
-  const hasAuthOrLocal = Boolean(vCfg.apiKey.trim() || /localhost|127\.0\.0\.1/i.test(vCfg.baseUrl));
+  const hasAuthOrLocal = Boolean(vCfg.apiKey.trim() || parseLocalNetworkApiBaseUrl(vCfg.baseUrl));
   const canEmbed = Boolean(options?.embedder || (vCfg.enabled && vCfg.baseUrl.trim() && hasAuthOrLocal));
   if (!canEmbed) {
     return queryTavernDataBank(queryText, cardId, { topK, docsOverride: options?.docsOverride }).map((h) => ({ ...h, matchType: 'keyword' }));

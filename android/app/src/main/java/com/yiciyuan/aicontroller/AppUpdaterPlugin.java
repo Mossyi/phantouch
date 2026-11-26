@@ -257,13 +257,27 @@ public class AppUpdaterPlugin extends Plugin {
     private HttpURLConnection openConnection(String url) throws Exception {
         String current = url;
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+            if (cancelRequested) {
+                throw new IllegalStateException("下载已取消");
+            }
             HttpURLConnection connection = (HttpURLConnection) new URL(current).openConnection();
+            activeConnection = connection;
             connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
             connection.setReadTimeout(READ_TIMEOUT_MS);
             connection.setInstanceFollowRedirects(false);
             connection.setRequestProperty("Accept", "application/octet-stream");
             connection.setRequestProperty("User-Agent", "Phantouch-Updater");
-            int status = connection.getResponseCode();
+            int status;
+            try {
+                status = connection.getResponseCode();
+            } catch (Exception error) {
+                try { connection.disconnect(); } catch (Exception ignored) {}
+                throw error;
+            }
+            if (cancelRequested) {
+                connection.disconnect();
+                throw new IllegalStateException("下载已取消");
+            }
             if (status >= 300 && status < 400) {
                 String location = connection.getHeaderField("Location");
                 connection.disconnect();
@@ -347,6 +361,14 @@ public class AppUpdaterPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         cancelRequested = true;
+        HttpURLConnection conn = activeConnection;
+        if (conn != null) {
+            try { conn.disconnect(); } catch (Exception ignored) {}
+        }
+        Thread running = downloadThread;
+        if (running != null && running.isAlive()) {
+            running.interrupt();
+        }
         super.handleOnDestroy();
     }
 }
