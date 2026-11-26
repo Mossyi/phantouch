@@ -84,7 +84,7 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
         && !(message as any).hiddenFromAi
         && ['user', 'assistant', 'system'].includes(message.role)
         && typeof message.content === 'string'
-        && (message.content.trim() || Boolean((message as any).images?.length))
+        && (message.content.trim() || Boolean((message as any).images?.length) || Boolean((message as any).audios?.length))
       ))
     : [];
   // 按非 system 对话消息计 historyMessages，防止在 insertionDepth === historyMessages 时把末尾作者注释截断

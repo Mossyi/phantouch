@@ -2118,3 +2118,114 @@ export const simulateTavernWorldbooks = (
     resetWorldbookTimingState(drySessionKey);
   }
 };
+
+export interface TavernWorldbookGlobalSearchHit {
+  bookId: string;
+  bookName: string;
+  bookEnabled: boolean;
+  entryId: string;
+  entryName: string;
+  entryEnabled: boolean;
+  keywords: string[];
+  preview: string;
+}
+
+/**
+ * 跨全部世界书全局搜索（匹配书名、条目名、主/次关键词、内容与 Outlet 名称）。
+ */
+export const searchAcrossAllWorldbooks = (
+  books: readonly TavernWorldbook[],
+  rawQuery: string,
+  limit = 60,
+): TavernWorldbookGlobalSearchHit[] => {
+  const q = String(rawQuery || '').trim().toLowerCase();
+  if (!q) return [];
+  const hits: TavernWorldbookGlobalSearchHit[] = [];
+  for (const book of books) {
+    const bookNameMatch = book.name.toLowerCase().includes(q);
+    for (const entry of book.entries) {
+      if (hits.length >= limit) return hits;
+      const hit = bookNameMatch
+        || entry.name.toLowerCase().includes(q)
+        || entry.keywords.some((k) => k.toLowerCase().includes(q))
+        || entry.secondaryKeywords.some((k) => k.toLowerCase().includes(q))
+        || entry.content.toLowerCase().includes(q)
+        || Boolean(entry.outletName && entry.outletName.toLowerCase().includes(q));
+      if (hit) {
+        hits.push({
+          bookId: book.id,
+          bookName: book.name,
+          bookEnabled: book.enabled,
+          entryId: entry.id,
+          entryName: entry.name || entry.keywords[0] || entry.id,
+          entryEnabled: entry.enabled,
+          keywords: entry.keywords,
+          preview: entry.content.replace(/\s+/g, ' ').trim().slice(0, 140),
+        });
+      }
+    }
+  }
+  return hits;
+};
+
+export interface TavernWorldbookConflict {
+  kind: 'duplicate_keyword' | 'duplicate_name';
+  token: string;
+  locations: Array<{ bookId: string; bookName: string; entryId: string; entryName: string }>;
+}
+
+/**
+ * 检测全部已启用世界书之间的重复条目名与重叠触发关键词，帮重度玩家快速排查多书冲突。
+ */
+export const detectWorldbookConflicts = (
+  books: readonly TavernWorldbook[],
+  maxResults = 40,
+): TavernWorldbookConflict[] => {
+  const kwMap = new Map<string, Array<{ bookId: string; bookName: string; entryId: string; entryName: string }>>();
+  const nameMap = new Map<string, Array<{ bookId: string; bookName: string; entryId: string; entryName: string }>>();
+
+  for (const book of books) {
+    if (!book.enabled) continue;
+    for (const entry of book.entries) {
+      if (!entry.enabled) continue;
+      const loc = {
+        bookId: book.id,
+        bookName: book.name,
+        entryId: entry.id,
+        entryName: entry.name || entry.keywords[0] || entry.id,
+      };
+      const normName = entry.name.trim().toLowerCase();
+      if (normName.length >= 2) {
+        const list = nameMap.get(normName) || [];
+        list.push(loc);
+        nameMap.set(normName, list);
+      }
+      if (!entry.constant) {
+        for (const rawKw of entry.keywords) {
+          const kw = rawKw.trim().toLowerCase();
+          if (kw.length < 2) continue;
+          const list = kwMap.get(kw) || [];
+          if (!list.some((x) => x.bookId === book.id && x.entryId === entry.id)) {
+            list.push(loc);
+          }
+          kwMap.set(kw, list);
+        }
+      }
+    }
+  }
+
+  const conflicts: TavernWorldbookConflict[] = [];
+  for (const [token, locations] of kwMap.entries()) {
+    if (locations.length >= 2) {
+      conflicts.push({ kind: 'duplicate_keyword', token, locations });
+    }
+  }
+  for (const [token, locations] of nameMap.entries()) {
+    if (locations.length >= 2) {
+      conflicts.push({ kind: 'duplicate_name', token, locations });
+    }
+  }
+  return conflicts
+    .sort((a, b) => b.locations.length - a.locations.length)
+    .slice(0, maxResults);
+};

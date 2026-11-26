@@ -31,6 +31,7 @@ import {
   buildTavernWorldbookInjection,
   createTavernWorldbook,
   createTavernWorldbookEntry,
+  detectWorldbookConflicts,
   exportAllTavernWorldbooksBundle,
   exportTavernWorldbook,
   importTavernWorldbooks,
@@ -38,6 +39,7 @@ import {
   matchTavernWorldbooks,
   normalizeTavernWorldbooks,
   saveTavernWorldbooks,
+  searchAcrossAllWorldbooks,
   simulateTavernWorldbooks,
   syncCardEmbeddedWorldbook,
 } from '../../core/tavern/tavernWorldbooks';
@@ -505,6 +507,10 @@ export const TavernWorldbookManager: React.FC = () => {
       ].filter(Boolean).join('\n\n')
     : '';
   const dbHits = dbQuery.trim() ? queryTavernDataBank(dbQuery, dbBindCardId || undefined, { topK: 4 }) : [];
+  const [globalWbSearch, setGlobalWbSearch] = useState('');
+  const [showWbConflicts, setShowWbConflicts] = useState(false);
+  const globalWbHits = globalWbSearch.trim() ? searchAcrossAllWorldbooks(books, globalWbSearch, 30) : [];
+  const wbConflicts = showWbConflicts ? detectWorldbookConflicts(books, 30) : [];
 
   const commitDataBank = (nextDocs: TavernDataBankDoc[], msg = '') => {
     if (!saveTavernDataBankDocs(nextDocs)) {
@@ -816,6 +822,86 @@ export const TavernWorldbookManager: React.FC = () => {
             </div>
           )}
         </div>
+        {/* 跨全部世界书全局搜索与冲突查重 */}
+        {books.length > 0 && (
+          <div className="mt-2.5 space-y-2 rounded-xl border border-pink-100/80 bg-pink-50/35 p-2.5">
+            <div className="flex items-center gap-1.5">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={globalWbSearch}
+                  onChange={(e) => setGlobalWbSearch(e.target.value)}
+                  placeholder="跨全部世界书搜索关键词、条目名或正文…"
+                  className="w-full rounded-lg border border-pink-200/80 bg-white py-1.5 pl-7 pr-2 text-[10px] text-slate-700 outline-none focus:border-pink-400"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowWbConflicts((v) => !v)}
+                className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-[9.5px] font-black transition ${
+                  showWbConflicts
+                    ? 'border-amber-400 bg-amber-500 text-white'
+                    : 'border-amber-200 bg-white text-amber-700 hover:bg-amber-50'
+                }`}
+              >
+                查重冲突
+              </button>
+            </div>
+            {globalWbSearch.trim() && (
+              <div className="max-h-40 space-y-1 overflow-y-auto">
+                {globalWbHits.length === 0 ? (
+                  <p className="py-1 text-center text-[9.5px] text-slate-400">全库未找到匹配条目</p>
+                ) : (
+                  globalWbHits.map((hit) => (
+                    <button
+                      key={`${hit.bookId}::${hit.entryId}`}
+                      type="button"
+                      onClick={() => {
+                        setSelectedId(hit.bookId);
+                        setEntryQuery(hit.entryName);
+                        setGlobalWbSearch('');
+                      }}
+                      className="w-full rounded-lg border border-pink-100 bg-white px-2.5 py-1.5 text-left hover:border-pink-300"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[9.5px] font-bold text-slate-800">
+                        <span className="truncate">{hit.entryName}</span>
+                        <span className="shrink-0 rounded bg-pink-50 px-1.5 py-0.5 text-[8.5px] text-pink-700">{hit.bookName}</span>
+                      </div>
+                      <p className="mt-0.5 truncate text-[8.5px] text-slate-500">{hit.preview}</p>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+            {showWbConflicts && (
+              <div className="max-h-44 space-y-1.5 overflow-y-auto rounded-lg border border-amber-200/80 bg-white p-2">
+                {wbConflicts.length === 0 ? (
+                  <p className="text-center text-[9.5px] font-bold text-emerald-600">✓ 已启用世界书中未发现重复关键词或重名冲突</p>
+                ) : (
+                  wbConflicts.map((c, idx) => (
+                    <div key={`${c.kind}_${c.token}_${idx}`} className="rounded-lg border border-amber-100 bg-amber-50/50 px-2 py-1.5 text-[9px]">
+                      <div className="font-bold text-amber-900">
+                        {c.kind === 'duplicate_keyword' ? '关键词重叠' : '条目重名'}：「{c.token}」（{c.locations.length} 处）
+                      </div>
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {c.locations.map((loc) => (
+                          <button
+                            key={`${loc.bookId}_${loc.entryId}`}
+                            type="button"
+                            onClick={() => { setSelectedId(loc.bookId); setEntryQuery(loc.entryName); }}
+                            className="rounded border border-amber-200 bg-white px-1.5 py-0.5 text-[8.5px] font-semibold text-amber-800 hover:bg-amber-100"
+                          >
+                            {loc.bookName} / {loc.entryName}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+        )}
         {unsyncedCards.length > 0 && (
           <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-indigo-100 bg-indigo-50/70 px-3 py-2">
             <span className="text-[9.5px] font-bold text-indigo-800">

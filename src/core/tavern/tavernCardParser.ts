@@ -1060,6 +1060,214 @@ export class TavernCardParser {
     }
   }
 
+  /**
+   * 解析 Backyard AI `.byaf` 归档包（标准 ZIP，含 manifest.json / characters/*.json / scenarios/*.json / images/*）。
+   */
+  static async parseByafCard(input: File | ArrayBuffer | Uint8Array): Promise<TavernCharacterCard | null> {
+    try {
+      const rawBuffer = input instanceof Uint8Array
+        ? new Uint8Array(input).buffer
+        : (input instanceof ArrayBuffer ? input : await input.arrayBuffer());
+      const buffer: ArrayBuffer = rawBuffer as ArrayBuffer;
+      if (buffer.byteLength > 25 * 1024 * 1024) throw new Error('.byaf 文件不能超过 25 MB');
+      const entries = await parseZipEntries(buffer);
+      const decodeEntryJson = (bytes: Uint8Array | undefined): any => {
+        if (!bytes) return null;
+        try {
+          return JSON.parse(new TextDecoder('utf-8').decode(bytes));
+        } catch {
+          return null;
+        }
+      };
+
+      const manifest = decodeEntryJson(entries.get('manifest.json'));
+      let charPath = '';
+      if (Array.isArray(manifest?.characters) && typeof manifest.characters[0] === 'string') {
+        charPath = manifest.characters[0].replace(/^\/+/, '');
+      } else {
+        for (const key of entries.keys()) {
+          if (/^characters\/[^/]+\.json$/i.test(key)) {
+            charPath = key;
+            break;
+          }
+        }
+      }
+      const charJson = decodeEntryJson(entries.get(charPath));
+      if (!charJson || typeof charJson !== 'object') return null;
+
+      let scenarioJson: any = null;
+      if (Array.isArray(manifest?.scenarios) && typeof manifest.scenarios[0] === 'string') {
+        scenarioJson = decodeEntryJson(entries.get(manifest.scenarios[0].replace(/^\/+/, '')));
+      } else {
+        for (const key of entries.keys()) {
+          if (/^scenarios\/[^/]+\.json$/i.test(key)) {
+            scenarioJson = decodeEntryJson(entries.get(key));
+            break;
+          }
+        }
+      }
+
+      const name = this.cleanText(charJson.displayName || charJson.name, 'Backyard 角色', 100);
+      const persona = this.cleanText(charJson.persona || charJson.description, '', 32_000);
+      const scenarioText = this.cleanText(
+        scenarioJson?.narrative || scenarioJson?.context || charJson.scenario || '',
+        '',
+        12_000,
+      );
+      const firstMes = this.cleanText(
+        scenarioJson?.firstMessages?.[0]?.text || charJson.firstMessage || charJson.greetingDialogue || `你好，我是 ${name}。`,
+        `你好，我是 ${name}。`,
+        16_000,
+      );
+      const exampleDialogue = this.cleanText(
+        Array.isArray(scenarioJson?.exampleMessages)
+          ? scenarioJson.exampleMessages.map((m: any) => `${m?.role === 'user' ? '{{user}}' : '{{char}}'}: ${m?.text || ''}`).join('\n')
+          : (charJson.exampleDialogue || ''),
+        '',
+        32_000,
+      );
+      const loreItems = Array.isArray(charJson.loreItems)
+        ? charJson.loreItems
+        : (Array.isArray(scenarioJson?.loreItems) ? scenarioJson.loreItems : []);
+      const worldBookEntries = loreItems
+        .filter((it: any) => it && typeof it === 'object' && (it.value || it.content))
+        .slice(0, 200)
+        .map((it: any, idx: number) => ({
+          id: idx,
+          keys: String(it.key || it.keys || '').split(/[,，]/).map((s: string) => s.trim()).filter(Boolean),
+          content: String(it.value || it.content || '').slice(0, 12_000),
+          enabled: true,
+          name: String(it.key || `设定 ${idx + 1}`).slice(0, 80),
+        }));
+
+      let avatarUrl: string | undefined;
+      const candidateImgPath = typeof charJson.images?.[0]?.path === 'string'
+        ? charJson.images[0].path.replace(/^\/+/, '')
+        : [...entries.keys()].find((k) => /^images\/.+\.(png|jpe?g|webp)$/i.test(k));
+      if (candidateImgPath && entries.has(candidateImgPath)) {
+        const imgBytes = entries.get(candidateImgPath)!;
+        if (imgBytes.byteLength > 0 && imgBytes.byteLength <= 3 * 1024 * 1024) {
+          const ext = candidateImgPath.split('.').pop()?.toLowerCase() || 'png';
+          const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : (ext === 'webp' ? 'image/webp' : 'image/png');
+          let bin = '';
+          for (let i = 0; i < imgBytes.length; i += 0x8000) {
+            bin += String.fromCharCode(...imgBytes.subarray(i, Math.min(i + 0x8000, imgBytes.length)));
+          }
+          avatarUrl = `data:${mime};base64,${btoa(bin)}`;
+        }
+      }
+
+      const card = this.parseJsonCard(JSON.stringify({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+          name,
+          description: persona,
+          personality: '',
+          scenario: scenarioText,
+          first_mes: firstMes,
+          mes_example: exampleDialogue,
+          creator: this.cleanText(manifest?.author?.name || charJson.author, 'Backyard AI', 100),
+          creator_notes: this.cleanText(manifest?.description || '', '', 8_000),
+          character_book: worldBookEntries.length > 0 ? { name: `${name} · BYAF 世界书`, entries: worldBookEntries } : undefined,
+        },
+      }));
+      if (!card) return null;
+      if (avatarUrl) card.avatar = avatarUrl;
+      return card;
+    } catch (error) {
+      console.error('.byaf 角色卡解析失败:', error);
+      return null;
+    }
+  }
+
+  /**
+   * 解析 RisuAI `.risum` 扩展模块（支持纯 JSON 与标准 `0x6f 0x00` 二进制容器），
+   * 提取其中的世界书条目与自定义正则脚本。
+   */
+  static async parseRisumModule(input: File | ArrayBuffer | Uint8Array): Promise<{
+    name: string;
+    description: string;
+    worldbookEntries: NonNullable<TavernCharacterCard['worldBookEntries']>;
+    regexScripts: Array<{ scriptName: string; findRegex: string; replaceString: string; placement: number[]; disabled: boolean; markdownOnly: boolean; promptOnly: boolean }>;
+  } | null> {
+    try {
+      const bytes = input instanceof Uint8Array
+        ? input
+        : new Uint8Array(input instanceof ArrayBuffer ? input : await input.arrayBuffer());
+      if (bytes.byteLength === 0 || bytes.byteLength > 25 * 1024 * 1024) return null;
+
+      let jsonText = '';
+      if (bytes[0] === 0x7b) {
+        jsonText = new TextDecoder('utf-8').decode(bytes);
+      } else if (bytes.byteLength >= 7 && bytes[0] === 111 && bytes[1] === 0) {
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const mainLen = view.getUint32(2, true);
+        if (mainLen > 0 && 6 + mainLen <= bytes.byteLength) {
+          const slice = bytes.subarray(6, 6 + mainLen);
+          // 兼容未压缩 JSON 负载（部分 Risu 工具直接写入明文 JSON）或查首字节 `{`
+          if (slice[0] === 0x7b) {
+            jsonText = new TextDecoder('utf-8').decode(slice);
+          } else {
+            // 扫描明文 JSON 回退（兼容非标准封装）
+            const decoded = new TextDecoder('utf-8', { fatal: false }).decode(slice);
+            const start = decoded.indexOf('{');
+            const end = decoded.lastIndexOf('}');
+            if (start >= 0 && end > start) jsonText = decoded.slice(start, end + 1);
+          }
+        }
+      }
+      if (!jsonText) return null;
+      const root = JSON.parse(jsonText);
+      const mod = root?.module && typeof root.module === 'object' ? root.module : root;
+      if (!mod || typeof mod !== 'object') return null;
+
+      const name = this.cleanText(mod.name, 'RisuAI 模块', 80);
+      const description = this.cleanText(mod.description, '', 500);
+      const rawLore = Array.isArray(mod.lorebook) ? mod.lorebook : [];
+      const worldbookEntries: NonNullable<TavernCharacterCard['worldBookEntries']> = rawLore
+        .filter((e: any) => e && typeof e === 'object' && typeof e.content === 'string' && e.content.trim())
+        .slice(0, 300)
+        .map((e: any, idx: number) => ({
+          id: `risu_lb_${idx}`,
+          name: this.cleanText(e.comment || e.name, `Risu 条目 ${idx + 1}`, 80),
+          keywords: String(e.key || '').split(/[,，]/).map((s: string) => s.trim()).filter(Boolean),
+          secondaryKeywords: String(e.secondkey || '').split(/[,，]/).map((s: string) => s.trim()).filter(Boolean),
+          content: String(e.content).slice(0, 12_000),
+          enabled: e.enabled !== false,
+          constant: e.alwaysActive === true,
+          priority: Number.isFinite(Number(e.insertorder)) ? Math.round(Number(e.insertorder)) : 100,
+          caseSensitive: false,
+          useRegex: e.useRegex === true,
+        }));
+
+      const rawRegex = Array.isArray(mod.regex) ? mod.regex : [];
+      const regexScripts = rawRegex
+        .filter((r: any) => r && typeof r === 'object' && typeof r.in === 'string' && r.in.trim())
+        .slice(0, 60)
+        .map((r: any, idx: number) => {
+          const flags = typeof r.flag === 'string' && /^[gimsuy]+$/.test(r.flag) ? r.flag : 'g';
+          const findRegex = r.in.startsWith('/') ? r.in : `/${r.in}/${flags}`;
+          const typeStr = String(r.type || 'editdisplay').toLowerCase();
+          const placement = typeStr === 'editinput' ? [1] : [2];
+          return {
+            scriptName: this.cleanText(r.comment, `Risu 正则 ${idx + 1}`, 100),
+            findRegex,
+            replaceString: typeof r.out === 'string' ? r.out.slice(0, 120_000) : '',
+            placement,
+            disabled: false,
+            markdownOnly: typeStr === 'editdisplay',
+            promptOnly: typeStr === 'editprocess' || typeStr === 'editrequest',
+          };
+        });
+
+      return { name, description, worldbookEntries, regexScripts };
+    } catch (error) {
+      console.error('.risum 模块解析失败:', error);
+      return null;
+    }
+  }
+
   private static async renderCardCoverPngBytes(card: TavernCharacterCard): Promise<Uint8Array> {
     if (typeof document === 'undefined') {
       throw new Error('当前运行环境不支持 Canvas PNG 渲染');

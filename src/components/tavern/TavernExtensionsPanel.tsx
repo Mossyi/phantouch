@@ -1675,6 +1675,63 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
               召回的语义片段也参与世界书关键词触发（ST include_wi）
             </label>
 
+            {/* 混合检索 BM25 + Embedding + Rerank 二次精排 */}
+            <div className="space-y-2 rounded-2xl border border-emerald-200/80 bg-emerald-50/45 p-3">
+              <label className="flex items-center justify-between gap-2 text-[10.5px] font-black text-emerald-900 cursor-pointer">
+                <span>🎯 启用 Rerank 二次精排（BM25 + 向量混合后重排）</span>
+                <input
+                  type="checkbox"
+                  checked={vectorConfig.rerankEnabled === true}
+                  onChange={(e) => setVectorConfig((prev) => ({ ...prev, rerankEnabled: e.target.checked }))}
+                  className="h-3.5 w-3.5 accent-emerald-600"
+                />
+              </label>
+              <p className="text-[9px] text-emerald-800/80">兼容硅基流动 `/v1/rerank`、Cohere、Jina 与本地 BGE-Reranker。同源域名时留空 Key 会自动复用上方 Embedding Key。</p>
+              {vectorConfig.rerankEnabled && (
+                <div className="space-y-2 pt-1">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <label className="block text-[9.5px] font-bold text-[#3f675b]">
+                      Rerank 接口地址
+                      <input
+                        type="text"
+                        value={vectorConfig.rerankBaseUrl || 'https://api.siliconflow.cn/v1'}
+                        onChange={(e) => setVectorConfig((prev) => ({ ...prev, rerankBaseUrl: e.target.value }))}
+                        className="mt-1 w-full rounded-xl border border-emerald-100 bg-white px-2.5 py-1.5 font-mono text-[10px]"
+                      />
+                    </label>
+                    <label className="block text-[9.5px] font-bold text-[#3f675b]">
+                      Rerank 模型 ID
+                      <input
+                        type="text"
+                        value={vectorConfig.rerankModel || 'BAAI/bge-reranker-v2-m3'}
+                        onChange={(e) => setVectorConfig((prev) => ({ ...prev, rerankModel: e.target.value }))}
+                        className="mt-1 w-full rounded-xl border border-emerald-100 bg-white px-2.5 py-1.5 font-mono text-[10px]"
+                      />
+                    </label>
+                  </div>
+                  <label className="block text-[9.5px] font-bold text-[#3f675b]">
+                    独立 Rerank API Key（同域名可留空复用）
+                    <input
+                      type="password"
+                      value={vectorConfig.rerankApiKey || ''}
+                      onChange={(e) => setVectorConfig((prev) => ({ ...prev, rerankApiKey: e.target.value }))}
+                      placeholder="留空则同域名复用上方 Key"
+                      className="mt-1 w-full rounded-xl border border-emerald-100 bg-white px-2.5 py-1.5 font-mono text-[10px]"
+                    />
+                  </label>
+                  <label className="flex items-center gap-2 text-[9.5px] font-bold text-[#3f675b] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={vectorConfig.rerankRememberApiKey === true}
+                      onChange={(e) => setVectorConfig((prev) => ({ ...prev, rerankRememberApiKey: e.target.checked }))}
+                      className="h-3.5 w-3.5 accent-emerald-600"
+                    />
+                    在此设备记住独立 Rerank Key
+                  </label>
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={handleSaveVectorConfig}

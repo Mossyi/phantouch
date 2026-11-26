@@ -30,6 +30,11 @@ import {
   TAVERN_JAILBREAK_EVENT,
   type TavernJailbreakPreset,
 } from '../../core/tavern/tavernJailbreak';
+import {
+  loadTavernUtilityModelConfig,
+  saveTavernUtilityModelConfig,
+  type TavernUtilityModelConfig,
+} from '../../core/tavern/tavernUtilityModel';
 import { LLMClient } from '../../core/ai/llmClient';
 import {
   applyTavernGenerationPreset,
@@ -102,6 +107,7 @@ export const TavernApiTab: React.FC = () => {
   const [profiles, setProfiles] = useState<TavernConnectionProfile[]>(() => loadTavernConnectionProfiles());
   const [profileNameInput, setProfileNameInput] = useState('');
   const [profileBoundPresetId, setProfileBoundPresetId] = useState('');
+  const [utilityModelConfig, setUtilityModelConfig] = useState<TavernUtilityModelConfig>(() => loadTavernUtilityModelConfig());
   const [jailbreakPresets, setJailbreakPresets] = useState<TavernJailbreakPreset[]>(() => loadTavernJailbreakConfig().presets);
   const [showAdvancedApi, setShowAdvancedApi] = useState(false);
 
@@ -821,6 +827,110 @@ export const TavernApiTab: React.FC = () => {
               </div>
             ) : (
               <p className="text-[10px] text-slate-500">配置好常用模型后点「存为方案」，后续切换 Claude / Gemini / DeepSeek / 中转站只需点一下。</p>
+            )}
+          </div>
+
+          {/* 辅助轻量模型分流（Utility / Secondary Model Routing） */}
+          <div className="rounded-2xl border border-indigo-200/80 bg-indigo-50/45 p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-[11px] font-black text-indigo-800">
+                  <Sparkles className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+                  <span>辅助轻量模型分流（省钱提速）</span>
+                </div>
+                <p className="text-[9.5px] text-slate-500 mt-0.5">
+                  主剧情继续用主力大模型；后台任务自动改走轻量廉价方案（如 Flash / Mini / DeepSeek）。
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-pressed={utilityModelConfig.enabled}
+                disabled={profiles.length === 0 && !utilityModelConfig.enabled}
+                onClick={() => {
+                  const targetProfileId = utilityModelConfig.profileId || profiles[0]?.id || '';
+                  const next = saveTavernUtilityModelConfig({
+                    enabled: !utilityModelConfig.enabled,
+                    profileId: targetProfileId,
+                  });
+                  setUtilityModelConfig(next);
+                  setModelMessage(next.enabled ? '已开启辅助轻量模型分流' : '已关闭辅助轻量模型分流');
+                }}
+                className={`shrink-0 rounded-full px-3 py-1 text-[10px] font-black transition ${
+                  utilityModelConfig.enabled
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'bg-white text-slate-500 border border-indigo-200 hover:border-indigo-300 disabled:opacity-45'
+                }`}
+              >
+                {utilityModelConfig.enabled ? '已开启' : '未开启'}
+              </button>
+            </div>
+
+            {profiles.length > 0 ? (
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <span className="shrink-0 text-[10px] font-bold text-slate-600">辅助方案</span>
+                  <select
+                    value={utilityModelConfig.profileId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      const next = saveTavernUtilityModelConfig({
+                        profileId: nextId,
+                        enabled: Boolean(nextId) && (utilityModelConfig.enabled || true),
+                      });
+                      setUtilityModelConfig(next);
+                    }}
+                    className="flex-1 rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[10.5px] font-bold text-slate-700 outline-none focus:border-indigo-400"
+                  >
+                    <option value="">-- 选择连接方案库里的轻量模型 --</option>
+                    {profiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.model || p.protocol})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {([
+                    ['memorySummary', '记忆摘要'],
+                    ['translation', '实时翻译'],
+                    ['emotionClassify', '情绪分类'],
+                    ['replySuggestions', '回复灵感'],
+                    ['imagePrompt', '生图提示词'],
+                    ['imageCaption', '图片转述'],
+                    ['objectiveCheck', '目标检测'],
+                  ] as const).map(([taskKey, taskLabel]) => {
+                    const checked = utilityModelConfig.tasks[taskKey];
+                    return (
+                      <button
+                        key={taskKey}
+                        type="button"
+                        aria-pressed={checked}
+                        onClick={() => {
+                          const next = saveTavernUtilityModelConfig({
+                            tasks: {
+                              ...utilityModelConfig.tasks,
+                              [taskKey]: !checked,
+                            },
+                          });
+                          setUtilityModelConfig(next);
+                        }}
+                        className={`rounded-lg border px-2 py-1 text-[9.5px] font-bold transition ${
+                          checked
+                            ? 'border-indigo-300 bg-indigo-100/90 text-indigo-700'
+                            : 'border-slate-200 bg-white text-slate-400 hover:border-indigo-200'
+                        }`}
+                      >
+                        {checked ? '✓ ' : ''}{taskLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <p className="text-[9.5px] text-indigo-600/80">
+                请先在上方「连接方案库」保存至少 1 套轻量模型方案（如 Gemini Flash / GPT-4o-mini / DeepSeek），即可在此分流。
+              </p>
             )}
           </div>
 

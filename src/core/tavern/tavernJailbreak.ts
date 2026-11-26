@@ -154,6 +154,7 @@ export interface TavernJailbreakMessage {
   /** 可选发言人名称（ST 1.19 names_behavior=1 API name 字段 / names_behavior=2 正文前缀） */
   name?: string;
   images?: string[];
+  audios?: Array<{ dataUrl: string; mimeType?: string; format?: string; name?: string }>;
   timestamp?: number;
 }
 
@@ -876,10 +877,14 @@ const mergeAdjacentMessages = <T extends TavernJailbreakMessage>(
       const prevImages = Array.isArray(prev.images) ? prev.images : [];
       const nextImages = Array.isArray(item.images) ? item.images : [];
       const mergedImages = prevImages.length || nextImages.length ? [...prevImages, ...nextImages].slice(0, 3) : undefined;
+      const prevAudios = Array.isArray(prev.audios) ? prev.audios : [];
+      const nextAudios = Array.isArray(item.audios) ? item.audios : [];
+      const mergedAudios = prevAudios.length || nextAudios.length ? [...prevAudios, ...nextAudios].slice(0, 2) : undefined;
       out[out.length - 1] = {
         ...prev,
         content: mergedContent,
         ...(mergedImages ? { images: mergedImages } : {}),
+        ...(mergedAudios ? { audios: mergedAudios } : {}),
       };
     } else {
       out.push({ ...item });
@@ -937,12 +942,18 @@ const applyPromptPostProcessing = <T extends TavernJailbreakMessage>(
   const bodyMessages = working.slice(0, splitAt);
   const prefillMessages = working.slice(splitAt);
   const collectedImages: string[] = [];
+  const collectedAudios: Array<{ dataUrl: string; mimeType?: string; format?: string; name?: string }> = [];
   const blocks: string[] = [];
   if (nextSystem.trim()) blocks.push(nextSystem.trim());
   for (const msg of bodyMessages) {
     if (Array.isArray(msg.images)) {
       for (const img of msg.images) {
         if (collectedImages.length < 3) collectedImages.push(img);
+      }
+    }
+    if (Array.isArray(msg.audios)) {
+      for (const aud of msg.audios) {
+        if (collectedAudios.length < 2) collectedAudios.push(aud);
       }
     }
     const label = msg.role === 'user' ? 'User' : msg.role === 'assistant' ? 'Assistant' : 'System';
@@ -953,6 +964,7 @@ const applyPromptPostProcessing = <T extends TavernJailbreakMessage>(
     role: 'user',
     content: blocks.join('\n\n') || '[Start a new Chat]',
     ...(collectedImages.length > 0 ? { images: collectedImages } : {}),
+    ...(collectedAudios.length > 0 ? { audios: collectedAudios } : {}),
     timestamp: Date.now(),
   };
   const mergedPrefill = mergeAdjacentMessages(prefillMessages);

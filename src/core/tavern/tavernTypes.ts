@@ -261,6 +261,8 @@ export interface TavernSession {
     /** 与 candidateReplies 一一对应的每条 Swipe 独立元数据（思维链、用量、表情） */
     swipeInfo?: Array<TavernSwipeMeta | undefined>;
     images?: string[];
+    /** 仅用于展示本轮附带的音频文件名列表（大体积音频 base64 不落盘 localStorage） */
+    audioLabels?: string[];
     emotion?: TavernEmotionKey;
   }>;
 }

@@ -13,6 +13,7 @@ import {
   Eye,
   EyeOff,
   FlaskConical,
+  GripVertical,
   Layers,
   Loader2,
   Pin,
@@ -31,6 +32,7 @@ import {
 import { TavernStore } from '../../core/tavern/tavernData';
 import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
 import { buildTavernAuxiliaryLlmGenerationOptions } from '../../core/tavern/tavernConnectionProfiles';
+import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
 import { LLMClient } from '../../core/ai/llmClient';
 import { DZMMApiClient } from '../../core/tavern/dzmmApiClient';
 import { useAppStore } from '../../store/useAppStore';
@@ -315,6 +317,31 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
         : '已补全缺失的结构槽位',
     );
   };
+
+  const [draggedEntryId, setDraggedEntryId] = useState<string | null>(null);
+  const [dragOverEntryId, setDragOverEntryId] = useState<string | null>(null);
+
+  const reorderEntryByDrag = (sourceId: string, targetId: string) => {
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    updateActivePreset((preset) => {
+      const fromIdx = preset.entries.findIndex((e) => e.id === sourceId);
+      const toIdx = preset.entries.findIndex((e) => e.id === targetId);
+      if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return preset;
+      const nextEntries = [...preset.entries];
+      const [moved] = nextEntries.splice(fromIdx, 1);
+      nextEntries.splice(toIdx, 0, moved);
+      return { ...preset, entries: nextEntries };
+    });
+  };
+
+  const totalEnabledPresetTokens = useMemo(() => {
+    let sum = 0;
+    for (const entry of activePreset.entries) {
+      if (!entry.enabled || entry.marker) continue;
+      if (entry.content.trim()) sum += estimateTavernTokenCount(entry.content);
+    }
+    return sum;
+  }, [activePreset.entries]);
 
   const moveEntry = (entryId: string, delta: -1 | 1) => {
     const query = entrySearch.trim().toLowerCase();
@@ -1256,6 +1283,13 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
           </div>
         )}
 
+        <div className="flex items-center justify-between rounded-xl border border-pink-100/80 bg-pink-50/40 px-2.5 py-1.5 text-[10px]">
+          <span className="font-bold text-slate-700">
+            启用预设估算开销：<span className="font-mono text-rose-600">~{totalEnabledPresetTokens.toLocaleString()} tok</span>
+          </span>
+          <span className="text-[9px] text-slate-400">支持拖拽句柄排序</span>
+        </div>
+
         {filteredEntries.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-pink-200 bg-pink-50/20 py-5 text-center text-[11px] text-slate-500">
             {activePreset.entries.length === 0
@@ -1267,18 +1301,34 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
             {filteredEntries.map((entry, filteredIdx) => {
               const isExpanded = !entry.marker && Boolean(expandedIds[entry.id]);
               const charLen = entry.content.trim().length;
+              const estTok = charLen > 0 ? estimateTavernTokenCount(entry.content) : 0;
+              const isDragOver = dragOverEntryId === entry.id && draggedEntryId !== entry.id;
 
               if (entry.marker) {
                 return (
                   <div
                     key={entry.id}
+                    draggable
+                    onDragStart={() => setDraggedEntryId(entry.id)}
+                    onDragOver={(e) => { e.preventDefault(); if (dragOverEntryId !== entry.id) setDragOverEntryId(entry.id); }}
+                    onDragLeave={() => { if (dragOverEntryId === entry.id) setDragOverEntryId(null); }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (draggedEntryId) reorderEntryByDrag(draggedEntryId, entry.id);
+                      setDraggedEntryId(null);
+                      setDragOverEntryId(null);
+                    }}
+                    onDragEnd={() => { setDraggedEntryId(null); setDragOverEntryId(null); }}
                     className={`flex items-center justify-between gap-2 rounded-2xl border px-2.5 py-2 transition ${
-                      entry.enabled
-                        ? 'border-indigo-200 bg-indigo-50/60 shadow-2xs'
-                        : 'border-slate-200/70 bg-slate-50/70 opacity-65'
+                      isDragOver
+                        ? 'border-rose-400 ring-2 ring-rose-200 bg-rose-50/60'
+                        : entry.enabled
+                          ? 'border-indigo-200 bg-indigo-50/60 shadow-2xs'
+                          : 'border-slate-200/70 bg-slate-50/70 opacity-65'
                     }`}
                   >
                     <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <GripVertical className="h-3.5 w-3.5 shrink-0 cursor-grab text-indigo-300" />
                       <input
                         type="checkbox"
                         aria-label={`启用结构槽位 ${entry.name}`}
@@ -1329,14 +1379,28 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
               return (
                 <div
                   key={entry.id}
+                  draggable={!isExpanded}
+                  onDragStart={() => setDraggedEntryId(entry.id)}
+                  onDragOver={(e) => { e.preventDefault(); if (dragOverEntryId !== entry.id) setDragOverEntryId(entry.id); }}
+                  onDragLeave={() => { if (dragOverEntryId === entry.id) setDragOverEntryId(null); }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (draggedEntryId) reorderEntryByDrag(draggedEntryId, entry.id);
+                    setDraggedEntryId(null);
+                    setDragOverEntryId(null);
+                  }}
+                  onDragEnd={() => { setDraggedEntryId(null); setDragOverEntryId(null); }}
                   className={`rounded-2xl border transition ${
-                    entry.enabled
-                      ? 'border-pink-200/90 bg-white shadow-xs'
-                      : 'border-slate-200/70 bg-slate-50/70 opacity-75'
+                    isDragOver
+                      ? 'border-rose-400 ring-2 ring-rose-200 bg-rose-50/40'
+                      : entry.enabled
+                        ? 'border-pink-200/90 bg-white shadow-xs'
+                        : 'border-slate-200/70 bg-slate-50/70 opacity-75'
                   }`}
                 >
                   {/* 条目折叠头 */}
                   <div className="flex items-center gap-1.5 px-2.5 py-2">
+                    <GripVertical className="h-3.5 w-3.5 shrink-0 cursor-grab text-slate-300" />
                     <input
                       type="checkbox"
                       aria-label={`启用条目 ${entry.name}`}
@@ -1363,7 +1427,7 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
                           </span>
                         )}
                         <span className={`shrink-0 font-mono text-[9px] ${charLen > 0 ? 'font-semibold text-emerald-600' : 'text-slate-400'}`}>
-                          {charLen > 0 ? `${charLen}字` : '空'}
+                          {charLen > 0 ? `${charLen}字 · ~${estTok}tok` : '空'}
                         </span>
                       </div>
                     </button>

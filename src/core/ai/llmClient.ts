@@ -457,7 +457,7 @@ export const isMultimodalUnsupportedError = (err: any): boolean => {
 export const hasImageParts = (messages: any[]): boolean => {
   return messages.some((msg) => {
     if (Array.isArray(msg?.content)) {
-      return msg.content.some((part: any) => part?.type === 'image_url' || part?.image_url);
+      return msg.content.some((part: any) => part?.type === 'image_url' || part?.image_url || part?.type === 'input_audio');
     }
     return false;
   });
@@ -468,11 +468,14 @@ export const degradeApiMessagesToText = (messages: any[]): void => {
     if (Array.isArray(msg?.content)) {
       const textParts: string[] = [];
       let hadImage = false;
+      let hadAudio = false;
       for (const part of msg.content) {
         if (part?.type === 'text' && typeof part.text === 'string') {
           textParts.push(part.text);
         } else if (part?.type === 'image_url' || part?.image_url) {
           hadImage = true;
+        } else if (part?.type === 'input_audio') {
+          hadAudio = true;
         }
       }
       let baseText = textParts.join('\n').trim();
@@ -480,6 +483,11 @@ export const degradeApiMessagesToText = (messages: any[]): void => {
         baseText = baseText
           ? `${baseText}\n（[系统提示] 当前使用的模型不支持直接识别图片，本次已自动降级为纯文本交互）`
           : '（[系统提示] 用户发送了一张图片，但当前模型不支持图片识别，请告知用户并以文本继续对话）';
+      }
+      if (hadAudio) {
+        baseText = baseText
+          ? `${baseText}\n（[系统提示] 当前使用的模型不支持直接识别音频附件，本次已自动降级为纯文本交互）`
+          : '（[系统提示] 用户发送了一段音频，但当前模型不支持直接音频理解，请告知用户并以文本继续对话）';
       }
       msg.content = baseText;
     }
@@ -885,15 +893,23 @@ export class LLMClient {
         ? (msg as any).name.trim()
         : undefined;
       if (msg.role === 'user') {
-        // 关键防护：仅最新一轮用户发言附带图片；历史轮次均转为纯文本，彻底杜绝非多模态模型被历史图片持续报错卡死
+        // 关键防护：仅最新一轮用户发言附带图片/音频；历史轮次均转为纯文本，彻底杜绝非多模态模型被历史媒体持续报错卡死
         const isLatestUserTurn = index === lastUserIndex;
         const msgImages = isLatestUserTurn && Array.isArray((msg as any).images)
           ? ((msg as any).images as unknown[]).filter((img): img is string => typeof img === 'string' && (img.startsWith('data:image/') || /^https?:\/\//i.test(img))).slice(0, 3)
           : [];
-        if (msgImages.length > 0) {
+        const msgAudios = isLatestUserTurn && Array.isArray((msg as any).audios)
+          ? ((msg as any).audios as Array<{ dataUrl?: string; mimeType?: string; format?: string; name?: string }>)
+              .filter((a) => typeof a?.dataUrl === 'string' && /^data:audio\/[a-z0-9.+-]+;base64,/i.test(a.dataUrl))
+              .slice(0, 2)
+          : [];
+        if (msgImages.length > 0 || msgAudios.length > 0) {
           const rawText = String(msg.content ?? '').trim();
+          const defaultPrompt = msgAudios.length > 0 && msgImages.length === 0
+            ? '（请倾听附带的音频并结合剧情作出自然回应）'
+            : '（请查看附带的媒体内容并结合剧情作出回应）';
           const contentParts: any[] = [
-            { type: 'text', text: `${prefixHardwareNote}${rawText || '（请查看附带的图片并结合剧情作出回应）'}`.slice(0, 200_000) },
+            { type: 'text', text: `${prefixHardwareNote}${rawText || defaultPrompt}`.slice(0, 200_000) },
           ];
           for (const imgUrl of msgImages) {
             const imgDetail = this.generation.requestImageResolution && this.generation.requestImageResolution !== 'auto'
@@ -902,6 +918,18 @@ export class LLMClient {
             contentParts.push({
               type: 'image_url',
               image_url: { url: imgUrl, ...(imgDetail ? { detail: imgDetail } : {}) },
+            });
+          }
+          for (const aud of msgAudios) {
+            const m = aud.dataUrl!.match(/^data:(audio\/[a-z0-9.+-]+);base64,([a-z0-9+/=\s]+)$/i);
+            if (!m) continue;
+            const mimeType = m[1].toLowerCase();
+            const base64Data = m[2].replace(/\s+/g, '');
+            const format = aud.format || (mimeType.includes('wav') ? 'wav' : 'mp3');
+            contentParts.push({
+              type: 'input_audio',
+              input_audio: { data: base64Data, format },
+              _mimeType: mimeType,
             });
           }
           apiMessages.push({ role: 'user', ...(rawMsgName ? { name: rawMsgName } : {}), content: contentParts });
@@ -1001,6 +1029,19 @@ export class LLMClient {
         usage,
         ...(nativeResult.citations && nativeResult.citations.length > 0 ? { citations: nativeResult.citations } : {}),
       };
+    }
+
+    // OpenAI 协议路径清理仅用于 Gemini 原生适配器的内部 _mimeType 字段，避免严格校验接口报错
+    for (const msg of apiMessages) {
+      if (Array.isArray(msg?.content)) {
+        msg.content = msg.content.map((part: any) => {
+          if (part?.type === 'input_audio' && '_mimeType' in part) {
+            const { _mimeType: _unused, ...cleanPart } = part;
+            return cleanPart;
+          }
+          return part;
+        });
+      }
     }
 
     let preservedReply = '';

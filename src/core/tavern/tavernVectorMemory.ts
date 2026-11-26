@@ -25,6 +25,12 @@ export interface TavernVectorConfig {
   queryMessages: number;
   /** ST 1.19 `include_wi`：是否允许向量召回片段附带参与世界书关键词扫描 */
   includeWorldInfo: boolean;
+  /** 混合检索二次精排（Rerank API，兼容硅基流动 / Cohere / Jina `/v1/rerank`） */
+  rerankEnabled?: boolean;
+  rerankBaseUrl?: string;
+  rerankModel?: string;
+  rerankApiKey?: string;
+  rerankRememberApiKey?: boolean;
 }
 
 export const DEFAULT_TAVERN_VECTOR_CONFIG: TavernVectorConfig = {
@@ -40,9 +46,16 @@ export const DEFAULT_TAVERN_VECTOR_CONFIG: TavernVectorConfig = {
   protectRecent: 8,
   queryMessages: 2,
   includeWorldInfo: false,
+  rerankEnabled: false,
+  rerankBaseUrl: 'https://api.siliconflow.cn/v1',
+  rerankModel: 'BAAI/bge-reranker-v2-m3',
+  rerankApiKey: '',
+  rerankRememberApiKey: false,
 };
 
 let transientVectorApiKey = '';
+let transientRerankApiKey = '';
+let transientRerankApiKeyBaseUrl = '';
 
 export const normalizeTavernVectorConfig = (value: unknown): TavernVectorConfig => {
   const raw = value && typeof value === 'object' && !Array.isArray(value)
@@ -59,6 +72,8 @@ export const normalizeTavernVectorConfig = (value: unknown): TavernVectorConfig 
   const chunkSize = Number.isFinite(chunkSizeRaw)
     ? (chunkSizeRaw <= 0 ? 0 : Math.min(2_000, Math.max(150, Math.round(chunkSizeRaw))))
     : DEFAULT_TAVERN_VECTOR_CONFIG.chunkSize;
+  const rerankBaseUrl = parseCustomModelApiBaseUrl(raw.rerankBaseUrl) || DEFAULT_TAVERN_VECTOR_CONFIG.rerankBaseUrl!;
+  const rerankRememberApiKey = raw.rerankRememberApiKey === true;
   return {
     enabled: raw.enabled === true,
     baseUrl,
@@ -72,6 +87,11 @@ export const normalizeTavernVectorConfig = (value: unknown): TavernVectorConfig 
     protectRecent: Number.isFinite(protectRaw) ? Math.min(30, Math.max(0, Math.round(protectRaw))) : 8,
     queryMessages: Number.isFinite(queryMsgRaw) ? Math.min(6, Math.max(1, Math.round(queryMsgRaw))) : 2,
     includeWorldInfo: raw.includeWorldInfo === true,
+    rerankEnabled: raw.rerankEnabled === true,
+    rerankBaseUrl,
+    rerankModel: typeof raw.rerankModel === 'string' && raw.rerankModel.trim() ? raw.rerankModel.trim().slice(0, 160) : DEFAULT_TAVERN_VECTOR_CONFIG.rerankModel,
+    rerankApiKey: rerankRememberApiKey && typeof raw.rerankApiKey === 'string' ? raw.rerankApiKey.trim().slice(0, 1000) : '',
+    rerankRememberApiKey,
   };
 };
 
@@ -128,7 +148,13 @@ export const loadTavernVectorConfig = (): TavernVectorConfig => {
     const cfg = normalizeTavernVectorConfig(JSON.parse(localStorage.getItem(TAVERN_VECTOR_CONFIG_KEY) || '{}'));
     const canReuseTransient = Boolean(transientVectorApiKey)
       && (!transientVectorApiKeyBaseUrl || transientVectorApiKeyBaseUrl === cfg.baseUrl);
-    return { ...cfg, apiKey: (canReuseTransient ? transientVectorApiKey : '') || cfg.apiKey };
+    const canReuseRerank = Boolean(transientRerankApiKey)
+      && (!transientRerankApiKeyBaseUrl || transientRerankApiKeyBaseUrl === cfg.rerankBaseUrl);
+    return {
+      ...cfg,
+      apiKey: (canReuseTransient ? transientVectorApiKey : '') || cfg.apiKey,
+      rerankApiKey: (canReuseRerank ? transientRerankApiKey : '') || cfg.rerankApiKey,
+    };
   } catch {
     return { ...DEFAULT_TAVERN_VECTOR_CONFIG };
   }
@@ -150,16 +176,26 @@ export const saveTavernVectorConfig = (value: Partial<TavernVectorConfig>): Tave
   const suppliedKey = String(hasExplicitKey ? value.apiKey : current.apiKey).trim().slice(0, 1000);
   const incomingKey = originChanged && (!hasExplicitKey || suppliedKey === current.apiKey) ? '' : suppliedKey;
   const effectiveRemember = incomingKey ? normalized.rememberApiKey : false;
+
+  const rerankOriginChanged = getVectorEndpointOrigin(normalized.rerankBaseUrl || '') !== getVectorEndpointOrigin(current.rerankBaseUrl || '');
+  const hasExplicitRerankKey = Object.prototype.hasOwnProperty.call(value, 'rerankApiKey') && typeof value.rerankApiKey === 'string';
+  const suppliedRerankKey = String(hasExplicitRerankKey ? value.rerankApiKey : (current.rerankApiKey || '')).trim().slice(0, 1000);
+  const incomingRerankKey = rerankOriginChanged && (!hasExplicitRerankKey || suppliedRerankKey === (current.rerankApiKey || '')) ? '' : suppliedRerankKey;
+  const effectiveRerankRemember = incomingRerankKey ? Boolean(normalized.rerankRememberApiKey) : false;
+
   const finalConfig: TavernVectorConfig = {
     ...normalized,
     rememberApiKey: effectiveRemember,
     apiKey: incomingKey,
+    rerankRememberApiKey: effectiveRerankRemember,
+    rerankApiKey: incomingRerankKey,
   };
   if (typeof localStorage !== 'undefined') {
     try {
       localStorage.setItem(TAVERN_VECTOR_CONFIG_KEY, JSON.stringify({
         ...finalConfig,
         apiKey: effectiveRemember ? incomingKey : '',
+        rerankApiKey: effectiveRerankRemember ? incomingRerankKey : '',
       }));
     } catch {
       return current;
@@ -167,6 +203,8 @@ export const saveTavernVectorConfig = (value: Partial<TavernVectorConfig>): Tave
   }
   transientVectorApiKey = incomingKey;
   transientVectorApiKeyBaseUrl = incomingKey ? finalConfig.baseUrl : '';
+  transientRerankApiKey = incomingRerankKey;
+  transientRerankApiKeyBaseUrl = incomingRerankKey ? (finalConfig.rerankBaseUrl || '') : '';
   return finalConfig;
 };
 
@@ -416,20 +454,75 @@ export const recallSemanticTavernHistory = async (
     }
   }
 
-  // 同消息多块命中时仅保留最高分片段，避免同一条楼层重复占满 TopK
-  const bestByMsg = new Map<string, { item: typeof cappedCorpus[number]; score: number }>();
+  const tokenizeForBm25 = (input: string): string[] => {
+    const lower = String(input || '').toLowerCase();
+    const ascii = lower.match(/[a-z0-9_]{2,24}/g) || [];
+    const cjk = lower.replace(/[^\u4e00-\u9fff]/g, '');
+    const bigrams: string[] = [];
+    for (let k = 0; k + 1 < cjk.length && bigrams.length < 160; k += 1) {
+      bigrams.push(cjk.slice(k, k + 2));
+    }
+    return [...ascii, ...bigrams];
+  };
+
+  const bm25Scores = computeBm25LexicalScores(query, cappedCorpus.map((c) => c.text), tokenizeForBm25);
+
+  // 同消息多块命中时仅保留最高分片段，融合 Embedding 余弦 + BM25 词法得分初筛 Top-20
+  const bestByMsg = new Map<string, { item: typeof cappedCorpus[number]; score: number; vecScore: number; bm25Score: number }>();
   for (let i = 0; i < cappedCorpus.length; i += 1) {
-    const score = vectors[i] ? cosineSimilarity(queryVec, vectors[i]!) : 0;
-    if (!Number.isFinite(score) || score < config.minScore) continue;
+    const vecScore = vectors[i] ? Math.max(0, cosineSimilarity(queryVec, vectors[i]!)) : 0;
+    const bm25Score = bm25Scores[i] ?? 0;
+    const hybridScore = Number.isFinite(vecScore) ? (vecScore * 0.8 + bm25Score * 0.2) : 0;
+    if (!Number.isFinite(hybridScore) || (vecScore < config.minScore && hybridScore < config.minScore)) continue;
     const item = cappedCorpus[i];
     const prev = bestByMsg.get(item.id);
-    if (!prev || score > prev.score) {
-      bestByMsg.set(item.id, { item, score });
+    if (!prev || hybridScore > prev.score) {
+      bestByMsg.set(item.id, { item, score: hybridScore, vecScore, bm25Score });
     }
   }
-  const scored = [...bestByMsg.values()]
+  const preliminary = [...bestByMsg.values()]
     .sort((a, b) => b.score - a.score)
-    .slice(0, config.topK);
+    .slice(0, Math.max(config.topK, 20));
+
+  let scored = preliminary.slice(0, config.topK).map((entry) => ({
+    ...entry,
+    label: entry.bm25Score > 0.15
+      ? `混合召回 ${(entry.score * 100).toFixed(0)}%`
+      : `语义相似度 ${(entry.vecScore * 100).toFixed(0)}%`,
+  }));
+
+  // 可选二次精排（SiliconFlow / Cohere / Jina `/v1/rerank`）
+  if (config.rerankEnabled && preliminary.length > 1) {
+    const rerankKey = (config.rerankApiKey || '').trim()
+      || (getVectorEndpointOrigin(config.rerankBaseUrl || '') === getVectorEndpointOrigin(config.baseUrl) ? config.apiKey.trim() : '');
+    if (rerankKey || parseLocalNetworkApiBaseUrl(config.rerankBaseUrl || '')) {
+      try {
+        const reranked = await fetchRerankScores(
+          query,
+          preliminary.map((p) => p.item.text),
+          {
+            baseUrl: config.rerankBaseUrl || config.baseUrl,
+            apiKey: rerankKey,
+            model: config.rerankModel || DEFAULT_TAVERN_VECTOR_CONFIG.rerankModel!,
+            topN: config.topK,
+          },
+          options.signal,
+        );
+        if (reranked.length > 0) {
+          scored = reranked
+            .filter((r) => r.index >= 0 && r.index < preliminary.length)
+            .slice(0, config.topK)
+            .map((r) => ({
+              ...preliminary[r.index],
+              score: r.relevanceScore,
+              label: `Rerank 精排 ${(r.relevanceScore * 100).toFixed(0)}%`,
+            }));
+        }
+      } catch {
+        // Rerank 异常时优雅回退混合初排结果
+      }
+    }
+  }
 
   if (scored.length === 0) return { hits: [], context: '' };
 
@@ -437,7 +530,7 @@ export const recallSemanticTavernHistory = async (
     messageId: entry.item.id,
     role: entry.item.role,
     excerpt: entry.item.text.replace(/\s+/g, ' ').slice(0, 180),
-    terms: [`语义相似度 ${(entry.score * 100).toFixed(0)}%`],
+    terms: [entry.label],
   }));
 
   const lines = hits.map((hit, idx) => (
@@ -511,4 +604,117 @@ export const embedTextsWithCache = async (
   }
 
   return results;
+};
+
+/**
+ * 轻量 BM25 词法打分器（归一化到 0..1），与 Embedding 余弦相似度互补，
+ * 显著提升专有名词、角色称谓、地名与密码口令在长历史中的召回率。
+ */
+export const computeBm25LexicalScores = (
+  query: string,
+  documents: readonly string[],
+  tokenizer?: (text: string) => string[],
+): number[] => {
+  if (documents.length === 0 || !query.trim()) return documents.map(() => 0);
+  const tokenize = tokenizer || ((input: string) => {
+    const lower = String(input || '').toLowerCase();
+    const ascii = lower.match(/[a-z0-9_]{2,24}/g) || [];
+    const cjk = lower.replace(/[^\u4e00-\u9fff]/g, '');
+    const bigrams: string[] = [];
+    for (let i = 0; i + 1 < cjk.length && bigrams.length < 160; i += 1) {
+      bigrams.push(cjk.slice(i, i + 2));
+    }
+    return [...ascii, ...bigrams];
+  });
+  const qTerms = [...new Set(tokenize(query))];
+  if (qTerms.length === 0) return documents.map(() => 0);
+
+  const docTerms = documents.map((d) => tokenize(d));
+  const avgLen = docTerms.reduce((sum, arr) => sum + arr.length, 0) / Math.max(1, docTerms.length);
+  const N = docTerms.length;
+  const df = new Map<string, number>();
+  for (const terms of docTerms) {
+    const uniq = new Set(terms);
+    for (const t of qTerms) {
+      if (uniq.has(t)) df.set(t, (df.get(t) || 0) + 1);
+    }
+  }
+
+  const k1 = 1.2;
+  const b = 0.75;
+  const rawScores = docTerms.map((terms) => {
+    if (terms.length === 0) return 0;
+    const tf = new Map<string, number>();
+    for (const t of terms) tf.set(t, (tf.get(t) || 0) + 1);
+    let score = 0;
+    for (const qt of qTerms) {
+      const freq = tf.get(qt) || 0;
+      if (freq === 0) continue;
+      const n = df.get(qt) || 0;
+      const idf = Math.log(1 + (N - n + 0.5) / (n + 0.5));
+      const denom = freq + k1 * (1 - b + b * (terms.length / Math.max(1, avgLen)));
+      score += idf * ((freq * (k1 + 1)) / denom);
+    }
+    return score;
+  });
+
+  const maxScore = Math.max(...rawScores, 0);
+  if (maxScore <= 0) return rawScores.map(() => 0);
+  return rawScores.map((s) => Math.round((s / maxScore) * 1000) / 1000);
+};
+
+export interface TavernRerankHit {
+  index: number;
+  relevanceScore: number;
+}
+
+/**
+ * 标准 Rerank 精排接口客户端（兼容 SiliconFlow `/v1/rerank`、Cohere `/v1/rerank`、Jina `/v1/rerank` 与本地 BGE-Reranker）。
+ */
+export const fetchRerankScores = async (
+  query: string,
+  documents: readonly string[],
+  config: { baseUrl: string; apiKey: string; model: string; topN?: number },
+  signal?: AbortSignal,
+): Promise<TavernRerankHit[]> => {
+  if (!query.trim() || documents.length === 0) return [];
+  const baseUrl = parseCustomModelApiBaseUrl(config.baseUrl);
+  if (!baseUrl) throw new Error('Rerank API 地址无效');
+  const url = /\/rerank$/i.test(baseUrl) ? baseUrl : `${baseUrl.replace(/\/+$/, '')}/rerank`;
+  const { response, text } = await fetchTextWithTimeout(
+    url,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(config.apiKey.trim() ? { Authorization: `Bearer ${config.apiKey.trim()}` } : {}),
+      },
+      body: JSON.stringify({
+        model: config.model,
+        query: query.slice(0, 2_000),
+        documents: documents.map((d) => d.slice(0, 2_000)),
+        top_n: Math.min(documents.length, Math.max(1, config.topN ?? 5)),
+        return_documents: false,
+      }),
+      signal,
+    },
+    { timeoutMs: 15_000, maxBytes: 2_000_000, timeoutMessage: 'Rerank 精排请求超时' },
+  );
+  if (!response.ok) throw new Error(`Rerank 请求失败 (${response.status})`);
+  let parsed: any;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error('Rerank 服务返回了非 JSON 响应');
+  }
+  const list = Array.isArray(parsed?.results) ? parsed.results : (Array.isArray(parsed?.data) ? parsed.data : []);
+  const out: TavernRerankHit[] = [];
+  for (const item of list) {
+    const idx = Number(item?.index);
+    const score = Number(item?.relevance_score ?? item?.score);
+    if (Number.isInteger(idx) && idx >= 0 && idx < documents.length && Number.isFinite(score)) {
+      out.push({ index: idx, relevanceScore: Math.max(0, Math.min(1, score)) });
+    }
+  }
+  return out.sort((a, b) => b.relevanceScore - a.relevanceScore);
 };

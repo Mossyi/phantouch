@@ -117,18 +117,21 @@ test('Round14 #1: TTSManager retries unlock after rejected gesture and reuses un
   }
 });
 
-test('Round14 #2: TavernChatTab passes { force: true }, reads live safetyConfig, resolves Volcengine Ark Plan key, unlocks audio on send, and exposes header auto-TTS toggle', () => {
+test('Round14 #2: TavernChatTab + useTavernTts passes { force: true }, reads live safetyConfig, resolves Volcengine Ark Plan key, unlocks audio on send, and exposes header auto-TTS toggle', () => {
   const src = fs.readFileSync(path.join(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8');
-  const segIdx = src.indexOf('const speakSingleTavernSegment');
+  const ttsHookSrc = fs.readFileSync(path.join(ROOT, 'src/components/tavern/hooks/useTavernTts.ts'), 'utf8');
+  assert.match(src, /useTavernTts\(/, 'TavernChatTab must wire useTavernTts hook');
+
+  const segIdx = ttsHookSrc.indexOf('const speakSingleTavernSegment');
   assert.ok(segIdx > 0);
-  const segBlock = src.slice(segIdx, segIdx + 1600);
+  const segBlock = ttsHookSrc.slice(segIdx, segIdx + 1600);
   assert.match(segBlock, /useAppStore\.getState\(\)\.safetyConfig/, 'speakSingleTavernSegment must read live safetyConfig');
-  assert.match(segBlock, /resolveTavernBuiltInTtsKey\(liveSafety\)/, 'must pass resolved TTS key (including Tavern Volcengine Ark Plan key)');
+  assert.match(segBlock, /resolveTavernBuiltInTtsKey\(store,\s*liveSafety\)/, 'must pass resolved TTS key (including Tavern Volcengine Ark Plan key)');
   assert.match(segBlock, /\{\s*force:\s*true\s*\}/, 'must pass { force: true } so voiceFeedback=false does not silence Tavern TTS');
 
-  const autoIdx = src.indexOf('const autoSpeakTavernReplies');
+  const autoIdx = ttsHookSrc.indexOf('const autoSpeakTavernReplies');
   assert.ok(autoIdx > 0);
-  const autoBlock = src.slice(autoIdx, autoIdx + 600);
+  const autoBlock = ttsHookSrc.slice(autoIdx, autoIdx + 800);
   assert.match(autoBlock, /useAppStore\.getState\(\)\.safetyConfig\.autoPlayVoice/, 'autoSpeakTavernReplies must read live autoPlayVoice');
 
   assert.match(src, /unlockCustomTtsAudio\(\)/, 'TavernChatTab must unlock custom TTS audio inside user gestures');

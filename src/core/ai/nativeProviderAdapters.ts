@@ -441,6 +441,11 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
             parts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.data } });
           }
         }
+      } else if (part?.type === 'input_audio' && part?.input_audio?.data) {
+        const mimeType = typeof part._mimeType === 'string' && part._mimeType.startsWith('audio/')
+          ? part._mimeType
+          : (part.input_audio.format === 'wav' ? 'audio/wav' : 'audio/mpeg');
+        parts.push({ inlineData: { mimeType, data: String(part.input_audio.data) } });
       }
     }
     return parts;

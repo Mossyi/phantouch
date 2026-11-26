@@ -14,10 +14,12 @@ import {
   Image as ImageIcon,
   LayoutGrid,
   MessageSquarePlus,
+  Plus,
   RotateCcw,
   Sparkles,
   Star,
   StickyNote,
+  Target,
   Trash2,
   Users,
   X,
@@ -26,6 +28,13 @@ import type { TavernCharacterCard, TavernMessageTokenLogprob, TavernSwipeMeta } 
 import type { TavernPromptInjection } from '../../core/tavern/tavernSlashCommands';
 import type { TavernNotepadState } from '../../core/tavern/tavernNotepad';
 import type { TavernAutoBackupSnapshot, TavernChatStatsSummary, TavernGlobalStatsSummary } from '../../core/tavern/tavernChatBackups';
+import type { TavernSceneBackground } from '../../core/tavern/tavernBackgrounds';
+import {
+  addTavernObjective,
+  MAX_TAVERN_OBJECTIVES,
+  type TavernObjectiveStatus,
+  type TavernObjectivesState,
+} from '../../core/tavern/tavernObjectives';
 import {
   getEffectiveTalkativeness,
   type TavernGroupActivationStrategy,
@@ -1488,8 +1497,13 @@ const BUILTIN_SCENE_WALLPAPERS: Array<{ id: string; label: string; url: string }
 export interface TavernWallpaperModalProps {
   open: boolean;
   charName: string;
+  cardId?: string;
   wallpaper?: string;
   overlay?: number;
+  sceneBackgrounds?: TavernSceneBackground[];
+  autoBgSwitch?: boolean;
+  onUpdateSceneBackgrounds?: (items: TavernSceneBackground[]) => void;
+  onToggleAutoBgSwitch?: (enabled: boolean) => void;
   onSave: (nextWallpaper: string | undefined, nextOverlay: number) => void;
   onClose: () => void;
 }
@@ -1497,8 +1511,13 @@ export interface TavernWallpaperModalProps {
 export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
   open,
   charName,
+  cardId,
   wallpaper,
   overlay = 0.65,
+  sceneBackgrounds = [],
+  autoBgSwitch = true,
+  onUpdateSceneBackgrounds,
+  onToggleAutoBgSwitch,
   onSave,
   onClose,
 }) => {
@@ -1506,16 +1525,57 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
   const [draftUrl, setDraftUrl] = useState<string | undefined>(wallpaper);
   const [draftOverlay, setDraftOverlay] = useState<number>(() => clampOverlay(overlay));
   const [uploadError, setUploadError] = useState('');
+  const [bgCategoryFilter, setBgCategoryFilter] = useState('全部');
+  const [bgNameDraft, setBgNameDraft] = useState('');
+  const [bgCategoryDraft, setBgCategoryDraft] = useState('室内');
+  const [bgKeywordsDraft, setBgKeywordsDraft] = useState('');
+  const [bgCardScoped, setBgCardScoped] = useState(false);
 
   useEffect(() => {
     if (open) {
       setDraftUrl(wallpaper);
       setDraftOverlay(clampOverlay(overlay));
       setUploadError('');
+      setBgNameDraft('');
+      setBgKeywordsDraft('');
     }
   }, [open, wallpaper, overlay]);
 
+  const bgCategories = useMemo(() => {
+    const cats = new Set<string>(['全部']);
+    sceneBackgrounds.forEach((bg) => cats.add(bg.category || '默认场景'));
+    return [...cats];
+  }, [sceneBackgrounds]);
+
+  const filteredBackgrounds = useMemo(() => (
+    bgCategoryFilter === '全部'
+      ? sceneBackgrounds
+      : sceneBackgrounds.filter((bg) => (bg.category || '默认场景') === bgCategoryFilter)
+  ), [sceneBackgrounds, bgCategoryFilter]);
+
   if (!open) return null;
+
+  const handleSaveToLibrary = () => {
+    if (!draftUrl || !onUpdateSceneBackgrounds) return;
+    const keywords = bgKeywordsDraft
+      .split(/[,，、\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 20);
+    const nextBg: TavernSceneBackground = {
+      id: `bg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      name: bgNameDraft.trim() || `场景 ${sceneBackgrounds.length + 1}`,
+      category: bgCategoryDraft.trim() || '默认场景',
+      imageUrl: draftUrl,
+      keywords,
+      ...(bgCardScoped && cardId ? { cardId } : {}),
+      overlay: Math.round(draftOverlay * 100),
+      createdAt: Date.now(),
+    };
+    onUpdateSceneBackgrounds([nextBg, ...sceneBackgrounds]);
+    setBgNameDraft('');
+    setBgKeywordsDraft('');
+  };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1629,6 +1689,143 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
             )}
           </div>
           {uploadError && <p className="text-[10px] font-bold text-rose-600">{uploadError}</p>}
+
+          {/* 动态场景背景库 & 自动切图 */}
+          {onUpdateSceneBackgrounds && (
+            <div className="space-y-2.5 rounded-2xl border border-indigo-100 bg-indigo-50/40 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-[10.5px] font-black text-indigo-800">动态场景背景库（{sceneBackgrounds.length}）</div>
+                  <p className="text-[9.5px] text-slate-500">给场景绑定地点关键词，剧情提到对应地点或沉浸模式场景名时自动渐变切换。</p>
+                </div>
+                {onToggleAutoBgSwitch && (
+                  <button
+                    type="button"
+                    aria-pressed={autoBgSwitch}
+                    onClick={() => onToggleAutoBgSwitch(!autoBgSwitch)}
+                    className={`shrink-0 rounded-full px-2.5 py-1 text-[9.5px] font-black transition ${
+                      autoBgSwitch ? 'bg-indigo-600 text-white' : 'border border-indigo-200 bg-white text-slate-500'
+                    }`}
+                  >
+                    {autoBgSwitch ? '自动切图: 开' : '自动切图: 关'}
+                  </button>
+                )}
+              </div>
+
+              {draftUrl && (
+                <div className="space-y-1.5 rounded-xl border border-indigo-100 bg-white/90 p-2.5">
+                  <div className="text-[9.5px] font-bold text-indigo-700">将当前预览图存入场景库</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <input
+                      type="text"
+                      value={bgNameDraft}
+                      onChange={(e) => setBgNameDraft(e.target.value)}
+                      placeholder="场景名称（如 雨夜咖啡馆）"
+                      className="rounded-lg border border-slate-200 px-2 py-1 text-[10px] text-slate-700 outline-none focus:border-indigo-400"
+                    />
+                    <input
+                      type="text"
+                      value={bgCategoryDraft}
+                      onChange={(e) => setBgCategoryDraft(e.target.value)}
+                      placeholder="分类（如 室内 / 街景 / 奇幻）"
+                      className="rounded-lg border border-slate-200 px-2 py-1 text-[10px] text-slate-700 outline-none focus:border-indigo-400"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    value={bgKeywordsDraft}
+                    onChange={(e) => setBgKeywordsDraft(e.target.value)}
+                    placeholder="触发关键词（逗号分隔，如：咖啡馆, 雨夜, 吧台, cafe）"
+                    className="w-full rounded-lg border border-slate-200 px-2 py-1 text-[10px] text-slate-700 outline-none focus:border-indigo-400"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-1 text-[9.5px] text-slate-600">
+                      <input
+                        type="checkbox"
+                        checked={bgCardScoped}
+                        onChange={(e) => setBgCardScoped(e.target.checked)}
+                        className="accent-indigo-600"
+                      />
+                      仅当前角色生效
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleSaveToLibrary}
+                      className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-indigo-700"
+                    >
+                      <Plus className="h-3 w-3" />
+                      存入场景库
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {sceneBackgrounds.length > 0 && (
+                <>
+                  <div className="flex flex-wrap gap-1">
+                    {bgCategories.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setBgCategoryFilter(cat)}
+                        className={`rounded-full px-2 py-0.5 text-[9.5px] font-bold transition ${
+                          bgCategoryFilter === cat
+                            ? 'bg-indigo-600 text-white'
+                            : 'bg-white text-slate-600 border border-indigo-100 hover:border-indigo-300'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 max-h-44 overflow-y-auto pr-0.5">
+                    {filteredBackgrounds.map((bg) => (
+                      <div
+                        key={bg.id}
+                        className={`overflow-hidden rounded-xl border bg-white transition ${
+                          draftUrl === bg.imageUrl ? 'border-pink-500 ring-2 ring-pink-200' : 'border-slate-200'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDraftUrl(bg.imageUrl);
+                            if (typeof bg.overlay === 'number') {
+                              setDraftOverlay(clampOverlay(bg.overlay / 100));
+                            }
+                          }}
+                          className="block w-full text-left"
+                        >
+                          <div className="h-14 w-full bg-cover bg-center" style={{ backgroundImage: `url("${bg.imageUrl}")` }} />
+                          <div className="px-2 py-1">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="truncate text-[10px] font-bold text-slate-800">{bg.name}</span>
+                              <span className="shrink-0 rounded bg-indigo-50 px-1 text-[8.5px] font-bold text-indigo-600">{bg.category}</span>
+                            </div>
+                            {bg.keywords.length > 0 && (
+                              <div className="mt-0.5 truncate text-[8.5px] text-slate-400">
+                                关键词: {bg.keywords.join(', ')}
+                              </div>
+                            )}
+                          </div>
+                        </button>
+                        <div className="flex items-center justify-between border-t border-slate-100 px-2 py-1">
+                          <span className="text-[8.5px] text-slate-400">{bg.cardId ? '当前角色' : '全局'}</span>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateSceneBackgrounds(sceneBackgrounds.filter((item) => item.id !== bg.id))}
+                            className="text-[9px] font-bold text-rose-500 hover:text-rose-700"
+                          >
+                            删除
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
 
           <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
             <button type="button" onClick={onClose} className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-600">
@@ -1898,6 +2095,223 @@ export const TavernCreatorNotesModal: React.FC<TavernCreatorNotesModalProps> = (
         </div>
         <div className="overflow-y-auto p-4 text-xs leading-relaxed text-slate-700" data-allow-scroll="true">
           <TavernMessageContent content={notes} isUser={false} />
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 14. 剧情任务 / 阶段目标追踪器（Story Objectives）
+// ============================================================
+
+export interface TavernObjectivesModalProps {
+  open: boolean;
+  charName: string;
+  state: TavernObjectivesState;
+  onChange: (next: TavernObjectivesState) => void;
+  onClose: () => void;
+}
+
+export const TavernObjectivesModal: React.FC<TavernObjectivesModalProps> = ({
+  open,
+  charName,
+  state,
+  onChange,
+  onClose,
+}) => {
+  const [titleInput, setTitleInput] = useState('');
+  const [detailInput, setDetailInput] = useState('');
+
+  if (!open) return null;
+
+  const activeCount = state.items.filter((i) => i.status === 'active').length;
+  const completedCount = state.items.filter((i) => i.status === 'completed').length;
+
+  const handleAdd = () => {
+    const clean = titleInput.trim();
+    if (!clean) return;
+    onChange(addTavernObjective(state, clean, detailInput.trim() || undefined));
+    setTitleInput('');
+    setDetailInput('');
+  };
+
+  const cycleStatus = (id: string, target?: TavernObjectiveStatus) => {
+    onChange({
+      ...state,
+      items: state.items.map((item) => {
+        if (item.id !== id) return item;
+        const nextStatus: TavernObjectiveStatus = target
+          || (item.status === 'active' ? 'completed' : item.status === 'completed' ? 'failed' : 'active');
+        return {
+          ...item,
+          status: nextStatus,
+          completedAt: nextStatus === 'completed' ? Date.now() : undefined,
+        };
+      }),
+    });
+  };
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[86vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-emerald-100 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-emerald-100 bg-emerald-50/75 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <Target className="h-4 w-4 text-emerald-600" />
+            <div>
+              <div className="text-xs font-black text-slate-800">剧情目标追踪器 · {charName}</div>
+              <div className="text-[9.5px] text-slate-500">
+                进行中 {activeCount} · 已完成 {completedCount} · 自动注入 @D{state.injectDepth} 防止跑偏
+              </div>
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭剧情目标" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="overflow-y-auto p-4 space-y-3" data-allow-scroll="true">
+          <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-emerald-100 bg-emerald-50/50 p-2.5 text-[10px]">
+            <label className="inline-flex items-center gap-1.5 font-bold text-slate-700">
+              <input
+                type="checkbox"
+                checked={state.enabled}
+                onChange={(e) => onChange({ ...state, enabled: e.target.checked })}
+                className="accent-emerald-600"
+              />
+              注入上下文
+            </label>
+            <label className="inline-flex items-center gap-1.5 font-bold text-slate-700">
+              <input
+                type="checkbox"
+                checked={state.autoCheck}
+                onChange={(e) => onChange({ ...state, autoCheck: e.target.checked })}
+                className="accent-emerald-600"
+              />
+              每轮自动检测达成
+            </label>
+            <label className="ml-auto inline-flex items-center gap-1 font-bold text-slate-600">
+              <span>深度 @D</span>
+              <select
+                value={state.injectDepth}
+                onChange={(e) => onChange({ ...state, injectDepth: Number(e.target.value) })}
+                className="rounded-lg border border-emerald-200 bg-white px-1.5 py-0.5 text-[10px] font-mono text-emerald-700"
+              >
+                {[0, 1, 2, 3, 4, 5].map((d) => (
+                  <option key={d} value={d}>{d}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="space-y-1.5 rounded-2xl border border-slate-200 bg-slate-50/60 p-3">
+            <input
+              type="text"
+              value={titleInput}
+              onChange={(e) => setTitleInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  handleAdd();
+                }
+              }}
+              placeholder="新增阶段目标（如：套出管家隐瞒的地下室钥匙去向）"
+              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-800 outline-none focus:border-emerald-400"
+            />
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={detailInput}
+                onChange={(e) => setDetailInput(e.target.value)}
+                placeholder="可选：达成判定条件或补充提示"
+                className="flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[10px] text-slate-600 outline-none focus:border-emerald-400"
+              />
+              <button
+                type="button"
+                disabled={!titleInput.trim() || state.items.length >= MAX_TAVERN_OBJECTIVES}
+                onClick={handleAdd}
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-[10.5px] font-black text-white hover:bg-emerald-700 disabled:opacity-45"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                添加目标
+              </button>
+            </div>
+          </div>
+
+          {state.items.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-200 py-8 text-center text-[11px] text-slate-400">
+              还没有设定剧情目标。添加后 AI 会持续围绕目标推进剧情，并在目标达成时自动打勾提醒。
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {state.items.map((item) => {
+                const badgeClass = item.status === 'completed'
+                  ? 'border-emerald-200 bg-emerald-50/70 text-emerald-700'
+                  : item.status === 'failed'
+                    ? 'border-rose-200 bg-rose-50/70 text-rose-700'
+                    : 'border-amber-200 bg-amber-50/50 text-amber-800';
+                const statusLabel = item.status === 'completed' ? '已达成' : item.status === 'failed' ? '已失败' : '进行中';
+                return (
+                  <div key={item.id} className={`rounded-2xl border p-2.5 transition ${badgeClass}`}>
+                    <div className="flex items-start justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => cycleStatus(item.id)}
+                        className="flex min-w-0 flex-1 items-start gap-2 text-left"
+                        title="点击切换状态（进行中 → 已达成 → 已失败）"
+                      >
+                        <span className={`mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border text-[9px] font-black ${
+                          item.status === 'completed'
+                            ? 'border-emerald-500 bg-emerald-500 text-white'
+                            : item.status === 'failed'
+                              ? 'border-rose-400 bg-rose-400 text-white'
+                              : 'border-amber-400 bg-white text-amber-600'
+                        }`}>
+                          {item.status === 'completed' ? '✓' : item.status === 'failed' ? '×' : '•'}
+                        </span>
+                        <div className="min-w-0">
+                          <div className={`text-[11px] font-bold ${item.status === 'completed' ? 'line-through opacity-80' : ''}`}>
+                            {item.title}
+                          </div>
+                          {item.detail && <div className="mt-0.5 text-[9.5px] opacity-80">{item.detail}</div>}
+                        </div>
+                      </button>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <span className="rounded-full bg-white/80 px-2 py-0.5 text-[9px] font-black">{statusLabel}</span>
+                        <button
+                          type="button"
+                          onClick={() => onChange({ ...state, items: state.items.filter((x) => x.id !== item.id) })}
+                          aria-label={`删除目标 ${item.title}`}
+                          className="rounded-lg p-1 text-slate-400 hover:bg-white hover:text-rose-500"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {completedCount > 0 && (
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => onChange({ ...state, items: state.items.filter((i) => i.status !== 'completed') })}
+                className="text-[10px] font-bold text-slate-500 hover:text-rose-600"
+              >
+                清除已完成目标
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>
