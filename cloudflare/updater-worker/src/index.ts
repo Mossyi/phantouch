@@ -170,12 +170,20 @@ const handleUpdates = async (request: Request, env: Env, url: URL): Promise<Resp
   return json(payload);
 };
 
+const safeDecodeURIComponent = (raw: string): string | null => {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+};
+
 const handleFile = async (request: Request, env: Env, url: URL): Promise<Response> => {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return json({ error: 'method_not_allowed' }, 405);
   }
-  const hash = decodeURIComponent(url.pathname.replace(/^\/files\//, ''));
-  if (!/^[a-f0-9]{64}$/i.test(hash)) return json({ error: 'bad_request' }, 400);
+  const hash = safeDecodeURIComponent(url.pathname.replace(/^\/files\//, ''));
+  if (!hash || !/^[a-f0-9]{64}$/i.test(hash)) return json({ error: 'bad_request' }, 400);
 
   const object = await env.BUCKET.get(`files/${hash}`);
   if (!object) return json({ error: 'not_found' }, 404);
@@ -192,7 +200,7 @@ const handleBundle = async (request: Request, env: Env, url: URL): Promise<Respo
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return json({ error: 'method_not_allowed' }, 405);
   }
-  const fileName = decodeURIComponent(url.pathname.replace(/^\/bundles\//, ''));
+  const fileName = safeDecodeURIComponent(url.pathname.replace(/^\/bundles\//, ''));
   if (!fileName || fileName.includes('..') || fileName.includes('/')) {
     return json({ error: 'bad_request' }, 400);
   }
@@ -221,7 +229,7 @@ const handleAppAsset = async (request: Request, env: Env, url: URL): Promise<Res
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return json({ error: 'method_not_allowed' }, 405);
   }
-  const name = decodeURIComponent(url.pathname.replace(/^\/app\//, ''));
+  const name = safeDecodeURIComponent(url.pathname.replace(/^\/app\//, ''));
   if (!name || name.includes('..') || name.includes('/')) {
     return json({ error: 'bad_request' }, 400);
   }

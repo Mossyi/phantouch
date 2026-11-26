@@ -122,7 +122,9 @@ const toArrayBuffer = (bytes: Uint8Array): ArrayBuffer => {
   return copy.buffer;
 };
 
-const readStreamBytes = async (stream: ReadableStream<Uint8Array>): Promise<Uint8Array> => {
+const MAX_SYNC_GZIP_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
+
+const readStreamBytes = async (stream: ReadableStream<Uint8Array>, maxBytes?: number): Promise<Uint8Array> => {
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -131,8 +133,12 @@ const readStreamBytes = async (stream: ReadableStream<Uint8Array>): Promise<Uint
       const { value, done } = await reader.read();
       if (done) break;
       if (value && value.byteLength > 0) {
-        chunks.push(value);
         total += value.byteLength;
+        if (typeof maxBytes === 'number' && total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new Error(`同步数据解压后超过安全体积上限（${Math.round(maxBytes / (1024 * 1024))} MB）`);
+        }
+        chunks.push(value);
       }
     }
   } finally {
@@ -152,9 +158,22 @@ const gzipCompressBytes = async (input: Uint8Array): Promise<Uint8Array | null> 
   try {
     const cs = new CompressionStream('gzip');
     const writer = cs.writable.getWriter();
-    const writePromise = writer.write(toArrayBuffer(input)).then(() => writer.close());
-    const [compressed] = await Promise.all([readStreamBytes(cs.readable), writePromise]);
-    return compressed;
+    let writeError: unknown = null;
+    const writePromise = writer.write(toArrayBuffer(input))
+      .then(() => writer.close())
+      .catch((err) => {
+        writeError = err;
+      });
+    try {
+      const compressed = await readStreamBytes(cs.readable);
+      await writePromise;
+      if (writeError) throw writeError;
+      return compressed;
+    } catch (error) {
+      await writer.abort(error).catch(() => undefined);
+      await writePromise;
+      throw error;
+    }
   } catch {
     return null;
   }
@@ -166,9 +185,22 @@ const gzipDecompressBytes = async (input: Uint8Array): Promise<Uint8Array> => {
   }
   const ds = new DecompressionStream('gzip');
   const writer = ds.writable.getWriter();
-  const writePromise = writer.write(toArrayBuffer(input)).then(() => writer.close());
-  const [decompressed] = await Promise.all([readStreamBytes(ds.readable), writePromise]);
-  return decompressed;
+  let writeError: unknown = null;
+  const writePromise = writer.write(toArrayBuffer(input))
+    .then(() => writer.close())
+    .catch((err) => {
+      writeError = err;
+    });
+  try {
+    const decompressed = await readStreamBytes(ds.readable, MAX_SYNC_GZIP_DECOMPRESSED_BYTES);
+    await writePromise;
+    if (writeError) throw writeError;
+    return decompressed;
+  } catch (error) {
+    await writer.abort(error).catch(() => undefined);
+    await writePromise;
+    throw error;
+  }
 };
 
 export const randomHex = (byteLength: number): string => {

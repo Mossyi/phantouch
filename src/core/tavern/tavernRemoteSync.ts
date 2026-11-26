@@ -958,6 +958,7 @@ const keyMutationVersions = new Map<string, number>();
 let activePushPromise: Promise<TavernNasPushResult> | null = null;
 let activePullPromise: Promise<TavernNasPullResult> | null = null;
 let activePushIsFullScan = false;
+let activePullMode: 'merge' | 'overwrite' | null = null;
 
 /**
  * 增量加密推送至飞牛 NAS / WebDAV。
@@ -1232,10 +1233,17 @@ export const pullTavernDataFromNas = async (
   overrideConfig?: TavernNasSyncConfig,
 ): Promise<TavernNasPullResult> => {
   while (activePushPromise || activePullPromise) {
-    if (activePullPromise) return activePullPromise;
+    if (activePullPromise) {
+      if ((mode === 'overwrite' && activePullMode !== 'overwrite') || overrideConfig) {
+        await activePullPromise.catch(() => {});
+        continue;
+      }
+      return activePullPromise;
+    }
     if (activePushPromise) await activePushPromise.catch(() => {});
   }
 
+  activePullMode = mode;
   const task = (async (): Promise<TavernNasPullResult> => {
   const config = overrideConfig ? normalizeTavernNasSyncConfig(overrideConfig) : loadTavernNasSyncConfig();
   const result: TavernNasPullResult = {
@@ -1520,7 +1528,10 @@ export const pullTavernDataFromNas = async (
   try {
     return await task;
   } finally {
-    if (activePullPromise === task) activePullPromise = null;
+    if (activePullPromise === task) {
+      activePullPromise = null;
+      activePullMode = null;
+    }
   }
 };
 

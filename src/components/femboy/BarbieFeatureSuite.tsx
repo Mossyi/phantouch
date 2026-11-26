@@ -1769,8 +1769,8 @@ const DirectorCut: React.FC<{ state: SuiteState; update: (patch: Partial<SuiteSt
       {phase === 'custom' && (
         <div className="space-y-3">
           <p className="text-[10px] font-bold text-amber-400 tracking-widest">✍️ 自定义剧本格式</p>
-          <div className="bg-black/50 rounded-xl p-3 text-[9px] text-slate-400 font-mono space-y-0.5">
-            <p className="text-slate-500">// 格式：[分:秒] 类型: 内容</p>
+          <div className="bg-slate-800 border border-pink-100 rounded-xl p-3 text-[9px] text-slate-300 font-mono space-y-0.5">
+            <p className="text-slate-400">// 格式：[分:秒] 类型: 内容</p>
             <p>[0:00] TTS: 你走进了教室...</p>
             <p>[1:30] SHOCK: 高</p>
             <p>[3:00] VIBE: 中</p>

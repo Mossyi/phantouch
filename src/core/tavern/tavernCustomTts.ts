@@ -313,6 +313,9 @@ export const stopCustomTtsPlayback = () => {
   }
 };
 
+const MAX_CUSTOM_TTS_AUDIO_BYTES = 20 * 1024 * 1024;
+const CUSTOM_TTS_PLAYBACK_TIMEOUT_MS = 180_000;
+
 export const speakWithCustomTts = async (
   text: string,
   configOverride?: TavernCustomTtsConfig,
@@ -353,7 +356,14 @@ export const speakWithCustomTts = async (
       const errText = await resp.text().catch(() => '');
       throw new Error(`TTS 请求失败 (${resp.status}): ${errText.slice(0, 160) || resp.statusText}`);
     }
+    const contentLength = Number(resp.headers.get('content-length') || 0);
+    if (Number.isFinite(contentLength) && contentLength > MAX_CUSTOM_TTS_AUDIO_BYTES) {
+      throw new Error('TTS 音频体积超过 20 MB 安全上限');
+    }
     const blob = await resp.blob();
+    if (blob.size > MAX_CUSTOM_TTS_AUDIO_BYTES) {
+      throw new Error('TTS 音频体积超过 20 MB 安全上限');
+    }
     if (fetchTimeoutId !== null) {
       clearTimeout(fetchTimeoutId);
       fetchTimeoutId = null;
@@ -373,13 +383,45 @@ export const speakWithCustomTts = async (
     }
     activeCustomAudio = audio;
     await new Promise<void>((resolve, reject) => {
-      audio.onended = () => resolve();
-      audio.onerror = () => reject(new Error('音频解码或播放失败'));
-      controller.signal.addEventListener('abort', () => {
-        try { audio.pause(); } catch {}
+      let settled = false;
+      let playbackTimer: ReturnType<typeof setTimeout> | null = null;
+      const cleanupPlayback = () => {
+        if (playbackTimer !== null) {
+          clearTimeout(playbackTimer);
+          playbackTimer = null;
+        }
+        audio.onended = null;
+        audio.onerror = null;
+        controller.signal.removeEventListener('abort', onAbort);
+      };
+      const doneResolve = () => {
+        if (settled) return;
+        settled = true;
+        cleanupPlayback();
         resolve();
-      }, { once: true });
-      void audio.play().catch(reject);
+      };
+      const doneReject = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanupPlayback();
+        reject(error);
+      };
+      const onAbort = () => {
+        try { audio.pause(); } catch {}
+        doneResolve();
+      };
+      if (controller.signal.aborted) {
+        onAbort();
+        return;
+      }
+      audio.onended = doneResolve;
+      audio.onerror = () => doneReject(new Error('音频解码或播放失败'));
+      controller.signal.addEventListener('abort', onAbort, { once: true });
+      playbackTimer = setTimeout(() => {
+        try { audio.pause(); } catch {}
+        doneReject(new Error('TTS 音频播放超时'));
+      }, CUSTOM_TTS_PLAYBACK_TIMEOUT_MS);
+      void audio.play().catch(doneReject);
     });
     return !controller.signal.aborted;
   } catch (err) {

@@ -318,17 +318,18 @@ export const SettingsView: React.FC = () => {
     setPlanModelTestResults({});
     try {
       for (const model of provider.models) {
-        if (controller.signal.aborted) break;
+        if (controller.signal.aborted || !mountedRef.current) break;
         setPlanModelTestResults((current) => ({ ...current, [model]: { message: '检测中…' } }));
         const result = await probeVolcenginePlanModel({
           baseUrl: provider.baseUrl,
           apiKey: apiKeyInput,
           model,
         }, controller.signal);
+        if (controller.signal.aborted || !mountedRef.current) break;
         setPlanModelTestResults((current) => ({ ...current, [model]: result }));
       }
     } catch (error) {
-      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+      if (!controller.signal.aborted && mountedRef.current && !(error instanceof DOMException && error.name === 'AbortError')) {
         setPlanModelTestResults((current) => ({
           ...current,
           _error: { ok: false, message: error instanceof Error ? error.message : '检测意外中断' },

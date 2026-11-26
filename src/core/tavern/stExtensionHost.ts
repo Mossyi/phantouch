@@ -295,11 +295,12 @@ export const buildStExtensionSandboxDoc = (
   }
 
   function setExtensionPrompt(key, value, position, depth, _scan, role) {
+    var isDisabled = position === -1 || position === 'none' || position === 'NONE';
     var posMode = (position === 1 || position === 'in_chat') ? 'in_chat' : 'in_prompt';
     var roleName = role === 1 || role === 'user' ? 'user' : (role === 2 || role === 'assistant' ? 'assistant' : 'system');
     post('setExtensionPrompt', {
       key: String(key || __init.extensionId),
-      content: String(value || ''),
+      content: isDisabled ? '' : String(value || ''),
       position: posMode,
       depth: Number(depth) || 0,
       role: roleName,

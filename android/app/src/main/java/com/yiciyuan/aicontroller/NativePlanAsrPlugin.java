@@ -75,7 +75,9 @@ public class NativePlanAsrPlugin extends Plugin {
 
     @PluginMethod
     public void close(PluginCall call) {
-        client.close(call.getString("socketId", ""));
+        if (client != null) {
+            client.close(call.getString("socketId", ""));
+        }
         call.resolve();
     }
 

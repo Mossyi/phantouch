@@ -83,16 +83,25 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
   const [promptResumeScript, setPromptResumeScript] = useState<{ script: DungeonScript; save: DungeonSaveRecord } | null>(null);
   useOverlayBack(() => setShowEndingGallery(false), showEndingGallery);
   useOverlayBack(() => setShowRecycleBin(false), showRecycleBin);
-  useOverlayBack(() => setShowAiCreator(false), showAiCreator);
+  useOverlayBack(() => {
+    if (isAiCreating) {
+      aiRequestRef.current?.abort();
+      aiRequestRef.current = null;
+      setIsAiCreating(false);
+    }
+    setShowAiCreator(false);
+  }, showAiCreator);
   useOverlayBack(() => setShowHistoryDrawer(false), showHistoryDrawer);
   useOverlayBack(() => setPromptResumeScript(null), Boolean(promptResumeScript));
   const viewGenerationRef = useRef(0);
+  const hardwareGenerationRef = useRef(0);
   const aiRequestRef = useRef<AbortController | null>(null);
 
   const hardwareOwnedRef = useRef(false);
 
   useEffect(() => () => {
     viewGenerationRef.current += 1;
+    hardwareGenerationRef.current += 1;
     aiRequestRef.current?.abort();
     aiRequestRef.current = null;
     TTSManager.getInstance().stop();
@@ -148,9 +157,11 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
   // 正式开启剧本阅读
   const handleStartScript = (script: DungeonScript, targetStepId: string) => {
     viewGenerationRef.current += 1;
+    hardwareGenerationRef.current += 1;
     aiRequestRef.current?.abort();
     aiRequestRef.current = null;
     setIsAiExpanding(false);
+    setIsAiCreating(false);
     HapticEngine.light();
     setCurrentScript(script);
     setCurrentStepId(targetStepId);
@@ -244,6 +255,10 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
       const dev = DeviceManager.getInstance();
       const { type, target, value, durationSec } = choice.hardwareAction;
       const generation = viewGenerationRef.current;
+      const hwGeneration = ++hardwareGenerationRef.current;
+      const isCurrentHardwareAction = () => (
+        generation === viewGenerationRef.current && hwGeneration === hardwareGenerationRef.current
+      );
 
       void (async () => {
         try {
@@ -251,14 +266,14 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
           if (hardwareOwnedRef.current) {
             await dev.emergencyStop();
           }
-          if (generation !== viewGenerationRef.current) return;
+          if (!isCurrentHardwareAction()) return;
 
           if (type === 'ems_wave') {
             hardwareOwnedRef.current = true;
             HapticEngine.heavyShock();
             const seconds = durationSec ?? 10;
             await dev.sendEmsWave('AB', target, seconds);
-            if (generation !== viewGenerationRef.current) return;
+            if (!isCurrentHardwareAction()) return;
             setLastActionText(`⚡ 已注入电击波形: ${target} (${seconds}s)`);
           } else if (type === 'ems_strength') {
             hardwareOwnedRef.current = true;
@@ -266,35 +281,35 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
             const strength = value ?? 30;
             const seconds = durationSec ?? 10;
             await dev.setEmsStrength('AB', strength);
+            if (!isCurrentHardwareAction()) return;
             dev.scheduleOutputStop('ems', seconds);
-            if (generation !== viewGenerationRef.current) return;
             setLastActionText(`⚡ 电击强度调至: ${strength} (${seconds}s)`);
           } else if (type === 'toy_pattern') {
             hardwareOwnedRef.current = true;
             const seconds = durationSec ?? 20;
             await dev.playToyPattern(target, seconds);
-            if (generation !== viewGenerationRef.current) return;
+            if (!isCurrentHardwareAction()) return;
             setLastActionText(`🎮 启动律动: ${target} (${seconds}s)`);
           } else if (type === 'toy_turbo') {
             hardwareOwnedRef.current = true;
             const seconds = durationSec ?? 5;
             await dev.triggerTurbo(seconds);
-            if (generation !== viewGenerationRef.current) return;
+            if (!isCurrentHardwareAction()) return;
             setLastActionText(`⚡ Turbo 暴走已启动 (${seconds}s)`);
           } else if (type === 'enema_pattern') {
             hardwareOwnedRef.current = true;
             await dev.playEnemaPattern(target);
-            if (generation !== viewGenerationRef.current) return;
+            if (!isCurrentHardwareAction()) return;
             setLastActionText(`🌊 启动灌肠调教: ${target}`);
           } else if (type === 'stop') {
             hardwareOwnedRef.current = false;
             HapticEngine.heavyShock();
             await dev.emergencyStop();
-            if (generation !== viewGenerationRef.current) return;
+            if (!isCurrentHardwareAction()) return;
             setLastActionText('🛑 所有硬件已安全停止');
           }
         } catch (error: any) {
-          if (generation === viewGenerationRef.current) {
+          if (isCurrentHardwareAction()) {
             setLastActionText(`⚠️ 硬件动作失败：${error?.message || error}`);
           }
         }
@@ -448,12 +463,14 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
   const handleCreateAiScript = async () => {
     const concept = aiCreatorPrompt.trim();
     if (concept.length < 4 || isAiCreating || aiRequestRef.current) return;
+    const generation = viewGenerationRef.current;
     const controller = new AbortController();
     aiRequestRef.current = controller;
     setIsAiCreating(true);
     setAiCreatorMessage('AI 正在搭建世界观、角色和第一幕剧情...');
     try {
       const generated = await DungeonAIEngine.getInstance().createScript(concept, controller.signal);
+      if (controller.signal.aborted || generation !== viewGenerationRef.current) return;
       const saved = DungeonScriptLibrary.getInstance().save(generated);
       if (!saved) throw new Error('本地剧本库保存失败');
       setCustomScripts(DungeonScriptLibrary.getInstance().getCustomScripts());
@@ -463,12 +480,12 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
       handleStartScript(saved, saved.initialStepId);
       setLastActionText(saved.generationNotice || 'AI 原创地牢已生成，可无限续写。');
     } catch (error: any) {
-      if (error?.name !== 'AbortError') {
+      if (!controller.signal.aborted && generation === viewGenerationRef.current && error?.name !== 'AbortError') {
         setAiCreatorMessage(`创作失败：${String(error?.message || error).slice(0, 200)}`);
       }
     } finally {
       if (aiRequestRef.current === controller) aiRequestRef.current = null;
-      setIsAiCreating(false);
+      if (generation === viewGenerationRef.current) setIsAiCreating(false);
     }
   };
 

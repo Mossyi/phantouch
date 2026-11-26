@@ -324,6 +324,9 @@ export class DZMMApiClient {
         if (done) break;
         resetIdleTimeout();
         pending += decoder.decode(value, { stream: true });
+        if (pending.length > 512_000) {
+          throw new Error('DZMM 流式响应单行超过安全长度限制');
+        }
         const lines = pending.split(/\r?\n/);
         pending = lines.pop() || '';
         lines.forEach(processLine);

@@ -41,18 +41,18 @@ public class NativeTtsPlugin extends Plugin implements TextToSpeech.OnInitListen
 
     @Override
     public void onInit(int status) {
-        ready = status == TextToSpeech.SUCCESS;
-        initFailed = !ready;
-        if (ready && textToSpeech != null) {
-            textToSpeech.setAudioAttributes(new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build());
-        }
-        PluginCall call = pendingCall;
-        pendingCall = null;
-        if (call == null) return;
         runOnUiSafe(() -> {
+            ready = status == TextToSpeech.SUCCESS;
+            initFailed = !ready;
+            if (ready && textToSpeech != null) {
+                textToSpeech.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build());
+            }
+            PluginCall call = pendingCall;
+            pendingCall = null;
+            if (call == null) return;
             if (ready) speakNow(call);
             else call.reject("手机系统语音引擎初始化失败");
         });
@@ -245,6 +245,10 @@ public class NativeTtsPlugin extends Plugin implements TextToSpeech.OnInitListen
 
     @Override
     protected void handleOnDestroy() {
+        PluginCall pending = pendingCall;
+        pendingCall = null;
+        if (pending != null) pending.reject("语音引擎已销毁");
+        finishActive(false, "语音引擎已销毁");
         if (textToSpeech != null) {
             textToSpeech.stop();
             textToSpeech.shutdown();

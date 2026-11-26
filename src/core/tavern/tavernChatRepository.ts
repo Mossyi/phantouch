@@ -101,7 +101,7 @@ export const exportTavernRepository = async (): Promise<{
   branchLibraries: TavernBranchRecord[];
   kvBlobs: TavernKvBlobRecord[];
 }> => {
-  await Promise.all([
+  await Promise.allSettled([
     ...sessionWriteQueues.values(),
     ...archiveWriteQueues.values(),
     ...branchWriteQueues.values(),
@@ -131,7 +131,7 @@ export const exportTavernRepository = async (): Promise<{
 
 const enqueueSessionWrite = (cardId: string, operation: () => Promise<boolean>): Promise<boolean> => {
   const previous = sessionWriteQueues.get(cardId) || Promise.resolve(true);
-  const next = previous.catch(() => false).then(operation);
+  const next = previous.catch(() => false).then(operation).catch(() => false);
   sessionWriteQueues.set(cardId, next);
   void next.finally(() => {
     if (sessionWriteQueues.get(cardId) === next) sessionWriteQueues.delete(cardId);
@@ -277,7 +277,7 @@ const waitForArchiveWrites = async (cardId: string) => {
 
 const enqueueArchiveWrite = (cardId: string, operation: () => Promise<boolean>): Promise<boolean> => {
   const previous = archiveWriteQueues.get(cardId) || Promise.resolve(true);
-  const next = previous.catch(() => false).then(operation);
+  const next = previous.catch(() => false).then(operation).catch(() => false);
   archiveWriteQueues.set(cardId, next);
   void next.finally(() => {
     if (archiveWriteQueues.get(cardId) === next) archiveWriteQueues.delete(cardId);

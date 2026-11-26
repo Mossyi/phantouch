@@ -200,6 +200,9 @@ export const ControlView: React.FC = () => {
     }
     if (channel === 'A' || channel === 'AB') pendingStrengthA.current = null;
     if (channel === 'B' || channel === 'AB') pendingStrengthB.current = null;
+    if (pendingStrengthA.current !== null || pendingStrengthB.current !== null) {
+      strengthDebounceTimer.current = setTimeout(flushPendingStrength, 100);
+    }
 
     if (channel === 'A' || channel === 'AB') setLocalStrengthA(nextA);
     if (channel === 'B' || channel === 'AB') setLocalStrengthB(nextB);

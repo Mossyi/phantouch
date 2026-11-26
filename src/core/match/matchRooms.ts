@@ -221,29 +221,46 @@ const fetchMatchGeneratedImage = async (result: string, signal: AbortSignal): Pr
   const url = new URL(result);
   if (url.protocol !== 'https:' || url.username || url.password) throw new Error('生图服务未返回可用图片。');
   // Download only the image the selected provider returned. Do not forward its API key or cookies.
-  const response = await fetch(url, { signal, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' });
-  const type = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-  if (!response.ok || !response.body || !MATCH_IMAGE_ACCEPT.split(',').includes(type)) {
-    throw new Error('生图服务返回的图片无法下载。');
-  }
-  const reader = response.body.getReader();
-  const chunks: ArrayBuffer[] = [];
-  let length = 0;
+  const downloadController = new AbortController();
+  let timedOut = false;
+  const onCallerAbort = () => downloadController.abort();
+  if (signal.aborted) downloadController.abort();
+  else signal.addEventListener('abort', onCallerAbort, { once: true });
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    downloadController.abort();
+  }, 60_000);
   try {
-    for (;;) {
-      const item = await reader.read();
-      if (item.done) break;
-      length += item.value.byteLength;
-      if (length > MAX_IMAGE_SOURCE_BYTES) {
-        await reader.cancel().catch(() => undefined);
-        throw new Error('生成的图片超过 12 MB。');
-      }
-      const copy = new ArrayBuffer(item.value.byteLength);
-      new Uint8Array(copy).set(item.value);
-      chunks.push(copy);
+    const response = await fetch(url, { signal: downloadController.signal, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' });
+    const type = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (!response.ok || !response.body || !MATCH_IMAGE_ACCEPT.split(',').includes(type)) {
+      throw new Error('生图服务返回的图片无法下载。');
     }
-    return new Blob(chunks, { type });
-  } finally { reader.releaseLock(); }
+    const reader = response.body.getReader();
+    const chunks: ArrayBuffer[] = [];
+    let length = 0;
+    try {
+      for (;;) {
+        const item = await reader.read();
+        if (item.done) break;
+        length += item.value.byteLength;
+        if (length > MAX_IMAGE_SOURCE_BYTES) {
+          await reader.cancel().catch(() => undefined);
+          throw new Error('生成的图片超过 12 MB。');
+        }
+        const copy = new ArrayBuffer(item.value.byteLength);
+        new Uint8Array(copy).set(item.value);
+        chunks.push(copy);
+      }
+      return new Blob(chunks, { type });
+    } finally { reader.releaseLock(); }
+  } catch (error) {
+    if (timedOut) throw new Error('下载生成图片超时，请稍后重试。');
+    throw error;
+  } finally {
+    clearTimeout(timeoutId);
+    signal.removeEventListener('abort', onCallerAbort);
+  }
 };
 
 export const generateMatchImage = async (description: string, config: LLMConfig, signal: AbortSignal): Promise<string> => {
@@ -1543,6 +1560,9 @@ export const exportMatchRoomToTavern = async (
   const store = TavernStore.getInstance();
   const card = buildTavernCardFromMatchProfile(profile, room, avatarDataUrl);
   const cardSaved = await store.addCardAsync(card);
+  if (!cardSaved) {
+    throw new Error('角色卡保存失败，可能是本地存储空间不足');
+  }
   const tavernMessages = room.messages
     .filter(m => m.content.trim() || m.imageKind)
     .map(m => ({

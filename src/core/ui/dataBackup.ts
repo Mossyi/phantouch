@@ -1,5 +1,6 @@
 import { SignInCodeEngine } from '../tavern/signInCodeEngine';
 import { exportTavernRepository } from '../tavern/tavernChatRepository';
+import { resetLargeTavernStorageCache } from '../tavern/tavernLargeStorage';
 import { listLocalAsmrCategories, listLocalAsmrTracks, getLocalAsmrBlob, restoreLocalAsmrLibrary, validateLocalAsmrFile, LocalAsmrCategory, LocalAsmrTrack } from '../asmr/localAudioLibrary';
 
 const MAGIC = 'YCYBK001';
@@ -93,8 +94,18 @@ export async function restoreBackupPackage(bundle: BackupPackage, mode: 'merge' 
       await SignInCodeEngine.flushRestoredAsync(restoredResult);
     }
   } catch (error) {
-    try { for (const [key, value] of previous) if (localStorage.getItem(key) !== value) { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value); } }
-    catch { throw new Error('恢复失败，且本机空间不足导致回滚不完整，请保留备份文件并清理空间后重试'); }
+    try {
+      for (const [key, value] of previous) {
+        if (localStorage.getItem(key) !== value) {
+          if (value === null) localStorage.removeItem(key);
+          else localStorage.setItem(key, value);
+        }
+      }
+      resetLargeTavernStorageCache();
+    } catch {
+      resetLargeTavernStorageCache();
+      throw new Error('恢复失败，且本机空间不足导致回滚不完整，请保留备份文件并清理空间后重试');
+    }
     throw error;
   }
 }
