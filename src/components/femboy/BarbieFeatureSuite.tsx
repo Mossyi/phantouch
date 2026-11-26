@@ -60,9 +60,13 @@ const sendRandomShock = (maxAllowed: number) => {
 
 const sendRandomToy = (maxAllowed: number) => {
   const deviceManager = DeviceManager.getInstance();
-  const randomRate = deviceManager.getRandomToyMotorRate('C', maxAllowed);
+  const isOpossum = deviceManager.isOpossumToyConnected();
+  const randomRate = deviceManager.getRandomToyMotorRate(isOpossum ? 'A' : 'C', maxAllowed);
   if (randomRate <= 0) return;
-  void deviceManager.setToyMotor(0, 0, randomRate).catch((error) => {
+  const cmd = isOpossum
+    ? deviceManager.setToyMotor(randomRate, 0, 0)
+    : deviceManager.setToyMotor(0, 0, randomRate);
+  void cmd.catch((error) => {
     console.error('榨精机指令发送失败:', error);
   });
 };
@@ -137,6 +141,7 @@ const MirrorCheck: React.FC<{ state: SuiteState; update: (patch: Partial<SuiteSt
 
   const cancelPendingWork = () => {
     scanGenerationRef.current++;
+    const hadShock = shockTimerRef.current !== null;
     if (captureTimerRef.current) clearTimeout(captureTimerRef.current);
     if (shockTimerRef.current) clearTimeout(shockTimerRef.current);
     captureTimerRef.current = null;
@@ -144,7 +149,9 @@ const MirrorCheck: React.FC<{ state: SuiteState; update: (patch: Partial<SuiteSt
     requestRef.current?.abort();
     requestRef.current = null;
     stopCamera();
-    void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+    if (hadShock) {
+      void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+    }
   };
   
   const startScan = async () => {
@@ -278,9 +285,18 @@ const MirrorCheck: React.FC<{ state: SuiteState; update: (patch: Partial<SuiteSt
     }
   };
 
-  useEffect(() => () => {
-    cancelPendingWork();
-    TTSManager.getInstance().stop();
+  const stopScanRef = useRef(stopScan);
+  stopScanRef.current = stopScan;
+
+  useEffect(() => {
+    const unsubscribeStop = DeviceManager.getInstance().subscribeEmergencyStop(() => {
+      stopScanRef.current(false);
+    });
+    return () => {
+      unsubscribeStop();
+      cancelPendingWork();
+      TTSManager.getInstance().stop();
+    };
   }, []);
 
   return <Panel title="魔镜审核 (AI Vision Check)" caption="拍摄的单张照片会发送到你配置的大模型接口进行视觉分析；照片不会写入实验室本地记录。">
@@ -722,6 +738,9 @@ const PostureCorrector: React.FC<{ state: SuiteState; update: (patch: Partial<Su
     announce('训练继续。');
   };
 
+  const finishSessionRef = useRef(finishSession);
+  finishSessionRef.current = finishSession;
+
   useEffect(() => {
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden' && phaseRef.current === 'training') {
@@ -731,8 +750,14 @@ const PostureCorrector: React.FC<{ state: SuiteState; update: (patch: Partial<Su
         stopOwnedOutput();
       }
     };
+    const unsubscribeStop = DeviceManager.getInstance().subscribeEmergencyStop(() => {
+      if (phaseRef.current !== 'idle') {
+        finishSessionRef.current(false);
+      }
+    });
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
+      unsubscribeStop();
       document.removeEventListener('visibilitychange', onVisibilityChange);
       sessionRef.current += 1;
       clearRuntime();
@@ -763,7 +788,7 @@ const PostureCorrector: React.FC<{ state: SuiteState; update: (patch: Partial<Su
         <label className="text-[9px] font-bold text-slate-500">灵敏度<select value={sensitivity} onChange={(event) => setSensitivity(event.target.value as BarbiePostureSensitivity)} className="mt-1 w-full rounded-xl border border-pink-100 bg-white p-2 text-[10px] text-slate-700"><option value="relaxed">宽松</option><option value="balanced">均衡</option><option value="strict">严格</option></select></label>
       </div>}
 
-      <div className={`relative overflow-hidden rounded-3xl border p-4 ${status === 'warning' ? 'border-rose-400 bg-rose-950' : status === 'signal-lost' || status === 'paused' ? 'border-amber-400 bg-amber-950' : 'border-emerald-500/50 bg-slate-900'}`}>
+      <div className={`relative overflow-hidden rounded-3xl border p-4 ${status === 'warning' ? 'border-rose-400 bg-rose-950' : status === 'signal-lost' || status === 'paused' ? 'border-amber-400 bg-amber-950' : 'border-emerald-500/50 bg-[#1f1621]'}`}>
         <div className="absolute bottom-0 left-0 h-1 bg-gradient-to-r from-pink-500 to-cyan-400 transition-all" style={{ width: `${progress}%` }} />
         <div className="flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2"><Hand className={`h-8 w-8 shrink-0 ${status === 'warning' ? 'text-rose-400 animate-pulse' : status === 'signal-lost' || status === 'paused' ? 'text-amber-300' : 'text-emerald-400'}`} /><div className="min-w-0"><p className="text-[10px] font-black text-slate-400">{statusCopy}</p><p className="truncate text-xs font-black text-white">{liveMetric}</p></div></div>
@@ -788,9 +813,9 @@ const PostureCorrector: React.FC<{ state: SuiteState; update: (patch: Partial<Su
 
       {error && <p className="rounded-2xl border border-rose-100 bg-rose-50 p-3 text-[10px] font-bold leading-relaxed text-rose-600">{error}</p>}
       {phase === 'idle' && <button onClick={() => void start()} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-pink-500 via-rose-500 to-orange-400 py-3 text-xs font-black text-white shadow-md"><Activity className="h-4 w-4" />开始校准并训练</button>}
-      {phase === 'calibrating' && <button onClick={() => finishSession(false)} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-800 py-3 text-xs font-black text-white"><ShieldAlert className="h-4 w-4" />取消校准</button>}
-      {phase === 'training' && <div className="grid grid-cols-2 gap-2"><button onClick={() => pauseSession()} className="flex items-center justify-center gap-2 rounded-2xl bg-amber-500 py-3 text-xs font-black text-white"><Clock className="h-4 w-4" />暂停</button><button onClick={() => finishSession(false)} className="flex items-center justify-center gap-2 rounded-2xl bg-slate-800 py-3 text-xs font-black text-white"><ShieldAlert className="h-4 w-4" />停止</button></div>}
-      {phase === 'paused' && <div className="grid grid-cols-3 gap-2"><button onClick={resumeTraining} className="flex items-center justify-center gap-1 rounded-2xl bg-emerald-500 py-3 text-[10px] font-black text-white"><Play className="h-3.5 w-3.5" />继续</button><button onClick={() => void start()} className="flex items-center justify-center gap-1 rounded-2xl bg-cyan-600 py-3 text-[10px] font-black text-white"><RefreshCw className="h-3.5 w-3.5" />重校准</button><button onClick={() => finishSession(false)} className="flex items-center justify-center gap-1 rounded-2xl bg-slate-800 py-3 text-[10px] font-black text-white"><ShieldAlert className="h-3.5 w-3.5" />停止</button></div>}
+      {phase === 'calibrating' && <button onClick={() => finishSession(false)} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-rose-600 py-3 text-xs font-black text-white"><ShieldAlert className="h-4 w-4" />取消校准</button>}
+      {phase === 'training' && <div className="grid grid-cols-2 gap-2"><button onClick={() => pauseSession()} className="flex items-center justify-center gap-2 rounded-2xl bg-amber-500 py-3 text-xs font-black text-white"><Clock className="h-4 w-4" />暂停</button><button onClick={() => finishSession(false)} className="flex items-center justify-center gap-2 rounded-2xl bg-rose-600 py-3 text-xs font-black text-white"><ShieldAlert className="h-4 w-4" />停止</button></div>}
+      {phase === 'paused' && <div className="grid grid-cols-3 gap-2"><button onClick={resumeTraining} className="flex items-center justify-center gap-1 rounded-2xl bg-emerald-500 py-3 text-[10px] font-black text-white"><Play className="h-3.5 w-3.5" />继续</button><button onClick={() => void start()} className="flex items-center justify-center gap-1 rounded-2xl bg-cyan-600 py-3 text-[10px] font-black text-white"><RefreshCw className="h-3.5 w-3.5" />重校准</button><button onClick={() => finishSession(false)} className="flex items-center justify-center gap-1 rounded-2xl bg-rose-600 py-3 text-[10px] font-black text-white"><ShieldAlert className="h-3.5 w-3.5" />停止</button></div>}
 
       <div className="grid grid-cols-3 gap-2 text-center text-[9px]"><div className="rounded-xl bg-pink-50 p-2"><strong className="block text-sm text-pink-600">{state.postureStats.completedSessions}</strong>完成次数</div><div className="rounded-xl bg-pink-50 p-2"><strong className="block text-sm text-pink-600">{state.postureStats.bestScore}</strong>最佳得分</div><div className="rounded-xl bg-pink-50 p-2"><strong className="block text-sm text-pink-600">{state.growth['仪态']}%</strong>仪态成长</div></div>
 
@@ -907,6 +932,7 @@ const Choreography: React.FC<{ state: SuiteState; update: (patch: Partial<SuiteS
   };
   
   const stop = () => {
+    const wasActive = Boolean(motionListenerRef.current || danceTimerRef.current || beatTimerRef.current || emsTimerRef.current);
     sessionRef.current++;
     setIsActive(false);
     if (motionListenerRef.current) {
@@ -925,15 +951,28 @@ const Choreography: React.FC<{ state: SuiteState; update: (patch: Partial<SuiteS
       clearTimeout(emsTimerRef.current);
       emsTimerRef.current = null;
     }
-    void DeviceManager.getInstance().setToyMotor(0, 0, 0).catch(() => undefined);
-    void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+    if (wasActive) {
+      void DeviceManager.getInstance().setToyMotor(0, 0, 0).catch(() => undefined);
+      void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+    }
     if (audioCtx.current) {
       void audioCtx.current.close().catch(() => undefined);
       audioCtx.current = null;
     }
   };
 
-  useEffect(() => () => stop(), []);
+  const stopRef = useRef(stop);
+  stopRef.current = stop;
+
+  useEffect(() => {
+    const unsubscribeStop = DeviceManager.getInstance().subscribeEmergencyStop(() => {
+      stopRef.current();
+    });
+    return () => {
+      unsubscribeStop();
+      stopRef.current();
+    };
+  }, []);
 
   return <Panel title="强迫发情律动 (BPM Slut Rhythm)" caption="播放节拍器。手机加速度计实时检测你的扭腰频率，必须严格与 BPM 匹配。太快、太慢、或不均匀，立刻电击。">
     <div className="rounded-3xl bg-slate-900 p-5 text-center shadow-xl border-2 border-pink-500/30">
@@ -952,7 +991,7 @@ const Choreography: React.FC<{ state: SuiteState; update: (patch: Partial<SuiteS
       {!isActive ? (
         <button onClick={() => void start()} className="w-full py-3 rounded-2xl bg-pink-600 text-white font-black">开始跟节拍扭腰</button>
       ) : (
-        <button onClick={stop} className="w-full py-3 rounded-2xl bg-slate-700 text-white font-black">中断</button>
+        <button onClick={stop} className="w-full py-3 rounded-2xl bg-rose-600 text-white font-black">中断</button>
       )}
     </div>
   </Panel>;
@@ -1004,6 +1043,7 @@ const DailyRituals: React.FC<{
   };
 
   const cleanupResources = () => {
+    const hadHardware = hardwareOptInRef.current && (wsRef.current !== null || intervalRef.current !== null || timeoutsRef.current.size > 0);
     sessionRef.current++;
     if (intervalRef.current) clearInterval(intervalRef.current);
     intervalRef.current = null;
@@ -1021,7 +1061,9 @@ const DailyRituals: React.FC<{
     streamRef.current = null;
     if (audioContextRef.current) void audioContextRef.current.close().catch(() => undefined);
     audioContextRef.current = null;
-    void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+    if (hadHardware) {
+      void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+    }
   };
 
   const issueOptionalFeedback = (session: number) => {
@@ -1298,34 +1340,34 @@ const DailyRituals: React.FC<{
   return <Panel title="仪式 2.0 · 本地验证流程" caption="使用真实 YOLO 结果或本机麦克风指标完成三项每日仪式；不再使用随机数伪造识别，也不会无检测自动通过。">
     <div className="space-y-3 rounded-3xl border border-purple-500/30 bg-slate-900 p-4 shadow-xl">
       <div className="grid grid-cols-3 gap-2">
-        <div className="col-span-2 rounded-2xl bg-slate-800 p-3">
-          <p className="text-[9px] font-black tracking-wider text-purple-300">DAILY RITUAL PROGRESS</p>
-          <p className="mt-1 text-sm font-black text-white">今日完成 {completedCount}/3</p>
-          <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-700"><div className="h-full rounded-full bg-gradient-to-r from-purple-500 to-pink-500 transition-all" style={{ width: `${completedCount / 3 * 100}%` }} /></div>
+        <div className="col-span-2 rounded-2xl bg-purple-50 border border-purple-200/80 p-3">
+          <p className="text-[9px] font-black tracking-wider text-purple-600">DAILY RITUAL PROGRESS</p>
+          <p className="mt-1 text-sm font-black text-slate-800">今日完成 {completedCount}/3</p>
+          <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-purple-100"><div className="h-full rounded-full bg-gradient-to-r from-purple-500 to-pink-500 transition-all" style={{ width: `${completedCount / 3 * 100}%` }} /></div>
         </div>
-        <div className={`grid place-items-center rounded-2xl text-center text-[10px] font-black ${completedCount === 3 ? 'bg-emerald-500 text-white' : 'bg-purple-950 text-purple-200'}`}>{completedCount === 3 ? '今日全通关' : `${3 - completedCount} 项待完成`}</div>
+        <div className={`grid place-items-center rounded-2xl text-center text-[10px] font-black ${completedCount === 3 ? 'bg-emerald-500 text-white' : 'bg-purple-600 text-white'}`}>{completedCount === 3 ? '今日全通关' : `${3 - completedCount} 项待完成`}</div>
       </div>
 
       {activeTask === null ? <>
         {BARBIE_DAILY_RITUAL_TASKS.map((task) => {
           const done = completedTaskIds.includes(task.id);
-          return <button key={task.id} onClick={() => startTask(task.id)} disabled={done} className={`w-full rounded-2xl border p-3 text-left transition ${done ? 'border-emerald-900 bg-emerald-950/40 text-emerald-400' : 'border-purple-500/50 bg-purple-900/25 text-purple-100 hover:bg-purple-900/50'}`}>
-            <div className="flex items-center justify-between gap-3"><span className="text-[11px] font-black"><CheckCircle2 className="mr-2 inline h-4 w-4" />{task.title}</span><span className="rounded-full bg-black/20 px-2 py-1 text-[9px] font-bold">{done ? '今日已完成' : task.sensor === 'yolo' ? 'YOLO' : '本机麦克风'}</span></div>
-            <p className="mt-1.5 text-[10px] leading-relaxed opacity-70">{task.description}</p>
+          return <button key={task.id} onClick={() => startTask(task.id)} disabled={done} className={`w-full rounded-2xl border p-3 text-left transition ${done ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-purple-200 bg-purple-50/80 text-purple-900 hover:bg-purple-100/80'}`}>
+            <div className="flex items-center justify-between gap-3"><span className="text-[11px] font-black"><CheckCircle2 className="mr-2 inline h-4 w-4" />{task.title}</span><span className="rounded-full bg-purple-200/60 px-2 py-1 text-[9px] font-bold text-purple-800">{done ? '今日已完成' : task.sensor === 'yolo' ? 'YOLO' : '本机麦克风'}</span></div>
+            <p className="mt-1.5 text-[10px] leading-relaxed opacity-80">{task.description}</p>
           </button>;
         })}
-        <label className={`flex items-start gap-2 rounded-2xl border p-3 text-[10px] font-bold leading-relaxed ${canOfferHardware ? 'border-amber-700 bg-amber-950/35 text-amber-200' : 'border-slate-700 bg-slate-800 text-slate-500'}`}>
+        <label className={`flex items-start gap-2 rounded-2xl border p-3 text-[10px] font-bold leading-relaxed ${canOfferHardware ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-slate-200 bg-slate-50 text-slate-500'}`}>
           <input type="checkbox" checked={hardwareOptIn} disabled={!canOfferHardware} onChange={(event) => setHardwareOptIn(event.target.checked)} className="mt-0.5 accent-amber-500" />
           <span>本次允许姿态持续偏离 5 秒时发送一次 1 秒触觉提示。默认关闭；{safetyConfig.emergencyLock ? '全局急停锁已激活。' : emsMaximum <= 0 ? 'EMS 上限为 0。' : `强度服从硬件调控 ${safetyConfig.minEmsStrength}–${emsMaximum}。`}</span>
         </label>
-      </> : <div className="space-y-3 rounded-2xl border border-purple-500 bg-black/35 p-4">
-        <div className="flex items-center justify-between"><div><p className="text-[9px] font-black tracking-wider text-purple-300">LIVE VERIFICATION</p><p className="mt-1 text-sm font-black text-white">{BARBIE_DAILY_RITUAL_TASKS.find((task) => task.id === activeTask)?.title}</p></div>{activeTask === 'voice' ? <Mic className="h-8 w-8 animate-pulse text-pink-400" /> : <Camera className="h-8 w-8 animate-pulse text-purple-400" />}</div>
-        <div className="h-2 overflow-hidden rounded-full bg-slate-800"><div className="h-full rounded-full bg-gradient-to-r from-purple-500 to-pink-500 transition-all" style={{ width: `${progress}%` }} /></div>
-        <p className="rounded-xl bg-slate-900 px-3 py-2 font-mono text-[10px] text-purple-200">{liveMetric}</p>
-        <button onClick={() => stopTask()} className="w-full rounded-xl bg-rose-700 py-2.5 text-[11px] font-black text-white">安全停止本次仪式</button>
+      </> : <div className="space-y-3 rounded-2xl border border-purple-300 bg-purple-50/80 p-4">
+        <div className="flex items-center justify-between"><div><p className="text-[9px] font-black tracking-wider text-purple-600">LIVE VERIFICATION</p><p className="mt-1 text-sm font-black text-slate-800">{BARBIE_DAILY_RITUAL_TASKS.find((task) => task.id === activeTask)?.title}</p></div>{activeTask === 'voice' ? <Mic className="h-8 w-8 animate-pulse text-pink-500" /> : <Camera className="h-8 w-8 animate-pulse text-purple-500" />}</div>
+        <div className="h-2 overflow-hidden rounded-full bg-purple-100"><div className="h-full rounded-full bg-gradient-to-r from-purple-500 to-pink-500 transition-all" style={{ width: `${progress}%` }} /></div>
+        <p className="rounded-xl bg-white border border-purple-200 px-3 py-2 font-mono text-[10px] text-purple-800">{liveMetric}</p>
+        <button onClick={() => stopTask()} className="w-full rounded-xl bg-rose-600 py-2.5 text-[11px] font-black text-white">安全停止本次仪式</button>
       </div>}
 
-      <p className={`rounded-2xl px-3 py-2 text-[10px] font-bold leading-relaxed ${runState === 'error' ? 'bg-rose-950 text-rose-300' : runState === 'completed' ? 'bg-emerald-950 text-emerald-300' : 'bg-slate-800 text-slate-300'}`}>{notice}</p>
+      <p className={`rounded-2xl px-3 py-2 text-[10px] font-bold leading-relaxed ${runState === 'error' ? 'bg-rose-50 text-rose-700 border border-rose-200' : runState === 'completed' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-700'}`}>{notice}</p>
       <p className="text-[9px] leading-relaxed text-slate-500">YOLO 仪式读取“全视之眼”最后一次成功连接的服务器地址；麦克风只计算实时音量，不录音、不保存内容。</p>
     </div>
   </Panel>;
@@ -1736,7 +1778,7 @@ const DirectorCut: React.FC<{ state: SuiteState; update: (patch: Partial<SuiteSt
           </div>
           <textarea value={customScript} onChange={e => setCustomScript(e.target.value)}
             placeholder="在此处编写你的专属惩罚剧本..."
-            className="w-full h-36 bg-slate-800 text-white text-xs p-3 rounded-xl border border-rose-500/50 outline-none font-mono resize-none" />
+            className="w-full h-36 bg-white text-slate-800 text-xs p-3 rounded-xl border border-rose-300 outline-none font-mono resize-none" />
           <div className="flex gap-2">
             <button onClick={() => setPhase('select')} className="flex-1 py-2 rounded-xl bg-slate-700 text-slate-300 font-bold text-xs">返回</button>
             <button onClick={parseCustomScript} className="flex-1 py-2 rounded-xl bg-rose-600 text-white font-bold text-xs">开始执行</button>
@@ -1938,6 +1980,7 @@ const VerbalTicEnforcer: React.FC<{ state: SuiteState; update: (patch: Partial<S
   };
   
   const stop = () => {
+    const wasActive = activeRef.current || shockTimerRef.current !== null || recognitionRef.current !== null;
     activeRef.current = false;
     setIsActive(false);
     if (shockTimerRef.current) {
@@ -1952,10 +1995,23 @@ const VerbalTicEnforcer: React.FC<{ state: SuiteState; update: (patch: Partial<S
       recognition.onend = null;
       try { recognition.abort(); } catch {}
     }
-    void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+    if (wasActive) {
+      void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+    }
   };
 
-  useEffect(() => () => stop(), []);
+  const stopRef = useRef(stop);
+  stopRef.current = stop;
+
+  useEffect(() => {
+    const unsubscribeStop = DeviceManager.getInstance().subscribeEmergencyStop(() => {
+      stopRef.current();
+    });
+    return () => {
+      unsubscribeStop();
+      stopRef.current();
+    };
+  }, []);
 
   return <Panel title="专属语癖 (Verbal Tic Enforcer)" caption="开启后台麦克风监听。如果你说的话结尾没有加上【喵】，毫不留情地给你一发电击。">
     <div className="rounded-3xl bg-slate-900 p-5 text-center shadow-xl border-2 border-teal-500/30">
@@ -1963,7 +2019,7 @@ const VerbalTicEnforcer: React.FC<{ state: SuiteState; update: (patch: Partial<S
       {!isActive ? (
         <button onClick={start} className="w-full py-3 rounded-2xl bg-teal-600 text-white font-black text-xs">开启语癖监听</button>
       ) : (
-        <button onClick={stop} className="w-full py-3 rounded-2xl bg-slate-700 text-white font-black text-xs">关闭监听</button>
+        <button onClick={stop} className="w-full py-3 rounded-2xl bg-rose-600 text-white font-black text-xs">关闭监听</button>
       )}
     </div>
   </Panel>;
@@ -1981,12 +2037,6 @@ export const BarbieFeatureSuite: React.FC<{ ritualVoicePromptsEnabled?: boolean 
   const bioStopLatch = useRef(false);
 
   useEffect(() => { safeStorageSet(STORAGE_KEY, JSON.stringify(state)); }, [state]);
-  useEffect(() => {
-    return () => {
-      void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
-      void DeviceManager.getInstance().setToyMotor(0, 0, 0).catch(() => undefined);
-    };
-  }, []);
 
   useEffect(() => {
     const onRitualComplete = (event: Event) => {
@@ -2417,24 +2467,33 @@ const ChastityCalendar: React.FC<{ state: SuiteState; update: (patch: Partial<Su
     window.addEventListener('ycy:usury-debt-updated', onDebtUpdate);
     return () => {
       window.removeEventListener('ycy:usury-debt-updated', onDebtUpdate);
+      const hadShock = shockTimerRef.current !== null;
       if (shockTimerRef.current) clearTimeout(shockTimerRef.current);
-      void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+      shockTimerRef.current = null;
+      if (hadShock) {
+        void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+      }
     };
   }, []);
 
-  // ── 越狱检测：监听任何手动调高震动的行为 ──────────────
+  // ── 越狱检测：仅在贞操锁显式写下上限时监听手动调高震动 ──────────────
   useEffect(() => {
     if (!isLocked) return;
-    if ((safetyConfig.maxToyMotorARate ?? 15) > 15) {
-      triggerJailbreak();
-      return;
-    }
-    const check = setInterval(() => {
-      const rate = safetyConfig.maxToyMotorARate ?? 15;
-      if (rate > 15) {
+    const checkCap = () => {
+      const storedCap = safeStorageGet('ycy_chastity_lock_cap');
+      if (storedCap === null) return false;
+      const capValue = Number(storedCap);
+      if (!Number.isFinite(capValue)) return false;
+      const liveCfg = useAppStore.getState().safetyConfig;
+      if ((liveCfg.maxToyMotorARate ?? 0) > capValue) {
         triggerJailbreak();
-        clearInterval(check);
+        return true;
       }
+      return false;
+    };
+    if (checkCap()) return;
+    const check = setInterval(() => {
+      if (checkCap()) clearInterval(check);
     }, 3000);
     return () => clearInterval(check);
   }, [isLocked, safetyConfig]);
@@ -2444,7 +2503,12 @@ const ChastityCalendar: React.FC<{ state: SuiteState; update: (patch: Partial<Su
     const now = Date.now();
     const newExpiry = Math.min(now + 30 * 24 * 60 * 60 * 1000, Math.max(getLockExpiry(), now) + 24 * 60 * 60 * 1000);
     safeStorageSet('ycy_chastity_lock', newExpiry.toString());
-    setSafetyConfig({ maxToyMotorARate: 5, maxToyMotorBRate: 5, maxToyMotorCRate: 5 });
+    const liveCfg = useAppStore.getState().safetyConfig;
+    const nextCapA = Math.min(liveCfg.maxToyMotorARate, 5);
+    const nextCapB = Math.min(liveCfg.maxToyMotorBRate, 5);
+    const nextCapC = Math.min(liveCfg.maxToyMotorCRate, 5);
+    safeStorageSet('ycy_chastity_lock_cap', String(nextCapA));
+    setSafetyConfig({ maxToyMotorARate: nextCapA, maxToyMotorBRate: nextCapB, maxToyMotorCRate: nextCapC });
     pulseShock(2000);
     void TTSManager.getInstance().speak('检测到越狱企图！锁定延长 24 小时，强度降至最低，承受电击惩罚！');
     pushLog('jailbreak', '越狱被捕获，锁定延长 24 小时，额外电击。');
@@ -2489,7 +2553,12 @@ const ChastityCalendar: React.FC<{ state: SuiteState; update: (patch: Partial<Su
       setRollResult('denied');
       safeStorageSet('ycy_chastity_lock', (Date.now() + lockMs).toString());
       setRemaining(lockMs);
-      setSafetyConfig({ maxToyMotorARate: 15, maxToyMotorBRate: 15, maxToyMotorCRate: 15 });
+      const liveCfg = useAppStore.getState().safetyConfig;
+      const nextCapA = Math.min(liveCfg.maxToyMotorARate, 15);
+      const nextCapB = Math.min(liveCfg.maxToyMotorBRate, 15);
+      const nextCapC = Math.min(liveCfg.maxToyMotorCRate, 15);
+      safeStorageSet('ycy_chastity_lock_cap', String(nextCapA));
+      setSafetyConfig({ maxToyMotorARate: nextCapA, maxToyMotorBRate: nextCapB, maxToyMotorCRate: nextCapC });
       void TTSManager.getInstance().speak(`被拒绝了。锁定${lockHours}小时，趴在地上想清楚自己的身份。`);
       pushLog('denied', `${mode}模式申请，拒绝，锁定 ${lockHours}h。`);
       addAudit(`排精轮盘【拒绝】，锁定 ${lockHours}h。`);
@@ -2497,8 +2566,8 @@ const ChastityCalendar: React.FC<{ state: SuiteState; update: (patch: Partial<Su
     } else {
       setRollResult('allowed');
       safeStorageRemove('ycy_chastity_lock');
+      safeStorageRemove('ycy_chastity_lock_cap');
       setRemaining(0);
-      setSafetyConfig({ maxToyMotorARate: 20, maxToyMotorBRate: 20, maxToyMotorCRate: 20 });
       void TTSManager.getInstance().speak('主人大发慈悲，允许你今天释放一次。珍惜它。');
       pushLog('allowed', `${mode}模式申请，批准。`);
       addAudit('排精轮盘【允许】，限制解除。');
@@ -2514,12 +2583,12 @@ const ChastityCalendar: React.FC<{ state: SuiteState; update: (patch: Partial<Su
     const currentDebt = getDebt();
     const nextDebt = Math.min(10_000, currentDebt + contractShocks);
     safeStorageRemove('ycy_chastity_lock');
+    safeStorageRemove('ycy_chastity_lock_cap');
     safeStorageSet('ycy_usury_debt', String(nextDebt));
     if (currentDebt === 0) safeStorageSet('ycy_usury_interest_at', String(Date.now() + 86_400_000));
     setDebt(nextDebt);
     setRollResult('allowed');
     setRemaining(0);
-    setSafetyConfig({ maxToyMotorARate: 20, maxToyMotorBRate: 20, maxToyMotorCRate: 20 });
     void TTSManager.getInstance().speak(`血契签署。你欠下了${contractShocks}次电击的债务，主人会随时随地向你催收，加上每24小时滚息2次。`);
     pushLog('contract', `签署血契，借${contractShocks}次电击债务。`);
     addAudit(`签署高利贷血契，欠${contractShocks}次电击，24h滚息2次。`);
@@ -2656,7 +2725,7 @@ const ChastityCalendar: React.FC<{ state: SuiteState; update: (patch: Partial<Su
           </div>
           <textarea value={petitionText} onChange={e => setPetitionText(e.target.value)}
             placeholder="例：主人大人，奴才知道错了，奴才发誓会更加乖巧顺从，恳请主人开恩允许奴才今日申请..."
-            className="w-full h-28 bg-slate-800 text-white text-xs p-3 rounded-xl border border-pink-500/50 outline-none resize-none" />
+            className="w-full h-28 bg-white text-slate-800 text-xs p-3 rounded-xl border border-pink-300 outline-none resize-none" />
           <div className="flex gap-2">
             <button onClick={() => setPhase('main')} className="flex-1 py-2 rounded-xl bg-slate-700 text-slate-300 text-xs font-bold">返回</button>
             <button onClick={() => {
@@ -2961,24 +3030,35 @@ const SilenceTraining: React.FC<{ state: SuiteState; update: (patch: Partial<Sui
     }, 10000, session);
   };
 
-  const stopTraining = () => {
+  const stopTraining = (triggerHardwareStop = true) => {
     clearSession();
     setIsActive(false);
-    void DeviceManager.getInstance().emergencyStop();
+    if (triggerHardwareStop) {
+      void DeviceManager.getInstance().emergencyStop();
+    }
     setBegStatus('');
     setVol(0);
   };
 
-  useEffect(() => () => {
-    clearSession();
-    TTSManager.getInstance().stop();
+  const stopTrainingRef = useRef(stopTraining);
+  stopTrainingRef.current = stopTraining;
+
+  useEffect(() => {
+    const unsubscribeStop = DeviceManager.getInstance().subscribeEmergencyStop(() => {
+      stopTrainingRef.current(false);
+    });
+    return () => {
+      unsubscribeStop();
+      clearSession();
+      TTSManager.getInstance().stop();
+    };
   }, []);
 
   return <Panel title="麦克风声控检测：绝对噤声" caption="启动后，通道 C (榨精机) 将持续运作，请保持绝对安静。一旦麦克风检测到您的音量（娇喘声）超过噤声红线，瞬间降下高强度电击惩罚。">
     <div className="rounded-3xl bg-slate-900 p-5 text-center shadow-xl border-2 border-indigo-500/30">
       <div className="flex items-center justify-between mb-2">
         <span className="text-xs font-black text-indigo-400 flex items-center gap-1"><AudioLines className="w-4 h-4"/> 实时音量侦测</span>
-        <span className="text-[10px] font-mono text-white bg-slate-800 px-2 py-0.5 rounded">V: {vol.toFixed(1)} / {threshold}</span>
+        <span className="text-[10px] font-mono text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded">V: {vol.toFixed(1)} / {threshold}</span>
       </div>
       
       <div className="w-full h-4 bg-slate-800 rounded-full overflow-hidden relative">
@@ -2995,13 +3075,13 @@ const SilenceTraining: React.FC<{ state: SuiteState; update: (patch: Partial<Sui
         {!isActive ? (
           <div className="space-y-2">
             <button onClick={() => void startTraining()} className="w-full py-3 rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 text-white font-black text-xs shadow-lg shadow-indigo-500/20">开始绝对噤声特训</button>
-            {begStatus && <button onClick={stopTraining} className="w-full rounded-xl bg-slate-800 py-2 text-[10px] font-bold text-slate-300">取消等待并安全停止</button>}
+            {begStatus && <button onClick={() => stopTraining(false)} className="w-full rounded-xl bg-slate-800 py-2 text-[10px] font-bold text-slate-500">取消等待并安全停止</button>}
           </div>
         ) : (
           
           <>
             <button onClick={() => void handleBeg()} className="w-full py-2 mb-2 rounded-xl bg-pink-900/50 text-pink-300 font-bold text-xs border border-pink-700/50">说出停止请求并交由 AI 确认</button>
-            <button onClick={stopTraining} className="w-full py-3 rounded-2xl bg-rose-600 text-white font-black text-xs shadow-lg shadow-rose-500/20 animate-pulse">停止特训 (全局急停)</button>
+            <button onClick={() => stopTraining(true)} className="w-full py-3 rounded-2xl bg-rose-600 text-white font-black text-xs shadow-lg shadow-rose-500/20 animate-pulse">停止特训 (全局急停)</button>
           </>
 
         )}
@@ -3027,6 +3107,8 @@ const TypingObedience: React.FC<{ state: SuiteState; update: (patch: Partial<Sui
   const visualTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const nextVisualPulseAtRef = useRef(0);
   const activeRef = useRef(false);
+  const isComposingRef = useRef(false);
+  const committedTextRef = useRef('');
   const maxIntensityRef = useRef(HARDWARE_OUTPUT_CEILING);
 
   const sentences = [
@@ -3044,6 +3126,8 @@ const TypingObedience: React.FC<{ state: SuiteState; update: (patch: Partial<Sui
     visualTimer.current = null;
     nextVisualPulseAtRef.current = 0;
     activeRef.current = true;
+    isComposingRef.current = false;
+    committedTextRef.current = '';
     setIsActive(true);
     setCompleted(0);
     setInputText('');
@@ -3095,7 +3179,10 @@ const TypingObedience: React.FC<{ state: SuiteState; update: (patch: Partial<Sui
   };
 
   const handleStop = () => {
+    const wasActive = activeRef.current || typeTimer.current !== null || emsTimer.current !== null;
     activeRef.current = false;
+    isComposingRef.current = false;
+    committedTextRef.current = '';
     setIsActive(false);
     if (typeTimer.current) clearInterval(typeTimer.current);
     if (emsTimer.current) clearTimeout(emsTimer.current);
@@ -3107,12 +3194,16 @@ const TypingObedience: React.FC<{ state: SuiteState; update: (patch: Partial<Sui
     setBlurLevel(0);
     setWobble(false);
     setInvert(false);
-    void DeviceManager.getInstance().setToyMotor(0,0,0).catch(() => undefined);
-    void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+    if (wasActive) {
+      void DeviceManager.getInstance().setToyMotor(0,0,0).catch(() => undefined);
+      void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+    }
   };
 
   const punish = () => {
     if (!activeRef.current) return;
+    isComposingRef.current = false;
+    committedTextRef.current = '';
     setCompleted(0);
     setInputText('');
     const randomStrength = Math.floor(Math.random() * (140 - 65 + 1)) + 65;
@@ -3130,30 +3221,26 @@ const TypingObedience: React.FC<{ state: SuiteState; update: (patch: Partial<Sui
     emsTimer.current = setTimeout(() => void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined), 2000);
   };
 
-  const handleInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const val = e.target.value;
-    lastTypeTime.current = Date.now();
-    
-    // Check backspace or typing error
-    if (val.length < inputText.length) {
-      punish();
-      return;
-    }
-    
-    // Check if the typed portion matches target
-    const currentSegment = val.substring(inputText.length);
-    const expectedSegment = targetText.substring(inputText.length, inputText.length + currentSegment.length);
-    
-    if (currentSegment !== expectedSegment) {
+  const validateTypedValue = (val: string) => {
+    const prevCommitted = committedTextRef.current;
+    // Check backspace or typing error against committed prefix
+    if (val.length < prevCommitted.length) {
       punish();
       return;
     }
 
+    if (!targetText.startsWith(val)) {
+      punish();
+      return;
+    }
+
+    committedTextRef.current = val;
     setInputText(val);
 
     if (val === targetText) {
       const nextCompleted = completed + 1;
       setCompleted(nextCompleted);
+      committedTextRef.current = '';
       setInputText('');
       
       if (nextCompleted >= targetCount) {
@@ -3172,7 +3259,19 @@ const TypingObedience: React.FC<{ state: SuiteState; update: (patch: Partial<Sui
     }
   };
 
+  const handleInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const val = e.target.value;
+    lastTypeTime.current = Date.now();
+    // 中文拼音输入法组合期间暂不做错字判定，待候选词上屏后再校验
+    if (isComposingRef.current || (e.nativeEvent as InputEvent)?.isComposing) {
+      setInputText(val);
+      return;
+    }
+    validateTypedValue(val);
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (isComposingRef.current || e.nativeEvent.isComposing) return;
     if (e.key === 'Backspace' || e.key === 'Delete') {
       e.preventDefault();
       punish();
@@ -3184,7 +3283,18 @@ const TypingObedience: React.FC<{ state: SuiteState; update: (patch: Partial<Sui
     punish(); // Pesting is cheating
   };
 
-  useEffect(() => { return () => handleStop(); }, []);
+  const handleStopRef = useRef(handleStop);
+  handleStopRef.current = handleStop;
+
+  useEffect(() => {
+    const unsubscribeStop = DeviceManager.getInstance().subscribeEmergencyStop(() => {
+      handleStopRef.current();
+    });
+    return () => {
+      unsubscribeStop();
+      handleStopRef.current();
+    };
+  }, []);
 
   return <Panel title="强制抄写地狱" caption="禁用复制粘贴、禁用退格。在强烈的快感干扰和视线扭曲下，一字不差地手打服从宣言。打错一个字瞬间清零并承受高压电击。">
     <div className={`rounded-3xl bg-slate-900 p-5 shadow-xl border-2 border-rose-500/30 transition-all ${wobble ? 'translate-x-2 translate-y-[-4px] rotate-1' : ''} ${invert ? 'invert' : ''}`}>
@@ -3208,10 +3318,16 @@ const TypingObedience: React.FC<{ state: SuiteState; update: (patch: Partial<Sui
           <textarea
             value={inputText}
             onChange={handleInput}
+            onCompositionStart={() => { isComposingRef.current = true; }}
+            onCompositionEnd={(e) => {
+              isComposingRef.current = false;
+              lastTypeTime.current = Date.now();
+              validateTypedValue(e.currentTarget.value);
+            }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
-            placeholder="在此处输入... (严禁退格与复制)"
-            className="w-full h-24 bg-slate-800 text-white p-3 rounded-xl border border-rose-500 outline-none text-sm resize-none focus:ring-2 focus:ring-rose-500 transition-all duration-75"
+            placeholder="在此处输入... (支持中文输入法，严禁退格与复制)"
+            className="w-full h-24 bg-white text-slate-800 p-3 rounded-xl border border-rose-400 outline-none text-sm resize-none focus:ring-2 focus:ring-rose-500 transition-all duration-75"
             style={{ filter: `blur(${blurLevel}px) hue-rotate(${blurLevel * 10}deg)` }}
           />
           <button onClick={handleStop} className="mt-3 w-full py-2.5 rounded-xl bg-slate-800 text-slate-400 font-bold text-xs">放弃任务并接受终极惩罚</button>
@@ -3374,6 +3490,7 @@ const EdgingMetronome: React.FC<{ state: SuiteState; liveState: HeartRateState; 
   };
 
   const stopMetronome = () => {
+    const wasActive = activeRef.current || animationRef.current !== null || emsTimerRef.current !== null;
     activeRef.current = false;
     setIsActive(false);
     if (animationRef.current !== null) cancelAnimationFrame(animationRef.current);
@@ -3382,16 +3499,27 @@ const EdgingMetronome: React.FC<{ state: SuiteState; liveState: HeartRateState; 
     if (visualTimerRef.current) clearTimeout(visualTimerRef.current);
     emsTimerRef.current = null;
     visualTimerRef.current = null;
-    void DeviceManager.getInstance().setToyMotor(0,0,0).catch(() => undefined);
-    void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+    if (wasActive) {
+      void DeviceManager.getInstance().setToyMotor(0,0,0).catch(() => undefined);
+      void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+    }
     if (audioCtxRef.current) {
         void audioCtxRef.current.close().catch(() => undefined);
         audioCtxRef.current = null;
     }
   };
 
+  const stopMetronomeRef = useRef(stopMetronome);
+  stopMetronomeRef.current = stopMetronome;
+
   useEffect(() => {
-    return () => stopMetronome();
+    const unsubscribeStop = DeviceManager.getInstance().subscribeEmergencyStop(() => {
+      stopMetronomeRef.current();
+    });
+    return () => {
+      unsubscribeStop();
+      stopMetronomeRef.current();
+    };
   }, []);
 
   // UI Pendulum rotation based on BPM
@@ -3496,6 +3624,7 @@ const BimboTraining: React.FC<{ state: SuiteState; update: (patch: Partial<Suite
 
   const audioCtxRef = useRef<AudioContext | null>(null);
   const trainingActiveRef = useRef(false);
+  const scoreRef = useRef(0);
   const phaseRef = useRef<BimboPhase>('idle');
   const trainingTimeoutsRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const memoryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -3584,7 +3713,8 @@ const BimboTraining: React.FC<{ state: SuiteState; update: (patch: Partial<Suite
 
   const reward = () => {
     if (!trainingActiveRef.current) return;
-    setScore(s => s + 1);
+    scoreRef.current += 1;
+    setScore(scoreRef.current);
     const praises = ['乖乖放弃思考的样子真可爱。', '很好，大脑越来越空白了。', '没错，当个笨蛋才是你的宿命。'];
     if (Math.random() > 0.6) void TTSManager.getInstance().speak(praises[Math.floor(Math.random() * praises.length)]);
     nextPhase();
@@ -3592,13 +3722,14 @@ const BimboTraining: React.FC<{ state: SuiteState; update: (patch: Partial<Suite
 
   const nextPhase = () => {
     if (!trainingActiveRef.current) return;
+    const currentScore = scoreRef.current;
     const phases: BimboPhase[] = ['math', 'stroop', 'reflex', 'focus', 'mantra', 'identity', 'audio', 'memory', 'nback'];
     const next = phases[Math.floor(Math.random() * phases.length)];
     setPhase(next);
     
     // Persistent blur made later tasks unreadable; visual interference is now
     // applied only by the bounded punishment pulse above.
-    playBinaural(score);
+    playBinaural(currentScore);
     
     if (next === 'focus') {
       setFocusPos({ x: 10 + Math.random() * 80, y: 20 + Math.random() * 60 });
@@ -3629,7 +3760,7 @@ const BimboTraining: React.FC<{ state: SuiteState; update: (patch: Partial<Suite
       setAudioTarget(w);
       void TTSManager.getInstance().speak(`复述：${w}`);
     } else if (next === 'memory') {
-      const seqLength = Math.min(6, 3 + Math.floor(score / 10)); // Gets harder over time
+      const seqLength = Math.min(6, 3 + Math.floor(currentScore / 10)); // Gets harder over time
       const newSeq = Array.from({length: seqLength}, () => Math.floor(Math.random() * 9));
       setMemSequence(newSeq);
       setMemInput([]);
@@ -3642,7 +3773,7 @@ const BimboTraining: React.FC<{ state: SuiteState; update: (patch: Partial<Suite
          setMemShowTarget(false);
       }, 2500); // Only 2.5 seconds to memorize
     } else if (next === 'nback') {
-      const n = score > 15 ? 3 : 2; // Harder N-back for advanced bimbos
+      const n = currentScore > 15 ? 3 : 2; // Harder N-back for advanced bimbos
       setNbackN(n);
       nbackNRef.current = n;
       setNbackHistory([]);
@@ -3782,6 +3913,7 @@ const BimboTraining: React.FC<{ state: SuiteState; update: (patch: Partial<Suite
     trainingActiveRef.current = true;
     clearTrainingTimeouts();
     initAudio();
+    scoreRef.current = 0;
     setScore(0);
     setDisorientation(0);
     sendRandomToy(maxIntensityRef.current);
@@ -3790,20 +3922,34 @@ const BimboTraining: React.FC<{ state: SuiteState; update: (patch: Partial<Suite
   };
 
   const stopTraining = () => {
+    const wasActive = trainingActiveRef.current;
     trainingActiveRef.current = false;
     clearTrainingTimeouts();
     setPhase('idle');
     setDisorientation(0);
-    void DeviceManager.getInstance().setToyMotor(0, 0, 0).catch(() => undefined);
-    void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
-    TTSManager.getInstance().stop();
+    if (wasActive) {
+      void DeviceManager.getInstance().setToyMotor(0, 0, 0).catch(() => undefined);
+      void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+      TTSManager.getInstance().stop();
+    }
     if (audioCtxRef.current) {
       void audioCtxRef.current.close().catch(() => undefined);
       audioCtxRef.current = null;
     }
   };
 
-  useEffect(() => () => stopTraining(), []);
+  const stopTrainingRef = useRef(stopTraining);
+  stopTrainingRef.current = stopTraining;
+
+  useEffect(() => {
+    const unsubscribeStop = DeviceManager.getInstance().subscribeEmergencyStop(() => {
+      stopTrainingRef.current();
+    });
+    return () => {
+      unsubscribeStop();
+      stopTrainingRef.current();
+    };
+  }, []);
 
   // Math Handlers
   const handleMath = (selectedAnswer: number) => {
@@ -3921,11 +4067,11 @@ const BimboTraining: React.FC<{ state: SuiteState; update: (patch: Partial<Suite
 
       {phase === 'math' && (
         <div className="space-y-6 animate-in fade-in zoom-in duration-300 relative z-10">
-          <p className="text-[10px] text-pink-400 font-bold tracking-widest">逻辑剥夺：反向算术</p>
-          <p className="text-5xl font-black text-white blur-[1px]">{mathQ.a} + {mathQ.b} = ?</p>
+          <p className="text-[10px] text-pink-500 font-bold tracking-widest">逻辑剥夺：反向算术</p>
+          <p className="text-5xl font-black text-slate-800 blur-[1px]">{mathQ.a} + {mathQ.b} = ?</p>
           <div className="grid grid-cols-2 gap-3">
-             <button onClick={() => handleMath(mathQ.a + mathQ.b)} className="bg-slate-800 border-2 border-slate-700 text-white font-black px-4 py-4 rounded-xl text-2xl hover:border-pink-500">{mathQ.a + mathQ.b}</button>
-             <button onClick={() => handleMath(mathQ.wrongAnswer)} className="bg-slate-800 border-2 border-slate-700 text-white font-black px-4 py-4 rounded-xl text-2xl hover:border-pink-500">{mathQ.wrongAnswer}</button>
+             <button onClick={() => handleMath(mathQ.a + mathQ.b)} className="bg-slate-100 border-2 border-slate-300 text-slate-800 font-black px-4 py-4 rounded-xl text-2xl hover:border-pink-500">{mathQ.a + mathQ.b}</button>
+             <button onClick={() => handleMath(mathQ.wrongAnswer)} className="bg-slate-100 border-2 border-slate-300 text-slate-800 font-black px-4 py-4 rounded-xl text-2xl hover:border-pink-500">{mathQ.wrongAnswer}</button>
           </div>
           <p className="text-[9px] text-slate-500">提示：如果你还剩一点理智，就故意选错。选对等于电击。</p>
         </div>
@@ -4016,7 +4162,7 @@ const BimboTraining: React.FC<{ state: SuiteState; update: (patch: Partial<Suite
         <div className="space-y-4 animate-in fade-in zoom-in duration-300 relative z-10">
           <p className="text-[10px] text-pink-400 font-bold tracking-widest">语言退化：在乱码中拼写句子</p>
           <p className="text-lg font-black text-pink-200">{mantraTarget}</p>
-          <div className="min-h-[40px] w-full bg-slate-950 rounded-xl p-2 font-bold text-white flex items-center justify-center border-2 border-pink-500/50">
+          <div className="min-h-[40px] w-full bg-slate-100 rounded-xl p-2 font-bold text-slate-800 flex items-center justify-center border-2 border-pink-500/50">
              {mantraInput || <span className="text-slate-500">...</span>}
           </div>
           
@@ -4038,7 +4184,7 @@ const BimboTraining: React.FC<{ state: SuiteState; update: (patch: Partial<Suite
       {phase === 'identity' && (
         <div className="space-y-4 animate-in fade-in zoom-in duration-300 relative z-10">
           <p className="text-[10px] text-rose-400 font-bold tracking-widest animate-pulse">1.5秒极限反应！认知重置！</p>
-          <p className="text-xl font-black text-white">{identityQ.q}</p>
+          <p className="text-xl font-black text-slate-800">{identityQ.q}</p>
           <div className="grid grid-cols-3 gap-1.5">
             {identityQ.options.map((opt, i) => (
               <button 
@@ -4059,6 +4205,7 @@ const BimboTraining: React.FC<{ state: SuiteState; update: (patch: Partial<Suite
                const heldTime = Date.now() - focusTimer;
                if (heldTime < 5000) {
                  punish('连手指都控制不住的发抖了吗？定力太差了！重来！');
+                 scoreRef.current = 0;
                  setScore(0);
                } else {
                  reward();
@@ -4156,6 +4303,7 @@ const MedusaTraining: React.FC<{ state: SuiteState; update: (patch: Partial<Suit
   };
 
   const stopTraining = () => {
+    const wasActive = Boolean(motionListenerRef.current || shockTimerRef.current);
     trainingSessionRef.current += 1;
     setIsActive(false);
     if (motionListenerRef.current) {
@@ -4165,11 +4313,24 @@ const MedusaTraining: React.FC<{ state: SuiteState; update: (patch: Partial<Suit
     lastMotion.current = { x: 0, y: 0, z: 0 };
     if (shockTimerRef.current) clearTimeout(shockTimerRef.current);
     shockTimerRef.current = null;
-    void DeviceManager.getInstance().setToyMotor(0, 0, 0).catch(() => undefined);
-    void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+    if (wasActive) {
+      void DeviceManager.getInstance().setToyMotor(0, 0, 0).catch(() => undefined);
+      void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+    }
   };
 
-  useEffect(() => () => stopTraining(), []);
+  const stopTrainingRef = useRef(stopTraining);
+  stopTrainingRef.current = stopTraining;
+
+  useEffect(() => {
+    const unsubscribeStop = DeviceManager.getInstance().subscribeEmergencyStop(() => {
+      stopTrainingRef.current();
+    });
+    return () => {
+      unsubscribeStop();
+      stopTrainingRef.current();
+    };
+  }, []);
 
   return <Panel title="美杜莎之眼 (绝对静止)" caption="将手机平放在腹部。榨精机会全功率运作，若因快感抽搐导致手机出现微小晃动，立即降下雷击。">
     <div className="rounded-3xl bg-slate-900 p-5 text-center shadow-xl border-2 border-emerald-500/30">
@@ -4261,6 +4422,7 @@ const EyeLockTraining: React.FC<{ state: SuiteState; update: (patch: Partial<Sui
   };
 
   const stopTraining = () => {
+    const wasActive = Boolean(checkTimerRef.current || streamRef.current || shockTimerRef.current);
     trainingSessionRef.current += 1;
     setIsActive(false);
     setTrackingStatus('');
@@ -4275,9 +4437,14 @@ const EyeLockTraining: React.FC<{ state: SuiteState; update: (patch: Partial<Sui
     if (videoRef.current) videoRef.current.srcObject = null;
     if (shockTimerRef.current) clearTimeout(shockTimerRef.current);
     shockTimerRef.current = null;
-    void DeviceManager.getInstance().setToyMotor(0,0,0).catch(() => undefined);
-    void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+    if (wasActive) {
+      void DeviceManager.getInstance().setToyMotor(0,0,0).catch(() => undefined);
+      void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+    }
   };
+
+  const stopTrainingRef = useRef(stopTraining);
+  stopTrainingRef.current = stopTraining;
 
   useEffect(() => {
     if (isActive && videoRef.current && streamRef.current) {
@@ -4286,7 +4453,15 @@ const EyeLockTraining: React.FC<{ state: SuiteState; update: (patch: Partial<Sui
     }
   }, [isActive]);
 
-  useEffect(() => () => stopTraining(), []);
+  useEffect(() => {
+    const unsubscribeStop = DeviceManager.getInstance().subscribeEmergencyStop(() => {
+      stopTrainingRef.current();
+    });
+    return () => {
+      unsubscribeStop();
+      stopTrainingRef.current();
+    };
+  }, []);
 
   return <Panel title="视觉强制剥夺" caption="浏览器支持 FaceDetector 时仅检查人脸是否持续在画面中；不支持时仅预览且不自动处罚，无法判断闭眼或视线方向。">
     <div className="rounded-3xl bg-slate-900 p-5 text-center shadow-xl border-2 border-indigo-500/30 overflow-hidden relative">
@@ -4314,25 +4489,43 @@ const TightropeTraining: React.FC<{ state: SuiteState; liveState: HeartRateState
   const shockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastPunishmentRef = useRef(0);
 
+  const activeRef = useRef(false);
+
   const startTraining = () => {
     if (!liveState.isConnected) {
       alert("必须连接心率设备！"); return;
     }
     lastPunishmentRef.current = 0;
+    activeRef.current = true;
     setIsActive(true);
     void TTSManager.getInstance().speak('心率走钢丝开始。保持心跳在 115 到 125 之间。太低说明你不够兴奋，太高说明你企图释放。违规即电击。');
     if (!liveState.isSimulator) sendRandomToy(HARDWARE_OUTPUT_CEILING);
   };
 
   const stopTraining = () => {
+    const wasActive = activeRef.current || shockTimerRef.current !== null;
+    activeRef.current = false;
     setIsActive(false);
     if (shockTimerRef.current) clearTimeout(shockTimerRef.current);
     shockTimerRef.current = null;
-    void DeviceManager.getInstance().setToyMotor(0,0,0).catch(() => undefined);
-    void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+    if (wasActive) {
+      void DeviceManager.getInstance().setToyMotor(0,0,0).catch(() => undefined);
+      void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+    }
   };
 
-  useEffect(() => () => stopTraining(), []);
+  const stopTrainingRef = useRef(stopTraining);
+  stopTrainingRef.current = stopTraining;
+
+  useEffect(() => {
+    const unsubscribeStop = DeviceManager.getInstance().subscribeEmergencyStop(() => {
+      stopTrainingRef.current();
+    });
+    return () => {
+      unsubscribeStop();
+      stopTrainingRef.current();
+    };
+  }, []);
 
   // Check heart rate bounds continuously while active
   useEffect(() => {

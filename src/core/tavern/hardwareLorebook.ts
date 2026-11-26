@@ -834,8 +834,9 @@ export class HardwareLorebookEngine {
     } else if (act.type === 'toy_motor') {
       await dev.setToyMotor(level, Math.round(level * 0.8), Math.round(level * 0.9));
       issued = true;
-    } else if (act.type === 'toy_pattern' && act.target && aiDurationSec !== null) {
-      await dev.playToyPattern(act.target, aiDurationSec);
+    } else if (act.type === 'toy_pattern' && act.target) {
+      const patternSec = aiDurationSec !== null ? aiDurationSec : Math.max(1, Math.min(300, act.durationSec || 20));
+      await dev.playToyPattern(act.target, patternSec);
       issued = true;
     } else if (act.type === 'enema_fill' && aiDurationSec !== null) {
       await dev.enemaFill(aiDurationSec);

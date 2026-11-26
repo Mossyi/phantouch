@@ -251,13 +251,15 @@ export const PavlovLabTab: React.FC = () => {
     if (phaseRef.current === 'idle') return;
     if (options.flash !== false) triggerFlash('#ec4899');
     const currentSafety = useAppStore.getState().safetyConfig;
-    const safeStrength = DeviceManager.getInstance().getRandomToyMotorRate('C', strength);
+    const dev = DeviceManager.getInstance();
+    const isOpossum = dev.isOpossumToyConnected();
+    const safeStrength = dev.getRandomToyMotorRate(isOpossum ? 'A' : 'C', strength);
     if (currentSafety.emergencyLock || safeStrength === 0) return;
     const now = Date.now();
     if (!canStartPavlovFeedback(lastToyStartedAtRef.current, now, PAVLOV_REWARD_COOLDOWN_MS)) return;
     lastToyStartedAtRef.current = now;
     const generation = sessionGenerationRef.current;
-    void DeviceManager.getInstance().setToyMotor(0, 0, safeStrength).then(() => {
+    void (isOpossum ? dev.setToyMotor(safeStrength, 0, 0) : dev.setToyMotor(0, 0, safeStrength)).then(() => {
       if (generation !== sessionGenerationRef.current) {
         void DeviceManager.getInstance().setToyMotor(0, 0, 0).catch(() => undefined);
         return;
@@ -1442,6 +1444,7 @@ export const PavlovLabTab: React.FC = () => {
   };
 
   const stopAll = () => {
+    const wasSessionActive = phaseRef.current !== 'idle';
     progressEngine.stopSession(phaseRef.current);
     sessionGenerationRef.current += 1;
     phaseRef.current = 'idle';
@@ -1539,6 +1542,10 @@ export const PavlovLabTab: React.FC = () => {
     (window as any)._fetchState = 'idle';
     (window as any)._tailState = 'idle';
     (window as any)._breathRedLight = false;
+    (window as any)._breathCorrectionActive = false;
+    (window as any)._allFoursPunishing = false;
+    (window as any)._begPunishing = false;
+    (window as any)._fetchPunishing = false;
     managedListenersRef.current.forEach(({ type, listener }) => {
       window.removeEventListener(type, listener);
     });
@@ -1556,7 +1563,9 @@ export const PavlovLabTab: React.FC = () => {
       audioCtxRef.current = null;
     }
     TTSManager.getInstance().stop();
-    void DeviceManager.getInstance().emergencyStop().catch(() => undefined);
+    if (wasSessionActive) {
+      void DeviceManager.getInstance().emergencyStop().catch(() => undefined);
+    }
   };
   stopAllRef.current = stopAll;
 
@@ -1571,13 +1580,13 @@ export const PavlovLabTab: React.FC = () => {
     }
   }, [safetyConfig.emergencyLock, sessionActive]);
 
-  useEffect(() => DeviceManager.getInstance().subscribeEmergencyStop(stopAll), []);
+  useEffect(() => DeviceManager.getInstance().subscribeEmergencyStop(() => stopAllRef.current()), []);
 
   useEffect(() => {
     isUnmountingRef.current = false;
     return () => {
       isUnmountingRef.current = true;
-      stopAll();
+      stopAllRef.current();
     };
   }, []);
 
@@ -1653,7 +1662,7 @@ export const PavlovLabTab: React.FC = () => {
         })}
       </div>
 
-      {sessionActive && activeDefinition && <div className="sticky top-2 z-40 mx-5 flex items-center justify-between gap-3 rounded-2xl border border-rose-400 bg-slate-950/95 px-4 py-3 text-white shadow-xl"><div><p className="text-[9px] font-bold text-rose-300">训练进行中</p><p className="text-xs font-black">阶段 {activeDefinition.number} · {activeDefinition.title}</p></div><button onClick={stopAll} className="rounded-xl bg-rose-600 px-3 py-2 text-[10px] font-black">停止训练</button></div>}
+      {sessionActive && activeDefinition && <div className="sticky top-2 z-40 mx-5 flex items-center justify-between gap-3 rounded-2xl border border-rose-400 bg-rose-950/95 px-4 py-3 text-white shadow-xl"><div><p className="text-[9px] font-bold text-rose-200">训练进行中</p><p className="text-xs font-black text-white">阶段 {activeDefinition.number} · {activeDefinition.title}</p></div><button onClick={stopAll} className="rounded-xl bg-rose-600 px-3 py-2 text-[10px] font-black text-white">停止训练</button></div>}
 
       {(safetyConfig.emergencyLock || sessionNotice) && (
         <div className={`mx-5 rounded-2xl border px-3.5 py-3 text-[11px] leading-relaxed ${safetyConfig.emergencyLock ? 'border-rose-500 bg-rose-950 text-rose-100' : 'border-amber-300 bg-amber-50 text-amber-800'}`}>
@@ -1786,7 +1795,7 @@ export const PavlovLabTab: React.FC = () => {
            <div className="bg-slate-900 rounded-2xl p-4 border border-teal-900/50 text-center transition-colors duration-500" style={{ backgroundColor: sessionActive && phase === 'breath' ? (breathColor === 'red' ? '#450a0a' : '#064e3b') : '' }}>
              <Wind className={`w-12 h-12 mx-auto mb-4 ${sessionActive && phase === 'breath' ? (breathColor === 'red' ? 'text-red-500' : 'text-emerald-500') : 'text-slate-600'}`} />
              {sessionActive && phase === 'breath' ? (
-                <button onClick={stopAll} className="w-full py-3 bg-slate-800 text-white rounded-xl font-bold">急停</button>
+                <button onClick={stopAll} className="w-full py-3 bg-rose-600 text-white rounded-xl font-bold">急停</button>
              ) : (
                 <button onClick={startBreath} disabled={sessionActive} className="w-full py-3 bg-teal-600 text-white rounded-xl font-black disabled:opacity-50">开始节律训练</button>
              )}

@@ -236,6 +236,8 @@ export const loadTavernSessionRecord = async (cardId: string): Promise<TavernSes
         });
       };
       request.onerror = () => resolve(null);
+      transaction.onerror = () => resolve(null);
+      transaction.onabort = () => resolve(null);
     } catch {
       resolve(null);
     }
@@ -321,6 +323,8 @@ export const loadTavernArchiveRecord = async (cardId: string): Promise<TavernArc
         });
       };
       request.onerror = () => resolve(null);
+      transaction.onerror = () => resolve(null);
+      transaction.onabort = () => resolve(null);
     } catch {
       resolve(null);
     }

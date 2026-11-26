@@ -13,6 +13,7 @@ import {
   TavernStore,
   TavernStoredMessage,
   loadChatWorldbookIds,
+  normalizeTavernMessages,
 } from '../../core/tavern/tavernData';
 import { TavernCardParser } from '../../core/tavern/tavernCardParser';
 import { expandTavernMacros, type TavernMacroContext } from '../../core/tavern/tavernMacros';
@@ -1449,6 +1450,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   useOverlayBack(() => setAssistantMessageMenu(null), Boolean(assistantMessageMenu));
   useOverlayBack(() => setPreviewModalImage(null), Boolean(previewModalImage));
   useOverlayBack(() => closeSlashDialog(null), Boolean(slashDialog));
+  useOverlayBack(() => setSwipeGridMessageId(null), Boolean(swipeGridMessageId));
+  useOverlayBack(() => setShowGroupStrategyModal(false), showGroupStrategyModal);
+  useOverlayBack(() => setShowCreatorNotesModal(false), showCreatorNotesModal);
+  useOverlayBack(() => setShowTokenCounter(false), showTokenCounter);
+  useOverlayBack(() => setShowDataMaid(false), showDataMaid);
+  useOverlayBack(() => setLogprobsModalTokens(null), Boolean(logprobsModalTokens));
+  useOverlayBack(() => setShowGalleryModal(false), showGalleryModal);
+  useOverlayBack(() => setShowWallpaperModal(false), showWallpaperModal);
+  useOverlayBack(() => setShowInjectionsModal(false), showInjectionsModal);
+  useOverlayBack(() => { showVnStageRef.current = false; setShowVnStage(false); }, showVnStage);
   const [groupParticipantIds, setGroupParticipantIds] = useState<string[]>(() => store.getGroupScene(activeCard.id).participantIds);
   const [suggestionPanel, setSuggestionPanel] = useState<{
     messageId: string;
@@ -1739,6 +1750,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   useEffect(() => {
     const nextCardId = activeCard.id;
     activeCardIdRef.current = nextCardId;
+    if (scheduledCallTimerRef.current) {
+      clearTimeout(scheduledCallTimerRef.current);
+      scheduledCallTimerRef.current = null;
+    }
+    setScheduledCallAt(null);
     ttsSequenceRef.current += 1;
     stopCustomTtsPlayback();
     TTSManager.getInstance().stop();
@@ -2443,13 +2459,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     return out;
   }, [activeCard.id, externalConfigVersion]);
 
-  const sandboxContext = useMemo(() => ({
-    charName: activeCard.nickname || activeCard.name,
-    userName: store.getTavernModelConfig().userName || '旅人',
-    variables: chatVariables,
-    messages: messages.slice(-24).map((m) => ({ id: m.id, role: m.role, content: m.content })),
-    lorebookEntries: sandboxLorebookEntries,
-  }), [activeCard.nickname, activeCard.name, chatVariables, messages, sandboxLorebookEntries]);
+  const sandboxContext = useMemo(() => {
+    const startIdx = Math.max(0, messages.length - 24);
+    return {
+      charName: activeCard.nickname || activeCard.name,
+      userName: store.getTavernModelConfig().userName || '旅人',
+      variables: chatVariables,
+      messages: messages.slice(startIdx).map((m, i) => ({ id: m.id, message_id: startIdx + i, role: m.role, content: m.content })),
+      lorebookEntries: sandboxLorebookEntries,
+    };
+  }, [activeCard.nickname, activeCard.name, chatVariables, messages, sandboxLorebookEntries]);
 
   const cardHasInitVar = useMemo(
     () => Object.keys(resolveCardInitVariables(activeCard)).length > 0,
@@ -4508,7 +4527,22 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           ? next.findIndex((m) => m.id === u.id)
           : (typeof u.message_id === 'number' && u.message_id >= 0 && u.message_id < next.length ? u.message_id : -1);
         if (targetIdx >= 0 && typeof u.message === 'string') {
-          next[targetIdx] = { ...next[targetIdx], content: u.message.slice(0, 200_000) };
+          const prevMsg = next[targetIdx];
+          const nextContent = u.message.slice(0, 200_000);
+          let nextCandidates = prevMsg.candidateReplies;
+          if (Array.isArray(prevMsg.candidateReplies) && prevMsg.candidateReplies.length > 0) {
+            const activeIdx = typeof prevMsg.activeCandidateIndex === 'number'
+              ? prevMsg.activeCandidateIndex
+              : prevMsg.candidateReplies.indexOf(prevMsg.content);
+            if (activeIdx >= 0 && activeIdx < prevMsg.candidateReplies.length) {
+              nextCandidates = prevMsg.candidateReplies.map((c, idx) => (idx === activeIdx ? nextContent : c));
+            }
+          }
+          next[targetIdx] = {
+            ...prevMsg,
+            content: nextContent,
+            ...(nextCandidates ? { candidateReplies: nextCandidates } : {}),
+          };
           changed = true;
         }
       }
@@ -4548,8 +4582,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         if (typeof t === 'number') idxSet.add(t);
         else if (typeof t === 'string') idSet.add(t);
       }
-      const next = current.filter((m, idx) => !idxSet.has(idx) && !idSet.has(m.id));
-      if (next.length === current.length) return current;
+      const next = current.filter((m, idx) => idx === 0 || (!idxSet.has(idx) && !idSet.has(m.id)));
+      if (next.length === 0 || next.length === current.length) return current;
       void store.saveSessionAsync(activeCard.id, next);
       noteMemorySourcesChanged(next);
       return next;
@@ -4582,9 +4616,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       const updated = current.map((message) => {
         if (message.id !== messageId || !message.images) return message;
         const nextImages = message.images.filter((_, idx) => idx !== imageIndex);
+        const nextCaptions = Array.isArray(message.imageCaptions)
+          ? message.imageCaptions.filter((_, idx) => idx !== imageIndex)
+          : undefined;
         return {
           ...message,
           images: nextImages.length > 0 ? nextImages : undefined,
+          imageCaptions: nextCaptions && nextCaptions.some(Boolean) ? nextCaptions : undefined,
         };
       });
       void store.saveSessionAsync(activeCard.id, updated);
@@ -4636,8 +4674,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       variables: chatVariables,
     };
     const editDepth = Math.max(0, source.length - 1 - messageIndex);
+    const persistentEditRegexScripts = (typeof activeStRegexScripts !== 'undefined' ? activeStRegexScripts : [])
+      .filter((script) => !script.markdownOnly && !script.promptOnly);
     if (message.role === 'assistant') {
-      const regexEdited = applyStRegexScripts(edited, activeStRegexScripts, {
+      const regexEdited = applyStRegexScripts(edited, persistentEditRegexScripts, {
         placement: 'ai_output',
         mode: 'display',
         depth: editDepth,
@@ -4709,7 +4749,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     if (activeCardIdRef.current !== activeCard.id || messagesRef.current !== source
       || branchLibraryRef.current?.activeSessionId !== sourceSessionId || requestControllerRef.current) return;
     if (!archive) { showFeatureNotice('原线存档失败，未应用编辑'); return; }
-    const regexUserEdited = applyStRegexScripts(edited, activeStRegexScripts, {
+    const regexUserEdited = applyStRegexScripts(edited, persistentEditRegexScripts, {
       placement: 'user_input',
       mode: 'display',
       depth: editDepth,
@@ -5585,8 +5625,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         const useCustomCap = capModelCfg.provider === 'custom';
         const capResults: string[] = [];
         for (const imgUrl of uploadedImages.slice(0, 3)) {
+          let cap = '';
           try {
-            const cap = await generateTavernImageCaption(
+            cap = (await generateTavernImageCaption(
               imgUrl,
               {
                 ...llmConfig,
@@ -5598,12 +5639,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               },
               useCustomCap ? capModelCfg : undefined,
               requestController.signal,
-            );
-            if (cap) capResults.push(cap);
+            )) || '';
           } catch {}
           if (!requestAlive()) return;
+          capResults.push(cap);
         }
-        if (capResults.length > 0) generatedImageCaptions = capResults;
+        if (capResults.some(Boolean)) generatedImageCaptions = capResults;
       }
 
       userMsg = isSilentEmptyAdvance
@@ -6911,11 +6952,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const scheduleIncomingCall = (minutes: number) => {
     setShowCallMenu(false);
     if (scheduledCallTimerRef.current) clearTimeout(scheduledCallTimerRef.current);
+    const scheduledCardId = activeCard.id;
     const delay = minutes * 60_000;
     setScheduledCallAt(Date.now() + delay);
     scheduledCallTimerRef.current = setTimeout(() => {
       scheduledCallTimerRef.current = null;
       setScheduledCallAt(null);
+      if (activeCardIdRef.current !== scheduledCardId) return;
+      if (store.getGroupScene(scheduledCardId).participantIds.length > 1) return;
       if (!voiceCallActiveRef.current) startPhoneCall('incoming');
     }, delay);
     showFeatureNotice(`${activeCard.name} 会在约 ${minutes} 分钟后给你打电话（请停留在酒馆页）`);
@@ -7675,7 +7719,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             showFeatureNotice('档案已导入，但当前对话备份失败，未替换聊天');
             return;
           }
-          noteMemorySourcesChanged(parsedJsonl.messages);
+          if (typeof abortAllAuxControllers === 'function') abortAllAuxControllers();
+          const freshLib = branchLibraryRef.current
+            ? startFreshBranchSession(branchLibraryRef.current)
+            : null;
+          if (freshLib) {
+            commitLibrary(freshLib, true, parsedJsonl.messages);
+          } else {
+            noteMemorySourcesChanged(parsedJsonl.messages);
+          }
+          try { localStorage.removeItem(`ycy_tavern_explicit_reset_${activeCard.id}`); } catch {}
+          setActiveArchiveId(null);
+          messagesRef.current = parsedJsonl.messages;
           setMessages(parsedJsonl.messages);
           void store.saveSessionAsync(activeCard.id, parsedJsonl.messages);
           setShowArchives(false);
@@ -7694,14 +7749,17 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         : Array.isArray(raw?.archives) ? [...raw.archives] : [];
       const importedLibrary = raw && normalizeBranchLibrary(raw.branchLibrary);
       if (Array.isArray(raw?.currentSession) && raw.currentSession.length > 0) {
-        candidates.unshift({
-          id: `archive_imported_${Date.now()}`,
-          title: `导入会话 · ${typeof (raw.card as Record<string, unknown> | undefined)?.name === 'string' ? (raw.card as Record<string, unknown>).name : activeCard.name}`,
-          kind: 'save',
-          createdAt: Date.now(),
-          messages: raw.currentSession,
-          ...(importedLibrary ? { branchMemory: archiveBranchSnapshot(importedLibrary, raw.currentSession as ChatMsg[]) } : {}),
-        });
+        const sanitizedCurrentSession = normalizeTavernMessages(raw.currentSession);
+        if (sanitizedCurrentSession.length > 0) {
+          candidates.unshift({
+            id: `archive_imported_${Date.now()}`,
+            title: `导入会话 · ${typeof (raw.card as Record<string, unknown> | undefined)?.name === 'string' ? (raw.card as Record<string, unknown>).name : activeCard.name}`,
+            kind: 'save',
+            createdAt: Date.now(),
+            messages: sanitizedCurrentSession,
+            ...(importedLibrary ? { branchMemory: archiveBranchSnapshot(importedLibrary, sanitizedCurrentSession as ChatMsg[]) } : {}),
+          });
+        }
       }
       if (candidates.length === 0) throw new Error('文件中没有可识别的酒馆会话');
       const result = await store.importChatArchivesAsync(sourceCardId, candidates);
@@ -7783,7 +7841,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const filteredArchives = normalizedArchiveSearch
     ? archives.filter((archive) => (
         archive.title.toLocaleLowerCase('zh-CN').includes(normalizedArchiveSearch)
-        || archive.messages.some((message) => message.content.toLocaleLowerCase('zh-CN').includes(normalizedArchiveSearch))
+        || archive.messages.some((message) => immersiveBodyText(message.content).toLocaleLowerCase('zh-CN').includes(normalizedArchiveSearch))
       ))
     : archives;
   const archiveById = new Map(archives.map((archive) => [archive.id, archive]));

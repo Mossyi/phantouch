@@ -87,14 +87,21 @@ export const App: React.FC = () => {
   // 视口与软键盘协同管理（全平台兼顾：Android 10/小米 8 原生收缩、现代手机 Android 14/iOS、Web 端）
   React.useEffect(() => {
     let removePluginListeners: (() => void) | undefined;
+    let nativeKeyboardShown = false;
 
     // 1. 原生 App 优先使用 Capacitor Keyboard 插件官方事件（Android 11+ / iOS）。
     //    网页端该插件未实现，调用 addListener 只会抛错，因此仅在原生平台注册。
     if (Capacitor.isNativePlatform()) {
       import('@capacitor/keyboard')
         .then(({ Keyboard }) => {
-          const showHandle = Keyboard.addListener('keyboardWillShow', () => setIsKeyboardOpen(true));
-          const hideHandle = Keyboard.addListener('keyboardWillHide', () => setIsKeyboardOpen(false));
+          const showHandle = Keyboard.addListener('keyboardWillShow', () => {
+            nativeKeyboardShown = true;
+            setIsKeyboardOpen(true);
+          });
+          const hideHandle = Keyboard.addListener('keyboardWillHide', () => {
+            nativeKeyboardShown = false;
+            setIsKeyboardOpen(false);
+          });
           showHandle.catch(() => {});
           hideHandle.catch(() => {});
           removePluginListeners = () => {
@@ -129,13 +136,13 @@ export const App: React.FC = () => {
       const textFocused = isTextEntryFocused();
       if (!textFocused) baselineHeight = minH;
       if (!isTouchDevice || !textFocused) {
-        setIsKeyboardOpen(false);
+        if (!nativeKeyboardShown) setIsKeyboardOpen(false);
         return;
       }
       const diff = baselineHeight - minH;
       if (diff > 140) {
         setIsKeyboardOpen(true);
-      } else if (diff < 70) {
+      } else if (diff < 70 && !nativeKeyboardShown) {
         setIsKeyboardOpen(false);
       }
     };
@@ -173,7 +180,19 @@ export const App: React.FC = () => {
           target.isContentEditable ||
           target.classList.contains('overflow-y-auto') ||
           target.classList.contains('overflow-x-auto') ||
+          target.classList.contains('overflow-auto') ||
+          target.classList.contains('overflow-y-scroll') ||
+          target.classList.contains('overflow-x-scroll') ||
           target.dataset.allowScroll === 'true'
+        ) {
+          return;
+        }
+        const computed = window.getComputedStyle(target);
+        if (
+          computed.overflowY === 'auto' ||
+          computed.overflowY === 'scroll' ||
+          computed.overflowX === 'auto' ||
+          computed.overflowX === 'scroll'
         ) {
           return;
         }

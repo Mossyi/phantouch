@@ -62,6 +62,13 @@ export const ControlView: React.FC = () => {
 
   const isActionRunningRef = useRef(false);
 
+  const syncStoreFromDevice = useCallback(() => {
+    const fresh = deviceManager.getState();
+    useAppStore.setState({ deviceState: fresh });
+    if (!isDraggingARef.current) setLocalStrengthA(fresh.ems.strengthA);
+    if (!isDraggingBRef.current) setLocalStrengthB(fresh.ems.strengthB);
+  }, [deviceManager]);
+
   const runManualAction = (action: () => Promise<unknown>) => {
     if (contractState?.isActive) {
       setActionError('契约锁权执行中，手动启动与调节已禁用。');
@@ -74,9 +81,13 @@ export const ControlView: React.FC = () => {
       .then((res) => {
         if (typeof res === 'string' && (res.includes('拒绝执行') || res.includes('拒绝'))) {
           setActionError(res);
+          syncStoreFromDevice();
         }
       })
-      .catch((error) => setActionError(error?.message || String(error)))
+      .catch((error) => {
+        setActionError(error?.message || String(error));
+        syncStoreFromDevice();
+      })
       .finally(() => {
         isActionRunningRef.current = false;
       });
@@ -93,12 +104,20 @@ export const ControlView: React.FC = () => {
     pendingStrengthA.current = null;
     pendingStrengthB.current = null;
     if (a !== null) {
-      void deviceManager.setEmsStrength('A', a).catch(() => {});
+      void deviceManager.setEmsStrength('A', a).catch((error) => {
+        setActionError(error?.message || String(error));
+        isDraggingARef.current = false;
+        syncStoreFromDevice();
+      });
     }
     if (b !== null) {
-      void deviceManager.setEmsStrength('B', b).catch(() => {});
+      void deviceManager.setEmsStrength('B', b).catch((error) => {
+        setActionError(error?.message || String(error));
+        isDraggingBRef.current = false;
+        syncStoreFromDevice();
+      });
     }
-  }, [deviceManager]);
+  }, [deviceManager, syncStoreFromDevice]);
 
   useEffect(() => {
     return () => {
@@ -214,14 +233,18 @@ export const ControlView: React.FC = () => {
       .then((res) => {
         if (typeof res === 'string' && (res.includes('拒绝执行') || res.includes('拒绝'))) {
           setActionError(res);
+          syncStoreFromDevice();
         }
       })
-      .catch((error) => setActionError(error?.message || String(error)))
+      .catch((error) => {
+        setActionError(error?.message || String(error));
+        syncStoreFromDevice();
+      })
       .finally(() => {
         motorWritingRef.current = false;
         if (pendingMotorRef.current) flushPendingMotor();
       });
-  }, [deviceManager]);
+  }, [deviceManager, syncStoreFromDevice]);
 
   // Toy 马达控制
   const handleMotorChange = (mKey: 'A' | 'B' | 'C', val: number) => {

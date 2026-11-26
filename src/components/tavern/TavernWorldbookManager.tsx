@@ -110,6 +110,60 @@ export const TavernWorldbookManager: React.FC = () => {
     if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
   }, []);
   const selected = books.find((book) => book.id === selectedId) || books[0] || null;
+  const [bookMetaDraft, setBookMetaDraft] = useState<{
+    id: string;
+    name: string;
+    description: string;
+    scanDepth: string;
+    tokenBudget: string;
+  } | null>(null);
+  const bookMetaDraftRef = useRef(bookMetaDraft);
+  bookMetaDraftRef.current = bookMetaDraft;
+
+  useEffect(() => {
+    if (!selected) {
+      setBookMetaDraft(null);
+      return;
+    }
+    setBookMetaDraft((prev) => {
+      if (prev && prev.id === selected.id) return prev;
+      return {
+        id: selected.id,
+        name: selected.name,
+        description: selected.description,
+        scanDepth: String(selected.scanDepth),
+        tokenBudget: String(selected.tokenBudget),
+      };
+    });
+  }, [selected?.id]);
+
+  const flushBookMetaDraft = (draftOverride?: typeof bookMetaDraft) => {
+    const draft = draftOverride ?? bookMetaDraftRef.current;
+    if (!selected || !draft || draft.id !== selected.id) return;
+    const parsedScan = Number(draft.scanDepth);
+    const parsedBudget = Number(draft.tokenBudget);
+    const nextScan = Number.isFinite(parsedScan) && draft.scanDepth.trim() !== '' ? parsedScan : selected.scanDepth;
+    const nextBudget = Number.isFinite(parsedBudget) && draft.tokenBudget.trim() !== '' ? parsedBudget : selected.tokenBudget;
+    const nextPatch: Partial<TavernWorldbook> = {
+      name: draft.name,
+      description: draft.description,
+      scanDepth: nextScan,
+      tokenBudget: nextBudget,
+    };
+    const nextList = normalizeTavernWorldbooks(
+      books.map((book) => (book.id === selected.id ? { ...book, ...nextPatch, updatedAt: Date.now() } : book)),
+    );
+    const normalizedBook = nextList.find((b) => b.id === selected.id);
+    if (commit(nextList) && normalizedBook) {
+      setBookMetaDraft({
+        id: normalizedBook.id,
+        name: normalizedBook.name,
+        description: normalizedBook.description,
+        scanDepth: String(normalizedBook.scanDepth),
+        tokenBudget: String(normalizedBook.tokenBudget),
+      });
+    }
+  };
 
   const commit = (nextValue: TavernWorldbook[], message = '') => {
     const next = normalizeTavernWorldbooks(nextValue);
@@ -793,15 +847,35 @@ export const TavernWorldbookManager: React.FC = () => {
             </div>
             <input
               aria-label="世界书名称"
-              value={selected.name}
-              onChange={(event) => updateSelected({ name: event.target.value })}
+              value={bookMetaDraft?.id === selected.id ? bookMetaDraft.name : selected.name}
+              onChange={(event) => {
+                const value = event.target.value;
+                setBookMetaDraft((prev) => ({
+                  id: selected.id,
+                  name: value,
+                  description: prev?.id === selected.id ? prev.description : selected.description,
+                  scanDepth: prev?.id === selected.id ? prev.scanDepth : String(selected.scanDepth),
+                  tokenBudget: prev?.id === selected.id ? prev.tokenBudget : String(selected.tokenBudget),
+                }));
+              }}
+              onBlur={() => flushBookMetaDraft()}
               maxLength={100}
               className="w-full rounded-xl border border-pink-100 bg-slate-50/60 p-2.5 text-xs font-bold text-slate-800 outline-none transition focus:border-pink-300 focus:bg-white"
             />
             <textarea
               aria-label="世界书说明"
-              value={selected.description}
-              onChange={(event) => updateSelected({ description: event.target.value })}
+              value={bookMetaDraft?.id === selected.id ? bookMetaDraft.description : selected.description}
+              onChange={(event) => {
+                const value = event.target.value;
+                setBookMetaDraft((prev) => ({
+                  id: selected.id,
+                  name: prev?.id === selected.id ? prev.name : selected.name,
+                  description: value,
+                  scanDepth: prev?.id === selected.id ? prev.scanDepth : String(selected.scanDepth),
+                  tokenBudget: prev?.id === selected.id ? prev.tokenBudget : String(selected.tokenBudget),
+                }));
+              }}
+              onBlur={() => flushBookMetaDraft()}
               rows={2}
               maxLength={500}
               placeholder="这本世界书适合哪些角色或剧情"
@@ -814,8 +888,18 @@ export const TavernWorldbookManager: React.FC = () => {
                   type="number"
                   min="1"
                   max="40"
-                  value={selected.scanDepth}
-                  onChange={(event) => updateSelected({ scanDepth: Number(event.target.value) })}
+                  value={bookMetaDraft?.id === selected.id ? bookMetaDraft.scanDepth : String(selected.scanDepth)}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setBookMetaDraft((prev) => ({
+                      id: selected.id,
+                      name: prev?.id === selected.id ? prev.name : selected.name,
+                      description: prev?.id === selected.id ? prev.description : selected.description,
+                      scanDepth: value,
+                      tokenBudget: prev?.id === selected.id ? prev.tokenBudget : String(selected.tokenBudget),
+                    }));
+                  }}
+                  onBlur={() => flushBookMetaDraft()}
                   className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/60 p-2 text-xs text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
                 />
               </label>
@@ -825,8 +909,18 @@ export const TavernWorldbookManager: React.FC = () => {
                   type="number"
                   min="128"
                   max="8192"
-                  value={selected.tokenBudget}
-                  onChange={(event) => updateSelected({ tokenBudget: Number(event.target.value) })}
+                  value={bookMetaDraft?.id === selected.id ? bookMetaDraft.tokenBudget : String(selected.tokenBudget)}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setBookMetaDraft((prev) => ({
+                      id: selected.id,
+                      name: prev?.id === selected.id ? prev.name : selected.name,
+                      description: prev?.id === selected.id ? prev.description : selected.description,
+                      scanDepth: prev?.id === selected.id ? prev.scanDepth : String(selected.scanDepth),
+                      tokenBudget: value,
+                    }));
+                  }}
+                  onBlur={() => flushBookMetaDraft()}
                   className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/60 p-2 text-xs text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
                 />
               </label>

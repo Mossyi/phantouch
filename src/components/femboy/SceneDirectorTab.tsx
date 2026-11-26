@@ -192,13 +192,17 @@ export const SceneDirectorTab: React.FC<SceneDirectorTabProps> = ({
     const currentSafety = manager.getSafetyConfig();
     if (currentSafety.emergencyLock) return;
     const moduleCeiling = Math.round(HARDWARE_OUTPUT_CEILING / 5);
-    const absoluteMaximum = Math.min(moduleCeiling, currentSafety.maxToyMotorCRate);
+    const isOpossum = manager.isOpossumToyConnected();
+    const channelMax = isOpossum ? currentSafety.maxToyMotorARate : currentSafety.maxToyMotorCRate;
+    const absoluteMaximum = Math.min(moduleCeiling, channelMax);
     const levelCeiling = getSceneDirectorLevelCeiling(step.toyLevel, absoluteMaximum);
     const requestedMaximum = Math.min(absoluteMaximum, Math.max(currentSafety.minToyMotorRate, Math.round(levelCeiling * intensityScaleRef.current)));
-    const rate = manager.getRandomToyMotorRate('C', requestedMaximum);
+    const rate = manager.getRandomToyMotorRate(isOpossum ? 'A' : 'C', requestedMaximum);
     if (rate <= 0) return;
     try {
-      const result = await manager.setToyMotor(0, 0, rate);
+      const result = isOpossum
+        ? await manager.setToyMotor(rate, 0, 0)
+        : await manager.setToyMotor(0, 0, rate);
       if (resultRejected(result)) throw new Error(String(result));
       if (generation !== runGenerationRef.current) {
         await manager.stopToy();
@@ -528,7 +532,9 @@ export const SceneDirectorTab: React.FC<SceneDirectorTabProps> = ({
     runGenerationRef.current++;
     clearRuntimeTimers();
     TTSManager.getInstance().stop();
-    void stopOutputs();
+    if (['running', 'checkpoint', 'choice'].includes(screenRef.current)) {
+      void stopOutputs();
+    }
   }, []);
 
   const renderSetup = () => (

@@ -69,7 +69,16 @@ export const FloatingPipWindow: React.FC = () => {
 
   const runManualAction = (action: () => Promise<unknown>) => {
     if (contractState?.isActive) return;
-    void action().catch((error) => console.warn('悬浮窗硬件动作失败:', error));
+    void action()
+      .then((res) => {
+        if (typeof res === 'string' && (res.includes('拒绝执行') || res.includes('拒绝'))) {
+          useAppStore.setState({ deviceState: dev.getState() });
+        }
+      })
+      .catch((error) => {
+        console.warn('悬浮窗硬件动作失败:', error);
+        useAppStore.setState({ deviceState: dev.getState() });
+      });
   };
 
   const stopPipStream = () => {

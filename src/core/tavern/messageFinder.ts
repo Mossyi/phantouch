@@ -1,4 +1,5 @@
 import { readPreference, writePreference } from '../ui/localPreferences';
+import { immersiveBodyText, transformImmersiveBody } from './immersiveEnvelope';
 export interface MessageBookmark { id: string; content: string; role: string; savedAt: number }
 export const bookmarkKey = (cardId: string) => `ycy_tavern_bookmarks_${cardId}`;
 export function loadMessageBookmarks(cardId: string): MessageBookmark[] {
@@ -11,13 +12,14 @@ export function toggleMessageBookmark(cardId: string, message: { id: string; con
   const current = loadMessageBookmarks(cardId);
   const exists = current.some(item => item.id === message.id);
   if (!exists && current.length >= 200) throw new Error('每个角色最多收藏 200 条消息，请先整理收藏');
-  const next = exists ? current.filter(item => item.id !== message.id) : [{ id: message.id, content: message.content.slice(0, 12000), role: message.role, savedAt: Date.now() }, ...current];
+  const displayContent = immersiveBodyText(message.content || '').slice(0, 12000);
+  const next = exists ? current.filter(item => item.id !== message.id) : [{ id: message.id, content: displayContent, role: message.role, savedAt: Date.now() }, ...current];
   if (!writePreference(bookmarkKey(cardId), next)) throw new Error('收藏保存失败，请检查本地空间');
   return next;
 }
 export function findMessageIds(messages: Array<{ id: string; content: string }>, query: string): string[] {
   const needle = query.trim().slice(0, 100).toLowerCase();
-  return needle ? messages.filter(m => m.content.toLowerCase().includes(needle)).map(m => m.id) : [];
+  return needle ? messages.filter(m => immersiveBodyText(m.content || '').toLowerCase().includes(needle)).map(m => m.id) : [];
 }
 export function highlightMessage(text: string, query: string): Array<{ text: string; hit: boolean }> {
   const needle = query.trim().slice(0, 100).toLowerCase();
@@ -62,10 +64,10 @@ export function replaceTextInTavernMessages<
     if (scope === 'assistant' && msg.role !== 'assistant') return msg;
     const raw = msg.content || '';
     let count = 0;
-    const updatedContent = raw.replace(re, () => {
+    const updatedContent = transformImmersiveBody(raw, (body) => body.replace(re, () => {
       count += 1;
       return replacement;
-    });
+    }));
     if (count === 0) return msg;
     matchedMessages += 1;
     totalReplacements += count;

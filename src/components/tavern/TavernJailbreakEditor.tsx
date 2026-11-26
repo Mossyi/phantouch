@@ -1287,7 +1287,7 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
                         className="h-3.5 w-3.5 shrink-0 rounded accent-indigo-600"
                       />
                       <Pin className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
-                      <span className="truncate text-[11px] font-bold text-indigo-950">
+                      <span className="truncate text-[11px] font-bold text-indigo-800">
                         {TAVERN_JAILBREAK_MARKER_LABELS[entry.marker]}
                       </span>
                       <span className="shrink-0 rounded border border-indigo-200 bg-white px-1.5 py-0.2 font-mono text-[8.5px] font-bold text-indigo-700">

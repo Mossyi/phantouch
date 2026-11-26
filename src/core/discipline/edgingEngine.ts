@@ -247,6 +247,7 @@ export class EdgingEngine {
    * 停止特训
    */
   stopSession(stopHardware: boolean = true) {
+    const wasActive = this.state.isActive;
     this.sessionGeneration++;
     if (this.cooldownTimer) {
       clearInterval(this.cooldownTimer);
@@ -260,7 +261,7 @@ export class EdgingEngine {
     this.state.isActive = false;
     this.state.currentPhase = 'idle';
     this.notify();
-    if (stopHardware) {
+    if (stopHardware && wasActive) {
       void DeviceManager.getInstance().emergencyStop();
     }
   }

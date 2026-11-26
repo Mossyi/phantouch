@@ -37,6 +37,7 @@ public class AppUpdaterPlugin extends Plugin {
 
     private volatile boolean cancelRequested = false;
     private volatile Thread downloadThread;
+    private volatile HttpURLConnection activeConnection;
 
     @PluginMethod
     public void canInstallPackages(PluginCall call) {
@@ -103,6 +104,14 @@ public class AppUpdaterPlugin extends Plugin {
     @PluginMethod
     public void cancelDownload(PluginCall call) {
         cancelRequested = true;
+        HttpURLConnection conn = activeConnection;
+        if (conn != null) {
+            try { conn.disconnect(); } catch (Exception ignored) {}
+        }
+        Thread running = downloadThread;
+        if (running != null && running.isAlive()) {
+            running.interrupt();
+        }
         call.resolve();
     }
 
@@ -159,6 +168,11 @@ public class AppUpdaterPlugin extends Plugin {
         HttpURLConnection connection = null;
         try {
             connection = openConnection(url);
+            activeConnection = connection;
+            if (cancelRequested) {
+                rejectOnUi(call, "下载已取消");
+                return;
+            }
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) {
                 rejectOnUi(call, "下载失败：HTTP " + status);
@@ -188,6 +202,19 @@ public class AppUpdaterPlugin extends Plugin {
                 output.flush();
             }
 
+            if (cancelRequested) {
+                rejectOnUi(call, "下载已取消");
+                return;
+            }
+            if (downloaded <= 0L) {
+                rejectOnUi(call, "下载内容为空，请稍后重试");
+                return;
+            }
+            if (total > 0L && downloaded < total) {
+                rejectOnUi(call, "安装包下载不完整（" + downloaded + "/" + total + " 字节），请重试");
+                return;
+            }
+
             if (total <= 0) emitProgress(100, downloaded, downloaded);
 
             String actualSha256 = sha256(partial);
@@ -213,8 +240,13 @@ public class AppUpdaterPlugin extends Plugin {
             result.put("sha256", actualSha256);
             resolveOnUi(call, result);
         } catch (Exception error) {
-            rejectOnUi(call, "下载安装包失败：" + (error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage()));
+            if (cancelRequested) {
+                rejectOnUi(call, "下载已取消");
+            } else {
+                rejectOnUi(call, "下载安装包失败：" + (error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage()));
+            }
         } finally {
+            activeConnection = null;
             if (connection != null) connection.disconnect();
             if (!finished) partial.delete();
             cancelRequested = false;

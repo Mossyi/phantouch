@@ -287,7 +287,7 @@ export const PhoneCallOverlay: React.FC<PhoneCallOverlayProps> = ({
                 </SmallButton>
                 <SmallButton
                   label="打断"
-                  disabled={phase !== 'speaking' && phase !== 'thinking'}
+                  disabled={phase !== 'speaking' && phase !== 'thinking' && phase !== 'transcribing'}
                   onClick={() => session.interrupt()}
                 >
                   <Hand className="h-5 w-5" />

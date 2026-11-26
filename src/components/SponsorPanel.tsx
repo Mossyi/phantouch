@@ -50,8 +50,8 @@ export const SponsorPanel: React.FC<SponsorPanelProps> = ({ onGoToAi }) => {
   return (
     <div className="space-y-4">
       {noticeMessage && (
-        <div className="fixed top-5 left-1/2 -translate-x-1/2 z-50 rounded-2xl bg-slate-900/90 text-white text-xs px-4 py-2.5 shadow-xl border border-pink-500/40 backdrop-blur-md animate-in fade-in slide-in-from-top-3 flex items-center gap-2">
-          <Sparkles className="w-3.5 h-3.5 text-pink-400 animate-spin" />
+        <div className="fixed top-[calc(env(safe-area-inset-top,0px)+3.5rem)] left-1/2 -translate-x-1/2 z-50 rounded-2xl bg-rose-950/95 text-white text-xs px-4 py-2.5 shadow-xl border border-pink-400/50 backdrop-blur-md animate-in fade-in slide-in-from-top-3 flex items-center gap-2">
+          <Sparkles className="w-3.5 h-3.5 text-pink-300 animate-spin" />
           <span>{noticeMessage}</span>
         </div>
       )}

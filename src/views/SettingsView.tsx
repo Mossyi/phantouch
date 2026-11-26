@@ -209,7 +209,9 @@ export const SettingsView: React.FC = () => {
     toastTimersRef.current.push(setTimeout(() => { if (mountedRef.current) setSavedToast(false); }, 2000));
   };
 
-  const handleExportBackup = () => {
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
+
+  const handleExportBackup = async () => {
     const {
       siliconflowTtsApiKey: _siliconflowTtsApiKey,
       siliconflowSttApiKey: _siliconflowSttApiKey,
@@ -228,10 +230,26 @@ export const SettingsView: React.FC = () => {
       containsSecrets: false,
     };
     const jsonStr = JSON.stringify(data, null, 2);
-    void navigator.clipboard?.writeText(jsonStr).catch(() => undefined);
     setBackupText(jsonStr);
-    setBackupSuccess(true);
-    toastTimersRef.current.push(setTimeout(() => { if (mountedRef.current) setBackupSuccess(false); }, 2500));
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(jsonStr);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!mountedRef.current) return;
+    setBackupSuccess(copied);
+    setBackupNotice(copied ? '✓ 全部配置已复制到剪贴板！可粘贴保存为文本。' : '剪贴板写入受限，已打开备份文本供手动复制。');
+    if (!copied) setShowBackupModal(true);
+    toastTimersRef.current.push(setTimeout(() => {
+      if (mountedRef.current) {
+        setBackupSuccess(false);
+        setBackupNotice(null);
+      }
+    }, 3000));
   };
 
   const handleImportBackup = () => {
@@ -338,6 +356,12 @@ export const SettingsView: React.FC = () => {
           { id: 'general', label: '通用', icon: Settings2 },
         ]}
       />
+
+      {savedToast && (
+        <p className="rounded-2xl border border-emerald-200 bg-emerald-50 py-2 text-center text-xs text-emerald-700 font-bold font-mono">
+          ✓ 配置已成功保存并生效！
+        </p>
+      )}
 
       {/* ================= 赞助支持页面 ================= */}
       {activeSection === 'sponsor' && <SponsorPanel onGoToAi={() => setActiveSection('ai')} />}
@@ -1352,7 +1376,7 @@ export const SettingsView: React.FC = () => {
 
         <div className="grid grid-cols-2 gap-2">
           <button
-            onClick={handleExportBackup}
+            onClick={() => void handleExportBackup()}
             className="py-2.5 px-3 rounded-xl bg-white/90 hover:bg-pink-50 text-xs font-bold text-slate-700 border border-pink-200 flex items-center justify-center gap-1.5 active:scale-95 transition-all shadow-xs"
           >
             <Copy className="w-3.5 h-3.5 text-pink-500" /> 导出并复制备份
@@ -1368,9 +1392,9 @@ export const SettingsView: React.FC = () => {
           </button>
         </div>
 
-        {backupSuccess && (
-          <p className="text-center text-xs text-emerald-600 font-bold animate-bounce">
-            ✓ 全部配置已复制到剪贴板！可粘贴保存为文本。
+        {(backupSuccess || backupNotice) && (
+          <p className={`text-center text-xs font-bold ${backupSuccess ? 'text-emerald-600 animate-bounce' : 'text-amber-600'}`}>
+            {backupNotice || '✓ 全部配置已复制到剪贴板！可粘贴保存为文本。'}
           </p>
         )}
       </section>}

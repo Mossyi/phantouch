@@ -1797,6 +1797,12 @@ export class LLMClient {
     }
     try {
       const parsedFallback = JSON.parse(responseText);
+      if (parsedFallback?.error) {
+        const errMsg = typeof parsedFallback.error === 'string'
+          ? parsedFallback.error
+          : (parsedFallback.error?.message || JSON.stringify(parsedFallback.error));
+        throw new Error(`API 返回错误: ${String(errMsg).slice(0, 1000)}`);
+      }
       const fallbackChoice = parsedFallback?.choices?.[0];
       const fallbackMessage = fallbackChoice?.message;
       const fallback = typeof fallbackMessage?.content === 'string'
@@ -1828,7 +1834,11 @@ export class LLMClient {
         } : {}),
         ...(fallbackLogprobs.length > 0 ? { logprobs: fallbackLogprobs } : {}),
       };
-    } catch {}
+    } catch (fallbackErr) {
+      if (fallbackErr instanceof Error && fallbackErr.message.startsWith('API 返回错误:')) {
+        throw fallbackErr;
+      }
+    }
     return { content: '' };
   }
 
@@ -1928,6 +1938,7 @@ export class LLMClient {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          ...(this.generation.customHeaders || {}),
           ...(this.config.apiKey.trim() ? { Authorization: `Bearer ${this.config.apiKey.trim()}` } : {}),
         },
         body: JSON.stringify(body),

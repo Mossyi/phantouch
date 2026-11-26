@@ -390,16 +390,45 @@ export class STTManager {
     }
   }
 
+  private async fetchWithSttTimeout(input: string, init: RequestInit, externalSignal: AbortSignal, timeoutMs = 25_000): Promise<Response> {
+    const controller = new AbortController();
+    let timedOut = false;
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    try {
+      return await fetch(input, { ...init, signal: controller.signal });
+    } catch (error) {
+      if (timedOut) {
+        throw new Error('语音识别请求超过 25 秒超时，请重试');
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
   private async transcribeSiliconflow(wav: Blob, options: STTOptions, signal: AbortSignal): Promise<string> {
     const form = new FormData();
     form.append('file', wav, 'voice-input.wav');
     form.append('model', options.siliconflowModel || 'FunAudioLLM/SenseVoiceSmall');
-    const response = await fetch(SILICONFLOW_STT_ENDPOINT, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${options.siliconflowApiKey?.trim()}` },
-      body: form,
+    const response = await this.fetchWithSttTimeout(
+      SILICONFLOW_STT_ENDPOINT,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${options.siliconflowApiKey?.trim()}` },
+        body: form,
+      },
       signal,
-    });
+    );
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(payload?.message || payload?.error?.message || `硅基流动识别失败 (${response.status})`);
     return extractTranscript(payload);
@@ -438,7 +467,7 @@ export class STTManager {
     form.append('response_format', 'json');
     const headers: Record<string, string> = {};
     if (options.openaiApiKey?.trim()) headers.Authorization = `Bearer ${options.openaiApiKey.trim()}`;
-    const response = await fetch(`${base}/audio/transcriptions`, { method: 'POST', headers, body: form, signal });
+    const response = await this.fetchWithSttTimeout(`${base}/audio/transcriptions`, { method: 'POST', headers, body: form }, signal);
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(payload?.error?.message || payload?.message || `语音识别失败 (${response.status})`);
     return extractTranscript(payload);

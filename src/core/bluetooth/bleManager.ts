@@ -53,6 +53,8 @@ export class BLEManager {
   private activeWriteUuid: string = '';
   private activeNotifyUuid: string = '';
   private emsProtocolVersion: EMSProtocolVersion = DEFAULT_EMS_PROTOCOL_VERSION;
+  /** 用户在硬件页手动偏好的役次元自有 EMS 协议版本（v1 / v2），不影响郊狼自动识别 */
+  private preferredYcyEmsVersion: 'v1' | 'v2' = 'v2';
   /** 共用 0x180C 服务的 DG-LAB 设备具体型号（郊狼 3.0 / 灵猫 / 负鼠） */
   private dglabModel: DGLabV3FamilyModel = 'unknown';
   private cachedCharacteristics: Map<string, any> = new Map();
@@ -241,8 +243,8 @@ export class BLEManager {
           break;
         } else if (u.includes('ff30')) {
           category = 'ems';
-          // 役次元自有 EMS：显式复位版本，避免沿用上一次郊狼的协议。
-          this.emsProtocolVersion = DEFAULT_EMS_PROTOCOL_VERSION;
+          // 役次元自有 EMS：恢复用户偏好的 v1/v2 版本，绝不沿用上一次郊狼的协议。
+          this.emsProtocolVersion = this.preferredYcyEmsVersion;
           this.activeServiceUuid = s.uuid;
           const w = s.characteristics?.find((c: any) => c.uuid.toLowerCase().includes('ff31'));
           const n = s.characteristics?.find((c: any) => c.uuid.toLowerCase().includes('ff32'));
@@ -284,7 +286,7 @@ export class BLEManager {
             break;
           } else {
             category = 'ems';
-            this.emsProtocolVersion = DEFAULT_EMS_PROTOCOL_VERSION;
+            this.emsProtocolVersion = this.preferredYcyEmsVersion;
             this.activeServiceUuid = s.uuid;
             const w = s.characteristics?.find((c: any) => (c.uuid || '').toLowerCase().includes('ffe1'));
             this.activeWriteUuid = w ? w.uuid : '0000ffe1-0000-1000-8000-00805f9b34fb';
@@ -341,8 +343,8 @@ export class BLEManager {
           this.activeNotifyUuid = COYOTE_V2_UUIDS.POWER_CHAR;
         } else {
           category = 'ems';
-          // 未识别出具体型号的 EMS 兜底：同样复位，避免沿用旧版本。
-          this.emsProtocolVersion = DEFAULT_EMS_PROTOCOL_VERSION;
+          // 未识别出具体型号的 EMS 兜底：使用用户偏好的役次元版本，避免沿用旧郊狼协议。
+          this.emsProtocolVersion = this.preferredYcyEmsVersion;
           this.activeServiceUuid = YCYEMSProtocol.BLE_SERVICE_UUID;
           this.activeWriteUuid = YCYEMSProtocol.BLE_WRITE_UUID;
           this.activeNotifyUuid = YCYEMSProtocol.BLE_NOTIFY_UUID;
@@ -591,6 +593,7 @@ export class BLEManager {
               await this.startWebNotification(generation);
             } catch {}
             category = 'ems';
+            this.emsProtocolVersion = this.preferredYcyEmsVersion;
             this.activeServiceUuid = YCYEMSProtocol.BLE_SERVICE_UUID;
             this.activeWriteUuid = YCYEMSProtocol.BLE_WRITE_UUID;
             this.activeNotifyUuid = YCYEMSProtocol.BLE_NOTIFY_UUID;
@@ -736,6 +739,9 @@ export class BLEManager {
   }
 
   setEmsProtocolVersion(version: EMSProtocolVersion) {
+    if (version === 'v1' || version === 'v2') {
+      this.preferredYcyEmsVersion = version;
+    }
     this.emsProtocolVersion = version;
   }
 

@@ -475,8 +475,8 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
     }
   }
 
-  if (contents.length === 0) {
-    contents.push({ role: 'user', parts: [{ text: '[Start conversation]' }] });
+  if (contents.length === 0 || contents[0].role !== 'user') {
+    contents.unshift({ role: 'user', parts: [{ text: '[Start conversation]' }] });
   }
 
   const generationConfig: Record<string, unknown> = {

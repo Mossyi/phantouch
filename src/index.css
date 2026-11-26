@@ -513,6 +513,11 @@
 .ui-status-success { color: var(--success); background: #ecfdf5; }
 .ui-status-error { color: var(--danger); background: #fff1f2; }
 
+/* 反转色阶兜底：tailwind.config.js 中 indigo-950 为浅背景色，作用于文字时需保持深靛蓝可读性 */
+.text-indigo-950 {
+  color: #312e81;
+}
+
 /* =========================================================
    表单控件
    ========================================================= */

@@ -20,9 +20,19 @@ import java.util.UUID;
 public class NativeTtsPlugin extends Plugin implements TextToSpeech.OnInitListener {
     private TextToSpeech textToSpeech;
     private volatile boolean ready = false;
+    private volatile boolean initFailed = false;
     private volatile PluginCall pendingCall;
     private volatile PluginCall activeCall;
     private volatile String activeUtteranceId;
+
+    private void runOnUiSafe(Runnable action) {
+        android.app.Activity activity = getActivity();
+        if (activity != null) {
+            activity.runOnUiThread(action);
+        } else {
+            action.run();
+        }
+    }
 
     @Override
     public void load() {
@@ -32,6 +42,7 @@ public class NativeTtsPlugin extends Plugin implements TextToSpeech.OnInitListen
     @Override
     public void onInit(int status) {
         ready = status == TextToSpeech.SUCCESS;
+        initFailed = !ready;
         if (ready && textToSpeech != null) {
             textToSpeech.setAudioAttributes(new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -41,7 +52,7 @@ public class NativeTtsPlugin extends Plugin implements TextToSpeech.OnInitListen
         PluginCall call = pendingCall;
         pendingCall = null;
         if (call == null) return;
-        getActivity().runOnUiThread(() -> {
+        runOnUiSafe(() -> {
             if (ready) speakNow(call);
             else call.reject("手机系统语音引擎初始化失败");
         });
@@ -54,7 +65,11 @@ public class NativeTtsPlugin extends Plugin implements TextToSpeech.OnInitListen
             call.reject("朗读文本不能为空");
             return;
         }
-        getActivity().runOnUiThread(() -> {
+        runOnUiSafe(() -> {
+            if (initFailed) {
+                call.reject("手机系统语音引擎初始化失败，请检查系统文字转语音设置");
+                return;
+            }
             if (!ready) {
                 if (pendingCall != null) pendingCall.reject("上一条语音请求已被替换");
                 pendingCall = call;
@@ -66,7 +81,10 @@ public class NativeTtsPlugin extends Plugin implements TextToSpeech.OnInitListen
 
     @PluginMethod
     public void stop(PluginCall call) {
-        getActivity().runOnUiThread(() -> {
+        runOnUiSafe(() -> {
+            PluginCall pending = pendingCall;
+            pendingCall = null;
+            if (pending != null) pending.reject("语音播放已停止");
             if (textToSpeech != null) textToSpeech.stop();
             finishActive(false, "语音播放已停止");
             call.resolve();
@@ -75,7 +93,7 @@ public class NativeTtsPlugin extends Plugin implements TextToSpeech.OnInitListen
 
     @PluginMethod
     public void getStatus(PluginCall call) {
-        getActivity().runOnUiThread(() -> {
+        runOnUiSafe(() -> {
             JSObject status = new JSObject();
             status.put("ready", ready && textToSpeech != null);
             status.put("engineName", textToSpeech == null ? "" : textToSpeech.getDefaultEngine());
@@ -104,7 +122,7 @@ public class NativeTtsPlugin extends Plugin implements TextToSpeech.OnInitListen
 
     @PluginMethod
     public void openSettings(PluginCall call) {
-        getActivity().runOnUiThread(() -> {
+        runOnUiSafe(() -> {
             try {
                 Intent intent = new Intent("com.android.settings.TTS_SETTINGS");
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -157,6 +175,13 @@ public class NativeTtsPlugin extends Plugin implements TextToSpeech.OnInitListen
             public void onError(String utteranceId) {
                 if (utteranceId.equals(activeUtteranceId)) finishActive(false, "手机系统语音播放失败");
             }
+
+            @Override
+            public void onStop(String utteranceId, boolean interrupted) {
+                if (utteranceId != null && utteranceId.equals(activeUtteranceId)) {
+                    finishActive(false, "语音播放已中断");
+                }
+            }
         });
         Bundle params = new Bundle();
         params.putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, activeUtteranceId);
@@ -169,7 +194,7 @@ public class NativeTtsPlugin extends Plugin implements TextToSpeech.OnInitListen
         activeCall = null;
         activeUtteranceId = null;
         if (call == null) return;
-        getActivity().runOnUiThread(() -> {
+        runOnUiSafe(() -> {
             if (success) call.resolve();
             else call.reject(error == null ? "手机系统语音播放失败" : error);
         });

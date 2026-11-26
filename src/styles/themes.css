@@ -93,7 +93,20 @@ html[data-theme="neon"] .liquid-bubble-ai { box-shadow: var(--shadow-soft) !impo
 
 html[data-theme="neon"] [class*="bg-pink-100"],
 html[data-theme="neon"] [class*="bg-slate-800"],
+html[data-theme="neon"] [class*="bg-slate-700"],
+html[data-theme="neon"] [class*="bg-slate-300"],
+html[data-theme="neon"] [class*="bg-slate-200"],
 html[data-theme="neon"] [class*="bg-slate-100"] { background: rgba(255, 79, 163, 0.12) !important;
+}
+
+html[data-theme="neon"] .bg-indigo-50,
+html[data-theme="neon"] [class*="bg-indigo-50/"],
+html[data-theme="neon"] .bg-purple-50,
+html[data-theme="neon"] [class*="bg-purple-50/"] { background: rgba(168, 85, 247, 0.14) !important;
+}
+
+html[data-theme="neon"] .bg-cyan-100,
+html[data-theme="neon"] [class*="bg-cyan-100/"] { background: rgba(34, 211, 238, 0.14) !important;
 }
 
 html[data-theme="neon"] .bg-amber-50,
@@ -153,12 +166,23 @@ html[data-theme="neon"] [class*="text-emerald-6"] { color: #6ee7a8 !important;
 html[data-theme="neon"] input[type="text"],
 html[data-theme="neon"] input[type="password"],
 html[data-theme="neon"] input[type="number"],
+html[data-theme="neon"] input[type="email"],
+html[data-theme="neon"] input[type="search"],
+html[data-theme="neon"] input[type="url"],
+html[data-theme="neon"] input[type="tel"],
 html[data-theme="neon"] input:not([type]),
 html[data-theme="neon"] textarea,
 html[data-theme="neon"] select,
 html[data-theme="neon"] .liquid-input {
   background-color: rgba(255,255,255,0.05) !important;
   border-color: rgba(255,255,255,0.1) !important;
+  color: var(--ink) !important;
+  color-scheme: dark !important;
+}
+
+html[data-theme="neon"] select option,
+html[data-theme="neon"] select optgroup {
+  background-color: #1f1726 !important;
   color: var(--ink) !important;
   color-scheme: dark !important;
 }

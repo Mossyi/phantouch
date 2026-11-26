@@ -26,6 +26,7 @@ import {
   LayoutGrid,
 } from 'lucide-react';
 import { TavernCharacterCard, type TavernEmotionKey } from '../../core/tavern/tavernTypes';
+import { extractPlainTextFromHtml } from '../../core/tavern/tavernVoice';
 import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
 import { deduceTavernEmotion, resolveActiveCardSprite } from '../../core/tavern/tavernEmotions';
 import { applyCollapseNewlines, applyMarkdownEscapeStrings, fixGeneratedMarkdown, type TavernChatDisplayMode } from '../../core/tavern/tavernGeneration';
@@ -336,6 +337,10 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   );
   const displayProseText = scopedStyleResult.cleanedText;
   const scopedInlineCss = scopedStyleResult.scopedCss;
+  const copyPlainText = React.useMemo(
+    () => (showSandboxHtml ? (extractPlainTextFromHtml(displayProseText) || displayProseText) : displayProseText),
+    [showSandboxHtml, displayProseText],
+  );
   const mixedSegments = React.useMemo(
     () => (showSandboxHtml ? splitMixedProseAndHtmlSandboxes(visibleText) : []),
     [showSandboxHtml, visibleText],
@@ -889,7 +894,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                 <RotateCcw className="h-3 w-3" />
                 <span>帮我想想</span>
               </button>
-              <button onClick={() => void onCopyMessage(displayProseText)} aria-label="复制回复" title="复制回复" className={actionBtnClass}><Copy className="h-3.5 w-3.5" /></button>
+              <button onClick={() => void onCopyMessage(copyPlainText)} aria-label="复制回复" title="复制回复" className={actionBtnClass}><Copy className="h-3.5 w-3.5" /></button>
               {onTranslateMessage && (
                 <button
                   onClick={() => void onTranslateMessage(msg)}

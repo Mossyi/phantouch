@@ -276,6 +276,7 @@ export async function restoreLocalAsmrLibrary(categories: LocalAsmrCategory[], t
     const done = transactionDone(tx);
     // Attach rejection handling immediately, including when validation aborts the transaction.
     void done.catch(() => {});
+    let lsSnapshot: Array<readonly [string, string | null]> | null = null;
     try {
       const meta = tx.objectStore(META_STORE), audio = tx.objectStore(BLOB_STORE), cats = tx.objectStore(CATEGORY_STORE);
       const existing = await requestResult(meta.getAll()) as LocalAsmrTrack[];
@@ -284,8 +285,32 @@ export async function restoreLocalAsmrLibrary(categories: LocalAsmrCategory[], t
       if (new Set([...existingCategories.map(c => c.id), ...categories.filter(c => c.id !== 'uncategorized').map(c => c.id)]).size > 30) throw new Error('恢复后分类超过 30 个');
       for (const category of categories) if (category.id !== 'uncategorized' && (mode === 'overwrite' || !existingCategories.some(c => c.id === category.id))) cats.put(category);
       for (const { metadata, blob } of tracks) if (mode === 'overwrite' || !existing.some(t => t.id === metadata.id)) { meta.put(metadata); audio.put(blob, metadata.id); }
+      if (typeof localStorage !== 'undefined') {
+        lsSnapshot = [];
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const key = localStorage.key(i);
+          if (key !== null) lsSnapshot.push([key, localStorage.getItem(key)] as const);
+        }
+      }
       restoreSettings();
     } catch (error) { tx.abort(); await done.catch(() => {}); throw error; }
-    await done;
+    try {
+      await done;
+    } catch (commitError) {
+      if (lsSnapshot && typeof localStorage !== 'undefined') {
+        try {
+          const prevKeys = new Set(lsSnapshot.map(([k]) => k));
+          for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+            const k = localStorage.key(i);
+            if (k !== null && !prevKeys.has(k)) localStorage.removeItem(k);
+          }
+          for (const [k, v] of lsSnapshot) {
+            if (v === null) localStorage.removeItem(k);
+            else localStorage.setItem(k, v);
+          }
+        } catch {}
+      }
+      throw commitError;
+    }
   } finally { database.close(); }
 }

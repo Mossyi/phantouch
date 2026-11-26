@@ -207,35 +207,45 @@ const createBridgeSocket = (bridge: PlanAsrNativeBridge, url: string, headers: R
     },
   };
   const knownBridgeSocketIds = ((globalThis as { __YCY_PLAN_ASR_SOCKET_IDS__?: Set<string> }).__YCY_PLAN_ASR_SOCKET_IDS__ ||= new Set<string>());
-  const belongs = (payload: { socketId?: string }) => {
-    if (socketId) return !payload.socketId || payload.socketId === socketId;
-    if (payload.socketId && knownBridgeSocketIds.has(payload.socketId)) return false;
-    if (payload.socketId) {
-      socketId = payload.socketId;
-      knownBridgeSocketIds.add(socketId);
+  type EarlyEvent =
+    | { kind: 'open'; payload: { socketId?: string } }
+    | { kind: 'message'; payload: { socketId?: string; data?: string } }
+    | { kind: 'error'; payload: { socketId?: string; message?: string } }
+    | { kind: 'close'; payload: { socketId?: string } };
+  const earlyEvents: EarlyEvent[] = [];
+
+  const dispatchEvent = (ev: EarlyEvent) => {
+    if (closed) return;
+    if (ev.payload.socketId && ev.payload.socketId !== socketId) return;
+    if (ev.kind === 'open') {
+      const queued = pending.splice(0);
+      socket.onopen?.();
+      queued.forEach((data) => socket.send(data));
+    } else if (ev.kind === 'message') {
+      if (ev.payload.data) socket.onmessage?.({ data: base64ToBytes(ev.payload.data) });
+    } else if (ev.kind === 'error') {
+      socket.onerror?.(new Error(redactSecret(ev.payload.message || '', headers)));
+    } else if (ev.kind === 'close') {
+      socket.close();
     }
-    return true;
   };
+
+  const handleOrBuffer = (ev: EarlyEvent) => {
+    if (closed) return;
+    if (!socketId) {
+      if (ev.payload.socketId && knownBridgeSocketIds.has(ev.payload.socketId)) return;
+      if (earlyEvents.length < 64) earlyEvents.push(ev);
+      return;
+    }
+    dispatchEvent(ev);
+  };
+
   queueMicrotask(() => {
     void (async () => {
-      handles.push(await bridge.addListener('open', (payload) => {
-        if (closed || !belongs(payload)) return;
-        const queued = pending.splice(0);
-        socket.onopen?.();
-        queued.forEach((data) => socket.send(data));
-      }));
-      handles.push(await bridge.addListener('message', (payload) => {
-        if (closed || !belongs(payload) || !payload.data) return;
-        socket.onmessage?.({ data: base64ToBytes(payload.data) });
-      }));
-      handles.push(await bridge.addListener('error', (payload) => {
-        if (closed || !belongs(payload)) return;
-        socket.onerror?.(new Error(redactSecret(payload.message || '', headers)));
-      }));
-      handles.push(await bridge.addListener('close', (payload) => {
-        if (closed || !belongs(payload)) return;
-        socket.close();
-      }));
+      handles.push(await bridge.addListener('open', (payload) => handleOrBuffer({ kind: 'open', payload })));
+      handles.push(await bridge.addListener('message', (payload) => handleOrBuffer({ kind: 'message', payload })));
+      handles.push(await bridge.addListener('error', (payload) => handleOrBuffer({ kind: 'error', payload })));
+      handles.push(await bridge.addListener('close', (payload) => handleOrBuffer({ kind: 'close', payload })));
       if (closed) {
         handles.splice(0).forEach((handle) => { void handle.remove(); });
         return;
@@ -248,7 +258,14 @@ const createBridgeSocket = (bridge: PlanAsrNativeBridge, url: string, headers: R
         return;
       }
       socketId = opened.socketId;
-      pending.splice(0).forEach((data) => socket.send(data));
+      const buffered = earlyEvents.splice(0);
+      for (const ev of buffered) {
+        if (closed) break;
+        dispatchEvent(ev);
+      }
+      if (!closed) {
+        pending.splice(0).forEach((data) => socket.send(data));
+      }
     })().catch((error) => {
       if (closed) return;
       socket.onerror?.(error instanceof Error ? new Error(redactSecret(error.message, headers)) : new Error('火山方舟 Plan 语音识别连接失败'));

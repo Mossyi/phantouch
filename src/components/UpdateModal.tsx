@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useOverlayBack } from './tavern/useOverlayBack';
 import { App } from '@capacitor/app';
 import { useUpdateStore } from '../core/updater/updateStore';
@@ -34,6 +34,7 @@ export function UpdateModal() {
   const otaResult = useUpdateStore((state) => state.otaResult);
   const closeModal = useUpdateStore((state) => state.closeModal);
   const setNotice = useUpdateStore((state) => state.setNotice);
+  const setOtaBusy = useUpdateStore((state) => state.setOtaBusy);
 
   const nativeApp = isAndroidApp();
   const otaSupported = isOtaSupported();
@@ -53,7 +54,14 @@ export function UpdateModal() {
   const [otaProgress, setOtaProgress] = useState(0);
   const [otaApplying, setOtaApplying] = useState(false);
   const updateBusy = installing || otaDownloading || otaApplying;
-  useOverlayBack(() => { if (!updateBusy) closeModal(); }, Boolean(modalKind) && !updateBusy);
+  const handleCloseRef = useRef<() => void>(() => closeModal());
+  useEffect(() => {
+    setOtaBusy(otaDownloading || otaApplying);
+    return () => setOtaBusy(false);
+  }, [otaDownloading, otaApplying, setOtaBusy]);
+  useOverlayBack(() => {
+    if (!updateBusy) handleCloseRef.current();
+  }, Boolean(modalKind));
 
   // 弹窗打开时重置临时状态，并探测安装权限
   useEffect(() => {
@@ -207,6 +215,7 @@ export function UpdateModal() {
     }
     closeModal();
   };
+  handleCloseRef.current = () => { void handleClose(); };
 
   const title = modalKind === 'ota' ? '发现热更新' : '发现新版本';
   const versionText = modalKind === 'ota'

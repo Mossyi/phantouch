@@ -426,6 +426,16 @@ export class SignInCodeEngine {
           }
           try {
             localStorage.setItem(key, serialized);
+            if (sessionCardId) {
+              try { localStorage.removeItem(`ycy_tavern_session_idb_${sessionCardId}`); } catch {}
+              if (hasIdb) {
+                restoredRepositoryEntries.push({ kind: 'session', cardId: sessionCardId, serialized });
+              }
+            } else if (archiveCardId && hasIdb) {
+              restoredRepositoryEntries.push({ kind: 'archive', cardId: archiveCardId, serialized });
+            } else if (branchCardId && hasIdb) {
+              restoredRepositoryEntries.push({ kind: 'branch', cardId: branchCardId, serialized });
+            }
           } catch (quotaErr) {
             if (repoKind && repoCardId && hasIdb) {
               restoredRepositoryEntries.push({ kind: repoKind, cardId: repoCardId, serialized });

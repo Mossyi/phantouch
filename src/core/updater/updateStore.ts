@@ -17,6 +17,7 @@ interface UpdateStore {
   apkResult: CheckUpdateResult | null;
   otaChecking: boolean;
   otaResult: OtaCheckResult | null;
+  otaBusy: boolean;
   modalKind: UpdateModalKind;
   notice: string;
 
@@ -25,6 +26,7 @@ interface UpdateStore {
   openModal: (kind: UpdateModalKind) => void;
   closeModal: () => void;
   setNotice: (message: string) => void;
+  setOtaBusy: (busy: boolean) => void;
 }
 
 export const useUpdateStore = create<UpdateStore>((set, get) => ({
@@ -32,6 +34,7 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
   apkResult: null,
   otaChecking: false,
   otaResult: null,
+  otaBusy: false,
   modalKind: null,
   notice: '',
 
@@ -42,7 +45,12 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
       if (result.error) {
         set({ apkChecking: false, notice: `检查更新失败：${result.error}` });
       } else if (result.hasUpdate) {
-        set({ apkResult: result, apkChecking: false, modalKind: 'apk' });
+        const keepOta = get().modalKind === 'ota' && get().otaBusy;
+        set({
+          apkResult: result,
+          apkChecking: false,
+          ...(keepOta ? {} : { modalKind: 'apk' }),
+        });
       } else {
         // 结果从“有更新”翻转为“无更新”时（例如已发布的版本被回滚），
         // 必须同步收起仍在提示的弹窗，否则它会继续显示“发现新版本”，与真实状态矛盾。
@@ -97,6 +105,7 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
   openModal: (kind) => set({ modalKind: kind }),
   closeModal: () => set({ modalKind: null }),
   setNotice: (message) => set({ notice: message }),
+  setOtaBusy: (busy) => set({ otaBusy: busy }),
 }));
 
 /** 自动检查是否对用户开启（设置页开关）。 */

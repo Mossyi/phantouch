@@ -24,20 +24,47 @@ import {
 const formatToolCallPill = (toolName: string, args: Record<string, unknown>): string => {
   switch (toolName) {
     case 'set_ems_strength': {
-      const a = args.channel_a ?? args.strengthA ?? args.strength;
+      const ch = typeof args.channel === 'string' ? args.channel.toUpperCase() : '';
+      const a = args.channel_a ?? args.strengthA;
       const b = args.channel_b ?? args.strengthB;
-      const sec = args.duration_sec;
-      const parts = [a !== undefined ? `A:${a}` : '', b !== undefined ? `B:${b}` : ''].filter(Boolean).join(' ');
+      const s = args.strength;
+      const sec = args.duration_sec ?? args.duration;
+      const parts = [
+        ch && s !== undefined ? `${ch}:${s}` : '',
+        !ch && a !== undefined ? `A:${a}` : '',
+        !ch && b !== undefined ? `B:${b}` : '',
+        !ch && a === undefined && b === undefined && s !== undefined ? `${s}` : '',
+      ].filter(Boolean).join(' ');
       return `电击 ${parts || '触发'}${sec ? ` (${sec}s)` : ''}`;
     }
     case 'send_ems_wave':
       return `波形 ${String(args.wave_name || args.wave || '')}${args.duration_sec ? ` (${args.duration_sec}s)` : ''}`;
-    case 'set_toy_motor':
-      return `马达 ${args.motor ?? args.channel ?? ''} ${args.intensity ?? args.speed ?? ''}`.trim();
+    case 'set_toy_motor': {
+      const motors = [
+        args.motor_a !== undefined ? `A:${args.motor_a}` : '',
+        args.motor_b !== undefined ? `B:${args.motor_b}` : '',
+        args.motor_c !== undefined ? `C:${args.motor_c}` : '',
+      ].filter(Boolean).join(' ');
+      const legacy = `${args.motor ?? args.channel ?? ''} ${args.intensity ?? args.speed ?? ''}`.trim();
+      return `马达 ${motors || legacy || '调速'}`.trim();
+    }
     case 'play_toy_pattern':
-      return `律动 ${String(args.pattern || '模式')}`;
+    case 'toy_pattern':
+      return `律动 ${String(args.pattern || args.pattern_name || '模式')}${args.duration_sec ? ` (${args.duration_sec}s)` : ''}`;
+    case 'toy_turbo':
+      return `暴走 Turbo${args.duration_sec ? ` (${args.duration_sec}s)` : ''}`;
+    case 'toy_edge':
+      return `边缘控射${args.duration_sec ? ` (${args.duration_sec}s)` : ''}`;
     case 'control_enema':
       return `灌肠 ${String(args.action || '执行')}`;
+    case 'enema_fill':
+      return `灌肠注水${args.duration_sec ? ` (${args.duration_sec}s)` : ''}`;
+    case 'enema_drain':
+      return `灌肠排水${args.duration_sec ? ` (${args.duration_sec}s)` : ''}`;
+    case 'enema_pattern':
+      return `灌肠律动 ${String(args.pattern || '')}`.trim();
+    case 'emergency_stop':
+      return '急停';
     default:
       return toolName;
   }

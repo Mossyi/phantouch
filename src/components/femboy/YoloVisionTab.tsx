@@ -66,7 +66,7 @@ export const YoloVisionTab: React.FC = () => {
   const [failStreak, setFailStreak] = useState(0);
   const [shockLevel, setShockLevel] = useState(1); // 1到5级
   const [isBlindfold, setIsBlindfold] = useState(false);
-  useOverlayBack(() => setIsBlindfold(false), isBlindfold);
+  useOverlayBack(() => setIsBlindfold(false), isBlindfold && status !== 'disconnected');
   const [videoEnabled, setVideoEnabled] = useState(false);
   const [videoFrameUrl, setVideoFrameUrl] = useState<string | null>(null);
 
@@ -521,15 +521,34 @@ export const YoloVisionTab: React.FC = () => {
 
   const fmtTime = (s: number) => `${Math.floor(s/60).toString().padStart(2,'0')}:${(s%60).toString().padStart(2,'0')}`;
 
-  // 渲染暗黑模式全屏遮罩
+  // 渲染暗黑模式全屏遮罩（层级低于顶栏急停 z-40 与悬浮急停 z-50，并内置清晰急停/退出控件）
   if (isBlindfold && status !== 'disconnected') {
       return (
-          <div className="fixed inset-0 z-[9999] bg-black flex flex-col items-center justify-center" onDoubleClick={() => setIsBlindfold(false)}>
-              <div className="text-slate-900 font-black text-2xl tracking-widest select-none opacity-20">暗黑盲罚模式中</div>
-              <div className="text-slate-900 font-bold text-xs select-none mt-2 opacity-10">双击屏幕退出黑房</div>
-              
+          <div className="fixed inset-0 z-[35] bg-black flex flex-col items-center justify-center px-6" onDoubleClick={() => setIsBlindfold(false)}>
+              <div className="text-white/45 font-black text-2xl tracking-widest select-none">暗黑盲罚模式中</div>
+              <div className="text-white/35 font-bold text-xs select-none mt-2">双击屏幕或点击下方按钮退出黑房</div>
+              <div className="mt-8 flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setIsBlindfold(false)}
+                  className="rounded-2xl border border-white/25 bg-white/10 px-4 py-2.5 text-xs font-bold text-white/85 active:scale-95"
+                >
+                  退出黑房
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsBlindfold(false);
+                    void DeviceManager.getInstance().latchEmergencyStop(true);
+                  }}
+                  className="rounded-2xl bg-rose-600 px-4 py-2.5 text-xs font-black text-white shadow-lg shadow-rose-900/40 active:scale-95"
+                >
+                  全局急停
+                </button>
+              </div>
+
               {/* 为了防止息屏，放置一个极暗的心跳动画 */}
-              <div className={`w-2 h-2 rounded-full mt-10 ${isTimerRunning ? 'bg-slate-900 animate-pulse' : 'bg-red-950/20'}`} />
+              <div className={`w-2 h-2 rounded-full mt-10 ${isTimerRunning ? 'bg-white/30 animate-pulse' : 'bg-rose-500/30'}`} />
           </div>
       );
   }
@@ -543,7 +562,7 @@ export const YoloVisionTab: React.FC = () => {
           <div className="space-y-2">
             <p className="text-[10px] font-bold text-slate-400">🔗 YOLO 服务器地址</p>
             <input aria-label="YOLO 服务器地址" value={wsUrl} placeholder="ws://电脑局域网IP:8000/ws" onChange={e => { setWsUrl(e.target.value); setConnectionError(null); }}
-              className="w-full bg-slate-800 text-white text-xs px-3 py-2.5 rounded-xl border border-slate-700 outline-none" />
+              className="w-full bg-white text-slate-800 text-xs px-3 py-2.5 rounded-xl border border-slate-200 outline-none" />
             <p className="text-[9px] leading-relaxed text-slate-500">手机 IP 摄像头地址配置在电脑端 Python 服务；这里填写运行 Python 的电脑地址。</p>
             {connectionError && <p role="alert" className="rounded-xl border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-[10px] leading-relaxed text-rose-300">{connectionError}</p>}
           </div>

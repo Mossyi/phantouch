@@ -572,17 +572,21 @@ export class VoiceCallSession {
   }
 
   // ================= 浏览器连续识别 =================
+  private browserSttErrorCount = 0;
+  private browserSttRestartTimer: ReturnType<typeof setTimeout> | null = null;
 
   private startBrowserRecognition() {
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRec) {
       throw new Error('当前环境不支持浏览器语音识别（安卓 App 内通常不可用），请到【系统设置 → 语音】把语音识别切换为硅基流动或豆包');
     }
+    this.browserSttErrorCount = 0;
     const recognition = new SpeechRec();
     recognition.continuous = true;
     recognition.interimResults = true;
     recognition.lang = this.deps.sttOptions.language || 'zh-CN';
     recognition.onresult = (event: any) => {
+      this.browserSttErrorCount = 0;
       if (!this.active || this.snapshot.muted) return;
       let interim = '';
       for (let index = event.resultIndex; index < event.results.length; index += 1) {
@@ -616,15 +620,41 @@ export class VoiceCallSession {
     recognition.onerror = (event: any) => {
       if (event?.error === 'not-allowed' || event?.error === 'service-not-allowed') {
         this.fail('麦克风或语音识别权限被拒绝');
+        return;
+      }
+      if (event?.error === 'audio-capture') {
+        this.fail('无法访问麦克风设备，请检查权限或占用情况');
+        return;
+      }
+      if (event?.error && event.error !== 'no-speech' && event.error !== 'aborted') {
+        this.browserSttErrorCount += 1;
+        if (this.browserSttErrorCount >= 5) {
+          this.fail('浏览器语音识别连续失败，请切换云端语音识别或重试');
+        }
       }
     };
     recognition.onend = () => {
-      // Chrome 在长时间静音后会自动结束识别，通话中需要持续收音
+      // Chrome 在长时间静音后会自动结束识别，通话中需要持续收音（带退避，防止错误时同步死循环）
       if (this.active && this.recognition === recognition) {
         if (this.snapshot.phase === 'user_speaking' && !this.finalTimer && !this.finalBuffer.trim()) {
           this.set({ phase: 'listening' });
         }
-        try { recognition.start(); } catch {}
+        if (this.browserSttRestartTimer) clearTimeout(this.browserSttRestartTimer);
+        const delayMs = this.browserSttErrorCount > 0
+          ? Math.min(3000, 300 * (2 ** (this.browserSttErrorCount - 1)))
+          : 120;
+        this.browserSttRestartTimer = setTimeout(() => {
+          this.browserSttRestartTimer = null;
+          if (!this.active || this.recognition !== recognition) return;
+          try {
+            recognition.start();
+          } catch {
+            this.browserSttErrorCount += 1;
+            if (this.browserSttErrorCount >= 5) {
+              this.fail('浏览器语音识别连续重启失败，请切换云端语音识别');
+            }
+          }
+        }, delayMs);
       }
     };
     this.recognition = recognition;
@@ -632,6 +662,9 @@ export class VoiceCallSession {
   }
 
   private stopBrowserRecognition() {
+    if (this.browserSttRestartTimer) clearTimeout(this.browserSttRestartTimer);
+    this.browserSttRestartTimer = null;
+    this.browserSttErrorCount = 0;
     if (this.finalTimer) clearTimeout(this.finalTimer);
     this.finalTimer = null;
     this.finalBuffer = '';
@@ -650,6 +683,7 @@ export class VoiceCallSession {
 
   private fail(message: string) {
     this.active = false;
+    this.interrupt(false);
     this.stopMicrophone();
     this.stopBrowserRecognition();
     this.releaseWakeLock();

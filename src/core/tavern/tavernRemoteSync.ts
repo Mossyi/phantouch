@@ -27,6 +27,14 @@ import {
 } from './tavernData';
 import type { TavernCharacterCard, TavernGroupScene, TavernPlayerProfile } from './tavernTypes';
 import type { TavernMemoryState } from './tavernMemory';
+import {
+  loadBranchLibraryAsync,
+  normalizeBranchLibrary,
+  reconcileBranchLibrary,
+  replaceActiveBranchMemory,
+  saveBranchLibraryAsync,
+  type TavernBranchLibrary,
+} from './tavernBranchMemory';
 import type { TavernAuthorNoteState } from './tavernAuthorNote';
 import type { TavernGenerationConfig } from './tavernGeneration';
 import {
@@ -156,6 +164,7 @@ interface SyncedSessionPayload {
   cardId: string;
   messages: TavernStoredMessage[];
   memory: TavernMemoryState;
+  branchLibrary?: TavernBranchLibrary;
   authorNote: TavernAuthorNoteState;
   groupScene: TavernGroupScene;
   chatWorldbookIds: string[];
@@ -562,13 +571,26 @@ const buildLocalItemPayload = async (
     const authorNote = store.getAuthorNote(id);
     const groupScene = store.getGroupScene(id);
     const chatWorldbookIds = loadChatWorldbookIds(id);
-    if (!messages && !memory.summary && !authorNote.note && chatWorldbookIds.length === 0) {
+    const branchLibrary = await loadBranchLibraryAsync(id, memory, messages || []);
+    const hasBranchData = Boolean(
+      branchLibrary.pinnedMemory
+      || branchLibrary.unplacedSummary
+      || branchLibrary.sessions.some((s) => (
+        Boolean(s.summary)
+        || Boolean(s.immersiveStory)
+        || Boolean(s.storyPlay)
+        || (s.variables && Object.keys(s.variables).length > 0)
+        || (s.episodicChunks && s.episodicChunks.length > 0)
+      )),
+    );
+    if (!messages && !memory.summary && !hasBranchData && !authorNote.note && chatWorldbookIds.length === 0) {
       return null;
     }
     const payload: SyncedSessionPayload = {
       cardId: id,
       messages: messages || [],
       memory,
+      ...(hasBranchData ? { branchLibrary } : {}),
       authorNote,
       groupScene,
       chatWorldbookIds,
@@ -1299,7 +1321,23 @@ export const pullTavernDataFromNas = async (
                 try { localStorage.removeItem(`ycy_tavern_explicit_reset_${item.id}`); } catch {}
               }
               await store.saveSessionAsync(item.id, remoteSession.messages);
-              if (remoteSession.memory) store.saveMemory(item.id, remoteSession.memory);
+              const normalizedRemoteBranch = remoteSession.branchLibrary
+                ? normalizeBranchLibrary(remoteSession.branchLibrary)
+                : null;
+              if (normalizedRemoteBranch) {
+                await saveBranchLibraryAsync(item.id, reconcileBranchLibrary(normalizedRemoteBranch, remoteSession.messages));
+              }
+              if (remoteSession.memory) {
+                store.saveMemory(item.id, remoteSession.memory);
+                if (!normalizedRemoteBranch) {
+                  const existingBranch = await loadBranchLibraryAsync(item.id, remoteSession.memory, remoteSession.messages);
+                  const updatedBranch = reconcileBranchLibrary(
+                    replaceActiveBranchMemory(existingBranch, remoteSession.memory),
+                    remoteSession.messages,
+                  );
+                  await saveBranchLibraryAsync(item.id, updatedBranch);
+                }
+              }
               if (remoteSession.authorNote) store.saveAuthorNote(item.id, remoteSession.authorNote);
               if (remoteSession.groupScene?.participantIds) {
                 store.saveGroupScene(item.id, remoteSession.groupScene.participantIds);

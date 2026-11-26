@@ -63,16 +63,20 @@ export const HypnosisAsmrTab: React.FC = () => {
     void refreshLocalLibrary();
   }, []);
 
+  const hardwareOwnedRef = useRef(false);
   const stopLocalAudio = () => localPlayerRef.current?.stop();
 
   const stopGeneratedTrack = (stopHardware = true) => {
     playbackGenerationRef.current += 1;
+    const owned = hardwareOwnedRef.current;
+    hardwareOwnedRef.current = false;
     setIsPlaying(false);
     setActiveTrack(null);
     audioEngine.stop();
     TTSManager.getInstance().stop();
-    if (stopHardware) {
-      void DeviceManager.getInstance().emergencyStop();
+    if (stopHardware && owned) {
+      void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+      void DeviceManager.getInstance().setToyMotor(0, 0, 0).catch(() => undefined);
     }
   };
 
@@ -204,14 +208,23 @@ export const HypnosisAsmrTab: React.FC = () => {
     return () => clearTimeout(endTimer);
   }, [isPlaying, activeTrack, audioEngine]);
 
-  // 组件卸载时安全清理音频
+  useEffect(() => {
+    return DeviceManager.getInstance().subscribeEmergencyStop(() => {
+      stopGeneratedTrack(false);
+    });
+  }, []);
+
+  // 组件卸载时安全清理音频（仅停止本模块启动过的硬件输出，不误杀其他页面会话）
   useEffect(() => {
     return () => {
       playbackGenerationRef.current += 1;
       audioEngine.stop();
       TTSManager.getInstance().stop();
-      void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
-      void DeviceManager.getInstance().setToyMotor(0, 0, 0).catch(() => undefined);
+      if (hardwareOwnedRef.current) {
+        hardwareOwnedRef.current = false;
+        void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined);
+        void DeviceManager.getInstance().setToyMotor(0, 0, 0).catch(() => undefined);
+      }
     };
   }, [audioEngine]);
 
@@ -222,7 +235,8 @@ export const HypnosisAsmrTab: React.FC = () => {
     }
 
     stopLocalAudio();
-    stopGeneratedTrack(track.id.startsWith('ai-'));
+    stopGeneratedTrack(hardwareOwnedRef.current);
+    hardwareOwnedRef.current = !track.id.startsWith('ai-');
     setActiveTrack(track);
     setIsPlaying(true);
     setWhisperIndex(0);
@@ -335,7 +349,7 @@ export const HypnosisAsmrTab: React.FC = () => {
           {localLibraryStatus && <p className="mt-2 rounded-xl bg-white/5 px-2.5 py-2 text-[9px] leading-relaxed text-slate-300">{localLibraryStatus}</p>}
         </div>
 
-        <LocalAudioPlayer ref={localPlayerRef} tracks={localTracks} queueIds={queueIds} onActiveChange={setActiveLocalTrack} onStatus={setLocalLibraryStatus} onBeforePlay={stopGeneratedTrack} />
+        <LocalAudioPlayer ref={localPlayerRef} tracks={localTracks} queueIds={queueIds} onActiveChange={setActiveLocalTrack} onStatus={setLocalLibraryStatus} onBeforePlay={() => stopGeneratedTrack(hardwareOwnedRef.current)} />
 
         <AudioLibraryManager tracks={localTracks} categories={localCategories} categoryId={activeCategory.id} queueIds={queueIds} onQueue={updateQueue} onChange={refreshLocalLibrary} onPlay={track => void playLocalTrack(track)} onStop={stopLocalAudio} />
       </section>

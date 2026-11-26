@@ -146,7 +146,11 @@ const MatchStoredImage: React.FC<{ message: MatchMessage; onOpen: (data: string)
 
 const MatchImageViewer: React.FC<{ image: string; close: () => void }> = ({ image, close }) => {
   const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => {
+    const el = dialog.current;
+    if (el && !el.open) el.showModal();
+    return () => { if (el?.open) el.close(); };
+  }, []);
   const saveImage = () => {
     try {
       const a = document.createElement('a');
@@ -841,8 +845,10 @@ export const MatchView: React.FC = () => {
     if (replyPending || voiceProcessing) return;
     stopSpeech();
     const baseDraft = drafts[id] ?? '';
+    const startEpoch = roomResetEpoch.current[id] || 0;
     void stt.startListening(
       (text, isFinal) => {
+        if (!mounted.current || !roomsRef.current[id] || (roomResetEpoch.current[id] || 0) !== startEpoch) return;
         const merged = baseDraft ? `${baseDraft}${text}` : text;
         updateDraft(id, merged);
         if (isFinal && merged.trim()) {
@@ -1146,7 +1152,13 @@ export const MatchView: React.FC = () => {
       if (!mounted.current || controller.signal.aborted || requests.current.get(id) !== controller) return;
       const live = roomsRef.current[id];
       if (!live) return;
-      const nextRoom = recordMatchMessageSwipe(live, targetMessage.id, result.reply, result.toolCalls);
+      const orphanedSiblingIds = new Set(
+        liveRoom.messages.slice(sliceEnd, targetIdx).map((m) => m.id),
+      );
+      const cleanedLive = orphanedSiblingIds.size > 0
+        ? { ...live, messages: live.messages.filter((m) => !orphanedSiblingIds.has(m.id)) }
+        : live;
+      const nextRoom = recordMatchMessageSwipe(cleanedLive, targetMessage.id, result.reply, result.toolCalls);
       commitRooms({ ...roomsRef.current, [id]: nextRoom });
       showToast('已换一条新回复，可用左右箭头对比版本。');
     } catch (error) {
@@ -1266,6 +1278,9 @@ export const MatchView: React.FC = () => {
     stopReply(id);
     cancelImage(id);
     if (activeId === id) {
+      STTManager.getInstance().stopListening();
+      setVoiceListening(false);
+      setVoiceProcessing(false);
       stopSpeech();
       setDrawerTab(null);
       setActiveId(null);
@@ -1289,6 +1304,9 @@ export const MatchView: React.FC = () => {
     summaryControllers.current.delete(id);
     stopReply(id);
     cancelImage(id);
+    STTManager.getInstance().stopListening();
+    setVoiceListening(false);
+    setVoiceProcessing(false);
     stopSpeech();
     const live = roomsRef.current[id];
     if (!live) return;

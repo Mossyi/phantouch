@@ -330,22 +330,38 @@ export const speakWithCustomTts = async (
   activeCustomAbort = controller;
   const onExternalAbort = () => controller.abort();
   externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+  let fetchTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  let timedOut = false;
 
   try {
     const req = buildCustomTtsRequest(cfg, cleanText);
+    fetchTimeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 30_000);
     const resp = await fetch(req.url, {
       method: req.method,
       headers: req.headers,
       body: req.body,
       signal: controller.signal,
     });
-    if (controller.signal.aborted) return false;
+    if (controller.signal.aborted) {
+      if (timedOut) throw new Error('TTS 请求超过 30 秒超时');
+      return false;
+    }
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '');
       throw new Error(`TTS 请求失败 (${resp.status}): ${errText.slice(0, 160) || resp.statusText}`);
     }
     const blob = await resp.blob();
-    if (controller.signal.aborted) return false;
+    if (fetchTimeoutId !== null) {
+      clearTimeout(fetchTimeoutId);
+      fetchTimeoutId = null;
+    }
+    if (controller.signal.aborted) {
+      if (timedOut) throw new Error('TTS 音频下载超过 30 秒超时');
+      return false;
+    }
     if (typeof Audio === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
       return true;
     }
@@ -367,11 +383,18 @@ export const speakWithCustomTts = async (
     });
     return !controller.signal.aborted;
   } catch (err) {
+    if (timedOut) {
+      throw new Error('TTS 请求超过 30 秒超时');
+    }
     if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
       return false;
     }
     throw err;
   } finally {
+    if (fetchTimeoutId !== null) {
+      clearTimeout(fetchTimeoutId);
+      fetchTimeoutId = null;
+    }
     externalSignal?.removeEventListener('abort', onExternalAbort);
     if (activeCustomAbort === controller) {
       stopCustomTtsPlayback();

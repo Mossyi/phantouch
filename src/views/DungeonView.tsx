@@ -89,12 +89,17 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
   const viewGenerationRef = useRef(0);
   const aiRequestRef = useRef<AbortController | null>(null);
 
+  const hardwareOwnedRef = useRef(false);
+
   useEffect(() => () => {
     viewGenerationRef.current += 1;
     aiRequestRef.current?.abort();
     aiRequestRef.current = null;
     TTSManager.getInstance().stop();
-    void DeviceManager.getInstance().emergencyStop().catch(() => undefined);
+    if (hardwareOwnedRef.current) {
+      hardwareOwnedRef.current = false;
+      void DeviceManager.getInstance().emergencyStop().catch(() => undefined);
+    }
   }, []);
 
   // 本地多存档管理器与结局
@@ -199,7 +204,10 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
     };
     setRunState(state);
     setCurrentEnding(ending);
-    void DeviceManager.getInstance().emergencyStop();
+    if (hardwareOwnedRef.current) {
+      hardwareOwnedRef.current = false;
+      void DeviceManager.getInstance().emergencyStop();
+    }
     setHardwareMode('text');
     HapticEngine.successTada();
     AchievementEngine.getInstance().checkDungeonClear(currentScript.id, currentScript.isFemboy, ending.type);
@@ -240,16 +248,20 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
       void (async () => {
         try {
           // 先确保之前的输出彻底停止，避免命令在底层协议乱序
-          await dev.emergencyStop();
+          if (hardwareOwnedRef.current) {
+            await dev.emergencyStop();
+          }
           if (generation !== viewGenerationRef.current) return;
 
           if (type === 'ems_wave') {
+            hardwareOwnedRef.current = true;
             HapticEngine.heavyShock();
             const seconds = durationSec ?? 10;
             await dev.sendEmsWave('AB', target, seconds);
             if (generation !== viewGenerationRef.current) return;
             setLastActionText(`⚡ 已注入电击波形: ${target} (${seconds}s)`);
           } else if (type === 'ems_strength') {
+            hardwareOwnedRef.current = true;
             HapticEngine.heavyShock();
             const strength = value ?? 30;
             const seconds = durationSec ?? 10;
@@ -258,20 +270,24 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
             if (generation !== viewGenerationRef.current) return;
             setLastActionText(`⚡ 电击强度调至: ${strength} (${seconds}s)`);
           } else if (type === 'toy_pattern') {
+            hardwareOwnedRef.current = true;
             const seconds = durationSec ?? 20;
             await dev.playToyPattern(target, seconds);
             if (generation !== viewGenerationRef.current) return;
             setLastActionText(`🎮 启动律动: ${target} (${seconds}s)`);
           } else if (type === 'toy_turbo') {
+            hardwareOwnedRef.current = true;
             const seconds = durationSec ?? 5;
             await dev.triggerTurbo(seconds);
             if (generation !== viewGenerationRef.current) return;
             setLastActionText(`⚡ Turbo 暴走已启动 (${seconds}s)`);
           } else if (type === 'enema_pattern') {
+            hardwareOwnedRef.current = true;
             await dev.playEnemaPattern(target);
             if (generation !== viewGenerationRef.current) return;
             setLastActionText(`🌊 启动灌肠调教: ${target}`);
           } else if (type === 'stop') {
+            hardwareOwnedRef.current = false;
             HapticEngine.heavyShock();
             await dev.emergencyStop();
             if (generation !== viewGenerationRef.current) return;
@@ -515,7 +531,10 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
       }
       if (!confirm('真实硬件模式只对本次地牢有效。剧情选项可能在安全上限内立即控制已连接设备，确认授权吗？')) return;
     }
-    if (hardwareMode === 'real' && mode !== 'real') void DeviceManager.getInstance().emergencyStop();
+    if (hardwareMode === 'real' && mode !== 'real' && hardwareOwnedRef.current) {
+      hardwareOwnedRef.current = false;
+      void DeviceManager.getInstance().emergencyStop();
+    }
     setHardwareMode(mode);
     setLastActionText(mode === 'text' ? '已切换为纯文字模式。' : mode === 'simulator' ? '已切换为安全模拟模式。' : '本次地牢已授权真实硬件。');
   };
@@ -566,7 +585,10 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
     aiRequestRef.current = null;
     setIsAiExpanding(false);
     HapticEngine.light();
-    void DeviceManager.getInstance().emergencyStop();
+    if (hardwareOwnedRef.current) {
+      hardwareOwnedRef.current = false;
+      void DeviceManager.getInstance().emergencyStop();
+    }
     TTSManager.getInstance().stop();
     setCurrentScript(null);
     setCurrentEnding(null);
@@ -780,7 +802,7 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                             <p className="truncate text-[9px] font-bold text-slate-700">{saved ? saved.label : `空存档 ${slot}`}</p>
                             <div className="mt-1 flex gap-1">
                               <button type="button" onClick={() => saveManualSlot(slot)} className="flex-1 rounded-md bg-pink-100 p-1 text-pink-700 hover:bg-pink-200 font-bold" title={`保存到槽位 ${slot}`}><Save className="mx-auto h-3 w-3" /></button>
-                              <button type="button" disabled={!saved} onClick={() => loadManualSlot(slot)} className="flex-1 rounded-md bg-cyan-100 p-1 text-cyan-700 hover:bg-cyan-200 disabled:opacity-30 font-bold" title={`载入槽位 ${slot}`}><FolderOpen className="mx-auto h-3 w-3" /></button>
+                              <button type="button" disabled={!saved} onClick={() => loadManualSlot(slot)} className="flex-1 rounded-md bg-cyan-100 p-1 text-cyan-700 hover:bg-cyan-50 disabled:opacity-30 font-bold" title={`载入槽位 ${slot}`}><FolderOpen className="mx-auto h-3 w-3" /></button>
                             </div>
                           </div>
                         );

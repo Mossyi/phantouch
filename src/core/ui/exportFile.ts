@@ -14,7 +14,15 @@ export async function exportBinaryFile(name: string, blob: Blob, status: (messag
         status(`正在写入备份 ${Math.min(100, Math.round((offset + chunk.length) / blob.size * 100))}%`);
       }
       const file = await Filesystem.getUri({ path: name, directory: Directory.Cache });
-      await Share.share({ title: name, files: [file.uri] });
+      try {
+        await Share.share({ title: name, files: [file.uri] });
+      } catch (shareErr) {
+        if (shareErr instanceof Error && /cancel/i.test(shareErr.message)) {
+          await Filesystem.deleteFile({ path: name, directory: Directory.Cache }).catch(() => {});
+          return;
+        }
+        throw shareErr;
+      }
     } catch (error) { await Filesystem.deleteFile({ path: name, directory: Directory.Cache }).catch(() => {}); throw error; }
     return;
   }

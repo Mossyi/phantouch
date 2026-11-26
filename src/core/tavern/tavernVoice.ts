@@ -79,6 +79,29 @@ export interface TavernSpeechPrepareOptions {
   ignoreBrackets?: boolean;
 }
 
+export const extractPlainTextFromHtml = (input: string): string => {
+  if (!input || !/<[!/a-zA-Z]/.test(input)) return input;
+  const cleaned = input
+    .replace(/<!doctype[^>]*>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<\s*(script|style|head|svg|noscript|template)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, ' ')
+    .replace(/<\s*(?:br|hr)\s*\/?>/gi, '\n')
+    .replace(/<\s*\/\s*(?:p|div|li|tr|h[1-6]|section|article|header|footer|blockquote)\s*>/gi, '\n')
+    .replace(/<\s*\/?\s*(?:html|head|body|meta|title|link|style|script|div|span|p|br|hr|h[1-6]|ul|ol|li|table|thead|tbody|tfoot|tr|th|td|section|article|header|footer|nav|aside|main|a|b|i|u|s|strong|em|small|sub|sup|code|pre|blockquote|img|svg|path|button|input|label|select|option|textarea|form|iframe|canvas|video|audio|source|details|summary|figure|figcaption|dl|dt|dd|font|center|mark)\b[^>]*>/gi, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&amp;/gi, '&');
+  return cleaned
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+};
+
 export const prepareTavernSpeechText = (text: unknown, options?: TavernSpeechPrepareOptions): string => {
   if (typeof text !== 'string') return '';
   const body = immersiveBodyText(sanitizeTavernVisibleContent(text, false));
@@ -92,6 +115,8 @@ export const prepareTavernSpeechText = (text: unknown, options?: TavernSpeechPre
     .replace(/<\s*(?:UpdateVariable|variable_update|mvu_update|JSONPatch|options|choices|details)\b[^>]*>[\s\S]*$/gi, '')
     .replace(/<\s*(?:StatusPlaceHolderImpl|Map)\s*\/?>/gi, '')
     .replace(/<\s*\/?\s*(?:content|StatusBlock|status_block|status_panel|char_status|status[1-9]|UpdateVariable|JSONPatch|options|choices|option|choice|details|summary)\b[^>]*>/gi, '');
+
+  cleaned = extractPlainTextFromHtml(cleaned);
 
   if (options?.skipCodeblocks !== false) {
     cleaned = cleaned

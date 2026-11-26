@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import { MessageBookmark, findMessageIds, highlightMessage } from '../../core/tavern/messageFinder';
+import { immersiveBodyText } from '../../core/tavern/immersiveEnvelope';
 export function ArchiveMessageMatches({ messages, query }: { messages: Array<{ id: string; content: string; role: string }>; query: string }) {
   const [index, setIndex] = useState(0);
   const ids = findMessageIds(messages, query), cursor = Math.min(index, Math.max(0, ids.length - 1)), message = messages.find(m => m.id === ids[cursor]);
   if (!message) return null;
-  return <details className="mt-2 rounded-xl border border-[var(--line)] bg-white p-2 text-xs"><summary className="cursor-pointer font-bold">查看命中消息（{ids.length} 条，只读）</summary><div className="flex gap-2 my-2"><button className="ui-button-secondary" disabled={!cursor} onClick={() => setIndex(cursor - 1)}>上一条</button><span>{cursor + 1}/{ids.length}</span><button className="ui-button-secondary" disabled={cursor + 1 >= ids.length} onClick={() => setIndex(cursor + 1)}>下一条</button></div><p className="ui-muted">原存档第 {messages.findIndex(m => m.id === message.id) + 1} 条 · {message.role === 'user' ? '我' : '角色'}</p><p className="mt-1 max-h-52 overflow-y-auto whitespace-pre-wrap break-words">{highlightMessage(message.content, query).map((part, i) => part.hit ? <mark key={i} className="bg-amber-200 text-slate-950">{part.text}</mark> : part.text)}</p></details>;
+  return <details className="mt-2 rounded-xl border border-[var(--line)] bg-white p-2 text-xs"><summary className="cursor-pointer font-bold">查看命中消息（{ids.length} 条，只读）</summary><div className="flex gap-2 my-2"><button className="ui-button-secondary" disabled={!cursor} onClick={() => setIndex(cursor - 1)}>上一条</button><span>{cursor + 1}/{ids.length}</span><button className="ui-button-secondary" disabled={cursor + 1 >= ids.length} onClick={() => setIndex(cursor + 1)}>下一条</button></div><p className="ui-muted">原存档第 {messages.findIndex(m => m.id === message.id) + 1} 条 · {message.role === 'user' ? '我' : '角色'}</p><p className="mt-1 max-h-52 overflow-y-auto whitespace-pre-wrap break-words">{highlightMessage(immersiveBodyText(message.content), query).map((part, i) => part.hit ? <mark key={i} className="bg-amber-200 text-slate-950">{part.text}</mark> : part.text)}</p></details>;
 }
 export function MessageFinderPanel({
   messages,
@@ -93,7 +94,13 @@ export function MessageFinderPanel({
               if (e.key === 'Enter') {
                 if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
                 onQuery(localInput);
-                jump(index);
+                const freshMatches = findMessageIds(messages, localInput);
+                if (freshMatches.length > 0) {
+                  const nextPos = localInput === query ? index : 0;
+                  const clamped = Math.min(nextPos, freshMatches.length - 1);
+                  setCursor(clamped);
+                  onLocate(freshMatches[clamped]);
+                }
               }
             }}
           />

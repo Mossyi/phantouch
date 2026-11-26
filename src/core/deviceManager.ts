@@ -686,11 +686,18 @@ export class DeviceManager {
     return reportedStrength <= authorized;
   }
 
+  private suppressReentrantEmergencyStop = false;
+
   async latchEmergencyStop(recordAchievement: boolean = false): Promise<string> {
     if (!this.safetyConfig.emergencyLock) {
       this.safetyConfig = { ...this.safetyConfig, emergencyLock: true };
     }
-    this.notifyEmergencyStop();
+    this.suppressReentrantEmergencyStop = true;
+    try {
+      this.notifyEmergencyStop();
+    } finally {
+      this.suppressReentrantEmergencyStop = false;
+    }
     return await this.emergencyStop(recordAchievement);
   }
 
@@ -1535,6 +1542,13 @@ export class DeviceManager {
     if (res.type === 'status' && res.data) {
       this.currentState.enema.peristalticState = res.data.peristaltic;
       this.currentState.enema.waterPumpState = res.data.waterPump;
+      if (this.safetyConfig.emergencyLock && (res.data.peristaltic !== 0 || res.data.waterPump !== 0)) {
+        this.currentState.enema.peristalticState = 0;
+        this.currentState.enema.waterPumpState = 0;
+        if (this.bleManagers.enema.isConnected()) {
+          void this.bleManagers.enema.sendPacket(YCYEnemaProtocol.buildStopPacket()).catch(() => undefined);
+        }
+      }
     } else if (res.type === 'pressure' && res.data) {
       this.currentState.enema.pressureA = res.data.pressureA;
       this.currentState.enema.pressureB = res.data.pressureB;
@@ -1911,7 +1925,16 @@ export class DeviceManager {
 
   // ================= 飞机杯 / 跳蛋 马达控制 =================
 
-  async setToyMotor(motorA: number, motorB: number, motorC: number): Promise<string> {
+  public isOpossumToyConnected(): boolean {
+    return this.isOpossumConnected();
+  }
+
+  async setToyMotor(
+    motorA: number,
+    motorB: number,
+    motorC: number,
+    options?: { preservePattern?: boolean },
+  ): Promise<string> {
     this.assertFiniteNumber(motorA, '马达 A 速率');
     this.assertFiniteNumber(motorB, '马达 B 速率');
     this.assertFiniteNumber(motorC, '马达 C 速率');
@@ -1924,7 +1947,7 @@ export class DeviceManager {
       throw new Error('玩具蓝牙设备尚未连接');
     }
     this.invalidateScheduledOutputStop('toy');
-    if (isStopping) {
+    if (isStopping && !options?.preservePattern) {
       this.clearToyOperations();
       this.currentState.toy.activePattern = null;
       this.currentState.toy.patternRemainingSec = 0;
@@ -1993,6 +2016,9 @@ export class DeviceManager {
 
     this.assertFiniteNumber(durationSec, '模式时长');
     durationSec = Math.min(3600, Math.max(1, durationSec));
+    if (this.currentMode === 'ble' && !this.bleManagers.toy.isConnected()) {
+      throw new Error('玩具蓝牙设备尚未连接');
+    }
     this.clearToyOperations();
     const generation = this.toyOperationGeneration;
 
@@ -2005,6 +2031,9 @@ export class DeviceManager {
       try {
         await this.triggerBridgeEvent(canonicalPatternId);
       } catch (error) {
+        this.currentState.toy.activePattern = null;
+        this.currentState.toy.patternRemainingSec = 0;
+        this.notifyState();
         await this.latchEmergencyStop();
         throw error;
       }
@@ -2037,7 +2066,7 @@ export class DeviceManager {
 
       const seq = pattern.sequence;
       const [mA, mB, mC, dur] = seq[stepIndex % seq.length];
-      await this.setToyMotor(mA, mB, mC);
+      await this.setToyMotor(mA, mB, mC, { preservePattern: true });
       if (generation !== this.toyOperationGeneration || this.safetyConfig.emergencyLock) return;
       stepIndex++;
 
@@ -2049,7 +2078,18 @@ export class DeviceManager {
       }, dur * 1000);
     };
 
-    await runStep();
+    try {
+      await runStep();
+    } catch (error) {
+      if (generation === this.toyOperationGeneration) {
+        this.clearToyOperations();
+        this.currentState.toy.activePattern = null;
+        this.currentState.toy.patternRemainingSec = 0;
+        this.simulator.setToyPattern(null, 0);
+        this.notifyState();
+      }
+      throw error;
+    }
     return `正在播放律动模式【${pattern.name}】（预计 ${durationSec} 秒）`;
   }
 
@@ -2353,6 +2393,9 @@ export class DeviceManager {
   // ================= 全局一键紧急制动 (E-STOP) =================
 
   async emergencyStop(recordAchievement: boolean = false): Promise<string> {
+    if (this.suppressReentrantEmergencyStop) {
+      return '⚠️ 全局安全急停已在执行中';
+    }
     this.emergencyStopGeneration++;
     const stopGen = this.emergencyStopGeneration;
     const stoppedMode = this.currentMode;

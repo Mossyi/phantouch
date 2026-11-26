@@ -127,7 +127,7 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
       document.body.appendChild(a);
       a.click();
       a.remove();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
       setExportNotice('已导出聊天记录文件。');
     } catch {
       try {

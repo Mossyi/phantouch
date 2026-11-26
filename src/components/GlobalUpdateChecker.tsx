@@ -34,11 +34,18 @@ export function GlobalUpdateChecker() {
       if (!isAutoUpdateCheckEnabled()) return;
       if (!isAutoCheckDue()) return;
 
-      markAutoChecked();
       const apkResult = await checkApk();
-      if (disposed || apkResult.hasUpdate) return;
+      if (disposed) return;
+      if (apkResult.hasUpdate) {
+        markAutoChecked();
+        return;
+      }
       // 整包没有更新时才检查热更新，避免两个弹窗互相抢占。
-      await checkOta();
+      const otaResult = await checkOta();
+      if (disposed) return;
+      if (!apkResult.error || !otaResult.error) {
+        markAutoChecked();
+      }
     };
 
     void runAutoCheck();

@@ -296,7 +296,11 @@ export const DeviceView: React.FC = () => {
             </div>
             <select
               value={emsVersion}
-              onChange={(event) => setEmsVersion(event.target.value as 'v1' | 'v2' | 'coyote_v2' | 'coyote_v3')}
+              onChange={(event) => {
+                const nextVer = event.target.value as 'v1' | 'v2' | 'coyote_v2' | 'coyote_v3';
+                setEmsVersion(nextVer);
+                deviceManager.setEmsProtocolVersion(nextVer);
+              }}
               className="rounded-xl border border-pink-200 bg-white px-2.5 py-1 text-[10px] font-bold text-pink-700 outline-none"
             >
               <option value="v2">役次元 EMS 二代 V2</option>

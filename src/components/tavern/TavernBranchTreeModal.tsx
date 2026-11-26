@@ -12,7 +12,7 @@ export interface TavernBranchTreeModalProps {
   open: boolean;
   archives: TavernChatArchive[];
   activeArchiveId: string | null;
-  onRestore: (archive: TavernChatArchive) => void;
+  onRestore: (archive: TavernChatArchive) => boolean | void;
   onClose: () => void;
 }
 
@@ -22,11 +22,23 @@ export const buildArchiveBranchTree = (archives: TavernChatArchive[]): BranchNod
   for (const archive of sorted) {
     byId.set(archive.id, { archive, children: [] });
   }
+  const attachedParent = new Map<string, string>();
+  const createsCycle = (childId: string, candidateParentId: string): boolean => {
+    let cursor: string | undefined = candidateParentId;
+    const seen = new Set<string>([childId]);
+    while (cursor) {
+      if (seen.has(cursor)) return true;
+      seen.add(cursor);
+      cursor = attachedParent.get(cursor);
+    }
+    return false;
+  };
   const roots: BranchNode[] = [];
   for (const archive of sorted) {
     const node = byId.get(archive.id)!;
     const parent = archive.parentArchiveId ? byId.get(archive.parentArchiveId) : undefined;
-    if (parent && parent !== node) {
+    if (parent && parent !== node && !createsCycle(archive.id, parent.archive.id)) {
+      attachedParent.set(archive.id, parent.archive.id);
       parent.children.push(node);
     } else {
       roots.push(node);
@@ -47,8 +59,12 @@ const TreeNodeItem: React.FC<{
   depth: number;
   activeArchiveId: string | null;
   onRestore: (archive: TavernChatArchive) => void;
-}> = ({ node, depth, activeArchiveId, onRestore }) => {
+  visited?: Set<string>;
+}> = ({ node, depth, activeArchiveId, onRestore, visited }) => {
   const { archive } = node;
+  if (visited?.has(archive.id) || depth > 40) return null;
+  const nextVisited = new Set(visited);
+  nextVisited.add(archive.id);
   const isActive = archive.id === activeArchiveId;
   const kind = KIND_STYLE[archive.kind] || KIND_STYLE.save;
   return (
@@ -85,6 +101,7 @@ const TreeNodeItem: React.FC<{
           depth={depth + 1}
           activeArchiveId={activeArchiveId}
           onRestore={onRestore}
+          visited={nextVisited}
         />
       ))}
     </div>
@@ -127,7 +144,10 @@ export const TavernBranchTreeModal: React.FC<TavernBranchTreeModalProps> = ({
                 node={root}
                 depth={0}
                 activeArchiveId={activeArchiveId}
-                onRestore={(archive) => { onRestore(archive); onClose(); }}
+                onRestore={(archive) => {
+                  const accepted = onRestore(archive);
+                  if (accepted !== false) onClose();
+                }}
               />
             ))
           )}

@@ -6,7 +6,7 @@ export interface TavernSandboxContextSnapshot {
   userName: string;
   messageId: string;
   messageIndex: number;
-  messages: Array<{ id: string; role: string; content: string }>;
+  messages: Array<{ id: string; message_id?: number; role: string; content: string }>;
   variables: TavernVariableMap;
   /** 可选只读世界书条目快照（供前端卡 TavernHelper.getLorebookEntries 查询） */
   lorebookEntries?: Array<{
@@ -91,23 +91,29 @@ export const buildTavernSandboxSrcDoc = (
   const hydratedVars = hydrateVariablesForSandbox(context.variables, context.userName);
   const slicedMessages = context.messages.slice(-40);
   const sliceOffset = Math.max(0, context.messages.length - slicedMessages.length);
-  const foundIdx = slicedMessages.findIndex((m) => m.id === context.messageId);
-  const resolvedLocalIdx = Math.max(0, foundIdx >= 0 ? foundIdx : slicedMessages.length - 1);
-  const resolvedAbsoluteIdx = sliceOffset + resolvedLocalIdx;
+  const normalizedMessages = slicedMessages.map((m, idx) => ({
+    message_id: typeof m.message_id === 'number' && Number.isInteger(m.message_id) && m.message_id >= 0
+      ? m.message_id
+      : sliceOffset + idx,
+    id: m.id,
+    name: m.role === 'user' ? context.userName : context.charName,
+    role: m.role,
+    is_user: m.role === 'user',
+    message: m.content.slice(0, 8_000),
+    data: hydratedVars,
+  }));
+  const foundItem = normalizedMessages.find((m) => m.id === context.messageId);
+  const resolvedAbsoluteIdx = foundItem
+    ? foundItem.message_id
+    : (typeof context.messageIndex === 'number' && Number.isInteger(context.messageIndex) && context.messageIndex >= 0
+        ? context.messageIndex
+        : (normalizedMessages.length > 0 ? normalizedMessages[normalizedMessages.length - 1].message_id : 0));
   const serializedCtx = JSON.stringify({
     charName: context.charName,
     userName: context.userName,
     messageId: context.messageId,
     messageIndex: resolvedAbsoluteIdx,
-    messages: slicedMessages.map((m, idx) => ({
-      message_id: sliceOffset + idx,
-      id: m.id,
-      name: m.role === 'user' ? context.userName : context.charName,
-      role: m.role,
-      is_user: m.role === 'user',
-      message: m.content.slice(0, 8_000),
-      data: hydratedVars,
-    })),
+    messages: normalizedMessages,
     variables: hydratedVars,
     lorebookEntries: (context.lorebookEntries || []).slice(0, 200).map((e) => ({
       uid: e.uid,
@@ -176,6 +182,14 @@ export const buildTavernSandboxSrcDoc = (
       __ctx.variables = Object.assign({}, d.variables);
       syncMessageData();
       emitLocal('mag_variable_update_ended', __ctx.variables);
+    } else if (d.type === 'messagesSync' && Array.isArray(d.messages)) {
+      __ctx.messages = d.messages.map(function(m) {
+        return Object.assign({}, m, { data: __ctx.variables });
+      });
+      if (typeof d.messageIndex === 'number' && d.messageIndex >= 0) {
+        __ctx.messageIndex = d.messageIndex;
+      }
+      emitLocal('chat_messages_updated', __ctx.messages);
     }
   });
 
@@ -479,6 +493,36 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
       );
     } catch {}
   }, [varsSignature, context.variables, context.userName]);
+
+  const messagesSignature = useMemo(
+    () => context.messages.map((m) => `${m.id}:${m.message_id ?? ''}:${m.content.length}:${m.content.slice(-32)}`).join('|'),
+    [context.messages],
+  );
+  const prevMessagesSigRef = useRef(messagesSignature);
+  useEffect(() => {
+    if (prevMessagesSigRef.current === messagesSignature) return;
+    prevMessagesSigRef.current = messagesSignature;
+    try {
+      const sliced = context.messages.slice(-40);
+      const offset = Math.max(0, context.messages.length - sliced.length);
+      const payloadMessages = sliced.map((m, idx) => ({
+        message_id: typeof m.message_id === 'number' && Number.isInteger(m.message_id) && m.message_id >= 0
+          ? m.message_id
+          : offset + idx,
+        id: m.id,
+        name: m.role === 'user' ? context.userName : context.charName,
+        role: m.role,
+        is_user: m.role === 'user',
+        message: m.content.slice(0, 8_000),
+      }));
+      const found = payloadMessages.find((m) => m.id === context.messageId);
+      const nextMsgIdx = found ? found.message_id : context.messageIndex;
+      iframeRef.current?.contentWindow?.postMessage(
+        { __ycySandboxHostSync: true, type: 'messagesSync', messages: payloadMessages, messageIndex: nextMsgIdx },
+        '*',
+      );
+    } catch {}
+  }, [messagesSignature, context.messages, context.charName, context.userName, context.messageId, context.messageIndex]);
 
   useEffect(() => {
     const onStorageSync = (key: string, value: string | null) => {
