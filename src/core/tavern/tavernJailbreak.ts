@@ -1179,11 +1179,9 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
   namesBehaviorOverride?: -1 | 0 | 1 | 2;
 }): CompiledTavernJailbreakPayload<T> => {
   const baseSystem = String(input.systemPrompt || '').trim();
-  let baseMessages: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })> = injectDepthEntriesIntoMessages(
-    Array.isArray(input.messages) ? [...input.messages] : [],
-    input.depthEntries,
-    Date.now(),
-  );
+  const rawInputMessages: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })> = Array.isArray(input.messages)
+    ? [...input.messages]
+    : [];
   const tailReminder = typeof input.tailReminder === 'string' ? input.tailReminder.trim() : '';
   const config = normalizeTavernJailbreakConfig(input.config);
   const { preset, matchedByModel } = resolveActiveTavernJailbreakPreset(config, input.currentModelId);
@@ -1192,6 +1190,7 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
   const shouldSquashSystem = Boolean(input.squashSystemMessages || activePreset?.squashSystemMessages);
 
   if (!config.enabled || !preset) {
+    let baseMessages = injectDepthEntriesIntoMessages(rawInputMessages, input.depthEntries, Date.now());
     if (effectiveNamesBehavior === 1 || effectiveNamesBehavior === 2) {
       baseMessages = applyNamesBehaviorToMessages(baseMessages, effectiveNamesBehavior, {
         char: input.macroContext?.char,
@@ -1219,12 +1218,13 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
     };
   }
 
-  if (effectiveNamesBehavior === 1 || effectiveNamesBehavior === 2) {
-    baseMessages = applyNamesBehaviorToMessages(baseMessages, effectiveNamesBehavior, {
-      char: input.macroContext?.char,
-      user: input.macroContext?.user,
-    });
-  }
+  // 保留原始对话消息基准数组（未混入外部 @D 条目），确保外部 @D 世界书/作者注释与预设 @D 深度条目均按真实对话轮次计算偏移，互不挤压错位
+  const baseMessages = (effectiveNamesBehavior === 1 || effectiveNamesBehavior === 2)
+    ? applyNamesBehaviorToMessages(rawInputMessages, effectiveNamesBehavior, {
+        char: input.macroContext?.char,
+        user: input.macroContext?.user,
+      })
+    : rawInputMessages;
 
   const activeTrigger: TavernJailbreakTrigger = input.trigger ?? 'normal';
   const matchesTrigger = (entry: TavernJailbreakEntry): boolean => (
@@ -1251,7 +1251,10 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
   }
 
   const vars = new Map<string, string>(
-    input.initialVariables ? Object.entries(input.initialVariables) : [],
+    Object.entries({
+      ...(input.macroContext?.variables || {}),
+      ...(input.initialVariables || {}),
+    }),
   );
   const sharedGlobalVars = input.macroContext?.globalVariables
     ? input.macroContext.globalVariables
@@ -1259,6 +1262,8 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
   let sharedGlobalVarsDirty = false;
   const macroContext: PresetMacroExtraContext = {
     ...(input.macroContext ?? {}),
+    // 局部变量统一由 vars 维护，避免某条目 {{deletevar}} 删除变量后在下一条目被 macroContext.variables 复活
+    variables: undefined,
     lastUserMessage,
     lastCharMessage,
     globalVariables: sharedGlobalVars,
@@ -1276,22 +1281,16 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
   const now = Date.now();
   const useInterleaved = preset.entries.some((entry) => Boolean(entry.marker));
 
+  // 仅允许角色卡 system_prompt / post_history_instructions 覆写显式标准槽位（st_main / entry_prefix / st_jailbreak / st_post_history* / entry_post），
+  // 严禁回退劫持用户自定义的第一个 before_system 或 @D0 破甲条目，避免角色卡静默抹掉核心破甲指令
   const cardSystemOverride = input.cardOverrides?.systemPrompt?.trim() || '';
   const cardPostHistoryOverride = input.cardOverrides?.postHistoryInstructions?.trim() || '';
   const activeNonMarkerEntries = preset.entries.filter((e) => !e.marker && e.enabled && matchesTrigger(e));
   const mainSlotTargetId = cardSystemOverride
-    ? (
-        activeNonMarkerEntries.find((e) => e.id === 'st_main' || e.id === 'entry_prefix')?.id
-        || activeNonMarkerEntries.find((e) => e.position === 'before_system')?.id
-        || null
-      )
+    ? (activeNonMarkerEntries.find((e) => e.id === 'st_main' || e.id === 'entry_prefix')?.id || null)
     : null;
   const postSlotTargetId = cardPostHistoryOverride
-    ? (
-        activeNonMarkerEntries.find((e) => e.id === 'st_jailbreak' || e.id.startsWith('st_post_history') || e.id === 'entry_post')?.id
-        || activeNonMarkerEntries.find((e) => e.position === 'in_chat' && boundedDepth(e.depth, 0) === 0 && e.role === 'system')?.id
-        || null
-      )
+    ? (activeNonMarkerEntries.find((e) => e.id === 'st_jailbreak' || e.id.startsWith('st_post_history') || e.id === 'entry_post')?.id || null)
     : null;
 
   const hasActiveCardOverride = (entry: TavernJailbreakEntry): boolean => (
@@ -1352,6 +1351,22 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
     }
 
     const inChatBuckets = new Map<number, Array<{ order: number; seq: number; msg: TavernJailbreakMessage & { id: string; timestamp: number } }>>();
+    const seedExternalDepthEntries = () => {
+      if (!input.depthEntries || input.depthEntries.length === 0) return;
+      input.depthEntries.forEach((entry, seq) => {
+        if (!entry.content.trim()) return;
+        const depth = Math.min(20, Math.max(0, Math.round(entry.depth)));
+        const targetIndex = Math.max(0, baseMessages.length - depth);
+        const bucket = inChatBuckets.get(targetIndex) ?? [];
+        bucket.push({
+          order: entry.order,
+          seq: seq - 10_000,
+          msg: { id: `jb_ic_${entry.id}_${now}`, role: entry.role, content: entry.content, timestamp: now },
+        });
+        inChatBuckets.set(targetIndex, bucket);
+      });
+    };
+    seedExternalDepthEntries();
     const prefillMsgs: Array<TavernJailbreakMessage & { id: string; timestamp: number }> = [];
     const sequence: Array<
       | { kind: 'marker'; marker: TavernJailbreakMarkerId; index: number }
@@ -1476,7 +1491,16 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
     let initialSystem = '';
     const workingMessages = [...orderedMessages];
     if (preset.postProcessing === 'none' && workingMessages.length > 0 && workingMessages[0].role === 'system') {
-      initialSystem = workingMessages.shift()!.content;
+      if (shouldSquashSystem) {
+        const leadingSys: string[] = [];
+        while (workingMessages.length > 0 && workingMessages[0].role === 'system') {
+          const first = workingMessages.shift()!;
+          if (first.content.trim()) leadingSys.push(first.content.trim());
+        }
+        initialSystem = leadingSys.join('\n\n');
+      } else {
+        initialSystem = workingMessages.shift()!.content;
+      }
     }
 
     const processed = applyPromptPostProcessing(
@@ -1509,6 +1533,20 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
   const afterSystemSys: string[] = [];
   const afterSystemMsgs: Array<TavernJailbreakMessage & { id: string; timestamp: number }> = [];
   const inChatBuckets = new Map<number, Array<{ order: number; seq: number; msg: TavernJailbreakMessage & { id: string; timestamp: number } }>>();
+  if (input.depthEntries && input.depthEntries.length > 0) {
+    input.depthEntries.forEach((entry, seq) => {
+      if (!entry.content.trim()) return;
+      const depth = Math.min(20, Math.max(0, Math.round(entry.depth)));
+      const targetIndex = Math.max(0, baseMessages.length - depth);
+      const bucket = inChatBuckets.get(targetIndex) ?? [];
+      bucket.push({
+        order: entry.order,
+        seq: seq - 10_000,
+        msg: { id: `jb_ic_${entry.id}_${now}`, role: entry.role, content: entry.content, timestamp: now },
+      });
+      inChatBuckets.set(targetIndex, bucket);
+    });
+  }
   const prefillMsgs: Array<TavernJailbreakMessage & { id: string; timestamp: number }> = [];
 
   let appliedEntryCount = 0;
@@ -1802,6 +1840,8 @@ const parseSillyTavernPreset = (
   const insertedMarkers = new Map<TavernJailbreakMarkerId, number>();
   const entries: TavernJailbreakEntry[] = [];
 
+  const explicitInChatIndices = new Set<number>();
+
   for (const ref of orderedRefs) {
     const raw = promptMap.get(ref.identifier);
     if (!raw) continue;
@@ -1869,6 +1909,8 @@ const parseSillyTavernPreset = (
     // 仅当原条目声明了完全无法识别的触发器列表时默认停用，全部 6 种触发器均有效时保留启用
     const effectiveEnabled = hasRawTriggerFilter && !hasRecognizedTrigger ? false : ref.enabled;
 
+    const entryIdx = entries.length;
+    if (isInChat) explicitInChatIndices.add(entryIdx);
     entries.push(createEmptyTavernJailbreakEntry({
       id: `st_${sanitizeId(ref.identifier, String(entries.length + 1))}`,
       name: sanitizeName(raw.name, ref.identifier || `条目 ${entries.length + 1}`),
@@ -1883,15 +1925,19 @@ const parseSillyTavernPreset = (
     }));
   }
 
-  // 若最后一个位于末尾（跳过 @D>0 历史内插条目）且角色为 assistant 的非槽位条目是预填，提升为 prefill 位置方便识别
-  const lastTailIdx = [...entries].reverse().findIndex(
-    (e) => !e.marker && e.enabled && !(e.position === 'in_chat' && e.depth > 0),
-  );
-  if (lastTailIdx >= 0) {
-    const actualIdx = entries.length - 1 - lastTailIdx;
-    const candidate = entries[actualIdx];
+  // 若最后一个位于末尾（跳过所有显式 injection_position=1 的 @D 聊天内插条目）且角色为 assistant 的非槽位条目是预填，提升为 prefill 位置确保始终位于最末
+  let lastTailActualIdx = -1;
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const e = entries[i];
+    if (e.marker || !e.enabled) continue;
+    if (explicitInChatIndices.has(i) || (e.position === 'in_chat' && e.depth > 0)) continue;
+    lastTailActualIdx = i;
+    break;
+  }
+  if (lastTailActualIdx >= 0) {
+    const candidate = entries[lastTailActualIdx];
     if (candidate.position === 'in_chat' && candidate.depth === 0 && candidate.role === 'assistant') {
-      entries[actualIdx] = { ...candidate, position: 'prefill', depth: 0 };
+      entries[lastTailActualIdx] = { ...candidate, position: 'prefill', depth: 0 };
     }
   }
 

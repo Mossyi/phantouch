@@ -810,7 +810,7 @@ export const ChatView: React.FC = () => {
       {showMatchModal && <CompanionMatchModal onClose={() => setShowMatchModal(false)} onStart={handleMatchedCompanion} />}
       {showModal && (
         <div className="fixed inset-0 z-[80] bg-black/40 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in">
-          <div className="bg-white/98 backdrop-blur-2xl border border-pink-200/90 rounded-3xl w-full max-w-sm max-h-[90vh] overflow-y-auto p-5 space-y-3.5 shadow-[0_24px_50px_-10px_rgba(244,63,142,0.22)] text-slate-800">
+          <div className="bg-white/[0.98] backdrop-blur-2xl border border-pink-200/90 rounded-3xl w-full max-w-sm max-h-[90vh] overflow-y-auto p-5 space-y-3.5 shadow-[0_24px_50px_-10px_rgba(244,63,142,0.22)] text-slate-800">
             <div className="flex items-center justify-between border-b border-pink-100 pb-2.5">
               <h3 className="text-sm font-black text-slate-800 flex items-center gap-1.5">
                 <UserPlus className="w-4 h-4 text-pink-500" /> {editingPersonaId ? '编辑自定义 AI 人格' : '创建自定义 AI 人格'}

@@ -479,16 +479,23 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
     contents.unshift({ role: 'user', parts: [{ text: '[Start conversation]' }] });
   }
 
+  const isGemini3 = /gemini-3/i.test(params.model || '');
+  const geminiThinkingBudget = !isGemini3 && typeof params.thinkingBudget === 'number' && params.thinkingBudget >= 0
+    ? Math.min(24_576, Math.max(0, Math.round(params.thinkingBudget)))
+    : undefined;
+  const effectiveMaxOutputTokens = geminiThinkingBudget && geminiThinkingBudget > 0
+    ? Math.max(params.maxTokens, Math.min(32_768, geminiThinkingBudget + 1024))
+    : params.maxTokens;
+
   const generationConfig: Record<string, unknown> = {
     temperature: Math.min(2, Math.max(0, params.temperature)),
     ...(typeof params.topP === 'number' ? { topP: params.topP } : {}),
     ...(typeof params.topK === 'number' ? { topK: params.topK } : {}),
     ...(typeof params.seed === 'number' ? { seed: params.seed } : {}),
-    maxOutputTokens: params.maxTokens,
+    maxOutputTokens: effectiveMaxOutputTokens,
     ...(params.stop && params.stop.length > 0 ? { stopSequences: params.stop.slice(0, 4) } : {}),
   };
 
-  const isGemini3 = /gemini-3/i.test(params.model || '');
   if (isGemini3 && params.reasoningEffort && params.reasoningEffort !== 'none') {
     const isGemini3Pro = /gemini-3(?:\.\d+)?-pro/i.test(params.model || '');
     const level = isGemini3Pro
@@ -498,10 +505,10 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
       thinkingLevel: level,
       includeThoughts: true,
     };
-  } else if (!isGemini3 && typeof params.thinkingBudget === 'number' && params.thinkingBudget >= 0) {
+  } else if (geminiThinkingBudget !== undefined) {
     generationConfig.thinkingConfig = {
-      thinkingBudget: Math.min(24_576, Math.max(0, Math.round(params.thinkingBudget))),
-      ...(params.thinkingBudget > 0 ? { includeThoughts: true } : {}),
+      thinkingBudget: geminiThinkingBudget,
+      ...(geminiThinkingBudget > 0 ? { includeThoughts: true } : {}),
     };
   }
 

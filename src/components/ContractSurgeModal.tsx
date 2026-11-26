@@ -25,7 +25,7 @@ export const ContractSurgeModal: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in zoom-in-95">
-      <div className="bg-white/98 backdrop-blur-2xl border-2 border-rose-400 rounded-3xl p-5 max-w-sm w-full shadow-[0_24px_60px_rgba(244,63,94,0.35)] space-y-4 text-center relative overflow-hidden text-slate-800">
+      <div className="bg-white/[0.98] backdrop-blur-2xl border-2 border-rose-400 rounded-3xl p-5 max-w-sm w-full shadow-[0_24px_60px_rgba(244,63,94,0.35)] space-y-4 text-center relative overflow-hidden text-slate-800">
         {/* 背景光效 */}
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-rose-100/50 via-transparent to-transparent pointer-events-none" />
 

@@ -284,7 +284,7 @@ export const TavernDiaryCapsuleTab: React.FC = () => {
       {/* 封存时间胶囊弹窗 */}
       {showCreateCapsule && typeof document !== 'undefined' && createPortal(
         <div className="fixed inset-0 z-[95] bg-black/55 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShowCreateCapsule(false)}>
-          <div className="max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] overflow-y-auto bg-white/98 border border-pink-200 rounded-3xl p-5 w-full max-w-sm space-y-3.5 shadow-2xl backdrop-blur-xl" onClick={(e) => e.stopPropagation()}>
+          <div className="max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] overflow-y-auto bg-white/[0.98] border border-pink-200 rounded-3xl p-5 w-full max-w-sm space-y-3.5 shadow-2xl backdrop-blur-xl" onClick={(e) => e.stopPropagation()}>
             <h3 className="text-sm font-black text-slate-800 flex items-center gap-1.5">
               <Clock className="w-4 h-4 text-pink-500" />
               <span>封存赛博誓言时间胶囊</span>

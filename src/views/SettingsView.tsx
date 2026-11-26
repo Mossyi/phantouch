@@ -1402,7 +1402,7 @@ export const SettingsView: React.FC = () => {
       {/* ================= 导入配置弹窗 ================= */}
       {showBackupModal && (
         <div className="fixed inset-0 z-[95] bg-black/55 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in" onClick={() => setShowBackupModal(false)}>
-          <div className="max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] overflow-y-auto bg-white/98 backdrop-blur-2xl border border-pink-200/90 rounded-3xl w-full max-w-sm p-5 space-y-3.5 shadow-[0_24px_50px_-10px_rgba(244,63,142,0.22)] text-slate-800" onClick={(e) => e.stopPropagation()}>
+          <div className="max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] overflow-y-auto bg-white/[0.98] backdrop-blur-2xl border border-pink-200/90 rounded-3xl w-full max-w-sm p-5 space-y-3.5 shadow-[0_24px_50px_-10px_rgba(244,63,142,0.22)] text-slate-800" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between border-b border-pink-100 pb-2.5">
               <h3 className="text-sm font-black text-slate-800 flex items-center gap-1.5">
                 <Upload className="w-4 h-4 text-pink-500" /> 导入配置 JSON

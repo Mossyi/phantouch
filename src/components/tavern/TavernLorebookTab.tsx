@@ -328,7 +328,7 @@ const TavernHardwareLorebookPanel: React.FC = () => {
       {showEditor && (() => {
         const editorModal = (
         <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
-          <div className="max-h-[86vh] w-full max-w-sm space-y-3 overflow-y-auto rounded-3xl border border-pink-200/90 bg-white/98 p-5 shadow-2xl backdrop-blur-xl">
+          <div className="max-h-[86vh] w-full max-w-sm space-y-3 overflow-y-auto rounded-3xl border border-pink-200/90 bg-white/[0.98] p-5 shadow-2xl backdrop-blur-xl">
             <h3 className="text-xs font-black text-slate-800">{editingId ? '编辑' : '新建'}硬件世界书规则</h3>
             <label className="block text-[10px] font-bold text-slate-500">
               触发来源

@@ -1338,7 +1338,7 @@ export const TavernWorldbookManager: React.FC = () => {
               </div>
             )}
             {entryDraft && (
-              <div ref={entryEditorRef} className="scroll-mt-3 space-y-2.5 rounded-2xl border-2 border-pink-200 bg-white/98 p-4 shadow-xl backdrop-blur-xl">
+              <div ref={entryEditorRef} className="scroll-mt-3 space-y-2.5 rounded-2xl border-2 border-pink-200 bg-white/[0.98] p-4 shadow-xl backdrop-blur-xl">
                 <div className="flex items-center justify-between">
                   <h5 className="text-[11px] font-black text-slate-800">编辑剧情条目</h5>
                   <button type="button" onClick={() => setEntryDraft(null)} aria-label="关闭条目编辑" className="text-slate-400 hover:text-slate-600">

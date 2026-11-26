@@ -120,7 +120,7 @@ export const TavernBranchTreeModal: React.FC<TavernBranchTreeModalProps> = ({
 
   const modal = (
     <div className="fixed inset-0 z-[105] flex items-center justify-center bg-black/60 p-3 backdrop-blur-md">
-      <div className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/98 shadow-2xl">
+      <div className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/[0.98] shadow-2xl">
         <header className="flex items-start justify-between gap-2 border-b border-pink-100 bg-gradient-to-r from-pink-50/60 via-white to-rose-50/40 px-4 py-3">
           <div className="min-w-0 flex-1">
             <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800">

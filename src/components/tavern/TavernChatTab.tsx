@@ -6225,7 +6225,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             worldbook: worldbookSlotText,
             player_profile: isTavernPromptSectionEnabled(currentGenerationConfig, 'player') ? playerContext : '',
             memory: [
-              isTavernPromptSectionEnabled(currentGenerationConfig, 'memory') ? memoryInPromptText : '',
+              isTavernPromptSectionEnabled(currentGenerationConfig, 'memory')
+                ? [memoryBeforePromptText, memoryInPromptText].filter(Boolean).join('\n\n')
+                : '',
               isTavernPromptSectionEnabled(currentGenerationConfig, 'diary') ? diaryContext : '',
             ].filter(Boolean).join('\n\n'),
             extra_system: [
@@ -6341,7 +6343,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             worldbook: worldbookSlotText,
             player_profile: isTavernPromptSectionEnabled(currentGenerationConfig, 'player') ? playerContext : '',
             memory: [
-              isTavernPromptSectionEnabled(currentGenerationConfig, 'memory') ? memoryInPromptText : '',
+              isTavernPromptSectionEnabled(currentGenerationConfig, 'memory')
+                ? [memoryBeforePromptText, memoryInPromptText].filter(Boolean).join('\n\n')
+                : '',
               isTavernPromptSectionEnabled(currentGenerationConfig, 'diary') ? diaryContext : '',
             ].filter(Boolean).join('\n\n'),
             extra_system: [
@@ -6361,6 +6365,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           currentGenerationConfig.customStoppingStrings,
           (s) => expandTavernMacros(s, turnMacroCtxWithOutlets),
         );
+        const compiledMessagesWithBias = !compiled.activePrefillText && expandedUserBias
+          ? [
+              ...compiled.messages,
+              { id: `jb_pf_user_bias_${Date.now()}`, role: 'assistant' as const, content: expandedUserBias, timestamp: Date.now() },
+            ]
+          : compiled.messages;
         const compiledSnapshot: TavernPromptInspectorSnapshot = {
           sentAt: Date.now(),
           provider: tavernModelConfig.provider,
@@ -6371,7 +6381,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           prefill: effectivePrefillText,
           stopStrings: effectiveStopStrings,
           systemPrompt: compiled.systemPrompt,
-          messages: compiled.messages.map((m) => ({ role: m.role, content: m.content })),
+          messages: compiledMessagesWithBias.map((m) => ({ role: m.role, content: m.content })),
         };
         setLastSentPromptSnapshot(compiledSnapshot);
         latestCompiledSnapshot = compiledSnapshot;
@@ -6439,9 +6449,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             } : {}),
           },
         });
-        const historyFormatted = compiled.messages.map((message) => ({
+        const historyFormatted = compiledMessagesWithBias.map((message) => ({
           id: message.id,
           role: message.role,
+          ...('name' in message && message.name ? { name: message.name } : {}),
           content: message.content,
           images: 'images' in message ? message.images : undefined,
           timestamp: Date.now(),
@@ -9396,7 +9407,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
       {showArchives && typeof document !== 'undefined' && createPortal(
         <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/60 p-3 backdrop-blur-md" onClick={() => setShowArchives(false)}>
-          <div className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/98 backdrop-blur-2xl shadow-2xl" onClick={(e) => e.stopPropagation()}>
+          <div className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/[0.98] backdrop-blur-2xl shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <header className="border-b border-pink-100 px-4 py-3 bg-gradient-to-r from-pink-50/50 via-white to-rose-50/40">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
@@ -9632,22 +9643,22 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
       {showMemoryModal && (
         <div className="fixed inset-0 z-[10020] flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm">
-          <div className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/98 backdrop-blur-xl shadow-2xl">
+          <div className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/[0.98] backdrop-blur-xl shadow-2xl">
             <div className="flex items-start justify-between border-b border-pink-100 px-4 py-3">
               <div>
                 <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800"><Brain className="h-4 w-4 text-pink-500" />长期记忆与上下文</h3>
                 <p className="mt-1 text-[9px] text-slate-500">固定事实跨分支保留。剧情摘要和原文召回只属于当前这条对话。</p>
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => setShowVariablesModal(true)}
-                  className="flex items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2 py-1.5 text-[10px] font-black text-violet-700 hover:bg-violet-100"
+                  className="flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2 py-1.5 text-[10px] font-black text-violet-700 hover:bg-violet-100"
                 >
-                  <Braces className="h-3 w-3" />
+                  <Braces className="h-3 w-3 shrink-0" />
                   变量 ({Object.keys(chatVariables).length})
                 </button>
-                <button onClick={() => setShowMemoryModal(false)} aria-label="关闭长期记忆" className="rounded-lg border border-pink-100 bg-white p-1.5 text-slate-400 hover:text-slate-600"><X className="h-4 w-4" /></button>
+                <button onClick={() => setShowMemoryModal(false)} aria-label="关闭长期记忆" className="shrink-0 rounded-lg border border-pink-100 bg-white p-1.5 text-slate-400 hover:text-slate-600"><X className="h-4 w-4" /></button>
               </div>
             </div>
 
@@ -10373,7 +10384,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
       {showAssemblyModal && typeof document !== 'undefined' && createPortal(
         <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm" onClick={() => setShowAssemblyModal(false)}>
-          <div className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/98 backdrop-blur-xl shadow-2xl" onClick={(e) => e.stopPropagation()}>
+          <div className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/[0.98] backdrop-blur-xl shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-start justify-between border-b border-pink-100 px-4 py-3">
               <div>
                 <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800">
