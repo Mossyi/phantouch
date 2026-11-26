@@ -892,7 +892,12 @@ const fetchRemoteEnvelope = async (
   if (res.status < 200 || res.status >= 300) {
     throw new Error(`WebDAV 下载失败（HTTP ${res.status}）`);
   }
-  const parsed = JSON.parse(res.text);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(res.text);
+  } catch {
+    throw new Error('WebDAV 返回了非 JSON 密文内容，请检查服务端路径或鉴权配置');
+  }
   return isValidEncryptedEnvelope(parsed) ? parsed : null;
 };
 
@@ -1304,10 +1309,10 @@ export const pullTavernDataFromNas = async (
             if (!existing || mode === 'overwrite' || Number(remoteCard.lastChattedAt || 0) >= Number(existing.lastChattedAt || 0)) {
               await store.upsertCardFromSyncAsync(remoteCard);
               result.cardsRestored += 1;
+              nextHashes[key] = await computeDeterministicHashAsync('card', remoteCard);
             } else {
               result.skipped += 1;
             }
-            nextHashes[key] = await computeDeterministicHashAsync('card', remoteCard);
             continue;
           }
 
@@ -1354,11 +1359,11 @@ export const pullTavernDataFromNas = async (
                 saveChatWorldbookIds(item.id, remoteSession.chatWorldbookIds);
               }
               result.sessionsRestored += 1;
+              nextHashes[key] = await computeDeterministicHashAsync('session', remoteSession);
+              nextMessageCounts[key] = Math.max(Number(nextMessageCounts[key] || 0), remoteSession.messages.length);
             } else {
               result.skipped += 1;
             }
-            nextHashes[key] = await computeDeterministicHashAsync('session', remoteSession);
-            nextMessageCounts[key] = Math.max(Number(nextMessageCounts[key] || 0), remoteSession.messages.length);
             continue;
           }
 
@@ -1372,6 +1377,8 @@ export const pullTavernDataFromNas = async (
             if (mode === 'overwrite') {
               await store.replaceChatArchivesFromSyncAsync(item.id, remoteArchives);
               result.archivesRestored += remoteArchives.length;
+              nextHashes[key] = await computeDeterministicHashAsync('archive', remoteArchivePayload);
+              nextMessageCounts[key] = Math.max(Number(nextMessageCounts[key] || 0), remoteArchives.length);
             } else {
               const localArchives = await store.getChatArchivesAsync(item.id);
               const existingIds = new Set(localArchives.map((a) => a.id));
@@ -1379,12 +1386,14 @@ export const pullTavernDataFromNas = async (
               if (missing.length > 0) {
                 await store.replaceChatArchivesFromSyncAsync(item.id, [...missing, ...localArchives]);
                 result.archivesRestored += missing.length;
+                if (localArchives.length === 0) {
+                  nextHashes[key] = await computeDeterministicHashAsync('archive', remoteArchivePayload);
+                }
+                nextMessageCounts[key] = Math.max(Number(nextMessageCounts[key] || 0), localArchives.length + missing.length);
               } else {
                 result.skipped += 1;
               }
             }
-            nextHashes[key] = await computeDeterministicHashAsync('archive', remoteArchivePayload);
-            nextMessageCounts[key] = Math.max(Number(nextMessageCounts[key] || 0), remoteArchives.length);
             continue;
           }
 
@@ -1393,6 +1402,7 @@ export const pullTavernDataFromNas = async (
             if (mode === 'overwrite') {
               saveTavernWorldbooks(remoteBooks);
               result.worldbooksRestored += remoteBooks.length;
+              nextHashes[key] = await computeDeterministicHashAsync('worldbooks', remoteBooks);
             } else {
               const localBooks = loadTavernWorldbooks();
               const byId = new Map(localBooks.map((book) => [book.id, book]));
@@ -1408,11 +1418,13 @@ export const pullTavernDataFromNas = async (
               if (changed > 0) {
                 saveTavernWorldbooks([...byId.values()]);
                 result.worldbooksRestored += changed;
+                if (localBooks.length === 0) {
+                  nextHashes[key] = await computeDeterministicHashAsync('worldbooks', remoteBooks);
+                }
               } else {
                 result.skipped += 1;
               }
             }
-            nextHashes[key] = await computeDeterministicHashAsync('worldbooks', remoteBooks);
             continue;
           }
 
@@ -1490,7 +1502,9 @@ export const pullTavernDataFromNas = async (
               }
             }
             result.presetsRestored += 1;
-            nextHashes[key] = await computeDeterministicHashAsync('presets', remotePresets);
+            if (mode === 'overwrite') {
+              nextHashes[key] = await computeDeterministicHashAsync('presets', remotePresets);
+            }
           }
         } catch (error) {
           result.failed += 1;

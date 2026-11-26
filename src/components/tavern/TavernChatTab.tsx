@@ -2673,7 +2673,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
   const maybeAutoUpdateMemory = (history: ChatMsg[]) => {
     const latest = branchLibraryRef.current ? projectBranchMemory(branchLibraryRef.current) : store.getMemory(activeCard.id);
-    if (!memorySummaryControllerRef.current && shouldAutoSummarizeTavernMemory(history, latest)) {
+    const visibleHistory = history.filter((message) => !message.hiddenFromAi);
+    if (!memorySummaryControllerRef.current && shouldAutoSummarizeTavernMemory(visibleHistory, latest)) {
       void runMemorySummary(history, latest, true);
     }
   };
@@ -3483,7 +3484,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         const deducedEmotion = deduceTavernEmotion({
           text: reply,
           hasActivePulse: Boolean(speaker.hardwareEnchanted),
+          fallbackEmotion: store.getGenerationConfig().fallbackEmotion,
         });
+        if (deducedEmotion.source === 'tag' && deducedEmotion.cleanedReply) {
+          reply = deducedEmotion.cleanedReply;
+        }
         const assistantMessage: ChatMsg = {
           id: createMessageId('scene_reply'),
           role: 'assistant',
@@ -3822,6 +3827,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       if (store.getGenerationConfig().trimIncompleteSentences) {
         reply = trimToEndSentence(reply);
       }
+      const deduced = deduceTavernEmotion({
+        text: reply,
+        hasActivePulse: Boolean(speaker.hardwareEnchanted),
+        fallbackEmotion: store.getGenerationConfig().fallbackEmotion,
+      });
+      if (deduced.source === 'tag' && deduced.cleanedReply) {
+        reply = deduced.cleanedReply;
+      }
       setMessages((current) => {
         const next = current.map((candidate) => {
           if (candidate.id !== message.id) return candidate;
@@ -3841,10 +3854,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 }
               : undefined)
           ));
-          const deduced = deduceTavernEmotion({
-            text: reply,
-            hasActivePulse: Boolean(speaker.hardwareEnchanted),
-          });
           const newMeta: TavernSwipeMeta = {
             ...(meta.thinking ? { thinking: meta.thinking } : {}),
             ...(meta.usage ? { usage: meta.usage } : {}),
@@ -4084,6 +4093,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         };
         combinedContent = ensureImmersiveReplyEnvelope(combinedContent, continueImmersiveCtx, message.content);
       }
+      const deduced = deduceTavernEmotion({
+        text: combinedContent,
+        hasActivePulse: Boolean(speaker.hardwareEnchanted),
+        fallbackEmotion: store.getGenerationConfig().fallbackEmotion,
+      });
+      if (deduced.source === 'tag' && deduced.cleanedReply) {
+        combinedContent = deduced.cleanedReply;
+      }
 
       setMessages((current) => {
         const next = current.map((candidate) => {
@@ -4117,10 +4134,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           }
           const retained = pairs;
           const candidates = retained.map(item => item.content);
-          const deduced = deduceTavernEmotion({
-            text: combinedContent,
-            hasActivePulse: Boolean(speaker.hardwareEnchanted),
-          });
           return {
             ...candidate,
             content: combinedContent,
@@ -4143,7 +4156,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         return next;
       });
 
-      autoSpeakTavernReplies([{ text: cleanContinuation, speaker }]);
+      const spokenContEmotion = deduceTavernEmotion({ text: cleanContinuation, hasActivePulse: false });
+      const spokenContinuation = spokenContEmotion.source === 'tag' && spokenContEmotion.cleanedReply
+        ? spokenContEmotion.cleanedReply
+        : cleanContinuation;
+      autoSpeakTavernReplies([{ text: spokenContinuation, speaker }]);
       showFeatureNotice('已补全未完回复并无缝合并');
       return true;
     } catch (error: any) {
@@ -5402,13 +5419,21 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               || branchLibraryRef.current?.activeSessionId !== requestSessionId
               || !reply
             ) return '客串角色未返回内容';
+            const guestEmotion = deduceTavernEmotion({
+              text: reply,
+              hasActivePulse: false,
+              fallbackEmotion: store.getGenerationConfig().fallbackEmotion,
+            });
+            const finalGuestReply = guestEmotion.source === 'tag' && guestEmotion.cleanedReply
+              ? guestEmotion.cleanedReply
+              : reply;
             const guestMsg: ChatMsg = {
               id: createMessageId(),
               role: 'assistant',
-              content: reply,
+              content: finalGuestReply,
               speakerCardId: guest.id,
               timestamp: Date.now(),
-              emotion: deduceTavernEmotion({ text: reply, hasActivePulse: false }).emotion,
+              emotion: guestEmotion.emotion,
               ...(meta.thinking ? { thinking: meta.thinking } : {}),
               ...(meta.usage ? { usage: meta.usage } : {}),
             };
@@ -6626,6 +6651,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       // 1.5 消除新回复开头复读上一条回复末尾内容的复读现象（无论是否发送了“继续”）
       if (lastAssistantMsg?.content) reply = trimTavernReplyEcho(reply, lastAssistantMsg.content, isContinueInstruction);
 
+      // 1.55 推导表情并剥离显式 [emotion:xxx] 标记，避免标签泄露进气泡、翻译或 TTS
+      const deducedEmotion = deduceTavernEmotion({
+        text: reply,
+        hasActivePulse: !useImmersiveStory && !roundEmergencyStopped && activeCard.hardwareEnchanted,
+        fallbackEmotion: currentGenerationConfig.fallbackEmotion,
+      });
+      if (deducedEmotion.source === 'tag' && deducedEmotion.cleanedReply) {
+        reply = deducedEmotion.cleanedReply;
+      }
+
       // 1.6 若启用自动译文输出，异步/内联生成中文译文（不影响原始上下文）
       let translatedReply: string | undefined;
       let translatedThinking: string | undefined;
@@ -6662,12 +6697,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           isBurned: false,
         };
       }
-
-      const deducedEmotion = deduceTavernEmotion({
-        text: reply,
-        hasActivePulse: !useImmersiveStory && !roundEmergencyStopped && activeCard.hardwareEnchanted,
-        fallbackEmotion: currentGenerationConfig.fallbackEmotion,
-      });
 
       if (expandedUserBias && currentGenerationConfig.showUserPromptBias !== false && !detectRichHtmlCardMarkup(reply)) {
         reply = stitchUserPromptBias(reply, expandedUserBias, true);
@@ -10001,11 +10030,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 <label className="flex items-center justify-between text-[10px] font-bold text-slate-800">召回更早的原文<input type="checkbox" checked={memoryDraft.recallEnabled !== false} onChange={(event) => setMemoryDraft({ ...memoryDraft, recallEnabled: event.target.checked })} className="h-4 w-4 accent-pink-500" /></label>
                 <p className="mt-1 text-[8px] leading-relaxed text-slate-500">按字词和中文连续片段找当前分支里更早的原话，不是语义理解。没有重叠就不引用，也不会编造出处。最近几条已经在上下文里的消息不会重复引用。</p>
                 {(() => {
-                  const latestUser = [...messages].reverse().find((message) => message.role === 'user')?.content || '';
-                  const preview = recallTavernHistory(messages, latestUser, {
+                  const visibleMessages = messages.filter((message) => !message.hiddenFromAi);
+                  const latestUser = [...visibleMessages].reverse().find((message) => message.role === 'user')?.content || '';
+                  const preview = recallTavernHistory(visibleMessages, latestUser, {
                     enabled: memoryDraft.recallEnabled !== false,
                     blockedMessageIds: memoryDraft.blockedMessageIds,
-                    excludeMessageIds: messages.slice(-8).map((message) => message.id),
+                    excludeMessageIds: visibleMessages.slice(-8).map((message) => message.id),
                   });
                   if (preview.hits.length === 0) return <p className="mt-2 text-[9px] text-slate-400">按当前最后一句，没有可引用的更早原文。</p>;
                   return <div className="mt-2 space-y-1.5">{preview.hits.map((hit) => (

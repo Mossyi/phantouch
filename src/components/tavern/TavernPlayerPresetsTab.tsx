@@ -46,6 +46,7 @@ export const TavernPlayerPresetsTab: React.FC = () => {
   const [panel, setPanel] = useState<Panel>('identity');
   const [profile, setProfile] = useState<TavernPlayerProfile>(() => store.getPlayerProfile());
   const [identity, setIdentity] = useState(profile.identity);
+  const lastSavedIdentityRef = useRef(profile.identity);
   const [draft, setDraft] = useState<PresetDraft | null>(null);
   const [notice, setNotice] = useState('');
   const [, setBindingRefreshTick] = useState(0);
@@ -56,7 +57,11 @@ export const TavernPlayerPresetsTab: React.FC = () => {
   const noticeTimerRef = useRef<number | null>(null);
   useEffect(() => {
     const bump = () => {
-      setProfile(store.getPlayerProfile());
+      const nextProfile = store.getPlayerProfile();
+      setProfile(nextProfile);
+      // 仅在用户尚未手动编辑身份草稿时同步最新持久化身份（如大存储水合或云同步后）
+      setIdentity((prev) => (prev === lastSavedIdentityRef.current ? nextProfile.identity : prev));
+      lastSavedIdentityRef.current = nextProfile.identity;
       setBindingRefreshTick((t) => t + 1);
     };
     window.addEventListener(TAVERN_CARDS_CHANGED_EVENT, bump);
@@ -85,7 +90,10 @@ export const TavernPlayerPresetsTab: React.FC = () => {
       showNotice('本地存储失败，身份设定未保存');
       return;
     }
-    refresh();
+    const nextProfile = store.getPlayerProfile();
+    lastSavedIdentityRef.current = nextProfile.identity;
+    setProfile(nextProfile);
+    setIdentity(nextProfile.identity);
     showNotice('玩家身份已保存，将用于之后的酒馆对话');
   };
 
@@ -94,6 +102,7 @@ export const TavernPlayerPresetsTab: React.FC = () => {
       showNotice('本地存储失败，身份设定未清空');
       return;
     }
+    lastSavedIdentityRef.current = '';
     setIdentity('');
     refresh();
     showNotice('玩家身份已清空');
@@ -176,8 +185,10 @@ export const TavernPlayerPresetsTab: React.FC = () => {
       const parsed = JSON.parse(await file.text());
       const result = store.importPlayerProfile(parsed?.profile ?? parsed);
       if (!result.persisted) throw new Error('本地存储失败，导入内容未保存');
-      refresh();
-      setIdentity(store.getPlayerProfile().identity);
+      const nextProfile = store.getPlayerProfile();
+      lastSavedIdentityRef.current = nextProfile.identity;
+      setProfile(nextProfile);
+      setIdentity(nextProfile.identity);
       const summary = [
         result.identityImported ? '身份设定已导入' : '',
         result.added ? `新增 ${result.added} 条` : '',

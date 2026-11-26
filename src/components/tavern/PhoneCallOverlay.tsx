@@ -138,6 +138,8 @@ export const PhoneCallOverlay: React.FC<PhoneCallOverlayProps> = ({
           window.clearTimeout(pickUpTimerRef.current);
           pickUpTimerRef.current = null;
         }
+        stopToneRef.current?.();
+        stopToneRef.current = null;
       };
     }
     session.setPhase('ringing_in');
@@ -152,20 +154,23 @@ export const PhoneCallOverlay: React.FC<PhoneCallOverlayProps> = ({
         window.clearTimeout(missedTimerRef.current);
         missedTimerRef.current = null;
       }
+      stopToneRef.current?.();
+      stopToneRef.current = null;
     };
   }, [connect, direction, finish, session]);
 
   React.useEffect(() => () => {
     clearCallTimers();
     stopToneRef.current?.();
+    stopToneRef.current = null;
     session.hangUp();
   }, [clearCallTimers, session]);
 
   React.useEffect(() => {
-    if (!snapshot.connectedAt) return;
+    if (!snapshot.connectedAt || snapshot.phase === 'ended' || snapshot.phase === 'error') return;
     const timer = window.setInterval(() => setNow(Date.now()), 500);
     return () => window.clearInterval(timer);
-  }, [snapshot.connectedAt]);
+  }, [snapshot.connectedAt, snapshot.phase]);
 
   const durationSec = snapshot.connectedAt ? Math.max(0, Math.floor((now - snapshot.connectedAt) / 1000)) : 0;
 

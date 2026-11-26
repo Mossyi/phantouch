@@ -633,7 +633,7 @@ export const applyMvuVariableUpdates = (
       : null;
   };
 
-  const commitStatData = (statObj: Record<string, unknown>, touchedPaths: string[]) => {
+  const commitStatData = (statObj: Record<string, unknown>, touchedPaths: string[]): boolean => {
     const serialized = JSON.stringify(statObj);
     const unwrapped = unwrapMvuTuple(statObj);
     const displaySerialized = JSON.stringify(unwrapped);
@@ -646,7 +646,7 @@ export const applyMvuVariableUpdates = (
       changed.add('stat_data');
     } else {
       // 两者均超限：中止写入以保持 stat_data / display_data / 顶层镜像完全一致
-      return;
+      return false;
     }
     if (displaySerialized.length <= MAX_TAVERN_VARIABLE_VALUE_LENGTH) {
       next.display_data = displaySerialized;
@@ -659,16 +659,20 @@ export const applyMvuVariableUpdates = (
           const val = (unwrapped as Record<string, unknown>)[rootKey];
           if (val === undefined || val === null || typeof val === 'object') {
             delete next[rootKey];
+            changed.add(rootKey);
           } else if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
-            next[rootKey] = String(val).slice(0, MAX_TAVERN_VARIABLE_VALUE_LENGTH);
+            if (Object.prototype.hasOwnProperty.call(next, rootKey) || Object.keys(next).length < MAX_TAVERN_VARIABLES) {
+              next[rootKey] = String(val).slice(0, MAX_TAVERN_VARIABLE_VALUE_LENGTH);
+              changed.add(rootKey);
+            }
           }
-          changed.add(rootKey);
         }
         if (segs.length > 1) {
           changed.add(path);
         }
       }
     }
+    return true;
   };
 
   const setKey = (rawKey: string, val: string, typedVal?: unknown) => {
@@ -682,7 +686,7 @@ export const applyMvuVariableUpdates = (
         : key.split('.');
       if (segments.length > 1 || key.startsWith('stat_data.') || Object.prototype.hasOwnProperty.call(statObj, segments[0])) {
         if (setNestedJsonPath(statObj, segments, typedVal !== undefined ? typedVal : parseLiteralValue(val))) {
-          commitStatData(statObj, [segments.join('.')]);
+          if (!commitStatData(statObj, [segments.join('.')])) return;
         }
         if (key.startsWith('stat_data.') || segments.length > 1) return;
       }
@@ -844,44 +848,106 @@ export const applyMvuVariableUpdates = (
     return '';
   });
 
-  // 4. 兼容回复正文中的 SillyTavern 宏写入 `{{setvar::k::v}}` / `{{addvar::k::n}}` / `{{setglobalvar}}` / `{{addglobalvar}}`（单遍按源码顺序执行，全局变量写入全局存储）
+  // 4. 兼容回复正文中的 SillyTavern 宏写入 `{{setvar::k::v}}` / `{{addvar::k::n}}` / `{{setglobalvar}}` / `{{addglobalvar}}`（单遍按源码顺序执行，支持嵌套 JSON 花括号，全局变量写入全局存储）
   let globalVarsCache: TavernVariableMap | null = null;
   let globalVarsDirty = false;
   const ensureGlobalVars = (): TavernVariableMap => {
     if (!globalVarsCache) globalVarsCache = loadGlobalTavernVariables();
     return globalVarsCache;
   };
-  cleaned = cleaned.replace(
-    /\{\{(setvar|addvar|setglobalvar|addglobalvar)::([^:}]{1,80})::([^}]{0,2000})\}\}/gi,
-    (full, rawOp: string, k: string, rawVal: string) => {
-      const op = rawOp.toLowerCase();
+  const applyMacroVarWrites = (input: string): string => {
+    const startRe = /\{\{(setvar|addvar|setglobalvar|addglobalvar)::([^:}]{1,80})::/gi;
+    let out = '';
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = startRe.exec(input)) !== null) {
+      const valStart = startRe.lastIndex;
+      const limit = Math.min(input.length, valStart + 2000);
+      let braceDepth = 0;
+      let quote: '"' | null = null;
+      let escape = false;
+      let closeIdx = -1;
+      let firstDoubleBrace = -1;
+      for (let i = valStart; i < limit; i += 1) {
+        const ch = input[i];
+        if (firstDoubleBrace === -1 && ch === '}' && input[i + 1] === '}') {
+          firstDoubleBrace = i;
+        }
+        if (quote) {
+          if (escape) escape = false;
+          else if (ch === '\\') escape = true;
+          else if (ch === quote) quote = null;
+          continue;
+        }
+        if (braceDepth > 0 && ch === '"') {
+          quote = '"';
+          continue;
+        }
+        if (ch === '{') {
+          braceDepth += 1;
+          continue;
+        }
+        if (ch === '}') {
+          if (braceDepth === 0 && input[i + 1] === '}') {
+            closeIdx = i;
+            break;
+          }
+          if (braceDepth > 0) braceDepth -= 1;
+        }
+      }
+      if (closeIdx === -1) closeIdx = firstDoubleBrace;
+      if (closeIdx === -1) continue;
+
+      out += input.slice(lastIndex, match.index);
+      const op = match[1].toLowerCase();
+      const k = match[2];
+      const rawVal = input.slice(valStart, closeIdx);
       if (op === 'setvar') {
         setKey(k, rawVal);
-        return '';
+      } else if (op === 'addvar') {
+        const key = k.trim().slice(0, 80);
+        if (key && !FORBIDDEN_KEYS.has(key)) {
+          const deltaTrim = rawVal.trim();
+          const delta = deltaTrim === '' ? NaN : Number(deltaTrim);
+          const curRaw = Object.prototype.hasOwnProperty.call(next, key) ? next[key] : '';
+          const curTrim = curRaw.trim();
+          const curNum = curTrim === '' ? 0 : Number(curTrim);
+          if (Number.isFinite(delta) && Number.isFinite(curNum)) {
+            addKey(key, delta);
+          } else {
+            setKey(key, `${curRaw}${rawVal}`);
+          }
+        }
+      } else {
+        const key = k.trim().slice(0, 80);
+        if (key && !FORBIDDEN_KEYS.has(key)) {
+          const gvars = ensureGlobalVars();
+          if (op === 'setglobalvar') {
+            gvars[key] = rawVal.slice(0, MAX_TAVERN_VARIABLE_VALUE_LENGTH);
+            globalVarsDirty = true;
+          } else {
+            const deltaTrim = rawVal.trim();
+            const delta = deltaTrim === '' ? NaN : Number(deltaTrim);
+            const curRaw = Object.prototype.hasOwnProperty.call(gvars, key) ? gvars[key] : '';
+            const curTrim = curRaw.trim();
+            const prev = curTrim === '' ? 0 : Number(curTrim);
+            if (Number.isFinite(delta) && Number.isFinite(prev)) {
+              const computed = Math.round((prev + delta) * 1000) / 1000;
+              gvars[key] = String(computed);
+            } else {
+              gvars[key] = `${curRaw}${rawVal}`.slice(0, MAX_TAVERN_VARIABLE_VALUE_LENGTH);
+            }
+            globalVarsDirty = true;
+          }
+        }
       }
-      if (op === 'addvar') {
-        const delta = Number(rawVal.trim());
-        if (!Number.isFinite(delta)) return full;
-        addKey(k, delta);
-        return '';
-      }
-      const key = k.trim().slice(0, 80);
-      if (!key || FORBIDDEN_KEYS.has(key)) return '';
-      const gvars = ensureGlobalVars();
-      if (op === 'setglobalvar') {
-        gvars[key] = rawVal.slice(0, MAX_TAVERN_VARIABLE_VALUE_LENGTH);
-        globalVarsDirty = true;
-        return '';
-      }
-      const delta = Number(rawVal.trim());
-      if (!Number.isFinite(delta)) return full;
-      const prev = Number(Object.prototype.hasOwnProperty.call(gvars, key) ? gvars[key] : 0);
-      const computed = Math.round(((Number.isFinite(prev) ? prev : 0) + delta) * 1000) / 1000;
-      gvars[key] = String(computed);
-      globalVarsDirty = true;
-      return '';
-    },
-  );
+      lastIndex = closeIdx + 2;
+      startRe.lastIndex = lastIndex;
+    }
+    out += input.slice(lastIndex);
+    return out;
+  };
+  cleaned = applyMacroVarWrites(cleaned);
   if (globalVarsDirty && globalVarsCache) {
     saveGlobalTavernVariables(globalVarsCache);
   }

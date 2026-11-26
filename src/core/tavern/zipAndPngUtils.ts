@@ -18,8 +18,10 @@ const inflateBytes = async (compressed: Uint8Array, format: 'deflate-raw' | 'def
   const writer = ds.writable.getWriter();
   const safeCopy = new Uint8Array(compressed.byteLength);
   safeCopy.set(compressed);
-  const writePromise = writer.write(safeCopy).then(() => writer.close());
-  writePromise.catch(() => {});
+  let writeError: unknown = null;
+  const writePromise = writer.write(safeCopy)
+    .then(() => writer.close())
+    .catch((err) => { writeError = err; });
   const reader = ds.readable.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -29,12 +31,17 @@ const inflateBytes = async (compressed: Uint8Array, format: 'deflate-raw' | 'def
       if (done) break;
       total += value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel();
+        await reader.cancel().catch(() => undefined);
         throw new Error('压缩文件解压后超出安全大小限制');
       }
       chunks.push(value);
     }
     await writePromise;
+    if (writeError) throw writeError;
+  } catch (error) {
+    await writer.abort(error).catch(() => undefined);
+    await writePromise;
+    throw error;
   } finally {
     reader.releaseLock();
   }

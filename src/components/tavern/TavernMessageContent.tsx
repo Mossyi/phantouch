@@ -19,7 +19,13 @@ export interface NarrativeToken {
 const OPEN_QUOTES = '“"”「『‘\'‹«';
 const CLOSE_QUOTES = '”"“」』’\'›»';
 
-const ACTION_PART = `(?:\\*{1,3}|_{1,2}|＊{1,3}|~{1,2}|～{1,2})[\\s\\S]{1,1500}?(?:\\*{1,3}|_{1,2}|＊{1,3}|~{1,2}|～{1,2})`;
+const ACTION_PART = [
+  `\\*{1,3}[\\s\\S]{1,1500}?\\*{1,3}`,
+  `(?<![A-Za-z0-9])_{1,2}[^_\\n]{1,1500}?_{1,2}(?![A-Za-z0-9])`,
+  `＊{1,3}[\\s\\S]{1,1500}?＊{1,3}`,
+  `~{1,2}[^~\\n]{1,400}?~{1,2}`,
+  `～{1,2}[^～\\n]{1,400}?～{1,2}`,
+].join('|');
 const DIALOGUE_PART = `[${OPEN_QUOTES}](?:[^${CLOSE_QUOTES}\\n]|\\n(?!\\n)){1,2000}[${CLOSE_QUOTES}]`;
 const THOUGHT_PART = `(?<!\\])[（\\(](?:[^）\\)\\n]|\\n(?!\\n)){1,1000}[）\\)]`;
 const BRACKET_PART = `[【\\[](?:[^】\\]\\n]|\\n(?!\\n)){1,1000}[】\\]](?!\\()`;
@@ -31,7 +37,7 @@ export function classifyToken(text: string): NarrativeTokenType {
   const first = text[0];
   const last = text[text.length - 1];
 
-  if (['*', '_', '＊', '~', '～'].includes(first) && ['*', '_', '＊', '~', '～'].includes(last)) {
+  if (['*', '_', '＊', '~', '～'].includes(first) && first === last) {
     // 排除仅有一个 ~ 的情况（例如 "交给我吧~" 末尾语气波浪号）
     if ((first === '~' || first === '～') && text.length <= 2) return 'normal';
     return 'action';
@@ -160,7 +166,7 @@ export function parseNarrativeTokens(raw: string): NarrativeToken[] {
     const trailingText = raw.slice(lastIndex);
     // 检查末尾是否有正在流式打字输出、尚未闭合的动作/台词/心理标记
     const delimiterMatch = new RegExp(
-      `^(.*?)(\\*{1,3}|_{1,2}|＊{1,3}|[${OPEN_QUOTES}]|[（\\(]|[【\\[])([^“”"「」『』‘’'‹«›»（\\(\\)）\\[\\]【】*_＊]*)$`,
+      `^(.*?)(\\*{1,3}|(?<![A-Za-z0-9])_{1,2}|＊{1,3}|[${OPEN_QUOTES}]|[（\\(]|[【\\[])([^“”"「」『』‘’'‹«›»（\\(\\)）\\[\\]【】*_＊]*)$`,
       's',
     ).exec(trailingText);
     if (delimiterMatch) {

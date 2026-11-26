@@ -151,14 +151,14 @@ export function deduceTavernEmotion(params: {
     ? params.fallbackEmotion
     : 'neutral';
 
-  // 1. 显式内嵌标签捕获与清洗
-  const tagMatch = /(?:<!--\s*EMOTION:\s*([a-zA-Z_-]+)\s*-->|\[\s*EMOTION:\s*([a-zA-Z_-]+)\s*\]|<\s*EMOTION:\s*([a-zA-Z_-]+)\s*>)/i.exec(rawReply);
+  // 1. 显式内嵌标签捕获与清洗（支持英文与中文表情名、全/半角冒号）
+  const tagMatch = /(?:<!--\s*EMOTION\s*[:：]\s*([a-zA-Z\u4e00-\u9fff_-]+)\s*-->|\[\s*EMOTION\s*[:：]\s*([a-zA-Z\u4e00-\u9fff_-]+)\s*\]|<\s*EMOTION\s*[:：]\s*([a-zA-Z\u4e00-\u9fff_-]+)\s*>)/i.exec(rawReply);
   if (tagMatch) {
     const rawKey = (tagMatch[1] || tagMatch[2] || tagMatch[3] || '').toLowerCase().trim();
     const mapped = EMOTION_SYNONYM_MAP[rawKey];
     if (mapped) {
       const cleanedReply = rawReply
-        .replace(/(?:<!--\s*EMOTION:\s*[a-zA-Z_-]+\s*-->|\[\s*EMOTION:\s*[a-zA-Z_-]+\s*\]|<\s*EMOTION:\s*[a-zA-Z_-]+\s*>)/gi, '')
+        .replace(/(?:<!--\s*EMOTION\s*[:：]\s*[a-zA-Z\u4e00-\u9fff_-]+\s*-->|\[\s*EMOTION\s*[:：]\s*[a-zA-Z\u4e00-\u9fff_-]+\s*\]|<\s*EMOTION\s*[:：]\s*[a-zA-Z\u4e00-\u9fff_-]+\s*>)/gi, '')
         .trim();
       return {
         emotion: mapped,
@@ -218,7 +218,7 @@ export function parseLlmEmotionLabel(
   allowedKeys?: TavernEmotionKey[],
 ): TavernEmotionKey | null {
   const cleaned = String(raw || '')
-    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<(think|thinking|thought|reasoning|analysis)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
     .trim()
     .toLowerCase();
   if (!cleaned) return null;

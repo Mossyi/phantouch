@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   InstalledStExtension,
+  TAVERN_ST_EXTENSIONS_CHANGED_EVENT,
   buildStExtensionSandboxDoc,
   clearStExtensionPromptsFor,
   loadInstalledStExtensions,
@@ -39,9 +40,13 @@ export const StExtensionRuntimeHost: React.FC<StExtensionRuntimeHostProps> = Rea
 }) => {
   const [hydrationVersion, setHydrationVersion] = useState(0);
   useEffect(() => {
-    const onHydrated = () => setHydrationVersion((v) => v + 1);
-    window.addEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, onHydrated);
-    return () => window.removeEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, onHydrated);
+    const onRefresh = () => setHydrationVersion((v) => v + 1);
+    window.addEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, onRefresh);
+    window.addEventListener(TAVERN_ST_EXTENSIONS_CHANGED_EVENT, onRefresh);
+    return () => {
+      window.removeEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, onRefresh);
+      window.removeEventListener(TAVERN_ST_EXTENSIONS_CHANGED_EVENT, onRefresh);
+    };
   }, []);
 
   const extensions = useMemo<InstalledStExtension[]>(
@@ -124,7 +129,7 @@ export const StExtensionRuntimeHost: React.FC<StExtensionRuntimeHostProps> = Rea
         }
         const all = loadInstalledStExtensions();
         const next = all.map((item) => (item.id === ext.id ? { ...item, settings: data.payload as Record<string, unknown> } : item));
-        saveInstalledStExtensions(next);
+        saveInstalledStExtensions(next, { silent: true });
       } else if (data.type === 'notice' && typeof data.payload === 'string') {
         callbacksRef.current.onNotice?.(`${ext.displayName}：${data.payload.slice(0, 120)}`);
       }
@@ -165,7 +170,9 @@ export const StExtensionRuntimeHost: React.FC<StExtensionRuntimeHostProps> = Rea
 
     if (lastCardIdRef.current !== cardId) {
       lastCardIdRef.current = cardId;
+      lastMessageIdRef.current = messages.at(-1)?.id ?? null;
       postToAll({ type: 'event', eventName: 'chat_id_changed', payload: cardId });
+      return;
     }
 
     const latest = messages.at(-1);

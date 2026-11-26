@@ -67,8 +67,8 @@ export async function createStoredWallpaper(file: File): Promise<string> {
   }
 
   // 极端情况下二次降采样
-  canvas.width = Math.round(width * 0.75);
-  canvas.height = Math.round(height * 0.75);
+  canvas.width = Math.max(1, Math.round(width * 0.75));
+  canvas.height = Math.max(1, Math.round(height * 0.75));
   const ctx2 = canvas.getContext('2d');
   if (ctx2) {
     ctx2.drawImage(image, 0, 0, canvas.width, canvas.height);

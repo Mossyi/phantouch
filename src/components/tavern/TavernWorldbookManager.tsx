@@ -55,6 +55,8 @@ export const TavernWorldbookManager: React.FC = () => {
   const [subTab, setSubTab] = useState<'worldbook' | 'databank'>('worldbook');
   const [availableCards, setAvailableCards] = useState(() => TavernStore.getInstance().getCards());
   const [books, setBooks] = useState<TavernWorldbook[]>(() => loadTavernWorldbooks());
+  const booksRef = useRef(books);
+  booksRef.current = books;
   const [selectedId, setSelectedId] = useState<string>(() => loadTavernWorldbooks()[0]?.id || '');
   const [dataBankDocs, setDataBankDocs] = useState<TavernDataBankDoc[]>(() => loadTavernDataBankDocs());
   const [dbTitle, setDbTitle] = useState('');
@@ -80,6 +82,7 @@ export const TavernWorldbookManager: React.FC = () => {
   useEffect(() => {
     const syncBooksFromStorage = () => {
       const latest = loadTavernWorldbooks();
+      booksRef.current = latest;
       setBooks(latest);
       setSelectedId((prev) => (prev && latest.some((book) => book.id === prev) ? prev : latest[0]?.id || ''));
     };
@@ -140,10 +143,12 @@ export const TavernWorldbookManager: React.FC = () => {
   const flushBookMetaDraft = (draftOverride?: typeof bookMetaDraft) => {
     const draft = draftOverride ?? bookMetaDraftRef.current;
     if (!selected || !draft || draft.id !== selected.id) return;
+    const latestBooks = booksRef.current;
+    const currentSelected = latestBooks.find((book) => book.id === selected.id) || selected;
     const parsedScan = Number(draft.scanDepth);
     const parsedBudget = Number(draft.tokenBudget);
-    const nextScan = Number.isFinite(parsedScan) && draft.scanDepth.trim() !== '' ? parsedScan : selected.scanDepth;
-    const nextBudget = Number.isFinite(parsedBudget) && draft.tokenBudget.trim() !== '' ? parsedBudget : selected.tokenBudget;
+    const nextScan = Number.isFinite(parsedScan) && draft.scanDepth.trim() !== '' ? parsedScan : currentSelected.scanDepth;
+    const nextBudget = Number.isFinite(parsedBudget) && draft.tokenBudget.trim() !== '' ? parsedBudget : currentSelected.tokenBudget;
     const nextPatch: Partial<TavernWorldbook> = {
       name: draft.name,
       description: draft.description,
@@ -151,7 +156,7 @@ export const TavernWorldbookManager: React.FC = () => {
       tokenBudget: nextBudget,
     };
     const nextList = normalizeTavernWorldbooks(
-      books.map((book) => (book.id === selected.id ? { ...book, ...nextPatch, updatedAt: Date.now() } : book)),
+      latestBooks.map((book) => (book.id === selected.id ? { ...book, ...nextPatch, updatedAt: Date.now() } : book)),
     );
     const normalizedBook = nextList.find((b) => b.id === selected.id);
     if (commit(nextList) && normalizedBook) {
@@ -171,6 +176,7 @@ export const TavernWorldbookManager: React.FC = () => {
       setNotice('本地存储失败，修改未保存');
       return false;
     }
+    booksRef.current = next;
     setBooks(next);
     if (message) setNotice(message);
     if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
@@ -183,13 +189,14 @@ export const TavernWorldbookManager: React.FC = () => {
 
   const updateSelected = (patch: Partial<TavernWorldbook>, message = '') => {
     if (!selected) return;
-    commit(books.map((book) => book.id === selected.id ? { ...book, ...patch, updatedAt: Date.now() } : book), message);
+    commit(booksRef.current.map((book) => book.id === selected.id ? { ...book, ...patch, updatedAt: Date.now() } : book), message);
   };
 
   const addBook = () => {
-    if (books.length >= MAX_TAVERN_WORLDBOOKS) return setNotice(`最多保存 ${MAX_TAVERN_WORLDBOOKS} 本世界书`);
-    const book = createTavernWorldbook(`剧情世界书 ${books.length + 1}`);
-    if (commit([...books, book], '已创建世界书')) setSelectedId(book.id);
+    const currentBooks = booksRef.current;
+    if (currentBooks.length >= MAX_TAVERN_WORLDBOOKS) return setNotice(`最多保存 ${MAX_TAVERN_WORLDBOOKS} 本世界书`);
+    const book = createTavernWorldbook(`剧情世界书 ${currentBooks.length + 1}`);
+    if (commit([...currentBooks, book], '已创建世界书')) setSelectedId(book.id);
   };
 
   const removeBook = async () => {
@@ -200,7 +207,7 @@ export const TavernWorldbookManager: React.FC = () => {
       ? `确定删除世界书“${selected.name}”吗？\n\n该世界书由角色卡【${linkedCards.map((c) => c.name).join('、')}】同步而来，删除后将同时清空该角色的内置世界书副本，避免再次自动回退。\n（若仅想暂时停用，请取消勾选上方「参与对话」。）`
       : `确定删除世界书“${selected.name}”吗？`;
     if (!window.confirm(confirmMsg)) return;
-    const next = books.filter((book) => book.id !== selected.id);
+    const next = booksRef.current.filter((book) => book.id !== selected.id);
     if (commit(next, '世界书已删除')) {
       setSelectedId(next[0]?.id || '');
       for (const card of linkedCards) {

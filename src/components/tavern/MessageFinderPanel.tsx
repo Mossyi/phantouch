@@ -43,6 +43,10 @@ export function MessageFinderPanel({
     setLocalInput(query);
   }, [query]);
 
+  React.useEffect(() => () => {
+    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+  }, []);
+
   const handleInputChange = (val: string) => {
     setLocalInput(val);
     setCursor(0);

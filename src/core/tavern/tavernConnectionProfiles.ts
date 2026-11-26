@@ -327,21 +327,35 @@ export const loadTavernConnectionProfiles = (): TavernConnectionProfile[] => {
 export const saveTavernConnectionProfiles = (profiles: TavernConnectionProfile[]): boolean => {
   const sanitized: TavernConnectionProfile[] = [];
   const seen = new Set<string>();
+  const pendingTransientUpdates: Array<[string, string | null]> = [];
   for (let i = 0; i < profiles.length && sanitized.length < MAX_TAVERN_CONNECTION_PROFILES; i += 1) {
     const item = profiles[i];
     const normalized = normalizeConnectionProfile(item, i);
     if (!normalized || seen.has(normalized.id)) continue;
     seen.add(normalized.id);
     if (item.apiKey && item.apiKey.trim() && !normalized.rememberApiKey) {
-      transientProfileKeys.set(normalized.id, item.apiKey.trim().slice(0, 1000));
+      pendingTransientUpdates.push([normalized.id, item.apiKey.trim().slice(0, 1000)]);
     } else {
-      transientProfileKeys.delete(normalized.id);
+      pendingTransientUpdates.push([normalized.id, null]);
     }
     sanitized.push(normalized);
   }
-  if (typeof localStorage === 'undefined') return true;
+  const commitTransientKeys = () => {
+    for (const [id, keyVal] of pendingTransientUpdates) {
+      if (keyVal !== null) transientProfileKeys.set(id, keyVal);
+      else transientProfileKeys.delete(id);
+    }
+    for (const existingId of [...transientProfileKeys.keys()]) {
+      if (!seen.has(existingId)) transientProfileKeys.delete(existingId);
+    }
+  };
+  if (typeof localStorage === 'undefined') {
+    commitTransientKeys();
+    return true;
+  }
   try {
     localStorage.setItem(TAVERN_CONNECTION_PROFILES_KEY, JSON.stringify(sanitized));
+    commitTransientKeys();
     return true;
   } catch {
     return false;
@@ -382,9 +396,10 @@ export const upsertTavernConnectionProfile = (
 };
 
 export const deleteTavernConnectionProfile = (id: string): TavernConnectionProfile[] => {
-  transientProfileKeys.delete(id);
   const next = loadTavernConnectionProfiles().filter((item) => item.id !== id);
-  saveTavernConnectionProfiles(next);
+  if (saveTavernConnectionProfiles(next)) {
+    transientProfileKeys.delete(id);
+  }
   return loadTavernConnectionProfiles();
 };
 

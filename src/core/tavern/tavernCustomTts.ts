@@ -166,8 +166,6 @@ export const saveTavernCustomTtsConfig = (value: Partial<TavernCustomTtsConfig>)
     ...merged,
     apiKey: incomingKey,
   });
-  transientCustomTtsApiKey = normalized.provider === 'off' ? '' : incomingKey;
-  transientCustomTtsScope = normalized.provider === 'off' || !incomingKey ? null : getCustomTtsCredentialScope(normalized);
 
   if (typeof localStorage !== 'undefined') {
     try {
@@ -175,8 +173,12 @@ export const saveTavernCustomTtsConfig = (value: Partial<TavernCustomTtsConfig>)
         ...normalized,
         apiKey: normalized.rememberApiKey ? incomingKey : '',
       }));
-    } catch {}
+    } catch {
+      return current;
+    }
   }
+  transientCustomTtsApiKey = normalized.provider === 'off' ? '' : incomingKey;
+  transientCustomTtsScope = normalized.provider === 'off' || !incomingKey ? null : getCustomTtsCredentialScope(normalized);
   return { ...normalized, apiKey: incomingKey };
 };
 

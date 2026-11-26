@@ -491,14 +491,14 @@ export function TavernNasSyncPanel() {
           <div className="mt-2 space-y-2">
             <p className="ui-muted leading-relaxed">
               将仓库中 <code className="px-1 rounded bg-black/5 dark:bg-white/10">deploy/fnos-nas-sync/server.mjs</code> 上传到飞牛目录后，在 Docker → Compose 新建项目并粘贴下方配置启动。启动后在浏览器打开{' '}
-              {config.endpointUrl ? (
+              {/^https?:\/\//i.test(config.endpointUrl.trim()) ? (
                 <a
-                  href={config.endpointUrl}
+                  href={config.endpointUrl.trim()}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="underline text-[var(--accent)]"
                 >
-                  {config.endpointUrl}
+                  {config.endpointUrl.trim()}
                 </a>
               ) : (
                 <code className="px-1 rounded bg-black/5 dark:bg-white/10">http://飞牛IP:8788</code>

@@ -83,6 +83,7 @@ export function replaceTextInTavernMessages<
     return {
       ...msg,
       content: updatedContent,
+      translatedContent: undefined,
       ...(nextCandidates ? { candidateReplies: nextCandidates } : {}),
     };
   });

@@ -109,21 +109,25 @@ const compactMessagesForBackup = (messages: TavernBackupMessageInput[]): TavernS
       ? m.candidateReplies.filter((c): c is string => typeof c === 'string')
       : undefined;
     let activeCandidateIndex = m.activeCandidateIndex;
+    let swipeInfo = Array.isArray(m.swipeInfo) ? m.swipeInfo : undefined;
     if (candidateReplies && candidateReplies.length > 0) {
       const activeIdx = typeof activeCandidateIndex === 'number' && activeCandidateIndex >= 0 && activeCandidateIndex < candidateReplies.length
         ? activeCandidateIndex
         : 0;
       const totalSwipeChars = candidateReplies.reduce((s, c) => s + c.length, 0);
       if (totalSwipeChars > remaining + content.length) {
-        // 预算紧张时仅保留当前生效内容，防止旧 swipe 撑爆备份或与截断后 content 失步
+        // 预算紧张时仅保留当前生效内容，同步清空 swipeInfo 防止旧思维链撑爆备份或与 candidateReplies 失步
         candidateReplies = undefined;
         activeCandidateIndex = undefined;
+        swipeInfo = undefined;
       } else if (content.length !== rawContent.length) {
         candidateReplies = candidateReplies.map((c, idx) => (idx === activeIdx ? content : c));
       }
       if (candidateReplies) {
         remaining = Math.max(0, remaining - Math.max(0, totalSwipeChars - content.length));
       }
+    } else {
+      swipeInfo = undefined;
     }
 
     const safeImages = Array.isArray(m.images)
@@ -145,6 +149,7 @@ const compactMessagesForBackup = (messages: TavernBackupMessageInput[]): TavernS
       ...(thinking !== undefined ? { thinking } : { thinking: undefined }),
       candidateReplies,
       activeCandidateIndex,
+      swipeInfo,
       timestamp: typeof m.timestamp === 'number' && Number.isFinite(m.timestamp) ? m.timestamp : Date.now(),
       // 剥离大体积 Base64 图片与下载数据 URL 以保护配额，保留全部文本与思维链
       images: safeImages,

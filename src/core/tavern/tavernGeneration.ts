@@ -453,11 +453,15 @@ export const sanitizeTavernCustomCss = (css?: string): string => {
   if (typeof css !== 'string' || !css.trim()) return '';
   return css
     .slice(0, 8_000)
+    .replace(/\\/g, '')
     .replace(/<\/?style\b[^>]*>/gi, '')
-    .replace(/@import\b[^;]*;?/gi, '')
+    .replace(/@(?:import|charset)\b[^;]*;?/gi, '')
+    .replace(/@font-face\b[^{]*\{[^}]*\}/gi, '')
     .replace(/expression\s*\([^)]*\)/gi, '')
-    .replace(/url\s*\([^)]*\)/gi, '')
-    .replace(/javascript\s*:/gi, '')
+    .replace(/(?:-webkit-)?image-set\s*\([^)]*\)/gi, 'none')
+    .replace(/url\s*\([^)]*\)/gi, 'none')
+    .replace(/(?:javascript|vbscript|data)\s*:/gi, '')
+    .replace(/:\/\//g, '')
     .replace(/behavior\s*:[^;]*(;|$)/gi, '')
     .replace(/-moz-binding\s*:[^;]*(;|$)/gi, '')
     .trim();

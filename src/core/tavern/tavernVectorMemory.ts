@@ -134,24 +134,40 @@ export const loadTavernVectorConfig = (): TavernVectorConfig => {
   }
 };
 
+const getVectorEndpointOrigin = (url: string): string => {
+  try {
+    return new URL(url).origin.toLowerCase();
+  } catch {
+    return String(url || '').trim().toLowerCase();
+  }
+};
+
 export const saveTavernVectorConfig = (value: Partial<TavernVectorConfig>): TavernVectorConfig => {
   const current = loadTavernVectorConfig();
   const normalized = normalizeTavernVectorConfig({ ...current, ...value });
-  const baseUrlChanged = normalized.baseUrl !== current.baseUrl;
-  const incomingKey = typeof value.apiKey === 'string'
-    ? value.apiKey.trim().slice(0, 1000)
-    : (baseUrlChanged ? '' : current.apiKey);
-  transientVectorApiKey = incomingKey;
-  transientVectorApiKeyBaseUrl = incomingKey ? normalized.baseUrl : '';
+  const originChanged = getVectorEndpointOrigin(normalized.baseUrl) !== getVectorEndpointOrigin(current.baseUrl);
+  const hasExplicitKey = Object.prototype.hasOwnProperty.call(value, 'apiKey') && typeof value.apiKey === 'string';
+  const suppliedKey = String(hasExplicitKey ? value.apiKey : current.apiKey).trim().slice(0, 1000);
+  const incomingKey = originChanged && (!hasExplicitKey || suppliedKey === current.apiKey) ? '' : suppliedKey;
+  const effectiveRemember = incomingKey ? normalized.rememberApiKey : false;
+  const finalConfig: TavernVectorConfig = {
+    ...normalized,
+    rememberApiKey: effectiveRemember,
+    apiKey: incomingKey,
+  };
   if (typeof localStorage !== 'undefined') {
     try {
       localStorage.setItem(TAVERN_VECTOR_CONFIG_KEY, JSON.stringify({
-        ...normalized,
-        apiKey: normalized.rememberApiKey ? incomingKey : '',
+        ...finalConfig,
+        apiKey: effectiveRemember ? incomingKey : '',
       }));
-    } catch {}
+    } catch {
+      return current;
+    }
   }
-  return { ...normalized, apiKey: incomingKey };
+  transientVectorApiKey = incomingKey;
+  transientVectorApiKeyBaseUrl = incomingKey ? finalConfig.baseUrl : '';
+  return finalConfig;
 };
 
 export const cosineSimilarity = (a: number[], b: number[]): number => {
@@ -298,7 +314,12 @@ export const fetchOpenAIEmbeddings = async (
     { timeoutMs: 20_000, maxBytes: 4_000_000, timeoutMessage: '向量检索请求超时' },
   );
   if (!response.ok) throw new Error(`Embedding 请求失败 (${response.status})`);
-  const parsed = JSON.parse(text);
+  let parsed: any;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error('Embedding 服务返回了非 JSON 响应');
+  }
   const data = Array.isArray(parsed?.data) ? parsed.data : [];
   const out: number[][] = Array.from({ length: texts.length }, () => []);
   for (let pos = 0; pos < data.length; pos += 1) {

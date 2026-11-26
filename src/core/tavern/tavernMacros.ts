@@ -858,12 +858,33 @@ export const expandTavernMacros = (
   const resolveSt119ConditionValue = (rawCond: string, vars: Record<string, string> | undefined): boolean => {
     let cond = rawCond.trim();
     if (!cond) return false;
-    // 若包含比较或逻辑运算符（如 `.hp > 50`、`{{getvar::hp}} >= 10`、`.state == ready`），先展开变量引用再安全求值
+    // 若包含比较或逻辑运算符（如 `.hp > 50`、`{{getvar::hp}} >= 10`、`.state == ready`、`.status == ""`），先展开变量引用再安全求值
     if (/(?:>=|<=|==|!=|&&|\|\||[><])/.test(cond)) {
-      const resolvedExpr = cond.replace(/(^|[\s(!&|=<>+-])([.$])([a-zA-Z0-9_.\u4e00-\u9fff-]{1,120})/g, (_m, lead: string, prefix: string, k: string) => {
-        const val = prefix === '.'
+      const varRefRe = /(^|[\s(!&|=<>+-])([.$])((?!\d+(?=$|[\s)&|=<>!+\-*/%]))[a-zA-Z0-9_.\u4e00-\u9fff-]{1,120})/g;
+      const lookupCondVar = (prefix: string, k: string): string => (
+        prefix === '.'
           ? (vars ? resolveNestedVariablePath(vars, k, userName) : '')
-          : (resolveNestedVariablePath(ensureGlobalVars(), k, userName) || (vars ? resolveNestedVariablePath(vars, k, userName) : ''));
+          : (resolveNestedVariablePath(ensureGlobalVars(), k, userName) || (vars ? resolveNestedVariablePath(vars, k, userName) : ''))
+      );
+      const simpleEqMatch = !/[&|<>]/.test(cond) ? cond.match(/^(.+?)\s*(==|!=)\s*(.+)$/) : null;
+      if (simpleEqMatch) {
+        const stripQ = (s: string) => s.trim().replace(/^(['"])(.*)\1$/, '$2');
+        const resolveEqOperand = (side: string) => {
+          const trimmed = side.trim();
+          const quoted = /^(['"])(.*)\1$/.test(trimmed);
+          if (quoted) return { value: stripQ(trimmed), quoted: true };
+          const replaced = trimmed.replace(varRefRe, (_m, lead: string, prefix: string, k: string) => `${lead}${lookupCondVar(prefix, k)}`);
+          return { value: replaced.trim(), quoted: false };
+        };
+        const left = resolveEqOperand(simpleEqMatch[1]);
+        const right = resolveEqOperand(simpleEqMatch[3]);
+        const bothNumeric = !left.quoted && !right.quoted && left.value !== '' && right.value !== ''
+          && /^-?\d+(?:\.\d+)?$/.test(left.value) && /^-?\d+(?:\.\d+)?$/.test(right.value);
+        const eq = bothNumeric ? Number(left.value) === Number(right.value) : left.value === right.value;
+        return simpleEqMatch[2] === '==' ? eq : !eq;
+      }
+      const resolvedExpr = cond.replace(varRefRe, (_m, lead: string, prefix: string, k: string) => {
+        const val = lookupCondVar(prefix, k);
         return `${lead}${val === '' ? '0' : val}`;
       }).trim();
       if (/^[0-9.\s+\-*/%><=!&|()]+$/.test(resolvedExpr)) {

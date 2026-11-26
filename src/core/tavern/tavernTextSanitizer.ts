@@ -570,14 +570,26 @@ export function deduplicateRepetitiveText(raw: string, userPrompt?: string): str
   });
 
   // 5. 滑动窗口近邻句子循环抑制（防止两句交替死循环 A。B。A。B。）
-  const sentences = text.split(/([。！？!?\n]+)/).filter(Boolean);
-  if (sentences.length >= 6) {
+  // 保留前导标点/换行，避免 filter(Boolean) 导致 (sentenceText, punctuation) 配对错位
+  const rawParts = text.split(/([。！？!?\n]+)/);
+  const sentencePairs: Array<{ sentenceText: string; punctuation: string }> = [];
+  let pairStart = 0;
+  if (rawParts.length > 1 && rawParts[0] === '') {
+    sentencePairs.push({ sentenceText: '', punctuation: rawParts[1] });
+    pairStart = 2;
+  }
+  for (let i = pairStart; i < rawParts.length; i += 2) {
+    const sentenceText = rawParts[i] || '';
+    const punctuation = rawParts[i + 1] || '';
+    if (sentenceText || punctuation) {
+      sentencePairs.push({ sentenceText, punctuation });
+    }
+  }
+  if (sentencePairs.length >= 3) {
     const kept: string[] = [];
     const recentNorms: string[] = [];
-    for (let i = 0; i < sentences.length; i += 2) {
-      const sentenceText = sentences[i];
-      const punctuation = sentences[i + 1] || '';
-      if (DEDUP_PLACEHOLDER_TEST_RE.test(sentenceText)) {
+    for (const { sentenceText, punctuation } of sentencePairs) {
+      if (!sentenceText || DEDUP_PLACEHOLDER_TEST_RE.test(sentenceText)) {
         kept.push(sentenceText + punctuation);
         continue;
       }
@@ -653,8 +665,8 @@ export function mergeContinuationContent(previous: string, incoming: string): st
   if (!p) return c;
   if (!c) return p;
 
-  // 1. 如果 incoming 完全被 previous 结尾包含，直接忽略
-  if (p.endsWith(c) || p.includes(c)) return p;
+  // 1. 如果 incoming 完全被 previous 结尾窗口包含，直接忽略（避免长回复较早段落的短句误吞合法续写）
+  if (p.endsWith(c) || (c.length >= 24 && p.slice(-Math.max(240, c.length * 2)).includes(c))) return p;
 
   // 2. 字符级精确重叠检测（从长到短，最小 4 字符）
   const maxOverlap = Math.min(p.length, c.length);

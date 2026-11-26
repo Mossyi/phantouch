@@ -88,10 +88,12 @@ export const resolveCardPortrait = (card: TavernCharacterCard, emotion?: TavernE
 
 const cleanVnDialogueText = (raw: string): string => {
   let text = immersiveStreamingText(stripThinkingArtifacts(raw || '', false));
-  // 剥离社区角色卡附带的 HTML 状态栏、样式与变量标签（使用反向引用 \1 防止跨标签误吞，并过滤流式未闭合尾部）
+  // 剥离社区角色卡附带的 HTML 状态栏、样式、选项与变量标签（使用反向引用 \1 防止跨标签误吞，并过滤流式未闭合尾部）
   text = text
-    .replace(/<(custom-style|style|script|UpdateVariable|variable_update|mvu_update|JSONPatch|status_block|StatusBlock|status|details)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
-    .replace(/<(?:custom-style|style|script|UpdateVariable|variable_update|mvu_update|JSONPatch|status_block|StatusBlock|details)\b[^>]*>[\s\S]*$/gi, '')
+    .replace(/<(custom-style|style|script|UpdateVariable|variable_update|mvu_update|JSONPatch|status_block|StatusBlock|status_panel|char_status|status[1-9]|status|options|choices|details)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<(?:custom-style|style|script|UpdateVariable|variable_update|mvu_update|JSONPatch|status_block|StatusBlock|status_panel|char_status|status[1-9]|options|choices|details)\b[^>]*>[\s\S]*$/gi, '')
+    .replace(/<\s*(?:StatusPlaceHolderImpl|Map)\b[^>]*\/?\s*>/gi, '')
+    .replace(/<\s*\/?\s*content\b[^>]*>/gi, '')
     .replace(/```(?:html|xml|json)[\s\S]*?```/gi, '')
     .replace(/<\/?(?:div|span|section|table|tr|td|th|thead|tbody|p|br|hr|ul|ol|li|b|strong|i|em|h[1-6]|img|svg|path|button|a|blockquote|pre|code)[^>]*>/gi, '\n')
     .replace(/\n{3,}/g, '\n\n')
@@ -262,7 +264,7 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
       {/* 2. 顶部舞台控制栏（置于 flex-col 最顶部） */}
       {!hideHud && (
         <div
-          className="relative z-30 flex shrink-0 items-center justify-between gap-2 px-3 pt-3 sm:px-5"
+          className="relative z-30 flex shrink-0 items-center justify-between gap-2 px-3 pt-safe-header sm:px-5"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex min-w-0 items-center gap-1.5 rounded-full border border-white/15 bg-black/45 px-3 py-1.5 text-[11px] font-bold backdrop-blur-md">
@@ -386,7 +388,7 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
             e.stopPropagation();
             setHideHud(false);
           }}
-          className="fixed right-3 top-3 z-40 flex items-center gap-1 rounded-full border border-white/20 bg-black/45 px-3 py-1.5 text-[11px] font-bold text-white/85 backdrop-blur-md"
+          className="fixed right-3 top-[calc(0.75rem+env(safe-area-inset-top,0px))] z-40 flex items-center gap-1 rounded-full border border-white/20 bg-black/45 px-3 py-1.5 text-[11px] font-bold text-white/85 backdrop-blur-md"
         >
           <Eye className="h-3.5 w-3.5" />
           <span>显示对话栏</span>
@@ -396,7 +398,7 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
       {/* 4. 底部 ADV 半透明对话框与输入条 */}
       {!hideHud && (
         <div
-          className="relative z-30 mx-auto w-full max-w-4xl px-3 pb-3 sm:px-5 sm:pb-5"
+          className="relative z-30 mx-auto w-full max-w-4xl px-3 pb-[calc(0.75rem+clamp(0px,env(safe-area-inset-bottom,0px),1.75rem))] sm:px-5 sm:pb-5"
           onClick={(e) => e.stopPropagation()}
         >
           <div

@@ -64,7 +64,7 @@ export const parseComfyUiObjectInfo = (value: unknown): ComfyUiResourceCatalog |
 
 export const resolveComfyUiEndpoint = (value: unknown, resource: string): string | null => {
   const parsed = parseLocalNetworkApiBaseUrl(value);
-  if (!parsed || !/^[a-z0-9_./-]+$/i.test(resource) || resource.includes('..')) return null;
+  if (!parsed || !/^[a-z0-9_.%/-]+$/i.test(resource) || resource.includes('..') || /%2e/i.test(resource)) return null;
   const url = new URL(parsed);
   let rootPath = url.pathname.replace(/\/+$/, '');
   rootPath = rootPath.replace(/\/sdapi\/v1(?:\/.*)?$/i, '');
@@ -260,7 +260,8 @@ export const generateComfyUiImage = async (options: ComfyUiGenerationOptions): P
   const deadline = Date.now() + 180_000;
   while (Date.now() < deadline) {
     if (options.signal?.aborted) throw options.signal.reason || new DOMException('Aborted', 'AbortError');
-    const historyEndpoint = resolveComfyUiEndpoint(options.baseUrl, `history/${encodeURIComponent(promptId)}`)!;
+    const historyEndpoint = resolveComfyUiEndpoint(options.baseUrl, `history/${encodeURIComponent(promptId)}`);
+    if (!historyEndpoint) throw new Error('ComfyUI 任务 ID 无效');
     const history = await readComfyJson(historyEndpoint, {
       method: 'GET',
       headers: { Accept: 'application/json' },

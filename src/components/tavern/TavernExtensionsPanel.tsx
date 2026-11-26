@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { TAVERN_CARDS_CHANGED_EVENT, TavernStore } from '../../core/tavern/tavernData';
 import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
+import { parseCustomModelApiBaseUrl, parseLocalNetworkApiBaseUrl } from '../../core/apiBaseUrl';
 import {
   InstalledStExtension,
   MAX_ST_EXTENSIONS,
@@ -82,6 +83,18 @@ import {
 } from '../../core/tavern/tavernCustomTts';
 
 export type TavernEcosystemSection = 'plugins' | 'st_regex' | 'quick_replies' | 'vector' | 'translation' | 'custom_tts';
+
+const getVectorCredentialScope = (baseUrl: string): string => {
+  const trimmed = String(baseUrl || '').trim();
+  if (!trimmed) return '';
+  const normalized = parseLocalNetworkApiBaseUrl(trimmed) || parseCustomModelApiBaseUrl(trimmed);
+  if (!normalized) return trimmed.toLowerCase();
+  try {
+    return new URL(normalized).origin.toLowerCase();
+  } catch {
+    return normalized.toLowerCase();
+  }
+};
 
 interface StExtensionSandboxCardProps {
   extension: InstalledStExtension;
@@ -1536,7 +1549,12 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
               Embedding API Base URL
               <input
                 value={vectorConfig.baseUrl}
-                onChange={(e) => setVectorConfig((prev) => ({ ...prev, baseUrl: e.target.value }))}
+                onChange={(e) => setVectorConfig((prev) => {
+                  const next = { ...prev, baseUrl: e.target.value };
+                  return getVectorCredentialScope(prev.baseUrl) === getVectorCredentialScope(next.baseUrl)
+                    ? next
+                    : { ...next, apiKey: '', rememberApiKey: false };
+                })}
                 placeholder="https://api.siliconflow.cn/v1"
                 className="mt-1 w-full rounded-xl border border-emerald-100 bg-white px-3 py-2 font-mono text-xs"
               />

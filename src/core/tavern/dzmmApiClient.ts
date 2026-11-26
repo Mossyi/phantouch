@@ -252,6 +252,9 @@ export class DZMMApiClient {
       if (firstErrorDetail === null) {
         try {
           detail = (await readBoundedBody(100_000)).slice(0, 500);
+        } catch (err) {
+          if (timedOut) throw new Error('DZMM 请求超过 90 秒');
+          throw err;
         } finally {
           cleanup();
         }

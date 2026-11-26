@@ -81,12 +81,13 @@ export const executeTavernBuiltInTool = async (
   args: Record<string, any>,
   ctx: TavernToolCallContext,
 ): Promise<{ success: boolean; summary: string }> => {
+  const safeArgs: Record<string, any> = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
   switch (name) {
     case 'roll_dice': {
-      const expr = typeof args.expression === 'string' && args.expression.trim() ? args.expression.trim() : '1d20';
+      const expr = typeof safeArgs.expression === 'string' && safeArgs.expression.trim() ? safeArgs.expression.trim() : '1d20';
       const rolled = evaluateTavernDiceRoll(expr, ctx.rng);
       if (!rolled) return { success: false, summary: `无效骰子表达式：${expr}` };
-      const reason = typeof args.reason === 'string' && args.reason.trim() ? `（${args.reason.trim().slice(0, 60)}）` : '';
+      const reason = typeof safeArgs.reason === 'string' && safeArgs.reason.trim() ? `（${safeArgs.reason.trim().slice(0, 60)}）` : '';
       return {
         success: true,
         summary: `掷骰 ${rolled.expression}${reason} = ${rolled.total}（明细：[${rolled.rolls.join(', ')}]${rolled.modifier ? (rolled.modifier > 0 ? ` + ${rolled.modifier}` : ` - ${Math.abs(rolled.modifier)}`) : ''}）`,
@@ -95,7 +96,7 @@ export const executeTavernBuiltInTool = async (
 
     case 'get_variable': {
       const vars = ctx.getVariables();
-      const key = typeof args.key === 'string' ? args.key.trim() : '';
+      const key = typeof safeArgs.key === 'string' ? safeArgs.key.trim() : '';
       if (!key) {
         const entries = Object.entries(vars).slice(0, 30);
         if (entries.length === 0) return { success: true, summary: '当前没有已设置的剧情变量。' };
@@ -110,8 +111,8 @@ export const executeTavernBuiltInTool = async (
     }
 
     case 'set_variable': {
-      const key = typeof args.key === 'string' ? args.key.trim().slice(0, 64) : '';
-      const value = args.value !== undefined && args.value !== null ? String(args.value).slice(0, 400) : '';
+      const key = typeof safeArgs.key === 'string' ? safeArgs.key.trim().slice(0, 64) : '';
+      const value = safeArgs.value !== undefined && safeArgs.value !== null ? String(safeArgs.value).slice(0, 400) : '';
       if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') {
         return { success: false, summary: '变量名无效或受系统保护' };
       }
@@ -124,14 +125,26 @@ export const executeTavernBuiltInTool = async (
     }
 
     case 'search_lore': {
-      const query = typeof args.query === 'string' ? args.query.trim().slice(0, 200) : '';
+      const query = typeof safeArgs.query === 'string' ? safeArgs.query.trim().slice(0, 200) : '';
       if (!query) return { success: false, summary: '缺少检索关键词 query' };
       const parts: string[] = [];
       if (ctx.worldbooks && ctx.worldbooks.length > 0) {
         const wbMatches = matchTavernWorldbooks(ctx.worldbooks, [{ role: 'user', content: query }], {
           cardId: ctx.cardId,
         });
-        for (const m of wbMatches.slice(0, 4)) {
+        // 优先返回真正通过关键词命中的非常驻条目，避免已被系统提示词注入的蓝灯常驻条目挤占全部搜索名额
+        const keywordHits = wbMatches.filter((m) => !m.entry.constant);
+        const queryLower = query.toLowerCase();
+        const relevantConstants = wbMatches.filter((m) => (
+          m.entry.constant
+          && (
+            (m.entry.name && m.entry.name.toLowerCase().includes(queryLower))
+            || m.entry.content.toLowerCase().includes(queryLower)
+            || m.entry.keywords.some((kw) => kw && queryLower.includes(kw.toLowerCase()))
+          )
+        ));
+        const prioritized = [...keywordHits, ...relevantConstants];
+        for (const m of prioritized.slice(0, 4)) {
           parts.push(`【世界书·${m.entry.name || m.entry.keywords[0] || '设定'}】${m.entry.content.slice(0, 360)}`);
         }
       }

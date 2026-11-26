@@ -240,6 +240,13 @@ export const selectNextGroupSpeakers = (params: {
     }
   }
   if (rolled.length > 0) {
+    if (rolled.length > safeMaxSpeakers) {
+      // 随机洗牌避免靠前成员永久挤占名额、靠后成员长期饥饿
+      for (let i = rolled.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(safeRng() * (i + 1));
+        [rolled[i], rolled[j]] = [rolled[j], rolled[i]];
+      }
+    }
     return { speakers: rolled.slice(0, safeMaxSpeakers), nextSettings: settings };
   }
 

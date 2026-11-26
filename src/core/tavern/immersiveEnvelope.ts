@@ -424,11 +424,18 @@ export const rescueTruncatedImmersiveJson = (
   raw: string,
 ): { body: string; record: Record<string, unknown> } | null => {
   if (typeof raw !== 'string' || !raw.trim()) return null;
-  const startMatch = new RegExp(START_MARKER_SOURCE, 'i').exec(raw);
-  if (!startMatch || startMatch.index === undefined) return null;
+  // 匹配最后一个起始标记，避免含历史完整沉浸块的续写消息在末尾截断时吞掉中间正文
+  const startRe = new RegExp(START_MARKER_SOURCE, 'gi');
+  let lastStartMatch: RegExpExecArray | null = null;
+  let m: RegExpExecArray | null;
+  while ((m = startRe.exec(raw)) !== null) {
+    lastStartMatch = m;
+  }
+  if (!lastStartMatch || lastStartMatch.index === undefined) return null;
 
-  const body = raw.slice(0, startMatch.index).trim();
-  const tail = raw.slice(startMatch.index + startMatch[0].length).trim();
+  const prefixText = raw.slice(0, lastStartMatch.index);
+  const body = splitImmersiveReply(prefixText).body;
+  const tail = raw.slice(lastStartMatch.index + lastStartMatch[0].length).trim();
   const braceIdx = tail.indexOf('{');
   if (braceIdx === -1) return null;
   const jsonSlice = tail.slice(braceIdx, braceIdx + 40_000);

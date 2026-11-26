@@ -1,4 +1,5 @@
 import { normalizeCandidateReplies, type TavernStoredMessage } from './tavernData';
+import { immersiveBodyText } from './immersiveEnvelope';
 import type { TavernCharacterCard } from './tavernTypes';
 
 export interface ParsedSillyTavernJsonl {
@@ -56,7 +57,8 @@ const parseSendDate = (value: unknown, fallback: number): number => {
  */
 export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl => {
   if (typeof rawText !== 'string' || !rawText.trim()) return { messages: [] };
-  const lines = rawText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const normalizedRaw = rawText.replace(/^\uFEFF/, '');
+  const lines = normalizedRaw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (lines.length === 0) return { messages: [] };
 
   let headerMeta: ParsedSillyTavernJsonl['headerMeta'];
@@ -258,7 +260,7 @@ export const exportTavernChatAsStory = (
     .filter((m) => !m.hiddenFromAi && typeof m.content === 'string')
     .map((m) => ({
       ...m,
-      cleanContent: m.content.replace(/<<<YCY_IMMERSIVE>>>[\s\S]*$/i, '').trim(),
+      cleanContent: immersiveBodyText(m.content).trim(),
     }))
     .filter((m) => m.cleanContent.length > 0);
   const dateStr = new Date().toISOString().slice(0, 10);

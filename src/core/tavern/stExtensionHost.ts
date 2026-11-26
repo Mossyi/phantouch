@@ -3,6 +3,7 @@ import type { TavernVariableMap } from './tavernVariables';
 import { readLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
 
 export const ST_EXTENSION_STORAGE_KEY = 'ycy_tavern_st_extensions_v1';
+export const TAVERN_ST_EXTENSIONS_CHANGED_EVENT = 'ycy:tavern-st-extensions-changed';
 export const MAX_ST_EXTENSIONS = 12;
 export const MAX_ST_EXTENSION_CODE_BYTES = 1_500_000;
 
@@ -114,13 +115,22 @@ export const loadInstalledStExtensions = (): InstalledStExtension[] => {
   }
 };
 
-export const saveInstalledStExtensions = (extensions: InstalledStExtension[]): boolean => {
+export const saveInstalledStExtensions = (
+  extensions: InstalledStExtension[],
+  options?: { silent?: boolean },
+): boolean => {
   try {
     const normalized = extensions
       .slice(0, MAX_ST_EXTENSIONS)
       .map((item, idx) => normalizeInstalledStExtension(item, idx))
       .filter((item): item is InstalledStExtension => Boolean(item));
-    return writeLargeTavernValue(ST_EXTENSION_STORAGE_KEY, JSON.stringify(normalized)).persisted;
+    const ok = writeLargeTavernValue(ST_EXTENSION_STORAGE_KEY, JSON.stringify(normalized)).persisted;
+    if (ok && !options?.silent && typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+      try {
+        window.dispatchEvent(new CustomEvent(TAVERN_ST_EXTENSIONS_CHANGED_EVENT));
+      } catch {}
+    }
+    return ok;
   } catch {
     return false;
   }

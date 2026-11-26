@@ -59,7 +59,22 @@ export interface TavernItemizedPromptRecord {
 const itemizedPromptMemory = new Map<string, Map<string, TavernItemizedPromptRecord>>();
 let itemizedHydrated = false;
 
+export const clearItemizedPromptSnapshots = (): void => {
+  itemizedPromptMemory.clear();
+  itemizedHydrated = false;
+};
+
 const hydrateItemizedOnce = () => {
+  if (typeof localStorage !== 'undefined') {
+    try {
+      if (localStorage.getItem(TAVERN_ITEMIZED_PROMPTS_STORAGE_KEY) === null && itemizedPromptMemory.size > 0) {
+        // 存储已被 Data Maid 或外部清理，同步清空内存缓存避免下次写入时“僵尸复活”
+        itemizedPromptMemory.clear();
+        itemizedHydrated = true;
+        return;
+      }
+    } catch {}
+  }
   if (itemizedHydrated) return;
   itemizedHydrated = true;
   if (typeof localStorage === 'undefined') return;

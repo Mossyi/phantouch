@@ -369,7 +369,9 @@ export const buildTavernSandboxSrcDoc = (
           helper.injectPrompt({ id: String(key || 'ext'), text: String(value || ''), position: pos, depth: Number(depth) || 0, role: r, scan: Boolean(scan), ephemeral: false });
         },
         substituteParams: function(s) {
-          return String(s || '').replace(/\\{\\{char\\}\\}/gi, __ctx.charName).replace(/\\{\\{user\\}\\}/gi, __ctx.userName);
+          return String(s || '')
+            .replace(/\\{\\{char\\}\\}/gi, function() { return __ctx.charName; })
+            .replace(/\\{\\{user\\}\\}/gi, function() { return __ctx.userName; });
         },
       };
     },
@@ -495,7 +497,14 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
   }, [varsSignature, context.variables, context.userName]);
 
   const messagesSignature = useMemo(
-    () => context.messages.map((m) => `${m.id}:${m.message_id ?? ''}:${m.content.length}:${m.content.slice(-32)}`).join('|'),
+    () => context.messages.map((m) => {
+      let hash = 2166136261;
+      for (let i = 0; i < m.content.length; i += 1) {
+        hash ^= m.content.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+      }
+      return `${m.id}:${m.message_id ?? ''}:${m.content.length}:${(hash >>> 0).toString(36)}`;
+    }).join('|'),
     [context.messages],
   );
   const prevMessagesSigRef = useRef(messagesSignature);

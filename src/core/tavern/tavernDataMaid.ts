@@ -10,6 +10,7 @@ import {
   deleteTavernBranchRecord,
   deleteTavernSessionRecord,
 } from './tavernChatRepository';
+import { clearItemizedPromptSnapshots, TAVERN_ITEMIZED_PROMPTS_STORAGE_KEY } from './tavernPromptDebug';
 
 export type TavernDataMaidCategory =
   | 'orphan_session'
@@ -46,6 +47,13 @@ export const formatBytesReadable = (bytes: number): string => {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 };
+
+// 全局跨角色共享映射表（名称虽以 ycy_tavern_chat_ / ycy_tavern_group_ 开头，但并非单卡孤立数据，严禁误判为已删角色清理）
+const NON_CARD_GLOBAL_KEYS = new Set([
+  'ycy_tavern_chat_persona_lock_v1',
+  'ycy_tavern_group_chat_settings_v1',
+  'ycy_tavern_chat_repository',
+]);
 
 const KNOWN_CARD_PREFIXES: Array<{ prefix: string; category: TavernDataMaidCategory; label: string; isSessionBody?: boolean }> = [
   { prefix: 'ycy_tavern_chat_worldbooks_', category: 'orphan_session', label: '孤立会话世界书绑定' },
@@ -139,6 +147,9 @@ export const scanTavernStorageDataMaid = (validCardIds: readonly string[]): Tave
 
     let matchedPrefix = false;
     const baseKey = key.endsWith('__idb_ts') ? key.slice(0, -'__idb_ts'.length) : key;
+    if (NON_CARD_GLOBAL_KEYS.has(baseKey)) {
+      continue;
+    }
     for (const rule of KNOWN_CARD_PREFIXES) {
       if (!baseKey.startsWith(rule.prefix)) continue;
       matchedPrefix = true;
@@ -197,23 +208,28 @@ export const cleanTavernStorageKeys = (storageKeys: readonly string[]): { remove
   let freedBytes = 0;
   for (const key of storageKeys) {
     if (!key || !key.startsWith('ycy_tavern_')) continue;
+    const baseKey = key.endsWith('__idb_ts') ? key.slice(0, -'__idb_ts'.length) : key;
+    if (NON_CARD_GLOBAL_KEYS.has(baseKey)) continue;
     const val = localStorage.getItem(key);
     if (val === null) continue;
     freedBytes += utf16ByteLength(key) + utf16ByteLength(val);
     try {
-      if (key.startsWith('ycy_tavern_auto_backups_') || key.startsWith('ycy_tavern_immersive_group_')) {
-        removeLargeTavernValue(key.endsWith('__idb_ts') ? key.slice(0, -'__idb_ts'.length) : key);
+      if (baseKey.startsWith('ycy_tavern_auto_backups_') || baseKey.startsWith('ycy_tavern_immersive_group_')) {
+        removeLargeTavernValue(baseKey);
       } else {
         localStorage.removeItem(key);
       }
-      if (key.startsWith('ycy_tavern_chat_') && !key.startsWith('ycy_tavern_chat_worldbooks_')) {
-        const cid = key.slice('ycy_tavern_chat_'.length);
+      if (baseKey === TAVERN_ITEMIZED_PROMPTS_STORAGE_KEY) {
+        clearItemizedPromptSnapshots();
+      }
+      if (baseKey.startsWith('ycy_tavern_chat_') && !baseKey.startsWith('ycy_tavern_chat_worldbooks_')) {
+        const cid = baseKey.slice('ycy_tavern_chat_'.length);
         if (cid) void deleteTavernSessionRecord(cid).catch(() => undefined);
-      } else if (key.startsWith('ycy_tavern_archives_')) {
-        const cid = key.slice('ycy_tavern_archives_'.length);
+      } else if (baseKey.startsWith('ycy_tavern_archives_')) {
+        const cid = baseKey.slice('ycy_tavern_archives_'.length);
         if (cid) void deleteTavernArchiveRecord(cid).catch(() => undefined);
-      } else if (key.startsWith('ycy_tavern_branch_library_')) {
-        const cid = key.slice('ycy_tavern_branch_library_'.length);
+      } else if (baseKey.startsWith('ycy_tavern_branch_library_')) {
+        const cid = baseKey.slice('ycy_tavern_branch_library_'.length);
         if (cid) void deleteTavernBranchRecord(cid).catch(() => undefined);
       }
       removedCount += 1;

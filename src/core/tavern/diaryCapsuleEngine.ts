@@ -143,7 +143,11 @@ export class DiaryCapsuleEngine {
           },
         ];
       }
+    } catch {
+      this.diaries = [];
+    }
 
+    try {
       const savedCapsules = localStorage.getItem('ycy_tavern_capsules');
       if (savedCapsules) {
         const parsed: unknown = JSON.parse(savedCapsules);
@@ -166,7 +170,6 @@ export class DiaryCapsuleEngine {
         ];
       }
     } catch {
-      this.diaries = [];
       this.capsules = [];
     }
   }
@@ -219,7 +222,7 @@ export class DiaryCapsuleEngine {
     ].join('\n\n');
     const existing = this.diaries.find((entry) => entry.date === today && entry.author === author);
     const nextEntry: DiaryEntry = {
-      id: existing?.id || `diary_${Date.now()}`,
+      id: existing?.id || `diary_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       date: today,
       author,
       avatar: input.avatar.slice(0, 200_000) || '📝',
@@ -274,7 +277,7 @@ export class DiaryCapsuleEngine {
     const now = Date.now();
     const safeDays = Number.isFinite(days) ? Math.max(1, Math.min(365, Math.round(days))) : 7;
     const capsule: TimeCapsule = {
-      id: `capsule_${now}`,
+      id: `capsule_${now}_${Math.random().toString(36).slice(2, 6)}`,
       title: title.trim().slice(0, 100) || '未命名时间胶囊',
       creator: '受试者本人',
       pledgeText: pledgeText.trim().slice(0, 2000),
@@ -299,7 +302,10 @@ export class DiaryCapsuleEngine {
     if (Date.now() < cap.unlockAt) return false;
 
     cap.isOpened = true;
-    this.save();
+    if (!this.save()) {
+      cap.isOpened = false;
+      return false;
+    }
     return true;
   }
 

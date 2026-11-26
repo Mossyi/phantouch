@@ -61,8 +61,8 @@ export const TavernStoryHub: React.FC<Props> = props => {
   const group = props.group || defaultImmersiveGroupSettings(props.card.name);
   const selectedPerson = group.members.find(member => member.id === person);
   const recent = props.messages.filter(message => message.role !== 'system').slice(-40).reverse();
-  return createPortal(<div className="story-hub-overlay">
-    <div className="story-hub-dialog" ref={dialog} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
+  return createPortal(<div className="story-hub-overlay" onClick={props.onClose}>
+    <div className="story-hub-dialog" ref={dialog} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} onClick={event => event.stopPropagation()}>
       <header className="story-hub-header"><div><span className="story-hub-eyebrow">STORY ROOM · {props.card.name}</span><h2 id={titleId}>故事游乐室</h2></div><button type="button" aria-label="关闭故事游乐室" onClick={props.onClose}><X size={20} /></button></header>
       <nav className="story-hub-tabs" aria-label="故事游乐室分区">{([
         ['templates', '沉浸剧情模板', Layers3], ['profile', '人物档案', BookOpen], ['audio', '场景声音', Music2],

@@ -746,23 +746,34 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
         )}
 
         {/* ST 1.19 联网搜索引用来源 */}
-        {!isUser && msg.citations && msg.citations.length > 0 && (
-          <div className="mt-2 flex flex-wrap gap-1 border-t border-slate-100 pt-1.5">
-            {msg.citations.slice(0, 6).map((c, idx) => (
-              <a
-                key={`${c.url}_${idx}`}
-                href={c.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex max-w-[200px] items-center gap-1 truncate rounded-full border border-sky-200 bg-sky-50/80 px-2 py-0.5 text-[9.5px] font-bold text-sky-700 hover:bg-sky-100"
-                title={c.url}
-              >
-                <span>🔗</span>
-                <span className="truncate">{c.title}</span>
-              </a>
-            ))}
-          </div>
-        )}
+        {(() => {
+          const safeCitations = !isUser && msg.citations
+            ? msg.citations
+                .filter((c) => typeof c?.url === 'string' && /^https?:\/\//i.test(c.url.trim()))
+                .slice(0, 6)
+            : [];
+          if (safeCitations.length === 0) return null;
+          return (
+            <div className="mt-2 flex flex-wrap gap-1 border-t border-slate-100 pt-1.5">
+              {safeCitations.map((c, idx) => {
+                const safeUrl = c.url.trim();
+                return (
+                  <a
+                    key={`${safeUrl}_${idx}`}
+                    href={safeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex max-w-[200px] items-center gap-1 truncate rounded-full border border-sky-200 bg-sky-50/80 px-2 py-0.5 text-[9.5px] font-bold text-sky-700 hover:bg-sky-100"
+                    title={safeUrl}
+                  >
+                    <span>🔗</span>
+                    <span className="truncate">{c.title}</span>
+                  </a>
+                );
+              })}
+            </div>
+          );
+        })()}
 
         {/* ST 1.19 自动识图描述标签 */}
         {msg.imageCaptions && msg.imageCaptions.length > 0 && (
@@ -1025,6 +1036,17 @@ export const TavernStreamingBubble = React.memo(({
     });
   }, [subscribe, getText, fallbackEmotion]);
 
+  const streamingEmotionResult = React.useMemo(
+    () => (text ? deduceTavernEmotion({ text, fallbackEmotion }) : null),
+    [text, fallbackEmotion],
+  );
+  const displayEmotion = streamingEmotionResult?.source === 'tag'
+    ? streamingEmotionResult.emotion
+    : emotion;
+  const displayText = streamingEmotionResult?.source === 'tag'
+    ? streamingEmotionResult.cleanedReply
+    : text;
+
   if (!text) {
     return (
       <div className="liquid-glass flex items-center gap-2 text-xs text-pink-600 p-2.5 rounded-2xl w-fit animate-pulse shadow-xs">
@@ -1040,7 +1062,7 @@ export const TavernStreamingBubble = React.memo(({
         <div className="mb-2 flex items-center justify-between border-b border-rose-200/15 pb-1.5 text-[10px] font-bold tracking-wide text-rose-200/80">
           <span className="flex items-center gap-2">
             <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-md border border-amber-200/30 bg-rose-950/80 text-xs">
-              <TavernAvatar avatar={resolveActiveCardSprite(activeCard, emotion)} name={activeCard.name} />
+              <TavernAvatar avatar={resolveActiveCardSprite(activeCard, displayEmotion)} name={activeCard.name} />
             </span>
             <Sparkles className="h-3 w-3 animate-pulse text-amber-300" />
             <span>{activeCard.name} · 沉浸演绎中</span>
@@ -1048,7 +1070,7 @@ export const TavernStreamingBubble = React.memo(({
         </div>
         <p className="whitespace-pre-wrap font-sans leading-relaxed" style={{ fontSize: `${fontSize}px` }}>
           <TavernMessageContent
-            content={text}
+            content={displayText}
             searchQuery=""
             enabled={narrativeHighlight}
             isUser={false}
@@ -1064,12 +1086,12 @@ export const TavernStreamingBubble = React.memo(({
   return (
     <div className="flex justify-start gap-2">
       <div className="w-8 h-8 rounded-xl bg-pink-50 border border-white/90 flex items-center justify-center text-lg shrink-0 overflow-hidden shadow-xs">
-        <TavernAvatar avatar={resolveActiveCardSprite(activeCard, emotion)} name={activeCard.name} />
+        <TavernAvatar avatar={resolveActiveCardSprite(activeCard, displayEmotion)} name={activeCard.name} />
       </div>
       <div className="liquid-bubble-ai max-w-[85%] rounded-2xl p-3 leading-relaxed text-slate-800 shadow-md" style={{ fontSize: `${fontSize}px` }}>
         <p className="whitespace-pre-wrap font-sans">
           <TavernMessageContent
-            content={text}
+            content={displayText}
             searchQuery=""
             enabled={narrativeHighlight}
             isUser={false}

@@ -163,16 +163,18 @@ export const getPersonaBoundWorldbookIds = (
 ): string[] => {
   const safeProfile = normalizeTavernPlayerProfile(profile);
   const lockedId = sessionKey ? getChatLockedPersonaId(sessionKey) : null;
+  const lockedPreset = lockedId ? safeProfile.presets.find((p) => p.id === lockedId) : undefined;
+  const activePresets = lockedPreset
+    ? [lockedPreset]
+    : safeProfile.presets.filter((preset) => {
+        if (!preset.enabled) return false;
+        if (preset.boundCardIds && preset.boundCardIds.length > 0) {
+          return Boolean(activeCardId && preset.boundCardIds.includes(activeCardId));
+        }
+        return true;
+      });
   const ids = new Set<string>();
-  for (const preset of safeProfile.presets) {
-    if (lockedId) {
-      if (preset.id !== lockedId) continue;
-    } else {
-      if (!preset.enabled) continue;
-      if (preset.boundCardIds && preset.boundCardIds.length > 0) {
-        if (!activeCardId || !preset.boundCardIds.includes(activeCardId)) continue;
-      }
-    }
+  for (const preset of activePresets) {
     if (preset.boundWorldbookIds) {
       for (const wbId of preset.boundWorldbookIds) ids.add(wbId);
     }
@@ -285,6 +287,7 @@ export const resolveTavernPlayerPromptInjections = (
   const inPromptContext = buildTavernPlayerPromptContext(
     { identity: safeProfile.identity, presets: inPromptPresets },
     activeCardId,
+    sessionKey,
   );
 
   return {

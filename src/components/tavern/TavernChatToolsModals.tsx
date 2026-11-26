@@ -32,6 +32,7 @@ import {
   type TavernGroupChatSettings,
 } from '../../core/tavern/tavernGroupChat';
 import { immersiveBodyText } from '../../core/tavern/immersiveEnvelope';
+import { createStoredWallpaper } from '../../core/tavern/tavernImageStorage';
 import { estimateTavernTokens } from '../../core/tavern/tavernContext';
 import type { TavernTokenBreakdownReport } from '../../core/tavern/tavernPromptDebug';
 import {
@@ -1484,38 +1485,6 @@ const BUILTIN_SCENE_WALLPAPERS: Array<{ id: string; label: string; url: string }
   },
 ];
 
-const compressWallpaperImage = (file: File): Promise<string> => new Promise((resolve, reject) => {
-  const reader = new FileReader();
-  reader.onerror = () => reject(new Error('壁纸读取失败'));
-  reader.onload = () => {
-    const src = String(reader.result || '');
-    const img = new Image();
-    img.onerror = () => reject(new Error('无法解析图片'));
-    img.onload = () => {
-      const maxDim = 1280;
-      const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
-      const w = Math.max(1, Math.round((img.width || 1) * scale));
-      const h = Math.max(1, Math.round((img.height || 1) * scale));
-      const canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        resolve(src);
-        return;
-      }
-      ctx.drawImage(img, 0, 0, w, h);
-      try {
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
-      } catch {
-        resolve(src);
-      }
-    };
-    img.src = src;
-  };
-  reader.readAsDataURL(file);
-});
-
 export interface TavernWallpaperModalProps {
   open: boolean;
   charName: string;
@@ -1533,14 +1502,15 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
   onSave,
   onClose,
 }) => {
+  const clampOverlay = (value: number) => Math.max(0.2, Math.min(0.9, Number.isFinite(value) ? value : 0.65));
   const [draftUrl, setDraftUrl] = useState<string | undefined>(wallpaper);
-  const [draftOverlay, setDraftOverlay] = useState<number>(overlay);
+  const [draftOverlay, setDraftOverlay] = useState<number>(() => clampOverlay(overlay));
   const [uploadError, setUploadError] = useState('');
 
   useEffect(() => {
     if (open) {
       setDraftUrl(wallpaper);
-      setDraftOverlay(Number.isFinite(overlay) ? overlay : 0.65);
+      setDraftOverlay(clampOverlay(overlay));
       setUploadError('');
     }
   }, [open, wallpaper, overlay]);
@@ -1561,7 +1531,7 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
     }
     try {
       setUploadError('');
-      const compressed = await compressWallpaperImage(file);
+      const compressed = await createStoredWallpaper(file);
       setDraftUrl(compressed);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : '壁纸处理失败');
@@ -1613,7 +1583,7 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
             </div>
             <input
               type="range"
-              min={0}
+              min={0.2}
               max={0.9}
               step={0.05}
               value={draftOverlay}

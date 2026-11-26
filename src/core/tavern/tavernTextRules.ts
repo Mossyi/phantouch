@@ -166,7 +166,9 @@ export const applyTavernTextRules = (
     }
     try {
       const matcher = new RegExp(rule.mode === 'literal' ? escapeRegex(rule.pattern) : rule.pattern, rule.ignoreCase ? 'gi' : 'g');
-      const replaced = text.replace(matcher, rule.replacement);
+      const replaced = rule.mode === 'literal'
+        ? text.replace(matcher, () => rule.replacement)
+        : text.replace(matcher, rule.replacement);
       if (replaced.length > MAX_TAVERN_TEXT_RULE_INPUT) truncated = true;
       const next = replaced.slice(0, MAX_TAVERN_TEXT_RULE_INPUT);
       if (next !== text) appliedRuleIds.push(rule.id);
