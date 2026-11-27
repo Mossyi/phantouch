@@ -260,6 +260,8 @@ export interface TavernSession {
     speakerCardId?: string;
     /** ST 1.15 `/message-name`：单条消息自定义显示发言人名 */
     speakerName?: string;
+    /** 单条消息私人导演批注（仅本地展示与备份，绝不发送给 AI） */
+    privateNote?: string;
     // A message-level regenerate keeps alternatives locally; switching never replays hardware output.
     candidateReplies?: string[];
     activeCandidateIndex?: number;

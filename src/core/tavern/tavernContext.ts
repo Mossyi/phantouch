@@ -197,3 +197,86 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
     promptOverflowTokens: Math.max(0, promptTokens - inputBudgetTokens),
   };
 };
+
+export interface TavernContextCutoffInfo {
+  /** 首条仍在上下文窗口内的非隐藏消息 ID；若全部消息都在窗口内则为 null */
+  firstIncludedMessageId: string | null;
+  /** 已被上下文预算/历史条数上限截断的可见历史消息条数 */
+  droppedCount: number;
+  /** 仍在上下文窗口内的历史消息条数 */
+  includedCount: number;
+  /** 当前窗口内历史消息估算 Token 数 */
+  historyTokens: number;
+  /** 历史消息可用 Token 预算 */
+  historyBudgetTokens: number;
+}
+
+/**
+ * ST 1.19+ 上下文截断红线计算：
+ * 与 `buildTavernContextWindow` 采用完全一致的连续倒序装填算法，
+ * 算出当前聊天列表中「首条仍会发送给 AI 的消息 ID」与被截断条数，便于在聊天流中渲染清晰分界线。
+ */
+export const computeTavernContextCutoffMessageId = <T extends TavernContextMessage & { id: string }>(
+  messages: readonly T[],
+  generation: unknown,
+  estimatedSystemPromptTokens = 1_200,
+  runtimeReserveTokens = 256,
+): TavernContextCutoffInfo => {
+  const safeMessages = Array.isArray(messages) ? messages : [];
+  const visible = safeMessages.filter((msg) => (
+    msg
+    && !(msg as any).hiddenFromAi
+    && (msg.role === 'user' || msg.role === 'assistant')
+    && typeof msg.content === 'string'
+    && (msg.content.trim().length > 0 || Boolean((msg as any).images?.length) || Boolean((msg as any).audios?.length))
+  ));
+  const norm = normalizeTavernGenerationConfig(generation);
+  const inputBudget = Math.max(
+    256,
+    norm.contextWindowTokens - norm.maxTokens - Math.max(0, Math.round(runtimeReserveTokens)) - CONTEXT_SAFETY_RESERVE_TOKENS,
+  );
+  const historyBudgetTokens = Math.max(256, inputBudget - Math.max(0, Math.round(estimatedSystemPromptTokens)));
+  if (visible.length === 0) {
+    return {
+      firstIncludedMessageId: null,
+      droppedCount: 0,
+      includedCount: 0,
+      historyTokens: 0,
+      historyBudgetTokens,
+    };
+  }
+
+  let remaining = historyBudgetTokens;
+  let includedCount = 0;
+  let firstIncludedIdx = visible.length - 1;
+  let historyTokens = 0;
+
+  for (let i = visible.length - 1; i >= 0; i -= 1) {
+    if (includedCount >= norm.historyMessages) break;
+    const msg = visible[i];
+    const imgTokens = Array.isArray((msg as any).images) ? ((msg as any).images.length * 128) : 0;
+    const fullTokens = estimateTavernTokenCount(msg.content) + imgTokens + MESSAGE_OVERHEAD_TOKENS;
+    if (includedCount === 0) {
+      // 最新一条消息必定保留（超长时会截断）
+      includedCount = 1;
+      firstIncludedIdx = i;
+      historyTokens += Math.min(fullTokens, remaining);
+      remaining = Math.max(0, remaining - fullTokens);
+      continue;
+    }
+    if (fullTokens > remaining) break;
+    includedCount += 1;
+    firstIncludedIdx = i;
+    historyTokens += fullTokens;
+    remaining -= fullTokens;
+  }
+
+  const droppedCount = Math.max(0, visible.length - includedCount);
+  return {
+    firstIncludedMessageId: droppedCount > 0 ? visible[firstIncludedIdx].id : null,
+    droppedCount,
+    includedCount,
+    historyTokens,
+    historyBudgetTokens,
+  };
+};

@@ -800,3 +800,121 @@ export const exportStRegexScriptsJson = (scripts: readonly SillyTavernRegexScrip
   }));
   return JSON.stringify(payload.length === 1 ? payload[0] : payload, null, 2);
 };
+
+// ============================================================
+// ST 正则官方开箱套装（零正则门槛一键安装）
+// ============================================================
+
+export interface StRegexStarterPack {
+  id: string;
+  name: string;
+  description: string;
+  scripts: Array<Omit<SillyTavernRegexScript, 'id'>>;
+}
+
+export const BUILT_IN_ST_REGEX_PACKS: readonly StRegexStarterPack[] = [
+  {
+    id: 'st_regex_pack_cleanup',
+    name: '🧹 AI 残留标签净化包',
+    description: '隐藏残留的思考块与系统调试标签，保持剧情界面纯净',
+    scripts: [
+      {
+        scriptName: '[官方] 隐藏残留思考标签',
+        findRegex: '/<(?:thought|thinking|scratchpad)>([\\s\\S]*?)<\\/(?:thought|thinking|scratchpad)>/gi',
+        replaceString: '',
+        trimStrings: [],
+        placement: [2],
+        disabled: false,
+        markdownOnly: true,
+        promptOnly: false,
+        runOnEdit: false,
+        substituteRegex: 0,
+      },
+      {
+        scriptName: '[官方] 隐藏内部系统注记标签',
+        findRegex: '/<(?:system_note|internal_memo|debug)>([\\s\\S]*?)<\\/(?:system_note|internal_memo|debug)>/gi',
+        replaceString: '',
+        trimStrings: [],
+        placement: [2],
+        disabled: false,
+        markdownOnly: true,
+        promptOnly: false,
+        runOnEdit: false,
+        substituteRegex: 0,
+      },
+    ],
+  },
+  {
+    id: 'st_regex_pack_chinese_prose',
+    name: '✨ 中文小说排版美化包',
+    description: '将英文省略号转为中文……并自动折叠多余连续空行',
+    scripts: [
+      {
+        scriptName: '[官方] 规范中文省略号',
+        findRegex: '/\\.{3,6}/g',
+        replaceString: '……',
+        trimStrings: [],
+        placement: [2],
+        disabled: false,
+        markdownOnly: true,
+        promptOnly: false,
+        runOnEdit: false,
+        substituteRegex: 0,
+      },
+      {
+        scriptName: '[官方] 折叠多余连续空行',
+        findRegex: '/\\n{3,}/g',
+        replaceString: '\n\n',
+        trimStrings: [],
+        placement: [2],
+        disabled: false,
+        markdownOnly: true,
+        promptOnly: false,
+        runOnEdit: false,
+        substituteRegex: 0,
+      },
+    ],
+  },
+  {
+    id: 'st_regex_pack_ooc_strip',
+    name: '🎭 戏外尾注净化包',
+    description: '自动去除 AI 在回复末尾附带的 OOC 括号提醒与元叙述尾注',
+    scripts: [
+      {
+        scriptName: '[官方] 隐藏末尾 OOC 括号尾注',
+        findRegex: '/\\n*\\s*[（(]\\s*(?:OOC|注|提示|PS)[：:][\\s\\S]{1,220}[）)]\\s*$/gi',
+        replaceString: '',
+        trimStrings: [],
+        placement: [2],
+        disabled: false,
+        markdownOnly: true,
+        promptOnly: false,
+        runOnEdit: false,
+        substituteRegex: 0,
+      },
+    ],
+  },
+];
+
+export const installBuiltInStRegexPack = (
+  existing: readonly SillyTavernRegexScript[],
+  packId: string,
+): { scripts: SillyTavernRegexScript[]; addedCount: number; packName: string } => {
+  const pack = BUILT_IN_ST_REGEX_PACKS.find((p) => p.id === packId);
+  if (!pack) return { scripts: [...existing], addedCount: 0, packName: '' };
+  const existingNames = new Set(existing.map((s) => s.scriptName.trim().toLowerCase()));
+  const next = [...existing];
+  let addedCount = 0;
+  for (let i = 0; i < pack.scripts.length; i += 1) {
+    const item = pack.scripts[i];
+    if (next.length >= MAX_ST_REGEX_SCRIPTS) break;
+    if (existingNames.has(item.scriptName.trim().toLowerCase())) continue;
+    existingNames.add(item.scriptName.trim().toLowerCase());
+    next.push({
+      ...item,
+      id: `st_regex_pack_${pack.id}_${i}_${Date.now().toString(36)}`,
+    });
+    addedCount += 1;
+  }
+  return { scripts: next, addedCount, packName: pack.name };
+};

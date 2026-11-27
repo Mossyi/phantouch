@@ -162,6 +162,7 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
       content: rawMes.slice(0, 200_000),
       timestamp: parseSendDate(obj.send_date ?? obj.timestamp, baseTs + i * 1000),
       ...(hiddenFromAi ? { hiddenFromAi: true } : {}),
+      ...(typeof extra?.private_note === 'string' && extra.private_note.trim() ? { privateNote: extra.private_note.trim().slice(0, 500) } : {}),
       ...(displayedThinking ? { thinking: displayedThinking } : {}),
       ...(resolvedUsage ? { usage: resolvedUsage } : {}),
       ...(candidateReplies ? { candidateReplies } : {}),
@@ -203,6 +204,7 @@ export const exportSillyTavernJsonl = (
     const extra: Record<string, unknown> = {};
     if (msg.thinking) extra.reasoning = msg.thinking;
     if (msg.hiddenFromAi) extra.is_hidden = true;
+    if (msg.privateNote) extra.private_note = msg.privateNote;
     if (msg.usage?.model) extra.model = msg.usage.model;
     if (msg.usage?.completionTokens) extra.token_count = msg.usage.completionTokens;
     const swipeInfo = msg.swipeInfo && msg.swipeInfo.length > 0
@@ -326,4 +328,264 @@ main{max-width:760px;margin:0 auto}.hero{border-bottom:1px solid var(--border);p
     return `### ${speaker}\n\n${m.cleanContent}`;
   }).join('\n\n---\n\n');
   return `${header}\n${body}\n`;
+};
+
+// ============================================================
+// ST 多平台聊天记录导入转换器（SillyTavern JSONL / ChatGPT / Character.AI / OpenAI Messages）
+// ============================================================
+
+export type UniversalChatImportFormat =
+  | 'sillytavern_jsonl'
+  | 'chatgpt_json'
+  | 'character_ai_json'
+  | 'openai_messages_json'
+  | 'unknown';
+
+export interface UniversalChatImportResult {
+  messages: TavernStoredMessage[];
+  detectedFormat: UniversalChatImportFormat;
+  headerMeta?: ParsedSillyTavernJsonl['headerMeta'];
+  warnings: string[];
+}
+
+const extractChatGptMappingMessages = (conv: Record<string, unknown>): TavernStoredMessage[] => {
+  const mapping = conv.mapping;
+  if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping)) return [];
+  const nodeMap = mapping as Record<string, Record<string, unknown>>;
+  const chain: Array<Record<string, unknown>> = [];
+  const currentId = typeof conv.current_node === 'string' ? conv.current_node : '';
+  const visited = new Set<string>();
+
+  if (currentId && nodeMap[currentId]) {
+    let cursor: string | undefined = currentId;
+    while (cursor && nodeMap[cursor] && !visited.has(cursor)) {
+      visited.add(cursor);
+      const currentNode: Record<string, unknown> = nodeMap[cursor];
+      chain.push(currentNode);
+      const parentVal: unknown = currentNode.parent;
+      cursor = typeof parentVal === 'string' ? parentVal : undefined;
+    }
+    chain.reverse();
+  } else {
+    for (const node of Object.values(nodeMap)) {
+      if (node && typeof node === 'object') chain.push(node);
+    }
+  }
+
+  const out: TavernStoredMessage[] = [];
+  const baseTs = Date.now() - chain.length * 1000;
+  for (let i = 0; i < chain.length; i += 1) {
+    const msg = chain[i].message;
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) continue;
+    const m = msg as Record<string, unknown>;
+    const author = m.author && typeof m.author === 'object' ? m.author as Record<string, unknown> : {};
+    const rawRole = String(author.role || '').toLowerCase();
+    if (rawRole !== 'user' && rawRole !== 'assistant' && rawRole !== 'system') continue;
+    const contentObj = m.content && typeof m.content === 'object' ? m.content as Record<string, unknown> : {};
+    const parts = Array.isArray(contentObj.parts)
+      ? contentObj.parts.filter((p): p is string => typeof p === 'string').join('\n').trim()
+      : (typeof contentObj.text === 'string' ? contentObj.text.trim() : '');
+    if (!parts) continue;
+    const createTime = typeof m.create_time === 'number' && Number.isFinite(m.create_time) && m.create_time > 0
+      ? Math.round(m.create_time * 1000)
+      : baseTs + i * 1000;
+    out.push({
+      id: `chatgpt_${i}_${Date.now().toString(36)}`,
+      role: rawRole as TavernStoredMessage['role'],
+      content: parts.slice(0, 200_000),
+      timestamp: createTime,
+    });
+  }
+  return out;
+};
+
+const extractCharacterAiMessages = (raw: Record<string, unknown>): { messages: TavernStoredMessage[]; charName?: string } => {
+  const out: TavernStoredMessage[] = [];
+  const charName = typeof raw.character_name === 'string'
+    ? raw.character_name
+    : (typeof (raw.info as Record<string, unknown> | undefined)?.character_name === 'string'
+        ? String((raw.info as Record<string, unknown>).character_name)
+        : undefined);
+
+  // 新版 Character.AI `turns` 格式
+  const turns = Array.isArray(raw.turns) ? raw.turns : null;
+  if (turns) {
+    const baseTs = Date.now() - turns.length * 1000;
+    turns.forEach((turn, idx) => {
+      if (!turn || typeof turn !== 'object') return;
+      const t = turn as Record<string, unknown>;
+      const author = t.author && typeof t.author === 'object' ? t.author as Record<string, unknown> : {};
+      const isHuman = author.is_human === true;
+      const candidates = Array.isArray(t.candidates) ? t.candidates : [];
+      const texts = candidates
+        .map((c) => (c && typeof c === 'object' && typeof (c as Record<string, unknown>).raw_content === 'string'
+          ? String((c as Record<string, unknown>).raw_content).trim()
+          : ''))
+        .filter(Boolean);
+      const primary = texts[0] || '';
+      if (!primary) return;
+      out.push({
+        id: `cai_turn_${idx}_${Date.now().toString(36)}`,
+        role: isHuman ? 'user' : 'assistant',
+        content: primary.slice(0, 200_000),
+        timestamp: parseSendDate(t.create_time, baseTs + idx * 1000),
+        ...(texts.length >= 2 ? { candidateReplies: texts, activeCandidateIndex: 0 } : {}),
+      });
+    });
+    return { messages: out, charName };
+  }
+
+  // 旧版 Character.AI `histories[].msgs` 或顶层 `msgs`
+  const histories = Array.isArray(raw.histories) ? raw.histories : [];
+  const msgsList = Array.isArray(raw.msgs)
+    ? raw.msgs
+    : (histories[0] && typeof histories[0] === 'object' && Array.isArray((histories[0] as Record<string, unknown>).msgs)
+        ? (histories[0] as Record<string, unknown>).msgs as unknown[]
+        : []);
+  const baseTs = Date.now() - msgsList.length * 1000;
+  msgsList.forEach((entry, idx) => {
+    if (!entry || typeof entry !== 'object') return;
+    const e = entry as Record<string, unknown>;
+    const text = typeof e.text === 'string' ? e.text.trim() : '';
+    if (!text) return;
+    const src = e.src && typeof e.src === 'object' ? e.src as Record<string, unknown> : {};
+    const isHuman = src.is_human === true || e.is_human === true;
+    out.push({
+      id: `cai_msg_${idx}_${Date.now().toString(36)}`,
+      role: isHuman ? 'user' : 'assistant',
+      content: text.slice(0, 200_000),
+      timestamp: parseSendDate(e.created, baseTs + idx * 1000),
+    });
+  });
+  return { messages: out, charName };
+};
+
+/**
+ * 通用多平台聊天记录导入器（自动识别格式 + 损坏行容错计数）：
+ * 支持：
+ * 1. SillyTavern `.jsonl`（含 ST 1.19 损坏首行/尾行容错）
+ * 2. ChatGPT 导出 JSON（单会话或 `conversations.json` 数组）
+ * 3. Character.AI 导出 JSON（`turns` / `histories.msgs` / `msgs`）
+ * 4. 标准 OpenAI / Claude 消息数组（`[{ role, content }]` 或 `{ messages: [...] }`）
+ */
+export const parseUniversalChatImport = (rawText: string, fileName?: string): UniversalChatImportResult => {
+  const warnings: string[] = [];
+  if (typeof rawText !== 'string' || !rawText.trim()) {
+    return { messages: [], detectedFormat: 'unknown', warnings: ['文件内容为空'] };
+  }
+  const trimmed = rawText.replace(/^\uFEFF/, '').trim();
+  const isJsonlExt = String(fileName || '').toLowerCase().endsWith('.jsonl');
+
+  // 1. 尝试整体 JSON 解析（ChatGPT / Character.AI / OpenAI Messages）
+  if (!isJsonlExt && (trimmed.startsWith('{') || trimmed.startsWith('['))) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+
+      // 1a. ChatGPT 单会话或 conversations.json 数组
+      if (Array.isArray(parsed) && parsed.length > 0 && parsed[0] && typeof parsed[0] === 'object' && 'mapping' in (parsed[0] as Record<string, unknown>)) {
+        const firstConv = parsed[0] as Record<string, unknown>;
+        const messages = extractChatGptMappingMessages(firstConv);
+        if (parsed.length > 1) warnings.push(`检测到 ChatGPT 导出包含 ${parsed.length} 条会话，已自动导入第 1 条`);
+        if (messages.length > 0) {
+          return {
+            messages,
+            detectedFormat: 'chatgpt_json',
+            headerMeta: { charName: typeof firstConv.title === 'string' ? firstConv.title.slice(0, 80) : 'ChatGPT' },
+            warnings,
+          };
+        }
+      }
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'mapping' in (parsed as Record<string, unknown>)) {
+        const conv = parsed as Record<string, unknown>;
+        const messages = extractChatGptMappingMessages(conv);
+        if (messages.length > 0) {
+          return {
+            messages,
+            detectedFormat: 'chatgpt_json',
+            headerMeta: { charName: typeof conv.title === 'string' ? conv.title.slice(0, 80) : 'ChatGPT' },
+            warnings,
+          };
+        }
+      }
+
+      // 1b. Character.AI JSON
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const obj = parsed as Record<string, unknown>;
+        if (Array.isArray(obj.turns) || Array.isArray(obj.histories) || Array.isArray(obj.msgs)) {
+          const cai = extractCharacterAiMessages(obj);
+          if (cai.messages.length > 0) {
+            return {
+              messages: cai.messages,
+              detectedFormat: 'character_ai_json',
+              headerMeta: cai.charName ? { charName: cai.charName } : undefined,
+              warnings,
+            };
+          }
+        }
+      }
+
+      // 1c. OpenAI / Anthropic Messages 数组
+      const msgArray = Array.isArray(parsed)
+        ? parsed
+        : (parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).messages)
+            ? (parsed as Record<string, unknown>).messages as unknown[]
+            : null);
+      if (msgArray && msgArray.length > 0) {
+        const baseTs = Date.now() - msgArray.length * 1000;
+        const messages: TavernStoredMessage[] = [];
+        msgArray.forEach((item, idx) => {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+          const m = item as Record<string, unknown>;
+          const role = m.role === 'user' || m.role === 'assistant' || m.role === 'system' ? m.role : null;
+          const content = typeof m.content === 'string'
+            ? m.content.trim()
+            : (Array.isArray(m.content)
+                ? m.content
+                    .map((block) => (block && typeof block === 'object' && typeof (block as Record<string, unknown>).text === 'string'
+                      ? String((block as Record<string, unknown>).text)
+                      : ''))
+                    .filter(Boolean)
+                    .join('\n')
+                    .trim()
+                : '');
+          if (!role || !content) return;
+          messages.push({
+            id: `oai_msg_${idx}_${Date.now().toString(36)}`,
+            role,
+            content: content.slice(0, 200_000),
+            timestamp: parseSendDate(m.timestamp ?? m.created_at, baseTs + idx * 1000),
+          });
+        });
+        if (messages.length > 0) {
+          return { messages, detectedFormat: 'openai_messages_json', warnings };
+        }
+      }
+    } catch {
+      // 不是完整单一 JSON，继续走 JSONL 逐行容错解析
+    }
+  }
+
+  // 2. SillyTavern `.jsonl` 逐行容错解析（ST 1.19 损坏行统计）
+  const lines = trimmed.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  let brokenLines = 0;
+  for (const line of lines) {
+    try {
+      JSON.parse(line);
+    } catch {
+      brokenLines += 1;
+    }
+  }
+  if (brokenLines > 0) {
+    warnings.push(`检测到 ${brokenLines} 行损坏或截断的 JSONL 记录，已容错跳过`);
+  }
+  const stParsed = parseSillyTavernJsonl(trimmed);
+  if (stParsed.messages.length > 0) {
+    return {
+      messages: stParsed.messages,
+      detectedFormat: 'sillytavern_jsonl',
+      headerMeta: stParsed.headerMeta,
+      warnings,
+    };
+  }
+  return { messages: [], detectedFormat: 'unknown', warnings };
 };

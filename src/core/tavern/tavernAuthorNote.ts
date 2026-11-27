@@ -144,3 +144,116 @@ export const injectTavernAuthorNoteContext = <T extends TavernAuthorNoteMessage>
     ...messages.slice(insertionIndex),
   ];
 };
+
+// ============================================================
+// ST Author's Note 导演模板库（内置精选 + 用户自定义持久化）
+// ============================================================
+
+export interface TavernAuthorNoteTemplate {
+  id: string;
+  title: string;
+  category: 'pacing' | 'style' | 'guardrail' | 'custom';
+  content: string;
+  builtIn?: boolean;
+}
+
+export const CUSTOM_AUTHOR_NOTE_TEMPLATES_STORAGE_KEY = 'ycy_tavern_an_templates_v1';
+export const MAX_CUSTOM_AUTHOR_NOTE_TEMPLATES = 24;
+
+export const BUILT_IN_AUTHOR_NOTE_TEMPLATES: readonly TavernAuthorNoteTemplate[] = [
+  {
+    id: 'an_tpl_slow_burn',
+    title: '慢热细腻心理描写',
+    category: 'pacing',
+    builtIn: true,
+    content: '放慢叙事节奏，重点刻画环境光影、微表情、肢体停顿与潜台词；避免急于推进结果，让情绪自然发酵。',
+  },
+  {
+    id: 'an_tpl_suspense',
+    title: '强剧情悬疑推演',
+    category: 'pacing',
+    builtIn: true,
+    content: '维持克制且紧绷的悬疑氛围；角色保留部分信息差，通过细节线索暗示真相而非直接揭晓，每轮至少抛出一个新悬念或选择支。',
+  },
+  {
+    id: 'an_tpl_anti_ooc',
+    title: '防 OOC 角色锚定',
+    category: 'guardrail',
+    builtIn: true,
+    content: '严格遵守 {{char}} 的性格底色、口癖与立场边界；绝对不要替 {{user}} 决定行动、台词或心理想法，也不要在结尾做鸡汤式总结。',
+  },
+  {
+    id: 'an_tpl_light_novel',
+    title: '轻小说沉浸感文风',
+    category: 'style',
+    builtIn: true,
+    content: '使用自然口语化的对话与有画面感的短句动作描写；对话与动作交替展开，禁止堆砌空洞辞藻与重复比喻。',
+  },
+  {
+    id: 'an_tpl_tension_focus',
+    title: '高张力互动特写',
+    category: 'style',
+    builtIn: true,
+    content: '聚焦近距离感官细节、呼吸节奏与目光交锋；主动推动当前互动升温，同时留出清晰的回应接口给 {{user}}。',
+  },
+];
+
+export const loadCustomAuthorNoteTemplates = (): TavernAuthorNoteTemplate[] => {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(CUSTOM_AUTHOR_NOTE_TEMPLATES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item, idx): TavernAuthorNoteTemplate => ({
+        id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 80) : `an_custom_${idx}`,
+        title: typeof item.title === 'string' && item.title.trim() ? item.title.trim().slice(0, 40) : '自定义模板',
+        category: 'custom',
+        content: typeof item.content === 'string' ? item.content.trim().slice(0, TAVERN_AUTHOR_NOTE_MAX_LENGTH) : '',
+      }))
+      .filter((item) => item.content.length > 0)
+      .slice(0, MAX_CUSTOM_AUTHOR_NOTE_TEMPLATES);
+  } catch {
+    return [];
+  }
+};
+
+export const saveCustomAuthorNoteTemplate = (title: string, content: string): TavernAuthorNoteTemplate[] => {
+  const cleanTitle = String(title || '').trim().slice(0, 40);
+  const cleanContent = String(content || '').trim().slice(0, TAVERN_AUTHOR_NOTE_MAX_LENGTH);
+  const existing = loadCustomAuthorNoteTemplates();
+  if (!cleanTitle || !cleanContent) return existing;
+  const deduped = existing.filter((item) => item.title.toLowerCase() !== cleanTitle.toLowerCase());
+  const next: TavernAuthorNoteTemplate[] = [
+    {
+      id: `an_custom_${Date.now().toString(36)}`,
+      title: cleanTitle,
+      category: 'custom' as const,
+      content: cleanContent,
+    },
+    ...deduped,
+  ].slice(0, MAX_CUSTOM_AUTHOR_NOTE_TEMPLATES);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(CUSTOM_AUTHOR_NOTE_TEMPLATES_STORAGE_KEY, JSON.stringify(next));
+    }
+  } catch {}
+  return next;
+};
+
+export const deleteCustomAuthorNoteTemplate = (id: string): TavernAuthorNoteTemplate[] => {
+  const next = loadCustomAuthorNoteTemplates().filter((item) => item.id !== id);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(CUSTOM_AUTHOR_NOTE_TEMPLATES_STORAGE_KEY, JSON.stringify(next));
+    }
+  } catch {}
+  return next;
+};
+
+export const listAllAuthorNoteTemplates = (): TavernAuthorNoteTemplate[] => [
+  ...loadCustomAuthorNoteTemplates(),
+  ...BUILT_IN_AUTHOR_NOTE_TEMPLATES,
+];

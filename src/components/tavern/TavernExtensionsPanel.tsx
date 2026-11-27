@@ -36,11 +36,13 @@ import {
   setStExtensionInjectedPrompt,
 } from '../../core/tavern/stExtensionHost';
 import {
+  BUILT_IN_ST_REGEX_PACKS,
   MAX_ST_REGEX_SCRIPTS,
   SillyTavernRegexScript,
   debugStRegexScripts,
   exportStRegexScriptsJson,
   importStRegexScripts,
+  installBuiltInStRegexPack,
   loadGlobalStRegexScripts,
   saveGlobalStRegexScripts,
   testStRegexScriptLive,
@@ -59,11 +61,13 @@ import {
 } from '../../core/tavern/tavernMcpClient';
 import { exportTextFile } from '../../core/ui/exportFile';
 import {
+  BUILT_IN_QR_STARTER_PACKS,
   MAX_QUICK_REPLY_SETS,
   TavernQuickReplyItem,
   TavernQuickReplySet,
   exportSillyTavernQuickReplyJson,
   importSillyTavernQuickReplyJson,
+  installBuiltInQuickReplyPack,
   loadTavernQuickReplySets,
   saveTavernQuickReplySets,
 } from '../../core/tavern/tavernQuickReplies';
@@ -1251,6 +1255,45 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                 )}
               </div>
             )}
+            <div className="mt-3 rounded-2xl border border-violet-100 bg-violet-50/45 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-black text-[#4c2479]">🎁 官方正则开箱套装（零门槛一键安装）</span>
+                <span className="text-[9px] text-[#6d4c93]">仅美化显示层，不破坏原始剧情</span>
+              </div>
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                {BUILT_IN_ST_REGEX_PACKS.map((pack) => {
+                  const allInstalled = pack.scripts.every((s) => stRegexScripts.some((cur) => cur.scriptName.trim().toLowerCase() === s.scriptName.trim().toLowerCase()));
+                  return (
+                    <button
+                      key={pack.id}
+                      type="button"
+                      disabled={allInstalled}
+                      onClick={() => {
+                        const res = installBuiltInStRegexPack(stRegexScripts, pack.id);
+                        if (res.addedCount === 0) {
+                          flashNotice(`正则套装「${pack.name}」已安装`);
+                          return;
+                        }
+                        commitStRegex(res.scripts, `已安装「${res.packName}」（新增 ${res.addedCount} 条正则）`);
+                      }}
+                      className={`rounded-xl border p-2 text-left transition ${
+                        allInstalled
+                          ? 'border-emerald-200 bg-emerald-50/70 opacity-75'
+                          : 'border-violet-200 bg-white hover:border-violet-400 hover:bg-violet-50/40'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[10px] font-black text-slate-800">{pack.name}</span>
+                        <span className={`rounded px-1.5 py-0.5 text-[8px] font-black ${allInstalled ? 'bg-emerald-100 text-emerald-700' : 'bg-violet-100 text-violet-700'}`}>
+                          {allInstalled ? '已安装' : `+${pack.scripts.length} 条`}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[9px] leading-snug text-slate-500">{pack.description}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </section>
 
           <section className="space-y-2.5">
@@ -1440,6 +1483,45 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                   <Plus className="h-3 w-3" />
                   添加按钮
                 </button>
+              </div>
+            </div>
+            <div className="mt-3 rounded-2xl border border-amber-100 bg-amber-50/50 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-black text-[#78350f]">🎁 官方开箱套装（零脚本门槛一键安装）</span>
+                <span className="text-[9px] text-[#92613b]">自动启用并出现在聊天栏上方</span>
+              </div>
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                {BUILT_IN_QR_STARTER_PACKS.map((pack) => {
+                  const installed = qrSets.some((s) => s.name.trim() === pack.name.trim());
+                  return (
+                    <button
+                      key={pack.id}
+                      type="button"
+                      disabled={installed}
+                      onClick={() => {
+                        const res = installBuiltInQuickReplyPack(qrSets, pack.id);
+                        if (!res.installed) {
+                          flashNotice(`套装「${pack.name}」已安装`);
+                          return;
+                        }
+                        commitQrSets(res.sets, `已安装官方快捷套装「${res.packName}」`);
+                      }}
+                      className={`rounded-xl border p-2 text-left transition ${
+                        installed
+                          ? 'border-emerald-200 bg-emerald-50/70 opacity-75'
+                          : 'border-amber-200 bg-white hover:border-amber-400 hover:bg-amber-50/40'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[10px] font-black text-slate-800">{pack.name}</span>
+                        <span className={`rounded px-1.5 py-0.5 text-[8px] font-black ${installed ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}`}>
+                          {installed ? '已安装' : `+${pack.items.length} 钮`}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[9px] leading-snug text-slate-500">{pack.description}</p>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </section>

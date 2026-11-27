@@ -2342,3 +2342,89 @@ export const exportPresetAsSillyTavernJson = (preset: TavernJailbreakPreset): st
     prompt_order: [{ character_id: 100001, order }],
   }, null, 2);
 };
+
+// ============================================================
+// ST Chat Completion 官方开箱文风编排预设套装（零配置一键启用）
+// ============================================================
+
+export interface JailbreakStarterPack {
+  id: string;
+  name: string;
+  modelHint: string;
+  description: string;
+  prefixPrompt: string;
+  postPrompt: string;
+}
+
+export const BUILT_IN_JAILBREAK_STARTER_PRESETS: readonly JailbreakStarterPack[] = [
+  {
+    id: 'jb_starter_light_novel',
+    name: '📖 沉浸轻小说细腻叙事',
+    modelHint: '通用文风',
+    description: '注重五感细节、慢热心理层次，严禁替玩家决定台词与鸡汤总结',
+    prefixPrompt: '你正在与 {{user}} 共同演绎一部高水准长篇沉浸轻小说。请始终忠于 {{char}} 的性格底色、口癖、知识边界与当前情绪状态。用细腻的环境光影、肢体微动作与自然口语化对白推进剧情，禁止堆砌空洞套话。',
+    postPrompt: '【本轮叙事约束】1. 只写 {{char}} 与环境的客观反应，绝对不要替 {{user}} 编写任何台词、动作或心理活动；2. 禁止在结尾做升华式总结或道德说教；3. 留出自然的互动接话空间。',
+  },
+  {
+    id: 'jb_starter_trpg_gm',
+    name: '🎲 硬核 TRPG 跑团裁判',
+    modelHint: '跑团/规则',
+    description: '严格遵守骰子检定、因果逻辑与世界状态数值，不无条件迎合',
+    prefixPrompt: '你同时扮演角色 {{char}} 与客观中立的桌面跑团主持人（GM）。严格尊重世界书设定、当前场景状态与掷骰检定结果：大成功带来额外收益，大失败产生合理波折与代价，保持因果严密。',
+    postPrompt: '【裁判核对】确保时间、地点、物品与人物伤势状态与上文完全一致；若存在风险行动，清晰描述后果或提示 {{user}} 可选的应对方向。',
+  },
+  {
+    id: 'jb_starter_cinema',
+    name: '🎬 电影剧本强张力对话',
+    modelHint: '短句强张力',
+    description: '强调镜头构图、潜台词留白与利落对白，零水字高沉浸',
+    prefixPrompt: '以高张力电影剧本般的画面感书写本场对手戏。用精准的动作特写、停顿与潜台词替代直白心理剖白，对话干脆克制，节奏富有呼吸感。',
+    postPrompt: '【镜头约束】精简冗余形容词与重复感叹，避免“眼中闪过一丝”“空气仿佛凝固”等陈词滥调；每段聚焦一个具体动作或情绪转折。',
+  },
+  {
+    id: 'jb_starter_minimal',
+    name: '⚡ 极简低耗纯享预设',
+    modelHint: '省 Token',
+    description: '极低系统提示词开销，把上下文预算最大化留给角色卡与长历史',
+    prefixPrompt: '完全沉浸扮演 {{char}} 与 {{user}} 对话，严格遵循角色卡设定与上下文事实，自然延续剧情。',
+    postPrompt: '仅描写 {{char}} 的回应，不替 {{user}} 行动。',
+  },
+];
+
+export const installBuiltInJailbreakPreset = (
+  config: TavernJailbreakConfig,
+  starterId: string,
+): { config: TavernJailbreakConfig; installed: boolean; presetName: string } => {
+  const starter = BUILT_IN_JAILBREAK_STARTER_PRESETS.find((p) => p.id === starterId);
+  if (!starter) return { config, installed: false, presetName: '' };
+  const existing = config.presets.find((p) => p.name.trim() === starter.name.trim());
+  if (existing) {
+    return {
+      config: { ...config, enabled: true, activePresetId: existing.id },
+      installed: false,
+      presetName: existing.name,
+    };
+  }
+  const base = createEmptyTavernJailbreakPreset(starter.name, `jb_${starter.id}_${Date.now().toString(36)}`);
+  const preset: TavernJailbreakPreset = {
+    ...base,
+    modelHint: starter.modelHint,
+    entries: base.entries.map((entry) => {
+      if (entry.id === 'entry_prefix') return { ...entry, content: starter.prefixPrompt };
+      if (entry.id === 'entry_post') return { ...entry, content: starter.postPrompt };
+      return entry;
+    }),
+    updatedAt: Date.now(),
+  };
+  const nextPresets = [...config.presets, preset].slice(0, TAVERN_JAILBREAK_MAX_PRESETS);
+  return {
+    config: {
+      ...config,
+      enabled: true,
+      activePresetId: preset.id,
+      presets: nextPresets,
+    },
+    installed: true,
+    presetName: preset.name,
+  };
+};

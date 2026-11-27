@@ -318,6 +318,84 @@ export const getQuickRepliesByAutomationIds = (
 };
 
 /**
+ * STscript `/run <目标>` 与 `/:<标签>` 解析器：
+ * 支持 `集合名.按钮标签` 或单独 `按钮标签`（含 `isHidden: true` 后台隐藏子脚本）。
+ */
+export const findQuickReplyByTarget = (
+  sets: readonly TavernQuickReplySet[],
+  target: string,
+  cardId?: string,
+): { set: TavernQuickReplySet; item: TavernQuickReplyItem } | null => {
+  const clean = String(target || '').trim();
+  if (!clean) return null;
+  const dotIdx = clean.indexOf('.');
+  const wantedSetName = dotIdx > 0 ? clean.slice(0, dotIdx).trim().toLowerCase() : '';
+  const wantedLabel = (dotIdx > 0 ? clean.slice(dotIdx + 1) : clean).trim().toLowerCase();
+  if (!wantedLabel) return null;
+
+  const eligibleSets = sets.filter((s) => {
+    if (wantedSetName && s.name.trim().toLowerCase() !== wantedSetName) return false;
+    if (!wantedSetName && !s.enabled) return false;
+    if (s.boundCardIds && s.boundCardIds.length > 0 && cardId && !s.boundCardIds.includes(cardId)) return false;
+    return true;
+  });
+
+  for (const set of eligibleSets) {
+    const exact = set.items.find((it) => it.label.trim().toLowerCase() === wantedLabel);
+    if (exact) return { set, item: exact };
+  }
+  for (const set of eligibleSets) {
+    const partial = set.items.find((it) => it.label.trim().toLowerCase().includes(wantedLabel));
+    if (partial) return { set, item: partial };
+  }
+  return null;
+};
+
+/**
+ * STscript `/qr-create` 动态创建或更新快捷回复按钮（若目标集合不存在则自动创建）。
+ */
+export const createQuickReplyProgrammatically = (
+  sets: readonly TavernQuickReplySet[],
+  params: { setName?: string; label: string; message: string; cardId?: string },
+): { sets: TavernQuickReplySet[]; setName: string; updated: boolean } => {
+  const label = String(params.label || '').trim().slice(0, 40);
+  const message = String(params.message || '').trim().slice(0, 4_000);
+  const targetSetName = String(params.setName || '').trim().slice(0, 50) || '脚本快捷集';
+  if (!label || !message) {
+    return { sets: [...sets], setName: targetSetName, updated: false };
+  }
+  const nextSets = sets.map((s) => ({ ...s, items: [...s.items] }));
+  let idx = nextSets.findIndex((s) => s.name.trim().toLowerCase() === targetSetName.toLowerCase());
+  if (idx < 0) {
+    if (nextSets.length >= MAX_QUICK_REPLY_SETS) {
+      idx = nextSets.length - 1;
+    } else {
+      nextSets.push({
+        id: createId('qrset'),
+        name: targetSetName,
+        enabled: true,
+        ...(params.cardId ? { boundCardIds: [params.cardId] } : {}),
+        items: [],
+        updatedAt: Date.now(),
+      });
+      idx = nextSets.length - 1;
+    }
+  }
+  const set = nextSets[idx];
+  const existingIdx = set.items.findIndex((it) => it.label.trim().toLowerCase() === label.toLowerCase());
+  if (existingIdx >= 0) {
+    set.items[existingIdx] = { ...set.items[existingIdx], label, message };
+    set.updatedAt = Date.now();
+    return { sets: nextSets, setName: set.name, updated: true };
+  }
+  if (set.items.length < MAX_QUICK_REPLIES_PER_SET) {
+    set.items.push({ id: createId('qr'), label, message });
+    set.updatedAt = Date.now();
+  }
+  return { sets: nextSets, setName: set.name, updated: false };
+};
+
+/**
  * ST 1.19 `extensions/quick-reply` 标准 v2 JSON 导出：可无损导入 SillyTavern 与本应用。
  */
 export const exportSillyTavernQuickReplyJson = (set: TavernQuickReplySet): string => JSON.stringify({
@@ -345,3 +423,81 @@ export const exportSillyTavernQuickReplyJson = (set: TavernQuickReplySet): strin
     ...(item.children && item.children.length > 0 ? { contextList: item.children } : {}),
   })),
 }, null, 2);
+
+// ============================================================
+// Quick Replies 官方开箱套装（零脚本门槛一键安装）
+// ============================================================
+
+export interface QuickReplyStarterPack {
+  id: string;
+  name: string;
+  description: string;
+  items: Array<{ label: string; title: string; message: string; preventAutoExecute?: boolean }>;
+}
+
+export const BUILT_IN_QR_STARTER_PACKS: readonly QuickReplyStarterPack[] = [
+  {
+    id: 'qr_pack_rpg_story',
+    name: '🎲 跑团与场景套件',
+    description: '掷骰判定、AI 状态同步、时间轴导航与随机天气抽取',
+    items: [
+      { label: '🎲 检定 1d20', title: '投掷 20 面骰', message: '/roll 1d20' },
+      { label: '🧭 同步状态', title: '让 AI 更新当前场景状态追踪卡', message: '/tracker auto' },
+      { label: '📜 时间轴', title: '打开长对话楼层时间轴', message: '/timeline' },
+      { label: '🌦️ 随机天气', title: '随机抽取环境氛围并弹出', message: '/random 细雨蒙蒙,薄雾微凉,晴朗微风,暮色降临,雪花轻落' },
+    ],
+  },
+  {
+    id: 'qr_pack_writing',
+    name: '✍️ 写作与排版套件',
+    description: '一键续写、气泡/文档/单消息排版切换、字数统计与宏速查',
+    items: [
+      { label: '✨ 续写', title: '无缝续写最后一条回复', message: '/continue' },
+      { label: '📖 文档版', title: '切换为小说文档阅读排版', message: '/flat' },
+      { label: '🎯 单消息聚焦', title: '仅专注最新一条回复', message: '/single' },
+      { label: '💬 气泡版', title: '切回默认气泡排版', message: '/bubble' },
+      { label: '📊 字数统计', title: '统计当前对话字数与词数', message: '/wordcount' },
+    ],
+  },
+  {
+    id: 'qr_pack_stage',
+    name: '🎭 舞台与诊断套件',
+    description: '查询可用立绘表情、角色档案、上下文截断线与宏列表',
+    items: [
+      { label: '😊 可用表情', title: '列出当前角色全部立绘表情', message: '/expression-list' },
+      { label: '✂️ 截断红线', title: '查看当前上下文窗口剩余容量与截断位置', message: '/context-cutoff' },
+      { label: '🪪 角色名片', title: '查看当前角色卡摘要', message: '/char-info' },
+      { label: '🧪 宏速查', title: '列出常用 ST 内置宏', message: '/macros' },
+    ],
+  },
+];
+
+export const installBuiltInQuickReplyPack = (
+  sets: readonly TavernQuickReplySet[],
+  packId: string,
+): { sets: TavernQuickReplySet[]; installed: boolean; packName: string } => {
+  const pack = BUILT_IN_QR_STARTER_PACKS.find((p) => p.id === packId);
+  if (!pack) return { sets: [...sets], installed: false, packName: '' };
+  const exists = sets.some((s) => s.name.trim() === pack.name.trim());
+  if (exists) {
+    return { sets: [...sets], installed: false, packName: pack.name };
+  }
+  const newSet: TavernQuickReplySet = {
+    id: createId('qrset'),
+    name: pack.name,
+    enabled: true,
+    items: pack.items.map((item) => ({
+      id: createId('qr'),
+      label: item.label,
+      title: item.title,
+      message: item.message,
+      ...(item.preventAutoExecute ? { preventAutoExecute: true } : {}),
+    })),
+    updatedAt: Date.now(),
+  };
+  return {
+    sets: [...sets, newSet].slice(0, MAX_QUICK_REPLY_SETS),
+    installed: true,
+    packName: pack.name,
+  };
+};

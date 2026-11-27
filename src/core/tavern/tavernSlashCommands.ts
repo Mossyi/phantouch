@@ -300,7 +300,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'pass', 'echo', 'if', 'while', 'break', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup', 'buttons', 'input', 'fuzzy',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
-  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'addswipe', 'getmessage', 'mes-edit', 'costume', 'expression-set', 'sprite', 'show-gallery', 'translate', 'regex-state', 'expression-fallback', 'wordcount', 'macros', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
+  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'addswipe', 'getmessage', 'mes-edit', 'costume', 'expression-set', 'expression-list', 'sprite', 'show-gallery', 'translate', 'regex-state', 'expression-fallback', 'wordcount', 'macros', 'run', 'qr-create', 'findwi', 'getwi', 'setwi', 'createwi', 'wi-recommend', 'wi-active', 'save-as-lore', 'persona-overlay', 'annotate', 'autotitle', 'inrep', 'polish', 'upgrade-draft', 'novel', 'collapse-range', 'bio', 'merge-archive', 'dicetray', 'quote-card', 'random', 'calc', 'char-info', 'single', 'timeline', 'tracker', 'context-cutoff', 'cutoff', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -345,7 +345,11 @@ export interface TavernSlashScriptHost {
   insertComment?: (text: string) => void;
   switchToCharacter?: (query: string) => string;
   regenerateLast?: () => Promise<void> | void;
-  setChatDisplayMode?: (mode: 'bubbles' | 'document') => string;
+  setChatDisplayMode?: (mode: 'bubbles' | 'document' | 'single') => string;
+  /** ST `Timelines` `/timeline`：打开长对话楼层时间轴快速导航 */
+  openTimeline?: () => string;
+  /** ST `Tracker` `/tracker`：打开场景状态追踪面板或触发 AI 同步 */
+  manageSceneTracker?: (arg: string) => Promise<string> | string;
   deleteMessagesByName?: (name: string) => string;
   deleteCurrentSwipe?: () => string;
   createCheckpoint?: (title?: string) => string;
@@ -385,6 +389,52 @@ export interface TavernSlashScriptHost {
   manageRegexState?: (scriptName: string, action?: 'on' | 'off' | 'toggle') => string;
   /** ST 1.19 `/expression-fallback`：查询或设置当前角色立绘回退情绪 */
   setExpressionFallback?: (emotion: string) => string;
+  /** STscript `/run <目标>` 与 `/:<标签>`：按标签解析另一个 Quick Reply 脚本文本 */
+  resolveQuickReplyScript?: (target: string) => string | null;
+  /** STscript `/qr-create`：动态创建/更新快捷回复按钮 */
+  createQuickReply?: (params: { setName?: string; label: string; message: string }) => string;
+  /** ST 1.19 `/findwi` & `/getwi`：检索并读取世界书词条正文 */
+  queryWorldbookEntry?: (query: string, bookName?: string) => { found: boolean; bookName?: string; entryName?: string; content: string; enabled?: boolean };
+  /** ST 1.19 `/setwi`：动态修改世界书词条正文或启停状态 */
+  mutateWorldbookEntry?: (params: { query: string; bookName?: string; content?: string; enabled?: boolean }) => string;
+  /** ST 1.19 `/createwi`：快速写入一条新世界书词条 */
+  createWorldbookEntry?: (params: { bookName?: string; name: string; keywords: string[]; content: string }) => string;
+  /** STscript `/char-info [field]`：读取当前角色卡字段到管道 */
+  getCharacterInfo?: (field?: string) => string;
+  /** ST 1.19 `/expression-list [filter] [format=text|json|csv]`：列出当前角色已配置表情列表 */
+  listExpressions?: (options: { filter?: string; format: 'text' | 'json' | 'csv' }) => string;
+  /** ST 1.19+ `/context-cutoff`（别名 `/cutoff`）：查询当前聊天上下文截断红线与历史预算 */
+  getContextCutoffSummary?: () => string;
+  /** ST `WorldInfo Recommender` `/wi-recommend`：打开 AI 世界书词条提炼器 */
+  openWorldbookRecommender?: () => string;
+  /** ST `Persona Management Extended` `/persona-overlay [文本 | clear]`：设置或清空临时场景人设补丁 */
+  managePersonaOverlay?: (text?: string) => string;
+  /** ST 单条消息私人批注 `/annotate [id=-1] <批注 | clear>`：仅本地可见、绝不发给 AI */
+  annotateMessage?: (index: number, note: string) => string;
+  /** ST `Auto-Title` `/autotitle`：AI 自动拟定当前分支文学章节标题 */
+  autoGenerateBranchTitle?: () => Promise<string> | string;
+  /** ST `Repetition-Inspector` `/inrep`：打开防套话与跨回合复读体检面板 */
+  openSlopInspector?: () => string;
+  /** ST `Rewrite / ProsePolisher` `/polish [style]`：润色/改写最后一条 AI 回复并追加为新候选 */
+  polishLastMessage?: (styleOrInstruction?: string) => Promise<string> | string;
+  /** ST `ace-draft-upgrader` `/upgrade-draft <草稿>`：将玩家简短草稿润色为沉浸式角色扮演发言并填回输入框 */
+  upgradeDraftInput?: (draftText: string) => Promise<string> | string;
+  /** ST `NovelMode` `/novel`：打开纯享沉浸小说阅读器模式 */
+  openNovelReader?: () => string;
+  /** ST `WorldInfoInfo` `/wi-active`：列出最近一轮实际触发注入的世界书词条 */
+  listActiveWorldbookTriggers?: () => string;
+  /** ST `Qvink MessageSummarize` `/collapse-range`：打开分段剧情章回折叠面板 */
+  openChapterCollapse?: () => string;
+  /** ST `/bio`：在聊天内打开角色档案速查卡（支持导出 Markdown 说明书） */
+  openCharacterBio?: () => string;
+  /** ST `/merge-archive [名称]`：打开档案库或按名称拼接合并一份存档到当前对话 */
+  mergeArchiveByName?: (query?: string) => string;
+  /** ST `Extension-Dice` `/dicetray`：打开可视化 D&D 多面骰盘（支持优势/劣势） */
+  openDiceTray?: () => string;
+  /** ST `/quote-card [floor]`：为指定楼层或最新回复生成精美台词金句海报 */
+  openQuoteCard?: (floor?: number) => string;
+  /** ST `/save-as-lore [id=-1] <词条名>`：将某条精彩剧情回复一键转存为世界书词条 */
+  saveMessageAsLore?: (index: number, entryName: string) => string;
   rng?: () => number;
 }
 
@@ -488,6 +538,7 @@ export const isTavernSlashScript = (rawInput: string): boolean => {
   const trimmed = String(rawInput || '').trim();
   if (!trimmed.startsWith('/')) return false;
   const first = splitStScriptPipeline(trimmed)[0] || trimmed;
+  if (/^\/:\s*\S+/.test(first)) return true;
   const m = first.match(/^\/([a-zA-Z][a-zA-Z0-9-]*)/);
   return Boolean(m && KNOWN_STSCRIPT_COMMANDS.has(m[1].toLowerCase()));
 };
@@ -775,7 +826,10 @@ const runPipelineSegments = async (
       break;
     }
     const rawSeg = segments[segIdx];
-    const cmdMatch = rawSeg.match(/^\/([a-zA-Z][a-zA-Z0-9-]*)(?:\s+([\s\S]*))?$/);
+    const normalizedSeg = /^\/:\s*\S+/.test(rawSeg)
+      ? `/run ${rawSeg.replace(/^\/:\s*/, '')}`
+      : rawSeg;
+    const cmdMatch = normalizedSeg.match(/^\/([a-zA-Z][a-zA-Z0-9-]*)(?:\s+([\s\S]*))?$/);
     if (!cmdMatch) {
       if (anyHandled) {
         // 管道中的裸文本默认视作 /pass
@@ -1677,11 +1731,36 @@ const runPipelineSegments = async (
       }
 
       case 'bubble':
-      case 'flat': {
-        const mode = cmd === 'flat' ? 'document' : 'bubbles';
-        const res = host.setChatDisplayMode ? host.setChatDisplayMode(mode) : `已切换为${mode === 'document' ? '小说文档' : '气泡'}排版`;
+      case 'flat':
+      case 'single': {
+        const mode = cmd === 'flat' ? 'document' : cmd === 'single' ? 'single' : 'bubbles';
+        const modeLabel = mode === 'document' ? '小说文档' : mode === 'single' ? '纯享单页聚焦' : '气泡';
+        const res = host.setChatDisplayMode ? host.setChatDisplayMode(mode) : `已切换为${modeLabel}排版`;
         state.pipe = res;
         if (isStandaloneSingle && res) host.notice(res);
+        break;
+      }
+
+      case 'timeline': {
+        if (host.openTimeline) {
+          const res = host.openTimeline();
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /timeline 打开剧情时间轴');
+        }
+        break;
+      }
+
+      case 'tracker': {
+        const cleanArg = stripSurroundingQuotes(arg).trim();
+        if (host.manageSceneTracker) {
+          const res = await host.manageSceneTracker(cleanArg);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /tracker 场景状态追踪');
+        }
         break;
       }
 
@@ -2003,6 +2082,366 @@ const runPipelineSegments = async (
         if (isStandaloneSingle) host.notice(`内置宏速查（${matched.length} 项）：${summary.slice(0, 260)}`);
         break;
       }
+
+      case 'run': {
+        const target = stripSurroundingQuotes(arg || state.pipe || '').trim();
+        if (!target) {
+          host.notice('用法：/run <快捷回复标签 | 集合名.标签>（或简写 /:标签）');
+        } else if (host.resolveQuickReplyScript) {
+          const scriptText = host.resolveQuickReplyScript(target);
+          if (!scriptText) {
+            host.notice(`未找到匹配「${target}」的快捷回复脚本`);
+          } else if (isTavernSlashScript(scriptText)) {
+            await runPipelineSegments(scriptText, state, host, depth + 1, false);
+          } else {
+            state.pipe = scriptText;
+            if (isStandaloneSingle) host.notice(scriptText.slice(0, 140));
+          }
+        } else {
+          host.notice('当前环境不支持 /run 跨按钮脚本调用');
+        }
+        break;
+      }
+
+      case 'qr-create': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const label = stripSurroundingQuotes(named.label || '').trim();
+        const setName = stripSurroundingQuotes(named.set || '').trim() || undefined;
+        const message = stripSurroundingQuotes(positional || state.pipe || '').trim();
+        if (!label || !message) {
+          host.notice('用法：/qr-create [set=集合名] label=按钮名 <脚本或文本>');
+        } else if (host.createQuickReply) {
+          const res = host.createQuickReply({ setName, label, message });
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /qr-create 动态创建按钮');
+        }
+        break;
+      }
+
+      case 'findwi':
+      case 'getwi': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const bookName = stripSurroundingQuotes(named.file || named.book || '').trim() || undefined;
+        const query = stripSurroundingQuotes(positional || named.key || state.pipe || '').trim();
+        if (!query) {
+          host.notice(`用法：/${cmd} [file=世界书名] <条目名或关键词>`);
+        } else if (host.queryWorldbookEntry) {
+          const res = host.queryWorldbookEntry(query, bookName);
+          if (!res.found) {
+            state.pipe = '';
+            if (isStandaloneSingle) host.notice(`未在世界书中找到「${query}」`);
+          } else {
+            state.pipe = cmd === 'findwi' ? `${res.bookName} :: ${res.entryName}` : res.content;
+            if (isStandaloneSingle) {
+              host.notice(cmd === 'findwi'
+                ? `命中世界书「${res.bookName}」条目「${res.entryName}」（${res.enabled === false ? '已禁用' : '已启用'}）`
+                : `【${res.entryName}】${res.content.slice(0, 140)}`);
+            }
+          }
+        } else {
+          host.notice(`当前环境不支持 /${cmd} 查询世界书`);
+        }
+        break;
+      }
+
+      case 'setwi': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const bookName = stripSurroundingQuotes(named.file || named.book || '').trim() || undefined;
+        const query = stripSurroundingQuotes(named.key || named.entry || '').trim();
+        const rawEnabled = (named.enabled || named.state || '').trim().toLowerCase();
+        const enabled = rawEnabled === 'on' || rawEnabled === 'true' || rawEnabled === '1'
+          ? true
+          : (rawEnabled === 'off' || rawEnabled === 'false' || rawEnabled === '0' ? false : undefined);
+        const content = stripSurroundingQuotes(positional || '').trim() || undefined;
+        if (!query || (content === undefined && enabled === undefined)) {
+          host.notice('用法：/setwi key=<条目名或词> [file=世界书名] [enabled=on|off] [新正文]');
+        } else if (host.mutateWorldbookEntry) {
+          const res = host.mutateWorldbookEntry({ query, bookName, content, enabled });
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /setwi 修改世界书');
+        }
+        break;
+      }
+
+      case 'createwi': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const bookName = stripSurroundingQuotes(named.file || named.book || '').trim() || undefined;
+        const name = stripSurroundingQuotes(named.comment || named.name || named.key || '').trim();
+        const keywords = parseSlashStringList(named.key || named.keys || name);
+        const content = stripSurroundingQuotes(positional || state.pipe || '').trim();
+        if (!content || (!name && keywords.length === 0)) {
+          host.notice('用法：/createwi key=<关键词> [comment=标题] [file=世界书名] <设定正文>');
+        } else if (host.createWorldbookEntry) {
+          const res = host.createWorldbookEntry({
+            bookName,
+            name: name || keywords[0] || '动态设定',
+            keywords,
+            content,
+          });
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /createwi 创建世界书词条');
+        }
+        break;
+      }
+
+      case 'random': {
+        const candidates = parseSlashStringList(arg || state.pipe || '');
+        if (candidates.length === 0) {
+          host.notice('用法：/random 选项A, 选项B, 选项C');
+          state.pipe = '';
+        } else {
+          const rng = host.rng || Math.random;
+          const idx = Math.floor(Math.min(0.9999999, Math.max(0, rng())) * candidates.length);
+          const picked = candidates[idx];
+          state.pipe = picked;
+          if (isStandaloneSingle) host.notice(`🎲 随机抽中：${picked}`);
+        }
+        break;
+      }
+
+      case 'calc': {
+        const expr = stripSurroundingQuotes(arg || state.pipe || '').trim();
+        const result = evaluateSafeArithmeticExpression(expr);
+        if (result === null) {
+          host.notice('用法：/calc <安全四则算式，如 (12 + 8) * 1.5>');
+          state.pipe = '';
+        } else {
+          const formatted = Number.isInteger(result) ? String(result) : String(Math.round(result * 10_000) / 10_000);
+          state.pipe = formatted;
+          if (isStandaloneSingle) host.notice(`🧮 ${expr} = ${formatted}`);
+        }
+        break;
+      }
+
+      case 'char-info': {
+        const field = stripSurroundingQuotes(arg).trim().toLowerCase() || undefined;
+        if (host.getCharacterInfo) {
+          const val = host.getCharacterInfo(field);
+          state.pipe = val;
+          if (isStandaloneSingle) host.notice(val ? val.slice(0, 160) : '该角色卡字段为空');
+        } else {
+          host.notice('当前环境不支持 /char-info 读取角色卡信息');
+        }
+        break;
+      }
+
+      case 'expression-list': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const rawFmt = (named.format || named.return || 'text').trim().toLowerCase();
+        const format: 'text' | 'json' | 'csv' = rawFmt === 'json' ? 'json' : (rawFmt === 'csv' ? 'csv' : 'text');
+        const filter = stripSurroundingQuotes(named.filter || positional || '').trim() || undefined;
+        if (host.listExpressions) {
+          const out = host.listExpressions({ filter, format });
+          state.pipe = out;
+          if (isStandaloneSingle) host.notice(out ? `😊 可用表情：${out.slice(0, 200)}` : '当前角色暂无匹配立绘表情');
+        } else {
+          host.notice('当前环境不支持 /expression-list 列出表情');
+        }
+        break;
+      }
+
+      case 'context-cutoff':
+      case 'cutoff': {
+        if (host.getContextCutoffSummary) {
+          const summary = host.getContextCutoffSummary();
+          state.pipe = summary;
+          if (isStandaloneSingle && summary) host.notice(summary);
+        } else {
+          host.notice('当前环境不支持 /context-cutoff 上下文截断查询');
+        }
+        break;
+      }
+
+      case 'wi-recommend': {
+        if (host.openWorldbookRecommender) {
+          const res = host.openWorldbookRecommender();
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /wi-recommend AI 世界书提炼');
+        }
+        break;
+      }
+
+      case 'persona-overlay': {
+        const text = stripSurroundingQuotes(arg || '').trim() || undefined;
+        if (host.managePersonaOverlay) {
+          const res = host.managePersonaOverlay(text);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /persona-overlay 临时人设补丁');
+        }
+        break;
+      }
+
+      case 'annotate': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const idxRaw = named.id !== undefined ? Number(named.id) : -1;
+        const targetIndex = Number.isInteger(idxRaw) ? idxRaw : -1;
+        const noteText = stripSurroundingQuotes(positional || state.pipe || '').trim();
+        if (!noteText) {
+          host.notice('用法：/annotate [id=-1] <私人批注内容 | clear>（仅本地可见，不发给 AI）');
+        } else if (host.annotateMessage) {
+          const res = host.annotateMessage(targetIndex, noteText);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /annotate 消息私人批注');
+        }
+        break;
+      }
+
+      case 'autotitle': {
+        if (host.autoGenerateBranchTitle) {
+          const title = await host.autoGenerateBranchTitle();
+          state.pipe = title || '';
+          if (isStandaloneSingle && title) host.notice(title);
+        } else {
+          host.notice('当前环境不支持 /autotitle 自动拟定章节标题');
+        }
+        break;
+      }
+
+      case 'inrep': {
+        if (host.openSlopInspector) {
+          const res = host.openSlopInspector();
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /inrep 复读与套话体检');
+        }
+        break;
+      }
+
+      case 'polish': {
+        const spec = stripSurroundingQuotes(arg || '').trim() || undefined;
+        if (host.polishLastMessage) {
+          const res = await host.polishLastMessage(spec);
+          state.pipe = res || '';
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /polish 无损润色改写');
+        }
+        break;
+      }
+
+      case 'upgrade-draft': {
+        const draftText = stripSurroundingQuotes(arg || state.pipe || '').trim();
+        if (!draftText) {
+          host.notice('用法：/upgrade-draft <简短动作草稿>');
+        } else if (host.upgradeDraftInput) {
+          const upgraded = await host.upgradeDraftInput(draftText);
+          state.pipe = upgraded || '';
+          if (isStandaloneSingle && upgraded) host.notice('✨ 草稿已润色并填入输入框，确认后即可发送');
+        } else {
+          host.notice('当前环境不支持 /upgrade-draft 草稿润色');
+        }
+        break;
+      }
+
+      case 'novel': {
+        if (host.openNovelReader) {
+          const res = host.openNovelReader();
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /novel 纯享小说阅读器');
+        }
+        break;
+      }
+
+      case 'wi-active': {
+        if (host.listActiveWorldbookTriggers) {
+          const res = host.listActiveWorldbookTriggers();
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /wi-active 查看本轮命中世界书');
+        }
+        break;
+      }
+
+      case 'collapse-range': {
+        if (host.openChapterCollapse) {
+          const res = host.openChapterCollapse();
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /collapse-range 分段章回折叠');
+        }
+        break;
+      }
+
+      case 'bio': {
+        if (host.openCharacterBio) {
+          const res = host.openCharacterBio();
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /bio 角色设定速查');
+        }
+        break;
+      }
+
+      case 'merge-archive': {
+        const query = stripSurroundingQuotes(arg || '').trim() || undefined;
+        if (host.mergeArchiveByName) {
+          const res = host.mergeArchiveByName(query);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /merge-archive 合并剧情存档');
+        }
+        break;
+      }
+
+      case 'dicetray': {
+        if (host.openDiceTray) {
+          const res = host.openDiceTray();
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /dicetray 可视化骰盘');
+        }
+        break;
+      }
+
+      case 'quote-card': {
+        const floorNum = Number(stripSurroundingQuotes(arg).trim());
+        const validFloor = Number.isInteger(floorNum) && floorNum > 0 ? floorNum : undefined;
+        if (host.openQuoteCard) {
+          const res = host.openQuoteCard(validFloor);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /quote-card 金句海报生成器');
+        }
+        break;
+      }
+
+      case 'save-as-lore': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const idxRaw = named.id !== undefined ? Number(named.id) : -1;
+        const targetIndex = Number.isInteger(idxRaw) ? idxRaw : -1;
+        const entryName = stripSurroundingQuotes(positional || named.name || '').trim();
+        if (!entryName) {
+          host.notice('用法：/save-as-lore [id=-1] <词条名>');
+        } else if (host.saveMessageAsLore) {
+          const res = host.saveMessageAsLore(targetIndex, entryName);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /save-as-lore 沉淀世界书词条');
+        }
+        break;
+      }
     }
   }
 
@@ -2054,6 +2493,15 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/expression-fallback', insertText: '/expression-fallback neutral', description: 'ST 1.19 查询或设置角色立绘默认回退表情' },
   { kind: 'command', token: '/wordcount', insertText: '/wordcount ', description: '统计文本或 {{pipe}} 的中英字词数并写入 {{pipe}}' },
   { kind: 'command', token: '/macros', insertText: '/macros ', description: 'ST 1.19 速查全部可用内置宏（支持按关键词过滤）' },
+  { kind: 'command', token: '/run', insertText: '/run ', description: 'STscript 调用另一条快捷回复按钮/隐藏子脚本（可简写为 /:标签）' },
+  { kind: 'command', token: '/qr-create', insertText: '/qr-create label= ', description: 'STscript 动态创建或更新快捷回复按钮' },
+  { kind: 'command', token: '/findwi', insertText: '/findwi ', description: 'ST 1.19 按名称或关键词检索世界书词条' },
+  { kind: 'command', token: '/getwi', insertText: '/getwi ', description: 'ST 1.19 读取指定世界书词条正文到 {{pipe}}' },
+  { kind: 'command', token: '/setwi', insertText: '/setwi key= ', description: 'ST 1.19 动态修改世界书词条正文或启停状态' },
+  { kind: 'command', token: '/createwi', insertText: '/createwi key= ', description: 'ST 1.19 在当前角色世界书中快速新建词条' },
+  { kind: 'command', token: '/random', insertText: '/random 晴天, 雨夜, 雾晨', description: 'STscript 从列表中随机抽取一项输出到 {{pipe}}' },
+  { kind: 'command', token: '/calc', insertText: '/calc (10 + 5) * 2', description: '安全计算四则数学表达式并输出结果到 {{pipe}}' },
+  { kind: 'command', token: '/char-info', insertText: '/char-info description', description: '读取当前角色卡指定字段（name/description/scenario 等）到 {{pipe}}' },
   { kind: 'command', token: '/checkpoint', insertText: '/checkpoint ', description: '在当前楼层打下检查点快照（不跳出当前对话）' },
   { kind: 'command', token: '/backtomain', insertText: '/backtomain', description: '从分支/检查点一键返回父级主线对话' },
   { kind: 'command', token: '/bg', insertText: '/bg ', description: '锁定当前角色专属背景图（URL / clear 清除）' },
@@ -2079,6 +2527,26 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/regen', insertText: '/regen', description: '快捷重生成最后一条 AI 回复' },
   { kind: 'command', token: '/bubble', insertText: '/bubble', description: '切换为气泡对话排版' },
   { kind: 'command', token: '/flat', insertText: '/flat', description: '切换为小说文档阅读排版' },
+  { kind: 'command', token: '/single', insertText: '/single', description: 'ST 1.19 切换为纯享单页小说聚焦模式（隐去头像专注正文）' },
+  { kind: 'command', token: '/timeline', insertText: '/timeline', description: 'ST Timelines 打开长对话楼层时间轴快速导航' },
+  { kind: 'command', token: '/tracker', insertText: '/tracker ', description: 'ST Tracker 打开场景状态追踪面板（或 /tracker auto 让 AI 同步）' },
+  { kind: 'command', token: '/expression-list', insertText: '/expression-list ', description: 'ST 1.19 列出当前角色可用立绘表情（支持 filter 与 format=json|csv）' },
+  { kind: 'command', token: '/context-cutoff', insertText: '/context-cutoff', description: '查看当前上下文截断红线位置与历史 Token 剩余预算' },
+  { kind: 'command', token: '/wi-recommend', insertText: '/wi-recommend', description: 'ST WorldInfo Recommender 打开 AI 世界书词条提炼器' },
+  { kind: 'command', token: '/persona-overlay', insertText: '/persona-overlay ', description: 'ST Persona Extended 查看/设置/清空当前剧情临时人设补丁' },
+  { kind: 'command', token: '/annotate', insertText: '/annotate ', description: '为指定楼层添加本地私人批注（绝不发给 AI，支持 clear 清空）' },
+  { kind: 'command', token: '/autotitle', insertText: '/autotitle', description: 'ST Auto-Title 让 AI 根据剧情自动拟定当前分支章节标题' },
+  { kind: 'command', token: '/inrep', insertText: '/inrep', description: 'ST Repetition-Inspector 打开 AI 防套话与跨回合复读体检雷达' },
+  { kind: 'command', token: '/polish', insertText: '/polish polish', description: 'ST Rewrite/ProsePolisher 无损润色/扩写/精简最后一条 AI 回复（存为新候选）' },
+  { kind: 'command', token: '/upgrade-draft', insertText: '/upgrade-draft ', description: 'ST ace-draft-upgrader 将玩家简短草稿升级为沉浸式发言并填回输入框' },
+  { kind: 'command', token: '/novel', insertText: '/novel', description: 'ST NovelMode 打开全屏纯享小说阅读器视图' },
+  { kind: 'command', token: '/wi-active', insertText: '/wi-active', description: 'ST WorldInfoInfo 查看最近一轮实际触发注入的世界书词条' },
+  { kind: 'command', token: '/collapse-range', insertText: '/collapse-range', description: 'ST Qvink 分段剧情章回折叠压缩（范围总结并可选对 AI 隐藏原文）' },
+  { kind: 'command', token: '/bio', insertText: '/bio', description: '在聊天内打开当前角色完整档案速查卡与 Markdown 说明书导出' },
+  { kind: 'command', token: '/merge-archive', insertText: '/merge-archive ', description: '将指定剧情存档拼接合并到当前对话（自动先备份）' },
+  { kind: 'command', token: '/dicetray', insertText: '/dicetray', description: 'ST Extension-Dice 打开可视化 D&D 多面骰盘（支持优势/劣势与检定发送）' },
+  { kind: 'command', token: '/quote-card', insertText: '/quote-card ', description: '为当前回复或指定楼层生成精美台词金句分享海报' },
+  { kind: 'command', token: '/save-as-lore', insertText: '/save-as-lore ', description: '将指定楼层的精彩设定/回复一键沉淀为世界书词条' },
   { kind: 'command', token: '/temp', insertText: '/temp 0.9', description: '查看或实时调整生成温度 (0..2)' },
   { kind: 'command', token: '/maxtokens', insertText: '/maxtokens 3000', description: '查看或实时调整最大输出 Token' },
   { kind: 'command', token: '/topp', insertText: '/topp 0.92', description: '查看或实时调整 Top-P 采样阈值' },
@@ -2293,4 +2761,70 @@ export const fuzzyMatchSlashCandidates = (query: string, candidates: readonly st
     }
   }
   return bestScore >= 40 ? best : '';
+};
+
+/**
+ * 零 eval 的安全递归下降四则算术求值器（支持 + - * / % 括号与小数），供 `/calc` 使用。
+ */
+export const evaluateSafeArithmeticExpression = (rawExpr: string): number | null => {
+  const src = String(rawExpr || '').trim();
+  if (!src || src.length > 200 || !/^[0-9.+\-*/%()\s]+$/.test(src)) return null;
+  let pos = 0;
+  const skipWs = () => {
+    while (pos < src.length && /\s/.test(src[pos])) pos += 1;
+  };
+  const parseExpr = (): number | null => {
+    let left = parseTerm();
+    if (left === null) return null;
+    while (true) {
+      skipWs();
+      const op = src[pos];
+      if (op !== '+' && op !== '-') break;
+      pos += 1;
+      const right = parseTerm();
+      if (right === null) return null;
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  };
+  const parseTerm = (): number | null => {
+    let left = parseUnary();
+    if (left === null) return null;
+    while (true) {
+      skipWs();
+      const op = src[pos];
+      if (op !== '*' && op !== '/' && op !== '%') break;
+      pos += 1;
+      const right = parseUnary();
+      if (right === null) return null;
+      if ((op === '/' || op === '%') && right === 0) return null;
+      left = op === '*' ? left * right : op === '/' ? left / right : left % right;
+    }
+    return left;
+  };
+  const parseUnary = (): number | null => {
+    skipWs();
+    if (src[pos] === '+') { pos += 1; return parseUnary(); }
+    if (src[pos] === '-') { pos += 1; const v = parseUnary(); return v === null ? null : -v; }
+    if (src[pos] === '(') {
+      pos += 1;
+      const v = parseExpr();
+      skipWs();
+      if (v === null || src[pos] !== ')') return null;
+      pos += 1;
+      return v;
+    }
+    const start = pos;
+    let dots = 0;
+    while (pos < src.length && (/[0-9]/.test(src[pos]) || src[pos] === '.')) {
+      if (src[pos] === '.') dots += 1;
+      pos += 1;
+    }
+    if (pos === start || dots > 1) return null;
+    const num = Number(src.slice(start, pos));
+    return Number.isFinite(num) ? num : null;
+  };
+  const val = parseExpr();
+  skipWs();
+  return pos === src.length && val !== null && Number.isFinite(val) ? val : null;
 };

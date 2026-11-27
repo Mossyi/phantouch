@@ -95,3 +95,64 @@ export const parseAIGeneratedTavernCard = (response: string): TavernCharacterCar
     source: 'ai_generated',
   } : null;
 };
+
+/**
+ * ST `Greeting Tools` AI 灵感生成备用开场白提示词：
+ * 保持角色人设、口吻与场景风格一致，根据用户给出的情境简述创作全新多段落开场白。
+ */
+export const buildAlternateGreetingPrompt = (
+  card: Pick<TavernCharacterCard, 'name' | 'description' | 'personality' | 'scenario' | 'firstMessage'>,
+  themeHint?: string,
+): { systemPrompt: string; userPrompt: string } => ({
+  systemPrompt: [
+    '你是资深互动小说与 SillyTavern 角色卡编剧。',
+    '请严格贴合给定角色的性格、语态与世界观，创作一条全新的【备用开场白 (Alternate Greeting)】。',
+    '要求：',
+    '1. 直接输出开场白正文（可使用 {{user}} 代表玩家），不要输出标题、JSON、解释或前后缀；',
+    '2. 包含细腻的环境氛围描写、角色动作与一句自然的互动台词，字数 150–450 字；',
+    '3. 与原主开场白明显区分情境，留出开放互动钩子。',
+  ].join('\n'),
+  userPrompt: [
+    `角色名：${card.name}`,
+    card.description ? `角色设定：${card.description.slice(0, 900)}` : '',
+    card.personality ? `性格特点：${card.personality.slice(0, 400)}` : '',
+    card.scenario ? `世界背景：${card.scenario.slice(0, 500)}` : '',
+    card.firstMessage ? `原主开场白参考（请勿雷同）：${card.firstMessage.slice(0, 400)}` : '',
+    themeHint?.trim() ? `本次新开场白指定情境/灵感：${themeHint.trim().slice(0, 240)}` : '请自由构思一个与原开场截然不同、富有戏剧张力的新相遇场景。',
+  ].filter(Boolean).join('\n\n'),
+});
+
+export const parseAlternateGreetingReply = (raw: string): string => (
+  stripThinkingArtifacts(String(raw || ''), false)
+    .replace(/^```(?:markdown|md|txt)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim()
+    .slice(0, 12_000)
+);
+
+/**
+ * 角色卡一键派生变体卡（AU / 番外 / 平行线分支）：
+ * 完整克隆原卡立绘、表情、内置世界书与设定，自动分配独立 ID 与变体标题，绝不污染原卡。
+ */
+export const forkTavernCardVariant = (
+  source: TavernCharacterCard,
+  suffix = '平行线变体',
+): TavernCharacterCard => {
+  const cleanSuffix = String(suffix || '副本').trim().slice(0, 24) || '副本';
+  const nextId = `card_fork_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  return {
+    ...source,
+    id: nextId,
+    name: `${source.name} · ${cleanSuffix}`.slice(0, 80),
+    source: 'ai_generated',
+    lastChattedAt: undefined,
+    tags: source.tags ? [...source.tags] : undefined,
+    alternateGreetings: source.alternateGreetings ? [...source.alternateGreetings] : undefined,
+    groupOnlyGreetings: source.groupOnlyGreetings ? [...source.groupOnlyGreetings] : undefined,
+    worldBookEntries: source.worldBookEntries
+      ? source.worldBookEntries.map((e) => ({ ...e, keywords: [...(e.keywords || [])] }))
+      : undefined,
+    expressions: source.expressions ? { ...source.expressions } : undefined,
+    regexScripts: source.regexScripts ? source.regexScripts.map((r) => ({ ...r })) : undefined,
+  };
+};

@@ -59,6 +59,8 @@ export interface TavernWorldbookEntry {
   /** SillyTavern 蓝灯常驻条目：为 true 时无需命中关键词每轮自动注入 */
   constant?: boolean;
   priority: number;
+  /** ST 1.19 显式排序权重 Order（供批量重排与导入导出对齐） */
+  order?: number;
   caseSensitive: boolean;
   /** 注入位置：角色卡前 / 角色卡后 / AN前后 / 聊天历史深度 @D / 范例前后 / Outlet 宏插槽 */
   position?: TavernWorldbookPosition;
@@ -2371,4 +2373,337 @@ export const exportFilteredWorldbookSubset = (
     entries: book.entries.filter((e) => idSet.has(e.id)),
   };
   return JSON.stringify(exportTavernWorldbook(subset) || { entries: {} }, null, 2);
+};
+
+/**
+ * ST 1.19 `/findwi` / `/getwi`：按条目名称或关键词在当前角色关联或指定名称的世界书中检索词条。
+ */
+export const findWorldbookEntryByQuery = (
+  books: readonly TavernWorldbook[],
+  query: string,
+  options?: { cardId?: string; bookName?: string },
+): { book: TavernWorldbook; entry: TavernWorldbookEntry } | null => {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return null;
+  const targetBookName = String(options?.bookName || '').trim().toLowerCase();
+  const candidates = books.filter((b) => {
+    if (targetBookName) return b.name.trim().toLowerCase().includes(targetBookName);
+    if (options?.cardId && b.boundCardIds && b.boundCardIds.length > 0) {
+      return b.boundCardIds.includes(options.cardId);
+    }
+    return b.enabled;
+  });
+  const searchList = candidates.length > 0 ? candidates : books;
+  for (const book of searchList) {
+    const exact = book.entries.find((e) => (
+      e.name.trim().toLowerCase() === q
+      || e.keywords.some((k) => k.trim().toLowerCase() === q)
+    ));
+    if (exact) return { book, entry: exact };
+  }
+  for (const book of searchList) {
+    const partial = book.entries.find((e) => (
+      e.name.trim().toLowerCase().includes(q)
+      || e.keywords.some((k) => k.trim().toLowerCase().includes(q))
+    ));
+    if (partial) return { book, entry: partial };
+  }
+  return null;
+};
+
+/**
+ * ST 1.19 `/setwi`：更新指定世界书词条正文或启停状态（不原地修改入参）。
+ */
+export const updateWorldbookEntryContent = (
+  books: readonly TavernWorldbook[],
+  bookId: string,
+  entryId: string,
+  patch: { content?: string; enabled?: boolean },
+): TavernWorldbook[] => books.map((b) => {
+  if (b.id !== bookId) return b;
+  return {
+    ...b,
+    updatedAt: Date.now(),
+    entries: b.entries.map((e) => {
+      if (e.id !== entryId) return e;
+      return {
+        ...e,
+        ...(patch.content !== undefined ? { content: patch.content.slice(0, 12_000) } : {}),
+        ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+      };
+    }),
+  };
+});
+
+/**
+ * ST 1.19 `/createwi`：从聊天指令或脚本快速写入一条新世界书词条。
+ */
+export const appendQuickWorldbookEntry = (
+  books: readonly TavernWorldbook[],
+  params: { bookName?: string; cardId?: string; name: string; keywords: string[]; content: string },
+): { books: TavernWorldbook[]; bookName: string; entry: TavernWorldbookEntry } => {
+  const nextBooks = books.map((b) => ({ ...b, entries: [...b.entries] }));
+  const wantedBook = String(params.bookName || '').trim().toLowerCase();
+  let targetIdx = wantedBook
+    ? nextBooks.findIndex((b) => b.name.trim().toLowerCase().includes(wantedBook))
+    : (params.cardId
+        ? nextBooks.findIndex((b) => b.boundCardIds?.includes(params.cardId!))
+        : nextBooks.findIndex((b) => b.enabled));
+  if (targetIdx < 0) {
+    const created = createTavernWorldbook(params.bookName?.trim() || '脚本动态世界书');
+    if (params.cardId) created.boundCardIds = [params.cardId];
+    nextBooks.push(created);
+    targetIdx = nextBooks.length - 1;
+  }
+  const cleanKeywords = params.keywords.map((k) => k.trim()).filter(Boolean);
+  const entry: TavernWorldbookEntry = {
+    ...createTavernWorldbookEntry(),
+    name: params.name.trim().slice(0, 100) || cleanKeywords[0] || '动态设定',
+    keywords: cleanKeywords.length > 0 ? cleanKeywords.slice(0, 20) : [params.name.trim().slice(0, 40) || '设定'],
+    content: params.content.trim().slice(0, 12_000),
+    enabled: true,
+  };
+  nextBooks[targetIdx].entries.push(entry);
+  nextBooks[targetIdx].updatedAt = Date.now();
+  return { books: nextBooks, bookName: nextBooks[targetIdx].name, entry };
+};
+
+export interface WorldbookOrderReindexOptions {
+  /** 起始排序权重（0..99999，默认 100） */
+  start: number;
+  /** 步长（1..1000，默认 10） */
+  step: number;
+  /** 递增或递减 */
+  direction: 'asc' | 'desc';
+  /** 排序基准：按当前顺序 / 按标题 / 按优先级 / 按现有 order */
+  sortBy: 'current' | 'name' | 'priority' | 'order';
+}
+
+/**
+ * ST 1.19.0 "Apply Current Sorting"：
+ * 按用户指定基准与起始值/步长/方向，一键重新编号世界书全部条目的 `order` 与 `priority`，
+ * 彻底告别手动逐条改数字，并做参数边界校验。
+ */
+export const applyWorldbookEntryOrderReindex = (
+  entries: readonly TavernWorldbookEntry[],
+  options: Partial<WorldbookOrderReindexOptions>,
+): { entries: TavernWorldbookEntry[]; start: number; step: number; direction: 'asc' | 'desc' } => {
+  const safeStart = Number.isFinite(Number(options.start))
+    ? Math.min(99_999, Math.max(0, Math.round(Number(options.start))))
+    : 100;
+  const safeStep = Number.isFinite(Number(options.step))
+    ? Math.min(1_000, Math.max(1, Math.round(Number(options.step))))
+    : 10;
+  const direction: 'asc' | 'desc' = options.direction === 'desc' ? 'desc' : 'asc';
+  const sortBy = options.sortBy === 'name' || options.sortBy === 'priority' || options.sortBy === 'order'
+    ? options.sortBy
+    : 'current';
+
+  const ordered = [...entries];
+  if (sortBy === 'name') {
+    ordered.sort((a, b) => (a.name || a.keywords[0] || '').localeCompare(b.name || b.keywords[0] || '', 'zh-Hans-CN'));
+  } else if (sortBy === 'priority') {
+    ordered.sort((a, b) => b.priority - a.priority);
+  } else if (sortBy === 'order') {
+    ordered.sort((a, b) => (a.order ?? a.priority) - (b.order ?? b.priority));
+  }
+
+  const count = ordered.length;
+  const reindexed = ordered.map((entry, idx) => {
+    const rawOrder = direction === 'asc'
+      ? safeStart + idx * safeStep
+      : Math.max(0, safeStart + (count - 1 - idx) * safeStep);
+    const clampedOrder = Math.min(99_999, Math.max(0, rawOrder));
+    return {
+      ...entry,
+      order: clampedOrder,
+      priority: Math.min(100, Math.max(1, clampedOrder <= 100 ? clampedOrder : Math.round(clampedOrder / 10))),
+    };
+  });
+
+  return { entries: reindexed, start: safeStart, step: safeStep, direction };
+};
+
+/**
+ * ST 1.19.0 Smart Lorebook Rename：
+ * 重命名世界书时同步扫描并统计关联角色卡、人设与聊天绑定，避免改名后脱钩。
+ */
+export const collectWorldbookRenameImpact = (
+  book: Pick<TavernWorldbook, 'id' | 'name' | 'boundCardIds'> & {
+    boundPersonaIds?: string[];
+    boundChatIds?: string[];
+  },
+  cards: ReadonlyArray<{ id: string; name: string }>,
+): { boundCardNames: string[]; boundPersonaCount: number; boundChatCount: number } => {
+  const cardById = new Map(cards.map((c) => [c.id, c.name]));
+  const boundCardNames = (book.boundCardIds || []).map((id) => cardById.get(id) || id);
+  return {
+    boundCardNames,
+    boundPersonaCount: book.boundPersonaIds?.length || 0,
+    boundChatCount: book.boundChatIds?.length || 0,
+  };
+};
+
+// ============================================================
+// ST `WorldInfo Recommender` (bmen25124): AI 从剧情提炼世界书词条
+// ============================================================
+
+export interface WorldbookRecommendedEntry {
+  name: string;
+  keywords: string[];
+  content: string;
+  constant?: boolean;
+}
+
+export const buildWorldbookRecommendPrompt = (
+  messages: ReadonlyArray<{ role: string; content: string; hiddenFromAi?: boolean }>,
+  charName: string,
+  userName: string,
+  existingEntryNames: readonly string[] = [],
+): { systemPrompt: string; userPrompt: string } => {
+  const recent = messages
+    .filter((m) => !m.hiddenFromAi && (m.role === 'user' || m.role === 'assistant') && m.content.trim())
+    .slice(-16)
+    .map((m) => `${m.role === 'user' ? userName : charName}：${m.content.trim().slice(0, 600)}`)
+    .join('\n\n');
+  const existingNote = existingEntryNames.length > 0
+    ? `\n已存在的词条名（请避免重复）：${existingEntryNames.slice(0, 40).join('、')}`
+    : '';
+  const systemPrompt = [
+    '你是 SillyTavern 世界书（Lorebook）架构师。',
+    '请从对话中提炼 2～5 条值得长期沉淀的设定词条（如新登场人物、关键地点、组织势力、重要道具、契约/规则、伏笔约定）。',
+    '只输出严格 JSON 数组，不要输出任何额外说明或 Markdown 以外文字。',
+    '格式：[{"name":"词条标题","keywords":["关键词1","关键词2"],"content":"简洁客观的设定正文（40-180字）"}]',
+  ].join('\n');
+  const userPrompt = `近期对话记录：\n${recent || '（暂无对话）'}${existingNote}\n\n请提炼结构化世界书词条 JSON 数组：`;
+  return { systemPrompt, userPrompt };
+};
+
+export const parseWorldbookRecommendedEntries = (rawText: string): WorldbookRecommendedEntry[] => {
+  const cleaned = String(rawText || '').trim();
+  if (!cleaned) return [];
+  const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = (fenced ? fenced[1] : cleaned).trim();
+  const tryParse = (str: string): unknown => {
+    try { return JSON.parse(str); } catch { return null; }
+  };
+  let parsed = tryParse(candidate);
+  if (!parsed) {
+    const start = candidate.indexOf('[');
+    const end = candidate.lastIndexOf(']');
+    if (start >= 0 && end > start) parsed = tryParse(candidate.slice(start, end + 1));
+  }
+  const list = Array.isArray(parsed)
+    ? parsed
+    : (parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).entries)
+        ? (parsed as Record<string, unknown>).entries as unknown[]
+        : []);
+  const out: WorldbookRecommendedEntry[] = [];
+  const seen = new Set<string>();
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const name = String(obj.name || obj.title || obj.comment || '').trim().slice(0, 80);
+    const content = String(obj.content || obj.entry || '').trim().slice(0, 4_000);
+    if (!name || !content) continue;
+    const rawKeys = Array.isArray(obj.keywords)
+      ? obj.keywords
+      : (Array.isArray(obj.key) ? obj.key : (typeof obj.keywords === 'string' ? obj.keywords.split(/[,，、]+/) : []));
+    const keywords = [...new Set(rawKeys.map((k) => String(k || '').trim()).filter(Boolean))].slice(0, 12);
+    if (keywords.length === 0) keywords.push(name);
+    const dedup = name.toLowerCase();
+    if (seen.has(dedup)) continue;
+    seen.add(dedup);
+    out.push({
+      name,
+      keywords,
+      content,
+      ...(obj.constant === true ? { constant: true } : {}),
+    });
+    if (out.length >= 8) break;
+  }
+  return out;
+};
+
+export const commitRecommendedWorldbookEntries = (
+  books: readonly TavernWorldbook[],
+  targetBookId: string | null,
+  selectedEntries: readonly WorldbookRecommendedEntry[],
+  fallbackBookName: string,
+  cardId?: string,
+): { books: TavernWorldbook[]; bookName: string; addedCount: number } => {
+  if (selectedEntries.length === 0) {
+    return { books: [...books], bookName: '', addedCount: 0 };
+  }
+  const nextBooks = books.map((b) => ({ ...b, entries: [...b.entries] }));
+  let idx = targetBookId ? nextBooks.findIndex((b) => b.id === targetBookId) : -1;
+  if (idx < 0) {
+    const created = createTavernWorldbook(fallbackBookName.trim() || 'AI 提炼设定集');
+    if (cardId) created.boundCardIds = [cardId];
+    nextBooks.push(created);
+    idx = nextBooks.length - 1;
+  }
+  const target = nextBooks[idx];
+  const existingNames = new Set(target.entries.map((e) => e.name.trim().toLowerCase()));
+  let addedCount = 0;
+  for (const rec of selectedEntries) {
+    if (target.entries.length >= MAX_TAVERN_WORLDBOOK_ENTRIES) break;
+    if (existingNames.has(rec.name.trim().toLowerCase())) continue;
+    existingNames.add(rec.name.trim().toLowerCase());
+    target.entries.push({
+      ...createTavernWorldbookEntry(),
+      name: rec.name,
+      keywords: rec.keywords,
+      content: rec.content,
+      enabled: true,
+      ...(rec.constant ? { constant: true } : {}),
+    });
+    addedCount += 1;
+  }
+  if (addedCount > 0) target.updatedAt = Date.now();
+  return { books: nextBooks, bookName: target.name, addedCount };
+};
+
+/**
+ * 世界书词条跨书复制 / 迁移（不修改原数组，自动生成新 ID 并检查上限）。
+ */
+export const transferWorldbookEntryAcrossBooks = (
+  books: readonly TavernWorldbook[],
+  sourceBookId: string,
+  entryId: string,
+  targetBookId: string,
+  mode: 'copy' | 'move' = 'copy',
+): { books: TavernWorldbook[]; transferred: boolean; targetBookName: string; reason?: string } => {
+  if (sourceBookId === targetBookId) {
+    return { books: [...books], transferred: false, targetBookName: '', reason: '目标世界书与当前世界书相同' };
+  }
+  const source = books.find((b) => b.id === sourceBookId);
+  const target = books.find((b) => b.id === targetBookId);
+  if (!source || !target) {
+    return { books: [...books], transferred: false, targetBookName: '', reason: '未找到源或目标世界书' };
+  }
+  const entry = source.entries.find((e) => e.id === entryId);
+  if (!entry) {
+    return { books: [...books], transferred: false, targetBookName: target.name, reason: '未找到指定词条' };
+  }
+  if (target.entries.length >= MAX_TAVERN_WORLDBOOK_ENTRIES) {
+    return { books: [...books], transferred: false, targetBookName: target.name, reason: `目标世界书已达 ${MAX_TAVERN_WORLDBOOK_ENTRIES} 条上限` };
+  }
+  const cloned: TavernWorldbookEntry = {
+    ...entry,
+    id: `wb_e_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    keywords: [...entry.keywords],
+    secondaryKeywords: [...entry.secondaryKeywords],
+  };
+  const now = Date.now();
+  const nextBooks = books.map((b) => {
+    if (b.id === targetBookId) {
+      return { ...b, entries: [...b.entries, cloned], updatedAt: now };
+    }
+    if (mode === 'move' && b.id === sourceBookId) {
+      return { ...b, entries: b.entries.filter((e) => e.id !== entryId), updatedAt: now };
+    }
+    return b;
+  });
+  return { books: nextBooks, transferred: true, targetBookName: target.name };
 };

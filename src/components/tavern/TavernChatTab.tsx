@@ -190,11 +190,14 @@ import {
   setCardScopedRegexMuted,
 } from '../../core/tavern/tavernRegexScripts';
 import {
+  createQuickReplyProgrammatically,
+  findQuickReplyByTarget,
   getActiveQuickRepliesForCard,
   getAutoQuickRepliesForTrigger,
   getQuickRepliesByAutomationIds,
   loadTavernQuickReplySets,
   resolveQuickReplyClick,
+  saveTavernQuickReplySets,
   type ResolvedTavernQuickReply,
   type TavernQuickReplyLifecycleTrigger,
 } from '../../core/tavern/tavernQuickReplies';
@@ -213,7 +216,7 @@ const TavernVnStage = lazy(() => import('./TavernVnStage').then((m) => ({ defaul
 const TavernBranchTreeModal = lazy(() => import('./TavernBranchTreeModal').then((m) => ({ default: m.TavernBranchTreeModal })));
 const TavernVariablesModal = lazy(() => import('./TavernVariablesModal').then((m) => ({ default: m.TavernVariablesModal })));
 const TavernPromptInspectorModal = lazy(() => import('./TavernPromptInspectorModal').then((m) => ({ default: m.TavernPromptInspectorModal })));
-import { exportSillyTavernJsonl, exportTavernChatAsStory, parseSillyTavernJsonl } from '../../core/tavern/tavernJsonl';
+import { exportSillyTavernJsonl, exportTavernChatAsStory, parseSillyTavernJsonl, parseUniversalChatImport } from '../../core/tavern/tavernJsonl';
 import {
   consumeEphemeralTavernPromptInjections,
   executeTavernSlashScript,
@@ -245,8 +248,11 @@ import {
 } from '../../core/tavern/immersiveStory';
 import {
   buildTavernAuthorNoteContext,
+  deleteCustomAuthorNoteTemplate,
   getTavernAuthorNoteScanText,
   injectTavernAuthorNote,
+  listAllAuthorNoteTemplates,
+  saveCustomAuthorNoteTemplate,
   TAVERN_AUTHOR_NOTE_MAX_DEPTH,
   TAVERN_AUTHOR_NOTE_MAX_FREQUENCY,
   TAVERN_AUTHOR_NOTE_MAX_LENGTH,
@@ -264,12 +270,17 @@ import {
   type TavernGroupChatSettings,
 } from '../../core/tavern/tavernGroupChat';
 import {
+  applyChapterCollapseToMessages,
+  buildAutoChatTitlePrompt,
+  buildChapterCollapsePrompt,
   computeGlobalTavernStatsAsync,
   type TavernGlobalStatsSummary,
   computeTavernChatStats,
   deleteTavernAutoBackup,
   loadTavernAutoBackups,
+  parseAutoChatTitleReply,
   saveTavernAutoBackup,
+  spliceTavernChatMessages,
   type TavernAutoBackupSnapshot,
 } from '../../core/tavern/tavernChatBackups';
 import type { TavernGalleryMediaItem } from './TavernChatToolsModals';
@@ -290,6 +301,17 @@ const TavernObjectivesModal = lazy(() => import('./TavernChatToolsModals').then(
 const TavernMemoryBookModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernMemoryBookModal })));
 const TavernQuickSamplerDrawer = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernQuickSamplerDrawer })));
 const TavernGlobalSearchModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernGlobalSearchModal })));
+const TavernSceneTrackerModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernSceneTrackerModal })));
+const TavernTimelineModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernTimelineModal })));
+const TavernWorldbookRecommenderModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernWorldbookRecommenderModal })));
+const TavernQuickPersonaModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernQuickPersonaModal })));
+const TavernSlopInspectorModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernSlopInspectorModal })));
+const TavernRewriteMessageModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernRewriteMessageModal })));
+const TavernNovelReaderModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernNovelReaderModal })));
+const TavernChapterCollapseModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernChapterCollapseModal })));
+const TavernCharacterBioModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernCharacterBioModal })));
+const TavernDiceTrayModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernDiceTrayModal })));
+const TavernQuoteCardModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernQuoteCardModal })));
 import { TavernVirtualizedMessageList } from './TavernVirtualizedMessageList';
 import { useTavernTts } from './hooks/useTavernTts';
 import { useTavernBatchSelection } from './hooks/useTavernBatchSelection';
@@ -331,6 +353,32 @@ import {
   saveTavernExtensionMasterState,
   TAVERN_EXTENSION_MASTER_CHANGED_EVENT,
 } from '../../core/tavern/tavernExtensionMaster';
+import {
+  buildTrackerDepthEntry,
+  buildTrackerUpdatePrompt,
+  hasTrackerContent,
+  loadTavernSceneTracker,
+  parseTrackerUpdateJson,
+  saveTavernSceneTracker,
+  type TavernSceneTrackerState,
+} from '../../core/tavern/tavernSceneTracker';
+import {
+  buildPersonaOverlayPromptSection,
+  loadTavernPersonaOverlay,
+  saveTavernPersonaOverlay,
+  type TavernPersonaOverlayState,
+} from '../../core/tavern/tavernPersonaOverlay';
+import {
+  buildWorldbookRecommendPrompt,
+  commitRecommendedWorldbookEntries,
+  parseWorldbookRecommendedEntries,
+  type WorldbookRecommendedEntry,
+} from '../../core/tavern/tavernWorldbooks';
+import {
+  buildDraftUpgradePrompt,
+  buildMessageRewritePrompt,
+  type TavernRewriteStyle,
+} from '../../core/tavern/tavernSlopInspector';
 import { exportTextFile } from '../../core/ui/exportFile';
 import {
   isAutoBackgroundSwitchEnabled,
@@ -375,12 +423,15 @@ import {
   saveTavernNotepad,
   type TavernNotepadState,
 } from '../../core/tavern/tavernNotepad';
-import { buildTavernContextWindow } from '../../core/tavern/tavernContext';
+import { buildTavernContextWindow, computeTavernContextCutoffMessageId } from '../../core/tavern/tavernContext';
 import {
   TAVERN_WORLDBOOK_STORAGE_KEY,
   TAVERN_WORLDBOOKS_CHANGED_EVENT,
+  appendQuickWorldbookEntry,
+  findWorldbookEntryByQuery,
   loadTavernWorldbooks,
   saveTavernWorldbooks,
+  updateWorldbookEntryContent,
 } from '../../core/tavern/tavernWorldbooks';
 import { TAVERN_SYNC_MUTATION_EVENT } from '../../core/tavern/tavernSyncEvents';
 import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
@@ -419,6 +470,7 @@ import {
   Archive,
   AudioLines,
   Bookmark,
+  BookOpen,
   Brain,
   Braces,
   Calculator,
@@ -453,6 +505,7 @@ import {
   Scissors,
   Search,
   Send,
+  ShieldCheck,
   ShieldOff,
   Sparkles,
   Square,
@@ -1052,6 +1105,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [memorySummaryLoading, setMemorySummaryLoading] = useState(false);
   const [memorySummaryError, setMemorySummaryError] = useState('');
   const [showAuthorNoteModal, setShowAuthorNoteModal] = useState(false);
+  const [authorNoteTemplatesVersion, setAuthorNoteTemplatesVersion] = useState(0);
   const [authorNoteState, setAuthorNoteState] = useState<TavernAuthorNoteState>(() => store.getAuthorNote(activeCard.id));
   const [authorNoteDraft, setAuthorNoteDraft] = useState<TavernAuthorNoteState>(() => store.getAuthorNote(activeCard.id));
   const [showQuickMenu, setShowQuickMenu] = useState(false);
@@ -1067,7 +1121,40 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [showGalleryModal, setShowGalleryModal] = useState(false);
   const [showHotkeyHelpModal, setShowHotkeyHelpModal] = useState(false);
   const [showGlobalSearchModal, setShowGlobalSearchModal] = useState(false);
+  const [showTrackerModal, setShowTrackerModal] = useState(false);
+  const [showTimelineModal, setShowTimelineModal] = useState(false);
+  const [showWorldbookRecommender, setShowWorldbookRecommender] = useState(false);
+  const [wiRecommendations, setWiRecommendations] = useState<WorldbookRecommendedEntry[]>([]);
+  const [wiRecommendLoading, setWiRecommendLoading] = useState(false);
+  const [showQuickPersonaModal, setShowQuickPersonaModal] = useState(false);
+  const [showSlopInspectorModal, setShowSlopInspectorModal] = useState(false);
+  const [showNovelReaderModal, setShowNovelReaderModal] = useState(false);
+  const [showChapterCollapseModal, setShowChapterCollapseModal] = useState(false);
+  const [collapsingChapter, setCollapsingChapter] = useState(false);
+  const [showCharacterBioModal, setShowCharacterBioModal] = useState(false);
+  const [showDiceTrayModal, setShowDiceTrayModal] = useState(false);
+  const [quoteCardTarget, setQuoteCardTarget] = useState<{ quote: string; floor?: number } | null>(null);
+  const [lastTriggeredWorldbookEntries, setLastTriggeredWorldbookEntries] = useState<Array<{
+    bookName: string;
+    entryName: string;
+    constant?: boolean;
+    preview: string;
+  }>>([]);
+  const [wiHudExpanded, setWiHudExpanded] = useState(false);
+  const [rewriteTargetMessage, setRewriteTargetMessage] = useState<ChatMsg | null>(null);
+  const [rewritingMessage, setRewritingMessage] = useState(false);
+  const [upgradingDraft, setUpgradingDraft] = useState(false);
+  const [personaOverlayState, setPersonaOverlayState] = useState<TavernPersonaOverlayState>(() => loadTavernPersonaOverlay(activeCard.id));
+  const [sceneTrackerState, setSceneTrackerState] = useState<TavernSceneTrackerState>(() => loadTavernSceneTracker(activeCard.id));
+  const [syncingTracker, setSyncingTracker] = useState(false);
   const [dynamicAudioEnabled, setDynamicAudioEnabled] = useState<boolean>(() => isDynamicSceneAudioEnabled());
+
+  useEffect(() => {
+    setSceneTrackerState(loadTavernSceneTracker(activeCard.id));
+    setPersonaOverlayState(loadTavernPersonaOverlay(activeCard.id));
+    setLastTriggeredWorldbookEntries([]);
+    setWiHudExpanded(false);
+  }, [activeCard.id]);
   const [extensionMasterPaused, setExtensionMasterPaused] = useState<boolean>(() => loadTavernExtensionMasterState().paused);
   const groupTemplateImportRef = useRef<HTMLInputElement>(null);
 
@@ -1950,6 +2037,19 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     };
   }, [showMemoryModal, messages, activeCard, isSeseBoosted, memoryState, memoryDraft, authorNoteState, generationConfig, generationConfigVersion]);
 
+  const contextCutoffInfo = useMemo(() => {
+    const estSysTokens = Math.max(
+      800,
+      Math.ceil(((activeCard.description?.length || 0) + (activeCard.personality?.length || 0) + (activeCard.scenario?.length || 0)) * 0.7) + 600,
+    );
+    return computeTavernContextCutoffMessageId(
+      messages,
+      generationConfig,
+      estSysTokens,
+      activeCard.hardwareEnchanted ? 768 : 384,
+    );
+  }, [messages, generationConfig, activeCard.description, activeCard.personality, activeCard.scenario, activeCard.hardwareEnchanted]);
+
   // 切换角色时重新加载对应会话。
   useEffect(() => {
     const nextCardId = activeCard.id;
@@ -2716,6 +2816,103 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     const library = branchLibraryRef.current;
     if (!library) return;
     commitLibrary(library, false);
+  };
+
+  const runMessageRewriteAsSwipe = async (
+    targetMsg: ChatMsg,
+    style: TavernRewriteStyle,
+    customInstruction?: string,
+  ): Promise<boolean> => {
+    setRewritingMessage(true);
+    const ctrl = new AbortController();
+    const untrack = typeof trackAuxController === 'function' ? trackAuxController(ctrl) : () => {};
+    try {
+      const prompt = buildMessageRewritePrompt(
+        targetMsg.content,
+        style,
+        activeCard.nickname || activeCard.name,
+        customInstruction,
+      );
+      const raw = await runTavernTextModel(prompt.systemPrompt, prompt.userPrompt, ctrl.signal, 'summary');
+      const cleaned = sanitizeTavernVisibleContent(stripThinkingArtifacts(raw, false)).trim();
+      if (!cleaned) {
+        showFeatureNotice('AI 未返回有效润色正文，请稍后重试');
+        return false;
+      }
+      const nextList = messagesRef.current.map((m) => {
+        if (m.id !== targetMsg.id) return m;
+        const baseCandidates = m.candidateReplies && m.candidateReplies.length > 0
+          ? [...m.candidateReplies]
+          : [m.content];
+        baseCandidates.push(cleaned);
+        return {
+          ...m,
+          content: cleaned,
+          candidateReplies: baseCandidates,
+          activeCandidateIndex: baseCandidates.length - 1,
+        };
+      });
+      messagesRef.current = nextList;
+      setMessages(nextList);
+      void store.saveSessionAsync(activeCard.id, nextList);
+      return true;
+    } catch (err) {
+      showFeatureNotice(err instanceof Error ? `润色改写失败：${err.message}` : '润色改写失败');
+      return false;
+    } finally {
+      untrack();
+      setRewritingMessage(false);
+    }
+  };
+
+  const runUpgradePlayerDraft = async (rawDraft: string): Promise<string> => {
+    const cleanDraft = rawDraft.trim();
+    if (!cleanDraft) return '';
+    setUpgradingDraft(true);
+    const ctrl = new AbortController();
+    const untrack = typeof trackAuxController === 'function' ? trackAuxController(ctrl) : () => {};
+    try {
+      const prompt = buildDraftUpgradePrompt(
+        cleanDraft,
+        activeCard.nickname || activeCard.name,
+        store.getTavernModelConfig().userName || '旅人',
+        messagesRef.current,
+      );
+      const raw = await runTavernTextModel(prompt.systemPrompt, prompt.userPrompt, ctrl.signal, 'reply_suggestions');
+      const upgraded = sanitizeTavernVisibleContent(stripThinkingArtifacts(raw, false)).trim();
+      if (!upgraded) {
+        showFeatureNotice('草稿润色未返回内容，请稍后重试');
+        return '';
+      }
+      setInput(upgraded);
+      showFeatureNotice('✨ 已润色升级草稿并填回输入框，可微调后发送');
+      return upgraded;
+    } catch (err) {
+      showFeatureNotice(err instanceof Error ? `草稿润色失败：${err.message}` : '草稿润色失败');
+      return '';
+    } finally {
+      untrack();
+      setUpgradingDraft(false);
+    }
+  };
+
+  const mergeArchiveIntoCurrent = (archive: TavernChatArchive) => {
+    if (!archive.messages || archive.messages.length === 0) {
+      showFeatureNotice('该存档没有可合并的消息');
+      return;
+    }
+    if (!window.confirm(`确定要将存档「${archive.title}」（${archive.messages.length} 条消息）拼接追加到当前对话末尾吗？\n\n系统会在合并前自动保存一份恢复备份。`)) {
+      return;
+    }
+    if (messagesRef.current.length > 0) {
+      recordAutoBackupBeforeMutation(`合并存档「${archive.title}」前备份`, messagesRef.current);
+    }
+    const res = spliceTavernChatMessages(messagesRef.current, archive.messages as ChatMsg[], 'append');
+    messagesRef.current = res.messages;
+    setMessages(res.messages);
+    void store.saveSessionAsync(activeCard.id, res.messages);
+    setShowArchives(false);
+    showFeatureNotice(`🔗 已拼接合并 ${res.addedCount} 条消息自「${archive.title}」`);
   };
 
   const openMemoryManager = () => {
@@ -5656,6 +5853,220 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           setGenerationConfigVersion((v) => v + 1);
           return `已将全局默认回退立绘表情设为 ${CANONICAL_TAVERN_EMOTION_MAP[parsed]?.label || parsed}`;
         },
+        resolveQuickReplyScript: (target) => {
+          const hit = findQuickReplyByTarget(loadTavernQuickReplySets(), target, activeCard.id);
+          return hit ? hit.item.message : null;
+        },
+        createQuickReply: ({ setName, label, message }) => {
+          const res = createQuickReplyProgrammatically(loadTavernQuickReplySets(), {
+            setName,
+            label,
+            message,
+            cardId: activeCard.id,
+          });
+          saveTavernQuickReplySets(res.sets);
+          setExternalConfigVersion((v) => v + 1);
+          return res.updated
+            ? `已更新快捷回复「${res.setName} · ${label}」`
+            : `已在「${res.setName}」创建快捷回复「${label}」`;
+        },
+        queryWorldbookEntry: (query, bookName) => {
+          const hit = findWorldbookEntryByQuery(loadTavernWorldbooks(), query, { cardId: activeCard.id, bookName });
+          if (!hit) return { found: false, content: '' };
+          return {
+            found: true,
+            bookName: hit.book.name,
+            entryName: hit.entry.name || hit.entry.keywords[0] || hit.entry.id,
+            content: hit.entry.content,
+            enabled: hit.entry.enabled,
+          };
+        },
+        mutateWorldbookEntry: ({ query, bookName, content, enabled }) => {
+          const books = loadTavernWorldbooks();
+          const hit = findWorldbookEntryByQuery(books, query, { cardId: activeCard.id, bookName });
+          if (!hit) return `未在世界书中找到「${query}」`;
+          const updated = updateWorldbookEntryContent(books, hit.book.id, hit.entry.id, { content, enabled });
+          saveTavernWorldbooks(updated);
+          return `已更新世界书「${hit.book.name}」条目「${hit.entry.name || query}」`;
+        },
+        createWorldbookEntry: ({ bookName, name, keywords, content }) => {
+          const res = appendQuickWorldbookEntry(loadTavernWorldbooks(), {
+            bookName,
+            cardId: activeCard.id,
+            name,
+            keywords,
+            content,
+          });
+          saveTavernWorldbooks(res.books);
+          return `已向世界书「${res.bookName}」写入新词条「${res.entry.name}」`;
+        },
+        getCharacterInfo: (field) => {
+          switch (field) {
+            case 'name': return activeCard.nickname || activeCard.name;
+            case 'description': return activeCard.description || '';
+            case 'personality': return activeCard.personality || '';
+            case 'scenario': return activeCard.scenario || '';
+            case 'first_mes':
+            case 'firstmessage': return activeCard.firstMessage || '';
+            default: return `${activeCard.name}：${(activeCard.description || '').slice(0, 140)}`;
+          }
+        },
+        listExpressions: ({ filter, format }) => {
+          const all = activeCard.expressions
+            ? Object.entries(activeCard.expressions).filter(([, val]) => Boolean(val)).map(([k]) => k)
+            : [];
+          const q = (filter || '').trim().toLowerCase();
+          const matched = q ? all.filter((e) => e.toLowerCase().includes(q)) : all;
+          if (format === 'json') return JSON.stringify(matched);
+          if (format === 'csv') return matched.join(',');
+          return matched.length > 0 ? matched.join('、') : '';
+        },
+        getContextCutoffSummary: () => {
+          const info = contextCutoffInfo;
+          if (info.droppedCount === 0) {
+            return `当前全部 ${info.includedCount} 条可见消息均在上下文窗口内（历史约 ${info.historyTokens.toLocaleString()} / ${info.historyBudgetTokens.toLocaleString()} tok）`;
+          }
+          const idx = info.firstIncludedMessageId
+            ? messagesRef.current.findIndex((m) => m.id === info.firstIncludedMessageId)
+            : -1;
+          const floorText = idx >= 0 ? `#${idx + 1} 楼` : '未知楼层';
+          return `✂️ 上下文截断红线位于 ${floorText}：前 ${info.droppedCount} 条已超出窗口（不发给 AI），后 ${info.includedCount} 条在窗口内（~${info.historyTokens.toLocaleString()} / ${info.historyBudgetTokens.toLocaleString()} tok）`;
+        },
+        openWorldbookRecommender: () => {
+          setShowWorldbookRecommender(true);
+          return `已打开「${activeCard.name}」AI 世界书词条提炼器`;
+        },
+        managePersonaOverlay: (text) => {
+          if (!text) {
+            setShowQuickPersonaModal(true);
+            return personaOverlayState.enabled && personaOverlayState.note
+              ? `当前临时人设补丁：${personaOverlayState.note.slice(0, 120)}`
+              : '已打开快捷人设与临时身份补丁面板';
+          }
+          if (text.toLowerCase() === 'clear' || text === '清空') {
+            const cleared = saveTavernPersonaOverlay(activeCard.id, { enabled: false, tempAlias: '', note: '' });
+            setPersonaOverlayState(cleared);
+            return '已清空当前角色的临时人设补丁';
+          }
+          const updated = saveTavernPersonaOverlay(activeCard.id, { enabled: true, note: text });
+          setPersonaOverlayState(updated);
+          return `已启用临时场景人设补丁：${updated.note.slice(0, 80)}`;
+        },
+        annotateMessage: (index, note) => {
+          const cur = messagesRef.current;
+          if (cur.length === 0) return '当前没有可批注的消息';
+          const resolvedIdx = index < 0 ? cur.length + index : index;
+          if (resolvedIdx < 0 || resolvedIdx >= cur.length) return `楼层索引 ${index} 超出范围`;
+          const clearNote = note.toLowerCase() === 'clear' || note === '清空';
+          const next = cur.map((m, i) => (
+            i === resolvedIdx
+              ? { ...m, privateNote: clearNote ? undefined : note.slice(0, 500) }
+              : m
+          ));
+          messagesRef.current = next;
+          setMessages(next);
+          void store.saveSessionAsync(activeCard.id, next);
+          return clearNote ? `已清空 #${resolvedIdx + 1} 楼的私人批注` : `已为 #${resolvedIdx + 1} 楼添加本地私人批注（不发给 AI）`;
+        },
+        autoGenerateBranchTitle: async () => {
+          const ctrl = new AbortController();
+          const untrack = typeof trackAuxController === 'function' ? trackAuxController(ctrl) : () => {};
+          try {
+            const prompt = buildAutoChatTitlePrompt(messagesRef.current, activeCard.nickname || activeCard.name);
+            const raw = await runTavernTextModel(prompt.systemPrompt, prompt.userPrompt, ctrl.signal, 'summary');
+            const title = parseAutoChatTitleReply(raw);
+            if (!title) return 'AI 未返回有效的章节标题';
+            if (activeArchiveId) {
+              void store.renameChatArchiveAsync(activeCard.id, activeArchiveId, title).then(() => refreshArchives());
+            } else {
+              void store.saveChatArchiveAsync(activeCard.id, messagesRef.current, 'branch', title).then(() => refreshArchives());
+            }
+            return `✨ 已自动拟定并更新章节标题：「${title}」`;
+          } catch (err) {
+            return err instanceof Error ? `拟定标题失败：${err.message}` : '拟定标题失败';
+          } finally {
+            untrack();
+          }
+        },
+        openSlopInspector: () => {
+          setShowSlopInspectorModal(true);
+          return `已打开「${activeCard.name}」AI 防套话与复读体检雷达`;
+        },
+        polishLastMessage: async (spec) => {
+          const lastAi = [...messagesRef.current].reverse().find((m) => m.role === 'assistant');
+          if (!lastAi) return '当前没有可润色的 AI 回复';
+          const normalized = (spec || 'polish').trim().toLowerCase();
+          const style: TavernRewriteStyle = normalized === 'expand' || normalized === 'tighten' || normalized === 'vivid' || normalized === 'polish'
+            ? normalized
+            : 'custom';
+          const customInstruction = style === 'custom' ? spec : undefined;
+          const ok = await runMessageRewriteAsSwipe(lastAi, style, customInstruction);
+          return ok ? '🪄 已生成润色新候选 (Swipe)，可随时左右切换对比原版' : '润色改写失败，请稍后重试';
+        },
+        upgradeDraftInput: async (draftText) => {
+          const upgraded = await runUpgradePlayerDraft(draftText);
+          return upgraded || '';
+        },
+        openNovelReader: () => {
+          setShowNovelReaderModal(true);
+          return `已进入「${activeCard.name}」纯享小说阅读器模式`;
+        },
+        listActiveWorldbookTriggers: () => {
+          if (lastTriggeredWorldbookEntries.length === 0) {
+            return '最近一轮暂未触发任何世界书词条';
+          }
+          setWiHudExpanded(true);
+          return `📖 最近一轮命中 ${lastTriggeredWorldbookEntries.length} 条世界书：${lastTriggeredWorldbookEntries.map((e) => e.entryName).join('、')}`;
+        },
+        openChapterCollapse: () => {
+          setShowChapterCollapseModal(true);
+          return '已打开分段剧情章回折叠面板（ST Qvink）';
+        },
+        openCharacterBio: () => {
+          setShowCharacterBioModal(true);
+          return `已打开「${activeCard.name}」角色设定速查卡`;
+        },
+        mergeArchiveByName: (query) => {
+          if (!query) {
+            setShowArchives(true);
+            return '已打开剧情档案库，点击任意存档旁的「🔗」即可拼接合并到当前对话';
+          }
+          const q = query.trim().toLowerCase();
+          const target = archives.find((a) => a.title.toLowerCase().includes(q));
+          if (!target) return `未在档案库中找到匹配「${query}」的存档`;
+          mergeArchiveIntoCurrent(target);
+          return `🔗 已将存档「${target.title}」拼接合并到当前对话`;
+        },
+        openDiceTray: () => {
+          setShowDiceTrayModal(true);
+          return '已打开可视化 D&D 多面骰盘（ST Extension-Dice）';
+        },
+        openQuoteCard: (floor) => {
+          const list = messagesRef.current;
+          const targetIdx = typeof floor === 'number' && floor >= 1 && floor <= list.length
+            ? floor - 1
+            : list.map((m) => m.role).lastIndexOf('assistant');
+          const msg = targetIdx >= 0 ? list[targetIdx] : list[list.length - 1];
+          if (!msg) return '当前没有可生成海报的消息';
+          setQuoteCardTarget({ quote: msg.content, floor: targetIdx + 1 });
+          return `🖼️ 已为 #${targetIdx + 1} 楼打开台词金句海报生成器`;
+        },
+        saveMessageAsLore: (index, entryName) => {
+          const list = messagesRef.current;
+          if (list.length === 0) return '当前没有可沉淀的消息';
+          const resolvedIdx = index < 0 ? list.length + index : index;
+          if (resolvedIdx < 0 || resolvedIdx >= list.length) return `楼层索引 ${index} 超出范围`;
+          const body = immersiveBodyText(list[resolvedIdx].content).trim();
+          if (!body) return '目标楼层正文为空';
+          const res = appendQuickWorldbookEntry(loadTavernWorldbooks(), {
+            cardId: activeCard.id,
+            name: entryName,
+            keywords: [entryName],
+            content: body.slice(0, 1500),
+          });
+          saveTavernWorldbooks(res.books);
+          return `📌 已将 #${resolvedIdx + 1} 楼沉淀为世界书「${res.bookName}」词条「${res.entry.name}」`;
+        },
         translateText: async (text) => {
           const ctrl = new AbortController();
           const untrack = typeof trackAuxController === 'function' ? trackAuxController(ctrl) : () => {};
@@ -5905,7 +6316,39 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         setChatDisplayMode: (mode) => {
           const saved = store.saveGenerationConfig({ ...store.getGenerationConfig(), chatDisplayMode: mode });
           if (saved) setGenerationConfigVersion((v) => v + 1);
-          return mode === 'document' ? '已切换为小说文档阅读排版 (/flat)' : '已切换为气泡对话排版 (/bubble)';
+          return mode === 'document'
+            ? '已切换为小说文档阅读排版 (/flat)'
+            : mode === 'single'
+              ? '已切换为纯享单页小说聚焦排版 (/single)'
+              : '已切换为气泡对话排版 (/bubble)';
+        },
+        openTimeline: () => {
+          setShowTimelineModal(true);
+          return `已打开「${activeCard.name}」剧情时间轴（共 ${messagesRef.current.length} 层楼）`;
+        },
+        manageSceneTracker: async (rawArg) => {
+          if (rawArg.toLowerCase() === 'auto') {
+            setSyncingTracker(true);
+            try {
+              const prompt = buildTrackerUpdatePrompt(
+                sceneTrackerState,
+                messagesRef.current.slice(-6),
+                activeCard.nickname || activeCard.name,
+                store.getTavernModelConfig().userName || '旅人',
+              );
+              const ctrl = new AbortController();
+              const raw = await runTavernTextModel(prompt.systemPrompt, prompt.userPrompt, ctrl.signal, 'objective_eval');
+              const parsed = parseTrackerUpdateJson(raw, sceneTrackerState);
+              if (!parsed) return 'AI 未返回有效状态 JSON，请稍后重试';
+              const saved = saveTavernSceneTracker(activeCard.id, parsed);
+              setSceneTrackerState(saved);
+              return `✨ 已自动同步场景状态（${[saved.time, saved.location, saved.mood].filter(Boolean).join(' · ') || '已更新'}）`;
+            } finally {
+              setSyncingTracker(false);
+            }
+          }
+          setShowTrackerModal(true);
+          return `已打开「${activeCard.name}」场景状态追踪面板`;
         },
         deleteMessagesByName: (targetName) => {
           const q = targetName.trim().toLowerCase();
@@ -6247,6 +6690,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             droppedMatches: [],
             automationIds: [],
           };
+      if (typeof setLastTriggeredWorldbookEntries === 'function' && Array.isArray(combinedWorldbookResult.matches)) {
+        setLastTriggeredWorldbookEntries(
+          combinedWorldbookResult.matches.slice(0, 16).map((m: any) => ({
+            bookName: String(m.bookName || '世界书'),
+            entryName: String(m.entry?.name || m.entry?.keywords?.[0] || '词条'),
+            constant: m.entry?.constant === true,
+            preview: String(m.entry?.content || '').trim().slice(0, 140),
+          })),
+        );
+      }
       if (!isOOC && combinedWorldbookResult.automationIds.length > 0) {
         await runAutomationQuickReplies(combinedWorldbookResult.automationIds);
         if (!requestAlive()) return;
@@ -6512,6 +6965,24 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         : null;
       if (objectivesDepthEntry) {
         combinedDepthEntries.push(objectivesDepthEntry);
+      }
+      const trackerDepthEntry = !isOOC && typeof buildTrackerDepthEntry === 'function' && typeof sceneTrackerState !== 'undefined'
+        ? buildTrackerDepthEntry(sceneTrackerState, activeCard.nickname || activeCard.name)
+        : null;
+      if (trackerDepthEntry) {
+        combinedDepthEntries.push(trackerDepthEntry);
+      }
+      const personaOverlaySection = !isOOC && typeof buildPersonaOverlayPromptSection === 'function' && typeof personaOverlayState !== 'undefined'
+        ? buildPersonaOverlayPromptSection(personaOverlayState)
+        : '';
+      if (personaOverlaySection) {
+        combinedDepthEntries.push({
+          id: 'tavern_persona_overlay',
+          depth: 2,
+          role: 'system',
+          order: 15,
+          content: personaOverlaySection,
+        });
       }
       // 发送前一次性导演悄悄话（Pre-send Guided Directive @D0，发完自动清空不入聊天历史）
       const turnGuidedDirective = !isOOC && typeof consumeGuidedDirective === 'function' ? consumeGuidedDirective() : '';
@@ -8458,55 +8929,73 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     try {
       const rawFileText = await file.text();
       if (!sameCard()) return;
-      // 优先支持 SillyTavern 标准 .jsonl 聊天记录导入
-      const looksLikeJsonl = file.name.toLowerCase().endsWith('.jsonl')
-        || (!rawFileText.trim().startsWith('[') && rawFileText.trim().split(/\r?\n/).filter(Boolean).length >= 2 && (() => {
-          try { JSON.parse(rawFileText); return false; } catch { return true; }
-        })());
-      if (looksLikeJsonl) {
-        const parsedJsonl = parseSillyTavernJsonl(rawFileText);
-        if (parsedJsonl.messages.length === 0) throw new Error('.jsonl 文件中没有可识别的对话消息');
-        const title = `ST 导入 · ${parsedJsonl.headerMeta?.charName || activeCard.name} (${parsedJsonl.messages.length}条)`;
-        const result = await store.importChatArchivesAsync(activeCard.id, [{
-          id: `archive_jsonl_${Date.now()}`,
-          title,
-          kind: 'save',
-          createdAt: Date.now(),
-          messages: parsedJsonl.messages,
-        }]);
-        if (!sameCard()) return;
-        await refreshArchives();
-        if (!sameCard()) return;
-        if (result.imported === 0) { showFeatureNotice('未导入存档：档案库可能已满或保存失败'); return; }
-        if (window.confirm(`已导入 SillyTavern .jsonl 对话（共 ${parsedJsonl.messages.length} 条消息）到剧情档案库。\n\n是否立即加载这条对话并继续聊？`)) {
-          if (!sameSession() || requestControllerRef.current || isLoadingRef.current) {
-            showFeatureNotice('已导入档案，请在档案库打开；当前聊天未替换');
-            return;
+      // 优先支持 SillyTavern .jsonl / ChatGPT / Character.AI / OpenAI Messages 多平台通用导入
+      const looksLikeNativeArchiveJson = (() => {
+        try {
+          const p = JSON.parse(rawFileText);
+          if (p && typeof p === 'object' && !Array.isArray(p) && (Array.isArray((p as any).archives) || Array.isArray((p as any).currentSession))) {
+            return true;
           }
-          if (messagesRef.current.length > 0 && !recordAutoBackupBeforeMutation('覆盖导入 .jsonl 前备份', messagesRef.current)) {
-            showFeatureNotice('档案已导入，但当前对话备份失败，未替换聊天');
-            return;
+          if (Array.isArray(p) && p.length > 0 && p[0] && typeof p[0] === 'object' && Array.isArray((p[0] as any).messages) && typeof (p[0] as any).title === 'string') {
+            return true;
           }
-          if (typeof abortAllAuxControllers === 'function') abortAllAuxControllers();
-          const freshLib = branchLibraryRef.current
-            ? startFreshBranchSession(branchLibraryRef.current)
-            : null;
-          if (freshLib) {
-            commitLibrary(freshLib, true, parsedJsonl.messages);
+        } catch {}
+        return false;
+      })();
+      if (!looksLikeNativeArchiveJson) {
+        const universal = parseUniversalChatImport(rawFileText, file.name);
+        if (universal.messages.length > 0) {
+          const formatLabelMap: Record<typeof universal.detectedFormat, string> = {
+            sillytavern_jsonl: 'SillyTavern JSONL',
+            chatgpt_json: 'ChatGPT JSON',
+            character_ai_json: 'Character.AI JSON',
+            openai_messages_json: 'OpenAI/Claude Messages JSON',
+            unknown: '通用对话',
+          };
+          const formatLabel = formatLabelMap[universal.detectedFormat];
+          const title = `${formatLabel} 导入 · ${universal.headerMeta?.charName || activeCard.name} (${universal.messages.length}条)`;
+          const result = await store.importChatArchivesAsync(activeCard.id, [{
+            id: `archive_import_${Date.now()}`,
+            title,
+            kind: 'save',
+            createdAt: Date.now(),
+            messages: universal.messages,
+          }]);
+          if (!sameCard()) return;
+          await refreshArchives();
+          if (!sameCard()) return;
+          if (result.imported === 0) { showFeatureNotice('未导入存档：档案库可能已满或保存失败'); return; }
+          const warnNote = universal.warnings.length > 0 ? `\n注意：${universal.warnings.join('；')}` : '';
+          if (window.confirm(`已识别并导入 ${formatLabel} 对话（共 ${universal.messages.length} 条消息）到剧情档案库。${warnNote}\n\n是否立即加载这条对话并继续聊？`)) {
+            if (!sameSession() || requestControllerRef.current || isLoadingRef.current) {
+              showFeatureNotice('已导入档案，请在档案库打开；当前聊天未替换');
+              return;
+            }
+            if (messagesRef.current.length > 0 && !recordAutoBackupBeforeMutation('覆盖导入对话前备份', messagesRef.current)) {
+              showFeatureNotice('档案已导入，但当前对话备份失败，未替换聊天');
+              return;
+            }
+            if (typeof abortAllAuxControllers === 'function') abortAllAuxControllers();
+            const freshLib = branchLibraryRef.current
+              ? startFreshBranchSession(branchLibraryRef.current)
+              : null;
+            if (freshLib) {
+              commitLibrary(freshLib, true, universal.messages);
+            } else {
+              noteMemorySourcesChanged(universal.messages);
+            }
+            try { localStorage.removeItem(`ycy_tavern_explicit_reset_${activeCard.id}`); } catch {}
+            setActiveArchiveId(null);
+            messagesRef.current = universal.messages;
+            setMessages(universal.messages);
+            void store.saveSessionAsync(activeCard.id, universal.messages);
+            setShowArchives(false);
+            showFeatureNotice(`已加载 ${universal.messages.length} 条 ${formatLabel} 对话记录`);
           } else {
-            noteMemorySourcesChanged(parsedJsonl.messages);
+            showFeatureNotice(result.imported > 0 ? `已导入 ${universal.messages.length} 条 ${formatLabel} 对话至档案库` : '档案库可能已满');
           }
-          try { localStorage.removeItem(`ycy_tavern_explicit_reset_${activeCard.id}`); } catch {}
-          setActiveArchiveId(null);
-          messagesRef.current = parsedJsonl.messages;
-          setMessages(parsedJsonl.messages);
-          void store.saveSessionAsync(activeCard.id, parsedJsonl.messages);
-          setShowArchives(false);
-          showFeatureNotice(`已加载 ${parsedJsonl.messages.length} 条 ST 对话记录`);
-        } else {
-          showFeatureNotice(result.imported > 0 ? `已导入 ${parsedJsonl.messages.length} 条 ST .jsonl 对话至档案库` : '档案库可能已满');
+          return;
         }
-        return;
       }
       const parsed: unknown = JSON.parse(rawFileText);
       const raw = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
@@ -8647,6 +9136,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     onCutFromMessage: (_msg: ChatMsg) => {},
     onToggleBulkSelect: (_msgId: string) => {},
     onOpenSwipeGrid: (_m: ChatMsg) => {},
+    onEditPrivateNote: (_m: ChatMsg) => {},
+    onRewriteMessage: (_m: ChatMsg) => {},
     onPickMove: (_text: string) => {},
     onOpenGroupSettings: () => {},
   });
@@ -8689,6 +9180,19 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     onCutFromMessage: handleCutFromMessage,
     onToggleBulkSelect: toggleBulkSelectMessage,
     onOpenSwipeGrid: (m) => { setSwipeGridMessageId(m.id); },
+    onEditPrivateNote: (m) => {
+      const nextNote = window.prompt('编辑这条消息的本地私人批注（仅本地展示，绝不发给 AI；留空则清除）：', m.privateNote || '');
+      if (nextNote === null) return;
+      const trimmed = nextNote.trim().slice(0, 500);
+      const updated = messagesRef.current.map((item) => (
+        item.id === m.id ? { ...item, privateNote: trimmed || undefined } : item
+      ));
+      messagesRef.current = updated;
+      setMessages(updated);
+      void store.saveSessionAsync(activeCard.id, updated);
+      showFeatureNotice(trimmed ? '📝 已保存本地私人批注（不发给 AI）' : '已清除该楼层私人批注');
+    },
+    onRewriteMessage: (m) => { setRewriteTargetMessage(m); },
     onPickMove: fillImmersiveMove,
     onOpenGroupSettings: openImmersiveGroupSettings,
   };
@@ -8719,6 +9223,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     onCutFromMessage: (msg: ChatMsg) => msgHandlersRef.current.onCutFromMessage(msg),
     onToggleBulkSelect: (msgId: string) => msgHandlersRef.current.onToggleBulkSelect(msgId),
     onOpenSwipeGrid: (m: ChatMsg) => msgHandlersRef.current.onOpenSwipeGrid(m),
+    onEditPrivateNote: (m: ChatMsg) => msgHandlersRef.current.onEditPrivateNote(m),
+    onRewriteMessage: (m: ChatMsg) => msgHandlersRef.current.onRewriteMessage(m),
     onPickMove: (text: string) => msgHandlersRef.current.onPickMove(text),
     onOpenGroupSettings: () => msgHandlersRef.current.onOpenGroupSettings(),
   }), []);
@@ -9186,10 +9692,26 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               const isUser = msg.role === 'user';
               const messageSpeaker = getMessageSpeaker(msg);
               const globalIdx = Math.max(0, messages.length - renderedMessages.length) + renderedIdx;
+              const showCutoffBanner = contextCutoffInfo.droppedCount > 0 && contextCutoffInfo.firstIncludedMessageId === msg.id;
               return (
-                <TavernMessageItem
-                  key={msg.id}
-                  msg={msg}
+                <React.Fragment key={msg.id}>
+                  {showCutoffBanner && (
+                    <div
+                      data-testid="tavern-context-cutoff-divider"
+                      className="my-2 flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-dashed border-amber-300/90 bg-amber-50/85 px-3 py-1.5 text-[10px] font-bold text-amber-800 shadow-sm"
+                    >
+                      <span>✂️ 以上 {contextCutoffInfo.droppedCount} 条已超出当前上下文窗口（不会发给 AI） · 以下 {contextCutoffInfo.includedCount} 条在窗口内</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowMemoryModal(true)}
+                        className="rounded-lg border border-amber-300 bg-white px-2 py-0.5 text-[9.5px] font-black text-amber-700 hover:bg-amber-100"
+                      >
+                        🧠 记忆与上下文
+                      </button>
+                    </div>
+                  )}
+                  <TavernMessageItem
+                    msg={msg}
                   isUser={isUser}
                   messageSpeaker={messageSpeaker}
                   isGroupScene={isGroupScene}
@@ -9256,7 +9778,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   showMessageTokenCount={generationConfig.showMessageTokenCount !== false}
                   ttsNarrateTranslatedOnly={generationConfig.ttsNarrateTranslatedOnly === true}
                   onOpenSwipeGrid={stableMsgHandlers.onOpenSwipeGrid}
-                />
+                  onEditPrivateNote={stableMsgHandlers.onEditPrivateNote}
+                  onRewriteMessage={stableMsgHandlers.onRewriteMessage}
+                  />
+                </React.Fragment>
               );
             }}
           />
@@ -9689,6 +10214,46 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             </div>
           )}
 
+          {/* ST `WorldInfoInfo` 本轮实时触发世界书词条胶囊 */}
+          {lastTriggeredWorldbookEntries.length > 0 && (
+            <div className="px-1 pb-0.5">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setWiHudExpanded((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50/90 px-2.5 py-0.5 text-[9px] font-black text-emerald-800 hover:bg-emerald-100"
+                >
+                  <span>📖 本轮触发 {lastTriggeredWorldbookEntries.length} 条世界书</span>
+                  <span>{wiHudExpanded ? '▴' : '▾'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setLastTriggeredWorldbookEntries([]); setWiHudExpanded(false); }}
+                  aria-label="收起本轮世界书提示"
+                  className="rounded-full p-0.5 text-slate-400 hover:text-slate-600"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+              {wiHudExpanded && (
+                <div className="mt-1 max-h-28 space-y-1 overflow-y-auto rounded-2xl border border-emerald-200/80 bg-white/95 p-2 text-[9.5px] shadow-xs">
+                  {lastTriggeredWorldbookEntries.map((hit, idx) => (
+                    <div key={`${hit.bookName}_${hit.entryName}_${idx}`} className="flex items-start justify-between gap-2 border-b border-emerald-50 pb-1 last:border-b-0 last:pb-0">
+                      <div className="min-w-0 flex-1">
+                        <span className="font-black text-slate-800">{hit.entryName}</span>
+                        <span className="ml-1.5 text-[8.5px] text-slate-400">({hit.bookName})</span>
+                        {hit.preview && <p className="truncate text-[9px] text-slate-500">{hit.preview}</p>}
+                      </div>
+                      <span className={`shrink-0 rounded px-1 py-0.5 text-[8px] font-bold ${hit.constant ? 'bg-sky-100 text-sky-700' : 'bg-emerald-100 text-emerald-700'}`}>
+                        {hit.constant ? '🔵常驻' : '🟢触发'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* 待发送文本文档胶囊 (ST 1.19 extensions/attachments) */}
           {attachedTextFiles.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 px-1 py-1">
@@ -9966,6 +10531,19 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               </button>
             )}
 
+            {!isLoading && input.trim().length >= 2 && !input.trim().startsWith('/') && (
+              <button
+                type="button"
+                disabled={upgradingDraft}
+                onClick={() => void runUpgradePlayerDraft(input)}
+                title="AI 润色升级当前输入草稿（ST ace-draft-upgrader）"
+                aria-label="润色升级输入草稿"
+                className="liquid-btn shrink-0 rounded-2xl border border-amber-200 bg-amber-50/90 p-2.5 text-amber-600 shadow-xs transition-all hover:bg-amber-100 active:scale-95 disabled:opacity-40"
+              >
+                <Sparkles className={`h-4 w-4 ${upgradingDraft ? 'animate-spin' : ''}`} />
+              </button>
+            )}
+
             <button onClick={() => { setShowActionMenu((value) => !value); setShowQuickMenu(false); }} aria-label="打开会话工具" className={`liquid-btn shrink-0 rounded-2xl border p-2.5 transition-all ${showActionMenu ? 'border-pink-300 bg-pink-50 text-pink-600 shadow-sm' : 'border-white/80 bg-white/90 text-slate-600 hover:border-pink-200 hover:text-pink-600 shadow-xs'}`}><Grid2X2 className="h-4 w-4" /></button>
 
             {(isLoading || Boolean(regeneratingMessageId) || Boolean(continuingMessageId)) ? (
@@ -10158,6 +10736,66 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 </span>
               </button>
               <button onClick={openCardExtraction} className="rounded-2xl border border-pink-100/90 bg-white p-2.5 text-center text-slate-700 hover:bg-pink-50/50 hover:border-pink-200 transition-all shadow-xs"><IdCard className="mx-auto h-4 w-4 text-purple-500" /><span className="mt-1 block text-[9px] font-bold">生成角色卡</span></button>
+              <button
+                type="button"
+                onClick={() => { setShowActionMenu(false); setShowTrackerModal(true); }}
+                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${sceneTrackerState.enabled && hasTrackerContent(sceneTrackerState) ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-emerald-200/70 bg-white text-slate-700 hover:bg-emerald-50/60'}`}
+              >
+                <span className={`absolute right-1 top-1 rounded-full px-1 text-[7px] font-bold ${sceneTrackerState.enabled ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-500'}`}>{sceneTrackerState.enabled ? 'ON' : 'OFF'}</span>
+                <Activity className="mx-auto h-4 w-4 text-emerald-600" />
+                <span className="mt-1 block text-[9px] font-bold">状态追踪</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setShowActionMenu(false); setShowTimelineModal(true); }}
+                className="rounded-2xl border border-pink-200 bg-pink-50/60 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-pink-100"
+              >
+                <Archive className="mx-auto h-4 w-4 text-pink-600" />
+                <span className="mt-1 block text-[9px] font-bold">剧情时间轴</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setShowActionMenu(false); setShowWorldbookRecommender(true); }}
+                className="rounded-2xl border border-indigo-200 bg-indigo-50/65 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-indigo-100"
+              >
+                <Sparkles className="mx-auto h-4 w-4 text-indigo-600" />
+                <span className="mt-1 block text-[9px] font-bold">AI 提炼词条</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setShowActionMenu(false); setShowQuickPersonaModal(true); }}
+                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${personaOverlayState.enabled ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-pink-200/80 bg-white text-slate-700 hover:bg-pink-50/60'}`}
+              >
+                {personaOverlayState.enabled && (
+                  <span className="absolute right-1 top-1 rounded-full bg-amber-500 px-1 text-[7px] font-bold text-white">补丁</span>
+                )}
+                <Users className="mx-auto h-4 w-4 text-pink-600" />
+                <span className="mt-1 block text-[9px] font-bold">快捷人设</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setShowActionMenu(false); setShowSlopInspectorModal(true); }}
+                className="rounded-2xl border border-amber-200 bg-amber-50/65 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-amber-100"
+              >
+                <ShieldCheck className="mx-auto h-4 w-4 text-amber-600" />
+                <span className="mt-1 block text-[9px] font-bold">防套话体检</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setShowActionMenu(false); setShowChapterCollapseModal(true); }}
+                className="rounded-2xl border border-indigo-200 bg-indigo-50/65 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-indigo-100"
+              >
+                <Archive className="mx-auto h-4 w-4 text-indigo-600" />
+                <span className="mt-1 block text-[9px] font-bold">章回折叠</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setShowActionMenu(false); setShowCharacterBioModal(true); }}
+                className="rounded-2xl border border-pink-200 bg-pink-50/65 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-pink-100"
+              >
+                <IdCard className="mx-auto h-4 w-4 text-pink-600" />
+                <span className="mt-1 block text-[9px] font-bold">角色速查</span>
+              </button>
             </div>
           </div>
 
@@ -10180,6 +10818,39 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 <span className="mt-1 block text-[9px] font-bold">故事游乐室</span>
               </button>
               <button onClick={() => generateSceneCard()} className="rounded-2xl border border-pink-100/90 bg-white p-2.5 text-center text-slate-700 hover:bg-pink-50/50 hover:border-pink-200 transition-all shadow-xs"><Camera className="mx-auto h-4 w-4 text-pink-500" /><span className="mt-1 block text-[9px] font-bold">生成图片</span></button>
+              <button
+                type="button"
+                onClick={() => { setShowActionMenu(false); setShowNovelReaderModal(true); }}
+                className="rounded-2xl border border-amber-200 bg-amber-50/65 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-amber-100"
+              >
+                <BookOpen className="mx-auto h-4 w-4 text-amber-700" />
+                <span className="mt-1 block text-[9px] font-bold">小说阅读器</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setShowActionMenu(false); setShowDiceTrayModal(true); }}
+                className="rounded-2xl border border-violet-200 bg-violet-50/65 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-violet-100"
+              >
+                <Sparkles className="mx-auto h-4 w-4 text-violet-600" />
+                <span className="mt-1 block text-[9px] font-bold">跑团骰盘</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowActionMenu(false);
+                  const lastIdx = messages.map((m) => m.role).lastIndexOf('assistant');
+                  const target = lastIdx >= 0 ? messages[lastIdx] : messages[messages.length - 1];
+                  if (!target) {
+                    showFeatureNotice('暂无可制作海报的对话内容');
+                    return;
+                  }
+                  setQuoteCardTarget({ quote: target.content, floor: (lastIdx >= 0 ? lastIdx : messages.length - 1) + 1 });
+                }}
+                className="rounded-2xl border border-rose-200 bg-rose-50/65 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-rose-100"
+              >
+                <ImageIcon className="mx-auto h-4 w-4 text-rose-600" />
+                <span className="mt-1 block text-[9px] font-bold">金句海报</span>
+              </button>
               <button
                 type="button"
                 onClick={() => { setShowActionMenu(false); setShowWallpaperModal(true); }}
@@ -10586,8 +11257,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                       </div>
                     </div>
                     {normalizedArchiveSearch && <ArchiveMessageMatches key={normalizedArchiveSearch} messages={archive.messages} query={archiveSearch} />}
-                    <div className="mt-2 grid grid-cols-[1fr_auto] gap-2">
+                    <div className="mt-2 grid grid-cols-[1fr_auto_auto] gap-2">
                       <button onClick={() => restoreArchive(archive)} className="rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 py-2 text-[10px] font-black text-white shadow-xs active:scale-95">从此处继续</button>
+                      <button onClick={() => mergeArchiveIntoCurrent(archive)} title="将此存档消息拼接追加到当前对话末尾" aria-label={`合并存档 ${archive.title}`} className="rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 text-[10px] font-black text-indigo-700 hover:bg-indigo-100 shadow-xs">🔗 合并</button>
                       <button onClick={() => void exportChatLibrary([archive], false)} aria-label={`导出存档 ${archive.title}`} className="rounded-xl border border-pink-200 bg-white px-3 text-slate-700 hover:bg-pink-50 shadow-xs"><Download className="h-3.5 w-3.5" /></button>
                     </div>
                   </article>
@@ -10750,14 +11422,54 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 {nextAuthorNoteWillInject ? '下一条消息：将注入作者注释' : authorNoteDraft.note ? '下一条消息：未到设定轮次，不注入' : '填写导演要求后才会注入'}
               </div>
 
-              <div>
-                <p className="mb-1.5 text-[9px] font-bold text-slate-600">快速模板</p>
-                <div className="flex flex-wrap gap-1.5">
-                  {[
-                    '推进到下一个明确场景，但不要替玩家行动。',
-                    '放慢节奏，增加环境、动作和微表情描写。',
-                    '保持角色主动推动剧情，同时给玩家留下选择空间。',
-                  ].map((template) => <button key={template} type="button" onClick={() => setAuthorNoteDraft({ ...authorNoteDraft, note: [authorNoteDraft.note, template].filter(Boolean).join('\n').slice(0, TAVERN_AUTHOR_NOTE_MAX_LENGTH) })} className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-1.5 text-left text-[9px] font-bold text-[#76502f]">+ {template}</button>)}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[10px] font-black text-slate-700">📚 导演模板库（内置 + 自定义）</p>
+                  {authorNoteDraft.note.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const title = window.prompt('给当前作者注释模板起个名字（如：慢热悬疑风）');
+                        if (!title || !title.trim()) return;
+                        saveCustomAuthorNoteTemplate(title.trim(), authorNoteDraft.note.trim());
+                        setAuthorNoteTemplatesVersion((v) => v + 1);
+                        showFeatureNotice(`已保存自定义作者注释模板「${title.trim()}」`);
+                      }}
+                      className="rounded-lg border border-amber-300 bg-amber-100/80 px-2 py-0.5 text-[9px] font-black text-amber-900 hover:bg-amber-200"
+                    >
+                      ⭐ 存为模板
+                    </button>
+                  )}
+                </div>
+                <div key={authorNoteTemplatesVersion} className="flex flex-wrap gap-1.5">
+                  {listAllAuthorNoteTemplates().map((tpl) => (
+                    <span key={tpl.id} className="inline-flex items-center overflow-hidden rounded-lg border border-amber-200 bg-amber-50">
+                      <button
+                        type="button"
+                        title={tpl.content}
+                        onClick={() => setAuthorNoteDraft({
+                          ...authorNoteDraft,
+                          note: [authorNoteDraft.note, tpl.content].filter(Boolean).join('\n').slice(0, TAVERN_AUTHOR_NOTE_MAX_LENGTH),
+                        })}
+                        className="px-2 py-1 text-left text-[9.5px] font-bold text-[#76502f] hover:bg-amber-100"
+                      >
+                        {tpl.builtIn ? '✦ ' : '★ '}{tpl.title}
+                      </button>
+                      {!tpl.builtIn && (
+                        <button
+                          type="button"
+                          aria-label={`删除模板 ${tpl.title}`}
+                          onClick={() => {
+                            deleteCustomAuthorNoteTemplate(tpl.id);
+                            setAuthorNoteTemplatesVersion((v) => v + 1);
+                          }}
+                          className="border-l border-amber-200 px-1.5 py-1 text-[9px] font-black text-rose-500 hover:bg-rose-50"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </span>
+                  ))}
                 </div>
               </div>
             </div>
@@ -12021,6 +12733,287 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             locateMessage(hit.messageId);
           }}
           onClose={() => setShowGlobalSearchModal(false)}
+        />
+      )}
+
+      {showTrackerModal && (
+        <TavernSceneTrackerModal
+          open={true}
+          charName={activeCard.nickname || activeCard.name}
+          state={sceneTrackerState}
+          syncing={syncingTracker}
+          onChange={(next) => {
+            const saved = saveTavernSceneTracker(activeCard.id, next);
+            setSceneTrackerState(saved);
+          }}
+          onAiSync={async () => {
+            if (syncingTracker) return;
+            setSyncingTracker(true);
+            try {
+              const prompt = buildTrackerUpdatePrompt(
+                sceneTrackerState,
+                messagesRef.current.slice(-6),
+                activeCard.nickname || activeCard.name,
+                store.getTavernModelConfig().userName || '旅人',
+              );
+              const ctrl = new AbortController();
+              const raw = await runTavernTextModel(prompt.systemPrompt, prompt.userPrompt, ctrl.signal, 'objective_eval');
+              const parsed = parseTrackerUpdateJson(raw, sceneTrackerState);
+              if (!parsed) {
+                showFeatureNotice('AI 未返回有效状态 JSON，请稍后重试');
+                return;
+              }
+              const saved = saveTavernSceneTracker(activeCard.id, parsed);
+              setSceneTrackerState(saved);
+              showFeatureNotice('✨ 已从近期对话自动同步场景状态追踪');
+            } catch (err) {
+              showFeatureNotice(err instanceof Error ? `自动同步失败：${err.message}` : '自动同步失败');
+            } finally {
+              setSyncingTracker(false);
+            }
+          }}
+          onClose={() => setShowTrackerModal(false)}
+        />
+      )}
+
+      {showTimelineModal && (
+        <TavernTimelineModal
+          open={true}
+          charName={activeCard.nickname || activeCard.name}
+          messages={messages}
+          bookmarkedIds={new Set(bookmarks.map((b) => b.id))}
+          onLocate={locateMessage}
+          onClose={() => setShowTimelineModal(false)}
+        />
+      )}
+
+      {showWorldbookRecommender && (
+        <TavernWorldbookRecommenderModal
+          open={true}
+          charName={activeCard.nickname || activeCard.name}
+          books={loadTavernWorldbooks()}
+          recommendations={wiRecommendations}
+          loading={wiRecommendLoading}
+          onGenerate={async () => {
+            setWiRecommendLoading(true);
+            try {
+              const allBooks = loadTavernWorldbooks();
+              const existingNames = allBooks.flatMap((b) => b.entries.map((e) => e.name));
+              const prompt = buildWorldbookRecommendPrompt(
+                messagesRef.current,
+                activeCard.nickname || activeCard.name,
+                store.getTavernModelConfig().userName || '旅人',
+                existingNames,
+              );
+              const ctrl = new AbortController();
+              const raw = await runTavernTextModel(prompt.systemPrompt, prompt.userPrompt, ctrl.signal, 'summary');
+              const parsed = parseWorldbookRecommendedEntries(raw);
+              setWiRecommendations(parsed);
+              if (parsed.length === 0) showFeatureNotice('近期剧情中未提炼出新的可沉淀世界书词条');
+            } catch (err) {
+              showFeatureNotice(err instanceof Error ? `提炼失败：${err.message}` : '提炼失败');
+            } finally {
+              setWiRecommendLoading(false);
+            }
+          }}
+          onCommit={(targetBookId, selectedEntries) => {
+            const res = commitRecommendedWorldbookEntries(
+              loadTavernWorldbooks(),
+              targetBookId,
+              selectedEntries,
+              `${activeCard.nickname || activeCard.name} · 剧情沉淀`,
+              activeCard.id,
+            );
+            if (res.addedCount > 0) {
+              saveTavernWorldbooks(res.books);
+              showFeatureNotice(`✨ 已向世界书「${res.bookName}」写入 ${res.addedCount} 条新词条`);
+              setShowWorldbookRecommender(false);
+            } else {
+              showFeatureNotice('所选词条均已存在或未写入新内容');
+            }
+          }}
+          onClose={() => setShowWorldbookRecommender(false)}
+        />
+      )}
+
+      {showQuickPersonaModal && (
+        <TavernQuickPersonaModal
+          open={true}
+          charName={activeCard.nickname || activeCard.name}
+          presets={store.getPlayerProfile().presets}
+          boundPresetId={lockedPersonaId || undefined}
+          overlay={personaOverlayState}
+          onSelectBoundPreset={(presetId) => {
+            const personaSessKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
+            setChatLockedPersonaId(personaSessKey, presetId || null);
+            setLockedPersonaId(presetId || null);
+            const matched = presetId ? store.getPlayerProfile().presets.find((p) => p.id === presetId) : null;
+            showFeatureNotice(matched ? `已锁定当前对话人设：「${matched.name}」` : '已恢复跟随全局/角色绑定人设');
+          }}
+          onChangeOverlay={(next) => {
+            const saved = saveTavernPersonaOverlay(activeCard.id, next);
+            setPersonaOverlayState(saved);
+          }}
+          onClose={() => setShowQuickPersonaModal(false)}
+        />
+      )}
+
+      {showSlopInspectorModal && (
+        <TavernSlopInspectorModal
+          open={true}
+          charName={activeCard.nickname || activeCard.name}
+          messages={messages}
+          onApplyAntiSlopToAuthorNote={(ruleText) => {
+            const currentAn = store.getAuthorNote(activeCard.id);
+            const merged = currentAn.note.includes(ruleText)
+              ? currentAn.note
+              : [currentAn.note.trim(), ruleText].filter(Boolean).join('\n').slice(0, TAVERN_AUTHOR_NOTE_MAX_LENGTH);
+            const saved = store.saveAuthorNote(activeCard.id, { ...currentAn, enabled: true, note: merged });
+            if (saved) {
+              setAuthorNoteState(saved);
+              setAuthorNoteDraft(saved);
+              showFeatureNotice('🛡️ 已将防套话/防复读负向规则写入作者注释');
+            }
+          }}
+          onClose={() => setShowSlopInspectorModal(false)}
+        />
+      )}
+
+      {rewriteTargetMessage && (
+        <TavernRewriteMessageModal
+          open={true}
+          charName={activeCard.nickname || activeCard.name}
+          originalContent={rewriteTargetMessage.content}
+          loading={rewritingMessage}
+          onRunRewrite={async (style, customInstruction) => {
+            const ok = await runMessageRewriteAsSwipe(rewriteTargetMessage, style, customInstruction);
+            if (ok) {
+              setRewriteTargetMessage(null);
+              showFeatureNotice('🪄 已生成润色新候选 (Swipe)，可随时左右切换对比原版');
+            }
+          }}
+          onClose={() => setRewriteTargetMessage(null)}
+        />
+      )}
+
+      {showNovelReaderModal && (
+        <TavernNovelReaderModal
+          open={true}
+          charName={activeCard.nickname || activeCard.name}
+          userName={store.getTavernModelConfig().userName || '旅人'}
+          messages={messages}
+          onExportStory={(format) => {
+            const text = exportTavernChatAsStory(
+              activeCard,
+              store.getTavernModelConfig().userName || '旅人',
+              messages.map((m) => ({ ...m, timestamp: m.timestamp ?? Date.now() })),
+              format,
+            );
+            const ext = format === 'html' ? 'html' : (format === 'txt' ? 'txt' : 'md');
+            const blob = new Blob([text], { type: format === 'html' ? 'text/html;charset=utf-8' : 'text/plain;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${(activeCard.nickname || activeCard.name).replace(/[\\/:*?"<>|\s]+/g, '_')}_novel.${ext}`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+            showFeatureNotice(`已导出电子书文件 (.${ext})`);
+          }}
+          onClose={() => setShowNovelReaderModal(false)}
+        />
+      )}
+
+      {showChapterCollapseModal && (
+        <TavernChapterCollapseModal
+          open={true}
+          charName={activeCard.nickname || activeCard.name}
+          totalMessages={messages.length}
+          loading={collapsingChapter}
+          onRunCollapse={async (startFloor, endFloor, hideOriginals) => {
+            setCollapsingChapter(true);
+            const ctrl = new AbortController();
+            const untrack = typeof trackAuxController === 'function' ? trackAuxController(ctrl) : () => {};
+            try {
+              const prompt = buildChapterCollapsePrompt(
+                messagesRef.current,
+                startFloor,
+                endFloor,
+                activeCard.nickname || activeCard.name,
+                store.getTavernModelConfig().userName || '旅人',
+              );
+              const raw = await runTavernTextModel(prompt.systemPrompt, prompt.userPrompt, ctrl.signal, 'summary');
+              const summaryText = sanitizeTavernVisibleContent(stripThinkingArtifacts(raw, false)).trim();
+              if (!summaryText) {
+                showFeatureNotice('AI 未返回有效章回摘要，请稍后重试');
+                return;
+              }
+              recordAutoBackupBeforeMutation(`章回折叠 #${startFloor}-#${endFloor} 前备份`, messagesRef.current);
+              const collapsed = applyChapterCollapseToMessages(
+                messagesRef.current,
+                startFloor,
+                endFloor,
+                summaryText,
+                hideOriginals,
+              );
+              messagesRef.current = collapsed.messages as ChatMsg[];
+              setMessages(collapsed.messages as ChatMsg[]);
+              void store.saveSessionAsync(activeCard.id, collapsed.messages as ChatMsg[]);
+              setShowChapterCollapseModal(false);
+              showFeatureNotice(
+                `📦 已生成 #${startFloor}–#${endFloor} 章回摘要${collapsed.hiddenCount > 0 ? `并隐藏 ${collapsed.hiddenCount} 条原文` : ''}`,
+              );
+            } catch (err) {
+              showFeatureNotice(err instanceof Error ? `章回折叠失败：${err.message}` : '章回折叠失败');
+            } finally {
+              untrack();
+              setCollapsingChapter(false);
+            }
+          }}
+          onClose={() => setShowChapterCollapseModal(false)}
+        />
+      )}
+
+      {showCharacterBioModal && (
+        <TavernCharacterBioModal
+          open={true}
+          card={activeCard}
+          onClose={() => setShowCharacterBioModal(false)}
+        />
+      )}
+
+      {showDiceTrayModal && (
+        <TavernDiceTrayModal
+          open={true}
+          onSendRollToChat={(formattedText, asSystemNote) => {
+            if (asSystemNote) {
+              const noteMsg: ChatMsg = {
+                id: `dice_sys_${Date.now().toString(36)}`,
+                role: 'system',
+                content: formattedText,
+                timestamp: Date.now(),
+              };
+              const next = [...messagesRef.current, noteMsg];
+              messagesRef.current = next;
+              setMessages(next);
+              void store.saveSessionAsync(activeCard.id, next);
+              showFeatureNotice('🎲 骰子检定已记入剧情旁白');
+            } else {
+              void handleSend(formattedText);
+            }
+          }}
+          onClose={() => setShowDiceTrayModal(false)}
+        />
+      )}
+
+      {quoteCardTarget && (
+        <TavernQuoteCardModal
+          open={true}
+          charName={activeCard.nickname || activeCard.name}
+          initialQuote={quoteCardTarget.quote}
+          floor={quoteCardTarget.floor}
+          onClose={() => setQuoteCardTarget(null)}
         />
       )}
 

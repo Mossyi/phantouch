@@ -37,6 +37,7 @@ import { LLMClient } from '../../core/ai/llmClient';
 import { DZMMApiClient } from '../../core/tavern/dzmmApiClient';
 import { useAppStore } from '../../store/useAppStore';
 import {
+  BUILT_IN_JAILBREAK_STARTER_PRESETS,
   TAVERN_JAILBREAK_EVENT,
   TAVERN_JAILBREAK_MARKER_LABELS,
   TAVERN_JAILBREAK_MAX_DEPTH,
@@ -60,6 +61,7 @@ import {
   getActiveTavernJailbreakPreset,
   hasInterleavedMarkers,
   importTavernJailbreakJson,
+  installBuiltInJailbreakPreset,
   loadTavernJailbreakConfig,
   processReplyWithJailbreakPreset,
   resolveActiveTavernJailbreakPreset,
@@ -1096,6 +1098,44 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
             </button>
           </div>
         )}
+
+        <div className="rounded-2xl border border-rose-100 bg-rose-50/45 p-2.5 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-black text-rose-800">🎁 官方文风编排预设套装（一键导入并启用）</span>
+            <span className="text-[8.5px] text-rose-600/80">零配置开箱即用</span>
+          </div>
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+            {BUILT_IN_JAILBREAK_STARTER_PRESETS.map((starter) => {
+              const exists = config.presets.some((p) => p.name.trim() === starter.name.trim());
+              return (
+                <button
+                  key={starter.id}
+                  type="button"
+                  onClick={() => {
+                    const res = installBuiltInJailbreakPreset(config, starter.id);
+                    persistNow(
+                      res.config,
+                      res.installed ? `✨ 已导入并启用「${res.presetName}」` : `已切换到「${res.presetName}」`,
+                    );
+                  }}
+                  className={`rounded-xl border p-2 text-left transition ${
+                    exists
+                      ? 'border-emerald-200 bg-emerald-50/70'
+                      : 'border-rose-200/80 bg-white hover:border-rose-400'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="truncate text-[10px] font-black text-slate-800">{starter.name}</span>
+                    <span className={`shrink-0 rounded px-1.5 py-0.5 text-[8px] font-black ${exists ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
+                      {exists ? '已添加' : starter.modelHint}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 line-clamp-1 text-[8.5px] text-slate-500">{starter.description}</p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         <div className="flex flex-wrap gap-1.5">
           {config.presets.map((preset) => {

@@ -517,10 +517,10 @@ const InlineNarrativeRenderer: React.FC<{
 
         if (token.type === 'action') {
           const actionClass = isUser
-            ? 'italic font-medium text-sky-100'
+            ? 'tavern-narrative-italic italic font-medium text-sky-100'
             : isDark
-            ? 'italic font-semibold text-sky-300 tracking-wide'
-            : 'italic text-[#4a6f94]';
+            ? 'tavern-narrative-italic italic font-semibold text-sky-300 tracking-wide'
+            : 'tavern-narrative-italic italic text-[#4a6f94]';
           return (
             <span key={tokenIdx} className={actionClass}>
               {renderedText}
@@ -530,10 +530,10 @@ const InlineNarrativeRenderer: React.FC<{
 
         if (token.type === 'thought') {
           const thoughtClass = isUser
-            ? 'italic font-medium text-purple-200'
+            ? 'tavern-narrative-italic italic font-medium text-purple-200'
             : isDark
-            ? 'italic font-semibold text-purple-300 tracking-wide'
-            : 'italic text-[#7c55a8]';
+            ? 'tavern-narrative-italic italic font-semibold text-purple-300 tracking-wide'
+            : 'tavern-narrative-italic italic text-[#7c55a8]';
           return (
             <span key={tokenIdx} className={thoughtClass}>
               {renderedText}
@@ -543,10 +543,10 @@ const InlineNarrativeRenderer: React.FC<{
 
         if (token.type === 'dialogue') {
           const dialogueClass = isUser
-            ? 'font-bold text-rose-200 tracking-wide'
+            ? 'tavern-dialogue-quote font-bold text-rose-200 tracking-wide'
             : isDark
-            ? 'font-bold text-rose-300 tracking-wide'
-            : 'font-semibold text-[#c0265f]';
+            ? 'tavern-dialogue-quote font-bold text-rose-300 tracking-wide'
+            : 'tavern-dialogue-quote font-semibold text-[#c0265f]';
           return (
             <span key={tokenIdx} className={dialogueClass}>
               {renderedText}

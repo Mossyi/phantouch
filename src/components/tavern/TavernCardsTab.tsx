@@ -60,10 +60,14 @@ import {
 import { CANONICAL_TAVERN_EMOTIONS } from '../../core/tavern/tavernEmotions';
 import { createStoredWallpaper, createStoredSprite } from '../../core/tavern/tavernImageStorage';
 import {
+  buildAlternateGreetingPrompt,
   buildTavernCardWriterRequest,
+  forkTavernCardVariant,
   parseAIGeneratedTavernCard,
+  parseAlternateGreetingReply,
   TAVERN_CARD_WRITER_SYSTEM_PROMPT,
 } from '../../core/tavern/tavernCardWriter';
+import { auditTavernCharacterCard } from '../../core/tavern/tavernCardLinter';
 import { DZMMApiClient } from '../../core/tavern/dzmmApiClient';
 import { LLMClient } from '../../core/ai/llmClient';
 import { buildTavernAuxiliaryLlmGenerationOptions, loadTavernConnectionProfiles } from '../../core/tavern/tavernConnectionProfiles';
@@ -190,6 +194,8 @@ export const TavernCardsTab: React.FC<Props> = ({
   const [sortMode, setSortMode] = useState<'pinned_recent' | 'tokens_desc' | 'name' | 'default'>('pinned_recent');
   const [bulkMode, setBulkMode] = useState(false);
   const [showGlobalSearchModal, setShowGlobalSearchModal] = useState(false);
+  const [altGreetingHint, setAltGreetingHint] = useState('');
+  const [generatingAltGreeting, setGeneratingAltGreeting] = useState(false);
   const [revealedSpoilerIds, setRevealedSpoilerIds] = useState<Set<string>>(() => new Set());
   const spoilerFreeMode = store.getGenerationConfig().spoilerFreeMode === true;
   const [pendingDuplicateImport, setPendingDuplicateImport] = useState<{
@@ -1959,14 +1965,38 @@ export const TavernCardsTab: React.FC<Props> = ({
                 支持纯手打输入，也可配合右侧 AI 助手逐行构思润色。保存仅写入本机，安全可控。
               </p>
             </div>
-            <button
-              type="button"
-              onClick={closeStudioEditor}
-              aria-label="关闭角色编辑"
-              className="rounded-lg border border-pink-100 bg-white p-1.5 text-slate-400 hover:text-slate-600"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {cards.some((c) => c.id === editingCard.id) && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const suffix = window.prompt('输入变体后缀（如：现代AU / 番外篇 / 黑化线）：', '平行线变体');
+                    if (suffix === null) return;
+                    const forked = forkTavernCardVariant(editingCard, suffix.trim() || '平行线变体');
+                    const ok = await store.addCardAsync(forked);
+                    if (!ok) {
+                      showNotice('派生变体卡失败：本地存储空间可能不足');
+                      return;
+                    }
+                    setCards(store.getCards());
+                    setEditingCard(forked);
+                    showNotice(`🎭 已派生新变体卡「${forked.name}」，可独立修改且不影响原卡`);
+                  }}
+                  title="克隆并派生平行线变体卡（保留立绘、表情与内置世界书，不影响原卡）"
+                  className="rounded-lg border border-violet-200 bg-violet-50 px-2 py-1 text-[9.5px] font-black text-violet-700 hover:bg-violet-100"
+                >
+                  🎭 派生变体卡
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={closeStudioEditor}
+                aria-label="关闭角色编辑"
+                className="rounded-lg border border-pink-100 bg-white p-1.5 text-slate-400 hover:text-slate-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
           </div>
 
           {/* AI 协同创作助手快捷横幅 */}
@@ -2189,6 +2219,58 @@ export const TavernCardsTab: React.FC<Props> = ({
                   />
                 </div>
               </div>
+              {(() => {
+                const audit = auditTavernCharacterCard(editingCard);
+                const badgeCls = audit.score >= 85
+                  ? 'bg-emerald-100 text-emerald-700'
+                  : audit.score >= 65
+                    ? 'bg-amber-100 text-amber-800'
+                    : 'bg-rose-100 text-rose-700';
+                return (
+                  <details className="rounded-2xl border border-indigo-200/80 bg-indigo-50/40 p-2.5 text-[10px]">
+                    <summary className="flex cursor-pointer items-center justify-between gap-2 font-black text-indigo-900">
+                      <span>🩺 角色卡体检与常驻 Token 诊断（ST CardRefinery）</span>
+                      <span className="flex items-center gap-1.5">
+                        <span className="font-mono text-[9.5px] text-indigo-700">常驻 ~{audit.permanentTokens} tok</span>
+                        <span className={`rounded-full px-2 py-0.5 text-[9px] font-black ${badgeCls}`}>{audit.score} 分</span>
+                      </span>
+                    </summary>
+                    <div className="mt-2 space-y-2 border-t border-indigo-100 pt-2">
+                      <div className="grid grid-cols-2 gap-1 text-[9.5px]">
+                        {audit.breakdown.map((row) => (
+                          <div key={row.label} className="flex items-center justify-between rounded-lg bg-white/90 px-2 py-1">
+                            <span className="truncate text-slate-600">{row.label}</span>
+                            <span className={`font-mono font-bold ${row.permanent ? 'text-indigo-700' : 'text-slate-400'}`}>
+                              {row.tokens}t
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                      {audit.issues.length === 0 ? (
+                        <p className="text-[9.5px] font-bold text-emerald-700">✓ 结构完整、常驻 Token 占比健康！</p>
+                      ) : (
+                        <ul className="space-y-1">
+                          {audit.issues.map((issue) => (
+                            <li
+                              key={issue.code}
+                              className={`rounded-lg px-2 py-1 text-[9.5px] font-medium ${
+                                issue.level === 'error'
+                                  ? 'bg-rose-50 text-rose-700'
+                                  : issue.level === 'warn'
+                                    ? 'bg-amber-50 text-amber-800'
+                                    : 'bg-white text-slate-600'
+                              }`}
+                            >
+                              {issue.level === 'error' ? '❌ ' : issue.level === 'warn' ? '⚠️ ' : '💡 '}
+                              {issue.message}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  </details>
+                );
+              })()}
             </div>
           )}
 
@@ -2207,7 +2289,7 @@ export const TavernCardsTab: React.FC<Props> = ({
               </div>
 
               <div className="space-y-2 rounded-2xl border border-pink-100 bg-pink-50/30 p-2.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[10px] font-black text-slate-700">
                     备用开场白（共 {(editingCard.alternateGreetings || []).length} 条 · 支持多段落）
                   </span>
@@ -2217,6 +2299,69 @@ export const TavernCardsTab: React.FC<Props> = ({
                     className="rounded-lg border border-pink-200 bg-white px-2 py-0.5 text-[9.5px] font-bold text-pink-600 hover:bg-pink-50"
                   >
                     + 新增一条
+                  </button>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={altGreetingHint}
+                    onChange={(e) => setAltGreetingHint(e.target.value)}
+                    placeholder="AI 灵感情境（可留空，如：雨夜咖啡馆重逢 / 学院祭天台）"
+                    maxLength={200}
+                    className="min-w-0 flex-1 rounded-xl border border-violet-200 bg-white px-2.5 py-1 text-[10px] text-slate-800 outline-none focus:border-violet-400"
+                  />
+                  <button
+                    type="button"
+                    disabled={generatingAltGreeting || (editingCard.alternateGreetings || []).length >= 24}
+                    onClick={async () => {
+                      if (generatingAltGreeting) return;
+                      setGeneratingAltGreeting(true);
+                      try {
+                        const { systemPrompt, userPrompt } = buildAlternateGreetingPrompt(editingCard, altGreetingHint);
+                        const tavernConfig = store.getTavernModelConfig();
+                        let reply = '';
+                        if (tavernConfig.provider === 'dzmm') {
+                          reply = await DZMMApiClient.chatWithCard({
+                            apiToken: tavernConfig.apiKey,
+                            model: tavernConfig.model,
+                            userName: tavernConfig.userName,
+                            card: editingCard,
+                            messages: [{ role: 'user', content: userPrompt }],
+                            systemPrompt,
+                          });
+                        } else {
+                          const useCustom = tavernConfig.provider === 'custom';
+                          const client = new LLMClient({
+                            ...llmConfig,
+                            apiKey: useCustom ? tavernConfig.apiKey : llmConfig.apiKey,
+                            baseUrl: useCustom ? tavernConfig.baseUrl : llmConfig.baseUrl,
+                            model: useCustom ? tavernConfig.model : llmConfig.model,
+                            selectedPersonaId: 'custom',
+                          }, {
+                            hardwareToolsEnabled: false,
+                            generation: buildTavernAuxiliaryLlmGenerationOptions(tavernConfig),
+                          });
+                          const res = await client.sendMessage(
+                            [{ id: `alt_greet_${Date.now()}`, role: 'user', content: userPrompt, timestamp: Date.now() }],
+                            [],
+                            systemPrompt,
+                          );
+                          reply = res.reply;
+                        }
+                        const cleaned = parseAlternateGreetingReply(reply);
+                        if (!cleaned) throw new Error('模型未返回有效开场白，请重试');
+                        updateEditingCard('alternateGreetings', [...(editingCard.alternateGreetings || []), cleaned].slice(0, 24));
+                        setAltGreetingHint('');
+                        showNotice('✨ AI 已生成一条新备用开场白（记得点击底部保存角色卡）');
+                      } catch (err) {
+                        showNotice(err instanceof Error ? `生成开场白失败：${err.message}` : '生成开场白失败');
+                      } finally {
+                        setGeneratingAltGreeting(false);
+                      }
+                    }}
+                    className="shrink-0 rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-500 px-2.5 py-1 text-[9.5px] font-black text-white shadow-xs hover:opacity-95 disabled:opacity-45"
+                  >
+                    {generatingAltGreeting ? '生成中…' : '✨ AI 生成开场白'}
                   </button>
                 </div>
                 {(editingCard.alternateGreetings || []).length === 0 ? (

@@ -25,10 +25,12 @@ import {
   WorldbookImportConflictItem,
   WorldbookImportConflictStrategy,
   analyzeWorldbookImportConflicts,
+  applyWorldbookEntryOrderReindex,
   applyWorldbookImportWithStrategy,
   batchReplaceWorldbookEntries,
   buildTavernWorldbookContext,
   buildTavernWorldbookInjection,
+  collectWorldbookRenameImpact,
   createTavernWorldbook,
   createTavernWorldbookEntry,
   detectWorldbookConflicts,
@@ -43,6 +45,7 @@ import {
   searchAcrossAllWorldbooks,
   simulateTavernWorldbooks,
   syncCardEmbeddedWorldbook,
+  transferWorldbookEntryAcrossBooks,
 } from '../../core/tavern/tavernWorldbooks';
 import { TAVERN_CARDS_CHANGED_EVENT, TavernStore } from '../../core/tavern/tavernData';
 import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
@@ -75,6 +78,11 @@ export const TavernWorldbookManager: React.FC = () => {
   } | null>(null);
   const [showBatchReplace, setShowBatchReplace] = useState(false);
   const [showSimulator, setShowSimulator] = useState(false);
+  const [showOrderReindex, setShowOrderReindex] = useState(false);
+  const [reindexStart, setReindexStart] = useState(100);
+  const [reindexStep, setReindexStep] = useState(10);
+  const [reindexDirection, setReindexDirection] = useState<'asc' | 'desc'>('asc');
+  const [reindexSortBy, setReindexSortBy] = useState<'current' | 'name' | 'priority' | 'order'>('current');
   const [simSampleText, setSimSampleText] = useState('');
   const [batchFindText, setBatchFindText] = useState('');
   const [batchReplaceText, setBatchReplaceText] = useState('');
@@ -1305,6 +1313,18 @@ export const TavernWorldbookManager: React.FC = () => {
                     >
                       🧪 触发测试
                     </button>
+                    <button
+                      type="button"
+                      disabled={selected.entries.length === 0}
+                      onClick={() => setShowOrderReindex((v) => !v)}
+                      className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition disabled:opacity-40 ${
+                        showOrderReindex
+                          ? 'border-indigo-500 bg-indigo-600 text-white'
+                          : 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                      }`}
+                    >
+                      📐 重排 Order
+                    </button>
                     {filteredSelectedEntries.length > 0 && filteredSelectedEntries.length < selected.entries.length && (
                       <button
                         type="button"
@@ -1327,6 +1347,94 @@ export const TavernWorldbookManager: React.FC = () => {
                     )}
                   </div>
                 </div>
+                {showOrderReindex && (
+                  <div className="space-y-2 rounded-xl border border-indigo-200 bg-indigo-50/50 p-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-black text-indigo-900">📐 批量重排 Order（ST 1.19 Apply Current Sorting）</span>
+                      <span className="text-[9px] font-bold text-indigo-600">
+                        共 {selected.entries.length} 条
+                        {(() => {
+                          const impact = collectWorldbookRenameImpact(selected, availableCards);
+                          return impact.boundCardNames.length > 0
+                            ? ` · 绑定 ${impact.boundCardNames.length} 张卡`
+                            : '';
+                        })()}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                      <label className="text-[9px] font-bold text-slate-600">
+                        排序基准
+                        <select
+                          value={reindexSortBy}
+                          onChange={(e) => setReindexSortBy(e.target.value as 'current' | 'name' | 'priority' | 'order')}
+                          className="mt-0.5 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10px] text-slate-800"
+                        >
+                          <option value="current">保持当前顺序</option>
+                          <option value="name">按词条名</option>
+                          <option value="priority">按优先级</option>
+                          <option value="order">按旧 Order</option>
+                        </select>
+                      </label>
+                      <label className="text-[9px] font-bold text-slate-600">
+                        方向
+                        <select
+                          value={reindexDirection}
+                          onChange={(e) => setReindexDirection(e.target.value as 'asc' | 'desc')}
+                          className="mt-0.5 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10px] text-slate-800"
+                        >
+                          <option value="asc">递增 (Asc)</option>
+                          <option value="desc">递减 (Desc)</option>
+                        </select>
+                      </label>
+                      <label className="text-[9px] font-bold text-slate-600">
+                        起始值 (Start)
+                        <input
+                          type="number"
+                          min={0}
+                          max={99999}
+                          value={reindexStart}
+                          onChange={(e) => setReindexStart(Math.max(0, Number(e.target.value) || 0))}
+                          className="mt-0.5 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-800"
+                        />
+                      </label>
+                      <label className="text-[9px] font-bold text-slate-600">
+                        步长 (Step)
+                        <input
+                          type="number"
+                          min={1}
+                          max={1000}
+                          value={reindexStep}
+                          onChange={(e) => setReindexStep(Math.max(1, Number(e.target.value) || 1))}
+                          className="mt-0.5 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-800"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[9px] text-slate-500">
+                        预览范围：{reindexStart} → {reindexStart + Math.max(0, selected.entries.length - 1) * reindexStep}（{reindexDirection === 'asc' ? '升序' : '降序'}）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const res = applyWorldbookEntryOrderReindex(selected.entries, {
+                            start: reindexStart,
+                            step: reindexStep,
+                            direction: reindexDirection,
+                            sortBy: reindexSortBy,
+                          });
+                          updateSelected(
+                            { entries: res.entries },
+                            `已按 ${res.start} 起步、步长 ${res.step}（${res.direction === 'asc' ? '递增' : '递减'}）重排 ${res.entries.length} 条 Order`,
+                          );
+                          setShowOrderReindex(false);
+                        }}
+                        className="rounded-lg bg-indigo-600 px-3 py-1 text-[10px] font-black text-white hover:bg-indigo-700"
+                      >
+                        立即重排应用
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {showSimulator && (() => {
                   const report = simulateTavernWorldbooks([selected], simSampleText);
                   return (
@@ -1725,6 +1833,33 @@ export const TavernWorldbookManager: React.FC = () => {
                     >
                       <Copy className="h-3.5 w-3.5" />
                     </button>
+                    {books.length >= 2 && (
+                      <select
+                        aria-label={`跨书复制或迁移 ${entry.name || entry.keywords[0] || '词条'}`}
+                        defaultValue=""
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          e.target.value = '';
+                          if (!val || !selected) return;
+                          const [mode, targetBookId] = val.split('::') as ['copy' | 'move', string];
+                          const res = transferWorldbookEntryAcrossBooks(books, selected.id, entry.id, targetBookId, mode);
+                          if (!res.transferred) {
+                            setNotice(res.reason || '跨书迁移失败');
+                            return;
+                          }
+                          commit(res.books, `已将词条${mode === 'move' ? '迁移' : '复制'}至「${res.targetBookName}」`);
+                        }}
+                        className="max-w-[78px] rounded-lg border border-indigo-100 bg-indigo-50/70 px-1 py-1 text-[8.5px] font-bold text-indigo-700 outline-none"
+                      >
+                        <option value="">↗ 跨书…</option>
+                        {books.filter((b) => b.id !== selected.id).map((b) => (
+                          <React.Fragment key={b.id}>
+                            <option value={`copy::${b.id}`}>复制到 {b.name}</option>
+                            <option value={`move::${b.id}`}>迁移到 {b.name}</option>
+                          </React.Fragment>
+                        ))}
+                      </select>
+                    )}
                     <button
                       type="button"
                       onClick={() => openEntry(entry)}

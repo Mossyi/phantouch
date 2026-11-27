@@ -71,6 +71,12 @@ import {
   type TavernCaptionPresetId,
   type TavernImageCaptionConfig,
 } from '../../core/tavern/tavernImageCaption';
+import {
+  loadCustomModelBookmarks,
+  removeCustomModelBookmark,
+  upsertCustomModelBookmark,
+  type TavernCustomModelBookmark,
+} from '../../core/tavern/tavernCustomModels';
 import { LLMClient } from '../../core/ai/llmClient';
 import {
   applyTavernGenerationPreset,
@@ -188,6 +194,7 @@ export const TavernApiTab: React.FC = () => {
   const [sttWakeDraft, setSttWakeDraft] = useState(() => loadTavernSttConfig().wakeWords.join(', '));
   const [dynamicAudioEnabled, setDynamicAudioEnabled] = useState<boolean>(() => isDynamicSceneAudioEnabled());
   const [captionConfig, setCaptionConfig] = useState<TavernImageCaptionConfig>(() => loadTavernImageCaptionConfig());
+  const [customModels, setCustomModels] = useState<TavernCustomModelBookmark[]>(() => loadCustomModelBookmarks());
   const [storageStats, setStorageStats] = useState<TavernStorageStats | null>(null);
   const [storageLoading, setStorageLoading] = useState(false);
   const [testState, setTestState] = useState<{ loading: boolean; ok?: boolean; message?: string }>({ loading: false });
@@ -703,6 +710,7 @@ export const TavernApiTab: React.FC = () => {
 
   const SETTING_SEARCH_INDEX: Array<{ label: string; keywords: string; section: ActiveSection; expandAdvanced?: boolean }> = [
     { label: 'API 余额一键查询', keywords: 'balance 余额 deepseek openrouter siliconflow 硅基流动 费用', section: 'model' },
+    { label: '自定义模型快捷书签 (ST Model Injector)', keywords: 'model injector 自定义 模型 书签 收藏 deepseek claude gemini gpt', section: 'model' },
     { label: '多 Key 轮换与 429 自动故障转移 / 备用兜底模型', keywords: 'key pool 轮换 429 fallback 兜底 备用 故障转移', section: 'model' },
     { label: 'Claude 缓存与 1h TTL', keywords: 'claude cache 缓存 ttl 1h 5m prompt caching', section: 'model' },
     { label: '原生联网搜索 (Web Search)', keywords: 'web search 联网 搜索 gemini google claude openrouter', section: 'model' },
@@ -725,6 +733,7 @@ export const TavernApiTab: React.FC = () => {
     { label: '无代码排版（字号 / 行高 / 气泡透明度 / 头像形状 / 毛玻璃 / 宽屏宽度）', keywords: 'font size 字号 line height 行高 opacity 透明度 avatar shape 头像 圆形 竖幅 blur 毛玻璃 主题 视觉 max width 宽屏 宽度', section: 'appearance' },
     { label: '无障碍阅读（减弱动效 / 高对比度模式）', keywords: 'a11y reduced motion 减弱 动效 动画 high contrast 高对比度 无障碍 护眼', section: 'appearance' },
     { label: '角色库防剧透模式 (Spoiler-Free) / 极速流畅模式 (Fast UI)', keywords: 'spoiler free 防剧透 隐藏简介 fast ui 极速 流畅 关闭模糊 无毛玻璃 卡顿', section: 'appearance' },
+    { label: '对话引号染色与旁白斜体配色 (ST Dialogue Colorizer)', keywords: 'dialogue colorizer 对话染色 台词颜色 引号 旁白 斜体 配色', section: 'appearance' },
     { label: '酒馆自定义 CSS 样式美化', keywords: 'custom css 样式 主题 美化', section: 'appearance' },
     { label: 'TTS 语音朗读过滤 / 倍速 / 回复提示音', keywords: 'tts 朗读 只读台词 skip codeblocks translated 译文 brackets 括号 playback rate 倍速 sound 提示音', section: 'appearance' },
     { label: '动态场景音效自动联动 (Dynamic Audio)', keywords: 'dynamic audio 动态 音效 雨声 壁炉 咖啡馆 夜晚 海浪 森林 背景音', section: 'appearance' },
@@ -1235,7 +1244,18 @@ export const TavernApiTab: React.FC = () => {
                 />
               </div>
               <div>
-                <label htmlFor="tavern-model" className="text-xs font-semibold text-slate-700">模型 ID</label>
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="tavern-model" className="text-xs font-semibold text-slate-700">模型 ID</label>
+                  {config.model.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setCustomModels(upsertCustomModelBookmark(config.model.trim()))}
+                      className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 text-[9.5px] font-bold text-amber-800 hover:bg-amber-100"
+                    >
+                      ⭐ 收藏当前模型 ID
+                    </button>
+                  )}
+                </div>
                 <input
                   id="tavern-model"
                   value={config.model}
@@ -1243,6 +1263,38 @@ export const TavernApiTab: React.FC = () => {
                   placeholder="gpt-4o, claude-3-5-sonnet, deepseek-chat..."
                   className="mt-1 w-full rounded-xl border border-pink-100 bg-pink-50/20 px-3 py-2 font-mono text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-pink-400 focus:bg-white focus:ring-2 focus:ring-pink-200/50 transition"
                 />
+                {customModels.length > 0 && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                    <span className="text-[9px] font-bold text-amber-700">⭐ 常用模型：</span>
+                    {customModels.map((bm) => (
+                      <span
+                        key={bm.id}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[9.5px] font-bold transition ${
+                          config.model === bm.id
+                            ? 'border-pink-400 bg-pink-500 text-white'
+                            : 'border-amber-200 bg-amber-50/70 text-slate-700 hover:bg-amber-100'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setConfig({ ...config, model: bm.id })}
+                          className="max-w-[160px] truncate"
+                          title={`一键填入模型：${bm.id}`}
+                        >
+                          {bm.label || bm.id}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCustomModels(removeCustomModelBookmark(bm.id))}
+                          aria-label={`移除书签 ${bm.id}`}
+                          className="opacity-65 hover:opacity-100"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
                 <p className="mt-1 text-[9px] leading-4 text-slate-500">获取失败时不会清空这里。列表只说明目录里有这些 ID。</p>
                 <div className="mt-2">
                   <ModelCatalogPicker
@@ -3306,6 +3358,7 @@ export const TavernApiTab: React.FC = () => {
                 >
                   <option value="bubbles">聊天气泡模式（默认）</option>
                   <option value="document">小说文档平铺模式 (Document)</option>
+                  <option value="single">纯享单页聚焦模式 (Single · 隐藏头像)</option>
                 </select>
               </label>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-1 sm:pt-4">
@@ -3492,6 +3545,50 @@ export const TavernApiTab: React.FC = () => {
                   />
                   <span>🙈 角色库防剧透 (Spoiler-Free)</span>
                 </label>
+              </div>
+              <div className="grid grid-cols-1 gap-2 pt-2 border-t border-emerald-200/60 sm:grid-cols-2">
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200/70 bg-white/90 px-2.5 py-1.5">
+                  <span className="text-[10px] font-bold text-slate-700">🎨 台词引号色 (Dialogue)</span>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="color"
+                      aria-label="台词引号颜色"
+                      value={generationConfig.dialogueColor || '#c0265f'}
+                      onChange={(e) => setGenerationConfig((prev) => ({ ...prev, dialogueColor: e.target.value }))}
+                      className="h-5 w-6 cursor-pointer rounded border border-slate-200 bg-transparent p-0"
+                    />
+                    {generationConfig.dialogueColor && (
+                      <button
+                        type="button"
+                        onClick={() => setGenerationConfig((prev) => ({ ...prev, dialogueColor: undefined }))}
+                        className="text-[9px] font-bold text-slate-400 hover:text-rose-500"
+                      >
+                        重置
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200/70 bg-white/90 px-2.5 py-1.5">
+                  <span className="text-[10px] font-bold text-slate-700">🪶 旁白动作斜体色 (Italics)</span>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="color"
+                      aria-label="旁白斜体颜色"
+                      value={generationConfig.italicsColor || '#4a6f94'}
+                      onChange={(e) => setGenerationConfig((prev) => ({ ...prev, italicsColor: e.target.value }))}
+                      className="h-5 w-6 cursor-pointer rounded border border-slate-200 bg-transparent p-0"
+                    />
+                    {generationConfig.italicsColor && (
+                      <button
+                        type="button"
+                        onClick={() => setGenerationConfig((prev) => ({ ...prev, italicsColor: undefined }))}
+                        className="text-[9px] font-bold text-slate-400 hover:text-rose-500"
+                      >
+                        重置
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
             </div>
 

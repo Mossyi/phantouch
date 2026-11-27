@@ -122,6 +122,8 @@ export interface TavernMessageItemProps {
   isBulkSelected?: boolean;
   onToggleBulkSelect?: (msgId: string) => void;
   onOpenSwipeGrid?: (msg: ChatMsg) => void;
+  onEditPrivateNote?: (msg: ChatMsg) => void;
+  onRewriteMessage?: (msg: ChatMsg) => void;
   collapseNewlines?: boolean;
   autoFixMarkdown?: boolean;
   chatDisplayMode?: TavernChatDisplayMode;
@@ -264,6 +266,8 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   isBulkSelected = false,
   onToggleBulkSelect,
   onOpenSwipeGrid,
+  onEditPrivateNote,
+  onRewriteMessage,
   collapseNewlines = false,
   autoFixMarkdown = true,
   chatDisplayMode = 'bubbles',
@@ -966,6 +970,33 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
               )}
               <button onClick={() => onSpeak(ttsNarrateTranslatedOnly && msg.translatedContent ? msg.translatedContent : displayProseText, msg.speakerCardId)} aria-label="朗读回复" title="朗读回复" className={actionBtnClass}><Volume2 className="h-3.5 w-3.5" /></button>
               <button onClick={() => onSaveCheckpoint(msg)} aria-label="保存消息检查点" title="保存到这条回复并创建分支检查点" className={actionBtnClass}><GitBranch className="h-3.5 w-3.5" /></button>
+              {onEditPrivateNote && (
+                <button
+                  type="button"
+                  onClick={() => onEditPrivateNote(msg)}
+                  aria-label="编辑私人批注"
+                  title={msg.privateNote ? '编辑本地私人批注（不发给 AI）' : '添加本地私人批注（不发给 AI）'}
+                  className={`rounded-full px-1.5 py-1 text-[9px] font-bold transition-colors ${
+                    msg.privateNote
+                      ? (showImmersive ? 'bg-amber-400/20 text-amber-200' : 'bg-amber-50 text-amber-700')
+                      : actionBtnClass
+                  }`}
+                >
+                  📝
+                </button>
+              )}
+              {onRewriteMessage && (
+                <button
+                  type="button"
+                  disabled={isLoading}
+                  onClick={() => onRewriteMessage(msg)}
+                  aria-label="润色改写本条回复"
+                  title="无损润色 / 扩写 / 精简本条回复（存为新候选 Swipe）"
+                  className={actionBtnClass}
+                >
+                  🪄
+                </button>
+              )}
               {onCutFromMessage && (
                 <button
                   onClick={() => onCutFromMessage(msg)}
@@ -1029,6 +1060,20 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                     </div>
                   </>
                 )}
+              </div>
+            )}
+            {msg.privateNote && (
+              <div
+                onClick={() => onEditPrivateNote?.(msg)}
+                title="点击编辑或清空这条本地私人批注（绝不发送给 AI）"
+                className={`mt-2 flex cursor-pointer items-start gap-1.5 rounded-xl border px-2.5 py-1.5 text-[10px] leading-relaxed ${
+                  showImmersive
+                    ? 'border-amber-300/35 bg-amber-950/50 text-amber-100'
+                    : 'border-amber-200/90 bg-amber-50/85 text-amber-900'
+                }`}
+              >
+                <span className="shrink-0 font-black">📝 私人批注</span>
+                <span className="min-w-0 flex-1 whitespace-pre-wrap break-words opacity-90">{msg.privateNote}</span>
               </div>
             )}
           </div>

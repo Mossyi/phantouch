@@ -4,7 +4,7 @@ export type TavernPromptSectionId = 'player' | 'memory' | 'style' | 'worldbook' 
 export type TavernContinuePostfix = 'none' | 'space' | 'newline' | 'double_newline';
 export type TavernSendIfEmptyMode = 'off' | 'nudge' | 'silent' | 'continue';
 export type TavernExampleDialogueMode = 'normal' | 'pin' | 'strip';
-export type TavernChatDisplayMode = 'bubbles' | 'document';
+export type TavernChatDisplayMode = 'bubbles' | 'document' | 'single';
 export type TavernSendOnEnterMode = 'auto' | 'enabled' | 'disabled';
 export type TavernTtsNarrateMode = 'all' | 'dialogues_only' | 'quoted_only';
 export type TavernEmotionClassifierMode = 'local' | 'llm';
@@ -108,6 +108,10 @@ export interface TavernGenerationConfig {
   spoilerFreeMode?: boolean;
   /** ST 1.19 `fast_ui_mode`：极速流畅模式（全局关闭毛玻璃模糊与重阴影，大幅提升手机端滚动帧率） */
   fastUiMode?: boolean;
+  /** ST `Dialogue Colorizer`：台词引号自定义染色（#RRGGBB） */
+  dialogueColor?: string;
+  /** ST `Dialogue Colorizer`：旁白/动作斜体自定义染色（#RRGGBB） */
+  italicsColor?: string;
   /** ST 1.19 `random_greeting`：新建对话时从角色多开场白中随机抽取一条作为初始开场 */
   randomGreeting?: boolean;
   /** ST 1.19 `play_message_sound`：AI 回复生成完成时播放柔和轻提示音 */
@@ -324,7 +328,7 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
       ? { exampleDialogueMode: raw.exampleDialogueMode }
       : {}),
     ...(raw.preferCharacterPrompt === false ? { preferCharacterPrompt: false } : {}),
-    ...(raw.chatDisplayMode === 'bubbles' || raw.chatDisplayMode === 'document'
+    ...(raw.chatDisplayMode === 'bubbles' || raw.chatDisplayMode === 'document' || raw.chatDisplayMode === 'single'
       ? { chatDisplayMode: raw.chatDisplayMode }
       : {}),
     ...(raw.showMessageIds === true ? { showMessageIds: true } : {}),
@@ -359,6 +363,12 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
       : {}),
     ...(raw.spoilerFreeMode === true ? { spoilerFreeMode: true } : {}),
     ...(raw.fastUiMode === true ? { fastUiMode: true } : {}),
+    ...(typeof raw.dialogueColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.dialogueColor.trim())
+      ? { dialogueColor: raw.dialogueColor.trim() }
+      : {}),
+    ...(typeof raw.italicsColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.italicsColor.trim())
+      ? { italicsColor: raw.italicsColor.trim() }
+      : {}),
     ...(raw.randomGreeting === true ? { randomGreeting: true } : {}),
     ...(raw.playMessageSound === true ? { playMessageSound: true } : {}),
     ...(raw.sendOnEnter === 'auto' || raw.sendOnEnter === 'enabled' || raw.sendOnEnter === 'disabled'
@@ -551,8 +561,18 @@ export const buildTavernVisualCustomCss = (config?: Partial<TavernGenerationConf
   if (config.highContrast === true) {
     rules.push(`.tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-user { border-width: 1.5px !important; border-color: rgba(15, 23, 42, 0.45) !important; color: #0f172a !important; background-color: rgba(255, 255, 255, 0.96) !important; }`);
   }
+  if (config.chatDisplayMode === 'single') {
+    rules.push(`.tavern-chat-root .tavern-msg-avatar { display: none !important; }`);
+    rules.push(`.tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-user { border-radius: 12px !important; max-width: 100% !important; line-height: 1.85 !important; letter-spacing: 0.015em; }`);
+  }
   if (config.fastUiMode === true) {
     rules.push(`.tavern-chat-root, .tavern-chat-root * { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: none !important; }`);
+  }
+  if (typeof config.dialogueColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(config.dialogueColor.trim())) {
+    rules.push(`.tavern-chat-root .tavern-dialogue-quote { color: ${config.dialogueColor.trim()} !important; }`);
+  }
+  if (typeof config.italicsColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(config.italicsColor.trim())) {
+    rules.push(`.tavern-chat-root .tavern-narrative-italic { color: ${config.italicsColor.trim()} !important; }`);
   }
   return rules.join('\n');
 };

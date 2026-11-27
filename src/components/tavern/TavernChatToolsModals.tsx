@@ -52,6 +52,35 @@ import {
   scanTavernStorageDataMaid,
 } from '../../core/tavern/tavernDataMaid';
 import { sanitizeCreatorNotesText } from '../../core/tavern/tavernTextSanitizer';
+import type { TavernWorldbook, WorldbookRecommendedEntry } from '../../core/tavern/tavernWorldbooks';
+import {
+  BUILT_IN_PERSONA_OVERLAY_CHIPS,
+  MAX_PERSONA_OVERLAY_LENGTH,
+  type TavernPersonaOverlayState,
+} from '../../core/tavern/tavernPersonaOverlay';
+import type { TavernPlayerPreset } from '../../core/tavern/tavernTypes';
+import {
+  inspectChatSlopAndRepetition,
+  TAVERN_REWRITE_STYLE_PRESETS,
+  type TavernRewriteStyle,
+} from '../../core/tavern/tavernSlopInspector';
+import {
+  auditTavernCharacterCard,
+  exportTavernCardAsMarkdownSheet,
+} from '../../core/tavern/tavernCardLinter';
+import {
+  formatDiceRollForChat,
+  rollTavernDiceTray,
+  TAVERN_DICE_SIDES,
+  type TavernDiceRollMode,
+  type TavernDiceRollRecord,
+} from '../../core/tavern/tavernDiceTray';
+import {
+  buildTavernQuoteCardSvg,
+  buildTavernQuoteCardSvgDataUrl,
+  extractBestQuoteSnippet,
+  type TavernQuoteCardTheme,
+} from '../../core/tavern/tavernQuoteCard';
 import {
   MEMORY_BOOK_CATEGORY_LABELS,
   type MemoryBookProposal,
@@ -60,6 +89,7 @@ import {
   searchAcrossAllTavernChats,
   type TavernGlobalChatHit,
 } from '../../core/tavern/tavernGlobalSearch';
+import type { TavernSceneTrackerState } from '../../core/tavern/tavernSceneTracker';
 import { TavernMessageContent } from './TavernMessageContent';
 
 export interface TavernSwipePickerModalProps {
@@ -278,6 +308,7 @@ export const TavernSwipePickerModal: React.FC<TavernSwipePickerModalProps> = ({
   );
   return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };
+
 
 export interface TavernStatsAndBackupModalProps {
   open: boolean;
@@ -509,6 +540,7 @@ export const TavernStatsAndBackupModal: React.FC<TavernStatsAndBackupModalProps>
   return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };
 
+
 export interface TavernGroupStrategyModalProps {
   open: boolean;
   onClose: () => void;
@@ -726,6 +758,7 @@ export const TavernGroupStrategyModal: React.FC<TavernGroupStrategyModalProps> =
   return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };
 
+
 // ============================================================
 // 4. ST 1.19 Token 计数器与角色卡/上下文构成分析仪
 // ============================================================
@@ -828,6 +861,7 @@ export const TavernTokenCounterModal: React.FC<TavernTokenCounterModalProps> = (
   );
   return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };
+
 
 // ============================================================
 // 5. ST 1.19 Data Maid 存储空间体检与安全清理管家
@@ -986,6 +1020,7 @@ export const TavernDataMaidModal: React.FC<TavernDataMaidModalProps> = ({
   return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };
 
+
 // ============================================================
 // 6. ST 1.19 Logprobs 逐词采样概率查看器
 // ============================================================
@@ -1088,6 +1123,7 @@ export const TavernLogprobsModal: React.FC<TavernLogprobsModalProps> = ({
   );
   return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };
+
 
 // ============================================================
 // 7. ST 1.19 角色专属媒体画廊（extensions/gallery）
@@ -1211,6 +1247,7 @@ export const TavernGalleryModal: React.FC<TavernGalleryModalProps> = ({
   );
   return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };
+
 
 // ============================================================
 // 8. ST 1.19 剧情便签本（extensions/attachments/notepad.html）
@@ -1344,6 +1381,7 @@ export const TavernNotepadModal: React.FC<TavernNotepadModalProps> = ({
   return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };
 
+
 // ============================================================
 // 9. ST 1.19 在任意楼层前/后插入消息（chats.js）
 // ============================================================
@@ -1462,6 +1500,7 @@ export const TavernInsertMessageModal: React.FC<TavernInsertMessageModalProps> =
   return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };
 
+
 // ============================================================
 // 10. ST 1.19 定向引导重生成（Regenerate With Guidance）
 // ============================================================
@@ -1478,6 +1517,10 @@ const GUIDED_REGEN_CHIPS = [
   '加快节奏，直接推进到下一幕冲突或转折',
   '回复更长更沉浸，加强环境氛围感',
   '收敛说教，严格贴合角色性格与口吻',
+  '放慢节奏拉扯，增加眼神与肢体细节',
+  '精简为自然口语化对白，减少冗长旁白',
+  '制造一个意想不到的突发小插曲或悬念',
+  '先表现出犹豫与试探，再反问玩家一个问题',
 ];
 
 export const TavernGuidedRegenModal: React.FC<TavernGuidedRegenModalProps> = ({
@@ -1563,6 +1606,7 @@ export const TavernGuidedRegenModal: React.FC<TavernGuidedRegenModalProps> = ({
   );
   return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };
+
 
 // ============================================================
 // 11. ST 1.19 `backgrounds.js` 场景壁纸与遮罩明暗设置弹窗
@@ -1946,6 +1990,7 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
   return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };
 
+
 // ============================================================
 // 12. ST 1.19 `/inject` 临时提示词注入管理面板
 // ============================================================
@@ -2127,6 +2172,7 @@ export const TavernInjectionsModal: React.FC<TavernInjectionsModalProps> = ({
 };
 
 
+
 // ============================================================
 // 11. ST 1.19 角色卡作者说明阅读浮窗（chats.js: formatCreatorNotes）
 // ============================================================
@@ -2198,6 +2244,7 @@ export const TavernCreatorNotesModal: React.FC<TavernCreatorNotesModalProps> = (
   );
   return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };
+
 
 // ============================================================
 // 14. 剧情任务 / 阶段目标追踪器（Story Objectives）
@@ -2463,6 +2510,7 @@ export const TavernObjectivesModal: React.FC<TavernObjectivesModalProps> = ({
   return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };
 
+
 // ============================================================
 // 15. AI 自动记忆书 & 世界书智能建条（Memory Books / WI Recommender）
 // ============================================================
@@ -2645,6 +2693,7 @@ export const TavernMemoryBookModal: React.FC<TavernMemoryBookModalProps> = ({
   return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };
 
+
 // ============================================================
 // 16. 聊天内嵌式「快速采样与预设微调抽屉」（Quick Sampler Drawer）
 // ============================================================
@@ -2826,6 +2875,7 @@ export const TavernQuickSamplerDrawer: React.FC<TavernQuickSamplerDrawerProps> =
   return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };
 
+
 // ============================================================
 // 17. 全局跨角色对话全文搜索引擎（Global Cross-Character Chat Search）
 // ============================================================
@@ -2975,6 +3025,1491 @@ export const TavernGlobalSearchModal: React.FC<TavernGlobalSearchModalProps> = (
               </button>
             ))
           )}
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+
+// ============================================================
+// 18. ST `SillyTavern-Tracker` 剧情场景状态追踪面板
+// ============================================================
+
+export interface TavernSceneTrackerModalProps {
+  open: boolean;
+  charName: string;
+  state: TavernSceneTrackerState;
+  syncing?: boolean;
+  onChange: (next: TavernSceneTrackerState) => void;
+  onAiSync?: () => Promise<void> | void;
+  onClose: () => void;
+}
+
+export const TavernSceneTrackerModal: React.FC<TavernSceneTrackerModalProps> = ({
+  open,
+  charName,
+  state,
+  syncing = false,
+  onChange,
+  onAiSync,
+  onClose,
+}) => {
+  const [draft, setDraft] = useState<TavernSceneTrackerState>(state);
+  useEffect(() => {
+    if (open) setDraft(state);
+  }, [open, state]);
+
+  if (!open) return null;
+
+  const updateField = <K extends keyof TavernSceneTrackerState>(key: K, val: TavernSceneTrackerState[K]) => {
+    const next = { ...draft, [key]: val };
+    setDraft(next);
+    onChange(next);
+  };
+
+  const fields: Array<{ key: keyof TavernSceneTrackerState; label: string; placeholder: string }> = [
+    { key: 'time', label: '🕒 当前时间', placeholder: '例如：深夜 23:40 / 秋日黄昏' },
+    { key: 'location', label: '📍 所在地点', placeholder: '例如：旧图书馆二层靠窗角落' },
+    { key: 'weather', label: '🌦️ 天气 / 氛围', placeholder: '例如：细雨绵绵，暖黄台灯微光' },
+    { key: 'outfit', label: '👗 角色衣着外观', placeholder: `例如：${charName}穿着米色长风衣、微湿黑发` },
+    { key: 'mood', label: '💭 当前情绪心境', placeholder: '例如：表面冷静克制，内心略有动摇' },
+    { key: 'relationship', label: '💞 双方关系状态', placeholder: '例如：彼此试探中的秘密盟友' },
+    { key: 'inventory', label: '🎒 关键道具 / 随身物', placeholder: '例如：银色钟楼钥匙、未拆封信件' },
+    { key: 'notes', label: '📝 补充状态备忘', placeholder: '任何不希望 AI 遗忘或穿帮的细节…' },
+  ];
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[96] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[86vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-emerald-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-emerald-100 bg-emerald-50/70 px-4 py-3">
+          <div>
+            <div className="text-xs font-black text-slate-800">📍 场景状态追踪（ST Tracker）· {charName}</div>
+            <div className="text-[9.5px] text-slate-500">
+              自动将时间、地点、衣着、心情与道具注入上下文 @D{draft.injectDepth}，彻底防止长对话穿帮
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭场景状态追踪" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-3" data-allow-scroll="true">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-200/80 bg-emerald-50/40 p-2.5 text-[10px]">
+            <label className="inline-flex items-center gap-1.5 font-black text-emerald-900 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={draft.enabled}
+                onChange={(e) => updateField('enabled', e.target.checked)}
+                className="accent-emerald-600"
+              />
+              <span>启用状态注入</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5 font-bold text-slate-600">
+              <span>注入深度 @D</span>
+              <input
+                type="number"
+                min={0}
+                max={8}
+                value={draft.injectDepth}
+                onChange={(e) => updateField('injectDepth', Math.min(8, Math.max(0, Number(e.target.value) || 0)))}
+                className="w-12 rounded-lg border border-emerald-200 bg-white px-1.5 py-0.5 text-center font-mono text-[10px]"
+              />
+            </label>
+            {onAiSync && (
+              <button
+                type="button"
+                disabled={syncing}
+                onClick={() => { void onAiSync(); }}
+                className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-2.5 py-1 text-[10px] font-black text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <Sparkles className={`h-3 w-3 ${syncing ? 'animate-spin' : ''}`} />
+                {syncing ? '提取中…' : '✨ AI 从剧情自动同步'}
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {fields.map((f) => (
+              <label key={f.key} className={`block text-[10px] font-bold text-slate-600 ${f.key === 'notes' || f.key === 'outfit' ? 'sm:col-span-2' : ''}`}>
+                <span>{f.label}</span>
+                <input
+                  type="text"
+                  value={String(draft[f.key] || '')}
+                  onChange={(e) => updateField(f.key, e.target.value as never)}
+                  placeholder={f.placeholder}
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-[11px] font-normal text-slate-800 outline-none focus:border-emerald-400 focus:bg-white"
+                />
+              </label>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+
+// ============================================================
+// 19. ST `Timelines` 长对话楼层时间轴快速导航抽屉
+// ============================================================
+
+export interface TavernTimelineModalProps {
+  open: boolean;
+  charName: string;
+  messages: ReadonlyArray<{ id: string; role: string; content: string; timestamp?: number; emotion?: string; hiddenFromAi?: boolean }>;
+  bookmarkedIds: ReadonlySet<string>;
+  onLocate: (messageId: string) => void;
+  onClose: () => void;
+}
+
+export const TavernTimelineModal: React.FC<TavernTimelineModalProps> = ({
+  open,
+  charName,
+  messages,
+  bookmarkedIds,
+  onLocate,
+  onClose,
+}) => {
+  const [filter, setFilter] = useState<'milestones' | 'all' | 'bookmarks'>('milestones');
+  if (!open) return null;
+
+  const items = messages
+    .map((m, index) => ({
+      ...m,
+      floor: index,
+      isBookmarked: bookmarkedIds.has(m.id),
+      preview: immersiveBodyText(m.content || '').replace(/\s+/g, ' ').trim().slice(0, 96),
+    }))
+    .filter((item) => {
+      if (filter === 'bookmarks') return item.isBookmarked;
+      if (filter === 'milestones') {
+        return item.floor === 0
+          || item.floor === messages.length - 1
+          || item.isBookmarked
+          || item.floor % 5 === 0;
+      }
+      return true;
+    });
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[96] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[86vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-pink-100 bg-pink-50/70 px-4 py-3">
+          <div>
+            <div className="text-xs font-black text-slate-800">⏳ 剧情时间轴导航（ST Timelines）· {charName}</div>
+            <div className="text-[9.5px] text-slate-500">
+              当前共 {messages.length} 层楼 · 点击任意节点瞬间跳转到对应剧情位置
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭剧情时间轴" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5 border-b border-slate-100 px-4 py-2 text-[10px]">
+          {([
+            ['milestones', '关键节点 (每5楼+收藏)'],
+            ['all', `全部楼层 (${messages.length})`],
+            ['bookmarks', `仅收藏 (${bookmarkedIds.size})`],
+          ] as const).map(([mode, label]) => (
+            <button
+              key={mode}
+              type="button"
+              onClick={() => setFilter(mode)}
+              className={`rounded-full px-2.5 py-1 font-bold transition ${
+                filter === mode
+                  ? 'bg-pink-500 text-white'
+                  : 'border border-pink-100 bg-white text-slate-600 hover:bg-pink-50'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-3 space-y-2" data-allow-scroll="true">
+          {items.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-200 py-8 text-center text-[11px] text-slate-400">
+              当前筛选下没有可显示的楼层节点。
+            </div>
+          ) : (
+            items.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  onLocate(item.id);
+                  onClose();
+                }}
+                className="flex w-full items-start gap-2.5 rounded-2xl border border-slate-200 bg-white p-2.5 text-left transition hover:border-pink-300 hover:bg-pink-50/40"
+              >
+                <div className="flex shrink-0 flex-col items-center">
+                  <span className={`rounded-lg px-1.5 py-0.5 font-mono text-[9.5px] font-black ${
+                    item.isBookmarked
+                      ? 'bg-amber-100 text-amber-800'
+                      : item.role === 'user'
+                        ? 'bg-sky-100 text-sky-700'
+                        : 'bg-pink-100 text-pink-700'
+                  }`}>
+                    #{item.floor}
+                  </span>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2 text-[9.5px]">
+                    <span className="font-black text-slate-700">
+                      {item.role === 'user' ? '玩家' : charName}
+                      {item.isBookmarked ? ' ⭐' : ''}
+                      {item.hiddenFromAi ? ' · 已对AI隐藏' : ''}
+                    </span>
+                    {item.timestamp ? (
+                      <span className="font-mono text-slate-400">
+                        {new Date(item.timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="mt-0.5 line-clamp-2 text-[10.5px] leading-relaxed text-slate-600">
+                    {item.preview || '（空白消息）'}
+                  </p>
+                </div>
+              </button>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 20. ST `WorldInfo Recommender` (bmen25124): AI 从剧情提炼世界书词条
+// ============================================================
+
+export interface TavernWorldbookRecommenderModalProps {
+  open: boolean;
+  charName: string;
+  books: TavernWorldbook[];
+  recommendations: WorldbookRecommendedEntry[];
+  loading: boolean;
+  onGenerate: () => void | Promise<void>;
+  onCommit: (targetBookId: string | null, selected: WorldbookRecommendedEntry[]) => void;
+  onClose: () => void;
+}
+
+export const TavernWorldbookRecommenderModal: React.FC<TavernWorldbookRecommenderModalProps> = ({
+  open,
+  charName,
+  books,
+  recommendations,
+  loading,
+  onGenerate,
+  onCommit,
+  onClose,
+}) => {
+  const [targetBookId, setTargetBookId] = useState<string>(books[0]?.id || '__new__');
+  const [selectedSet, setSelectedSet] = useState<Set<number>>(new Set());
+
+  useEffect(() => {
+    if (open) {
+      setSelectedSet(new Set(recommendations.map((_, i) => i)));
+      if (books.length > 0 && !books.some((b) => b.id === targetBookId)) {
+        setTargetBookId(books[0].id);
+      }
+    }
+  }, [open, recommendations, books, targetBookId]);
+
+  if (!open) return null;
+
+  const toggleIdx = (idx: number) => {
+    setSelectedSet((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) next.delete(idx);
+      else next.add(idx);
+      return next;
+    });
+  };
+
+  const chosen = recommendations.filter((_, i) => selectedSet.has(i));
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[96] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[86vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-indigo-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-indigo-100 bg-indigo-50/70 px-4 py-3">
+          <div>
+            <div className="text-xs font-black text-slate-800">📖 AI 提炼世界书词条（ST WorldInfo Recommender）</div>
+            <div className="text-[9.5px] text-slate-500">
+              从与 {charName} 的近期剧情中自动抽取新人物、地点、道具与约定，勾选后一键写入世界书
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭世界书提炼器" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5 text-[10px]">
+          <label className="flex items-center gap-1.5 font-bold text-slate-600">
+            <span>写入目标：</span>
+            <select
+              value={targetBookId}
+              onChange={(e) => setTargetBookId(e.target.value)}
+              className="rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10px] font-bold text-slate-800"
+            >
+              {books.map((b) => (
+                <option key={b.id} value={b.id}>{b.name}（{b.entries.length}条）</option>
+              ))}
+              <option value="__new__">＋ 新建专属设定集（{charName} · 剧情沉淀）</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => { void onGenerate(); }}
+            className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-3 py-1.5 text-[10px] font-black text-white shadow-xs hover:bg-indigo-700 disabled:opacity-50"
+          >
+            <Sparkles className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+            {loading ? '提炼中…' : recommendations.length > 0 ? '重新提炼' : '✨ 从近期剧情提炼'}
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-2.5" data-allow-scroll="true">
+          {recommendations.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-indigo-200 bg-indigo-50/30 p-6 text-center text-[10.5px] text-slate-500">
+              点击右上角「✨ 从近期剧情提炼」，AI 将自动归纳近期新出现的设定词条并生成触发关键词。
+            </div>
+          ) : (
+            recommendations.map((rec, idx) => {
+              const checked = selectedSet.has(idx);
+              return (
+                <label
+                  key={`${rec.name}_${idx}`}
+                  className={`block cursor-pointer rounded-2xl border p-3 transition ${
+                    checked ? 'border-indigo-300 bg-indigo-50/40' : 'border-slate-200 bg-white opacity-60'
+                  }`}
+                >
+                  <div className="flex items-start gap-2">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleIdx(idx)}
+                      className="mt-0.5 accent-indigo-600"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-black text-slate-800">{rec.name}</span>
+                        {rec.keywords.map((kw) => (
+                          <span key={kw} className="rounded-md bg-indigo-100 px-1.5 py-0.5 text-[8.5px] font-bold text-indigo-700">
+                            {kw}
+                          </span>
+                        ))}
+                      </div>
+                      <p className="text-[10px] leading-relaxed text-slate-600">{rec.content}</p>
+                    </div>
+                  </div>
+                </label>
+              );
+            })
+          )}
+        </div>
+
+        <div className="flex items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/70 px-4 py-2.5">
+          <span className="text-[10px] font-bold text-slate-500">已勾选 {chosen.length} / {recommendations.length} 条</span>
+          <button
+            type="button"
+            disabled={chosen.length === 0}
+            onClick={() => onCommit(targetBookId === '__new__' ? null : targetBookId, chosen)}
+            className="rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-1.5 text-[10.5px] font-black text-white shadow-sm disabled:opacity-40"
+          >
+            一键写入世界书 ({chosen.length})
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 21. ST `QuickPersona` + `Persona Management Extended` 快捷切人设 & 临时身份补丁
+// ============================================================
+
+export interface TavernQuickPersonaModalProps {
+  open: boolean;
+  charName: string;
+  presets: TavernPlayerPreset[];
+  boundPresetId?: string;
+  overlay: TavernPersonaOverlayState;
+  onSelectBoundPreset: (presetId: string | undefined) => void;
+  onChangeOverlay: (next: TavernPersonaOverlayState) => void;
+  onClose: () => void;
+}
+
+export const TavernQuickPersonaModal: React.FC<TavernQuickPersonaModalProps> = ({
+  open,
+  charName,
+  presets,
+  boundPresetId,
+  overlay,
+  onSelectBoundPreset,
+  onChangeOverlay,
+  onClose,
+}) => {
+  const [draft, setDraft] = useState<TavernPersonaOverlayState>(overlay);
+
+  useEffect(() => {
+    if (open) setDraft(overlay);
+  }, [open, overlay]);
+
+  if (!open) return null;
+
+  const commitOverlay = (next: TavernPersonaOverlayState) => {
+    setDraft(next);
+    onChangeOverlay(next);
+  };
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[96] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[86vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-pink-100 bg-pink-50/70 px-4 py-3">
+          <div>
+            <div className="text-xs font-black text-slate-800">🎭 快捷切换人设 & 临时场景身份补丁</div>
+            <div className="text-[9.5px] text-slate-500">
+              对话内无缝切换绑定人设，或为「{charName}」叠加不污染主档的临时伪装/状态设定
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭快捷人设面板" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-4" data-allow-scroll="true">
+          <section className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[10.5px] font-black text-slate-700">1. 对话专属人设锁定（ST QuickPersona）</span>
+              {boundPresetId && (
+                <button
+                  type="button"
+                  onClick={() => onSelectBoundPreset(undefined)}
+                  className="text-[9.5px] font-bold text-pink-600 hover:underline"
+                >
+                  恢复跟随全局人设
+                </button>
+              )}
+            </div>
+            {presets.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-slate-200 p-3 text-[10px] text-slate-500">
+                暂无保存的玩家人设，可在「角色/人设」页创建多套人设后回来一键切换。
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                {presets.map((preset) => {
+                  const active = boundPresetId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => onSelectBoundPreset(active ? undefined : preset.id)}
+                      className={`rounded-2xl border p-2.5 text-left transition ${
+                        active
+                          ? 'border-pink-400 bg-pink-50/80 shadow-xs'
+                          : 'border-slate-200 bg-white hover:border-pink-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="truncate text-[10.5px] font-black text-slate-800">{preset.name}</span>
+                        <span className={`rounded px-1.5 py-0.5 text-[8.5px] font-black ${active ? 'bg-pink-500 text-white' : 'bg-slate-100 text-slate-500'}`}>
+                          {active ? '已锁定' : '切换'}
+                        </span>
+                      </div>
+                      {(preset.description || preset.prompt) && (
+                        <p className="mt-1 line-clamp-2 text-[9px] text-slate-500">{preset.description || preset.prompt}</p>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          <section className="space-y-2.5 rounded-2xl border border-amber-200/80 bg-amber-50/40 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10.5px] font-black text-amber-900">2. 临时场景身份补丁（Persona Extended）</span>
+              <label className="inline-flex items-center gap-1.5 text-[10px] font-black text-amber-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.enabled}
+                  onChange={(e) => commitOverlay({ ...draft, enabled: e.target.checked })}
+                  className="accent-amber-600"
+                />
+                <span>本剧情生效</span>
+              </label>
+            </div>
+            <input
+              type="text"
+              value={draft.tempAlias || ''}
+              maxLength={40}
+              onChange={(e) => commitOverlay({ ...draft, tempAlias: e.target.value, enabled: true })}
+              placeholder="临时化名/称呼（可选，留空沿用原人设名）"
+              className="w-full rounded-xl border border-amber-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-800 outline-none focus:border-amber-400"
+            />
+            <textarea
+              rows={3}
+              value={draft.note}
+              maxLength={MAX_PERSONA_OVERLAY_LENGTH}
+              onChange={(e) => commitOverlay({ ...draft, note: e.target.value, enabled: Boolean(e.target.value.trim() || draft.tempAlias?.trim()) })}
+              placeholder="例如：本幕中你伪装成夜间药剂师潜入钟楼，左手缠着绷带……（不修改主档人设）"
+              className="w-full resize-y rounded-xl border border-amber-200 bg-white p-2.5 text-[11px] leading-relaxed text-slate-800 outline-none focus:border-amber-400"
+            />
+            <div className="flex flex-wrap gap-1.5">
+              {BUILT_IN_PERSONA_OVERLAY_CHIPS.map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => {
+                    const merged = [draft.note.trim(), chip.text].filter(Boolean).join('\n').slice(0, MAX_PERSONA_OVERLAY_LENGTH);
+                    commitOverlay({ ...draft, note: merged, enabled: true });
+                  }}
+                  className="rounded-lg border border-amber-200 bg-white px-2 py-1 text-[9px] font-bold text-amber-800 hover:bg-amber-100"
+                >
+                  + {chip.label}
+                </button>
+              ))}
+              {(draft.note || draft.tempAlias) && (
+                <button
+                  type="button"
+                  onClick={() => commitOverlay({ enabled: false, tempAlias: '', note: '' })}
+                  className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[9px] font-bold text-rose-600 hover:bg-rose-100"
+                >
+                  清空补丁
+                </button>
+              )}
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 22. ST `Repetition-Inspector` & `SloppySeconds` 防套话与复读体检面板
+// ============================================================
+
+export interface TavernSlopInspectorModalProps {
+  open: boolean;
+  charName: string;
+  messages: ReadonlyArray<{ role: string; content: string; hiddenFromAi?: boolean }>;
+  onApplyAntiSlopToAuthorNote: (ruleText: string) => void;
+  onClose: () => void;
+}
+
+export const TavernSlopInspectorModal: React.FC<TavernSlopInspectorModalProps> = ({
+  open,
+  charName,
+  messages,
+  onApplyAntiSlopToAuthorNote,
+  onClose,
+}) => {
+  const report = useMemo(
+    () => (open ? inspectChatSlopAndRepetition(messages) : null),
+    [open, messages],
+  );
+  if (!open || !report) return null;
+
+  const scoreTone = report.healthScore >= 80
+    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+    : report.healthScore >= 55
+      ? 'border-amber-200 bg-amber-50 text-amber-800'
+      : 'border-rose-200 bg-rose-50 text-rose-700';
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[96] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[86vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-amber-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-amber-100 bg-amber-50/70 px-4 py-3">
+          <div>
+            <div className="text-xs font-black text-slate-800">🛡️ AI 防套话与复读体检（ST Repetition-Inspector）</div>
+            <div className="text-[9.5px] text-slate-500">
+              扫描「{charName}」最近 {report.totalAiMessages} 条 AI 回复中的高频八股文与跨回合复读短语
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭防套话体检" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-3" data-allow-scroll="true">
+          <div className={`flex items-center justify-between rounded-2xl border px-3.5 py-2.5 ${scoreTone}`}>
+            <div>
+              <div className="text-[10px] font-bold opacity-80">当前文风自然度评分</div>
+              <div className="text-lg font-black">{report.healthScore} / 100</div>
+            </div>
+            <div className="text-right text-[9.5px] font-bold">
+              <div>命中套话：{report.clicheHits.length} 类</div>
+              <div>跨轮复读：{report.repeatedPhrases.length} 组</div>
+            </div>
+          </div>
+
+          <section className="space-y-1.5">
+            <h4 className="text-[10.5px] font-black text-slate-700">高频 AI 套话命中</h4>
+            {report.clicheHits.length === 0 ? (
+              <p className="rounded-xl border border-emerald-100 bg-emerald-50/50 px-3 py-2 text-[10px] text-emerald-700">
+                太棒了！近期 AI 回复中未检测到常见中英文 AI 套话。
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {report.clicheHits.map((hit) => (
+                  <span key={hit.phrase} className="rounded-xl border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-700">
+                    「{hit.phrase}」 ×{hit.count}
+                  </span>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="space-y-1.5">
+            <h4 className="text-[10.5px] font-black text-slate-700">跨回合微复读短语</h4>
+            {report.repeatedPhrases.length === 0 ? (
+              <p className="rounded-xl border border-slate-100 bg-slate-50 px-3 py-2 text-[10px] text-slate-500">
+                暂无明显跨回合重复句式。
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {report.repeatedPhrases.map((hit) => (
+                  <span key={hit.phrase} className="rounded-xl border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-bold text-amber-800">
+                    {hit.phrase}（{hit.count}轮）
+                  </span>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {report.suggestedAntiSlopRule && (
+            <section className="space-y-2 rounded-2xl border border-indigo-200 bg-indigo-50/50 p-3">
+              <div className="text-[10px] font-black text-indigo-900">💡 建议防复读负向约束</div>
+              <p className="text-[10px] leading-relaxed text-slate-700">{report.suggestedAntiSlopRule}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  onApplyAntiSlopToAuthorNote(report.suggestedAntiSlopRule);
+                  onClose();
+                }}
+                className="w-full rounded-xl bg-indigo-600 py-2 text-[10.5px] font-black text-white shadow-xs hover:bg-indigo-700"
+              >
+                ✨ 一键追加到作者注释（立即生效）
+              </button>
+            </section>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 23. ST `Rewrite / ProsePolisher` 单条 AI 回复无损润色改写弹窗
+// ============================================================
+
+export interface TavernRewriteMessageModalProps {
+  open: boolean;
+  charName: string;
+  originalContent: string;
+  loading: boolean;
+  onRunRewrite: (style: TavernRewriteStyle, customInstruction?: string) => void | Promise<void>;
+  onClose: () => void;
+}
+
+export const TavernRewriteMessageModal: React.FC<TavernRewriteMessageModalProps> = ({
+  open,
+  charName,
+  originalContent,
+  loading,
+  onRunRewrite,
+  onClose,
+}) => {
+  const [style, setStyle] = useState<TavernRewriteStyle>('polish');
+  const [customInstruction, setCustomInstruction] = useState('');
+
+  if (!open) return null;
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[96] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[86vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-violet-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-violet-100 bg-violet-50/70 px-4 py-3">
+          <div>
+            <div className="text-xs font-black text-slate-800">🪄 无损润色与文风改写（ST ProsePolisher）</div>
+            <div className="text-[9.5px] text-slate-500">
+              保留「{charName}」原剧情走向并生成新候选 (Swipe)，随时可左右切回原版
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭润色改写" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-3" data-allow-scroll="true">
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-2.5 text-[10px] leading-relaxed text-slate-600 line-clamp-4">
+            {immersiveBodyText(originalContent).trim() || originalContent}
+          </div>
+
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+            {TAVERN_REWRITE_STYLE_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => setStyle(preset.id)}
+                className={`rounded-2xl border p-2.5 text-left transition ${
+                  style === preset.id
+                    ? 'border-violet-400 bg-violet-50 shadow-xs'
+                    : 'border-slate-200 bg-white hover:border-violet-200'
+                }`}
+              >
+                <div className="text-[10.5px] font-black text-slate-800">{preset.label}</div>
+                <p className="mt-0.5 text-[9px] leading-snug text-slate-500">{preset.desc}</p>
+              </button>
+            ))}
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-black text-slate-700">自定义改写要求（选填，填写后自动按自定义执行）</label>
+            <textarea
+              rows={2}
+              value={customInstruction}
+              onChange={(e) => {
+                setCustomInstruction(e.target.value);
+                if (e.target.value.trim()) setStyle('custom');
+              }}
+              placeholder="例如：改成更冷淡克制的口吻；去掉最后一段心理总结；多描写窗外雨声……"
+              className="mt-1 w-full resize-y rounded-xl border border-violet-200 bg-white p-2.5 text-[11px] text-slate-800 outline-none focus:border-violet-400"
+            />
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 border-t border-slate-100 bg-slate-50/70 px-4 py-2.5">
+          <button type="button" onClick={onClose} className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[10px] font-bold text-slate-600">
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => { void onRunRewrite(customInstruction.trim() ? 'custom' : style, customInstruction.trim() || undefined); }}
+            className="inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-violet-600 to-pink-600 px-4 py-1.5 text-[10.5px] font-black text-white shadow-sm disabled:opacity-50"
+          >
+            <Sparkles className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            {loading ? '润色生成中…' : '生成润色新候选'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 24. ST `NovelMode` 全屏纯享沉浸小说阅读器模式
+// ============================================================
+
+export interface TavernNovelReaderModalProps {
+  open: boolean;
+  charName: string;
+  userName: string;
+  messages: ReadonlyArray<{ id: string; role: string; content: string; hiddenFromAi?: boolean; timestamp?: number }>;
+  onExportStory?: (format: 'markdown' | 'html' | 'txt') => void;
+  onClose: () => void;
+}
+
+export const TavernNovelReaderModal: React.FC<TavernNovelReaderModalProps> = ({
+  open,
+  charName,
+  userName,
+  messages,
+  onExportStory,
+  onClose,
+}) => {
+  const [theme, setTheme] = useState<'paper' | 'sepia' | 'night'>('sepia');
+  const [fontSize, setFontSize] = useState<number>(16);
+  const [scrollPct, setScrollPct] = useState<number>(0);
+
+  const visibleEntries = useMemo(() => (
+    messages
+      .filter((m) => !m.hiddenFromAi && (m.role === 'user' || m.role === 'assistant'))
+      .map((m, idx) => ({
+        id: m.id,
+        floor: idx + 1,
+        speaker: m.role === 'user' ? userName : charName,
+        isUser: m.role === 'user',
+        text: immersiveBodyText(m.content).trim(),
+      }))
+      .filter((item) => item.text.length > 0)
+  ), [messages, charName, userName]);
+
+  if (!open) return null;
+
+  const themeClass = theme === 'night'
+    ? 'bg-[#141218] text-[#e5e0ec] border-white/10'
+    : theme === 'sepia'
+      ? 'bg-[#f8f2e4] text-[#352b1f] border-[#e6d8be]'
+      : 'bg-[#ffffff] text-[#1e293b] border-slate-200';
+
+  const content = (
+    <div className="fixed inset-0 z-[97] flex flex-col bg-black/70 backdrop-blur-sm">
+      <div className={`mx-auto flex h-full w-full max-w-3xl flex-col border-x shadow-2xl ${themeClass}`}>
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-current/10 px-4 py-2.5">
+          <div className="min-w-0">
+            <div className="truncate text-xs font-black">📖 《{charName}》 · 纯享小说阅读器（{visibleEntries.length} 幕 · 已读 {scrollPct}%）</div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+            {([['paper', '宣纸'], ['sepia', '护眼'], ['night', '深夜']] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setTheme(key)}
+                className={`rounded-lg border px-2 py-0.5 font-bold ${theme === key ? 'border-pink-500 bg-pink-500 text-white' : 'border-current/20 opacity-75 hover:opacity-100'}`}
+              >
+                {label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setFontSize((s) => Math.max(13, s - 1))}
+              className="rounded-lg border border-current/20 px-1.5 py-0.5 font-bold"
+            >
+              A-
+            </button>
+            <span className="font-mono text-[9.5px] opacity-75">{fontSize}px</span>
+            <button
+              type="button"
+              onClick={() => setFontSize((s) => Math.min(22, s + 1))}
+              className="rounded-lg border border-current/20 px-1.5 py-0.5 font-bold"
+            >
+              A+
+            </button>
+            {onExportStory && (
+              <button
+                type="button"
+                onClick={() => onExportStory('html')}
+                className="rounded-lg border border-current/20 px-2 py-0.5 font-bold hover:opacity-100"
+              >
+                导出电子书
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="退出小说阅读器"
+              className="rounded-xl border border-current/20 p-1 hover:opacity-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </header>
+
+        <div
+          className="flex-1 overflow-y-auto px-5 py-6 sm:px-10"
+          data-allow-scroll="true"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            const max = Math.max(1, el.scrollHeight - el.clientHeight);
+            setScrollPct(Math.min(100, Math.round((el.scrollTop / max) * 100)));
+          }}
+        >
+          {visibleEntries.length === 0 ? (
+            <p className="py-12 text-center text-sm opacity-60">当前对话还没有可阅读的正文内容。</p>
+          ) : (
+            <article className="mx-auto max-w-2xl space-y-6" style={{ fontSize: `${fontSize}px`, lineHeight: 1.9 }}>
+              {visibleEntries.map((entry) => (
+                <section key={entry.id} className="space-y-1.5">
+                  <div className="flex items-center gap-2 text-[11px] font-bold opacity-55">
+                    <span>{entry.speaker}</span>
+                    <span>·</span>
+                    <span>第 {entry.floor} 幕</span>
+                  </div>
+                  <div className="whitespace-pre-wrap break-words indent-[2em]">
+                    {entry.text}
+                  </div>
+                </section>
+              ))}
+            </article>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 25. ST `Qvink MessageSummarize` 分段剧情章回折叠压缩弹窗
+// ============================================================
+
+export interface TavernChapterCollapseModalProps {
+  open: boolean;
+  charName: string;
+  totalMessages: number;
+  loading: boolean;
+  onRunCollapse: (startFloor: number, endFloor: number, hideOriginals: boolean) => void | Promise<void>;
+  onClose: () => void;
+}
+
+export const TavernChapterCollapseModal: React.FC<TavernChapterCollapseModalProps> = ({
+  open,
+  charName,
+  totalMessages,
+  loading,
+  onRunCollapse,
+  onClose,
+}) => {
+  const [startFloor, setStartFloor] = useState(1);
+  const [endFloor, setEndFloor] = useState(Math.max(1, Math.min(20, totalMessages)));
+  const [hideOriginals, setHideOriginals] = useState(true);
+
+  useEffect(() => {
+    if (open) {
+      setStartFloor(1);
+      setEndFloor(Math.max(1, Math.min(20, totalMessages)));
+    }
+  }, [open, totalMessages]);
+
+  if (!open) return null;
+
+  const validRange = totalMessages > 0 && startFloor >= 1 && endFloor >= startFloor && endFloor <= totalMessages;
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[96] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[84vh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-indigo-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-indigo-100 bg-indigo-50/70 px-4 py-3">
+          <div>
+            <div className="text-xs font-black text-slate-800">📦 分段剧情章回折叠（ST Qvink）</div>
+            <div className="text-[9.5px] text-slate-500">
+              将「{charName}」指定楼层区间浓缩为章回摘要，并可选对 AI 隐藏原文以释放海量上下文
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭章回折叠" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="space-y-3 p-4 text-[10.5px]">
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="font-bold text-slate-600">
+              起始楼层（共 {totalMessages} 楼）
+              <input
+                type="number"
+                min={1}
+                max={Math.max(1, totalMessages)}
+                value={startFloor}
+                onChange={(e) => setStartFloor(Math.max(1, Number(e.target.value) || 1))}
+                className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800"
+              />
+            </label>
+            <label className="font-bold text-slate-600">
+              结束楼层
+              <input
+                type="number"
+                min={startFloor}
+                max={Math.max(1, totalMessages)}
+                value={endFloor}
+                onChange={(e) => setEndFloor(Math.max(startFloor, Math.min(totalMessages, Number(e.target.value) || startFloor)))}
+                className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800"
+              />
+            </label>
+          </div>
+
+          <label className="flex items-start gap-2 rounded-2xl border border-indigo-100 bg-indigo-50/50 p-2.5 text-[10px] font-bold text-indigo-900 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={hideOriginals}
+              onChange={(e) => setHideOriginals(e.target.checked)}
+              className="mt-0.5 accent-indigo-600"
+            />
+            <span>折叠后对 AI 隐藏 #{startFloor}–#{endFloor} 原文（界面仍可完整回看，随时可用 /unhide 恢复）</span>
+          </label>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 border-t border-slate-100 bg-slate-50/70 px-4 py-2.5">
+          <button type="button" onClick={onClose} className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[10px] font-bold text-slate-600">
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={!validRange || loading}
+            onClick={() => { void onRunCollapse(startFloor, endFloor, hideOriginals); }}
+            className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-4 py-1.5 text-[10.5px] font-black text-white shadow-sm hover:bg-indigo-700 disabled:opacity-40"
+          >
+            <Sparkles className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            {loading ? '浓缩总结中…' : `生成 #${startFloor}–#${endFloor} 章回摘要`}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 26. 聊天内角色档案速查卡 & Markdown 设定集说明书导出 (/bio)
+// ============================================================
+
+export interface TavernCharacterBioModalProps {
+  open: boolean;
+  card: TavernCharacterCard;
+  onClose: () => void;
+}
+
+export const TavernCharacterBioModal: React.FC<TavernCharacterBioModalProps> = ({
+  open,
+  card,
+  onClose,
+}) => {
+  const audit = useMemo(() => (open ? auditTavernCharacterCard(card) : null), [open, card]);
+  if (!open || !audit) return null;
+
+  const handleExportMd = () => {
+    const md = exportTavernCardAsMarkdownSheet(card);
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(card.name || 'character').replace(/[\\/:*?"<>|\s]+/g, '_')}_dossier.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[96] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[86vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-pink-100 bg-pink-50/70 px-4 py-3">
+          <div>
+            <div className="text-xs font-black text-slate-800">🪪 {card.nickname ? `${card.name}（${card.nickname}）` : card.name} · 角色设定速查</div>
+            <div className="text-[9.5px] text-slate-500">
+              常驻 ~{audit.permanentTokens} tok · 健康评分 {audit.score}/100 · 内置世界书 {card.worldBookEntries?.length || 0} 条
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleExportMd}
+              className="inline-flex items-center gap-1 rounded-xl border border-pink-200 bg-white px-2.5 py-1 text-[9.5px] font-black text-pink-700 hover:bg-pink-50"
+            >
+              <Download className="h-3 w-3" />
+              导出 .md
+            </button>
+            <button type="button" onClick={onClose} aria-label="关闭角色速查" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-3 text-[10.5px]" data-allow-scroll="true">
+          {card.tags && card.tags.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {card.tags.map((t) => (
+                <span key={t} className="rounded-full bg-pink-100 px-2 py-0.5 text-[9px] font-bold text-pink-700">
+                  #{t}
+                </span>
+              ))}
+            </div>
+          )}
+          {card.description && (
+            <section className="rounded-2xl border border-slate-100 bg-slate-50/70 p-3">
+              <h4 className="mb-1 text-[10px] font-black text-slate-700">角色描述</h4>
+              <p className="whitespace-pre-wrap leading-relaxed text-slate-600">{card.description}</p>
+            </section>
+          )}
+          {card.personality && (
+            <section className="rounded-2xl border border-slate-100 bg-slate-50/70 p-3">
+              <h4 className="mb-1 text-[10px] font-black text-slate-700">性格设定</h4>
+              <p className="whitespace-pre-wrap leading-relaxed text-slate-600">{card.personality}</p>
+            </section>
+          )}
+          {card.scenario && (
+            <section className="rounded-2xl border border-slate-100 bg-slate-50/70 p-3">
+              <h4 className="mb-1 text-[10px] font-black text-slate-700">世界与场景</h4>
+              <p className="whitespace-pre-wrap leading-relaxed text-slate-600">{card.scenario}</p>
+            </section>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 27. ST `Extension-Dice` 可视化 D&D 多面骰盘（优势/劣势 + 历史记录）
+// ============================================================
+
+export interface TavernDiceTrayModalProps {
+  open: boolean;
+  onSendRollToChat: (formattedText: string, asSystemNote: boolean) => void;
+  onClose: () => void;
+}
+
+export const TavernDiceTrayModal: React.FC<TavernDiceTrayModalProps> = ({
+  open,
+  onSendRollToChat,
+  onClose,
+}) => {
+  const [sides, setSides] = useState<number>(20);
+  const [count, setCount] = useState<number>(1);
+  const [modifier, setModifier] = useState<number>(0);
+  const [mode, setMode] = useState<TavernDiceRollMode>('normal');
+  const [label, setLabel] = useState<string>('');
+  const [history, setHistory] = useState<TavernDiceRollRecord[]>([]);
+
+  if (!open) return null;
+
+  const latest = history[0] || null;
+  const doRoll = (overrideSides?: number) => {
+    const rec = rollTavernDiceTray({
+      sides: overrideSides ?? sides,
+      count,
+      modifier,
+      mode,
+      label,
+    });
+    if (overrideSides) setSides(overrideSides);
+    setHistory((prev) => [rec, ...prev].slice(0, 12));
+  };
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[96] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[86vh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-violet-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-violet-100 bg-violet-50/70 px-4 py-3">
+          <div>
+            <div className="text-xs font-black text-slate-800">🎲 可视化跑团骰盘（ST Extension-Dice）</div>
+            <div className="text-[9.5px] text-slate-500">支持 d4–d100、修正值、D&amp;D 5e 优势/劣势检定与大成功判定</div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭跑团骰盘" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-3" data-allow-scroll="true">
+          <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-7">
+            {TAVERN_DICE_SIDES.map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => doRoll(s)}
+                className={`rounded-xl border py-2 text-center font-mono text-[11px] font-black transition active:scale-95 ${
+                  sides === s
+                    ? 'border-violet-500 bg-violet-600 text-white shadow-sm'
+                    : 'border-violet-200 bg-violet-50/60 text-violet-800 hover:bg-violet-100'
+                }`}
+              >
+                d{s}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 text-[10px]">
+            <label className="font-bold text-slate-600">
+              颗数
+              <input
+                type="number"
+                min={1}
+                max={20}
+                disabled={mode !== 'normal'}
+                value={mode === 'normal' ? count : 2}
+                onChange={(e) => setCount(Math.min(20, Math.max(1, Number(e.target.value) || 1)))}
+                className="mt-0.5 w-full rounded-xl border border-slate-200 bg-white px-2 py-1 font-mono text-xs disabled:opacity-50"
+              />
+            </label>
+            <label className="font-bold text-slate-600">
+              修正值 (+/-)
+              <input
+                type="number"
+                min={-99}
+                max={99}
+                value={modifier}
+                onChange={(e) => setModifier(Number(e.target.value) || 0)}
+                className="mt-0.5 w-full rounded-xl border border-slate-200 bg-white px-2 py-1 font-mono text-xs"
+              />
+            </label>
+            <label className="font-bold text-slate-600">
+              检定模式
+              <select
+                value={mode}
+                onChange={(e) => setMode(e.target.value as TavernDiceRollMode)}
+                className="mt-0.5 w-full rounded-xl border border-slate-200 bg-white px-1.5 py-1 text-[10.5px] font-bold"
+              >
+                <option value="normal">普通</option>
+                <option value="advantage">优势 (高)</option>
+                <option value="disadvantage">劣势 (低)</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="flex gap-1.5">
+            <input
+              type="text"
+              value={label}
+              maxLength={40}
+              onChange={(e) => setLabel(e.target.value)}
+              placeholder="检定项名称（如：察觉检定 / 魅力游说 / 敏捷豁免）"
+              className="min-w-0 flex-1 rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 text-[11px] outline-none focus:border-violet-400"
+            />
+            <button
+              type="button"
+              onClick={() => doRoll()}
+              className="shrink-0 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 px-3.5 py-1.5 text-[11px] font-black text-white shadow-sm active:scale-95"
+            >
+              掷骰！
+            </button>
+          </div>
+
+          {latest && (
+            <div className={`rounded-2xl border p-3 text-center space-y-2 ${
+              latest.crit === 'nat_max'
+                ? 'border-emerald-300 bg-emerald-50'
+                : latest.crit === 'nat_one'
+                  ? 'border-rose-300 bg-rose-50'
+                  : 'border-violet-200 bg-violet-50/50'
+            }`}>
+              <div className="font-mono text-3xl font-black text-slate-900">{latest.total}</div>
+              <div className="text-[10.5px] font-bold text-slate-700">{formatDiceRollForChat(latest)}</div>
+              <div className="grid grid-cols-2 gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSendRollToChat(formatDiceRollForChat(latest), true);
+                    onClose();
+                  }}
+                  className="rounded-xl border border-violet-300 bg-white py-1.5 text-[10px] font-black text-violet-700 hover:bg-violet-50"
+                >
+                  记入旁白注记
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSendRollToChat(formatDiceRollForChat(latest), false);
+                    onClose();
+                  }}
+                  className="rounded-xl bg-violet-600 py-1.5 text-[10px] font-black text-white hover:bg-violet-700"
+                >
+                  直接发给 AI 判果
+                </button>
+              </div>
+            </div>
+          )}
+
+          {history.length > 1 && (
+            <div className="space-y-1">
+              <div className="text-[9.5px] font-black text-slate-500">本次掷骰历史</div>
+              <div className="max-h-28 space-y-1 overflow-y-auto">
+                {history.slice(1).map((rec) => (
+                  <div key={rec.id} className="rounded-xl border border-slate-100 bg-slate-50 px-2.5 py-1 text-[9.5px] text-slate-600">
+                    {formatDiceRollForChat(rec)}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 28. 精美台词金句海报卡片生成器（纯离线 SVG / PNG 导出）
+// ============================================================
+
+export interface TavernQuoteCardModalProps {
+  open: boolean;
+  charName: string;
+  initialQuote: string;
+  floor?: number;
+  onClose: () => void;
+}
+
+export const TavernQuoteCardModal: React.FC<TavernQuoteCardModalProps> = ({
+  open,
+  charName,
+  initialQuote,
+  floor,
+  onClose,
+}) => {
+  const [quote, setQuote] = useState(() => extractBestQuoteSnippet(initialQuote));
+  const [theme, setTheme] = useState<TavernQuoteCardTheme>('velvet_night');
+
+  useEffect(() => {
+    if (open) setQuote(extractBestQuoteSnippet(initialQuote));
+  }, [open, initialQuote]);
+
+  if (!open) return null;
+
+  const previewUrl = buildTavernQuoteCardSvgDataUrl({ charName, quote, floor, theme });
+
+  const handleDownloadPng = async () => {
+    const svgText = buildTavernQuoteCardSvg({ charName, quote, floor, theme });
+    const safeName = `${(charName || 'tavern').replace(/[\\/:*?"<>|\s]+/g, '_')}_quote`;
+    try {
+      const img = new Image();
+      const svgBlob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
+      const svgUrl = URL.createObjectURL(svgBlob);
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('SVG 渲染失败'));
+        img.src = svgUrl;
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = 1080;
+      canvas.height = 1350;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(img, 0, 0);
+        const pngUrl = canvas.toDataURL('image/png');
+        const a = document.createElement('a');
+        a.href = pngUrl;
+        a.download = `${safeName}.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+      URL.revokeObjectURL(svgUrl);
+    } catch {
+      const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${safeName}.svg`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  };
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[96] flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-pink-100 bg-pink-50/70 px-4 py-3">
+          <div>
+            <div className="text-xs font-black text-slate-800">🖼️ 剧情金句海报卡片生成器</div>
+            <div className="text-[9.5px] text-slate-500">可自由微调台词、切换三套美学主题并导出 1080×1350 高清 PNG 海报</div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭金句海报" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-3" data-allow-scroll="true">
+          <div className="flex flex-wrap gap-1.5">
+            {([
+              ['velvet_night', '🌹 暗夜丝绒'],
+              ['paper_journal', '📜 宣纸手账'],
+              ['starlight_glass', '🌌 星穹琉璃'],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setTheme(key)}
+                className={`rounded-xl border px-2.5 py-1 text-[10px] font-black transition ${
+                  theme === key
+                    ? 'border-pink-500 bg-pink-500 text-white'
+                    : 'border-pink-200 bg-pink-50/50 text-slate-700 hover:bg-pink-100'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex justify-center rounded-2xl bg-slate-100/80 p-3">
+            <img src={previewUrl} alt="台词金句海报预览" className="max-h-64 rounded-2xl shadow-lg" />
+          </div>
+
+          <textarea
+            rows={3}
+            maxLength={220}
+            value={quote}
+            onChange={(e) => setQuote(e.target.value)}
+            placeholder="编辑要印在海报上的台词或剧情片段…"
+            className="w-full resize-y rounded-xl border border-pink-200 bg-white p-2.5 text-xs leading-relaxed text-slate-800 outline-none focus:border-pink-400"
+          />
+        </div>
+
+        <div className="flex items-center justify-end gap-2 border-t border-slate-100 bg-slate-50/70 px-4 py-2.5">
+          <button type="button" onClick={onClose} className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[10px] font-bold text-slate-600">
+            关闭
+          </button>
+          <button
+            type="button"
+            disabled={!quote.trim()}
+            onClick={() => { void handleDownloadPng(); }}
+            className="inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 px-4 py-1.5 text-[10.5px] font-black text-white shadow-sm disabled:opacity-40"
+          >
+            <Download className="h-3.5 w-3.5" />
+            导出高清 PNG 海报
+          </button>
         </div>
       </div>
     </div>
