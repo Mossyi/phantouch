@@ -1,9 +1,10 @@
 {
   "version": "1.1.1",
-  "versionCode": 279,
-  "builtAt": "2026-11-27T11:28:28.988Z",
+  "versionCode": 280,
+  "builtAt": "2026-11-27T12:34:16.811Z",
   "notice": "幻触新版本发布，欢迎体验！",
   "changelog": [
+    "**酒馆界面减法瘦身**：会话工具浮层由 62 个平铺按钮精简为 18 个高频核心卡片（创作/档案/视听 3 组整齐 6 宫格）+ 2 个默认折叠抽屉（`🎭 进阶导演与世界工坊` 显示已开启计数角标、`🛠️ 调试与维护` 默认收起）；单条 AI 气泡操作栏精简为 6 个高频动作 + `⋯` 更多展开条，聊天界面更清爽不拥挤。",
     "**SillyTavern 生态深度扩展（Waves 21–24 · 20 项新能力）**：新增世界时钟与日程倒计时（`/clock`）、候选回复 A/B 逐句差异对比器（`/compare-swipes`）、导演舞台指令与 8 套节奏预设（`/stage`）、Mythic GME 命运神谕与反转灵感卡组（`/oracle` / `/twist`）、RP 创作统计复盘（`/analytics`）、结构化随身行囊与装备货币（`/inv`）、伏笔线索与信息差防读心白板（`/clues`）、全模型动态套话禁词护栏（`/banword`）、叙事视角与文风锁定（`/pov`）、章节剧情节拍表导演（`/arc`）、世界空间地图拓扑与快速移动（`/map` / `/travel`）、结构化着装衣橱（`/outfit`）、角色语言指纹与口癖锁（`/voice-style`）、世界势力声望与紧张度（`/factions`）、回合自动倒计时限时状态栏（`/effects`）、世界内短信/密信收件箱（`/sms`）、契约誓约账本（`/oaths`）、心理雷区与软肋侧写（`/psyche`）、名场面纪念册（`/milestone`）以及每轮回复结构蓝图（`/blueprint`）。",
     "**SillyTavern 生态深度扩展（Waves 18–20）**：新增角色关系与 RPG 数值进度条面板（`/stats`，支持历史回滚与 `@D` 注入）、多角色人物关系网矩阵（`/relations`）、智能上下文钉选（单楼 `📌` 滑窗永不截断并兼容 JSONL）、`Ctrl+K` 全局模糊指令与工具速搜面板（`/palette`）、4 路线互动剧情分支建议（`/choices`）、剧情 NPC 一键提炼独立角色卡（`/extract-npc`）、高频 RP 动作短语收藏夹（`/snippet`）、API 费用与缓存折扣估算（`/cost`）、分模型延迟/吞吐遥测（`/perf`）、楼层区间分支抽取（`/extract-branch`），以及世界书关联图谱/循环检测、文件夹分组筛选、健康度体检与 Markdown/CSV 双向无损导入导出。",
     "**像素酒馆与 MVU 变量卡片深度兼容**：完整支持 `[InitVar]` 禁用条目初始化、无引号中文 `_.set`、`<JSONPatch>`（RFC 6901）、`{{get_message_variable::...}}` 嵌套路径宏与 `<options>` 快捷选项；隔离沙盒内嵌内存 `localStorage` 与 `TavernHelper` 桥接（含受控 `setChatMessages` / `createChatMessages` / `deleteChatMessages` / `getLorebookEntries` / `injectPrompt`），支持正文与多块 HTML/CG 混排拆分与 `pixel_tavern_presets` 推荐预设导入。",
