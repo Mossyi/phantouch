@@ -1,7 +1,7 @@
 {
   "version": "1.1.1",
-  "versionCode": 278,
-  "builtAt": "2026-11-27T11:28:00.000Z",
+  "versionCode": 279,
+  "builtAt": "2026-11-27T11:28:28.988Z",
   "notice": "幻触新版本发布，欢迎体验！",
   "changelog": [
     "**SillyTavern 生态深度扩展（Waves 21–24 · 20 项新能力）**：新增世界时钟与日程倒计时（`/clock`）、候选回复 A/B 逐句差异对比器（`/compare-swipes`）、导演舞台指令与 8 套节奏预设（`/stage`）、Mythic GME 命运神谕与反转灵感卡组（`/oracle` / `/twist`）、RP 创作统计复盘（`/analytics`）、结构化随身行囊与装备货币（`/inv`）、伏笔线索与信息差防读心白板（`/clues`）、全模型动态套话禁词护栏（`/banword`）、叙事视角与文风锁定（`/pov`）、章节剧情节拍表导演（`/arc`）、世界空间地图拓扑与快速移动（`/map` / `/travel`）、结构化着装衣橱（`/outfit`）、角色语言指纹与口癖锁（`/voice-style`）、世界势力声望与紧张度（`/factions`）、回合自动倒计时限时状态栏（`/effects`）、世界内短信/密信收件箱（`/sms`）、契约誓约账本（`/oaths`）、心理雷区与软肋侧写（`/psyche`）、名场面纪念册（`/milestone`）以及每轮回复结构蓝图（`/blueprint`）。",
