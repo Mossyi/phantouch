@@ -1,9 +1,10 @@
 {
   "version": "1.1.1",
-  "versionCode": 276,
-  "builtAt": "2026-11-27T08:00:00.000Z",
+  "versionCode": 277,
+  "builtAt": "2026-11-27T09:01:00.000Z",
   "notice": "幻触新版本发布，欢迎体验！",
   "changelog": [
+    "**SillyTavern 生态深度扩展（Waves 18–20）**：新增角色关系与 RPG 数值进度条面板（`/stats`，支持历史回滚与 `@D` 注入）、多角色人物关系网矩阵（`/relations`）、智能上下文钉选（单楼 `📌` 滑窗永不截断并兼容 JSONL）、`Ctrl+K` 全局模糊指令与工具速搜面板（`/palette`）、4 路线互动剧情分支建议（`/choices`）、剧情 NPC 一键提炼独立角色卡（`/extract-npc`）、高频 RP 动作短语收藏夹（`/snippet`）、API 费用与缓存折扣估算（`/cost`）、分模型延迟/吞吐遥测（`/perf`）、楼层区间分支抽取（`/extract-branch`），以及世界书关联图谱/循环检测、文件夹分组筛选、健康度体检与 Markdown/CSV 双向无损导入导出。",
     "**像素酒馆与 MVU 变量卡片深度兼容**：完整支持 `[InitVar]` 禁用条目初始化、无引号中文 `_.set`、`<JSONPatch>`（RFC 6901）、`{{get_message_variable::...}}` 嵌套路径宏与 `<options>` 快捷选项；隔离沙盒内嵌内存 `localStorage` 与 `TavernHelper` 桥接（含受控 `setChatMessages` / `createChatMessages` / `deleteChatMessages` / `getLorebookEntries` / `injectPrompt`），支持正文与多块 HTML/CG 混排拆分与 `pixel_tavern_presets` 推荐预设导入。",
     "**SillyTavern 1.19.1 世界书引擎全面升级**：新增第 8 种位置 `outlet`（接入 `{{outlet::名称}}`）、互斥分组（Inclusion Groups）、`ignoreBudget` 免预算保护、`delayUntilRecursion`、单条目 `scanDepth`、扩展扫描源、`triggers`、角色过滤与 `@@activate`/`@@dont_activate` 装饰器；新增单会话/玩家人设绑定世界书、`vectorized` 向量语义触发、`minActivations` 加深兜底扫描与插入策略。",
     "**完整宏引擎、动态 `/inject` 与跨角色全局变量**：补齐 ST 1.19.1 全部高频宏（`{{pick}}`、`{{datetimeformat}}`、`{{timeDiff}}`、`{{incvar}}`/`{{decvar}}`/`{{hasvar}}`/`{{deletevar}}`、JSON 索引/键宏与跨角色持久化 `*globalvar`），新增 `/inject` / `/flushinject` / `/cut` / `/del` 斜杠命令及输入框 `/` 自动补全浮层。",
