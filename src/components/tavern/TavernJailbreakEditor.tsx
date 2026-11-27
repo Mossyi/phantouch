@@ -78,6 +78,11 @@ import {
   type TavernJailbreakTrigger,
 } from '../../core/tavern/tavernJailbreak';
 import { useOverlayBack } from './useOverlayBack';
+import {
+  diffJailbreakPresets,
+  loadPresetSnapshots,
+  savePresetSnapshot,
+} from '../../core/tavern/tavernPresetDiff';
 
 interface TavernJailbreakEditorProps {
   compact?: boolean;
@@ -150,6 +155,9 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
   const [pasteNameDraft, setPasteNameDraft] = useState('');
   const [entrySearch, setEntrySearch] = useState('');
   const [onlyEnabledEntries, setOnlyEnabledEntries] = useState(false);
+  const [showDiffPanel, setShowDiffPanel] = useState(false);
+  const [diffBaseKey, setDiffBaseKey] = useState('');
+  const [snapshotTick, setSnapshotTick] = useState(0);
   const [stripTagDraft, setStripTagDraft] = useState<string>(() => (
     getActiveTavernJailbreakPreset(loadTavernJailbreakConfig())?.stripTags.join(', ') || ''
   ));
@@ -859,6 +867,104 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
       </label>
 
       {/* 若当前模型自动命中了另一套方案，给出清晰提示 */}
+      {showDiffPanel && (() => {
+        void snapshotTick;
+        const snapshots = loadPresetSnapshots(activePreset.id);
+        const otherPresets = config.presets.filter((p) => p.id !== activePreset.id);
+        const resolvedBase = (() => {
+          if (diffBaseKey.startsWith('snap:')) {
+            return snapshots.find((s) => `snap:${s.snapshotId}` === diffBaseKey)?.preset || null;
+          }
+          if (diffBaseKey.startsWith('preset:')) {
+            return otherPresets.find((p) => `preset:${p.id}` === diffBaseKey) || null;
+          }
+          return snapshots[0]?.preset || otherPresets[0] || null;
+        })();
+        const activeSnap = diffBaseKey.startsWith('snap:')
+          ? snapshots.find((s) => `snap:${s.snapshotId}` === diffBaseKey)
+          : (!diffBaseKey ? snapshots[0] : undefined);
+        const report = resolvedBase ? diffJailbreakPresets(resolvedBase, activePreset) : null;
+        return (
+          <div className="space-y-2 rounded-2xl border border-indigo-200 bg-indigo-50/50 p-3 text-[10px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-black text-indigo-900">🔍 预设逐项 Diff 对比 & 快照回滚</span>
+              <select
+                value={diffBaseKey || (snapshots[0] ? `snap:${snapshots[0].snapshotId}` : (otherPresets[0] ? `preset:${otherPresets[0].id}` : ''))}
+                onChange={(e) => setDiffBaseKey(e.target.value)}
+                className="rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[9.5px] font-bold text-slate-700"
+              >
+                {snapshots.map((s) => (
+                  <option key={s.snapshotId} value={`snap:${s.snapshotId}`}>
+                    📸 快照 · {new Date(s.savedAt).toLocaleTimeString('zh-CN')} ({s.reason})
+                  </option>
+                ))}
+                {otherPresets.map((p) => (
+                  <option key={p.id} value={`preset:${p.id}`}>
+                    📋 对比预设：{p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {!report ? (
+              <p className="text-[9.5px] text-slate-500">暂无可对比的历史快照或其他预设，可先点上方「📸 存快照」再修改对比。</p>
+            ) : (
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-indigo-800">
+                    共检测到 <strong>{report.totalChanges}</strong> 处差异（基准：{report.baseName} → 当前：{report.targetName}）
+                  </span>
+                  {activeSnap && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateActivePreset(() => ({ ...activeSnap.preset, id: activePreset.id, updatedAt: Date.now() }));
+                        setShowDiffPanel(false);
+                      }}
+                      className="rounded-lg bg-amber-500 px-2.5 py-1 text-[9.5px] font-black text-white hover:bg-amber-600"
+                    >
+                      ⏪ 回滚到此快照
+                    </button>
+                  )}
+                </div>
+                {report.totalChanges === 0 ? (
+                  <div className="rounded-lg bg-white px-2.5 py-1.5 text-emerald-700 font-bold">✅ 与基准完全一致，无差异。</div>
+                ) : (
+                  <div className="max-h-48 overflow-y-auto space-y-1 rounded-xl border border-indigo-100 bg-white p-2">
+                    {report.fieldDiffs.map((f) => (
+                      <div key={f.field} className="rounded bg-amber-50/70 px-2 py-1 text-[9.5px]">
+                        <span className="font-black text-amber-900">{f.label}：</span>
+                        <span className="line-through text-rose-600">{f.before}</span>
+                        <span className="mx-1 text-slate-400">→</span>
+                        <span className="font-bold text-emerald-700">{f.after}</span>
+                      </div>
+                    ))}
+                    {report.promptDiffs.map((d) => (
+                      <div
+                        key={`${d.status}_${d.id}`}
+                        className={`rounded px-2 py-1 text-[9.5px] ${
+                          d.status === 'added'
+                            ? 'bg-emerald-50 text-emerald-800'
+                            : d.status === 'removed'
+                              ? 'bg-rose-50 text-rose-800'
+                              : d.status === 'reordered'
+                                ? 'bg-sky-50 text-sky-800'
+                                : 'bg-amber-50 text-amber-900'
+                        }`}
+                      >
+                        <span className="font-black">
+                          {d.status === 'added' ? '+ 新增' : d.status === 'removed' ? '− 移除' : d.status === 'reordered' ? '⇅ 重排' : '✎ 修改'}「{d.name}」：
+                        </span>
+                        <span>{d.details.join('；')}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
       {config.enabled && currentModelId && resolvedForModel.matchedByModel && resolvedForModel.preset && (
         <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-[10.5px] text-emerald-900">
           <span className="min-w-0 truncate">
@@ -914,6 +1020,30 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
             >
               <Download className="h-3 w-3" />
               导出
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                savePresetSnapshot(activePreset, '手动快照');
+                setSnapshotTick((t) => t + 1);
+                setShowDiffPanel(true);
+              }}
+              title="为当前预设保存一个版本快照，修改出错可随时回滚"
+              className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50/70 px-2 py-1 text-[10px] font-bold text-sky-700 hover:bg-sky-100 transition"
+            >
+              📸 存快照
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowDiffPanel((v) => !v)}
+              title="逐项 Diff 对比其他预设或历史快照，并支持一键回滚"
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
+                showDiffPanel
+                  ? 'border-indigo-400 bg-indigo-600 text-white'
+                  : 'border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-50'
+              }`}
+            >
+              🔍 Diff/回滚
             </button>
             <button
               type="button"

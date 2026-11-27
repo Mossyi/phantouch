@@ -103,6 +103,43 @@ export const computeBranchGraphLayout = (
   };
 };
 
+export interface BranchDiffSummary {
+  commonCount: number;
+  leftOnly: TavernChatArchive['messages'];
+  rightOnly: TavernChatArchive['messages'];
+  leftCharsDelta: number;
+  rightCharsDelta: number;
+}
+
+/**
+ * 平行分支对比器：自动定位两条时间线的共同前缀分叉楼层，并抽出各自独有的后续剧情段。
+ */
+export const computeBranchDiff = (
+  left: TavernChatArchive,
+  right: TavernChatArchive,
+): BranchDiffSummary => {
+  const a = left.messages || [];
+  const b = right.messages || [];
+  let common = 0;
+  while (common < a.length && common < b.length) {
+    if (a[common].role === b[common].role && a[common].content === b[common].content) {
+      common += 1;
+    } else {
+      break;
+    }
+  }
+  const leftOnly = a.slice(common);
+  const rightOnly = b.slice(common);
+  const sumChars = (list: TavernChatArchive['messages']) => list.reduce((s, m) => s + (m.content?.length || 0), 0);
+  return {
+    commonCount: common,
+    leftOnly,
+    rightOnly,
+    leftCharsDelta: sumChars(leftOnly),
+    rightCharsDelta: sumChars(rightOnly),
+  };
+};
+
 const KIND_STYLE: Record<TavernChatArchive['kind'], { label: string; cls: string; stroke: string; fill: string }> = {
   branch: { label: '分支', cls: 'bg-pink-100 text-pink-700 border-pink-200', stroke: '#ec4899', fill: '#fdf2f8' },
   checkpoint: { label: '检查点', cls: 'bg-emerald-100 text-emerald-700 border-emerald-200', stroke: '#10b981', fill: '#ecfdf5' },
@@ -181,9 +218,11 @@ export const TavernBranchTreeModal: React.FC<TavernBranchTreeModalProps> = ({
   onRestore,
   onClose,
 }) => {
-  const [viewMode, setViewMode] = useState<'graph' | 'list'>('graph');
+  const [viewMode, setViewMode] = useState<'graph' | 'list' | 'diff'>('graph');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(activeArchiveId);
+  const [diffLeftId, setDiffLeftId] = useState<string>('');
+  const [diffRightId, setDiffRightId] = useState<string>('');
 
   const roots = useMemo(() => buildArchiveBranchTree(archives), [archives]);
   const graph = useMemo(() => computeBranchGraphLayout(roots), [roots]);
@@ -253,6 +292,17 @@ export const TavernBranchTreeModal: React.FC<TavernBranchTreeModalProps> = ({
               >
                 血缘列表
               </button>
+              {archives.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => setViewMode('diff')}
+                  className={`rounded-full px-2.5 py-1 text-[10px] font-black transition ${
+                    viewMode === 'diff' ? 'bg-violet-600 text-white' : 'border border-violet-200 bg-white text-violet-700'
+                  }`}
+                >
+                  🔀 分支对比
+                </button>
+              )}
             </div>
             <div className="relative min-w-[140px] flex-1">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
@@ -277,7 +327,74 @@ export const TavernBranchTreeModal: React.FC<TavernBranchTreeModalProps> = ({
             <div className="mt-4 rounded-2xl border border-dashed border-pink-200 p-6 text-center text-xs text-slate-500">
               还没有保存过分支或检查点。在聊天中点击「对话分支」或长按消息「保存检查点」即可构建剧情树。
             </div>
-          ) : viewMode === 'graph' ? (
+          ) : viewMode === 'diff' ? (() => {
+            const leftArch = archives.find((a) => a.id === diffLeftId) || archives[0];
+            const rightArch = archives.find((a) => a.id === diffRightId) || archives.find((a) => a.id !== leftArch?.id) || archives[0];
+            const diff = leftArch && rightArch ? computeBranchDiff(leftArch, rightArch) : null;
+            return (
+              <div className="mt-3 space-y-2.5 text-[10px]">
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-1">
+                    <span className="font-black text-pink-700">分支 A（左）</span>
+                    <select
+                      value={leftArch?.id || ''}
+                      onChange={(e) => setDiffLeftId(e.target.value)}
+                      className="w-full rounded-xl border border-pink-200 bg-white px-2 py-1.5 text-[10px] font-bold text-slate-700"
+                    >
+                      {archives.map((a) => <option key={a.id} value={a.id}>{a.title} ({a.messages.length}条)</option>)}
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="font-black text-violet-700">分支 B（右）</span>
+                    <select
+                      value={rightArch?.id || ''}
+                      onChange={(e) => setDiffRightId(e.target.value)}
+                      className="w-full rounded-xl border border-violet-200 bg-white px-2 py-1.5 text-[10px] font-bold text-slate-700"
+                    >
+                      {archives.map((a) => <option key={a.id} value={a.id}>{a.title} ({a.messages.length}条)</option>)}
+                    </select>
+                  </label>
+                </div>
+                {diff && (
+                  <>
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[10px] font-bold text-slate-700">
+                      共同前缀：前 <strong>{diff.commonCount}</strong> 楼完全一致 · 分叉后：分支 A 延伸 <strong>{diff.leftOnly.length}</strong> 条（{diff.leftCharsDelta} 字），分支 B 延伸 <strong>{diff.rightOnly.length}</strong> 条（{diff.rightCharsDelta} 字）
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div className="space-y-1.5 rounded-2xl border border-pink-200 bg-pink-50/35 p-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="font-black text-pink-800 truncate">{leftArch.title}</span>
+                          <button type="button" onClick={() => handleJump(leftArch)} className="shrink-0 rounded-lg bg-pink-500 px-2 py-0.5 text-[9px] font-black text-white">回溯 A</button>
+                        </div>
+                        {diff.leftOnly.length === 0 ? (
+                          <p className="text-[9.5px] text-slate-400">分叉点后无新增消息</p>
+                        ) : diff.leftOnly.slice(0, 8).map((m, idx) => (
+                          <div key={m.id || idx} className="rounded-lg bg-white p-1.5 text-[9.5px] text-slate-700 shadow-2xs">
+                            <span className="font-black text-pink-600 mr-1">#{diff.commonCount + idx + 1} {m.role === 'user' ? '你' : 'AI'}:</span>
+                            <span className="line-clamp-3">{m.content}</span>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="space-y-1.5 rounded-2xl border border-violet-200 bg-violet-50/35 p-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="font-black text-violet-800 truncate">{rightArch.title}</span>
+                          <button type="button" onClick={() => handleJump(rightArch)} className="shrink-0 rounded-lg bg-violet-600 px-2 py-0.5 text-[9px] font-black text-white">回溯 B</button>
+                        </div>
+                        {diff.rightOnly.length === 0 ? (
+                          <p className="text-[9.5px] text-slate-400">分叉点后无新增消息</p>
+                        ) : diff.rightOnly.slice(0, 8).map((m, idx) => (
+                          <div key={m.id || idx} className="rounded-lg bg-white p-1.5 text-[9.5px] text-slate-700 shadow-2xs">
+                            <span className="font-black text-violet-600 mr-1">#{diff.commonCount + idx + 1} {m.role === 'user' ? '你' : 'AI'}:</span>
+                            <span className="line-clamp-3">{m.content}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })() : viewMode === 'graph' ? (
             <div className="mt-3 space-y-3">
               <div className="overflow-auto rounded-2xl border border-pink-100 bg-gradient-to-br from-slate-50/70 via-white to-pink-50/30 p-2">
                 <svg

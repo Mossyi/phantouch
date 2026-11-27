@@ -3,6 +3,36 @@ import { readPreference, writePreference } from '../ui/localPreferences';
 export type SceneSound = 'rain' | 'fireplace' | 'sea' | 'music';
 export interface SceneAudioSettings { sound: SceneSound; volume: number }
 export const SCENE_SOUNDS: Record<SceneSound, string> = { rain: '雨夜', fireplace: '壁炉', sea: '海边', music: '本地音乐' };
+export const TAVERN_DYNAMIC_AUDIO_KEY = 'ycy_tavern_dynamic_audio_v1';
+
+export const isDynamicSceneAudioEnabled = (): boolean => (
+  readPreference<boolean>(TAVERN_DYNAMIC_AUDIO_KEY, false) === true
+);
+
+export const setDynamicSceneAudioEnabled = (enabled: boolean): boolean => {
+  const next = Boolean(enabled);
+  writePreference(TAVERN_DYNAMIC_AUDIO_KEY, next);
+  return next;
+};
+
+/**
+ * ST `Dynamic Audio` 场景关键词/情绪驱动自动音轨推导：
+ * 根据最新回复的场景氛围词自动匹配最贴合的内置环境音轨（雨夜 / 壁炉 / 海边），未明确命中返回 null（保持当前音轨不变）。
+ */
+export const inferSceneSoundFromText = (text: string): Exclude<SceneSound, 'music'> | null => {
+  const sample = String(text || '').slice(-1_200);
+  if (!sample.trim()) return null;
+  if (/(?:大雨|暴雨|细雨|雨夜|雨滴|雨声|雷声|雷鸣|打雷|淅淅沥沥|雨幕|屋檐滴水|thunder|rainstorm|rainfall)/i.test(sample)) {
+    return 'rain';
+  }
+  if (/(?:壁炉|篝火|柴火|炉火|火塘|噼啪作响|火星四溅|木炭|暖炉|fireplace|campfire|crackling fire)/i.test(sample)) {
+    return 'fireplace';
+  }
+  if (/(?:海浪|海边|沙滩|海岸|潮汐|甲板|海风|礁石|拍打岸边|waves|ocean|seashore|beach)/i.test(sample)) {
+    return 'sea';
+  }
+  return null;
+};
 export const normalizeSceneAudioSettings = (value: unknown): SceneAudioSettings => {
   const raw = value && typeof value === 'object' ? value as Partial<SceneAudioSettings> : {};
   return { sound: raw.sound && Object.prototype.hasOwnProperty.call(SCENE_SOUNDS, raw.sound) ? raw.sound : 'rain', volume: typeof raw.volume === 'number' && Number.isFinite(raw.volume) ? Math.max(0, Math.min(1, raw.volume)) : 0.25 };

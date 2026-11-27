@@ -434,6 +434,9 @@ export const normalizeTavernModelConfig = (value: unknown): TavernModelConfig =>
     ...(raw.enableWebSearch === true ? { enableWebSearch: true } : {}),
     ...(raw.enableLogprobs === true ? { enableLogprobs: true } : {}),
     ...(raw.enableToolCalling === true ? { enableToolCalling: true } : {}),
+    ...(Number.isFinite(Number(raw.toolRecursionLimit)) && Number(raw.toolRecursionLimit) >= 1
+      ? { toolRecursionLimit: Math.min(10, Math.max(1, Math.round(Number(raw.toolRecursionLimit)))) }
+      : {}),
     ...(raw.openRouterMiddleOut === 'auto' || raw.openRouterMiddleOut === 'on' || raw.openRouterMiddleOut === 'off'
       ? { openRouterMiddleOut: raw.openRouterMiddleOut }
       : {}),
@@ -1026,6 +1029,9 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
       flashImage,
       speakerCardId: safeTavernId(message.speakerCardId) || undefined,
       ...(typeof message.speakerName === 'string' && message.speakerName.trim() ? { speakerName: message.speakerName.trim().slice(0, 60) } : {}),
+      ...(typeof message.thinkingDurationMs === 'number' && Number.isFinite(message.thinkingDurationMs) && message.thinkingDurationMs > 0
+        ? { thinkingDurationMs: Math.min(3_600_000, Math.round(message.thinkingDurationMs)) }
+        : {}),
       candidateReplies,
       activeCandidateIndex,
       ...(swipeInfo ? { swipeInfo } : {}),

@@ -198,3 +198,73 @@ export const parseObjectiveEvaluationResult = (
   }
   return [];
 };
+
+export interface TavernObjectiveBreakdownStep {
+  title: string;
+  detail?: string;
+}
+
+/**
+ * ST `extensions/objective` AI 自动任务树拆解提示词：
+ * 将一个宏大剧情总目标拆解为 3–5 个顺序递进的阶段子目标。
+ */
+export const buildObjectiveBreakdownPrompt = (
+  bigGoal: string,
+  charName: string,
+  scenario?: string,
+): { systemPrompt: string; userPrompt: string } => ({
+  systemPrompt: [
+    '你是互动小说/角色扮演的剧情导演。请把用户给出的【总目标】拆解为 3 到 5 个循序渐进、可在对话中逐步达成的阶段子目标。',
+    '严格只输出 JSON：{"steps":[{"title":"阶段标题(15字内)","detail":"达成标志与引导提示(40字内)"}]}。不要输出多余解释。',
+  ].join('\n'),
+  userPrompt: [
+    `角色：${charName}`,
+    scenario ? `背景摘要：${scenario.slice(0, 320)}` : '',
+    `总目标：${bigGoal.trim().slice(0, 240)}`,
+    '请输出 3-5 步递进阶段任务 JSON：',
+  ].filter(Boolean).join('\n'),
+});
+
+export const parseObjectiveBreakdownResult = (raw: string): TavernObjectiveBreakdownStep[] => {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  const cleaned = stripThinkingArtifacts(raw, false).trim();
+  const candidates = [
+    cleaned,
+    cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1]?.trim(),
+    cleaned.match(/\{[\s\S]*\}/)?.[0],
+    cleaned.match(/\[[\s\S]*\]/)?.[0],
+  ].filter(Boolean) as string[];
+
+  for (const cand of candidates) {
+    try {
+      const parsed = JSON.parse(cand);
+      const arr = Array.isArray(parsed?.steps) ? parsed.steps : (Array.isArray(parsed) ? parsed : null);
+      if (!arr) continue;
+      const steps: TavernObjectiveBreakdownStep[] = [];
+      for (const item of arr) {
+        if (steps.length >= 6) break;
+        if (typeof item === 'string' && item.trim()) {
+          steps.push({ title: item.trim().slice(0, 140) });
+        } else if (item && typeof item === 'object') {
+          const obj = item as Record<string, unknown>;
+          const title = typeof obj.title === 'string' ? obj.title.trim().slice(0, 140) : '';
+          const detail = typeof obj.detail === 'string' ? obj.detail.trim().slice(0, 240) : undefined;
+          if (title) steps.push({ title, ...(detail ? { detail } : {}) });
+        }
+      }
+      if (steps.length > 0) return steps;
+    } catch {}
+  }
+  return [];
+};
+
+export const appendObjectiveChainSteps = (
+  state: TavernObjectivesState,
+  steps: readonly TavernObjectiveBreakdownStep[],
+): TavernObjectivesState => {
+  let next = state;
+  steps.forEach((step, idx) => {
+    next = addTavernObjective(next, `[第${idx + 1}步] ${step.title}`, step.detail);
+  });
+  return next;
+};

@@ -399,3 +399,70 @@ export const upgradeSoloMessagesForGroup = <T extends { role: string; speakerCar
   });
   return { messages: upgradedCount > 0 ? next : messages, upgradedCount };
 };
+
+export interface TavernGroupSceneTemplate {
+  format: 'ycy_tavern_group_template_v1';
+  exportedAt: string;
+  hostName: string;
+  memberNames: string[];
+  settings: TavernGroupChatSettings;
+}
+
+/**
+ * 导出多人酒馆群聊配置为可复用 JSON 模板（成员名列表、发言策略、公共场景与健谈度）。
+ */
+export const exportGroupSceneTemplateJson = (
+  hostCard: Pick<TavernCharacterCard, 'id' | 'name'>,
+  participants: ReadonlyArray<Pick<TavernCharacterCard, 'id' | 'name'>>,
+  settings: TavernGroupChatSettings,
+): string => {
+  const payload: TavernGroupSceneTemplate = {
+    format: 'ycy_tavern_group_template_v1',
+    exportedAt: new Date().toISOString(),
+    hostName: hostCard.name,
+    memberNames: participants.map((c) => c.name),
+    settings: normalizeTavernGroupChatSettings(settings),
+  };
+  return JSON.stringify(payload, null, 2);
+};
+
+/**
+ * 解析群聊模板 JSON 并按名称自动匹配本地可用角色卡 ID。
+ */
+export const parseGroupSceneTemplateJson = (
+  rawJson: string,
+  availableCards: ReadonlyArray<Pick<TavernCharacterCard, 'id' | 'name' | 'nickname'>>,
+  hostCardId: string,
+): { participantIds: string[]; matchedNames: string[]; missingNames: string[]; settings: TavernGroupChatSettings } | null => {
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const obj = parsed as Record<string, unknown>;
+    const memberNames = Array.isArray(obj.memberNames)
+      ? obj.memberNames.filter((n): n is string => typeof n === 'string' && n.trim().length > 0).map((n) => n.trim())
+      : [];
+    const matchedIds: string[] = [hostCardId];
+    const matchedNames: string[] = [];
+    const missingNames: string[] = [];
+    for (const name of memberNames) {
+      const lower = name.toLowerCase();
+      const card = availableCards.find((c) => c.name.toLowerCase() === lower || c.nickname?.toLowerCase() === lower);
+      if (card) {
+        if (!matchedIds.includes(card.id) && matchedIds.length < 4) {
+          matchedIds.push(card.id);
+        }
+        matchedNames.push(card.name);
+      } else {
+        missingNames.push(name);
+      }
+    }
+    return {
+      participantIds: matchedIds,
+      matchedNames,
+      missingNames,
+      settings: normalizeTavernGroupChatSettings(obj.settings),
+    };
+  } catch {
+    return null;
+  }
+};

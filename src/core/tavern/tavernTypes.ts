@@ -207,6 +207,7 @@ export type TavernInstructTemplate = 'off' | 'chatml' | 'llama3' | 'alpaca' | 'v
 /** ST 1.19 `swipe_info`：按候选回复（Swipe）独立隔离思维链、耗时与表情，切 Swipe 不串台 */
 export interface TavernSwipeMeta {
   thinking?: string;
+  thinkingDurationMs?: number;
   usage?: TavernMessageUsage;
   emotion?: TavernEmotionKey;
   timestamp?: number;
@@ -240,6 +241,8 @@ export interface TavernSession {
     hiddenFromAi?: boolean;
     /** 折叠展示的模型思考过程（CoT / reasoning_content / Claude thinking） */
     thinking?: string;
+    /** ST 1.19 思考耗时毫秒数（用于在思考块标题栏展示用时 X.Xs） */
+    thinkingDurationMs?: number;
     /** 真实耗时与 Token / 缓存命中统计 */
     usage?: TavernMessageUsage;
     /** 内置双语翻译译文（不污染原始消息与上下文） */
@@ -300,6 +303,8 @@ export interface TavernModelConfig {
   enableLogprobs?: boolean;
   /** ST 1.19 原生 Tool Calling 开关（掷骰/变量/资料库检索，纯文字安全隔离） */
   enableToolCalling?: boolean;
+  /** ST 1.18 Tool Calling 最大递归轮次上限（1..10，默认 5） */
+  toolRecursionLimit?: number;
   /** ST 1.19 请求体参数排除黑名单（逗号或数组，如 temperature, top_p, frequency_penalty） */
   excludeBodyParams?: string[];
   /** ST 1.19 OpenRouter 中间上下文自动压缩 (`transforms: ['middle-out']`) */

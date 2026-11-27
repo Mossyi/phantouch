@@ -15,8 +15,10 @@
     "build:apk": "npm run build && npx cap sync android && cd android && gradlew.bat assembleDebug && cd ..",
     "update:publish": "node scripts/publish-update.mjs",
     "ota:build": "node scripts/build-ota-bundle.mjs",
+    "ota:publish": "npm run ota:build && node scripts/upload-release.mjs --ota-only",
     "release:upload": "node scripts/upload-release.mjs",
-    "release:publish": "npm run update:publish && npm run ota:build && npm run release:upload"
+    "release:publish": "npm run ota:build && node scripts/upload-release.mjs --ota-only",
+    "release:publish:apk": "npm run update:publish && npm run ota:build && node scripts/upload-release.mjs --include-apk"
   },
   "dependencies": {
     "@capacitor-community/bluetooth-le": "^8.3.0",

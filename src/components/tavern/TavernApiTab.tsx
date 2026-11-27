@@ -55,6 +55,15 @@ import {
   detectTavernBalanceProvider,
   queryTavernApiBalance,
 } from '../../core/tavern/tavernApiBalance';
+import {
+  loadTavernSttConfig,
+  saveTavernSttConfig,
+  type TavernSttHandsFreeConfig,
+} from '../../core/tavern/tavernSpeechCommands';
+import {
+  isDynamicSceneAudioEnabled,
+  setDynamicSceneAudioEnabled,
+} from '../../core/tavern/sceneAudio';
 import { LLMClient } from '../../core/ai/llmClient';
 import {
   applyTavernGenerationPreset,
@@ -115,7 +124,7 @@ import {
 } from 'lucide-react';
 import { ModelCatalogPicker } from '../ModelCatalogPicker';
 
-type ActiveSection = 'model' | 'generation' | 'image' | 'backup';
+type ActiveSection = 'model' | 'generation' | 'appearance' | 'image' | 'backup';
 
 export const TavernApiTab: React.FC = () => {
   const store = TavernStore.getInstance();
@@ -168,6 +177,9 @@ export const TavernApiTab: React.FC = () => {
   const [biasNoteDraft, setBiasNoteDraft] = useState('');
   const [logitBiasMeta, setLogitBiasMeta] = useState<Record<string, TavernLogitBiasMetaRecord>>(() => loadLogitBiasMetaMap());
   const [balanceState, setBalanceState] = useState<{ loading: boolean; ok?: boolean; summary?: string }>({ loading: false });
+  const [sttHandsFree, setSttHandsFree] = useState<TavernSttHandsFreeConfig>(() => loadTavernSttConfig());
+  const [sttWakeDraft, setSttWakeDraft] = useState(() => loadTavernSttConfig().wakeWords.join(', '));
+  const [dynamicAudioEnabled, setDynamicAudioEnabled] = useState<boolean>(() => isDynamicSceneAudioEnabled());
   const [storageStats, setStorageStats] = useState<TavernStorageStats | null>(null);
   const [storageLoading, setStorageLoading] = useState(false);
   const [testState, setTestState] = useState<{ loading: boolean; ok?: boolean; message?: string }>({ loading: false });
@@ -667,28 +679,46 @@ export const TavernApiTab: React.FC = () => {
 
   const sections: { id: ActiveSection; label: string; icon: React.FC<{ className?: string }> }[] = [
     { id: 'model', label: '模型通道', icon: KeyRound },
-    { id: 'generation', label: '生成预设', icon: SlidersHorizontal },
+    { id: 'generation', label: '生成回复', icon: SlidersHorizontal },
+    { id: 'appearance', label: '外观语音', icon: Sparkles },
     { id: 'image', label: '生图通道', icon: ImageIcon },
     { id: 'backup', label: '备份迁移', icon: Database },
   ];
 
+  const SECTION_BADGE_LABELS: Record<ActiveSection, string> = {
+    model: '模型',
+    generation: '生成',
+    appearance: '外观语音',
+    image: '生图',
+    backup: '备份',
+  };
+
   const SETTING_SEARCH_INDEX: Array<{ label: string; keywords: string; section: ActiveSection; expandAdvanced?: boolean }> = [
+    { label: 'API 余额一键查询', keywords: 'balance 余额 deepseek openrouter siliconflow 硅基流动 费用', section: 'model' },
+    { label: '多 Key 轮换与 429 自动故障转移 / 备用兜底模型', keywords: 'key pool 轮换 429 fallback 兜底 备用 故障转移', section: 'model' },
     { label: 'Claude 缓存与 1h TTL', keywords: 'claude cache 缓存 ttl 1h 5m prompt caching', section: 'model' },
     { label: '原生联网搜索 (Web Search)', keywords: 'web search 联网 搜索 gemini google claude openrouter', section: 'model' },
-    { label: '酒馆原生 Tool Calling', keywords: 'tool calling 函数 工具 掷骰 变量', section: 'model' },
+    { label: '酒馆原生 Tool Calling & 工具递归上限', keywords: 'tool calling 函数 工具 掷骰 变量 recursion 递归 步数', section: 'model' },
     { label: '逐词 Logprobs 概率', keywords: 'logprobs 概率 采样 热力图', section: 'model' },
     { label: 'OpenRouter Middle-Out / 供应商路由 / 量化精度', keywords: 'openrouter middle-out transforms provider quantizations fp8 bf16 allow_fallbacks 路由 压缩 量化', section: 'model' },
     { label: '思考强度 / Gemini 3 / Claude 自适应思考', keywords: 'reasoning effort thinking adaptive gemini 3 budget 思考', section: 'model' },
     { label: '请求体排除参数黑名单 (o1/o3)', keywords: 'exclude body params 黑名单 o1 o3 temperature top_p 自定义请求头', section: 'model', expandAdvanced: true },
-    { label: 'DRY / XTC / Dynamic Temp / CFG 采样器', keywords: 'dry xtc dynamic temp cfg min_p top_k 采样器 seed logit_bias', section: 'model', expandAdvanced: true },
+    { label: 'DRY / XTC / Dynamic Temp / CFG & 防复读 Logit Bias 预设', keywords: 'dry xtc dynamic temp cfg min_p top_k 采样器 seed logit_bias 防复读 反八股 词权', section: 'model', expandAdvanced: true },
+    { label: '辅助轻量模型（记忆书 / 摘要 / 翻译 / 拆解）', keywords: 'utility model 辅助 轻量 摘要 翻译 记忆书', section: 'model' },
     { label: '长文自动续写 (auto_continue) / 自定义续写与代写指令', keywords: 'auto continue 续写 prefill postfix 分隔符 目标字数 custom continue prompt impersonate 代我回复 代写', section: 'generation' },
     { label: '空发送推进 (send_if_empty) / 快捷续写与代写 / Markdown 快捷键', keywords: 'send empty 空发送 推进 continue on send quick continue impersonate 快捷续写 代写 md hotkeys 快捷键 wrap quotes 引号', section: 'generation' },
     { label: '平滑打字机流式 & 引文高亮 & 识图描述', keywords: 'smooth streaming 平滑 流式 quote highlight 高亮 caption 识图', section: 'generation' },
     { label: '折叠多余空行 & 拒答/过短自动重摇 (auto_swipe)', keywords: 'collapse newlines 空行 auto swipe 自动重摇 拒答 黑名单 min chars', section: 'generation' },
-    { label: '小说文档阅读模式 / 楼层编号 / 隐藏头像 / Markdown 修复', keywords: 'document mode 小说 文档 排版 bubbles 气泡 floor id 楼层 编号 avatar 隐藏头像 markdown fix 修复', section: 'generation' },
-    { label: '回复开头引导 (Bias) / 全局停止词 / 对话范例策略', keywords: 'bias 开头引导 prefill custom stopping strings 停止词 pin strip examples 范例 prefer character prompt', section: 'generation' },
-    { label: '连续 System 压扁 / 角色名前缀 / Markdown 转义 / 自定义 CSS', keywords: 'squash system names behavior markdown escape custom css 样式 提示音 sound send enter 回车 时间戳 timestamps tts 朗读 只读台词', section: 'generation' },
+    { label: '新对话随机开场白 (random_greeting) / 对话范例策略 / Markdown 修复', keywords: 'random greeting 随机 开场白 example 范例 pin strip markdown fix 修复 prefer character prompt', section: 'generation' },
+    { label: '回复开头引导 (Bias) / 全局停止词', keywords: 'bias 开头引导 prefill custom stopping strings 停止词', section: 'generation' },
+    { label: '连续 System 压扁 / 角色名前缀 / 回车发送 / Markdown 转义', keywords: 'squash system names behavior markdown escape send enter 回车 删除确认 思维链模板', section: 'generation' },
     { label: '思考块回传上下文 / 默认展开思考 / 消息 Token 显示 / 断句修剪', keywords: 'reasoning add prompts auto expand 展开思考 token count 消息 token trim sentences 截断 思维链 标签', section: 'generation' },
+    { label: '小说文档模式 / 楼层编号 / 隐藏头像 / 消息时间戳', keywords: 'document mode 小说 文档 排版 bubbles 气泡 floor id 楼层 编号 avatar 隐藏头像 timestamps 时间戳', section: 'appearance' },
+    { label: '无代码排版（字号 / 行高 / 气泡透明度 / 头像形状 / 毛玻璃）', keywords: 'font size 字号 line height 行高 opacity 透明度 avatar shape 头像 圆形 竖幅 blur 毛玻璃 主题 视觉', section: 'appearance' },
+    { label: '酒馆自定义 CSS 样式美化', keywords: 'custom css 样式 主题 美化', section: 'appearance' },
+    { label: 'TTS 语音朗读过滤 / 倍速 / 回复提示音', keywords: 'tts 朗读 只读台词 skip codeblocks translated 译文 brackets 括号 playback rate 倍速 sound 提示音', section: 'appearance' },
+    { label: '动态场景音效自动联动 (Dynamic Audio)', keywords: 'dynamic audio 动态 音效 雨声 壁炉 咖啡馆 夜晚 海浪 森林 背景音', section: 'appearance' },
+    { label: '免提语音对话增强（自动发送 / 唤醒词 / 语音口令）', keywords: 'stt speech voice 语音 免提 auto send 自动发送 wake word 唤醒词 口令', section: 'appearance' },
     { label: 'AI 伴聊生图 / ComfyUI / A1111', keywords: 'image sd comfyui a1111 生图 硅基流动 火山', section: 'image' },
     { label: '全量备份 / 导入导出迁移', keywords: 'backup export import 备份 恢复 迁移 存储', section: 'backup' },
   ];
@@ -710,7 +740,7 @@ export const TavernApiTab: React.FC = () => {
             type="text"
             value={settingQuery}
             onChange={(e) => setSettingQuery(e.target.value)}
-            placeholder="快速搜索设置项（如：缓存、OpenRouter、续写、联网、引号、黑名单…）"
+            placeholder="快速定位设置项（如：余额、多Key、防复读、字号、TTS、动态音效、免提语音…）"
             className="w-full rounded-xl bg-pink-50/40 py-1.5 pl-8 pr-3 text-[11px] text-slate-700 placeholder-slate-400 outline-none focus:bg-white focus:ring-2 focus:ring-pink-200/60"
           />
         </div>
@@ -725,17 +755,20 @@ export const TavernApiTab: React.FC = () => {
                   if (item.expandAdvanced) setShowAdvancedApi(true);
                   setSettingQuery('');
                 }}
-                className="rounded-full border border-pink-200 bg-pink-50 px-2.5 py-0.5 text-[10px] font-bold text-pink-700 hover:bg-pink-100 transition"
+                className="inline-flex items-center gap-1 rounded-full border border-pink-200 bg-pink-50 px-2.5 py-0.5 text-[10px] font-bold text-pink-700 hover:bg-pink-100 transition"
               >
-                ↗ {item.label}
+                <span className="rounded bg-white/80 px-1 py-0.2 text-[8.5px] font-black text-rose-500">
+                  {SECTION_BADGE_LABELS[item.section]}
+                </span>
+                <span>↗ {item.label}</span>
               </button>
             ))}
           </div>
         )}
       </div>
 
-      {/* 顶部现代化分段胶囊导航 */}
-      <div className="grid grid-cols-4 gap-1 p-1 rounded-2xl bg-pink-50/60 border border-pink-100/80 backdrop-blur-md shadow-sm">
+      {/* 顶部现代化分段胶囊导航（5 分区：模型 / 生成 / 外观语音 / 生图 / 备份） */}
+      <div className="grid grid-cols-5 gap-1 p-1 rounded-2xl bg-pink-50/60 border border-pink-100/80 backdrop-blur-md shadow-sm">
         {sections.map((sec) => {
           const Icon = sec.icon;
           const isSelected = activeSection === sec.id;
@@ -1285,6 +1318,23 @@ export const TavernApiTab: React.FC = () => {
                         />
                         <span><strong>酒馆原生 Tool Calling</strong>：允许模型在回复前主动掷骰、读写剧情变量或检索世界书/资料库（纯文本安全隔离，不触碰硬件）。</span>
                       </label>
+                      {config.enableToolCalling === true && (
+                        <div className="flex flex-wrap items-center gap-2 pl-5 text-[10px] text-indigo-900">
+                          <span className="font-bold">最大工具递归轮次 (ST 1.18):</span>
+                          <input
+                            type="range"
+                            min={1}
+                            max={10}
+                            step={1}
+                            value={config.toolRecursionLimit ?? 5}
+                            onChange={(event) => setConfig({ ...config, toolRecursionLimit: Number(event.target.value) })}
+                            className="w-24 accent-indigo-600"
+                          />
+                          <span className="rounded bg-indigo-100 px-1.5 py-0.5 font-mono font-black text-indigo-800">
+                            {config.toolRecursionLimit ?? 5} 轮
+                          </span>
+                        </div>
+                      )}
                       {(config.protocol || 'openai') === 'openai' && (
                         <label className="flex items-start gap-2 text-[10.5px] text-indigo-900 cursor-pointer">
                           <input
@@ -2903,24 +2953,19 @@ export const TavernApiTab: React.FC = () => {
                   )}
                 </div>
 
-                {/* ST 1.19 七期：排版阅读模式、Markdown 修复、开头引导 Bias、全局停止词与对话范例策略 */}
+                {/* ST 1.19：对话范例策略、Markdown 修复、新对话随机开场白、开头引导 Bias、全局停止词 */}
                 <div className="rounded-xl border border-indigo-100/90 bg-indigo-50/30 p-2.5 space-y-2">
-                  <div className="text-[10.5px] font-black text-indigo-800">阅读排版与 Markdown 修复（ST 1.19）</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[10.5px] font-black text-indigo-800">对话策略与 Markdown 自动修复</div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection('appearance')}
+                      className="rounded-full border border-indigo-200 bg-white px-2 py-0.5 text-[9px] font-bold text-indigo-600 hover:bg-indigo-50"
+                    >
+                      排版 / 语音 / CSS 已迁至「外观语音」↗
+                    </button>
+                  </div>
                   <div className="grid grid-cols-2 gap-2">
-                    <label className="text-[10px] font-semibold text-slate-600">
-                      聊天布局模式 (chat_display)
-                      <select
-                        value={generationConfig.chatDisplayMode || 'bubbles'}
-                        onChange={(event) => setGenerationConfig((prev) => ({
-                          ...prev,
-                          chatDisplayMode: event.target.value as TavernChatDisplayMode,
-                        }))}
-                        className="mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10px] text-slate-800 outline-none focus:border-indigo-400"
-                      >
-                        <option value="bubbles">聊天气泡模式（默认）</option>
-                        <option value="document">小说文档平铺模式 (Document)</option>
-                      </select>
-                    </label>
                     <label className="text-[10px] font-semibold text-slate-600">
                       对话范例策略 (mes_example)
                       <select
@@ -2936,43 +2981,38 @@ export const TavernApiTab: React.FC = () => {
                         <option value="strip">长对话自动剔除省 Token (strip)</option>
                       </select>
                     </label>
+                    <label className="text-[10px] font-semibold text-slate-600">
+                      思维链解析模板（ST reasoning.js）
+                      <select
+                        value={generationConfig.reasoningTemplateId || 'auto'}
+                        onChange={(event) => setGenerationConfig((prev) => ({
+                          ...prev,
+                          reasoningTemplateId: event.target.value === 'auto' ? undefined : event.target.value as TavernGenerationConfig['reasoningTemplateId'],
+                        }))}
+                        className="mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10px] text-slate-800 outline-none focus:border-indigo-400"
+                      >
+                        <option value="auto">自动识别全部常见标签（推荐）</option>
+                        <option value="think_xml">DeepSeek / Qwen (&lt;think&gt;...&lt;/think&gt;)</option>
+                        <option value="thinking_xml">Claude (&lt;thinking&gt;...&lt;/thinking&gt;)</option>
+                        <option value="thought_xml">Gemini (&lt;thought&gt;...&lt;/thought&gt;)</option>
+                        <option value="bracket_thought">方括号 ([Thought]...[/Thought])</option>
+                        <option value="thinking_process">纯文本段落 (Thinking Process: ...)</option>
+                        <option value="custom">自定义起止分隔符</option>
+                      </select>
+                    </label>
                   </div>
-                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={generationConfig.autoFixMarkdown !== false}
-                      onChange={(event) => setGenerationConfig((prev) => ({
-                        ...prev,
-                        autoFixMarkdown: event.target.checked ? undefined : false,
-                      }))}
-                      className="h-3.5 w-3.5 rounded accent-indigo-500"
-                    />
-                    自动修复 Markdown 错位空格与未闭合 * / " / ```（auto_fix_generated_markdown）
-                  </label>
                   <div className="flex flex-wrap gap-x-4 gap-y-1.5">
                     <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={generationConfig.showMessageIds === true}
+                        checked={generationConfig.autoFixMarkdown !== false}
                         onChange={(event) => setGenerationConfig((prev) => ({
                           ...prev,
-                          showMessageIds: event.target.checked || undefined,
+                          autoFixMarkdown: event.target.checked ? undefined : false,
                         }))}
                         className="h-3.5 w-3.5 rounded accent-indigo-500"
                       />
-                      显示楼层编号 (#0 / #1)
-                    </label>
-                    <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={generationConfig.hideChatAvatars === true}
-                        onChange={(event) => setGenerationConfig((prev) => ({
-                          ...prev,
-                          hideChatAvatars: event.target.checked || undefined,
-                        }))}
-                        className="h-3.5 w-3.5 rounded accent-indigo-500"
-                      />
-                      隐藏聊天头像
+                      自动修复 Markdown 错位与未闭合符号
                     </label>
                     <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
                       <input
@@ -2985,6 +3025,18 @@ export const TavernApiTab: React.FC = () => {
                         className="h-3.5 w-3.5 rounded accent-indigo-500"
                       />
                       优先保留角色卡内置指令
+                    </label>
+                    <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={generationConfig.randomGreeting === true}
+                        onChange={(event) => setGenerationConfig((prev) => ({
+                          ...prev,
+                          randomGreeting: event.target.checked || undefined,
+                        }))}
+                        className="h-3.5 w-3.5 rounded accent-indigo-500"
+                      />
+                      🎲 新对话随机开场白 (random_greeting)
                     </label>
                   </div>
                 </div>
@@ -3044,9 +3096,9 @@ export const TavernApiTab: React.FC = () => {
                   </label>
                 </div>
 
-                {/* ST 1.19 八期：Prompt 压缩、发言人前缀、交互习惯、Markdown 转义与安全自定义 CSS */}
+                {/* Prompt 压缩、发言人前缀、交互习惯与 Markdown 转义 */}
                 <div className="rounded-xl border border-emerald-100/90 bg-emerald-50/30 p-2.5 space-y-2">
-                  <div className="text-[10.5px] font-black text-emerald-800">Prompt 压缩、交互偏好与自定义 CSS（ST 1.19）</div>
+                  <div className="text-[10.5px] font-black text-emerald-800">Prompt 压缩、发言人前缀与输入习惯</div>
                   <div className="grid grid-cols-2 gap-2">
                     <label className="text-[10px] font-semibold text-slate-600">
                       角色名前缀模式 (names_behavior)
@@ -3083,94 +3135,6 @@ export const TavernApiTab: React.FC = () => {
                         <option value="disabled">回车仅换行（防长文误发送）</option>
                       </select>
                     </label>
-                    <label className="text-[10px] font-semibold text-slate-600">
-                      TTS 语音朗读过滤（extensions/tts）
-                      <select
-                        value={generationConfig.ttsNarrateMode || 'all'}
-                        onChange={(event) => setGenerationConfig((prev) => ({
-                          ...prev,
-                          ttsNarrateMode: event.target.value as TavernTtsNarrateMode,
-                        }))}
-                        className="mt-1 w-full rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[10px] text-slate-800 outline-none focus:border-emerald-400"
-                      >
-                        <option value="all">朗读全文剧情与对白（默认）</option>
-                        <option value="dialogues_only">跳过 *动作旁白* 与括号描写</option>
-                        <option value="quoted_only">仅朗读引号内台词（“...” / 「...」）</option>
-                      </select>
-                    </label>
-                    <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer pt-4">
-                      <input
-                        type="checkbox"
-                        checked={generationConfig.ttsSkipCodeblocks !== false}
-                        onChange={(event) => setGenerationConfig((prev) => ({
-                          ...prev,
-                          ttsSkipCodeblocks: event.target.checked ? undefined : false,
-                        }))}
-                        className="h-3.5 w-3.5 rounded accent-emerald-600"
-                      />
-                      TTS 自动跳过代码块 (skip_codeblocks)
-                    </label>
-                    <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={generationConfig.ttsNarrateTranslatedOnly === true}
-                        onChange={(event) => setGenerationConfig((prev) => ({
-                          ...prev,
-                          ttsNarrateTranslatedOnly: event.target.checked || undefined,
-                        }))}
-                        className="h-3.5 w-3.5 rounded accent-emerald-600"
-                      />
-                      有双语译文时优先朗读中文译文 (narrate_translated_only)
-                    </label>
-                    <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={generationConfig.ttsIgnoreBrackets === true}
-                        onChange={(event) => setGenerationConfig((prev) => ({
-                          ...prev,
-                          ttsIgnoreBrackets: event.target.checked || undefined,
-                        }))}
-                        className="h-3.5 w-3.5 rounded accent-emerald-600"
-                      />
-                      朗读跳过括号内心理/旁白描写 (ignore_brackets)
-                    </label>
-                    <label className="text-[10px] font-semibold text-slate-600">
-                      语音朗读倍速 ({(generationConfig.ttsPlaybackRate ?? 1).toFixed(2)}x)
-                      <input
-                        type="range"
-                        min={0.7}
-                        max={1.8}
-                        step={0.05}
-                        value={generationConfig.ttsPlaybackRate ?? 1}
-                        onChange={(event) => {
-                          const v = Number(event.target.value);
-                          setGenerationConfig((prev) => ({
-                            ...prev,
-                            ttsPlaybackRate: Math.abs(v - 1) < 0.01 ? undefined : v,
-                          }));
-                        }}
-                        className="mt-1 w-full accent-emerald-600"
-                      />
-                    </label>
-                    <label className="text-[10px] font-semibold text-slate-600">
-                      思维链解析模板（ST reasoning.js）
-                      <select
-                        value={generationConfig.reasoningTemplateId || 'auto'}
-                        onChange={(event) => setGenerationConfig((prev) => ({
-                          ...prev,
-                          reasoningTemplateId: event.target.value === 'auto' ? undefined : event.target.value as TavernGenerationConfig['reasoningTemplateId'],
-                        }))}
-                        className="mt-1 w-full rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[10px] text-slate-800 outline-none focus:border-emerald-400"
-                      >
-                        <option value="auto">自动识别全部常见标签（推荐）</option>
-                        <option value="think_xml">DeepSeek / Qwen (&lt;think&gt;...&lt;/think&gt;)</option>
-                        <option value="thinking_xml">Claude (&lt;thinking&gt;...&lt;/thinking&gt;)</option>
-                        <option value="thought_xml">Gemini (&lt;thought&gt;...&lt;/thought&gt;)</option>
-                        <option value="bracket_thought">方括号 ([Thought]...[/Thought])</option>
-                        <option value="thinking_process">纯文本段落 (Thinking Process: ...)</option>
-                        <option value="custom">自定义起止分隔符</option>
-                      </select>
-                    </label>
                   </div>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
                     <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
@@ -3188,18 +3152,6 @@ export const TavernApiTab: React.FC = () => {
                     <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={generationConfig.showTimestamps === true}
-                        onChange={(event) => setGenerationConfig((prev) => ({
-                          ...prev,
-                          showTimestamps: event.target.checked || undefined,
-                        }))}
-                        className="h-3.5 w-3.5 rounded accent-emerald-600"
-                      />
-                      显示消息时间戳 (HH:mm)
-                    </label>
-                    <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
                         checked={generationConfig.confirmMessageDelete !== false}
                         onChange={(event) => setGenerationConfig((prev) => ({
                           ...prev,
@@ -3209,27 +3161,6 @@ export const TavernApiTab: React.FC = () => {
                       />
                       删除单条消息前二次确认
                     </label>
-                    <span className="inline-flex items-center gap-1.5">
-                      <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={generationConfig.playMessageSound === true}
-                          onChange={(event) => setGenerationConfig((prev) => ({
-                            ...prev,
-                            playMessageSound: event.target.checked || undefined,
-                          }))}
-                          className="h-3.5 w-3.5 rounded accent-emerald-600"
-                        />
-                        回复完成轻提示音
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => { playTavernReplyChime(); }}
-                        className="rounded-md border border-emerald-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-emerald-700 hover:bg-emerald-50"
-                      >
-                        试听
-                      </button>
-                    </span>
                   </div>
                   <label className="block text-[10px] font-semibold text-slate-600">
                     <span>Markdown 转义保护符号（markdown_escape_strings，逗号分隔，如 ~, _，防误触发删除线/斜体）</span>
@@ -3245,43 +3176,6 @@ export const TavernApiTab: React.FC = () => {
                       className="mt-1 w-full rounded-lg border border-emerald-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-800 outline-none focus:border-emerald-400"
                     />
                   </label>
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-semibold text-slate-600">酒馆自定义 CSS（custom_css，安全净化，仅作用于酒馆界面）</span>
-                      <div className="flex gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setGenerationConfig((prev) => ({
-                            ...prev,
-                            customCss: '.tavern-chat-root .liquid-bubble-ai {\n  line-height: 1.85;\n  letter-spacing: 0.02em;\n}',
-                          }))}
-                          className="rounded-md border border-emerald-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-emerald-700 hover:bg-emerald-50"
-                        >
-                          填入阅读示例
-                        </button>
-                        {generationConfig.customCss && (
-                          <button
-                            type="button"
-                            onClick={() => setGenerationConfig((prev) => ({ ...prev, customCss: undefined }))}
-                            className="rounded-md border border-rose-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-rose-600 hover:bg-rose-50"
-                          >
-                            清空
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    <textarea
-                      rows={3}
-                      maxLength={8000}
-                      value={generationConfig.customCss || ''}
-                      onChange={(event) => setGenerationConfig((prev) => ({
-                        ...prev,
-                        customCss: event.target.value || undefined,
-                      }))}
-                      placeholder=".tavern-chat-root .liquid-bubble-ai { line-height: 1.85; }"
-                      className="w-full rounded-lg border border-emerald-200 bg-white p-1.5 font-mono text-[10px] text-slate-700 outline-none focus:border-emerald-400"
-                    />
-                  </div>
                 </div>
               </div>
             </div>
@@ -3351,6 +3245,382 @@ export const TavernApiTab: React.FC = () => {
           </button>
         </section>
         </div>
+      )}
+
+      {/* 2.5 外观排版与语音交互 */}
+      {activeSection === 'appearance' && (
+        <section className="rounded-3xl border border-pink-100/90 bg-white p-4 sm:p-5 shadow-[0_4px_20px_rgba(233,104,146,0.06)] text-slate-800 space-y-4">
+          <div className="flex items-start gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-pink-50 border border-pink-200 text-pink-600 shadow-sm">
+              <Sparkles className="h-5 w-5" />
+            </div>
+            <div>
+              <h4 className="text-sm font-black text-slate-800">外观排版与语音交互</h4>
+              <p className="mt-0.5 text-[10.5px] leading-relaxed text-slate-500">
+                集中管理聊天阅读布局、无代码视觉字号/气泡/头像样式、自定义 CSS、TTS 朗读过滤、动态场景音效与免提语音输入。
+              </p>
+            </div>
+          </div>
+
+          {/* 卡片 1：聊天布局与无代码视觉定制 */}
+          <div className="space-y-3 rounded-2xl border border-emerald-200/80 bg-emerald-50/35 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-black text-emerald-900">🎨 聊天布局与无代码视觉定制</span>
+              <button
+                type="button"
+                onClick={() => setGenerationConfig((prev) => ({
+                  ...prev,
+                  chatFontSize: undefined,
+                  chatLineHeight: undefined,
+                  avatarShape: undefined,
+                  bubbleOpacity: undefined,
+                  bubbleBlur: undefined,
+                }))}
+                className="rounded-md border border-emerald-200 bg-white px-2 py-0.5 text-[9.5px] font-bold text-emerald-700 hover:bg-emerald-50"
+              >
+                恢复默认排版
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label className="text-[10px] font-semibold text-slate-600">
+                聊天布局模式 (chat_display)
+                <select
+                  value={generationConfig.chatDisplayMode || 'bubbles'}
+                  onChange={(event) => setGenerationConfig((prev) => ({
+                    ...prev,
+                    chatDisplayMode: event.target.value as TavernChatDisplayMode,
+                  }))}
+                  className="mt-1 w-full rounded-lg border border-emerald-200 bg-white px-2 py-1.5 text-[10.5px] text-slate-800 outline-none focus:border-emerald-400"
+                >
+                  <option value="bubbles">聊天气泡模式（默认）</option>
+                  <option value="document">小说文档平铺模式 (Document)</option>
+                </select>
+              </label>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-1 sm:pt-4">
+                <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={generationConfig.showMessageIds === true}
+                    onChange={(event) => setGenerationConfig((prev) => ({
+                      ...prev,
+                      showMessageIds: event.target.checked || undefined,
+                    }))}
+                    className="h-3.5 w-3.5 rounded accent-emerald-600"
+                  />
+                  楼层号 (#0/#1)
+                </label>
+                <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={generationConfig.hideChatAvatars === true}
+                    onChange={(event) => setGenerationConfig((prev) => ({
+                      ...prev,
+                      hideChatAvatars: event.target.checked || undefined,
+                    }))}
+                    className="h-3.5 w-3.5 rounded accent-emerald-600"
+                  />
+                  隐藏头像
+                </label>
+                <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={generationConfig.showTimestamps === true}
+                    onChange={(event) => setGenerationConfig((prev) => ({
+                      ...prev,
+                      showTimestamps: event.target.checked || undefined,
+                    }))}
+                    className="h-3.5 w-3.5 rounded accent-emerald-600"
+                  />
+                  时间戳 (HH:mm)
+                </label>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 text-[10px]">
+              <label className="space-y-0.5">
+                <span className="flex justify-between font-bold text-slate-600">
+                  <span>正文字号</span>
+                  <span className="font-mono text-emerald-700">{generationConfig.chatFontSize ?? 14}px</span>
+                </span>
+                <input
+                  type="range"
+                  min={12}
+                  max={20}
+                  step={1}
+                  value={generationConfig.chatFontSize ?? 14}
+                  onChange={(e) => setGenerationConfig((prev) => ({ ...prev, chatFontSize: Number(e.target.value) }))}
+                  className="w-full accent-emerald-600"
+                />
+              </label>
+              <label className="space-y-0.5">
+                <span className="flex justify-between font-bold text-slate-600">
+                  <span>正文行高</span>
+                  <span className="font-mono text-emerald-700">{(generationConfig.chatLineHeight ?? 1.7).toFixed(2)}</span>
+                </span>
+                <input
+                  type="range"
+                  min={1.4}
+                  max={2.2}
+                  step={0.05}
+                  value={generationConfig.chatLineHeight ?? 1.7}
+                  onChange={(e) => setGenerationConfig((prev) => ({ ...prev, chatLineHeight: Number(e.target.value) }))}
+                  className="w-full accent-emerald-600"
+                />
+              </label>
+              <label className="space-y-0.5">
+                <span className="flex justify-between font-bold text-slate-600">
+                  <span>气泡不透明度</span>
+                  <span className="font-mono text-emerald-700">{generationConfig.bubbleOpacity ?? 100}%</span>
+                </span>
+                <input
+                  type="range"
+                  min={60}
+                  max={100}
+                  step={5}
+                  value={generationConfig.bubbleOpacity ?? 100}
+                  onChange={(e) => setGenerationConfig((prev) => ({ ...prev, bubbleOpacity: Number(e.target.value) }))}
+                  className="w-full accent-emerald-600"
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+              <div className="flex items-center gap-1.5">
+                <span className="font-bold text-slate-600">头像形状:</span>
+                {([
+                  ['circle', '圆形'],
+                  ['rounded', '圆角方'],
+                  ['portrait', '竖幅卡'],
+                ] as const).map(([shape, label]) => (
+                  <button
+                    key={shape}
+                    type="button"
+                    onClick={() => setGenerationConfig((prev) => ({ ...prev, avatarShape: shape }))}
+                    className={`rounded-lg px-2 py-0.5 font-bold transition ${
+                      (generationConfig.avatarShape || 'circle') === shape
+                        ? 'bg-emerald-600 text-white'
+                        : 'border border-emerald-200 bg-white text-slate-600 hover:bg-emerald-50'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <label className="inline-flex items-center gap-1.5 font-bold text-slate-600 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={generationConfig.bubbleBlur !== false}
+                  onChange={(e) => setGenerationConfig((prev) => ({ ...prev, bubbleBlur: e.target.checked ? undefined : false }))}
+                  className="accent-emerald-600"
+                />
+                <span>气泡毛玻璃质感</span>
+              </label>
+            </div>
+
+            <div className="space-y-1 pt-1 border-t border-emerald-200/60">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-semibold text-slate-600">酒馆自定义 CSS（custom_css，安全净化，仅作用于酒馆界面）</span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setGenerationConfig((prev) => ({
+                      ...prev,
+                      customCss: '.tavern-chat-root .liquid-bubble-ai {\n  line-height: 1.85;\n  letter-spacing: 0.02em;\n}',
+                    }))}
+                    className="rounded-md border border-emerald-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-emerald-700 hover:bg-emerald-50"
+                  >
+                    填入阅读示例
+                  </button>
+                  {generationConfig.customCss && (
+                    <button
+                      type="button"
+                      onClick={() => setGenerationConfig((prev) => ({ ...prev, customCss: undefined }))}
+                      className="rounded-md border border-rose-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-rose-600 hover:bg-rose-50"
+                    >
+                      清空
+                    </button>
+                  )}
+                </div>
+              </div>
+              <textarea
+                rows={3}
+                maxLength={8000}
+                value={generationConfig.customCss || ''}
+                onChange={(event) => setGenerationConfig((prev) => ({
+                  ...prev,
+                  customCss: event.target.value || undefined,
+                }))}
+                placeholder=".tavern-chat-root .liquid-bubble-ai { line-height: 1.85; }"
+                className="w-full rounded-lg border border-emerald-200 bg-white p-1.5 font-mono text-[10px] text-slate-700 outline-none focus:border-emerald-400"
+              />
+            </div>
+          </div>
+
+          {/* 卡片 2：TTS 语音朗读与动态场景音效 */}
+          <div className="space-y-2.5 rounded-2xl border border-indigo-200/80 bg-indigo-50/35 p-3">
+            <div className="text-[11px] font-black text-indigo-900">🔊 语音朗读（TTS）与动态场景音效</div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label className="text-[10px] font-semibold text-slate-600">
+                TTS 语音朗读过滤（extensions/tts）
+                <select
+                  value={generationConfig.ttsNarrateMode || 'all'}
+                  onChange={(event) => setGenerationConfig((prev) => ({
+                    ...prev,
+                    ttsNarrateMode: event.target.value as TavernTtsNarrateMode,
+                  }))}
+                  className="mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-[10px] text-slate-800 outline-none focus:border-indigo-400"
+                >
+                  <option value="all">朗读全文剧情与对白（默认）</option>
+                  <option value="dialogues_only">跳过 *动作旁白* 与括号描写</option>
+                  <option value="quoted_only">仅朗读引号内台词（“...” / 「...」）</option>
+                </select>
+              </label>
+              <label className="text-[10px] font-semibold text-slate-600">
+                语音朗读倍速 ({(generationConfig.ttsPlaybackRate ?? 1).toFixed(2)}x)
+                <input
+                  type="range"
+                  min={0.7}
+                  max={1.8}
+                  step={0.05}
+                  value={generationConfig.ttsPlaybackRate ?? 1}
+                  onChange={(event) => {
+                    const v = Number(event.target.value);
+                    setGenerationConfig((prev) => ({
+                      ...prev,
+                      ttsPlaybackRate: Math.abs(v - 1) < 0.01 ? undefined : v,
+                    }));
+                  }}
+                  className="mt-2 w-full accent-indigo-600"
+                />
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+              <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={generationConfig.ttsSkipCodeblocks !== false}
+                  onChange={(event) => setGenerationConfig((prev) => ({
+                    ...prev,
+                    ttsSkipCodeblocks: event.target.checked ? undefined : false,
+                  }))}
+                  className="h-3.5 w-3.5 rounded accent-indigo-600"
+                />
+                跳过代码块
+              </label>
+              <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={generationConfig.ttsNarrateTranslatedOnly === true}
+                  onChange={(event) => setGenerationConfig((prev) => ({
+                    ...prev,
+                    ttsNarrateTranslatedOnly: event.target.checked || undefined,
+                  }))}
+                  className="h-3.5 w-3.5 rounded accent-indigo-600"
+                />
+                有译文时优先读译文
+              </label>
+              <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={generationConfig.ttsIgnoreBrackets === true}
+                  onChange={(event) => setGenerationConfig((prev) => ({
+                    ...prev,
+                    ttsIgnoreBrackets: event.target.checked || undefined,
+                  }))}
+                  className="h-3.5 w-3.5 rounded accent-indigo-600"
+                />
+                跳过括号心理/旁白
+              </label>
+              <span className="inline-flex items-center gap-1.5">
+                <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={generationConfig.playMessageSound === true}
+                    onChange={(event) => setGenerationConfig((prev) => ({
+                      ...prev,
+                      playMessageSound: event.target.checked || undefined,
+                    }))}
+                    className="h-3.5 w-3.5 rounded accent-indigo-600"
+                  />
+                  回复完成轻提示音
+                </label>
+                <button
+                  type="button"
+                  onClick={() => { playTavernReplyChime(); }}
+                  className="rounded-md border border-indigo-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-indigo-700 hover:bg-indigo-50"
+                >
+                  试听
+                </button>
+              </span>
+            </div>
+
+            <div className="rounded-xl border border-indigo-200/70 bg-white/80 p-2.5 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[10.5px] font-black text-indigo-900">🌧️ 动态场景音效联动（ST Dynamic Audio）</div>
+                <div className="text-[9.5px] text-slate-500">
+                  AI 回复出现雨夜、壁炉、咖啡馆、海边、森林等场景描写时自动切换环境白噪音
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = setDynamicSceneAudioEnabled(!dynamicAudioEnabled);
+                  setDynamicAudioEnabled(next);
+                }}
+                className={`shrink-0 rounded-full px-3 py-1 text-[10px] font-black transition ${
+                  dynamicAudioEnabled
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'border border-slate-200 bg-slate-100 text-slate-600'
+                }`}
+              >
+                {dynamicAudioEnabled ? '已开启' : '已关闭'}
+              </button>
+            </div>
+          </div>
+
+          {/* 卡片 3：免提语音对话增强 */}
+          <div className="space-y-2 rounded-2xl border border-sky-200/90 bg-sky-50/40 p-3 text-[10px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-black text-sky-900">🎙️ 免提语音对话增强（ST Speech Recognition）</span>
+              <label className="inline-flex items-center gap-1.5 font-bold text-sky-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={sttHandsFree.autoSend}
+                  onChange={(e) => setSttHandsFree(saveTavernSttConfig({ autoSend: e.target.checked }))}
+                  className="accent-sky-600"
+                />
+                <span>识别后自动发送 (Auto-Send)</span>
+              </label>
+            </div>
+            <label className="block font-semibold text-slate-600">
+              <span>唤醒词过滤（逗号分隔，留空表示不过滤；如：小酒馆, 角色名）</span>
+              <input
+                type="text"
+                value={sttWakeDraft}
+                onChange={(e) => {
+                  setSttWakeDraft(e.target.value);
+                  const words = e.target.value.split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
+                  setSttHandsFree(saveTavernSttConfig({ wakeWords: words }));
+                }}
+                placeholder="留空则所有语音均生效；填写后仅以唤醒词开头的语音触发"
+                className="mt-1 w-full rounded-lg border border-sky-200 bg-white px-2 py-1.5 text-[10px] text-slate-800 outline-none focus:border-sky-400"
+              />
+            </label>
+            <p className="text-[9.5px] text-sky-800/80">
+              内置语音口令：{sttHandsFree.commandMappings.map((m) => `「${m.phrase}」→ ${m.command}`).join(' · ')}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleGenerationConfigSave}
+            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-pink-500 via-rose-500 to-pink-600 py-3 text-xs font-bold text-white shadow-md shadow-pink-500/25 transition active:scale-[0.98] hover:brightness-105"
+          >
+            {generationSavedToast ? <Check className="h-4 w-4" /> : <Sparkles className="h-4 w-4" />}
+            {generationSavedToast ? '外观与语音设置已保存' : '保存外观与语音设置'}
+          </button>
+        </section>
       )}
 
       {/* 3. AI 生图通道 */}

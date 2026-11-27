@@ -52,12 +52,14 @@ const args = parseArgs(process.argv.slice(2));
 const bucket = typeof args.bucket === 'string' ? args.bucket : 'phantouch-update';
 const manifestPath = resolve(ROOT, typeof args.manifest === 'string' ? args.manifest : 'ota_manifest.json');
 const versionPath = resolve(ROOT, typeof args.version === 'string' ? args.version : 'version.json');
+const otaOnly = Boolean(args['ota-only']) || (!args.apk && !args['include-apk']);
 const resolveApkPath = () => {
+  if (otaOnly) return null;
   if (typeof args.apk === 'string') return resolve(ROOT, args.apk);
   const fallbacks = [
-    resolve(ROOT, '幻触-Phantouch-debug.apk'),
-    resolve(ROOT, 'android/app/build/outputs/apk/debug/app-debug.apk'),
     resolve(ROOT, 'release/Phantouch.apk'),
+    resolve(ROOT, 'android/app/build/outputs/apk/release/app-release.apk'),
+    resolve(ROOT, 'android/app/build/outputs/apk/debug/app-debug.apk'),
   ];
   for (const f of fallbacks) {
     if (existsSync(f)) return f;
@@ -139,26 +141,30 @@ const mb = (bytes) => `${(bytes / 1024 / 1024).toFixed(2)} MB`;
 
 console.log(`📤 上传目标：R2 存储桶 "${bucket}"${dryRun ? '（dry-run）' : ''}`);
 
-// ── 1. APK 全量更新：安装包优先上传，清单最后就位 ──────────────────
-console.log('\n[APK 全量更新]');
-if (apkPath) {
-  if (existsSync(apkPath)) {
-    const info = await stat(apkPath);
-    console.log(`  ↳ 优先上传安装包：${apkKey} (${mb(info.size)})`);
-    await put(apkKey, apkPath);
+// ── 1. APK 全量更新：仅在显式传 --apk 或 --include-apk 时发布，纯热更新绝不覆盖远端 APK / app/version.json ──
+if (otaOnly) {
+  console.log('\n[APK 全量更新] 已跳过（纯 Web 热更新模式，避免误推旧 APK 触发降级安装错误）');
+} else {
+  console.log('\n[APK 全量更新]');
+  if (apkPath) {
+    if (existsSync(apkPath)) {
+      const info = await stat(apkPath);
+      console.log(`  ↳ 优先上传安装包：${apkKey} (${mb(info.size)})`);
+      await put(apkKey, apkPath);
+    } else {
+      console.warn(`  ⚠️  找不到 APK：${apkPath}，跳过`);
+    }
   } else {
-    console.warn(`  ⚠️  找不到 APK：${apkPath}，跳过`);
+    console.log('  ↳ 未提供 --apk，跳过安装包上传');
   }
-} else {
-  console.log('  ↳ 未提供 --apk，跳过安装包上传');
-}
 
-if (existsSync(versionPath)) {
-  const info = await stat(versionPath);
-  console.log(`  ↳ 发布版本清单：app/version.json (${mb(info.size)})`);
-  await put('app/version.json', versionPath);
-} else {
-  console.warn(`  ⚠️  找不到 ${versionPath}，跳过更新清单`);
+  if (existsSync(versionPath)) {
+    const info = await stat(versionPath);
+    console.log(`  ↳ 发布版本清单：app/version.json (${mb(info.size)})`);
+    await put('app/version.json', versionPath);
+  } else {
+    console.warn(`  ⚠️  找不到 ${versionPath}，跳过更新清单`);
+  }
 }
 
 // ── 2. 热更新：清单 + 完整包 + 差分文件 ────────────────────────

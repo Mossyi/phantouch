@@ -1,4 +1,5 @@
 import { TavernCharacterCard, TavernEmotionKey } from './tavernTypes';
+import { resolveCardActiveExpressions } from './tavernCostumes';
 
 export interface TavernEmotionMeta {
   key: TavernEmotionKey;
@@ -249,15 +250,16 @@ export function resolveActiveCardSprite(
   emotion: TavernEmotionKey = 'neutral',
 ): string {
   if (!card) return '';
+  const merged = resolveCardActiveExpressions(card);
 
-  // 1. 指定情绪立绘
-  if (card.expressions && typeof card.expressions[emotion] === 'string' && card.expressions[emotion]!.trim()) {
-    return card.expressions[emotion]!.trim();
+  // 1. 指定情绪立绘（优先当前激活换装 Costume）
+  if (typeof merged[emotion] === 'string' && merged[emotion]!.trim()) {
+    return merged[emotion]!.trim();
   }
 
   // 2. 默认平静立绘
-  if (card.expressions && typeof card.expressions.neutral === 'string' && card.expressions.neutral!.trim()) {
-    return card.expressions.neutral!.trim();
+  if (typeof merged.neutral === 'string' && merged.neutral!.trim()) {
+    return merged.neutral!.trim();
   }
 
   // 3. 主头像（图片或Emoji）

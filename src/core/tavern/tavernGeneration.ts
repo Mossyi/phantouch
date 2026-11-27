@@ -8,6 +8,7 @@ export type TavernChatDisplayMode = 'bubbles' | 'document';
 export type TavernSendOnEnterMode = 'auto' | 'enabled' | 'disabled';
 export type TavernTtsNarrateMode = 'all' | 'dialogues_only' | 'quoted_only';
 export type TavernEmotionClassifierMode = 'local' | 'llm';
+export type TavernAvatarShape = 'circle' | 'rounded' | 'portrait';
 
 export interface TavernGenerationConfig {
   presetId: TavernGenerationPresetId;
@@ -86,6 +87,18 @@ export interface TavernGenerationConfig {
   markdownEscapeStrings?: string;
   /** ST 1.19 `custom_css`：酒馆聊天界面专属自定义 CSS（安全净化，禁止外部资源与脚本） */
   customCss?: string;
+  /** ST 无代码聊天排版：正文字号（px，12..20，默认不覆盖） */
+  chatFontSize?: number;
+  /** ST 无代码聊天排版：正文行高（1.4..2.2，默认不覆盖） */
+  chatLineHeight?: number;
+  /** ST 无代码视觉：头像形状（circle 圆形 / rounded 圆角方 / portrait 竖幅立绘卡） */
+  avatarShape?: TavernAvatarShape;
+  /** ST 无代码视觉：气泡不透明度（60..100%，方便透出背景图） */
+  bubbleOpacity?: number;
+  /** ST 无代码视觉：气泡毛玻璃质感开关（默认开启） */
+  bubbleBlur?: boolean;
+  /** ST 1.19 `random_greeting`：新建对话时从角色多开场白中随机抽取一条作为初始开场 */
+  randomGreeting?: boolean;
   /** ST 1.19 `play_message_sound`：AI 回复生成完成时播放柔和轻提示音 */
   playMessageSound?: boolean;
   /** ST 1.19 `send_on_enter`：回车发送策略（auto 默认 / enabled 总是发送 / disabled 回车仅换行） */
@@ -315,6 +328,20 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(typeof raw.customCss === 'string' && raw.customCss.trim()
       ? { customCss: raw.customCss.slice(0, 8_000) }
       : {}),
+    ...(raw.chatFontSize !== undefined && Number(raw.chatFontSize) >= 12
+      ? { chatFontSize: finiteNumber(raw.chatFontSize, 14, 12, 20, 0) }
+      : {}),
+    ...(raw.chatLineHeight !== undefined && Number(raw.chatLineHeight) >= 1.4
+      ? { chatLineHeight: finiteNumber(raw.chatLineHeight, 1.7, 1.4, 2.2, 2) }
+      : {}),
+    ...(raw.avatarShape === 'circle' || raw.avatarShape === 'rounded' || raw.avatarShape === 'portrait'
+      ? { avatarShape: raw.avatarShape }
+      : {}),
+    ...(raw.bubbleOpacity !== undefined && Number(raw.bubbleOpacity) >= 60 && Number(raw.bubbleOpacity) <= 100
+      ? { bubbleOpacity: finiteNumber(raw.bubbleOpacity, 95, 60, 100, 0) }
+      : {}),
+    ...(raw.bubbleBlur === false ? { bubbleBlur: false } : {}),
+    ...(raw.randomGreeting === true ? { randomGreeting: true } : {}),
     ...(raw.playMessageSound === true ? { playMessageSound: true } : {}),
     ...(raw.sendOnEnter === 'auto' || raw.sendOnEnter === 'enabled' || raw.sendOnEnter === 'disabled'
       ? { sendOnEnter: raw.sendOnEnter }
@@ -465,6 +492,35 @@ export const sanitizeTavernCustomCss = (css?: string): string => {
     .replace(/behavior\s*:[^;]*(;|$)/gi, '')
     .replace(/-moz-binding\s*:[^;]*(;|$)/gi, '')
     .trim();
+};
+
+/**
+ * 将无代码聊天排版与视觉定制选项编译为作用域限定在 `.tavern-chat-root` 的安全 CSS。
+ */
+export const buildTavernVisualCustomCss = (config?: Partial<TavernGenerationConfig>): string => {
+  if (!config) return '';
+  const rules: string[] = [];
+  if (typeof config.chatFontSize === 'number' && Number.isFinite(config.chatFontSize)) {
+    const px = Math.min(20, Math.max(12, Math.round(config.chatFontSize)));
+    rules.push(`.tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-user { font-size: ${px}px !important; }`);
+  }
+  if (typeof config.chatLineHeight === 'number' && Number.isFinite(config.chatLineHeight)) {
+    const lh = Math.min(2.2, Math.max(1.4, Math.round(config.chatLineHeight * 100) / 100));
+    rules.push(`.tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-user { line-height: ${lh} !important; }`);
+  }
+  if (typeof config.bubbleOpacity === 'number' && Number.isFinite(config.bubbleOpacity) && config.bubbleOpacity < 100) {
+    const alpha = Math.min(1, Math.max(0.6, Math.round(config.bubbleOpacity) / 100));
+    rules.push(`.tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-user { opacity: ${alpha}; }`);
+  }
+  if (config.bubbleBlur === false) {
+    rules.push(`.tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-user { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }`);
+  }
+  if (config.avatarShape === 'rounded') {
+    rules.push(`.tavern-chat-root .tavern-msg-avatar { border-radius: 10px !important; }`);
+  } else if (config.avatarShape === 'portrait') {
+    rules.push(`.tavern-chat-root .tavern-msg-avatar { border-radius: 10px !important; height: 48px !important; width: 34px !important; }`);
+  }
+  return rules.join('\n');
 };
 
 /**

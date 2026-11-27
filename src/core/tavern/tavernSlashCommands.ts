@@ -111,6 +111,13 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'break', usage: '/break [返回值]', description: 'ST 1.18 提前跳出当前 /while 或 /times 循环并可选写入 {{pipe}}', insertText: '/break ', category: 'script' },
   { name: 'message-role', usage: '/message-role [id=-1] user|assistant|system', description: 'ST 1.15 修改指定楼层（默认最新楼）的消息角色归属', insertText: '/message-role assistant', category: 'chat' },
   { name: 'message-name', usage: '/message-name [id=-1] 新发言人名', description: 'ST 1.15 修改指定楼层（默认最新楼）的消息发言人显示名', insertText: '/message-name ', category: 'chat' },
+  { name: 'addswipe', usage: '/addswipe 候选回复文本', description: 'ST 1.19 为最后一条 AI 回复追加一条新候选 (Swipe)', insertText: '/addswipe ', category: 'chat' },
+  { name: 'getmessage', usage: '/getmessage [id=-1]', description: 'ST 1.19 读取指定楼层正文并送入管道 {{pipe}}', insertText: '/getmessage -1', category: 'script' },
+  { name: 'mes-edit', usage: '/mes-edit [id=-1] 新正文', description: 'ST 1.19 原地修改指定楼层的消息正文内容', insertText: '/mes-edit ', category: 'chat' },
+  { name: 'costume', usage: '/costume [换装名 | default]', description: 'ST 1.19 切换当前角色的立绘服装套系 (Costume)', insertText: '/costume ', category: 'chat' },
+  { name: 'expression-set', usage: '/expression-set <情绪名>', description: 'ST 1.19 手动切换当前角色展示的表情差分立绘', insertText: '/expression-set blush', category: 'chat' },
+  { name: 'show-gallery', usage: '/show-gallery', description: 'ST 1.19 打开当前角色的跨会话相册画廊', insertText: '/show-gallery', category: 'chat' },
+  { name: 'translate', usage: '/translate [文本]', description: 'ST 1.19 翻译指定文本或 {{pipe}} 并将译文送入管道', insertText: '/translate ', category: 'script' },
   { name: 'inject', usage: '/inject id=标签 position=chat depth=0 内容', description: 'ST 1.19 动态注入临时提示词（支持 ephemeral=true）', insertText: '/inject id=note position=chat depth=0 ', category: 'prompt' },
   { name: 'flushinject', usage: '/flushinject [id]', description: '清除指定或全部 /inject 临时注入', insertText: '/flushinject ', category: 'prompt' },
   { name: 'listinjects', usage: '/listinjects', description: '查看当前会话生效的 /inject 注入列表', insertText: '/listinjects', category: 'prompt' },
@@ -293,7 +300,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'pass', 'echo', 'if', 'while', 'break', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup', 'buttons', 'input', 'fuzzy',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
-  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
+  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'addswipe', 'getmessage', 'mes-edit', 'costume', 'expression-set', 'sprite', 'show-gallery', 'translate', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -358,6 +365,22 @@ export interface TavernSlashScriptHost {
   setMessageRole?: (index: number, role: 'user' | 'assistant' | 'system') => string;
   /** ST 1.15 `/message-name`：修改指定楼层（负数从末尾倒数，默认 -1）的显示发言人名 */
   setMessageName?: (index: number, name: string) => string;
+  /** ST 1.19 `/addswipe`：为最后一条 AI 消息追加一条新的 Swipe 候选回复 */
+  addSwipeToLast?: (text: string) => string;
+  /** ST 1.19 `/trigger <成员名|序号>`：在群聊中点名指定成员接话 */
+  triggerGroupMember?: (target: string) => Promise<string> | string;
+  /** ST 1.19 `/getmessage`：读取指定楼层正文（负数倒数，默认 -1） */
+  getMessageContent?: (index: number) => string;
+  /** ST 1.19 `/mes-edit`：原地改写指定楼层正文 */
+  editMessageContent?: (index: number, nextContent: string) => string;
+  /** ST 1.19 `/costume`：切换当前角色立绘换装套系 */
+  setCostume?: (costumeName: string) => string;
+  /** ST 1.19 `/expression-set` / `/sprite`：手动切换当前角色立绘表情 */
+  setExpression?: (emotion: string) => string;
+  /** ST 1.19 `/show-gallery`：打开当前角色跨会话相册画廊 */
+  openCharacterGallery?: () => string;
+  /** ST 1.19 `/translate`：翻译文本并返回译文到管道 */
+  translateText?: (text: string) => Promise<string> | string;
   rng?: () => number;
 }
 
@@ -1022,6 +1045,13 @@ const runPipelineSegments = async (
       }
 
       case 'trigger': {
+        const target = stripSurroundingQuotes(arg).trim();
+        if (target && host.triggerGroupMember) {
+          const res = await host.triggerGroupMember(target);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+          break;
+        }
         // SillyTavern / 像素酒馆选项按钮常用 `/send 选项文本|/trigger`：
         // 若本条管道刚刚执行过 `/send`，`host.sendMessage` 已自动触发模型回复，此处静默放行避免重复触发。
         if (state.locals.__sentInPipeline !== '1') {
@@ -1811,6 +1841,103 @@ const runPipelineSegments = async (
         }
         break;
       }
+
+      case 'addswipe': {
+        const text = stripSurroundingQuotes(arg) || state.pipe;
+        if (!text.trim()) {
+          host.notice('用法：/addswipe <新候选回复内容>');
+        } else if (host.addSwipeToLast) {
+          const res = host.addSwipeToLast(text);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /addswipe 追加候选');
+        }
+        break;
+      }
+
+      case 'getmessage': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const rawIdx = named.id !== undefined ? Number(named.id) : (positional.trim() ? Number(positional.trim()) : -1);
+        const idx = Number.isInteger(rawIdx) ? rawIdx : -1;
+        if (host.getMessageContent) {
+          const content = host.getMessageContent(idx);
+          state.pipe = content;
+          if (isStandaloneSingle) host.notice(content ? content.slice(0, 140) : `第 #${idx} 楼没有内容`);
+        } else {
+          host.notice('当前环境不支持 /getmessage 读取楼层');
+        }
+        break;
+      }
+
+      case 'mes-edit': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const rawIdx = named.id !== undefined ? Number(named.id) : -1;
+        const idx = Number.isInteger(rawIdx) ? rawIdx : -1;
+        const nextContent = stripSurroundingQuotes(positional || state.pipe || '');
+        if (!nextContent.trim()) {
+          host.notice('用法：/mes-edit [id=-1] <新消息正文>');
+        } else if (host.editMessageContent) {
+          const res = host.editMessageContent(idx, nextContent);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /mes-edit 修改楼层正文');
+        }
+        break;
+      }
+
+      case 'costume': {
+        const target = stripSurroundingQuotes(arg).trim();
+        if (host.setCostume) {
+          const res = host.setCostume(target);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /costume 切换服装');
+        }
+        break;
+      }
+
+      case 'expression-set':
+      case 'sprite': {
+        const emotion = stripSurroundingQuotes(arg).trim();
+        if (!emotion) {
+          host.notice('用法：/expression-set <情绪名，如 smile / blush / angry / neutral>');
+        } else if (host.setExpression) {
+          const res = host.setExpression(emotion);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持手动切换表情立绘');
+        }
+        break;
+      }
+
+      case 'show-gallery': {
+        if (host.openCharacterGallery) {
+          const res = host.openCharacterGallery();
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /show-gallery 打开画廊');
+        }
+        break;
+      }
+
+      case 'translate': {
+        const text = stripSurroundingQuotes(arg) || state.pipe;
+        if (!text.trim()) {
+          host.notice('用法：/translate <待翻译文本>');
+        } else if (host.translateText) {
+          const translated = await host.translateText(text);
+          state.pipe = translated;
+          if (isStandaloneSingle && translated) host.notice(`译文：${translated.slice(0, 140)}`);
+        } else {
+          host.notice('当前环境不支持 /translate 翻译命令');
+        }
+        break;
+      }
     }
   }
 
@@ -1851,6 +1978,13 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/break', insertText: '/break ', description: 'ST 1.18 提前跳出当前 /while 或 /times 循环' },
   { kind: 'command', token: '/message-role', insertText: '/message-role assistant', description: 'ST 1.15 修改指定楼层（默认最新楼）的角色归属' },
   { kind: 'command', token: '/message-name', insertText: '/message-name ', description: 'ST 1.15 修改指定楼层（默认最新楼）的发言人名称' },
+  { kind: 'command', token: '/addswipe', insertText: '/addswipe ', description: 'ST 1.19 为最后一条 AI 回复追加一条新候选 (Swipe)' },
+  { kind: 'command', token: '/getmessage', insertText: '/getmessage -1', description: 'ST 1.19 读取指定楼层正文到 {{pipe}}' },
+  { kind: 'command', token: '/mes-edit', insertText: '/mes-edit ', description: 'ST 1.19 原地修改指定楼层消息正文' },
+  { kind: 'command', token: '/costume', insertText: '/costume ', description: 'ST 1.19 切换当前角色的立绘服装套系 (Costume)' },
+  { kind: 'command', token: '/expression-set', insertText: '/expression-set blush', description: 'ST 1.19 手动切换当前角色展示的表情差分立绘' },
+  { kind: 'command', token: '/show-gallery', insertText: '/show-gallery', description: 'ST 1.19 打开当前角色的跨会话相册画廊' },
+  { kind: 'command', token: '/translate', insertText: '/translate ', description: 'ST 1.19 翻译文本并将译文输出到 {{pipe}}' },
   { kind: 'command', token: '/checkpoint', insertText: '/checkpoint ', description: '在当前楼层打下检查点快照（不跳出当前对话）' },
   { kind: 'command', token: '/backtomain', insertText: '/backtomain', description: '从分支/检查点一键返回父级主线对话' },
   { kind: 'command', token: '/bg', insertText: '/bg ', description: '锁定当前角色专属背景图（URL / clear 清除）' },

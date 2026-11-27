@@ -100,6 +100,8 @@ export interface LlmSendRuntimeOptions {
   singleUserMode?: boolean;
   customTools?: Array<Record<string, unknown>>;
   customToolExecutor?: (name: string, args: Record<string, any>) => Promise<{ success: boolean; summary: string }>;
+  /** ST 1.18 可配置工具调用最大递归轮次（1..10，默认 5） */
+  maxToolIterations?: number;
 }
 
 interface LlmCallRuntimeContext {
@@ -1052,7 +1054,10 @@ export class LLMClient {
     let latestCitations: LlmWebCitation[] | undefined;
     let currentIteration = 0;
     let aiSafetyStopTriggered = false;
-    const maxIterations = 5; // 防止无限递归工具调用
+    const rawMaxIter = Number(runtimeOptions?.maxToolIterations);
+    const maxIterations = Number.isFinite(rawMaxIter) && rawMaxIter >= 1
+      ? Math.min(10, Math.max(1, Math.round(rawMaxIter)))
+      : 5; // ST 1.18 可配置工具递归轮次上限（1..10，默认 5 防死循环）
     const customTools = Array.isArray(runtimeOptions?.customTools) && runtimeOptions!.customTools.length > 0
       ? runtimeOptions!.customTools
       : undefined;

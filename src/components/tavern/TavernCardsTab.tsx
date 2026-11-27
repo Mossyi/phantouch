@@ -16,6 +16,19 @@ import {
   type TavernTagColorKey,
   type TavernTagStyleMap,
 } from '../../core/tavern/tavernTagManager';
+import {
+  deleteCardCostume,
+  getCardCostumeState,
+  importSpritePackFromZip,
+  setCardActiveCostume,
+  upsertCardCostume,
+} from '../../core/tavern/tavernCostumes';
+import {
+  buildTavernCardsZipBundle,
+  findDuplicateTavernCard,
+  mergeDuplicateTavernCard,
+  type TavernDuplicateCardMergeMode,
+} from '../../core/tavern/tavernCardMerge';
 import { estimateTavernTokens } from '../../core/tavern/tavernContext';
 import {
   TAVERN_WORLDBOOKS_CHANGED_EVENT,
@@ -63,7 +76,7 @@ import { deleteRpgDataForCard } from '../../core/tavern/tavernRpgSlots';
 import { exportTextFile } from '../../core/ui/exportFile';
 import { useAppStore } from '../../store/useAppStore';
 import { useOverlayBack } from './useOverlayBack';
-import { TavernCreatorNotesModal } from './TavernChatToolsModals';
+import { TavernCreatorNotesModal, TavernGlobalSearchModal } from './TavernChatToolsModals';
 import { Download, Upload, Zap, Trash2, WandSparkles, Sparkles, Save, X, RefreshCw, Pencil, Plus, Image as ImageIcon, BookOpen, Volume2, Eye, Check, Search, Star, FileImage, Code2, ClipboardPaste, Copy, UserRoundPlus, StickyNote, Tags } from 'lucide-react';
 
 const MAX_AVATAR_UPLOAD_BYTES = 5 * 1024 * 1024;
@@ -176,6 +189,13 @@ export const TavernCardsTab: React.FC<Props> = ({
   const [excludedTags, setExcludedTags] = useState<string[]>([]);
   const [sortMode, setSortMode] = useState<'pinned_recent' | 'tokens_desc' | 'name' | 'default'>('pinned_recent');
   const [bulkMode, setBulkMode] = useState(false);
+  const [showGlobalSearchModal, setShowGlobalSearchModal] = useState(false);
+  const [pendingDuplicateImport, setPendingDuplicateImport] = useState<{
+    existing: TavernCharacterCard;
+    incoming: TavernCharacterCard;
+    companionWorldbooks: readonly TavernWorldbook[];
+    silentNotice?: boolean;
+  } | null>(null);
   const [bulkSelectedIds, setBulkSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkTagDraft, setBulkTagDraft] = useState('');
   const [showTagManager, setShowTagManager] = useState(false);
@@ -331,6 +351,26 @@ export const TavernCardsTab: React.FC<Props> = ({
       const isCanceled = error instanceof Error && /cancel/i.test(error.message);
       if (!isCanceled) {
         showNotice(error instanceof Error ? `批量导出失败：${error.message}` : '批量导出失败');
+      }
+    }
+  };
+
+  const handleBulkExportZip = async () => {
+    const chosen = cards.filter((c) => bulkSelectedIds.has(c.id));
+    if (chosen.length === 0) return;
+    try {
+      const zipBytes = buildTavernCardsZipBundle(chosen);
+      await shareOrDownloadBytes(
+        zipBytes,
+        `yiciyuan-cards-bundle-${chosen.length}.zip`,
+        'application/zip',
+        `打包导出 ${chosen.length} 张角色卡 (.zip)`,
+      );
+      showNotice(`已将 ${chosen.length} 张角色卡打包为 .zip 压缩包（含目录清单）`);
+    } catch (error) {
+      const isCanceled = error instanceof Error && /cancel/i.test(error.message);
+      if (!isCanceled) {
+        showNotice(error instanceof Error ? `打包 .zip 失败：${error.message}` : '打包 .zip 失败');
       }
     }
   };
@@ -1304,18 +1344,15 @@ export const TavernCardsTab: React.FC<Props> = ({
     }
     await store.hydrateLargeData();
     const existingCards = store.getCards();
-    const sameNameCard = existingCards.find((c) => c.name.trim().toLowerCase() === newCard.name.trim().toLowerCase());
+    const sameNameCard = findDuplicateTavernCard(existingCards, newCard);
     if (sameNameCard && !options.skipDuplicatePrompt) {
-      const shouldUpdate = window.confirm(`检测到已存在同名角色【${sameNameCard.name}】。\n\n• 点击【确定】：覆盖更新该角色设定，并【保留现有会话与记忆】\n• 点击【取消】：导入为独立的新角色`);
-      if (shouldUpdate) {
-        newCard.id = sameNameCard.id;
-        if (newCard.regexScripts?.length) {
-          newCard.regexScripts = newCard.regexScripts.map((s) => ({ ...s, cardId: newCard.id }));
-        }
-        if (sameNameCard.linkedWorldbookId && !newCard.linkedWorldbookId) {
-          newCard.linkedWorldbookId = sameNameCard.linkedWorldbookId;
-        }
-      }
+      setPendingDuplicateImport({
+        existing: sameNameCard,
+        incoming: newCard,
+        companionWorldbooks,
+        silentNotice: options.silentNotice,
+      });
+      return false;
     }
     let syncedEntryCount = 0;
     if (newCard.worldBookEntries?.length) {
@@ -2769,15 +2806,107 @@ export const TavernCardsTab: React.FC<Props> = ({
 
               {/* 角色专属表情差分立绘 */}
               <div className="rounded-2xl border border-pink-100 bg-white/90 p-3 space-y-3">
-                <div>
-                  <h5 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
-                    <span className="text-sm">🎭</span>
-                    8 槽位表情差分立绘
-                  </h5>
-                  <p className="text-[9px] text-slate-500">
-                    AI 驱动：对话中根据描写动作（如*脸红*、*咬唇*）、生理状态（情欲/羞耻）与标签自动切换立绘。未上传差分自动回退至平常或头像。
-                  </p>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <h5 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
+                      <span className="text-sm">🎭</span>
+                      8 槽位表情差分立绘 & 多套换装 (Costumes)
+                    </h5>
+                    <p className="text-[9px] text-slate-500">
+                      支持一键导入扁平/分目录 .zip 立绘包（子目录自动拆分为多套换装），聊天中可用 <code>/costume 服装名</code> 即时换装。
+                    </p>
+                  </div>
+                  <label className="shrink-0 cursor-pointer rounded-xl border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-[9.5px] font-black text-violet-700 hover:bg-violet-100 transition">
+                    📦 导入 .zip 立绘包
+                    <input
+                      type="file"
+                      accept=".zip,application/zip"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file || !editingCard) return;
+                        try {
+                          const defaultName = file.name.replace(/\.zip$/i, '').trim().slice(0, 24) || '新换装';
+                          const imported = await importSpritePackFromZip(await file.arrayBuffer(), defaultName);
+                          if (imported.importedCount === 0) {
+                            setVisualUploadError('压缩包内未识别到带情绪名（如 happy/blush/angry/neutral）的图片文件');
+                            return;
+                          }
+                          setVisualUploadError('');
+                          for (const [cName, sprites] of Object.entries(imported.costumes)) {
+                            upsertCardCostume(editingCard.id, cName, sprites, false);
+                          }
+                          // 如果扁平单包且当前角色尚未上传默认立绘，同时填充默认 expressions
+                          const firstSprites = imported.costumes[imported.costumeNames[0]];
+                          if (imported.costumeNames.length === 1 && firstSprites && Object.keys(editingCard.expressions || {}).length === 0) {
+                            setEditingCard((prev) => prev ? { ...prev, expressions: { ...(prev.expressions || {}), ...firstSprites } } : prev);
+                          } else if (imported.costumeNames[0]) {
+                            setCardActiveCostume(editingCard.id, imported.costumeNames[0]);
+                          }
+                          setEditingCard((prev) => (prev ? { ...prev } : prev));
+                          showNotice(`已导入 ${imported.importedCount} 张差分立绘（${imported.costumeNames.length} 套换装：${imported.costumeNames.join('、')}）`);
+                        } catch (err) {
+                          setVisualUploadError(err instanceof Error ? err.message : 'ZIP 立绘包导入失败');
+                        } finally {
+                          e.target.value = '';
+                        }
+                      }}
+                    />
+                  </label>
                 </div>
+                {(() => {
+                  const costumeState = getCardCostumeState(editingCard.id);
+                  const names = Object.keys(costumeState.costumes);
+                  if (names.length === 0) return null;
+                  return (
+                    <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-violet-100 bg-violet-50/40 px-2.5 py-2 text-[9.5px]">
+                      <span className="font-black text-violet-800">👗 当前换装:</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCardActiveCostume(editingCard.id, 'default');
+                          setEditingCard((prev) => (prev ? { ...prev } : prev));
+                        }}
+                        className={`rounded-full px-2 py-0.5 font-bold transition ${
+                          !costumeState.activeCostume ? 'bg-violet-600 text-white' : 'border border-violet-200 bg-white text-slate-600 hover:bg-violet-100'
+                        }`}
+                      >
+                        默认立绘
+                      </button>
+                      {names.map((cName) => {
+                        const active = costumeState.activeCostume === cName;
+                        const cnt = Object.keys(costumeState.costumes[cName]?.sprites || {}).length;
+                        return (
+                          <span key={cName} className="inline-flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCardActiveCostume(editingCard.id, cName);
+                                setEditingCard((prev) => (prev ? { ...prev } : prev));
+                              }}
+                              className={`rounded-l-full px-2 py-0.5 font-bold transition ${
+                                active ? 'bg-violet-600 text-white' : 'border border-violet-200 bg-white text-violet-800 hover:bg-violet-100'
+                              }`}
+                            >
+                              {cName} ({cnt})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                deleteCardCostume(editingCard.id, cName);
+                                setEditingCard((prev) => (prev ? { ...prev } : prev));
+                              }}
+                              title={`删除换装「${cName}」`}
+                              className="rounded-r-full border border-l-0 border-violet-200 bg-white px-1.5 py-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                            >
+                              ×
+                            </button>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
 
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                   {CANONICAL_TAVERN_EMOTIONS.map((info) => {
@@ -2950,6 +3079,14 @@ export const TavernCardsTab: React.FC<Props> = ({
               </select>
               <button
                 type="button"
+                onClick={() => setShowGlobalSearchModal(true)}
+                className="shrink-0 whitespace-nowrap rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[10px] font-black text-indigo-700 hover:bg-indigo-100 transition"
+                title="跨全部角色卡与历史存档搜索对话内容"
+              >
+                🔍 搜全站对话
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setBulkMode((prev) => !prev);
                   setBulkSelectedIds(new Set());
@@ -3111,7 +3248,15 @@ export const TavernCardsTab: React.FC<Props> = ({
                     onClick={handleBulkExportCards}
                     className="rounded-lg border border-cyan-200 bg-cyan-50 px-2 py-0.5 font-bold text-cyan-700 disabled:opacity-40"
                   >
-                    批量导出
+                    导出 JSON
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkSelectedIds.size === 0}
+                    onClick={() => { void handleBulkExportZip(); }}
+                    className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-bold text-indigo-700 disabled:opacity-40"
+                  >
+                    📦 打包 .zip
                   </button>
                   <button
                     type="button"
@@ -3441,6 +3586,75 @@ export const TavernCardsTab: React.FC<Props> = ({
         notes={viewingNotesCard?.creatorNotes || ''}
         onClose={() => setViewingNotesCard(null)}
       />
+      <TavernGlobalSearchModal
+        open={showGlobalSearchModal}
+        onSelectHit={(hit) => {
+          setShowGlobalSearchModal(false);
+          const target = cards.find((c) => c.id === hit.cardId);
+          if (target) {
+            onSelectCardAndChat(target);
+            showNotice(`已打开「${hit.cardName}」· 命中楼层 #${hit.floorIndex}`);
+          }
+        }}
+        onClose={() => setShowGlobalSearchModal(false)}
+      />
+      {pendingDuplicateImport && typeof document !== 'undefined' && createPortal(
+        <div
+          className="fixed inset-0 z-[98] flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+          onClick={() => setPendingDuplicateImport(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl border border-pink-200 bg-white p-4 shadow-2xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div>
+              <h4 className="text-sm font-black text-slate-800">⚠️ 检测到重名角色卡</h4>
+              <p className="mt-1 text-[10.5px] leading-relaxed text-slate-600">
+                本地已存在角色 <strong>「{pendingDuplicateImport.existing.name}」</strong>，请选择本次导入策略：
+              </p>
+            </div>
+            <div className="space-y-2">
+              {([
+                ['overwrite_keep_chat', '🔄 覆盖设定（100% 保留聊天记录与记忆）', '保留原角色 ID、会话历史、存档和记忆库，仅更新最新角色设定与资产', 'border-pink-300 bg-pink-50 text-pink-900 hover:bg-pink-100'],
+                ['merge_assets_only', '🎨 仅合并立绘 / 图集 / 多开场白', '完全保留现有文字人设与调教内容，仅增量补齐新卡的表情立绘、相册和开场白', 'border-violet-200 bg-violet-50 text-violet-900 hover:bg-violet-100'],
+                ['save_as_copy', '📄 另存为独立新卡副本', '自动分配全新 ID 并加 (新导入) 后缀，与旧角色互不干扰', 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'],
+              ] as Array<[TavernDuplicateCardMergeMode, string, string, string]>).map(([mode, title, desc, cls]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={async () => {
+                    const pending = pendingDuplicateImport;
+                    setPendingDuplicateImport(null);
+                    const merged = mergeDuplicateTavernCard(pending.existing, pending.incoming, mode);
+                    if (merged.regexScripts?.length) {
+                      merged.regexScripts = merged.regexScripts.map((s) => ({ ...s, cardId: merged.id }));
+                    }
+                    if (mode !== 'save_as_copy' && pending.existing.linkedWorldbookId && !merged.linkedWorldbookId) {
+                      merged.linkedWorldbookId = pending.existing.linkedWorldbookId;
+                    }
+                    await commitImportedCard(merged, pending.companionWorldbooks, {
+                      silentNotice: pending.silentNotice,
+                      skipDuplicatePrompt: true,
+                    });
+                  }}
+                  className={`w-full rounded-2xl border p-2.5 text-left transition ${cls}`}
+                >
+                  <div className="text-[11px] font-black">{title}</div>
+                  <div className="mt-0.5 text-[9.5px] opacity-80">{desc}</div>
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setPendingDuplicateImport(null)}
+              className="w-full rounded-xl border border-slate-200 py-1.5 text-[10.5px] font-bold text-slate-500 hover:bg-slate-50"
+            >
+              取消导入
+            </button>
+          </div>
+        </div>,
+        document.body,
+      )}
     </div>
   );
 };

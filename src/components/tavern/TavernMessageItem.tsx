@@ -378,7 +378,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
         </button>
       )}
       {!isUser && !showImmersive && !hideChatAvatars && !isDocumentMode && (
-        <div className="w-8 h-8 rounded-xl bg-pink-50 border border-white/90 flex items-center justify-center text-lg shrink-0 overflow-hidden shadow-xs">
+        <div className="tavern-msg-avatar w-8 h-8 rounded-full bg-pink-50 border border-white/90 flex items-center justify-center text-lg shrink-0 overflow-hidden shadow-xs">
           <TavernAvatar avatar={resolveActiveCardSprite(messageSpeaker, msg.emotion)} name={messageSpeaker.name} />
         </div>
       )}
@@ -484,7 +484,13 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
               >
                 <span className="flex items-center gap-1.5">
                   <Brain className={`h-3 w-3 ${showImmersive ? 'text-amber-300' : 'text-purple-500'}`} />
-                  <span>思考过程（{msg.thinking.length} 字）</span>
+                  <span>
+                    思考过程（{msg.thinking.length} 字
+                    {typeof msg.thinkingDurationMs === 'number' && msg.thinkingDurationMs > 0
+                      ? ` · 用时 ${(msg.thinkingDurationMs / 1000).toFixed(1)}s`
+                      : ''}
+                    ）
+                  </span>
                 </span>
                 <ChevronDown className={`h-3 w-3 transition-transform ${thinkingOpen ? 'rotate-180' : ''}`} />
               </button>
@@ -547,6 +553,43 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
               )
             )}
           </div>
+        )}
+
+        {!isUser && Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0 && (
+          <details className={`mb-2 rounded-xl border text-[10px] overflow-hidden ${showImmersive ? 'border-teal-300/30 bg-black/25 text-teal-100/90' : 'border-teal-200/80 bg-teal-50/60 text-teal-900'}`}>
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-2.5 py-1.5 font-bold select-none">
+              <span className="inline-flex items-center gap-1.5">
+                <span>🔧 工具调用轨迹（{msg.toolCalls.length} 次）</span>
+                <span className="font-mono text-[9px] opacity-75">
+                  {msg.toolCalls.map((t: any) => String(t?.name || 'tool')).slice(0, 3).join(' · ')}
+                  {msg.toolCalls.length > 3 ? '…' : ''}
+                </span>
+              </span>
+              <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
+            </summary>
+            <div className={`space-y-1.5 border-t px-2.5 py-2 ${showImmersive ? 'border-teal-300/20' : 'border-teal-200/60 bg-white/75'}`}>
+              {msg.toolCalls.map((trace: any, idx: number) => (
+                <div key={`${trace?.name || 'tool'}_${idx}`} className="rounded-lg border border-teal-100/80 bg-white/80 p-1.5 text-[9.5px] text-slate-700 space-y-0.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1 font-bold">
+                    <span className="font-mono text-teal-700">{String(trace?.name || 'tool')}</span>
+                    <span className={`rounded px-1.5 py-0.5 text-[8.5px] ${trace?.success === false ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'}`}>
+                      {trace?.source === 'mcp' ? 'MCP · ' : ''}{trace?.success === false ? '失败' : '成功'}
+                    </span>
+                  </div>
+                  {trace?.args && Object.keys(trace.args).length > 0 && (
+                    <div className="truncate font-mono text-[8.5px] text-slate-500">
+                      入参：{JSON.stringify(trace.args).slice(0, 140)}
+                    </div>
+                  )}
+                  {trace?.summary && (
+                    <div className="whitespace-pre-wrap text-[9px] leading-relaxed text-slate-700 max-h-24 overflow-y-auto">
+                      {String(trace.summary).slice(0, 400)}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </details>
         )}
 
         {isUser && msg.images && msg.images.length > 0 && (

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { App } from '@capacitor/app';
 import { TTSManager } from '../../core/voice/ttsManager';
-import { loadSceneAudioSettings, loadSceneMusic, saveSceneAudioSettings, saveSceneMusic, SceneAudioPlayer, type SceneAudioSettings, type SceneMusic } from '../../core/tavern/sceneAudio';
+import { loadSceneAudioSettings, loadSceneMusic, saveSceneAudioSettings, saveSceneMusic, SceneAudioPlayer, type SceneAudioSettings, type SceneMusic, type SceneSound } from '../../core/tavern/sceneAudio';
 
 export const useSceneAudio = (cardId: string, microphoneActive: boolean) => {
   const [settings, setSettings] = useState(() => loadSceneAudioSettings(cardId));
@@ -44,6 +44,14 @@ export const useSceneAudio = (cardId: string, microphoneActive: boolean) => {
       const epoch = importEpoch.current;
       try { await player.play(settings, music); }
       catch (reason) { if (epoch === importEpoch.current) setError(reason instanceof Error ? reason.message : '播放失败，请重试。'); }
+    },
+    async switchSound(sound: Exclude<SceneSound, 'music'>) {
+      if (microphoneActive) return;
+      const next: SceneAudioSettings = { ...settings, sound };
+      setSettings(next);
+      const epoch = importEpoch.current;
+      try { await player.play(next, music); }
+      catch (reason) { if (epoch === importEpoch.current) setError(reason instanceof Error ? reason.message : '场景音切换失败'); }
     },
     saveDefault() { const saved = saveSceneAudioSettings(cardId, settings); if (!saved) setError('默认声音未保存，本地空间可能不足。'); return saved; },
     async importMusic(file: File) {

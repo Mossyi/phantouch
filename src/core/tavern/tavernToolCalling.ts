@@ -9,6 +9,15 @@ import {
   type TavernMcpServerConfig,
 } from './tavernMcpClient';
 
+export interface TavernToolTraceEntry {
+  name: string;
+  source: 'builtin' | 'mcp';
+  args: Record<string, unknown>;
+  success: boolean;
+  summary: string;
+  timestamp: number;
+}
+
 export interface TavernToolCallContext {
   cardId: string;
   charName: string;
@@ -77,6 +86,19 @@ export const TAVERN_BUILTIN_TOOLS: Array<Record<string, unknown>> = [
           query: { type: 'string', description: 'Keywords or topic to search' },
         },
         required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_worldbook_keys',
+      description: 'List available worldbook/lorebook entry titles and trigger keywords for the active character so you can decide what lore to query with search_lore.',
+      parameters: {
+        type: 'object',
+        properties: {
+          filter: { type: 'string', description: 'Optional keyword filter to narrow down entry titles' },
+        },
       },
     },
   },
@@ -168,6 +190,29 @@ export const executeTavernBuiltInTool = async (
       if (db.context) parts.push(db.context.slice(0, 1200));
       if (parts.length === 0) return { success: true, summary: `未在世界书或资料库中找到与「${query}」相关的条目。` };
       return { success: true, summary: parts.join('\n\n').slice(0, 2400) };
+    }
+
+    case 'list_worldbook_keys': {
+      const filter = typeof safeArgs.filter === 'string' ? safeArgs.filter.trim().toLowerCase() : '';
+      const books = (ctx.worldbooks || []).filter((b) => (
+        b.enabled && (!b.boundCardIds || b.boundCardIds.length === 0 || b.boundCardIds.includes(ctx.cardId))
+      ));
+      const rows: string[] = [];
+      for (const book of books) {
+        for (const entry of book.entries) {
+          if (!entry.enabled) continue;
+          const title = (entry.name || entry.keywords[0] || '未命名条目').trim();
+          const kws = entry.keywords.slice(0, 5).join(', ');
+          if (filter && !title.toLowerCase().includes(filter) && !kws.toLowerCase().includes(filter)) continue;
+          rows.push(`• ${title}${kws ? ` [${kws}]` : ''}`);
+          if (rows.length >= 25) break;
+        }
+        if (rows.length >= 25) break;
+      }
+      if (rows.length === 0) {
+        return { success: true, summary: filter ? `未找到包含「${filter}」的世界书条目目录。` : '当前角色没有绑定的可用世界书条目。' };
+      }
+      return { success: true, summary: `可用世界书目录（共 ${rows.length} 条）：\n${rows.join('\n')}` };
     }
 
     default:

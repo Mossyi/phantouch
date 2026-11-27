@@ -56,6 +56,10 @@ import {
   MEMORY_BOOK_CATEGORY_LABELS,
   type MemoryBookProposal,
 } from '../../core/tavern/tavernMemoryBooks';
+import {
+  searchAcrossAllTavernChats,
+  type TavernGlobalChatHit,
+} from '../../core/tavern/tavernGlobalSearch';
 import { TavernMessageContent } from './TavernMessageContent';
 
 export interface TavernSwipePickerModalProps {
@@ -2118,6 +2122,8 @@ export interface TavernObjectivesModalProps {
   charName: string;
   state: TavernObjectivesState;
   onChange: (next: TavernObjectivesState) => void;
+  /** ST `extensions/objective`: 可选 AI 自动拆解总目标为阶段任务链回调 */
+  onAutoBreakdownGoal?: (bigGoal: string) => Promise<number>;
   onClose: () => void;
 }
 
@@ -2126,10 +2132,14 @@ export const TavernObjectivesModal: React.FC<TavernObjectivesModalProps> = ({
   charName,
   state,
   onChange,
+  onAutoBreakdownGoal,
   onClose,
 }) => {
   const [titleInput, setTitleInput] = useState('');
   const [detailInput, setDetailInput] = useState('');
+  const [bigGoalInput, setBigGoalInput] = useState('');
+  const [breakingDown, setBreakingDown] = useState(false);
+  const [breakdownHint, setBreakdownHint] = useState('');
 
   if (!open) return null;
 
@@ -2185,6 +2195,47 @@ export const TavernObjectivesModal: React.FC<TavernObjectivesModalProps> = ({
         </div>
 
         <div className="overflow-y-auto p-4 space-y-3" data-allow-scroll="true">
+          {onAutoBreakdownGoal && (
+            <div className="rounded-2xl border border-violet-200 bg-violet-50/60 p-2.5 space-y-1.5">
+              <div className="text-[10px] font-black text-violet-900">✨ AI 自动拆解阶段任务树（ST Objective）</div>
+              <div className="flex gap-1.5">
+                <input
+                  value={bigGoalInput}
+                  onChange={(e) => setBigGoalInput(e.target.value)}
+                  maxLength={200}
+                  placeholder="输入大目标（如：帮她解开古堡失踪案的真相）…"
+                  className="min-w-0 flex-1 rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 text-[10.5px] text-slate-800 outline-none focus:border-violet-400"
+                />
+                <button
+                  type="button"
+                  disabled={breakingDown || !bigGoalInput.trim()}
+                  onClick={async () => {
+                    const goal = bigGoalInput.trim();
+                    if (!goal || breakingDown) return;
+                    setBreakingDown(true);
+                    setBreakdownHint('');
+                    try {
+                      const added = await onAutoBreakdownGoal(goal);
+                      if (added > 0) {
+                        setBigGoalInput('');
+                        setBreakdownHint(`✅ 已自动拆解并追加 ${added} 步阶段任务`);
+                      } else {
+                        setBreakdownHint('未解析出有效阶段任务，请换个描述重试');
+                      }
+                    } catch (err) {
+                      setBreakdownHint(err instanceof Error ? err.message : 'AI 拆解失败');
+                    } finally {
+                      setBreakingDown(false);
+                    }
+                  }}
+                  className="shrink-0 rounded-xl bg-violet-600 px-3 py-1.5 text-[10px] font-black text-white hover:bg-violet-700 disabled:opacity-45"
+                >
+                  {breakingDown ? '拆解中…' : 'AI 拆解'}
+                </button>
+              </div>
+              {breakdownHint && <p className="text-[9.5px] font-bold text-violet-700">{breakdownHint}</p>}
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-emerald-100 bg-emerald-50/50 p-2.5 text-[10px]">
             <label className="inline-flex items-center gap-1.5 font-bold text-slate-700">
               <input
@@ -2681,6 +2732,162 @@ export const TavernQuickSamplerDrawer: React.FC<TavernQuickSamplerDrawerProps> =
                 ))}
               </select>
             </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 17. 全局跨角色对话全文搜索引擎（Global Cross-Character Chat Search）
+// ============================================================
+
+export interface TavernGlobalSearchModalProps {
+  open: boolean;
+  onSelectHit: (hit: TavernGlobalChatHit) => void;
+  onClose: () => void;
+}
+
+export const TavernGlobalSearchModal: React.FC<TavernGlobalSearchModalProps> = ({
+  open,
+  onSelectHit,
+  onClose,
+}) => {
+  const [query, setQuery] = useState('');
+  const [includeArchives, setIncludeArchives] = useState(true);
+  const [loading, setLoading] = useState(false);
+  const [hits, setHits] = useState<TavernGlobalChatHit[]>([]);
+  const [searched, setSearched] = useState(false);
+
+  const runSearch = async () => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setHits([]);
+      setSearched(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await searchAcrossAllTavernChats(trimmed, { includeArchives, maxHits: 80 });
+      setHits(res);
+      setSearched(true);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (!open) return null;
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[96] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[86vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-indigo-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-indigo-100 bg-indigo-50/75 px-4 py-3">
+          <div>
+            <div className="text-xs font-black text-slate-800">🔍 跨角色全局对话搜索</div>
+            <div className="text-[9.5px] text-slate-500">
+              跨全部角色卡的当前对话与历史存档，支持空格分隔多关键词 AND 精确检索
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭跨角色搜索"
+            className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="border-b border-slate-100 p-3 space-y-2">
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void runSearch();
+                }
+              }}
+              placeholder="输入关键词（空格分隔可同时匹配多个词，如：契约 咖啡馆）"
+              className="flex-1 rounded-xl border border-indigo-200 bg-white px-3 py-2 text-xs text-slate-800 outline-none focus:border-indigo-400"
+            />
+            <button
+              type="button"
+              disabled={loading || !query.trim()}
+              onClick={() => { void runSearch(); }}
+              className="shrink-0 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-black text-white shadow-xs hover:bg-indigo-700 disabled:opacity-45"
+            >
+              {loading ? '检索中…' : '搜索'}
+            </button>
+          </div>
+          <div className="flex items-center justify-between text-[10px]">
+            <label className="inline-flex items-center gap-1.5 font-bold text-slate-600 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeArchives}
+                onChange={(e) => setIncludeArchives(e.target.checked)}
+                className="accent-indigo-600"
+              />
+              <span>同时扫描所有历史存档与剧情分支</span>
+            </label>
+            {searched && (
+              <span className="font-bold text-indigo-600">命中 {hits.length} 条记录</span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-3 space-y-2" data-allow-scroll="true">
+          {!searched ? (
+            <div className="rounded-2xl border border-dashed border-slate-200 py-10 text-center text-[11px] text-slate-400">
+              输入台词片段、道具名或关键剧情，一键定位是哪张角色卡的哪一层对话。
+            </div>
+          ) : hits.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-200 py-10 text-center text-[11px] text-slate-400">
+              未在任何角色对话或存档中找到同时包含「{query.trim()}」的内容。
+            </div>
+          ) : (
+            hits.map((hit) => (
+              <button
+                key={`${hit.cardId}-${hit.source}-${hit.archiveId || 'cur'}-${hit.messageId}-${hit.floorIndex}`}
+                type="button"
+                onClick={() => onSelectHit(hit)}
+                className="w-full rounded-2xl border border-slate-200 bg-white p-2.5 text-left transition hover:border-indigo-300 hover:bg-indigo-50/40 active:scale-[0.99]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="truncate text-[11px] font-black text-slate-800">{hit.cardName}</span>
+                    <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[8.5px] font-black ${
+                      hit.source === 'current'
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : 'bg-amber-100 text-amber-800'
+                    }`}>
+                      {hit.source === 'current' ? '当前线' : `存档·${hit.archiveTitle || '分支'}`}
+                    </span>
+                    <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[8.5px] font-mono font-bold text-slate-500">
+                      #{hit.floorIndex} · {hit.role === 'user' ? '玩家' : '角色'}
+                    </span>
+                  </div>
+                  {hit.timestamp > 0 && (
+                    <span className="shrink-0 text-[9px] font-mono text-slate-400">
+                      {new Date(hit.timestamp).toLocaleDateString('zh-CN')}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 text-[10.5px] leading-relaxed text-slate-600 line-clamp-2">
+                  {hit.snippet}
+                </p>
+              </button>
+            ))
           )}
         </div>
       </div>
