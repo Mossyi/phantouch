@@ -300,7 +300,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'pass', 'echo', 'if', 'while', 'break', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup', 'buttons', 'input', 'fuzzy',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
-  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'addswipe', 'getmessage', 'mes-edit', 'costume', 'expression-set', 'expression-list', 'sprite', 'show-gallery', 'translate', 'regex-state', 'expression-fallback', 'wordcount', 'macros', 'run', 'qr-create', 'findwi', 'getwi', 'setwi', 'createwi', 'wi-recommend', 'wi-active', 'save-as-lore', 'persona-overlay', 'annotate', 'autotitle', 'inrep', 'polish', 'upgrade-draft', 'novel', 'collapse-range', 'bio', 'merge-archive', 'dicetray', 'quote-card', 'stats', 'perf', 'extract-branch', 'cost', 'relations', 'snippet', 'palette', 'cmd', 'pin-context', 'extract-npc', 'choices', 'random', 'calc', 'char-info', 'single', 'timeline', 'tracker', 'context-cutoff', 'cutoff', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
+  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'addswipe', 'getmessage', 'mes-edit', 'costume', 'expression-set', 'expression-list', 'sprite', 'show-gallery', 'translate', 'regex-state', 'expression-fallback', 'wordcount', 'macros', 'run', 'qr-create', 'findwi', 'getwi', 'setwi', 'createwi', 'wi-recommend', 'wi-active', 'save-as-lore', 'persona-overlay', 'annotate', 'autotitle', 'inrep', 'polish', 'upgrade-draft', 'novel', 'collapse-range', 'bio', 'merge-archive', 'dicetray', 'quote-card', 'stats', 'perf', 'extract-branch', 'cost', 'relations', 'snippet', 'palette', 'cmd', 'pin-context', 'extract-npc', 'choices', 'clock', 'compare-swipes', 'stage', 'ooc', 'oracle', 'twist', 'analytics', 'inv', 'bag', 'clues', 'foreshadow', 'banword', 'pov', 'style-lock', 'arc', 'beats', 'map', 'travel', 'outfit', 'wardrobe', 'voice-style', 'factions', 'effects', 'buff', 'sms', 'inbox', 'oaths', 'vow', 'psyche', 'milestone', 'blueprint', 'random', 'calc', 'char-info', 'single', 'timeline', 'tracker', 'context-cutoff', 'cutoff', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -455,6 +455,46 @@ export interface TavernSlashScriptHost {
   extractNpcToCard?: (npcName: string) => Promise<string> | string;
   /** ST `/choices`：打开互动剧情分支选项生成器 (CYOA) */
   openStoryChoices?: () => string;
+  /** ST `/clock [+2h | 21:30 | morning]`：查看/推进世界时钟与定时事件倒计时 */
+  manageWorldClock?: (arg?: string) => string;
+  /** ST `/compare-swipes [id=-1]`：打开多候选回复 A/B 差异对比器 */
+  openSwipeComparator?: (index: number) => string;
+  /** ST `/stage` 或 `/ooc <指令 | clear>`：装载或清除一次性/常驻导演舞台指令 */
+  manageDirectorStage?: (arg?: string) => string;
+  /** ST `/oracle [问题]` / `/twist [题材]`：打开 Mythic 命运神谕与反转灵感卡组 */
+  runPlotOracle?: (mode: 'oracle' | 'twist', arg?: string) => string;
+  /** ST `/analytics`：打开 RP 创作统计与会话复盘面板 */
+  openWritingAnalytics?: () => string;
+  /** ST `/inv` 或 `/bag [add/use/gold ...]`：打开结构化背包装备面板或快速增减物品/货币 */
+  manageInventory?: (arg?: string) => string;
+  /** ST `/clues` 或 `/foreshadow [add <伏笔>]`：打开伏笔线索与信息差白板 */
+  manageClueBoard?: (arg?: string) => string;
+  /** ST `/banword [add/remove <禁词>]`：打开全模型动态禁词护栏或快速增删禁词 */
+  manageWordBan?: (arg?: string) => string;
+  /** ST `/pov [1|2|3|off]` / `/style-lock`：锁定叙事视角、字数与文风防越俎代庖 */
+  manageNarrativeStyle?: (arg?: string) => string;
+  /** ST `/arc [next]` / `/beats`：打开剧情章节节拍表导演或推进到下一节拍 */
+  manageArcBeats?: (arg?: string) => string;
+  /** ST `/map` 或 `/travel <地点名>`：打开空间地点拓扑图或快速移动 */
+  manageLocationMap?: (arg?: string) => string;
+  /** ST `/outfit [套装名 | state 状态]` / `/wardrobe`：打开结构化衣橱或快速换装 */
+  manageWardrobe?: (arg?: string) => string;
+  /** ST `/voice-style`：打开角色语言指纹与口癖防同质化面板 */
+  openSpeechStyle?: () => string;
+  /** ST `/factions [+15 势力名]`：打开世界势力声望与紧张度面板或快速增减声望 */
+  manageFactions?: (arg?: string) => string;
+  /** ST `/effects` / `/buff [状态名]`：打开限时状态 Buff/Debuff 回合倒计时面板 */
+  manageStatusEffects?: (arg?: string) => string;
+  /** ST `/sms` / `/inbox [发件人: 内容]`：打开世界内短信/密信收件箱或投递新来讯 */
+  manageInWorldMessages?: (arg?: string) => string;
+  /** ST `/oaths` / `/vow [约定内容]`：打开契约誓约账本或快速缔结新约定 */
+  manageContractsLedger?: (arg?: string) => string;
+  /** ST `/psyche`：打开角色核心执念/雷区/软肋心理侧写面板 */
+  openPsychProfile?: () => string;
+  /** ST `/milestone [标题]`：打开剧情名场面纪念册或定格当前最新楼层 */
+  manageMilestones?: (arg?: string) => string;
+  /** ST `/blueprint`：打开每轮回复结构蓝图（纯小说/内心独白/分镜/悬念钩子） */
+  openOutputBlueprint?: () => string;
   rng?: () => number;
 }
 
@@ -2587,6 +2627,255 @@ const runPipelineSegments = async (
         }
         break;
       }
+
+      case 'clock': {
+        const spec = stripSurroundingQuotes(arg || '').trim();
+        if (host.manageWorldClock) {
+          const res = host.manageWorldClock(spec || undefined);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /clock 世界时钟');
+        }
+        break;
+      }
+
+      case 'compare-swipes': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const rawIdx = named.id !== undefined ? Number(named.id) : (positional ? Number(positional) : -1);
+        const targetIndex = Number.isInteger(rawIdx) ? rawIdx : -1;
+        if (host.openSwipeComparator) {
+          const res = host.openSwipeComparator(targetIndex);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /compare-swipes 候选差异对比');
+        }
+        break;
+      }
+
+      case 'stage':
+      case 'ooc': {
+        const spec = stripSurroundingQuotes(arg || '').trim();
+        if (host.manageDirectorStage) {
+          const res = host.manageDirectorStage(spec || undefined);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /stage 导演舞台指令');
+        }
+        break;
+      }
+
+      case 'oracle':
+      case 'twist': {
+        const spec = stripSurroundingQuotes(arg || '').trim();
+        if (host.runPlotOracle) {
+          const res = host.runPlotOracle(cmd === 'twist' ? 'twist' : 'oracle', spec || undefined);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /oracle 命运神谕');
+        }
+        break;
+      }
+
+      case 'analytics': {
+        if (host.openWritingAnalytics) {
+          const res = host.openWritingAnalytics();
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /analytics 创作复盘统计');
+        }
+        break;
+      }
+
+      case 'inv':
+      case 'bag': {
+        const spec = stripSurroundingQuotes(arg || '').trim();
+        if (host.manageInventory) {
+          const res = host.manageInventory(spec || undefined);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /inv 背包管理');
+        }
+        break;
+      }
+
+      case 'clues':
+      case 'foreshadow': {
+        const spec = stripSurroundingQuotes(arg || '').trim();
+        if (host.manageClueBoard) {
+          const res = host.manageClueBoard(spec || undefined);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /clues 伏笔线索板');
+        }
+        break;
+      }
+
+      case 'banword': {
+        const spec = stripSurroundingQuotes(arg || '').trim();
+        if (host.manageWordBan) {
+          const res = host.manageWordBan(spec || undefined);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /banword 禁词护栏');
+        }
+        break;
+      }
+
+      case 'pov':
+      case 'style-lock': {
+        const spec = stripSurroundingQuotes(arg || '').trim();
+        if (host.manageNarrativeStyle) {
+          const res = host.manageNarrativeStyle(spec || undefined);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /pov 叙事视角与文风锁');
+        }
+        break;
+      }
+
+      case 'arc':
+      case 'beats': {
+        const spec = stripSurroundingQuotes(arg || '').trim();
+        if (host.manageArcBeats) {
+          const res = host.manageArcBeats(spec || undefined);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /arc 章节节拍表');
+        }
+        break;
+      }
+
+      case 'map':
+      case 'travel': {
+        const spec = stripSurroundingQuotes(arg || '').trim();
+        if (host.manageLocationMap) {
+          const res = host.manageLocationMap(spec || undefined);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /map 空间地图');
+        }
+        break;
+      }
+
+      case 'outfit':
+      case 'wardrobe': {
+        const spec = stripSurroundingQuotes(arg || '').trim();
+        if (host.manageWardrobe) {
+          const res = host.manageWardrobe(spec || undefined);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /outfit 结构化衣橱');
+        }
+        break;
+      }
+
+      case 'voice-style': {
+        if (host.openSpeechStyle) {
+          const res = host.openSpeechStyle();
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /voice-style 角色语言指纹');
+        }
+        break;
+      }
+
+      case 'factions': {
+        const spec = stripSurroundingQuotes(arg || '').trim();
+        if (host.manageFactions) {
+          const res = host.manageFactions(spec || undefined);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /factions 势力声望');
+        }
+        break;
+      }
+
+      case 'effects':
+      case 'buff': {
+        const spec = stripSurroundingQuotes(arg || '').trim();
+        if (host.manageStatusEffects) {
+          const res = host.manageStatusEffects(spec || undefined);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /effects 临时状态栏');
+        }
+        break;
+      }
+
+      case 'sms':
+      case 'inbox': {
+        const spec = stripSurroundingQuotes(arg || '').trim();
+        if (host.manageInWorldMessages) {
+          const res = host.manageInWorldMessages(spec || undefined);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /sms 世界内收件箱');
+        }
+        break;
+      }
+
+      case 'oaths':
+      case 'vow': {
+        const spec = stripSurroundingQuotes(arg || '').trim();
+        if (host.manageContractsLedger) {
+          const res = host.manageContractsLedger(spec || undefined);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /oaths 契约誓约账本');
+        }
+        break;
+      }
+
+      case 'psyche': {
+        if (host.openPsychProfile) {
+          const res = host.openPsychProfile();
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /psyche 心理侧写面板');
+        }
+        break;
+      }
+
+      case 'milestone': {
+        const spec = stripSurroundingQuotes(arg || '').trim();
+        if (host.manageMilestones) {
+          const res = host.manageMilestones(spec || undefined);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /milestone 名场面纪念册');
+        }
+        break;
+      }
+
+      case 'blueprint': {
+        if (host.openOutputBlueprint) {
+          const res = host.openOutputBlueprint();
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /blueprint 回复结构蓝图');
+        }
+        break;
+      }
     }
   }
 
@@ -2702,6 +2991,29 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/pin-context', insertText: '/pin-context -1', description: '将指定楼层钉入上下文（滚出历史滑窗后仍永不截断）' },
   { kind: 'command', token: '/extract-npc', insertText: '/extract-npc ', description: '从当前剧情将新出场 NPC 一键提炼为独立可游玩角色卡' },
   { kind: 'command', token: '/choices', insertText: '/choices', description: '生成 4 条风格迥异的互动小说分支行动选项 (CYOA)' },
+  { kind: 'command', token: '/clock', insertText: '/clock +1h', description: '打开世界时钟日历或快速推进时间（支持 +30m / +2h / +1d / 21:30 / morning）' },
+  { kind: 'command', token: '/compare-swipes', insertText: '/compare-swipes -1', description: '并排与逐句 Diff 对比同一楼层的多个候选回复 (Swipe A/B)' },
+  { kind: 'command', token: '/stage', insertText: '/stage ', description: '装载一次性/常驻 @D0 导演舞台指令引导下一轮生成（支持 --sticky / clear）' },
+  { kind: 'command', token: '/ooc', insertText: '/ooc ', description: '/stage 别名：设置下一轮 OOC 导演幕后提示' },
+  { kind: 'command', token: '/oracle', insertText: '/oracle ', description: 'Mythic GME 命运是非神谕判定（混乱度 1–9 + 突发事件检测）' },
+  { kind: 'command', token: '/twist', insertText: '/twist', description: '零 Token 抽取「动作×主题」剧情反转灵感火花' },
+  { kind: 'command', token: '/analytics', insertText: '/analytics', description: '查看 RP 创作统计复盘（对白率/篇幅比/高频意象/Markdown 导出）' },
+  { kind: 'command', token: '/inv', insertText: '/inv ', description: '打开结构化背包装备与货币面板（支持 /inv add / use / gold +50）' },
+  { kind: 'command', token: '/clues', insertText: '/clues ', description: '打开伏笔线索与信息差防读心白板（支持 /clues add 伏笔）' },
+  { kind: 'command', token: '/banword', insertText: '/banword ', description: '打开全模型动态套话禁词护栏（支持 /banword add 词 / remove 词）' },
+  { kind: 'command', token: '/pov', insertText: '/pov ', description: '锁定叙事视角与文风契约（支持 /pov 1 | 2 | 3 | off）' },
+  { kind: 'command', token: '/arc', insertText: '/arc ', description: '打开剧情章节节拍表导演或 /arc next 推进到下一节拍' },
+  { kind: 'command', token: '/map', insertText: '/map', description: '打开世界空间地点拓扑图（或 /travel 地点名 快速移动）' },
+  { kind: 'command', token: '/travel', insertText: '/travel ', description: '在已建地图中快速移动至指定地点并同步 @D2 地理上下文' },
+  { kind: 'command', token: '/outfit', insertText: '/outfit ', description: '打开结构化着装衣橱或快速切换套装（支持 /outfit state 淋湿）' },
+  { kind: 'command', token: '/voice-style', insertText: '/voice-style', description: '锚定角色自称、称呼、口癖与语气禁区，杜绝长对话 AI 腔同质化' },
+  { kind: 'command', token: '/factions', insertText: '/factions ', description: '管理世界势力声望与全局紧张度（支持 /factions +15 骑士团）' },
+  { kind: 'command', token: '/effects', insertText: '/effects ', description: '管理带回合自动倒计时的生理/心理/奇幻临时状态（Buff/Debuff）' },
+  { kind: 'command', token: '/sms', insertText: '/sms ', description: '打开世界内短信/密信收件箱（或 /sms 发件人: 内容 即时投递来讯）' },
+  { kind: 'command', token: '/oaths', insertText: '/oaths ', description: '打开契约与誓约账本（或 /vow 约定内容 快速立誓）' },
+  { kind: 'command', token: '/psyche', insertText: '/psyche', description: '配置角色核心执念、恐惧、情绪雷区与软肋心理侧写' },
+  { kind: 'command', token: '/milestone', insertText: '/milestone ', description: '打开核心记忆名场面纪念册或定格当前最新楼层永不遗忘' },
+  { kind: 'command', token: '/blueprint', insertText: '/blueprint', description: '切换每轮回复结构蓝图（纯小说 / 附隐藏心声 / 分镜体 / 悬念钩子 / 私密手记）' },
   { kind: 'command', token: '/temp', insertText: '/temp 0.9', description: '查看或实时调整生成温度 (0..2)' },
   { kind: 'command', token: '/maxtokens', insertText: '/maxtokens 3000', description: '查看或实时调整最大输出 Token' },
   { kind: 'command', token: '/topp', insertText: '/topp 0.92', description: '查看或实时调整 Top-P 采样阈值' },

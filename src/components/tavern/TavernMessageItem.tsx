@@ -122,6 +122,7 @@ export interface TavernMessageItemProps {
   isBulkSelected?: boolean;
   onToggleBulkSelect?: (msgId: string) => void;
   onOpenSwipeGrid?: (msg: ChatMsg) => void;
+  onCompareSwipes?: (msg: ChatMsg) => void;
   onEditPrivateNote?: (msg: ChatMsg) => void;
   onRewriteMessage?: (msg: ChatMsg) => void;
   onToggleContextPin?: (msg: ChatMsg) => void;
@@ -267,6 +268,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   isBulkSelected = false,
   onToggleBulkSelect,
   onOpenSwipeGrid,
+  onCompareSwipes,
   onEditPrivateNote,
   onRewriteMessage,
   onToggleContextPin,
@@ -1050,6 +1052,17 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                     className={`rounded-lg p-1 transition-colors ${showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'text-slate-500 hover:bg-white/80 hover:text-pink-700'}`}
                   >
                     <LayoutGrid className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                {onCompareSwipes && (
+                  <button
+                    type="button"
+                    onClick={() => onCompareSwipes(msg)}
+                    aria-label="A/B 差异对比候选"
+                    title="打开 A/B 逐句差异对比器"
+                    className={`rounded-lg px-1.5 py-0.5 text-[9px] font-black transition-colors ${showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'text-slate-500 hover:bg-white/80 hover:text-indigo-700'}`}
+                  >
+                    ⚖️
                   </button>
                 )}
                 <button onClick={() => onDeleteCandidate(msg.id)} aria-label="删除此候选" title="删除当前候选回复" className={`rounded-lg p-1 transition-colors ${showImmersive ? 'text-rose-300/70 hover:bg-rose-500/20 hover:text-rose-200' : 'text-slate-400 hover:bg-rose-50 hover:text-rose-500'}`}><Trash2 className="h-3 w-3" /></button>
