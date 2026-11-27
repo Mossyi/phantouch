@@ -24,6 +24,7 @@ import {
   Pencil,
   Check,
   LayoutGrid,
+  MoreHorizontal,
 } from 'lucide-react';
 import { TavernCharacterCard, type TavernEmotionKey } from '../../core/tavern/tavernTypes';
 import { extractPlainTextFromHtml } from '../../core/tavern/tavernVoice';
@@ -292,6 +293,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   const [thinkingDraft, setThinkingDraft] = React.useState('');
   const [manualSandboxOpen, setManualSandboxOpen] = React.useState(false);
   const [showOriginalToggle, setShowOriginalToggle] = React.useState(false);
+  const [showMoreActions, setShowMoreActions] = React.useState(false);
   const estimatedMsgTokens = React.useMemo(
     () => (msg.usage?.completionTokens ?? estimateTavernTokenCount(msg.content)),
     [msg.content, msg.usage?.completionTokens],
@@ -973,70 +975,90 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                 </button>
               )}
               <button onClick={() => onSpeak(ttsNarrateTranslatedOnly && msg.translatedContent ? msg.translatedContent : displayProseText, msg.speakerCardId)} aria-label="朗读回复" title="朗读回复" className={actionBtnClass}><Volume2 className="h-3.5 w-3.5" /></button>
-              <button onClick={() => onSaveCheckpoint(msg)} aria-label="保存消息检查点" title="保存到这条回复并创建分支检查点" className={actionBtnClass}><GitBranch className="h-3.5 w-3.5" /></button>
-              {onEditPrivateNote && (
-                <button
-                  type="button"
-                  onClick={() => onEditPrivateNote(msg)}
-                  aria-label="编辑私人批注"
-                  title={msg.privateNote ? '编辑本地私人批注（不发给 AI）' : '添加本地私人批注（不发给 AI）'}
-                  className={`rounded-full px-1.5 py-1 text-[9px] font-bold transition-colors ${
-                    msg.privateNote
-                      ? (showImmersive ? 'bg-amber-400/20 text-amber-200' : 'bg-amber-50 text-amber-700')
-                      : actionBtnClass
-                  }`}
-                >
-                  📝
-                </button>
-              )}
-              {onRewriteMessage && (
-                <button
-                  type="button"
-                  disabled={isLoading}
-                  onClick={() => onRewriteMessage(msg)}
-                  aria-label="润色改写本条回复"
-                  title="无损润色 / 扩写 / 精简本条回复（存为新候选 Swipe）"
-                  className={actionBtnClass}
-                >
-                  🪄
-                </button>
-              )}
-              {onToggleContextPin && (
-                <button
-                  type="button"
-                  onClick={() => onToggleContextPin(msg)}
-                  aria-label={msg.pinnedToContext ? '取消钉入上下文' : '钉入上下文永不截断'}
-                  title={msg.pinnedToContext ? '已钉入上下文（点击取消）' : '钉入上下文：即使滚出历史滑窗也永不截断'}
-                  className={`rounded-full px-1.5 py-1 text-[9px] font-bold transition-colors ${
-                    msg.pinnedToContext
-                      ? (showImmersive ? 'bg-emerald-400/25 text-emerald-200' : 'bg-emerald-50 text-emerald-700')
-                      : actionBtnClass
-                  }`}
-                >
-                  📌
-                </button>
-              )}
-              {onCutFromMessage && (
-                <button
-                  onClick={() => onCutFromMessage(msg)}
-                  disabled={isLoading}
-                  aria-label="从此楼向下裁剪"
-                  title="删除本条及之后的全部对话（快速回溯剧情）"
-                  className={actionBtnClass}
-                >
-                  <Scissors className="h-3.5 w-3.5" />
-                </button>
-              )}
               <button
-                onClick={() => void onGenerateAiImage(msg)}
-                disabled={Boolean(aiImageGeneratingId)}
-                aria-label={aiImageGeneratingId === msg.id ? 'AI 正在生成图片' : 'AI 生成本条回复图片'}
-                title="使用 AI 根据本条回复生成图片"
-                className={actionBtnClass}
+                type="button"
+                onClick={() => setShowMoreActions((v) => !v)}
+                aria-label={showMoreActions ? '收起更多消息操作' : '展开更多消息操作'}
+                aria-expanded={showMoreActions}
+                title="更多操作（分支、润色、钉上下文、私人批注、裁剪、AI 配图）"
+                className={`rounded-full p-1.5 transition-colors ${
+                  showMoreActions || msg.pinnedToContext || msg.privateNote
+                    ? (showImmersive ? 'bg-amber-400/20 text-amber-200' : 'bg-pink-50 text-pink-600')
+                    : actionBtnClass
+                }`}
               >
-                {aiImageGeneratingId === msg.id ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <ImageIcon className="h-3.5 w-3.5" />}
+                <MoreHorizontal className="h-3.5 w-3.5" />
               </button>
             </div>
+            {showMoreActions && (
+              <div className={`mt-1 flex flex-wrap items-center gap-1 rounded-xl border px-2 py-1 ${showImmersive ? 'border-rose-300/25 bg-black/35 text-rose-200/85' : 'border-pink-100/90 bg-pink-50/40 text-slate-500'}`}>
+                <button onClick={() => onSaveCheckpoint(msg)} aria-label="保存消息检查点" title="保存到这条回复并创建分支检查点" className={`flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[9px] font-bold transition-colors ${showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'hover:bg-white hover:text-pink-600'}`}><GitBranch className="h-3 w-3" /><span>分支</span></button>
+                {onRewriteMessage && (
+                  <button
+                    type="button"
+                    disabled={isLoading}
+                    onClick={() => onRewriteMessage(msg)}
+                    aria-label="润色改写本条回复"
+                    title="无损润色 / 扩写 / 精简本条回复（存为新候选 Swipe）"
+                    className={`rounded-lg px-1.5 py-0.5 text-[9px] font-bold transition-colors disabled:opacity-50 ${showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'hover:bg-white hover:text-pink-600'}`}
+                  >
+                    🪄 润色
+                  </button>
+                )}
+                {onToggleContextPin && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleContextPin(msg)}
+                    aria-label={msg.pinnedToContext ? '取消钉入上下文' : '钉入上下文永不截断'}
+                    title={msg.pinnedToContext ? '已钉入上下文（点击取消）' : '钉入上下文：即使滚出历史滑窗也永不截断'}
+                    className={`rounded-lg px-1.5 py-0.5 text-[9px] font-bold transition-colors ${
+                      msg.pinnedToContext
+                        ? (showImmersive ? 'bg-emerald-400/25 text-emerald-200' : 'bg-emerald-50 text-emerald-700')
+                        : (showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'hover:bg-white hover:text-emerald-700')
+                    }`}
+                  >
+                    📌 {msg.pinnedToContext ? '已钉' : '钉记忆'}
+                  </button>
+                )}
+                {onEditPrivateNote && (
+                  <button
+                    type="button"
+                    onClick={() => onEditPrivateNote(msg)}
+                    aria-label="编辑私人批注"
+                    title={msg.privateNote ? '编辑本地私人批注（不发给 AI）' : '添加本地私人批注（不发给 AI）'}
+                    className={`rounded-lg px-1.5 py-0.5 text-[9px] font-bold transition-colors ${
+                      msg.privateNote
+                        ? (showImmersive ? 'bg-amber-400/20 text-amber-200' : 'bg-amber-50 text-amber-700')
+                        : (showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'hover:bg-white hover:text-amber-700')
+                    }`}
+                  >
+                    📝 批注
+                  </button>
+                )}
+                <button
+                  onClick={() => void onGenerateAiImage(msg)}
+                  disabled={Boolean(aiImageGeneratingId)}
+                  aria-label={aiImageGeneratingId === msg.id ? 'AI 正在生成图片' : 'AI 生成本条回复图片'}
+                  title="使用 AI 根据本条回复生成图片"
+                  className={`flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[9px] font-bold transition-colors disabled:opacity-50 ${showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'hover:bg-white hover:text-pink-600'}`}
+                >
+                  {aiImageGeneratingId === msg.id ? <RefreshCw className="h-3 w-3 animate-spin" /> : <ImageIcon className="h-3 w-3" />}
+                  <span>配图</span>
+                </button>
+                {onCutFromMessage && (
+                  <button
+                    onClick={() => onCutFromMessage(msg)}
+                    disabled={isLoading}
+                    aria-label="从此楼向下裁剪"
+                    title="删除本条及之后的全部对话（快速回溯剧情）"
+                    className={`flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[9px] font-bold transition-colors disabled:opacity-50 ${showImmersive ? 'hover:bg-rose-500/20 hover:text-rose-200' : 'hover:bg-rose-50 hover:text-rose-600'}`}
+                  >
+                    <Scissors className="h-3 w-3" />
+                    <span>裁剪</span>
+                  </button>
+                )}
+              </div>
+            )}
 
             {msg.candidateReplies && msg.candidateReplies.length > 1 && (
               <div className={`mt-2 flex items-center gap-1 rounded-xl px-2 py-1 text-[9px] ${showImmersive ? 'border border-rose-300/25 bg-black/35 text-rose-100' : 'liquid-glass-subtle text-slate-700'}`}>

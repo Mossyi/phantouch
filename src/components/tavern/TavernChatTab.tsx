@@ -1365,6 +1365,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [milestonesState, setMilestonesState] = useState<TavernMilestonesState>(() => loadTavernMilestones(activeCard.id));
   const [showOutputBlueprintModal, setShowOutputBlueprintModal] = useState(false);
   const [outputBlueprintState, setOutputBlueprintState] = useState<TavernOutputBlueprintState>(() => loadTavernOutputBlueprint(activeCard.id));
+  const [actionMenuAdvancedOpen, setActionMenuAdvancedOpen] = useState(false);
+  const [actionMenuDebugOpen, setActionMenuDebugOpen] = useState(false);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -10681,14 +10683,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                     type="button"
                     onClick={() => setShowDirectiveBar((v) => !v)}
                     className={`flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[9px] font-bold shadow-xs transition ${
-                      guidedDirective.trim() || showDirectiveBar
+                      guidedDirective.trim() || directorStageCue.instruction.trim() || showDirectiveBar
                         ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
                         : 'border-slate-200 bg-white/90 text-slate-600 hover:border-amber-200 hover:text-amber-700'
                     }`}
-                    title="发送前一次性导演悄悄话（发完自动清空、不入聊天记录、以 @D0 注入）"
+                    title="发送前一次性导演舞台指令（发完自动清空或常驻，以 @D0 注入）"
                   >
                     <Pencil className="h-3 w-3 shrink-0" />
-                    <span>{guidedDirective.trim() ? '导演指引已填' : '导演指令'}</span>
+                    <span>{guidedDirective.trim() || directorStageCue.instruction.trim() ? '导演指引已填' : '导演指令'}</span>
                   </button>
                   <button
                     type="button"
@@ -11566,38 +11568,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 <ImageIcon className="mx-auto h-4 w-4 text-pink-500" />
                 <span className="mt-1 block text-[9px] font-bold">上传图片</span>
               </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); textFileInputRef.current?.click(); }}
-                className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-indigo-100"
-              >
-                <Upload className="mx-auto h-4 w-4 text-indigo-600" />
-                <span className="mt-1 block text-[9px] font-bold">
-                  附加文档{attachedTextFiles.length > 0 ? ` (${attachedTextFiles.length})` : ''}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); audioFileInputRef.current?.click(); }}
-                className="rounded-2xl border border-teal-200 bg-teal-50/75 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-teal-100"
-              >
-                <AudioLines className="mx-auto h-4 w-4 text-teal-600" />
-                <span className="mt-1 block text-[9px] font-bold">
-                  附加音频{attachedAudios.length > 0 ? ` (${attachedAudios.length})` : ''}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowFormatBar((v) => !v); }}
-                className={`rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${showFormatBar ? 'border-pink-400 bg-pink-100 text-pink-900' : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'}`}
-              >
-                <Pencil className="mx-auto h-4 w-4 text-pink-500" />
-                <span className="mt-1 block text-[9px] font-bold">{showFormatBar ? '收起格式栏' : '格式快捷栏'}</span>
-              </button>
             </div>
           </div>
 
-          {/* 分区 2：📚 剧情与档案 */}
+          {/* 分区 2：📚 剧情与档案（高频核心 6 宫格） */}
           <div className="space-y-1.5 border-t border-pink-100/80 pt-2.5">
             <div className="flex items-center justify-between px-1">
               <span className="text-[9.5px] font-black tracking-wide text-indigo-600">📚 剧情与档案</span>
@@ -11620,32 +11594,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               </button>
               <button
                 type="button"
-                onClick={() => { setShowActionMenu(false); setShowGlobalSearchModal(true); }}
-                className="rounded-2xl border border-indigo-200 bg-indigo-50/80 p-2.5 text-center text-indigo-800 shadow-xs transition-colors hover:bg-indigo-100"
-              >
-                <Search className="mx-auto h-4 w-4 text-indigo-600" />
-                <span className="mt-1 block text-[9px] font-bold">跨角色搜对话</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowNotepadModal(true); }}
-                className="rounded-2xl border border-amber-200 bg-amber-50/70 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-amber-100"
-              >
-                <StickyNote className="mx-auto h-4 w-4 text-amber-600" />
-                <span className="mt-1 block text-[9px] font-bold">剧情便签{notepadState.content.trim() ? (notepadState.injectToPrompt ? ' · 注入' : ' · 已记') : ''}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowObjectivesModal(true); }}
-                className="rounded-2xl border border-emerald-200 bg-emerald-50/75 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-emerald-100"
-              >
-                <Target className="mx-auto h-4 w-4 text-emerald-600" />
-                <span className="mt-1 block text-[9px] font-bold">
-                  剧情目标{objectivesState.items.filter((i) => i.status === 'active').length > 0 ? ` (${objectivesState.items.filter((i) => i.status === 'active').length})` : ''}
-                </span>
-              </button>
-              <button
-                type="button"
                 onClick={() => { setShowActionMenu(false); setShowMemoryBookModal(true); }}
                 className="rounded-2xl border border-violet-200 bg-violet-50/75 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-violet-100"
               >
@@ -11653,32 +11601,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 <span className="mt-1 block text-[9px] font-bold">
                   AI 记忆书{memoryBookEntryCount > 0 ? ` (${memoryBookEntryCount})` : ''}
                 </span>
-              </button>
-              <button onClick={openCardExtraction} className="rounded-2xl border border-pink-100/90 bg-white p-2.5 text-center text-slate-700 hover:bg-pink-50/50 hover:border-pink-200 transition-all shadow-xs"><IdCard className="mx-auto h-4 w-4 text-purple-500" /><span className="mt-1 block text-[9px] font-bold">生成角色卡</span></button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowTrackerModal(true); }}
-                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${sceneTrackerState.enabled && hasTrackerContent(sceneTrackerState) ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-emerald-200/70 bg-white text-slate-700 hover:bg-emerald-50/60'}`}
-              >
-                <span className={`absolute right-1 top-1 rounded-full px-1 text-[7px] font-bold ${sceneTrackerState.enabled ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-500'}`}>{sceneTrackerState.enabled ? 'ON' : 'OFF'}</span>
-                <Activity className="mx-auto h-4 w-4 text-emerald-600" />
-                <span className="mt-1 block text-[9px] font-bold">状态追踪</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowTimelineModal(true); }}
-                className="rounded-2xl border border-pink-200 bg-pink-50/60 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-pink-100"
-              >
-                <Archive className="mx-auto h-4 w-4 text-pink-600" />
-                <span className="mt-1 block text-[9px] font-bold">剧情时间轴</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowWorldbookRecommender(true); }}
-                className="rounded-2xl border border-indigo-200 bg-indigo-50/65 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-indigo-100"
-              >
-                <Sparkles className="mx-auto h-4 w-4 text-indigo-600" />
-                <span className="mt-1 block text-[9px] font-bold">AI 提炼词条</span>
               </button>
               <button
                 type="button"
@@ -11691,212 +11613,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 <Users className="mx-auto h-4 w-4 text-pink-600" />
                 <span className="mt-1 block text-[9px] font-bold">快捷人设</span>
               </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowSlopInspectorModal(true); }}
-                className="rounded-2xl border border-amber-200 bg-amber-50/65 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-amber-100"
-              >
-                <ShieldCheck className="mx-auto h-4 w-4 text-amber-600" />
-                <span className="mt-1 block text-[9px] font-bold">防套话体检</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowChapterCollapseModal(true); }}
-                className="rounded-2xl border border-indigo-200 bg-indigo-50/65 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-indigo-100"
-              >
-                <Archive className="mx-auto h-4 w-4 text-indigo-600" />
-                <span className="mt-1 block text-[9px] font-bold">章回折叠</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowCharacterBioModal(true); }}
-                className="rounded-2xl border border-pink-200 bg-pink-50/65 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-pink-100"
-              >
-                <IdCard className="mx-auto h-4 w-4 text-pink-600" />
-                <span className="mt-1 block text-[9px] font-bold">角色速查</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowCharacterStatsModal(true); }}
-                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${characterStatsState.enabled && characterStatsState.stats.length > 0 ? 'border-pink-300 bg-pink-50 text-pink-900' : 'border-pink-200/70 bg-white text-slate-700 hover:bg-pink-50/60'}`}
-              >
-                {characterStatsState.stats.length > 0 && (
-                  <span className="absolute right-1 top-1 rounded-full bg-pink-500 px-1 text-[7px] font-bold text-white">{characterStatsState.stats.length}</span>
-                )}
-                <BarChart3 className="mx-auto h-4 w-4 text-pink-600" />
-                <span className="mt-1 block text-[9px] font-bold">关系与属性</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowGroupRelationsModal(true); }}
-                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${groupRelationsState.enabled && groupRelationsState.links.length > 0 ? 'border-indigo-300 bg-indigo-50 text-indigo-900' : 'border-indigo-200/70 bg-white text-slate-700 hover:bg-indigo-50/60'}`}
-              >
-                {groupRelationsState.links.length > 0 && (
-                  <span className="absolute right-1 top-1 rounded-full bg-indigo-500 px-1 text-[7px] font-bold text-white">{groupRelationsState.links.length}</span>
-                )}
-                <Users className="mx-auto h-4 w-4 text-indigo-600" />
-                <span className="mt-1 block text-[9px] font-bold">人物关系网</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowPhraseSnippetsModal(true); }}
-                className="rounded-2xl border border-amber-200 bg-amber-50/65 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-amber-100"
-              >
-                <StickyNote className="mx-auto h-4 w-4 text-amber-600" />
-                <span className="mt-1 block text-[9px] font-bold">短语收藏夹</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowWorldClockModal(true); }}
-                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${worldClockState.enabled ? 'border-sky-300 bg-sky-50 text-sky-900' : 'border-sky-200/70 bg-white text-slate-700 hover:bg-sky-50/60'}`}
-              >
-                <span className="mx-auto block text-sm leading-4">⏳</span>
-                <span className="mt-1 block text-[9px] font-bold">世界时钟</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowPlotOracleModal(true); }}
-                className="rounded-2xl border border-purple-200 bg-purple-50/65 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-purple-100"
-              >
-                <span className="mx-auto block text-sm leading-4">🔮</span>
-                <span className="mt-1 block text-[9px] font-bold">命运神谕</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowWritingAnalyticsModal(true); }}
-                className="rounded-2xl border border-teal-200 bg-teal-50/65 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-teal-100"
-              >
-                <BarChart3 className="mx-auto h-4 w-4 text-teal-600" />
-                <span className="mt-1 block text-[9px] font-bold">创作复盘</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowInventoryModal(true); }}
-                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${inventoryState.enabled ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-amber-200/70 bg-white text-slate-700 hover:bg-amber-50/60'}`}
-              >
-                <span className="mx-auto block text-sm leading-4">🎒</span>
-                <span className="mt-1 block text-[9px] font-bold">随身行囊</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowClueBoardModal(true); }}
-                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${clueBoardState.enabled ? 'border-rose-300 bg-rose-50 text-rose-900' : 'border-rose-200/70 bg-white text-slate-700 hover:bg-rose-50/60'}`}
-              >
-                <span className="mx-auto block text-sm leading-4">🕵️</span>
-                <span className="mt-1 block text-[9px] font-bold">伏笔白板</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowWordBanModal(true); }}
-                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${wordBanState.enabled ? 'border-red-300 bg-red-50 text-red-900' : 'border-red-200/70 bg-white text-slate-700 hover:bg-red-50/60'}`}
-              >
-                <span className="mx-auto block text-sm leading-4">🚫</span>
-                <span className="mt-1 block text-[9px] font-bold">禁词护栏</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowNarrativeStyleModal(true); }}
-                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${narrativeStyleState.enabled ? 'border-indigo-300 bg-indigo-50 text-indigo-900' : 'border-indigo-200/70 bg-white text-slate-700 hover:bg-indigo-50/60'}`}
-              >
-                <span className="mx-auto block text-sm leading-4">🎭</span>
-                <span className="mt-1 block text-[9px] font-bold">视角文风锁</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowArcBeatsModal(true); }}
-                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${arcBeatsState.enabled ? 'border-emerald-300 bg-emerald-50 text-emerald-900' : 'border-emerald-200/70 bg-white text-slate-700 hover:bg-emerald-50/60'}`}
-              >
-                <span className="mx-auto block text-sm leading-4">🎬</span>
-                <span className="mt-1 block text-[9px] font-bold">章节节拍表</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowLocationMapModal(true); }}
-                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${locationMapState.enabled ? 'border-cyan-300 bg-cyan-50 text-cyan-900' : 'border-cyan-200/70 bg-white text-slate-700 hover:bg-cyan-50/60'}`}
-              >
-                <span className="mx-auto block text-sm leading-4">🗺️</span>
-                <span className="mt-1 block text-[9px] font-bold">空间地图</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowWardrobeModal(true); }}
-                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${wardrobeState.enabled ? 'border-pink-300 bg-pink-50 text-pink-900' : 'border-pink-200/70 bg-white text-slate-700 hover:bg-pink-50/60'}`}
-              >
-                <span className="mx-auto block text-sm leading-4">👗</span>
-                <span className="mt-1 block text-[9px] font-bold">着装衣橱</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowSpeechStyleModal(true); }}
-                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${speechStyleState.enabled ? 'border-violet-300 bg-violet-50 text-violet-900' : 'border-violet-200/70 bg-white text-slate-700 hover:bg-violet-50/60'}`}
-              >
-                <span className="mx-auto block text-sm leading-4">🗣️</span>
-                <span className="mt-1 block text-[9px] font-bold">语言指纹</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowFactionsModal(true); }}
-                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${factionsState.enabled ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-amber-200/70 bg-white text-slate-700 hover:bg-amber-50/60'}`}
-              >
-                <span className="mx-auto block text-sm leading-4">🏛️</span>
-                <span className="mt-1 block text-[9px] font-bold">势力声望</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowStatusEffectsModal(true); }}
-                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${statusEffectsState.enabled && statusEffectsState.effects.length > 0 ? 'border-fuchsia-300 bg-fuchsia-50 text-fuchsia-900' : 'border-fuchsia-200/70 bg-white text-slate-700 hover:bg-fuchsia-50/60'}`}
-              >
-                <span className="mx-auto block text-sm leading-4">⚡</span>
-                <span className="mt-1 block text-[9px] font-bold">限时状态</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowInWorldMessagesModal(true); }}
-                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${inWorldMessagesState.enabled ? 'border-blue-300 bg-blue-50 text-blue-900' : 'border-blue-200/70 bg-white text-slate-700 hover:bg-blue-50/60'}`}
-              >
-                <span className="mx-auto block text-sm leading-4">📡</span>
-                <span className="mt-1 block text-[9px] font-bold">世界收件箱</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowContractsLedgerModal(true); }}
-                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${contractsLedgerState.enabled ? 'border-indigo-300 bg-indigo-50 text-indigo-900' : 'border-indigo-200/70 bg-white text-slate-700 hover:bg-indigo-50/60'}`}
-              >
-                <span className="mx-auto block text-sm leading-4">🤝</span>
-                <span className="mt-1 block text-[9px] font-bold">契约誓约</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowPsychProfileModal(true); }}
-                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${psychProfileState.enabled ? 'border-rose-300 bg-rose-50 text-rose-900' : 'border-rose-200/70 bg-white text-slate-700 hover:bg-rose-50/60'}`}
-              >
-                <span className="mx-auto block text-sm leading-4">🧠</span>
-                <span className="mt-1 block text-[9px] font-bold">心理雷区</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowMilestonesModal(true); }}
-                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${milestonesState.milestones.length > 0 ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-amber-200/70 bg-white text-slate-700 hover:bg-amber-50/60'}`}
-              >
-                <span className="mx-auto block text-sm leading-4">📸</span>
-                <span className="mt-1 block text-[9px] font-bold">名场面册</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowOutputBlueprintModal(true); }}
-                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${outputBlueprintState.enabled && outputBlueprintState.presetId !== 'none' ? 'border-slate-400 bg-slate-100 text-slate-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}
-              >
-                <span className="mx-auto block text-sm leading-4">🎛️</span>
-                <span className="mt-1 block text-[9px] font-bold">回复蓝图</span>
-              </button>
             </div>
           </div>
 
-          {/* 分区 3：🎨 场景与视听 */}
+          {/* 分区 3：🎨 场景与视听（高频核心 6 宫格） */}
           <div className="space-y-1.5 border-t border-pink-100/80 pt-2.5">
             <div className="flex items-center justify-between px-1">
               <span className="text-[9.5px] font-black tracking-wide text-pink-600">🎨 场景与视听</span>
-              <span className="text-[8.5px] text-slate-400">画廊 · 音效 · 群聊 · 翻译</span>
+              <span className="text-[8.5px] text-slate-400">游乐室 · 阅读 · 画廊 · 群聊</span>
             </div>
             <div className="grid grid-cols-3 gap-1.5">
               <button
@@ -11910,7 +11634,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 <Layers3 aria-hidden="true" className="mx-auto h-4 w-4 text-rose-500" />
                 <span className="mt-1 block text-[9px] font-bold">故事游乐室</span>
               </button>
-              <button onClick={() => generateSceneCard()} className="rounded-2xl border border-pink-100/90 bg-white p-2.5 text-center text-slate-700 hover:bg-pink-50/50 hover:border-pink-200 transition-all shadow-xs"><Camera className="mx-auto h-4 w-4 text-pink-500" /><span className="mt-1 block text-[9px] font-bold">生成图片</span></button>
               <button
                 type="button"
                 onClick={() => { setShowActionMenu(false); setShowNovelReaderModal(true); }}
@@ -11919,31 +11642,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 <BookOpen className="mx-auto h-4 w-4 text-amber-700" />
                 <span className="mt-1 block text-[9px] font-bold">小说阅读器</span>
               </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowDiceTrayModal(true); }}
-                className="rounded-2xl border border-violet-200 bg-violet-50/65 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-violet-100"
-              >
-                <Sparkles className="mx-auto h-4 w-4 text-violet-600" />
-                <span className="mt-1 block text-[9px] font-bold">跑团骰盘</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowActionMenu(false);
-                  const lastIdx = messages.map((m) => m.role).lastIndexOf('assistant');
-                  const target = lastIdx >= 0 ? messages[lastIdx] : messages[messages.length - 1];
-                  if (!target) {
-                    showFeatureNotice('暂无可制作海报的对话内容');
-                    return;
-                  }
-                  setQuoteCardTarget({ quote: target.content, floor: (lastIdx >= 0 ? lastIdx : messages.length - 1) + 1 });
-                }}
-                className="rounded-2xl border border-rose-200 bg-rose-50/65 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-rose-100"
-              >
-                <ImageIcon className="mx-auto h-4 w-4 text-rose-600" />
-                <span className="mt-1 block text-[9px] font-bold">金句海报</span>
-              </button>
+              <button onClick={() => generateSceneCard()} className="rounded-2xl border border-pink-100/90 bg-white p-2.5 text-center text-slate-700 hover:bg-pink-50/50 hover:border-pink-200 transition-all shadow-xs"><Camera className="mx-auto h-4 w-4 text-pink-500" /><span className="mt-1 block text-[9px] font-bold">生成图片</span></button>
               <button
                 type="button"
                 onClick={() => { setShowActionMenu(false); setShowWallpaperModal(true); }}
@@ -11964,22 +11663,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  const next = setDynamicSceneAudioEnabled(!dynamicAudioEnabled);
-                  setDynamicAudioEnabled(next);
-                  setShowActionMenu(false);
-                  showFeatureNotice(next
-                    ? `已开启 ST 动态场景音效联动（支持：${Object.values(SCENE_SOUNDS).slice(0, 3).join('/')}）`
-                    : '已关闭动态场景音效联动');
-                }}
-                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-all ${dynamicAudioEnabled ? 'border-indigo-300 bg-indigo-50 text-indigo-800' : 'border-pink-100/90 bg-white text-slate-700 hover:border-pink-200 hover:bg-pink-50/50'}`}
-              >
-                <span className={`absolute right-1 top-1 rounded-full px-1 text-[7px] font-bold ${dynamicAudioEnabled ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-500'}`}>{dynamicAudioEnabled ? 'ON' : 'OFF'}</span>
-                <Music2 className={`mx-auto h-4 w-4 ${dynamicAudioEnabled ? 'text-indigo-600' : 'text-slate-500'}`} />
-                <span className="mt-1 block text-[9px] font-bold">动态场景音</span>
-              </button>
-              <button
-                type="button"
                 aria-label="打开剧情群聊设置"
                 onClick={() => {
                   setShowActionMenu(false);
@@ -11991,154 +11674,307 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 <Settings2 className="mx-auto h-4 w-4 text-pink-500" />
                 <span className="mt-1 block text-[9px] font-bold">{isGroupScene ? '群聊策略' : '群聊设置'}</span>
               </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); void translateWholeChat(); }}
-                disabled={Boolean(translatingMessageId) || isLoading}
-                className="rounded-2xl border border-sky-200 bg-sky-50/70 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-sky-100 disabled:opacity-40"
-              >
-                <Languages className="mx-auto h-4 w-4 text-sky-600" />
-                <span className="mt-1 block text-[9px] font-bold">批量翻译对话</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowActionMenu(false);
-                  setBulkSelectMode((prev) => !prev);
-                  setBulkSelectedIds([]);
-                }}
-                className={`rounded-2xl border p-2.5 text-center shadow-xs transition-all ${bulkSelectMode ? 'border-pink-400 bg-pink-50 text-pink-700' : 'border-pink-100/90 bg-white text-slate-700 hover:border-pink-200 hover:bg-pink-50/50'}`}
-              >
-                <CheckSquare className="mx-auto h-4 w-4 text-pink-500" />
-                <span className="mt-1 block text-[9px] font-bold">{bulkSelectMode ? '退出多选' : '多选批量'}</span>
-              </button>
             </div>
           </div>
 
-          {/* 分区 4：🛠️ 调试与维护 */}
-          <div className="space-y-1.5 border-t border-pink-100/80 pt-2.5">
-            <div className="flex items-center justify-between px-1">
-              <span className="text-[9.5px] font-black tracking-wide text-slate-600">🛠️ 调试与维护</span>
-              <span className="text-[8.5px] text-slate-400">透视 · Token · 快捷键</span>
-            </div>
-            <div className="grid grid-cols-3 gap-1.5">
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setInspectedPromptSnapshot(null); setShowPromptInspector(true); }}
-                className="rounded-2xl border border-cyan-200 bg-cyan-50/70 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-cyan-100"
-              >
-                <Eye className="mx-auto h-4 w-4 text-cyan-600" />
-                <span className="mt-1 block text-[9px] font-bold">实发透视</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowTokenCounter(true); }}
-                className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-indigo-100"
-              >
-                <Calculator className="mx-auto h-4 w-4 text-indigo-600" />
-                <span className="mt-1 block text-[9px] font-bold">Token 分析</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowActionMenu(false);
-                  setAutoBackups(loadTavernAutoBackups(activeCard.id));
-                  setStatsBackupModal({ open: true, tab: 'stats' });
-                }}
-                className="relative rounded-2xl border border-emerald-200/80 bg-emerald-50/60 p-2.5 text-center text-slate-700 shadow-xs transition-all hover:bg-emerald-100/60"
-              >
-                {autoBackups.length > 0 && (
-                  <span className="absolute right-1 top-1 rounded-full bg-emerald-500 px-1 text-[7px] font-bold text-white">{autoBackups.length}</span>
+          {/* 折叠抽屉 A：🎭 进阶导演与世界工坊（平时收起仅占 1 行，按需展开） */}
+          {(() => {
+            const activeAdvancedCount = [
+              sceneTrackerState.enabled && hasTrackerContent(sceneTrackerState),
+              characterStatsState.enabled && characterStatsState.stats.length > 0,
+              groupRelationsState.enabled && groupRelationsState.links.length > 0,
+              worldClockState.enabled,
+              inventoryState.enabled,
+              clueBoardState.enabled,
+              wordBanState.enabled,
+              narrativeStyleState.enabled,
+              arcBeatsState.enabled,
+              locationMapState.enabled,
+              wardrobeState.enabled,
+              speechStyleState.enabled,
+              factionsState.enabled,
+              statusEffectsState.enabled && statusEffectsState.effects.length > 0,
+              inWorldMessagesState.enabled,
+              contractsLedgerState.enabled,
+              psychProfileState.enabled,
+              milestonesState.enabled && milestonesState.milestones.length > 0,
+              outputBlueprintState.enabled && outputBlueprintState.presetId !== 'none',
+            ].filter(Boolean).length;
+            return (
+              <div className="border-t border-pink-100/80 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setActionMenuAdvancedOpen((v) => !v)}
+                  className="flex w-full items-center justify-between rounded-2xl border border-indigo-200/80 bg-indigo-50/50 px-3 py-2 text-left transition hover:bg-indigo-50"
+                >
+                  <span className="flex items-center gap-1.5 text-[10px] font-black text-indigo-800">
+                    <span>🎭 进阶导演与世界工坊</span>
+                    {activeAdvancedCount > 0 && (
+                      <span className="rounded-full bg-indigo-600 px-1.5 py-0.2 text-[8px] font-black text-white">
+                        已开 {activeAdvancedCount}
+                      </span>
+                    )}
+                  </span>
+                  <span className="text-[9.5px] font-bold text-indigo-500">{actionMenuAdvancedOpen ? '收起 ▴' : '展开 ▾'}</span>
+                </button>
+                {actionMenuAdvancedOpen && (
+                  <div className="mt-2 space-y-2.5 px-0.5">
+                    {/* 子组 1：剧情控场与跑团 */}
+                    <div className="space-y-1">
+                      <div className="px-1 text-[8.5px] font-black text-slate-400">剧情控场 · 跑团 · 档案辅助</div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowStoryChoicesModal(true); }} className="rounded-xl border border-violet-200 bg-white p-2 text-center text-[8.5px] font-bold text-slate-700 hover:bg-violet-50">🧭 分支建议</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowArcBeatsModal(true); }} className={`rounded-xl border p-2 text-center text-[8.5px] font-bold ${arcBeatsState.enabled ? 'border-emerald-300 bg-emerald-50 text-emerald-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-emerald-50'}`}>🎬 章节节拍</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowPlotOracleModal(true); }} className="rounded-xl border border-purple-200 bg-white p-2 text-center text-[8.5px] font-bold text-slate-700 hover:bg-purple-50">🔮 命运神谕</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowDiceTrayModal(true); }} className="rounded-xl border border-violet-200 bg-white p-2 text-center text-[8.5px] font-bold text-slate-700 hover:bg-violet-50">🎲 跑团骰盘</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowObjectivesModal(true); }} className="rounded-xl border border-emerald-200 bg-white p-2 text-center text-[8.5px] font-bold text-slate-700 hover:bg-emerald-50">🎯 剧情目标</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowNotepadModal(true); }} className="rounded-xl border border-amber-200 bg-white p-2 text-center text-[8.5px] font-bold text-slate-700 hover:bg-amber-50">📝 剧情便签</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowPhraseSnippetsModal(true); }} className="rounded-xl border border-amber-200 bg-white p-2 text-center text-[8.5px] font-bold text-slate-700 hover:bg-amber-50">✍️ 短语收藏</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowTimelineModal(true); }} className="rounded-xl border border-pink-200 bg-white p-2 text-center text-[8.5px] font-bold text-slate-700 hover:bg-pink-50">📜 时间轴</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowGlobalSearchModal(true); }} className="rounded-xl border border-indigo-200 bg-white p-2 text-center text-[8.5px] font-bold text-indigo-800 hover:bg-indigo-50">🔎 跨角色搜对话</button>
+                      </div>
+                    </div>
+
+                    {/* 子组 2：世界状态与设定追踪 */}
+                    <div className="space-y-1">
+                      <div className="px-1 text-[8.5px] font-black text-slate-400">世界状态 · 设定追踪（均支持 @D 注入）</div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowTrackerModal(true); }} className={`rounded-xl border p-2 text-center text-[8.5px] font-bold ${sceneTrackerState.enabled && hasTrackerContent(sceneTrackerState) ? 'border-emerald-300 bg-emerald-50 text-emerald-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-emerald-50'}`}>📍 状态追踪</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowCharacterStatsModal(true); }} className={`rounded-xl border p-2 text-center text-[8.5px] font-bold ${characterStatsState.enabled && characterStatsState.stats.length > 0 ? 'border-pink-300 bg-pink-50 text-pink-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-pink-50'}`}>📊 关系属性</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowGroupRelationsModal(true); }} className={`rounded-xl border p-2 text-center text-[8.5px] font-bold ${groupRelationsState.enabled && groupRelationsState.links.length > 0 ? 'border-indigo-300 bg-indigo-50 text-indigo-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-indigo-50'}`}>🔗 人物关系网</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowWorldClockModal(true); }} className={`rounded-xl border p-2 text-center text-[8.5px] font-bold ${worldClockState.enabled ? 'border-sky-300 bg-sky-50 text-sky-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-sky-50'}`}>⏳ 世界时钟</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowLocationMapModal(true); }} className={`rounded-xl border p-2 text-center text-[8.5px] font-bold ${locationMapState.enabled ? 'border-cyan-300 bg-cyan-50 text-cyan-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-cyan-50'}`}>🗺️ 空间地图</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowInventoryModal(true); }} className={`rounded-xl border p-2 text-center text-[8.5px] font-bold ${inventoryState.enabled ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-amber-50'}`}>🎒 随身行囊</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowWardrobeModal(true); }} className={`rounded-xl border p-2 text-center text-[8.5px] font-bold ${wardrobeState.enabled ? 'border-pink-300 bg-pink-50 text-pink-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-pink-50'}`}>👗 着装衣橱</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowStatusEffectsModal(true); }} className={`rounded-xl border p-2 text-center text-[8.5px] font-bold ${statusEffectsState.enabled && statusEffectsState.effects.length > 0 ? 'border-fuchsia-300 bg-fuchsia-50 text-fuchsia-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-fuchsia-50'}`}>⚡ 限时状态</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowClueBoardModal(true); }} className={`rounded-xl border p-2 text-center text-[8.5px] font-bold ${clueBoardState.enabled ? 'border-rose-300 bg-rose-50 text-rose-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-rose-50'}`}>🕵️ 伏笔白板</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowContractsLedgerModal(true); }} className={`rounded-xl border p-2 text-center text-[8.5px] font-bold ${contractsLedgerState.enabled ? 'border-indigo-300 bg-indigo-50 text-indigo-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-indigo-50'}`}>🤝 契约誓约</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowFactionsModal(true); }} className={`rounded-xl border p-2 text-center text-[8.5px] font-bold ${factionsState.enabled ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-amber-50'}`}>🏛️ 势力声望</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowInWorldMessagesModal(true); }} className={`rounded-xl border p-2 text-center text-[8.5px] font-bold ${inWorldMessagesState.enabled ? 'border-blue-300 bg-blue-50 text-blue-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-blue-50'}`}>📡 收件箱</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowPsychProfileModal(true); }} className={`rounded-xl border p-2 text-center text-[8.5px] font-bold ${psychProfileState.enabled ? 'border-rose-300 bg-rose-50 text-rose-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-rose-50'}`}>🧠 心理雷区</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowMilestonesModal(true); }} className={`rounded-xl border p-2 text-center text-[8.5px] font-bold ${milestonesState.milestones.length > 0 ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-amber-50'}`}>📸 名场面册</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowWorldbookRecommender(true); }} className="rounded-xl border border-indigo-200 bg-white p-2 text-center text-[8.5px] font-bold text-slate-700 hover:bg-indigo-50">📖 提炼词条</button>
+                      </div>
+                    </div>
+
+                    {/* 子组 3：文风控制、质检与资料卡 */}
+                    <div className="space-y-1">
+                      <div className="px-1 text-[8.5px] font-black text-slate-400">文风控制 · 防套话 · 复盘</div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowNarrativeStyleModal(true); }} className={`rounded-xl border p-2 text-center text-[8.5px] font-bold ${narrativeStyleState.enabled ? 'border-indigo-300 bg-indigo-50 text-indigo-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-indigo-50'}`}>🎭 视角文风</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowSpeechStyleModal(true); }} className={`rounded-xl border p-2 text-center text-[8.5px] font-bold ${speechStyleState.enabled ? 'border-violet-300 bg-violet-50 text-violet-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-violet-50'}`}>🗣️ 语言指纹</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowOutputBlueprintModal(true); }} className={`rounded-xl border p-2 text-center text-[8.5px] font-bold ${outputBlueprintState.enabled && outputBlueprintState.presetId !== 'none' ? 'border-slate-400 bg-slate-100 text-slate-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}>🎛️ 回复蓝图</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowWordBanModal(true); }} className={`rounded-xl border p-2 text-center text-[8.5px] font-bold ${wordBanState.enabled ? 'border-red-300 bg-red-50 text-red-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-red-50'}`}>🚫 禁词护栏</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowSlopInspectorModal(true); }} className="rounded-xl border border-amber-200 bg-white p-2 text-center text-[8.5px] font-bold text-slate-700 hover:bg-amber-50">🛡️ 套话体检</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowWritingAnalyticsModal(true); }} className="rounded-xl border border-teal-200 bg-white p-2 text-center text-[8.5px] font-bold text-slate-700 hover:bg-teal-50">📈 创作复盘</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowChapterCollapseModal(true); }} className="rounded-xl border border-indigo-200 bg-white p-2 text-center text-[8.5px] font-bold text-slate-700 hover:bg-indigo-50">📦 章回折叠</button>
+                        <button type="button" onClick={() => { setShowActionMenu(false); setShowCharacterBioModal(true); }} className="rounded-xl border border-pink-200 bg-white p-2 text-center text-[8.5px] font-bold text-slate-700 hover:bg-pink-50">🪪 角色速查</button>
+                        <button type="button" onClick={() => {
+                          setShowActionMenu(false);
+                          const lastIdx = messages.map((m) => m.role).lastIndexOf('assistant');
+                          const target = lastIdx >= 0 ? messages[lastIdx] : messages[messages.length - 1];
+                          if (!target) { showFeatureNotice('暂无可制作海报的对话内容'); return; }
+                          setQuoteCardTarget({ quote: target.content, floor: (lastIdx >= 0 ? lastIdx : messages.length - 1) + 1 });
+                        }} className="rounded-xl border border-rose-200 bg-white p-2 text-center text-[8.5px] font-bold text-slate-700 hover:bg-rose-50">🖼️ 金句海报</button>
+                        <button type="button" onClick={openCardExtraction} className="rounded-xl border border-purple-200 bg-white p-2 text-center text-[8.5px] font-bold text-slate-700 hover:bg-purple-50">✨ 提取新卡</button>
+                      </div>
+                    </div>
+                  </div>
                 )}
-                <BarChart3 className="mx-auto h-4 w-4 text-emerald-600" />
-                <span className="mt-1 block text-[9px] font-bold">统计/恢复</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowInjectionsModal(true); }}
-                className="rounded-2xl border border-cyan-200 bg-cyan-50/70 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-cyan-100"
-              >
-                <Sparkles className="mx-auto h-4 w-4 text-cyan-600" />
-                <span className="mt-1 block text-[9px] font-bold">
-                  临时注入 ({getTavernPromptInjections(`${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`).length})
-                </span>
-              </button>
-              <button
-                onClick={() => { setShowActionMenu(false); openPromptDebugger(); }}
-                className={`rounded-2xl border p-2.5 text-center transition-all ${debugPromptOverride ? 'bg-cyan-50 text-cyan-800 border-cyan-300 shadow-xs' : 'border-pink-100/90 bg-white text-slate-700 hover:bg-pink-50/50 hover:border-pink-200 shadow-xs'}`}
-              >
-                <Code className={`mx-auto h-4 w-4 ${debugPromptOverride ? 'text-cyan-600' : 'text-cyan-500'}`} />
-                <span className="mt-1 block text-[9px] font-bold">{debugPromptOverride ? '调试已装载' : 'Prompt 调试'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowActionMenu(false);
-                  const gen = store.getGenerationConfig();
-                  const res = extractReasoningFromHistoryMessages(
-                    messagesRef.current,
-                    gen.reasoningTemplateId || 'auto',
-                    gen.reasoningPrefix,
-                    gen.reasoningSuffix,
-                  );
-                  if (res.extractedCount === 0) {
-                    showFeatureNotice('历史正文中未发现残留思维链标签');
-                    return;
-                  }
-                  recordAutoBackupBeforeMutation('批量整理历史思维链前备份', messagesRef.current);
-                  messagesRef.current = res.messages;
-                  setMessages(res.messages);
-                  void store.saveSessionAsync(activeCard.id, res.messages);
-                  showFeatureNotice(`已从 ${res.extractedCount} 条历史回复中提取思维链并收进折叠块`);
-                }}
-                className="rounded-2xl border border-purple-200 bg-purple-50/70 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-purple-100"
-              >
-                <Brain className="mx-auto h-4 w-4 text-purple-600" />
-                <span className="mt-1 block text-[9px] font-bold">整理历史思维链</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowDataMaid(true); }}
-                className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-emerald-100"
-              >
-                <HardDrive className="mx-auto h-4 w-4 text-emerald-600" />
-                <span className="mt-1 block text-[9px] font-bold">空间管家</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); setShowHotkeyHelpModal(true); }}
-                className="rounded-2xl border border-slate-200 bg-slate-50/90 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-slate-100"
-              >
-                <Grid2X2 className="mx-auto h-4 w-4 text-slate-600" />
-                <span className="mt-1 block text-[9px] font-bold">快捷键 (Alt+K)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setShowActionMenu(false); clearAllTranslations(); }}
-                className="rounded-2xl border border-slate-200 bg-slate-50/80 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-slate-100"
-              >
-                <Trash2 className="mx-auto h-4 w-4 text-slate-500" />
-                <span className="mt-1 block text-[9px] font-bold">清空全部译文</span>
-              </button>
-              {(activeCard.regexScripts?.length || 0) > 0 && (
+              </div>
+            );
+          })()}
+
+          {/* 折叠抽屉 B：🛠️ 调试与维护（平时收起仅占 1 行） */}
+          <div className="border-t border-pink-100/80 pt-2">
+            <button
+              type="button"
+              onClick={() => setActionMenuDebugOpen((v) => !v)}
+              className="flex w-full items-center justify-between rounded-2xl border border-slate-200/90 bg-slate-50/80 px-3 py-2 text-left transition hover:bg-slate-100/80"
+            >
+              <span className="text-[10px] font-black text-slate-700">🛠️ 调试与维护 · 附件与批量</span>
+              <span className="text-[9.5px] font-bold text-slate-400">{actionMenuDebugOpen ? '收起 ▴' : '展开 ▾'}</span>
+            </button>
+            {actionMenuDebugOpen && (
+              <div className="mt-2 grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => { setShowActionMenu(false); textFileInputRef.current?.click(); }}
+                  className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-2 text-center text-slate-700 shadow-xs hover:bg-indigo-100"
+                >
+                  <Upload className="mx-auto h-3.5 w-3.5 text-indigo-600" />
+                  <span className="mt-1 block text-[8.5px] font-bold">附加文档{attachedTextFiles.length > 0 ? ` (${attachedTextFiles.length})` : ''}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowActionMenu(false); audioFileInputRef.current?.click(); }}
+                  className="rounded-2xl border border-teal-200 bg-teal-50/75 p-2 text-center text-slate-700 shadow-xs hover:bg-teal-100"
+                >
+                  <AudioLines className="mx-auto h-3.5 w-3.5 text-teal-600" />
+                  <span className="mt-1 block text-[8.5px] font-bold">附加音频{attachedAudios.length > 0 ? ` (${attachedAudios.length})` : ''}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowActionMenu(false); setShowFormatBar((v) => !v); }}
+                  className={`rounded-2xl border p-2 text-center shadow-xs ${showFormatBar ? 'border-pink-400 bg-pink-100 text-pink-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'}`}
+                >
+                  <Pencil className="mx-auto h-3.5 w-3.5 text-pink-500" />
+                  <span className="mt-1 block text-[8.5px] font-bold">{showFormatBar ? '收起格式栏' : '格式快捷栏'}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
-                    const next = !scopedRegexMuted;
-                    setCardScopedRegexMuted(activeCard.id, next);
-                    setScopedRegexMuted(next);
+                    const next = setDynamicSceneAudioEnabled(!dynamicAudioEnabled);
+                    setDynamicAudioEnabled(next);
                     setShowActionMenu(false);
                     showFeatureNotice(next
-                      ? `已静音「${activeCard.name}」的 ${activeCard.regexScripts?.length} 条内置正则脚本`
-                      : `已重新启用「${activeCard.name}」的内置正则脚本`);
+                      ? `已开启 ST 动态场景音效联动（支持：${Object.values(SCENE_SOUNDS).slice(0, 3).join('/')}）`
+                      : '已关闭动态场景音效联动');
                   }}
-                  className={`col-span-3 flex items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-[9.5px] font-bold shadow-xs transition-colors ${scopedRegexMuted ? 'border-rose-300 bg-rose-50 text-rose-800' : 'border-violet-200 bg-violet-50/70 text-violet-800 hover:bg-violet-100'}`}
+                  className={`rounded-2xl border p-2 text-center shadow-xs ${dynamicAudioEnabled ? 'border-indigo-300 bg-indigo-50 text-indigo-800' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}
                 >
-                  <Braces className="h-3.5 w-3.5" />
-                  <span>{scopedRegexMuted ? '卡内内置正则已静音（点此恢复）' : `卡内内置正则运行中 (${activeCard.regexScripts?.length} 条 · 点此静音)`}</span>
+                  <Music2 className={`mx-auto h-3.5 w-3.5 ${dynamicAudioEnabled ? 'text-indigo-600' : 'text-slate-500'}`} />
+                  <span className="mt-1 block text-[8.5px] font-bold">动态场景音</span>
                 </button>
-              )}
-            </div>
+                <button
+                  type="button"
+                  onClick={() => { setShowActionMenu(false); void translateWholeChat(); }}
+                  disabled={Boolean(translatingMessageId) || isLoading}
+                  className="rounded-2xl border border-sky-200 bg-sky-50/70 p-2 text-center text-slate-700 shadow-xs hover:bg-sky-100 disabled:opacity-40"
+                >
+                  <Languages className="mx-auto h-3.5 w-3.5 text-sky-600" />
+                  <span className="mt-1 block text-[8.5px] font-bold">批量翻译</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowActionMenu(false);
+                    setBulkSelectMode((prev) => !prev);
+                    setBulkSelectedIds([]);
+                  }}
+                  className={`rounded-2xl border p-2 text-center shadow-xs ${bulkSelectMode ? 'border-pink-400 bg-pink-50 text-pink-700' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}
+                >
+                  <CheckSquare className="mx-auto h-3.5 w-3.5 text-pink-500" />
+                  <span className="mt-1 block text-[8.5px] font-bold">{bulkSelectMode ? '退出多选' : '多选批量'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowActionMenu(false); setInspectedPromptSnapshot(null); setShowPromptInspector(true); }}
+                  className="rounded-2xl border border-cyan-200 bg-cyan-50/70 p-2 text-center text-slate-700 shadow-xs hover:bg-cyan-100"
+                >
+                  <Eye className="mx-auto h-3.5 w-3.5 text-cyan-600" />
+                  <span className="mt-1 block text-[8.5px] font-bold">实发透视</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowActionMenu(false); setShowTokenCounter(true); }}
+                  className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-2 text-center text-slate-700 shadow-xs hover:bg-indigo-100"
+                >
+                  <Calculator className="mx-auto h-3.5 w-3.5 text-indigo-600" />
+                  <span className="mt-1 block text-[8.5px] font-bold">Token 分析</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowActionMenu(false);
+                    setAutoBackups(loadTavernAutoBackups(activeCard.id));
+                    setStatsBackupModal({ open: true, tab: 'stats' });
+                  }}
+                  className="relative rounded-2xl border border-emerald-200/80 bg-emerald-50/60 p-2 text-center text-slate-700 shadow-xs hover:bg-emerald-100/60"
+                >
+                  {autoBackups.length > 0 && (
+                    <span className="absolute right-1 top-1 rounded-full bg-emerald-500 px-1 text-[7px] font-bold text-white">{autoBackups.length}</span>
+                  )}
+                  <BarChart3 className="mx-auto h-3.5 w-3.5 text-emerald-600" />
+                  <span className="mt-1 block text-[8.5px] font-bold">统计/恢复</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowActionMenu(false); setShowInjectionsModal(true); }}
+                  className="rounded-2xl border border-cyan-200 bg-cyan-50/70 p-2 text-center text-slate-700 shadow-xs hover:bg-cyan-100"
+                >
+                  <Sparkles className="mx-auto h-3.5 w-3.5 text-cyan-600" />
+                  <span className="mt-1 block text-[8.5px] font-bold">
+                    临时注入 ({getTavernPromptInjections(`${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`).length})
+                  </span>
+                </button>
+                <button
+                  onClick={() => { setShowActionMenu(false); openPromptDebugger(); }}
+                  className={`rounded-2xl border p-2 text-center ${debugPromptOverride ? 'bg-cyan-50 text-cyan-800 border-cyan-300 shadow-xs' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 shadow-xs'}`}
+                >
+                  <Code className={`mx-auto h-3.5 w-3.5 ${debugPromptOverride ? 'text-cyan-600' : 'text-cyan-500'}`} />
+                  <span className="mt-1 block text-[8.5px] font-bold">{debugPromptOverride ? '调试已装载' : 'Prompt 调试'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowActionMenu(false);
+                    const gen = store.getGenerationConfig();
+                    const res = extractReasoningFromHistoryMessages(
+                      messagesRef.current,
+                      gen.reasoningTemplateId || 'auto',
+                      gen.reasoningPrefix,
+                      gen.reasoningSuffix,
+                    );
+                    if (res.extractedCount === 0) {
+                      showFeatureNotice('历史正文中未发现残留思维链标签');
+                      return;
+                    }
+                    recordAutoBackupBeforeMutation('批量整理历史思维链前备份', messagesRef.current);
+                    messagesRef.current = res.messages;
+                    setMessages(res.messages);
+                    void store.saveSessionAsync(activeCard.id, res.messages);
+                    showFeatureNotice(`已从 ${res.extractedCount} 条历史回复中提取思维链并收进折叠块`);
+                  }}
+                  className="rounded-2xl border border-purple-200 bg-purple-50/70 p-2 text-center text-slate-700 shadow-xs hover:bg-purple-100"
+                >
+                  <Brain className="mx-auto h-3.5 w-3.5 text-purple-600" />
+                  <span className="mt-1 block text-[8.5px] font-bold">整理思维链</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowActionMenu(false); setShowDataMaid(true); }}
+                  className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-2 text-center text-slate-700 shadow-xs hover:bg-emerald-100"
+                >
+                  <HardDrive className="mx-auto h-3.5 w-3.5 text-emerald-600" />
+                  <span className="mt-1 block text-[8.5px] font-bold">空间管家</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowActionMenu(false); setShowHotkeyHelpModal(true); }}
+                  className="rounded-2xl border border-slate-200 bg-slate-50/90 p-2 text-center text-slate-700 shadow-xs hover:bg-slate-100"
+                >
+                  <Grid2X2 className="mx-auto h-3.5 w-3.5 text-slate-600" />
+                  <span className="mt-1 block text-[8.5px] font-bold">快捷键 (Alt+K)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowActionMenu(false); clearAllTranslations(); }}
+                  className="rounded-2xl border border-slate-200 bg-slate-50/80 p-2 text-center text-slate-700 shadow-xs hover:bg-slate-100"
+                >
+                  <Trash2 className="mx-auto h-3.5 w-3.5 text-slate-500" />
+                  <span className="mt-1 block text-[8.5px] font-bold">清空译文</span>
+                </button>
+                {(activeCard.regexScripts?.length || 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !scopedRegexMuted;
+                      setCardScopedRegexMuted(activeCard.id, next);
+                      setScopedRegexMuted(next);
+                      setShowActionMenu(false);
+                      showFeatureNotice(next
+                        ? `已静音「${activeCard.name}」的 ${activeCard.regexScripts?.length} 条内置正则脚本`
+                        : `已重新启用「${activeCard.name}」的内置正则脚本`);
+                    }}
+                    className={`col-span-3 flex items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-[9.5px] font-bold shadow-xs transition-colors ${scopedRegexMuted ? 'border-rose-300 bg-rose-50 text-rose-800' : 'border-violet-200 bg-violet-50/70 text-violet-800 hover:bg-violet-100'}`}
+                  >
+                    <Braces className="h-3.5 w-3.5" />
+                    <span>{scopedRegexMuted ? '卡内内置正则已静音（点此恢复）' : `卡内内置正则运行中 (${activeCard.regexScripts?.length} 条 · 点此静音)`}</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* 紧凑导出条：4 种格式一行收口 */}
