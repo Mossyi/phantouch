@@ -85,6 +85,7 @@ export class SignInCodeEngine {
     'ycy_tavern_stt_config_v1',
     'ycy_tavern_preset_snapshots_v1',
     'ycy_tavern_dynamic_audio_v1',
+    'ycy_tavern_caption_config_v1',
     'ycy_tavern_ai_matches',
     'ycy_match_favorites_v1',
     'ycy_match_settings_v1',

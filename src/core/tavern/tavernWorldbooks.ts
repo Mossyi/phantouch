@@ -2356,3 +2356,19 @@ export const detectWorldbookConflicts = (
     .sort((a, b) => b.locations.length - a.locations.length)
     .slice(0, maxResults);
 };
+
+/**
+ * ST 1.19 `world-info.js`: 将当前筛选/选中的世界书词条子集导出为标准 SillyTavern World Info JSON。
+ */
+export const exportFilteredWorldbookSubset = (
+  book: TavernWorldbook,
+  entryIds: readonly string[],
+): string => {
+  const idSet = new Set(entryIds);
+  const subset: TavernWorldbook = {
+    ...book,
+    name: `${book.name} (筛选子集 ${idSet.size}条)`,
+    entries: book.entries.filter((e) => idSet.has(e.id)),
+  };
+  return JSON.stringify(exportTavernWorldbook(subset) || { entries: {} }, null, 2);
+};

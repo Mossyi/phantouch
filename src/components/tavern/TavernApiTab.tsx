@@ -64,6 +64,13 @@ import {
   isDynamicSceneAudioEnabled,
   setDynamicSceneAudioEnabled,
 } from '../../core/tavern/sceneAudio';
+import {
+  loadTavernImageCaptionConfig,
+  saveTavernImageCaptionConfig,
+  TAVERN_CAPTION_PRESETS,
+  type TavernCaptionPresetId,
+  type TavernImageCaptionConfig,
+} from '../../core/tavern/tavernImageCaption';
 import { LLMClient } from '../../core/ai/llmClient';
 import {
   applyTavernGenerationPreset,
@@ -180,6 +187,7 @@ export const TavernApiTab: React.FC = () => {
   const [sttHandsFree, setSttHandsFree] = useState<TavernSttHandsFreeConfig>(() => loadTavernSttConfig());
   const [sttWakeDraft, setSttWakeDraft] = useState(() => loadTavernSttConfig().wakeWords.join(', '));
   const [dynamicAudioEnabled, setDynamicAudioEnabled] = useState<boolean>(() => isDynamicSceneAudioEnabled());
+  const [captionConfig, setCaptionConfig] = useState<TavernImageCaptionConfig>(() => loadTavernImageCaptionConfig());
   const [storageStats, setStorageStats] = useState<TavernStorageStats | null>(null);
   const [storageLoading, setStorageLoading] = useState(false);
   const [testState, setTestState] = useState<{ loading: boolean; ok?: boolean; message?: string }>({ loading: false });
@@ -714,12 +722,14 @@ export const TavernApiTab: React.FC = () => {
     { label: '连续 System 压扁 / 角色名前缀 / 回车发送 / Markdown 转义', keywords: 'squash system names behavior markdown escape send enter 回车 删除确认 思维链模板', section: 'generation' },
     { label: '思考块回传上下文 / 默认展开思考 / 消息 Token 显示 / 断句修剪', keywords: 'reasoning add prompts auto expand 展开思考 token count 消息 token trim sentences 截断 思维链 标签', section: 'generation' },
     { label: '小说文档模式 / 楼层编号 / 隐藏头像 / 消息时间戳', keywords: 'document mode 小说 文档 排版 bubbles 气泡 floor id 楼层 编号 avatar 隐藏头像 timestamps 时间戳', section: 'appearance' },
-    { label: '无代码排版（字号 / 行高 / 气泡透明度 / 头像形状 / 毛玻璃）', keywords: 'font size 字号 line height 行高 opacity 透明度 avatar shape 头像 圆形 竖幅 blur 毛玻璃 主题 视觉', section: 'appearance' },
+    { label: '无代码排版（字号 / 行高 / 气泡透明度 / 头像形状 / 毛玻璃 / 宽屏宽度）', keywords: 'font size 字号 line height 行高 opacity 透明度 avatar shape 头像 圆形 竖幅 blur 毛玻璃 主题 视觉 max width 宽屏 宽度', section: 'appearance' },
+    { label: '无障碍阅读（减弱动效 / 高对比度模式）', keywords: 'a11y reduced motion 减弱 动效 动画 high contrast 高对比度 无障碍 护眼', section: 'appearance' },
     { label: '酒馆自定义 CSS 样式美化', keywords: 'custom css 样式 主题 美化', section: 'appearance' },
     { label: 'TTS 语音朗读过滤 / 倍速 / 回复提示音', keywords: 'tts 朗读 只读台词 skip codeblocks translated 译文 brackets 括号 playback rate 倍速 sound 提示音', section: 'appearance' },
     { label: '动态场景音效自动联动 (Dynamic Audio)', keywords: 'dynamic audio 动态 音效 雨声 壁炉 咖啡馆 夜晚 海浪 森林 背景音', section: 'appearance' },
     { label: '免提语音对话增强（自动发送 / 唤醒词 / 语音口令）', keywords: 'stt speech voice 语音 免提 auto send 自动发送 wake word 唤醒词 口令', section: 'appearance' },
     { label: 'AI 伴聊生图 / ComfyUI / A1111', keywords: 'image sd comfyui a1111 生图 硅基流动 火山', section: 'image' },
+    { label: '图片识图描述预设与提示词模板 (ST Caption)', keywords: 'caption 识图 图像 描述 模板 ocr 二次元 宏', section: 'image' },
     { label: '全量备份 / 导入导出迁移', keywords: 'backup export import 备份 恢复 迁移 存储', section: 'backup' },
   ];
 
@@ -3418,6 +3428,54 @@ export const TavernApiTab: React.FC = () => {
               </label>
             </div>
 
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-emerald-200/60 pt-2 text-[10px]">
+              <div className="flex items-center gap-1.5">
+                <span className="font-bold text-slate-600">阅读宽度:</span>
+                {([
+                  ['compact', '紧凑'],
+                  ['standard', '标准'],
+                  ['wide', '宽屏'],
+                  ['full', '全宽'],
+                ] as const).map(([widthMode, label]) => (
+                  <button
+                    key={widthMode}
+                    type="button"
+                    onClick={() => setGenerationConfig((prev) => ({
+                      ...prev,
+                      chatMaxWidth: widthMode === 'standard' ? undefined : widthMode,
+                    }))}
+                    className={`rounded-lg px-2 py-0.5 font-bold transition ${
+                      (generationConfig.chatMaxWidth || 'standard') === widthMode
+                        ? 'bg-emerald-600 text-white'
+                        : 'border border-emerald-200 bg-white text-slate-600 hover:bg-emerald-50'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center gap-1.5 font-bold text-slate-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={generationConfig.reducedMotion === true}
+                    onChange={(e) => setGenerationConfig((prev) => ({ ...prev, reducedMotion: e.target.checked || undefined }))}
+                    className="accent-emerald-600"
+                  />
+                  <span>减弱动效 (A11y)</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 font-bold text-slate-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={generationConfig.highContrast === true}
+                    onChange={(e) => setGenerationConfig((prev) => ({ ...prev, highContrast: e.target.checked || undefined }))}
+                    className="accent-emerald-600"
+                  />
+                  <span>高对比度阅读</span>
+                </label>
+              </div>
+            </div>
+
             <div className="space-y-1 pt-1 border-t border-emerald-200/60">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[10px] font-semibold text-slate-600">酒馆自定义 CSS（custom_css，安全净化，仅作用于酒馆界面）</span>
@@ -4128,6 +4186,59 @@ export const TavernApiTab: React.FC = () => {
             {imageSavedToast ? <Check className="h-4 w-4" /> : <ImageIcon className="h-4 w-4" />}
             {imageSavedToast ? '生图设置已保存' : '保存 AI 生图通道'}
           </button>
+
+          {/* ST 1.19 `extensions/caption` 可视化识图预设与宏模板配置 */}
+          <div className="space-y-2.5 rounded-2xl border border-indigo-200/80 bg-indigo-50/35 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-black text-indigo-900">👁️ 图片识图描述模板（ST Caption）</div>
+                <div className="text-[9.5px] text-slate-500">
+                  用户上传图片时自动生成文本记忆，提示词支持 {'{{char}}'} / {'{{user}}'} 宏展开，即时生效
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {(['objective', 'literary', 'ocr', 'custom'] as TavernCaptionPresetId[]).map((pid) => {
+                  const label = pid === 'custom' ? '自定义' : TAVERN_CAPTION_PRESETS[pid].label.replace(/（默认）/, '');
+                  const active = captionConfig.preset === pid;
+                  return (
+                    <button
+                      key={pid}
+                      type="button"
+                      onClick={() => setCaptionConfig(saveTavernImageCaptionConfig({ preset: pid }))}
+                      className={`rounded-lg px-2 py-0.5 text-[9.5px] font-bold transition ${
+                        active
+                          ? 'bg-indigo-600 text-white'
+                          : 'border border-indigo-200 bg-white text-slate-600 hover:bg-indigo-50'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <label className="block text-[10px] font-semibold text-slate-600">
+              <span>识图提问提示词（支持 {'{{char}}'} / {'{{user}}'} 宏）</span>
+              <textarea
+                rows={2}
+                maxLength={800}
+                value={captionConfig.prompt}
+                onChange={(e) => setCaptionConfig(saveTavernImageCaptionConfig({ preset: 'custom', prompt: e.target.value }))}
+                className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[10.5px] text-slate-800 outline-none focus:border-indigo-400"
+              />
+            </label>
+            <label className="block text-[10px] font-semibold text-slate-600">
+              <span>写入上下文的包装模板（必须包含 {'{{caption}}'}）</span>
+              <input
+                type="text"
+                maxLength={240}
+                value={captionConfig.template}
+                onChange={(e) => setCaptionConfig(saveTavernImageCaptionConfig({ template: e.target.value }))}
+                placeholder="[图片描述：{{caption}}]"
+                className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 font-mono text-[10px] text-slate-800 outline-none focus:border-indigo-400"
+              />
+            </label>
+          </div>
         </section>
       )}
 

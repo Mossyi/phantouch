@@ -33,6 +33,7 @@ import {
   createTavernWorldbookEntry,
   detectWorldbookConflicts,
   exportAllTavernWorldbooksBundle,
+  exportFilteredWorldbookSubset,
   exportTavernWorldbook,
   importTavernWorldbooks,
   loadTavernWorldbooks,
@@ -1304,6 +1305,26 @@ export const TavernWorldbookManager: React.FC = () => {
                     >
                       🧪 触发测试
                     </button>
+                    {filteredSelectedEntries.length > 0 && filteredSelectedEntries.length < selected.entries.length && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const json = exportFilteredWorldbookSubset(selected, filteredSelectedEntries.map((e) => e.id));
+                          const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = `${selected.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32)}_subset_${filteredSelectedEntries.length}.json`;
+                          document.body.appendChild(a);
+                          a.click();
+                          a.remove();
+                          window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                        }}
+                        className="rounded-lg border border-cyan-200 bg-cyan-50 px-2 py-0.5 text-[9px] font-bold text-cyan-700 hover:bg-cyan-100"
+                      >
+                        📤 导出筛选子集 ({filteredSelectedEntries.length})
+                      </button>
+                    )}
                   </div>
                 </div>
                 {showSimulator && (() => {

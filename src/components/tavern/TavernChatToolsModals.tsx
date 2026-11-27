@@ -69,6 +69,7 @@ export interface TavernSwipePickerModalProps {
   activeIndex: number;
   swipeInfo?: Array<TavernSwipeMeta | undefined>;
   onSelect: (index: number) => void;
+  onBranchFromSwipe?: (index: number) => void;
   onDelete?: (index: number) => void;
   onTogglePin?: (index: number) => void;
   onCopyCandidate?: (text: string) => void;
@@ -82,12 +83,20 @@ export const TavernSwipePickerModal: React.FC<TavernSwipePickerModalProps> = ({
   activeIndex,
   swipeInfo,
   onSelect,
+  onBranchFromSwipe,
   onDelete,
   onTogglePin,
   onCopyCandidate,
   onPruneUnpinned,
 }) => {
+  const [diffMode, setDiffMode] = useState(false);
   if (!open || candidates.length < 2) return null;
+  const activeLines = new Set(
+    immersiveBodyText(candidates[activeIndex] || '')
+      .split(/\n+/)
+      .map((l) => l.trim())
+      .filter(Boolean),
+  );
   const prunableCount = candidates.reduce((count, _text, idx) => (
     idx !== activeIndex && !swipeInfo?.[idx]?.pinned ? count + 1 : count
   ), 0);
@@ -106,6 +115,18 @@ export const TavernSwipePickerModal: React.FC<TavernSwipePickerModalProps> = ({
             <span className="text-xs font-black text-slate-800">候选回复网格对比（共 {candidates.length} 条）</span>
           </div>
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setDiffMode((v) => !v)}
+              title="高亮标出每条候选与当前选中候选的差异段落"
+              className={`rounded-xl border px-2.5 py-1 text-[10px] font-black transition ${
+                diffMode
+                  ? 'border-indigo-400 bg-indigo-600 text-white'
+                  : 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+              }`}
+            >
+              ⚖️ {diffMode ? '关闭差异高亮' : '差异对比'}
+            </button>
             {onPruneUnpinned && prunableCount > 0 && (
               <button
                 type="button"
@@ -127,6 +148,10 @@ export const TavernSwipePickerModal: React.FC<TavernSwipePickerModalProps> = ({
             const isActive = idx === activeIndex;
             const meta = swipeInfo?.[idx];
             const cleanBody = immersiveBodyText(text).trim();
+            const paragraphs = cleanBody ? cleanBody.split(/\n+/).map((p) => p.trim()).filter(Boolean) : [];
+            const uniqueParaCount = !isActive
+              ? paragraphs.filter((p) => !activeLines.has(p)).length
+              : 0;
             return (
               <div
                 key={`swipe_grid_${idx}`}
@@ -141,6 +166,11 @@ export const TavernSwipePickerModal: React.FC<TavernSwipePickerModalProps> = ({
                     <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[9.5px] font-black ${isActive ? 'bg-pink-500 text-white' : 'bg-slate-100 text-slate-600'}`}>
                       {isActive && <Check className="h-2.5 w-2.5" />}
                       候选 #{idx + 1}
+                      {diffMode && !isActive && (
+                        <span className="ml-0.5 rounded bg-indigo-100 px-1 text-[8px] text-indigo-700">
+                          {uniqueParaCount > 0 ? `+${uniqueParaCount}异段` : '同内容'}
+                        </span>
+                      )}
                     </span>
                     <div className="flex items-center gap-1.5 font-mono text-[8.5px] text-slate-400">
                       <span>{cleanBody.length} 字</span>
@@ -152,9 +182,29 @@ export const TavernSwipePickerModal: React.FC<TavernSwipePickerModalProps> = ({
                       {meta?.usage?.completionTokens ? <span>↓{meta.usage.completionTokens}</span> : null}
                     </div>
                   </div>
-                  <p className="line-clamp-6 whitespace-pre-wrap text-[11px] leading-relaxed text-slate-700">
-                    {cleanBody || '（空内容）'}
-                  </p>
+                  {diffMode && !isActive && paragraphs.length > 0 ? (
+                    <div className="max-h-36 space-y-1 overflow-y-auto text-[10.5px] leading-relaxed">
+                      {paragraphs.slice(0, 6).map((para, pIdx) => {
+                        const isDiff = !activeLines.has(para);
+                        return (
+                          <p
+                            key={pIdx}
+                            className={`rounded px-1.5 py-0.5 ${
+                              isDiff
+                                ? 'bg-indigo-50 text-indigo-900 border-l-2 border-indigo-400'
+                                : 'text-slate-400'
+                            }`}
+                          >
+                            {para}
+                          </p>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="line-clamp-6 whitespace-pre-wrap text-[11px] leading-relaxed text-slate-700">
+                      {cleanBody || '（空内容）'}
+                    </p>
+                  )}
                 </div>
                 <div className="mt-2.5 flex items-center justify-between gap-1.5 border-t border-slate-100 pt-2">
                   <button
@@ -171,6 +221,19 @@ export const TavernSwipePickerModal: React.FC<TavernSwipePickerModalProps> = ({
                   >
                     {isActive ? '当前使用中' : '切换到此候选'}
                   </button>
+                  {onBranchFromSwipe && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onBranchFromSwipe(idx);
+                        onClose();
+                      }}
+                      title="以此候选作为起点创建一个独立平行剧情分支"
+                      className="rounded-xl border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-[9.5px] font-black text-indigo-700 hover:bg-indigo-100"
+                    >
+                      🌿 分叉
+                    </button>
+                  )}
                   {onTogglePin && (
                     <button
                       type="button"

@@ -300,7 +300,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'pass', 'echo', 'if', 'while', 'break', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup', 'buttons', 'input', 'fuzzy',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
-  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'addswipe', 'getmessage', 'mes-edit', 'costume', 'expression-set', 'sprite', 'show-gallery', 'translate', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
+  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'addswipe', 'getmessage', 'mes-edit', 'costume', 'expression-set', 'sprite', 'show-gallery', 'translate', 'regex-state', 'expression-fallback', 'wordcount', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -381,6 +381,10 @@ export interface TavernSlashScriptHost {
   openCharacterGallery?: () => string;
   /** ST 1.19 `/translate`：翻译文本并返回译文到管道 */
   translateText?: (text: string) => Promise<string> | string;
+  /** ST 1.19 `/regex-state`：查询或按名称启停全局正则脚本 */
+  manageRegexState?: (scriptName: string, action?: 'on' | 'off' | 'toggle') => string;
+  /** ST 1.19 `/expression-fallback`：查询或设置当前角色立绘回退情绪 */
+  setExpressionFallback?: (emotion: string) => string;
   rng?: () => number;
 }
 
@@ -1938,6 +1942,54 @@ const runPipelineSegments = async (
         }
         break;
       }
+
+      case 'regex-state': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const rawText = stripSurroundingQuotes(positional || state.pipe || '').trim();
+        let scriptName = rawText;
+        let action: 'on' | 'off' | 'toggle' | undefined;
+        const explicitState = (named.state || named.enabled || '').trim().toLowerCase();
+        if (explicitState === 'on' || explicitState === 'true' || explicitState === '1') action = 'on';
+        else if (explicitState === 'off' || explicitState === 'false' || explicitState === '0') action = 'off';
+        else if (explicitState === 'toggle') action = 'toggle';
+        else {
+          const tailMatch = rawText.match(/^(.*?)\s+(on|off|toggle)$/i);
+          if (tailMatch) {
+            scriptName = tailMatch[1].trim();
+            action = tailMatch[2].toLowerCase() as 'on' | 'off' | 'toggle';
+          }
+        }
+        if (host.manageRegexState) {
+          const res = host.manageRegexState(scriptName, action);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /regex-state 查询或切换正则脚本');
+        }
+        break;
+      }
+
+      case 'expression-fallback': {
+        const emotion = stripSurroundingQuotes(arg || state.pipe || '').trim();
+        if (host.setExpressionFallback) {
+          const res = host.setExpressionFallback(emotion);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /expression-fallback 设置回退表情');
+        }
+        break;
+      }
+
+      case 'wordcount': {
+        const sample = stripSurroundingQuotes(arg || state.pipe || '').trim();
+        const cjkCount = (sample.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) || []).length;
+        const latinWords = (sample.replace(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g, ' ').match(/[A-Za-z0-9_'-]+/g) || []).length;
+        const total = cjkCount + latinWords;
+        state.pipe = String(total);
+        if (isStandaloneSingle) host.notice(`字词统计：共 ${total} 字/词（汉字 ${cjkCount}，英文词 ${latinWords}）`);
+        break;
+      }
     }
   }
 
@@ -1985,6 +2037,9 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/expression-set', insertText: '/expression-set blush', description: 'ST 1.19 手动切换当前角色展示的表情差分立绘' },
   { kind: 'command', token: '/show-gallery', insertText: '/show-gallery', description: 'ST 1.19 打开当前角色的跨会话相册画廊' },
   { kind: 'command', token: '/translate', insertText: '/translate ', description: 'ST 1.19 翻译文本并将译文输出到 {{pipe}}' },
+  { kind: 'command', token: '/regex-state', insertText: '/regex-state ', description: 'ST 1.19 查询或按名称启停全局正则脚本（名称 on/off/toggle）' },
+  { kind: 'command', token: '/expression-fallback', insertText: '/expression-fallback neutral', description: 'ST 1.19 查询或设置角色立绘默认回退表情' },
+  { kind: 'command', token: '/wordcount', insertText: '/wordcount ', description: '统计文本或 {{pipe}} 的中英字词数并写入 {{pipe}}' },
   { kind: 'command', token: '/checkpoint', insertText: '/checkpoint ', description: '在当前楼层打下检查点快照（不跳出当前对话）' },
   { kind: 'command', token: '/backtomain', insertText: '/backtomain', description: '从分支/检查点一键返回父级主线对话' },
   { kind: 'command', token: '/bg', insertText: '/bg ', description: '锁定当前角色专属背景图（URL / clear 清除）' },

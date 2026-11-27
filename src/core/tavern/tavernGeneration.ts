@@ -9,6 +9,7 @@ export type TavernSendOnEnterMode = 'auto' | 'enabled' | 'disabled';
 export type TavernTtsNarrateMode = 'all' | 'dialogues_only' | 'quoted_only';
 export type TavernEmotionClassifierMode = 'local' | 'llm';
 export type TavernAvatarShape = 'circle' | 'rounded' | 'portrait';
+export type TavernChatMaxWidth = 'compact' | 'standard' | 'wide' | 'full';
 
 export interface TavernGenerationConfig {
   presetId: TavernGenerationPresetId;
@@ -97,6 +98,12 @@ export interface TavernGenerationConfig {
   bubbleOpacity?: number;
   /** ST 无代码视觉：气泡毛玻璃质感开关（默认开启） */
   bubbleBlur?: boolean;
+  /** ST 1.17–1.19 无障碍：减弱动画与过渡效果 (reduced_motion) */
+  reducedMotion?: boolean;
+  /** ST 1.17–1.19 无障碍：高对比度阅读模式 (high_contrast) */
+  highContrast?: boolean;
+  /** ST 1.18 宽屏阅读宽度档位（compact 420px / standard 默认 / wide 680px / full 全宽） */
+  chatMaxWidth?: TavernChatMaxWidth;
   /** ST 1.19 `random_greeting`：新建对话时从角色多开场白中随机抽取一条作为初始开场 */
   randomGreeting?: boolean;
   /** ST 1.19 `play_message_sound`：AI 回复生成完成时播放柔和轻提示音 */
@@ -341,6 +348,11 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
       ? { bubbleOpacity: finiteNumber(raw.bubbleOpacity, 95, 60, 100, 0) }
       : {}),
     ...(raw.bubbleBlur === false ? { bubbleBlur: false } : {}),
+    ...(raw.reducedMotion === true ? { reducedMotion: true } : {}),
+    ...(raw.highContrast === true ? { highContrast: true } : {}),
+    ...(raw.chatMaxWidth === 'compact' || raw.chatMaxWidth === 'standard' || raw.chatMaxWidth === 'wide' || raw.chatMaxWidth === 'full'
+      ? { chatMaxWidth: raw.chatMaxWidth }
+      : {}),
     ...(raw.randomGreeting === true ? { randomGreeting: true } : {}),
     ...(raw.playMessageSound === true ? { playMessageSound: true } : {}),
     ...(raw.sendOnEnter === 'auto' || raw.sendOnEnter === 'enabled' || raw.sendOnEnter === 'disabled'
@@ -519,6 +531,19 @@ export const buildTavernVisualCustomCss = (config?: Partial<TavernGenerationConf
     rules.push(`.tavern-chat-root .tavern-msg-avatar { border-radius: 10px !important; }`);
   } else if (config.avatarShape === 'portrait') {
     rules.push(`.tavern-chat-root .tavern-msg-avatar { border-radius: 10px !important; height: 48px !important; width: 34px !important; }`);
+  }
+  if (config.chatMaxWidth === 'compact') {
+    rules.push(`.tavern-chat-root { max-width: 26rem !important; }`);
+  } else if (config.chatMaxWidth === 'wide') {
+    rules.push(`.tavern-chat-root { max-width: 44rem !important; }`);
+  } else if (config.chatMaxWidth === 'full') {
+    rules.push(`.tavern-chat-root { max-width: 100% !important; }`);
+  }
+  if (config.reducedMotion === true) {
+    rules.push(`.tavern-chat-root *, .tavern-chat-root *::before, .tavern-chat-root *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }`);
+  }
+  if (config.highContrast === true) {
+    rules.push(`.tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-user { border-width: 1.5px !important; border-color: rgba(15, 23, 42, 0.45) !important; color: #0f172a !important; background-color: rgba(255, 255, 255, 0.96) !important; }`);
   }
   return rules.join('\n');
 };

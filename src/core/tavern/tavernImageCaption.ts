@@ -91,6 +91,22 @@ export const saveTavernImageCaptionConfig = (value: Partial<TavernImageCaptionCo
 };
 
 /**
+ * ST 1.19 `extensions/caption`: 展开识图提示词模板中的 `{{char}}` / `{{user}}` 宏，
+ * 允许用户编写角色视角或自定义风格的识图指令。
+ */
+export const renderTavernCaptionPrompt = (
+  rawPrompt: string,
+  context?: { user?: string; char?: string },
+): string => {
+  const prompt = String(rawPrompt || '').trim() || DEFAULT_TAVERN_CAPTION_CONFIG.prompt;
+  const user = context?.user?.trim() || '玩家';
+  const char = context?.char?.trim() || '角色';
+  return prompt.replace(/\{\{\s*(user|char)\s*\}\}/gi, (_m, key: string) => (
+    key.toLowerCase() === 'user' ? user : char
+  ));
+};
+
+/**
  * ST 1.19 `extensions/caption` 自动识图描述：
  * 将用户上传的图片转为紧凑文本描述，存入消息 `imageCaptions`，
  * 让纯文本聊天模型或超长历史（图片已被剥离节省流量时）依然保留画面记忆。
@@ -101,6 +117,7 @@ export const generateTavernImageCaption = async (
   tavernModelConfig?: TavernModelConfig,
   signal?: AbortSignal,
   captionConfigOverride?: Partial<TavernImageCaptionConfig>,
+  macroContext?: { user?: string; char?: string },
 ): Promise<string> => {
   if (typeof imageDataUrl !== 'string') return '';
   const trimmedUrl = imageDataUrl.trim();
@@ -113,6 +130,7 @@ export const generateTavernImageCaption = async (
     normalizedImageUrl = `${trimmedUrl.slice(0, commaIdx + 1).toLowerCase()}${trimmedUrl.slice(commaIdx + 1)}`;
   }
   const capCfg = mergeCaptionConfigOverride(loadTavernImageCaptionConfig(), captionConfigOverride);
+  const renderedPrompt = renderTavernCaptionPrompt(capCfg.prompt, macroContext);
   const client = new LLMClient(config, {
     hardwareToolsEnabled: false,
     generation: {
@@ -129,7 +147,7 @@ export const generateTavernImageCaption = async (
       {
         id: 'caption_req',
         role: 'user',
-        content: capCfg.prompt,
+        content: renderedPrompt,
         timestamp: Date.now(),
         images: [normalizedImageUrl],
       },

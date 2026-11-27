@@ -186,6 +186,7 @@ import {
   detectRichHtmlCardMarkup,
   isCardScopedRegexMuted,
   loadGlobalStRegexScripts,
+  saveGlobalStRegexScripts,
   setCardScopedRegexMuted,
 } from '../../core/tavern/tavernRegexScripts';
 import {
@@ -5621,6 +5622,40 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           setShowGalleryModal(true);
           return `已打开「${activeCard.name}」的相册画廊`;
         },
+        manageRegexState: (scriptName, action) => {
+          const scripts = loadGlobalStRegexScripts();
+          if (scripts.length === 0) return '尚未配置任何全局正则脚本';
+          const q = scriptName.trim().toLowerCase();
+          if (!q) {
+            return scripts.map((s) => `${s.disabled ? '○' : '●'} ${s.scriptName}`).join(' · ');
+          }
+          const idx = scripts.findIndex((s) => s.scriptName.toLowerCase() === q)
+            >= 0
+            ? scripts.findIndex((s) => s.scriptName.toLowerCase() === q)
+            : scripts.findIndex((s) => s.scriptName.toLowerCase().includes(q));
+          if (idx < 0) return `未找到匹配「${scriptName}」的全局正则脚本`;
+          const target = scripts[idx];
+          if (!action) {
+            return `正则「${target.scriptName}」当前状态：${target.disabled ? '已关闭' : '已启用'}`;
+          }
+          const nextDisabled = action === 'on' ? false : action === 'off' ? true : !target.disabled;
+          const updated = scripts.map((s, i) => (i === idx ? { ...s, disabled: nextDisabled } : s));
+          saveGlobalStRegexScripts(updated);
+          return `已${nextDisabled ? '关闭' : '启用'}全局正则脚本「${target.scriptName}」`;
+        },
+        setExpressionFallback: (emotionRaw) => {
+          const clean = emotionRaw.trim();
+          const gen = store.getGenerationConfig();
+          if (!clean) {
+            const cur = gen.fallbackEmotion || 'neutral';
+            return `当前默认回退立绘表情：${CANONICAL_TAVERN_EMOTION_MAP[cur]?.label || cur} (${cur})`;
+          }
+          const parsed = parseLlmEmotionLabel(clean);
+          if (!parsed) return `未识别情绪「${emotionRaw}」（可用：neutral/smile/blush/aroused/angry/sad/shocked/smug）`;
+          store.saveGenerationConfig({ ...gen, fallbackEmotion: parsed });
+          setGenerationConfigVersion((v) => v + 1);
+          return `已将全局默认回退立绘表情设为 ${CANONICAL_TAVERN_EMOTION_MAP[parsed]?.label || parsed}`;
+        },
         translateText: async (text) => {
           const ctrl = new AbortController();
           const untrack = typeof trackAuxController === 'function' ? trackAuxController(ctrl) : () => {};
@@ -6063,6 +6098,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               },
               useCustomCap ? capModelCfg : undefined,
               requestController.signal,
+              undefined,
+              {
+                user: rawCapModelCfg.userName || '旅人',
+                char: activeCard.nickname || activeCard.name,
+              },
             )) || '';
           } catch {}
           if (!requestAlive()) return;
@@ -11694,6 +11734,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             activeIndex={swipeTarget.activeCandidateIndex ?? Math.max(0, swipeTarget.candidateReplies.indexOf(swipeTarget.content || ''))}
             swipeInfo={swipeTarget.swipeInfo}
             onSelect={(idx) => selectAssistantCandidate(swipeTarget.id, idx)}
+            onBranchFromSwipe={(idx) => {
+              selectAssistantCandidate(swipeTarget.id, idx);
+              createConversationBranch();
+            }}
             onDelete={(idx) => {
               selectAssistantCandidate(swipeTarget.id, idx);
               deleteAssistantCandidate(swipeTarget.id);
