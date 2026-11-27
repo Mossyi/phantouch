@@ -15,6 +15,8 @@ interface ImmersiveStoryCardProps {
   onOpenGroupSettings?: () => void;
   fontSize?: number;
   searchQuery?: string;
+  forbidExternalMedia?: boolean;
+  onAllowExternalMedia?: () => void;
 }
 
 const Section: React.FC<{
@@ -37,13 +39,18 @@ const Section: React.FC<{
   );
 };
 
-const Prose: React.FC<{ text: string; searchQuery?: string }> = ({ text, searchQuery = '' }) => <>
+const Prose: React.FC<{
+  text: string;
+  searchQuery?: string;
+  forbidExternalMedia?: boolean;
+  onAllowExternalMedia?: () => void;
+}> = ({ text, searchQuery = '', forbidExternalMedia = false, onAllowExternalMedia }) => <>
   {storySegments(text).flatMap((segment, index) => segment.kind === 'dialogue'
-    ? [<blockquote key={`dialogue-${index}`}><TavernMessageContent content={segment.text} searchQuery={searchQuery} enabled={false} isUser={false} isDark /></blockquote>]
-    : segment.text.split(/\r?\n/).filter(line => line.trim()).map((line, part) => <p key={`prose-${index}-${part}`}><TavernMessageContent content={line} searchQuery={searchQuery} enabled={false} isUser={false} isDark /></p>))}
+    ? [<blockquote key={`dialogue-${index}`}><TavernMessageContent content={segment.text} searchQuery={searchQuery} enabled={false} isUser={false} isDark forbidExternalMedia={forbidExternalMedia} onAllowExternalMedia={onAllowExternalMedia} /></blockquote>]
+    : segment.text.split(/\r?\n/).filter(line => line.trim()).map((line, part) => <p key={`prose-${index}-${part}`}><TavernMessageContent content={line} searchQuery={searchQuery} enabled={false} isUser={false} isDark forbidExternalMedia={forbidExternalMedia} onAllowExternalMedia={onAllowExternalMedia} /></p>))}
 </>;
 
-export const ImmersiveStoryCard: React.FC<ImmersiveStoryCardProps> = ({ view, memory, template = IMMERSIVE_TEMPLATES[DEFAULT_IMMERSIVE_TEMPLATE], onPickMove, onOpenGroupSettings, fontSize = 14, searchQuery = '' }) => {
+export const ImmersiveStoryCard: React.FC<ImmersiveStoryCardProps> = ({ view, memory, template = IMMERSIVE_TEMPLATES[DEFAULT_IMMERSIVE_TEMPLATE], onPickMove, onOpenGroupSettings, fontSize = 14, searchQuery = '', forbidExternalMedia = false, onAllowExternalMedia }) => {
   const prefix = useId();
   const [open, setOpen] = useState({ status: false, group: false, sketch: false, memory: false, moves: false });
   const toggle = (key: keyof typeof open) => setOpen(current => ({ ...current, [key]: !current[key] }));
@@ -64,7 +71,7 @@ export const ImmersiveStoryCard: React.FC<ImmersiveStoryCardProps> = ({ view, me
       {(status.weekday || status.season) && <div className="story-season">{[status.weekday, status.season].filter(Boolean).join(' · ')}</div>}
       {status.clock && <time className="story-clock">{status.clock}</time>}
     </header>}
-    <div className="story-prose"><Prose text={view.body} searchQuery={searchQuery} /></div>
+    <div className="story-prose"><Prose text={view.body} searchQuery={searchQuery} forbidExternalMedia={forbidExternalMedia} onAllowExternalMedia={onAllowExternalMedia} /></div>
     <div className="story-sections">
       <Section id={`${prefix}-status`} title="玩家状态栏" subtitle="Player status" open={open.status} onToggle={() => toggle('status')}>
         {rows.length ? <dl className="story-table">

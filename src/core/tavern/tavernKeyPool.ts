@@ -146,7 +146,7 @@ export const executeWithKeyPoolAndFallback = async <T>(params: {
         : { apiKey: channelConfig.apiKey || '', index: 0, total: 1 };
       if (picked.apiKey) triedKeys.add(picked.apiKey);
 
-      const attemptConfig: TavernModelConfig = keys.length > 1
+      const attemptConfig: TavernModelConfig = keys.length >= 1
         ? { ...channelConfig, apiKey: picked.apiKey }
         : channelConfig;
 
@@ -161,7 +161,12 @@ export const executeWithKeyPoolAndFallback = async <T>(params: {
         if (params.signal?.aborted || !isRetryableKeyOrChannelError(err)) {
           throw err;
         }
-        const statusCode = typeof (err as any)?.status === 'number' ? (err as any).status : undefined;
+        const statusCode = typeof (err as any)?.status === 'number'
+          ? (err as any).status
+          : (() => {
+              const m = String((err as any)?.message || '').match(/\((\d{3})\)/);
+              return m ? Number(m[1]) : undefined;
+            })();
         if (picked.apiKey && keys.length > 1) {
           markApiKeyPoolFailure(poolId, picked.apiKey, statusCode);
         }

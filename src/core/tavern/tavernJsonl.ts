@@ -89,21 +89,38 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
       continue;
     }
 
-    const rawMes = typeof obj.mes === 'string'
-      ? obj.mes
-      : (typeof obj.content === 'string' ? obj.content : '');
-    if (!rawMes.trim()) continue;
-
-    const isUser = obj.is_user === true || obj.role === 'user';
-    const isSystem = obj.is_system === true || obj.role === 'system';
     const extra = obj.extra && typeof obj.extra === 'object' && !Array.isArray(obj.extra)
       ? obj.extra as Record<string, unknown>
       : undefined;
+    const rawMes = typeof obj.mes === 'string'
+      ? obj.mes
+      : (typeof obj.content === 'string' ? obj.content : '');
+    const parsedImages: string[] = [];
+    const pushImg = (v: unknown) => {
+      if (parsedImages.length >= 4 || typeof v !== 'string') return;
+      const clean = v.trim();
+      if (/^(?:data:image\/(?:png|jpe?g|webp|gif|avif);base64,|https?:\/\/)/i.test(clean) && !parsedImages.includes(clean)) {
+        parsedImages.push(clean);
+      }
+    };
+    if (Array.isArray(extra?.images)) extra!.images.forEach(pushImg);
+    if (typeof extra?.image === 'string') pushImg(extra.image);
+    if (Array.isArray(extra?.media)) {
+      for (const m of extra!.media as any[]) pushImg(typeof m === 'string' ? m : m?.url);
+    }
+    if (!rawMes.trim() && parsedImages.length === 0) continue;
+
+    const isUser = obj.is_user === true || obj.role === 'user';
+    const isSystem = obj.is_system === true || obj.role === 'system';
     const rawNameLower = typeof obj.name === 'string' ? obj.name.trim().toLowerCase() : '';
-    const isSystemRole = obj.role === 'system'
+    const explicitSystemRole = extra?.ycy_role === 'system' || extra?.is_system_role === true;
+    const isSystemRole = explicitSystemRole
+      || obj.role === 'system'
       || (isSystem && (!rawNameLower || rawNameLower === 'system') && extra?.is_hidden !== true);
     const role: TavernStoredMessage['role'] = isUser ? 'user' : (isSystemRole ? 'system' : 'assistant');
-    const hiddenFromAi = isSystem || extra?.is_hidden === true || obj.hiddenFromAi === true;
+    const hiddenFromAi = extra?.is_hidden === true
+      || obj.hiddenFromAi === true
+      || (isSystem && !explicitSystemRole && extra?.is_hidden !== false);
     const thinking = typeof extra?.reasoning === 'string' && extra.reasoning.trim()
       ? extra.reasoning.trim().slice(0, 40_000)
       : (typeof obj.thinking === 'string' && obj.thinking.trim() ? obj.thinking.trim().slice(0, 40_000) : undefined);
@@ -130,13 +147,33 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
         const rawMTokens = mExtra?.token_count;
         const mTokens = rawMTokens !== null && rawMTokens !== undefined && rawMTokens !== '' ? Number(rawMTokens) : NaN;
         const validMTokens = Number.isFinite(mTokens) && mTokens > 0 ? Math.round(mTokens) : undefined;
+        const mPromptTok = typeof mExtra?.prompt_tokens === 'number' && Number.isFinite(mExtra.prompt_tokens) ? Math.round(mExtra.prompt_tokens) : undefined;
+        const mCachedTok = typeof mExtra?.cached_tokens === 'number' && Number.isFinite(mExtra.cached_tokens) ? Math.round(mExtra.cached_tokens) : undefined;
+        const mLatency = typeof mExtra?.latency_ms === 'number' && Number.isFinite(mExtra.latency_ms) ? Math.round(mExtra.latency_ms) : undefined;
+        const mTps = typeof mExtra?.tokens_per_sec === 'number' && Number.isFinite(mExtra.tokens_per_sec) ? mExtra.tokens_per_sec : undefined;
+        const mPinned = mExtra?.pinned === true ? true : undefined;
+        const mEmotion = typeof mExtra?.emotion === 'string' && mExtra.emotion.trim() ? mExtra.emotion.trim() as TavernStoredMessage['emotion'] : undefined;
+        const mThinkDur = typeof mExtra?.thinking_duration_ms === 'number' && Number.isFinite(mExtra.thinking_duration_ms) ? Math.round(mExtra.thinking_duration_ms) : undefined;
         const mTs = parseSendDate(m.send_date, 0);
-        if (!mThinking && !mModel && validMTokens === undefined && !mTs) return undefined;
+        const hasUsage = validMTokens !== undefined || mPromptTok !== undefined || mCachedTok !== undefined || mLatency !== undefined || mTps !== undefined;
+        if (!mThinking && !mModel && !hasUsage && !mTs && !mPinned && !mEmotion && !mThinkDur) return undefined;
         return {
           ...(mThinking ? { thinking: mThinking } : {}),
           ...(mModel ? { model: mModel } : {}),
           ...(mTs > 0 ? { timestamp: mTs } : {}),
-          ...(validMTokens !== undefined ? { usage: { completionTokens: validMTokens, ...(mModel ? { model: mModel } : {}) } } : {}),
+          ...(mPinned ? { pinned: true } : {}),
+          ...(mEmotion ? { emotion: mEmotion } : {}),
+          ...(mThinkDur ? { thinkingDurationMs: mThinkDur } : {}),
+          ...(hasUsage ? {
+            usage: {
+              ...(validMTokens !== undefined ? { completionTokens: validMTokens } : {}),
+              ...(mPromptTok !== undefined ? { promptTokens: mPromptTok } : {}),
+              ...(mCachedTok !== undefined ? { cachedTokens: mCachedTok } : {}),
+              ...(mLatency !== undefined ? { latencyMs: mLatency } : {}),
+              ...(mTps !== undefined ? { tokensPerSec: mTps } : {}),
+              ...(mModel ? { model: mModel } : {}),
+            },
+          } : {}),
         };
       });
       if (parsedSwipeInfo.some(Boolean)) swipeInfo = parsedSwipeInfo;
@@ -156,6 +193,15 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
         }
       : undefined;
     const resolvedUsage = selectedMeta?.usage ?? topUsage;
+    const parsedImageCaptions = Array.isArray(extra?.image_captions)
+      ? (extra!.image_captions as unknown[]).filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 4)
+      : undefined;
+    const parsedSpeakerName = typeof extra?.speaker_name === 'string' && extra.speaker_name.trim()
+      ? extra.speaker_name.trim().slice(0, 60)
+      : undefined;
+    const parsedEmotion = typeof extra?.emotion === 'string' && extra.emotion.trim()
+      ? extra.emotion.trim() as TavernStoredMessage['emotion']
+      : selectedMeta?.emotion;
     messages.push({
       id: `st_jsonl_${i}_${Date.now().toString(36)}`,
       role,
@@ -164,6 +210,10 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
       ...(hiddenFromAi ? { hiddenFromAi: true } : {}),
       ...(typeof extra?.private_note === 'string' && extra.private_note.trim() ? { privateNote: extra.private_note.trim().slice(0, 500) } : {}),
       ...(extra?.pinned_to_context === true ? { pinnedToContext: true } : {}),
+      ...(parsedImages.length > 0 ? { images: parsedImages } : {}),
+      ...(parsedImageCaptions && parsedImageCaptions.length > 0 ? { imageCaptions: parsedImageCaptions } : {}),
+      ...(parsedSpeakerName ? { speakerName: parsedSpeakerName } : {}),
+      ...(parsedEmotion ? { emotion: parsedEmotion } : {}),
       ...(displayedThinking ? { thinking: displayedThinking } : {}),
       ...(resolvedUsage ? { usage: resolvedUsage } : {}),
       ...(candidateReplies ? { candidateReplies } : {}),
@@ -204,9 +254,18 @@ export const exportSillyTavernJsonl = (
       : 0;
     const extra: Record<string, unknown> = {};
     if (msg.thinking) extra.reasoning = msg.thinking;
+    if (msg.role === 'system') extra.ycy_role = 'system';
     if (msg.hiddenFromAi) extra.is_hidden = true;
+    else if (msg.role === 'system') extra.is_hidden = false;
     if (msg.privateNote) extra.private_note = msg.privateNote;
     if (msg.pinnedToContext) extra.pinned_to_context = true;
+    if (msg.images && msg.images.length > 0) {
+      extra.image = msg.images[0];
+      extra.images = msg.images.slice(0, 4);
+    }
+    if (msg.imageCaptions && msg.imageCaptions.length > 0) extra.image_captions = msg.imageCaptions.slice(0, 4);
+    if (msg.speakerName) extra.speaker_name = msg.speakerName;
+    if (msg.emotion) extra.emotion = msg.emotion;
     if (msg.usage?.model) extra.model = msg.usage.model;
     if (msg.usage?.completionTokens) extra.token_count = msg.usage.completionTokens;
     const swipeInfo = msg.swipeInfo && msg.swipeInfo.length > 0
@@ -217,6 +276,13 @@ export const exportSillyTavernJsonl = (
           if (meta.thinking) mExtra.reasoning = meta.thinking;
           if (meta.model || meta.usage?.model) mExtra.model = meta.model || meta.usage?.model;
           if (meta.usage?.completionTokens) mExtra.token_count = meta.usage.completionTokens;
+          if (meta.usage?.promptTokens) mExtra.prompt_tokens = meta.usage.promptTokens;
+          if (meta.usage?.cachedTokens) mExtra.cached_tokens = meta.usage.cachedTokens;
+          if (meta.usage?.latencyMs) mExtra.latency_ms = meta.usage.latencyMs;
+          if (meta.usage?.tokensPerSec) mExtra.tokens_per_sec = meta.usage.tokensPerSec;
+          if (meta.pinned) mExtra.pinned = true;
+          if (meta.emotion) mExtra.emotion = meta.emotion;
+          if (meta.thinkingDurationMs) mExtra.thinking_duration_ms = meta.thinkingDurationMs;
           return {
             ...(meta.timestamp !== undefined ? { send_date: safeIsoDate(meta.timestamp) } : {}),
             ...(Object.keys(mExtra).length > 0 ? { extra: mExtra } : {}),
@@ -224,7 +290,7 @@ export const exportSillyTavernJsonl = (
         })
       : undefined;
     lines.push(JSON.stringify({
-      name: msg.role === 'system' ? '' : (isUser ? safeUser : safeChar),
+      name: msg.speakerName || (msg.role === 'system' ? '' : (isUser ? safeUser : safeChar)),
       is_user: isUser,
       is_system: msg.role === 'system' || msg.hiddenFromAi === true,
       send_date: safeIsoDate(msg.timestamp),

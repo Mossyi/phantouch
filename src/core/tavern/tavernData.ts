@@ -281,7 +281,7 @@ const getLocalTavernArchiveUpdatedAt = (cardId: string): number => {
 const normalizeAvatar = (value: unknown): string => {
   if (typeof value !== 'string') return '🎴';
   const avatar = value.trim();
-  if (!avatar || avatar.startsWith('blob:')) return '🎴';
+  if (!avatar || avatar.toLowerCase() === 'none' || avatar.startsWith('blob:')) return '🎴';
   if (/^data:image\/(?:png|jpe?g|webp|gif);base64,/i.test(avatar)) {
     return avatar.length <= 300_000 ? avatar : '🎴';
   }
@@ -299,14 +299,14 @@ const normalizeImageList = (value: unknown, maxItems = 8): string[] | undefined 
   return images.length > 0 ? images : undefined;
 };
 
-export const normalizeAttachedImages = (value: unknown, maxItems = 3): string[] | undefined => {
+export const normalizeAttachedImages = (value: unknown, maxItems = 4, maxDataUrlChars = 800_000): string[] | undefined => {
   if (!Array.isArray(value)) return undefined;
   const images = [...new Set(value
     .filter((item): item is string => typeof item === 'string')
     .map((item) => item.trim())
     .filter((item) => {
-      if (/^data:image\/(?:png|jpe?g|webp|gif);base64,/i.test(item)) {
-        return item.length <= 800_000;
+      if (/^data:image\/(?:png|jpe?g|webp|gif|avif);base64,/i.test(item)) {
+        return item.length <= maxDataUrlChars;
       }
       try {
         const url = new URL(item);
@@ -898,7 +898,8 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const message = item as Record<string, unknown>;
     if (!['user', 'assistant', 'system'].includes(String(message.role))) continue;
-    const attachedImages = normalizeAttachedImages(message.images, 3);
+    const isAssistantRole = message.role === 'assistant';
+    const attachedImages = normalizeAttachedImages(message.images, isAssistantRole ? 4 : 3, isAssistantRole ? 3_000_000 : 800_000);
     const hasImages = Boolean(attachedImages && attachedImages.length > 0);
     const rawContent = typeof message.content === 'string' ? message.content : '';
     const content = rawContent.slice(0, Math.min(200_000, remainingContent)) || (hasImages ? '（发送了图片）' : '');

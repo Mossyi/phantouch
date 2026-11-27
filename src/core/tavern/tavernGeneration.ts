@@ -575,10 +575,12 @@ export const buildTavernVisualCustomCss = (config?: Partial<TavernGenerationConf
     rules.push(`.tavern-chat-root, .tavern-chat-root * { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: none !important; }`);
   }
   if (typeof config.dialogueColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(config.dialogueColor.trim())) {
-    rules.push(`.tavern-chat-root .tavern-dialogue-quote { color: ${config.dialogueColor.trim()} !important; }`);
+    const c = config.dialogueColor.trim();
+    rules.push(`.tavern-chat-root .liquid-bubble-ai .tavern-dialogue-quote, .tavern-chat-root .liquid-bubble-sese .tavern-dialogue-quote, .tavern-chat-root .bg-white\\/85 .tavern-dialogue-quote { color: ${c} !important; }`);
   }
   if (typeof config.italicsColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(config.italicsColor.trim())) {
-    rules.push(`.tavern-chat-root .tavern-narrative-italic { color: ${config.italicsColor.trim()} !important; }`);
+    const c = config.italicsColor.trim();
+    rules.push(`.tavern-chat-root .liquid-bubble-ai .tavern-narrative-italic, .tavern-chat-root .liquid-bubble-sese .tavern-narrative-italic, .tavern-chat-root .bg-white\\/85 .tavern-narrative-italic { color: ${c} !important; }`);
   }
   return rules.join('\n');
 };

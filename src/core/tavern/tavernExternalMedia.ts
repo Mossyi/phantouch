@@ -118,12 +118,58 @@ export const blockExternalMediaInMarkup = (
     return `[🛡️ 已拦截外链图片${label}]`;
   });
 
-  // 2. HTML <img ... src="https://..." ...>
-  out = out.replace(/<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>/gi, (full, d1: string, d2: string, d3: string) => {
-    const url = d1 || d2 || d3 || '';
-    if (!isRemoteExternalMediaUrl(url)) return full;
-    blockedUrls.push(url);
-    return '[🛡️ 已拦截外链图片]';
+  // 2. HTML <img ... src/srcset="https://..." ...>（逐属性扫描，杜绝 data-src 贪婪绕过）
+  out = out.replace(/<img\b[^>]*>/gi, (full) => {
+    const attrRe = /(?:^|[\s/])(src|srcset)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+    let m: RegExpExecArray | null;
+    let hasRemote = false;
+    while ((m = attrRe.exec(full)) !== null) {
+      const attrName = (m[1] || '').toLowerCase();
+      const rawVal = (m[2] ?? m[3] ?? m[4] ?? '').trim();
+      if (!rawVal) continue;
+      if (attrName === 'srcset') {
+        for (const candidate of rawVal.split(',')) {
+          const urlToken = candidate.trim().split(/\s+/)[0] || '';
+          if (isRemoteExternalMediaUrl(urlToken)) {
+            blockedUrls.push(urlToken);
+            hasRemote = true;
+          }
+        }
+      } else if (isRemoteExternalMediaUrl(rawVal)) {
+        blockedUrls.push(rawVal);
+        hasRemote = true;
+      }
+    }
+    return hasRemote ? '[🛡️ 已拦截外链图片]' : full;
+  });
+
+  // 3. HTML 外部媒体/嵌入标签 (<video>/<audio>/<source>/<iframe>/<embed>/<object>/<link>/<image>)
+  out = out.replace(
+    /<(video|audio|source|iframe|embed|object|link|image)\b[^>]*>/gi,
+    (full) => {
+      let modified = full;
+      let hit = false;
+      modified = modified.replace(
+        /((?:^|[\s/])(?:src|srcset|href|xlink:href|poster|data)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+        (attrFull, prefix: string, d1: string, d2: string, d3: string) => {
+          const rawVal = (d1 ?? d2 ?? d3 ?? '').trim();
+          const firstToken = rawVal.split(',')[0]?.trim().split(/\s+/)[0] || rawVal;
+          if (!isRemoteExternalMediaUrl(firstToken)) return attrFull;
+          blockedUrls.push(firstToken);
+          hit = true;
+          return `${prefix}""`;
+        },
+      );
+      return hit ? modified : full;
+    },
+  );
+
+  // 4. CSS url(https://...) / @import url(https://...)
+  out = out.replace(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^)'"\s]+))\s*\)/gi, (full, d1: string, d2: string, d3: string) => {
+    const rawVal = (d1 ?? d2 ?? d3 ?? '').trim();
+    if (!isRemoteExternalMediaUrl(rawVal)) return full;
+    blockedUrls.push(rawVal);
+    return 'url("")';
   });
 
   return {

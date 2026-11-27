@@ -13,12 +13,13 @@ export default defineConfig({
             if (id.includes('lucide-react')) return 'lucide-icons';
             if (id.includes('jspdf') || id.includes('html2canvas')) return 'pdf-export';
             if (id.includes('crypto-js') || id.includes('zustand')) return 'app-libs';
+            if (id.includes('@capacitor') || id.includes('@capgo/')) return 'capacitor-vendor';
             return undefined;
           }
           if (id.includes('/src/core/tavern/')) {
             if (/\/(tavernRpg|bountyQuestEngine|diaryCapsuleEngine|rpgIcons)/.test(id)) return 'tavern-rpg-legacy';
-            if (/\/(tavernCardParser|tavernCardWriter|tavernCardMerge|tavernCardLinter|zipAndPngUtils|tavernJsonl)/.test(id)) return 'tavern-parsers';
-            if (/\/(tavernRemoteSync|tavernSyncCrypto|stExtensionHost|tavernMcpClient|tavernVectorMemory|tavernDataBank)/.test(id)) return 'tavern-sync-ext';
+            if (/\/(tavernCardParser|tavernCardWriter|tavernCardMerge|tavernCardLinter|tavernJsonl)/.test(id)) return 'tavern-parsers';
+            if (/\/(tavernRemoteSync|tavernSyncCrypto|stExtensionHost|tavernMcpClient|tavernVectorMemory|tavernDataBank|tavernToolCalling)/.test(id)) return 'tavern-sync-ext';
             if (/\/(tavernWorldClock|tavernSwipeCompare|tavernDirectorStage|tavernPlotOracle|tavernWritingAnalytics|tavernInventory|tavernClueBoard|tavernWordBan|tavernNarrativeStyle|tavernArcBeats|tavernLocationMap|tavernWardrobe|tavernSpeechStyle|tavernFactions|tavernStatusEffects|tavernInWorldMessages|tavernContractsLedger|tavernPsychProfile|tavernMilestones|tavernOutputBlueprint|tavernCharacterStats|tavernGroupRelations|tavernPhraseSnippets|tavernStoryChoices|tavernDiceTray|tavernQuoteCard|tavernNovelExport|tavernSlopInspector|tavernCostEstimator|tavernThemeGenerator)/.test(id)) return 'tavern-workshop';
             return 'tavern-core';
           }

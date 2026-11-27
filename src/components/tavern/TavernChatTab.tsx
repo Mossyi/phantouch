@@ -193,6 +193,7 @@ import {
   allowExternalMediaForCard,
   isExternalMediaBlockedForCard,
   loadTavernExternalMediaPolicy,
+  TAVERN_EXTERNAL_MEDIA_STORAGE_KEY,
   type TavernExternalMediaPolicy,
 } from '../../core/tavern/tavernExternalMedia';
 import {
@@ -966,7 +967,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [input, setInputState] = useState(() => loadDraft(activeCard.id));
   const setInput = (value: string) => {
     setInputState(value);
-    if (!writePreference(draftKey(activeCard.id), value.slice(0, 50000))) {
+    if (!writePreference(draftKey(activeCardIdRef.current), value.slice(0, 50000))) {
       setFeatureNotice('草稿未能保存到本机，请保留当前页面或复制文字。');
     }
   };
@@ -1141,6 +1142,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   }, [activeCard.id]);
   const [groupAutoMode, setGroupAutoMode] = useState(false);
   const groupAutoBanterRef = useRef<(() => Promise<void>) | null>(null);
+  const impersonatePlayerReplyRef = useRef<(() => Promise<void>) | null>(null);
   const [inputCursorPos, setInputCursorPos] = useState<number>(0);
   const [acSelectedIndex, setAcSelectedIndex] = useState<number>(0);
   const [acUserNavigated, setAcUserNavigated] = useState<boolean>(false);
@@ -2013,7 +2015,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   useOverlayBack(() => setShowCardExtractionModal(false), showCardExtractionModal);
   useOverlayBack(() => setShowMessageFinder(false), showMessageFinder);
   useOverlayBack(() => setShowAssemblyModal(false), showAssemblyModal);
-  useOverlayBack(() => setDrillOpen(false), drillOpen);
   useOverlayBack(() => setViewingFlashImage(null), Boolean(viewingFlashImage));
   useOverlayBack(() => setEditingMessage(null), Boolean(editingMessage));
   useOverlayBack(() => setAssistantMessageMenu(null), Boolean(assistantMessageMenu));
@@ -2028,7 +2029,45 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   useOverlayBack(() => setShowGalleryModal(false), showGalleryModal);
   useOverlayBack(() => setShowWallpaperModal(false), showWallpaperModal);
   useOverlayBack(() => setShowInjectionsModal(false), showInjectionsModal);
-  useOverlayBack(() => { showVnStageRef.current = false; setShowVnStage(false); }, showVnStage);
+  useOverlayBack(() => setShowObjectivesModal(false), showObjectivesModal);
+  useOverlayBack(() => setShowQuickSampler(false), showQuickSampler);
+  useOverlayBack(() => setShowMemoryBookModal(false), showMemoryBookModal);
+  useOverlayBack(() => setShowHotkeyHelpModal(false), showHotkeyHelpModal);
+  useOverlayBack(() => setShowGlobalSearchModal(false), showGlobalSearchModal);
+  useOverlayBack(() => setShowTrackerModal(false), showTrackerModal);
+  useOverlayBack(() => setShowTimelineModal(false), showTimelineModal);
+  useOverlayBack(() => setShowWorldbookRecommender(false), showWorldbookRecommender);
+  useOverlayBack(() => setShowQuickPersonaModal(false), showQuickPersonaModal);
+  useOverlayBack(() => setShowSlopInspectorModal(false), showSlopInspectorModal);
+  useOverlayBack(() => setShowNovelReaderModal(false), showNovelReaderModal);
+  useOverlayBack(() => setShowChapterCollapseModal(false), showChapterCollapseModal);
+  useOverlayBack(() => setShowCharacterBioModal(false), showCharacterBioModal);
+  useOverlayBack(() => setShowDiceTrayModal(false), showDiceTrayModal);
+  useOverlayBack(() => setQuoteCardTarget(null), Boolean(quoteCardTarget));
+  useOverlayBack(() => setShowCharacterStatsModal(false), showCharacterStatsModal);
+  useOverlayBack(() => setShowGroupRelationsModal(false), showGroupRelationsModal);
+  useOverlayBack(() => setShowPhraseSnippetsModal(false), showPhraseSnippetsModal);
+  useOverlayBack(() => setShowCommandPalette(false), showCommandPalette);
+  useOverlayBack(() => setShowStoryChoicesModal(false), showStoryChoicesModal);
+  useOverlayBack(() => setShowWorldClockModal(false), showWorldClockModal);
+  useOverlayBack(() => setSwipeCompareMessageId(null), Boolean(swipeCompareMessageId));
+  useOverlayBack(() => setShowPlotOracleModal(false), showPlotOracleModal);
+  useOverlayBack(() => setShowWritingAnalyticsModal(false), showWritingAnalyticsModal);
+  useOverlayBack(() => setShowInventoryModal(false), showInventoryModal);
+  useOverlayBack(() => setShowClueBoardModal(false), showClueBoardModal);
+  useOverlayBack(() => setShowWordBanModal(false), showWordBanModal);
+  useOverlayBack(() => setShowNarrativeStyleModal(false), showNarrativeStyleModal);
+  useOverlayBack(() => setShowArcBeatsModal(false), showArcBeatsModal);
+  useOverlayBack(() => setShowLocationMapModal(false), showLocationMapModal);
+  useOverlayBack(() => setShowWardrobeModal(false), showWardrobeModal);
+  useOverlayBack(() => setShowSpeechStyleModal(false), showSpeechStyleModal);
+  useOverlayBack(() => setShowFactionsModal(false), showFactionsModal);
+  useOverlayBack(() => setShowStatusEffectsModal(false), showStatusEffectsModal);
+  useOverlayBack(() => setShowInWorldMessagesModal(false), showInWorldMessagesModal);
+  useOverlayBack(() => setShowContractsLedgerModal(false), showContractsLedgerModal);
+  useOverlayBack(() => setShowPsychProfileModal(false), showPsychProfileModal);
+  useOverlayBack(() => setShowMilestonesModal(false), showMilestonesModal);
+  useOverlayBack(() => setShowOutputBlueprintModal(false), showOutputBlueprintModal);
   const [groupParticipantIds, setGroupParticipantIds] = useState<string[]>(() => store.getGroupScene(activeCard.id).participantIds);
   const [suggestionPanel, setSuggestionPanel] = useState<{
     messageId: string;
@@ -2135,6 +2174,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   useEffect(() => {
     const bump = () => setExternalConfigVersion((v) => v + 1);
     const onStorage = (e: StorageEvent) => {
+      if (!e.key || e.key === TAVERN_EXTERNAL_MEDIA_STORAGE_KEY) {
+        setExternalMediaPolicy(loadTavernExternalMediaPolicy());
+      }
       if (
         !e.key
         || e.key === TAVERN_QUICK_REPLIES_STORAGE_KEY
@@ -2445,6 +2487,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     setBookmarks(loadMessageBookmarks(activeCard.id));
     setAttachedImages([]);
     setAttachedTextFiles([]);
+    setAttachedAudios([]);
     setCardWallpaperOverride(null);
     const saved = store.getSession(activeCard.id);
     const userName = store.getTavernModelConfig().userName || '旅人';
@@ -2527,7 +2570,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   }, [activeCard.id]);
 
   useEffect(() => () => {
-    requestControllerRef.current?.abort();
+    const activeCtrl = requestControllerRef.current;
+    requestControllerRef.current = null;
+    activeCtrl?.abort();
   }, []);
 
   // 当消息变更时自动保存
@@ -2570,7 +2615,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       slashDialogResolveRef.current = null;
       r(null);
     }
-    requestControllerRef.current?.abort();
+    const unmountCtrl = requestControllerRef.current;
+    requestControllerRef.current = null;
+    unmountCtrl?.abort();
     suggestionControllerRef.current?.abort();
     aiImageControllerRef.current?.abort();
     if (typeof abortAllAuxControllers === 'function') abortAllAuxControllers();
@@ -4558,6 +4605,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             candidateReplies: candidates,
             activeCandidateIndex: activeIdx,
             swipeInfo,
+            images: undefined,
             flashImage: undefined,
             translatedContent: undefined,
             translatedThinking: undefined,
@@ -4674,7 +4722,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         const lastAi = [...messagesRef.current].reverse().find((m) => m.role === 'assistant');
         if (lastAi) {
           event.preventDefault();
-          void regenerateAssistantMessage(lastAi);
+          stableMsgHandlers.onRegenerateMessage(lastAi);
         }
         return;
       }
@@ -4682,20 +4730,20 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         const lastAi = [...messagesRef.current].reverse().find((m) => m.role === 'assistant');
         if (lastAi) {
           event.preventDefault();
-          void continueAssistantMessage(lastAi);
+          stableMsgHandlers.onContinueMessage(lastAi);
         }
         return;
       }
       if (action === 'impersonate' && !isLoadingRef.current) {
         event.preventDefault();
-        void impersonatePlayerReply();
+        void impersonatePlayerReplyRef.current?.();
         return;
       }
       if (action === 'quick_checkpoint') {
         const lastMsg = messagesRef.current[messagesRef.current.length - 1];
         if (lastMsg) {
           event.preventDefault();
-          void saveMessageCheckpoint(lastMsg);
+          stableMsgHandlers.onSaveCheckpoint(lastMsg);
         }
       }
     };
@@ -4961,6 +5009,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           swipeInfo,
           thinking: targetMeta?.thinking || undefined,
           usage: targetMeta?.usage || undefined,
+          images: undefined,
           flashImage: undefined,
           translatedContent: undefined,
           translatedThinking: undefined,
@@ -5020,6 +5069,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           swipeInfo,
           thinking: targetMeta?.thinking || undefined,
           usage: targetMeta?.usage || undefined,
+          images: undefined,
           flashImage: undefined,
           translatedContent: undefined,
           translatedThinking: undefined,
@@ -5647,6 +5697,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       setImpersonating(false);
     }
   };
+  impersonatePlayerReplyRef.current = impersonatePlayerReply;
 
   const translateSingleMessage = async (message: ChatMsg) => {
     if (translatingMessageId || isLoading) return;
@@ -5795,6 +5846,20 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       let liveVars: TavernVariableMap = slashActiveSess?.variables ? normalizeTavernVariables(slashActiveSess.variables) : { ...chatVariables };
       let liveNotepad = notepadState;
       let liveAuthorNote = authorNoteState;
+      let liveWorldClock = worldClockState;
+      let livePlotOracle = plotOracleState;
+      let liveInventory = inventoryState;
+      let liveClueBoard = clueBoardState;
+      let liveWordBan = wordBanState;
+      let liveNarrativeStyle = narrativeStyleState;
+      let liveArcBeats = arcBeatsState;
+      let liveLocationMap = locationMapState;
+      let liveWardrobe = wardrobeState;
+      let liveFactions = factionsState;
+      let liveStatusEffects = statusEffectsState;
+      let liveInWorldMessages = inWorldMessagesState;
+      let liveContractsLedger = contractsLedgerState;
+      let liveMilestones = milestonesState;
       try {
       await executeTavernSlashScript(candidateSlashText, {
         sessionKey: `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`,
@@ -6070,7 +6135,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           if (current.length === 0) return '当前对话为空';
           const resolved = rawIdx < 0 ? current.length + rawIdx : rawIdx;
           if (resolved < 0 || resolved >= current.length) return `楼层 #${rawIdx} 超出范围`;
-          const next = current.map((m, idx) => (idx === resolved ? { ...m, content: nextContent } : m));
+          const next = current.map((m, idx) => {
+            if (idx !== resolved) return m;
+            if (Array.isArray(m.candidateReplies) && m.candidateReplies.length > 0) {
+              const activeIdx = typeof m.activeCandidateIndex === 'number' && m.activeCandidateIndex >= 0 && m.activeCandidateIndex < m.candidateReplies.length
+                ? m.activeCandidateIndex
+                : Math.max(0, m.candidateReplies.indexOf(m.content));
+              const nextCandidates = [...m.candidateReplies];
+              nextCandidates[activeIdx] = nextContent;
+              return { ...m, content: nextContent, candidateReplies: nextCandidates };
+            }
+            return { ...m, content: nextContent };
+          });
           messagesRef.current = next;
           setMessages(next);
           void store.saveSessionAsync(activeCard.id, next);
@@ -6460,16 +6536,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         manageWorldClock: (spec) => {
           if (!spec) {
             setShowWorldClockModal(true);
-            const snap = computeWorldClockSnapshot(worldClockState);
-            return `⏳ 当前故事时钟：${snap.fullLabel}${worldClockState.enabled ? '' : '（未启用注入）'}`;
+            const snap = computeWorldClockSnapshot(liveWorldClock);
+            return `⏳ 当前故事时钟：${snap.fullLabel}${liveWorldClock.enabled ? '' : '（未启用注入）'}`;
           }
-          const applied = applyWorldClockCommandArg(worldClockState, spec);
+          const applied = applyWorldClockCommandArg(liveWorldClock, spec);
           if (!applied) {
             setShowWorldClockModal(true);
             return '用法：/clock +30m | +2h | +1d | 21:30 | morning（留空打开世界时钟面板）';
           }
-          const saved = saveTavernWorldClock(activeCard.id, applied.next);
-          setWorldClockState(saved);
+          liveWorldClock = saveTavernWorldClock(activeCard.id, applied.next);
+          setWorldClockState(liveWorldClock);
           return `⏳ ${applied.summary}`;
         },
         openSwipeComparator: (index) => {
@@ -6510,24 +6586,33 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         },
         runPlotOracle: (mode, arg) => {
           if (mode === 'twist') {
-            const entry = rollSparkTwist(plotOracleState.genre, plotOracleState.chaosFactor);
-            const saved = saveTavernPlotOracle(activeCard.id, {
-              ...plotOracleState,
-              history: [entry, ...plotOracleState.history].slice(0, 40),
+            const genreArg = (arg || '').trim().toLowerCase();
+            const matchedGenre: 'modern' | 'mystery' | 'fantasy' | 'romance' = (
+              genreArg === 'modern' || genreArg.includes('现代') || genreArg.includes('都市') ? 'modern'
+              : genreArg === 'fantasy' || genreArg.includes('奇幻') || genreArg.includes('魔幻') ? 'fantasy'
+              : genreArg === 'mystery' || genreArg.includes('悬疑') || genreArg.includes('推理') ? 'mystery'
+              : genreArg === 'romance' || genreArg.includes('恋爱') || genreArg.includes('言情') ? 'romance'
+              : livePlotOracle.genre
+            );
+            const entry = rollSparkTwist(matchedGenre, livePlotOracle.chaosFactor);
+            livePlotOracle = saveTavernPlotOracle(activeCard.id, {
+              ...livePlotOracle,
+              genre: matchedGenre,
+              history: [entry, ...livePlotOracle.history].slice(0, 40),
             });
-            setPlotOracleState(saved);
+            setPlotOracleState(livePlotOracle);
             return entry.summary;
           }
           if (!arg) {
             setShowPlotOracleModal(true);
-            return `🔮 已打开 Mythic 命运神谕（当前混乱度 ${plotOracleState.chaosFactor}/9）`;
+            return `🔮 已打开 Mythic 命运神谕（当前混乱度 ${livePlotOracle.chaosFactor}/9）`;
           }
-          const entry = rollFateOracle(arg, 'fifty_fifty', plotOracleState.chaosFactor, plotOracleState.genre);
-          const saved = saveTavernPlotOracle(activeCard.id, {
-            ...plotOracleState,
-            history: [entry, ...plotOracleState.history].slice(0, 40),
+          const entry = rollFateOracle(arg, 'fifty_fifty', livePlotOracle.chaosFactor, livePlotOracle.genre);
+          livePlotOracle = saveTavernPlotOracle(activeCard.id, {
+            ...livePlotOracle,
+            history: [entry, ...livePlotOracle.history].slice(0, 40),
           });
-          setPlotOracleState(saved);
+          setPlotOracleState(livePlotOracle);
           return entry.summary;
         },
         openWritingAnalytics: () => {
@@ -6537,33 +6622,35 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         manageInventory: (spec) => {
           if (!spec) {
             setShowInventoryModal(true);
-            return `🎒 当前行囊：${inventoryState.currencyAmount} ${inventoryState.currencyName} · ${inventoryState.items.length} 件物品`;
+            return `🎒 当前行囊：${liveInventory.currencyAmount} ${liveInventory.currencyName} · ${liveInventory.items.length} 件物品`;
           }
-          const res = applyInventoryCommandArg(inventoryState, spec);
+          const res = applyInventoryCommandArg(liveInventory, spec);
           if (!res) {
             setShowInventoryModal(true);
             return '用法：/inv add <物品> [数量] | /inv use <物品> [数量] | /inv gold +50';
           }
-          setInventoryState(saveTavernInventory(activeCard.id, res.next));
+          liveInventory = saveTavernInventory(activeCard.id, res.next);
+          setInventoryState(liveInventory);
           return res.summary;
         },
         manageClueBoard: (spec) => {
           if (!spec) {
             setShowClueBoardModal(true);
-            return `🕵️ 已打开伏笔线索白板（共 ${clueBoardState.clues.length} 条记录）`;
+            return `🕵️ 已打开伏笔线索白板（共 ${liveClueBoard.clues.length} 条记录）`;
           }
           const addMatch = spec.match(/^(?:add|新增|秘密|secret)\s+(.+)$/i);
           const isSecret = /^(?:秘密|secret)\s+/i.test(spec);
           const title = addMatch ? addMatch[1].trim() : spec;
           const next = addClueBoardItem(
-            clueBoardState,
+            liveClueBoard,
             title,
             '',
             isSecret ? 'secret_hidden_from_char' : 'unresolved',
             '',
             messagesRef.current.length || undefined,
           );
-          setClueBoardState(saveTavernClueBoard(activeCard.id, next));
+          liveClueBoard = saveTavernClueBoard(activeCard.id, next);
+          setClueBoardState(liveClueBoard);
           return `🕵️ 已钉上白板（${isSecret ? '角色未知密情' : '未解伏笔'}）：${title}`;
         },
         manageWordBan: (spec) => {
@@ -6573,14 +6660,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           }
           const rmMatch = spec.match(/^(?:remove|del|rm|移除|删除)\s+(.+)$/i);
           if (rmMatch) {
-            const next = removeCustomWordBan(wordBanState, rmMatch[1].trim());
-            setWordBanState(saveTavernWordBan(next));
+            liveWordBan = saveTavernWordBan(removeCustomWordBan(liveWordBan, rmMatch[1].trim()));
+            setWordBanState(liveWordBan);
             return `🚫 已从禁词表移除：「${rmMatch[1].trim()}」`;
           }
           const addMatch = spec.match(/^(?:add|封禁|新增)\s+(.+)$/i);
           const phrase = (addMatch ? addMatch[1] : spec).trim();
-          const next = addCustomWordBan(wordBanState, phrase);
-          setWordBanState(saveTavernWordBan(next));
+          liveWordBan = saveTavernWordBan(addCustomWordBan(liveWordBan, phrase));
+          setWordBanState(liveWordBan);
           return `🚫 已封禁套话/词组：「${phrase}」`;
         },
         manageNarrativeStyle: (spec) => {
@@ -6588,25 +6675,26 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             setShowNarrativeStyleModal(true);
             return '🎭 已打开叙事视角与文风锁定面板';
           }
-          const res = applyPovCommandArg(narrativeStyleState, spec);
+          const res = applyPovCommandArg(liveNarrativeStyle, spec);
           if (!res) {
             setShowNarrativeStyleModal(true);
             return '用法：/pov 1 | 2 | 3 | omni | off（留空打开文风锁定面板）';
           }
-          setNarrativeStyleState(saveTavernNarrativeStyle(activeCard.id, res.next));
+          liveNarrativeStyle = saveTavernNarrativeStyle(activeCard.id, res.next);
+          setNarrativeStyleState(liveNarrativeStyle);
           return res.summary;
         },
         manageArcBeats: (spec) => {
           const lower = (spec || '').trim().toLowerCase();
           if (lower === 'next' || lower === '推进' || lower === '下一拍') {
-            if (arcBeatsState.beats.length === 0) {
+            if (liveArcBeats.beats.length === 0) {
               setShowArcBeatsModal(true);
               return '请先在节拍表面板中载入或添加章节节拍';
             }
-            const next = advanceToNextArcBeat(arcBeatsState);
-            setArcBeatsState(saveTavernArcBeats(activeCard.id, next));
-            const cur = next.beats[next.currentBeatIndex];
-            return `🎬 已推进至第 ${next.currentBeatIndex + 1}/${next.beats.length} 节拍：【${cur?.title || ''}】`;
+            liveArcBeats = saveTavernArcBeats(activeCard.id, advanceToNextArcBeat(liveArcBeats));
+            setArcBeatsState(liveArcBeats);
+            const cur = liveArcBeats.beats[liveArcBeats.currentBeatIndex];
+            return `🎬 已推进至第 ${liveArcBeats.currentBeatIndex + 1}/${liveArcBeats.beats.length} 节拍：【${cur?.title || ''}】`;
           }
           setShowArcBeatsModal(true);
           return '🎬 已打开章节剧情节拍表导演';
@@ -6614,15 +6702,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         manageLocationMap: (spec) => {
           if (!spec) {
             setShowLocationMapModal(true);
-            const cur = locationMapState.locations.find((l) => l.id === locationMapState.currentLocationId);
+            const cur = liveLocationMap.locations.find((l) => l.id === liveLocationMap.currentLocationId);
             return cur ? `🗺️ 当前所在地点：【${cur.name}】` : '🗺️ 已打开空间地图与快速移动面板';
           }
-          const res = travelToLocationByQuery(locationMapState, spec);
+          const res = travelToLocationByQuery(liveLocationMap, spec);
           if (!res) {
             setShowLocationMapModal(true);
             return `未在当前地图中找到地点「${spec}」，已打开地图面板`;
           }
-          setLocationMapState(saveTavernLocationMap(activeCard.id, res.next));
+          liveLocationMap = saveTavernLocationMap(activeCard.id, res.next);
+          setLocationMapState(liveLocationMap);
           return res.summary;
         },
         manageWardrobe: (spec) => {
@@ -6630,12 +6719,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             setShowWardrobeModal(true);
             return '👗 已打开结构化着装衣橱与状态面板';
           }
-          const res = applyOutfitCommandArg(wardrobeState, spec);
+          const res = applyOutfitCommandArg(liveWardrobe, spec);
           if (!res) {
             setShowWardrobeModal(true);
             return `未找到套装「${spec}」（可用 /outfit state 淋湿 更新状态）`;
           }
-          setWardrobeState(saveTavernWardrobe(activeCard.id, res.next));
+          liveWardrobe = saveTavernWardrobe(activeCard.id, res.next);
+          setWardrobeState(liveWardrobe);
           return res.summary;
         },
         openSpeechStyle: () => {
@@ -6645,14 +6735,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         manageFactions: (spec) => {
           if (!spec) {
             setShowFactionsModal(true);
-            return `🏛️ 已打开世界势力声望面板（${factionsState.factions.length} 个阵营）`;
+            return `🏛️ 已打开世界势力声望面板（${liveFactions.factions.length} 个阵营）`;
           }
           const m = spec.match(/^([+-]?\d+)\s+(.+)$/);
           if (m) {
             const delta = Number(m[1]);
-            const res = adjustFactionReputation(factionsState, m[2].trim(), delta);
+            const res = adjustFactionReputation(liveFactions, m[2].trim(), delta);
             if (res.matched) {
-              setFactionsState(saveTavernFactions(activeCard.id, res.next));
+              liveFactions = saveTavernFactions(activeCard.id, res.next);
+              setFactionsState(liveFactions);
               return `🏛️ 【${res.matched.name}】声望 ${delta >= 0 ? `+${delta}` : delta} → 当前 ${res.matched.reputation}`;
             }
           }
@@ -6662,22 +6753,23 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         manageStatusEffects: (spec) => {
           if (!spec) {
             setShowStatusEffectsModal(true);
-            return `⚡ 已打开限时状态栏（当前 ${statusEffectsState.effects.length} 项生效）`;
+            return `⚡ 已打开限时状态栏（当前 ${liveStatusEffects.effects.length} 项生效）`;
           }
-          const next = addStatusEffectItem(statusEffectsState, {
+          const next = addStatusEffectItem(liveStatusEffects, {
             name: spec.slice(0, 28),
             target: 'char',
             category: 'physical',
             effectNote: '',
             remainingTurns: 4,
           });
-          setStatusEffectsState(saveTavernStatusEffects(activeCard.id, next));
+          liveStatusEffects = saveTavernStatusEffects(activeCard.id, next);
+          setStatusEffectsState(liveStatusEffects);
           return `⚡ 已为角色施加状态「${spec}」（持续 4 轮，每轮自动倒计时）`;
         },
         manageInWorldMessages: (spec) => {
           if (!spec) {
             setShowInWorldMessagesModal(true);
-            const unread = inWorldMessagesState.messages.filter((m) => m.unread).length;
+            const unread = liveInWorldMessages.messages.filter((m) => m.unread).length;
             return `📡 已打开世界内收件箱（${unread} 条未读来讯）`;
           }
           const parsed = parseQuickSmsCommand(spec);
@@ -6685,17 +6777,17 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             setShowInWorldMessagesModal(true);
             return '用法：/sms 发件人: 短信内容';
           }
-          const next = deliverInWorldMessage(inWorldMessagesState, parsed.sender, parsed.body, 'sms');
-          setInWorldMessagesState(saveTavernInWorldMessages(activeCard.id, next));
+          liveInWorldMessages = saveTavernInWorldMessages(activeCard.id, deliverInWorldMessage(liveInWorldMessages, parsed.sender, parsed.body, 'sms'));
+          setInWorldMessagesState(liveInWorldMessages);
           return `📱 已投递新来讯［${parsed.sender}］：${parsed.body}`;
         },
         manageContractsLedger: (spec) => {
           if (!spec) {
             setShowContractsLedgerModal(true);
-            return `🤝 已打开契约与誓约账本（共 ${contractsLedgerState.oaths.length} 条记录）`;
+            return `🤝 已打开契约与誓约账本（共 ${liveContractsLedger.oaths.length} 条记录）`;
           }
-          const next = addOathEntry(contractsLedgerState, spec, `${activeCard.nickname || activeCard.name} × 玩家`, 'promise');
-          setContractsLedgerState(saveTavernContractsLedger(activeCard.id, next));
+          liveContractsLedger = saveTavernContractsLedger(activeCard.id, addOathEntry(liveContractsLedger, spec, `${activeCard.nickname || activeCard.name} × 玩家`, 'promise'));
+          setContractsLedgerState(liveContractsLedger);
           return `🤝 已立下新约定并记入账本：${spec}`;
         },
         openPsychProfile: () => {
@@ -6705,13 +6797,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         manageMilestones: (spec) => {
           if (!spec) {
             setShowMilestonesModal(true);
-            return `📸 已打开核心共同记忆纪念册（已定格 ${milestonesState.milestones.length} 个瞬间）`;
+            return `📸 已打开核心共同记忆纪念册（已定格 ${liveMilestones.milestones.length} 个瞬间）`;
           }
           const list = messagesRef.current;
           const latest = list[list.length - 1];
           const excerpt = latest ? latest.content.replace(/\s+/g, ' ').slice(0, 120) : spec;
-          const next = addStoryMilestone(milestonesState, spec, excerpt, { floorRef: list.length || undefined });
-          setMilestonesState(saveTavernMilestones(activeCard.id, next));
+          liveMilestones = saveTavernMilestones(activeCard.id, addStoryMilestone(liveMilestones, spec, excerpt, { floorRef: list.length || undefined }));
+          setMilestonesState(liveMilestones);
           return `📸 已定格剧情名场面【${spec}】（#${list.length}楼），将作为核心共同记忆永久铭记`;
         },
         openOutputBlueprint: () => {
@@ -7150,6 +7242,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     const finalContent = isOOC && textContent ? `(OOC: ${textContent})` : textContent;
 
     const uploadedImages = attachedImages.length > 0 ? [...attachedImages] : [];
+    const prevAttachedAudios = hasAttachedAudios ? [...attachedAudios] : [];
     const uploadedAudios = hasAttachedAudios
       ? attachedAudios.map((a) => ({ name: a.name, mimeType: a.mimeType, format: a.format, dataUrl: a.dataUrl }))
       : [];
@@ -7367,6 +7460,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             ? await buildTavernDataBankHybridContextAsync(dataBankQueryText, activeCard.id, { topK: 3, signal: requestController.signal })
             : buildTavernDataBankContext(dataBankQueryText, activeCard.id, 3))
         : { context: '', hits: [] };
+      if (!requestAlive()) return;
       const allLorebookMatches = combinedWorldbookResult.matches.filter((match) => !match.entry.constant);
       const droppedCount = combinedWorldbookResult.droppedMatches.length;
       if (allLorebookMatches.length > 0 || droppedCount > 0) {
@@ -7511,6 +7605,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         } catch {
           // 翻译失败不影响正常对话，回落使用原文发送
         }
+        if (!requestAlive()) return;
       }
 
       let semanticRecallContext = '';
@@ -7812,6 +7907,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         } catch {
           // 第 1 步构思失败不阻塞主正文生成
         }
+        if (!requestAlive()) return;
       }
       const expandedNewChatPrompt = !isOOC && presetFormats.newChatPrompt
         ? expandTavernMacros(presetFormats.newChatPrompt, turnMacroCtxWithOutlets).trim()
@@ -8105,8 +8201,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         };
       } else {
         const useCustomModel = tavernModelConfig.provider === 'custom';
+        const nonDzmmHistory = !currentGenerationConfig.reasoningAddToPrompts
+          && typeof applyReasoningBackInjectionToMessages === 'function'
+          && typeof loadTavernReasoningTemplateConfig === 'function'
+          ? applyReasoningBackInjectionToMessages(transformedMessages, loadTavernReasoningTemplateConfig(), activeModelId)
+          : transformedMessages;
         const budgetedMessages = prependNewChatPrompt(buildBudgetedHistory(
-          transformedMessages,
+          nonDzmmHistory,
           rawEffectiveFullSystemPrompt,
           currentGenerationConfig,
           (activeCard.hardwareEnchanted ? 768 : 384) + jbReserveTokens + depthReserveTokens,
@@ -8815,8 +8916,23 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             messagesRef.current = next;
             setMessages(next);
           }
-        } else if (!forcedPrompt && rawText.trim() && preGenCfg.restoreUserInput !== false && activeCardIdRef.current === requestCardId) {
-          setInput(rawText);
+        } else if (
+          !forcedPrompt
+          && !isEmptyTrigger
+          && Boolean(initialRawText)
+          && preGenCfg.restoreUserInput !== false
+          && activeCardIdRef.current === requestCardId
+          && !(inputRef.current?.value.trim())
+        ) {
+          if (userMsg && messagesRef.current.at(-1)?.id === userMsg.id) {
+            const rolledBack = messagesRef.current.slice(0, -1);
+            messagesRef.current = rolledBack;
+            setMessages(rolledBack);
+            void store.saveSessionAsync(requestCardId, rolledBack);
+          }
+          setInput(initialRawText);
+          if (uploadedImages.length > 0) setAttachedImages(uploadedImages);
+          if (prevAttachedAudios.length > 0 && typeof setAttachedAudios === 'function') setAttachedAudios(prevAttachedAudios);
           showFeatureNotice('↩️ 已取消生成并恢复刚才的草稿');
         }
         return;
@@ -8837,8 +8953,20 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           content: partialStreamContent + '\n\n（⚠️ 以上内容在生成中断前已接收）',
           isSeseBoosted,
         });
-      } else if (!forcedPrompt && rawText.trim() && preGenCfg.restoreUserInput !== false && activeCardIdRef.current === requestCardId) {
-        setInput(rawText);
+      } else if (
+        !forcedPrompt
+        && !isEmptyTrigger
+        && Boolean(initialRawText)
+        && preGenCfg.restoreUserInput !== false
+        && activeCardIdRef.current === requestCardId
+        && !(inputRef.current?.value.trim())
+      ) {
+        if (userMsg && next.at(-1)?.id === userMsg.id) {
+          next.pop();
+        }
+        setInput(initialRawText);
+        if (uploadedImages.length > 0) setAttachedImages(uploadedImages);
+        if (prevAttachedAudios.length > 0 && typeof setAttachedAudios === 'function') setAttachedAudios(prevAttachedAudios);
       }
       next.push({
         id: createMessageId('msg_err'),
@@ -9340,6 +9468,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   };
 
   const createConversationBranch = () => {
+    setShowActionMenu(false);
     const lastMessage = messagesRef.current.at(-1);
     if (lastMessage) void forkBranchFromMessage(lastMessage);
   };
@@ -9410,9 +9539,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   };
 
   const saveMessageCheckpoint = async (message: ChatMsg) => {
-    const messageIndex = messages.findIndex((candidate) => candidate.id === message.id);
+    const currentList = messagesRef.current;
+    const messageIndex = currentList.findIndex((candidate) => candidate.id === message.id);
     if (messageIndex < 0) return;
-    const checkpointMessages = messages.slice(0, messageIndex + 1);
+    const checkpointMessages = currentList.slice(0, messageIndex + 1);
     const archive = await store.saveChatArchiveAsync(
       activeCard.id,
       checkpointMessages,
@@ -10424,7 +10554,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         </div>
       )}
       {featureNotice && typeof document !== 'undefined' && createPortal(
-        <div className="fixed top-16 left-1/2 z-[10050] w-max max-w-[88%] -translate-x-1/2 rounded-full border border-pink-200 bg-white/95 px-3.5 py-1.5 text-center text-[10px] font-bold text-pink-700 shadow-xl backdrop-blur-md">
+        <div className="fixed top-16 left-1/2 z-[10200] w-max max-w-[88%] -translate-x-1/2 rounded-full border border-pink-200 bg-white/95 px-3.5 py-1.5 text-center text-[10px] font-bold text-pink-700 shadow-xl backdrop-blur-md">
           {featureNotice}
         </div>,
         document.body,
@@ -11738,6 +11868,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               <div className="border-t border-pink-100/80 pt-2">
                 <button
                   type="button"
+                  aria-expanded={actionMenuAdvancedOpen}
                   onClick={() => setActionMenuAdvancedOpen((v) => !v)}
                   className="flex w-full items-center justify-between rounded-2xl border border-indigo-200/80 bg-indigo-50/50 px-3 py-2 text-left transition hover:bg-indigo-50"
                 >
@@ -11823,6 +11954,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           <div className="border-t border-pink-100/80 pt-2">
             <button
               type="button"
+              aria-expanded={actionMenuDebugOpen}
               onClick={() => setActionMenuDebugOpen((v) => !v)}
               className="flex w-full items-center justify-between rounded-2xl border border-slate-200/90 bg-slate-50/80 px-3 py-2 text-left transition hover:bg-slate-100/80"
             >

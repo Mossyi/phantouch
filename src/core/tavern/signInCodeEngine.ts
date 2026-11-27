@@ -11,10 +11,21 @@ import {
   LARGE_TAVERN_STORAGE_KEYS,
   LOCAL_STORAGE_MIRROR_MAX_CHARS,
   getLargeTavernUpdatedAt,
+  hasUnhydratedIdbRecord,
   readLargeTavernValue,
+  resetLargeTavernStorageCache,
   writeLargeTavernValue,
   writeLargeTavernValueAsync,
 } from './tavernLargeStorage';
+import { invalidateCachedJsonRecord } from './tavernLazyStoreCache';
+
+/** 安全提取酒馆会话 cardId，排除 ycy_tavern_chat_worldbooks_* 与 ycy_tavern_chat_persona_lock_v1 */
+export const extractTavernChatSessionCardId = (key: string): string | null => {
+  if (key === 'ycy_tavern_chat_persona_lock_v1' || key.startsWith('ycy_tavern_chat_worldbooks_')) {
+    return null;
+  }
+  return key.match(/^ycy_tavern_chat_([a-zA-Z0-9_-]{1,160})$/)?.[1] ?? null;
+};
 
 /**
  * 役次元 · 本地迁移码引擎（Base64 仅用于传输，不是加密）
@@ -110,6 +121,9 @@ export class SignInCodeEngine {
     'ycy_tavern_milestones_v1',
     'ycy_tavern_output_blueprint_v1',
     'ycy_tavern_external_media_v1',
+    'ycy_tavern_chat_persona_lock_v1',
+    'ycy_tavern_wi_timing_v1',
+    'ycy_tavern_stepped_thinking_v1',
     'ycy_tavern_ai_matches',
     'ycy_match_favorites_v1',
     'ycy_match_settings_v1',
@@ -133,6 +147,7 @@ export class SignInCodeEngine {
     'ycy_dungeon_last_active_script_id',
     'ycy_tavern_active_id',
     'ycy_tavern_bg_auto_switch_v1',
+    'ycy_tavern_stepped_thinking_v1',
   ]);
 
   private static readonly SECRET_FIELD_NAMES = new Set([
@@ -173,7 +188,8 @@ export class SignInCodeEngine {
       || /^ycy_tavern_group_opts_[a-zA-Z0-9_-]{1,160}$/.test(key)
       || /^ycy_tavern_immersive_group_[a-zA-Z0-9_-]{1,160}$/.test(key)
       || /^ycy_tavern_chat_worldbooks_[a-zA-Z0-9_-]{1,160}$/.test(key)
-      || /^ycy_tavern_objectives_v1_[a-zA-Z0-9_-]{1,160}$/.test(key);
+      || /^ycy_tavern_objectives_v1_[a-zA-Z0-9_-]{1,160}$/.test(key)
+      || /^ycy_tavern_scene_tracker_v1_[a-zA-Z0-9_-]{1,160}$/.test(key);
   }
 
   private static redactSecrets(value: unknown, depth = 0): unknown {
@@ -187,9 +203,12 @@ export class SignInCodeEngine {
       if (['__proto__', 'prototype', 'constructor'].includes(field)) continue;
       const normalizedField = field.replace(/[-_\s]/g, '').toLowerCase();
       const isNonSecretTokenField = typeof item === 'boolean'
+        || typeof item === 'number'
         || normalizedField.endsWith('tokens')
         || normalizedField.endsWith('tokenbudget')
         || normalizedField.endsWith('tokencount')
+        || normalizedField.endsWith('tokencap')
+        || normalizedField.endsWith('tokenlimit')
         || normalizedField === 'tokenspersec'
         || (isLogprobEntry && normalizedField === 'token');
       const isSecretField = !isNonSecretTokenField && (
@@ -429,7 +448,11 @@ export class SignInCodeEngine {
         if (serialized.length > (options.extended ? 20_000_000 : 2_000_000)) {
           return { success: false, message: `数据项 ${key} 超过 2 MB 安全限制。` };
         }
-        const largeKeyExists = localStorage.getItem(key) !== null || readLargeTavernValue(key) !== null;
+        const mergeSessionId = extractTavernChatSessionCardId(key);
+        const largeKeyExists = localStorage.getItem(key) !== null
+          || readLargeTavernValue(key) !== null
+          || hasUnhydratedIdbRecord(key)
+          || (mergeSessionId !== null && localStorage.getItem(`ycy_tavern_session_idb_${mergeSessionId}`) === '1');
         if (options.mode !== 'merge' || !largeKeyExists) {
           const branchCardId = key.match(/^ycy_tavern_branch_library_([a-zA-Z0-9_-]{1,160})$/)?.[1];
           // An intentional restore must outrank a previous IndexedDB fallback.
@@ -441,7 +464,7 @@ export class SignInCodeEngine {
       if (options.dryRun) return { success: true, message: `校验通过，可恢复 ${validated.length} 项` };
 
       const restoredRepositoryTimestampKeys = validated.flatMap(([key]) => {
-        const sessionCardId = key.match(/^ycy_tavern_chat_([a-zA-Z0-9_-]{1,160})$/)?.[1];
+        const sessionCardId = extractTavernChatSessionCardId(key);
         if (sessionCardId) return [`ycy_tavern_session_updated_${sessionCardId}`, `ycy_tavern_session_idb_${sessionCardId}`];
         const archiveCardId = key.match(/^ycy_tavern_archives_([a-zA-Z0-9_-]{1,160})$/)?.[1];
         return archiveCardId ? [`ycy_tavern_archive_library_updated_${archiveCardId}`] : [];
@@ -457,14 +480,13 @@ export class SignInCodeEngine {
       try {
         const largeKeySet = new Set<string>(LARGE_TAVERN_STORAGE_KEYS);
         const hasIdb = typeof indexedDB !== 'undefined';
+        const deferredLargePairs: Array<[string, string]> = [];
         for (const [key, serialized] of validated) {
           if (largeKeySet.has(key) || key.startsWith('ycy_tavern_immersive_group_')) {
-            const res = writeLargeTavernValue(key, serialized);
-            if (!res.persisted) throw new Error(`写入 ${key} 失败，本地存储空间不足`);
-            restoredLargeEntries.push([key, serialized]);
+            deferredLargePairs.push([key, serialized]);
             continue;
           }
-          const sessionCardId = key.match(/^ycy_tavern_chat_([a-zA-Z0-9_-]{1,160})$/)?.[1];
+          const sessionCardId = extractTavernChatSessionCardId(key);
           const archiveCardId = key.match(/^ycy_tavern_archives_([a-zA-Z0-9_-]{1,160})$/)?.[1];
           const branchCardId = key.match(/^ycy_tavern_branch_library_([a-zA-Z0-9_-]{1,160})$/)?.[1];
           const repoKind: 'session' | 'archive' | 'branch' | null = sessionCardId
@@ -501,6 +523,11 @@ export class SignInCodeEngine {
             }
           }
         }
+        for (const [key, serialized] of deferredLargePairs) {
+          const res = writeLargeTavernValue(key, serialized);
+          if (!res.persisted) throw new Error(`写入 ${key} 失败，本地存储空间不足`);
+          restoredLargeEntries.push([key, serialized]);
+        }
         const restoredAt = String(Date.now());
         for (const key of restoredRepositoryTimestampKeys) {
           if (key.startsWith('ycy_tavern_session_idb_')) continue;
@@ -509,6 +536,7 @@ export class SignInCodeEngine {
         if (restoredRepositoryEntries.length > 0 && !options.deferRepositoryFlush) {
           void SignInCodeEngine.flushRestoredRepositoryEntries(restoredRepositoryEntries).catch(() => undefined);
         }
+        invalidateCachedJsonRecord();
       } catch (error) {
         for (const [key, previous] of previousValues) {
           try {
@@ -516,6 +544,8 @@ export class SignInCodeEngine {
             else localStorage.setItem(key, previous);
           } catch {}
         }
+        resetLargeTavernStorageCache();
+        invalidateCachedJsonRecord();
         throw error;
       }
 

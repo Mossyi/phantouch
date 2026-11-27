@@ -97,15 +97,17 @@ export const expandCustomRequestMacros = <T>(
   if (typeof value === 'string') {
     if (!value.includes('{{')) return value;
     const replaced = value
-      .replace(/\{\{\s*char\s*\}\}/gi, ctx.charName ?? '')
-      .replace(/\{\{\s*user\s*\}\}/gi, ctx.userName ?? '')
-      .replace(/\{\{\s*model\s*\}\}/gi, ctx.model ?? '');
+      .replace(/\{\{\s*char\s*\}\}/gi, () => ctx.charName ?? '')
+      .replace(/\{\{\s*user\s*\}\}/gi, () => ctx.userName ?? '')
+      .replace(/\{\{\s*model\s*\}\}/gi, () => ctx.model ?? '');
     return replaced as unknown as T;
   }
   if (Array.isArray(value)) {
     return value.map((item) => expandCustomRequestMacros(item, ctx, depth + 1)) as unknown as T;
   }
   if (typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return value;
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
@@ -116,7 +118,39 @@ export const expandCustomRequestMacros = <T>(
   return value;
 };
 
-/** 从 OpenAI / OpenRouter 响应 message 或 delta 中安全提取内联生图 URL/dataURL（最多 4 张） */
+const BLOCKED_CUSTOM_HEADER_NAMES = new Set([
+  'host', 'content-length', 'transfer-encoding', 'connection', 'keep-alive', 'upgrade', 'cookie',
+]);
+
+/**
+ * 展开自定义 HTTP Header 中的 `{{char}}`/`{{user}}`/`{{model}}` 宏，
+ * 同时剥离 CR/LF/NUL 防止 CRLF 注入，并将超出 ISO-8859-1 的中文/Unicode 字符安全百分比编码，避免 `fetch()` 抛 TypeError。
+ */
+export const expandCustomRequestHeaders = (
+  headers?: Record<string, string>,
+  ctx?: CustomRequestMacroContext,
+): Record<string, string> => {
+  if (!headers || typeof headers !== 'object' || Array.isArray(headers)) return {};
+  const out: Record<string, string> = {};
+  for (const [rawKey, rawVal] of Object.entries(headers)) {
+    const key = String(rawKey || '').trim();
+    if (!key || !/^[A-Za-z0-9-]+$/.test(key)) continue;
+    if (BLOCKED_CUSTOM_HEADER_NAMES.has(key.toLowerCase())) continue;
+    if (typeof rawVal !== 'string') continue;
+    const expanded = ctx ? expandCustomRequestMacros(rawVal, ctx) : rawVal;
+    const clean = String(expanded)
+      .replace(/[\r\n\0]+/g, ' ')
+      .replace(/[^\u0020-\u007e]/g, (ch) => encodeURIComponent(ch))
+      .trim()
+      .slice(0, 1024);
+    if (clean) out[key] = clean;
+  }
+  return out;
+};
+
+const SAFE_INLINE_IMAGE_MIME_RE = /^image\/(?:png|jpe?g|webp|gif|avif)$/i;
+
+/** 从 OpenAI / OpenRouter 响应 message 或 delta 中安全提取内联生图 URL/dataURL（最多 4 张，仅放行光栅图） */
 export const extractOpenAiInlineImages = (rawObj: any): string[] => {
   if (!rawObj || typeof rawObj !== 'object') return [];
   const out: string[] = [];
@@ -124,7 +158,7 @@ export const extractOpenAiInlineImages = (rawObj: any): string[] => {
     if (out.length >= 4 || typeof u !== 'string') return;
     const clean = u.trim();
     if (!clean) return;
-    if (/^(?:data:image\/[a-z0-9.+-]+;base64,|https?:\/\/)/i.test(clean) && !out.includes(clean)) {
+    if (/^(?:data:image\/(?:png|jpe?g|webp|gif|avif);base64,|https?:\/\/)/i.test(clean) && !out.includes(clean)) {
       out.push(clean);
     }
   };
@@ -140,10 +174,10 @@ export const extractOpenAiInlineImages = (rawObj: any): string[] => {
     for (const part of rawObj.content) {
       if (part?.type === 'image_url') pushUrl(part.image_url?.url ?? part.image_url);
       else if (part?.type === 'output_image' && typeof part?.b64_json === 'string' && part.b64_json) {
-        const mime = typeof part.mime_type === 'string' ? part.mime_type : 'image/png';
+        const mime = typeof part.mime_type === 'string' && SAFE_INLINE_IMAGE_MIME_RE.test(part.mime_type) ? part.mime_type : 'image/png';
         pushUrl(`data:${mime};base64,${part.b64_json}`);
       } else if (part?.type === 'image' && part?.source?.data) {
-        const mime = typeof part.source.media_type === 'string' ? part.source.media_type : 'image/png';
+        const mime = typeof part.source.media_type === 'string' && SAFE_INLINE_IMAGE_MIME_RE.test(part.source.media_type) ? part.source.media_type : 'image/png';
         pushUrl(`data:${mime};base64,${part.source.data}`);
       }
     }
@@ -437,12 +471,17 @@ export const applyOpenRouterClaudeCaching = (
   messages: any[],
   baseUrl: string,
   model: string,
+  promptCacheTtl?: '5m' | '1h',
 ): { messages: any[]; applied: boolean } => {
   if (!Array.isArray(messages) || messages.length === 0) return { messages, applied: false };
   const isOpenRouter = /openrouter\.ai/i.test(baseUrl || '');
   const isClaudeModel = /claude/i.test(model || '');
   const isOpenRouterGemini = isOpenRouter && /gemini/i.test(model || '');
   if (!isClaudeModel && !isOpenRouterGemini) return { messages, applied: false };
+
+  const cacheControl = isClaudeModel && promptCacheTtl === '1h'
+    ? { type: 'ephemeral', ttl: '1h' }
+    : { type: 'ephemeral' };
 
   const cloned = messages.map((msg) => {
     if (!msg || typeof msg !== 'object') return msg;
@@ -456,14 +495,16 @@ export const applyOpenRouterClaudeCaching = (
     if (!msg || typeof msg !== 'object') return false;
     if (typeof msg.content === 'string') {
       if (!msg.content.trim()) return false;
-      msg.content = [{ type: 'text', text: msg.content, cache_control: { type: 'ephemeral' } }];
+      msg.content = [{ type: 'text', text: msg.content, cache_control: { ...cacheControl } }];
       return true;
     }
     if (Array.isArray(msg.content) && msg.content.length > 0) {
-      const last = msg.content[msg.content.length - 1];
-      if (last && typeof last === 'object' && last.type === 'text') {
-        last.cache_control = { type: 'ephemeral' };
-        return true;
+      for (let j = msg.content.length - 1; j >= 0; j -= 1) {
+        const part = msg.content[j];
+        if (part && typeof part === 'object' && part.type === 'text') {
+          part.cache_control = { ...cacheControl };
+          return true;
+        }
       }
     }
     return false;
@@ -799,20 +840,29 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
   const extractGeminiPayload = (parsed: any) => {
     let textPiece = '';
     let thoughtPiece = '';
+    let sawImageSinceText = false;
     const inlineImages: string[] = [];
     const candidates = Array.isArray(parsed?.candidates) ? parsed.candidates : [];
     const parts = Array.isArray(candidates[0]?.content?.parts) ? candidates[0].content.parts : [];
     for (const part of parts) {
+      if (part?.thought === true) {
+        if (typeof part?.text === 'string' && part.text) thoughtPiece += part.text;
+        continue;
+      }
       if (part?.inlineData?.data && typeof part.inlineData.data === 'string' && inlineImages.length < 4) {
-        const mime = typeof part.inlineData.mimeType === 'string' && part.inlineData.mimeType.startsWith('image/')
-          ? part.inlineData.mimeType
-          : 'image/png';
-        inlineImages.push(`data:${mime};base64,${part.inlineData.data}`);
+        const mime = typeof part.inlineData.mimeType === 'string' ? part.inlineData.mimeType.trim() : '';
+        if (SAFE_INLINE_IMAGE_MIME_RE.test(mime)) {
+          inlineImages.push(`data:${mime};base64,${part.inlineData.data}`);
+          if (textPiece) sawImageSinceText = true;
+        }
         continue;
       }
       if (typeof part?.text !== 'string' || !part.text) continue;
-      if (part.thought === true) thoughtPiece += part.text;
-      else textPiece += part.text;
+      if (sawImageSinceText && textPiece && !/\s$/.test(textPiece) && !/^\s/.test(part.text)) {
+        textPiece += '\n\n';
+      }
+      sawImageSinceText = false;
+      textPiece += part.text;
     }
     const groundingChunks = Array.isArray(candidates[0]?.groundingMetadata?.groundingChunks)
       ? candidates[0].groundingMetadata.groundingChunks
@@ -829,29 +879,53 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
     }
     const meta = parsed?.usageMetadata;
     const candidateFinish = normalizeLlmFinishReason(candidates[0]?.finishReason ?? parsed?.promptFeedback?.blockReason);
+    const parseOptNum = (v: unknown): number | undefined => {
+      if (v === null || v === undefined || v === '') return undefined;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : undefined;
+    };
+    const promptTok = meta ? parseOptNum(meta.promptTokenCount) : undefined;
+    const compTok = meta ? parseOptNum(meta.candidatesTokenCount) : undefined;
+    const totalTok = meta ? parseOptNum(meta.totalTokenCount) : undefined;
+    const cachedTok = meta ? parseOptNum(meta.cachedContentTokenCount) : undefined;
     const usage: LlmUsageStats | undefined = (meta || candidateFinish) ? {
-      ...(meta && Number.isFinite(Number(meta.promptTokenCount)) ? { promptTokens: Number(meta.promptTokenCount) } : {}),
-      ...(meta && Number.isFinite(Number(meta.candidatesTokenCount)) ? { completionTokens: Number(meta.candidatesTokenCount) } : {}),
-      ...(meta && Number.isFinite(Number(meta.totalTokenCount)) ? { totalTokens: Number(meta.totalTokenCount) } : {}),
-      ...(meta && Number.isFinite(Number(meta.cachedContentTokenCount)) && Number(meta.cachedContentTokenCount) > 0
-        ? { cachedTokens: Number(meta.cachedContentTokenCount) }
-        : {}),
+      ...(promptTok !== undefined ? { promptTokens: promptTok } : {}),
+      ...(compTok !== undefined ? { completionTokens: compTok } : {}),
+      ...(totalTok !== undefined ? { totalTokens: totalTok } : {}),
+      ...(cachedTok !== undefined && cachedTok > 0 ? { cachedTokens: cachedTok } : {}),
       ...(candidateFinish ? { finishReason: candidateFinish } : {}),
       model: params.model,
     } : undefined;
     return { textPiece, thoughtPiece, usage, citations, inlineImages };
   };
 
+  const shouldRetryGeminiWithoutInlineImages = (status: number, errText: string): boolean => (
+    params.requestInlineImages === true
+    && (status === 400 || status === 422)
+    && /responseModalit|modalit|IMAGE|multi-?modal/i.test(errText)
+  );
+
   if (!stream) {
-    const { response, text } = await fetchTextWithTimeout(
+    let activeBody = body;
+    let { response, text } = await fetchTextWithTimeout(
       url,
-      { method: 'POST', headers, body: JSON.stringify(body), signal: params.signal },
+      { method: 'POST', headers, body: JSON.stringify(activeBody), signal: params.signal },
       { timeoutMs: 60_000, maxBytes: 5_000_000, timeoutMessage: 'Gemini 原生请求超过 60 秒' },
     );
+    if (!response.ok && shouldRetryGeminiWithoutInlineImages(response.status, text)) {
+      activeBody = buildGeminiGeneratePayload({ ...params, requestInlineImages: false });
+      ({ response, text } = await fetchTextWithTimeout(
+        url,
+        { method: 'POST', headers, body: JSON.stringify(activeBody), signal: params.signal },
+        { timeoutMs: 60_000, maxBytes: 5_000_000, timeoutMessage: 'Gemini 原生请求超过 60 秒' },
+      ));
+    }
     if (!response.ok) {
       let detail = text.slice(0, 1000);
       try { detail = JSON.parse(text)?.error?.message || detail; } catch {}
-      throw new Error(`Gemini 原生请求失败 (${response.status}): ${detail}`);
+      const err = new Error(`Gemini 原生请求失败 (${response.status}): ${detail}`);
+      (err as any).status = response.status;
+      throw err;
     }
     const extracted = extractGeminiPayload(JSON.parse(text));
     return {
@@ -921,19 +995,33 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
     }
   };
 
-  const { response, text: responseText } = await fetchTextStreamWithTimeout(
+  let activeStreamBody = body;
+  let { response, text: responseText } = await fetchTextStreamWithTimeout(
     url,
-    { method: 'POST', headers, body: JSON.stringify(body), signal: params.signal },
+    { method: 'POST', headers, body: JSON.stringify(activeStreamBody), signal: params.signal },
     consumeChunk,
     { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'Gemini 原生流式请求超过 90 秒' },
   );
+  if (!response.ok && !reply && collectedImages.length === 0 && shouldRetryGeminiWithoutInlineImages(response.status, responseText)) {
+    buffer = '';
+    streamError = '';
+    activeStreamBody = buildGeminiGeneratePayload({ ...params, requestInlineImages: false });
+    ({ response, text: responseText } = await fetchTextStreamWithTimeout(
+      url,
+      { method: 'POST', headers, body: JSON.stringify(activeStreamBody), signal: params.signal },
+      consumeChunk,
+      { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'Gemini 原生流式请求超过 90 秒' },
+    ));
+  }
   consumeChunk('\n\n');
-  if (!response.ok && !reply) {
+  if (!response.ok && !reply && collectedImages.length === 0) {
     let detail = responseText.slice(0, 1000);
     try { detail = JSON.parse(responseText)?.error?.message || detail; } catch {}
-    throw new Error(`Gemini 原生流式请求失败 (${response.status}): ${detail}`);
+    const err = new Error(`Gemini 原生流式请求失败 (${response.status}): ${detail}`);
+    (err as any).status = response.status;
+    throw err;
   }
-  if (!reply && streamError) {
+  if (!reply && collectedImages.length === 0 && streamError) {
     throw new Error(`Gemini 原生流式返回错误: ${streamError}`);
   }
   return {
@@ -960,6 +1048,7 @@ export const buildKoboldGenerateUrl = (baseUrl: string, stream: boolean): string
 };
 
 type KoboldAdapterParams = NativeAdapterCallParams & {
+  assistantPrefill?: string;
   instructTemplate?: InstructTemplateId;
   minP?: number;
   repetitionPenalty?: number;
@@ -986,7 +1075,7 @@ export const buildKoboldTextCompletionPayload = (
   const tpl: Exclude<InstructTemplateId, 'off'> = params.instructTemplate && params.instructTemplate !== 'off'
     ? params.instructTemplate
     : 'chatml';
-  const compiled = compileInstructPrompt(tpl, params.messages);
+  const compiled = compileInstructPrompt(tpl, params.messages, params.assistantPrefill);
   const stopSequence = [...new Set([...(params.stop || []), ...compiled.stop])].slice(0, 12);
   const parsedDryBreakers = params.drySequenceBreakers
     ? (() => {

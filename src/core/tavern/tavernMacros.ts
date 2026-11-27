@@ -629,7 +629,11 @@ export const expandTavernMacros = (
         out += full;
         continue;
       }
-      const argsStr = rawArgs.includes('{{') ? applyVarOps(rawArgs, vars, allowWrites, depth + 1) : rawArgs;
+      let argsStr = rawArgs.includes('{{') ? applyVarOps(rawArgs, vars, allowWrites, depth + 1) : rawArgs;
+      if (isWrite && argsStr.includes('{{')) {
+        argsStr = expandRisuConditionals(argsStr);
+        argsStr = expandInlineUtilMacros(argsStr);
+      }
 
       const evalOp = (): string => {
         const splitTwo = (): [string, string] | null => {
@@ -877,7 +881,7 @@ export const expandTavernMacros = (
           ? (vars ? resolveNestedVariablePath(vars, k, userName) : '')
           : (resolveNestedVariablePath(ensureGlobalVars(), k, userName) || (vars ? resolveNestedVariablePath(vars, k, userName) : ''))
       );
-      const simpleEqMatch = !/[&|<>]/.test(cond) ? cond.match(/^(.+?)\s*(==|!=)\s*(.+)$/) : null;
+      const simpleEqMatch = !/[&|<>]/.test(cond) ? cond.match(/^([\s\S]*?)\s*(==|!=)\s*([\s\S]*)$/) : null;
       if (simpleEqMatch) {
         const stripQ = (s: string) => s.trim().replace(/^(['"])(.*)\1$/, '$2');
         const resolveEqOperand = (side: string) => {
@@ -894,14 +898,16 @@ export const expandTavernMacros = (
         const eq = bothNumeric ? Number(left.value) === Number(right.value) : left.value === right.value;
         return simpleEqMatch[2] === '==' ? eq : !eq;
       }
-      const resolvedExpr = cond.replace(varRefRe, (_m, lead: string, prefix: string, k: string) => {
+      let resolvedExpr = cond.replace(varRefRe, (_m, lead: string, prefix: string, k: string) => {
         const val = lookupCondVar(prefix, k);
         return `${lead}${val === '' ? '0' : val}`;
       }).trim();
+      if (/^(?:>=|<=|[><])/.test(resolvedExpr)) resolvedExpr = `0 ${resolvedExpr}`;
+      if (/(?:>=|<=|[><])$/.test(resolvedExpr)) resolvedExpr = `${resolvedExpr} 0`;
       if (/^[0-9.\s+\-*/%><=!&|()]+$/.test(resolvedExpr)) {
         return isTruthyCbs(evaluateSafeCbsExpression(resolvedExpr));
       }
-      const eqMatch = resolvedExpr.match(/^(.+?)\s*(==|!=)\s*(.+)$/);
+      const eqMatch = resolvedExpr.match(/^([\s\S]*?)\s*(==|!=)\s*([\s\S]*)$/);
       if (eqMatch) {
         const stripQ = (s: string) => s.trim().replace(/^(['"])(.*)\1$/, '$2');
         const eq = stripQ(eqMatch[1]) === stripQ(eqMatch[3]);
@@ -1082,6 +1088,46 @@ export const expandTavernMacros = (
     return out;
   };
 
+  // 7.2 随机选项 / 确定性抽选 / 掷骰 / 文本工具宏（支持多层由内而外嵌套，供变量写入与正文共用）
+  const splitChoices = (raw: string): string[] => (
+    (raw.includes('::') ? raw.split('::') : raw.split(','))
+      .map((item) => item.trim())
+      .filter(Boolean)
+  );
+  let pickOccurrence = 0;
+  function expandInlineUtilMacros(input: string): string {
+    let out = input;
+    for (let utilPass = 0; utilPass < 3; utilPass += 1) {
+      const prevUtil = out;
+      out = out.replace(
+        /\{\{random(?:::|:)([^{}]+)\}\}/gi,
+        (_, choicesRaw: string) => {
+          const choices = splitChoices(choicesRaw);
+          if (choices.length === 0) return '';
+          const chosen = choices[Math.floor(Math.random() * choices.length)];
+          return chosen || '';
+        },
+      );
+      out = out.replace(
+        /\{\{pick(?:::|:)([^{}]+)\}\}/gi,
+        (_, choicesRaw: string) => {
+          const choices = splitChoices(choicesRaw);
+          if (choices.length === 0) return '';
+          const seedStr = `${context.pickSeed ?? `${charName}::${userName}`}::${pickOccurrence++}::${choicesRaw}`;
+          const idx = fnv1aHash32(seedStr) % choices.length;
+          return choices[idx] || '';
+        },
+      );
+      out = out.replace(/\{\{roll(?:::|:)([^{}]+)\}\}/gi, (full, expr: string) => {
+        const rolled = evaluateTavernDiceRoll(expr);
+        return rolled ? String(rolled.total) : full;
+      });
+      out = out.replace(/\{\{reverse(?:::|:)([^{}]{1,500})\}\}/gi, (_m, rawStr: string) => [...rawStr].reverse().join(''));
+      if (out === prevUtil || !out.includes('{{')) break;
+    }
+    return out;
+  }
+
   // Macros 2.0 递归由内而外求值（有界最多 3 轮，支持 {{getvar::{{getvar::k}}}}、{{setvar::{{char}}_hp::{{? 10+5}}}} 等嵌套宏）
   for (let macroPass = 0; macroPass < 3; macroPass += 1) {
     const nextEval = evaluateMacroSegment(result, context.variables, 0);
@@ -1093,41 +1139,7 @@ export const expandTavernMacros = (
     saveGlobalTavernVariables(globalVarsCache);
   }
 
-  // 7.2 随机选项 / 确定性抽选 / 掷骰 / 文本工具宏（支持多层由内而外嵌套，最多 3 轮）
-  const splitChoices = (raw: string): string[] => (
-    (raw.includes('::') ? raw.split('::') : raw.split(','))
-      .map((item) => item.trim())
-      .filter(Boolean)
-  );
-  let pickOccurrence = 0;
-  for (let utilPass = 0; utilPass < 3; utilPass += 1) {
-    const prevUtil = result;
-    result = result.replace(
-      /\{\{random(?:::|:)([^{}]+)\}\}/gi,
-      (_, choicesRaw: string) => {
-        const choices = splitChoices(choicesRaw);
-        if (choices.length === 0) return '';
-        const chosen = choices[Math.floor(Math.random() * choices.length)];
-        return chosen || '';
-      },
-    );
-    result = result.replace(
-      /\{\{pick(?:::|:)([^{}]+)\}\}/gi,
-      (_, choicesRaw: string) => {
-        const choices = splitChoices(choicesRaw);
-        if (choices.length === 0) return '';
-        const seedStr = `${context.pickSeed ?? `${charName}::${userName}`}::${pickOccurrence++}::${choicesRaw}`;
-        const idx = fnv1aHash32(seedStr) % choices.length;
-        return choices[idx] || '';
-      },
-    );
-    result = result.replace(/\{\{roll(?:::|:)([^{}]+)\}\}/gi, (full, expr: string) => {
-      const rolled = evaluateTavernDiceRoll(expr);
-      return rolled ? String(rolled.total) : full;
-    });
-    result = result.replace(/\{\{reverse(?:::|:)([^{}]{1,500})\}\}/gi, (_m, rawStr: string) => [...rawStr].reverse().join(''));
-    if (result === prevUtil || !result.includes('{{')) break;
-  }
+  result = expandInlineUtilMacros(result);
 
   // 7.6 .charx V3 内嵌图片宏 {{img::name}}
   if (context.v3Assets) {

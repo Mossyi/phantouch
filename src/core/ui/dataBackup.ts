@@ -77,7 +77,9 @@ export async function restoreBackupPackage(bundle: BackupPackage, mode: 'merge' 
         previous.set(key, localStorage.getItem(key));
         const tsMirrorKey = `${key}__idb_ts`;
         previous.set(tsMirrorKey, localStorage.getItem(tsMirrorKey));
-        const sessionId = key.match(/^ycy_tavern_chat_([a-zA-Z0-9_-]{1,160})$/)?.[1];
+        const sessionId = (key === 'ycy_tavern_chat_persona_lock_v1' || key.startsWith('ycy_tavern_chat_worldbooks_'))
+          ? undefined
+          : key.match(/^ycy_tavern_chat_([a-zA-Z0-9_-]{1,160})$/)?.[1];
         const archiveId = key.match(/^ycy_tavern_archives_([a-zA-Z0-9_-]{1,160})$/)?.[1];
         if (sessionId) {
           const idbMarkerKey = `ycy_tavern_session_idb_${sessionId}`;

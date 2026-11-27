@@ -205,7 +205,7 @@ const getCachedCompiledRegex = (source: string, flags: string): RegExp | null =>
  * 线性扫描检测嵌套重复量词（如 `(a+)+`、`((a+))+`、`(a+){2,}`、`(a{1,5})+`），
  * 正确跳过转义字符与 `[...]` 字符类（避免误杀 `([a-z+])+` 等安全线性正则）。
  */
-const hasNestedQuantifierRisk = (source: string): boolean => {
+export const hasNestedQuantifierRisk = (source: string): boolean => {
   const stack: boolean[] = [];
   let inCharClass = false;
   const isUnboundedOrMultiQuantifier = (str: string, pos: number): number => {
@@ -280,9 +280,9 @@ const expandRegexPatternMacros = (
       break;
     }
     out += source.slice(i, openIdx);
-    const isIfOpen = /^\{\{#?if(?=[\s}])/i.test(source.slice(openIdx));
+    const isIfOpen = /^\{\{(?:#if(?:_pure)?|if)(?=[\s}])/i.test(source.slice(openIdx));
     if (isIfOpen) {
-      const ifScan = /\{\{#?if(?=[\s}])|\{\{\/if\}\}/gi;
+      const ifScan = /\{\{(?:#if(?:_pure)?|if)(?=[\s}])|\{\{\/if\}\}/gi;
       ifScan.lastIndex = openIdx;
       let depth = 0;
       let endIdx = -1;

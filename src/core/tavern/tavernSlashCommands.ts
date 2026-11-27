@@ -1576,6 +1576,7 @@ const runPipelineSegments = async (
             }
           }
           if (results.length > 0) state.pipe = results.join(', ');
+          if (isStandaloneSingle && state.pipe) host.notice(state.pipe);
         }
         break;
       }

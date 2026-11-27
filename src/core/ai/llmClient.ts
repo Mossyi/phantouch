@@ -13,6 +13,7 @@ import {
   callOrStreamAnthropicAPI,
   callOrStreamGeminiAPI,
   callOrStreamKoboldAPI,
+  expandCustomRequestHeaders,
   expandCustomRequestMacros,
   extractOpenAiInlineImages,
   extractOpenAiLogprobs,
@@ -149,7 +150,20 @@ export const extractOpenAIUsageStats = (rawUsage: unknown, model?: string): LlmU
 
 const shouldDropExtraParams = (status: number, responseText: string): boolean => {
   if (status !== 400 && status !== 422) return false;
-  return /reasoning_effort|verbosity|top_k|min_p|repetition_penalty|seed|logit_bias|dry_multiplier|dry_base|dry_allowed_length|dry_sequence_breakers|xtc_probability|xtc_threshold|top_n_sigma|typical_p|top_a|tfs_z|smoothing_factor|mirostat|ban_eos_token|dynamic_temperature|min_temp|max_temp|guidance_scale|negative_prompt|unknown field|unrecognized|extra_forbidden|not permitted|unsupported/i.test(String(responseText || ''));
+  return /reasoning_effort|verbosity|modalities|top_k|min_p|repetition_penalty|seed|logit_bias|dry_multiplier|dry_base|dry_allowed_length|dry_sequence_breakers|xtc_probability|xtc_threshold|top_n_sigma|typical_p|top_a|tfs_z|smoothing_factor|mirostat|ban_eos_token|dynamic_temperature|min_temp|max_temp|guidance_scale|negative_prompt|unknown field|unrecognized|extra_forbidden|not permitted|unsupported|not supported/i.test(String(responseText || ''));
+};
+
+const extractOpenAiTextContent = (content: unknown): string | undefined => {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return undefined;
+  const parts: string[] = [];
+  for (const part of content) {
+    if (typeof part === 'string') parts.push(part);
+    else if (part && typeof part === 'object' && (part.type === 'text' || part.type === 'output_text' || !part.type) && typeof part.text === 'string') {
+      parts.push(part.text);
+    }
+  }
+  return parts.length > 0 ? parts.join('') : undefined;
 };
 
 export const normalizeStopStrings = (value: unknown): string[] => {
@@ -343,10 +357,14 @@ const buildAdvancedOpenAiSamplerBody = (
           : {}),
       }
     : {};
-  const expandedCustomBody = gen.customBody ? expandCustomRequestMacros(gen.customBody, macroCtx) : undefined;
+  const rawExpandedCustomBody = gen.customBody ? expandCustomRequestMacros(gen.customBody, macroCtx) : undefined;
+  const expandedCustomBody = rawExpandedCustomBody && typeof rawExpandedCustomBody === 'object' && !Array.isArray(rawExpandedCustomBody)
+    ? Object.fromEntries(
+        Object.entries(rawExpandedCustomBody).filter(([k]) => !['model', 'messages', 'contents', 'prompt', 'input', 'stream'].includes(k)),
+      )
+    : undefined;
   return {
     ...(expandedCustomBody || {}),
-    ...(gen.requestInlineImages === true ? { modalities: ['text', 'image'] } : {}),
     ...openRouterExtras,
     ...(!isOpenRouter && gen.reasoningEffort && gen.reasoningEffort !== 'none' ? { reasoning_effort: gen.reasoningEffort } : {}),
     ...(gen.verbosity && gen.verbosity !== 'auto' ? { verbosity: gen.verbosity } : {}),
@@ -966,9 +984,7 @@ export class LLMClient {
       ...(runtimeOptions?.requestMacroContext || {}),
       model: runtimeOptions?.requestMacroContext?.model || this.config.model,
     };
-    const expandedCustomHeaders = this.generation.customHeaders
-      ? (expandCustomRequestMacros(this.generation.customHeaders, effectiveMacroCtx) as Record<string, string>)
-      : undefined;
+    const expandedCustomHeaders = expandCustomRequestHeaders(this.generation.customHeaders, effectiveMacroCtx);
     const expandedCustomBody = this.generation.customBody
       ? (expandCustomRequestMacros(this.generation.customBody, effectiveMacroCtx) as Record<string, unknown>)
       : undefined;
@@ -1015,6 +1031,7 @@ export class LLMClient {
           : await callOrStreamKoboldAPI(
               {
                 ...nativeParams,
+                assistantPrefill: effectivePrefill,
                 instructTemplate: this.generation.instructTemplate,
                 minP: this.generation.minP,
                 repetitionPenalty: this.generation.repetitionPenalty,
@@ -1148,6 +1165,31 @@ export class LLMClient {
         throw new Error('大模型未返回有效响应');
       }
 
+      const turnDirectReasoning = typeof message.reasoning_content === 'string' && message.reasoning_content.trim()
+        ? message.reasoning_content.trim()
+        : (typeof (message as any).reasoning === 'string' && (message as any).reasoning.trim()
+            ? (message as any).reasoning.trim()
+            : (Array.isArray(message.reasoning_details)
+                ? message.reasoning_details
+                    .map((d: any) => (typeof d?.text === 'string' ? d.text : (typeof d?.summary === 'string' ? d.summary : '')))
+                    .filter(Boolean)
+                    .join('\n')
+                    .trim()
+                : ''));
+      if (turnDirectReasoning) {
+        preservedThinking = [preservedThinking, turnDirectReasoning].filter(Boolean).join('\n\n');
+      }
+      if (message.usage) latestUsage = message.usage;
+      if (message.logprobs && message.logprobs.length > 0) latestLogprobs = message.logprobs;
+      if (message.citations && message.citations.length > 0) latestCitations = message.citations;
+      if (Array.isArray(message.inlineImages) && message.inlineImages.length > 0) {
+        for (const img of message.inlineImages) {
+          if (img && !latestInlineImages.includes(img) && latestInlineImages.length < 4) {
+            latestInlineImages.push(img);
+          }
+        }
+      }
+
       const normalizedToolCalls = normalizeLlmToolCalls(message.tool_calls, 5);
       if (normalizedToolCalls.exceeded) throw new Error('模型单轮工具调用超过 5 个，已拒绝执行');
       if (Array.isArray(message.tool_calls) && message.tool_calls.length > 0 && normalizedToolCalls.calls.length === 0) {
@@ -1235,31 +1277,7 @@ export class LLMClient {
           });
         }
       } else {
-        // 普通文本回复
-        const directReasoning = typeof message.reasoning_content === 'string' && message.reasoning_content.trim()
-          ? message.reasoning_content.trim()
-          : (typeof (message as any).reasoning === 'string' && (message as any).reasoning.trim()
-              ? (message as any).reasoning.trim()
-              : (Array.isArray(message.reasoning_details)
-                  ? message.reasoning_details
-                      .map((d: any) => (typeof d?.text === 'string' ? d.text : (typeof d?.summary === 'string' ? d.summary : '')))
-                      .filter(Boolean)
-                      .join('\n')
-                      .trim()
-                  : ''));
-        if (directReasoning) {
-          preservedThinking = [preservedThinking, directReasoning].filter(Boolean).join('\n\n');
-        }
-        if (message.usage) latestUsage = message.usage;
-        if (message.logprobs && message.logprobs.length > 0) latestLogprobs = message.logprobs;
-        if (message.citations && message.citations.length > 0) latestCitations = message.citations;
-        if (Array.isArray(message.inlineImages) && message.inlineImages.length > 0) {
-          for (const img of message.inlineImages) {
-            if (img && !latestInlineImages.includes(img) && latestInlineImages.length < 4) {
-              latestInlineImages.push(img);
-            }
-          }
-        }
+        // 普通文本回复（thinking/usage/citations/inlineImages 已在分支前统一收集）
         const rawPiece = typeof message.raw_content === 'string'
           ? message.raw_content
           : (typeof message.content === 'string' ? message.content : '');
@@ -1295,7 +1313,7 @@ export class LLMClient {
       }
     }
 
-    throw new Error('模型连续工具调用达到 5 轮上限，已停止继续执行');
+    throw new Error(`模型连续工具调用达到 ${maxIterations} 轮上限，已停止继续执行`);
   }
 
   private async executeTool(name: string, args: Record<string, any>): Promise<{ success: boolean; summary: string }> {
@@ -1412,9 +1430,7 @@ export class LLMClient {
         : buildCustomModelChatUrl(rawUrl);
     if (!url) throw new Error('API 地址无效：只支持 http 或 https，且不能包含账号密码、查询串或片段');
 
-    const expandedCustomHeaders = this.generation.customHeaders
-      ? (expandCustomRequestMacros(this.generation.customHeaders, callCtx.requestMacroContext) as Record<string, string>)
-      : {};
+    const expandedCustomHeaders = expandCustomRequestHeaders(this.generation.customHeaders, callCtx.requestMacroContext);
     const headers = {
       'Content-Type': 'application/json',
       ...(this.config.apiKey.trim() ? { Authorization: `Bearer ${this.config.apiKey.trim()}` } : {}),
@@ -1436,6 +1452,7 @@ export class LLMClient {
     let includeOpenRouterCache = !useResponsesApi && !compiledInstruct && this.generation.enablePromptCache === true;
     let includeLogprobs = !useResponsesApi && !compiledInstruct && this.generation.enableLogprobs === true;
     let includeWebSearch = !useResponsesApi && !compiledInstruct && this.generation.enableWebSearch === true;
+    let includeInlineImages = !useResponsesApi && !compiledInstruct && this.generation.requestInlineImages === true;
     let droppedPenalty = false;
     let droppedStop = false;
     let droppedTopP = false;
@@ -1443,6 +1460,7 @@ export class LLMClient {
     let droppedOpenRouterCache = false;
     let droppedLogprobs = false;
     let droppedWebSearch = false;
+    let droppedInlineImages = false;
     let responseText = '';
     let resp: Response | null = null;
     while (resp === null || !resp.ok) {
@@ -1450,7 +1468,7 @@ export class LLMClient {
         ? buildAdvancedOpenAiSamplerBody(this.generation, rawUrl, callCtx.requestMacroContext)
         : {};
       const openRouterCached = includeOpenRouterCache
-        ? applyOpenRouterClaudeCaching(messages, rawUrl, this.config.model || '')
+        ? applyOpenRouterClaudeCaching(messages, rawUrl, this.config.model || '', this.generation.promptCacheTtl)
         : { messages, applied: false };
       const webSearchExtra: Record<string, unknown> = includeWebSearch
         ? (/openrouter\.ai/i.test(rawUrl)
@@ -1477,10 +1495,12 @@ export class LLMClient {
               max_tokens: this.generation.maxTokens,
               ...penalties,
               ...(activeStop.length > 0 ? { stop: activeStop } : {}),
+              stream: false,
             }
           : {
               ...extraBody,
               ...webSearchExtra,
+              ...(includeInlineImages ? { modalities: ['text', 'image'] } : {}),
               model: this.config.model || 'deepseek-chat',
               messages: openRouterCached.messages,
               ...(combinedTools.length > 0 ? { tools: combinedTools } : {}),
@@ -1490,6 +1510,7 @@ export class LLMClient {
               ...penalties,
               ...(activeStop.length > 0 ? { stop: activeStop } : {}),
               ...(includeLogprobs ? { logprobs: true, top_logprobs: 5 } : {}),
+              stream: false,
             };
       const body = applyExcludeBodyParams(rawBody, this.generation.excludeBodyParams);
       const result = await fetchTextWithTimeout(
@@ -1502,6 +1523,11 @@ export class LLMClient {
       if (resp.ok || useResponsesApi) break;
       let retried = false;
       const isBadRequest = resp.status === 400 || resp.status === 422;
+      if (!droppedInlineImages && includeInlineImages && isBadRequest && /modalit|image.*(?:not support|unsupported|invalid)|output.*image/i.test(responseText)) {
+        includeInlineImages = false;
+        droppedInlineImages = true;
+        retried = true;
+      }
       if (!droppedLogprobs && includeLogprobs && isBadRequest && /logprobs|top_logprobs/i.test(responseText)) {
         includeLogprobs = false;
         droppedLogprobs = true;
@@ -1512,7 +1538,7 @@ export class LLMClient {
         droppedWebSearch = true;
         retried = true;
       }
-      if (!droppedOpenRouterCache && openRouterCached.applied && isBadRequest && /cache_control|content.*array|invalid_request|must be a? ?string|expected string/i.test(responseText)) {
+      if (!droppedOpenRouterCache && openRouterCached.applied && isBadRequest && /cache_control|content.*array|invalid_request|must be a? ?string|expected a? ?string|should be a (?:valid )?string/i.test(responseText)) {
         includeOpenRouterCache = false;
         droppedOpenRouterCache = true;
         retried = true;
@@ -1550,7 +1576,9 @@ export class LLMClient {
             ? error.slice(0, 2000)
             : errMsg;
       } catch {}
-      throw new Error(`API 请求失败 (${resp?.status ?? 0}): ${errMsg}`);
+      const httpErr = new Error(`API 请求失败 (${resp?.status ?? 0}): ${errMsg}`);
+      (httpErr as any).status = resp?.status ?? 0;
+      throw httpErr;
     }
 
     try {
@@ -1560,14 +1588,18 @@ export class LLMClient {
         : (Array.isArray(parsed?.choices)
           ? (parsed.choices[0]?.message || (typeof parsed.choices[0]?.text === 'string' ? { content: parsed.choices[0].text } : null))
           : null);
-      if (rawMessage && typeof rawMessage.content === 'string') {
-        rawMessage.raw_content = rawMessage.content;
-        rawMessage.content = stripCustomHiddenTags(
-          rawMessage.content,
-          callCtx.hiddenOutputTags,
-          false,
-          callCtx.assistantPrefill,
-        );
+      const parsedInlineImages = !useResponsesApi ? extractOpenAiInlineImages(rawMessage) : [];
+      if (rawMessage) {
+        const extractedText = extractOpenAiTextContent(rawMessage.content);
+        if (typeof extractedText === 'string') {
+          rawMessage.raw_content = extractedText;
+          rawMessage.content = stripCustomHiddenTags(
+            extractedText,
+            callCtx.hiddenOutputTags,
+            false,
+            callCtx.assistantPrefill,
+          );
+        }
       }
       const usage = extractOpenAIUsageStats(parsed?.usage, this.config.model);
       const finishReason = normalizeLlmFinishReason(
@@ -1581,7 +1613,6 @@ export class LLMClient {
       }
       const parsedLogprobs = !useResponsesApi ? extractOpenAiLogprobs(parsed?.choices?.[0]?.logprobs) : [];
       if (rawMessage && parsedLogprobs.length > 0) rawMessage.logprobs = parsedLogprobs;
-      const parsedInlineImages = !useResponsesApi ? extractOpenAiInlineImages(rawMessage) : [];
       if (rawMessage && parsedInlineImages.length > 0) rawMessage.inlineImages = parsedInlineImages;
       return rawMessage;
     } catch {
@@ -1665,9 +1696,8 @@ export class LLMClient {
             }
           }
         }
-        const content = typeof delta?.content === 'string'
-          ? delta.content
-          : (typeof choice0?.text === 'string' ? choice0.text : undefined);
+        const content = extractOpenAiTextContent(delta?.content)
+          ?? (typeof choice0?.text === 'string' ? choice0.text : undefined);
         if (typeof content === 'string' && content) {
           reply += content;
           onTextDelta(stripCustomHiddenTags(reply, callCtx.hiddenOutputTags, true, callCtx.assistantPrefill));
@@ -1730,9 +1760,7 @@ export class LLMClient {
       }
     };
 
-    const expandedCustomHeaders = this.generation.customHeaders
-      ? (expandCustomRequestMacros(this.generation.customHeaders, callCtx.requestMacroContext) as Record<string, string>)
-      : {};
+    const expandedCustomHeaders = expandCustomRequestHeaders(this.generation.customHeaders, callCtx.requestMacroContext);
     const headers = {
       'Content-Type': 'application/json',
       ...(this.config.apiKey.trim() ? { Authorization: `Bearer ${this.config.apiKey.trim()}` } : {}),
@@ -1753,6 +1781,7 @@ export class LLMClient {
     let includeOpenRouterCache = !compiledInstruct && this.generation.enablePromptCache === true;
     let includeLogprobs = !compiledInstruct && this.generation.enableLogprobs === true;
     let includeWebSearch = !compiledInstruct && this.generation.enableWebSearch === true;
+    let includeInlineImages = !compiledInstruct && this.generation.requestInlineImages === true;
     let droppedStop = false;
     let droppedTopP = false;
     let droppedStreamOptions = false;
@@ -1760,6 +1789,7 @@ export class LLMClient {
     let droppedOpenRouterCache = false;
     let droppedLogprobs = false;
     let droppedWebSearch = false;
+    let droppedInlineImages = false;
     let resp: Response | null = null;
     let responseText = '';
     while (resp === null || !resp.ok) {
@@ -1770,7 +1800,7 @@ export class LLMClient {
         ? buildAdvancedOpenAiSamplerBody(this.generation, rawUrl, callCtx.requestMacroContext)
         : {};
       const openRouterCached = includeOpenRouterCache
-        ? applyOpenRouterClaudeCaching(messages, rawUrl, this.config.model || '')
+        ? applyOpenRouterClaudeCaching(messages, rawUrl, this.config.model || '', this.generation.promptCacheTtl)
         : { messages, applied: false };
       const webSearchExtra: Record<string, unknown> = includeWebSearch
         ? (/openrouter\.ai/i.test(rawUrl)
@@ -1794,6 +1824,7 @@ export class LLMClient {
         : {
             ...extraBody,
             ...webSearchExtra,
+            ...(includeInlineImages ? { modalities: ['text', 'image'] } : {}),
             model: this.config.model || 'deepseek-chat',
             messages: openRouterCached.messages,
             temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature),
@@ -1818,6 +1849,11 @@ export class LLMClient {
       if (resp.ok || reply) break;
       let retried = false;
       const isBadRequest = resp.status === 400 || resp.status === 422;
+      if (!droppedInlineImages && includeInlineImages && isBadRequest && /modalit|image.*(?:not support|unsupported|invalid)|output.*image/i.test(responseText)) {
+        includeInlineImages = false;
+        droppedInlineImages = true;
+        retried = true;
+      }
       if (!droppedLogprobs && includeLogprobs && isBadRequest && /logprobs|top_logprobs/i.test(responseText)) {
         includeLogprobs = false;
         droppedLogprobs = true;
@@ -1828,7 +1864,7 @@ export class LLMClient {
         droppedWebSearch = true;
         retried = true;
       }
-      if (!droppedOpenRouterCache && openRouterCached.applied && isBadRequest && /cache_control|content.*array|invalid_request|must be a? ?string|expected string/i.test(responseText)) {
+      if (!droppedOpenRouterCache && openRouterCached.applied && isBadRequest && /cache_control|content.*array|invalid_request|must be a? ?string|expected a? ?string|should be a (?:valid )?string/i.test(responseText)) {
         includeOpenRouterCache = false;
         droppedOpenRouterCache = true;
         retried = true;
@@ -1872,7 +1908,9 @@ export class LLMClient {
             ? error.slice(0, 2000)
             : errMsg;
       } catch {}
-      throw new Error(`API 流式请求失败 (${resp?.status ?? 0}): ${errMsg}`);
+      const httpErr = new Error(`API 流式请求失败 (${resp?.status ?? 0}): ${errMsg}`);
+      (httpErr as any).status = resp?.status ?? 0;
+      throw httpErr;
     }
     const tool_calls = [...streamedToolCalls.entries()]
       .sort(([left], [right]) => left - right)
@@ -1910,9 +1948,8 @@ export class LLMClient {
       }
       const fallbackChoice = parsedFallback?.choices?.[0];
       const fallbackMessage = fallbackChoice?.message;
-      const fallback = typeof fallbackMessage?.content === 'string'
-        ? fallbackMessage.content
-        : (typeof fallbackChoice?.text === 'string' ? fallbackChoice.text : undefined);
+      const fallback = extractOpenAiTextContent(fallbackMessage?.content)
+        ?? (typeof fallbackChoice?.text === 'string' ? fallbackChoice.text : undefined);
       const cleanedFallback = typeof fallback === 'string'
         ? stripCustomHiddenTags(fallback, callCtx.hiddenOutputTags, false, callCtx.assistantPrefill)
         : '';
@@ -2045,9 +2082,7 @@ export class LLMClient {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(this.generation.customHeaders
-            ? (expandCustomRequestMacros(this.generation.customHeaders, callCtx.requestMacroContext) as Record<string, string>)
-            : {}),
+          ...expandCustomRequestHeaders(this.generation.customHeaders, callCtx.requestMacroContext),
           ...(this.config.apiKey.trim() ? { Authorization: `Bearer ${this.config.apiKey.trim()}` } : {}),
         },
         body: JSON.stringify(body),

@@ -495,7 +495,10 @@ export class TavernCardParser {
         id: cardId,
         name: this.cleanText(charData.name, '未命名酒馆角色', 100),
         ...(nickname ? { nickname } : {}),
-        avatar: this.cleanText(charData.avatar || charData.avatar_url || charData.cover, '🎴', 300000),
+        avatar: (() => {
+          const rawAv = this.cleanText(charData.avatar || charData.avatar_url || charData.cover, '🎴', 300000);
+          return rawAv.toLowerCase() === 'none' ? '🎴' : rawAv;
+        })(),
         tag: parsedTags.length > 0
           ? parsedTags.join('/').slice(0, 120)
           : typeof charData.tag === 'string' && charData.tag.trim()
@@ -936,6 +939,7 @@ export class TavernCardParser {
     })();
     const declaredAssets = Array.isArray(parsedJsonRoot?.data?.assets) ? parsedJsonRoot.data.assets : [];
     const assetUriNameMap = new Map<string, string>();
+    const assetUriTypeMap = new Map<string, string>();
     const declaredIconUris = new Set<string>();
     const declaredEmotionUris = new Map<string, string>();
     for (const asset of declaredAssets) {
@@ -946,6 +950,7 @@ export class TavernCardParser {
       const name = typeof asset.name === 'string' ? asset.name.trim().slice(0, 80) : '';
       const type = typeof asset.type === 'string' ? asset.type.trim().toLowerCase() : '';
       if (uri && name) assetUriNameMap.set(uri, name);
+      if (uri && type) assetUriTypeMap.set(uri, type);
       if (uri && type === 'icon') declaredIconUris.add(uri);
       if (uri && type === 'emotion') declaredEmotionUris.set(uri, name || uri);
     }
@@ -982,10 +987,14 @@ export class TavernCardParser {
       if (!mime || bytes.byteLength === 0) continue;
       const lower = normalizeRelLower(entryPath);
       const declaredEmotionName = declaredEmotionUris.get(lower);
+      const declaredType = assetUriTypeMap.get(lower);
+      const isExplicitNonEmotionAsset = Boolean(declaredType && declaredType !== 'emotion');
       const isEmotionCandidate = declaredEmotionName !== undefined
-        || lower.includes('emotion')
-        || lower.includes('expression')
-        || lower.includes('sprite');
+        || (!isExplicitNonEmotionAsset && (
+          lower.includes('emotion')
+          || lower.includes('expression')
+          || lower.includes('sprite')
+        ));
       let storedAsEmotion = false;
       if (isEmotionCandidate) {
         const searchHint = `${declaredEmotionName || ''} ${lower}`.toLowerCase();
@@ -1003,7 +1012,7 @@ export class TavernCardParser {
         && Object.keys(v3Assets).length < 16
         && !declaredIconUris.has(lower)
         && !lower.includes('assets/icon/')
-        && !lower.includes('/main.')
+        && (isExplicitNonEmotionAsset || !lower.includes('/main.'))
       ) {
         const declaredName = assetUriNameMap.get(lower);
         const baseName = entryPath.split('/').pop()?.replace(/\.[a-z0-9]+$/i, '') || entryPath;
@@ -1387,6 +1396,7 @@ export class TavernCardParser {
       assetsManifest.push({ type: 'icon', uri: `embeded://${path}`, name: 'main', ext: avatarDecoded.ext });
     }
 
+    const embeddedEmotionKeys = new Set<string>();
     if (card.expressions) {
       for (const [emotion, url] of Object.entries(card.expressions)) {
         if (!url) continue;
@@ -1395,6 +1405,7 @@ export class TavernCardParser {
         const path = `assets/expressions/${emotion}.${decoded.ext}`;
         entries.push({ path, data: decoded.bytes });
         assetsManifest.push({ type: 'emotion', uri: `embeded://${path}`, name: emotion, ext: decoded.ext });
+        embeddedEmotionKeys.add(emotion);
       }
     }
 
@@ -1422,7 +1433,13 @@ export class TavernCardParser {
     };
     // 已写入 assets/* 二进制条目的头像/表情不再在 card.json 里重复塞入超大 Base64，避免 .charx 体积暴涨且无法二次导入
     if (avatarDecoded) v3Data.avatar = 'none';
-    if (assetsManifest.some((a) => a.type === 'emotion')) delete v3Data.expressions;
+    if (embeddedEmotionKeys.size > 0 && v3Data.expressions && typeof v3Data.expressions === 'object' && !Array.isArray(v3Data.expressions)) {
+      const remaining = Object.fromEntries(
+        Object.entries(v3Data.expressions as Record<string, unknown>).filter(([k]) => !embeddedEmotionKeys.has(k)),
+      );
+      if (Object.keys(remaining).length > 0) v3Data.expressions = remaining;
+      else delete v3Data.expressions;
+    }
 
     const v3Json = {
       spec: 'chara_card_v3',

@@ -39,6 +39,7 @@ export interface TavernSandboxFrameProps {
     scan?: boolean;
   }) => void;
   maxHeight?: number;
+  forbidExternalMedia?: boolean;
 }
 
 // 仅在内存内为同会话多沙盒 iframe 共享卡片 UI 偏好（例如暗黑主题切换键 cangxuan_unified_theme），绝不读写宿主 localStorage 或密钥
@@ -87,6 +88,7 @@ const sanitizeSandboxVariablePatch = (raw: unknown): Record<string, unknown> | n
 export const buildTavernSandboxSrcDoc = (
   html: string,
   context: TavernSandboxContextSnapshot,
+  options?: { forbidExternalMedia?: boolean },
 ): string => {
   const hydratedVars = hydrateVariablesForSandbox(context.variables, context.userName);
   const slicedMessages = context.messages.slice(-40);
@@ -421,20 +423,24 @@ export const buildTavernSandboxSrcDoc = (
 })();
 </script>`;
 
+  const cspMeta = options?.forbidExternalMedia
+    ? `<meta http-equiv="Content-Security-Policy" content="default-src 'unsafe-inline' 'unsafe-eval' data: blob:; img-src data: blob:; media-src data: blob:; font-src data: blob:; style-src 'unsafe-inline' data: blob:; connect-src 'none'; frame-src 'none';" />`
+    : '';
   const trimmedHtml = String(html || '').trim();
   const isFullHtmlDoc = /^(?:<!doctype\s+html\b|<\s*html\b)/i.test(trimmedHtml);
   if (isFullHtmlDoc) {
     const injectStyle = '<style>html,body{margin:0;padding:0;height:auto !important;min-height:0 !important;background:transparent;overflow-x:hidden;touch-action:pan-y !important;overscroll-behavior:auto;}</style>';
+    const headLead = cspMeta ? `${cspMeta}\n${bridgeScript}` : bridgeScript;
     if (/<head\b[^>]*>/i.test(trimmedHtml)) {
-      const withBridge = trimmedHtml.replace(/<head\b[^>]*>/i, (headTag) => `${headTag}\n${bridgeScript}`);
+      const withBridge = trimmedHtml.replace(/<head\b[^>]*>/i, (headTag) => `${headTag}\n${headLead}`);
       return /<\/head>/i.test(withBridge)
         ? withBridge.replace(/<\/head>/i, (closeHead) => `${injectStyle}\n${closeHead}`)
         : withBridge.replace(/<head\b[^>]*>/i, (headTag) => `${headTag}\n${injectStyle}`);
     }
     if (/<html\b[^>]*>/i.test(trimmedHtml)) {
-      return trimmedHtml.replace(/<html\b[^>]*>/i, (htmlTag) => `${htmlTag}\n<head>${bridgeScript}\n${injectStyle}</head>`);
+      return trimmedHtml.replace(/<html\b[^>]*>/i, (htmlTag) => `${htmlTag}\n<head>${headLead}\n${injectStyle}</head>`);
     }
-    return `${bridgeScript}\n${trimmedHtml}`;
+    return `${headLead}\n${trimmedHtml}`;
   }
 
   return `<!DOCTYPE html>
@@ -442,6 +448,7 @@ export const buildTavernSandboxSrcDoc = (
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
+${cspMeta}
 <style>
   html, body { margin: 0; padding: 0; height: auto; min-height: 0; background: transparent; color: #1e293b; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 13px; line-height: 1.55; overflow-x: hidden; word-break: break-word; touch-action: pan-y !important; overscroll-behavior: auto; }
   img { max-width: 100%; height: auto; }
@@ -465,17 +472,20 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
   onDeleteChatMessages,
   onInjectPrompt,
   maxHeight = 820,
+  forbidExternalMedia = false,
 }) => {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(140);
+  const [inViewportWindow, setInViewportWindow] = useState(true);
   const latestContextRef = useRef(context);
   latestContextRef.current = context;
   const selfUpdatedVarsRef = useRef(false);
 
-  // 变量变更通过 postMessage 增量同步给活跃 iframe，不再重建 srcDoc（防止卡片写入变量时无限重载并清空 DOM 状态）
+  // 离屏休眠时释放 srcDoc 字符串，唤醒时用最新 context（含休眠期间变更的变量/消息/存储）重建，彻底消除休眠回退旧快照 Bug
   const srcDoc = useMemo(
-    () => buildTavernSandboxSrcDoc(html, latestContextRef.current),
-    [html, context.charName, context.userName, context.messageId, context.lorebookEntries?.length],
+    () => (inViewportWindow ? buildTavernSandboxSrcDoc(html, latestContextRef.current, { forbidExternalMedia }) : ''),
+    [inViewportWindow, html, context.charName, context.userName, context.messageId, context.lorebookEntries?.length, forbidExternalMedia],
   );
 
   const varsSignature = useMemo(() => JSON.stringify(context.variables || {}), [context.variables]);
@@ -638,23 +648,32 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
     };
   }, [maxHeight, onTriggerSlash, onSetInputText, onUpdateVariables, onSetChatMessages, onCreateChatMessages, onDeleteChatMessages, onInjectPrompt]);
 
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [inViewportWindow, setInViewportWindow] = useState(true);
-
   useEffect(() => {
     const el = containerRef.current;
     if (!el || typeof IntersectionObserver === 'undefined') return;
+    const scrollRoot = el.closest('.tavern-scroll-canvas');
     const observer = new IntersectionObserver(
       (entries) => {
         const entry = entries[0];
         if (!entry) return;
         setInViewportWindow(entry.isIntersecting);
       },
-      { rootMargin: '700px 0px' },
+      { root: scrollRoot ?? null, rootMargin: '700px 0px' },
     );
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
+
+  const handleIframeLoad = () => {
+    try {
+      const ctxNow = latestContextRef.current;
+      const hydrated = hydrateVariablesForSandbox(ctxNow.variables, ctxNow.userName);
+      iframeRef.current?.contentWindow?.postMessage(
+        { __ycySandboxHostSync: true, type: 'variablesSync', variables: hydrated },
+        '*',
+      );
+    } catch {}
+  };
 
   return (
     <div ref={containerRef} style={{ width: '100%', minHeight: `${height}px` }}>
@@ -664,6 +683,7 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
           title="酒馆美化沙盒卡片"
           sandbox="allow-scripts"
           srcDoc={srcDoc}
+          onLoad={handleIframeLoad}
           style={{ width: '100%', height: `${height}px`, border: 'none', background: 'transparent', display: 'block' }}
           className="rounded-xl"
         />

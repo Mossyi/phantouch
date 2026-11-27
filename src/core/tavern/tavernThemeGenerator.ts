@@ -115,7 +115,9 @@ export const extractDominantRgbFromImageUrl = (url: string): Promise<RgbColor> =
     return;
   }
   const img = new Image();
-  img.crossOrigin = 'anonymous';
+  if (/^(?:https?:)?\/\//i.test(url)) {
+    img.crossOrigin = 'anonymous';
+  }
   img.onload = () => {
     try {
       const size = 24;

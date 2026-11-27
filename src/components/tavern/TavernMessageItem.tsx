@@ -661,7 +661,17 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
 
         {showImmersive && immersiveView && immersive ? (
           <div className="space-y-2">
-            <ImmersiveStoryCard view={immersiveView} memory={immersive.memory} template={immersive.template} onPickMove={immersive.onPickMove} onOpenGroupSettings={immersive.onOpenGroupSettings} fontSize={fontSize} searchQuery={searchQuery} />
+            <ImmersiveStoryCard
+              view={immersiveView}
+              memory={immersive.memory}
+              template={immersive.template}
+              onPickMove={immersive.onPickMove}
+              onOpenGroupSettings={immersive.onOpenGroupSettings}
+              fontSize={fontSize}
+              searchQuery={searchQuery}
+              forbidExternalMedia={!isUser && forbidExternalMedia}
+              onAllowExternalMedia={onAllowExternalMedia}
+            />
             {msg.translatedContent && (
               <div className="rounded-xl border border-amber-300/25 bg-black/30 px-3 py-2 text-rose-100">
                 <div className="mb-1 flex items-center gap-1 text-[9px] font-bold text-amber-200/90">
@@ -674,6 +684,8 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                     enabled={narrativeHighlight}
                     isUser={false}
                     isDark={true}
+                    forbidExternalMedia={!isUser && forbidExternalMedia}
+                    onAllowExternalMedia={onAllowExternalMedia}
                   />
                 </p>
               </div>
@@ -741,6 +753,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                   key={`sb_${segIdx}`}
                   html={safeSandboxHtml}
                   context={sandboxContext}
+                  forbidExternalMedia={!isUser && forbidExternalMedia}
                   onTriggerSlash={onSandboxTriggerSlash}
                   onUpdateVariables={onSandboxUpdateVariables}
                   onSetInputText={onSandboxSetInputText}
@@ -787,6 +800,8 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                     enabled={narrativeHighlight}
                     isUser={false}
                     isDark={false}
+                    forbidExternalMedia={!isUser && forbidExternalMedia}
+                    onAllowExternalMedia={onAllowExternalMedia}
                   />
                 </div>
               </div>
@@ -838,6 +853,8 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                     enabled={narrativeHighlight}
                     isUser={false}
                     isDark={false}
+                    forbidExternalMedia={!isUser && forbidExternalMedia}
+                    onAllowExternalMedia={onAllowExternalMedia}
                   />
                 </div>
               </div>
@@ -902,6 +919,20 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
             </div>
 
             {isPersistentImage ? (
+              forbidExternalMedia && isRemoteExternalMediaUrl(msg.flashImage.url) ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/40 bg-amber-950/50 px-2.5 py-2 text-[10.5px] text-amber-200">
+                  <span>🔒 已拦截外部图片（防 IP 泄露）</span>
+                  {onAllowExternalMedia && (
+                    <button
+                      type="button"
+                      onClick={onAllowExternalMedia}
+                      className="rounded-md bg-amber-400/20 px-2 py-0.5 text-[9.5px] font-bold text-amber-100 hover:bg-amber-400/30"
+                    >
+                      信任本角色卡外链
+                    </button>
+                  )}
+                </div>
+              ) : (
               <div className="space-y-2">
                 <button
                   onClick={() => onViewFlashImage({ url: msg.flashImage!.url, saveUrl: msg.flashImage!.downloadUrl, msgId: msg.id, ephemeral: false })}
@@ -916,10 +947,24 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                   <Download className="h-3.5 w-3.5" />保存图片
                 </button>
               </div>
+              )
             ) : msg.flashImage.isBurned ? (
               <div className="h-20 rounded-lg bg-slate-900 flex items-center justify-center text-slate-500 text-xs gap-1">
                 <EyeOff className="w-4 h-4" />
                 <span>图片引用已移除</span>
+              </div>
+            ) : forbidExternalMedia && isRemoteExternalMediaUrl(msg.flashImage.url) ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/40 bg-amber-950/50 px-2.5 py-2 text-[10.5px] text-amber-200">
+                <span>🔒 已拦截外部闪照链接（防 IP 泄露）</span>
+                {onAllowExternalMedia && (
+                  <button
+                    type="button"
+                    onClick={onAllowExternalMedia}
+                    className="rounded-md bg-amber-400/20 px-2 py-0.5 text-[9.5px] font-bold text-amber-100 hover:bg-amber-400/30"
+                  >
+                    信任本角色卡外链
+                  </button>
+                )}
               </div>
             ) : (
               <button
@@ -1045,12 +1090,12 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
             </div>
             {showMoreActions && (
               <div className={`mt-1 flex flex-wrap items-center gap-1 rounded-xl border px-2 py-1 ${showImmersive ? 'border-rose-300/25 bg-black/35 text-rose-200/85' : 'border-pink-100/90 bg-pink-50/40 text-slate-500'}`}>
-                <button onClick={() => onSaveCheckpoint(msg)} aria-label="保存消息检查点" title="保存到这条回复并创建分支检查点" className={`flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[9px] font-bold transition-colors ${showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'hover:bg-white hover:text-pink-600'}`}><GitBranch className="h-3 w-3" /><span>分支</span></button>
+                <button onClick={() => { setShowMoreActions(false); onSaveCheckpoint(msg); }} aria-label="保存消息检查点" title="保存到这条回复并创建分支检查点" className={`flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[9px] font-bold transition-colors ${showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'hover:bg-white hover:text-pink-600'}`}><GitBranch className="h-3 w-3" /><span>分支</span></button>
                 {onRewriteMessage && (
                   <button
                     type="button"
                     disabled={isLoading}
-                    onClick={() => onRewriteMessage(msg)}
+                    onClick={() => { setShowMoreActions(false); onRewriteMessage(msg); }}
                     aria-label="润色改写本条回复"
                     title="无损润色 / 扩写 / 精简本条回复（存为新候选 Swipe）"
                     className={`rounded-lg px-1.5 py-0.5 text-[9px] font-bold transition-colors disabled:opacity-50 ${showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'hover:bg-white hover:text-pink-600'}`}
@@ -1061,7 +1106,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                 {onToggleContextPin && (
                   <button
                     type="button"
-                    onClick={() => onToggleContextPin(msg)}
+                    onClick={() => { setShowMoreActions(false); onToggleContextPin(msg); }}
                     aria-label={msg.pinnedToContext ? '取消钉入上下文' : '钉入上下文永不截断'}
                     title={msg.pinnedToContext ? '已钉入上下文（点击取消）' : '钉入上下文：即使滚出历史滑窗也永不截断'}
                     className={`rounded-lg px-1.5 py-0.5 text-[9px] font-bold transition-colors ${
@@ -1076,7 +1121,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                 {onEditPrivateNote && (
                   <button
                     type="button"
-                    onClick={() => onEditPrivateNote(msg)}
+                    onClick={() => { setShowMoreActions(false); onEditPrivateNote(msg); }}
                     aria-label="编辑私人批注"
                     title={msg.privateNote ? '编辑本地私人批注（不发给 AI）' : '添加本地私人批注（不发给 AI）'}
                     className={`rounded-lg px-1.5 py-0.5 text-[9px] font-bold transition-colors ${
@@ -1089,7 +1134,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                   </button>
                 )}
                 <button
-                  onClick={() => void onGenerateAiImage(msg)}
+                  onClick={() => { setShowMoreActions(false); void onGenerateAiImage(msg); }}
                   disabled={Boolean(aiImageGeneratingId)}
                   aria-label={aiImageGeneratingId === msg.id ? 'AI 正在生成图片' : 'AI 生成本条回复图片'}
                   title="使用 AI 根据本条回复生成图片"
@@ -1100,7 +1145,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                 </button>
                 {onCutFromMessage && (
                   <button
-                    onClick={() => onCutFromMessage(msg)}
+                    onClick={() => { setShowMoreActions(false); onCutFromMessage(msg); }}
                     disabled={isLoading}
                     aria-label="从此楼向下裁剪"
                     title="删除本条及之后的全部对话（快速回溯剧情）"
