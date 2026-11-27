@@ -1030,6 +1030,7 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
       speakerCardId: safeTavernId(message.speakerCardId) || undefined,
       ...(typeof message.speakerName === 'string' && message.speakerName.trim() ? { speakerName: message.speakerName.trim().slice(0, 60) } : {}),
       ...(typeof message.privateNote === 'string' && message.privateNote.trim() ? { privateNote: message.privateNote.trim().slice(0, 500) } : {}),
+      ...(message.pinnedToContext === true ? { pinnedToContext: true } : {}),
       ...(typeof message.thinkingDurationMs === 'number' && Number.isFinite(message.thinkingDurationMs) && message.thinkingDurationMs > 0
         ? { thinkingDurationMs: Math.min(3_600_000, Math.round(message.thinkingDurationMs)) }
         : {}),

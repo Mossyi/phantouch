@@ -163,6 +163,7 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
       timestamp: parseSendDate(obj.send_date ?? obj.timestamp, baseTs + i * 1000),
       ...(hiddenFromAi ? { hiddenFromAi: true } : {}),
       ...(typeof extra?.private_note === 'string' && extra.private_note.trim() ? { privateNote: extra.private_note.trim().slice(0, 500) } : {}),
+      ...(extra?.pinned_to_context === true ? { pinnedToContext: true } : {}),
       ...(displayedThinking ? { thinking: displayedThinking } : {}),
       ...(resolvedUsage ? { usage: resolvedUsage } : {}),
       ...(candidateReplies ? { candidateReplies } : {}),
@@ -205,6 +206,7 @@ export const exportSillyTavernJsonl = (
     if (msg.thinking) extra.reasoning = msg.thinking;
     if (msg.hiddenFromAi) extra.is_hidden = true;
     if (msg.privateNote) extra.private_note = msg.privateNote;
+    if (msg.pinnedToContext) extra.pinned_to_context = true;
     if (msg.usage?.model) extra.model = msg.usage.model;
     if (msg.usage?.completionTokens) extra.token_count = msg.usage.completionTokens;
     const swipeInfo = msg.swipeInfo && msg.swipeInfo.length > 0

@@ -300,7 +300,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'pass', 'echo', 'if', 'while', 'break', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup', 'buttons', 'input', 'fuzzy',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
-  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'addswipe', 'getmessage', 'mes-edit', 'costume', 'expression-set', 'expression-list', 'sprite', 'show-gallery', 'translate', 'regex-state', 'expression-fallback', 'wordcount', 'macros', 'run', 'qr-create', 'findwi', 'getwi', 'setwi', 'createwi', 'wi-recommend', 'wi-active', 'save-as-lore', 'persona-overlay', 'annotate', 'autotitle', 'inrep', 'polish', 'upgrade-draft', 'novel', 'collapse-range', 'bio', 'merge-archive', 'dicetray', 'quote-card', 'random', 'calc', 'char-info', 'single', 'timeline', 'tracker', 'context-cutoff', 'cutoff', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
+  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'addswipe', 'getmessage', 'mes-edit', 'costume', 'expression-set', 'expression-list', 'sprite', 'show-gallery', 'translate', 'regex-state', 'expression-fallback', 'wordcount', 'macros', 'run', 'qr-create', 'findwi', 'getwi', 'setwi', 'createwi', 'wi-recommend', 'wi-active', 'save-as-lore', 'persona-overlay', 'annotate', 'autotitle', 'inrep', 'polish', 'upgrade-draft', 'novel', 'collapse-range', 'bio', 'merge-archive', 'dicetray', 'quote-card', 'stats', 'perf', 'extract-branch', 'cost', 'relations', 'snippet', 'palette', 'cmd', 'pin-context', 'extract-npc', 'choices', 'random', 'calc', 'char-info', 'single', 'timeline', 'tracker', 'context-cutoff', 'cutoff', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -435,6 +435,26 @@ export interface TavernSlashScriptHost {
   openQuoteCard?: (floor?: number) => string;
   /** ST `/save-as-lore [id=-1] <词条名>`：将某条精彩剧情回复一键转存为世界书词条 */
   saveMessageAsLore?: (index: number, entryName: string) => string;
+  /** ST `BetterSimTracker` `/stats [auto | +/-N 属性名]`：打开数值关系面板或增减属性 */
+  manageCharacterStats?: (spec?: string) => Promise<string> | string;
+  /** ST `ScenePulse` `/perf`：查询当前对话分模型延迟、速度与缓存命中遥测 */
+  getPerformanceTelemetry?: () => string;
+  /** ST `/extract-branch <起始-结束> [标题]`：将指定楼层区间抽离另存为独立新支线存档 */
+  extractBranchRange?: (startFloor: number, endFloor: number, title?: string) => Promise<string> | string;
+  /** ST `ST-Calc` `/cost`：估算当前对话 API Token 花费与 Prompt 缓存省钱金额 */
+  getChatCostEstimate?: () => string;
+  /** ST 群聊/多角色人物关系网 `/relations`：打开人物关系矩阵面板 */
+  openGroupRelations?: () => string;
+  /** ST `/snippet [关键词]`：打开 RP 短语收藏夹或直接将匹配短语追加到输入框 */
+  applyPhraseSnippet?: (query?: string) => string;
+  /** ST `/palette`（别名 `/cmd` / Ctrl+K）：打开全局快捷工具与指令搜索面板 */
+  openCommandPalette?: () => string;
+  /** ST `/pin-context [id=-1]`：切换指定楼层“常驻上下文不截断”钉选状态 */
+  toggleMessageContextPin?: (index: number) => string;
+  /** ST `/extract-npc <NPC名称>`：从当前剧情提炼 NPC 并一键创建独立角色卡 */
+  extractNpcToCard?: (npcName: string) => Promise<string> | string;
+  /** ST `/choices`：打开互动剧情分支选项生成器 (CYOA) */
+  openStoryChoices?: () => string;
   rng?: () => number;
 }
 
@@ -2442,6 +2462,131 @@ const runPipelineSegments = async (
         }
         break;
       }
+
+      case 'stats': {
+        const spec = stripSurroundingQuotes(arg || '').trim() || undefined;
+        if (host.manageCharacterStats) {
+          const res = await host.manageCharacterStats(spec);
+          state.pipe = res || '';
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /stats 角色数值面板');
+        }
+        break;
+      }
+
+      case 'perf': {
+        if (host.getPerformanceTelemetry) {
+          const res = host.getPerformanceTelemetry();
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /perf 性能遥测');
+        }
+        break;
+      }
+
+      case 'extract-branch': {
+        const match = arg.trim().match(/^(\d+)\s*[-~到至]\s*(\d+)(?:\s+([\s\S]+))?$/);
+        if (!match) {
+          host.notice('用法：/extract-branch <起始楼-结束楼> [支线标题]（例如 /extract-branch 10-25 雨夜支线）');
+        } else if (host.extractBranchRange) {
+          const startFloor = Number(match[1]);
+          const endFloor = Number(match[2]);
+          const title = stripSurroundingQuotes(match[3] || '').trim() || undefined;
+          const res = await host.extractBranchRange(startFloor, endFloor, title);
+          state.pipe = res || '';
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /extract-branch 区间抽离支线');
+        }
+        break;
+      }
+
+      case 'cost': {
+        if (host.getChatCostEstimate) {
+          const res = host.getChatCostEstimate();
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /cost 费用估算');
+        }
+        break;
+      }
+
+      case 'relations': {
+        if (host.openGroupRelations) {
+          const res = host.openGroupRelations();
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /relations 人物关系网');
+        }
+        break;
+      }
+
+      case 'snippet': {
+        const query = stripSurroundingQuotes(arg || '').trim() || undefined;
+        if (host.applyPhraseSnippet) {
+          const res = host.applyPhraseSnippet(query);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /snippet 短语收藏夹');
+        }
+        break;
+      }
+
+      case 'palette':
+      case 'cmd': {
+        if (host.openCommandPalette) {
+          const res = host.openCommandPalette();
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /palette 全局命令面板');
+        }
+        break;
+      }
+
+      case 'pin-context': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const rawIdx = named.id !== undefined ? Number(named.id) : (positional ? Number(positional) : -1);
+        const targetIndex = Number.isInteger(rawIdx) ? rawIdx : -1;
+        if (host.toggleMessageContextPin) {
+          const res = host.toggleMessageContextPin(targetIndex);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /pin-context 上下文钉选');
+        }
+        break;
+      }
+
+      case 'extract-npc': {
+        const npcName = stripSurroundingQuotes(arg || state.pipe || '').trim();
+        if (!npcName) {
+          host.notice('用法：/extract-npc <NPC 名称>（从当前对话自动提炼为独立角色卡）');
+        } else if (host.extractNpcToCard) {
+          const res = await host.extractNpcToCard(npcName);
+          state.pipe = res || '';
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /extract-npc 提炼 NPC 角色卡');
+        }
+        break;
+      }
+
+      case 'choices': {
+        if (host.openStoryChoices) {
+          const res = host.openStoryChoices();
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /choices 剧情分支选项');
+        }
+        break;
+      }
     }
   }
 
@@ -2547,6 +2692,16 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/dicetray', insertText: '/dicetray', description: 'ST Extension-Dice 打开可视化 D&D 多面骰盘（支持优势/劣势与检定发送）' },
   { kind: 'command', token: '/quote-card', insertText: '/quote-card ', description: '为当前回复或指定楼层生成精美台词金句分享海报' },
   { kind: 'command', token: '/save-as-lore', insertText: '/save-as-lore ', description: '将指定楼层的精彩设定/回复一键沉淀为世界书词条' },
+  { kind: 'command', token: '/stats', insertText: '/stats ', description: 'ST BetterSimTracker 打开角色数值关系面板（支持 /stats +5 信任度 或 /stats auto）' },
+  { kind: 'command', token: '/perf', insertText: '/perf', description: 'ST ScenePulse 查看当前对话分模型响应速度与 Prompt 缓存命中率遥测' },
+  { kind: 'command', token: '/extract-branch', insertText: '/extract-branch 1-20 ', description: '将指定楼层区间无损抽离另存为独立剧情支线存档' },
+  { kind: 'command', token: '/cost', insertText: '/cost', description: 'ST-Calc 估算当前对话 API 花费与 Prompt 缓存节省金额' },
+  { kind: 'command', token: '/relations', insertText: '/relations', description: '打开多角色/群聊人物关系网约束面板' },
+  { kind: 'command', token: '/snippet', insertText: '/snippet ', description: '打开高频 RP 动作短语收藏夹或按关键词插入输入框' },
+  { kind: 'command', token: '/palette', insertText: '/palette', description: '打开 Ctrl+K 全局快捷工具与指令模糊搜索面板' },
+  { kind: 'command', token: '/pin-context', insertText: '/pin-context -1', description: '将指定楼层钉入上下文（滚出历史滑窗后仍永不截断）' },
+  { kind: 'command', token: '/extract-npc', insertText: '/extract-npc ', description: '从当前剧情将新出场 NPC 一键提炼为独立可游玩角色卡' },
+  { kind: 'command', token: '/choices', insertText: '/choices', description: '生成 4 条风格迥异的互动小说分支行动选项 (CYOA)' },
   { kind: 'command', token: '/temp', insertText: '/temp 0.9', description: '查看或实时调整生成温度 (0..2)' },
   { kind: 'command', token: '/maxtokens', insertText: '/maxtokens 3000', description: '查看或实时调整最大输出 Token' },
   { kind: 'command', token: '/topp', insertText: '/topp 0.92', description: '查看或实时调整 Top-P 采样阈值' },

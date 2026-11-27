@@ -273,10 +273,13 @@ import {
   applyChapterCollapseToMessages,
   buildAutoChatTitlePrompt,
   buildChapterCollapsePrompt,
+  computeChatPerformanceTelemetry,
   computeGlobalTavernStatsAsync,
   type TavernGlobalStatsSummary,
   computeTavernChatStats,
   deleteTavernAutoBackup,
+  extractFloorRangeMessages,
+  formatPerformanceTelemetrySummary,
   loadTavernAutoBackups,
   parseAutoChatTitleReply,
   saveTavernAutoBackup,
@@ -312,6 +315,11 @@ const TavernChapterCollapseModal = lazy(() => import('./TavernChatToolsModals').
 const TavernCharacterBioModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernCharacterBioModal })));
 const TavernDiceTrayModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernDiceTrayModal })));
 const TavernQuoteCardModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernQuoteCardModal })));
+const TavernCharacterStatsModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernCharacterStatsModal })));
+const TavernGroupRelationsModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernGroupRelationsModal })));
+const TavernPhraseSnippetsModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernPhraseSnippetsModal })));
+const TavernCommandPaletteModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernCommandPaletteModal })));
+const TavernStoryChoicesModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernStoryChoicesModal })));
 import { TavernVirtualizedMessageList } from './TavernVirtualizedMessageList';
 import { useTavernTts } from './hooks/useTavernTts';
 import { useTavernBatchSelection } from './hooks/useTavernBatchSelection';
@@ -379,6 +387,35 @@ import {
   buildMessageRewritePrompt,
   type TavernRewriteStyle,
 } from '../../core/tavern/tavernSlopInspector';
+import {
+  adjustCharacterStatValue,
+  buildCharacterStatsDepthEntry,
+  buildCharacterStatsUpdatePrompt,
+  loadTavernCharacterStats,
+  parseAndApplyCharacterStatsDeltaJson,
+  saveTavernCharacterStats,
+  type TavernCharacterStatsState,
+} from '../../core/tavern/tavernCharacterStats';
+import {
+  estimateChatApiCost,
+  formatChatCostSummary,
+} from '../../core/tavern/tavernCostEstimator';
+import {
+  buildGroupRelationsDepthEntry,
+  loadTavernGroupRelations,
+  saveTavernGroupRelations,
+  type TavernGroupRelationsState,
+} from '../../core/tavern/tavernGroupRelations';
+import { findPhraseSnippetByQuery } from '../../core/tavern/tavernPhraseSnippets';
+import {
+  buildNpcCardExtractionPrompt,
+  parseNpcCardExtractionReply,
+} from '../../core/tavern/tavernCardWriter';
+import {
+  buildStoryChoicesPrompt,
+  parseStoryChoicesJson,
+  type TavernStoryChoice,
+} from '../../core/tavern/tavernStoryChoices';
 import { exportTextFile } from '../../core/ui/exportFile';
 import {
   isAutoBackgroundSwitchEnabled,
@@ -1134,6 +1171,27 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [showCharacterBioModal, setShowCharacterBioModal] = useState(false);
   const [showDiceTrayModal, setShowDiceTrayModal] = useState(false);
   const [quoteCardTarget, setQuoteCardTarget] = useState<{ quote: string; floor?: number } | null>(null);
+  const [showCharacterStatsModal, setShowCharacterStatsModal] = useState(false);
+  const [characterStatsState, setCharacterStatsState] = useState<TavernCharacterStatsState>(() => loadTavernCharacterStats(activeCard.id));
+  const [syncingCharacterStats, setSyncingCharacterStats] = useState(false);
+  const [showGroupRelationsModal, setShowGroupRelationsModal] = useState(false);
+  const [groupRelationsState, setGroupRelationsState] = useState<TavernGroupRelationsState>(() => loadTavernGroupRelations(activeCard.id));
+  const [showPhraseSnippetsModal, setShowPhraseSnippetsModal] = useState(false);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [showStoryChoicesModal, setShowStoryChoicesModal] = useState(false);
+  const [storyChoices, setStoryChoices] = useState<TavernStoryChoice[]>([]);
+  const [loadingStoryChoices, setLoadingStoryChoices] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowCommandPalette((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
   const [lastTriggeredWorldbookEntries, setLastTriggeredWorldbookEntries] = useState<Array<{
     bookName: string;
     entryName: string;
@@ -1152,6 +1210,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   useEffect(() => {
     setSceneTrackerState(loadTavernSceneTracker(activeCard.id));
     setPersonaOverlayState(loadTavernPersonaOverlay(activeCard.id));
+    setCharacterStatsState(loadTavernCharacterStats(activeCard.id));
+    setGroupRelationsState(loadTavernGroupRelations(activeCard.id));
     setLastTriggeredWorldbookEntries([]);
     setWiHudExpanded(false);
   }, [activeCard.id]);
@@ -6067,6 +6127,113 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           saveTavernWorldbooks(res.books);
           return `📌 已将 #${resolvedIdx + 1} 楼沉淀为世界书「${res.bookName}」词条「${res.entry.name}」`;
         },
+        manageCharacterStats: async (spec) => {
+          if (!spec) {
+            setShowCharacterStatsModal(true);
+            return `已打开「${activeCard.name}」关系与 RPG 数值面板`;
+          }
+          if (spec.toLowerCase() === 'auto') {
+            if (characterStatsState.stats.length === 0) {
+              setShowCharacterStatsModal(true);
+              return '请先在数值面板中套用模板或添加属性';
+            }
+            const ctrl = new AbortController();
+            const prompt = buildCharacterStatsUpdatePrompt(
+              characterStatsState,
+              messagesRef.current.slice(-6),
+              activeCard.nickname || activeCard.name,
+              store.getTavernModelConfig().userName || '旅人',
+            );
+            const raw = await runTavernTextModel(prompt.systemPrompt, prompt.userPrompt, ctrl.signal, 'objective_eval');
+            const applied = parseAndApplyCharacterStatsDeltaJson(raw, characterStatsState);
+            if (applied.changes.length === 0) return '近期对话暂无明显属性数值变动';
+            const saved = saveTavernCharacterStats(activeCard.id, applied.state);
+            setCharacterStatsState(saved);
+            return `📊 剧情数值结算：${applied.changes.join('；')}`;
+          }
+          const deltaMatch = spec.match(/^([+-]?\d+)\s+(.+)$/);
+          if (deltaMatch) {
+            const delta = Number(deltaMatch[1]);
+            const name = deltaMatch[2].trim();
+            const res = adjustCharacterStatValue(characterStatsState, name, delta, '斜杠指令调整');
+            if (!res.changed) return res.summary || `未找到属性「${name}」`;
+            const saved = saveTavernCharacterStats(activeCard.id, res.state);
+            setCharacterStatsState(saved);
+            return `📊 ${res.summary}`;
+          }
+          setShowCharacterStatsModal(true);
+          return '用法：/stats（打开面板）、/stats auto（AI结算）或 /stats +5 信任度';
+        },
+        getPerformanceTelemetry: () => {
+          const report = computeChatPerformanceTelemetry(messagesRef.current);
+          return formatPerformanceTelemetrySummary(report);
+        },
+        extractBranchRange: async (startFloor, endFloor, title) => {
+          const res = extractFloorRangeMessages(messagesRef.current, startFloor, endFloor);
+          if (res.messages.length === 0) return '指定楼层区间内没有可抽离的消息';
+          const branchTitle = title || `抽离支线 #${res.startFloor}–#${res.endFloor}`;
+          const saved = await store.saveChatArchiveAsync(activeCard.id, res.messages, 'branch', branchTitle);
+          if (!saved) return '抽离保存失败：档案库可能已满';
+          await refreshArchives();
+          return `✂️ 已将 #${res.startFloor}–#${res.endFloor} 共 ${res.messages.length} 条消息抽离另存为独立支线「${branchTitle}」`;
+        },
+        getChatCostEstimate: () => formatChatCostSummary(estimateChatApiCost(messagesRef.current)),
+        openGroupRelations: () => {
+          setShowGroupRelationsModal(true);
+          return `已打开「${activeCard.name}」人物关系网约束面板`;
+        },
+        applyPhraseSnippet: (query) => {
+          if (!query) {
+            setShowPhraseSnippetsModal(true);
+            return '已打开高频 RP 动作与短语收藏夹';
+          }
+          const matched = findPhraseSnippetByQuery(query);
+          if (!matched) return `未找到匹配「${query}」的常用短语`;
+          setInput(input.trim() ? `${input.trimEnd()}\n${matched.text}` : matched.text);
+          return `✍️ 已将短语「${matched.label}」追加到输入框`;
+        },
+        openCommandPalette: () => {
+          setShowCommandPalette(true);
+          return '已打开全局快捷工具与指令速搜面板（Ctrl+K）';
+        },
+        toggleMessageContextPin: (index) => {
+          const cur = messagesRef.current;
+          if (cur.length === 0) return '当前没有可钉选的消息';
+          const resolvedIdx = index < 0 ? cur.length + index : index;
+          if (resolvedIdx < 0 || resolvedIdx >= cur.length) return `楼层索引 ${index} 超出范围`;
+          const target = cur[resolvedIdx];
+          const nextPinned = !target.pinnedToContext;
+          const next = cur.map((m, i) => (i === resolvedIdx ? { ...m, pinnedToContext: nextPinned || undefined } : m));
+          messagesRef.current = next;
+          setMessages(next);
+          void store.saveSessionAsync(activeCard.id, next);
+          return nextPinned ? `📌 已将 #${resolvedIdx + 1} 楼钉入上下文（滑窗永不截断）` : `已取消 #${resolvedIdx + 1} 楼的上下文钉选`;
+        },
+        extractNpcToCard: async (npcName) => {
+          const ctrl = new AbortController();
+          const untrack = typeof trackAuxController === 'function' ? trackAuxController(ctrl) : () => {};
+          try {
+            const prompt = buildNpcCardExtractionPrompt(
+              messagesRef.current,
+              npcName,
+              activeCard.nickname || activeCard.name,
+              store.getTavernModelConfig().userName || '旅人',
+            );
+            const raw = await runTavernTextModel(prompt.systemPrompt, prompt.userPrompt, ctrl.signal, 'summary');
+            const newCard = parseNpcCardExtractionReply(raw, npcName);
+            if (!newCard) return `未能从近期剧情中提炼出「${npcName}」的有效角色卡`;
+            const ok = await store.addCardAsync(newCard);
+            return ok ? `🎭 已从剧情将 NPC「${newCard.name}」转化为独立角色卡并加入角色库！` : '保存新 NPC 角色卡失败，存储空间可能不足';
+          } catch (err) {
+            return err instanceof Error ? `NPC 提炼失败：${err.message}` : 'NPC 提炼失败';
+          } finally {
+            untrack();
+          }
+        },
+        openStoryChoices: () => {
+          setShowStoryChoicesModal(true);
+          return '已打开互动剧情分支选项生成器（ST Story Choices）';
+        },
         translateText: async (text) => {
           const ctrl = new AbortController();
           const untrack = typeof trackAuxController === 'function' ? trackAuxController(ctrl) : () => {};
@@ -6983,6 +7150,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           order: 15,
           content: personaOverlaySection,
         });
+      }
+      const charStatsDepthEntry = !isOOC && typeof buildCharacterStatsDepthEntry === 'function' && typeof characterStatsState !== 'undefined'
+        ? buildCharacterStatsDepthEntry(characterStatsState, activeCard.nickname || activeCard.name)
+        : null;
+      if (charStatsDepthEntry) {
+        combinedDepthEntries.push(charStatsDepthEntry);
+      }
+      const groupRelDepthEntry = !isOOC && typeof buildGroupRelationsDepthEntry === 'function' && typeof groupRelationsState !== 'undefined'
+        ? buildGroupRelationsDepthEntry(groupRelationsState)
+        : null;
+      if (groupRelDepthEntry) {
+        combinedDepthEntries.push(groupRelDepthEntry);
       }
       // 发送前一次性导演悄悄话（Pre-send Guided Directive @D0，发完自动清空不入聊天历史）
       const turnGuidedDirective = !isOOC && typeof consumeGuidedDirective === 'function' ? consumeGuidedDirective() : '';
@@ -9138,6 +9317,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     onOpenSwipeGrid: (_m: ChatMsg) => {},
     onEditPrivateNote: (_m: ChatMsg) => {},
     onRewriteMessage: (_m: ChatMsg) => {},
+    onToggleContextPin: (_m: ChatMsg) => {},
     onPickMove: (_text: string) => {},
     onOpenGroupSettings: () => {},
   });
@@ -9193,6 +9373,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       showFeatureNotice(trimmed ? '📝 已保存本地私人批注（不发给 AI）' : '已清除该楼层私人批注');
     },
     onRewriteMessage: (m) => { setRewriteTargetMessage(m); },
+    onToggleContextPin: (m) => {
+      const nextPinned = !m.pinnedToContext;
+      const updated = messagesRef.current.map((item) => (
+        item.id === m.id ? { ...item, pinnedToContext: nextPinned || undefined } : item
+      ));
+      messagesRef.current = updated;
+      setMessages(updated);
+      void store.saveSessionAsync(activeCard.id, updated);
+      showFeatureNotice(nextPinned ? '📌 已钉入上下文：即使滚出历史滑窗也永不截断' : '已取消该楼层的上下文钉选');
+    },
     onPickMove: fillImmersiveMove,
     onOpenGroupSettings: openImmersiveGroupSettings,
   };
@@ -9225,6 +9415,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     onOpenSwipeGrid: (m: ChatMsg) => msgHandlersRef.current.onOpenSwipeGrid(m),
     onEditPrivateNote: (m: ChatMsg) => msgHandlersRef.current.onEditPrivateNote(m),
     onRewriteMessage: (m: ChatMsg) => msgHandlersRef.current.onRewriteMessage(m),
+    onToggleContextPin: (m: ChatMsg) => msgHandlersRef.current.onToggleContextPin(m),
     onPickMove: (text: string) => msgHandlersRef.current.onPickMove(text),
     onOpenGroupSettings: () => msgHandlersRef.current.onOpenGroupSettings(),
   }), []);
@@ -9780,6 +9971,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   onOpenSwipeGrid={stableMsgHandlers.onOpenSwipeGrid}
                   onEditPrivateNote={stableMsgHandlers.onEditPrivateNote}
                   onRewriteMessage={stableMsgHandlers.onRewriteMessage}
+                  onToggleContextPin={stableMsgHandlers.onToggleContextPin}
                   />
                 </React.Fragment>
               );
@@ -10580,6 +10772,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
       {showActionMenu && (
         <div role="region" aria-label="会话工具" data-allow-scroll="true" className="tavern-floating-panel absolute bottom-[calc(10.1rem+clamp(0px,env(safe-area-inset-bottom,0px),1.75rem))] right-2 z-40 max-h-[calc(100%_-_11rem)] w-[19.5rem] max-w-[calc(100%_-_1rem)] overflow-y-auto overscroll-contain rounded-3xl border border-pink-200 p-3 shadow-xl space-y-3">
+          <button
+            type="button"
+            onClick={() => { setShowActionMenu(false); setShowCommandPalette(true); }}
+            className="flex w-full items-center justify-between gap-2 rounded-2xl border border-pink-200/90 bg-pink-50/70 px-3 py-1.5 text-[10px] font-bold text-slate-600 hover:bg-pink-100/70"
+          >
+            <span>🔎 速搜全部工具与指令…</span>
+            <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[8.5px] font-black text-pink-600 shadow-xs">Ctrl+K</span>
+          </button>
           {/* 分区 1：⚡ 创作与互动 */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between px-1">
@@ -10795,6 +10995,36 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               >
                 <IdCard className="mx-auto h-4 w-4 text-pink-600" />
                 <span className="mt-1 block text-[9px] font-bold">角色速查</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setShowActionMenu(false); setShowCharacterStatsModal(true); }}
+                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${characterStatsState.enabled && characterStatsState.stats.length > 0 ? 'border-pink-300 bg-pink-50 text-pink-900' : 'border-pink-200/70 bg-white text-slate-700 hover:bg-pink-50/60'}`}
+              >
+                {characterStatsState.stats.length > 0 && (
+                  <span className="absolute right-1 top-1 rounded-full bg-pink-500 px-1 text-[7px] font-bold text-white">{characterStatsState.stats.length}</span>
+                )}
+                <BarChart3 className="mx-auto h-4 w-4 text-pink-600" />
+                <span className="mt-1 block text-[9px] font-bold">关系与属性</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setShowActionMenu(false); setShowGroupRelationsModal(true); }}
+                className={`relative rounded-2xl border p-2.5 text-center shadow-xs transition-colors ${groupRelationsState.enabled && groupRelationsState.links.length > 0 ? 'border-indigo-300 bg-indigo-50 text-indigo-900' : 'border-indigo-200/70 bg-white text-slate-700 hover:bg-indigo-50/60'}`}
+              >
+                {groupRelationsState.links.length > 0 && (
+                  <span className="absolute right-1 top-1 rounded-full bg-indigo-500 px-1 text-[7px] font-bold text-white">{groupRelationsState.links.length}</span>
+                )}
+                <Users className="mx-auto h-4 w-4 text-indigo-600" />
+                <span className="mt-1 block text-[9px] font-bold">人物关系网</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setShowActionMenu(false); setShowPhraseSnippetsModal(true); }}
+                className="rounded-2xl border border-amber-200 bg-amber-50/65 p-2.5 text-center text-slate-700 shadow-xs transition-colors hover:bg-amber-100"
+              >
+                <StickyNote className="mx-auto h-4 w-4 text-amber-600" />
+                <span className="mt-1 block text-[9px] font-bold">短语收藏夹</span>
               </button>
             </div>
           </div>
@@ -13014,6 +13244,140 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           initialQuote={quoteCardTarget.quote}
           floor={quoteCardTarget.floor}
           onClose={() => setQuoteCardTarget(null)}
+        />
+      )}
+
+      {showCharacterStatsModal && (
+        <TavernCharacterStatsModal
+          open={true}
+          charName={activeCard.nickname || activeCard.name}
+          state={characterStatsState}
+          syncing={syncingCharacterStats}
+          onChange={(next) => {
+            const saved = saveTavernCharacterStats(activeCard.id, next);
+            setCharacterStatsState(saved);
+          }}
+          onAiSync={async () => {
+            setSyncingCharacterStats(true);
+            try {
+              const prompt = buildCharacterStatsUpdatePrompt(
+                characterStatsState,
+                messagesRef.current.slice(-6),
+                activeCard.nickname || activeCard.name,
+                store.getTavernModelConfig().userName || '旅人',
+              );
+              const ctrl = new AbortController();
+              const raw = await runTavernTextModel(prompt.systemPrompt, prompt.userPrompt, ctrl.signal, 'objective_eval');
+              const applied = parseAndApplyCharacterStatsDeltaJson(raw, characterStatsState);
+              if (applied.changes.length === 0) {
+                showFeatureNotice('近期剧情未触发属性变动');
+                return;
+              }
+              const saved = saveTavernCharacterStats(activeCard.id, applied.state);
+              setCharacterStatsState(saved);
+              showFeatureNotice(`📊 数值结算：${applied.changes.join('；')}`);
+            } catch (err) {
+              showFeatureNotice(err instanceof Error ? `数值结算失败：${err.message}` : '数值结算失败');
+            } finally {
+              setSyncingCharacterStats(false);
+            }
+          }}
+          onClose={() => setShowCharacterStatsModal(false)}
+        />
+      )}
+
+      {showGroupRelationsModal && (
+        <TavernGroupRelationsModal
+          open={true}
+          charName={activeCard.nickname || activeCard.name}
+          suggestedNames={[
+            activeCard.nickname || activeCard.name,
+            store.getTavernModelConfig().userName || '旅人',
+          ]}
+          state={groupRelationsState}
+          onChange={(next) => {
+            const saved = saveTavernGroupRelations(activeCard.id, next);
+            setGroupRelationsState(saved);
+          }}
+          onClose={() => setShowGroupRelationsModal(false)}
+        />
+      )}
+
+      {showPhraseSnippetsModal && (
+        <TavernPhraseSnippetsModal
+          open={true}
+          onInsertSnippet={(snippetText) => {
+            setInput(input.trim() ? `${input.trimEnd()}\n${snippetText}` : snippetText);
+            showFeatureNotice('✍️ 已将短语追加到输入框');
+          }}
+          onClose={() => setShowPhraseSnippetsModal(false)}
+        />
+      )}
+
+      {showStoryChoicesModal && (
+        <TavernStoryChoicesModal
+          open={true}
+          charName={activeCard.nickname || activeCard.name}
+          choices={storyChoices}
+          loading={loadingStoryChoices}
+          onGenerate={async () => {
+            setLoadingStoryChoices(true);
+            try {
+              const prompt = buildStoryChoicesPrompt(
+                messagesRef.current,
+                activeCard.nickname || activeCard.name,
+                store.getTavernModelConfig().userName || '旅人',
+              );
+              const ctrl = new AbortController();
+              const raw = await runTavernTextModel(prompt.systemPrompt, prompt.userPrompt, ctrl.signal, 'reply_suggestions');
+              const parsed = parseStoryChoicesJson(raw);
+              setStoryChoices(parsed);
+              if (parsed.length === 0) showFeatureNotice('AI 未返回有效分支选项，请重试');
+            } catch (err) {
+              showFeatureNotice(err instanceof Error ? `生成分支失败：${err.message}` : '生成分支失败');
+            } finally {
+              setLoadingStoryChoices(false);
+            }
+          }}
+          onPickChoice={(text, sendNow) => {
+            if (sendNow) void handleSend(text);
+            else setInput(text);
+          }}
+          onClose={() => setShowStoryChoicesModal(false)}
+        />
+      )}
+
+      {showCommandPalette && (
+        <TavernCommandPaletteModal
+          open={true}
+          actions={[
+            { id: 'cmd_choices', title: '🧭 互动剧情分支选项 (CYOA)', subtitle: '生成 4 条不同路线的行动建议与后果预判', keywords: 'choices 分支 选项 互动 路线', badge: '/choices', run: () => setShowStoryChoicesModal(true) },
+            { id: 'cmd_tracker', title: '📍 场景状态追踪 (ST Tracker)', subtitle: '维护时间、地点、衣着、情绪与随身物品 @D 注入', keywords: 'tracker 状态 追踪 地点 衣着 道具', badge: '/tracker', run: () => setShowTrackerModal(true) },
+            { id: 'cmd_stats', title: '📊 角色关系与 RPG 属性面板', subtitle: '信任度/亲密度/HP/SAN 进度条与历史回滚', keywords: 'stats 关系 亲密 信任 属性 rpg bettersimtracker', badge: '/stats', run: () => setShowCharacterStatsModal(true) },
+            { id: 'cmd_relations', title: '🔗 人物关系网约束矩阵', subtitle: '维护多角色/NPC 两两立场与隐藏关系 @D3 注入', keywords: 'relations 关系网 群聊 立场 阵营', badge: '/relations', run: () => setShowGroupRelationsModal(true) },
+            { id: 'cmd_timeline', title: '📜 剧情楼层时间轴', subtitle: '快速浏览、搜索与一键跳转任意历史楼层', keywords: 'timeline 时间轴 跳转 楼层 导航', badge: '/timeline', run: () => setShowTimelineModal(true) },
+            { id: 'cmd_novel', title: '📖 纯享沉浸小说阅读器', subtitle: '全屏无干扰连续小说视图，支持宣纸/护眼/深夜主题', keywords: 'novel 小说 阅读器 电子书 沉浸', badge: '/novel', run: () => setShowNovelReaderModal(true) },
+            { id: 'cmd_dicetray', title: '🎲 可视化跑团骰盘 (D&D Dice)', subtitle: 'd4–d100、修正值、优势/劣势与大成功检定', keywords: 'dice 骰子 跑团 检定 trpg 优势 劣势', badge: '/dicetray', run: () => setShowDiceTrayModal(true) },
+            { id: 'cmd_slop', title: '🛡️ AI 防套话与复读体检', subtitle: '扫描高频八股文与跨轮复读，一键生成防套话规则', keywords: 'slop 套话 复读 体检 八股文 repetition', badge: '/inrep', run: () => setShowSlopInspectorModal(true) },
+            { id: 'cmd_wirec', title: '📖 AI 提炼世界书词条', subtitle: '从近期剧情自动归纳新人物/地点/伏笔写入世界书', keywords: 'worldbook lorebook 提炼 世界书 词条', badge: '/wi-recommend', run: () => setShowWorldbookRecommender(true) },
+            { id: 'cmd_persona', title: '🎭 快捷切人设 & 临时身份补丁', subtitle: '对话内切换绑定人设或叠加不污染主档的临时伪装', keywords: 'persona 人设 补丁 伪装 马甲', badge: '/persona-overlay', run: () => setShowQuickPersonaModal(true) },
+            { id: 'cmd_collapse', title: '📦 分段剧情章回折叠压缩', subtitle: '浓缩指定区间为章回摘要并隐藏原文省 Token', keywords: 'collapse 折叠 章回 总结 省token qvink', badge: '/collapse-range', run: () => setShowChapterCollapseModal(true) },
+            { id: 'cmd_bio', title: '🪪 角色设定速查 & 导出 .md', subtitle: '聊天内速查角色描述/性格/场景并导出 Markdown 说明书', keywords: 'bio 角色 档案 速查 说明书 markdown', badge: '/bio', run: () => setShowCharacterBioModal(true) },
+            { id: 'cmd_snippets', title: '✍️ 高频 RP 动作短语收藏夹', subtitle: '一键将常用动作描写或 OOC 微调追加到输入框', keywords: 'snippet 短语 动作 收藏夹 模板', badge: '/snippet', run: () => setShowPhraseSnippetsModal(true) },
+            { id: 'cmd_quote', title: '🖼️ 生成台词金句分享海报', subtitle: '将最新精彩对白排成 1080×1350 高清 PNG 卡片', keywords: 'quote 海报 金句 卡片 分享 截图', badge: '/quote-card', run: () => {
+              const lastIdx = messages.map((m) => m.role).lastIndexOf('assistant');
+              const target = lastIdx >= 0 ? messages[lastIdx] : messages[messages.length - 1];
+              if (target) setQuoteCardTarget({ quote: target.content, floor: (lastIdx >= 0 ? lastIdx : messages.length - 1) + 1 });
+            } },
+            { id: 'cmd_cost', title: '💰 估算当前对话 API 花费', subtitle: '按模型单价与缓存命中折扣统计美元/人民币费用', keywords: 'cost 费用 账单 省钱 缓存 token', badge: '/cost', run: () => showFeatureNotice(formatChatCostSummary(estimateChatApiCost(messagesRef.current))) },
+            { id: 'cmd_perf', title: '⚡ 查看分模型性能遥测', subtitle: '查看平均耗时、吐字速度 (tok/s) 与缓存命中率', keywords: 'perf 性能 速度 延迟 遥测 tps', badge: '/perf', run: () => showFeatureNotice(formatPerformanceTelemetrySummary(computeChatPerformanceTelemetry(messagesRef.current))) },
+            { id: 'cmd_an', title: '📝 编辑作者注释 (Author Note)', subtitle: '打开场景导演笔记与模板库', keywords: 'author note 作者注释 导演 笔记 模板', badge: '/an', run: () => openAuthorNoteManager() },
+            { id: 'cmd_memory', title: '🧠 长期记忆与上下文预算', subtitle: '查看摘要、固定事实与单角色上下文上限', keywords: 'memory 记忆 上下文 摘要 budget', badge: '/summarize', run: () => openMemoryManager() },
+            { id: 'cmd_branch', title: '🌿 故事分支树与差异对比', subtitle: '可视化切换故事分支、检查点与双分支 Diff', keywords: 'branch 分支树 检查点 diff 对比', badge: '/branch', run: () => setShowBranchTree(true) },
+            { id: 'cmd_inspector', title: '🔬 提示词透视与宏实验室', subtitle: '检查真实发给模型的 Prompt 结构与实时宏求值', keywords: 'inspector 提示词 透视 宏 prompt debug', badge: '/macros', run: () => setShowPromptInspector(true) },
+            { id: 'cmd_search', title: '🔎 跨角色全局聊天搜索', subtitle: '一键检索全部角色的历史剧情记录', keywords: 'search 全局 搜索 跨角色 查找', run: () => setShowGlobalSearchModal(true) },
+          ]}
+          onClose={() => setShowCommandPalette(false)}
         />
       )}
 

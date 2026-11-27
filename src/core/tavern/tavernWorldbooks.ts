@@ -2707,3 +2707,364 @@ export const transferWorldbookEntryAcrossBooks = (
   });
   return { books: nextBooks, transferred: true, targetBookName: target.name };
 };
+
+// ============================================================
+// ST `Lorebook Studio` & `Lorebook Manager`：关联触发图谱分析 + 文件夹分类提取
+// ============================================================
+
+export interface WorldbookRelationEdge {
+  fromEntryId: string;
+  fromName: string;
+  toEntryId: string;
+  toName: string;
+  matchedKeyword: string;
+}
+
+export interface WorldbookRelationGraphReport {
+  totalEnabled: number;
+  edges: WorldbookRelationEdge[];
+  cycles: Array<{ aName: string; bName: string }>;
+  orphanNames: string[];
+  hubEntries: Array<{ entryId: string; name: string; outDegree: number }>;
+}
+
+export const analyzeWorldbookRelationGraph = (
+  book: Pick<TavernWorldbook, 'entries'>,
+): WorldbookRelationGraphReport => {
+  const enabled = (book.entries || []).filter((e) => e.enabled);
+  const edges: WorldbookRelationEdge[] = [];
+  const inDegree = new Map<string, number>();
+  const outDegree = new Map<string, number>();
+  const edgePairSet = new Set<string>();
+
+  for (const from of enabled) {
+    if (from.preventRecursion) continue;
+    const contentLower = (from.content || '').toLowerCase();
+    if (!contentLower) continue;
+    for (const to of enabled) {
+      if (to.id === from.id || to.constant || to.excludeRecursion) continue;
+      const hitKw = (to.keywords || []).find((kw) => {
+        const clean = kw.trim();
+        return clean.length >= 2 && contentLower.includes(clean.toLowerCase());
+      });
+      if (hitKw) {
+        edges.push({
+          fromEntryId: from.id,
+          fromName: from.name || from.keywords[0] || '词条',
+          toEntryId: to.id,
+          toName: to.name || to.keywords[0] || '词条',
+          matchedKeyword: hitKw,
+        });
+        outDegree.set(from.id, (outDegree.get(from.id) || 0) + 1);
+        inDegree.set(to.id, (inDegree.get(to.id) || 0) + 1);
+        edgePairSet.add(`${from.id}->${to.id}`);
+      }
+    }
+  }
+
+  const cycles: Array<{ aName: string; bName: string }> = [];
+  const seenCycle = new Set<string>();
+  for (const edge of edges) {
+    if (edgePairSet.has(`${edge.toEntryId}->${edge.fromEntryId}`)) {
+      const pairKey = [edge.fromEntryId, edge.toEntryId].sort().join('::');
+      if (!seenCycle.has(pairKey)) {
+        seenCycle.add(pairKey);
+        cycles.push({ aName: edge.fromName, bName: edge.toName });
+      }
+    }
+  }
+
+  const orphanNames = enabled
+    .filter((e) => !e.constant && !inDegree.has(e.id) && !outDegree.has(e.id))
+    .map((e) => e.name || e.keywords[0] || '未命名词条')
+    .slice(0, 20);
+
+  const hubEntries = enabled
+    .map((e) => ({
+      entryId: e.id,
+      name: e.name || e.keywords[0] || '词条',
+      outDegree: outDegree.get(e.id) || 0,
+    }))
+    .filter((h) => h.outDegree > 0)
+    .sort((a, b) => b.outDegree - a.outDegree)
+    .slice(0, 8);
+
+  return {
+    totalEnabled: enabled.length,
+    edges: edges.slice(0, 40),
+    cycles,
+    orphanNames,
+    hubEntries,
+  };
+};
+
+/** 提取世界书条目的分类/文件夹名称（优先取 `group` 字段，其次识别 `[分类]` / `【分类】` 标题前缀） */
+export const getWorldbookEntryFolderName = (entry: Pick<TavernWorldbookEntry, 'name' | 'group'>): string => {
+  const g = (entry.group || '').split(/[,，]/)[0]?.trim();
+  if (g) return g.slice(0, 20);
+  const prefixMatch = (entry.name || '').trim().match(/^[\[【(（]([^\]】)）]{1,16})[\]】)）]/);
+  if (prefixMatch?.[1]) return prefixMatch[1].trim();
+  return '';
+};
+
+export const extractWorldbookEntryFolders = (
+  entries: readonly TavernWorldbookEntry[],
+): Array<{ name: string; count: number }> => {
+  const counts = new Map<string, number>();
+  for (const entry of entries) {
+    const folder = getWorldbookEntryFolderName(entry);
+    if (!folder) continue;
+    counts.set(folder, (counts.get(folder) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-Hans-CN'))
+    .slice(0, 12);
+};
+
+// ============================================================
+// 世界书 Markdown / CSV 批量导入转换器 + 世界书全局健康体检
+// ============================================================
+
+const parseCsvLine = (line: string): string[] => {
+  const cells: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"' && line[i + 1] === '"') {
+        cur += '"';
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      cells.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+};
+
+/**
+ * 将 Obsidian/Notion Markdown 笔记（按 `##` / `###` 标题分段）或标准 CSV 表格一键转换为完整世界书。
+ */
+export const parseMarkdownOrCsvToWorldbook = (
+  rawText: string,
+  bookName = '批量导入设定集',
+): { book: TavernWorldbook; format: 'markdown' | 'csv'; entryCount: number } => {
+  const clean = String(rawText || '').replace(/^\uFEFF/, '').trim();
+  const book = createTavernWorldbook(bookName.trim().slice(0, 60) || '批量导入设定集');
+  if (!clean) return { book, format: 'markdown', entryCount: 0 };
+
+  const lines = clean.split(/\r?\n/);
+  const hasMdHeadings = lines.some((l) => /^#{1,3}\s+\S/.test(l.trim()));
+
+  if (!hasMdHeadings && lines.length >= 2 && lines[0].includes(',')) {
+    const header = parseCsvLine(lines[0]).map((h) => h.toLowerCase());
+    const nameIdx = Math.max(0, header.findIndex((h) => /^(?:name|title|名称|词条|标题)$/.test(h)));
+    const kwIdx = header.findIndex((h) => /^(?:keywords?|keys?|关键词|触发词)$/.test(h));
+    const contentIdx = header.findIndex((h) => /^(?:content|body|description|正文|内容|设定)$/.test(h));
+    const groupIdx = header.findIndex((h) => /^(?:group|folder|category|分类|分组)$/.test(h));
+    const constIdx = header.findIndex((h) => /^(?:constant|常驻|蓝灯)$/.test(h));
+    const effectiveContentIdx = contentIdx >= 0 ? contentIdx : (kwIdx >= 0 ? Math.max(kwIdx + 1, 2) : 1);
+
+    for (let i = 1; i < lines.length; i += 1) {
+      const rawLine = lines[i].trim();
+      if (!rawLine) continue;
+      const cells = parseCsvLine(rawLine);
+      const name = (cells[nameIdx] || '').trim().slice(0, 100);
+      const content = (cells[effectiveContentIdx] || '').trim().slice(0, 12_000);
+      if (!name && !content) continue;
+      const rawKw = kwIdx >= 0 ? (cells[kwIdx] || '') : name;
+      const keywords = rawKw.split(/[|,，;；、]+/).map((k) => k.trim()).filter(Boolean).slice(0, 20);
+      const group = groupIdx >= 0 ? (cells[groupIdx] || '').trim().slice(0, 40) : '';
+      const constantRaw = constIdx >= 0 ? (cells[constIdx] || '').trim().toLowerCase() : '';
+      const constant = constantRaw === 'true' || constantRaw === '1' || constantRaw === 'yes' || constantRaw === '是';
+      book.entries.push({
+        ...createTavernWorldbookEntry(),
+        name: name || keywords[0] || `词条 ${book.entries.length + 1}`,
+        keywords: keywords.length > 0 ? keywords : [name || `词条${book.entries.length + 1}`],
+        content: content || name,
+        enabled: true,
+        ...(constant ? { constant: true } : {}),
+        ...(group ? { group } : {}),
+      });
+      if (book.entries.length >= MAX_TAVERN_WORLDBOOK_ENTRIES) break;
+    }
+    return { book, format: 'csv', entryCount: book.entries.length };
+  }
+
+  // Markdown 标题切分模式
+  let currentTitle = '';
+  let currentBody: string[] = [];
+  const flushSection = () => {
+    const bodyText = currentBody.join('\n').trim();
+    if (!currentTitle || !bodyText) return;
+    let constant = false;
+    let group = '';
+    const titleClean = currentTitle
+      .replace(/[\[【](?:常驻|蓝灯)[\]】]/g, () => { constant = true; return ''; })
+      .trim();
+    const folderMatch = titleClean.match(/^[\[【]([^\]】]{1,16})[\]】]/);
+    if (folderMatch?.[1]) group = folderMatch[1].trim();
+
+    let keywords: string[] = [];
+    const contentLines: string[] = [];
+    for (const ln of bodyText.split('\n')) {
+      const kwLine = ln.trim().match(/^(?:关键词|触发词|Keywords?|Keys?)\s*[:：]\s*(.+)$/i);
+      if (kwLine && keywords.length === 0) {
+        keywords = kwLine[1].split(/[,，、|;；]+/).map((k) => k.trim()).filter(Boolean).slice(0, 20);
+      } else {
+        contentLines.push(ln);
+      }
+    }
+    const finalContent = contentLines.join('\n').trim();
+    if (!finalContent) return;
+    const strippedTitle = titleClean.replace(/^[\[【][^\]】]{1,16}[\]】]\s*/, '').trim() || titleClean;
+    book.entries.push({
+      ...createTavernWorldbookEntry(),
+      name: titleClean.slice(0, 100),
+      keywords: keywords.length > 0 ? keywords : [strippedTitle.slice(0, 40)],
+      content: finalContent.slice(0, 12_000),
+      enabled: true,
+      ...(constant ? { constant: true } : {}),
+      ...(group ? { group } : {}),
+    });
+  };
+
+  for (const rawLine of lines) {
+    const heading = rawLine.trim().match(/^#{1,3}\s+(.+)$/);
+    if (heading) {
+      flushSection();
+      currentTitle = heading[1].trim();
+      currentBody = [];
+    } else if (currentTitle) {
+      currentBody.push(rawLine);
+    }
+  }
+  flushSection();
+  return { book, format: 'markdown', entryCount: book.entries.length };
+};
+
+export interface WorldbookHealthIssue {
+  level: 'error' | 'warn' | 'tip';
+  message: string;
+}
+
+export interface WorldbookHealthReport {
+  score: number;
+  constantTokens: number;
+  keywordTokens: number;
+  issues: WorldbookHealthIssue[];
+}
+
+export const auditWorldbookHealth = (book: Pick<TavernWorldbook, 'entries'>): WorldbookHealthReport => {
+  const entries = book.entries || [];
+  let constantTokens = 0;
+  let keywordTokens = 0;
+  const issues: WorldbookHealthIssue[] = [];
+  let score = 100;
+  let emptyCount = 0;
+  let missingKwCount = 0;
+  const kwOwners = new Map<string, number>();
+
+  for (const e of entries) {
+    if (!e.enabled) continue;
+    const est = Math.ceil((e.content || '').length * 0.7);
+    if (!e.content || !e.content.trim()) {
+      emptyCount += 1;
+      continue;
+    }
+    if (e.constant) {
+      constantTokens += est;
+    } else {
+      keywordTokens += est;
+      const kws = (e.keywords || []).map((k) => k.trim().toLowerCase()).filter(Boolean);
+      if (kws.length === 0) {
+        missingKwCount += 1;
+      } else {
+        for (const k of new Set(kws)) {
+          kwOwners.set(k, (kwOwners.get(k) || 0) + 1);
+        }
+      }
+    }
+  }
+
+  if (missingKwCount > 0) {
+    issues.push({ level: 'error', message: `${missingKwCount} 条绿灯触发词条缺少关键词，永远不会被激活` });
+    score -= Math.min(30, missingKwCount * 10);
+  }
+  if (emptyCount > 0) {
+    issues.push({ level: 'warn', message: `${emptyCount} 条已启用词条正文为空` });
+    score -= Math.min(15, emptyCount * 5);
+  }
+  if (constantTokens > 2_500) {
+    issues.push({ level: 'warn', message: `蓝灯常驻词条合计约 ${constantTokens.toLocaleString()} tok（建议 < 2000 tok），会长期挤占上下文` });
+    score -= 15;
+  }
+  const dupKws = [...kwOwners.entries()].filter(([, c]) => c >= 3).map(([k]) => k).slice(0, 4);
+  if (dupKws.length > 0) {
+    issues.push({ level: 'tip', message: `高频重复关键词（≥3条共用）：${dupKws.join('、')}，建议配合互斥分组或优先级整理` });
+    score -= 5;
+  }
+
+  return {
+    score: Math.max(0, Math.min(100, score)),
+    constantTokens,
+    keywordTokens,
+    issues,
+  };
+};
+
+/**
+ * 将世界书导出为与 `parseMarkdownOrCsvToWorldbook` 100% 双向无损互通的 Markdown 笔记。
+ */
+export const exportWorldbookAsMarkdown = (book: Pick<TavernWorldbook, 'name' | 'entries'>): string => {
+  const lines: string[] = [`# ${book.name || '世界书'}`, ''];
+  for (const entry of book.entries || []) {
+    const prefixParts: string[] = [];
+    if (entry.group?.trim()) prefixParts.push(`[${entry.group.trim()}]`);
+    if (entry.constant) prefixParts.push('[常驻]');
+    const rawName = (entry.name || entry.keywords[0] || '未命名词条').trim();
+    const headingName = prefixParts.length > 0 && !rawName.startsWith('[')
+      ? `${prefixParts.join('')} ${rawName}`
+      : (entry.constant && !rawName.includes('[常驻]') ? `[常驻] ${rawName}` : rawName);
+    lines.push(`## ${headingName}`);
+    if (entry.keywords && entry.keywords.length > 0) {
+      lines.push(`关键词：${entry.keywords.join(', ')}`);
+    }
+    lines.push((entry.content || '').trim(), '');
+  }
+  return lines.join('\n').trim() + '\n';
+};
+
+const escapeCsvCell = (val: string): string => {
+  const s = String(val || '');
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+
+/**
+ * 将世界书导出为标准 RFC-4180 CSV 表格（与 `parseMarkdownOrCsvToWorldbook` 双向互通）。
+ */
+export const exportWorldbookAsCsv = (book: Pick<TavernWorldbook, 'entries'>): string => {
+  const rows: string[] = ['name,keywords,content,group,constant'];
+  for (const entry of book.entries || []) {
+    rows.push([
+      escapeCsvCell(entry.name || entry.keywords[0] || ''),
+      escapeCsvCell((entry.keywords || []).join('|')),
+      escapeCsvCell(entry.content || ''),
+      escapeCsvCell(entry.group || ''),
+      entry.constant ? 'true' : 'false',
+    ].join(','));
+  }
+  return rows.join('\n') + '\n';
+};

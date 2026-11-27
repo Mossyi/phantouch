@@ -82,6 +82,27 @@ import {
   type TavernQuoteCardTheme,
 } from '../../core/tavern/tavernQuoteCard';
 import {
+  adjustCharacterStatValue,
+  applyCharacterStatsTemplate,
+  BUILT_IN_CHARACTER_STATS_TEMPLATES,
+  MAX_CHARACTER_STATS_PER_CARD,
+  rollbackCharacterStatLog,
+  type TavernCharacterStatsState,
+  type TavernStatColor,
+} from '../../core/tavern/tavernCharacterStats';
+import {
+  MAX_RELATIONS_PER_SCENE,
+  TAVERN_RELATION_ATTITUDE_LABELS,
+  type TavernGroupRelationsState,
+  type TavernRelationAttitude,
+} from '../../core/tavern/tavernGroupRelations';
+import {
+  deleteCustomPhraseSnippet,
+  listAllPhraseSnippets,
+  saveCustomPhraseSnippet,
+} from '../../core/tavern/tavernPhraseSnippets';
+import type { TavernStoryChoice } from '../../core/tavern/tavernStoryChoices';
+import {
   MEMORY_BOOK_CATEGORY_LABELS,
   type MemoryBookProposal,
 } from '../../core/tavern/tavernMemoryBooks';
@@ -4510,6 +4531,743 @@ export const TavernQuoteCardModal: React.FC<TavernQuoteCardModalProps> = ({
             <Download className="h-3.5 w-3.5" />
             导出高清 PNG 海报
           </button>
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 29. ST `BetterSimTracker` / `CharacterStats` 数值化关系与 RPG 属性面板
+// ============================================================
+
+export interface TavernCharacterStatsModalProps {
+  open: boolean;
+  charName: string;
+  state: TavernCharacterStatsState;
+  syncing?: boolean;
+  onChange: (next: TavernCharacterStatsState) => void;
+  onAiSync?: () => void | Promise<void>;
+  onClose: () => void;
+}
+
+const STAT_BAR_COLORS: Record<TavernStatColor, string> = {
+  pink: 'bg-pink-500',
+  emerald: 'bg-emerald-500',
+  sky: 'bg-sky-500',
+  amber: 'bg-amber-500',
+  violet: 'bg-violet-500',
+  rose: 'bg-rose-500',
+};
+
+export const TavernCharacterStatsModal: React.FC<TavernCharacterStatsModalProps> = ({
+  open,
+  charName,
+  state,
+  syncing = false,
+  onChange,
+  onAiSync,
+  onClose,
+}) => {
+  const [newStatName, setNewStatName] = useState('');
+  const [newStatMax, setNewStatMax] = useState(100);
+  const [newStatColor, setNewStatColor] = useState<TavernStatColor>('pink');
+
+  if (!open) return null;
+
+  const handleAddStat = () => {
+    const name = newStatName.trim().slice(0, 24);
+    if (!name || state.stats.length >= MAX_CHARACTER_STATS_PER_CARD) return;
+    const max = Math.max(1, Math.round(newStatMax) || 100);
+    onChange({
+      ...state,
+      enabled: true,
+      stats: [
+        ...state.stats,
+        {
+          id: `stat_${Date.now().toString(36)}`,
+          name,
+          value: Math.round(max * 0.5),
+          min: 0,
+          max,
+          color: newStatColor,
+        },
+      ],
+    });
+    setNewStatName('');
+  };
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[96] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-pink-100 bg-pink-50/70 px-4 py-3">
+          <div>
+            <div className="text-xs font-black text-slate-800">📊 角色关系与属性面板（ST BetterSimTracker）· {charName}</div>
+            <div className="text-[9.5px] text-slate-500">
+              实时数值进度条 + @D{state.injectDepth} 自动注入上下文 + 变更历史回滚
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭关系属性面板" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-3" data-allow-scroll="true">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-pink-200/80 bg-pink-50/40 p-2.5 text-[10px]">
+            <label className="inline-flex items-center gap-1.5 font-black text-pink-900 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={state.enabled}
+                onChange={(e) => onChange({ ...state, enabled: e.target.checked })}
+                className="accent-pink-600"
+              />
+              <span>启用数值注入</span>
+            </label>
+            <label className="inline-flex items-center gap-1 font-bold text-slate-600">
+              <span>@D</span>
+              <input
+                type="number"
+                min={0}
+                max={8}
+                value={state.injectDepth}
+                onChange={(e) => onChange({ ...state, injectDepth: Math.min(8, Math.max(0, Number(e.target.value) || 0)) })}
+                className="w-11 rounded-lg border border-pink-200 bg-white px-1 py-0.5 text-center font-mono text-[10px]"
+              />
+            </label>
+            {onAiSync && state.stats.length > 0 && (
+              <button
+                type="button"
+                disabled={syncing}
+                onClick={() => { void onAiSync(); }}
+                className="inline-flex items-center gap-1 rounded-xl bg-pink-600 px-2.5 py-1 text-[10px] font-black text-white shadow-xs hover:bg-pink-700 disabled:opacity-50"
+              >
+                <Sparkles className={`h-3 w-3 ${syncing ? 'animate-spin' : ''}`} />
+                {syncing ? '结算中…' : '✨ AI 剧情结算数值'}
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+            {BUILT_IN_CHARACTER_STATS_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => onChange(applyCharacterStatsTemplate(state, tpl.id))}
+                className="rounded-2xl border border-slate-200 bg-slate-50/70 p-2 text-left hover:border-pink-300 hover:bg-pink-50/40"
+              >
+                <div className="text-[10px] font-black text-slate-800">{tpl.label}</div>
+                <p className="mt-0.5 text-[8.5px] leading-snug text-slate-500">{tpl.description}</p>
+              </button>
+            ))}
+          </div>
+
+          {state.stats.length > 0 && (
+            <div className="space-y-2">
+              {state.stats.map((stat) => {
+                const pct = Math.max(0, Math.min(100, Math.round(((stat.value - stat.min) / Math.max(1, stat.max - stat.min)) * 100)));
+                return (
+                  <div key={stat.id} className="rounded-2xl border border-slate-200 bg-white p-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                      <span className="font-black text-slate-800">{stat.name}</span>
+                      <div className="flex items-center gap-1 font-mono text-[10px]">
+                        <button type="button" onClick={() => onChange(adjustCharacterStatValue(state, stat.id, -5).state)} className="rounded bg-slate-100 px-1.5 py-0.5 font-bold hover:bg-rose-100">-5</button>
+                        <button type="button" onClick={() => onChange(adjustCharacterStatValue(state, stat.id, -1).state)} className="rounded bg-slate-100 px-1.5 py-0.5 font-bold hover:bg-rose-100">-1</button>
+                        <span className="min-w-[52px] text-center font-black text-slate-700">{stat.value}/{stat.max}</span>
+                        <button type="button" onClick={() => onChange(adjustCharacterStatValue(state, stat.id, 1).state)} className="rounded bg-slate-100 px-1.5 py-0.5 font-bold hover:bg-emerald-100">+1</button>
+                        <button type="button" onClick={() => onChange(adjustCharacterStatValue(state, stat.id, 5).state)} className="rounded bg-slate-100 px-1.5 py-0.5 font-bold hover:bg-emerald-100">+5</button>
+                        <button
+                          type="button"
+                          aria-label={`删除属性 ${stat.name}`}
+                          onClick={() => onChange({ ...state, stats: state.stats.filter((s) => s.id !== stat.id) })}
+                          className="ml-1 text-slate-400 hover:text-rose-500"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                      <div className={`h-full rounded-full transition-all ${STAT_BAR_COLORS[stat.color]}`} style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {state.stats.length < MAX_CHARACTER_STATS_PER_CARD && (
+            <div className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-dashed border-pink-200 bg-pink-50/25 p-2.5 text-[10px]">
+              <input
+                type="text"
+                value={newStatName}
+                maxLength={24}
+                onChange={(e) => setNewStatName(e.target.value)}
+                placeholder="新增属性名（如：默契度 / 金币）"
+                className="min-w-[120px] flex-1 rounded-xl border border-pink-200 bg-white px-2.5 py-1 text-[11px] outline-none"
+              />
+              <input
+                type="number"
+                min={1}
+                max={9999}
+                value={newStatMax}
+                onChange={(e) => setNewStatMax(Number(e.target.value) || 100)}
+                className="w-16 rounded-xl border border-pink-200 bg-white px-2 py-1 font-mono text-[10.5px]"
+                title="最大值"
+              />
+              <select
+                value={newStatColor}
+                onChange={(e) => setNewStatColor(e.target.value as TavernStatColor)}
+                className="rounded-xl border border-pink-200 bg-white px-2 py-1 text-[10px] font-bold"
+              >
+                <option value="pink">粉</option>
+                <option value="emerald">绿</option>
+                <option value="sky">蓝</option>
+                <option value="amber">橙</option>
+                <option value="violet">紫</option>
+                <option value="rose">红</option>
+              </select>
+              <button
+                type="button"
+                disabled={!newStatName.trim()}
+                onClick={handleAddStat}
+                className="rounded-xl bg-pink-600 px-3 py-1 font-black text-white disabled:opacity-40"
+              >
+                + 添加
+              </button>
+            </div>
+          )}
+
+          {state.history.length > 0 && (
+            <section className="space-y-1">
+              <div className="text-[9.5px] font-black text-slate-500">近期数值变更日志（支持回滚）</div>
+              <div className="max-h-32 space-y-1 overflow-y-auto">
+                {state.history.slice(0, 10).map((log) => (
+                  <div key={log.id} className="flex items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 px-2.5 py-1 text-[9.5px]">
+                    <span className="min-w-0 truncate text-slate-600">
+                      <strong className="text-slate-800">{log.statName}</strong> {log.delta > 0 ? `+${log.delta}` : log.delta}（{log.previousValue}→{log.newValue}）
+                      {log.reason ? ` · ${log.reason}` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onChange(rollbackCharacterStatLog(state, log.id))}
+                      className="shrink-0 rounded bg-white px-1.5 py-0.5 text-[8.5px] font-bold text-indigo-600 border border-indigo-200 hover:bg-indigo-50"
+                    >
+                      ↩ 回滚
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 30. ST 群聊/多角色人物关系网矩阵 (Group Cast Relationship Matrix)
+// ============================================================
+
+export interface TavernGroupRelationsModalProps {
+  open: boolean;
+  charName: string;
+  suggestedNames: string[];
+  state: TavernGroupRelationsState;
+  onChange: (next: TavernGroupRelationsState) => void;
+  onClose: () => void;
+}
+
+export const TavernGroupRelationsModal: React.FC<TavernGroupRelationsModalProps> = ({
+  open,
+  charName,
+  suggestedNames,
+  state,
+  onChange,
+  onClose,
+}) => {
+  const [fromName, setFromName] = useState(suggestedNames[0] || charName);
+  const [toName, setToName] = useState(suggestedNames[1] || '玩家');
+  const [attitude, setAttitude] = useState<TavernRelationAttitude>('ally');
+  const [label, setLabel] = useState('');
+  const [note, setNote] = useState('');
+
+  if (!open) return null;
+
+  const handleAdd = () => {
+    const a = fromName.trim().slice(0, 32);
+    const b = toName.trim().slice(0, 32);
+    if (!a || !b || state.links.length >= MAX_RELATIONS_PER_SCENE) return;
+    onChange({
+      ...state,
+      enabled: true,
+      links: [
+        ...state.links,
+        {
+          id: `rel_${Date.now().toString(36)}`,
+          fromName: a,
+          toName: b,
+          attitude,
+          label: label.trim().slice(0, 40) || TAVERN_RELATION_ATTITUDE_LABELS[attitude],
+          ...(note.trim() ? { note: note.trim().slice(0, 160) } : {}),
+        },
+      ],
+    });
+    setLabel('');
+    setNote('');
+  };
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[96] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[86vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-indigo-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-indigo-100 bg-indigo-50/70 px-4 py-3">
+          <div>
+            <div className="text-xs font-black text-slate-800">🔗 人物关系网约束（Group Relations）· {charName}</div>
+            <div className="text-[9.5px] text-slate-500">
+              定义角色与玩家 / NPC / 群聊成员两两关系，自动注入 @D3 防止立场串台
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭人物关系网" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-3" data-allow-scroll="true">
+          <label className="flex items-center justify-between rounded-2xl border border-indigo-200/80 bg-indigo-50/40 px-3 py-2 text-[10px] font-black text-indigo-900 cursor-pointer">
+            <span>启用人物关系网 @D3 注入（共 {state.links.length}/{MAX_RELATIONS_PER_SCENE} 条）</span>
+            <input
+              type="checkbox"
+              checked={state.enabled}
+              onChange={(e) => onChange({ ...state, enabled: e.target.checked })}
+              className="accent-indigo-600"
+            />
+          </label>
+
+          <div className="space-y-2 rounded-2xl border border-indigo-100 bg-slate-50/70 p-3 text-[10px]">
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                value={fromName}
+                onChange={(e) => setFromName(e.target.value)}
+                placeholder="主体角色（如：莲）"
+                className="rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-bold outline-none"
+              />
+              <input
+                type="text"
+                value={toName}
+                onChange={(e) => setToName(e.target.value)}
+                placeholder="对象角色（如：林克 / 旅人）"
+                className="rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] font-bold outline-none"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                value={attitude}
+                onChange={(e) => setAttitude(e.target.value as TavernRelationAttitude)}
+                className="rounded-xl border border-indigo-200 bg-white px-2 py-1.5 text-[10.5px] font-bold"
+              >
+                {Object.entries(TAVERN_RELATION_ATTITUDE_LABELS).map(([k, v]) => (
+                  <option key={k} value={k}>{v}</option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={label}
+                maxLength={40}
+                onChange={(e) => setLabel(e.target.value)}
+                placeholder="关系标签（如：表面冷淡的秘密盟友）"
+                className="rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] outline-none"
+              />
+            </div>
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                value={note}
+                maxLength={160}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="补充隐情/称呼约定（选填）"
+                className="min-w-0 flex-1 rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] outline-none"
+              />
+              <button
+                type="button"
+                disabled={!fromName.trim() || !toName.trim()}
+                onClick={handleAdd}
+                className="shrink-0 rounded-xl bg-indigo-600 px-3 py-1.5 text-[10.5px] font-black text-white disabled:opacity-40"
+              >
+                + 添加
+              </button>
+            </div>
+          </div>
+
+          {state.links.length === 0 ? (
+            <p className="rounded-2xl border border-dashed border-slate-200 p-5 text-center text-[10px] text-slate-500">
+              尚未添加人物关系。适合多角色群聊或复杂 NPC 关系网防串台。
+            </p>
+          ) : (
+            <div className="space-y-1.5">
+              {state.links.map((link) => (
+                <div key={link.id} className="flex items-start justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-2.5 text-[10px]">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-black text-slate-800">{link.fromName}</span>
+                      <span className="text-indigo-500">→</span>
+                      <span className="font-black text-indigo-700">{link.toName}</span>
+                      <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[9px] font-bold text-indigo-700">{link.label}</span>
+                    </div>
+                    {link.note && <p className="mt-1 text-[9.5px] text-slate-500">{link.note}</p>}
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="删除关系"
+                    onClick={() => onChange({ ...state, links: state.links.filter((l) => l.id !== link.id) })}
+                    className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-500"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 31. 高频 RP 动作与导演短语收藏夹 (/snippet)
+// ============================================================
+
+export interface TavernPhraseSnippetsModalProps {
+  open: boolean;
+  onInsertSnippet: (text: string) => void;
+  onClose: () => void;
+}
+
+export const TavernPhraseSnippetsModal: React.FC<TavernPhraseSnippetsModalProps> = ({
+  open,
+  onInsertSnippet,
+  onClose,
+}) => {
+  const [version, setVersion] = useState(0);
+  const [label, setLabel] = useState('');
+  const [text, setText] = useState('');
+
+  if (!open) return null;
+
+  const allSnippets = listAllPhraseSnippets();
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[96] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-amber-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-amber-100 bg-amber-50/70 px-4 py-3">
+          <div>
+            <div className="text-xs font-black text-slate-800">✍️ 高频 RP 动作与短语收藏夹（Snippets）</div>
+            <div className="text-[9.5px] text-slate-500">点击任意短语直接追加到聊天输入框，不覆盖现有草稿</div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭短语收藏夹" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-3" data-allow-scroll="true">
+          <div className="space-y-1.5 rounded-2xl border border-amber-100 bg-amber-50/40 p-2.5 text-[10px]">
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                maxLength={28}
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
+                placeholder="短语名称（如：冷笑反问）"
+                className="w-36 rounded-xl border border-amber-200 bg-white px-2.5 py-1 text-[11px] font-bold outline-none"
+              />
+              <input
+                type="text"
+                maxLength={800}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder="要插入的动作描写或 OOC 短语…"
+                className="min-w-0 flex-1 rounded-xl border border-amber-200 bg-white px-2.5 py-1 text-[11px] outline-none"
+              />
+              <button
+                type="button"
+                disabled={!label.trim() || !text.trim()}
+                onClick={() => {
+                  saveCustomPhraseSnippet(label, text);
+                  setLabel('');
+                  setText('');
+                  setVersion((v) => v + 1);
+                }}
+                className="shrink-0 rounded-xl bg-amber-600 px-3 py-1 font-black text-white disabled:opacity-40"
+              >
+                收藏
+              </button>
+            </div>
+          </div>
+
+          <div key={version} className="space-y-1.5">
+            {allSnippets.map((sn) => (
+              <div key={sn.id} className="flex items-start justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-2.5 hover:border-amber-300">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onInsertSnippet(sn.text);
+                    onClose();
+                  }}
+                  className="min-w-0 flex-1 text-left"
+                >
+                  <div className="flex items-center gap-1.5 text-[10.5px] font-black text-slate-800">
+                    <span>{sn.label}</span>
+                    {!sn.builtIn && <span className="rounded bg-amber-100 px-1 text-[8px] text-amber-800">自定义</span>}
+                  </div>
+                  <p className="mt-0.5 line-clamp-2 text-[9.5px] text-slate-500">{sn.text}</p>
+                </button>
+                {!sn.builtIn && (
+                  <button
+                    type="button"
+                    aria-label={`删除短语 ${sn.label}`}
+                    onClick={() => {
+                      deleteCustomPhraseSnippet(sn.id);
+                      setVersion((v) => v + 1);
+                    }}
+                    className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-500"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 32. ST `Command Palette` (Ctrl+K / ⌘+K 全局快捷工具与指令速搜面板)
+// ============================================================
+
+export interface TavernCommandPaletteAction {
+  id: string;
+  title: string;
+  subtitle: string;
+  keywords: string;
+  badge?: string;
+  run: () => void;
+}
+
+export interface TavernCommandPaletteModalProps {
+  open: boolean;
+  actions: TavernCommandPaletteAction[];
+  onClose: () => void;
+}
+
+export const TavernCommandPaletteModal: React.FC<TavernCommandPaletteModalProps> = ({
+  open,
+  actions,
+  onClose,
+}) => {
+  const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    if (open) setQuery('');
+  }, [open]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return actions;
+    return actions.filter((a) => (
+      a.title.toLowerCase().includes(q)
+      || a.subtitle.toLowerCase().includes(q)
+      || a.keywords.toLowerCase().includes(q)
+    ));
+  }, [actions, query]);
+
+  if (!open) return null;
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[98] flex items-start justify-center bg-black/55 p-3 pt-[10vh] backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[76vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center gap-2 border-b border-pink-100 bg-pink-50/60 px-4 py-3">
+          <span className="rounded-lg bg-pink-500 px-1.5 py-0.5 font-mono text-[9.5px] font-black text-white">⌘K</span>
+          <input
+            autoFocus
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') onClose();
+              if (e.key === 'Enter' && filtered[0]) {
+                e.preventDefault();
+                onClose();
+                filtered[0].run();
+              }
+            }}
+            placeholder="速搜任意酒馆工具（如：骰子、套话、关系、小说、费用、时间轴、世界书…）"
+            className="min-w-0 flex-1 bg-transparent text-xs font-bold text-slate-800 outline-none placeholder:font-normal placeholder:text-slate-400"
+          />
+          <button type="button" onClick={onClose} aria-label="关闭命令面板" className="rounded-xl p-1 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-2.5 space-y-1" data-allow-scroll="true">
+          {filtered.length === 0 ? (
+            <p className="py-8 text-center text-[11px] text-slate-400">未找到匹配「{query}」的酒馆工具</p>
+          ) : (
+            filtered.map((action) => (
+              <button
+                key={action.id}
+                type="button"
+                onClick={() => {
+                  onClose();
+                  action.run();
+                }}
+                className="flex w-full items-center justify-between gap-2 rounded-2xl border border-transparent px-3 py-2 text-left transition hover:border-pink-200 hover:bg-pink-50/60"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] font-black text-slate-800">{action.title}</div>
+                  <div className="truncate text-[9.5px] text-slate-500">{action.subtitle}</div>
+                </div>
+                {action.badge && (
+                  <span className="shrink-0 rounded-lg bg-slate-100 px-1.5 py-0.5 font-mono text-[8.5px] font-bold text-slate-600">
+                    {action.badge}
+                  </span>
+                )}
+              </button>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 33. ST `Interactive Story Choices` (CYOA 多分支剧情行动选项弹窗)
+// ============================================================
+
+export interface TavernStoryChoicesModalProps {
+  open: boolean;
+  charName: string;
+  choices: TavernStoryChoice[];
+  loading: boolean;
+  onGenerate: () => void | Promise<void>;
+  onPickChoice: (text: string, sendNow: boolean) => void;
+  onClose: () => void;
+}
+
+export const TavernStoryChoicesModal: React.FC<TavernStoryChoicesModalProps> = ({
+  open,
+  charName,
+  choices,
+  loading,
+  onGenerate,
+  onPickChoice,
+  onClose,
+}) => {
+  if (!open) return null;
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[96] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[86vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-violet-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-violet-100 bg-violet-50/70 px-4 py-3">
+          <div>
+            <div className="text-xs font-black text-slate-800">🧭 互动剧情分支选项（ST Story Choices）· {charName}</div>
+            <div className="text-[9.5px] text-slate-500">AI 按 4 种截然不同的剧情路线构思下一步行动与后果预判</div>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => { void onGenerate(); }}
+              className="inline-flex items-center gap-1 rounded-xl bg-violet-600 px-2.5 py-1 text-[10px] font-black text-white hover:bg-violet-700 disabled:opacity-50"
+            >
+              <Sparkles className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+              {loading ? '推演中…' : choices.length > 0 ? '换一批分支' : '生成 4 条分支'}
+            </button>
+            <button type="button" onClick={onClose} aria-label="关闭分支选项" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-2.5" data-allow-scroll="true">
+          {choices.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-violet-200 bg-violet-50/30 p-6 text-center text-[10.5px] text-slate-500">
+              点击右上角「生成 4 条分支」，AI 将为你构思主动推进、深度试探、暗中观察与意外破局 4 条剧情线。
+            </div>
+          ) : (
+            choices.map((ch) => (
+              <div key={ch.id} className="rounded-2xl border border-violet-200/80 bg-white p-3 space-y-1.5 shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="rounded-lg bg-violet-100 px-2 py-0.5 text-[9.5px] font-black text-violet-800">{ch.badge}</span>
+                  <span className="text-[11px] font-black text-slate-800">{ch.title}</span>
+                </div>
+                <p className="text-[10.5px] leading-relaxed text-slate-700">{ch.text}</p>
+                {ch.hint && (
+                  <p className="text-[9px] font-bold text-slate-400">方向预判：{ch.hint}</p>
+                )}
+                <div className="flex justify-end gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onPickChoice(ch.text, false);
+                      onClose();
+                    }}
+                    className="rounded-xl border border-violet-200 bg-violet-50 px-2.5 py-1 text-[9.5px] font-bold text-violet-700 hover:bg-violet-100"
+                  >
+                    填入输入框微调
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onPickChoice(ch.text, true);
+                      onClose();
+                    }}
+                    className="rounded-xl bg-violet-600 px-3 py-1 text-[9.5px] font-black text-white hover:bg-violet-700"
+                  >
+                    直接走这条线
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
         </div>
       </div>
     </div>

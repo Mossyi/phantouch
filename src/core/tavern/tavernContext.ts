@@ -87,8 +87,9 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
         && (message.content.trim() || Boolean((message as any).images?.length) || Boolean((message as any).audios?.length))
       ))
     : [];
-  // 按非 system 对话消息计 historyMessages，防止在 insertionDepth === historyMessages 时把末尾作者注释截断
+  // 按非 system 对话消息计 historyMessages，同时收集超出滑窗但被用户“钉入上下文 (pinnedToContext)”的关键旧楼层
   const source: T[] = [];
+  const olderPinned: T[] = [];
   let convCount = 0;
   for (let i = validMessages.length - 1; i >= 0; i -= 1) {
     const msg = validMessages[i];
@@ -96,11 +97,20 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
       if (convCount <= generation.historyMessages) source.push(msg);
       continue;
     }
-    if (convCount >= generation.historyMessages) break;
+    if (convCount >= generation.historyMessages) {
+      if ((msg as any).pinnedToContext === true && olderPinned.length < 12) {
+        olderPinned.push(msg);
+      }
+      continue;
+    }
     source.push(msg);
     convCount += 1;
   }
+  olderPinned.reverse();
   source.reverse();
+  if (olderPinned.length > 0) {
+    source.unshift(...olderPinned);
+  }
   const selected = new Map<number, T>();
   let truncatedMessages = 0;
 
@@ -163,10 +173,17 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
   }
   remainingHistoryTokens += latestMessageReserve;
   if (latestConversationIndex >= 0) includeMessage(latestConversationIndex, true);
+  // 优先保底用户显式“钉入上下文 (pinnedToContext)”的关键楼层，确保核心伏笔永不被滑窗截断
+  for (let index = 0; index < source.length; index += 1) {
+    if (index === latestConversationIndex || source[index].role === 'system') continue;
+    if ((source[index] as any).pinnedToContext === true) {
+      includeMessage(index, false);
+    }
+  }
   // 严格从最新楼层连续向前装填（对齐 SillyTavern）：遇到首条超出剩余预算的历史消息立即停止，
   // 杜绝跳过长消息却塞入更早短消息导致的“时间线中间断片空洞”。
   for (let index = source.length - 1; index >= 0; index -= 1) {
-    if (source[index].role === 'system' || index === latestConversationIndex) continue;
+    if (source[index].role === 'system' || index === latestConversationIndex || selected.has(index)) continue;
     includeMessage(index, false);
     if (!selected.has(index)) break;
   }

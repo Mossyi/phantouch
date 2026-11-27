@@ -25,8 +25,10 @@ import {
   WorldbookImportConflictItem,
   WorldbookImportConflictStrategy,
   analyzeWorldbookImportConflicts,
+  analyzeWorldbookRelationGraph,
   applyWorldbookEntryOrderReindex,
   applyWorldbookImportWithStrategy,
+  auditWorldbookHealth,
   batchReplaceWorldbookEntries,
   buildTavernWorldbookContext,
   buildTavernWorldbookInjection,
@@ -37,10 +39,15 @@ import {
   exportAllTavernWorldbooksBundle,
   exportFilteredWorldbookSubset,
   exportTavernWorldbook,
+  exportWorldbookAsCsv,
+  exportWorldbookAsMarkdown,
+  extractWorldbookEntryFolders,
+  getWorldbookEntryFolderName,
   importTavernWorldbooks,
   loadTavernWorldbooks,
   matchTavernWorldbooks,
   normalizeTavernWorldbooks,
+  parseMarkdownOrCsvToWorldbook,
   saveTavernWorldbooks,
   searchAcrossAllWorldbooks,
   simulateTavernWorldbooks,
@@ -79,6 +86,10 @@ export const TavernWorldbookManager: React.FC = () => {
   const [showBatchReplace, setShowBatchReplace] = useState(false);
   const [showSimulator, setShowSimulator] = useState(false);
   const [showOrderReindex, setShowOrderReindex] = useState(false);
+  const [showRelationGraph, setShowRelationGraph] = useState(false);
+  const [showHealthAudit, setShowHealthAudit] = useState(false);
+  const [selectedFolder, setSelectedFolder] = useState<string>('');
+  const mdCsvFileRef = useRef<HTMLInputElement>(null);
   const [reindexStart, setReindexStart] = useState(100);
   const [reindexStep, setReindexStep] = useState(10);
   const [reindexDirection, setReindexDirection] = useState<'asc' | 'desc'>('asc');
@@ -457,6 +468,7 @@ export const TavernWorldbookManager: React.FC = () => {
     }, 3000);
   };
 
+  const entryFolders = selected ? extractWorldbookEntryFolders(selected.entries) : [];
   const filteredSelectedEntries = selected
     ? (() => {
         const q = entryQuery.trim().toLowerCase();
@@ -465,6 +477,7 @@ export const TavernWorldbookManager: React.FC = () => {
           if (entryFilter === 'disabled' && entry.enabled) return false;
           if (entryFilter === 'constant' && !entry.constant) return false;
           if (entryFilter === 'keyword' && entry.constant) return false;
+          if (selectedFolder && getWorldbookEntryFolderName(entry) !== selectedFolder) return false;
           if (!q) return true;
           return (
             entry.name.toLowerCase().includes(q)
@@ -1325,6 +1338,101 @@ export const TavernWorldbookManager: React.FC = () => {
                     >
                       📐 重排 Order
                     </button>
+                    <button
+                      type="button"
+                      disabled={selected.entries.length === 0}
+                      onClick={() => setShowRelationGraph((v) => !v)}
+                      className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition disabled:opacity-40 ${
+                        showRelationGraph
+                          ? 'border-pink-500 bg-pink-600 text-white'
+                          : 'border-pink-200 bg-pink-50 text-pink-700 hover:bg-pink-100'
+                      }`}
+                    >
+                      🕸️ 关联图谱
+                    </button>
+                    <button
+                      type="button"
+                      disabled={selected.entries.length === 0}
+                      onClick={() => setShowHealthAudit((v) => !v)}
+                      className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition disabled:opacity-40 ${
+                        showHealthAudit
+                          ? 'border-amber-500 bg-amber-600 text-white'
+                          : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                      }`}
+                    >
+                      🩺 体检 ({auditWorldbookHealth(selected).score}分)
+                    </button>
+                    <input
+                      ref={mdCsvFileRef}
+                      type="file"
+                      accept=".md,.markdown,.csv,.txt,text/markdown,text/csv,text/plain"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        try {
+                          if (file.size > 4_000_000) throw new Error('文件不能超过 4 MB');
+                          const rawText = await file.text();
+                          const baseName = file.name.replace(/\.(?:md|markdown|csv|txt)$/i, '').trim() || '批量导入世界书';
+                          const res = parseMarkdownOrCsvToWorldbook(rawText, baseName);
+                          if (res.entryCount === 0) throw new Error('未识别到有效的 Markdown 标题段落或 CSV 行');
+                          if (books.length >= MAX_TAVERN_WORLDBOOKS) throw new Error(`世界书数量已达 ${MAX_TAVERN_WORLDBOOKS} 本上限`);
+                          commit([res.book, ...books], `✨ 已从 ${res.format.toUpperCase()} 批量导入「${res.book.name}」（共 ${res.entryCount} 条词条）`);
+                          setSelectedId(res.book.id);
+                        } catch (err) {
+                          setNotice(err instanceof Error ? err.message : 'MD/CSV 批量导入失败');
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => mdCsvFileRef.current?.click()}
+                      title="从 Obsidian/Notion Markdown 笔记或 CSV 表格一键生成世界书"
+                      className="rounded-lg border border-sky-200 bg-sky-50 px-2 py-0.5 text-[9px] font-bold text-sky-700 hover:bg-sky-100"
+                    >
+                      📥 导入 MD/CSV
+                    </button>
+                    {selected.entries.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const md = exportWorldbookAsMarkdown(selected);
+                            const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement('a');
+                            a.href = url;
+                            a.download = `${selected.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32)}.md`;
+                            document.body.appendChild(a);
+                            a.click();
+                            a.remove();
+                            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                          }}
+                          className="rounded-lg border border-sky-200 bg-white px-2 py-0.5 text-[9px] font-bold text-sky-700 hover:bg-sky-50"
+                        >
+                          📤 导出 MD
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const csv = exportWorldbookAsCsv(selected);
+                            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement('a');
+                            a.href = url;
+                            a.download = `${selected.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32)}.csv`;
+                            document.body.appendChild(a);
+                            a.click();
+                            a.remove();
+                            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                          }}
+                          className="rounded-lg border border-sky-200 bg-white px-2 py-0.5 text-[9px] font-bold text-sky-700 hover:bg-sky-50"
+                        >
+                          📤 CSV
+                        </button>
+                      </>
+                    )}
                     {filteredSelectedEntries.length > 0 && filteredSelectedEntries.length < selected.entries.length && (
                       <button
                         type="button"
@@ -1347,6 +1455,107 @@ export const TavernWorldbookManager: React.FC = () => {
                     )}
                   </div>
                 </div>
+                {entryFolders.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                    <span className="text-[9px] font-bold text-slate-400">📁 分类：</span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFolder('')}
+                      className={`rounded-lg px-2 py-0.5 text-[9px] font-bold transition ${
+                        !selectedFolder ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      全部
+                    </button>
+                    {entryFolders.map((folder) => (
+                      <button
+                        key={folder.name}
+                        type="button"
+                        onClick={() => setSelectedFolder(selectedFolder === folder.name ? '' : folder.name)}
+                        className={`rounded-lg px-2 py-0.5 text-[9px] font-bold transition ${
+                          selectedFolder === folder.name ? 'bg-indigo-600 text-white' : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                        }`}
+                      >
+                        {folder.name} ({folder.count})
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {showHealthAudit && (() => {
+                  const health = auditWorldbookHealth(selected);
+                  return (
+                    <div className="space-y-1.5 rounded-xl border border-amber-200 bg-amber-50/50 p-2.5 text-[9.5px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-black text-amber-900">🩺 世界书健康体检 · {health.score} / 100 分</span>
+                        <span className="font-mono text-[9px] font-bold text-amber-700">
+                          蓝灯常驻 ~{health.constantTokens}t · 绿灯触发 ~{health.keywordTokens}t
+                        </span>
+                      </div>
+                      {health.issues.length === 0 ? (
+                        <p className="font-bold text-emerald-700">✓ 所有启用词条结构健康，无缺词、空正文或常驻过重问题。</p>
+                      ) : (
+                        <ul className="space-y-1">
+                          {health.issues.map((issue, i) => (
+                            <li
+                              key={i}
+                              className={`rounded-lg px-2 py-1 ${
+                                issue.level === 'error'
+                                  ? 'bg-rose-50 text-rose-700 font-bold'
+                                  : issue.level === 'warn'
+                                    ? 'bg-white text-amber-800'
+                                    : 'bg-white text-slate-600'
+                              }`}
+                            >
+                              {issue.level === 'error' ? '❌ ' : issue.level === 'warn' ? '⚠️ ' : '💡 '}
+                              {issue.message}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  );
+                })()}
+                {showRelationGraph && (() => {
+                  const graph = analyzeWorldbookRelationGraph(selected);
+                  return (
+                    <div className="space-y-2 rounded-xl border border-pink-200 bg-pink-50/45 p-2.5 text-[9.5px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-black text-pink-900">🕸️ 递归触发关联图谱（ST Lorebook Studio）</span>
+                        <span className="font-mono text-[9px] font-bold text-pink-700">
+                          引用链 {graph.edges.length} 条 · 循环 {graph.cycles.length} 组 · 孤立 {graph.orphanNames.length} 条
+                        </span>
+                      </div>
+                      {graph.cycles.length > 0 && (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-amber-800">
+                          ⚠️ 检测到双向循环引用：{graph.cycles.map((c) => `${c.aName} ⇄ ${c.bName}`).join('、')}
+                        </div>
+                      )}
+                      {graph.hubEntries.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="font-bold text-slate-600">核心枢纽词条：</span>
+                          {graph.hubEntries.slice(0, 5).map((h) => (
+                            <span key={h.entryId} className="rounded-md bg-white px-1.5 py-0.5 font-bold text-pink-700 border border-pink-200">
+                              {h.name} (触发 {h.outDegree})
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {graph.edges.length === 0 ? (
+                        <p className="text-slate-500">当前启用词条之间暂无关键词递归引用关系。</p>
+                      ) : (
+                        <div className="max-h-32 space-y-1 overflow-y-auto">
+                          {graph.edges.slice(0, 16).map((edge, i) => (
+                            <div key={`${edge.fromEntryId}_${edge.toEntryId}_${i}`} className="flex items-center gap-1.5 rounded-lg bg-white px-2 py-1 text-[9px]">
+                              <span className="font-bold text-slate-800">{edge.fromName}</span>
+                              <span className="rounded bg-pink-100 px-1 text-[8px] font-mono text-pink-700">──[{edge.matchedKeyword}]──▶</span>
+                              <span className="font-bold text-indigo-700">{edge.toName}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 {showOrderReindex && (
                   <div className="space-y-2 rounded-xl border border-indigo-200 bg-indigo-50/50 p-2.5">
                     <div className="flex items-center justify-between gap-2">

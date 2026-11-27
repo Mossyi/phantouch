@@ -124,6 +124,7 @@ export interface TavernMessageItemProps {
   onOpenSwipeGrid?: (msg: ChatMsg) => void;
   onEditPrivateNote?: (msg: ChatMsg) => void;
   onRewriteMessage?: (msg: ChatMsg) => void;
+  onToggleContextPin?: (msg: ChatMsg) => void;
   collapseNewlines?: boolean;
   autoFixMarkdown?: boolean;
   chatDisplayMode?: TavernChatDisplayMode;
@@ -268,6 +269,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   onOpenSwipeGrid,
   onEditPrivateNote,
   onRewriteMessage,
+  onToggleContextPin,
   collapseNewlines = false,
   autoFixMarkdown = true,
   chatDisplayMode = 'bubbles',
@@ -997,6 +999,21 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                   🪄
                 </button>
               )}
+              {onToggleContextPin && (
+                <button
+                  type="button"
+                  onClick={() => onToggleContextPin(msg)}
+                  aria-label={msg.pinnedToContext ? '取消钉入上下文' : '钉入上下文永不截断'}
+                  title={msg.pinnedToContext ? '已钉入上下文（点击取消）' : '钉入上下文：即使滚出历史滑窗也永不截断'}
+                  className={`rounded-full px-1.5 py-1 text-[9px] font-bold transition-colors ${
+                    msg.pinnedToContext
+                      ? (showImmersive ? 'bg-emerald-400/25 text-emerald-200' : 'bg-emerald-50 text-emerald-700')
+                      : actionBtnClass
+                  }`}
+                >
+                  📌
+                </button>
+              )}
               {onCutFromMessage && (
                 <button
                   onClick={() => onCutFromMessage(msg)}
@@ -1060,6 +1077,15 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                     </div>
                   </>
                 )}
+              </div>
+            )}
+            {msg.pinnedToContext && (
+              <div className={`mt-1.5 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[9px] font-black ${
+                showImmersive
+                  ? 'border-emerald-300/35 bg-emerald-950/50 text-emerald-200'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+              }`}>
+                <span>📌 已钉入上下文（滑窗永不截断）</span>
               </div>
             )}
             {msg.privateNote && (

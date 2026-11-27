@@ -602,3 +602,155 @@ export const spliceTavernChatMessages = <T extends { id: string; role: string; c
     : [...baseMessages, ...reIded];
   return { messages: combined, addedCount: reIded.length };
 };
+
+// ============================================================
+// ST `ScenePulse` 分模型性能与 Prompt 缓存命中遥测剖析 (/perf)
+// ============================================================
+
+export interface ModelTelemetryRow {
+  model: string;
+  calls: number;
+  avgLatencyMs: number;
+  avgTokensPerSec: number;
+  totalPromptTokens: number;
+  totalCompletionTokens: number;
+  totalCachedTokens: number;
+  cacheHitRatePct: number;
+}
+
+export interface ChatPerformanceTelemetryReport {
+  measuredTurns: number;
+  overallAvgLatencyMs: number;
+  overallAvgTps: number;
+  overallCacheHitRatePct: number;
+  totalSavedCachedTokens: number;
+  slowestFloor?: { floor: number; latencyMs: number; model: string };
+  fastestFloor?: { floor: number; latencyMs: number; model: string };
+  byModel: ModelTelemetryRow[];
+}
+
+export const computeChatPerformanceTelemetry = (
+  messages: ReadonlyArray<{ role: string; usage?: TavernBackupMessageInput['usage'] }>,
+): ChatPerformanceTelemetryReport => {
+  const buckets = new Map<string, {
+    calls: number;
+    latencySum: number;
+    latencyCount: number;
+    tpsSum: number;
+    tpsCount: number;
+    promptTokens: number;
+    completionTokens: number;
+    cachedTokens: number;
+  }>();
+
+  let measuredTurns = 0;
+  let totalLatency = 0;
+  let totalLatencyCount = 0;
+  let totalTps = 0;
+  let totalTpsCount = 0;
+  let totalPrompt = 0;
+  let totalCached = 0;
+  let slowestFloor: ChatPerformanceTelemetryReport['slowestFloor'];
+  let fastestFloor: ChatPerformanceTelemetryReport['fastestFloor'];
+
+  messages.forEach((msg, idx) => {
+    if (msg.role !== 'assistant' || !msg.usage) return;
+    const u = msg.usage;
+    const hasMetric = Boolean(u.latencyMs || u.tokensPerSec || u.promptTokens || u.completionTokens || u.cachedTokens);
+    if (!hasMetric) return;
+    measuredTurns += 1;
+    const model = (u.model || '默认模型').trim() || '默认模型';
+    const b = buckets.get(model) || {
+      calls: 0, latencySum: 0, latencyCount: 0, tpsSum: 0, tpsCount: 0,
+      promptTokens: 0, completionTokens: 0, cachedTokens: 0,
+    };
+    b.calls += 1;
+    if (typeof u.latencyMs === 'number' && Number.isFinite(u.latencyMs) && u.latencyMs > 0) {
+      b.latencySum += u.latencyMs;
+      b.latencyCount += 1;
+      totalLatency += u.latencyMs;
+      totalLatencyCount += 1;
+      if (!slowestFloor || u.latencyMs > slowestFloor.latencyMs) {
+        slowestFloor = { floor: idx + 1, latencyMs: Math.round(u.latencyMs), model };
+      }
+      if (!fastestFloor || u.latencyMs < fastestFloor.latencyMs) {
+        fastestFloor = { floor: idx + 1, latencyMs: Math.round(u.latencyMs), model };
+      }
+    }
+    if (typeof u.tokensPerSec === 'number' && Number.isFinite(u.tokensPerSec) && u.tokensPerSec > 0) {
+      b.tpsSum += u.tokensPerSec;
+      b.tpsCount += 1;
+      totalTps += u.tokensPerSec;
+      totalTpsCount += 1;
+    }
+    if (typeof u.promptTokens === 'number' && u.promptTokens > 0) {
+      b.promptTokens += u.promptTokens;
+      totalPrompt += u.promptTokens;
+    }
+    if (typeof u.completionTokens === 'number' && u.completionTokens > 0) {
+      b.completionTokens += u.completionTokens;
+    }
+    if (typeof u.cachedTokens === 'number' && u.cachedTokens > 0) {
+      b.cachedTokens += u.cachedTokens;
+      totalCached += u.cachedTokens;
+    }
+    buckets.set(model, b);
+  });
+
+  const byModel: ModelTelemetryRow[] = [...buckets.entries()]
+    .map(([model, b]) => ({
+      model,
+      calls: b.calls,
+      avgLatencyMs: b.latencyCount > 0 ? Math.round(b.latencySum / b.latencyCount) : 0,
+      avgTokensPerSec: b.tpsCount > 0 ? Math.round((b.tpsSum / b.tpsCount) * 10) / 10 : 0,
+      totalPromptTokens: b.promptTokens,
+      totalCompletionTokens: b.completionTokens,
+      totalCachedTokens: b.cachedTokens,
+      cacheHitRatePct: b.promptTokens > 0 ? Math.min(100, Math.round((b.cachedTokens / b.promptTokens) * 100)) : 0,
+    }))
+    .sort((a, b) => b.calls - a.calls);
+
+  return {
+    measuredTurns,
+    overallAvgLatencyMs: totalLatencyCount > 0 ? Math.round(totalLatency / totalLatencyCount) : 0,
+    overallAvgTps: totalTpsCount > 0 ? Math.round((totalTps / totalTpsCount) * 10) / 10 : 0,
+    overallCacheHitRatePct: totalPrompt > 0 ? Math.min(100, Math.round((totalCached / totalPrompt) * 100)) : 0,
+    totalSavedCachedTokens: totalCached,
+    slowestFloor,
+    fastestFloor,
+    byModel,
+  };
+};
+
+export const formatPerformanceTelemetrySummary = (report: ChatPerformanceTelemetryReport): string => {
+  if (report.measuredTurns === 0) return '当前对话尚无带性能统计的 AI 回复记录';
+  const parts = [
+    `共 ${report.measuredTurns} 轮采样`,
+    report.overallAvgLatencyMs > 0 ? `均耗时 ${(report.overallAvgLatencyMs / 1000).toFixed(1)}s` : '',
+    report.overallAvgTps > 0 ? `均速 ${report.overallAvgTps} tok/s` : '',
+    report.totalSavedCachedTokens > 0 ? `缓存命中 ${report.overallCacheHitRatePct}%（省 ${report.totalSavedCachedTokens.toLocaleString()} tok）` : '',
+  ].filter(Boolean);
+  return `⚡ 性能遥测：${parts.join(' · ')}`;
+};
+
+// ============================================================
+// 区间楼层抽离为独立支线存档 (/extract-branch)
+// ============================================================
+
+export const extractFloorRangeMessages = <T extends { id: string }>(
+  messages: readonly T[],
+  startFloor: number,
+  endFloor: number,
+): { messages: T[]; startFloor: number; endFloor: number } => {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return { messages: [], startFloor: 0, endFloor: 0 };
+  }
+  const safeStart = Math.max(1, Math.min(messages.length, Math.round(startFloor)));
+  const safeEnd = Math.max(safeStart, Math.min(messages.length, Math.round(endFloor)));
+  const stamp = Date.now().toString(36);
+  const sliced = messages.slice(safeStart - 1, safeEnd).map((m, i) => ({
+    ...m,
+    id: `${m.id}_ext_${stamp}_${i}`,
+  }));
+  return { messages: sliced, startFloor: safeStart, endFloor: safeEnd };
+};

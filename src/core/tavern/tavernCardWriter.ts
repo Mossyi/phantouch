@@ -156,3 +156,62 @@ export const forkTavernCardVariant = (
     regexScripts: source.regexScripts ? source.regexScripts.map((r) => ({ ...r })) : undefined,
   };
 };
+
+/**
+ * ST `Chat-to-Card / NPC Extractor`：
+ * 从当前对话历史中提炼新出场 NPC 的完整人物设定，一键转化为可独立游玩的 SillyTavern 角色卡。
+ */
+export const buildNpcCardExtractionPrompt = (
+  messages: ReadonlyArray<{ role: string; content: string; hiddenFromAi?: boolean }>,
+  npcName: string,
+  hostCharName: string,
+  userName: string,
+): { systemPrompt: string; userPrompt: string } => {
+  const snippet = messages
+    .filter((m) => !m.hiddenFromAi && (m.role === 'user' || m.role === 'assistant') && m.content.trim())
+    .slice(-18)
+    .map((m) => `${m.role === 'user' ? userName : hostCharName}：${m.content.trim().slice(0, 420)}`)
+    .join('\n\n');
+  return {
+    systemPrompt: [
+      '你是角色卡档案架构师。请根据对话中关于目标 NPC 的全部线索，整理成一张可直接游玩的独立角色卡 JSON。',
+      '严格只输出一个 JSON 对象，不要额外解释：{"name":"NPC名","tag":"类型标签","description":"外貌、身份与背景(120-400字)","personality":"性格、口癖与行为准则(80-220字)","scenario":"初遇或重逢场景(60-180字)","firstMessage":"符合其性格的第一段开场白(80-240字)"}',
+    ].join('\n'),
+    userPrompt: `目标 NPC 名称：${npcName}\n\n来源剧情记录：\n${snippet || '（无剧情记录）'}\n\n请提取该 NPC 的独立角色卡 JSON：`,
+  };
+};
+
+export const parseNpcCardExtractionReply = (rawText: string, fallbackName: string): TavernCharacterCard | null => {
+  const cleaned = stripThinkingArtifacts(String(rawText || ''), false).trim();
+  if (!cleaned) return null;
+  const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = (fenced ? fenced[1] : cleaned).trim();
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch {
+    const start = candidate.indexOf('{');
+    const end = candidate.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try { parsed = JSON.parse(candidate.slice(start, end + 1)); } catch {}
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  const name = String(obj.name || fallbackName || '').trim().slice(0, 60);
+  const description = String(obj.description || '').trim().slice(0, 6_000);
+  if (!name || !description) return null;
+  return {
+    id: `card_npc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    name,
+    avatar: '🎭',
+    tag: String(obj.tag || 'NPC 派生').trim().slice(0, 20) || 'NPC 派生',
+    tags: [String(obj.tag || 'NPC 派生').trim().slice(0, 20) || 'NPC 派生'],
+    description,
+    personality: String(obj.personality || '').trim().slice(0, 4_000) || '性格鲜明、忠于原作剧情线索。',
+    scenario: String(obj.scenario || '').trim().slice(0, 4_000),
+    firstMessage: String(obj.firstMessage || '').trim().slice(0, 6_000) || `*${name}微微抬眼看向你，似乎早已料到你会找来。*`,
+    hardwareEnchanted: false,
+    source: 'ai_generated',
+  };
+};

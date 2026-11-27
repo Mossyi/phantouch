@@ -262,6 +262,8 @@ export interface TavernSession {
     speakerName?: string;
     /** 单条消息私人导演批注（仅本地展示与备份，绝不发送给 AI） */
     privateNote?: string;
+    /** ST 固定楼层常驻上下文（即使滚出历史滑窗，仍优先保留发给 AI） */
+    pinnedToContext?: boolean;
     // A message-level regenerate keeps alternatives locally; switching never replays hardware output.
     candidateReplies?: string[];
     activeCandidateIndex?: number;
