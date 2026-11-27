@@ -43,7 +43,20 @@ import {
   importStRegexScripts,
   loadGlobalStRegexScripts,
   saveGlobalStRegexScripts,
+  testStRegexScriptLive,
 } from '../../core/tavern/tavernRegexScripts';
+import {
+  loadTavernExtensionMasterState,
+  saveTavernExtensionMasterState,
+  type TavernExtensionMasterState,
+} from '../../core/tavern/tavernExtensionMaster';
+import {
+  discoverTavernMcpTools,
+  loadTavernMcpServers,
+  MAX_TAVERN_MCP_SERVERS,
+  saveTavernMcpServers,
+  type TavernMcpServerConfig,
+} from '../../core/tavern/tavernMcpClient';
 import { exportTextFile } from '../../core/ui/exportFile';
 import {
   MAX_QUICK_REPLY_SETS,
@@ -197,10 +210,62 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
   const noticeTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
 
-  // 1. ST 前端插件宿主机
+  // 1. ST 前端插件宿主机 + 远程 MCP-over-HTTP 工具挂载
   const [extensions, setExtensions] = useState<InstalledStExtension[]>(() => loadInstalledStExtensions());
+  const [extMasterState, setExtMasterState] = useState<TavernExtensionMasterState>(() => loadTavernExtensionMasterState());
+  const [draftTestOpen, setDraftTestOpen] = useState(true);
+  const [draftTestInput, setDraftTestInput] = useState('<status>好感: 65 | 心情: 开心</status>\n她微微抬眸看了你一眼。');
   const [expandedExtIds, setExpandedExtIds] = useState<Record<string, boolean>>({});
   const extZipRef = useRef<HTMLInputElement>(null);
+  const [mcpServers, setMcpServers] = useState<TavernMcpServerConfig[]>(() => loadTavernMcpServers());
+  const [mcpNameDraft, setMcpNameDraft] = useState('');
+  const [mcpUrlDraft, setMcpUrlDraft] = useState('');
+  const [mcpAuthDraft, setMcpAuthDraft] = useState('');
+  const [mcpRememberAuth, setMcpRememberAuth] = useState(false);
+  const [mcpDiscoveringId, setMcpDiscoveringId] = useState<string | null>(null);
+
+  const handleAddMcpServer = () => {
+    const url = mcpUrlDraft.trim();
+    if (!url) return;
+    const slug = (mcpNameDraft.trim() || `mcp_${mcpServers.length + 1}`).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || `srv_${mcpServers.length + 1}`;
+    const candidate: TavernMcpServerConfig = {
+      id: `mcp_${Date.now().toString(36)}`,
+      name: mcpNameDraft.trim() || `MCP 服务 ${mcpServers.length + 1}`,
+      slug,
+      url,
+      enabled: true,
+      ...(mcpAuthDraft.trim() ? { authHeader: mcpAuthDraft.trim() } : {}),
+      rememberAuth: mcpRememberAuth,
+      discoveredTools: [],
+    };
+    const saved = saveTavernMcpServers([candidate, ...mcpServers]);
+    if (saved.length === mcpServers.length) {
+      flashNotice('MCP Server 地址无效，请使用合法 http(s):// 地址');
+      return;
+    }
+    setMcpServers(saved);
+    setMcpNameDraft('');
+    setMcpUrlDraft('');
+    setMcpAuthDraft('');
+    flashNotice(`已添加远程 MCP 服务「${candidate.name}」，点击「探测工具」即可发现远程工具`);
+  };
+
+  const handleDiscoverMcp = async (srv: TavernMcpServerConfig) => {
+    if (mcpDiscoveringId) return;
+    setMcpDiscoveringId(srv.id);
+    try {
+      const tools = await discoverTavernMcpTools(srv);
+      const updated = saveTavernMcpServers(mcpServers.map((s) => (
+        s.id === srv.id ? { ...s, discoveredTools: tools, lastSyncedAt: Date.now() } : s
+      )));
+      setMcpServers(updated);
+      flashNotice(`已从「${srv.name}」发现 ${tools.length} 个远程 MCP 工具（开启工具调用后可用）`);
+    } catch (err) {
+      flashNotice(`探测「${srv.name}」失败：${err instanceof Error ? err.message : '连接异常'}`);
+    } finally {
+      setMcpDiscoveringId(null);
+    }
+  };
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -501,6 +566,8 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
       ...(editingQrDraft.item.executeOnStartup ? { executeOnStartup: true } : {}),
       ...(editingQrDraft.item.executeOnUser ? { executeOnUser: true } : {}),
       ...(editingQrDraft.item.executeOnAi ? { executeOnAi: true } : {}),
+      ...(editingQrDraft.item.executeBeforeGeneration ? { executeBeforeGeneration: true } : {}),
+      ...(editingQrDraft.item.color ? { color: editingQrDraft.item.color } : {}),
       ...(editingQrDraft.item.executeOnChatChange ? { executeOnChatChange: true } : {}),
       ...(editingQrDraft.item.executeOnNewChat ? { executeOnNewChat: true } : {}),
       ...(editingQrDraft.item.automationId?.trim() ? { automationId: editingQrDraft.item.automationId.trim().slice(0, 80) } : {}),
@@ -611,6 +678,66 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
         </div>
       )}
 
+      {(section === 'plugins' || section === 'st_regex' || section === 'quick_replies') && (
+        <section className={`rounded-2xl border p-3 transition ${
+          extMasterState.paused
+            ? 'border-amber-300 bg-amber-50/90'
+            : 'border-slate-200/80 bg-white/90'
+        }`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 text-[11px] font-black text-slate-800">
+                <Power className={`h-3.5 w-3.5 ${extMasterState.paused ? 'text-amber-600' : 'text-emerald-600'}`} />
+                <span>扩展全局安全总开关（ST 1.16 Master Toggle）</span>
+                {extMasterState.paused && (
+                  <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[8.5px] font-black text-white">已全局暂停</span>
+                )}
+              </div>
+              <p className="mt-0.5 text-[9.5px] text-slate-500">
+                {extMasterState.paused
+                  ? '排障安全模式生效中：已暂时跳过所选扩展子系统，恢复后将完整保留每条规则原本的开关状态。'
+                  : '遇到角色卡排版异常或脚本冲突时，可一键全局暂停扩展做对照排障，无需逐条关闭。'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const next = saveTavernExtensionMasterState({ paused: !extMasterState.paused });
+                setExtMasterState(next);
+                flashNotice(next.paused ? '已开启扩展安全暂停模式（保留所有单条配置）' : '已恢复全部酒馆扩展运行');
+              }}
+              className={`shrink-0 rounded-xl px-3 py-1.5 text-[10px] font-black shadow-xs transition ${
+                extMasterState.paused
+                  ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                  : 'border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+              }`}
+            >
+              {extMasterState.paused ? '一键恢复扩展' : '一键全局暂停'}
+            </button>
+          </div>
+          {extMasterState.paused && (
+            <div className="mt-2 flex flex-wrap gap-3 border-t border-amber-200/80 pt-2 text-[9.5px] font-bold text-amber-900">
+              {([
+                ['pauseRegex', '暂停 ST 正则'],
+                ['pauseQuickReplies', '暂停 QR 自动钩子'],
+                ['pauseMcp', '暂停远程 MCP 工具'],
+                ['pausePlugins', '暂停 ST 插件注入'],
+              ] as const).map(([key, label]) => (
+                <label key={key} className="inline-flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={extMasterState[key]}
+                    onChange={(e) => setExtMasterState(saveTavernExtensionMasterState({ [key]: e.target.checked }))}
+                    className="h-3 w-3 accent-amber-600"
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
       {section === 'plugins' && (
         <>
           <input ref={extZipRef} type="file" accept=".zip,application/zip" onChange={handleImportExtensionZip} className="hidden" />
@@ -699,6 +826,114 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
             {extensions.length === 0 && (
               <div className="rounded-2xl border border-dashed border-pink-200 bg-white p-7 text-center text-[10px] text-slate-500">
                 还没有安装 SillyTavern 前端插件。点击右上角导入包含 <code>manifest.json</code> 的插件 <code>.zip</code> 包即可启用。
+              </div>
+            )}
+          </section>
+
+          {/* 远程 MCP-over-HTTP 工具挂载（ST 1.19+ Tool Calling 扩展） */}
+          <section className="rounded-[26px] border border-teal-200 bg-gradient-to-br from-teal-50/70 via-white to-cyan-50/50 p-4 space-y-3 shadow-[0_10px_24px_rgba(13,148,136,0.06)]">
+            <div>
+              <h4 className="text-xs font-black text-teal-900">🔌 远程 MCP-over-HTTP 工具挂载 ({mcpServers.length}/{MAX_TAVERN_MCP_SERVERS})</h4>
+              <p className="mt-1 text-[10px] leading-relaxed text-slate-600">
+                接入支持 JSON-RPC 2.0 Streamable HTTP 的远程 MCP Server（如自建 RPG 规则服、天气/检索工具）。在「模型 API」开启原生工具调用后，角色会自动获得这些安全隔离的外部工具。
+              </p>
+            </div>
+            <div className="space-y-1.5 rounded-2xl border border-teal-100 bg-white p-3">
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                <input
+                  type="text"
+                  value={mcpNameDraft}
+                  onChange={(e) => setMcpNameDraft(e.target.value)}
+                  placeholder="服务名称（如 DND 规则服）"
+                  className="rounded-xl border border-teal-200 px-2.5 py-1.5 text-[10.5px]"
+                />
+                <input
+                  type="url"
+                  value={mcpUrlDraft}
+                  onChange={(e) => setMcpUrlDraft(e.target.value)}
+                  placeholder="MCP Endpoint (http://127.0.0.1:8787/mcp 或 https://...)"
+                  className="rounded-xl border border-teal-200 px-2.5 py-1.5 font-mono text-[10.5px]"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={mcpAuthDraft}
+                  onChange={(e) => setMcpAuthDraft(e.target.value)}
+                  placeholder="可选 Bearer Token / Authorization"
+                  className="min-w-[160px] flex-1 rounded-xl border border-teal-200 px-2.5 py-1 text-[10px]"
+                />
+                <label className="inline-flex items-center gap-1 text-[9.5px] font-bold text-slate-600">
+                  <input
+                    type="checkbox"
+                    checked={mcpRememberAuth}
+                    onChange={(e) => setMcpRememberAuth(e.target.checked)}
+                    className="accent-teal-600"
+                  />
+                  记住鉴权
+                </label>
+                <button
+                  type="button"
+                  disabled={!mcpUrlDraft.trim() || mcpServers.length >= MAX_TAVERN_MCP_SERVERS}
+                  onClick={handleAddMcpServer}
+                  className="rounded-xl bg-teal-600 px-3 py-1.5 text-[10px] font-black text-white shadow-xs hover:bg-teal-700 disabled:opacity-45"
+                >
+                  添加 MCP
+                </button>
+              </div>
+            </div>
+            {mcpServers.length > 0 && (
+              <div className="space-y-2">
+                {mcpServers.map((srv) => (
+                  <div key={srv.id} className={`rounded-2xl border p-3 space-y-1.5 ${srv.enabled ? 'border-teal-200 bg-white' : 'border-slate-200 bg-slate-50 opacity-65'}`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-[11px] font-black text-slate-800">
+                          <span className="truncate">{srv.name}</span>
+                          <span className="rounded bg-teal-50 px-1.5 py-0.5 font-mono text-[8.5px] text-teal-700">
+                            {srv.discoveredTools.length} 工具
+                          </span>
+                        </div>
+                        <div className="truncate font-mono text-[9px] text-slate-400">{srv.url}</div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={mcpDiscoveringId === srv.id}
+                          onClick={() => void handleDiscoverMcp(srv)}
+                          className="rounded-lg border border-teal-200 bg-teal-50 px-2 py-1 text-[9.5px] font-bold text-teal-700 hover:bg-teal-100 disabled:opacity-50"
+                        >
+                          {mcpDiscoveringId === srv.id ? '探测中…' : '探测工具'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMcpServers(saveTavernMcpServers(mcpServers.map((s) => (s.id === srv.id ? { ...s, enabled: !s.enabled } : s))))}
+                          className={`rounded-lg border px-2 py-1 text-[9.5px] font-bold ${srv.enabled ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-white text-slate-500'}`}
+                        >
+                          {srv.enabled ? '已启用' : '已停用'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMcpServers(saveTavernMcpServers(mcpServers.filter((s) => s.id !== srv.id)))}
+                          aria-label={`移除 MCP ${srv.name}`}
+                          className="rounded-lg border border-rose-100 bg-white p-1 text-rose-500 hover:bg-rose-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    {srv.discoveredTools.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {srv.discoveredTools.map((t) => (
+                          <span key={t.name} title={t.description} className="rounded-md border border-teal-100 bg-teal-50/70 px-1.5 py-0.5 font-mono text-[9px] text-teal-800">
+                            {t.name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
               </div>
             )}
           </section>
@@ -852,6 +1087,68 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                   />
                   手动改楼时也运行 (runOnEdit)
                 </label>
+              </div>
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setDraftTestOpen((v) => !v)}
+                    className="flex items-center gap-1 text-[10px] font-black text-indigo-800"
+                  >
+                    <FlaskConical className="h-3.5 w-3.5 text-indigo-600" />
+                    <span>实时测试沙盒（Test Mode）</span>
+                    <span className="font-normal text-indigo-500">{draftTestOpen ? '▾' : '▸'}</span>
+                  </button>
+                  {draftTestOpen && (
+                    <div className="flex flex-wrap gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setDraftTestInput('<status>好感: 65 | 心情: 开心</status>\n她微微抬眸看了你一眼。')}
+                        className="rounded border border-indigo-200 bg-white px-1.5 py-0.5 text-[8.5px] font-bold text-indigo-700 hover:bg-indigo-100"
+                      >
+                        状态栏样例
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDraftTestInput('<think>先观察对方的情绪变化</think>\n“你今天怎么来得这么早？”')}
+                        className="rounded border border-indigo-200 bg-white px-1.5 py-0.5 text-[8.5px] font-bold text-indigo-700 hover:bg-indigo-100"
+                      >
+                        思维链样例
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {draftTestOpen && (() => {
+                  const live = testStRegexScriptLive(regexDraft, draftTestInput);
+                  return (
+                    <div className="space-y-1.5">
+                      <textarea
+                        rows={2}
+                        value={draftTestInput}
+                        onChange={(e) => setDraftTestInput(e.target.value)}
+                        placeholder="输入测试文本，实时验证当前正则与 $1 捕获组…"
+                        className="w-full resize-y rounded-lg border border-indigo-200 bg-white p-2 font-mono text-[10px] text-slate-800 outline-none focus:border-indigo-400"
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-[9px] font-bold">
+                        {live.error ? (
+                          <span className="text-rose-600">❌ {live.error}</span>
+                        ) : (
+                          <span className={live.matchCount > 0 ? 'text-emerald-700' : 'text-slate-500'}>
+                            {live.matchCount > 0 ? `✅ 命中 ${live.matchCount} 次${live.changed ? '（已改写输出）' : '（内容未变化）'}` : '未命中当前测试文本'}
+                          </span>
+                        )}
+                        {live.captures.length > 0 && live.captures[0].groups.length > 0 && (
+                          <span className="font-mono text-indigo-700 truncate max-w-full">
+                            捕获组: {live.captures[0].groups.map((g, i) => `$${i + 1}="${g}"`).join(' ')}
+                          </span>
+                        )}
+                      </div>
+                      <pre className="max-h-24 overflow-auto whitespace-pre-wrap rounded-lg border border-indigo-100 bg-white p-2 font-mono text-[10px] text-slate-800">
+                        {live.output || '（替换结果为空）'}
+                      </pre>
+                    </div>
+                  );
+                })()}
               </div>
               <button
                 type="button"
@@ -1429,6 +1726,32 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                         />
                         重开新对话时执行
                       </label>
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(editingQrDraft.item.executeBeforeGeneration)}
+                          onChange={(e) => setEditingQrDraft((prev) => prev ? { ...prev, item: { ...prev.item, executeBeforeGeneration: e.target.checked || undefined } } : null)}
+                          className="accent-emerald-600"
+                        />
+                        生成前自动执行
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[9.5px] font-bold text-slate-600">
+                      <span>按钮配色：</span>
+                      {(['amber', 'pink', 'violet', 'sky', 'emerald', 'rose'] as const).map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          onClick={() => setEditingQrDraft((prev) => prev ? { ...prev, item: { ...prev.item, color: c } } : null)}
+                          className={`rounded-full border px-2 py-0.5 text-[9px] font-bold transition ${
+                            (editingQrDraft.item.color || 'amber') === c
+                              ? 'border-slate-700 bg-slate-800 text-white'
+                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          {c}
+                        </button>
+                      ))}
                     </div>
                     <div className="space-y-1.5 rounded-xl border border-amber-200/80 bg-white/85 p-2">
                       <div className="flex items-center justify-between gap-2">

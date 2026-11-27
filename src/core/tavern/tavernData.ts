@@ -211,6 +211,8 @@ export interface TavernChatArchive {
   kind: 'save' | 'branch' | 'auto' | 'checkpoint';
   createdAt: number;
   updatedAt: number;
+  /** ST 1.16 置顶常用会话存档/分支，在列表顶部优先展示 */
+  pinned?: boolean;
   parentArchiveId?: string;
   sourceMessageId?: string;
   messages: TavernStoredMessage[];
@@ -379,6 +381,9 @@ export const normalizeTavernModelConfig = (value: unknown): TavernModelConfig =>
   const activeProfileId = typeof raw.activeProfileId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(raw.activeProfileId.trim())
     ? raw.activeProfileId.trim()
     : undefined;
+  const fallbackProfileId = typeof raw.fallbackProfileId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(raw.fallbackProfileId.trim()) && raw.fallbackProfileId.trim() !== activeProfileId
+    ? raw.fallbackProfileId.trim()
+    : undefined;
   const reasoningEffort = normalizeReasoningEffort(raw.reasoningEffort);
   const thinkingBudget = normalizeThinkingBudget(raw.thinkingBudget);
   const topK = normalizeBoundedNumber(raw.topK, 1, 500, 0);
@@ -406,6 +411,7 @@ export const normalizeTavernModelConfig = (value: unknown): TavernModelConfig =>
     provider,
     ...(provider === 'custom' ? { protocol } : {}),
     ...(activeProfileId ? { activeProfileId } : {}),
+    ...(fallbackProfileId ? { fallbackProfileId } : {}),
     apiKey: rememberApiKey && typeof raw.apiKey === 'string' ? raw.apiKey.trim().slice(0, 1000) : '',
     baseUrl: provider === 'dzmm'
       ? DZMM_CARD_CHAT_BASE_URL
@@ -1019,6 +1025,7 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
       isSeseBoosted: message.isSeseBoosted === true || undefined,
       flashImage,
       speakerCardId: safeTavernId(message.speakerCardId) || undefined,
+      ...(typeof message.speakerName === 'string' && message.speakerName.trim() ? { speakerName: message.speakerName.trim().slice(0, 60) } : {}),
       candidateReplies,
       activeCandidateIndex,
       ...(swipeInfo ? { swipeInfo } : {}),
@@ -1077,6 +1084,7 @@ export const normalizeTavernChatArchives = (value: unknown, cardId: string): Tav
       kind: raw.kind === 'branch' || raw.kind === 'auto' || raw.kind === 'checkpoint' ? raw.kind : 'save',
       createdAt: safeCreatedAt,
       updatedAt: Number.isFinite(updatedAt) && updatedAt >= 0 ? updatedAt : safeCreatedAt,
+      ...(raw.pinned === true ? { pinned: true } : {}),
       parentArchiveId: safeTavernId(raw.parentArchiveId) || undefined,
       sourceMessageId: safeTavernId(raw.sourceMessageId) || undefined,
       branchMemory: normalizeArchiveBranchMemory(raw.branchMemory),
@@ -1574,6 +1582,7 @@ export class TavernStore {
         localStorage.removeItem(`ycy_tavern_group_${safeCardId}`);
         localStorage.removeItem(`ycy_tavern_group_opts_${safeCardId}`);
         localStorage.removeItem(`ycy_tavern_notepad_v1_${safeCardId}`);
+        localStorage.removeItem(`ycy_tavern_objectives_v1_${safeCardId}`);
         localStorage.removeItem(`ycy_tavern_chat_worldbooks_${safeCardId}`);
         removeLargeTavernValue(`ycy_tavern_auto_backups_${safeCardId}`);
         removeLargeTavernValue(`ycy_tavern_immersive_group_${safeCardId}`);
@@ -2255,6 +2264,28 @@ export class TavernStore {
       const renamed = { ...target, title: safeTitle, updatedAt: Date.now() };
       const next = current.map((archive) => archive.id === safeArchiveId ? renamed : archive);
       return await this.persistChatArchivesAsync(safeCardId, next) ? renamed : null;
+    });
+  }
+
+  async toggleChatArchivePinnedAsync(cardId: string, archiveId: string, pinned?: boolean): Promise<TavernChatArchive | null> {
+    const safeCardId = safeTavernId(cardId);
+    const safeArchiveId = safeTavernId(archiveId);
+    if (!safeCardId || !safeArchiveId) return null;
+    return this.updateArchives(safeCardId, async () => {
+      const current = await this.getChatArchivesAsync(safeCardId);
+      const target = current.find((archive) => archive.id === safeArchiveId);
+      if (!target) return null;
+      const nextPinned = typeof pinned === 'boolean' ? pinned : !target.pinned;
+      const updated: TavernChatArchive = nextPinned
+        ? { ...target, pinned: true }
+        : (() => {
+            const { pinned: _removed, ...rest } = target;
+            return rest;
+          })();
+      const next = current
+        .map((archive) => (archive.id === safeArchiveId ? updated : archive))
+        .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+      return await this.persistChatArchivesAsync(safeCardId, next) ? updated : null;
     });
   }
 

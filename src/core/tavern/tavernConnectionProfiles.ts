@@ -36,6 +36,8 @@ export interface TavernConnectionProfile {
   openRouterAllowFallbacks?: boolean;
   /** ST 1.19 `bind_preset_to_connection`：切换该连接方案时自动联动切换的破甲/编排预设 ID */
   boundPresetId?: string;
+  /** 故障自动切换（Failover）备选连接方案 ID */
+  fallbackProfileId?: string;
   topK?: number;
   minP?: number;
   repetitionPenalty?: number;
@@ -231,6 +233,9 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
   const boundPresetId = typeof raw.boundPresetId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(raw.boundPresetId.trim())
     ? raw.boundPresetId.trim()
     : undefined;
+  const fallbackProfileId = typeof raw.fallbackProfileId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(raw.fallbackProfileId.trim()) && raw.fallbackProfileId.trim() !== id
+    ? raw.fallbackProfileId.trim()
+    : undefined;
   const updatedAtRaw = Number(raw.updatedAt);
 
   return {
@@ -258,6 +263,7 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
     ...(openRouterQuantizations && openRouterQuantizations.length > 0 ? { openRouterQuantizations } : {}),
     ...(raw.openRouterAllowFallbacks === false ? { openRouterAllowFallbacks: false } : {}),
     ...(boundPresetId ? { boundPresetId } : {}),
+    ...(fallbackProfileId ? { fallbackProfileId } : {}),
     ...(topK !== undefined ? { topK } : {}),
     ...(minP !== undefined ? { minP } : {}),
     ...(repetitionPenalty !== undefined ? { repetitionPenalty } : {}),
@@ -367,14 +373,17 @@ export const createConnectionProfileFromConfig = (
   name: string,
   existingId?: string,
   boundPresetId?: string,
+  fallbackProfileId?: string,
 ): TavernConnectionProfile | null => {
   if (config.provider === 'system') return null;
   const id = existingId && /^[a-zA-Z0-9_-]{1,80}$/.test(existingId)
     ? existingId
     : `conn_${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID().replace(/-/g, '').slice(0, 16) : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`}`;
+  const effectiveFallbackId = fallbackProfileId ?? config.fallbackProfileId;
   const normalized = normalizeConnectionProfile({
     ...config,
     ...(boundPresetId ? { boundPresetId } : {}),
+    ...(effectiveFallbackId ? { fallbackProfileId: effectiveFallbackId } : {}),
     id,
     name: name.trim() || `${config.provider === 'dzmm' ? 'DZMM' : (config.protocol || 'openai').toUpperCase()} · ${config.model}`,
     updatedAt: Date.now(),
@@ -382,7 +391,7 @@ export const createConnectionProfileFromConfig = (
   if (!normalized) return null;
   return {
     ...normalized,
-    apiKey: config.apiKey.trim().slice(0, 1000),
+    apiKey: config.apiKey.trim().slice(0, 4000),
   };
 };
 
@@ -407,6 +416,7 @@ export const applyConnectionProfileToConfig = (profile: TavernConnectionProfile)
   provider: profile.provider,
   protocol: profile.protocol,
   activeProfileId: profile.id,
+  fallbackProfileId: profile.fallbackProfileId,
   apiKey: profile.apiKey,
   baseUrl: profile.baseUrl,
   model: profile.model,

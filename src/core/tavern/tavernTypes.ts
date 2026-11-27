@@ -255,6 +255,8 @@ export interface TavernSession {
     toolCalls?: any[];
     // Group scenes label each reply with the character that spoke it.
     speakerCardId?: string;
+    /** ST 1.15 `/message-name`：单条消息自定义显示发言人名 */
+    speakerName?: string;
     // A message-level regenerate keeps alternatives locally; switching never replays hardware output.
     candidateReplies?: string[];
     activeCandidateIndex?: number;
@@ -277,6 +279,8 @@ export interface TavernModelConfig {
   /** 自定义通道协议：OpenAI 兼容 / Claude 原生（含提示词缓存）/ Gemini 原生 */
   protocol?: TavernApiProtocol;
   activeProfileId?: string;
+  /** 主力通道故障/限流时自动切换的备选连接方案 ID */
+  fallbackProfileId?: string;
   apiKey: string;
   baseUrl: string;
   model: string;

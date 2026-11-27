@@ -1,6 +1,7 @@
 import { parseZipEntries } from './zipAndPngUtils';
 import type { TavernVariableMap } from './tavernVariables';
 import { readLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
+import { isTavernExtensionSubsystemPaused } from './tavernExtensionMaster';
 
 export const ST_EXTENSION_STORAGE_KEY = 'ycy_tavern_st_extensions_v1';
 export const TAVERN_ST_EXTENSIONS_CHANGED_EVENT = 'ycy:tavern-st-extensions-changed';
@@ -60,6 +61,7 @@ export const clearStExtensionPromptsFor = (extensionId: string) => {
 };
 
 export const getActiveStExtensionPrompts = (enabledIds?: Set<string>): StExtensionInjectedPrompt[] => {
+  if (isTavernExtensionSubsystemPaused('plugins')) return [];
   const out: StExtensionInjectedPrompt[] = [];
   for (const item of runtimePromptRegistry.values()) {
     if (enabledIds && !enabledIds.has(item.extensionId)) continue;

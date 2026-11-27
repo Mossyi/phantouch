@@ -107,6 +107,10 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'buttons', usage: '/buttons labels=["选项A","选项B"] 提示词', description: 'ST 1.19 弹出交互式按钮选择框并将所选文本输出到管道 {{pipe}}', insertText: '/buttons labels=["继续探索","原地观察"] 请选择行动', category: 'script' },
   { name: 'input', usage: '/input [default=默认值] 提示词', description: 'ST 1.19 弹出交互式文本输入框并将输入内容输出到管道 {{pipe}}', insertText: '/input 请输入内容', category: 'script' },
   { name: 'fuzzy', usage: '/fuzzy list=["词1","词2"] 查询词', description: 'ST 1.19 在候选列表中模糊匹配最接近项并输出到管道 {{pipe}}', insertText: '/fuzzy list=["选项A","选项B"] ', category: 'script' },
+  { name: 'while', usage: '/while 条件 {: 循环体 :}', description: 'ST 1.18 条件循环执行子脚本（上限 20 次，支持 /break 提前退出）', insertText: '/while {{getvar::hp}} > 0 {: /decvar hp 1 :}', category: 'script' },
+  { name: 'break', usage: '/break [返回值]', description: 'ST 1.18 提前跳出当前 /while 或 /times 循环并可选写入 {{pipe}}', insertText: '/break ', category: 'script' },
+  { name: 'message-role', usage: '/message-role [id=-1] user|assistant|system', description: 'ST 1.15 修改指定楼层（默认最新楼）的消息角色归属', insertText: '/message-role assistant', category: 'chat' },
+  { name: 'message-name', usage: '/message-name [id=-1] 新发言人名', description: 'ST 1.15 修改指定楼层（默认最新楼）的消息发言人显示名', insertText: '/message-name ', category: 'chat' },
   { name: 'inject', usage: '/inject id=标签 position=chat depth=0 内容', description: 'ST 1.19 动态注入临时提示词（支持 ephemeral=true）', insertText: '/inject id=note position=chat depth=0 ', category: 'prompt' },
   { name: 'flushinject', usage: '/flushinject [id]', description: '清除指定或全部 /inject 临时注入', insertText: '/flushinject ', category: 'prompt' },
   { name: 'listinjects', usage: '/listinjects', description: '查看当前会话生效的 /inject 注入列表', insertText: '/listinjects', category: 'prompt' },
@@ -286,10 +290,10 @@ export const parseTavernSlashCommand = (rawInput: string): ParsedTavernSlashComm
 const KNOWN_STSCRIPT_COMMANDS = new Set([
   'roll', 'setvar', 'getvar', 'delvar', 'addvar', 'incvar', 'decvar', 'flushvar',
   'setglobalvar', 'getglobalvar', 'addglobalvar', 'incglobalvar', 'decglobalvar', 'flushglobalvar', 'let', 'var',
-  'pass', 'echo', 'if', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
+  'pass', 'echo', 'if', 'while', 'break', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup', 'buttons', 'input', 'fuzzy',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
-  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
+  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -350,6 +354,10 @@ export interface TavernSlashScriptHost {
   copyToClipboard?: (text: string) => void | Promise<void>;
   swipeLastMessage?: (target: 'left' | 'right' | number) => string | void;
   renameActiveBranch?: (title: string) => string | void;
+  /** ST 1.15 `/message-role`：修改指定楼层（负数从末尾倒数，默认 -1）的消息角色 */
+  setMessageRole?: (index: number, role: 'user' | 'assistant' | 'system') => string;
+  /** ST 1.15 `/message-name`：修改指定楼层（负数从末尾倒数，默认 -1）的显示发言人名 */
+  setMessageName?: (index: number, name: string) => string;
   rng?: () => number;
 }
 
@@ -453,7 +461,7 @@ export const isTavernSlashScript = (rawInput: string): boolean => {
   const trimmed = String(rawInput || '').trim();
   if (!trimmed.startsWith('/')) return false;
   const first = splitStScriptPipeline(trimmed)[0] || trimmed;
-  const m = first.match(/^\/([a-zA-Z]+)/);
+  const m = first.match(/^\/([a-zA-Z][a-zA-Z0-9-]*)/);
   return Boolean(m && KNOWN_STSCRIPT_COMMANDS.has(m[1].toLowerCase()));
 };
 
@@ -640,7 +648,47 @@ interface ScriptRuntimeState {
   locals: Record<string, string>;
   steps: number;
   abortedReason?: string;
+  /** ST 1.18 `/break`：置为 true 时跳出当前最近一层 `/while` 或 `/times` 循环 */
+  breakLoop?: boolean;
 }
+
+const evaluateConditionHeader = (headerInterpolated: string, state: ScriptRuntimeState): boolean => {
+  const { named } = parseNamedArgsAndRest(headerInterpolated);
+  if (named.left !== undefined || named.rule !== undefined) {
+    return evaluateCondition(named.left ?? state.pipe, named.rule ?? 'eq', named.right ?? '');
+  }
+  const symInfix = headerInterpolated.match(/^([\s\S]*?)\s*(==|!=|>=|<=|>|<)\s*([\s\S]*)$/);
+  if (symInfix) {
+    return evaluateCondition(symInfix[1], symInfix[2], symInfix[3]);
+  }
+  const wordInfix = headerInterpolated.match(/^([\s\S]*?)\s+(contains|not_contains|eq|neq|gt|gte|lt|lte|in|nin)\s+([\s\S]*)$/i);
+  if (wordInfix) {
+    return evaluateCondition(wordInfix[1], wordInfix[2], wordInfix[3]);
+  }
+  return evaluateCondition(headerInterpolated, 'truthy', '');
+};
+
+const parseWhileCommand = (rawArg: string): { header: string; body: string } | null => {
+  const trimmed = rawArg.trim();
+  if (!trimmed) return null;
+  const openClosure = trimmed.indexOf('{:');
+  if (openClosure >= 0) {
+    const closeClosure = trimmed.lastIndexOf(':}');
+    if (closeClosure > openClosure + 1) {
+      const header = trimmed.slice(0, openClosure).trim();
+      const body = trimmed.slice(openClosure + 2, closeClosure).trim();
+      if (header && body) return { header, body };
+    }
+  }
+  // 兼容 ST 1.18 引号循环体语法：/while left rule right "/decvar hp 1"
+  const quoteMatch = trimmed.match(/^([\s\S]+?)\s+"([\s\S]+)"$/);
+  if (quoteMatch) {
+    return { header: quoteMatch[1].trim(), body: quoteMatch[2].trim() };
+  }
+  return null;
+};
+
+const MAX_WHILE_ITERATIONS = 20;
 
 const readOwnVar = (record: Record<string, string>, key: string): string | undefined => (
   Object.prototype.hasOwnProperty.call(record, key) && typeof record[key] === 'string'
@@ -694,13 +742,13 @@ const runPipelineSegments = async (
   let anyHandled = false;
 
   for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
-    if (state.abortedReason) break;
+    if (state.abortedReason || state.breakLoop) break;
     if (state.steps >= MAX_STSCRIPT_STEPS) {
       state.abortedReason = `脚本执行步数已达安全上限 (${MAX_STSCRIPT_STEPS})`;
       break;
     }
     const rawSeg = segments[segIdx];
-    const cmdMatch = rawSeg.match(/^\/([a-zA-Z]+)(?:\s+([\s\S]*))?$/);
+    const cmdMatch = rawSeg.match(/^\/([a-zA-Z][a-zA-Z0-9-]*)(?:\s+([\s\S]*))?$/);
     if (!cmdMatch) {
       if (anyHandled) {
         // 管道中的裸文本默认视作 /pass
@@ -729,27 +777,31 @@ const runPipelineSegments = async (
         continue;
       }
       const headerInterpolated = interpolateStepText(blocks.header, state, host);
-      let condResult = false;
-      const { named } = parseNamedArgsAndRest(headerInterpolated);
-      if (named.left !== undefined || named.rule !== undefined) {
-        condResult = evaluateCondition(named.left ?? state.pipe, named.rule ?? 'eq', named.right ?? '');
-      } else {
-        // 优先匹配符号比较运算符（允许空操作数，避免 "==1" 回退成 truthy=true 或正文 "in" 抢先于 "=="）
-        const symInfix = headerInterpolated.match(/^([\s\S]*?)\s*(==|!=|>=|<=|>|<)\s*([\s\S]*)$/);
-        if (symInfix) {
-          condResult = evaluateCondition(symInfix[1], symInfix[2], symInfix[3]);
-        } else {
-          const wordInfix = headerInterpolated.match(/^([\s\S]*?)\s+(contains|not_contains|eq|neq|gt|gte|lt|lte|in|nin)\s+([\s\S]*)$/i);
-          if (wordInfix) {
-            condResult = evaluateCondition(wordInfix[1], wordInfix[2], wordInfix[3]);
-          } else {
-            condResult = evaluateCondition(headerInterpolated, 'truthy', '');
-          }
-        }
-      }
+      const condResult = evaluateConditionHeader(headerInterpolated, state);
       const chosen = condResult ? blocks.thenBlock : blocks.elseBlock;
       if (chosen) {
         await runPipelineSegments(chosen, state, host, depth + 1, false);
+      }
+      continue;
+    }
+
+    // ST 1.18 `/while`：支持 {: 循环体 :} 或 "..." 引号体，内置 20 次安全迭代上限与 /break 跳出
+    if (cmd === 'while') {
+      const parsedWhile = parseWhileCommand(rawArg);
+      if (!parsedWhile) {
+        host.notice('用法错误：/while 条件 {: 循环脚本 :} 或 /while 条件 "循环脚本"');
+        continue;
+      }
+      for (let iter = 0; iter < MAX_WHILE_ITERATIONS; iter += 1) {
+        if (state.abortedReason || state.steps >= MAX_STSCRIPT_STEPS) break;
+        const headerInterpolated = interpolateStepText(parsedWhile.header, state, host);
+        if (!evaluateConditionHeader(headerInterpolated, state)) break;
+        state.locals.whileIndex = String(iter);
+        await runPipelineSegments(parsedWhile.body, state, host, depth + 1, false);
+        if (state.breakLoop) {
+          state.breakLoop = false;
+          break;
+        }
       }
       continue;
     }
@@ -1370,9 +1422,20 @@ const runPipelineSegments = async (
             state.locals.timesIndex = String(iter);
             await runPipelineSegments(sub, state, host, depth + 1, false);
             if (state.pipe) results.push(state.pipe);
+            if (state.breakLoop) {
+              state.breakLoop = false;
+              break;
+            }
           }
           if (results.length > 0) state.pipe = results.join(', ');
         }
+        break;
+      }
+
+      case 'break': {
+        const val = stripSurroundingQuotes(arg);
+        if (val) state.pipe = val;
+        state.breakLoop = true;
         break;
       }
 
@@ -1711,6 +1774,43 @@ const runPipelineSegments = async (
         if (isStandaloneSingle) host.notice(best ? `匹配结果：${best}` : '未找到匹配项');
         break;
       }
+
+      case 'message-role': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const rawIdx = named.id !== undefined ? Number(named.id) : -1;
+        const idx = Number.isInteger(rawIdx) ? rawIdx : -1;
+        const rawRole = (named.role || stripSurroundingQuotes(positional) || state.pipe || '').trim().toLowerCase();
+        const role: 'user' | 'assistant' | 'system' | null = rawRole === 'user' || rawRole === 'assistant' || rawRole === 'system'
+          ? rawRole
+          : null;
+        if (!role) {
+          host.notice('用法：/message-role [id=-1] user|assistant|system');
+        } else if (host.setMessageRole) {
+          const res = host.setMessageRole(idx, role);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /message-role 修改消息角色');
+        }
+        break;
+      }
+
+      case 'message-name': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const rawIdx = named.id !== undefined ? Number(named.id) : -1;
+        const idx = Number.isInteger(rawIdx) ? rawIdx : -1;
+        const nextName = stripSurroundingQuotes(named.name || positional || state.pipe || '').trim().slice(0, 60);
+        if (!nextName) {
+          host.notice('用法：/message-name [id=-1] 新发言人名');
+        } else if (host.setMessageName) {
+          const res = host.setMessageName(idx, nextName);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /message-name 修改消息发言人');
+        }
+        break;
+      }
     }
   }
 
@@ -1747,6 +1847,10 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/del', insertText: '/del 1', description: '删除末尾 N 条消息（自动备份）' },
   { kind: 'command', token: '/delname', insertText: '/delname ', description: '按角色名或玩家名批量删除对应消息（自动备份）' },
   { kind: 'command', token: '/delswipe', insertText: '/delswipe', description: '删除最后一条 AI 回复当前选中的烂候选（保留至少 1 条）' },
+  { kind: 'command', token: '/while', insertText: '/while {{getvar::hp}} > 0 {: /decvar hp 1 :}', description: 'ST 1.18 条件循环执行子脚本（上限 20 次）' },
+  { kind: 'command', token: '/break', insertText: '/break ', description: 'ST 1.18 提前跳出当前 /while 或 /times 循环' },
+  { kind: 'command', token: '/message-role', insertText: '/message-role assistant', description: 'ST 1.15 修改指定楼层（默认最新楼）的角色归属' },
+  { kind: 'command', token: '/message-name', insertText: '/message-name ', description: 'ST 1.15 修改指定楼层（默认最新楼）的发言人名称' },
   { kind: 'command', token: '/checkpoint', insertText: '/checkpoint ', description: '在当前楼层打下检查点快照（不跳出当前对话）' },
   { kind: 'command', token: '/backtomain', insertText: '/backtomain', description: '从分支/检查点一键返回父级主线对话' },
   { kind: 'command', token: '/bg', insertText: '/bg ', description: '锁定当前角色专属背景图（URL / clear 清除）' },
@@ -1805,6 +1909,9 @@ const MACRO_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'macro', token: '{{persona}}', insertText: '{{persona}}', description: '当前玩家人设描述' },
   { kind: 'macro', token: '{{outlet::}}', insertText: '{{outlet::状态栏}}', description: '渲染世界书 Outlet 槽位' },
   { kind: 'macro', token: '{{banned}}', insertText: '{{banned}}', description: '当前禁词列表' },
+  { kind: 'macro', token: '{{defaultExpression}}', insertText: '{{defaultExpression}}', description: '当前角色默认立绘情绪' },
+  { kind: 'macro', token: '{{lastExpression}}', insertText: '{{lastExpression}}', description: '当前角色最新立绘情绪' },
+  { kind: 'macro', token: '{{availableExpressions}}', insertText: '{{availableExpressions}}', description: '当前角色已上传的全部可用情绪列表' },
 ];
 
 export interface TavernAutocompleteContextOptions {
@@ -1873,7 +1980,7 @@ export const getTavernInputAutocompleteSuggestions = (
     }
   }
   // 2. 检测行首或管道后 `/prefix` 命令补全
-  const slashMatch = head.match(/(?:^|\|\s*)\/([a-zA-Z]*)$/);
+  const slashMatch = head.match(/(?:^|\|\s*)\/([a-zA-Z0-9-]*)$/);
   if (slashMatch) {
     const prefix = slashMatch[1].toLowerCase();
     const slashLen = slashMatch[1].length + 1;

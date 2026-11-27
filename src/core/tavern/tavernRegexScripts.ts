@@ -2,6 +2,7 @@ import { expandTavernMacros, type TavernMacroContext } from './tavernMacros';
 
 import { emitTavernSyncMutation } from './tavernSyncEvents';
 import { readLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
+import { isTavernExtensionSubsystemPaused } from './tavernExtensionMaster';
 
 export const TAVERN_ST_REGEX_STORAGE_KEY = 'ycy_tavern_st_regex_scripts_v1';
 export const TAVERN_SCOPED_REGEX_MUTED_KEY = 'ycy_tavern_scoped_regex_muted_cards_v1';
@@ -375,10 +376,15 @@ export const applyStRegexScripts = (
     macroContext?: TavernMacroContext;
     /** ST 1.19 `extensions/regex: isEdit`：为 true 时仅执行标记了 `runOnEdit: true` 的正则脚本 */
     isEdit?: boolean;
+    /** 调试沙盒专用：忽略扩展总开关暂停状态 */
+    ignoreMasterPause?: boolean;
   },
 ): string => {
   if (typeof input !== 'string' || !input || !Array.isArray(scripts) || scripts.length === 0) {
     return typeof input === 'string' ? input : '';
+  }
+  if (!options.ignoreMasterPause && isTavernExtensionSubsystemPaused('regex')) {
+    return input;
   }
   const placementCode = REGEX_PLACEMENT_CODE[options.placement] ?? 2;
   let text = input.slice(0, MAX_ST_REGEX_INPUT);
@@ -568,7 +574,7 @@ export const debugStRegexScripts = (
           sampleMatches.push(String(probeMatches[0] || '').slice(0, 120));
         }
       }
-      const after = applyStRegexScripts(before, [script], options);
+      const after = applyStRegexScripts(before, [script], { ...options, ignoreMasterPause: true });
       text = after;
       const changed = after !== before || matchCount > 0;
       if (changed) matchedScriptCount += 1;
@@ -587,6 +593,105 @@ export const debugStRegexScripts = (
   }
 
   return { input, output: text, matchedScriptCount, steps };
+};
+
+export interface StRegexLiveTestResult {
+  ok: boolean;
+  output: string;
+  changed: boolean;
+  matchCount: number;
+  captures: Array<{ full: string; groups: string[]; index: number }>;
+  error?: string;
+}
+
+/**
+ * ST 1.19 `extensions/regex` 单脚本编辑器实时 Test Mode：
+ * 即时返回编译校验、命中次数、完整捕获组 ($1..$n) 与替换后预览文本，无需先保存脚本。
+ */
+export const testStRegexScriptLive = (
+  script: Pick<SillyTavernRegexScript, 'findRegex' | 'replaceString' | 'trimStrings' | 'substituteRegex' | 'placement' | 'markdownOnly' | 'promptOnly' | 'minDepth' | 'maxDepth'>,
+  sampleInput: string,
+  options?: {
+    placement?: SillyTavernRegexPlacement;
+    mode?: 'display' | 'prompt';
+    depth?: number;
+    macroContext?: TavernMacroContext;
+  },
+): StRegexLiveTestResult => {
+  const input = String(sampleInput || '').slice(0, MAX_ST_REGEX_INPUT);
+  const rawFind = String(script.findRegex || '').trim();
+  if (!rawFind) {
+    return { ok: false, output: input, changed: false, matchCount: 0, captures: [], error: '请输入查找正则表达式' };
+  }
+  const compiled = compileStRegex(rawFind, script.substituteRegex, options?.macroContext);
+  if (!compiled) {
+    return { ok: false, output: input, changed: false, matchCount: 0, captures: [], error: '正则语法无效或存在高危嵌套回溯风险' };
+  }
+  if (!input) {
+    return { ok: true, output: '', changed: false, matchCount: 0, captures: [] };
+  }
+
+  const captures: Array<{ full: string; groups: string[]; index: number }> = [];
+  let matchCount = 0;
+  try {
+    const probe = new RegExp(compiled.source, compiled.flags);
+    if (probe.global) {
+      let m: RegExpExecArray | null;
+      let guard = 0;
+      while ((m = probe.exec(input)) !== null && guard < 200) {
+        guard += 1;
+        matchCount += 1;
+        if (captures.length < 6) {
+          captures.push({
+            full: String(m[0] || '').slice(0, 120),
+            groups: m.slice(1).map((g) => String(g ?? '').slice(0, 80)),
+            index: m.index,
+          });
+        }
+        if (m[0].length === 0) probe.lastIndex += 1;
+      }
+    } else {
+      const m = probe.exec(input);
+      if (m) {
+        matchCount = 1;
+        captures.push({
+          full: String(m[0] || '').slice(0, 120),
+          groups: m.slice(1).map((g) => String(g ?? '').slice(0, 80)),
+          index: m.index,
+        });
+      }
+    }
+  } catch {
+    return { ok: false, output: input, changed: false, matchCount: 0, captures: [], error: '正则匹配执行异常' };
+  }
+
+  const tempScript: SillyTavernRegexScript = {
+    id: '__live_test__',
+    scriptName: 'Live Test',
+    findRegex: rawFind,
+    replaceString: script.replaceString || '',
+    trimStrings: Array.isArray(script.trimStrings) ? script.trimStrings : [],
+    placement: [1, 2, 3, 5, 6],
+    disabled: false,
+    markdownOnly: false,
+    promptOnly: false,
+    substituteRegex: script.substituteRegex,
+  };
+  const output = applyStRegexScripts(input, [tempScript], {
+    placement: options?.placement || 'ai_output',
+    mode: options?.mode || 'display',
+    depth: options?.depth,
+    macroContext: options?.macroContext,
+    ignoreMasterPause: true,
+  });
+
+  return {
+    ok: true,
+    output,
+    changed: output !== input,
+    matchCount,
+    captures,
+  };
 };
 
 /**

@@ -1,11 +1,20 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { GitBranch, GitCommitHorizontal, RotateCcw, X } from 'lucide-react';
+import { GitBranch, GitCommitHorizontal, RotateCcw, Search, X } from 'lucide-react';
 import type { TavernChatArchive } from '../../core/tavern/tavernData';
 
 interface BranchNode {
   archive: TavernChatArchive;
   children: BranchNode[];
+}
+
+export interface BranchTimelineGraphNode {
+  archive: TavernChatArchive;
+  x: number;
+  y: number;
+  depth: number;
+  parentX?: number;
+  parentY?: number;
 }
 
 export interface TavernBranchTreeModalProps {
@@ -47,35 +56,91 @@ export const buildArchiveBranchTree = (archives: TavernChatArchive[]): BranchNod
   return roots;
 };
 
-const KIND_STYLE: Record<TavernChatArchive['kind'], { label: string; cls: string }> = {
-  branch: { label: '分支', cls: 'bg-pink-100 text-pink-700 border-pink-200' },
-  checkpoint: { label: '检查点', cls: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
-  auto: { label: '自动', cls: 'bg-sky-100 text-sky-700 border-sky-200' },
-  save: { label: '存档', cls: 'bg-amber-100 text-amber-700 border-amber-200' },
+/**
+ * 零依赖确定性树图布局算法（ST Timeline View SVG 节点图）：
+ * 按深度横向展开，按叶节点顺序纵向排布，保证任意多分支与检查点零重叠。
+ */
+export const computeBranchGraphLayout = (
+  roots: readonly BranchNode[],
+): { nodes: BranchTimelineGraphNode[]; width: number; height: number } => {
+  const nodes: BranchTimelineGraphNode[] = [];
+  const colGap = 152;
+  const rowGap = 72;
+  const padX = 56;
+  const padY = 44;
+  let nextRow = 0;
+
+  const visit = (node: BranchNode, depth: number, parentPos?: { x: number; y: number }, seen = new Set<string>()) => {
+    if (seen.has(node.archive.id) || depth > 24) return;
+    const nextSeen = new Set(seen);
+    nextSeen.add(node.archive.id);
+
+    const row = nextRow;
+    nextRow += 1;
+    const x = padX + depth * colGap;
+    const y = padY + row * rowGap;
+    nodes.push({
+      archive: node.archive,
+      x,
+      y,
+      depth,
+      ...(parentPos ? { parentX: parentPos.x, parentY: parentPos.y } : {}),
+    });
+    for (const child of node.children) {
+      visit(child, depth + 1, { x, y }, nextSeen);
+    }
+  };
+
+  for (const root of roots) {
+    visit(root, 0);
+  }
+  const maxX = nodes.reduce((m, n) => Math.max(m, n.x), 220);
+  const maxY = nodes.reduce((m, n) => Math.max(m, n.y), 120);
+  return {
+    nodes,
+    width: maxX + 120,
+    height: maxY + 60,
+  };
+};
+
+const KIND_STYLE: Record<TavernChatArchive['kind'], { label: string; cls: string; stroke: string; fill: string }> = {
+  branch: { label: '分支', cls: 'bg-pink-100 text-pink-700 border-pink-200', stroke: '#ec4899', fill: '#fdf2f8' },
+  checkpoint: { label: '检查点', cls: 'bg-emerald-100 text-emerald-700 border-emerald-200', stroke: '#10b981', fill: '#ecfdf5' },
+  auto: { label: '自动', cls: 'bg-sky-100 text-sky-700 border-sky-200', stroke: '#0ea5e9', fill: '#f0f9ff' },
+  save: { label: '存档', cls: 'bg-amber-100 text-amber-700 border-amber-200', stroke: '#f59e0b', fill: '#fffbeb' },
 };
 
 const TreeNodeItem: React.FC<{
   node: BranchNode;
   depth: number;
   activeArchiveId: string | null;
+  matchedIds: ReadonlySet<string> | null;
   onRestore: (archive: TavernChatArchive) => void;
   visited?: Set<string>;
-}> = ({ node, depth, activeArchiveId, onRestore, visited }) => {
+}> = ({ node, depth, activeArchiveId, matchedIds, onRestore, visited }) => {
   const { archive } = node;
   if (visited?.has(archive.id) || depth > 40) return null;
   const nextVisited = new Set(visited);
   nextVisited.add(archive.id);
   const isActive = archive.id === activeArchiveId;
+  const isMatched = matchedIds ? matchedIds.has(archive.id) : false;
   const kind = KIND_STYLE[archive.kind] || KIND_STYLE.save;
   return (
     <div className={depth > 0 ? 'ml-4 border-l-2 border-pink-200/80 pl-3 mt-2' : 'mt-2.5'}>
-      <div className={`rounded-2xl border p-2.5 transition ${isActive ? 'border-pink-400 bg-pink-50/70 shadow-sm' : 'border-pink-100 bg-white'}`}>
+      <div className={`rounded-2xl border p-2.5 transition ${
+        isMatched
+          ? 'border-amber-400 bg-amber-50/75 ring-2 ring-amber-200/60'
+          : isActive
+            ? 'border-pink-400 bg-pink-50/70 shadow-sm'
+            : 'border-pink-100 bg-white'
+      }`}>
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <GitCommitHorizontal className="h-3.5 w-3.5 text-pink-500 shrink-0" />
               <span className={`rounded border px-1.5 py-0.5 text-[8px] font-black ${kind.cls}`}>{kind.label}</span>
               {isActive && <span className="rounded bg-pink-600 px-1.5 py-0.5 text-[8px] font-black text-white">当前线</span>}
+              {isMatched && <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[8px] font-black text-white">命中</span>}
               <span className="text-[8.5px] font-mono text-slate-400">{new Date(archive.updatedAt).toLocaleString('zh-CN')}</span>
             </div>
             <p className="mt-1 truncate text-[11px] font-black text-slate-800">{archive.title}</p>
@@ -100,6 +165,7 @@ const TreeNodeItem: React.FC<{
           node={child}
           depth={depth + 1}
           activeArchiveId={activeArchiveId}
+          matchedIds={matchedIds}
           onRestore={onRestore}
           visited={nextVisited}
         />
@@ -115,8 +181,36 @@ export const TavernBranchTreeModal: React.FC<TavernBranchTreeModalProps> = ({
   onRestore,
   onClose,
 }) => {
+  const [viewMode, setViewMode] = useState<'graph' | 'list'>('graph');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedId, setSelectedId] = useState<string | null>(activeArchiveId);
+
   const roots = useMemo(() => buildArchiveBranchTree(archives), [archives]);
+  const graph = useMemo(() => computeBranchGraphLayout(roots), [roots]);
+
+  const matchedIds = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return null;
+    const hits = new Set<string>();
+    for (const arch of archives) {
+      if (
+        arch.title.toLowerCase().includes(q)
+        || arch.messages.some((m) => String(m.content || '').toLowerCase().includes(q))
+      ) {
+        hits.add(arch.id);
+      }
+    }
+    return hits;
+  }, [archives, searchQuery]);
+
   if (!open) return null;
+
+  const selectedArchive = archives.find((a) => a.id === (selectedId || activeArchiveId)) || graph.nodes[0]?.archive || null;
+
+  const handleJump = (archive: TavernChatArchive) => {
+    const accepted = onRestore(archive);
+    if (accepted !== false) onClose();
+  };
 
   const modal = (
     <div
@@ -124,24 +218,183 @@ export const TavernBranchTreeModal: React.FC<TavernBranchTreeModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/[0.98] shadow-2xl"
+        className="flex max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/[0.98] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <header className="flex items-start justify-between gap-2 border-b border-pink-100 bg-gradient-to-r from-pink-50/60 via-white to-rose-50/40 px-4 py-3">
-          <div className="min-w-0 flex-1">
-            <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800">
-              <GitBranch className="h-4 w-4 shrink-0 text-pink-500" />可视化剧情分支树
-            </h3>
-            <p className="mt-0.5 text-[10px] text-slate-500">按父子血缘展示主线、分支与检查点，点「跳转」即可回溯。</p>
+        <header className="space-y-2 border-b border-pink-100 bg-gradient-to-r from-pink-50/60 via-white to-rose-50/40 px-4 py-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800">
+                <GitBranch className="h-4 w-4 shrink-0 text-pink-500" />可视化剧情时间线 · Timeline ({archives.length})
+              </h3>
+              <p className="mt-0.5 text-[10px] text-slate-500">支持 SVG 分支节点图与跨分支全文检索，点击节点预览并一键回溯。</p>
+            </div>
+            <button type="button" onClick={onClose} aria-label="关闭分支树" className="shrink-0 rounded-xl border border-pink-100 bg-white p-1.5 text-slate-500 hover:text-slate-800">
+              <X className="h-4 w-4" />
+            </button>
           </div>
-          <button type="button" onClick={onClose} aria-label="关闭分支树" className="shrink-0 rounded-xl border border-pink-100 bg-white p-1.5 text-slate-500 hover:text-slate-800">
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setViewMode('graph')}
+                className={`rounded-full px-2.5 py-1 text-[10px] font-black transition ${
+                  viewMode === 'graph' ? 'bg-pink-500 text-white' : 'border border-pink-200 bg-white text-slate-600'
+                }`}
+              >
+                SVG 节点图
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                className={`rounded-full px-2.5 py-1 text-[10px] font-black transition ${
+                  viewMode === 'list' ? 'bg-pink-500 text-white' : 'border border-pink-200 bg-white text-slate-600'
+                }`}
+              >
+                血缘列表
+              </button>
+            </div>
+            <div className="relative min-w-[140px] flex-1">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="跨分支搜索对话或标题…"
+                className="w-full rounded-xl border border-pink-200/80 bg-white py-1 pl-8 pr-2 text-[10.5px] text-slate-700 outline-none focus:border-pink-400"
+              />
+            </div>
+            {matchedIds && (
+              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[9.5px] font-black text-amber-800">
+                命中 {matchedIds.size}
+              </span>
+            )}
+          </div>
         </header>
-        <div className="min-h-0 flex-1 overflow-y-auto px-3.5 pb-4">
+
+        <div className="min-h-0 flex-1 overflow-y-auto px-3.5 pb-4" data-allow-scroll="true">
           {roots.length === 0 ? (
             <div className="mt-4 rounded-2xl border border-dashed border-pink-200 p-6 text-center text-xs text-slate-500">
               还没有保存过分支或检查点。在聊天中点击「对话分支」或长按消息「保存检查点」即可构建剧情树。
+            </div>
+          ) : viewMode === 'graph' ? (
+            <div className="mt-3 space-y-3">
+              <div className="overflow-auto rounded-2xl border border-pink-100 bg-gradient-to-br from-slate-50/70 via-white to-pink-50/30 p-2">
+                <svg
+                  width={graph.width}
+                  height={graph.height}
+                  className="block"
+                  role="img"
+                  aria-label="剧情分支时间线节点图"
+                >
+                  {/* 贝塞尔曲线连接父子节点 */}
+                  {graph.nodes.map((node) => {
+                    if (node.parentX === undefined || node.parentY === undefined) return null;
+                    const midX = (node.parentX + node.x) / 2;
+                    return (
+                      <path
+                        key={`edge_${node.archive.id}`}
+                        d={`M ${node.parentX} ${node.parentY} C ${midX} ${node.parentY}, ${midX} ${node.y}, ${node.x} ${node.y}`}
+                        fill="none"
+                        stroke="#f9a8d4"
+                        strokeWidth={2}
+                      />
+                    );
+                  })}
+                  {/* 节点与标签 */}
+                  {graph.nodes.map((node) => {
+                    const kind = KIND_STYLE[node.archive.kind] || KIND_STYLE.save;
+                    const isActive = node.archive.id === activeArchiveId;
+                    const isSelected = selectedArchive?.id === node.archive.id;
+                    const isHit = matchedIds ? matchedIds.has(node.archive.id) : false;
+                    return (
+                      <g
+                        key={node.archive.id}
+                        transform={`translate(${node.x}, ${node.y})`}
+                        onClick={() => setSelectedId(node.archive.id)}
+                        style={{ cursor: 'pointer' }}
+                      >
+                        {(isActive || isSelected || isHit) && (
+                          <circle
+                            r={21}
+                            fill="none"
+                            stroke={isHit ? '#f59e0b' : isActive ? '#ec4899' : '#8b5cf6'}
+                            strokeWidth={2.5}
+                            strokeDasharray={isHit ? '4 3' : undefined}
+                          />
+                        )}
+                        <circle
+                          r={15}
+                          fill={kind.fill}
+                          stroke={kind.stroke}
+                          strokeWidth={2.5}
+                        />
+                        <text
+                          textAnchor="middle"
+                          dy="4"
+                          fontSize="9"
+                          fontWeight="800"
+                          fill="#1e293b"
+                        >
+                          {node.archive.messages.length}
+                        </text>
+                        <text
+                          x={22}
+                          dy="-2"
+                          fontSize="10"
+                          fontWeight="700"
+                          fill="#0f172a"
+                        >
+                          {node.archive.pinned ? '📌 ' : ''}{node.archive.title.slice(0, 12)}{node.archive.title.length > 12 ? '…' : ''}
+                        </text>
+                        <text
+                          x={22}
+                          dy="11"
+                          fontSize="8.5"
+                          fill="#64748b"
+                        >
+                          {kind.label}{isActive ? ' · 当前' : ''}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+
+              {selectedArchive && (
+                <div className="rounded-2xl border border-pink-200 bg-pink-50/40 p-3 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={`rounded border px-1.5 py-0.5 text-[8.5px] font-black ${(KIND_STYLE[selectedArchive.kind] || KIND_STYLE.save).cls}`}>
+                          {(KIND_STYLE[selectedArchive.kind] || KIND_STYLE.save).label}
+                        </span>
+                        {selectedArchive.pinned && (
+                          <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[8.5px] font-black text-amber-700">
+                            📌 已置顶
+                          </span>
+                        )}
+                        <span className="text-[11px] font-black text-slate-800">{selectedArchive.title}</span>
+                      </div>
+                      <div className="mt-0.5 text-[9.5px] text-slate-500">
+                        共 {selectedArchive.messages.length} 条消息 · 更新于 {new Date(selectedArchive.updatedAt).toLocaleString('zh-CN')}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleJump(selectedArchive)}
+                      className="flex shrink-0 items-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 px-3 py-1.5 text-[10px] font-black text-white shadow-xs active:scale-95"
+                    >
+                      <RotateCcw className="h-3 w-3" />跳转至此线
+                    </button>
+                  </div>
+                  {selectedArchive.messages.length > 0 && (
+                    <div className="rounded-xl border border-white bg-white/90 px-2.5 py-1.5 text-[10px] text-slate-600 line-clamp-2">
+                      末句预览：{String(selectedArchive.messages[selectedArchive.messages.length - 1]?.content || '').replace(/\s+/g, ' ').slice(0, 120)}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             roots.map((root) => (
@@ -150,10 +403,8 @@ export const TavernBranchTreeModal: React.FC<TavernBranchTreeModalProps> = ({
                 node={root}
                 depth={0}
                 activeArchiveId={activeArchiveId}
-                onRestore={(archive) => {
-                  const accepted = onRestore(archive);
-                  if (accepted !== false) onClose();
-                }}
+                matchedIds={matchedIds}
+                onRestore={handleJump}
               />
             ))
           )}

@@ -2,6 +2,12 @@ import { evaluateTavernDiceRoll } from './tavernSlashCommands';
 import { buildTavernDataBankContext } from './tavernDataBank';
 import { TavernVariableMap, mergeTavernVariables, resolveNestedVariablePath } from './tavernVariables';
 import { TavernWorldbook, matchTavernWorldbooks } from './tavernWorldbooks';
+import {
+  buildTavernMcpOpenAiTools,
+  callTavernMcpTool,
+  isTavernMcpToolName,
+  type TavernMcpServerConfig,
+} from './tavernMcpClient';
 
 export interface TavernToolCallContext {
   cardId: string;
@@ -76,11 +82,21 @@ export const TAVERN_BUILTIN_TOOLS: Array<Record<string, unknown>> = [
   },
 ];
 
+export const getEffectiveTavernTools = (
+  mcpServers?: readonly TavernMcpServerConfig[],
+): Array<Record<string, unknown>> => [
+  ...TAVERN_BUILTIN_TOOLS,
+  ...buildTavernMcpOpenAiTools(mcpServers),
+];
+
 export const executeTavernBuiltInTool = async (
   name: string,
   args: Record<string, any>,
   ctx: TavernToolCallContext,
 ): Promise<{ success: boolean; summary: string }> => {
+  if (isTavernMcpToolName(name)) {
+    return callTavernMcpTool(name, args);
+  }
   const safeArgs: Record<string, any> = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
   switch (name) {
     case 'roll_dice': {

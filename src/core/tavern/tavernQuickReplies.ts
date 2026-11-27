@@ -1,5 +1,6 @@
 import { emitTavernSyncMutation } from './tavernSyncEvents';
 import { readLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
+import { isTavernExtensionSubsystemPaused } from './tavernExtensionMaster';
 
 export const TAVERN_QUICK_REPLIES_STORAGE_KEY = 'ycy_tavern_quick_replies_v1';
 export const MAX_QUICK_REPLY_SETS = 12;
@@ -32,11 +33,15 @@ export interface TavernQuickReplyItem {
   executeOnNewChat?: boolean;
   /** ST 1.19 `QuickReply.js: executeOnGroupMemberDraft`：群聊成员草拟发言前触发 */
   executeOnGroupMemberDraft?: boolean;
+  /** ST staging：正式发起模型生成前自动执行一次 */
+  executeBeforeGeneration?: boolean;
+  /** 按钮自定义配色 */
+  color?: 'amber' | 'pink' | 'violet' | 'sky' | 'emerald' | 'rose';
   /** ST 1.19 世界书 automationId 联动标识（与世界书条目 automationId 匹配时自动执行） */
   automationId?: string;
 }
 
-export type TavernQuickReplyLifecycleTrigger = 'startup' | 'user' | 'ai' | 'chat_change' | 'new_chat' | 'group_member_draft';
+export type TavernQuickReplyLifecycleTrigger = 'startup' | 'user' | 'ai' | 'before_gen' | 'chat_change' | 'new_chat' | 'group_member_draft';
 
 export interface TavernQuickReplySet {
   id: string;
@@ -143,6 +148,8 @@ export const normalizeQuickReplyItem = (value: unknown, _index = 0): TavernQuick
     ...(raw.executeOnStartup === true ? { executeOnStartup: true } : {}),
     ...(raw.executeOnUser === true ? { executeOnUser: true } : {}),
     ...(raw.executeOnAi === true ? { executeOnAi: true } : {}),
+    ...(raw.executeBeforeGeneration === true ? { executeBeforeGeneration: true } : {}),
+    ...(typeof raw.color === 'string' && ['amber', 'pink', 'violet', 'sky', 'emerald', 'rose'].includes(raw.color) ? { color: raw.color as TavernQuickReplyItem['color'] } : {}),
     ...(raw.executeOnChatChange === true ? { executeOnChatChange: true } : {}),
     ...(raw.executeOnNewChat === true ? { executeOnNewChat: true } : {}),
     ...(raw.executeOnGroupMemberDraft === true ? { executeOnGroupMemberDraft: true } : {}),
@@ -259,6 +266,7 @@ export const getAutoQuickRepliesForTrigger = (
   cardId: string | undefined,
   trigger: TavernQuickReplyLifecycleTrigger,
 ): TavernQuickReplyItem[] => {
+  if (isTavernExtensionSubsystemPaused('quick_replies')) return [];
   const out: TavernQuickReplyItem[] = [];
   for (const set of sets) {
     if (!set.enabled) continue;
@@ -268,6 +276,7 @@ export const getAutoQuickRepliesForTrigger = (
         (trigger === 'startup' && item.executeOnStartup)
         || (trigger === 'user' && item.executeOnUser)
         || (trigger === 'ai' && item.executeOnAi)
+        || (trigger === 'before_gen' && item.executeBeforeGeneration)
         || (trigger === 'chat_change' && item.executeOnChatChange)
         || (trigger === 'new_chat' && item.executeOnNewChat)
         || (trigger === 'group_member_draft' && item.executeOnGroupMemberDraft)
@@ -284,6 +293,7 @@ export const getQuickRepliesByAutomationIds = (
   cardId: string | undefined,
   automationIds: readonly string[],
 ): TavernQuickReplyItem[] => {
+  if (isTavernExtensionSubsystemPaused('quick_replies')) return [];
   const wanted = new Set(automationIds.map((s) => s.trim()).filter(Boolean));
   if (wanted.size === 0) return [];
   const out: TavernQuickReplyItem[] = [];

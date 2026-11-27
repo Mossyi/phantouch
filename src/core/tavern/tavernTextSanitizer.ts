@@ -1007,6 +1007,8 @@ const sanitizeCssDeclarations = (decls: string): string => (
         || lower.includes('-moz-binding')
         || lower.includes('@import')
         || /\bposition\s*:\s*fixed\b/i.test(lower)
+        || /\b(?:clip-path|mask-image|-webkit-mask(?:-image)?|filter|cursor)\s*:[^;]*\burl\s*\(/i.test(lower)
+        || /\b(?:behavior|binding)\s*:/i.test(lower)
       ) {
         return false;
       }
@@ -1014,6 +1016,20 @@ const sanitizeCssDeclarations = (decls: string): string => (
     })
     .join('; ')
 );
+
+/**
+ * ST v1.19.1 安全补丁对齐：清洗角色卡作者说明（creator_notes）中的 `<style>` / `<script>` / `<iframe>` / `on*=` 注入。
+ */
+export function sanitizeCreatorNotesText(raw: string): string {
+  return String(raw || '')
+    .replace(/<\s*(?:custom-)?style\b[^>]*>[\s\S]*?<\s*\/\s*(?:custom-)?style\s*>/gi, '')
+    .replace(/<\s*script\b[^>]*>[\s\S]*?<\s*\/\s*script\s*>/gi, '')
+    .replace(/<\s*iframe\b[^>]*>[\s\S]*?<\s*\/\s*iframe\s*>/gi, '')
+    .replace(/<\s*\/?\s*(?:style|custom-style|script|iframe|object|embed|link|meta|base)\b[^>]*>/gi, '')
+    .replace(/\son[a-z]{2,20}\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript\s*:/gi, 'blocked:')
+    .trim();
+}
 
 const prefixScopedSelectors = (rawSelectors: string, scopePrefix: string): string => (
   rawSelectors

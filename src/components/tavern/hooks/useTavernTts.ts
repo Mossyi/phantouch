@@ -1,4 +1,4 @@
-import { useCallback, type MutableRefObject } from 'react';
+import { useCallback, useRef, useState, type MutableRefObject } from 'react';
 import { TTSManager } from '../../../core/voice/ttsManager';
 import { isVolcengineArkPlanApiBaseUrl } from '../../../core/apiBaseUrl';
 import { immersiveBodyText } from '../../../core/tavern/immersiveEnvelope';
@@ -47,34 +47,44 @@ export const useTavernTts = ({
   ttsSequenceRef,
   getTtsSpeechOptions,
 }: UseTavernTtsParams) => {
+  const speakingCountRef = useRef(0);
+  const [isTtsSpeaking, setIsTtsSpeaking] = useState(false);
+
   const speakSingleTavernSegment = useCallback(async (
     text: string,
     speaker: TavernCharacterCard,
     customTtsCfg: TavernCustomTtsConfig = loadTavernCustomTtsConfig(),
   ) => {
-    const rate = store.getGenerationConfig().ttsPlaybackRate ?? 1;
-    const effectiveCustomTts = resolveCardEffectiveCustomTtsConfig(speaker.id, customTtsCfg);
-    if (effectiveCustomTts.provider !== 'off') {
-      try {
-        const played = await speakWithCustomTts(text, effectiveCustomTts, undefined, rate);
-        if (played) return;
-      } catch {
-        // 自定义 TTS 故障时优雅回退至内置 TTS
+    speakingCountRef.current += 1;
+    setIsTtsSpeaking(true);
+    try {
+      const rate = store.getGenerationConfig().ttsPlaybackRate ?? 1;
+      const effectiveCustomTts = resolveCardEffectiveCustomTtsConfig(speaker.id, customTtsCfg);
+      if (effectiveCustomTts.provider !== 'off') {
+        try {
+          const played = await speakWithCustomTts(text, effectiveCustomTts, undefined, rate);
+          if (played) return;
+        } catch {
+          // 自定义 TTS 故障时优雅回退至内置 TTS
+        }
       }
+      const liveSafety = useAppStore.getState().safetyConfig;
+      const baseVoice = resolveTavernNarrationVoiceConfig(speaker.voiceSettings, liveSafety.ttsEngine);
+      await TTSManager.getInstance().speak(
+        text,
+        rate !== 1
+          ? { ...baseVoice, rate: Math.max(0.5, Math.min(2, (baseVoice.rate || 1) * rate)) }
+          : baseVoice,
+        liveSafety.voiceRate,
+        liveSafety.voicePitch,
+        liveSafety.ttsEngine,
+        resolveTavernBuiltInTtsKey(store, liveSafety),
+        { force: true },
+      );
+    } finally {
+      speakingCountRef.current = Math.max(0, speakingCountRef.current - 1);
+      if (speakingCountRef.current === 0) setIsTtsSpeaking(false);
     }
-    const liveSafety = useAppStore.getState().safetyConfig;
-    const baseVoice = resolveTavernNarrationVoiceConfig(speaker.voiceSettings, liveSafety.ttsEngine);
-    await TTSManager.getInstance().speak(
-      text,
-      rate !== 1
-        ? { ...baseVoice, rate: Math.max(0.5, Math.min(2, (baseVoice.rate || 1) * rate)) }
-        : baseVoice,
-      liveSafety.voiceRate,
-      liveSafety.voicePitch,
-      liveSafety.ttsEngine,
-      resolveTavernBuiltInTtsKey(store, liveSafety),
-      { force: true },
-    );
   }, [store]);
 
   const autoSpeakTavernReplies = useCallback((
@@ -107,6 +117,8 @@ export const useTavernTts = ({
 
   const stopAllTavernTts = useCallback(() => {
     ttsSequenceRef.current += 1;
+    speakingCountRef.current = 0;
+    setIsTtsSpeaking(false);
     stopCustomTtsPlayback();
     TTSManager.getInstance().stop();
   }, [ttsSequenceRef]);
@@ -117,6 +129,7 @@ export const useTavernTts = ({
   }, []);
 
   return {
+    isTtsSpeaking,
     speakSingleTavernSegment,
     autoSpeakTavernReplies,
     stopAllTavernTts,

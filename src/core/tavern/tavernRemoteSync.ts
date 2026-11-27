@@ -59,6 +59,23 @@ import {
   saveGlobalStRegexScripts,
   type SillyTavernRegexScript,
 } from './tavernRegexScripts';
+import {
+  loadTavernUtilityModelConfig,
+  saveTavernUtilityModelConfig,
+  type TavernUtilityModelConfig,
+} from './tavernUtilityModel';
+import {
+  loadTavernCardOverridesMap,
+  saveTavernCardOverride,
+  type TavernCardOverrideMap,
+} from './tavernCardOverrides';
+import {
+  isAutoBackgroundSwitchEnabled,
+  loadTavernBackgrounds,
+  saveTavernBackgrounds,
+  setAutoBackgroundSwitchEnabled,
+  type TavernSceneBackground,
+} from './tavernBackgrounds';
 
 export const TAVERN_NAS_SYNC_CONFIG_KEY = 'ycy_tavern_nas_sync_config_v1';
 export const TAVERN_NAS_SYNC_STATE_KEY = 'ycy_tavern_nas_sync_state_v1';
@@ -183,6 +200,10 @@ interface SyncedPresetsPayload {
   globalRegexScripts: SillyTavernRegexScript[];
   playerProfile: TavernPlayerProfile;
   generationConfig: TavernGenerationConfig;
+  utilityModelConfig?: TavernUtilityModelConfig;
+  cardOverrides?: TavernCardOverrideMap;
+  sceneBackgrounds?: TavernSceneBackground[];
+  autoBgSwitch?: boolean;
   updatedAt: number;
 }
 
@@ -624,6 +645,10 @@ const buildLocalItemPayload = async (
       globalRegexScripts: loadGlobalStRegexScripts(),
       playerProfile: store.getPlayerProfile(),
       generationConfig: store.getGenerationConfig(),
+      utilityModelConfig: loadTavernUtilityModelConfig(),
+      cardOverrides: loadTavernCardOverridesMap(),
+      sceneBackgrounds: loadTavernBackgrounds(),
+      autoBgSwitch: isAutoBackgroundSwitchEnabled(),
       updatedAt: Date.now(),
     };
     return { payload, updatedAt: payload.updatedAt };
@@ -1450,6 +1475,20 @@ export const pullTavernDataFromNas = async (
               if (remotePresets.generationConfig) {
                 store.saveGenerationConfig(remotePresets.generationConfig);
               }
+              if (remotePresets.utilityModelConfig) {
+                saveTavernUtilityModelConfig(remotePresets.utilityModelConfig);
+              }
+              if (remotePresets.cardOverrides && typeof remotePresets.cardOverrides === 'object') {
+                for (const [cid, ov] of Object.entries(remotePresets.cardOverrides)) {
+                  saveTavernCardOverride(cid, ov);
+                }
+              }
+              if (Array.isArray(remotePresets.sceneBackgrounds)) {
+                saveTavernBackgrounds(remotePresets.sceneBackgrounds);
+              }
+              if (typeof remotePresets.autoBgSwitch === 'boolean') {
+                setAutoBackgroundSwitchEnabled(remotePresets.autoBgSwitch);
+              }
             } else {
               if (remotePresets.jailbreakConfig) {
                 const localJb = loadTavernJailbreakConfig();
@@ -1498,6 +1537,20 @@ export const pullTavernDataFromNas = async (
                     identity: mergedIdentity,
                     presets: [...(localProfile.presets || []), ...missingPlayerPresets],
                   });
+                }
+              }
+              if (remotePresets.cardOverrides && typeof remotePresets.cardOverrides === 'object') {
+                const localOv = loadTavernCardOverridesMap();
+                for (const [cid, ov] of Object.entries(remotePresets.cardOverrides)) {
+                  if (!localOv[cid]) saveTavernCardOverride(cid, ov);
+                }
+              }
+              if (Array.isArray(remotePresets.sceneBackgrounds) && remotePresets.sceneBackgrounds.length > 0) {
+                const localBgs = loadTavernBackgrounds();
+                const bgIds = new Set(localBgs.map((b) => b.id));
+                const missingBgs = remotePresets.sceneBackgrounds.filter((b) => b && typeof b.id === 'string' && !bgIds.has(b.id));
+                if (missingBgs.length > 0) {
+                  saveTavernBackgrounds([...localBgs, ...missingBgs]);
                 }
               }
             }

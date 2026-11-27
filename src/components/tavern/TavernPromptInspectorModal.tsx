@@ -20,9 +20,26 @@ export interface TavernPromptInspectorSnapshot {
   actualUsage?: TavernMessageUsage;
 }
 
+export interface TavernDryRunSegment {
+  label: string;
+  tokens: number;
+  colorClass: string;
+}
+
+export interface TavernDryRunReport {
+  contextWindowTokens: number;
+  totalEstimatedTokens: number;
+  segments: TavernDryRunSegment[];
+  hitWorldbooks: string[];
+  droppedWorldbooks: Array<{ name: string; reason: string }>;
+  generatedAt: number;
+}
+
 export interface TavernPromptInspectorModalProps {
   open: boolean;
   snapshot: TavernPromptInspectorSnapshot | null;
+  dryRunReport?: TavernDryRunReport | null;
+  onRefreshDryRun?: () => void;
   onClose: () => void;
 }
 
@@ -35,11 +52,14 @@ const ROLE_BADGE: Record<string, string> = {
 export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProps> = ({
   open,
   snapshot,
+  dryRunReport,
+  onRefreshDryRun,
   onClose,
 }) => {
   const [query, setQuery] = useState('');
   const [collapsed, setCollapsed] = useState<Record<number, boolean>>({});
   const [copied, setCopied] = useState(false);
+  const [activeView, setActiveView] = useState<'wire' | 'dryrun'>(snapshot ? 'wire' : 'dryrun');
 
   const wireMessages = useMemo(() => {
     if (!snapshot) return [];
@@ -126,7 +146,31 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
             </button>
           </div>
 
-          {snapshot && (
+          <div className="mt-2 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setActiveView('wire')}
+              className={`rounded-full px-2.5 py-1 text-[10px] font-black transition ${
+                activeView === 'wire' ? 'bg-cyan-600 text-white' : 'border border-cyan-200 bg-white text-slate-600 hover:bg-cyan-50'
+              }`}
+            >
+              实发消息序列
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveView('dryrun');
+                onRefreshDryRun?.();
+              }}
+              className={`rounded-full px-2.5 py-1 text-[10px] font-black transition ${
+                activeView === 'dryrun' ? 'bg-indigo-600 text-white' : 'border border-indigo-200 bg-white text-slate-600 hover:bg-indigo-50'
+              }`}
+            >
+              发送前 Dry-Run 预演 & Token 分布
+            </button>
+          </div>
+
+          {activeView === 'wire' && snapshot && (
             <div className="mt-2.5 space-y-2">
               <div className="flex flex-wrap items-center gap-1.5 text-[9.5px] font-bold">
                 <span className="rounded-lg border border-cyan-200 bg-cyan-50 px-2 py-0.5 text-cyan-800">
@@ -177,8 +221,106 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
           )}
         </header>
 
-        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3.5">
-          {!snapshot ? (
+        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3.5" data-allow-scroll="true">
+          {activeView === 'dryrun' ? (
+            dryRunReport ? (() => {
+              const ratioPct = Math.min(100, Math.round((dryRunReport.totalEstimatedTokens / Math.max(1, dryRunReport.contextWindowTokens)) * 100));
+              const isNearLimit = ratioPct >= 85;
+              const segTotal = Math.max(1, dryRunReport.segments.reduce((s, item) => s + item.tokens, 0));
+              return (
+                <div className="space-y-3">
+                  <div className={`rounded-2xl border p-3 space-y-2 ${isNearLimit ? 'border-rose-200 bg-rose-50/50' : 'border-indigo-100 bg-indigo-50/40'}`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-[11px] font-black text-slate-800">
+                          预估总输入：~{dryRunReport.totalEstimatedTokens.toLocaleString()} / {dryRunReport.contextWindowTokens.toLocaleString()} tokens ({ratioPct}%)
+                        </div>
+                        <div className="text-[9.5px] text-slate-500">
+                          {isNearLimit ? '⚠️ 已逼近上下文窗口上限，建议开启记忆摘要或裁剪历史轮数。' : '当前上下文窗口余量充足，不会触发强裁。'}
+                        </div>
+                      </div>
+                      {onRefreshDryRun && (
+                        <button
+                          type="button"
+                          onClick={onRefreshDryRun}
+                          className="shrink-0 rounded-xl border border-indigo-200 bg-white px-2.5 py-1 text-[10px] font-bold text-indigo-700 hover:bg-indigo-50"
+                        >
+                          重新预演
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex h-3 w-full overflow-hidden rounded-full bg-white border border-slate-200">
+                      {dryRunReport.segments.filter((s) => s.tokens > 0).map((seg) => (
+                        <div
+                          key={seg.label}
+                          title={`${seg.label}: ~${seg.tokens} tokens`}
+                          className={seg.colorClass}
+                          style={{ width: `${Math.max(2, (seg.tokens / segTotal) * 100)}%` }}
+                        />
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 pt-1">
+                      {dryRunReport.segments.map((seg) => (
+                        <div key={seg.label} className="flex items-center justify-between rounded-xl bg-white/85 px-2.5 py-1 text-[10px]">
+                          <span className="flex items-center gap-1.5 font-bold text-slate-700">
+                            <span className={`h-2.5 w-2.5 rounded-full ${seg.colorClass}`} />
+                            {seg.label}
+                          </span>
+                          <span className="font-mono text-slate-500">~{seg.tokens}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-emerald-100 bg-emerald-50/40 p-3 space-y-1.5">
+                    <div className="text-[10.5px] font-black text-emerald-800">
+                      本轮将命中的世界书条目（{dryRunReport.hitWorldbooks.length}）
+                    </div>
+                    {dryRunReport.hitWorldbooks.length === 0 ? (
+                      <div className="text-[10px] text-slate-500">当前输入与近期历史暂未命中任何世界书条目。</div>
+                    ) : (
+                      <div className="flex flex-wrap gap-1">
+                        {dryRunReport.hitWorldbooks.map((name, idx) => (
+                          <span key={`${name}_${idx}`} className="rounded-lg border border-emerald-200 bg-white px-2 py-0.5 text-[9.5px] font-bold text-emerald-700">
+                            ✓ {name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {dryRunReport.droppedWorldbooks.length > 0 && (
+                    <div className="rounded-2xl border border-amber-200 bg-amber-50/50 p-3 space-y-1.5">
+                      <div className="text-[10.5px] font-black text-amber-800">
+                        因预算上限被挤掉的世界书（{dryRunReport.droppedWorldbooks.length}）
+                      </div>
+                      <div className="space-y-1">
+                        {dryRunReport.droppedWorldbooks.map((d, idx) => (
+                          <div key={`${d.name}_${idx}`} className="flex items-center justify-between rounded-lg bg-white/85 px-2 py-1 text-[9.5px]">
+                            <span className="font-bold text-amber-900">{d.name}</span>
+                            <span className="font-mono text-amber-600">{d.reason}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })() : (
+              <div className="rounded-2xl border border-dashed border-indigo-200 p-8 text-center text-xs text-slate-500 space-y-2">
+                <div>点击下方按钮立即对当前输入框与上下文做一次零消耗 Dry-Run 预演。</div>
+                {onRefreshDryRun && (
+                  <button
+                    type="button"
+                    onClick={onRefreshDryRun}
+                    className="rounded-xl bg-indigo-600 px-3.5 py-1.5 text-[11px] font-black text-white shadow-xs hover:bg-indigo-700"
+                  >
+                    立即开始 Dry-Run 预演
+                  </button>
+                )}
+              </div>
+            )
+          ) : !snapshot ? (
             <div className="rounded-2xl border border-dashed border-cyan-200 p-8 text-center text-xs text-slate-500">
               当前会话还没有发过消息。发送一轮对话后，这里将完整记录实际送达模型的最终 Prompt 结构。
             </div>

@@ -35,6 +35,26 @@ import {
   saveTavernUtilityModelConfig,
   type TavernUtilityModelConfig,
 } from '../../core/tavern/tavernUtilityModel';
+import {
+  loadTavernReasoningTemplateConfig,
+  saveTavernReasoningTemplateConfig,
+  type TavernReasoningPresetId,
+  type TavernReasoningTemplateConfig,
+} from '../../core/tavern/tavernReasoningTemplates';
+import { parseApiKeyPool } from '../../core/tavern/tavernKeyPool';
+import {
+  applyLogitBiasPreset,
+  buildLogitBiasEntries,
+  compileLogitBiasEntries,
+  loadLogitBiasMetaMap,
+  saveLogitBiasMetaMap,
+  TAVERN_LOGIT_BIAS_PRESETS,
+  type TavernLogitBiasMetaRecord,
+} from '../../core/tavern/tavernLogitBias';
+import {
+  detectTavernBalanceProvider,
+  queryTavernApiBalance,
+} from '../../core/tavern/tavernApiBalance';
 import { LLMClient } from '../../core/ai/llmClient';
 import {
   applyTavernGenerationPreset,
@@ -108,6 +128,7 @@ export const TavernApiTab: React.FC = () => {
   const [profileNameInput, setProfileNameInput] = useState('');
   const [profileBoundPresetId, setProfileBoundPresetId] = useState('');
   const [utilityModelConfig, setUtilityModelConfig] = useState<TavernUtilityModelConfig>(() => loadTavernUtilityModelConfig());
+  const [reasoningTemplate, setReasoningTemplate] = useState<TavernReasoningTemplateConfig>(() => loadTavernReasoningTemplateConfig());
   const [jailbreakPresets, setJailbreakPresets] = useState<TavernJailbreakPreset[]>(() => loadTavernJailbreakConfig().presets);
   const [showAdvancedApi, setShowAdvancedApi] = useState(false);
 
@@ -144,6 +165,9 @@ export const TavernApiTab: React.FC = () => {
   const [logitBiasError, setLogitBiasError] = useState<string | null>(null);
   const [biasTokenDraft, setBiasTokenDraft] = useState('');
   const [biasWeightDraft, setBiasWeightDraft] = useState('-20');
+  const [biasNoteDraft, setBiasNoteDraft] = useState('');
+  const [logitBiasMeta, setLogitBiasMeta] = useState<Record<string, TavernLogitBiasMetaRecord>>(() => loadLogitBiasMetaMap());
+  const [balanceState, setBalanceState] = useState<{ loading: boolean; ok?: boolean; summary?: string }>({ loading: false });
   const [storageStats, setStorageStats] = useState<TavernStorageStats | null>(null);
   const [storageLoading, setStorageLoading] = useState(false);
   const [testState, setTestState] = useState<{ loading: boolean; ok?: boolean; message?: string }>({ loading: false });
@@ -373,7 +397,7 @@ export const TavernApiTab: React.FC = () => {
       if (config.provider === 'dzmm') {
         protoLabel = 'DZMM';
         reply = await DZMMApiClient.chatWithCard({
-          apiToken: config.apiKey,
+          apiToken: parseApiKeyPool(config.apiKey)[0] || config.apiKey,
           model: config.model,
           userName: config.userName || '旅人',
           card: {
@@ -399,7 +423,7 @@ export const TavernApiTab: React.FC = () => {
         protoLabel = useCustom ? (config.protocol || 'openai').toUpperCase() : '系统默认';
         const client = new LLMClient({
           ...systemLlmConfig,
-          apiKey: useCustom ? config.apiKey : systemLlmConfig.apiKey,
+          apiKey: useCustom ? (parseApiKeyPool(config.apiKey)[0] || config.apiKey) : systemLlmConfig.apiKey,
           baseUrl: useCustom ? config.baseUrl : systemLlmConfig.baseUrl,
           model: useCustom ? config.model : systemLlmConfig.model,
           temperature: 0.2,
@@ -1108,17 +1132,49 @@ export const TavernApiTab: React.FC = () => {
                 </div>
               </div>
               <div>
-                <label htmlFor="tavern-api-key" className="text-xs font-semibold text-slate-700">API Key</label>
-                <input
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="tavern-api-key" className="text-xs font-semibold text-slate-700">API Key（支持多 Key 轮询池）</label>
+                  {parseApiKeyPool(config.apiKey).length > 1 && (
+                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[9.5px] font-black text-emerald-700">
+                      已启用 {parseApiKeyPool(config.apiKey).length} 把 Key 轮询防 429
+                    </span>
+                  )}
+                </div>
+                <textarea
                   id="tavern-api-key"
-                  type="password"
+                  rows={parseApiKeyPool(config.apiKey).length > 1 ? 3 : 1}
                   autoComplete="off"
                   value={config.apiKey}
                   onChange={(event) => setConfig({ ...config, apiKey: event.target.value })}
-                  placeholder="sk-..."
-                  className="mt-1 w-full rounded-xl border border-pink-100 bg-pink-50/20 px-3 py-2 text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-pink-400 focus:bg-white focus:ring-2 focus:ring-pink-200/50 transition"
+                  placeholder="sk-...（可填多把 Key，用逗号或换行分隔，遇 429/限流自动切换）"
+                  className="mt-1 w-full resize-y rounded-xl border border-pink-100 bg-pink-50/20 px-3 py-2 font-mono text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-pink-400 focus:bg-white focus:ring-2 focus:ring-pink-200/50 transition"
                 />
               </div>
+              {profiles.length > 0 && (
+                <div>
+                  <label htmlFor="tavern-fallback-profile" className="text-xs font-semibold text-slate-700">
+                    备选兜底方案（Failover 自动容灾）
+                  </label>
+                  <select
+                    id="tavern-fallback-profile"
+                    value={config.fallbackProfileId || ''}
+                    onChange={(event) => setConfig({ ...config, fallbackProfileId: event.target.value || undefined })}
+                    className="mt-1 w-full rounded-xl border border-pink-100 bg-pink-50/20 px-3 py-2 text-xs text-slate-800 outline-none focus:border-pink-400 focus:bg-white"
+                  >
+                    <option value="">不启用兜底（主力通道报错即停）</option>
+                    {profiles
+                      .filter((p) => p.id !== config.activeProfileId)
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          备选：{p.name} ({p.model || p.protocol})
+                        </option>
+                      ))}
+                  </select>
+                  <p className="mt-1 text-[9.5px] text-slate-500">
+                    主力通道全部 Key 遭遇 429 限流、502/503 或网络超时时，自动无缝切换至该备选方案继续生成。
+                  </p>
+                </div>
+              )}
               <div>
                 <label htmlFor="tavern-base-url" className="text-xs font-semibold text-slate-700">兼容 API Base URL</label>
                 <input
@@ -1147,7 +1203,7 @@ export const TavernApiTab: React.FC = () => {
                 <div className="mt-2">
                   <ModelCatalogPicker
                     baseUrl={config.baseUrl}
-                    apiKey={config.apiKey}
+                    apiKey={parseApiKeyPool(config.apiKey)[0] || config.apiKey}
                     protocol={config.protocol === 'anthropic' || config.protocol === 'gemini' ? config.protocol : 'openai'}
                     customHeaders={config.customHeaders}
                     onSelect={(modelId) => setConfig((current) => ({ ...current, model: modelId }))}
@@ -1456,25 +1512,39 @@ export const TavernApiTab: React.FC = () => {
                             } catch {
                               parsedEntries = [];
                             }
-                            const writeBiasMap = (entries: Array<[string, number]>) => {
-                              if (entries.length === 0) {
-                                setLogitBiasText('');
-                              } else {
-                                const nextObj: Record<string, number> = {};
-                                for (const [k, v] of entries) nextObj[k] = v;
-                                setLogitBiasText(JSON.stringify(nextObj));
-                              }
+                            const activeMap: Record<string, number> = {};
+                            for (const [k, v] of parsedEntries) activeMap[k] = v;
+                            const visualEntries = buildLogitBiasEntries(activeMap, logitBiasMeta);
+                            const commitVisualEntries = (nextEntries: typeof visualEntries) => {
+                              const compiled = compileLogitBiasEntries(nextEntries);
+                              const savedMeta = saveLogitBiasMetaMap(compiled.metaMap);
+                              setLogitBiasMeta(savedMeta);
+                              setLogitBiasText(compiled.activeMap ? JSON.stringify(compiled.activeMap) : '');
                               setLogitBiasError(null);
                             };
                             return (
                               <>
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <span className="text-[9px] font-bold text-slate-500">一键预设：</span>
+                                  {TAVERN_LOGIT_BIAS_PRESETS.map((preset) => (
+                                    <button
+                                      key={preset.id}
+                                      type="button"
+                                      title={preset.description}
+                                      onClick={() => commitVisualEntries(applyLogitBiasPreset(visualEntries, preset.id))}
+                                      className="rounded-lg border border-violet-200 bg-violet-50 px-2 py-0.5 text-[9px] font-bold text-violet-700 hover:bg-violet-100 transition"
+                                    >
+                                      + {preset.name}
+                                    </button>
+                                  ))}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
                                   <input
                                     type="text"
                                     value={biasTokenDraft}
                                     onChange={(e) => setBiasTokenDraft(e.target.value)}
                                     placeholder="Token ID (如 12345)"
-                                    className="w-32 rounded-lg border border-pink-100 bg-white px-2 py-1 font-mono text-[10px] text-slate-800 outline-none focus:border-pink-400"
+                                    className="w-28 rounded-lg border border-pink-100 bg-white px-2 py-1 font-mono text-[10px] text-slate-800 outline-none focus:border-pink-400"
                                   />
                                   <input
                                     type="number"
@@ -1484,7 +1554,15 @@ export const TavernApiTab: React.FC = () => {
                                     value={biasWeightDraft}
                                     onChange={(e) => setBiasWeightDraft(e.target.value)}
                                     placeholder="-100..100"
-                                    className="w-20 rounded-lg border border-pink-100 bg-white px-2 py-1 font-mono text-[10px] text-slate-800 outline-none focus:border-pink-400"
+                                    className="w-16 rounded-lg border border-pink-100 bg-white px-2 py-1 font-mono text-[10px] text-slate-800 outline-none focus:border-pink-400"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={biasNoteDraft}
+                                    onChange={(e) => setBiasNoteDraft(e.target.value)}
+                                    placeholder="备注（如：降套话词）"
+                                    maxLength={40}
+                                    className="min-w-[96px] flex-1 rounded-lg border border-pink-100 bg-white px-2 py-1 text-[10px] text-slate-700 outline-none focus:border-pink-400"
                                   />
                                   <button
                                     type="button"
@@ -1493,36 +1571,71 @@ export const TavernApiTab: React.FC = () => {
                                       const w = Number(biasWeightDraft);
                                       if (!tok || !Number.isFinite(w)) return;
                                       const clamped = Math.max(-100, Math.min(100, Math.round(w * 10) / 10));
-                                      const filtered = parsedEntries.filter(([k]) => k !== tok);
-                                      writeBiasMap([...filtered, [tok, clamped]]);
+                                      const filtered = visualEntries.filter((e) => e.token !== tok);
+                                      commitVisualEntries([
+                                        ...filtered,
+                                        { id: `lb_${tok}`, token: tok, weight: clamped, note: biasNoteDraft.trim(), enabled: true },
+                                      ]);
                                       setBiasTokenDraft('');
+                                      setBiasNoteDraft('');
                                     }}
                                     className="rounded-lg bg-pink-500 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-pink-600 transition"
                                   >
                                     + 添加
                                   </button>
                                 </div>
-                                {parsedEntries.length > 0 && (
-                                  <div className="flex flex-wrap gap-1">
-                                    {parsedEntries.map(([tok, weight]) => (
-                                      <span
-                                        key={tok}
-                                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[9.5px] font-bold ${
-                                          weight < 0
-                                            ? 'border-rose-200 bg-rose-50 text-rose-700'
-                                            : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                {visualEntries.length > 0 && (
+                                  <div className="space-y-1.5 rounded-xl border border-pink-100 bg-slate-50/70 p-2">
+                                    {visualEntries.map((entry) => (
+                                      <div
+                                        key={entry.token}
+                                        className={`flex flex-wrap items-center gap-1.5 rounded-lg border px-2 py-1 ${
+                                          entry.enabled ? 'border-pink-100 bg-white' : 'border-slate-200 bg-slate-100/70 opacity-60'
                                         }`}
                                       >
-                                        {tok}: {weight > 0 ? `+${weight}` : weight}
+                                        <input
+                                          type="checkbox"
+                                          checked={entry.enabled}
+                                          onChange={(e) => commitVisualEntries(
+                                            visualEntries.map((item) => (item.token === entry.token ? { ...item, enabled: e.target.checked } : item)),
+                                          )}
+                                          className="h-3 w-3 accent-pink-500"
+                                          title="启用/暂停该偏置"
+                                        />
+                                        <span className="font-mono text-[10px] font-black text-slate-700">{entry.token}</span>
+                                        <input
+                                          type="range"
+                                          min={-100}
+                                          max={100}
+                                          step={1}
+                                          value={entry.weight}
+                                          onChange={(e) => commitVisualEntries(
+                                            visualEntries.map((item) => (item.token === entry.token ? { ...item, weight: Number(e.target.value) } : item)),
+                                          )}
+                                          className="w-20 accent-pink-500"
+                                        />
+                                        <span className={`w-10 text-right font-mono text-[9.5px] font-black ${entry.weight < 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                                          {entry.weight > 0 ? `+${entry.weight}` : entry.weight}
+                                        </span>
+                                        <input
+                                          type="text"
+                                          value={entry.note}
+                                          onChange={(e) => commitVisualEntries(
+                                            visualEntries.map((item) => (item.token === entry.token ? { ...item, note: e.target.value } : item)),
+                                          )}
+                                          placeholder="备注"
+                                          maxLength={40}
+                                          className="min-w-[70px] flex-1 rounded border border-slate-100 bg-slate-50 px-1.5 py-0.5 text-[9.5px] text-slate-600 outline-none focus:border-pink-300 focus:bg-white"
+                                        />
                                         <button
                                           type="button"
-                                          onClick={() => writeBiasMap(parsedEntries.filter(([k]) => k !== tok))}
-                                          aria-label={`移除 ${tok}`}
-                                          className="ml-0.5 opacity-60 hover:opacity-100"
+                                          onClick={() => commitVisualEntries(visualEntries.filter((item) => item.token !== entry.token))}
+                                          aria-label={`移除 ${entry.token}`}
+                                          className="rounded px-1 text-[11px] font-bold text-slate-400 hover:bg-rose-50 hover:text-rose-600"
                                         >
                                           ×
                                         </button>
-                                      </span>
+                                      </div>
                                     ))}
                                   </div>
                                 )}
@@ -1867,7 +1980,22 @@ export const TavernApiTab: React.FC = () => {
             </div>
           )}
 
-          <div className="mt-2 grid grid-cols-[auto_1fr] gap-2">
+          {balanceState.summary && (
+            <div
+              role="status"
+              className={`rounded-2xl border px-3 py-2 text-[10.5px] font-bold leading-relaxed ${
+                balanceState.loading
+                  ? 'border-amber-200 bg-amber-50 text-amber-700'
+                  : balanceState.ok
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    : 'border-amber-200 bg-amber-50 text-amber-800'
+              }`}
+            >
+              💰 {balanceState.summary}
+            </div>
+          )}
+
+          <div className="mt-2 flex flex-wrap gap-2">
             <button
               type="button"
               disabled={testState.loading}
@@ -1877,6 +2005,23 @@ export const TavernApiTab: React.FC = () => {
               <PlugZap className={`h-4 w-4 ${testState.loading ? 'animate-pulse' : ''}`} />
               {testState.loading ? '测试中…' : '测试连通性'}
             </button>
+            {config.provider === 'custom' && (
+              <button
+                type="button"
+                disabled={balanceState.loading}
+                onClick={async () => {
+                  setBalanceState({ loading: true, summary: '正在查询接口余额…' });
+                  const res = await queryTavernApiBalance(config.baseUrl, config.apiKey);
+                  setBalanceState({ loading: false, ok: res.ok, summary: res.summary });
+                }}
+                title={detectTavernBalanceProvider(config.baseUrl)
+                  ? `查询 ${detectTavernBalanceProvider(config.baseUrl)?.label} 剩余额度`
+                  : '支持 OpenRouter / DeepSeek / 硅基流动 / Moonshot 余额查询'}
+                className="flex items-center justify-center gap-1 rounded-2xl border border-amber-200 bg-amber-50/80 px-3 py-3 text-xs font-bold text-amber-800 shadow-xs transition hover:bg-amber-100 active:scale-[0.98] disabled:opacity-50"
+              >
+                💰 {balanceState.loading ? '查询中…' : '查余额'}
+              </button>
+            )}
             <button
               type="button"
               onClick={handleSave}
@@ -2446,6 +2591,56 @@ export const TavernApiTab: React.FC = () => {
                     />
                     思维链思考块默认展开（reasoning.auto_expand）
                   </label>
+                  <div className="sm:col-span-2 rounded-2xl border border-indigo-100 bg-indigo-50/45 p-2.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[10.5px] font-black text-indigo-800">🧠 思考链自定义模板与上下文回灌（ST staging）</span>
+                      <label className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600">
+                        <span>回灌轮数</span>
+                        <select
+                          value={reasoningTemplate.includeInContextDepth}
+                          onChange={(e) => setReasoningTemplate(saveTavernReasoningTemplateConfig({ includeInContextDepth: Number(e.target.value) }))}
+                          className="rounded-lg border border-indigo-200 bg-white px-1.5 py-0.5 text-[10px] font-mono text-indigo-700"
+                        >
+                          <option value={0}>不回灌</option>
+                          <option value={1}>最近 1 轮</option>
+                          <option value={2}>最近 2 轮</option>
+                          <option value={3}>最近 3 轮</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={reasoningTemplate.presetId}
+                        onChange={(e) => setReasoningTemplate(saveTavernReasoningTemplateConfig({ presetId: e.target.value as TavernReasoningPresetId }))}
+                        className="rounded-xl border border-indigo-200 bg-white px-2.5 py-1 text-[10px] font-bold text-slate-700 outline-none"
+                      >
+                        <option value="auto">自动按模型匹配（DeepSeek/Qwen/Gemini/Claude）</option>
+                        <option value="think_xml">XML &lt;think&gt;...&lt;/think&gt;</option>
+                        <option value="thought_xml">XML &lt;thought&gt;...&lt;/thought&gt;</option>
+                        <option value="zh_bracket">中文方括号 [思考]...[/思考]</option>
+                        <option value="custom">自定义起止标签</option>
+                      </select>
+                      {reasoningTemplate.presetId === 'custom' && (
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={reasoningTemplate.prefix}
+                            onChange={(e) => setReasoningTemplate(saveTavernReasoningTemplateConfig({ prefix: e.target.value }))}
+                            placeholder="起始标签"
+                            className="w-24 rounded-lg border border-indigo-200 bg-white px-2 py-1 font-mono text-[10px]"
+                          />
+                          <span className="text-[10px] text-slate-400">~</span>
+                          <input
+                            type="text"
+                            value={reasoningTemplate.suffix}
+                            onChange={(e) => setReasoningTemplate(saveTavernReasoningTemplateConfig({ suffix: e.target.value }))}
+                            placeholder="结束标签"
+                            className="w-24 rounded-lg border border-indigo-200 bg-white px-2 py-1 font-mono text-[10px]"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
                   <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
                     <input
                       type="checkbox"

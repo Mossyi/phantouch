@@ -50,6 +50,7 @@ const uiStubPlugin = {
         export const GitBranch = noop;
         export const GitCommitHorizontal = noop;
         export const RotateCcw = noop;
+        export const Search = noop;
         export const X = noop;
         export const Capacitor = { isNativePlatform: () => false };
         export const Directory = {};

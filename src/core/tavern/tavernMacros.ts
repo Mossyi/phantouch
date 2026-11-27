@@ -38,6 +38,10 @@ export interface TavernMacroContext {
   lastSwipeId?: number;
   /** ST 1.19 `{{banned}}`：预设/会话禁词列表 */
   bannedWords?: string[];
+  /** ST staging 表情状态宏：`{{defaultExpression}}` / `{{lastExpression}}` / `{{availableExpressions}}` */
+  defaultExpression?: string;
+  lastExpression?: string;
+  availableExpressions?: string[];
   group?: string[];
   groupNotMuted?: string[];
   model?: string;
@@ -497,6 +501,13 @@ export const expandTavernMacros = (
     result = result.replace(/\{\{swipeCount\}\}/gi, () => String(context.lastSwipeId));
   }
   result = result.replace(/\{\{banned\}\}/gi, () => (context.bannedWords && context.bannedWords.length > 0 ? context.bannedWords.join(', ') : ''));
+  result = result.replace(/\{\{defaultExpression\}\}/gi, () => context.defaultExpression || 'neutral');
+  result = result.replace(/\{\{lastExpression\}\}/gi, () => context.lastExpression || context.defaultExpression || 'neutral');
+  result = result.replace(/\{\{availableExpressions\}\}/gi, () => (
+    context.availableExpressions && context.availableExpressions.length > 0
+      ? context.availableExpressions.join(', ')
+      : ''
+  ));
   if (context.model !== undefined) result = result.replace(/\{\{model\}\}/gi, () => context.model || '');
   if (context.isMobile !== undefined) result = result.replace(/\{\{isMobile\}\}/gi, () => (context.isMobile ? 'true' : 'false'));
   result = result.replace(/\{\{version\}\}/gi, '1.19.1-ycy');
@@ -1071,44 +1082,52 @@ export const expandTavernMacros = (
     return out;
   };
 
-  result = evaluateMacroSegment(result, context.variables, 0);
+  // Macros 2.0 递归由内而外求值（有界最多 3 轮，支持 {{getvar::{{getvar::k}}}}、{{setvar::{{char}}_hp::{{? 10+5}}}} 等嵌套宏）
+  for (let macroPass = 0; macroPass < 3; macroPass += 1) {
+    const nextEval = evaluateMacroSegment(result, context.variables, 0);
+    if (nextEval === result) break;
+    result = nextEval;
+    if (!result.includes('{{')) break;
+  }
   if (globalVarsDirty && globalVarsCache && !context.globalVariables) {
     saveGlobalTavernVariables(globalVarsCache);
   }
 
-  // 7.2 随机选项 / 确定性抽选 / 掷骰宏（在基础宏与变量/条件求值后执行，支持嵌套 {{getvar}}，且 :: 模式下保留选项内逗号）
+  // 7.2 随机选项 / 确定性抽选 / 掷骰 / 文本工具宏（支持多层由内而外嵌套，最多 3 轮）
   const splitChoices = (raw: string): string[] => (
     (raw.includes('::') ? raw.split('::') : raw.split(','))
       .map((item) => item.trim())
       .filter(Boolean)
   );
-  result = result.replace(
-    /\{\{random(?:::|:)([^{}]+)\}\}/gi,
-    (_, choicesRaw: string) => {
-      const choices = splitChoices(choicesRaw);
-      if (choices.length === 0) return '';
-      const chosen = choices[Math.floor(Math.random() * choices.length)];
-      return chosen || '';
-    },
-  );
   let pickOccurrence = 0;
-  result = result.replace(
-    /\{\{pick(?:::|:)([^{}]+)\}\}/gi,
-    (_, choicesRaw: string) => {
-      const choices = splitChoices(choicesRaw);
-      if (choices.length === 0) return '';
-      const seedStr = `${context.pickSeed ?? `${charName}::${userName}`}::${pickOccurrence++}::${choicesRaw}`;
-      const idx = fnv1aHash32(seedStr) % choices.length;
-      return choices[idx] || '';
-    },
-  );
-  result = result.replace(/\{\{roll(?:::|:)([^{}]+)\}\}/gi, (full, expr: string) => {
-    const rolled = evaluateTavernDiceRoll(expr);
-    return rolled ? String(rolled.total) : full;
-  });
-
-  // 7.5 文本工具宏 {{reverse::...}}
-  result = result.replace(/\{\{reverse(?:::|:)([^}]{1,500})\}\}/gi, (_m, rawStr: string) => [...rawStr].reverse().join(''));
+  for (let utilPass = 0; utilPass < 3; utilPass += 1) {
+    const prevUtil = result;
+    result = result.replace(
+      /\{\{random(?:::|:)([^{}]+)\}\}/gi,
+      (_, choicesRaw: string) => {
+        const choices = splitChoices(choicesRaw);
+        if (choices.length === 0) return '';
+        const chosen = choices[Math.floor(Math.random() * choices.length)];
+        return chosen || '';
+      },
+    );
+    result = result.replace(
+      /\{\{pick(?:::|:)([^{}]+)\}\}/gi,
+      (_, choicesRaw: string) => {
+        const choices = splitChoices(choicesRaw);
+        if (choices.length === 0) return '';
+        const seedStr = `${context.pickSeed ?? `${charName}::${userName}`}::${pickOccurrence++}::${choicesRaw}`;
+        const idx = fnv1aHash32(seedStr) % choices.length;
+        return choices[idx] || '';
+      },
+    );
+    result = result.replace(/\{\{roll(?:::|:)([^{}]+)\}\}/gi, (full, expr: string) => {
+      const rolled = evaluateTavernDiceRoll(expr);
+      return rolled ? String(rolled.total) : full;
+    });
+    result = result.replace(/\{\{reverse(?:::|:)([^{}]{1,500})\}\}/gi, (_m, rawStr: string) => [...rawStr].reverse().join(''));
+    if (result === prevUtil || !result.includes('{{')) break;
+  }
 
   // 7.6 .charx V3 内嵌图片宏 {{img::name}}
   if (context.v3Assets) {

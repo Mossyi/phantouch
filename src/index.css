@@ -969,6 +969,32 @@ button[class*="bg-rose-500"] {
   will-change: scroll-position;
 }
 
+/* 动态立绘呼吸感、说话态律动与情绪交叉淡入（ST staging Dynamic Sprite） */
+@keyframes tavern-sprite-breathe {
+  0%, 100% { transform: translateY(0px) scale(1); }
+  50% { transform: translateY(-2px) scale(1.016); }
+}
+@keyframes tavern-sprite-speaking {
+  0%, 100% { transform: translateY(0px) scale(1); }
+  25% { transform: translateY(-2.5px) scale(1.03); }
+  60% { transform: translateY(-1px) scale(1.015); }
+}
+@keyframes tavern-sprite-fade {
+  from { opacity: 0.35; transform: scale(0.97); }
+  to { opacity: 1; transform: scale(1); }
+}
+.tavern-sprite-breathe {
+  animation: tavern-sprite-breathe 4.4s ease-in-out infinite;
+  will-change: transform;
+}
+.tavern-sprite-speaking {
+  animation: tavern-sprite-speaking 0.58s ease-in-out infinite;
+  will-change: transform;
+}
+.tavern-sprite-fade {
+  animation: tavern-sprite-fade 0.32s ease-out both;
+}
+
 @media (max-width: 768px) {
   .tavern-chat-root .liquid-glass,
   .tavern-chat-root .liquid-dock,

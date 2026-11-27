@@ -72,6 +72,15 @@ export class SignInCodeEngine {
     'ycy_tavern_translation_config_v1',
     'ycy_tavern_custom_tts_v1',
     'ycy_tavern_global_vars_v1',
+    'ycy_tavern_utility_model_v1',
+    'ycy_tavern_card_overrides_v1',
+    'ycy_tavern_bg_library_v1',
+    'ycy_tavern_bg_auto_switch_v1',
+    'ycy_tavern_reasoning_template_v1',
+    'ycy_tavern_mcp_servers_v1',
+    'ycy_tavern_tag_styles_v1',
+    'ycy_tavern_logit_bias_meta_v1',
+    'ycy_tavern_extensions_master_v1',
     'ycy_tavern_ai_matches',
     'ycy_match_favorites_v1',
     'ycy_match_settings_v1',
@@ -94,6 +103,7 @@ export class SignInCodeEngine {
     'ycy_equipped_title',
     'ycy_dungeon_last_active_script_id',
     'ycy_tavern_active_id',
+    'ycy_tavern_bg_auto_switch_v1',
   ]);
 
   private static readonly SECRET_FIELD_NAMES = new Set([
@@ -133,7 +143,8 @@ export class SignInCodeEngine {
       || /^ycy_tavern_group_[a-zA-Z0-9_-]{1,160}$/.test(key)
       || /^ycy_tavern_group_opts_[a-zA-Z0-9_-]{1,160}$/.test(key)
       || /^ycy_tavern_immersive_group_[a-zA-Z0-9_-]{1,160}$/.test(key)
-      || /^ycy_tavern_chat_worldbooks_[a-zA-Z0-9_-]{1,160}$/.test(key);
+      || /^ycy_tavern_chat_worldbooks_[a-zA-Z0-9_-]{1,160}$/.test(key)
+      || /^ycy_tavern_objectives_v1_[a-zA-Z0-9_-]{1,160}$/.test(key);
   }
 
   private static redactSecrets(value: unknown, depth = 0): unknown {
@@ -174,12 +185,24 @@ export class SignInCodeEngine {
       (key === 'ycy_llm_config' || key === 'ycy_dzmm_config' || key === 'ycy_tavern_image_config' || key === 'ycy_tavern_vector_config_v1')
       && sanitized && typeof sanitized === 'object' && !Array.isArray(sanitized)
     ) {
-      return { ...(sanitized as Record<string, unknown>), apiKey: '', rememberApiKey: false };
+      const base: Record<string, unknown> = { ...(sanitized as Record<string, unknown>), apiKey: '', rememberApiKey: false };
+      if (key === 'ycy_tavern_vector_config_v1') {
+        base.rerankApiKey = '';
+        base.rerankRememberApiKey = false;
+      }
+      return base;
     }
     if (key === 'ycy_tavern_connection_profiles_v1' && Array.isArray(sanitized)) {
       return sanitized.map((item) => (
         item && typeof item === 'object' && !Array.isArray(item)
           ? { ...(item as Record<string, unknown>), apiKey: '', rememberApiKey: false }
+          : item
+      ));
+    }
+    if (key === 'ycy_tavern_mcp_servers_v1' && Array.isArray(sanitized)) {
+      return sanitized.map((item) => (
+        item && typeof item === 'object' && !Array.isArray(item)
+          ? { ...(item as Record<string, unknown>), authHeader: '', rememberAuth: false }
           : item
       ));
     }

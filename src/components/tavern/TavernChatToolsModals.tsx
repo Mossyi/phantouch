@@ -25,6 +25,8 @@ import {
   X,
 } from 'lucide-react';
 import type { TavernCharacterCard, TavernMessageTokenLogprob, TavernSwipeMeta } from '../../core/tavern/tavernTypes';
+import type { TavernGenerationConfig } from '../../core/tavern/tavernGeneration';
+import type { TavernJailbreakConfig } from '../../core/tavern/tavernJailbreak';
 import type { TavernPromptInjection } from '../../core/tavern/tavernSlashCommands';
 import type { TavernNotepadState } from '../../core/tavern/tavernNotepad';
 import type { TavernAutoBackupSnapshot, TavernChatStatsSummary, TavernGlobalStatsSummary } from '../../core/tavern/tavernChatBackups';
@@ -49,6 +51,11 @@ import {
   formatBytesReadable,
   scanTavernStorageDataMaid,
 } from '../../core/tavern/tavernDataMaid';
+import { sanitizeCreatorNotesText } from '../../core/tavern/tavernTextSanitizer';
+import {
+  MEMORY_BOOK_CATEGORY_LABELS,
+  type MemoryBookProposal,
+} from '../../core/tavern/tavernMemoryBooks';
 import { TavernMessageContent } from './TavernMessageContent';
 
 export interface TavernSwipePickerModalProps {
@@ -2094,7 +2101,7 @@ export const TavernCreatorNotesModal: React.FC<TavernCreatorNotesModalProps> = (
           </div>
         </div>
         <div className="overflow-y-auto p-4 text-xs leading-relaxed text-slate-700" data-allow-scroll="true">
-          <TavernMessageContent content={notes} isUser={false} />
+          <TavernMessageContent content={sanitizeCreatorNotesText(notes)} isUser={false} />
         </div>
       </div>
     </div>
@@ -2310,6 +2317,369 @@ export const TavernObjectivesModal: React.FC<TavernObjectivesModalProps> = ({
               >
                 清除已完成目标
               </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 15. AI 自动记忆书 & 世界书智能建条（Memory Books / WI Recommender）
+// ============================================================
+
+export interface TavernMemoryBookModalProps {
+  open: boolean;
+  charName: string;
+  existingEntryCount: number;
+  loading: boolean;
+  error?: string | null;
+  proposals: MemoryBookProposal[];
+  onGenerate: () => void;
+  onApply: (selected: MemoryBookProposal[]) => void;
+  onClose: () => void;
+}
+
+export const TavernMemoryBookModal: React.FC<TavernMemoryBookModalProps> = ({
+  open,
+  charName,
+  existingEntryCount,
+  loading,
+  error,
+  proposals,
+  onGenerate,
+  onApply,
+  onClose,
+}) => {
+  const [drafts, setDrafts] = useState<MemoryBookProposal[]>(proposals);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    setDrafts(proposals);
+    setSelectedIds(proposals.map((p) => p.id));
+  }, [proposals]);
+
+  if (!open) return null;
+
+  const selectedSet = new Set(selectedIds);
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+  const updateDraft = (id: string, patch: Partial<MemoryBookProposal>) => {
+    setDrafts((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  };
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-violet-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-violet-100 bg-violet-50/75 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <Brain className="h-4 w-4 text-violet-600" />
+            <div>
+              <div className="text-xs font-black text-slate-800">AI 自动记忆书 · {charName}</div>
+              <div className="text-[9.5px] text-slate-500">
+                自动将近期剧情沉淀为可按关键词动态唤起的世界书词条（已有 {existingEntryCount} 条）
+              </div>
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭 AI 记忆书" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="overflow-y-auto p-4 space-y-3" data-allow-scroll="true">
+          <div className="flex items-center justify-between gap-2 rounded-2xl border border-violet-100 bg-violet-50/50 p-3">
+            <p className="text-[10px] leading-relaxed text-slate-600">
+              优先调用「辅助轻量模型」扫描最近剧情，提炼新登场人物、约定、地点、道具与关系转折。确认后再写入角色专属记忆书。
+            </p>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={onGenerate}
+              className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-violet-600 px-3 py-2 text-[10.5px] font-black text-white shadow-xs hover:bg-violet-700 disabled:opacity-50"
+            >
+              <Sparkles className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+              {loading ? '提炼中…' : 'AI 提炼词条'}
+            </button>
+          </div>
+
+          {error && (
+            <div className="rounded-2xl border border-rose-200 bg-rose-50 px-3 py-2 text-[10.5px] font-bold text-rose-700">
+              {error}
+            </div>
+          )}
+
+          {drafts.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-violet-200 py-8 text-center text-[11px] text-slate-400">
+              {loading ? '正在分析近期剧情并抽取关键设定…' : '点击上方「AI 提炼词条」从当前剧情中自动建议记忆书词条。'}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {drafts.map((item) => {
+                const checked = selectedSet.has(item.id);
+                return (
+                  <div
+                    key={item.id}
+                    className={`rounded-2xl border p-3 space-y-2 transition ${
+                      checked ? 'border-violet-300 bg-violet-50/40' : 'border-slate-200 bg-white opacity-65'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="flex items-center gap-2 min-w-0 flex-1">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleSelect(item.id)}
+                          className="accent-violet-600"
+                        />
+                        <span className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] font-black ${
+                          item.action === 'update' ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-700'
+                        }`}>
+                          {item.action === 'update' ? '更新旧条' : '新增词条'}
+                        </span>
+                        <span className="shrink-0 rounded-full bg-violet-100 px-2 py-0.5 text-[9px] font-bold text-violet-700">
+                          {MEMORY_BOOK_CATEGORY_LABELS[item.category]}
+                        </span>
+                      </label>
+                      {item.reason && (
+                        <span className="truncate text-[9px] text-slate-400 max-w-[160px]" title={item.reason}>
+                          {item.reason}
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={item.name}
+                      onChange={(e) => updateDraft(item.id, { name: e.target.value })}
+                      placeholder="词条标题"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-800 outline-none focus:border-violet-400"
+                    />
+                    <input
+                      type="text"
+                      value={item.keywords.join(', ')}
+                      onChange={(e) => updateDraft(item.id, {
+                        keywords: e.target.value.split(/[,，、;；]+/).map((s) => s.trim()).filter(Boolean),
+                      })}
+                      placeholder="触发关键词（逗号分隔）"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-mono text-slate-600 outline-none focus:border-violet-400"
+                    />
+                    <textarea
+                      rows={3}
+                      value={item.content}
+                      onChange={(e) => updateDraft(item.id, { content: e.target.value })}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[10.5px] leading-relaxed text-slate-700 outline-none focus:border-violet-400"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between border-t border-violet-100 bg-slate-50/70 px-4 py-3">
+          <span className="text-[10px] font-bold text-slate-500">
+            已勾选 {selectedIds.length} / {drafts.length} 条
+          </span>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={onClose} className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-600">
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={selectedIds.length === 0 || loading}
+              onClick={() => onApply(drafts.filter((d) => selectedSet.has(d.id)))}
+              className="rounded-xl bg-violet-600 px-4 py-1.5 text-[11px] font-black text-white shadow-sm hover:bg-violet-700 disabled:opacity-45"
+            >
+              写入角色记忆书
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 16. 聊天内嵌式「快速采样与预设微调抽屉」（Quick Sampler Drawer）
+// ============================================================
+
+export interface TavernQuickSamplerDrawerProps {
+  open: boolean;
+  generationConfig: TavernGenerationConfig;
+  jailbreakConfig: TavernJailbreakConfig;
+  onSaveGeneration: (next: TavernGenerationConfig) => void;
+  onSelectJailbreakPreset: (presetId: string) => void;
+  onClose: () => void;
+}
+
+export const TavernQuickSamplerDrawer: React.FC<TavernQuickSamplerDrawerProps> = ({
+  open,
+  generationConfig,
+  jailbreakConfig,
+  onSaveGeneration,
+  onSelectJailbreakPreset,
+  onClose,
+}) => {
+  const [draft, setDraft] = useState<TavernGenerationConfig>(generationConfig);
+
+  useEffect(() => {
+    if (open) setDraft(generationConfig);
+  }, [open, generationConfig]);
+
+  if (!open) return null;
+
+  const applyQuickMood = (temperature: number, topP: number) => {
+    const next = { ...draft, temperature, topP };
+    setDraft(next);
+    onSaveGeneration(next);
+  };
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[95] flex items-end sm:items-center justify-center bg-black/45 p-2 sm:p-3 backdrop-blur-xs"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md overflow-hidden rounded-3xl border border-pink-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-pink-100 bg-pink-50/70 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-pink-500" />
+            <div>
+              <div className="text-xs font-black text-slate-800">快速采样与预设微调</div>
+              <div className="text-[9.5px] text-slate-500">无需退出对话，实时调节随机度、回复长度与破甲预设</div>
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭快速采样抽屉" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="p-4 space-y-3.5 max-h-[75vh] overflow-y-auto" data-allow-scroll="true">
+          <div className="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              onClick={() => applyQuickMood(0.4, 0.85)}
+              className="rounded-xl border border-sky-200 bg-sky-50/75 px-2 py-1.5 text-[10px] font-black text-sky-800 hover:bg-sky-100"
+            >
+              🎯 精确推理 0.4
+            </button>
+            <button
+              type="button"
+              onClick={() => applyQuickMood(0.85, 0.92)}
+              className="rounded-xl border border-pink-200 bg-pink-50/75 px-2 py-1.5 text-[10px] font-black text-pink-800 hover:bg-pink-100"
+            >
+              ⚖️ 平衡剧情 0.85
+            </button>
+            <button
+              type="button"
+              onClick={() => applyQuickMood(1.25, 0.96)}
+              className="rounded-xl border border-amber-200 bg-amber-50/75 px-2 py-1.5 text-[10px] font-black text-amber-800 hover:bg-amber-100"
+            >
+              🔥 发散狂想 1.25
+            </button>
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[10.5px] font-bold text-slate-700">
+              <span>Temperature（随机创造力）</span>
+              <span className="font-mono text-pink-600">{draft.temperature.toFixed(2)}</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={2}
+              step={0.05}
+              value={draft.temperature}
+              onChange={(e) => {
+                const next = { ...draft, temperature: Number(e.target.value) };
+                setDraft(next);
+                onSaveGeneration(next);
+              }}
+              className="w-full"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[10.5px] font-bold text-slate-700">
+              <span>Top-P（核采样范围）</span>
+              <span className="font-mono text-pink-600">{draft.topP.toFixed(2)}</span>
+            </div>
+            <input
+              type="range"
+              min={0.1}
+              max={1}
+              step={0.02}
+              value={draft.topP}
+              onChange={(e) => {
+                const next = { ...draft, topP: Number(e.target.value) };
+                setDraft(next);
+                onSaveGeneration(next);
+              }}
+              className="w-full"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="space-y-1 text-[10.5px] font-bold text-slate-700">
+              <span>最大输出 Token</span>
+              <input
+                type="number"
+                min={128}
+                max={8192}
+                step={128}
+                value={draft.maxTokens}
+                onChange={(e) => {
+                  const val = Math.min(8192, Math.max(128, Number(e.target.value) || 2048));
+                  const next = { ...draft, maxTokens: val };
+                  setDraft(next);
+                  onSaveGeneration(next);
+                }}
+                className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 font-mono text-xs"
+              />
+            </label>
+            <label className="space-y-1 text-[10.5px] font-bold text-slate-700">
+              <span>携带历史轮数</span>
+              <input
+                type="number"
+                min={4}
+                max={200}
+                step={2}
+                value={draft.historyMessages}
+                onChange={(e) => {
+                  const val = Math.min(200, Math.max(4, Number(e.target.value) || 30));
+                  const next = { ...draft, historyMessages: val };
+                  setDraft(next);
+                  onSaveGeneration(next);
+                }}
+                className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 font-mono text-xs"
+              />
+            </label>
+          </div>
+
+          {jailbreakConfig.presets.length > 0 && (
+            <div className="space-y-1">
+              <span className="block text-[10.5px] font-bold text-slate-700">当前破甲 / 编排预设</span>
+              <select
+                value={jailbreakConfig.enabled ? jailbreakConfig.activePresetId : ''}
+                onChange={(e) => onSelectJailbreakPreset(e.target.value)}
+                className="w-full rounded-xl border border-pink-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 outline-none"
+              >
+                <option value="">（关闭破甲编排）</option>
+                {jailbreakConfig.presets.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </select>
             </div>
           )}
         </div>

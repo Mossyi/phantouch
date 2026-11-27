@@ -8,6 +8,14 @@ import { TAVERN_CARDS_CHANGED_EVENT, TavernStore, renameOrMergeTavernCardTag } f
 import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
 import { TavernCardParser, cloneTavernCharacterCard, parsePixelTavernPluginJson, type PixelTavernPluginBundle } from '../../core/tavern/tavernCardParser';
 import { TavernCharacterCard, TavernEmotionKey } from '../../core/tavern/tavernTypes';
+import {
+  batchApplyTagToCards,
+  loadTavernTagStyles,
+  saveTavernTagStyle,
+  TAVERN_TAG_COLOR_CLASSES,
+  type TavernTagColorKey,
+  type TavernTagStyleMap,
+} from '../../core/tavern/tavernTagManager';
 import { estimateTavernTokens } from '../../core/tavern/tavernContext';
 import {
   TAVERN_WORLDBOOKS_CHANGED_EVENT,
@@ -258,6 +266,25 @@ export const TavernCardsTab: React.FC<Props> = ({
       else next.add(cardId);
       return next;
     });
+  };
+
+  const [tagStyles, setTagStyles] = useState<TavernTagStyleMap>(() => loadTavernTagStyles());
+
+  const handleBulkRemoveTag = async () => {
+    const tag = bulkTagDraft.trim().slice(0, 24);
+    if (!tag || bulkSelectedIds.size === 0) return;
+    const toUpdate = batchApplyTagToCards(cards, bulkSelectedIds, tag, 'remove');
+    if (toUpdate.length === 0) {
+      showNotice(`已勾选的角色卡中均未包含标签「${tag}」`);
+      return;
+    }
+    let updated = 0;
+    for (const nextCard of toUpdate) {
+      if (await store.updateCardInPlaceAsync(nextCard)) updated += 1;
+    }
+    setCards(store.getCards());
+    setBulkTagDraft('');
+    showNotice(`已从 ${updated} 张角色卡批量移除标签「${tag}」`);
   };
 
   const handleBulkAddTag = async () => {
@@ -3023,14 +3050,25 @@ export const TavernCardsTab: React.FC<Props> = ({
                           </div>
                         ) : (
                           <>
-                            <span className="truncate font-bold text-slate-700">
-                              {tag} <span className="font-mono text-[9px] text-slate-400">({count})</span>
+                            <span className="flex items-center gap-1.5 truncate font-bold text-slate-700">
+                              <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${(TAVERN_TAG_COLOR_CLASSES[tagStyles[tag]?.color || 'pink'] || TAVERN_TAG_COLOR_CLASSES.pink).dot}`} />
+                              <span className="truncate">{tag}</span>
+                              <span className="font-mono text-[9px] text-slate-400">({count})</span>
                             </span>
-                            <div className="flex shrink-0 items-center gap-1.5">
+                            <div className="flex shrink-0 items-center gap-1">
+                              {(['pink', 'violet', 'sky', 'emerald', 'amber'] as TavernTagColorKey[]).map((cKey) => (
+                                <button
+                                  key={cKey}
+                                  type="button"
+                                  title={`设标签颜色：${TAVERN_TAG_COLOR_CLASSES[cKey].label}`}
+                                  onClick={() => setTagStyles(saveTavernTagStyle(tag, { color: cKey }))}
+                                  className={`h-3 w-3 rounded-full ${TAVERN_TAG_COLOR_CLASSES[cKey].dot} ${(tagStyles[tag]?.color || 'pink') === cKey ? 'ring-2 ring-slate-700 ring-offset-1' : 'opacity-50 hover:opacity-100'}`}
+                                />
+                              ))}
                               <button
                                 type="button"
                                 onClick={() => { setEditingTagSource(tag); setEditingTagTarget(tag); }}
-                                className="rounded bg-violet-50 px-1.5 py-0.5 text-[9px] font-bold text-violet-700 hover:bg-violet-100"
+                                className="ml-1 rounded bg-violet-50 px-1.5 py-0.5 text-[9px] font-bold text-violet-700 hover:bg-violet-100"
                               >
                                 重命名/合并
                               </button>
@@ -3099,6 +3137,14 @@ export const TavernCardsTab: React.FC<Props> = ({
                   className="rounded-lg bg-pink-500 px-2.5 py-1 text-[10px] font-bold text-white disabled:opacity-40"
                 >
                   批量打标签
+                </button>
+                <button
+                  type="button"
+                  disabled={!bulkTagDraft.trim() || bulkSelectedIds.size === 0}
+                  onClick={handleBulkRemoveTag}
+                  className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-600 disabled:opacity-40"
+                >
+                  批量删标签
                 </button>
               </div>
             </div>
