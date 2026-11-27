@@ -90,3 +90,35 @@ export function replaceTextInTavernMessages<
 
   return { nextMessages, matchedMessages, totalReplacements };
 }
+
+/**
+ * 将玩家收藏的高光消息导出为排版整洁的 Markdown 合集（含楼层定位与收藏时间）。
+ */
+export function exportBookmarksAsMarkdown(
+  bookmarks: readonly MessageBookmark[],
+  messages: ReadonlyArray<{ id: string }>,
+  cardName: string,
+): string {
+  const safeTitle = String(cardName || '角色').trim();
+  const lines: string[] = [
+    `# ⭐ ${safeTitle} · 剧情高光收藏集`,
+    '',
+    `> 共收录 ${bookmarks.length} 条收藏片段 · 导出时间：${new Date().toLocaleString('zh-CN')}`,
+    '',
+  ];
+  const floorById = new Map<string, number>();
+  messages.forEach((m, idx) => floorById.set(m.id, idx));
+
+  bookmarks.forEach((b, idx) => {
+    const floor = floorById.has(b.id) ? `#${floorById.get(b.id)}` : '历史快照';
+    const speaker = b.role === 'user' ? '玩家' : safeTitle;
+    const savedTime = b.savedAt > 0 ? new Date(b.savedAt).toLocaleString('zh-CN') : '';
+    lines.push(`## ${idx + 1}. ${speaker}（${floor}${savedTime ? ` · ${savedTime}` : ''}）`);
+    lines.push('');
+    lines.push(b.content.trim());
+    lines.push('');
+    lines.push('---');
+    lines.push('');
+  });
+  return lines.join('\n');
+}

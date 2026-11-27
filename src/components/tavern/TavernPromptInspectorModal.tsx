@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, ChevronRight, Copy, Eye, Search, X } from 'lucide-react';
 import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
+import { expandTavernMacros, type TavernMacroContext } from '../../core/tavern/tavernMacros';
 
 import type { TavernMessageUsage } from '../../core/tavern/tavernTypes';
 
@@ -39,6 +40,7 @@ export interface TavernPromptInspectorModalProps {
   open: boolean;
   snapshot: TavernPromptInspectorSnapshot | null;
   dryRunReport?: TavernDryRunReport | null;
+  macroContext?: TavernMacroContext;
   onRefreshDryRun?: () => void;
   onClose: () => void;
 }
@@ -53,13 +55,15 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
   open,
   snapshot,
   dryRunReport,
+  macroContext,
   onRefreshDryRun,
   onClose,
 }) => {
   const [query, setQuery] = useState('');
   const [collapsed, setCollapsed] = useState<Record<number, boolean>>({});
   const [copied, setCopied] = useState(false);
-  const [activeView, setActiveView] = useState<'wire' | 'dryrun'>(snapshot ? 'wire' : 'dryrun');
+  const [activeView, setActiveView] = useState<'wire' | 'dryrun' | 'macros'>(snapshot ? 'wire' : 'dryrun');
+  const [macroDraft, setMacroDraft] = useState('你好 {{user}}，我是 {{char}}。现在是 {{date}} {{time}}（{{weekday}}），掷骰结果：{{roll::1d20}}。');
 
   const wireMessages = useMemo(() => {
     if (!snapshot) return [];
@@ -168,6 +172,15 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
             >
               发送前 Dry-Run 预演 & Token 分布
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('macros')}
+              className={`rounded-full px-2.5 py-1 text-[10px] font-black transition ${
+                activeView === 'macros' ? 'bg-violet-600 text-white' : 'border border-violet-200 bg-white text-slate-600 hover:bg-violet-50'
+              }`}
+            >
+              🧪 宏实验室
+            </button>
           </div>
 
           {activeView === 'wire' && snapshot && (
@@ -222,7 +235,55 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
         </header>
 
         <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3.5" data-allow-scroll="true">
-          {activeView === 'dryrun' ? (
+          {activeView === 'macros' ? (() => {
+            const expanded = expandTavernMacros(macroDraft, macroContext || { char: '角色', user: '旅人' });
+            const quickSamples = [
+              '{{char}}',
+              '{{user}}',
+              '{{date}} {{time}}',
+              '{{weekday}}',
+              '{{roll::1d20}}',
+              '{{pick::晴天,雨夜,雾晨}}',
+              '{{lastMessage}}',
+              '{{idle_duration}}',
+              '{{if 1}}条件为真{{else}}条件为假{{/if}}',
+            ];
+            return (
+              <div className="space-y-3">
+                <div className="rounded-2xl border border-violet-200 bg-violet-50/45 p-3 space-y-2">
+                  <div className="text-[11px] font-black text-violet-900">🧪 ST 宏表达式实时试跑沙盒（只读，不修改会话变量）</div>
+                  <div className="flex flex-wrap gap-1">
+                    {quickSamples.map((token) => (
+                      <button
+                        key={token}
+                        type="button"
+                        onClick={() => setMacroDraft((prev) => `${prev}${prev ? ' ' : ''}${token}`)}
+                        className="rounded-lg border border-violet-200 bg-white px-2 py-0.5 font-mono text-[9.5px] font-bold text-violet-700 hover:bg-violet-100"
+                      >
+                        + {token}
+                      </button>
+                    ))}
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={macroDraft}
+                    onChange={(e) => setMacroDraft(e.target.value)}
+                    placeholder="输入任意包含 {{char}}、{{getvar::...}}、{{if ...}} 的文本实时查看展开结果…"
+                    className="w-full rounded-xl border border-violet-200 bg-white p-2.5 font-mono text-[11px] text-slate-800 outline-none focus:border-violet-400"
+                  />
+                </div>
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-3 space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] font-black text-emerald-800">
+                    <span>实时展开结果</span>
+                    <span className="font-mono text-[9px] text-emerald-700">~{estimateTavernTokenCount(expanded)} tokens · {expanded.length} 字</span>
+                  </div>
+                  <pre className="max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded-xl border border-emerald-100 bg-white p-2.5 text-[11px] leading-relaxed text-slate-700">
+                    {expanded || '（空结果）'}
+                  </pre>
+                </div>
+              </div>
+            );
+          })() : activeView === 'dryrun' ? (
             dryRunReport ? (() => {
               const ratioPct = Math.min(100, Math.round((dryRunReport.totalEstimatedTokens / Math.max(1, dryRunReport.contextWindowTokens)) * 100));
               const isNearLimit = ratioPct >= 85;

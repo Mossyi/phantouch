@@ -432,6 +432,29 @@ export const TavernStatsAndBackupModal: React.FC<TavernStatsAndBackupModalProps>
                   })}
                 </div>
               )}
+              {stats.topKeywords && stats.topKeywords.length > 0 && (
+                <div className="rounded-2xl border border-pink-100 bg-pink-50/40 p-3 space-y-2">
+                  <div className="flex items-center justify-between text-[10.5px] font-black text-pink-800">
+                    <span>🔥 剧情高频热词（Top {stats.topKeywords.length}）</span>
+                    <span className="text-[9px] font-normal text-slate-400">自动过滤虚词</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {stats.topKeywords.map((kw, idx) => (
+                      <span
+                        key={kw.word}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-bold ${
+                          idx < 3
+                            ? 'border-pink-300 bg-pink-100/80 text-[10.5px] text-pink-800'
+                            : 'border-slate-200 bg-white text-[9.5px] text-slate-600'
+                        }`}
+                      >
+                        <span>{kw.word}</span>
+                        <span className="font-mono text-[8.5px] opacity-70">×{kw.count}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
               {stats.hiddenMessages > 0 && (
                 <div className="rounded-xl bg-amber-50 px-3 py-2 text-[10px] font-bold text-amber-700">
                   当前共有 {stats.hiddenMessages} 条消息处于「对 AI 隐藏」状态（不计入上下文预算）。

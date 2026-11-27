@@ -724,6 +724,7 @@ export const TavernApiTab: React.FC = () => {
     { label: '小说文档模式 / 楼层编号 / 隐藏头像 / 消息时间戳', keywords: 'document mode 小说 文档 排版 bubbles 气泡 floor id 楼层 编号 avatar 隐藏头像 timestamps 时间戳', section: 'appearance' },
     { label: '无代码排版（字号 / 行高 / 气泡透明度 / 头像形状 / 毛玻璃 / 宽屏宽度）', keywords: 'font size 字号 line height 行高 opacity 透明度 avatar shape 头像 圆形 竖幅 blur 毛玻璃 主题 视觉 max width 宽屏 宽度', section: 'appearance' },
     { label: '无障碍阅读（减弱动效 / 高对比度模式）', keywords: 'a11y reduced motion 减弱 动效 动画 high contrast 高对比度 无障碍 护眼', section: 'appearance' },
+    { label: '角色库防剧透模式 (Spoiler-Free) / 极速流畅模式 (Fast UI)', keywords: 'spoiler free 防剧透 隐藏简介 fast ui 极速 流畅 关闭模糊 无毛玻璃 卡顿', section: 'appearance' },
     { label: '酒馆自定义 CSS 样式美化', keywords: 'custom css 样式 主题 美化', section: 'appearance' },
     { label: 'TTS 语音朗读过滤 / 倍速 / 回复提示音', keywords: 'tts 朗读 只读台词 skip codeblocks translated 译文 brackets 括号 playback rate 倍速 sound 提示音', section: 'appearance' },
     { label: '动态场景音效自动联动 (Dynamic Audio)', keywords: 'dynamic audio 动态 音效 雨声 壁炉 咖啡馆 夜晚 海浪 森林 背景音', section: 'appearance' },
@@ -3472,6 +3473,24 @@ export const TavernApiTab: React.FC = () => {
                     className="accent-emerald-600"
                   />
                   <span>高对比度阅读</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 font-bold text-slate-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={generationConfig.fastUiMode === true}
+                    onChange={(e) => setGenerationConfig((prev) => ({ ...prev, fastUiMode: e.target.checked || undefined }))}
+                    className="accent-emerald-600"
+                  />
+                  <span>⚡ 极速流畅模式 (Fast UI)</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 font-bold text-slate-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={generationConfig.spoilerFreeMode === true}
+                    onChange={(e) => setGenerationConfig((prev) => ({ ...prev, spoilerFreeMode: e.target.checked || undefined }))}
+                    className="accent-emerald-600"
+                  />
+                  <span>🙈 角色库防剧透 (Spoiler-Free)</span>
                 </label>
               </div>
             </div>

@@ -36,6 +36,8 @@ export interface TavernChatStatsSummary {
   avgLatencyMs: number;
   avgTokensPerSec: number;
   speakerBreakdown: Array<{ id: string; name: string; count: number; chars: number }>;
+  /** ST 1.19 剧情高频词云统计 Top N */
+  topKeywords?: Array<{ word: string; count: number }>;
 }
 
 const AUTO_BACKUP_PREFIX = 'ycy_tavern_auto_backups_';
@@ -224,6 +226,55 @@ export const deleteTavernAutoBackup = (cardId: string, backupId: string): Tavern
   return next;
 };
 
+const CHAT_KEYWORD_STOPWORDS = new Set([
+  'the', 'and', 'for', 'that', 'with', 'this', 'you', 'your', 'from', 'have', 'was', 'are', 'but', 'not', 'they', 'his', 'her', 'she', 'him', 'what', 'when', 'where', 'there', 'their', 'about', 'into', 'like', 'just', 'over', 'then', 'than', 'only', 'also', 'very',
+  '我们', '你们', '他们', '她们', '自己', '什么', '怎么', '为什么', '因为', '所以', '但是', '然后', '如果', '虽然', '已经', '还是', '没有', '不是', '一个', '一些', '这个', '那个', '这里', '那里', '这样', '那样', '可以', '不能', '应该', '时候', '现在', '刚才', '一下', '一点', '起来', '出来', '进去', '过去', '回来', '看着', '说道', '轻轻', '微微', '声音', '眼神', '目光', '语气', '嘴角', '眉头', '身体', '双手',
+]);
+
+/**
+ * 统计当前对话的剧情高频关键词 Top N（过滤常见中英虚词与高频套词）。
+ */
+export const extractChatTopKeywords = (
+  messages: readonly TavernBackupMessageInput[],
+  limit = 12,
+): Array<{ word: string; count: number }> => {
+  const counts = new Map<string, number>();
+  const safeLimit = Math.min(24, Math.max(4, Math.round(limit)));
+  for (const msg of messages) {
+    if (msg.role === 'system' || !msg.content) continue;
+    const text = String(msg.content)
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .slice(0, 6_000);
+    // 英文/数字词（至少 3 字符）
+    const enTokens = text.toLowerCase().match(/[a-z][a-z0-9'-]{2,20}/g) || [];
+    for (const w of enTokens) {
+      if (CHAT_KEYWORD_STOPWORDS.has(w)) continue;
+      counts.set(w, (counts.get(w) || 0) + 1);
+    }
+    // 中文 2~4 字词组（长句采用滑动双字窗口并跳过含助词的碎片，避免奇偶偏移漏词）
+    const zhSegments = text.match(/[\u4e00-\u9fff]{2,}/g) || [];
+    for (const seg of zhSegments) {
+      if (seg.length <= 4) {
+        if (!CHAT_KEYWORD_STOPWORDS.has(seg) && !/[的了在是着就都也很把被给和与吧吗呢啊呀哦]/.test(seg)) {
+          counts.set(seg, (counts.get(seg) || 0) + 1);
+        }
+        continue;
+      }
+      for (let i = 0; i + 2 <= Math.min(seg.length, 48); i += 1) {
+        const bi = seg.slice(i, i + 2);
+        if (CHAT_KEYWORD_STOPWORDS.has(bi) || /[的了在是着就都也很把被给和与吧吗呢啊呀哦]/.test(bi)) continue;
+        counts.set(bi, (counts.get(bi) || 0) + 1);
+      }
+    }
+  }
+  return [...counts.entries()]
+    .filter(([, count]) => count >= 2)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, safeLimit)
+    .map(([word, count]) => ({ word, count }));
+};
+
 /**
  * 对齐 SillyTavern `public/scripts/stats.js`：汇总当前对话统计指标（字数、Token、缓存省流、平均耗时、群聊发言占比）。
  */
@@ -320,6 +371,7 @@ export const computeTavernChatStats = (
     avgLatencyMs: latencyCount > 0 ? Math.round(latencySum / latencyCount) : 0,
     avgTokensPerSec: tpsCount > 0 ? Math.round((tpsSum / tpsCount) * 10) / 10 : 0,
     speakerBreakdown: [...speakerMap.values()].sort((a, b) => b.count - a.count),
+    topKeywords: extractChatTopKeywords(messages, 12),
   };
 };
 

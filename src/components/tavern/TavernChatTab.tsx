@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback, lazy, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import { draftKey, loadDraft, writePreference } from '../../core/ui/localPreferences';
-import { highlightMessage, loadMessageBookmarks, replaceTextInTavernMessages, toggleMessageBookmark } from '../../core/tavern/messageFinder';
+import { exportBookmarksAsMarkdown, highlightMessage, loadMessageBookmarks, replaceTextInTavernMessages, toggleMessageBookmark } from '../../core/tavern/messageFinder';
 import { MessageFinderPanel, ArchiveMessageMatches } from './MessageFinderPanel';
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
@@ -10448,6 +10448,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             onLocate={locateMessage}
             bookmarks={bookmarks}
             onRemove={toggleBookmark}
+            onExportBookmarks={() => {
+              if (bookmarks.length === 0) return;
+              const md = exportBookmarksAsMarkdown(bookmarks, messages, activeCard.nickname || activeCard.name);
+              const safeName = activeCard.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32) || 'tavern';
+              void exportTextFile(`bookmarks-${safeName}.md`, md, { dialogTitle: '导出剧情高光收藏集' });
+              showFeatureNotice(`已导出 ${bookmarks.length} 条剧情高光收藏 (.md)`);
+            }}
             onReplaceAll={(findText, replaceText, options) => {
               const currentList = messagesRef.current;
               const result = replaceTextInTavernMessages(currentList, findText, replaceText, options);
@@ -10647,6 +10654,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             open={showPromptInspector}
             snapshot={inspectedPromptSnapshot || lastSentPromptSnapshot}
             dryRunReport={dryRunReport}
+            macroContext={{
+              char: activeCard.nickname || activeCard.name,
+              user: store.getTavernModelConfig().userName || '旅人',
+              variables: chatVariables,
+              model: store.getTavernModelConfig().model,
+              lastMessage: messages.length > 0 ? immersiveBodyText(messages[messages.length - 1].content) : '',
+            }}
             onRefreshDryRun={() => {
               const liveModelCfg = store.getTavernModelConfig();
               refreshDryRun({

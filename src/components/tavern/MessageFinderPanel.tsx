@@ -16,6 +16,7 @@ export function MessageFinderPanel({
   onRemove,
   onClose,
   onReplaceAll,
+  onExportBookmarks,
 }: {
   messages: Array<{ id: string; content: string }>;
   query: string;
@@ -24,6 +25,7 @@ export function MessageFinderPanel({
   bookmarks: MessageBookmark[];
   onRemove: (bookmark: MessageBookmark) => void;
   onClose: () => void;
+  onExportBookmarks?: () => void;
   onReplaceAll?: (
     findText: string,
     replaceText: string,
@@ -223,6 +225,18 @@ export function MessageFinderPanel({
         </>
       ) : (
         <div className="max-h-52 overflow-y-auto space-y-2 pr-1">
+          {bookmarks.length > 0 && onExportBookmarks && (
+            <div className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50/70 px-2.5 py-1.5">
+              <span className="text-[10px] font-bold text-amber-800">共收藏 {bookmarks.length} 条剧情高光</span>
+              <button
+                type="button"
+                onClick={onExportBookmarks}
+                className="rounded-lg bg-amber-500 px-2.5 py-1 text-[10px] font-black text-white shadow-xs hover:bg-amber-600"
+              >
+                📤 导出高光 (.md)
+              </button>
+            </div>
+          )}
           {!bookmarks.length && (
             <p className="py-4 text-center text-xs text-slate-400">
               消息长按或菜单中点“收藏”，即可在此快捷查看重要内容。

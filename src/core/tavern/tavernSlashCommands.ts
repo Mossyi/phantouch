@@ -300,7 +300,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'pass', 'echo', 'if', 'while', 'break', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup', 'buttons', 'input', 'fuzzy',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
-  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'addswipe', 'getmessage', 'mes-edit', 'costume', 'expression-set', 'sprite', 'show-gallery', 'translate', 'regex-state', 'expression-fallback', 'wordcount', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
+  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'addswipe', 'getmessage', 'mes-edit', 'costume', 'expression-set', 'sprite', 'show-gallery', 'translate', 'regex-state', 'expression-fallback', 'wordcount', 'macros', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -1990,6 +1990,19 @@ const runPipelineSegments = async (
         if (isStandaloneSingle) host.notice(`字词统计：共 ${total} 字/词（汉字 ${cjkCount}，英文词 ${latinWords}）`);
         break;
       }
+
+      case 'macros': {
+        const filterQ = stripSurroundingQuotes(arg).trim().toLowerCase();
+        const matched = MACRO_AUTOCOMPLETE_CATALOG.filter((m) => (
+          !filterQ || m.token.toLowerCase().includes(filterQ) || m.description.toLowerCase().includes(filterQ)
+        ));
+        const summary = matched.length > 0
+          ? matched.map((m) => `${m.token}（${m.description}）`).join(' · ')
+          : `未找到匹配「${filterQ}」的内置宏`;
+        state.pipe = summary;
+        if (isStandaloneSingle) host.notice(`内置宏速查（${matched.length} 项）：${summary.slice(0, 260)}`);
+        break;
+      }
     }
   }
 
@@ -2040,6 +2053,7 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/regex-state', insertText: '/regex-state ', description: 'ST 1.19 查询或按名称启停全局正则脚本（名称 on/off/toggle）' },
   { kind: 'command', token: '/expression-fallback', insertText: '/expression-fallback neutral', description: 'ST 1.19 查询或设置角色立绘默认回退表情' },
   { kind: 'command', token: '/wordcount', insertText: '/wordcount ', description: '统计文本或 {{pipe}} 的中英字词数并写入 {{pipe}}' },
+  { kind: 'command', token: '/macros', insertText: '/macros ', description: 'ST 1.19 速查全部可用内置宏（支持按关键词过滤）' },
   { kind: 'command', token: '/checkpoint', insertText: '/checkpoint ', description: '在当前楼层打下检查点快照（不跳出当前对话）' },
   { kind: 'command', token: '/backtomain', insertText: '/backtomain', description: '从分支/检查点一键返回父级主线对话' },
   { kind: 'command', token: '/bg', insertText: '/bg ', description: '锁定当前角色专属背景图（URL / clear 清除）' },

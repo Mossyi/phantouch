@@ -190,6 +190,8 @@ export const TavernCardsTab: React.FC<Props> = ({
   const [sortMode, setSortMode] = useState<'pinned_recent' | 'tokens_desc' | 'name' | 'default'>('pinned_recent');
   const [bulkMode, setBulkMode] = useState(false);
   const [showGlobalSearchModal, setShowGlobalSearchModal] = useState(false);
+  const [revealedSpoilerIds, setRevealedSpoilerIds] = useState<Set<string>>(() => new Set());
+  const spoilerFreeMode = store.getGenerationConfig().spoilerFreeMode === true;
   const [pendingDuplicateImport, setPendingDuplicateImport] = useState<{
     existing: TavernCharacterCard;
     incoming: TavernCharacterCard;
@@ -3475,9 +3477,26 @@ export const TavernCardsTab: React.FC<Props> = ({
                       </div>
                     </div>
 
-                    <p className="text-[10px] text-slate-600 line-clamp-2 font-sans leading-relaxed">
-                      {card.description}
-                    </p>
+                    {spoilerFreeMode && !revealedSpoilerIds.has(card.id) ? (
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setRevealedSpoilerIds((prev) => {
+                            const next = new Set(prev);
+                            next.add(card.id);
+                            return next;
+                          });
+                        }}
+                        className="w-full rounded-xl border border-dashed border-amber-300 bg-amber-50/70 px-2.5 py-1.5 text-left text-[9.5px] font-bold text-amber-800 hover:bg-amber-100 transition"
+                      >
+                        🙈 防剧透模式已隐藏角色设定 · 点击临时揭开
+                      </button>
+                    ) : (
+                      <p className="text-[10px] text-slate-600 line-clamp-2 font-sans leading-relaxed">
+                        {card.description}
+                      </p>
+                    )}
 
                     {(() => {
                       const boundBooks = worldbooks.filter((b) =>

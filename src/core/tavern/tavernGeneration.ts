@@ -104,6 +104,10 @@ export interface TavernGenerationConfig {
   highContrast?: boolean;
   /** ST 1.18 宽屏阅读宽度档位（compact 420px / standard 默认 / wide 680px / full 全宽） */
   chatMaxWidth?: TavernChatMaxWidth;
+  /** ST 1.19 `spoiler_free_mode`：角色库防剧透模式（隐藏卡片简介/设定预览，点击再揭开） */
+  spoilerFreeMode?: boolean;
+  /** ST 1.19 `fast_ui_mode`：极速流畅模式（全局关闭毛玻璃模糊与重阴影，大幅提升手机端滚动帧率） */
+  fastUiMode?: boolean;
   /** ST 1.19 `random_greeting`：新建对话时从角色多开场白中随机抽取一条作为初始开场 */
   randomGreeting?: boolean;
   /** ST 1.19 `play_message_sound`：AI 回复生成完成时播放柔和轻提示音 */
@@ -353,6 +357,8 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(raw.chatMaxWidth === 'compact' || raw.chatMaxWidth === 'standard' || raw.chatMaxWidth === 'wide' || raw.chatMaxWidth === 'full'
       ? { chatMaxWidth: raw.chatMaxWidth }
       : {}),
+    ...(raw.spoilerFreeMode === true ? { spoilerFreeMode: true } : {}),
+    ...(raw.fastUiMode === true ? { fastUiMode: true } : {}),
     ...(raw.randomGreeting === true ? { randomGreeting: true } : {}),
     ...(raw.playMessageSound === true ? { playMessageSound: true } : {}),
     ...(raw.sendOnEnter === 'auto' || raw.sendOnEnter === 'enabled' || raw.sendOnEnter === 'disabled'
@@ -544,6 +550,9 @@ export const buildTavernVisualCustomCss = (config?: Partial<TavernGenerationConf
   }
   if (config.highContrast === true) {
     rules.push(`.tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-user { border-width: 1.5px !important; border-color: rgba(15, 23, 42, 0.45) !important; color: #0f172a !important; background-color: rgba(255, 255, 255, 0.96) !important; }`);
+  }
+  if (config.fastUiMode === true) {
+    rules.push(`.tavern-chat-root, .tavern-chat-root * { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: none !important; }`);
   }
   return rules.join('\n');
 };
