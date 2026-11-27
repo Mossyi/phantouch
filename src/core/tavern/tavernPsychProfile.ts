@@ -1,3 +1,4 @@
+import { readCachedJsonRecord, writeCachedJsonRecord } from './tavernLazyStoreCache';
 /**
  * ST Character Psychological Profile, Triggers & Soft-Spot Matrix (Wave 24)
  *
@@ -118,14 +119,7 @@ export const buildPsychProfilePromptBlock = (state: TavernPsychProfileState, cha
 type PsychStorageMap = Record<string, TavernPsychProfileState>;
 
 const readAllPsych = (): PsychStorageMap => {
-  try {
-    const raw = localStorage.getItem(TAVERN_PSYCH_PROFILE_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
+  return readCachedJsonRecord(TAVERN_PSYCH_PROFILE_STORAGE_KEY) as any;
 };
 
 export const loadTavernPsychProfile = (cardId: string): TavernPsychProfileState => {
@@ -145,7 +139,7 @@ export const saveTavernPsychProfile = (cardId: string, state: TavernPsychProfile
   try {
     const all = readAllPsych();
     all[cardId] = next;
-    localStorage.setItem(TAVERN_PSYCH_PROFILE_STORAGE_KEY, JSON.stringify(all));
+    writeCachedJsonRecord(TAVERN_PSYCH_PROFILE_STORAGE_KEY, all as Record<string, unknown>);
   } catch {
     // ignore
   }

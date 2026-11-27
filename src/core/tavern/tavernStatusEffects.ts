@@ -1,3 +1,4 @@
+import { readCachedJsonRecord, writeCachedJsonRecord } from './tavernLazyStoreCache';
 /**
  * ST Timed Status Effects / Buffs & Conditions Tracker (Wave 23)
  *
@@ -123,14 +124,7 @@ export const buildStatusEffectsPromptBlock = (
 type EffectsStorageMap = Record<string, TavernStatusEffectsState>;
 
 const readAllEffects = (): EffectsStorageMap => {
-  try {
-    const raw = localStorage.getItem(TAVERN_STATUS_EFFECTS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
+  return readCachedJsonRecord(TAVERN_STATUS_EFFECTS_STORAGE_KEY) as any;
 };
 
 export const loadTavernStatusEffects = (cardId: string): TavernStatusEffectsState => {
@@ -149,7 +143,7 @@ export const saveTavernStatusEffects = (cardId: string, state: TavernStatusEffec
   try {
     const all = readAllEffects();
     all[cardId] = next;
-    localStorage.setItem(TAVERN_STATUS_EFFECTS_STORAGE_KEY, JSON.stringify(all));
+    writeCachedJsonRecord(TAVERN_STATUS_EFFECTS_STORAGE_KEY, all as Record<string, unknown>);
   } catch {
     // ignore
   }

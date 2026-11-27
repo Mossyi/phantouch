@@ -1,3 +1,4 @@
+import { readCachedJsonRecord, writeCachedJsonRecord } from './tavernLazyStoreCache';
 /**
  * ST `Persona Management Extended` 临时场景人设补丁：
  * 按角色卡独立保存，在不修改玩家主档人设的前提下，为当前剧情叠加临时伪装、伤势、特殊身份或关系背景。
@@ -38,21 +39,13 @@ export const BUILT_IN_PERSONA_OVERLAY_CHIPS: readonly PersonaOverlayChip[] = [
 type OverlayMap = Record<string, TavernPersonaOverlayState>;
 
 const readOverlayMap = (): OverlayMap => {
-  try {
-    if (typeof localStorage === 'undefined') return {};
-    const raw = localStorage.getItem(TAVERN_PERSONA_OVERLAY_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as OverlayMap) : {};
-  } catch {
-    return {};
-  }
+  return readCachedJsonRecord(TAVERN_PERSONA_OVERLAY_STORAGE_KEY) as any;
 };
 
 const writeOverlayMap = (map: OverlayMap): void => {
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(TAVERN_PERSONA_OVERLAY_STORAGE_KEY, JSON.stringify(map));
+    writeCachedJsonRecord(TAVERN_PERSONA_OVERLAY_STORAGE_KEY, map as Record<string, unknown>);
   } catch {}
 };
 

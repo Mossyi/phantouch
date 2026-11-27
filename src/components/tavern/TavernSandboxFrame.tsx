@@ -638,14 +638,43 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
     };
   }, [maxHeight, onTriggerSlash, onSetInputText, onUpdateVariables, onSetChatMessages, onCreateChatMessages, onDeleteChatMessages, onInjectPrompt]);
 
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [inViewportWindow, setInViewportWindow] = useState(true);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        setInViewportWindow(entry.isIntersecting);
+      },
+      { rootMargin: '700px 0px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   return (
-    <iframe
-      ref={iframeRef}
-      title="酒馆美化沙盒卡片"
-      sandbox="allow-scripts"
-      srcDoc={srcDoc}
-      style={{ width: '100%', height: `${height}px`, border: 'none', background: 'transparent', display: 'block' }}
-      className="rounded-xl"
-    />
+    <div ref={containerRef} style={{ width: '100%', minHeight: `${height}px` }}>
+      {inViewportWindow ? (
+        <iframe
+          ref={iframeRef}
+          title="酒馆美化沙盒卡片"
+          sandbox="allow-scripts"
+          srcDoc={srcDoc}
+          style={{ width: '100%', height: `${height}px`, border: 'none', background: 'transparent', display: 'block' }}
+          className="rounded-xl"
+        />
+      ) : (
+        <div
+          style={{ width: '100%', height: `${height}px` }}
+          className="flex items-center justify-center rounded-xl border border-dashed border-slate-200/80 bg-slate-50/40 text-[10px] font-bold text-slate-400"
+        >
+          沙盒卡片离屏休眠中（滚回视口自动恢复）
+        </div>
+      )}
+    </div>
   );
 });

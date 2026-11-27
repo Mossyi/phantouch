@@ -1,3 +1,4 @@
+import { readCachedJsonRecord, writeCachedJsonRecord } from './tavernLazyStoreCache';
 /**
  * ST-TimeTracker / RP-Calendar / World-Clock (Wave 21)
  *
@@ -290,14 +291,7 @@ export const buildWorldClockPromptBlock = (state: TavernWorldClockState): string
 type WorldClockStorageMap = Record<string, TavernWorldClockState>;
 
 const readAllWorldClocks = (): WorldClockStorageMap => {
-  try {
-    const raw = localStorage.getItem(TAVERN_WORLD_CLOCK_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
+  return readCachedJsonRecord(TAVERN_WORLD_CLOCK_STORAGE_KEY) as any;
 };
 
 export const loadTavernWorldClock = (cardId: string): TavernWorldClockState => {
@@ -319,7 +313,7 @@ export const saveTavernWorldClock = (cardId: string, state: TavernWorldClockStat
   try {
     const all = readAllWorldClocks();
     all[cardId] = next;
-    localStorage.setItem(TAVERN_WORLD_CLOCK_STORAGE_KEY, JSON.stringify(all));
+    writeCachedJsonRecord(TAVERN_WORLD_CLOCK_STORAGE_KEY, all as Record<string, unknown>);
   } catch {
     // ignore quota errors
   }

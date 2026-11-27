@@ -1,3 +1,4 @@
+import { readCachedJsonRecord, writeCachedJsonRecord } from './tavernLazyStoreCache';
 /**
  * ST Core Story Milestones / Key Memory Polaroid Album (Wave 24)
  *
@@ -70,14 +71,7 @@ export const buildMilestonesPromptBlock = (state: TavernMilestonesState): string
 type MilestonesStorageMap = Record<string, TavernMilestonesState>;
 
 const readAllMilestones = (): MilestonesStorageMap => {
-  try {
-    const raw = localStorage.getItem(TAVERN_MILESTONES_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
+  return readCachedJsonRecord(TAVERN_MILESTONES_STORAGE_KEY) as any;
 };
 
 export const loadTavernMilestones = (cardId: string): TavernMilestonesState => {
@@ -96,7 +90,7 @@ export const saveTavernMilestones = (cardId: string, state: TavernMilestonesStat
   try {
     const all = readAllMilestones();
     all[cardId] = next;
-    localStorage.setItem(TAVERN_MILESTONES_STORAGE_KEY, JSON.stringify(all));
+    writeCachedJsonRecord(TAVERN_MILESTONES_STORAGE_KEY, all as Record<string, unknown>);
   } catch {
     // ignore
   }

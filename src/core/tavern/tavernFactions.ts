@@ -1,3 +1,4 @@
+import { readCachedJsonRecord, writeCachedJsonRecord } from './tavernLazyStoreCache';
 /**
  * ST Faction Reputation & World Tension Tracker (Wave 23)
  *
@@ -142,14 +143,7 @@ export const buildFactionsPromptBlock = (state: TavernFactionsState): string => 
 type FactionsStorageMap = Record<string, TavernFactionsState>;
 
 const readAllFactions = (): FactionsStorageMap => {
-  try {
-    const raw = localStorage.getItem(TAVERN_FACTIONS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
+  return readCachedJsonRecord(TAVERN_FACTIONS_STORAGE_KEY) as any;
 };
 
 export const loadTavernFactions = (cardId: string): TavernFactionsState => {
@@ -169,7 +163,7 @@ export const saveTavernFactions = (cardId: string, state: TavernFactionsState): 
   try {
     const all = readAllFactions();
     all[cardId] = next;
-    localStorage.setItem(TAVERN_FACTIONS_STORAGE_KEY, JSON.stringify(all));
+    writeCachedJsonRecord(TAVERN_FACTIONS_STORAGE_KEY, all as Record<string, unknown>);
   } catch {
     // ignore
   }

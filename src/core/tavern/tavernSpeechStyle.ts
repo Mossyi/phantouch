@@ -1,3 +1,4 @@
+import { readCachedJsonRecord, writeCachedJsonRecord } from './tavernLazyStoreCache';
 /**
  * ST Character Linguistic Speech Fingerprint & Catchphrase Lock (Wave 23)
  *
@@ -121,14 +122,7 @@ export const buildSpeechStylePromptBlock = (state: TavernSpeechStyleState, charN
 type SpeechStyleMap = Record<string, TavernSpeechStyleState>;
 
 const readAllSpeechStyles = (): SpeechStyleMap => {
-  try {
-    const raw = localStorage.getItem(TAVERN_SPEECH_STYLE_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
+  return readCachedJsonRecord(TAVERN_SPEECH_STYLE_STORAGE_KEY) as any;
 };
 
 export const loadTavernSpeechStyle = (cardId: string): TavernSpeechStyleState => {
@@ -147,7 +141,7 @@ export const saveTavernSpeechStyle = (cardId: string, state: TavernSpeechStyleSt
   try {
     const all = readAllSpeechStyles();
     all[cardId] = next;
-    localStorage.setItem(TAVERN_SPEECH_STYLE_STORAGE_KEY, JSON.stringify(all));
+    writeCachedJsonRecord(TAVERN_SPEECH_STYLE_STORAGE_KEY, all as Record<string, unknown>);
   } catch {
     // ignore
   }

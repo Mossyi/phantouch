@@ -109,6 +109,7 @@ export class SignInCodeEngine {
     'ycy_tavern_psych_profile_v1',
     'ycy_tavern_milestones_v1',
     'ycy_tavern_output_blueprint_v1',
+    'ycy_tavern_external_media_v1',
     'ycy_tavern_ai_matches',
     'ycy_match_favorites_v1',
     'ycy_match_settings_v1',

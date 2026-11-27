@@ -1,3 +1,4 @@
+import { readCachedJsonRecord, writeCachedJsonRecord } from './tavernLazyStoreCache';
 /**
  * ST Mythic GME Fate Oracle & Plot Twist Deck (Wave 21)
  *
@@ -194,14 +195,7 @@ export const buildDirectorCueFromOracleEntry = (entry: OracleHistoryEntry): stri
 type OracleStorageMap = Record<string, TavernPlotOracleState>;
 
 const readAllOracles = (): OracleStorageMap => {
-  try {
-    const raw = localStorage.getItem(TAVERN_PLOT_ORACLE_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
+  return readCachedJsonRecord(TAVERN_PLOT_ORACLE_STORAGE_KEY) as any;
 };
 
 export const loadTavernPlotOracle = (cardId: string): TavernPlotOracleState => {
@@ -226,7 +220,7 @@ export const saveTavernPlotOracle = (cardId: string, state: TavernPlotOracleStat
   try {
     const all = readAllOracles();
     all[cardId] = next;
-    localStorage.setItem(TAVERN_PLOT_ORACLE_STORAGE_KEY, JSON.stringify(all));
+    writeCachedJsonRecord(TAVERN_PLOT_ORACLE_STORAGE_KEY, all as Record<string, unknown>);
   } catch {
     // ignore
   }

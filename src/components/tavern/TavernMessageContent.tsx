@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { highlightMessage } from '../../core/tavern/messageFinder';
 import { sanitizeTavernVisibleContent } from '../../core/tavern/tavernTextSanitizer';
+import { isRemoteExternalMediaUrl } from '../../core/tavern/tavernExternalMedia';
 
 export type NarrativeTokenType = 'action' | 'dialogue' | 'thought' | 'bracket' | 'normal';
 
@@ -235,6 +236,8 @@ export interface TavernMessageContentProps {
   isDark?: boolean;
   isStreaming?: boolean;
   onSelectOption?: (text: string) => void;
+  forbidExternalMedia?: boolean;
+  onAllowExternalMedia?: () => void;
 }
 
 export interface StatusPanelSection {
@@ -590,6 +593,8 @@ export const TavernMessageContent: React.FC<TavernMessageContentProps> = React.m
   isDark = false,
   isStreaming = false,
   onSelectOption,
+  forbidExternalMedia = false,
+  onAllowExternalMedia,
 }) => {
   const sanitizedContent = useMemo(() => {
     const visible = sanitizeTavernVisibleContent(content, isStreaming);
@@ -623,6 +628,33 @@ export const TavernMessageContent: React.FC<TavernMessageContentProps> = React.m
           return <hr key={idx} className={`my-2 border-0 border-t ${isDark ? 'border-rose-200/25' : 'border-pink-200/80'}`} />;
         }
         if (block.kind === 'image') {
+          if (forbidExternalMedia && isRemoteExternalMediaUrl(block.src)) {
+            let hostLabel = '外部图片';
+            try {
+              hostLabel = new URL(block.src).hostname || hostLabel;
+            } catch {}
+            return (
+              <div
+                key={idx}
+                className={`my-1.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] ${
+                  isDark ? 'border-amber-300/30 bg-black/35 text-amber-100' : 'border-amber-200 bg-amber-50/80 text-amber-900'
+                }`}
+              >
+                <span>🔒 已拦截外部图片（{hostLabel} · 防止追踪与 IP 泄露）</span>
+                {onAllowExternalMedia && (
+                  <button
+                    type="button"
+                    onClick={onAllowExternalMedia}
+                    className={`rounded-lg px-2 py-0.5 text-[10px] font-bold transition ${
+                      isDark ? 'bg-amber-400/20 text-amber-200 hover:bg-amber-400/30' : 'bg-white text-amber-800 border border-amber-300 hover:bg-amber-100'
+                    }`}
+                  >
+                    信任本角色卡外链
+                  </button>
+                )}
+              </div>
+            );
+          }
           return (
             <img
               key={idx}

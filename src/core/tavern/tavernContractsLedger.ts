@@ -1,3 +1,4 @@
+import { readCachedJsonRecord, writeCachedJsonRecord } from './tavernLazyStoreCache';
 /**
  * ST Oaths, Binding Promises & Deals Ledger (Wave 24)
  *
@@ -108,14 +109,7 @@ export const buildContractsLedgerPromptBlock = (state: TavernContractsLedgerStat
 type ContractsStorageMap = Record<string, TavernContractsLedgerState>;
 
 const readAllContracts = (): ContractsStorageMap => {
-  try {
-    const raw = localStorage.getItem(TAVERN_CONTRACTS_LEDGER_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
+  return readCachedJsonRecord(TAVERN_CONTRACTS_LEDGER_STORAGE_KEY) as any;
 };
 
 export const loadTavernContractsLedger = (cardId: string): TavernContractsLedgerState => {
@@ -134,7 +128,7 @@ export const saveTavernContractsLedger = (cardId: string, state: TavernContracts
   try {
     const all = readAllContracts();
     all[cardId] = next;
-    localStorage.setItem(TAVERN_CONTRACTS_LEDGER_STORAGE_KEY, JSON.stringify(all));
+    writeCachedJsonRecord(TAVERN_CONTRACTS_LEDGER_STORAGE_KEY, all as Record<string, unknown>);
   } catch {
     // ignore
   }

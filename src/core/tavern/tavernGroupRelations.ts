@@ -1,3 +1,4 @@
+import { readCachedJsonRecord, writeCachedJsonRecord } from './tavernLazyStoreCache';
 /**
  * ST 群聊/多角色人物关系网（Group Cast Relationship Matrix）：
  * 按角色卡/群聊独立持久化两两角色关系与隐藏立场，并在对话中自动注入 @D3，彻底杜绝多角色串台或立场失忆。
@@ -68,15 +69,7 @@ export const normalizeTavernGroupRelations = (raw: unknown): TavernGroupRelation
 type RelationsMap = Record<string, TavernGroupRelationsState>;
 
 const readMap = (): RelationsMap => {
-  try {
-    if (typeof localStorage === 'undefined') return {};
-    const raw = localStorage.getItem(TAVERN_GROUP_RELATIONS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as RelationsMap) : {};
-  } catch {
-    return {};
-  }
+  return readCachedJsonRecord(TAVERN_GROUP_RELATIONS_STORAGE_KEY) as any;
 };
 
 export const loadTavernGroupRelations = (cardId: string): TavernGroupRelationsState => {
@@ -94,7 +87,7 @@ export const saveTavernGroupRelations = (
     if (typeof localStorage !== 'undefined') {
       const map = readMap();
       map[cardId] = normalized;
-      localStorage.setItem(TAVERN_GROUP_RELATIONS_STORAGE_KEY, JSON.stringify(map));
+      writeCachedJsonRecord(TAVERN_GROUP_RELATIONS_STORAGE_KEY, map as Record<string, unknown>);
     }
   } catch {}
   return normalized;

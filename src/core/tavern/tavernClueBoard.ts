@@ -1,3 +1,4 @@
+import { readCachedJsonRecord, writeCachedJsonRecord } from './tavernLazyStoreCache';
 /**
  * ST Mystery Clue Board & Epistemic Foreshadowing Ledger (Wave 22)
  *
@@ -108,14 +109,7 @@ export const buildClueBoardPromptBlock = (state: TavernClueBoardState, charName 
 type ClueStorageMap = Record<string, TavernClueBoardState>;
 
 const readAllClueBoards = (): ClueStorageMap => {
-  try {
-    const raw = localStorage.getItem(TAVERN_CLUE_BOARD_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
+  return readCachedJsonRecord(TAVERN_CLUE_BOARD_STORAGE_KEY) as any;
 };
 
 export const loadTavernClueBoard = (cardId: string): TavernClueBoardState => {
@@ -135,7 +129,7 @@ export const saveTavernClueBoard = (cardId: string, state: TavernClueBoardState)
   try {
     const all = readAllClueBoards();
     all[cardId] = next;
-    localStorage.setItem(TAVERN_CLUE_BOARD_STORAGE_KEY, JSON.stringify(all));
+    writeCachedJsonRecord(TAVERN_CLUE_BOARD_STORAGE_KEY, all as Record<string, unknown>);
   } catch {
     // ignore
   }

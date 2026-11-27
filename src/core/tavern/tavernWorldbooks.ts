@@ -732,7 +732,24 @@ const hasUnsafeWorldbookRegex = (pattern: string): boolean => (
   || /\([^)]*\|[^)]*\)[+*]{1,2}/.test(pattern)
 );
 
+const MAX_WORLDBOOK_REGEX_CACHE = 1000;
+const worldbookRegexCache = new Map<string, RegExp | null>();
+const wholeWordRegexCache = new Map<string, RegExp>();
+
+export const getWorldbookRegexCacheStats = (): { regexEntries: number; wholeWordEntries: number } => ({
+  regexEntries: worldbookRegexCache.size,
+  wholeWordEntries: wholeWordRegexCache.size,
+});
+
 const compileSafeWorldbookRegex = (keyword: string, caseSensitive: boolean): RegExp | null => {
+  const cacheKey = `${caseSensitive ? '1' : '0'}:${keyword}`;
+  if (worldbookRegexCache.has(cacheKey)) {
+    const hit = worldbookRegexCache.get(cacheKey) ?? null;
+    // LRU touch
+    worldbookRegexCache.delete(cacheKey);
+    worldbookRegexCache.set(cacheKey, hit);
+    return hit;
+  }
   let pattern = keyword;
   let flags = caseSensitive ? '' : 'i';
   const slashMatch = keyword.match(/^\/([\s\S]+)\/([gimsuy]{0,6})$/);
@@ -740,14 +757,41 @@ const compileSafeWorldbookRegex = (keyword: string, caseSensitive: boolean): Reg
     pattern = slashMatch[1];
     flags = slashMatch[2].replace(/[gy]/g, '');
   }
-  if (!pattern || pattern.length > 200) return null;
-  // 拒绝易触发灾难性回溯的嵌套量词模式
-  if (hasUnsafeWorldbookRegex(pattern)) return null;
-  try {
-    return new RegExp(pattern, flags);
-  } catch {
-    return null;
+  let compiled: RegExp | null = null;
+  if (pattern && pattern.length <= 200 && !hasUnsafeWorldbookRegex(pattern)) {
+    try {
+      compiled = new RegExp(pattern, flags);
+    } catch {
+      compiled = null;
+    }
   }
+  if (worldbookRegexCache.size >= MAX_WORLDBOOK_REGEX_CACHE) {
+    const oldest = worldbookRegexCache.keys().next().value;
+    if (oldest !== undefined) worldbookRegexCache.delete(oldest);
+  }
+  worldbookRegexCache.set(cacheKey, compiled);
+  return compiled;
+};
+
+const getCachedWholeWordRegex = (keyword: string, caseSensitive: boolean): RegExp => {
+  const cacheKey = `${caseSensitive ? '1' : '0'}:${keyword}`;
+  const existing = wholeWordRegexCache.get(cacheKey);
+  if (existing) {
+    wholeWordRegexCache.delete(cacheKey);
+    wholeWordRegexCache.set(cacheKey, existing);
+    return existing;
+  }
+  const startsAsciiWord = /^[a-zA-Z0-9_]/.test(keyword);
+  const endsAsciiWord = /[a-zA-Z0-9_]$/.test(keyword);
+  const prefix = startsAsciiWord ? '(?<![a-zA-Z0-9_])' : '';
+  const suffix = endsAsciiWord ? '(?![a-zA-Z0-9_])' : '';
+  const compiled = new RegExp(`${prefix}${escapeRegExp(keyword)}${suffix}`, caseSensitive ? '' : 'i');
+  if (wholeWordRegexCache.size >= MAX_WORLDBOOK_REGEX_CACHE) {
+    const oldest = wholeWordRegexCache.keys().next().value;
+    if (oldest !== undefined) wholeWordRegexCache.delete(oldest);
+  }
+  wholeWordRegexCache.set(cacheKey, compiled);
+  return compiled;
 };
 
 const expandKeyword = (keyword: string, macroContext?: TavernMacroContext): string => {
@@ -774,9 +818,7 @@ const containsKeyword = (
     const startsAsciiWord = /^[a-zA-Z0-9_]/.test(keyword);
     const endsAsciiWord = /[a-zA-Z0-9_]$/.test(keyword);
     if (startsAsciiWord || endsAsciiWord) {
-      const prefix = startsAsciiWord ? '(?<![a-zA-Z0-9_])' : '';
-      const suffix = endsAsciiWord ? '(?![a-zA-Z0-9_])' : '';
-      const regex = new RegExp(`${prefix}${escapeRegExp(keyword)}${suffix}`, entry.caseSensitive ? '' : 'i');
+      const regex = getCachedWholeWordRegex(keyword, entry.caseSensitive);
       return regex.test(text);
     }
   }

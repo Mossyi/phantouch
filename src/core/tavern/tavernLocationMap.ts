@@ -1,3 +1,4 @@
+import { readCachedJsonRecord, writeCachedJsonRecord } from './tavernLazyStoreCache';
 /**
  * ST World Map & Spatial Location Graph (Wave 23)
  *
@@ -201,14 +202,7 @@ export const buildLocationMapPromptBlock = (state: TavernLocationMapState): stri
 type MapStorageMap = Record<string, TavernLocationMapState>;
 
 const readAllMaps = (): MapStorageMap => {
-  try {
-    const raw = localStorage.getItem(TAVERN_LOCATION_MAP_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
+  return readCachedJsonRecord(TAVERN_LOCATION_MAP_STORAGE_KEY) as any;
 };
 
 export const loadTavernLocationMap = (cardId: string): TavernLocationMapState => {
@@ -228,7 +222,7 @@ export const saveTavernLocationMap = (cardId: string, state: TavernLocationMapSt
   try {
     const all = readAllMaps();
     all[cardId] = next;
-    localStorage.setItem(TAVERN_LOCATION_MAP_STORAGE_KEY, JSON.stringify(all));
+    writeCachedJsonRecord(TAVERN_LOCATION_MAP_STORAGE_KEY, all as Record<string, unknown>);
   } catch {
     // ignore
   }

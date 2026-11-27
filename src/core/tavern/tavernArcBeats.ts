@@ -1,3 +1,4 @@
+import { readCachedJsonRecord, writeCachedJsonRecord } from './tavernLazyStoreCache';
 /**
  * ST Story Mode / Scene Pacing & Arc Beat Sheet Director (Wave 22)
  *
@@ -146,14 +147,7 @@ export const buildArcBeatsPromptBlock = (state: TavernArcBeatsState): string => 
 type ArcBeatsStorageMap = Record<string, TavernArcBeatsState>;
 
 const readAllArcBeats = (): ArcBeatsStorageMap => {
-  try {
-    const raw = localStorage.getItem(TAVERN_ARC_BEATS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
+  return readCachedJsonRecord(TAVERN_ARC_BEATS_STORAGE_KEY) as any;
 };
 
 export const loadTavernArcBeats = (cardId: string): TavernArcBeatsState => {
@@ -173,7 +167,7 @@ export const saveTavernArcBeats = (cardId: string, state: TavernArcBeatsState): 
   try {
     const all = readAllArcBeats();
     all[cardId] = next;
-    localStorage.setItem(TAVERN_ARC_BEATS_STORAGE_KEY, JSON.stringify(all));
+    writeCachedJsonRecord(TAVERN_ARC_BEATS_STORAGE_KEY, all as Record<string, unknown>);
   } catch {
     // ignore
   }

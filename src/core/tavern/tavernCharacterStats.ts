@@ -1,3 +1,4 @@
+import { readCachedJsonRecord, writeCachedJsonRecord } from './tavernLazyStoreCache';
 /**
  * ST `BetterSimTracker` / `CharacterStats`：
  * 按角色卡独立持久化的数值化关系与 RPG 属性进度条面板，支持模板一键初始化、历史变更回滚、@D 深度注入与 AI 自动增量同步。
@@ -148,15 +149,7 @@ export const normalizeTavernCharacterStats = (raw: unknown): TavernCharacterStat
 type StatsMap = Record<string, TavernCharacterStatsState>;
 
 const readStatsMap = (): StatsMap => {
-  try {
-    if (typeof localStorage === 'undefined') return {};
-    const raw = localStorage.getItem(TAVERN_CHARACTER_STATS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as StatsMap) : {};
-  } catch {
-    return {};
-  }
+  return readCachedJsonRecord(TAVERN_CHARACTER_STATS_STORAGE_KEY) as any;
 };
 
 export const loadTavernCharacterStats = (cardId: string): TavernCharacterStatsState => {
@@ -174,7 +167,7 @@ export const saveTavernCharacterStats = (
     if (typeof localStorage !== 'undefined') {
       const map = readStatsMap();
       map[cardId] = normalized;
-      localStorage.setItem(TAVERN_CHARACTER_STATS_STORAGE_KEY, JSON.stringify(map));
+      writeCachedJsonRecord(TAVERN_CHARACTER_STATS_STORAGE_KEY, map as Record<string, unknown>);
     }
   } catch {}
   return normalized;

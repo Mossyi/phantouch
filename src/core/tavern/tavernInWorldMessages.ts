@@ -1,3 +1,4 @@
+import { readCachedJsonRecord, writeCachedJsonRecord } from './tavernLazyStoreCache';
 /**
  * ST In-Universe Phone / Letters / Dispatches Inbox Simulator (Wave 24)
  *
@@ -110,14 +111,7 @@ export const buildInWorldMessagesPromptBlock = (state: TavernInWorldMessagesStat
 type InWorldStorageMap = Record<string, TavernInWorldMessagesState>;
 
 const readAllInWorld = (): InWorldStorageMap => {
-  try {
-    const raw = localStorage.getItem(TAVERN_INWORLD_MSGS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
+  return readCachedJsonRecord(TAVERN_INWORLD_MSGS_STORAGE_KEY) as any;
 };
 
 export const loadTavernInWorldMessages = (cardId: string): TavernInWorldMessagesState => {
@@ -136,7 +130,7 @@ export const saveTavernInWorldMessages = (cardId: string, state: TavernInWorldMe
   try {
     const all = readAllInWorld();
     all[cardId] = next;
-    localStorage.setItem(TAVERN_INWORLD_MSGS_STORAGE_KEY, JSON.stringify(all));
+    writeCachedJsonRecord(TAVERN_INWORLD_MSGS_STORAGE_KEY, all as Record<string, unknown>);
   } catch {
     // ignore
   }

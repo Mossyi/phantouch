@@ -13,9 +13,12 @@ import {
   callOrStreamAnthropicAPI,
   callOrStreamGeminiAPI,
   callOrStreamKoboldAPI,
+  expandCustomRequestMacros,
+  extractOpenAiInlineImages,
   extractOpenAiLogprobs,
   isKoboldNativeEndpoint,
   normalizeLlmFinishReason,
+  type CustomRequestMacroContext,
   type LlmApiProtocol,
   type LlmFinishReason,
   type LlmReasoningEffort,
@@ -54,6 +57,7 @@ export interface LlmGenerationOptions {
   enablePromptCache?: boolean;
   promptCacheTtl?: '5m' | '1h';
   enableWebSearch?: boolean;
+  requestInlineImages?: boolean;
   enableLogprobs?: boolean;
   excludeBodyParams?: string[];
   openRouterMiddleOut?: 'auto' | 'on' | 'off';
@@ -102,6 +106,8 @@ export interface LlmSendRuntimeOptions {
   customToolExecutor?: (name: string, args: Record<string, any>) => Promise<{ success: boolean; summary: string }>;
   /** ST 1.18 可配置工具调用最大递归轮次（1..10，默认 5） */
   maxToolIterations?: number;
+  /** ST 1.19 自定义请求头/请求体宏上下文（{{char}} / {{user}} / {{model}}） */
+  requestMacroContext?: CustomRequestMacroContext;
 }
 
 interface LlmCallRuntimeContext {
@@ -109,6 +115,7 @@ interface LlmCallRuntimeContext {
   hiddenOutputTags: string[];
   stop: string[];
   customTools?: Array<Record<string, unknown>>;
+  requestMacroContext?: CustomRequestMacroContext;
 }
 
 export const extractOpenAIUsageStats = (rawUsage: unknown, model?: string): LlmUsageStats | undefined => {
@@ -247,6 +254,7 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
     ...(raw.enablePromptCache === true ? { enablePromptCache: true } : {}),
     ...(raw.promptCacheTtl === '1h' || raw.promptCacheTtl === '5m' ? { promptCacheTtl: raw.promptCacheTtl } : {}),
     ...(raw.enableWebSearch === true ? { enableWebSearch: true } : {}),
+    ...(raw.requestInlineImages === true ? { requestInlineImages: true } : {}),
     ...(raw.enableLogprobs === true ? { enableLogprobs: true } : {}),
     ...(raw.openRouterMiddleOut === 'auto' || raw.openRouterMiddleOut === 'on' || raw.openRouterMiddleOut === 'off'
       ? { openRouterMiddleOut: raw.openRouterMiddleOut }
@@ -310,7 +318,11 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
   };
 };
 
-const buildAdvancedOpenAiSamplerBody = (gen: LlmGenerationOptions, baseUrl = ''): Record<string, unknown> => {
+const buildAdvancedOpenAiSamplerBody = (
+  gen: LlmGenerationOptions,
+  baseUrl = '',
+  macroCtx?: CustomRequestMacroContext,
+): Record<string, unknown> => {
   const isOpenRouter = /openrouter\.ai/i.test(baseUrl);
   const openRouterProviderBlock: Record<string, unknown> = {};
   if (gen.openRouterProviders && gen.openRouterProviders.length > 0) {
@@ -331,8 +343,10 @@ const buildAdvancedOpenAiSamplerBody = (gen: LlmGenerationOptions, baseUrl = '')
           : {}),
       }
     : {};
+  const expandedCustomBody = gen.customBody ? expandCustomRequestMacros(gen.customBody, macroCtx) : undefined;
   return {
-    ...(gen.customBody || {}),
+    ...(expandedCustomBody || {}),
+    ...(gen.requestInlineImages === true ? { modalities: ['text', 'image'] } : {}),
     ...openRouterExtras,
     ...(!isOpenRouter && gen.reasoningEffort && gen.reasoningEffort !== 'none' ? { reasoning_effort: gen.reasoningEffort } : {}),
     ...(gen.verbosity && gen.verbosity !== 'auto' ? { verbosity: gen.verbosity } : {}),
@@ -392,6 +406,7 @@ interface CompatibleAssistantMessage {
   usage?: LlmUsageStats;
   logprobs?: LlmTokenLogprob[];
   citations?: LlmWebCitation[];
+  inlineImages?: string[];
 }
 
 export const normalizeLlmRequestTemperature = (model: unknown, value: unknown): number => {
@@ -808,6 +823,7 @@ export class LLMClient {
     usage?: LlmUsageStats;
     citations?: LlmWebCitation[];
     logprobs?: LlmTokenLogprob[];
+    inlineImages?: string[];
   }> {
     if (!this.config.apiKey && !isLocalApiBaseUrl(this.config.baseUrl)) {
       throw new Error('请先在【设置】页面配置 AI 模型的 API Key。');
@@ -946,6 +962,16 @@ export class LLMClient {
     }
 
     const toolLogs: ToolActionLog[] = [];
+    const effectiveMacroCtx: CustomRequestMacroContext = {
+      ...(runtimeOptions?.requestMacroContext || {}),
+      model: runtimeOptions?.requestMacroContext?.model || this.config.model,
+    };
+    const expandedCustomHeaders = this.generation.customHeaders
+      ? (expandCustomRequestMacros(this.generation.customHeaders, effectiveMacroCtx) as Record<string, string>)
+      : undefined;
+    const expandedCustomBody = this.generation.customBody
+      ? (expandCustomRequestMacros(this.generation.customBody, effectiveMacroCtx) as Record<string, unknown>)
+      : undefined;
     const activeProtocol: LlmApiProtocol = this.generation.protocol || 'openai';
     const isKoboldRoute = activeProtocol === 'text_completion' && isKoboldNativeEndpoint(this.config.baseUrl);
     if (activeProtocol === 'anthropic' || activeProtocol === 'gemini' || isKoboldRoute) {
@@ -973,9 +999,10 @@ export class LLMClient {
         enablePromptCache: this.generation.enablePromptCache,
         promptCacheTtl: this.generation.promptCacheTtl,
         enableWebSearch: this.generation.enableWebSearch,
+        requestInlineImages: this.generation.requestInlineImages,
         excludeBodyParams: this.generation.excludeBodyParams,
-        customHeaders: this.generation.customHeaders,
-        customBody: this.generation.customBody,
+        customHeaders: expandedCustomHeaders,
+        customBody: expandedCustomBody,
         signal,
         onTextDelta: onTextDelta
           ? (fullText: string) => onTextDelta(stripCustomHiddenTags(fullText, effectiveHiddenTags, true, nativeStripPrefill))
@@ -1020,7 +1047,10 @@ export class LLMClient {
         ...(completionTokens && latencyMs > 0 ? { tokensPerSec: Math.round((completionTokens / (latencyMs / 1000)) * 10) / 10 } : {}),
         model: this.config.model,
       };
-      if (!cleanNativeReply && !(runtimeOptions?.allowEmptyAfterStrip && nativeResult.content.trim())) {
+      const nativeInlineImages = Array.isArray(nativeResult.inlineImages) && nativeResult.inlineImages.length > 0
+        ? nativeResult.inlineImages
+        : undefined;
+      if (!cleanNativeReply && !nativeInlineImages && !(runtimeOptions?.allowEmptyAfterStrip && nativeResult.content.trim())) {
         throw new Error('大模型未返回有效文本内容');
       }
       return {
@@ -1030,6 +1060,7 @@ export class LLMClient {
         ...(mergedThinking ? { thinking: mergedThinking } : {}),
         usage,
         ...(nativeResult.citations && nativeResult.citations.length > 0 ? { citations: nativeResult.citations } : {}),
+        ...(nativeInlineImages ? { inlineImages: nativeInlineImages } : {}),
       };
     }
 
@@ -1052,6 +1083,7 @@ export class LLMClient {
     let latestUsage: LlmUsageStats | undefined;
     let latestLogprobs: LlmTokenLogprob[] | undefined;
     let latestCitations: LlmWebCitation[] | undefined;
+    const latestInlineImages: string[] = [];
     let currentIteration = 0;
     let aiSafetyStopTriggered = false;
     const rawMaxIter = Number(runtimeOptions?.maxToolIterations);
@@ -1076,6 +1108,7 @@ export class LLMClient {
         assistantPrefill: currentIteration === 1 ? effectivePrefill : undefined,
         hiddenOutputTags: effectiveHiddenTags,
         stop: effectiveStop,
+        requestMacroContext: effectiveMacroCtx,
         ...(customTools ? { customTools } : {}),
       };
       // Tool calls stay buffered until the SSE response finishes, so incomplete JSON
@@ -1220,13 +1253,20 @@ export class LLMClient {
         if (message.usage) latestUsage = message.usage;
         if (message.logprobs && message.logprobs.length > 0) latestLogprobs = message.logprobs;
         if (message.citations && message.citations.length > 0) latestCitations = message.citations;
+        if (Array.isArray(message.inlineImages) && message.inlineImages.length > 0) {
+          for (const img of message.inlineImages) {
+            if (img && !latestInlineImages.includes(img) && latestInlineImages.length < 4) {
+              latestInlineImages.push(img);
+            }
+          }
+        }
         const rawPiece = typeof message.raw_content === 'string'
           ? message.raw_content
           : (typeof message.content === 'string' ? message.content : '');
         const combinedRawReply = mergeLlmReplySegments(preservedRawReply, rawPiece);
         const hasValidCleanReply = typeof message.content === 'string' && message.content.trim().length > 0;
         const hasPreservedReply = preservedReply.trim().length > 0;
-        if (!hasValidCleanReply && !hasPreservedReply && !(runtimeOptions?.allowEmptyAfterStrip && combinedRawReply.trim().length > 0)) {
+        if (!hasValidCleanReply && !hasPreservedReply && latestInlineImages.length === 0 && !(runtimeOptions?.allowEmptyAfterStrip && combinedRawReply.trim().length > 0)) {
           throw new Error('大模型未返回有效文本内容');
         }
         const combinedReply = hasValidCleanReply
@@ -1250,6 +1290,7 @@ export class LLMClient {
           usage,
           ...(latestCitations ? { citations: latestCitations } : {}),
           ...(latestLogprobs ? { logprobs: latestLogprobs } : {}),
+          ...(latestInlineImages.length > 0 ? { inlineImages: latestInlineImages } : {}),
         };
       }
     }
@@ -1371,13 +1412,16 @@ export class LLMClient {
         : buildCustomModelChatUrl(rawUrl);
     if (!url) throw new Error('API 地址无效：只支持 http 或 https，且不能包含账号密码、查询串或片段');
 
+    const expandedCustomHeaders = this.generation.customHeaders
+      ? (expandCustomRequestMacros(this.generation.customHeaders, callCtx.requestMacroContext) as Record<string, string>)
+      : {};
     const headers = {
       'Content-Type': 'application/json',
       ...(this.config.apiKey.trim() ? { Authorization: `Bearer ${this.config.apiKey.trim()}` } : {}),
       ...(new URL(rawUrl).hostname.toLowerCase() === 'generativelanguage.googleapis.com'
         ? { 'x-goog-api-client': 'yiciyuan-openai/1.0.0' }
         : {}),
-      ...(this.generation.customHeaders || {}),
+      ...expandedCustomHeaders,
     };
     const penalties: Partial<Record<PenaltyParameterKey, number>> = useResponsesApi ? {} : { ...samplingPenaltyFields(this.generation) };
     let activeStop = useResponsesApi
@@ -1403,7 +1447,7 @@ export class LLMClient {
     let resp: Response | null = null;
     while (resp === null || !resp.ok) {
       const extraBody: Record<string, unknown> = includeExtraParams
-        ? buildAdvancedOpenAiSamplerBody(this.generation, rawUrl)
+        ? buildAdvancedOpenAiSamplerBody(this.generation, rawUrl, callCtx.requestMacroContext)
         : {};
       const openRouterCached = includeOpenRouterCache
         ? applyOpenRouterClaudeCaching(messages, rawUrl, this.config.model || '')
@@ -1537,6 +1581,8 @@ export class LLMClient {
       }
       const parsedLogprobs = !useResponsesApi ? extractOpenAiLogprobs(parsed?.choices?.[0]?.logprobs) : [];
       if (rawMessage && parsedLogprobs.length > 0) rawMessage.logprobs = parsedLogprobs;
+      const parsedInlineImages = !useResponsesApi ? extractOpenAiInlineImages(rawMessage) : [];
+      if (rawMessage && parsedInlineImages.length > 0) rawMessage.inlineImages = parsedInlineImages;
       return rawMessage;
     } catch {
       throw new Error('API 返回的不是有效 JSON');
@@ -1572,6 +1618,7 @@ export class LLMClient {
     let streamedUsage: LlmUsageStats | undefined;
     let streamedFinishReason: LlmFinishReason | undefined;
     const streamedLogprobs: LlmTokenLogprob[] = [];
+    const streamedInlineImages: string[] = [];
     const streamedReasoningDetails = new Map<number, Record<string, unknown>>();
     const streamedToolCalls = new Map<number, {
       id?: string;
@@ -1610,6 +1657,14 @@ export class LLMClient {
           }
         }
         const delta = choice0?.delta;
+        const deltaInlineImages = extractOpenAiInlineImages(delta);
+        if (deltaInlineImages.length > 0) {
+          for (const img of deltaInlineImages) {
+            if (!streamedInlineImages.includes(img) && streamedInlineImages.length < 4) {
+              streamedInlineImages.push(img);
+            }
+          }
+        }
         const content = typeof delta?.content === 'string'
           ? delta.content
           : (typeof choice0?.text === 'string' ? choice0.text : undefined);
@@ -1675,13 +1730,16 @@ export class LLMClient {
       }
     };
 
+    const expandedCustomHeaders = this.generation.customHeaders
+      ? (expandCustomRequestMacros(this.generation.customHeaders, callCtx.requestMacroContext) as Record<string, string>)
+      : {};
     const headers = {
       'Content-Type': 'application/json',
       ...(this.config.apiKey.trim() ? { Authorization: `Bearer ${this.config.apiKey.trim()}` } : {}),
       ...(new URL(rawUrl).hostname.toLowerCase() === 'generativelanguage.googleapis.com'
         ? { 'x-goog-api-client': 'yiciyuan-openai/1.0.0' }
         : {}),
-      ...(this.generation.customHeaders || {}),
+      ...expandedCustomHeaders,
     };
     const combinedTools = [
       ...(this.hardwareToolsEnabled ? LLM_TOOLS : []),
@@ -1709,7 +1767,7 @@ export class LLMClient {
       buffer = '';
       streamError = '';
       const extraBody: Record<string, unknown> = includeExtraParams
-        ? buildAdvancedOpenAiSamplerBody(this.generation, rawUrl)
+        ? buildAdvancedOpenAiSamplerBody(this.generation, rawUrl, callCtx.requestMacroContext)
         : {};
       const openRouterCached = includeOpenRouterCache
         ? applyOpenRouterClaudeCaching(messages, rawUrl, this.config.model || '')
@@ -1819,10 +1877,10 @@ export class LLMClient {
     const tool_calls = [...streamedToolCalls.entries()]
       .sort(([left], [right]) => left - right)
       .map(([, toolCall]) => toolCall);
-    if (!reply && tool_calls.length === 0 && streamError) {
+    if (!reply && tool_calls.length === 0 && streamedInlineImages.length === 0 && streamError) {
       throw new Error(`API 流式返回错误: ${streamError}`);
     }
-    if (reply || tool_calls.length > 0) {
+    if (reply || tool_calls.length > 0 || streamedInlineImages.length > 0) {
       const reasoning_details = [...streamedReasoningDetails.entries()]
         .sort(([left], [right]) => left - right)
         .map(([, detail]) => detail);
@@ -1839,6 +1897,7 @@ export class LLMClient {
           },
         } : {}),
         ...(streamedLogprobs.length > 0 ? { logprobs: streamedLogprobs } : {}),
+        ...(streamedInlineImages.length > 0 ? { inlineImages: streamedInlineImages } : {}),
       };
     }
     try {
@@ -1863,6 +1922,7 @@ export class LLMClient {
       const fallbackUsage = extractOpenAIUsageStats(parsedFallback?.usage, this.config.model);
       const fallbackFinish = normalizeLlmFinishReason(fallbackChoice?.finish_reason);
       const fallbackLogprobs = extractOpenAiLogprobs(fallbackChoice?.logprobs);
+      const fallbackInlineImages = extractOpenAiInlineImages(fallbackMessage);
       const fallbackReasoning = typeof fallbackMessage?.reasoning_content === 'string'
         ? fallbackMessage.reasoning_content
         : (typeof fallbackMessage?.reasoning === 'string' ? fallbackMessage.reasoning : undefined);
@@ -1879,6 +1939,7 @@ export class LLMClient {
           },
         } : {}),
         ...(fallbackLogprobs.length > 0 ? { logprobs: fallbackLogprobs } : {}),
+        ...(fallbackInlineImages.length > 0 ? { inlineImages: fallbackInlineImages } : {}),
       };
     } catch (fallbackErr) {
       if (fallbackErr instanceof Error && fallbackErr.message.startsWith('API 返回错误:')) {
@@ -1984,7 +2045,9 @@ export class LLMClient {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(this.generation.customHeaders || {}),
+          ...(this.generation.customHeaders
+            ? (expandCustomRequestMacros(this.generation.customHeaders, callCtx.requestMacroContext) as Record<string, string>)
+            : {}),
           ...(this.config.apiKey.trim() ? { Authorization: `Bearer ${this.config.apiKey.trim()}` } : {}),
         },
         body: JSON.stringify(body),

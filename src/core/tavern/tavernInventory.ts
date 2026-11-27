@@ -1,3 +1,4 @@
+import { readCachedJsonRecord, writeCachedJsonRecord } from './tavernLazyStoreCache';
 /**
  * ST Structured Inventory, Equipment & Multi-Currency Backpack Manager (Wave 22)
  *
@@ -238,14 +239,7 @@ export const buildInventoryPromptBlock = (state: TavernInventoryState): string =
 type InventoryStorageMap = Record<string, TavernInventoryState>;
 
 const readAllInventories = (): InventoryStorageMap => {
-  try {
-    const raw = localStorage.getItem(TAVERN_INVENTORY_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
+  return readCachedJsonRecord(TAVERN_INVENTORY_STORAGE_KEY) as any;
 };
 
 export const loadTavernInventory = (cardId: string): TavernInventoryState => {
@@ -265,7 +259,7 @@ export const saveTavernInventory = (cardId: string, state: TavernInventoryState)
   try {
     const all = readAllInventories();
     all[cardId] = next;
-    localStorage.setItem(TAVERN_INVENTORY_STORAGE_KEY, JSON.stringify(all));
+    writeCachedJsonRecord(TAVERN_INVENTORY_STORAGE_KEY, all as Record<string, unknown>);
   } catch {
     // ignore
   }

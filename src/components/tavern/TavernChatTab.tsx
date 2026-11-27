@@ -190,6 +190,12 @@ import {
   setCardScopedRegexMuted,
 } from '../../core/tavern/tavernRegexScripts';
 import {
+  allowExternalMediaForCard,
+  isExternalMediaBlockedForCard,
+  loadTavernExternalMediaPolicy,
+  type TavernExternalMediaPolicy,
+} from '../../core/tavern/tavernExternalMedia';
+import {
   createQuickReplyProgrammatically,
   findQuickReplyByTarget,
   getActiveQuickRepliesForCard,
@@ -1122,8 +1128,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [showCreatorNotesModal, setShowCreatorNotesModal] = useState(false);
   const [openQrMenuId, setOpenQrMenuId] = useState<string | null>(null);
   const [scopedRegexMuted, setScopedRegexMuted] = useState(() => isCardScopedRegexMuted(activeCard.id));
+  const [externalMediaPolicy, setExternalMediaPolicy] = useState<TavernExternalMediaPolicy>(() => loadTavernExternalMediaPolicy());
+  const forbidExternalMediaForActiveCard = isExternalMediaBlockedForCard(externalMediaPolicy, activeCard.id);
+  const handleAllowExternalMediaForActiveCard = useCallback(() => {
+    const next = allowExternalMediaForCard(loadTavernExternalMediaPolicy(), activeCard.id);
+    setExternalMediaPolicy(next);
+    showFeatureNotice(`已信任【${activeCard.nickname || activeCard.name}】的外链图片显示`);
+  }, [activeCard.id, activeCard.name, activeCard.nickname]);
   useEffect(() => {
     setScopedRegexMuted(isCardScopedRegexMuted(activeCard.id));
+    setExternalMediaPolicy(loadTavernExternalMediaPolicy());
   }, [activeCard.id]);
   const [groupAutoMode, setGroupAutoMode] = useState(false);
   const groupAutoBanterRef = useRef<(() => Promise<void>) | null>(null);
@@ -3891,6 +3905,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         frequencyPenalty: currentGenerationConfig.frequencyPenalty,
         presencePenalty: currentGenerationConfig.presencePenalty,
         historyMessages: Math.max(1, compiled.messages.length),
+        ...(currentGenerationConfig.requestInlineImages === true ? { requestInlineImages: true } : {}),
         ...(compiled.stopStrings.length > 0 ? { stop: compiled.stopStrings } : {}),
         ...(useCustomModel ? {
           protocol: tavernModelConfig.protocol,
@@ -3946,6 +3961,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         timestamp: message.timestamp || Date.now(),
       })) as any, [], compiled.systemPrompt, signal, undefined, {
       singleUserMode: compiled.postProcessing === 'single_user',
+      requestMacroContext: {
+        charName: speaker.nickname || speaker.name,
+        userName: tavernModelConfig.userName || '旅人',
+      },
     });
     extras?.onMeta?.({
       thinking: result.thinking || undefined,
@@ -7909,6 +7928,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       let replyUsage: ChatMsg['usage'] = undefined;
       let replyCitations: ChatMsg['citations'] = undefined;
       let replyLogprobs: ChatMsg['logprobs'] = undefined;
+      let replyInlineImages: string[] | undefined = undefined;
       let latestCompiledSnapshot: TavernPromptInspectorSnapshot | null = null;
       const turnStartedAt = performance.now();
 
@@ -8201,6 +8221,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               historyMessages: Math.max(1, compiledMessagesWithBias.length),
               frequencyPenalty: currentGenerationConfig.frequencyPenalty ?? 0.35,
               presencePenalty: currentGenerationConfig.presencePenalty ?? 0.25,
+              ...(currentGenerationConfig.requestInlineImages === true ? { requestInlineImages: true } : {}),
               ...(effectiveStopStrings.length > 0 ? { stop: effectiveStopStrings } : {}),
               ...(channelCustom ? {
                 protocol: channelCfg.protocol,
@@ -8276,6 +8297,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             },
             {
               singleUserMode: compiled.postProcessing === 'single_user',
+              requestMacroContext: {
+                charName: activeCard.nickname || activeCard.name,
+                userName,
+              },
               ...(enableTavernTools ? {
                 maxToolIterations: tavernModelConfig.toolRecursionLimit,
                 customTools: typeof getEffectiveTavernTools === 'function' ? getEffectiveTavernTools() : TAVERN_BUILTIN_TOOLS,
@@ -8334,6 +8359,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         };
         replyCitations = result.citations;
         replyLogprobs = result.logprobs;
+        replyInlineImages = result.inlineImages;
       }
       if (!requestAlive()) return;
       if (typeof consumeEphemeralTavernPromptInjections === 'function') {
@@ -8489,6 +8515,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           ...(translatedThinking ? { translatedThinking } : {}),
           ...(replyCitations && replyCitations.length > 0 ? { citations: replyCitations } : {}),
           ...(replyLogprobs && replyLogprobs.length > 0 ? { logprobs: replyLogprobs } : {}),
+          ...(replyInlineImages && replyInlineImages.length > 0 ? { images: replyInlineImages } : {}),
           ...(turnToolTraces.length > 0 ? { toolCalls: turnToolTraces } : {}),
         },
       ];
@@ -8788,6 +8815,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             messagesRef.current = next;
             setMessages(next);
           }
+        } else if (!forcedPrompt && rawText.trim() && preGenCfg.restoreUserInput !== false && activeCardIdRef.current === requestCardId) {
+          setInput(rawText);
+          showFeatureNotice('↩️ 已取消生成并恢复刚才的草稿');
         }
         return;
       }
@@ -8807,6 +8837,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           content: partialStreamContent + '\n\n（⚠️ 以上内容在生成中断前已接收）',
           isSeseBoosted,
         });
+      } else if (!forcedPrompt && rawText.trim() && preGenCfg.restoreUserInput !== false && activeCardIdRef.current === requestCardId) {
+        setInput(rawText);
       }
       next.push({
         id: createMessageId('msg_err'),
@@ -10542,7 +10574,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   immersive={immersiveItemProp}
                   stRegexScripts={activeStRegexScripts}
                   sandboxContext={{ ...sandboxContext, messageId: msg.id, messageIndex: globalIdx }}
-                  autoExpandSandbox={renderedIdx >= renderedMessages.length - 6}
+                  autoExpandSandbox={renderedIdx >= renderedMessages.length - 3}
                   messageDepth={Math.max(0, messages.length - 1 - globalIdx)}
                   translationDisplayMode={currentTranslationDisplayMode}
                   translatingMessageId={translatingMessageId === msg.id ? translatingMessageId : null}
@@ -10570,6 +10602,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   reasoningAutoExpand={generationConfig.reasoningAutoExpand === true}
                   showMessageTokenCount={generationConfig.showMessageTokenCount !== false}
                   ttsNarrateTranslatedOnly={generationConfig.ttsNarrateTranslatedOnly === true}
+                  forbidExternalMedia={forbidExternalMediaForActiveCard}
+                  onAllowExternalMedia={handleAllowExternalMediaForActiveCard}
                   onOpenSwipeGrid={stableMsgHandlers.onOpenSwipeGrid}
                   onCompareSwipes={stableMsgHandlers.onCompareSwipes}
                   onEditPrivateNote={stableMsgHandlers.onEditPrivateNote}
@@ -13594,6 +13628,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             setAutoBackgroundSwitchEnabled(enabled);
             setAutoBgSwitch(enabled);
             showFeatureNotice(enabled ? '已开启剧情场景自动切图' : '已关闭剧情场景自动切图');
+          }}
+          onApplyThemePalette={(palette) => {
+            const nextGen = {
+              ...store.getGenerationConfig(),
+              dialogueColor: palette.dialogueColor,
+              italicsColor: palette.italicsColor,
+            };
+            store.saveGenerationConfig(nextGen);
+            setGenerationConfigVersion((v) => v + 1);
+            showFeatureNotice(`🎨 已按壁纸 Oklch 适配配色（台词 ${palette.dialogueColor} / 旁白 ${palette.italicsColor}）`);
           }}
           onClose={() => setShowWallpaperModal(false)}
           onSave={(nextWallpaper, nextOverlay) => {

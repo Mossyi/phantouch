@@ -44,6 +44,11 @@ import {
 } from '../../core/tavern/tavernGroupChat';
 import { immersiveBodyText } from '../../core/tavern/immersiveEnvelope';
 import { createStoredWallpaper } from '../../core/tavern/tavernImageStorage';
+import {
+  extractDominantRgbFromImageUrl,
+  generateThemePaletteFromRgb,
+  type GeneratedWallpaperThemePalette,
+} from '../../core/tavern/tavernThemeGenerator';
 import { estimateTavernTokens } from '../../core/tavern/tavernContext';
 import type { TavernTokenBreakdownReport } from '../../core/tavern/tavernPromptDebug';
 import {
@@ -1790,6 +1795,7 @@ export interface TavernWallpaperModalProps {
   autoBgSwitch?: boolean;
   onUpdateSceneBackgrounds?: (items: TavernSceneBackground[]) => void;
   onToggleAutoBgSwitch?: (enabled: boolean) => void;
+  onApplyThemePalette?: (palette: GeneratedWallpaperThemePalette) => void;
   onSave: (nextWallpaper: string | undefined, nextOverlay: number) => void;
   onClose: () => void;
 }
@@ -1804,6 +1810,7 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
   autoBgSwitch = true,
   onUpdateSceneBackgrounds,
   onToggleAutoBgSwitch,
+  onApplyThemePalette,
   onSave,
   onClose,
 }) => {
@@ -1811,6 +1818,8 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
   const [draftUrl, setDraftUrl] = useState<string | undefined>(wallpaper);
   const [draftOverlay, setDraftOverlay] = useState<number>(() => clampOverlay(overlay));
   const [uploadError, setUploadError] = useState('');
+  const [extractedPalette, setExtractedPalette] = useState<GeneratedWallpaperThemePalette | null>(null);
+  const [extractingPalette, setExtractingPalette] = useState(false);
   const [bgCategoryFilter, setBgCategoryFilter] = useState('全部');
   const [bgNameDraft, setBgNameDraft] = useState('');
   const [bgCategoryDraft, setBgCategoryDraft] = useState('室内');
@@ -1966,14 +1975,56 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
             {draftUrl && (
               <button
                 type="button"
-                onClick={() => setDraftUrl(undefined)}
+                onClick={() => { setDraftUrl(undefined); setExtractedPalette(null); }}
                 className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-[10.5px] font-bold text-rose-600 hover:bg-rose-100"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 清除壁纸
               </button>
             )}
+            {draftUrl && onApplyThemePalette && (
+              <button
+                type="button"
+                disabled={extractingPalette}
+                onClick={async () => {
+                  if (!draftUrl) return;
+                  setExtractingPalette(true);
+                  setUploadError('');
+                  try {
+                    const rgb = await extractDominantRgbFromImageUrl(draftUrl);
+                    const palette = generateThemePaletteFromRgb(rgb);
+                    setExtractedPalette(palette);
+                    onApplyThemePalette(palette);
+                  } catch (err) {
+                    setUploadError(err instanceof Error ? err.message : '壁纸取色失败（可能受跨域限制）');
+                  } finally {
+                    setExtractingPalette(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-xl border border-violet-200 bg-violet-50 px-3 py-1.5 text-[10.5px] font-bold text-violet-700 hover:bg-violet-100 disabled:opacity-50"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {extractingPalette ? '提取配色中…' : '🎨 Oklch 自动适配对话配色'}
+              </button>
+            )}
           </div>
+          {extractedPalette && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-violet-100 bg-violet-50/50 px-2.5 py-1.5 text-[10px] font-bold text-slate-700">
+              <span>已应用壁纸主题色：</span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-3 w-3 rounded-full border border-black/10" style={{ backgroundColor: extractedPalette.dominantHex }} />
+                主色
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-3 w-3 rounded-full border border-black/10" style={{ backgroundColor: extractedPalette.dialogueColor }} />
+                台词 {extractedPalette.dialogueColor}
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-3 w-3 rounded-full border border-black/10" style={{ backgroundColor: extractedPalette.italicsColor }} />
+                旁白 {extractedPalette.italicsColor}
+              </span>
+            </div>
+          )}
           {uploadError && <p className="text-[10px] font-bold text-rose-600">{uploadError}</p>}
 
           {/* 动态场景背景库 & 自动切图 */}

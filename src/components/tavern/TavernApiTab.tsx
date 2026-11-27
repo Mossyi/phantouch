@@ -77,6 +77,11 @@ import {
   upsertCustomModelBookmark,
   type TavernCustomModelBookmark,
 } from '../../core/tavern/tavernCustomModels';
+import {
+  loadTavernExternalMediaPolicy,
+  saveTavernExternalMediaPolicy,
+  type TavernExternalMediaPolicy,
+} from '../../core/tavern/tavernExternalMedia';
 import { LLMClient } from '../../core/ai/llmClient';
 import {
   applyTavernGenerationPreset,
@@ -195,6 +200,7 @@ export const TavernApiTab: React.FC = () => {
   const [dynamicAudioEnabled, setDynamicAudioEnabled] = useState<boolean>(() => isDynamicSceneAudioEnabled());
   const [captionConfig, setCaptionConfig] = useState<TavernImageCaptionConfig>(() => loadTavernImageCaptionConfig());
   const [customModels, setCustomModels] = useState<TavernCustomModelBookmark[]>(() => loadCustomModelBookmarks());
+  const [externalMediaPolicy, setExternalMediaPolicy] = useState<TavernExternalMediaPolicy>(() => loadTavernExternalMediaPolicy());
   const [storageStats, setStorageStats] = useState<TavernStorageStats | null>(null);
   const [storageLoading, setStorageLoading] = useState(false);
   const [testState, setTestState] = useState<{ loading: boolean; ok?: boolean; message?: string }>({ loading: false });
@@ -729,7 +735,9 @@ export const TavernApiTab: React.FC = () => {
     { label: '回复开头引导 (Bias) / 全局停止词', keywords: 'bias 开头引导 prefill custom stopping strings 停止词', section: 'generation' },
     { label: '连续 System 压扁 / 角色名前缀 / 回车发送 / Markdown 转义', keywords: 'squash system names behavior markdown escape send enter 回车 删除确认 思维链模板', section: 'generation' },
     { label: '思考块回传上下文 / 默认展开思考 / 消息 Token 显示 / 断句修剪', keywords: 'reasoning add prompts auto expand 展开思考 token count 消息 token trim sentences 截断 思维链 标签', section: 'generation' },
+    { label: '生成中断/报错自动恢复草稿 & 原生图文内联出图', keywords: 'restore user input 恢复 草稿 取消 中断 防丢 inline image 内联 生图 gemini modalities 原生出图', section: 'generation' },
     { label: '小说文档模式 / 楼层编号 / 隐藏头像 / 消息时间戳', keywords: 'document mode 小说 文档 排版 bubbles 气泡 floor id 楼层 编号 avatar 隐藏头像 timestamps 时间戳', section: 'appearance' },
+    { label: '外链图片防追踪拦截 (forbid_external_media)', keywords: 'external media 外链 图片 拦截 隐私 防追踪 ip 白名单 安全', section: 'appearance' },
     { label: '无代码排版（字号 / 行高 / 气泡透明度 / 头像形状 / 毛玻璃 / 宽屏宽度）', keywords: 'font size 字号 line height 行高 opacity 透明度 avatar shape 头像 圆形 竖幅 blur 毛玻璃 主题 视觉 max width 宽屏 宽度', section: 'appearance' },
     { label: '无障碍阅读（减弱动效 / 高对比度模式）', keywords: 'a11y reduced motion 减弱 动效 动画 high contrast 高对比度 无障碍 护眼', section: 'appearance' },
     { label: '角色库防剧透模式 (Spoiler-Free) / 极速流畅模式 (Fast UI)', keywords: 'spoiler free 防剧透 隐藏简介 fast ui 极速 流畅 关闭模糊 无毛玻璃 卡顿', section: 'appearance' },
@@ -2766,6 +2774,30 @@ export const TavernApiTab: React.FC = () => {
                     />
                     消息底部显示估算 Token 数与生成耗时（message_token_count_enabled）
                   </label>
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.restoreUserInput !== false}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        restoreUserInput: event.target.checked ? undefined : false,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    生成中断或请求报错时自动将上一条草稿还原回输入框（restore_user_input）
+                  </label>
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.requestInlineImages === true}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        requestInlineImages: event.target.checked || undefined,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    允许支持原生出图的模型返回内联插图（Gemini / OpenAI Image Modalities）
+                  </label>
                   <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
                     <input
                       type="checkbox"
@@ -3545,6 +3577,30 @@ export const TavernApiTab: React.FC = () => {
                   />
                   <span>🙈 角色库防剧透 (Spoiler-Free)</span>
                 </label>
+                <label className="inline-flex items-center gap-1.5 font-bold text-slate-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={externalMediaPolicy.forbidExternalMedia}
+                    onChange={(e) => {
+                      const next = saveTavernExternalMediaPolicy({
+                        ...externalMediaPolicy,
+                        forbidExternalMedia: e.target.checked,
+                      });
+                      setExternalMediaPolicy(next);
+                    }}
+                    className="accent-emerald-600"
+                  />
+                  <span>🔒 拦截正文外链图片防 IP 泄露 (forbid_external_media)</span>
+                </label>
+                {externalMediaPolicy.allowedCardIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setExternalMediaPolicy(saveTavernExternalMediaPolicy({ ...externalMediaPolicy, allowedCardIds: [] }))}
+                    className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 text-[9.5px] font-bold text-amber-700 hover:bg-amber-100"
+                  >
+                    清空已信任外链卡（{externalMediaPolicy.allowedCardIds.length}）
+                  </button>
+                )}
               </div>
               <div className="grid grid-cols-1 gap-2 pt-2 border-t border-emerald-200/60 sm:grid-cols-2">
                 <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200/70 bg-white/90 px-2.5 py-1.5">

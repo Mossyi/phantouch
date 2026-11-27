@@ -44,6 +44,7 @@ import {
 import { parseImmersiveStory, type ImmersiveCastContext, type ImmersiveMemoryFacts } from '../../core/tavern/immersiveStory';
 import type { ImmersiveTemplate } from '../../core/tavern/immersiveTemplates';
 import { TavernAvatar } from './TavernAvatar';
+import { blockExternalMediaInMarkup, isRemoteExternalMediaUrl } from '../../core/tavern/tavernExternalMedia';
 import type { ChatMsg } from './TavernChatTab';
 
 export interface TavernMessageItemProps {
@@ -138,6 +139,8 @@ export interface TavernMessageItemProps {
   reasoningAutoExpand?: boolean;
   showMessageTokenCount?: boolean;
   ttsNarrateTranslatedOnly?: boolean;
+  forbidExternalMedia?: boolean;
+  onAllowExternalMedia?: () => void;
 }
 
 export const areTavernMessageItemPropsEqual = (
@@ -177,6 +180,7 @@ export const areTavernMessageItemPropsEqual = (
     || prev.reasoningAutoExpand !== next.reasoningAutoExpand
     || prev.showMessageTokenCount !== next.showMessageTokenCount
     || prev.ttsNarrateTranslatedOnly !== next.ttsNarrateTranslatedOnly
+    || prev.forbidExternalMedia !== next.forbidExternalMedia
   ) {
     return false;
   }
@@ -284,6 +288,8 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   reasoningAutoExpand = false,
   showMessageTokenCount = true,
   ttsNarrateTranslatedOnly = false,
+  forbidExternalMedia = false,
+  onAllowExternalMedia,
 }) => {
   const [thinkingOpen, setThinkingOpen] = React.useState(reasoningAutoExpand);
   React.useEffect(() => {
@@ -602,30 +608,54 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
           </details>
         )}
 
-        {isUser && msg.images && msg.images.length > 0 && (
+        {msg.images && msg.images.length > 0 && (
           <div className="flex flex-wrap gap-2 my-1.5">
-            {msg.images.map((img: string, i: number) => (
-              <div key={i} className="relative group/img inline-block">
-                <img
-                  src={img}
-                  alt="发送的图片"
-                  onClick={() => onPreviewImage(img)}
-                  className="max-h-36 max-w-48 rounded-xl object-cover border border-white/20 cursor-pointer hover:opacity-90 transition-opacity"
-                />
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onRemoveImage(msg.id, i);
-                  }}
-                  title="移除此图片附件"
-                  aria-label="移除此图片附件"
-                  className="absolute -top-1.5 -right-1.5 bg-rose-600/90 hover:bg-rose-500 text-white rounded-full p-1 shadow-md opacity-80 hover:opacity-100 transition-opacity"
-                >
-                  <X className="w-2.5 h-2.5" />
-                </button>
-              </div>
-            ))}
+            {msg.images.map((img: string, i: number) => {
+              if (!isUser && forbidExternalMedia && isRemoteExternalMediaUrl(img)) {
+                return (
+                  <div
+                    key={i}
+                    className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-[10.5px] text-amber-900"
+                  >
+                    <span>🔒 已拦截外部图片</span>
+                    {onAllowExternalMedia && (
+                      <button
+                        type="button"
+                        onClick={onAllowExternalMedia}
+                        className="rounded-md border border-amber-300 bg-white px-1.5 py-0.5 text-[9.5px] font-bold text-amber-800 hover:bg-amber-100"
+                      >
+                        信任本卡
+                      </button>
+                    )}
+                  </div>
+                );
+              }
+              return (
+                <div key={i} className="relative group/img inline-block">
+                  <img
+                    src={img}
+                    alt={isUser ? '发送的图片' : '模型生成的内联插图'}
+                    loading="lazy"
+                    onClick={() => onPreviewImage(img)}
+                    className={`${isUser ? 'max-h-36 max-w-48 border-white/20' : 'max-h-72 max-w-full border-pink-200/70 shadow-sm'} rounded-xl object-contain border cursor-pointer hover:opacity-90 transition-opacity`}
+                  />
+                  {isUser && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveImage(msg.id, i);
+                      }}
+                      title="移除此图片附件"
+                      aria-label="移除此图片附件"
+                      className="absolute -top-1.5 -right-1.5 bg-rose-600/90 hover:bg-rose-500 text-white rounded-full p-1 shadow-md opacity-80 hover:opacity-100 transition-opacity"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -667,11 +697,29 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                       isUser={false}
                       isDark={false}
                       onSelectOption={onSandboxSetInputText}
+                      forbidExternalMedia={forbidExternalMedia}
+                      onAllowExternalMedia={onAllowExternalMedia}
                     />
                   </div>
                 );
               }
               if (seg.kind === 'inline_image') {
+                if (forbidExternalMedia && isRemoteExternalMediaUrl(seg.src)) {
+                  return (
+                    <div key={`img_${segIdx}`} className="my-1 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] text-amber-900">
+                      <span>🔒 已拦截外部图片（防止追踪与 IP 泄露）</span>
+                      {onAllowExternalMedia && (
+                        <button
+                          type="button"
+                          onClick={onAllowExternalMedia}
+                          className="rounded-lg border border-amber-300 bg-white px-2 py-0.5 text-[10px] font-bold text-amber-800 hover:bg-amber-100"
+                        >
+                          信任本角色卡外链
+                        </button>
+                      )}
+                    </div>
+                  );
+                }
                 return (
                   <div key={`img_${segIdx}`} className="flex justify-center my-1">
                     <img
@@ -685,10 +733,13 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                 );
               }
               if (!sandboxExpanded) return null;
+              const safeSandboxHtml = forbidExternalMedia
+                ? blockExternalMediaInMarkup(seg.html, true).content
+                : seg.html;
               return (
                 <TavernSandboxFrame
                   key={`sb_${segIdx}`}
-                  html={seg.html}
+                  html={safeSandboxHtml}
                   context={sandboxContext}
                   onTriggerSlash={onSandboxTriggerSlash}
                   onUpdateVariables={onSandboxUpdateVariables}
@@ -756,6 +807,8 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                   isUser={isUser && !msg.isOOC}
                   isDark={isImmersiveUserBubble}
                   onSelectOption={!isUser ? onSandboxSetInputText : undefined}
+                  forbidExternalMedia={!isUser && forbidExternalMedia}
+                  onAllowExternalMedia={onAllowExternalMedia}
                 />
                 {isBookmarked && (
                   <span className="ml-1.5 inline-flex items-center text-amber-400 align-middle" title="已收藏">

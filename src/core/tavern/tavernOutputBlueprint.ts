@@ -1,3 +1,4 @@
+import { readCachedJsonRecord, writeCachedJsonRecord } from './tavernLazyStoreCache';
 /**
  * ST Response Structure Blueprint & Modular Output Formatter (Wave 24)
  *
@@ -87,14 +88,7 @@ export const buildOutputBlueprintPromptBlock = (state: TavernOutputBlueprintStat
 type BlueprintStorageMap = Record<string, TavernOutputBlueprintState>;
 
 const readAllBlueprints = (): BlueprintStorageMap => {
-  try {
-    const raw = localStorage.getItem(TAVERN_OUTPUT_BLUEPRINT_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
+  return readCachedJsonRecord(TAVERN_OUTPUT_BLUEPRINT_STORAGE_KEY) as any;
 };
 
 export const loadTavernOutputBlueprint = (cardId: string): TavernOutputBlueprintState => {
@@ -109,7 +103,7 @@ export const saveTavernOutputBlueprint = (cardId: string, state: TavernOutputBlu
   try {
     const all = readAllBlueprints();
     all[cardId] = next;
-    localStorage.setItem(TAVERN_OUTPUT_BLUEPRINT_STORAGE_KEY, JSON.stringify(all));
+    writeCachedJsonRecord(TAVERN_OUTPUT_BLUEPRINT_STORAGE_KEY, all as Record<string, unknown>);
   } catch {
     // ignore
   }

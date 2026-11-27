@@ -1,3 +1,4 @@
+import { readCachedJsonRecord, writeCachedJsonRecord } from './tavernLazyStoreCache';
 /**
  * ST Narrator POV, Reply Length & Prose Style Lock (Wave 22)
  *
@@ -115,14 +116,7 @@ export const buildNarrativeStylePromptBlock = (state: TavernNarrativeStyleState)
 type NarrativeStyleMap = Record<string, TavernNarrativeStyleState>;
 
 const readAllStyles = (): NarrativeStyleMap => {
-  try {
-    const raw = localStorage.getItem(TAVERN_NARRATIVE_STYLE_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
+  return readCachedJsonRecord(TAVERN_NARRATIVE_STYLE_STORAGE_KEY) as any;
 };
 
 export const loadTavernNarrativeStyle = (cardId: string): TavernNarrativeStyleState => {
@@ -137,7 +131,7 @@ export const saveTavernNarrativeStyle = (cardId: string, state: TavernNarrativeS
   try {
     const all = readAllStyles();
     all[cardId] = next;
-    localStorage.setItem(TAVERN_NARRATIVE_STYLE_STORAGE_KEY, JSON.stringify(all));
+    writeCachedJsonRecord(TAVERN_NARRATIVE_STYLE_STORAGE_KEY, all as Record<string, unknown>);
   } catch {
     // ignore
   }

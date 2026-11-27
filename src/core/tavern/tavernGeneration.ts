@@ -180,6 +180,10 @@ export interface TavernGenerationConfig {
   ttsPlaybackRate?: number;
   /** ST 1.19 `reasoning.js`：思维链解析模板预设（auto / think_xml / thinking_xml / thought_xml / bracket_thought / thinking_process / custom） */
   reasoningTemplateId?: 'auto' | 'think_xml' | 'thinking_xml' | 'thought_xml' | 'bracket_thought' | 'thinking_process' | 'custom';
+  /** ST 1.19 `restore_user_input`：请求中止或报错且未生成有效回复时，自动把用户输入还原回输入框（默认 true） */
+  restoreUserInput?: boolean;
+  /** ST 1.19 `openai.js: request_images`：请求原生多模态生图返回（Gemini responseModalities / OpenRouter modalities） */
+  requestInlineImages?: boolean;
 }
 
 export const DEFAULT_AUTO_SWIPE_BLACKLIST: string[] = [
@@ -433,6 +437,8 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(typeof raw.reasoningTemplateId === 'string' && ['think_xml', 'thinking_xml', 'thought_xml', 'bracket_thought', 'thinking_process', 'custom'].includes(raw.reasoningTemplateId)
       ? { reasoningTemplateId: raw.reasoningTemplateId as TavernGenerationConfig['reasoningTemplateId'] }
       : {}),
+    ...(raw.restoreUserInput === false ? { restoreUserInput: false } : {}),
+    ...(raw.requestInlineImages === true ? { requestInlineImages: true } : {}),
   };
 };
 

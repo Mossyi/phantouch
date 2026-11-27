@@ -59,6 +59,8 @@ export interface NativeAdapterCallParams {
   promptCacheTtl?: '5m' | '1h';
   /** ST 1.19 联网搜索开关（Gemini google_search / Anthropic web_search_20250305 / OpenRouter web plugin） */
   enableWebSearch?: boolean;
+  /** ST 1.19 `openai.js: request_images`：请求原生多模态生图返回（Gemini responseModalities / OpenRouter modalities） */
+  requestInlineImages?: boolean;
   /** ST 1.19 请求体参数排除黑名单（如对 o1/o3 或中转剔除 temperature / top_p / frequency_penalty） */
   excludeBodyParams?: string[];
   customHeaders?: Record<string, string>;
@@ -73,7 +75,81 @@ export interface NativeAdapterResult {
   usage?: LlmUsageStats;
   citations?: LlmWebCitation[];
   logprobs?: LlmTokenLogprob[];
+  inlineImages?: string[];
 }
+
+export interface CustomRequestMacroContext {
+  charName?: string;
+  userName?: string;
+  model?: string;
+}
+
+/**
+ * ST 1.19 `openai.js`: 对自定义请求头与自定义请求体递归执行 `{{char}}` / `{{user}}` / `{{model}}` 宏替换。
+ * 有界深度（最多 6 层），绝不修改原对象。
+ */
+export const expandCustomRequestMacros = <T>(
+  value: T,
+  ctx?: CustomRequestMacroContext,
+  depth = 0,
+): T => {
+  if (!ctx || depth > 6 || value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    if (!value.includes('{{')) return value;
+    const replaced = value
+      .replace(/\{\{\s*char\s*\}\}/gi, ctx.charName ?? '')
+      .replace(/\{\{\s*user\s*\}\}/gi, ctx.userName ?? '')
+      .replace(/\{\{\s*model\s*\}\}/gi, ctx.model ?? '');
+    return replaced as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => expandCustomRequestMacros(item, ctx, depth + 1)) as unknown as T;
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      out[k] = expandCustomRequestMacros(v, ctx, depth + 1);
+    }
+    return out as T;
+  }
+  return value;
+};
+
+/** 从 OpenAI / OpenRouter 响应 message 或 delta 中安全提取内联生图 URL/dataURL（最多 4 张） */
+export const extractOpenAiInlineImages = (rawObj: any): string[] => {
+  if (!rawObj || typeof rawObj !== 'object') return [];
+  const out: string[] = [];
+  const pushUrl = (u: unknown) => {
+    if (out.length >= 4 || typeof u !== 'string') return;
+    const clean = u.trim();
+    if (!clean) return;
+    if (/^(?:data:image\/[a-z0-9.+-]+;base64,|https?:\/\/)/i.test(clean) && !out.includes(clean)) {
+      out.push(clean);
+    }
+  };
+  if (Array.isArray(rawObj.images)) {
+    for (const item of rawObj.images) {
+      if (typeof item === 'string') pushUrl(item);
+      else if (item && typeof item === 'object') {
+        pushUrl(item.image_url?.url ?? item.url ?? (item.b64_json ? `data:image/png;base64,${item.b64_json}` : ''));
+      }
+    }
+  }
+  if (Array.isArray(rawObj.content)) {
+    for (const part of rawObj.content) {
+      if (part?.type === 'image_url') pushUrl(part.image_url?.url ?? part.image_url);
+      else if (part?.type === 'output_image' && typeof part?.b64_json === 'string' && part.b64_json) {
+        const mime = typeof part.mime_type === 'string' ? part.mime_type : 'image/png';
+        pushUrl(`data:${mime};base64,${part.b64_json}`);
+      } else if (part?.type === 'image' && part?.source?.data) {
+        const mime = typeof part.source.media_type === 'string' ? part.source.media_type : 'image/png';
+        pushUrl(`data:${mime};base64,${part.source.data}`);
+      }
+    }
+  }
+  return out;
+};
 
 const PROTECTED_BODY_KEYS = new Set(['model', 'messages', 'contents', 'prompt', 'input', 'stream']);
 const UNSAFE_PATH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -499,6 +575,7 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
     ...(typeof params.seed === 'number' ? { seed: params.seed } : {}),
     maxOutputTokens: effectiveMaxOutputTokens,
     ...(params.stop && params.stop.length > 0 ? { stopSequences: params.stop.slice(0, 4) } : {}),
+    ...(params.requestInlineImages === true ? { responseModalities: ['TEXT', 'IMAGE'] } : {}),
   };
 
   if (isGemini3 && params.reasoningEffort && params.reasoningEffort !== 'none') {
@@ -722,9 +799,17 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
   const extractGeminiPayload = (parsed: any) => {
     let textPiece = '';
     let thoughtPiece = '';
+    const inlineImages: string[] = [];
     const candidates = Array.isArray(parsed?.candidates) ? parsed.candidates : [];
     const parts = Array.isArray(candidates[0]?.content?.parts) ? candidates[0].content.parts : [];
     for (const part of parts) {
+      if (part?.inlineData?.data && typeof part.inlineData.data === 'string' && inlineImages.length < 4) {
+        const mime = typeof part.inlineData.mimeType === 'string' && part.inlineData.mimeType.startsWith('image/')
+          ? part.inlineData.mimeType
+          : 'image/png';
+        inlineImages.push(`data:${mime};base64,${part.inlineData.data}`);
+        continue;
+      }
       if (typeof part?.text !== 'string' || !part.text) continue;
       if (part.thought === true) thoughtPiece += part.text;
       else textPiece += part.text;
@@ -754,7 +839,7 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
       ...(candidateFinish ? { finishReason: candidateFinish } : {}),
       model: params.model,
     } : undefined;
-    return { textPiece, thoughtPiece, usage, citations };
+    return { textPiece, thoughtPiece, usage, citations, inlineImages };
   };
 
   if (!stream) {
@@ -774,6 +859,7 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
       thinking: extracted.thoughtPiece.trim(),
       usage: extracted.usage,
       ...(extracted.citations.length > 0 ? { citations: extracted.citations } : {}),
+      ...(extracted.inlineImages.length > 0 ? { inlineImages: extracted.inlineImages } : {}),
     };
   }
 
@@ -783,6 +869,7 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
   let latestUsage: LlmUsageStats | undefined;
   const collectedCitations: LlmWebCitation[] = [];
   const seenCitationUrls = new Set<string>();
+  const collectedImages: string[] = [];
 
   let streamError = '';
   const consumeEvent = (eventBlock: string) => {
@@ -814,6 +901,11 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
         if (!seenCitationUrls.has(c.url)) {
           seenCitationUrls.add(c.url);
           collectedCitations.push(c);
+        }
+      }
+      for (const img of extracted.inlineImages) {
+        if (collectedImages.length < 4 && !collectedImages.includes(img)) {
+          collectedImages.push(img);
         }
       }
     } catch { /* Ignore non-JSON chunk */ }
@@ -849,6 +941,7 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
     thinking: thinking.trim(),
     usage: latestUsage,
     ...(collectedCitations.length > 0 ? { citations: collectedCitations } : {}),
+    ...(collectedImages.length > 0 ? { inlineImages: collectedImages } : {}),
   };
 };
 

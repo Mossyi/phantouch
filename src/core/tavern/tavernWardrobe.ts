@@ -1,3 +1,4 @@
+import { readCachedJsonRecord, writeCachedJsonRecord } from './tavernLazyStoreCache';
 /**
  * ST Character Wardrobe & Outfit Preset Switcher (Wave 23)
  *
@@ -176,14 +177,7 @@ export const buildWardrobePromptBlock = (state: TavernWardrobeState, charName = 
 type WardrobeStorageMap = Record<string, TavernWardrobeState>;
 
 const readAllWardrobes = (): WardrobeStorageMap => {
-  try {
-    const raw = localStorage.getItem(TAVERN_WARDROBE_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
+  return readCachedJsonRecord(TAVERN_WARDROBE_STORAGE_KEY) as any;
 };
 
 export const loadTavernWardrobe = (cardId: string): TavernWardrobeState => {
@@ -202,7 +196,7 @@ export const saveTavernWardrobe = (cardId: string, state: TavernWardrobeState): 
   try {
     const all = readAllWardrobes();
     all[cardId] = next;
-    localStorage.setItem(TAVERN_WARDROBE_STORAGE_KEY, JSON.stringify(all));
+    writeCachedJsonRecord(TAVERN_WARDROBE_STORAGE_KEY, all as Record<string, unknown>);
   } catch {
     // ignore
   }
