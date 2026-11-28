@@ -730,3 +730,191 @@ export const fetchRerankScores = async (
   }
   return out.sort((a, b) => b.relevanceScore - a.relevanceScore);
 };
+
+export interface TavernVectorIndexStats {
+  totalEntries: number;
+  cardEntries: number;
+  approxBytes: number;
+}
+
+/**
+ * 统计 IndexedDB（与内存缓存回退）中已建向量索引的条目数与估算占用体积。
+ */
+export const getTavernVectorIndexStats = async (cardId?: string): Promise<TavernVectorIndexStats> => {
+  const db = await openVectorDb();
+  if (!db) {
+    let totalEntries = 0;
+    let cardEntries = 0;
+    let approxBytes = 0;
+    for (const rec of memoryVectorCache.values()) {
+      totalEntries += 1;
+      if (cardId && rec.cardId === cardId) cardEntries += 1;
+      approxBytes += (rec.vector?.length || 0) * 8 + 128;
+    }
+    return { totalEntries, cardEntries, approxBytes };
+  }
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(VECTOR_STORE_NAME, 'readonly');
+      const store = tx.objectStore(VECTOR_STORE_NAME);
+      const req = store.openCursor();
+      let totalEntries = 0;
+      let cardEntries = 0;
+      let approxBytes = 0;
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) {
+          const rec = cursor.value as CachedVectorRecord;
+          totalEntries += 1;
+          if (cardId && rec?.cardId === cardId) cardEntries += 1;
+          approxBytes += (Array.isArray(rec?.vector) ? rec.vector.length : 0) * 8 + 128;
+          cursor.continue();
+        } else {
+          resolve({ totalEntries, cardEntries, approxBytes });
+        }
+      };
+      req.onerror = () => resolve({ totalEntries, cardEntries, approxBytes });
+    } catch {
+      resolve({ totalEntries: 0, cardEntries: 0, approxBytes: 0 });
+    }
+  });
+};
+
+/**
+ * 清空指定角色或全部已缓存的向量索引（同步清理内存 LRU 与 IndexedDB）。
+ */
+export const clearTavernVectorIndex = async (cardId?: string): Promise<number> => {
+  let removed = 0;
+  if (!cardId) {
+    removed = memoryVectorCache.size;
+    memoryVectorCache.clear();
+  } else {
+    for (const [k, rec] of memoryVectorCache.entries()) {
+      if (rec.cardId === cardId) {
+        memoryVectorCache.delete(k);
+        removed += 1;
+      }
+    }
+  }
+
+  const db = await openVectorDb();
+  if (!db) return removed;
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(VECTOR_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(VECTOR_STORE_NAME);
+      if (!cardId) {
+        const countReq = store.count();
+        countReq.onsuccess = () => {
+          const total = Number(countReq.result) || removed;
+          store.clear();
+          tx.oncomplete = () => resolve(total);
+          tx.onerror = () => resolve(removed);
+        };
+        countReq.onerror = () => {
+          store.clear();
+          resolve(removed);
+        };
+        return;
+      }
+      let dbRemoved = 0;
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) {
+          const rec = cursor.value as CachedVectorRecord;
+          if (rec?.cardId === cardId) {
+            cursor.delete();
+            dbRemoved += 1;
+          }
+          cursor.continue();
+        }
+      };
+      tx.oncomplete = () => resolve(Math.max(removed, dbRemoved));
+      tx.onerror = () => resolve(Math.max(removed, dbRemoved));
+    } catch {
+      resolve(removed);
+    }
+  });
+};
+
+/**
+ * ST 1.19 `Vectorize All`：一键批量补全指定角色全部历史对话的语义向量索引（带进度回调与取消信号）。
+ */
+export const vectorizeChatMessagesBatch = async (
+  cardId: string,
+  messages: ReadonlyArray<{ id: string; role: 'user' | 'assistant' | 'system'; content: string; hiddenFromAi?: boolean }>,
+  config: TavernVectorConfig,
+  onProgress?: (progress: { done: number; total: number; newlyEmbedded: number }) => void,
+  signal?: AbortSignal,
+): Promise<{ totalChunks: number; newlyEmbedded: number; alreadyCached: number }> => {
+  if (!cardId) throw new Error('未选择角色卡');
+  if (!config.baseUrl) throw new Error('请先配置 Embedding API 地址');
+
+  const chunkItems: Array<{ id: string; text: string; hash: string; key: string }> = [];
+  for (const msg of messages) {
+    if (msg.hiddenFromAi || msg.role === 'system') continue;
+    const raw = immersiveHistoryText(msg.content || '').trim();
+    if (raw.length < 6) continue;
+    const chunks = splitTextIntoVectorChunks(raw, config.chunkSize, config.chunkOverlap);
+    for (let i = 0; i < chunks.length; i += 1) {
+      const piece = chunks[i];
+      const itemId = chunks.length > 1 ? `${msg.id}::c${i}` : msg.id;
+      const hash = contentHash(piece);
+      chunkItems.push({
+        id: itemId,
+        text: piece,
+        hash,
+        key: `${cardId}::${config.model}::${itemId}`,
+      });
+    }
+  }
+
+  const total = chunkItems.length;
+  if (total === 0) {
+    onProgress?.({ done: 0, total: 0, newlyEmbedded: 0 });
+    return { totalChunks: 0, newlyEmbedded: 0, alreadyCached: 0 };
+  }
+
+  const missing: typeof chunkItems = [];
+  let alreadyCached = 0;
+  for (const item of chunkItems) {
+    if (signal?.aborted) throw new DOMException('已取消向量化', 'AbortError');
+    const cached = await getCachedVector(item.key);
+    if (cached && cached.hash === item.hash && Array.isArray(cached.vector) && cached.vector.length > 0) {
+      alreadyCached += 1;
+    } else {
+      missing.push(item);
+    }
+  }
+
+  let done = alreadyCached;
+  let newlyEmbedded = 0;
+  onProgress?.({ done, total, newlyEmbedded });
+
+  for (let offset = 0; offset < missing.length; offset += 16) {
+    if (signal?.aborted) throw new DOMException('已取消向量化', 'AbortError');
+    const batch = missing.slice(offset, offset + 16);
+    const vectors = await fetchOpenAIEmbeddings(batch.map((b) => b.text), config, signal);
+    for (let i = 0; i < batch.length; i += 1) {
+      const vec = vectors[i];
+      if (!vec || vec.length === 0) continue;
+      const item = batch[i];
+      await putCachedVector({
+        key: item.key,
+        cardId,
+        messageId: item.id,
+        model: config.model,
+        hash: item.hash,
+        vector: vec,
+        updatedAt: Date.now(),
+      });
+      newlyEmbedded += 1;
+      done += 1;
+    }
+    onProgress?.({ done, total, newlyEmbedded });
+  }
+
+  return { totalChunks: total, newlyEmbedded, alreadyCached };
+};

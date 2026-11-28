@@ -363,6 +363,7 @@ import {
   type TavernUtilityTaskKind,
 } from '../../core/tavern/tavernUtilityModel';
 import {
+  getTavernCardOverride,
   resolveCardEffectiveJailbreakConfig,
   resolveCardEffectiveModelConfig,
 } from '../../core/tavern/tavernCardOverrides';
@@ -637,10 +638,17 @@ import type { TavernToolTraceEntry } from '../../core/tavern/tavernToolCalling';
 import {
   buildShockTagProtocolPrompt,
   executeShockTagCommands,
+  formatShockBadgeLabel,
+  isShockHardwareToolName,
   parseShockTagCommands,
   shouldInjectShockTagBridge,
   stripShockTagsForDisplay,
+  type ShockTagToolName,
 } from '../../core/tavern/tavernShockTagBridge';
+import {
+  loadTavernInputDraft,
+  saveTavernInputDraft,
+} from '../../core/tavern/tavernInputDrafts';
 import {
   TAVERN_QUICK_FORMAT_ACTIONS,
   applyQuickFormatToInput,
@@ -729,6 +737,7 @@ import {
   VolumeX,
   WandSparkles,
   X,
+  Zap,
 } from 'lucide-react';
 import { useOverlayBack } from './useOverlayBack';
 interface Props {
@@ -984,9 +993,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     }
     return [buildInitialGreetingMessage(activeCard, userName)];
   });
-  const [input, setInputState] = useState(() => loadDraft(activeCard.id));
+  const [input, setInputState] = useState(() => loadTavernInputDraft(activeCard.id, 'main') || loadDraft(activeCard.id));
   const setInput = (value: string) => {
     setInputState(value);
+    const activeSessId = branchLibraryRef.current?.activeSessionId || 'main';
+    saveTavernInputDraft(activeCardIdRef.current, activeSessId, value);
     if (!writePreference(draftKey(activeCardIdRef.current), value.slice(0, 50000))) {
       setFeatureNotice('草稿未能保存到本机，请保留当前页面或复制文字。');
     }
@@ -996,6 +1007,57 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [voiceTranscript, setVoiceTranscript] = useState('');
   const [isOOCMode, setIsOOCMode] = useState(false);
   const [immersiveStory, setImmersiveStory] = useState(false);
+  const [shockActionToast, setShockActionToast] = useState<{ label: string; summary: string; ok: boolean } | null>(null);
+  const shockToastTimerRef = useRef<number | null>(null);
+  const triggerShockActionToast = useCallback((label: string, summary: string, ok: boolean) => {
+    setShockActionToast({ label, summary, ok });
+    if (shockToastTimerRef.current !== null) window.clearTimeout(shockToastTimerRef.current);
+    shockToastTimerRef.current = window.setTimeout(() => {
+      shockToastTimerRef.current = null;
+      setShockActionToast(null);
+    }, 3400);
+  }, []);
+  useEffect(() => () => {
+    if (shockToastTimerRef.current !== null) window.clearTimeout(shockToastTimerRef.current);
+  }, []);
+
+  const runTavernHardwareSlashCommand = useCallback(async (
+    tool: string,
+    args: Record<string, unknown>,
+  ): Promise<{ ok: boolean; summary: string }> => {
+    const dev = DeviceManager.getInstance();
+    if (tool === 'get_device_status') {
+      const s = dev.getState();
+      const summary = JSON.stringify({
+        ems: { connected: Boolean(s.devices?.ems?.isConnected), a: s.ems.strengthA, b: s.ems.strengthB },
+        toy: { connected: Boolean(s.devices?.toy?.isConnected), a: s.toy.motorA, b: s.toy.motorB, c: s.toy.motorC },
+      });
+      return { ok: true, summary };
+    }
+    if (tool === 'emergency_stop') {
+      const res = await dev.emergencyStop(true);
+      const label = formatShockBadgeLabel('emergency_stop', args);
+      triggerShockActionToast(label, res, true);
+      return { ok: true, summary: res };
+    }
+    if (!activeCard.hardwareEnchanted || immersiveStory) {
+      const msg = '当前角色未开启硬件联动授权（或处于沉浸纯文模式），硬件指令已安全拦截';
+      triggerShockActionToast('🔒 硬件未授权', msg, false);
+      return { ok: false, summary: msg };
+    }
+    if (!isShockHardwareToolName(tool)) {
+      return { ok: false, summary: `不支持的硬件指令: ${tool}` };
+    }
+    const logs = await executeShockTagCommands(
+      [{ tool: tool as ShockTagToolName, args, rawJson: JSON.stringify(args) }],
+      dev,
+    );
+    const first = logs[0];
+    const ok = Boolean(first?.success);
+    const summary = first?.summary || (ok ? '硬件指令已执行' : '硬件指令执行失败');
+    triggerShockActionToast(formatShockBadgeLabel(tool, args), summary, ok);
+    return { ok, summary };
+  }, [activeCard.hardwareEnchanted, immersiveStory, triggerShockActionToast]);
   const [immersiveTemplateId, setImmersiveTemplateId] = useState<ImmersiveTemplateId>(DEFAULT_IMMERSIVE_TEMPLATE);
   const [templateOverrides, setTemplateOverrides] = useState(loadImmersiveTemplateLibrary);
   const [templatesReady, setTemplatesReady] = useState(false);
@@ -2511,7 +2573,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     setPendingAutoSwipe(null);
     skipNextSaveRef.current = true;
     sessionHydratedCardIdRef.current = null;
-    setInputState(loadDraft(activeCard.id));
+    setInputState(loadTavernInputDraft(activeCard.id, branchLibraryRef.current?.activeSessionId || 'main') || loadDraft(activeCard.id));
     setBookmarks(loadMessageBookmarks(activeCard.id));
     setAttachedImages([]);
     setAttachedTextFiles([]);
@@ -5436,10 +5498,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           impersonate: async () => {},
           continueLast: async () => {},
           setHideRecent: () => {},
+          executeHardwareCommand: runTavernHardwareSlashCommand,
         });
       } catch {}
     }
-  }, [activeCard.id, activeCard.name, activeCard.nickname]);
+  }, [activeCard.id, activeCard.name, activeCard.nickname, runTavernHardwareSlashCommand]);
 
   const lastChatChangeCardRef = useRef<string | null>(null);
   useEffect(() => {
@@ -5508,10 +5571,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           impersonate: async () => {},
           continueLast: async () => {},
           setHideRecent: () => {},
+          executeHardwareCommand: runTavernHardwareSlashCommand,
         });
       } catch {}
     }
-  }, [activeCard.id, activeCard.name, activeCard.nickname]);
+  }, [activeCard.id, activeCard.name, activeCard.nickname, runTavernHardwareSlashCommand]);
 
   const handleCutFromMessage = (message: ChatMsg) => {
     const idx = messages.findIndex((m) => m.id === message.id);
@@ -6068,6 +6132,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           updateChatVariables({}, true);
         },
         notice: (msg) => showFeatureNotice(msg),
+        executeHardwareCommand: runTavernHardwareSlashCommand,
         setInput: (text) => setInput(text),
         speakText: (text) => handleSpeak(text, activeCard.id),
         popup: (text) => showFeatureNotice(text),
@@ -8087,9 +8152,20 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         })
         ? buildShockTagProtocolPrompt(DeviceManager.getInstance().getState())
         : '';
+      const shockPromptDepth = currentGenerationConfig.shockTagPromptDepth ?? 1;
+      const shockTagSystemBlock = shockTagPromptBlock && shockPromptDepth === 0 ? shockTagPromptBlock : '';
+      if (shockTagPromptBlock && shockPromptDepth > 0) {
+        combinedDepthEntries.push({
+          id: 'shock_tag_bridge_protocol',
+          role: 'system',
+          depth: shockPromptDepth,
+          order: 95,
+          content: shockTagPromptBlock,
+        });
+      }
       const rawEffectiveFullSystemPrompt = [
         fullSystemPrompt,
-        shockTagPromptBlock,
+        shockTagSystemBlock,
         continuationGuidance,
         immersivePromptText,
       ].filter(Boolean).join('\n\n');
@@ -8163,7 +8239,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           : [memoryBeforePromptText, dzmmAutomaticPrompt, lorebookInjected, aiActionRequest?.instruction, stExtInPromptText, voiceCallActiveRef.current ? PHONE_CALL_PROMPT : ''].filter(Boolean).join('\n\n');
         const rawDzmmSystemPrompt = [
           dzmmBaseSystemPrompt,
-          shockTagPromptBlock,
+          shockTagSystemBlock,
           continuationGuidance,
           immersivePromptText,
         ].filter(Boolean).join('\n\n');
@@ -8212,7 +8288,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               stExtInPromptText,
               slashInjectAfterText,
               voiceCallActiveRef.current ? PHONE_CALL_PROMPT : '',
-              shockTagPromptBlock,
+              shockTagSystemBlock,
               continuationGuidance,
               immersivePromptText,
             ].filter(Boolean).join('\n\n'),
@@ -8344,7 +8420,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               stExtInPromptText,
               slashInjectAfterText,
               voiceCallActiveRef.current ? PHONE_CALL_PROMPT : '',
-              shockTagPromptBlock,
+              shockTagSystemBlock,
               continuationGuidance,
               immersivePromptText,
             ].filter(Boolean).join('\n\n'),
@@ -8444,8 +8520,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 dynamicTemperature: channelCfg.dynamicTemperature,
                 minTemp: channelCfg.minTemp,
                 maxTemp: channelCfg.maxTemp,
-                cfgScale: channelCfg.cfgScale,
-                negativePrompt: channelCfg.negativePrompt,
+                cfgScale: (typeof getTavernCardOverride === 'function' ? getTavernCardOverride(activeCard.id)?.cfgScale : undefined) ?? channelCfg.cfgScale,
+                negativePrompt: (typeof getTavernCardOverride === 'function' ? getTavernCardOverride(activeCard.id)?.negativePrompt : undefined) ?? channelCfg.negativePrompt,
                 instructTemplate: channelCfg.instructTemplate,
                 customHeaders: channelCfg.customHeaders,
                 customBody: channelCfg.customBody,
@@ -8582,6 +8658,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         }
         if (shockLogs.length > 0) {
           const okCount = shockLogs.filter((item) => item.success).length;
+          const lead = shockLogs[0];
+          if (typeof triggerShockActionToast === 'function' && typeof formatShockBadgeLabel === 'function') {
+            triggerShockActionToast(
+              formatShockBadgeLabel(lead.name, lead.args),
+              shockLogs.length > 1 ? `已执行 ${okCount}/${shockLogs.length} 条硬件联动` : lead.summary,
+              okCount > 0,
+            );
+          }
           showFeatureNotice(`⚡ <shock> 标签联动已执行 ${okCount}/${shockLogs.length} 条硬件指令`);
         }
       }
@@ -10378,6 +10462,26 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           return true;
         }}
       /></LazyOverlayBoundary>}
+      {shockActionToast && (
+        <button
+          type="button"
+          role="status"
+          onClick={() => setShockActionToast(null)}
+          className={`fixed left-1/2 top-[calc(max(3.6rem,env(safe-area-inset-top,0px)+2.8rem))] z-[92] flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-full border px-3.5 py-1.5 text-[11px] font-black shadow-xl backdrop-blur-xl transition-all ${
+            shockActionToast.ok
+              ? 'border-pink-300/85 bg-slate-900/92 text-pink-100'
+              : 'border-rose-400/85 bg-rose-950/95 text-rose-100'
+          }`}
+        >
+          <Zap className={`h-3.5 w-3.5 shrink-0 ${shockActionToast.ok ? 'text-pink-400 animate-pulse' : 'text-rose-400'}`} />
+          <span className="truncate">{shockActionToast.label}</span>
+          {shockActionToast.summary && (
+            <span className="hidden max-w-[40vw] truncate text-[9.5px] font-semibold opacity-80 sm:inline">
+              · {shockActionToast.summary}
+            </span>
+          )}
+        </button>
+      )}
       <input ref={archiveImportInputRef} type="file" accept="application/json,.json,.jsonl,text/plain" onChange={(event) => void importChatLibrary(event)} className="hidden" />
 
       {/* 角色专属场景背景壁纸 (带深度暗色遮罩与柔和模糊，保证气泡与文字超高对比度) */}

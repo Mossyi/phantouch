@@ -186,6 +186,8 @@ export interface TavernGenerationConfig {
   requestInlineImages?: boolean;
   /** 无 Function Calling 模型（Anthropic/Gemini/DeepSeek R1/DZMM 等）的 `<shock>JSON</shock>` 标签硬件联动兜底（默认开启，设为 false 关闭） */
   shockTagFallbackEnabled?: boolean;
+  /** `<shock>` 协议提示词注入深度（0 = 系统提示词顶部；1..6 = 聊天内 @D 深度注入，默认 1 贴近最新回复，防长对话遗忘） */
+  shockTagPromptDepth?: number;
 }
 
 export const DEFAULT_AUTO_SWIPE_BLACKLIST: string[] = [
@@ -442,6 +444,9 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(raw.restoreUserInput === false ? { restoreUserInput: false } : {}),
     ...(raw.requestInlineImages === true ? { requestInlineImages: true } : {}),
     ...(raw.shockTagFallbackEnabled === false ? { shockTagFallbackEnabled: false } : {}),
+    ...(raw.shockTagPromptDepth !== undefined && raw.shockTagPromptDepth !== null && raw.shockTagPromptDepth !== '' && Number.isFinite(Number(raw.shockTagPromptDepth))
+      ? { shockTagPromptDepth: finiteNumber(raw.shockTagPromptDepth, 1, 0, 6, 0) }
+      : {}),
   };
 };
 

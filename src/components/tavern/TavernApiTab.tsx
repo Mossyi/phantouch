@@ -83,6 +83,12 @@ import {
   type TavernExternalMediaPolicy,
 } from '../../core/tavern/tavernExternalMedia';
 import { LLMClient } from '../../core/ai/llmClient';
+import { DeviceManager } from '../../core/deviceManager';
+import {
+  clearSettingDomHighlights,
+  focusHighlightedSettingElement,
+  highlightMatchingSettingsInDom,
+} from '../../core/tavern/tavernSettingSearch';
 import {
   applyTavernGenerationPreset,
   DEFAULT_AUTO_SWIPE_BLACKLIST,
@@ -744,6 +750,7 @@ export const TavernApiTab: React.FC = () => {
     { label: '连续 System 压扁 / 角色名前缀 / 回车发送 / Markdown 转义', keywords: 'squash system names behavior markdown escape send enter 回车 删除确认 思维链模板', section: 'generation' },
     { label: '思考块回传上下文 / 默认展开思考 / 消息 Token 显示 / 断句修剪', keywords: 'reasoning add prompts auto expand 展开思考 token count 消息 token trim sentences 截断 思维链 标签', section: 'generation' },
     { label: '生成中断/报错自动恢复草稿 & 原生图文内联出图', keywords: 'restore user input 恢复 草稿 取消 中断 防丢 inline image 内联 生图 gemini modalities 原生出图', section: 'generation' },
+    { label: '<shock> 标签硬件联动兜底 / @D 深度注入 / 轻脉冲测试', keywords: 'shock tag 硬件 兜底 ems 电击 玩具 灌肠 depth 深度 脉冲 急停 anthropic gemini deepseek dzmm', section: 'generation' },
     { label: '小说文档模式 / 楼层编号 / 隐藏头像 / 消息时间戳', keywords: 'document mode 小说 文档 排版 bubbles 气泡 floor id 楼层 编号 avatar 隐藏头像 timestamps 时间戳', section: 'appearance' },
     { label: '外链图片防追踪拦截 (forbid_external_media)', keywords: 'external media 外链 图片 拦截 隐私 防追踪 ip 白名单 安全', section: 'appearance' },
     { label: '无代码排版（字号 / 行高 / 气泡透明度 / 头像形状 / 毛玻璃 / 宽屏宽度）', keywords: 'font size 字号 line height 行高 opacity 透明度 avatar shape 头像 圆形 竖幅 blur 毛玻璃 主题 视觉 max width 宽屏 宽度', section: 'appearance' },
@@ -766,19 +773,91 @@ export const TavernApiTab: React.FC = () => {
       })
     : [];
 
+  const apiSettingsRootRef = useRef<HTMLDivElement | null>(null);
+  const [domHighlightCount, setDomHighlightCount] = useState(0);
+  const [domHighlightIndex, setDomHighlightIndex] = useState(0);
+  const domHighlightedElsRef = useRef<HTMLElement[]>([]);
+  const [shockTestStrength, setShockTestStrength] = useState(12);
+  const [shockTestFeedback, setShockTestFeedback] = useState('');
+
+  useEffect(() => {
+    const root = apiSettingsRootRef.current;
+    if (!settingQuery.trim()) {
+      clearSettingDomHighlights(root);
+      domHighlightedElsRef.current = [];
+      setDomHighlightCount(0);
+      setDomHighlightIndex(0);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const res = highlightMatchingSettingsInDom(root, settingQuery);
+      domHighlightedElsRef.current = res.matchedElements;
+      setDomHighlightCount(res.count);
+      setDomHighlightIndex(0);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [settingQuery, activeSection, showAdvancedApi]);
+
+  const jumpDomHighlight = (delta: number) => {
+    const els = domHighlightedElsRef.current;
+    if (!els.length) return;
+    const nextIdx = focusHighlightedSettingElement(els, domHighlightIndex + delta);
+    if (nextIdx >= 0) setDomHighlightIndex(nextIdx);
+  };
+
   return (
-    <div className="space-y-3.5 pb-8">
-      {/* ST 1.19 设置快速定位搜索栏 (setting-search.js) */}
-      <div className="rounded-2xl border border-pink-100/90 bg-white/90 p-2 shadow-xs">
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={settingQuery}
-            onChange={(e) => setSettingQuery(e.target.value)}
-            placeholder="快速定位设置项（如：余额、多Key、防复读、字号、TTS、动态音效、免提语音…）"
-            className="w-full rounded-xl bg-pink-50/40 py-1.5 pl-8 pr-3 text-[11px] text-slate-700 placeholder-slate-400 outline-none focus:bg-white focus:ring-2 focus:ring-pink-200/60"
-          />
+    <div ref={apiSettingsRootRef} className="space-y-3.5 pb-8">
+      {/* ST 1.19 设置快速定位搜索栏 (setting-search.js + DOM 实时高亮跳转) */}
+      <div className="sticky top-0 z-20 rounded-2xl border border-pink-100/90 bg-white/95 p-2 shadow-sm backdrop-blur-md">
+        <div className="flex items-center gap-1.5">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={settingQuery}
+              onChange={(e) => setSettingQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && domHighlightCount > 0) {
+                  e.preventDefault();
+                  jumpDomHighlight(1);
+                }
+              }}
+              placeholder="实时搜索并高亮设置项（如：shock、深度、余额、多Key、字号、TTS、CFG…）"
+              className="w-full rounded-xl bg-pink-50/40 py-1.5 pl-8 pr-3 text-[11px] text-slate-700 placeholder-slate-400 outline-none focus:bg-white focus:ring-2 focus:ring-pink-200/60"
+            />
+          </div>
+          {settingQuery.trim() && domHighlightCount > 0 && (
+            <div className="flex shrink-0 items-center gap-1 text-[10px]">
+              <span className="rounded-lg bg-pink-100 px-1.5 py-0.5 font-mono font-black text-pink-700">
+                {domHighlightIndex + 1}/{domHighlightCount}
+              </span>
+              <button
+                type="button"
+                onClick={() => jumpDomHighlight(-1)}
+                className="rounded-lg border border-pink-200 bg-white px-1.5 py-0.5 font-bold text-pink-700 hover:bg-pink-50"
+                title="上一个高亮项"
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                onClick={() => jumpDomHighlight(1)}
+                className="rounded-lg border border-pink-200 bg-white px-1.5 py-0.5 font-bold text-pink-700 hover:bg-pink-50"
+                title="下一个高亮项"
+              >
+                ↓
+              </button>
+            </div>
+          )}
+          {settingQuery.trim() && (
+            <button
+              type="button"
+              onClick={() => setSettingQuery('')}
+              className="shrink-0 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-bold text-slate-500 hover:bg-slate-100"
+            >
+              清空
+            </button>
+          )}
         </div>
         {matchingSettings.length > 0 && (
           <div className="mt-2 flex flex-wrap gap-1.5">
@@ -789,7 +868,14 @@ export const TavernApiTab: React.FC = () => {
                 onClick={() => {
                   setActiveSection(item.section);
                   if (item.expandAdvanced) setShowAdvancedApi(true);
-                  setSettingQuery('');
+                  window.setTimeout(() => {
+                    const res = highlightMatchingSettingsInDom(apiSettingsRootRef.current, settingQuery);
+                    domHighlightedElsRef.current = res.matchedElements;
+                    setDomHighlightCount(res.count);
+                    if (res.matchedElements.length > 0) {
+                      setDomHighlightIndex(focusHighlightedSettingElement(res.matchedElements, 0));
+                    }
+                  }, 120);
                 }}
                 className="inline-flex items-center gap-1 rounded-full border border-pink-200 bg-pink-50 px-2.5 py-0.5 text-[10px] font-bold text-pink-700 hover:bg-pink-100 transition"
               >
@@ -2856,6 +2942,73 @@ export const TavernApiTab: React.FC = () => {
                     />
                     无 Function Calling 模型启用 {'<shock>JSON</shock>'} 标签硬件联动兜底（兼容 Anthropic / Gemini / DeepSeek R1 / DZMM，安全限幅自动停机）
                   </label>
+                  {generationConfig.shockTagFallbackEnabled !== false && (
+                    <div className="sm:col-span-2 rounded-xl border border-pink-200/80 bg-pink-50/55 p-2.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                        <label className="flex items-center gap-1.5 font-bold text-pink-900">
+                          <span>⚡ {'<shock>'} 协议注入深度：</span>
+                          <select
+                            value={generationConfig.shockTagPromptDepth ?? 1}
+                            onChange={(e) => setGenerationConfig((prev) => ({
+                              ...prev,
+                              shockTagPromptDepth: Number(e.target.value),
+                            }))}
+                            className="rounded-lg border border-pink-200 bg-white px-2 py-0.5 text-[10px] font-bold text-slate-700"
+                          >
+                            <option value={1}>@D1 贴近最新回复（推荐 · 防长对话遗忘）</option>
+                            <option value={0}>@D0 系统提示词顶部</option>
+                            <option value={2}>@D2 倒数第 2 轮</option>
+                            <option value={3}>@D3 倒数第 3 轮</option>
+                            <option value={4}>@D4 倒数第 4 轮</option>
+                          </select>
+                        </label>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <label className="flex items-center gap-1 text-[9.5px] font-bold text-slate-600">
+                            测试强度
+                            <input
+                              type="number"
+                              min={1}
+                              max={60}
+                              value={shockTestStrength}
+                              onChange={(e) => setShockTestStrength(Math.max(1, Math.min(60, Number(e.target.value) || 10)))}
+                              className="w-12 rounded-lg border border-pink-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-800"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await DeviceManager.getInstance().setEmsStrength('AB', shockTestStrength, 2);
+                                setShockTestFeedback(`⚡ ${res}`);
+                              } catch (err) {
+                                setShockTestFeedback(err instanceof Error ? err.message : '测试脉冲执行失败');
+                              }
+                            }}
+                            className="rounded-lg bg-pink-600 px-2.5 py-1 text-[9.5px] font-black text-white shadow-xs hover:bg-pink-700 active:scale-95"
+                          >
+                            ⚡ 2秒轻脉冲测试
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await DeviceManager.getInstance().emergencyStop(true);
+                                setShockTestFeedback(`🛑 ${res}`);
+                              } catch (err) {
+                                setShockTestFeedback(err instanceof Error ? err.message : '急停失败');
+                              }
+                            }}
+                            className="rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 text-[9.5px] font-black text-rose-700 hover:bg-rose-100 active:scale-95"
+                          >
+                            🛑 安全停止
+                          </button>
+                        </div>
+                      </div>
+                      {shockTestFeedback && (
+                        <p className="rounded-lg bg-white/85 px-2.5 py-1 text-[9.5px] font-bold text-pink-800">{shockTestFeedback}</p>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="mt-2 rounded-xl border border-amber-200/70 bg-amber-50/45 p-2.5 space-y-2">
                   <div className="text-[10px] font-black text-amber-900">📚 ST 1.19 世界书全局扫描策略（world-info.js）</div>

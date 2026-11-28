@@ -44,6 +44,8 @@ import {
 import { parseImmersiveStory, type ImmersiveCastContext, type ImmersiveMemoryFacts } from '../../core/tavern/immersiveStory';
 import type { ImmersiveTemplate } from '../../core/tavern/immersiveTemplates';
 import { TavernAvatar } from './TavernAvatar';
+import { TavernAudioPlayer } from './TavernAudioPlayer';
+import { formatShockBadgeLabel, isShockHardwareToolName } from '../../core/tavern/tavernShockTagBridge';
 import { blockExternalMediaInMarkup, isRemoteExternalMediaUrl } from '../../core/tavern/tavernExternalMedia';
 import type { ChatMsg } from './TavernChatTab';
 
@@ -571,41 +573,90 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
           </div>
         )}
 
-        {!isUser && Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0 && (
-          <details className={`mb-2 rounded-xl border text-[10px] overflow-hidden ${showImmersive ? 'border-teal-300/30 bg-black/25 text-teal-100/90' : 'border-teal-200/80 bg-teal-50/60 text-teal-900'}`}>
-            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-2.5 py-1.5 font-bold select-none">
-              <span className="inline-flex items-center gap-1.5">
-                <span>🔧 工具调用轨迹（{msg.toolCalls.length} 次）</span>
-                <span className="font-mono text-[9px] opacity-75">
-                  {msg.toolCalls.map((t: any) => String(t?.name || 'tool')).slice(0, 3).join(' · ')}
-                  {msg.toolCalls.length > 3 ? '…' : ''}
-                </span>
-              </span>
-              <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
-            </summary>
-            <div className={`space-y-1.5 border-t px-2.5 py-2 ${showImmersive ? 'border-teal-300/20' : 'border-teal-200/60 bg-white/75'}`}>
-              {msg.toolCalls.map((trace: any, idx: number) => (
-                <div key={`${trace?.name || 'tool'}_${idx}`} className="rounded-lg border border-teal-100/80 bg-white/80 p-1.5 text-[9.5px] text-slate-700 space-y-0.5">
-                  <div className="flex flex-wrap items-center justify-between gap-1 font-bold">
-                    <span className="font-mono text-teal-700">{String(trace?.name || 'tool')}</span>
-                    <span className={`rounded px-1.5 py-0.5 text-[8.5px] ${trace?.success === false ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'}`}>
-                      {trace?.source === 'mcp' ? 'MCP · ' : ''}{trace?.success === false ? '失败' : '成功'}
-                    </span>
-                  </div>
-                  {trace?.args && Object.keys(trace.args).length > 0 && (
-                    <div className="truncate font-mono text-[8.5px] text-slate-500">
-                      入参：{JSON.stringify(trace.args).slice(0, 140)}
-                    </div>
-                  )}
-                  {trace?.summary && (
-                    <div className="whitespace-pre-wrap text-[9px] leading-relaxed text-slate-700 max-h-24 overflow-y-auto">
-                      {String(trace.summary).slice(0, 400)}
-                    </div>
-                  )}
+        {!isUser && Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0 && (() => {
+          const shockTraces = msg.toolCalls.filter((t: any) => isShockHardwareToolName(t?.name));
+          const otherTraces = msg.toolCalls.filter((t: any) => !isShockHardwareToolName(t?.name));
+          return (
+            <div className="mb-2 space-y-1.5">
+              {shockTraces.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {shockTraces.map((trace: any, idx: number) => {
+                    const isStop = trace?.name === 'emergency_stop';
+                    const failed = trace?.success === false;
+                    return (
+                      <span
+                        key={`shock_badge_${trace?.name || 'hw'}_${idx}`}
+                        title={String(trace?.summary || '')}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[9.5px] font-black shadow-xs ${
+                          failed
+                            ? 'border-rose-300 bg-rose-50 text-rose-700'
+                            : isStop
+                              ? 'border-amber-300 bg-amber-50 text-amber-800'
+                              : showImmersive
+                                ? 'border-pink-400/50 bg-pink-950/60 text-pink-100'
+                                : 'border-pink-200 bg-gradient-to-r from-pink-50 to-fuchsia-50 text-pink-800'
+                        }`}
+                      >
+                        <span>{formatShockBadgeLabel(String(trace?.name || ''), trace?.args)}</span>
+                        {failed && <span className="rounded bg-rose-200/80 px-1 text-[8px]">已拦截</span>}
+                      </span>
+                    );
+                  })}
                 </div>
-              ))}
+              )}
+              {otherTraces.length > 0 && (
+                <details className={`rounded-xl border text-[10px] overflow-hidden ${showImmersive ? 'border-teal-300/30 bg-black/25 text-teal-100/90' : 'border-teal-200/80 bg-teal-50/60 text-teal-900'}`}>
+                  <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-2.5 py-1.5 font-bold select-none">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span>🔧 工具调用轨迹（{otherTraces.length} 次）</span>
+                      <span className="font-mono text-[9px] opacity-75">
+                        {otherTraces.map((t: any) => String(t?.name || 'tool')).slice(0, 3).join(' · ')}
+                        {otherTraces.length > 3 ? '…' : ''}
+                      </span>
+                    </span>
+                    <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
+                  </summary>
+                  <div className={`space-y-1.5 border-t px-2.5 py-2 ${showImmersive ? 'border-teal-300/20' : 'border-teal-200/60 bg-white/75'}`}>
+                    {otherTraces.map((trace: any, idx: number) => (
+                      <div key={`${trace?.name || 'tool'}_${idx}`} className="rounded-lg border border-teal-100/80 bg-white/80 p-1.5 text-[9.5px] text-slate-700 space-y-0.5">
+                        <div className="flex flex-wrap items-center justify-between gap-1 font-bold">
+                          <span className="font-mono text-teal-700">{String(trace?.name || 'tool')}</span>
+                          <span className={`rounded px-1.5 py-0.5 text-[8.5px] ${trace?.success === false ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'}`}>
+                            {trace?.source === 'mcp' ? 'MCP · ' : ''}{trace?.success === false ? '失败' : '成功'}
+                          </span>
+                        </div>
+                        {trace?.args && Object.keys(trace.args).length > 0 && (
+                          <div className="truncate font-mono text-[8.5px] text-slate-500">
+                            入参：{JSON.stringify(trace.args).slice(0, 140)}
+                          </div>
+                        )}
+                        {trace?.summary && (
+                          <div className="whitespace-pre-wrap text-[9px] leading-relaxed text-slate-700 max-h-24 overflow-y-auto">
+                            {String(trace.summary).slice(0, 400)}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              )}
             </div>
-          </details>
+          );
+        })()}
+
+        {Array.isArray((msg as any).audios) && (msg as any).audios.length > 0 && (
+          <div className="my-1.5 space-y-1.5">
+            {((msg as any).audios as Array<{ name?: string; dataUrl?: string }>).map((audio, aIdx) => (
+              audio?.dataUrl ? (
+                <TavernAudioPlayer
+                  key={`msg_audio_${aIdx}_${audio.name || 'clip'}`}
+                  src={audio.dataUrl}
+                  title={audio.name || `语音附件 ${aIdx + 1}`}
+                  isDark={showImmersive}
+                />
+              ) : null
+            ))}
+          </div>
         )}
 
         {msg.images && msg.images.length > 0 && (

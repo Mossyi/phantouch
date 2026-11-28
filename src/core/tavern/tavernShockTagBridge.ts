@@ -72,6 +72,161 @@ export interface ShockTagExecutionLog {
   timestamp: number;
 }
 
+export const isShockHardwareToolName = (name: unknown): name is ShockTagToolName => (
+  typeof name === 'string' && ALLOWED_SHOCK_TOOLS.has(name as ShockTagToolName)
+);
+
+/**
+ * 格式化硬件联动动作胶囊徽章文案（用于消息气泡内的彩色 Shock Badges 与顶部回执 Toast）。
+ */
+export const formatShockBadgeLabel = (tool: string, rawArgs?: Record<string, unknown> | null): string => {
+  const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
+  switch (tool) {
+    case 'set_ems_strength':
+      return `⚡ 电击 ${String(args.channel || 'AB').toUpperCase()} · 强度 ${Number(args.strength ?? 0)}${args.duration_sec ? ` · ${args.duration_sec}s` : ''}`;
+    case 'send_ems_wave':
+      return `🌊 波形 ${String(args.channel || 'AB').toUpperCase()} · ${String(args.wave_name || 'breathe')}${args.duration_sec ? ` · ${args.duration_sec}s` : ''}`;
+    case 'set_toy_motor':
+      return `📳 马达 A:${Number(args.motor_a ?? 0)} B:${Number(args.motor_b ?? 0)} C:${Number(args.motor_c ?? 0)}${args.duration_sec ? ` · ${args.duration_sec}s` : ''}`;
+    case 'toy_pattern':
+      return `📳 玩具模式 · ${String(args.pattern_name || 'gentle')}${args.duration_sec ? ` · ${args.duration_sec}s` : ''}`;
+    case 'toy_turbo':
+      return `🔥 玩具暴走 · ${Number(args.duration_sec ?? 5)}s`;
+    case 'toy_edge':
+      return `🎯 边缘控射 · ${Number(args.rounds ?? 3)}轮`;
+    case 'enema_fill':
+      return `💧 灌肠注水 · ${Number(args.duration_sec ?? 10)}s`;
+    case 'enema_drain':
+      return `💨 灌肠排空 · ${Number(args.duration_sec ?? 10)}s`;
+    case 'enema_pattern':
+      return `💧 灌肠流程 · ${String(args.pattern_name || 'pre_fill')}`;
+    case 'emergency_stop':
+      return '🛑 安全急停';
+    case 'get_device_status':
+      return '📡 设备状态查询';
+    default:
+      return `⚡ ${tool}`;
+  }
+};
+
+/**
+ * 解析硬件斜杠命令参数（兼容 key=value 与简写位置参数）：
+ * - `/ems AB 25 6` 或 `/ems channel=AB strength=25 duration=6`
+ * - `/wave tide 8` 或 `/wave channel=AB name=electric_sting duration=6`
+ * - `/toy a=10 b=6` / `/toy pattern=edging_tease duration=25` / `/toy turbo=5` / `/toy edge=3`
+ * - `/enema fill 8` / `/enema action=drain duration=10` / `/enema action=pattern name=wave_cycle`
+ * - `/shock-stop` / `/shock-status`
+ */
+export const parseShockSlashInvocation = (
+  cmd: string,
+  rawArg: string,
+): { tool: ShockTagToolName | 'get_device_status'; args: Record<string, unknown> } | null => {
+  const name = String(cmd || '').toLowerCase().trim();
+  const text = String(rawArg || '').trim();
+  const named: Record<string, string> = {};
+  const positional: string[] = [];
+  for (const token of text.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || []) {
+    const eq = token.indexOf('=');
+    if (eq > 0) {
+      const k = token.slice(0, eq).toLowerCase();
+      const v = token.slice(eq + 1).replace(/^["']|["']$/g, '');
+      named[k] = v;
+    } else {
+      positional.push(token.replace(/^["']|["']$/g, ''));
+    }
+  }
+
+  if (name === 'shock-stop') {
+    return { tool: 'emergency_stop', args: {} };
+  }
+  if (name === 'shock-status') {
+    return { tool: 'get_device_status', args: {} };
+  }
+  if (name === 'ems') {
+    let channel = named.channel ?? named.ch;
+    let strength = named.strength ?? named.s;
+    let duration = named.duration ?? named.duration_sec ?? named.d;
+    if (!channel && positional.length >= 2 && /^(?:a|b|ab)$/i.test(positional[0])) {
+      channel = positional[0];
+      strength = strength ?? positional[1];
+      duration = duration ?? positional[2];
+    } else if (strength === undefined && positional.length >= 1) {
+      strength = positional[0];
+      duration = duration ?? positional[1];
+    }
+    return {
+      tool: 'set_ems_strength',
+      args: normalizeCommandArgs('set_ems_strength', {
+        channel: channel || 'AB',
+        strength: strength ?? 0,
+        duration_sec: duration ?? 5,
+      }),
+    };
+  }
+  if (name === 'wave') {
+    let channel: string | undefined = named.channel ?? named.ch;
+    let waveName: string | undefined = named.name ?? named.wave ?? named.wave_name;
+    let duration: string | undefined = named.duration ?? named.duration_sec ?? named.d;
+    const pos = [...positional];
+    if (!channel && pos.length >= 2 && /^(?:a|b|ab)$/i.test(pos[0])) {
+      channel = pos.shift();
+    }
+    if (!waveName && pos.length >= 1) waveName = pos.shift();
+    if (!duration && pos.length >= 1) duration = pos.shift();
+    return {
+      tool: 'send_ems_wave',
+      args: normalizeCommandArgs('send_ems_wave', {
+        channel: channel || 'AB',
+        wave_name: waveName || 'breathe',
+        duration_sec: duration ?? 6,
+      }),
+    };
+  }
+  if (name === 'toy') {
+    if (named.turbo !== undefined || positional[0]?.toLowerCase() === 'turbo') {
+      const dur = named.turbo ?? named.duration ?? positional[1] ?? 5;
+      return { tool: 'toy_turbo', args: normalizeCommandArgs('toy_turbo', { duration_sec: dur }) };
+    }
+    if (named.edge !== undefined || positional[0]?.toLowerCase() === 'edge') {
+      const rounds = named.edge ?? positional[1] ?? 3;
+      return { tool: 'toy_edge', args: normalizeCommandArgs('toy_edge', { rounds }) };
+    }
+    if (named.pattern !== undefined || positional[0]?.toLowerCase() === 'pattern') {
+      const patternName = named.pattern ?? positional[1] ?? 'gentle';
+      const dur = named.duration ?? named.duration_sec ?? positional[2] ?? 30;
+      return { tool: 'toy_pattern', args: normalizeCommandArgs('toy_pattern', { pattern_name: patternName, duration_sec: dur }) };
+    }
+    return {
+      tool: 'set_toy_motor',
+      args: normalizeCommandArgs('set_toy_motor', {
+        motor_a: named.a ?? named.motor_a ?? positional[0] ?? 0,
+        motor_b: named.b ?? named.motor_b ?? positional[1] ?? 0,
+        motor_c: named.c ?? named.motor_c ?? positional[2] ?? 0,
+        duration_sec: named.duration ?? named.duration_sec ?? 30,
+      }),
+    };
+  }
+  if (name === 'enema') {
+    const action = (named.action || positional[0] || 'fill').toLowerCase();
+    if (action === 'pattern') {
+      return {
+        tool: 'enema_pattern',
+        args: normalizeCommandArgs('enema_pattern', {
+          pattern_name: named.name ?? named.pattern ?? positional[1] ?? 'pre_fill',
+          duration_sec: named.duration ?? named.duration_sec ?? positional[2],
+        }),
+      };
+    }
+    const tool: ShockTagToolName = action === 'drain' ? 'enema_drain' : 'enema_fill';
+    const dur = named.duration ?? named.duration_sec ?? (positional[0] && /^\d+$/.test(positional[0]) ? positional[0] : positional[1]) ?? 10;
+    return {
+      tool,
+      args: normalizeCommandArgs(tool, { duration_sec: dur }),
+    };
+  }
+  return null;
+};
+
 export const MAX_SHOCK_COMMANDS_PER_TURN = 2;
 
 const ALLOWED_SHOCK_TOOLS = new Set<ShockTagToolName>([

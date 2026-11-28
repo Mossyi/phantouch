@@ -5,6 +5,7 @@ import {
   type TavernVariableMap,
 } from './tavernVariables';
 import { estimateTavernTokenCount } from './tavernMemory';
+import { parseShockSlashInvocation } from './tavernShockTagBridge';
 
 export interface TavernDiceRollResult {
   expression: string;
@@ -157,6 +158,12 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'setglobalvar', usage: '/setglobalvar 键=值', description: '设置跨角色持久化全局变量', insertText: '/setglobalvar ', category: 'vars' },
   { name: 'getglobalvar', usage: '/getglobalvar 键', description: '读取跨角色持久化全局变量', insertText: '/getglobalvar ', category: 'vars' },
   { name: 'echo', usage: '/echo 提示内容', description: '弹出一条提示消息', insertText: '/echo ', category: 'script' },
+  { name: 'ems', usage: '/ems [A|B|AB] <强度0-200> [秒数1-60]', description: '联动控制电击通道强度（自动限时归零）', insertText: '/ems AB 20 5', category: 'script' },
+  { name: 'wave', usage: '/wave [A|B|AB] <波形名> [秒数1-60]', description: '联动发送电击预设波形（如 breathe / tide / electric_sting）', insertText: '/wave AB breathe 6', category: 'script' },
+  { name: 'toy', usage: '/toy a=10 b=6 | pattern=gentle | turbo=5 | edge=3', description: '联动控制玩具马达、波形、暴走或边缘控射', insertText: '/toy pattern=gentle duration=20', category: 'script' },
+  { name: 'enema', usage: '/enema fill|drain|pattern [秒数或流程名]', description: '联动控制智能灌肠机注水、排空或预设流程', insertText: '/enema fill 8', category: 'script' },
+  { name: 'shock-stop', usage: '/shock-stop', description: '立即清零并停止全部真实硬件输出（安全急停）', insertText: '/shock-stop', category: 'script' },
+  { name: 'shock-status', usage: '/shock-status', description: '查询当前硬件蓝牙连接与实时输出状态并写入 {{pipe}}', insertText: '/shock-status', category: 'script' },
   { name: 'help', usage: '/help', description: '显示全部斜杠命令与 STscript 用法', insertText: '/help', category: 'script' },
 ];
 
@@ -301,6 +308,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup', 'buttons', 'input', 'fuzzy',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
   'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'addswipe', 'getmessage', 'mes-edit', 'costume', 'expression-set', 'expression-list', 'sprite', 'show-gallery', 'translate', 'regex-state', 'expression-fallback', 'wordcount', 'macros', 'run', 'qr-create', 'findwi', 'getwi', 'setwi', 'createwi', 'wi-recommend', 'wi-active', 'save-as-lore', 'persona-overlay', 'annotate', 'autotitle', 'inrep', 'polish', 'upgrade-draft', 'novel', 'collapse-range', 'bio', 'merge-archive', 'dicetray', 'quote-card', 'stats', 'perf', 'extract-branch', 'cost', 'relations', 'snippet', 'palette', 'cmd', 'pin-context', 'extract-npc', 'choices', 'clock', 'compare-swipes', 'stage', 'ooc', 'oracle', 'twist', 'analytics', 'inv', 'bag', 'clues', 'foreshadow', 'banword', 'pov', 'style-lock', 'arc', 'beats', 'map', 'travel', 'outfit', 'wardrobe', 'voice-style', 'factions', 'effects', 'buff', 'sms', 'inbox', 'oaths', 'vow', 'psyche', 'milestone', 'blueprint', 'random', 'calc', 'char-info', 'single', 'timeline', 'tracker', 'context-cutoff', 'cutoff', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
+  'ems', 'wave', 'toy', 'enema', 'shock-stop', 'shock-status',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -495,6 +503,11 @@ export interface TavernSlashScriptHost {
   manageMilestones?: (arg?: string) => string;
   /** ST `/blueprint`：打开每轮回复结构蓝图（纯小说/内心独白/分镜/悬念钩子） */
   openOutputBlueprint?: () => string;
+  /** 硬件联动斜杠指令回调（/ems /wave /toy /enema /shock-stop /shock-status） */
+  executeHardwareCommand?: (
+    tool: string,
+    args: Record<string, unknown>,
+  ) => Promise<{ ok: boolean; summary: string }> | { ok: boolean; summary: string };
   rng?: () => number;
 }
 
@@ -1612,6 +1625,29 @@ const runPipelineSegments = async (
           host.notice('当前环境不支持复制命令');
         }
         state.pipe = text;
+        break;
+      }
+
+      case 'ems':
+      case 'wave':
+      case 'toy':
+      case 'enema':
+      case 'shock-stop':
+      case 'shock-status': {
+        const parsedHw = parseShockSlashInvocation(cmd, arg);
+        if (!parsedHw) {
+          host.notice(`/${cmd} 参数格式无效`);
+          break;
+        }
+        if (!host.executeHardwareCommand) {
+          host.notice('当前环境不支持硬件联动斜杠指令');
+          break;
+        }
+        const hwRes = await host.executeHardwareCommand(parsedHw.tool, parsedHw.args);
+        state.pipe = hwRes.summary || (hwRes.ok ? 'OK' : 'FAILED');
+        if (isStandaloneSingle || !hwRes.ok) {
+          host.notice(hwRes.summary || (hwRes.ok ? '硬件指令已执行' : '硬件指令被安全拦截'));
+        }
         break;
       }
 

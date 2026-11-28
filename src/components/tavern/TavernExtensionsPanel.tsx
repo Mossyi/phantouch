@@ -73,8 +73,12 @@ import {
 } from '../../core/tavern/tavernQuickReplies';
 import {
   TavernVectorConfig,
+  clearTavernVectorIndex,
+  getTavernVectorIndexStats,
   loadTavernVectorConfig,
   saveTavernVectorConfig,
+  vectorizeChatMessagesBatch,
+  type TavernVectorIndexStats,
 } from '../../core/tavern/tavernVectorMemory';
 import {
   TavernTranslationConfig,
@@ -325,6 +329,20 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
   // 4. 向量语义记忆 (Embedding RAG)
   const [vectorConfig, setVectorConfig] = useState<TavernVectorConfig>(() => loadTavernVectorConfig());
   const [showVectorKey, setShowVectorKey] = useState(false);
+  const [vectorStats, setVectorStats] = useState<TavernVectorIndexStats | null>(null);
+  const [vectorizing, setVectorizing] = useState(false);
+  const [vectorProgress, setVectorProgress] = useState<{ done: number; total: number; newlyEmbedded: number } | null>(null);
+  const vectorizeControllerRef = useRef<AbortController | null>(null);
+
+  const refreshVectorStats = async () => {
+    const activeId = TavernStore.getInstance().getActiveCard()?.id;
+    const stats = await getTavernVectorIndexStats(activeId);
+    if (isMountedRef.current) setVectorStats(stats);
+  };
+
+  useEffect(() => {
+    void refreshVectorStats();
+  }, [section]);
 
   // 5. 内置双语翻译
   const [translationConfig, setTranslationConfig] = useState<TavernTranslationConfig>(() => loadTavernTranslationConfig());
@@ -336,6 +354,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
 
   useEffect(() => () => {
     if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    vectorizeControllerRef.current?.abort();
     stopCustomTtsPlayback();
   }, []);
 
@@ -2149,6 +2168,117 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
               <Save className="h-3.5 w-3.5" />
               保存向量语义记忆配置
             </button>
+
+            <div className="rounded-2xl border border-emerald-200/80 bg-white/90 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-[10.5px] font-black text-[#145547]">📦 向量索引运维（Vectorize All & 缓存管理）</div>
+                  <div className="text-[9.5px] text-slate-500">
+                    {vectorStats
+                      ? `全局已索引 ${vectorStats.totalEntries} 块 · 当前角色 ${vectorStats.cardEntries} 块 · 约 ${Math.max(1, Math.round(vectorStats.approxBytes / 1024))} KB`
+                      : '正在统计 IndexedDB 向量缓存…'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void refreshVectorStats()}
+                  className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[9.5px] font-bold text-emerald-700 hover:bg-emerald-100"
+                >
+                  刷新统计
+                </button>
+              </div>
+
+              {vectorProgress && vectorProgress.total > 0 && (
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[9.5px] font-bold text-emerald-800">
+                    <span>向量化进度：{vectorProgress.done} / {vectorProgress.total}</span>
+                    <span>本次新增 {vectorProgress.newlyEmbedded} 块</span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-emerald-100">
+                    <div
+                      className="h-full rounded-full bg-emerald-500 transition-all"
+                      style={{ width: `${Math.min(100, Math.round((vectorProgress.done / Math.max(1, vectorProgress.total)) * 100))}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {vectorizing ? (
+                  <button
+                    type="button"
+                    onClick={() => vectorizeControllerRef.current?.abort()}
+                    className="rounded-xl bg-rose-500 px-3 py-1.5 text-[10px] font-black text-white shadow-xs"
+                  >
+                    取消全量向量化
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const store = TavernStore.getInstance();
+                      const activeCard = store.getActiveCard();
+                      if (!activeCard) return flashNotice('未找到当前角色卡');
+                      const saved = saveTavernVectorConfig(vectorConfig);
+                      setVectorConfig(saved);
+                      const history = (await store.getSessionAsync(activeCard.id)) || [];
+                      vectorizeControllerRef.current?.abort();
+                      const controller = new AbortController();
+                      vectorizeControllerRef.current = controller;
+                      setVectorizing(true);
+                      setVectorProgress({ done: 0, total: history.length, newlyEmbedded: 0 });
+                      try {
+                        const res = await vectorizeChatMessagesBatch(
+                          activeCard.id,
+                          history,
+                          saved,
+                          (p) => { if (isMountedRef.current) setVectorProgress(p); },
+                          controller.signal,
+                        );
+                        flashNotice(`🚀 向量化完成：共 ${res.totalChunks} 块（新增 ${res.newlyEmbedded}，命中缓存 ${res.alreadyCached}）`);
+                        await refreshVectorStats();
+                      } catch (err) {
+                        if (!(err instanceof DOMException && err.name === 'AbortError')) {
+                          flashNotice(err instanceof Error ? err.message : '批量向量化失败');
+                        }
+                      } finally {
+                        if (vectorizeControllerRef.current === controller) vectorizeControllerRef.current = null;
+                        if (isMountedRef.current) setVectorizing(false);
+                      }
+                    }}
+                    className="rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-3 py-1.5 text-[10px] font-black text-white shadow-xs active:scale-95"
+                  >
+                    🚀 一键全量向量化当前角色历史
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={vectorizing}
+                  onClick={async () => {
+                    const activeCard = TavernStore.getInstance().getActiveCard();
+                    if (!activeCard) return;
+                    const removed = await clearTavernVectorIndex(activeCard.id);
+                    flashNotice(`已清空「${activeCard.name}」的 ${removed} 条向量索引`);
+                    await refreshVectorStats();
+                  }}
+                  className="rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10px] font-bold text-amber-800 hover:bg-amber-100 disabled:opacity-40"
+                >
+                  清空当前角色索引
+                </button>
+                <button
+                  type="button"
+                  disabled={vectorizing}
+                  onClick={async () => {
+                    const removed = await clearTavernVectorIndex();
+                    flashNotice(`已清空全部 ${removed} 条向量索引缓存`);
+                    await refreshVectorStats();
+                  }}
+                  className="rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[10px] font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-40"
+                >
+                  清空全部缓存
+                </button>
+              </div>
+            </div>
           </div>
         </section>
       )}

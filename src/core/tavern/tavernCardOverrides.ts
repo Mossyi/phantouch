@@ -20,6 +20,10 @@ export interface TavernCardOverride {
   customTtsRefAudioPath?: string;
   /** 角色专属 GPT-SoVITS 参考台词 */
   customTtsPromptText?: string;
+  /** ST 1.19 `cfg-scale.js` 角色级独立 CFG 引导强度覆盖（0.5..5.0，为空则跟随全局通道） */
+  cfgScale?: number;
+  /** ST 1.19 `cfg-scale.js` 角色级独立负向提示词覆盖（为空则跟随全局通道） */
+  negativePrompt?: string;
 }
 
 export type TavernCardOverrideMap = Record<string, TavernCardOverride>;
@@ -44,7 +48,14 @@ export const normalizeTavernCardOverride = (value: unknown): TavernCardOverride 
   const customTtsPromptText = typeof raw.customTtsPromptText === 'string' && raw.customTtsPromptText.trim()
     ? raw.customTtsPromptText.trim().slice(0, 500)
     : undefined;
-  if (!profileId && !presetId && !customTtsVoiceId && !customTtsRefAudioPath && !customTtsPromptText) {
+  const rawCfg = Number(raw.cfgScale);
+  const cfgScale = raw.cfgScale !== undefined && raw.cfgScale !== '' && raw.cfgScale !== null && Number.isFinite(rawCfg) && rawCfg > 0
+    ? Math.round(Math.min(5, Math.max(0.5, rawCfg)) * 100) / 100
+    : undefined;
+  const negativePrompt = typeof raw.negativePrompt === 'string' && raw.negativePrompt.trim()
+    ? raw.negativePrompt.trim().slice(0, 1_000)
+    : undefined;
+  if (!profileId && !presetId && !customTtsVoiceId && !customTtsRefAudioPath && !customTtsPromptText && cfgScale === undefined && !negativePrompt) {
     return null;
   }
   return {
@@ -53,6 +64,8 @@ export const normalizeTavernCardOverride = (value: unknown): TavernCardOverride 
     ...(customTtsVoiceId ? { customTtsVoiceId } : {}),
     ...(customTtsRefAudioPath ? { customTtsRefAudioPath } : {}),
     ...(customTtsPromptText ? { customTtsPromptText } : {}),
+    ...(cfgScale !== undefined ? { cfgScale } : {}),
+    ...(negativePrompt ? { negativePrompt } : {}),
   };
 };
 

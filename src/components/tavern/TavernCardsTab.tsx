@@ -2872,6 +2872,33 @@ export const TavernCardsTab: React.FC<Props> = ({
                   </label>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <label className="block text-[9.5px] font-bold text-slate-700">
+                      角色专属 CFG 引导系数（ST cfg-scale，0.5~5.0）
+                      <input
+                        type="number"
+                        step="0.1"
+                        min={0.5}
+                        max={5}
+                        value={cardOverride.cfgScale ?? ''}
+                        onChange={(e) => {
+                          const raw = e.target.value.trim();
+                          patchOverride({ cfgScale: raw ? Number(raw) : undefined });
+                        }}
+                        placeholder="留空则跟随全局通道"
+                        className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 font-mono text-[10px]"
+                      />
+                    </label>
+                    <label className="block text-[9.5px] font-bold text-slate-700">
+                      角色专属负向提示词（Negative Prompt）
+                      <input
+                        value={cardOverride.negativePrompt || ''}
+                        onChange={(e) => patchOverride({ negativePrompt: e.target.value || undefined })}
+                        placeholder="如：不要跳出人设、不要使用现代网络梗"
+                        className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[10px]"
+                      />
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <label className="block text-[9.5px] font-bold text-slate-700">
                       GPT-SoVITS 参考音频路径（可选）
                       <input
                         value={cardOverride.customTtsRefAudioPath || ''}
@@ -3568,6 +3595,51 @@ export const TavernCardsTab: React.FC<Props> = ({
                     className="rounded-lg border border-pink-200 bg-white px-2 py-0.5 font-bold text-pink-700"
                   >
                     全选当前
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBulkSelectedIds((prev) => new Set(filteredCards.filter((c) => !prev.has(c.id)).map((c) => c.id)))}
+                    className="rounded-lg border border-pink-200 bg-white px-2 py-0.5 font-bold text-slate-600"
+                  >
+                    反选
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkSelectedIds.size === 0}
+                    onClick={() => setBulkSelectedIds(new Set())}
+                    className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 font-bold text-slate-500 disabled:opacity-40"
+                  >
+                    清空
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkSelectedIds.size === 0}
+                    onClick={async () => {
+                      const targets = cards.filter((c) => bulkSelectedIds.has(c.id));
+                      for (const c of targets) {
+                        if (!c.hardwareEnchanted) await store.updateCardInPlaceAsync({ ...c, hardwareEnchanted: true });
+                      }
+                      setCards(store.getCards());
+                      showNotice(`⚡ 已为 ${targets.length} 张角色卡批量开启硬件联动授权`);
+                    }}
+                    className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 font-bold text-amber-800 disabled:opacity-40"
+                  >
+                    ⚡ 批量开硬件
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkSelectedIds.size === 0}
+                    onClick={async () => {
+                      const targets = cards.filter((c) => bulkSelectedIds.has(c.id));
+                      for (const c of targets) {
+                        if (c.hardwareEnchanted) await store.updateCardInPlaceAsync({ ...c, hardwareEnchanted: false });
+                      }
+                      setCards(store.getCards());
+                      showNotice(`🔒 已为 ${targets.length} 张角色卡批量关闭硬件联动授权`);
+                    }}
+                    className="rounded-lg border border-slate-200 bg-slate-100 px-2 py-0.5 font-bold text-slate-700 disabled:opacity-40"
+                  >
+                    🔒 批量关硬件
                   </button>
                   <button
                     type="button"

@@ -21,6 +21,8 @@ export default defineConfig({
             if (/\/(tavernCardParser|tavernCardWriter|tavernCardMerge|tavernCardLinter|tavernCardUrlImport|tavernJsonl)/.test(id)) return 'tavern-parsers';
             if (/\/(tavernRemoteSync|tavernSyncCrypto|stExtensionHost|tavernMcpClient|tavernVectorMemory|tavernDataBank|tavernToolCalling)/.test(id)) return 'tavern-sync-ext';
             if (/\/(tavernWorldClock|tavernSwipeCompare|tavernDirectorStage|tavernPlotOracle|tavernWritingAnalytics|tavernInventory|tavernClueBoard|tavernWordBan|tavernNarrativeStyle|tavernArcBeats|tavernLocationMap|tavernWardrobe|tavernSpeechStyle|tavernFactions|tavernStatusEffects|tavernInWorldMessages|tavernContractsLedger|tavernPsychProfile|tavernMilestones|tavernOutputBlueprint|tavernCharacterStats|tavernGroupRelations|tavernPhraseSnippets|tavernStoryChoices|tavernDiceTray|tavernQuoteCard|tavernNovelExport|tavernSlopInspector|tavernCostEstimator|tavernThemeGenerator)/.test(id)) return 'tavern-workshop';
+            if (/\/(presetCards)/.test(id)) return 'tavern-preset-cards';
+            if (/\/(tavernInputFormat|tavernInputDrafts|tavernTokenSlices|tavernCardThemes|tavernWebScraper|tavernSettingSearch|tavernHotkeys|tavernApiBalance|tavernDiagnostics|tavernDataMaid|tavernKeyPool|tavernCustomModels|tavernPresetDiff)/.test(id)) return 'tavern-utilities';
             return 'tavern-core';
           }
           return undefined;
