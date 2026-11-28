@@ -1,9 +1,10 @@
 {
   "version": "1.1.1",
-  "versionCode": 282,
-  "builtAt": "2026-11-27T13:44:44.704Z",
+  "versionCode": 283,
+  "builtAt": "2026-11-28T07:32:31.496Z",
   "notice": "幻触新版本发布，欢迎体验！",
   "changelog": [
+    "**全栈多轮深度体检与安全加固（Waves 2–3）**：修复大对象存储延迟驱逐回滚、虚拟列表远楼锚定视口偏移与远端同步并发删除竞态；加固硬件安全急停全通道/多设备同步止停、A/B 独立限时与郊狼 V3 上限同步、契约电击限时、灌肠失败熔断与悬浮窗双通道拒单回滚；完善 LLM 流式多工具越限拦截、多轮用量累加、OpenAI/Anthropic 引用提取、原生适配器非 JSON 兜底、URL/鉴权头清洗与临时 Key 按源绑定；封堵沙盒注释绕过 CSP、外链 `<script>`、ReDoS 重叠量词与 polyglot ZIP 越界，修复 MVU 顶层镜像/多行 `_.set`、STscript 具名参数白名单、记忆截断水位对齐、宏沙盒只读隔离、换装立绘解析及语音/音频/免提麦克风生命周期竞态。",
     "**5 轮全链路深度体检与高危隐患清零**：修复自定义请求头展开中文 `{{char}}`/`{{user}}` 宏触发 `fetch()` 非 ISO-8859-1 异常与 CRLF 风险；为 OpenAI `modalities` 与 Gemini `responseModalities` 补齐纯文模型 HTTP 400/422 自动降级重试及数组多模态正文提取；修复取消/报错还原草稿（`restore_user_input`）重复发送与覆盖新草稿问题；封堵 `forbid_external_media` 在 `<img data-src>`、CSS `url()`、闪照、译文、沉浸剧情及沙盒 CSP 的全部外链绕过；修复沙盒卡片离屏休眠唤醒回退旧快照与 `.tavern-scroll-canvas` 视口根容器偏差；修复 `tavernLazyStoreCache` 嵌套引用污染、`SignInCodeEngine` 误匹配世界书绑定键与误脱敏数字型 `worldbookGlobalTokenCap`；修复 Macros 2.0 嵌套 `{{setvar::k::{{? ...}}}}` 与空变量 `{{if}}` 误判、世界书 `@@fallback` 延迟触发、`.jsonl` 图片与 system 角色往返、`Alt+B/R/C/I` 快捷键陈旧闭包、STscript 管道状态覆盖、Oklch 配色误伤用户气泡、39 个弹窗 Android 返回键 `useOverlayBack` 及 Vite 3 处循环分包警告。",
     "**SillyTavern 终极补齐与四大底层性能优化（Wave 25）**：新增外链图片防 IP 泄露拦截与单卡信任白名单（`forbid_external_media`）、壁纸 Oklch 色彩空间自动适配台词/旁白配色、自定义请求头/请求体 `{{char}}`/`{{user}}`/`{{model}}` 宏替换、Gemini/OpenAI 原生内联图文出图渲染、生成中断/报错自动还原草稿（`restore_user_input`）以及设置搜索索引补齐；同步落地 `tavern-core` 5 块按需分包、世界书 1000 条 LRU 正则编译缓存、沙盒卡片 `IntersectionObserver` 离屏休眠（自动展开上限收紧至最近 3 楼）及 19 个工坊模块 `WeakMap` 内存热缓存（切卡 0 冗余反序列化）。",
     "**酒馆界面减法瘦身**：会话工具浮层由 62 个平铺按钮精简为 18 个高频核心卡片（创作/档案/视听 3 组整齐 6 宫格）+ 2 个默认折叠抽屉（`🎭 进阶导演与世界工坊` 显示已开启计数角标、`🛠️ 调试与维护` 默认收起）；单条 AI 气泡操作栏精简为 6 个高频动作 + `⋯` 更多展开条，聊天界面更清爽不拥挤。",
