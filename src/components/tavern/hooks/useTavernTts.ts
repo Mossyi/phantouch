@@ -47,7 +47,7 @@ export const useTavernTts = ({
   ttsSequenceRef,
   getTtsSpeechOptions,
 }: UseTavernTtsParams) => {
-  const speakingCountRef = useRef(0);
+  const activeSegmentsRef = useRef<Set<symbol>>(new Set());
   const [isTtsSpeaking, setIsTtsSpeaking] = useState(false);
 
   const speakSingleTavernSegment = useCallback(async (
@@ -56,7 +56,8 @@ export const useTavernTts = ({
     customTtsCfg: TavernCustomTtsConfig = loadTavernCustomTtsConfig(),
   ) => {
     const seq = ttsSequenceRef.current;
-    speakingCountRef.current += 1;
+    const token = Symbol('tavern-tts-segment');
+    activeSegmentsRef.current.add(token);
     setIsTtsSpeaking(true);
     try {
       const rate = store.getGenerationConfig().ttsPlaybackRate ?? 1;
@@ -85,8 +86,8 @@ export const useTavernTts = ({
         { force: true },
       );
     } finally {
-      speakingCountRef.current = Math.max(0, speakingCountRef.current - 1);
-      if (speakingCountRef.current === 0) setIsTtsSpeaking(false);
+      activeSegmentsRef.current.delete(token);
+      setIsTtsSpeaking(activeSegmentsRef.current.size > 0);
     }
   }, [store, ttsSequenceRef]);
 
@@ -120,7 +121,7 @@ export const useTavernTts = ({
 
   const stopAllTavernTts = useCallback(() => {
     ttsSequenceRef.current += 1;
-    speakingCountRef.current = 0;
+    activeSegmentsRef.current.clear();
     setIsTtsSpeaking(false);
     stopCustomTtsPlayback();
     TTSManager.getInstance().stop();

@@ -219,6 +219,8 @@ export const TavernApiTab: React.FC = () => {
   const [localSdResourcesLoading, setLocalSdResourcesLoading] = useState(false);
   const [localSdResourceMessage, setLocalSdResourceMessage] = useState<string | null>(null);
   const localSdResourceRequestRef = useRef<AbortController | null>(null);
+  const balanceReqIdRef = useRef(0);
+  const isMountedRef = useRef(true);
 
   const applyOfficialModels = (models: string[]) => {
     setOfficialModels(models);
@@ -275,6 +277,8 @@ export const TavernApiTab: React.FC = () => {
   }, [config.provider, officialModels.length]);
 
   useEffect(() => () => {
+    isMountedRef.current = false;
+    balanceReqIdRef.current += 1;
     officialModelsRequestRef.current?.abort();
     localSdResourceRequestRef.current?.abort();
     testAbortRef.current?.abort();
@@ -538,6 +542,10 @@ export const TavernApiTab: React.FC = () => {
   };
 
   const handleApplyProfile = (profile: TavernConnectionProfile) => {
+    testAbortRef.current?.abort();
+    testAbortRef.current = null;
+    balanceReqIdRef.current += 1;
+    setBalanceState({ loading: false });
     const nextConfig = applyConnectionProfileToConfig(profile);
     try {
       store.setTavernModelConfig(nextConfig);
@@ -2131,8 +2139,10 @@ export const TavernApiTab: React.FC = () => {
                 type="button"
                 disabled={balanceState.loading}
                 onClick={async () => {
+                  const reqId = ++balanceReqIdRef.current;
                   setBalanceState({ loading: true, summary: '正在查询接口余额…' });
                   const res = await queryTavernApiBalance(config.baseUrl, config.apiKey);
+                  if (!isMountedRef.current || balanceReqIdRef.current !== reqId) return;
                   setBalanceState({ loading: false, ok: res.ok, summary: res.summary });
                 }}
                 title={detectTavernBalanceProvider(config.baseUrl)

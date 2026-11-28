@@ -154,6 +154,12 @@ export class FemboyTrainingEngine {
       const message = error instanceof Error ? error.message : String(error);
       const activeSession = this.state.activeSession;
       if (isCurrentSession() && activeSession) {
+        const elapsedSeconds = Math.floor((Date.now() - activeSession.startedAt) / 1000);
+        activeSession.remainingSeconds = Math.max(0, activeSession.totalSeconds - elapsedSeconds);
+        if (this.timer) {
+          clearInterval(this.timer);
+          this.timer = null;
+        }
         activeSession.isPaused = true;
         activeSession.currentTip = `电击设备启动失败：${message}。任务已暂停，请检查郊狼连接或连接模式。`;
         await this.stopHardwareOutputs();

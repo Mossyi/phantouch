@@ -78,7 +78,9 @@ export const normalizeTavernMcpServer = (
   const slug = sanitizeSlug(typeof raw.slug === 'string' && raw.slug.trim() ? raw.slug : name, `srv_${index + 1}`);
   const originChanged = Boolean(prevServer && getOrigin(prevServer.url) !== getOrigin(safeUrl));
   const rememberAuth = !originChanged && raw.rememberAuth === true;
-  const rawAuth = !originChanged && typeof raw.authHeader === 'string' ? raw.authHeader.trim().slice(0, 400) : '';
+  const rawAuth = !originChanged && typeof raw.authHeader === 'string'
+    ? raw.authHeader.replace(/[\r\n\0]/g, '').trim().slice(0, 400)
+    : '';
   const discoveredTools = Array.isArray(raw.discoveredTools)
     ? raw.discoveredTools.map(normalizeToolDef).filter((t): t is TavernMcpToolDef => Boolean(t)).slice(0, MAX_MCP_TOOLS_PER_SERVER)
     : [];
@@ -193,10 +195,13 @@ const mcpJsonRpcRequest = async (
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
     };
-    if (server.authHeader?.trim()) {
-      headers.Authorization = server.authHeader.trim().includes(' ')
-        ? server.authHeader.trim()
-        : `Bearer ${server.authHeader.trim()}`;
+    const cleanAuth = typeof server.authHeader === 'string'
+      ? server.authHeader.replace(/[\r\n\0]/g, '').trim()
+      : '';
+    if (cleanAuth) {
+      headers.Authorization = cleanAuth.includes(' ')
+        ? cleanAuth
+        : `Bearer ${cleanAuth}`;
     }
     const resp = await fetch(safeUrl, {
       method: 'POST',

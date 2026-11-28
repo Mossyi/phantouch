@@ -29,14 +29,14 @@ export const isRetryableKeyOrChannelError = (errorOrStatus: unknown): boolean =>
     return [401, 403, 408, 429, 500, 502, 503, 504, 529].includes(errorOrStatus);
   }
   if (!errorOrStatus) return false;
-  const err = errorOrStatus as { name?: string; status?: number; message?: string };
-  if (err.name === 'AbortError') return false;
+  const err = errorOrStatus as { name?: string; status?: number; message?: string; nonRetryable?: boolean };
+  if (err.name === 'AbortError' || err.nonRetryable === true) return false;
   if (typeof err.status === 'number' && [401, 403, 408, 429, 500, 502, 503, 504, 529].includes(err.status)) {
     return true;
   }
   const msg = String(err.message || errorOrStatus || '').toLowerCase();
   if (/abort|cancel|取消|中断/.test(msg)) return false;
-  return /\b(?:429|401|403|408|500|502|503|504|529)\b|rate\s*limit|too\s*many\s*requests|quota|overloaded|timeout|timed\s*out|econnreset|network|fetch\s*failed|限流|超频|配额|超时|繁忙|不可用/.test(msg);
+  return /\b(?:429|401|403|408|500|502|503|504|529)\b|rate\s*limit|too\s*many\s*requests|quota|overloaded|timeout|timed\s*out|econnreset|network|fetch\s*failed|限流|超频|配额|超时|繁忙|不可用|超过\s*\d+\s*秒|网络请求未建立|网络连接/.test(msg);
 };
 
 const cooldownMapKey = (poolId: string, apiKey: string): string => `${poolId}::${apiKey}`;

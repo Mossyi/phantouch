@@ -347,7 +347,7 @@ const TavernPsychProfileModal = lazy(() => import('./TavernChatToolsModals').the
 const TavernMilestonesModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernMilestonesModal })));
 const TavernOutputBlueprintModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernOutputBlueprintModal })));
 import { TavernVirtualizedMessageList } from './TavernVirtualizedMessageList';
-import { useTavernTts } from './hooks/useTavernTts';
+import { resolveTavernBuiltInTtsKey, useTavernTts } from './hooks/useTavernTts';
 import { useTavernBatchSelection } from './hooks/useTavernBatchSelection';
 import { useTavernMemoryBooks } from './hooks/useTavernMemoryBooks';
 import { useTavernGuidedDirector } from './hooks/useTavernGuidedDirector';
@@ -2007,7 +2007,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   useOverlayBack(() => setShowArchives(false), showArchives);
   useOverlayBack(() => setShowBranchTree(false), showBranchTree);
   useOverlayBack(() => setShowVariablesModal(false), showVariablesModal);
-  useOverlayBack(() => setShowPromptInspector(false), showPromptInspector);
+  useOverlayBack(() => { setShowPromptInspector(false); setInspectedPromptSnapshot(null); }, showPromptInspector);
   useOverlayBack(() => setShowAuthorNoteModal(false), showAuthorNoteModal);
   useOverlayBack(() => setShowMemoryModal(false), showMemoryModal);
   useOverlayBack(() => setStatsBackupModal((prev) => ({ ...prev, open: false })), statsBackupModal.open);
@@ -2015,7 +2015,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   useOverlayBack(() => setInsertMsgTarget(null), Boolean(insertMsgTarget));
   useOverlayBack(() => setGuidedRegenTarget(null), Boolean(guidedRegenTarget));
   useOverlayBack(() => setShowCardExtractionModal(false), showCardExtractionModal);
-  useOverlayBack(() => setShowMessageFinder(false), showMessageFinder);
+  useOverlayBack(() => { setShowMessageFinder(false); setMessageQuery(''); setLocatedMessage(''); }, showMessageFinder);
   useOverlayBack(() => setShowAssemblyModal(false), showAssemblyModal);
   useOverlayBack(() => setViewingFlashImage(null), Boolean(viewingFlashImage));
   useOverlayBack(() => setEditingMessage(null), Boolean(editingMessage));
@@ -3300,9 +3300,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       let reply = '';
       const turnToolTraces: TavernToolTraceEntry[] = [];
 
+      const summaryResolvedKey = typeof pickNextApiKeyFromPool === 'function'
+        ? pickNextApiKeyFromPool(`summary:${tavernModelConfig.baseUrl || tavernModelConfig.provider}`, tavernModelConfig.apiKey).apiKey || tavernModelConfig.apiKey
+        : tavernModelConfig.apiKey;
       if (tavernModelConfig.provider === 'dzmm') {
         reply = await DZMMApiClient.chatWithCard({
-          apiToken: tavernModelConfig.apiKey,
+          apiToken: summaryResolvedKey,
           model: tavernModelConfig.model,
           userName: tavernModelConfig.userName,
           card: { ...activeCard, hardwareEnchanted: false },
@@ -3315,7 +3318,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         const useCustomModel = tavernModelConfig.provider === 'custom';
         const client = new LLMClient({
           ...llmConfig,
-          apiKey: useCustomModel ? tavernModelConfig.apiKey : llmConfig.apiKey,
+          apiKey: useCustomModel ? summaryResolvedKey : llmConfig.apiKey,
           baseUrl: useCustomModel ? tavernModelConfig.baseUrl : llmConfig.baseUrl,
           model: useCustomModel ? tavernModelConfig.model : llmConfig.model,
           selectedPersonaId: 'custom',
@@ -9066,9 +9069,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     prepareSpeech: (text) => {
       const speech = prepareTavernSpeechText(applyTavernTextRules(text, loadTavernTextRules(), 'tts').text, getTtsSpeechOptions());
       // 不保留括号旁白：电话里只读说出口的话
-      const liveEngine = useAppStore.getState().safetyConfig.ttsEngine;
-      const voice = resolveTavernVoiceConfig(activeCard.voiceSettings, liveEngine) || { gender: 'female' as const, rate: 1, pitch: 1 };
-      return TTSManager.getInstance().prepare(speech, voice);
+      const liveSafety = useAppStore.getState().safetyConfig;
+      const voice = resolveTavernVoiceConfig(activeCard.voiceSettings, liveSafety.ttsEngine) || { gender: 'female' as const, rate: 1, pitch: 1 };
+      return TTSManager.getInstance().prepare(speech, voice, resolveTavernBuiltInTtsKey(store, liveSafety));
     },
     stopSpeech: () => TTSManager.getInstance().stop(),
     sttOptions: buildSttOptions(safetyConfig, [store.getTavernModelConfig(), useAppStore.getState().llmConfig]),
@@ -11698,7 +11701,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         </div>
       </div>
 
-      {(showQuickMenu || showActionMenu || showMessageFinder) && <button aria-label="关闭会话菜单" onClick={() => { setShowQuickMenu(false); setShowActionMenu(false); setShowMessageFinder(false); }} className="fixed inset-0 z-[35] bg-black/25" />}
+      {(showQuickMenu || showActionMenu || showMessageFinder) && <button aria-label="关闭会话菜单" onClick={() => { setShowQuickMenu(false); setShowActionMenu(false); if (showMessageFinder) { setShowMessageFinder(false); setMessageQuery(''); setLocatedMessage(''); } }} className="fixed inset-0 z-[35] bg-black/25" />}
 
       {showQuickMenu && (
         <div className="tavern-quick-menu absolute bottom-[calc(10.1rem+clamp(0px,env(safe-area-inset-bottom,0px),1.75rem))] left-2 z-40 max-h-[52vh] w-72 overflow-y-auto rounded-2xl border border-pink-200 bg-white p-2 shadow-[0_16px_36px_rgba(15,23,42,0.18)]">

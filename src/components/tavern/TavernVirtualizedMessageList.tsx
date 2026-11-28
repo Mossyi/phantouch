@@ -190,7 +190,7 @@ export function TavernVirtualizedMessageList<T extends { id: string }>({
       if (startIndex > tailStart) startIndex = tailStart;
     }
 
-    // 若存在定位消息且在当前窗口外，将其作为孤立锚点单独挂载，避免一口气拉伸整个区间导致挂载数百条消息
+    // 若存在定位消息且在当前窗口外，将其放在真实偏移位置处独立挂载（切分 spacer），既不展开数百楼，又让 scrollIntoView 精准定位
     let isolatedPinnedIndex = -1;
     if (pinnedItemId) {
       const pinnedIdx = items.findIndex((it) => it.id === pinnedItemId);
@@ -199,14 +199,26 @@ export function TavernVirtualizedMessageList<T extends { id: string }>({
       }
     }
 
-    const topSpacerPx = Math.max(0, Math.round(offsets[startIndex]));
-    const bottomSpacerPx = Math.max(0, Math.round(offsets[count] - offsets[endIndex]));
+    const pinnedBefore = isolatedPinnedIndex >= 0 && isolatedPinnedIndex < startIndex;
+    const pinnedAfter = isolatedPinnedIndex >= 0 && isolatedPinnedIndex >= endIndex;
+    const topSpacerBeforePinnedPx = pinnedBefore ? Math.max(0, Math.round(offsets[isolatedPinnedIndex])) : 0;
+    const topSpacerPx = pinnedBefore
+      ? Math.max(0, Math.round(offsets[startIndex] - offsets[isolatedPinnedIndex + 1]))
+      : Math.max(0, Math.round(offsets[startIndex]));
+    const bottomSpacerPx = pinnedAfter
+      ? Math.max(0, Math.round(offsets[isolatedPinnedIndex] - offsets[endIndex]))
+      : Math.max(0, Math.round(offsets[count] - offsets[endIndex]));
+    const bottomSpacerAfterPinnedPx = pinnedAfter
+      ? Math.max(0, Math.round(offsets[count] - offsets[isolatedPinnedIndex + 1]))
+      : 0;
     return {
       startIndex,
       endIndex,
       isolatedPinnedIndex,
+      topSpacerBeforePinnedPx,
       topSpacerPx,
       bottomSpacerPx,
+      bottomSpacerAfterPinnedPx,
     };
   }, [estimatedItemHeight, items, keepTailCount, measureVersion, overscanPx, pinnedItemId, shouldVirtualize, viewport.clientHeight, viewport.scrollTop]);
 
@@ -226,6 +238,9 @@ export function TavernVirtualizedMessageList<T extends { id: string }>({
   const pinnedAfter = Boolean(pinnedItem && layout.isolatedPinnedIndex >= layout.endIndex);
   return (
     <div className={virtualContainerClass} data-virtualized-list="true" data-rendered-count={slice.length + (pinnedItem ? 1 : 0)}>
+      {pinnedBefore && layout.topSpacerBeforePinnedPx > 0 && (
+        <div aria-hidden="true" style={{ height: `${layout.topSpacerBeforePinnedPx}px` }} />
+      )}
       {pinnedBefore && pinnedItem && (
         <VirtualRow key={pinnedItem.id} itemId={pinnedItem.id} rowSpacingClass={rowSpacingClass} onMeasure={handleMeasure}>
           {renderItem(pinnedItem, layout.isolatedPinnedIndex)}
@@ -249,6 +264,9 @@ export function TavernVirtualizedMessageList<T extends { id: string }>({
         <VirtualRow key={pinnedItem.id} itemId={pinnedItem.id} rowSpacingClass={rowSpacingClass} onMeasure={handleMeasure}>
           {renderItem(pinnedItem, layout.isolatedPinnedIndex)}
         </VirtualRow>
+      )}
+      {pinnedAfter && layout.bottomSpacerAfterPinnedPx > 0 && (
+        <div aria-hidden="true" style={{ height: `${layout.bottomSpacerAfterPinnedPx}px` }} />
       )}
     </div>
   );

@@ -566,13 +566,8 @@ export const splitStScriptPipeline = (script: string): string[] => {
       continue;
     }
     if (blockDepth === 0 && macroDepth === 0) {
-      if (ch === '"') {
-        quote = ch;
-        current += ch;
-        continue;
-      }
-      // 仅在词边界开启单引号模式，避免英文缩写（如 I'm / don't）把后续整条 `| /trigger` 管道吞成字面量
-      if (ch === '\'' && (i === 0 || /[\s=,\[]/.test(input[i - 1]))) {
+      // 仅在词边界开启引号模式，避免尺寸单位（如 5"）或英文缩写（如 I'm / don't）把后续整条 `| /trigger` 管道吞成字面量
+      if ((ch === '"' || ch === '\'') && (i === 0 || /[\s=,\[]/.test(input[i - 1]))) {
         quote = ch;
         current += ch;
         continue;
@@ -626,10 +621,15 @@ const stripSurroundingQuotes = (value: string): string => {
       return trimmed;
     }
   }
-  return trimmed.slice(1, -1);
+  return trimmed
+    .slice(1, -1)
+    .replace(new RegExp(`\\\\(${quote === '"' ? '"' : '\''}|\\\\)`, 'g'), '$1');
 };
 
-const parseNamedArgsAndRest = (argStr: string): { named: Record<string, string>; positional: string } => {
+const parseNamedArgsAndRest = (
+  argStr: string,
+  allowedKeys?: ReadonlySet<string>,
+): { named: Record<string, string>; positional: string } => {
   const named: Record<string, string> = {};
   let idx = 0;
   const str = argStr.trim();
@@ -638,6 +638,7 @@ const parseNamedArgsAndRest = (argStr: string): { named: Record<string, string>;
     const match = str.slice(idx).match(/^([a-zA-Z_][a-zA-Z0-9_-]*)=/);
     if (!match) break;
     const key = match[1].toLowerCase();
+    if (allowedKeys && !allowedKeys.has(key)) break;
     idx += match[0].length;
     let val = '';
     if (str[idx] === '"' || str[idx] === '\'') {
@@ -765,7 +766,7 @@ const evaluateCondition = (leftRaw: string, ruleRaw: string, rightRaw: string): 
 };
 
 const parseKeyValArg = (arg: string, fallbackPipe: string): { key: string; value: string } | null => {
-  const { named, positional } = parseNamedArgsAndRest(arg);
+  const { named, positional } = parseNamedArgsAndRest(arg, new Set(['key']));
   if (named.key) {
     return { key: named.key.trim(), value: positional ? stripSurroundingQuotes(positional) : fallbackPipe };
   }
@@ -1245,7 +1246,10 @@ const runPipelineSegments = async (
       }
 
       case 'inject': {
-        const { named, positional } = parseNamedArgsAndRest(arg);
+        const { named, positional } = parseNamedArgsAndRest(
+          arg,
+          new Set(['id', 'position', 'depth', 'role', 'ephemeral', 'scan']),
+        );
         const text = stripSurroundingQuotes(positional) || state.pipe;
         const posRaw = (named.position || 'chat').toLowerCase();
         const position: TavernPromptInjection['position'] = posRaw === 'before'
@@ -1735,7 +1739,7 @@ const runPipelineSegments = async (
       }
 
       case 'sendas': {
-        const { named, positional } = parseNamedArgsAndRest(arg);
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['name', 'char']));
         let speakerName = stripSurroundingQuotes((named.name || named.char || '').trim());
         let body = positional.trim();
         if (!speakerName) {
@@ -2015,7 +2019,7 @@ const runPipelineSegments = async (
       }
 
       case 'mes-edit': {
-        const { named, positional } = parseNamedArgsAndRest(arg);
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['id']));
         const rawIdx = named.id !== undefined ? Number(named.id) : -1;
         const idx = Number.isInteger(rawIdx) ? rawIdx : -1;
         const nextContent = stripSurroundingQuotes(positional || state.pipe || '');

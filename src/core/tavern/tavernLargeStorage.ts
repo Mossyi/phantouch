@@ -171,6 +171,11 @@ const mirrorToLocalStorageSafely = (
         lastMirroredLocalValue.delete(key);
         try { localStorage.removeItem(key); } catch {}
         try { localStorage.setItem(tsKeyFor(key), String(now)); } catch {}
+      } else {
+        try {
+          const existingLocal = localStorage.getItem(key);
+          if (existingLocal !== null) lastMirroredLocalValue.set(key, existingLocal);
+        } catch {}
       }
       return { localSaved: false, offloadedToIdb: true };
     }
@@ -188,6 +193,11 @@ const mirrorToLocalStorageSafely = (
     lastMirroredLocalValue.delete(key);
     try { localStorage.removeItem(key); } catch {}
     try { localStorage.setItem(tsKeyFor(key), String(now)); } catch {}
+  } else {
+    try {
+      const existingLocal = localStorage.getItem(key);
+      if (existingLocal !== null) lastMirroredLocalValue.set(key, existingLocal);
+    } catch {}
   }
   return { localSaved: false, offloadedToIdb: true };
 };

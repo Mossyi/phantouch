@@ -77,7 +77,9 @@ export class DZMMApiClient {
   }
 
   static async chatWithCard(options: DZMMChatOptions): Promise<string> {
-    const apiToken = typeof options.apiToken === 'string' ? options.apiToken.trim().slice(0, 1000) : '';
+    const rawToken = typeof options.apiToken === 'string' ? options.apiToken : '';
+    const firstTokenLine = rawToken.split(/[\r\n,，;；]+/).map((s) => s.trim()).find(Boolean) || '';
+    const apiToken = firstTokenLine.replace(/[\r\n\0]/g, '').trim().slice(0, 1000);
     if (!apiToken) throw new Error('缺少 DZMM API Token');
     const model = typeof options.model === 'string' ? options.model.trim().slice(0, 200) : '';
     if (!model) throw new Error('尚未选择 DZMM 模型');

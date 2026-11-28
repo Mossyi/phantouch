@@ -111,11 +111,11 @@ export const parseZipEntries = async (buffer: ArrayBuffer): Promise<Map<string, 
     if (
       zipStart > 0
       && zipStart + rawCdOffset + cdSize <= bytes.byteLength
-      && (totalEntries === 0 || readUint32LE(view, zipStart + rawCdOffset) === 0x02014b50)
+      && (totalEntries === 0 || (zipStart + rawCdOffset + 4 <= bytes.byteLength && readUint32LE(view, zipStart + rawCdOffset) === 0x02014b50))
     ) {
       baseOffset = zipStart;
       cdOffset = zipStart + rawCdOffset;
-    } else if (eocdOffset >= cdSize && (totalEntries === 0 || readUint32LE(view, eocdOffset - cdSize) === 0x02014b50)) {
+    } else if (eocdOffset >= cdSize && (totalEntries === 0 || (eocdOffset - cdSize + 4 <= bytes.byteLength && readUint32LE(view, eocdOffset - cdSize) === 0x02014b50))) {
       const derivedBase = (eocdOffset - cdSize) - rawCdOffset;
       if (derivedBase >= 0) {
         baseOffset = derivedBase;

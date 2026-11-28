@@ -185,18 +185,21 @@ export class DeviceManager {
   private stateListeners: Set<DeviceStateCallback> = new Set();
   private emergencyStopListeners: Set<EmergencyStopCallback> = new Set();
   private outputRefusalListeners: Set<EmsOutputRefusalCallback> = new Set();
+  private dglabQrUrlListeners: Set<(qrUrl: string) => void> = new Set();
 
   private activeToyPatternTimer: any = null;
   private activeEnemaPatternTimer: any = null;
-  private activeEmsStopTimer: any = null;
+  private activeEmsStopTimers: Record<'A' | 'B', ReturnType<typeof setTimeout> | null> = { A: null, B: null };
   private turboTimer: any = null;
   private enemaOperationTimers: Set<ReturnType<typeof setTimeout>> = new Set();
   private toyOperationGeneration = 0;
   private enemaOperationGeneration = 0;
   private emsOperationGeneration = 0;
+  private emsChannelGenerations: Record<'A' | 'B', number> = { A: 0, B: 0 };
   private emergencyStopGeneration = 0;
-  private scheduledOutputStopTimers: Partial<Record<'ems' | 'toy', ReturnType<typeof setTimeout>>> = {};
-  private scheduledOutputGenerations: Record<'ems' | 'toy', number> = { ems: 0, toy: 0 };
+  private modeGeneration = 0;
+  private scheduledOutputStopTimers: Partial<Record<'emsA' | 'emsB' | 'toy', ReturnType<typeof setTimeout>>> = {};
+  private scheduledOutputGenerations: Record<'emsA' | 'emsB' | 'toy', number> = { emsA: 0, emsB: 0, toy: 0 };
 
   /**
    * 下调安全上限的瞬间，设备还没收到停止指令，仍会按旧上限回报输出。
@@ -274,6 +277,12 @@ export class DeviceManager {
           this.currentState.deviceName = detail || 'DG-LAB 连接异常';
         }
         this.notifyState();
+      },
+      onQrUrlUpdate: (qrUrl) => {
+        if (this.currentMode !== 'dglab') return;
+        this.dglabQrUrlListeners.forEach((cb) => {
+          try { cb(qrUrl); } catch {}
+        });
       },
       onStrengthUpdate: (strengthA, strengthB, limitA, limitB) => {
         if (this.currentMode !== 'dglab') return;
@@ -510,11 +519,22 @@ export class DeviceManager {
     if (next.volcengineTtsVoice !== undefined) {
       next.volcengineTtsVoice = String(next.volcengineTtsVoice).trim().slice(0, 200) || 'zh_female_vv_uranus_bigtts';
     }
+    const prevMaxA = this.safetyConfig.maxEmsStrengthA;
+    const prevMaxB = this.safetyConfig.maxEmsStrengthB;
     this.safetyConfig = next;
     if (!wasEmergencyLocked && this.safetyConfig.emergencyLock) {
       this.notifyEmergencyStop();
       void this.emergencyStop();
       return;
+    }
+
+    if (
+      (next.maxEmsStrengthA !== prevMaxA || next.maxEmsStrengthB !== prevMaxB)
+      && this.currentMode === 'ble'
+      && this.bleManagers.ems.isConnected()
+      && this.bleManagers.ems.getEmsProtocolVersion() === 'coyote_v3'
+    ) {
+      void this.syncCoyoteV3HardwareLimits().catch(() => {});
     }
 
     const outputExceedsNewLimit = this.currentState.ems.strengthA > next.maxEmsStrengthA
@@ -729,35 +749,60 @@ export class DeviceManager {
     this.turboTimer = null;
   }
 
-  private clearEmsOperations() {
+  private async syncCoyoteV3HardwareLimits(): Promise<void> {
+    if (this.currentMode !== 'ble' || !this.bleManagers.ems.isConnected()) return;
+    if (this.bleManagers.ems.getEmsProtocolVersion() !== 'coyote_v3') return;
+    const limitA = Math.max(0, Math.min(200, Math.round(this.safetyConfig.maxEmsStrengthA)));
+    const limitB = Math.max(0, Math.min(200, Math.round(this.safetyConfig.maxEmsStrengthB)));
+    const packet = CoyoteV3Protocol.buildBFPacket(limitA, limitB, 128, 128, 128, 128);
+    await this.enqueueHardwareWrite('ems', () => this.bleManagers.ems.sendPacket(packet));
+  }
+
+  private clearEmsOperations(channel: 'A' | 'B' | 'AB' = 'AB') {
     this.emsOperationGeneration++;
-    if (this.activeEmsStopTimer) clearTimeout(this.activeEmsStopTimer);
-    this.activeEmsStopTimer = null;
+    const channels: Array<'A' | 'B'> = channel === 'AB' ? ['A', 'B'] : [channel];
+    for (const ch of channels) {
+      this.emsChannelGenerations[ch]++;
+      if (this.activeEmsStopTimers[ch]) {
+        clearTimeout(this.activeEmsStopTimers[ch]!);
+        this.activeEmsStopTimers[ch] = null;
+      }
+    }
   }
 
-  private invalidateScheduledOutputStop(outputType: 'ems' | 'toy') {
-    const timer = this.scheduledOutputStopTimers[outputType];
-    if (timer) clearTimeout(timer);
-    delete this.scheduledOutputStopTimers[outputType];
-    this.scheduledOutputGenerations[outputType]++;
+  private invalidateScheduledOutputStop(outputType: 'ems' | 'toy', channel: 'A' | 'B' | 'AB' = 'AB') {
+    const keys: Array<'emsA' | 'emsB' | 'toy'> = outputType === 'toy'
+      ? ['toy']
+      : (channel === 'A' ? ['emsA'] : channel === 'B' ? ['emsB'] : ['emsA', 'emsB']);
+    for (const key of keys) {
+      const timer = this.scheduledOutputStopTimers[key];
+      if (timer) clearTimeout(timer);
+      delete this.scheduledOutputStopTimers[key];
+      this.scheduledOutputGenerations[key]++;
+    }
   }
 
-  scheduleOutputStop(outputType: 'ems' | 'toy', durationSec: number): void {
+  scheduleOutputStop(outputType: 'ems' | 'toy', durationSec: number, channel: 'A' | 'B' | 'AB' = 'AB'): void {
     this.assertFiniteNumber(durationSec, '定时停止时长');
     const boundedDuration = Math.max(1, Math.min(3600, Math.round(durationSec)));
-    this.invalidateScheduledOutputStop(outputType);
-    const generation = this.scheduledOutputGenerations[outputType];
-    this.scheduledOutputStopTimers[outputType] = setTimeout(() => {
-      if (generation !== this.scheduledOutputGenerations[outputType]) return;
-      delete this.scheduledOutputStopTimers[outputType];
-      const stopPromise = outputType === 'ems'
-        ? this.setEmsStrength('AB', 0)
-        : this.stopToy();
-      void stopPromise.catch((error) => {
-        console.warn(`${outputType} 定时停止失败:`, error);
-        void this.latchEmergencyStop();
-      });
-    }, boundedDuration * 1000);
+    this.invalidateScheduledOutputStop(outputType, channel);
+    const keys: Array<{ key: 'emsA' | 'emsB' | 'toy'; stopCh?: 'A' | 'B' }> = outputType === 'toy'
+      ? [{ key: 'toy' }]
+      : (channel === 'A' ? [{ key: 'emsA', stopCh: 'A' }] : channel === 'B' ? [{ key: 'emsB', stopCh: 'B' }] : [{ key: 'emsA', stopCh: 'A' }, { key: 'emsB', stopCh: 'B' }]);
+    for (const entry of keys) {
+      const generation = this.scheduledOutputGenerations[entry.key];
+      this.scheduledOutputStopTimers[entry.key] = setTimeout(() => {
+        if (generation !== this.scheduledOutputGenerations[entry.key]) return;
+        delete this.scheduledOutputStopTimers[entry.key];
+        const stopPromise = entry.stopCh
+          ? this.setEmsStrength(entry.stopCh, 0)
+          : this.stopToy();
+        void stopPromise.catch((error) => {
+          console.warn(`${entry.key} 定时停止失败:`, error);
+          void this.latchEmergencyStop();
+        });
+      }, boundedDuration * 1000);
+    }
   }
 
   private clearEnemaOperations() {
@@ -791,14 +836,17 @@ export class DeviceManager {
     const parsed = YCYIMBridgeClient.parseConnectCode(connectCode);
     if (!parsed) throw new Error('连接码格式错误，应为“UID Token”');
     if (this.currentMode !== 'bridge') await this.switchMode('bridge');
+    const modeGen = this.modeGeneration;
 
     this.currentState.connectionStatus = 'connecting';
     this.notifyState();
     try {
       this.imClient.setBridgeUrl(bridgeUrl);
       const loggedIn = await this.imClient.loginBridge(parsed.rawUserId, parsed.token);
+      if (modeGen !== this.modeGeneration || this.currentMode !== 'bridge') return;
       if (!loggedIn) throw new Error('API Bridge 登录失败，请确认本地服务已启动且连接码有效');
       const status = await this.imClient.getStatus();
+      if (modeGen !== this.modeGeneration || this.currentMode !== 'bridge') return;
       if (!status.isReady) throw new Error('API Bridge 已响应，但腾讯 IM 尚未就绪');
 
       this.currentMode = 'bridge';
@@ -813,6 +861,7 @@ export class DeviceManager {
         const wsUrl = new URL(this.imClient.getBridgeUrl());
         wsUrl.protocol = wsUrl.protocol === 'https:' ? 'wss:' : 'ws:';
         await this.imClient.connectWebSocket(wsUrl.toString(), (message) => {
+          if (this.currentMode !== 'bridge' || modeGen !== this.modeGeneration) return;
           if (message?.type === 'heartbeat') {
             this.currentState.lastHeartbeat = Date.now();
             this.currentState.connectionStatus = message.data?.isReady === false ? 'error' : 'connected';
@@ -826,30 +875,44 @@ export class DeviceManager {
         // HTTP API 已可用时，WebSocket 仅作为可选的实时状态通道。
       }
     } catch (error) {
-      this.currentMode = 'bridge';
-      this.currentState.connectionMode = 'bridge';
-      this.currentState.connectionStatus = 'error';
-      this.notifyState();
+      if (modeGen === this.modeGeneration && this.currentMode === 'bridge') {
+        this.currentState.connectionStatus = 'error';
+        this.notifyState();
+      }
       throw error;
     }
   }
 
   async connectDGLabSocket(wsUrl: string = 'ws://127.0.0.1:5678'): Promise<string> {
     if (this.currentMode !== 'dglab') await this.switchMode('dglab');
+    const modeGen = this.modeGeneration;
     this.currentState.connectionMode = 'dglab';
     this.currentState.connectionStatus = 'connecting';
     this.currentState.deviceName = '正在连接 DG-LAB 服务器...';
     this.notifyState();
     try {
       const qrUrl = await this.dglabClient.connect(wsUrl);
+      if (modeGen !== this.modeGeneration || this.currentMode !== 'dglab') {
+        this.dglabClient.disconnect();
+        throw new Error('连接模式已切换，已取消 DG-LAB 连接');
+      }
       this.currentState.lastHeartbeat = Date.now();
       this.notifyState();
       return qrUrl;
     } catch (err) {
-      this.currentState.connectionStatus = 'error';
-      this.notifyState();
+      if (modeGen === this.modeGeneration && this.currentMode === 'dglab') {
+        this.currentState.connectionStatus = 'error';
+        this.notifyState();
+      }
       throw err;
     }
+  }
+
+  subscribeDglabQrUrl(cb: (qrUrl: string) => void): () => void {
+    this.dglabQrUrlListeners.add(cb);
+    return () => {
+      this.dglabQrUrlListeners.delete(cb);
+    };
   }
 
   getDGLabClient(): DGLabSocketClient {
@@ -1166,6 +1229,12 @@ export class DeviceManager {
   }
 
   setEmsProtocolVersion(version: EMSProtocolVersion) {
+    if (this.bleManagers.ems.isConnected()) {
+      const current = this.bleManagers.ems.getEmsProtocolVersion();
+      const currentIsYcy = current === 'v1' || current === 'v2';
+      const nextIsYcy = version === 'v1' || version === 'v2';
+      if (currentIsYcy !== nextIsYcy || (!currentIsYcy && current !== version)) return;
+    }
     this.bleManagers.ems.setEmsProtocolVersion(version);
   }
 
@@ -1203,6 +1272,7 @@ export class DeviceManager {
   // ================= 连接管理 =================
 
   async switchMode(mode: ConnectionMode): Promise<void> {
+    this.modeGeneration++;
     await this.emergencyStop();
     if (this.currentMode === 'ble' && mode !== 'ble') await this.disconnectBle();
     if (this.currentMode === 'bridge' && mode !== 'bridge') this.imClient.disconnect();
@@ -1262,12 +1332,17 @@ export class DeviceManager {
   }
 
   async connectBle(category: BLECategory): Promise<void> {
+    if (this.currentMode !== 'ble') await this.switchMode('ble');
+    const modeGen = this.modeGeneration;
     try {
-      if (this.currentMode !== 'ble') await this.switchMode('ble');
       this.currentState.connectionStatus = 'connecting';
       this.notifyState();
 
       const info = await this.bleManagers[category].scanAndConnect(category);
+      if (modeGen !== this.modeGeneration || this.currentMode !== 'ble') {
+        await this.bleManagers[category].disconnect().catch(() => {});
+        return;
+      }
       if (category === 'ems') {
         const ver = this.bleManagers.ems.getEmsProtocolVersion();
         const lowerName = (info.name || '').toLowerCase();
@@ -1275,6 +1350,8 @@ export class DeviceManager {
           if (!info.name || info.name.includes('智能硬件') || lowerName.startsWith('47l')) {
             info.name = `郊狼 Coyote 3.0 (${info.name || '47L121000'})`;
           }
+          // 同步用户真实安全上限到 Coyote V3 硬件软上限 (0xBF)，禁止停留在 200/200
+          await this.syncCoyoteV3HardwareLimits().catch(() => {});
         } else if (ver === 'coyote_v2') {
           if (!info.name || info.name.includes('智能硬件') || lowerName.includes('d-lab') || lowerName.includes('estim')) {
             info.name = `郊狼 Coyote 2.0 (${info.name || 'D-LAB'})`;
@@ -1332,14 +1409,33 @@ export class DeviceManager {
       this.currentState.deviceId = info.id;
       this.notifyState();
     } catch (e: any) {
-      this.currentState.connectionStatus = 'error';
-      this.notifyState();
+      if (modeGen === this.modeGeneration && this.currentMode === 'ble') {
+        const hasOtherConnected = Object.values(this.currentState.devices).some((d) => d.isConnected);
+        if (hasOtherConnected) {
+          this.updateGlobalConnectionStatus();
+        } else {
+          this.currentState.connectionStatus = 'error';
+        }
+        this.notifyState();
+      }
       throw e;
     }
   }
 
   async disconnectBle(category?: BLECategory) {
+    const wasConnected = category
+      ? this.currentState.devices[category].isConnected || this.bleManagers[category].isConnected()
+      : Object.values(this.currentState.devices).some((d) => d.isConnected)
+        || Object.values(this.bleManagers).some((m) => m.isConnected());
     await this.emergencyStop();
+    if (wasConnected && !this.suppressReentrantEmergencyStop) {
+      this.suppressReentrantEmergencyStop = true;
+      try {
+        this.notifyEmergencyStop();
+      } finally {
+        this.suppressReentrantEmergencyStop = false;
+      }
+    }
     if (category) {
       await this.bleManagers[category].disconnect();
       // H2 修复：BLEManager.disconnect() 会抑制 onDisconnect 事件，
@@ -1617,10 +1713,13 @@ export class DeviceManager {
     if (this.currentMode === 'dglab' && strength > 0 && !this.dglabClient.isConnected()) {
       throw new Error('DG-LAB 郊狼 App 尚未扫码绑定');
     }
-    this.invalidateScheduledOutputStop('ems');
-    if (this.activeEmsStopTimer) {
-      clearTimeout(this.activeEmsStopTimer);
-      this.activeEmsStopTimer = null;
+    this.invalidateScheduledOutputStop('ems', channel);
+    const stopChannels: Array<'A' | 'B'> = channel === 'AB' ? ['A', 'B'] : [channel];
+    for (const ch of stopChannels) {
+      if (this.activeEmsStopTimers[ch]) {
+        clearTimeout(this.activeEmsStopTimers[ch]!);
+        this.activeEmsStopTimers[ch] = null;
+      }
     }
     const stopGen = this.emergencyStopGeneration;
 
@@ -1793,9 +1892,11 @@ export class DeviceManager {
 
     const wave = EMSWaveEngine.getWave(waveName);
     if (!wave) return `未知波形: ${waveName}`;
-    this.invalidateScheduledOutputStop('ems');
-    this.clearEmsOperations();
+    this.invalidateScheduledOutputStop('ems', channel);
+    this.clearEmsOperations(channel);
     const emsGen = this.emsOperationGeneration;
+    const chGenA = this.emsChannelGenerations.A;
+    const chGenB = this.emsChannelGenerations.B;
     const stopGen = this.emergencyStopGeneration;
     const canonicalWaveId = wave.id;
     if (durationSec !== undefined) {
@@ -1933,18 +2034,23 @@ export class DeviceManager {
       AchievementEngine.getInstance().checkHardwareAction('ems_wave', canonicalWaveId);
     }
     if (durationSec !== undefined) {
-      if (this.activeEmsStopTimer) {
-        clearTimeout(this.activeEmsStopTimer);
-        this.activeEmsStopTimer = null;
-      }
-      this.activeEmsStopTimer = setTimeout(() => {
-        if (emsGen === this.emsOperationGeneration && stopGen === this.emergencyStopGeneration) {
-          void this.setEmsStrength(channel, 0).catch((error) => {
-            console.warn('EMS 定时停止失败:', error);
-            if (emsGen === this.emsOperationGeneration) void this.latchEmergencyStop();
-          });
+      const timerChannels: Array<'A' | 'B'> = channel === 'AB' ? ['A', 'B'] : [channel];
+      for (const ch of timerChannels) {
+        const expectedChGen = ch === 'A' ? chGenA : chGenB;
+        if (this.activeEmsStopTimers[ch]) {
+          clearTimeout(this.activeEmsStopTimers[ch]!);
+          this.activeEmsStopTimers[ch] = null;
         }
-      }, durationSec * 1000);
+        this.activeEmsStopTimers[ch] = setTimeout(() => {
+          this.activeEmsStopTimers[ch] = null;
+          if (expectedChGen === this.emsChannelGenerations[ch] && stopGen === this.emergencyStopGeneration) {
+            void this.setEmsStrength(ch, 0).catch((error) => {
+              console.warn(`EMS 通道 ${ch} 定时停止失败:`, error);
+              if (expectedChGen === this.emsChannelGenerations[ch]) void this.latchEmergencyStop();
+            });
+          }
+        }, durationSec * 1000);
+      }
     }
     const autoNote = autoStartedStrength !== null
       ? `；原本强度为 0，已自动按安全下限 ${autoStartedStrength} 起振`
@@ -2125,6 +2231,9 @@ export class DeviceManager {
   async triggerTurbo(durationSec: number = 5): Promise<string> {
     if (this.safetyConfig.emergencyLock) return '急停锁已激活，拒绝执行';
     this.assertFiniteNumber(durationSec, 'Turbo 时长');
+    if (this.currentMode === 'ble' && !this.bleManagers.toy.isConnected()) {
+      throw new Error('玩具蓝牙设备尚未连接');
+    }
     durationSec = Math.min(60, Math.max(1, durationSec));
     this.clearToyOperations();
     const generation = this.toyOperationGeneration;
@@ -2160,7 +2269,16 @@ export class DeviceManager {
       b: this.safetyConfig.maxToyMotorBRate,
       c: this.safetyConfig.maxToyMotorCRate,
     });
-    await this.setToyMotor(20, 20, 20);
+    try {
+      await this.setToyMotor(20, 20, 20);
+    } catch (error) {
+      if (generation === this.toyOperationGeneration) {
+        this.currentState.toy.isTurbo = false;
+        this.simulator.setTurbo(false);
+        this.notifyState();
+      }
+      throw error;
+    }
     if (generation !== this.toyOperationGeneration || this.safetyConfig.emergencyLock) {
       return '超频冲刺已被中止';
     }
@@ -2337,10 +2455,12 @@ export class DeviceManager {
     this.simulator.setEnemaPattern(pattern.name);
     this.notifyState();
 
-    // 绝对兜底：即使某一步卡住不再推进，也必须在上限到点时停机。
+    // 绝对兜底：即使某一步卡住不再推进，也必须在上限到点时停机；停机失败立即锁死急停。
     this.scheduleEnemaOperation(() => {
       if (generation === this.enemaOperationGeneration) {
-        void this.stopEnema().catch(() => undefined);
+        void this.stopEnema().catch(() => {
+          if (generation === this.enemaOperationGeneration) void this.latchEmergencyStop();
+        });
       }
     }, totalLimitSec * 1000);
 
@@ -2415,20 +2535,29 @@ export class DeviceManager {
   async stopEnema(): Promise<void> {
     this.clearEnemaOperations();
     this.simulator.stopEnema();
-
-    if (this.currentMode === 'ble') {
-      if (this.bleManagers.enema.isConnected()) {
-        const packet = YCYEnemaProtocol.buildStopPacket();
-        await this.enqueueHardwareWrite('enema', () => this.bleManagers.enema.sendPacket(packet), true);
-      }
-    } else if (this.currentMode === 'bridge') {
-      await this.triggerBridgeEvent('_stop_all');
-    }
     this.currentState.enema.peristalticState = 0;
     this.currentState.enema.waterPumpState = 0;
     this.currentState.enema.activePattern = null;
     this.currentState.enema.patternRemainingSec = 0;
     this.notifyState();
+
+    if (this.currentMode === 'ble') {
+      if (this.bleManagers.enema.isConnected()) {
+        const packet = YCYEnemaProtocol.buildStopPacket();
+        try {
+          await this.enqueueHardwareWrite('enema', () => this.bleManagers.enema.sendPacket(packet), true);
+        } catch (queueErr) {
+          try {
+            await this.sendPacketWithTimeout(this.bleManagers.enema.sendPacket(packet));
+          } catch {
+            await this.latchEmergencyStop();
+            throw queueErr;
+          }
+        }
+      }
+    } else if (this.currentMode === 'bridge') {
+      await this.triggerBridgeEvent('_stop_all');
+    }
   }
 
   // ================= 全局一键紧急制动 (E-STOP) =================
@@ -2472,44 +2601,45 @@ export class DeviceManager {
     this.currentState.enema.patternRemainingSec = 0;
     this.notifyState();
 
-    const stopPhysicalOutputs = async () => {
+    const stopPhysicalOutputs = async (includeDglab: boolean) => {
       this.simulator.emergencyStop();
-      if (stoppedMode === 'dglab') {
-        await this.dglabClient.emergencyStop();
-      } else if (stoppedMode === 'ble') {
-        const attempts: Promise<void>[] = [];
-        if (this.bleManagers.ems.isConnected()) {
-          const ver = this.bleManagers.ems.getEmsProtocolVersion();
-          if (ver === 'coyote_v2') {
-            attempts.push(this.sendPacketWithTimeout(this.bleManagers.ems.sendPacket(CoyoteV2Protocol.buildStopPacket())));
-          } else if (ver === 'coyote_v3') {
-            attempts.push(this.sendPacketWithTimeout(this.bleManagers.ems.sendPacket(CoyoteV3Protocol.buildStopPacket(this.nextCoyoteSeq()))));
-          } else if (ver === 'v1') {
-            attempts.push(this.sendPacketWithTimeout(this.bleManagers.ems.sendPacket(YCYEMSProtocol.buildV1StopPacket())));
-          } else {
-            attempts.push(this.sendPacketWithTimeout(this.bleManagers.ems.sendPacket(YCYEMSProtocol.buildStopPacket())));
-          }
-        }
-        if (this.bleManagers.toy.isConnected()) {
-          attempts.push(this.sendPacketWithTimeout(this.bleManagers.toy.sendPacket(this.toyStopPacket())));
-        }
-        if (this.bleManagers.enema.isConnected()) {
-          attempts.push(this.sendPacketWithTimeout(this.bleManagers.enema.sendPacket(YCYEnemaProtocol.buildStopPacket())));
-        }
-        const results = await Promise.allSettled(attempts);
-        const failures = results
-          .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
-          .map((result) => result.reason instanceof Error ? result.reason.message : String(result.reason));
-        if (failures.length > 0) throw new Error(failures.join('; '));
-      } else if (stoppedMode === 'bridge') {
-        const ok = await this.imClient.sendCommand('_stop_all');
-        if (!ok) throw new Error('桥接急停失败');
+      const attempts: Promise<void>[] = [];
+      if (includeDglab && (stoppedMode === 'dglab' || this.dglabClient.isConnected())) {
+        attempts.push(this.dglabClient.emergencyStop());
       }
+      if (this.bleManagers.ems.isConnected()) {
+        const ver = this.bleManagers.ems.getEmsProtocolVersion();
+        if (ver === 'coyote_v2') {
+          attempts.push(this.sendPacketWithTimeout(this.bleManagers.ems.sendPacket(CoyoteV2Protocol.buildStopPacket())));
+        } else if (ver === 'coyote_v3') {
+          attempts.push(this.sendPacketWithTimeout(this.bleManagers.ems.sendPacket(CoyoteV3Protocol.buildStopPacket(this.nextCoyoteSeq()))));
+        } else if (ver === 'v1') {
+          attempts.push(this.sendPacketWithTimeout(this.bleManagers.ems.sendPacket(YCYEMSProtocol.buildV1StopPacket())));
+        } else {
+          attempts.push(this.sendPacketWithTimeout(this.bleManagers.ems.sendPacket(YCYEMSProtocol.buildStopPacket())));
+        }
+      }
+      if (this.bleManagers.toy.isConnected()) {
+        attempts.push(this.sendPacketWithTimeout(this.bleManagers.toy.sendPacket(this.toyStopPacket())));
+      }
+      if (this.bleManagers.enema.isConnected()) {
+        attempts.push(this.sendPacketWithTimeout(this.bleManagers.enema.sendPacket(YCYEnemaProtocol.buildStopPacket())));
+      }
+      if (stoppedMode === 'bridge') {
+        attempts.push(this.imClient.sendCommand('_stop_all').then((ok) => {
+          if (!ok) throw new Error('桥接急停失败');
+        }));
+      }
+      const results = await Promise.allSettled(attempts);
+      const failures = results
+        .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
+        .map((result) => result.reason instanceof Error ? result.reason.message : String(result.reason));
+      if (failures.length > 0) throw new Error(failures.join('; '));
     };
 
     let stopError: unknown = null;
     try {
-      await stopPhysicalOutputs();
+      await stopPhysicalOutputs(true);
     } catch (error) {
       stopError = error;
     }
@@ -2532,7 +2662,7 @@ export class DeviceManager {
         && this.currentState.enema.waterPumpState === 0
       );
       if (!noNewSession) return;
-      return stopPhysicalOutputs();
+      return stopPhysicalOutputs(false);
     }).catch((error) => {
       console.warn('急停补偿指令发送失败:', error);
     });

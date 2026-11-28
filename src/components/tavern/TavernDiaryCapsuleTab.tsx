@@ -172,7 +172,11 @@ export const TavernDiaryCapsuleTab: React.FC = () => {
               >
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <span className="text-2xl">{diary.avatar}</span>
+                    {/^(?:data:image\/|https?:\/\/)/i.test(diary.avatar) ? (
+                      <img src={diary.avatar} alt={diary.author} className="h-8 w-8 rounded-full object-cover border border-pink-200" />
+                    ) : (
+                      <span className="text-2xl">{diary.avatar}</span>
+                    )}
                     <div>
                       <h4 className="text-xs font-black text-slate-800">{diary.author}</h4>
                       <span className="text-[9.5px] text-slate-400 font-mono">{diary.date}</span>

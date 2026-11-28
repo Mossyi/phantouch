@@ -39,11 +39,30 @@ const boundedInteger = (value: unknown, fallback: number, minimum: number, maxim
   return Number.isFinite(parsed) ? Math.min(maximum, Math.max(minimum, Math.round(parsed))) : fallback;
 };
 
+const safeSliceHead = (source: string, length: number): string => {
+  if (length <= 0) return '';
+  if (length >= source.length) return source;
+  let end = length;
+  const code = source.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return source.slice(0, Math.max(0, end));
+};
+
+const safeSliceTail = (source: string, length: number): string => {
+  if (length <= 0) return '';
+  if (length >= source.length) return source;
+  let start = source.length - length;
+  const code = source.charCodeAt(start);
+  if (code >= 0xdc00 && code <= 0xdfff) start += 1;
+  return source.slice(Math.min(source.length, start));
+};
+
 const truncateTextToTokenBudget = (value: string, tokenBudget: number): string => {
   const source = String(value || '');
   if (!source || tokenBudget <= 0) return '';
   if (estimateTavernTokenCount(source) <= tokenBudget) return source;
   const marker = '\n…【中间内容因上下文预算已省略】…\n';
+  const markerTokens = estimateTavernTokenCount(marker);
   let low = 1;
   let high = source.length;
   let best = '';
@@ -51,10 +70,10 @@ const truncateTextToTokenBudget = (value: string, tokenBudget: number): string =
     const keptCharacters = Math.floor((low + high) / 2);
     const headLength = Math.ceil(keptCharacters * 0.6);
     const tailLength = Math.max(0, keptCharacters - headLength);
-    const useMarker = tailLength > 0 && tokenBudget > 20;
+    const useMarker = tailLength > 0 && tokenBudget >= markerTokens + 16;
     const candidate = tailLength > 0
-      ? `${source.slice(0, headLength)}${useMarker ? marker : ''}${source.slice(-tailLength)}`
-      : source.slice(0, headLength);
+      ? `${safeSliceHead(source, headLength)}${useMarker ? marker : ''}${safeSliceTail(source, tailLength)}`
+      : safeSliceHead(source, headLength);
     if (estimateTavernTokenCount(candidate) <= tokenBudget) {
       best = candidate;
       low = keptCharacters + 1;
@@ -62,7 +81,7 @@ const truncateTextToTokenBudget = (value: string, tokenBudget: number): string =
       high = keptCharacters - 1;
     }
   }
-  return best || source.slice(0, Math.max(1, Math.min(source.length, tokenBudget)));
+  return best || safeSliceHead(source, Math.max(1, Math.min(source.length, tokenBudget)));
 };
 
 export const buildTavernContextWindow = <T extends TavernContextMessage>(
@@ -94,7 +113,7 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
   for (let i = validMessages.length - 1; i >= 0; i -= 1) {
     const msg = validMessages[i];
     if (msg.role === 'system') {
-      if (convCount <= generation.historyMessages) source.push(msg);
+      if (convCount < generation.historyMessages) source.push(msg);
       continue;
     }
     if (convCount >= generation.historyMessages) {
@@ -162,7 +181,7 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
 
   const desiredLatestReserve = latestConversationIndex >= 0
     ? Math.min(
-        Math.max(minLatestBudget, latestActualTokens),
+        latestActualTokens,
         Math.max(minLatestBudget, Math.floor(remainingHistoryTokens * 0.6)),
       )
     : 0;

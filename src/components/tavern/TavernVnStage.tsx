@@ -52,8 +52,10 @@ const EMOTION_ASSET_SYNONYMS: Record<string, string[]> = {
   smug: ['smug', 'wink', 'tease', 'grin', 'smirk', 'playful', '戏谑', '坏笑', '调侃'],
 };
 
+import { resolveCardActiveExpressions } from '../../core/tavern/tavernCostumes';
+
 export const resolveCardPortrait = (card: TavernCharacterCard, emotion?: TavernEmotionKey): string | null => {
-  const exp = card.expressions;
+  const exp = resolveCardActiveExpressions(card);
   if (exp) {
     if (emotion && exp[emotion]) return exp[emotion] || null;
     if (exp.neutral) return exp.neutral || null;

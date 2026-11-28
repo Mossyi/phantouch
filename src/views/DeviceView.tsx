@@ -23,9 +23,15 @@ export const DeviceView: React.FC = () => {
   const [showHelp, setShowHelp] = useState(false);
   // 「已复制」状态的定时器：卸载时清理，避免卸载后仍有回调触发状态更新。
   const dglabCopiedTimerRef = useRef<number | null>(null);
-  useEffect(() => () => {
-    if (dglabCopiedTimerRef.current !== null) window.clearTimeout(dglabCopiedTimerRef.current);
-  }, []);
+  useEffect(() => {
+    const unsubQr = deviceManager.subscribeDglabQrUrl((nextQr) => {
+      setDglabQrUrl(nextQr);
+    });
+    return () => {
+      unsubQr();
+      if (dglabCopiedTimerRef.current !== null) window.clearTimeout(dglabCopiedTimerRef.current);
+    };
+  }, [deviceManager]);
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -296,12 +302,13 @@ export const DeviceView: React.FC = () => {
             </div>
             <select
               value={emsVersion}
+              disabled={deviceState.connectionMode === 'ble' && deviceState.devices.ems.isConnected}
               onChange={(event) => {
                 const nextVer = event.target.value as 'v1' | 'v2' | 'coyote_v2' | 'coyote_v3';
                 setEmsVersion(nextVer);
                 deviceManager.setEmsProtocolVersion(nextVer);
               }}
-              className="rounded-xl border border-pink-200 bg-white px-2.5 py-1 text-[10px] font-bold text-pink-700 outline-none"
+              className="rounded-xl border border-pink-200 bg-white px-2.5 py-1 text-[10px] font-bold text-pink-700 outline-none disabled:opacity-50"
             >
               <option value="v2">役次元 EMS 二代 V2</option>
               <option value="v1">役次元 EMS 一代 V1</option>

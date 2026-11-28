@@ -120,14 +120,25 @@ export const ControlView: React.FC = () => {
   }, [deviceManager, syncStoreFromDevice]);
 
   useEffect(() => {
+    const unsubscribeEStop = deviceManager.subscribeEmergencyStop(() => {
+      pendingMotorRef.current = null;
+      pendingStrengthA.current = null;
+      pendingStrengthB.current = null;
+      if (strengthDebounceTimer.current) {
+        clearTimeout(strengthDebounceTimer.current);
+        strengthDebounceTimer.current = null;
+      }
+    });
     return () => {
+      unsubscribeEStop();
+      pendingMotorRef.current = null;
       // 组件卸载时 flush 待发强度并清理定时器
       if (strengthDebounceTimer.current) clearTimeout(strengthDebounceTimer.current);
       flushPendingStrength();
       if (dragReleaseTimerA.current) clearTimeout(dragReleaseTimerA.current);
       if (dragReleaseTimerB.current) clearTimeout(dragReleaseTimerB.current);
     };
-  }, [flushPendingStrength]);
+  }, [deviceManager, flushPendingStrength]);
 
   // EMS 手动控制
   const handleStrengthChange = (channel: 'A' | 'B', val: number) => {
@@ -186,6 +197,7 @@ export const ControlView: React.FC = () => {
       setActionError('急停锁已激活，解除锁定前不能启动 EMS。');
       return;
     }
+    if (isActionRunningRef.current) return;
     const current = useAppStore.getState().deviceState;
     const nextA = channel === 'A' || channel === 'AB'
       ? Math.min(safetyConfig.maxEmsStrengthA, Math.max(0, localStrengthA + delta))
@@ -577,7 +589,10 @@ export const ControlView: React.FC = () => {
             <div className="flex items-center justify-between pt-1">
               <button
                 type="button"
-                onClick={() => void deviceManager.stopToy().catch((error) => setActionError(error?.message || String(error)))}
+                onClick={() => {
+                  pendingMotorRef.current = null;
+                  void deviceManager.stopToy().catch((error) => setActionError(error?.message || String(error)));
+                }}
                 className="w-full py-2.5 rounded-xl bg-pink-100 hover:bg-pink-200 text-pink-900 text-xs font-bold border border-pink-300 transition-all active:scale-95 shadow-sm"
               >
                 停止所有马达

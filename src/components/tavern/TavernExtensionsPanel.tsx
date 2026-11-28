@@ -1501,7 +1501,11 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                       onClick={() => {
                         const res = installBuiltInQuickReplyPack(qrSets, pack.id);
                         if (!res.installed) {
-                          flashNotice(`套装「${pack.name}」已安装`);
+                          flashNotice(
+                            res.reason === 'limit'
+                              ? '快捷回复组已达数量上限，请先删除旧组再安装'
+                              : `套装「${pack.name}」已安装`,
+                          );
                           return;
                         }
                         commitQrSets(res.sets, `已安装官方快捷套装「${res.packName}」`);

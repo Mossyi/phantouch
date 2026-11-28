@@ -1143,7 +1143,9 @@ export const pushTavernDataToNas = async (options?: {
             nextMessageCounts[key] = Math.max(previousCount, counts.messageCount);
           }
           processedKeyVersions.set(key, seenVersion);
-          processedDeletes.add(key);
+          if ((keyMutationVersions.get(key) || 0) === seenVersion) {
+            processedDeletes.add(key);
+          }
           result.uploaded += 1;
         } catch (error) {
           result.failed += 1;
@@ -1663,6 +1665,7 @@ export const queueTavernSyncMutation = (detail: Pick<TavernSyncMutationDetail, '
     }
     pendingKeys.delete(key);
     pendingDeletes.add(key);
+    keyMutationVersions.set(key, (keyMutationVersions.get(key) || 0) + 1);
   } else {
     pendingDeletes.delete(key);
     pendingKeys.add(key);

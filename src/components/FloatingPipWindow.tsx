@@ -109,8 +109,10 @@ export const FloatingPipWindow: React.FC = () => {
   // 悬浮球拖拽触发
   const handleOrbDragStart = (e: React.TouchEvent | React.MouseEvent) => {
     const isTouch = 'touches' in e;
-    const clientX = isTouch ? e.touches[0].clientX : (e as React.MouseEvent).clientX;
-    const clientY = isTouch ? e.touches[0].clientY : (e as React.MouseEvent).clientY;
+    const touch = isTouch ? e.touches[0] : null;
+    if (isTouch && !touch) return;
+    const clientX = touch ? touch.clientX : (e as React.MouseEvent).clientX;
+    const clientY = touch ? touch.clientY : (e as React.MouseEvent).clientY;
 
     const rect = orbRef.current?.getBoundingClientRect();
     dragStartRef.current = {
@@ -126,8 +128,10 @@ export const FloatingPipWindow: React.FC = () => {
   // 展开面板标题栏拖拽触发
   const handlePanelDragStart = (e: React.TouchEvent | React.MouseEvent) => {
     const isTouch = 'touches' in e;
-    const clientX = isTouch ? e.touches[0].clientX : (e as React.MouseEvent).clientX;
-    const clientY = isTouch ? e.touches[0].clientY : (e as React.MouseEvent).clientY;
+    const touch = isTouch ? e.touches[0] : null;
+    if (isTouch && !touch) return;
+    const clientX = touch ? touch.clientX : (e as React.MouseEvent).clientX;
+    const clientY = touch ? touch.clientY : (e as React.MouseEvent).clientY;
 
     const rect = panelRef.current?.getBoundingClientRect();
     dragStartRef.current = {
@@ -146,8 +150,10 @@ export const FloatingPipWindow: React.FC = () => {
       if (!isDraggingOrb && !isDraggingPanel) return;
 
       const isTouch = 'touches' in e;
-      const clientX = isTouch ? (e as TouchEvent).touches[0].clientX : (e as MouseEvent).clientX;
-      const clientY = isTouch ? (e as TouchEvent).touches[0].clientY : (e as MouseEvent).clientY;
+      const touch = isTouch ? (e as TouchEvent).touches[0] : null;
+      if (isTouch && !touch) return;
+      const clientX = touch ? touch.clientX : (e as MouseEvent).clientX;
+      const clientY = touch ? touch.clientY : (e as MouseEvent).clientY;
 
       const deltaX = clientX - dragStartRef.current.pointerX;
       const deltaY = clientY - dragStartRef.current.pointerY;
@@ -204,22 +210,39 @@ export const FloatingPipWindow: React.FC = () => {
   }, [isDraggingOrb, isDraggingPanel]);
 
   useEffect(() => {
+    if (!floatingWindowState.isOpen) {
+      setIsDraggingOrb(false);
+      setIsDraggingPanel(false);
+    } else if (floatingWindowState.isExpanded) {
+      setIsDraggingOrb(false);
+    } else {
+      setIsDraggingPanel(false);
+    }
+  }, [floatingWindowState.isOpen, floatingWindowState.isExpanded]);
+
+  useEffect(() => {
     if (isDraggingOrb || isDraggingPanel) {
       window.addEventListener('touchmove', handleMove, { passive: false });
       window.addEventListener('touchend', handleEnd);
+      window.addEventListener('touchcancel', handleEnd);
       window.addEventListener('mousemove', handleMove);
       window.addEventListener('mouseup', handleEnd);
+      window.addEventListener('blur', handleEnd);
     } else {
       window.removeEventListener('touchmove', handleMove);
       window.removeEventListener('touchend', handleEnd);
+      window.removeEventListener('touchcancel', handleEnd);
       window.removeEventListener('mousemove', handleMove);
       window.removeEventListener('mouseup', handleEnd);
+      window.removeEventListener('blur', handleEnd);
     }
     return () => {
       window.removeEventListener('touchmove', handleMove);
       window.removeEventListener('touchend', handleEnd);
+      window.removeEventListener('touchcancel', handleEnd);
       window.removeEventListener('mousemove', handleMove);
       window.removeEventListener('mouseup', handleEnd);
+      window.removeEventListener('blur', handleEnd);
     };
   }, [isDraggingOrb, isDraggingPanel, handleMove, handleEnd]);
 
@@ -383,7 +406,11 @@ export const FloatingPipWindow: React.FC = () => {
     video.addEventListener('leavepictureinpicture', handleLeavePip);
     return () => {
       video.removeEventListener('leavepictureinpicture', handleLeavePip);
+      if ((document as any).pictureInPictureElement === video) {
+        void (document as any).exitPictureInPicture?.().catch(() => undefined);
+      }
       stopPipStream();
+      setFloatingWindowState({ isPipActive: false });
     };
   }, [floatingWindowState.isOpen, setFloatingWindowState]);
 
@@ -469,8 +496,11 @@ export const FloatingPipWindow: React.FC = () => {
         runManualAction(() => dev.setEmsStrength('AB', nextA));
       } else {
         runManualAction(async () => {
-          await dev.setEmsStrength('A', nextA);
-          await dev.setEmsStrength('B', nextB);
+          const [resA, resB] = await Promise.all([
+            dev.setEmsStrength('A', nextA),
+            dev.setEmsStrength('B', nextB),
+          ]);
+          return [resA, resB].filter(Boolean).join('; ');
         });
       }
     }
@@ -565,7 +595,11 @@ export const FloatingPipWindow: React.FC = () => {
               </span>
             </div>
 
-            <div className="flex items-center gap-1">
+            <div
+              className="flex items-center gap-1"
+              onMouseDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+            >
               <button
                 type="button"
                 onClick={handleRequestSystemPip}

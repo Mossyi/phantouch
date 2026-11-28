@@ -7,7 +7,7 @@ export const TAVERN_CONNECTION_PROFILES_KEY = 'ycy_tavern_connection_profiles_v1
 export const MAX_TAVERN_CONNECTION_PROFILES = 20;
 
 const DZMM_CARD_CHAT_BASE_URL = 'https://api.sillytraven.dev/api/xiaoshuoai/ext/v2';
-const BLOCKED_HEADER_KEYS = new Set(['host', 'content-length', 'transfer-encoding', 'connection', 'origin', 'referer']);
+const BLOCKED_HEADER_KEYS = new Set(['host', 'content-length', 'transfer-encoding', 'connection', 'origin', 'referer', 'cookie', 'keep-alive', 'upgrade']);
 const BLOCKED_BODY_KEYS = new Set(['messages', 'contents', 'input', 'model', 'stream', 'tools', 'system', 'systemInstruction']);
 
 export interface TavernConnectionProfile {
@@ -69,7 +69,15 @@ export interface TavernConnectionProfile {
   updatedAt: number;
 }
 
-const transientProfileKeys = new Map<string, string>();
+const transientProfileKeys = new Map<string, { apiKey: string; origin: string }>();
+
+const getProfileOrigin = (baseUrl: string): string => {
+  try {
+    return new URL(baseUrl).origin;
+  } catch {
+    return '';
+  }
+};
 
 const sanitizeId = (value: unknown, fallback: string): string => {
   const s = typeof value === 'string' ? value.trim() : '';
@@ -134,7 +142,7 @@ export const normalizeCustomHeaders = (value: unknown): Record<string, string> |
     const key = String(rawKey || '').trim().slice(0, 80);
     if (!key || !/^[a-zA-Z0-9_-]+$/.test(key) || BLOCKED_HEADER_KEYS.has(key.toLowerCase())) continue;
     if (typeof rawVal !== 'string') continue;
-    const val = rawVal.replace(/[\r\n]/g, '').trim().slice(0, 500);
+    const val = rawVal.replace(/[\r\n\0]/g, '').trim().slice(0, 500);
     if (!val) continue;
     out[key] = val;
     count += 1;
@@ -174,7 +182,7 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
   if (!baseUrl) return null;
   const id = sanitizeId(raw.id, `conn_${Date.now().toString(36)}_${index}`);
   const rememberApiKey = raw.rememberApiKey === true;
-  const storedKey = rememberApiKey && typeof raw.apiKey === 'string' ? raw.apiKey.trim().slice(0, 1000) : '';
+  const storedKey = rememberApiKey && typeof raw.apiKey === 'string' ? raw.apiKey.trim().slice(0, 4000) : '';
   const model = typeof raw.model === 'string' && raw.model.trim()
     ? raw.model.trim().slice(0, 200)
     : (provider === 'dzmm' ? 'nalang-max-0826-16k' : 'gpt-4o');
@@ -318,7 +326,10 @@ export const loadTavernConnectionProfiles = (): TavernConnectionProfile[] => {
       const normalized = normalizeConnectionProfile(raw[i], i);
       if (!normalized || seen.has(normalized.id)) continue;
       seen.add(normalized.id);
-      const transientKey = transientProfileKeys.get(normalized.id);
+      const transientEntry = transientProfileKeys.get(normalized.id);
+      const transientKey = transientEntry && transientEntry.origin === getProfileOrigin(normalized.baseUrl)
+        ? transientEntry.apiKey
+        : '';
       out.push({
         ...normalized,
         apiKey: normalized.apiKey || transientKey || '',
@@ -333,14 +344,14 @@ export const loadTavernConnectionProfiles = (): TavernConnectionProfile[] => {
 export const saveTavernConnectionProfiles = (profiles: TavernConnectionProfile[]): boolean => {
   const sanitized: TavernConnectionProfile[] = [];
   const seen = new Set<string>();
-  const pendingTransientUpdates: Array<[string, string | null]> = [];
+  const pendingTransientUpdates: Array<[string, { apiKey: string; origin: string } | null]> = [];
   for (let i = 0; i < profiles.length && sanitized.length < MAX_TAVERN_CONNECTION_PROFILES; i += 1) {
     const item = profiles[i];
     const normalized = normalizeConnectionProfile(item, i);
     if (!normalized || seen.has(normalized.id)) continue;
     seen.add(normalized.id);
     if (item.apiKey && item.apiKey.trim() && !normalized.rememberApiKey) {
-      pendingTransientUpdates.push([normalized.id, item.apiKey.trim().slice(0, 1000)]);
+      pendingTransientUpdates.push([normalized.id, { apiKey: item.apiKey.trim().slice(0, 4000), origin: getProfileOrigin(normalized.baseUrl) }]);
     } else {
       pendingTransientUpdates.push([normalized.id, null]);
     }

@@ -475,12 +475,15 @@ export const BUILT_IN_QR_STARTER_PACKS: readonly QuickReplyStarterPack[] = [
 export const installBuiltInQuickReplyPack = (
   sets: readonly TavernQuickReplySet[],
   packId: string,
-): { sets: TavernQuickReplySet[]; installed: boolean; packName: string } => {
+): { sets: TavernQuickReplySet[]; installed: boolean; packName: string; reason?: 'not-found' | 'duplicate' | 'limit' } => {
   const pack = BUILT_IN_QR_STARTER_PACKS.find((p) => p.id === packId);
-  if (!pack) return { sets: [...sets], installed: false, packName: '' };
+  if (!pack) return { sets: [...sets], installed: false, packName: '', reason: 'not-found' };
   const exists = sets.some((s) => s.name.trim() === pack.name.trim());
   if (exists) {
-    return { sets: [...sets], installed: false, packName: pack.name };
+    return { sets: [...sets], installed: false, packName: pack.name, reason: 'duplicate' };
+  }
+  if (sets.length >= MAX_QUICK_REPLY_SETS) {
+    return { sets: [...sets], installed: false, packName: pack.name, reason: 'limit' };
   }
   const newSet: TavernQuickReplySet = {
     id: createId('qrset'),
@@ -496,7 +499,7 @@ export const installBuiltInQuickReplyPack = (
     updatedAt: Date.now(),
   };
   return {
-    sets: [...sets, newSet].slice(0, MAX_QUICK_REPLY_SETS),
+    sets: [...sets, newSet],
     installed: true,
     packName: pack.name,
   };

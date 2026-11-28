@@ -1,6 +1,7 @@
 import { isPrivateNetworkHost, isVolcengineArkPlanApiBaseUrl, parseCustomModelApiBaseUrl } from '../apiBaseUrl';
 import { hasSameApiCredentialScope } from '../llmConfig';
 import { fetchTextWithTimeout } from '../httpClient';
+import { expandCustomRequestHeaders, sanitizeApiKeyForHeader, stripConflictingHeaders } from './nativeProviderAdapters';
 
 export const MODEL_CATALOG_LIMITATION = '目录只列出接口返回的模型 ID，不代表每个模型都能对话，也不代表账号还有额度。';
 const MAX_MODELS = 300;
@@ -171,19 +172,28 @@ export const fetchOpenAIModelCatalog = async (options: FetchModelCatalogOptions)
   const protocol = options.protocol || 'openai';
   const resolved = resolveOpenAIModelsUrl(options.baseUrl, protocol);
   if (!('url' in resolved)) return resolved;
-  const secret = typeof options.apiKey === 'string' ? options.apiKey.trim().slice(0, 1000) : '';
+  const secret = sanitizeApiKeyForHeader(options.apiKey, 4_000);
   const localHost = isPrivateNetworkHost(new URL(resolved.url).hostname);
   if (!secret && !localHost) {
     return { ok: false, code: 'missing-key', message: '请先填写这个地址对应的 API Key，再获取模型列表。', requestUrl: resolved.url };
   }
+  const sanitizedCustom = expandCustomRequestHeaders(options.customHeaders);
+  const blockedHeaders = [
+    'accept',
+    ...(secret
+      ? (protocol === 'anthropic' ? ['x-api-key'] : protocol === 'gemini' ? ['x-goog-api-key'] : ['authorization'])
+      : []),
+  ];
   const headers: Record<string, string> = {
-    ...(options.customHeaders || {}),
+    ...stripConflictingHeaders(sanitizedCustom, blockedHeaders),
     Accept: 'application/json',
   };
   if (secret) {
     if (protocol === 'anthropic') {
       headers['x-api-key'] = secret;
-      headers['anthropic-version'] = headers['anthropic-version'] || '2023-06-01';
+      if (!Object.keys(headers).some((k) => k.toLowerCase() === 'anthropic-version')) {
+        headers['anthropic-version'] = '2023-06-01';
+      }
       headers['anthropic-dangerous-direct-browser-access'] = 'true';
     } else if (protocol === 'gemini') {
       headers['x-goog-api-key'] = secret;

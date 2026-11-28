@@ -131,36 +131,62 @@ const stripNestedXmlThinkBlocks = (input: string): string => {
   return out;
 };
 
-/** 扫描同名可嵌套 XML 思考块（提取最外层完整思维链正文） */
+/** 扫描同名可嵌套 XML 思考块（提取最外层完整思维链正文，兼容重复开标签仅闭合一次的容错语义） */
 const extractNestedXmlThinkBlocks = (input: string): string[] => {
   const results: string[] = [];
-  const tokenRe = /<+(\/?)\s*(thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?:(?=\s|>)[^>]*>+|\b(?=_never_used_))/gi;
   const openOnlyRe = /<+(thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?=\s|>)[^>]*>/gi;
   const closeOnlyRe = /<+\/+\s*(thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?\s*>+|<+\/+\s*(thinking|think|thought|reasoning|lsp_thinking|seed:think)_never_used_[a-zA-Z0-9_-]*/gi;
-  void tokenRe;
   const combinedRe = new RegExp(`(?:${openOnlyRe.source})|(?:${closeOnlyRe.source})`, 'gi');
-  let depth = 0;
-  let rootTag = '';
-  let bodyStart = -1;
+  const tokens: Array<{ kind: 'open' | 'close'; tag: string; start: number; end: number }> = [];
   let m: RegExpExecArray | null;
   while ((m = combinedRe.exec(input)) !== null) {
     const openTag = m[1]?.toLowerCase();
     const closeTag = (m[2] || m[3])?.toLowerCase();
     if (openTag) {
-      if (depth === 0) {
-        rootTag = openTag;
-        bodyStart = m.index + m[0].length;
-        depth = 1;
-      } else if (openTag === rootTag) {
-        depth += 1;
+      tokens.push({ kind: 'open', tag: openTag, start: m.index, end: m.index + m[0].length });
+    } else if (closeTag) {
+      tokens.push({ kind: 'close', tag: closeTag, start: m.index, end: m.index + m[0].length });
+    }
+  }
+  if (tokens.length === 0) return results;
+
+  const remainingCloses = new Map<string, number>();
+  for (const tok of tokens) {
+    if (tok.kind === 'close') {
+      remainingCloses.set(tok.tag, (remainingCloses.get(tok.tag) || 0) + 1);
+    }
+  }
+
+  const stack: Array<{ tag: string; bodyStart: number }> = [];
+  for (const tok of tokens) {
+    if (tok.kind === 'open') {
+      stack.push({ tag: tok.tag, bodyStart: tok.end });
+    } else {
+      const leftAfterThis = Math.max(0, (remainingCloses.get(tok.tag) || 1) - 1);
+      remainingCloses.set(tok.tag, leftAfterThis);
+      let matchIdx = -1;
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        if (stack[i].tag === tok.tag) {
+          matchIdx = i;
+          break;
+        }
       }
-    } else if (closeTag && depth > 0 && closeTag === rootTag) {
-      depth -= 1;
-      if (depth === 0 && bodyStart >= 0) {
-        const inner = input.slice(bodyStart, m.index).trim();
+      if (matchIdx < 0) continue;
+      let popFrom = matchIdx;
+      if (leftAfterThis === 0) {
+        for (let i = 0; i <= matchIdx; i += 1) {
+          if (stack[i].tag === tok.tag) {
+            popFrom = i;
+            break;
+          }
+        }
+      }
+      // 重复开标签合并闭合时取最内层同类开标签之后的正文，避免把多余的 `<think>` 残留进提取结果
+      const bodyStart = stack[matchIdx].bodyStart;
+      stack.splice(popFrom);
+      if (stack.length === 0) {
+        const inner = input.slice(bodyStart, tok.start).trim();
         if (inner) results.push(inner);
-        rootTag = '';
-        bodyStart = -1;
       }
     }
   }
@@ -563,8 +589,14 @@ export function deduplicateRepetitiveText(raw: string, userPrompt?: string): str
     if (DEDUP_PLACEHOLDER_TEST_RE.test(fullMatch)) return fullMatch;
     const n1 = normalizeForComparison(s1);
     const n2 = normalizeForComparison(s2);
-    if (n1.length >= 4 && (n1 === n2 || (n1.length > 6 && (n1.startsWith(n2) || n2.startsWith(n1))))) {
-      return s1 + (p2 || p1);
+    if (n1.length >= 4 && n2.length >= 4) {
+      const isNearPrefixDup = Math.min(n1.length, n2.length) >= 6
+        && Math.abs(n1.length - n2.length) <= 3
+        && (n1.startsWith(n2) || n2.startsWith(n1));
+      if (n1 === n2 || isNearPrefixDup) {
+        const kept = n2.length > n1.length ? s2 : s1;
+        return kept + (p2 || p1);
+      }
     }
     return fullMatch;
   });

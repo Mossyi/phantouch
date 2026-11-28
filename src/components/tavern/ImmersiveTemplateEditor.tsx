@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Sparkles } from 'lucide-react';
+import { useOverlayBack } from './useOverlayBack';
 import { readImmersiveTemplateDefinition } from '../../core/tavern/immersiveTemplateLibrary';
 import {
   IMMERSIVE_GROUP_PLAY, IMMERSIVE_SKETCH_PLAY, IMMERSIVE_TEMPLATE_CATEGORIES,
@@ -27,6 +28,10 @@ export const ImmersiveTemplateEditor: React.FC<Props> = ({ initial, existing, re
   const request = useRef<AbortController | null>(null);
   const saving = useRef(false);
   useEffect(() => () => request.current?.abort(), []);
+  useOverlayBack(() => {
+    if (busy !== 'save') onCancel();
+  }, true);
+  useOverlayBack(() => setConfirming(false), confirming);
 
   const generate = async () => {
     if (!idea.trim() || request.current || saving.current) return;

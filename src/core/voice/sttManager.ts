@@ -276,6 +276,10 @@ export class STTManager {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
       });
+      if (operationGeneration !== this.operationGeneration) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       localStream = stream;
       const AudioContextCtor = window.AudioContext || (window as any).webkitAudioContext;
       const context: AudioContext = new AudioContextCtor();
@@ -332,8 +336,8 @@ export class STTManager {
       if (localContext) {
         void localContext.close().catch(() => undefined);
       }
-      this.cleanupCloudAudio();
       if (operationGeneration === this.operationGeneration) {
+        this.cleanupCloudAudio();
         this.onStateCb?.(false, error?.message || '麦克风权限被拒绝');
       }
     }
@@ -476,6 +480,10 @@ export class STTManager {
   finishListening() {
     if (this.audioContext) {
       void this.finalizeCloudListening(true, this.operationGeneration);
+      return;
+    }
+    if (!this.isListeningNow) {
+      this.stopListening();
       return;
     }
     try { this.recognition?.stop(); } catch {}

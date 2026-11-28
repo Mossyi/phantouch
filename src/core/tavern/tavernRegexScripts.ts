@@ -206,8 +206,12 @@ const getCachedCompiledRegex = (source: string, flags: string): RegExp | null =>
  * 正确跳过转义字符与 `[...]` 字符类（避免误杀 `([a-z+])+` 等安全线性正则）。
  */
 export const hasNestedQuantifierRisk = (source: string): boolean => {
-  const stack: boolean[] = [];
+  const stack: Array<{ hadInnerQuantifier: boolean; hasAlternation: boolean; contentStart: number }> = [];
   let inCharClass = false;
+  let wildcardQuantifierCount = 0;
+  let prevWasBroadWildcard = false;
+  let charClassStart = -1;
+
   const isUnboundedOrMultiQuantifier = (str: string, pos: number): number => {
     const ch = str[pos];
     if (ch === '+' || ch === '*') return 1;
@@ -223,41 +227,136 @@ export const hasNestedQuantifierRisk = (source: string): boolean => {
     return 0;
   };
 
+  const hasOverlappingAlternation = (groupBody: string): boolean => {
+    // 跳过非捕获/前瞻/命名捕获前缀 `(?:...)` / `(?<name>...)`
+    const body = groupBody.replace(/^\?(?::|=|!|<=|<!|<[^>]+>)/, '');
+    const branches: string[] = [];
+    let cur = '';
+    let depth = 0;
+    let inCls = false;
+    for (let j = 0; j < body.length; j += 1) {
+      const c = body[j];
+      if (c === '\\') {
+        cur += body.slice(j, j + 2);
+        j += 1;
+        continue;
+      }
+      if (inCls) {
+        if (c === ']') inCls = false;
+        cur += c;
+        continue;
+      }
+      if (c === '[') {
+        inCls = true;
+        cur += c;
+        continue;
+      }
+      if (c === '(') {
+        depth += 1;
+        cur += c;
+        continue;
+      }
+      if (c === ')') {
+        depth = Math.max(0, depth - 1);
+        cur += c;
+        continue;
+      }
+      if (c === '|' && depth === 0) {
+        branches.push(cur);
+        cur = '';
+        continue;
+      }
+      cur += c;
+    }
+    branches.push(cur);
+    if (branches.length < 2) return false;
+    for (let a = 0; a < branches.length; a += 1) {
+      const ba = branches[a];
+      if (!ba) return true;
+      // 含通配符 `.` / 宽字符类 / 否定字符类的重复分支极易重叠回溯（如 `(.|\n)+`）
+      if (/(^|[^\\])\.|\\[sSwWdD]|\[\\s\\S\]|\[\^/.test(ba)) return true;
+      for (let b = a + 1; b < branches.length; b += 1) {
+        const bb = branches[b];
+        if (!bb) return true;
+        if (ba === bb || ba.startsWith(bb) || bb.startsWith(ba)) return true;
+      }
+    }
+    return false;
+  };
+
   for (let i = 0; i < source.length; i += 1) {
     const ch = source[i];
     if (ch === '\\') {
+      const nextCh = source[i + 1] || '';
+      // 拒绝带量词的反向引用（如 `(a+)\1+`）
+      if (!inCharClass && nextCh >= '1' && nextCh <= '9') {
+        if (isUnboundedOrMultiQuantifier(source, i + 2) > 0) return true;
+      }
+      prevWasBroadWildcard = !inCharClass && /[sSwWdD]/.test(nextCh);
+      if (!inCharClass && !prevWasBroadWildcard) wildcardQuantifierCount = 0;
       i += 1;
       continue;
     }
     if (inCharClass) {
-      if (ch === ']') inCharClass = false;
+      if (ch === ']') {
+        inCharClass = false;
+        const clsBody = source.slice(charClassStart + 1, i);
+        prevWasBroadWildcard = clsBody.startsWith('^') || /\\s\\S|\\S\\s|\\w\\W|\\d\\D/.test(clsBody);
+        if (!prevWasBroadWildcard) wildcardQuantifierCount = 0;
+      }
       continue;
     }
     if (ch === '[') {
       inCharClass = true;
+      charClassStart = i;
+      prevWasBroadWildcard = false;
       continue;
     }
     if (ch === '(') {
-      stack.push(false);
+      stack.push({ hadInnerQuantifier: false, hasAlternation: false, contentStart: i + 1 });
+      prevWasBroadWildcard = false;
+      wildcardQuantifierCount = 0;
+      continue;
+    }
+    if (ch === '|') {
+      if (stack.length > 0) stack[stack.length - 1].hasAlternation = true;
+      prevWasBroadWildcard = false;
+      wildcardQuantifierCount = 0;
       continue;
     }
     if (ch === ')') {
-      const hadInnerQuantifier = stack.pop() || false;
+      const frame = stack.pop();
+      const hadInnerQuantifier = frame?.hadInnerQuantifier || false;
       const qLen = isUnboundedOrMultiQuantifier(source, i + 1);
       if (qLen > 0) {
         if (hadInnerQuantifier) return true;
-        if (stack.length > 0) stack[stack.length - 1] = true;
+        if (frame?.hasAlternation && hasOverlappingAlternation(source.slice(frame.contentStart, i))) {
+          return true;
+        }
+        if (stack.length > 0) stack[stack.length - 1].hadInnerQuantifier = true;
         i += qLen;
       } else if (hadInnerQuantifier && stack.length > 0) {
-        stack[stack.length - 1] = true;
+        stack[stack.length - 1].hadInnerQuantifier = true;
       }
+      prevWasBroadWildcard = false;
+      wildcardQuantifierCount = 0;
       continue;
     }
     const qLen = isUnboundedOrMultiQuantifier(source, i);
     if (qLen > 0) {
-      if (stack.length > 0) stack[stack.length - 1] = true;
+      if (prevWasBroadWildcard && (source[i] === '*' || source[i] === '+')) {
+        wildcardQuantifierCount += 1;
+        if (wildcardQuantifierCount >= 3) return true;
+      } else {
+        wildcardQuantifierCount = 0;
+      }
+      if (stack.length > 0) stack[stack.length - 1].hadInnerQuantifier = true;
+      prevWasBroadWildcard = false;
       i += qLen - 1;
+      continue;
     }
+    prevWasBroadWildcard = ch === '.';
+    if (!prevWasBroadWildcard && ch !== '?') wildcardQuantifierCount = 0;
   }
   return false;
 };

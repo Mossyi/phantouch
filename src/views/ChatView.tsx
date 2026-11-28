@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
-import { useAppStore } from '../store/useAppStore';
+import { useAppStore, setHandsFreeVoiceHostActive } from '../store/useAppStore';
 import { useOverlayBack } from '../components/tavern/useOverlayBack';
 import { PRESET_PERSONAS } from '../core/ai/personaPrompts';
 import { CompanionMatchCandidate } from '../core/ai/companionMatcher';
@@ -77,6 +77,11 @@ export const ChatView: React.FC = () => {
   const [showJailbreakModal, setShowJailbreakModal] = useState(false);
   const [jailbreakConfig, setJailbreakConfig] = useState<TavernJailbreakConfig>(() => loadTavernJailbreakConfig());
   const [editingPersonaId, setEditingPersonaId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setHandsFreeVoiceHostActive(true);
+    return () => setHandsFreeVoiceHostActive(false);
+  }, []);
 
   useEffect(() => {
     const sync = (event: Event) => {

@@ -431,16 +431,34 @@ export const buildTavernSandboxSrcDoc = (
   if (isFullHtmlDoc) {
     const injectStyle = '<style>html,body{margin:0;padding:0;height:auto !important;min-height:0 !important;background:transparent;overflow-x:hidden;touch-action:pan-y !important;overscroll-behavior:auto;}</style>';
     const headLead = cspMeta ? `${cspMeta}\n${bridgeScript}` : bridgeScript;
-    if (/<head\b[^>]*>/i.test(trimmedHtml)) {
-      const withBridge = trimmedHtml.replace(/<head\b[^>]*>/i, (headTag) => `${headTag}\n${headLead}`);
-      return /<\/head>/i.test(withBridge)
-        ? withBridge.replace(/<\/head>/i, (closeHead) => `${injectStyle}\n${closeHead}`)
-        : withBridge.replace(/<head\b[^>]*>/i, (headTag) => `${headTag}\n${injectStyle}`);
+    // 跳过前导空白、DOCTYPE 与 HTML 注释，避免 `<!-- <head> -->` 或早于 <head> 的 <script> 绕过 CSP/桥接注入
+    const leadingPreludeRe = /^(?:\s|<!doctype[^>]*>|<!--[\s\S]*?-->)*/i;
+    const prelude = (trimmedHtml.match(leadingPreludeRe) || [''])[0];
+    const afterPrelude = trimmedHtml.slice(prelude.length);
+    const htmlOpenMatch = afterPrelude.match(/^<html\b[^>]*>/i);
+    if (htmlOpenMatch) {
+      const afterHtml = afterPrelude.slice(htmlOpenMatch[0].length);
+      const htmlCommentPad = (afterHtml.match(/^(?:\s|<!--[\s\S]*?-->)*/) || [''])[0];
+      const afterHtmlPad = afterHtml.slice(htmlCommentPad.length);
+      const headOpenMatch = afterHtmlPad.match(/^<head\b[^>]*>/i);
+      if (headOpenMatch) {
+        const headBody = afterHtmlPad.slice(headOpenMatch[0].length);
+        const withStyle = /<\/head>/i.test(headBody)
+          ? headBody.replace(/<\/head>/i, (closeHead) => `${injectStyle}\n${closeHead}`)
+          : `${injectStyle}\n${headBody}`;
+        return `${prelude}${htmlOpenMatch[0]}${htmlCommentPad}${headOpenMatch[0]}\n${headLead}\n${withStyle}`;
+      }
+      return `${prelude}${htmlOpenMatch[0]}\n<head>${headLead}\n${injectStyle}</head>\n${afterHtml}`;
     }
-    if (/<html\b[^>]*>/i.test(trimmedHtml)) {
-      return trimmedHtml.replace(/<html\b[^>]*>/i, (htmlTag) => `${htmlTag}\n<head>${headLead}\n${injectStyle}</head>`);
+    const directHeadMatch = afterPrelude.match(/^<head\b[^>]*>/i);
+    if (directHeadMatch) {
+      const headBody = afterPrelude.slice(directHeadMatch[0].length);
+      const withStyle = /<\/head>/i.test(headBody)
+        ? headBody.replace(/<\/head>/i, (closeHead) => `${injectStyle}\n${closeHead}`)
+        : `${injectStyle}\n${headBody}`;
+      return `${prelude}${directHeadMatch[0]}\n${headLead}\n${withStyle}`;
     }
-    return `${headLead}\n${trimmedHtml}`;
+    return `${prelude}<head>${headLead}\n${injectStyle}</head>\n${afterPrelude}`;
   }
 
   return `<!DOCTYPE html>

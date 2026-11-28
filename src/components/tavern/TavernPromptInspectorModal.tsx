@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Check, ChevronDown, ChevronRight, Copy, Eye, Search, X } from 'lucide-react';
 import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
 import { expandTavernMacros, type TavernMacroContext } from '../../core/tavern/tavernMacros';
+import { loadGlobalTavernVariables } from '../../core/tavern/tavernVariables';
 
 import type { TavernMessageUsage } from '../../core/tavern/tavernTypes';
 
@@ -236,7 +237,12 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
 
         <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3.5" data-allow-scroll="true">
           {activeView === 'macros' ? (() => {
-            const expanded = expandTavernMacros(macroDraft, macroContext || { char: '角色', user: '旅人' });
+            const sandboxMacroContext: TavernMacroContext = {
+              ...(macroContext || { char: '角色', user: '旅人' }),
+              variables: { ...(macroContext?.variables || {}) },
+              globalVariables: { ...(macroContext?.globalVariables || loadGlobalTavernVariables()) },
+            };
+            const expanded = expandTavernMacros(macroDraft, sandboxMacroContext);
             const quickSamples = [
               '{{char}}',
               '{{user}}',

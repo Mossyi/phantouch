@@ -143,9 +143,9 @@ export const blockExternalMediaInMarkup = (
     return hasRemote ? '[🛡️ 已拦截外链图片]' : full;
   });
 
-  // 3. HTML 外部媒体/嵌入标签 (<video>/<audio>/<source>/<iframe>/<embed>/<object>/<link>/<image>)
+  // 3. HTML 外部媒体/嵌入/外链脚本标签 (<video>/<audio>/<source>/<iframe>/<embed>/<object>/<link>/<image>/<script>)
   out = out.replace(
-    /<(video|audio|source|iframe|embed|object|link|image)\b[^>]*>/gi,
+    /<(video|audio|source|iframe|embed|object|link|image|script)\b[^>]*>/gi,
     (full) => {
       let modified = full;
       let hit = false;

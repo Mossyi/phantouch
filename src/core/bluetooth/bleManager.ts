@@ -196,15 +196,15 @@ export class BLEManager {
         throw new Error('未选择任何蓝牙设备');
       }
 
-      this.nativeDeviceId = device.deviceId;
-      console.log(`📱 正在连接设备: ${device.name || device.deviceId}...`);
+      const attemptDeviceId = device.deviceId;
+      console.log(`📱 正在连接设备: ${device.name || attemptDeviceId}...`);
 
-      // 建立底层 GATT 连接
-      await BleClient.connect(device.deviceId, () => {
+      // 建立底层 GATT 连接（握手、服务发现、类别校验全部完成后才暴露 nativeDeviceId，防止 isConnected() 提前返真）
+      await BleClient.connect(attemptDeviceId, () => {
         if (this.isCurrentConnection(generation)) this.handleDisconnect();
       });
       if (!this.isCurrentConnection(generation)) {
-        await BleClient.disconnect(device.deviceId).catch(() => undefined);
+        await BleClient.disconnect(attemptDeviceId).catch(() => undefined);
         throw new Error('蓝牙连接已取消');
       }
 
@@ -352,6 +352,7 @@ export class BLEManager {
       }
 
       if (targetCategory && category !== targetCategory) {
+        await BleClient.disconnect(device.deviceId).catch(() => undefined);
         throw new Error(`所选设备识别为「${CATEGORY_LABELS[category]}」，与当前要连接的「${CATEGORY_LABELS[targetCategory]}」不匹配`);
       }
 
@@ -380,12 +381,20 @@ export class BLEManager {
         }
       }
 
-      // 5. 官方规范：Coyote V3 连接建立后必须立即写入 BF 软上限初始化包
+      if (!this.isCurrentConnection(generation)) {
+        await BleClient.disconnect(device.deviceId).catch(() => undefined);
+        throw new Error('蓝牙连接已取消');
+      }
+
+      // 握手与类别校验全部通过后正式暴露 nativeDeviceId
+      this.nativeDeviceId = device.deviceId;
+
+      // 5. 官方规范：Coyote V3 连接建立后写入 BF 软上限初始化包（上层 DeviceManager 随后会立即覆写为用户真实安全上限）
       if (this.dglabModel === 'coyote_v3') {
         try {
           const bfPacket = CoyoteV3Protocol.buildBFPacket(200, 200, 128, 128, 128, 128);
           await this.sendPacket(bfPacket, COYOTE_V3_UUIDS.SERVICE, COYOTE_V3_UUIDS.WRITE_CHAR);
-          console.log('✅ 已成功写入 Coyote V3 初始 BF 软上限包 (200/200)');
+          console.log('✅ 已成功写入 Coyote V3 初始 BF 软上限包');
         } catch (bfErr) {
           console.warn('⚠️ 写入 Coyote V3 BF 软上限包受限:', bfErr);
         }
@@ -393,6 +402,7 @@ export class BLEManager {
 
       if (!this.isCurrentConnection(generation)) {
         await BleClient.disconnect(device.deviceId).catch(() => undefined);
+        this.nativeDeviceId = null;
         throw new Error('蓝牙连接已取消');
       }
 

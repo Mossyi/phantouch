@@ -1,7 +1,11 @@
+const hasUnsafeBaseUrlChars = (raw: string): boolean => /[\u0000-\u001f\u007f\\?#]/.test(raw);
+
+const canonicalBaseUrl = (url: URL): string => `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+
 export const parseApiBaseUrl = (value: unknown): string | null => {
   if (typeof value !== 'string') return null;
   const raw = value.trim().replace(/\/+$/, '');
-  if (!raw || raw.length > 2048) return null;
+  if (!raw || raw.length > 2048 || hasUnsafeBaseUrlChars(raw)) return null;
   try {
     const url = new URL(raw);
     const isLocalHttp = url.protocol === 'http:'
@@ -9,7 +13,7 @@ export const parseApiBaseUrl = (value: unknown): string | null => {
     if ((url.protocol !== 'https:' && !isLocalHttp) || url.username || url.password || url.search || url.hash) {
       return null;
     }
-    return raw;
+    return canonicalBaseUrl(url);
   } catch {
     return null;
   }
@@ -19,13 +23,13 @@ export const parseApiBaseUrl = (value: unknown): string | null => {
 export const parseCustomModelApiBaseUrl = (value: unknown): string | null => {
   if (typeof value !== 'string') return null;
   const raw = value.trim().replace(/\/+$/, '');
-  if (!raw || raw.length > 2048) return null;
+  if (!raw || raw.length > 2048 || hasUnsafeBaseUrlChars(raw)) return null;
   try {
     const url = new URL(raw);
     if ((url.protocol !== 'http:' && url.protocol !== 'https:') || !url.hostname || url.username || url.password || url.search || url.hash) {
       return null;
     }
-    return raw;
+    return canonicalBaseUrl(url);
   } catch {
     return null;
   }
@@ -63,7 +67,7 @@ export const isPrivateNetworkHost = (value: unknown): boolean => {
 export const parseLocalNetworkApiBaseUrl = (value: unknown): string | null => {
   if (typeof value !== 'string') return null;
   const raw = value.trim().replace(/\/+$/, '');
-  if (!raw || raw.length > 2048) return null;
+  if (!raw || raw.length > 2048 || hasUnsafeBaseUrlChars(raw)) return null;
   try {
     const url = new URL(raw);
     if (!['http:', 'https:'].includes(url.protocol)
@@ -74,7 +78,7 @@ export const parseLocalNetworkApiBaseUrl = (value: unknown): string | null => {
       || url.hash) {
       return null;
     }
-    return raw;
+    return canonicalBaseUrl(url);
   } catch {
     return null;
   }

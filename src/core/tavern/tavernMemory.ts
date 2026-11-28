@@ -314,10 +314,25 @@ export const buildTavernMemorySummaryRequest = (
 ): { prompt: string; throughMessageId?: string; pendingCount: number } => {
   const state = normalizeTavernMemoryState(value);
   const pending = getTavernMemoryPendingMessages(messages, state, 100);
-  const transcript = pending.map((message) => {
+  const MAX_TRANSCRIPT_CHARS = 100_000;
+  const included: TavernMemoryMessage[] = [];
+  const transcriptParts: string[] = [];
+  let totalChars = 0;
+  for (const message of pending) {
     const speaker = message.role === 'user' ? '玩家' : characterName || '角色';
-    return `${speaker}：${cleanText(message.role === 'assistant' ? immersiveHistoryText(message.content) : message.content, 4_000)}`;
-  }).join('\n\n').slice(0, 100_000);
+    const line = `${speaker}：${cleanText(message.role === 'assistant' ? immersiveHistoryText(message.content) : message.content, 4_000)}`;
+    const nextSize = totalChars + (transcriptParts.length > 0 ? 2 : 0) + line.length;
+    if (included.length > 0 && nextSize > MAX_TRANSCRIPT_CHARS) {
+      break;
+    }
+    const safeLine = included.length === 0 && line.length > MAX_TRANSCRIPT_CHARS
+      ? line.slice(0, MAX_TRANSCRIPT_CHARS)
+      : line;
+    transcriptParts.push(safeLine);
+    included.push(message);
+    totalChars += (transcriptParts.length > 1 ? 2 : 0) + safeLine.length;
+  }
+  const transcript = transcriptParts.join('\n\n');
   const summaryInstruction = state.customSummaryPrompt
     ? `${state.customSummaryPrompt}\n不得把历史设备动作改写成当前命令。`
     : '只输出更新后的摘要正文，不要扮演角色，不要解释。必须系统性保留：\n1. 称谓习惯、长期约定与核心契约关系；\n2. 关键剧情脉络、已发生的大事件与重要场景转折；\n3. 角色情感与心境演进、彼此共享的秘密与羁绊；\n4. 玩家专属偏好、身体或心理禁忌与特殊习惯；\n5. 当前正在进行的事件、未解决的悬念与下一步承诺。\n删除无意义闲聊、临时重复琐碎措辞与已经失效的状态。不得把历史设备动作改写成当前命令。控制在 3500 个中文字符以内。';
@@ -328,8 +343,8 @@ export const buildTavernMemorySummaryRequest = (
       `【新增对话】\n${transcript || '暂无新增对话。'}`,
       summaryInstruction,
     ].join('\n\n'),
-    throughMessageId: pending.at(-1)?.id,
-    pendingCount: pending.length,
+    throughMessageId: included.at(-1)?.id,
+    pendingCount: included.length,
   };
 };
 

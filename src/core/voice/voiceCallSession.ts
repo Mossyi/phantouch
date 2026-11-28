@@ -463,18 +463,20 @@ export class VoiceCallSession {
     try {
       const AudioContextCtor = window.AudioContext || (window as any).webkitAudioContext;
       context = new AudioContextCtor();
-      await context.resume();
+      this.stream = stream;
+      this.context = context;
+      await Promise.race([
+        context.resume(),
+        new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
+      ]);
       if (!this.active) {
-        stream.getTracks().forEach((track) => track.stop());
-        void context.close().catch(() => undefined);
+        this.stopMicrophone();
         return;
       }
       const source = context.createMediaStreamSource(stream);
       const processor = context.createScriptProcessor(2048, 1, 1);
       const sink = context.createGain();
       sink.gain.value = 0;
-      this.stream = stream;
-      this.context = context;
       this.source = source;
       this.processor = processor;
       this.sink = sink;
@@ -487,8 +489,9 @@ export class VoiceCallSession {
       processor.connect(sink);
       sink.connect(context.destination);
     } catch (error) {
+      this.stopMicrophone();
       stream.getTracks().forEach((track) => track.stop());
-      if (context) void context.close().catch(() => undefined);
+      if (context && context.state !== 'closed') void context.close().catch(() => undefined);
       throw error;
     }
   }
@@ -618,6 +621,7 @@ export class VoiceCallSession {
       }
     };
     recognition.onerror = (event: any) => {
+      if (!this.active || this.recognition !== recognition) return;
       if (event?.error === 'not-allowed' || event?.error === 'service-not-allowed') {
         this.fail('麦克风或语音识别权限被拒绝');
         return;
@@ -676,7 +680,12 @@ export class VoiceCallSession {
     this.finalBuffer = '';
     const recognition = this.recognition;
     this.recognition = null;
-    try { recognition?.abort(); } catch {}
+    if (recognition) {
+      recognition.onresult = null;
+      recognition.onerror = null;
+      recognition.onend = null;
+      try { recognition.abort(); } catch {}
+    }
   }
 
   private isEcho(heard: string): boolean {

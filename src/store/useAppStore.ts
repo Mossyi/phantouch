@@ -346,9 +346,21 @@ const heartRateEngine = HeartRateEngine.getInstance();
 let llmClient = new LLMClient(loadSavedLlmConfig(), { hardwareToolsEnabled: loadChatHardwareEnabled() });
 let handsFreeRestartTimer: ReturnType<typeof setTimeout> | null = null;
 let suppressHandsFreeRestartUntil = 0;
+let handsFreeHostActive = false;
 let isStartingVoiceInput = false;
 let activeChatRequest: AbortController | null = null;
 let chatRequestSequence = 0;
+
+export const setHandsFreeVoiceHostActive = (active: boolean) => {
+  handsFreeHostActive = active;
+  if (!active) {
+    suppressHandsFreeRestartUntil = Date.now() + 1500;
+    if (handsFreeRestartTimer) {
+      clearTimeout(handsFreeRestartTimer);
+      handsFreeRestartTimer = null;
+    }
+  }
+};
 
 export const useAppStore = create<AppStore>((set, get) => {
   deviceManager.subscribeState((newState) => {
@@ -377,8 +389,10 @@ export const useAppStore = create<AppStore>((set, get) => {
     if (
       !isSpeaking &&
       !isStartingVoiceInput &&
+      handsFreeHostActive &&
       Date.now() >= suppressHandsFreeRestartUntil &&
       store?.safetyConfig?.handsFreeVoiceMode &&
+      !store?.safetyConfig?.emergencyLock &&
       store?.activeTab === 'chat' &&
       !store?.isChatLoading &&
       !store?.isListening
@@ -387,8 +401,10 @@ export const useAppStore = create<AppStore>((set, get) => {
         handsFreeRestartTimer = null;
         const latest = get();
         if (
+          handsFreeHostActive &&
           Date.now() >= suppressHandsFreeRestartUntil &&
           latest?.safetyConfig?.handsFreeVoiceMode &&
+          !latest?.safetyConfig?.emergencyLock &&
           latest?.activeTab === 'chat' &&
           !latest?.isChatLoading &&
           !latest?.isSpeaking &&
@@ -442,6 +458,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     heartRateEngine.disconnect();
     FemboyTrainingEngine.getInstance().abortTask(false);
 
+    deviceManager.updateSafetyConfig({ handsFreeVoiceMode: false });
     const nextSafety = deviceManager.getSafetyConfig();
     llmClient.setHardwareToolsEnabled(false);
     safeStorageSet('ycy_chat_hardware_enabled', 'false');
@@ -450,6 +467,7 @@ export const useAppStore = create<AppStore>((set, get) => {
       safetyConfig: nextSafety,
       isChatLoading: false,
       isListening: false,
+      speechTranscript: '',
       isAutoDomination: false,
       chatHardwareEnabled: false,
     });
@@ -463,10 +481,26 @@ export const useAppStore = create<AppStore>((set, get) => {
     initialLlmConfig.selectedPersonaId = initialPersona.id;
     safeStorageSet('ycy_llm_config', JSON.stringify(initialLlmConfig));
   }
+  const initialHardwareEnabled = loadChatHardwareEnabled() && !initialSafetyConfig.emergencyLock && !initialPersona.isCustom;
+  llmClient.setHardwareToolsEnabled(initialHardwareEnabled);
 
   return {
     activeTab: 'tavern',
-    setActiveTab: (tab) => set({ activeTab: tab }),
+    setActiveTab: (tab) => {
+      if (tab !== 'chat') {
+        suppressHandsFreeRestartUntil = Date.now() + 1500;
+        if (handsFreeRestartTimer) {
+          clearTimeout(handsFreeRestartTimer);
+          handsFreeRestartTimer = null;
+        }
+        if (get().isListening) {
+          sttManager.stopListening();
+        }
+        set({ activeTab: tab, isListening: false, speechTranscript: '' });
+        return;
+      }
+      set({ activeTab: tab });
+    },
 
     deviceState: deviceManager.getState(),
     contractState: contractEngine.getState(),
@@ -691,6 +725,11 @@ export const useAppStore = create<AppStore>((set, get) => {
     },
 
     stopSpeaking: () => {
+      suppressHandsFreeRestartUntil = Date.now() + 1500;
+      if (handsFreeRestartTimer) {
+        clearTimeout(handsFreeRestartTimer);
+        handsFreeRestartTimer = null;
+      }
       ttsManager.stop();
     },
 
@@ -760,7 +799,7 @@ export const useAppStore = create<AppStore>((set, get) => {
 
     messages: loadSavedChatHistory(initialPersona.id, initialPersona.greetingMessage),
     isChatLoading: false,
-    chatHardwareEnabled: loadChatHardwareEnabled(),
+    chatHardwareEnabled: initialHardwareEnabled,
     setChatHardwareEnabled: (enabled) => {
       const next = enabled === true && !get().safetyConfig.emergencyLock;
       activeChatRequest?.abort();
@@ -800,6 +839,11 @@ export const useAppStore = create<AppStore>((set, get) => {
     },
 
     clearMessages: () => {
+      suppressHandsFreeRestartUntil = Date.now() + 1500;
+      if (handsFreeRestartTimer) {
+        clearTimeout(handsFreeRestartTimer);
+        handsFreeRestartTimer = null;
+      }
       activeChatRequest?.abort();
       activeChatRequest = null;
       chatRequestSequence++;
@@ -814,7 +858,7 @@ export const useAppStore = create<AppStore>((set, get) => {
           timestamp: Date.now(),
         },
       ];
-      set({ messages: resetMsg, isChatLoading: false });
+      set({ messages: resetMsg, isChatLoading: false, isListening: false, speechTranscript: '' });
       saveChatHistory(personaId, resetMsg);
       ttsManager.stop();
       sttManager.stopListening();
@@ -1004,6 +1048,7 @@ export const useAppStore = create<AppStore>((set, get) => {
             ...state.floatingWindowState,
             isOpen: nextOpen,
             isExpanded: nextOpen ? true : false,
+            ...(nextOpen ? {} : { isPipActive: false }),
           },
         };
       });

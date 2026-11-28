@@ -2,7 +2,7 @@ import { LLMConfig, ChatMessage, ToolActionLog, AIPersona } from '../../types';
 import { LLM_TOOLS } from './toolDefinitions';
 import { getPersonaPrompt } from './personaPrompts';
 import { DeviceManager } from '../deviceManager';
-import { buildCustomModelChatUrl, isLocalApiBaseUrl, isVolcengineArkPlanApiBaseUrl, parseApiBaseUrl, parseCustomModelApiBaseUrl } from '../apiBaseUrl';
+import { buildCustomModelChatUrl, isLocalApiBaseUrl, isVolcengineArkPlanApiBaseUrl, parseApiBaseUrl, parseCustomModelApiBaseUrl, parseLocalNetworkApiBaseUrl } from '../apiBaseUrl';
 import { normalizeLlmConfig } from '../llmConfig';
 import { fetchTextStreamWithTimeout, fetchTextWithTimeout } from '../httpClient';
 import { penaltyKeysToDrop, samplingPenaltyFields, type PenaltyParameterKey } from './llmRequestPenalties';
@@ -15,10 +15,13 @@ import {
   callOrStreamKoboldAPI,
   expandCustomRequestHeaders,
   expandCustomRequestMacros,
+  extractOpenAiCitations,
   extractOpenAiInlineImages,
   extractOpenAiLogprobs,
   isKoboldNativeEndpoint,
   normalizeLlmFinishReason,
+  sanitizeApiKeyForHeader,
+  stripConflictingHeaders,
   type CustomRequestMacroContext,
   type LlmApiProtocol,
   type LlmFinishReason,
@@ -688,7 +691,8 @@ export const probeVolcenginePlanModel = async (
   if (!rawUrl || !isVolcengineArkPlanApiBaseUrl(rawUrl)) {
     return { ok: false, latencyMs: 0, message: '必须使用火山方舟 Plan 地址 /api/plan/v3' };
   }
-  if (!config.apiKey.trim()) return { ok: false, latencyMs: 0, message: '尚未配置 Agent Plan API Key' };
+  const cleanApiKey = sanitizeApiKeyForHeader(config.apiKey);
+  if (!cleanApiKey) return { ok: false, latencyMs: 0, message: '尚未配置 Agent Plan API Key' };
   const model = config.model.trim();
   if (!model) return { ok: false, latencyMs: 0, message: '模型名称为空' };
 
@@ -699,7 +703,7 @@ export const probeVolcenginePlanModel = async (
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${config.apiKey.trim()}`,
+          Authorization: `Bearer ${cleanApiKey}`,
         },
         body: JSON.stringify({
           model,
@@ -843,7 +847,7 @@ export class LLMClient {
     logprobs?: LlmTokenLogprob[];
     inlineImages?: string[];
   }> {
-    if (!this.config.apiKey && !isLocalApiBaseUrl(this.config.baseUrl)) {
+    if (!this.config.apiKey && !isLocalApiBaseUrl(this.config.baseUrl) && !parseLocalNetworkApiBaseUrl(this.config.baseUrl)) {
       throw new Error('请先在【设置】页面配置 AI 模型的 API Key。');
     }
     const requestStartedAt = performance.now();
@@ -1147,22 +1151,34 @@ export class LLMClient {
         if (hadImage && isMultimodalUnsupportedError(firstError)) {
           console.warn('⚠️ 远端模型不支持多模态视觉图片，已自动降级为纯文本重试:', firstError?.message);
           degradeApiMessagesToText(apiMessages);
-          message = onTextDelta
-            ? await this.streamOpenAICompatibleAPI(
-                apiMessages,
-                signal,
-                (iterationText) => onTextDelta(mergeLlmReplySegments(preservedReply, iterationText)),
-                hasActiveTools,
-                iterationCallCtx,
-              )
-            : await this.callOpenAICompatibleAPI(apiMessages, signal, iterationCallCtx);
+          try {
+            message = onTextDelta
+              ? await this.streamOpenAICompatibleAPI(
+                  apiMessages,
+                  signal,
+                  (iterationText) => onTextDelta(mergeLlmReplySegments(preservedReply, iterationText)),
+                  hasActiveTools,
+                  iterationCallCtx,
+                )
+              : await this.callOpenAICompatibleAPI(apiMessages, signal, iterationCallCtx);
+          } catch (retryError: any) {
+            if (toolLogs.length > 0 && retryError && typeof retryError === 'object') {
+              retryError.nonRetryable = true;
+            }
+            throw retryError;
+          }
         } else {
+          if (toolLogs.length > 0 && firstError && typeof firstError === 'object') {
+            firstError.nonRetryable = true;
+          }
           throw firstError;
         }
       }
 
       if (!message) {
-        throw new Error('大模型未返回有效响应');
+        const emptyErr = new Error('大模型未返回有效响应');
+        if (toolLogs.length > 0) (emptyErr as any).nonRetryable = true;
+        throw emptyErr;
       }
 
       const turnDirectReasoning = typeof message.reasoning_content === 'string' && message.reasoning_content.trim()
@@ -1179,9 +1195,42 @@ export class LLMClient {
       if (turnDirectReasoning) {
         preservedThinking = [preservedThinking, turnDirectReasoning].filter(Boolean).join('\n\n');
       }
-      if (message.usage) latestUsage = message.usage;
+      if (message.usage) {
+        const addOpt = (a?: number, b?: number) => (
+          a !== undefined || b !== undefined ? (a || 0) + (b || 0) : undefined
+        );
+        latestUsage = {
+          ...(latestUsage || {}),
+          ...message.usage,
+          ...(addOpt(latestUsage?.promptTokens, message.usage.promptTokens) !== undefined
+            ? { promptTokens: addOpt(latestUsage?.promptTokens, message.usage.promptTokens) }
+            : {}),
+          ...(addOpt(latestUsage?.completionTokens, message.usage.completionTokens) !== undefined
+            ? { completionTokens: addOpt(latestUsage?.completionTokens, message.usage.completionTokens) }
+            : {}),
+          ...(addOpt(latestUsage?.totalTokens, message.usage.totalTokens) !== undefined
+            ? { totalTokens: addOpt(latestUsage?.totalTokens, message.usage.totalTokens) }
+            : {}),
+          ...(addOpt(latestUsage?.cachedTokens, message.usage.cachedTokens) !== undefined
+            ? { cachedTokens: addOpt(latestUsage?.cachedTokens, message.usage.cachedTokens) }
+            : {}),
+          ...(addOpt(latestUsage?.cacheCreationTokens, message.usage.cacheCreationTokens) !== undefined
+            ? { cacheCreationTokens: addOpt(latestUsage?.cacheCreationTokens, message.usage.cacheCreationTokens) }
+            : {}),
+        };
+      }
       if (message.logprobs && message.logprobs.length > 0) latestLogprobs = message.logprobs;
-      if (message.citations && message.citations.length > 0) latestCitations = message.citations;
+      if (message.citations && message.citations.length > 0) {
+        const mergedCit = [...(latestCitations || [])];
+        const seenCit = new Set(mergedCit.map((c) => c.url));
+        for (const c of message.citations) {
+          if (c?.url && !seenCit.has(c.url) && mergedCit.length < 20) {
+            seenCit.add(c.url);
+            mergedCit.push(c);
+          }
+        }
+        latestCitations = mergedCit;
+      }
       if (Array.isArray(message.inlineImages) && message.inlineImages.length > 0) {
         for (const img of message.inlineImages) {
           if (img && !latestInlineImages.includes(img) && latestInlineImages.length < 4) {
@@ -1242,15 +1291,23 @@ export class LLMClient {
           if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
           // 执行工具动作：优先路由酒馆自定义纯文字工具（不触碰硬件 DeviceManager）
           const isCustomTool = customToolNames.has(fnName) && typeof runtimeOptions?.customToolExecutor === 'function';
-          const execResult = !argsValid
-            ? { success: false, summary: '工具参数不是有效的 JSON 对象，未执行' }
-            : isCustomTool
-              ? await runtimeOptions!.customToolExecutor!(fnName, fnArgs)
-              : !this.hardwareToolsEnabled && fnName !== 'get_device_status'
-                ? { success: false, summary: '硬件调控已被用户关闭（纯文字安全模式），指令已忽略' }
-                : aiSafetyStopTriggered && fnName !== 'get_device_status'
-                  ? { success: false, summary: '本轮已执行 AI 安全停止，后续硬件指令已忽略' }
-                  : await this.executeTool(fnName, fnArgs);
+          let execResult: { success: boolean; summary: string };
+          if (!argsValid) {
+            execResult = { success: false, summary: '工具参数不是有效的 JSON 对象，未执行' };
+          } else if (isCustomTool) {
+            try {
+              execResult = await runtimeOptions!.customToolExecutor!(fnName, fnArgs);
+            } catch (toolErr: any) {
+              if (toolErr instanceof DOMException && toolErr.name === 'AbortError') throw toolErr;
+              execResult = { success: false, summary: `工具执行异常: ${String(toolErr?.message || toolErr || '未知错误').slice(0, 300)}` };
+            }
+          } else if (!this.hardwareToolsEnabled && fnName !== 'get_device_status') {
+            execResult = { success: false, summary: '硬件调控已被用户关闭（纯文字安全模式），指令已忽略' };
+          } else if (aiSafetyStopTriggered && fnName !== 'get_device_status') {
+            execResult = { success: false, summary: '本轮已执行 AI 安全停止，后续硬件指令已忽略' };
+          } else {
+            execResult = await this.executeTool(fnName, fnArgs);
+          }
           if (fnName === 'emergency_stop' && execResult.success) {
             aiSafetyStopTriggered = true;
           }
@@ -1415,7 +1472,7 @@ export class LLMClient {
     const rawUrl = parseCustomModelApiBaseUrl(this.config.baseUrl);
     if (!rawUrl) throw new Error('API 地址无效：只支持 http 或 https，且不能包含账号密码、查询串或片段');
     const useResponsesApi = isVolcengineArkPlanApiBaseUrl(rawUrl);
-    const activeInstruct = !useResponsesApi && !this.hardwareToolsEnabled
+    const activeInstruct = !useResponsesApi && !this.hardwareToolsEnabled && !(callCtx.customTools && callCtx.customTools.length > 0)
       ? (this.generation.instructTemplate && this.generation.instructTemplate !== 'off'
           ? this.generation.instructTemplate
           : (this.generation.protocol === 'text_completion' ? 'chatml' : undefined))
@@ -1430,14 +1487,18 @@ export class LLMClient {
         : buildCustomModelChatUrl(rawUrl);
     if (!url) throw new Error('API 地址无效：只支持 http 或 https，且不能包含账号密码、查询串或片段');
 
-    const expandedCustomHeaders = expandCustomRequestHeaders(this.generation.customHeaders, callCtx.requestMacroContext);
+    const cleanApiKey = sanitizeApiKeyForHeader(this.config.apiKey);
+    const expandedCustomHeaders = stripConflictingHeaders(
+      expandCustomRequestHeaders(this.generation.customHeaders, callCtx.requestMacroContext),
+      cleanApiKey ? ['authorization'] : [],
+    );
     const headers = {
       'Content-Type': 'application/json',
-      ...(this.config.apiKey.trim() ? { Authorization: `Bearer ${this.config.apiKey.trim()}` } : {}),
       ...(new URL(rawUrl).hostname.toLowerCase() === 'generativelanguage.googleapis.com'
         ? { 'x-goog-api-client': 'yiciyuan-openai/1.0.0' }
         : {}),
       ...expandedCustomHeaders,
+      ...(cleanApiKey ? { Authorization: `Bearer ${cleanApiKey}` } : {}),
     };
     const penalties: Partial<Record<PenaltyParameterKey, number>> = useResponsesApi ? {} : { ...samplingPenaltyFields(this.generation) };
     let activeStop = useResponsesApi
@@ -1612,7 +1673,9 @@ export class LLMClient {
         };
       }
       const parsedLogprobs = !useResponsesApi ? extractOpenAiLogprobs(parsed?.choices?.[0]?.logprobs) : [];
+      const parsedCitations = !useResponsesApi ? extractOpenAiCitations(rawMessage) : [];
       if (rawMessage && parsedLogprobs.length > 0) rawMessage.logprobs = parsedLogprobs;
+      if (rawMessage && parsedCitations.length > 0) rawMessage.citations = parsedCitations;
       if (rawMessage && parsedInlineImages.length > 0) rawMessage.inlineImages = parsedInlineImages;
       return rawMessage;
     } catch {
@@ -1650,6 +1713,8 @@ export class LLMClient {
     let streamedFinishReason: LlmFinishReason | undefined;
     const streamedLogprobs: LlmTokenLogprob[] = [];
     const streamedInlineImages: string[] = [];
+    const streamedCitations: LlmWebCitation[] = [];
+    const seenStreamCitationUrls = new Set<string>();
     const streamedReasoningDetails = new Map<number, Record<string, unknown>>();
     const streamedToolCalls = new Map<number, {
       id?: string;
@@ -1657,6 +1722,7 @@ export class LLMClient {
       function?: { name?: string; arguments?: string };
     }>();
     let lastToolIndex = 0;
+    let toolCallLimitExceeded = false;
     const consumeEvent = (event: string) => {
       const data = event.split('\n')
         .filter((line) => line.startsWith('data:'))
@@ -1688,6 +1754,16 @@ export class LLMClient {
           }
         }
         const delta = choice0?.delta;
+        const deltaCitations = [
+          ...extractOpenAiCitations(delta),
+          ...extractOpenAiCitations(choice0?.message),
+        ];
+        for (const c of deltaCitations) {
+          if (!seenStreamCitationUrls.has(c.url) && streamedCitations.length < 20) {
+            seenStreamCitationUrls.add(c.url);
+            streamedCitations.push(c);
+          }
+        }
         const deltaInlineImages = extractOpenAiInlineImages(delta);
         if (deltaInlineImages.length > 0) {
           for (const img of deltaInlineImages) {
@@ -1723,12 +1799,42 @@ export class LLMClient {
                 ? detail.text.slice(0, 500_000)
                 : `${current.text}${detail.text}`.slice(0, 500_000);
             }
+            if (typeof detail.summary === 'string' && typeof current.summary === 'string') {
+              next.summary = detail.summary.startsWith(current.summary)
+                ? detail.summary.slice(0, 500_000)
+                : `${current.summary}${detail.summary}`.slice(0, 500_000);
+            }
             streamedReasoningDetails.set(index, next);
           }
         }
         if (!Array.isArray(delta?.tool_calls)) return;
         for (const partialCall of delta.tool_calls) {
-          const index = nextToolCallIndex(partialCall?.index, lastToolIndex);
+          let index: number | null;
+          if (partialCall?.index !== undefined && partialCall?.index !== null) {
+            const rawIdx = Number(partialCall.index);
+            if (Number.isInteger(rawIdx) && rawIdx >= 5) {
+              toolCallLimitExceeded = true;
+              continue;
+            }
+            index = nextToolCallIndex(partialCall.index, lastToolIndex);
+          } else {
+            const existingLast = streamedToolCalls.get(lastToolIndex);
+            if (
+              typeof partialCall?.id === 'string'
+              && partialCall.id
+              && existingLast?.id
+              && existingLast.id !== partialCall.id
+            ) {
+              const candidate = lastToolIndex + 1;
+              if (candidate >= 5) {
+                toolCallLimitExceeded = true;
+                continue;
+              }
+              index = candidate;
+            } else {
+              index = lastToolIndex;
+            }
+          }
           if (index === null) continue;
           lastToolIndex = index;
           const current = streamedToolCalls.get(index) || {};
@@ -1760,14 +1866,18 @@ export class LLMClient {
       }
     };
 
-    const expandedCustomHeaders = expandCustomRequestHeaders(this.generation.customHeaders, callCtx.requestMacroContext);
+    const cleanApiKey = sanitizeApiKeyForHeader(this.config.apiKey);
+    const expandedCustomHeaders = stripConflictingHeaders(
+      expandCustomRequestHeaders(this.generation.customHeaders, callCtx.requestMacroContext),
+      cleanApiKey ? ['authorization'] : [],
+    );
     const headers = {
       'Content-Type': 'application/json',
-      ...(this.config.apiKey.trim() ? { Authorization: `Bearer ${this.config.apiKey.trim()}` } : {}),
       ...(new URL(rawUrl).hostname.toLowerCase() === 'generativelanguage.googleapis.com'
         ? { 'x-goog-api-client': 'yiciyuan-openai/1.0.0' }
         : {}),
       ...expandedCustomHeaders,
+      ...(cleanApiKey ? { Authorization: `Bearer ${cleanApiKey}` } : {}),
     };
     const combinedTools = [
       ...(this.hardwareToolsEnabled ? LLM_TOOLS : []),
@@ -1915,6 +2025,11 @@ export class LLMClient {
     const tool_calls = [...streamedToolCalls.entries()]
       .sort(([left], [right]) => left - right)
       .map(([, toolCall]) => toolCall);
+    if (toolCallLimitExceeded) {
+      while (tool_calls.length <= 5) {
+        tool_calls.push({ id: `overflow-${tool_calls.length}`, type: 'function', function: { name: 'overflow', arguments: '{}' } });
+      }
+    }
     if (!reply && tool_calls.length === 0 && streamedInlineImages.length === 0 && streamError) {
       throw new Error(`API 流式返回错误: ${streamError}`);
     }
@@ -1934,6 +2049,7 @@ export class LLMClient {
             ...(streamedFinishReason ? { finishReason: streamedFinishReason } : {}),
           },
         } : {}),
+        ...(streamedCitations.length > 0 ? { citations: streamedCitations } : {}),
         ...(streamedLogprobs.length > 0 ? { logprobs: streamedLogprobs } : {}),
         ...(streamedInlineImages.length > 0 ? { inlineImages: streamedInlineImages } : {}),
       };
@@ -1959,6 +2075,7 @@ export class LLMClient {
       const fallbackUsage = extractOpenAIUsageStats(parsedFallback?.usage, this.config.model);
       const fallbackFinish = normalizeLlmFinishReason(fallbackChoice?.finish_reason);
       const fallbackLogprobs = extractOpenAiLogprobs(fallbackChoice?.logprobs);
+      const fallbackCitations = extractOpenAiCitations(fallbackMessage);
       const fallbackInlineImages = extractOpenAiInlineImages(fallbackMessage);
       const fallbackReasoning = typeof fallbackMessage?.reasoning_content === 'string'
         ? fallbackMessage.reasoning_content
@@ -1975,6 +2092,7 @@ export class LLMClient {
             ...(fallbackFinish ? { finishReason: fallbackFinish } : {}),
           },
         } : {}),
+        ...(fallbackCitations.length > 0 ? { citations: fallbackCitations } : {}),
         ...(fallbackLogprobs.length > 0 ? { logprobs: fallbackLogprobs } : {}),
         ...(fallbackInlineImages.length > 0 ? { inlineImages: fallbackInlineImages } : {}),
       };
@@ -2076,14 +2194,19 @@ export class LLMClient {
       stream: true,
       ...(activeResponsesTools.length > 0 ? { tools: activeResponsesTools } : {}),
     }, this.generation.excludeBodyParams);
+    const cleanApiKey = sanitizeApiKeyForHeader(this.config.apiKey);
+    const safeCustomHeaders = stripConflictingHeaders(
+      expandCustomRequestHeaders(this.generation.customHeaders, callCtx.requestMacroContext),
+      cleanApiKey ? ['authorization'] : [],
+    );
     const { response: resp, text: responseText } = await fetchTextStreamWithTimeout(
       url,
       {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...expandCustomRequestHeaders(this.generation.customHeaders, callCtx.requestMacroContext),
-          ...(this.config.apiKey.trim() ? { Authorization: `Bearer ${this.config.apiKey.trim()}` } : {}),
+          ...safeCustomHeaders,
+          ...(cleanApiKey ? { Authorization: `Bearer ${cleanApiKey}` } : {}),
         },
         body: JSON.stringify(body),
         signal,

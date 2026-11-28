@@ -309,7 +309,7 @@ export class ContractEngine {
     HapticEngine.heavyShock();
     const device = DeviceManager.getInstance();
     void Promise.allSettled([
-      device.sendEmsWave('AB', 'electric_sting'),
+      device.sendEmsWave('AB', 'electric_sting', 4),
       device.playToyPattern('piston_burst', 4),
     ]).then((results) => {
       results.forEach((result) => {
@@ -343,7 +343,7 @@ export class ContractEngine {
     void TTSManager.getInstance().speak(p);
 
     const device = DeviceManager.getInstance();
-    void device.sendEmsWave('AB', 'breathe').catch((error) => {
+    void device.sendEmsWave('AB', 'breathe', 3).catch((error) => {
       this.addLog(`⚠️ 舒缓波形未执行：${String(error?.message || error)}`);
     });
 
@@ -385,7 +385,7 @@ export class ContractEngine {
 
     const device = DeviceManager.getInstance();
     void Promise.allSettled([
-      device.sendEmsWave('AB', 'punish_thunder'),
+      device.sendEmsWave('AB', 'punish_thunder', 8),
       device.playToyPattern('punishment_surge', 8),
     ]);
 

@@ -148,6 +148,48 @@ export const expandCustomRequestHeaders = (
   return out;
 };
 
+export const sanitizeApiKeyForHeader = (raw: unknown, maxLen = 4_000): string => {
+  if (typeof raw !== 'string') return '';
+  const firstLine = raw
+    .split(/[\r\n]+/)
+    .map((line) => line.replace(/\0/g, '').trim())
+    .find(Boolean) || '';
+  return firstLine.slice(0, maxLen);
+};
+
+export const stripConflictingHeaders = (
+  headers: Record<string, string> | undefined,
+  blockedLowerNames: ReadonlyArray<string>,
+): Record<string, string> => {
+  if (!headers) return {};
+  const blocked = new Set(blockedLowerNames.map((n) => n.toLowerCase()));
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    if (blocked.has(k.toLowerCase())) continue;
+    out[k] = v;
+  }
+  return out;
+};
+
+/** 从 OpenAI / OpenRouter 响应 message 或 delta 中提取联网引用（annotations / url_citation） */
+export const extractOpenAiCitations = (rawObj: any): LlmWebCitation[] => {
+  if (!rawObj || typeof rawObj !== 'object') return [];
+  const annotations = Array.isArray(rawObj.annotations) ? rawObj.annotations : [];
+  const out: LlmWebCitation[] = [];
+  const seen = new Set<string>();
+  for (const item of annotations) {
+    if (!item || typeof item !== 'object') continue;
+    const cit = item.url_citation && typeof item.url_citation === 'object' ? item.url_citation : item;
+    const url = typeof cit.url === 'string' ? cit.url.trim() : '';
+    if (!url || !/^https?:\/\//i.test(url) || seen.has(url)) continue;
+    seen.add(url);
+    const title = typeof cit.title === 'string' && cit.title.trim() ? cit.title.trim() : url;
+    out.push({ title, url });
+    if (out.length >= 20) break;
+  }
+  return out;
+};
+
 const SAFE_INLINE_IMAGE_MIME_RE = /^image\/(?:png|jpe?g|webp|gif|avif)$/i;
 
 /** 从 OpenAI / OpenRouter 响应 message 或 delta 中安全提取内联生图 URL/dataURL（最多 4 张，仅放行光栅图） */
@@ -680,31 +722,48 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
     ? params.customHeaders['anthropic-beta']
     : '';
   const mergedBeta = [...new Set([...existingBeta.split(',').map((s) => s.trim()).filter(Boolean), ...betaFlags])].join(',');
+  const cleanApiKey = sanitizeApiKeyForHeader(params.apiKey);
+  const safeCustomHeaders = stripConflictingHeaders(
+    params.customHeaders,
+    cleanApiKey ? ['x-api-key'] : [],
+  );
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'anthropic-version': '2023-06-01',
     'anthropic-dangerous-direct-browser-access': 'true',
-    ...(params.apiKey.trim() ? { 'x-api-key': params.apiKey.trim() } : {}),
-    ...(params.customHeaders || {}),
+    ...safeCustomHeaders,
+    ...(cleanApiKey ? { 'x-api-key': cleanApiKey } : {}),
     ...(mergedBeta ? { 'anthropic-beta': mergedBeta } : {}),
   };
   const parseOptNum = (v: unknown): number => (v === null || v === undefined || v === '' ? NaN : Number(v));
-
-  if (!stream) {
-    const { response, text } = await fetchTextWithTimeout(
-      url,
-      { method: 'POST', headers, body: JSON.stringify(body), signal: params.signal },
-      { timeoutMs: 60_000, maxBytes: 5_000_000, timeoutMessage: 'Claude 原生请求超过 60 秒' },
-    );
-    if (!response.ok) {
-      let detail = text.slice(0, 1000);
-      try { detail = JSON.parse(text)?.error?.message || detail; } catch {}
-      throw new Error(`Claude 原生请求失败 (${response.status}): ${detail}`);
+  const collectAnthropicCitations = (rawList: unknown, target: LlmWebCitation[], seen: Set<string>) => {
+    if (!Array.isArray(rawList)) return;
+    for (const item of rawList) {
+      if (!item || typeof item !== 'object') continue;
+      const url = typeof (item as any).url === 'string' ? (item as any).url.trim() : '';
+      if (!url || !/^https?:\/\//i.test(url) || seen.has(url) || target.length >= 20) continue;
+      seen.add(url);
+      const title = typeof (item as any).title === 'string' && (item as any).title.trim()
+        ? (item as any).title.trim()
+        : url;
+      target.push({ title, url });
     }
-    const parsed = JSON.parse(text);
+  };
+  const parseAnthropicJsonBody = (rawText: string): NativeAdapterResult => {
+    let parsed: any;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      throw new Error('Claude 原生接口返回的不是有效 JSON');
+    }
     const contentBlocks = Array.isArray(parsed?.content) ? parsed.content : [];
     const replyText = contentBlocks.filter((b: any) => b?.type === 'text' && typeof b.text === 'string').map((b: any) => b.text).join('');
     const thinkingText = contentBlocks.filter((b: any) => b?.type === 'thinking' && typeof b.thinking === 'string').map((b: any) => b.thinking).join('\n\n');
+    const citations: LlmWebCitation[] = [];
+    const seenCit = new Set<string>();
+    for (const b of contentBlocks) {
+      if (b && Array.isArray(b.citations)) collectAnthropicCitations(b.citations, citations, seenCit);
+    }
     const u = parsed?.usage;
     const rawInputTokens = parseOptNum(u?.input_tokens);
     const completionTokens = parseOptNum(u?.output_tokens);
@@ -726,7 +785,22 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
         ...(finishReason ? { finishReason } : {}),
         model: params.model,
       } : undefined,
+      ...(citations.length > 0 ? { citations } : {}),
     };
+  };
+
+  if (!stream) {
+    const { response, text } = await fetchTextWithTimeout(
+      url,
+      { method: 'POST', headers, body: JSON.stringify(body), signal: params.signal },
+      { timeoutMs: 60_000, maxBytes: 5_000_000, timeoutMessage: 'Claude 原生请求超过 60 秒' },
+    );
+    if (!response.ok) {
+      let detail = text.slice(0, 1000);
+      try { detail = JSON.parse(text)?.error?.message || detail; } catch {}
+      throw new Error(`Claude 原生请求失败 (${response.status}): ${detail}`);
+    }
+    return parseAnthropicJsonBody(text);
   }
 
   let buffer = '';
@@ -738,6 +812,8 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   let cacheCreationTokens: number | undefined;
   let finishReason: LlmFinishReason | undefined;
   let streamError = '';
+  const streamCitations: LlmWebCitation[] = [];
+  const seenStreamCit = new Set<string>();
 
   const consumeEvent = (eventBlock: string) => {
     const data = eventBlock
@@ -765,6 +841,8 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
           params.onTextDelta?.(reply);
         } else if (parsed.delta.type === 'thinking_delta' && typeof parsed.delta.thinking === 'string') {
           thinking += parsed.delta.thinking;
+        } else if (parsed.delta.type === 'citations_delta' && parsed.delta.citation) {
+          collectAnthropicCitations([parsed.delta.citation], streamCitations, seenStreamCit);
         }
       } else if (parsed?.type === 'message_delta') {
         if (parsed?.delta?.stop_reason) {
@@ -809,6 +887,13 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   if (streamError && !reply) {
     throw new Error(`Claude 原生流式请求失败: ${streamError}`);
   }
+  if (!reply && responseText.trim().startsWith('{')) {
+    try {
+      const fallback = parseAnthropicJsonBody(responseText);
+      if (fallback.content) params.onTextDelta?.(fallback.content);
+      return fallback;
+    } catch { /* fall through */ }
+  }
   const promptTokens = rawInputTokens !== undefined
     ? rawInputTokens + (cachedTokens || 0) + (cacheCreationTokens || 0)
     : undefined;
@@ -824,16 +909,22 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
       ...(finishReason ? { finishReason } : {}),
       model: params.model,
     } : undefined,
+    ...(streamCitations.length > 0 ? { citations: streamCitations } : {}),
   };
 };
 
 export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Promise<NativeAdapterResult> => {
   const stream = Boolean(params.onTextDelta);
   const url = buildGeminiEndpointUrl(params.baseUrl, params.model, stream);
+  const cleanApiKey = sanitizeApiKeyForHeader(params.apiKey);
+  const safeCustomHeaders = stripConflictingHeaders(
+    params.customHeaders,
+    cleanApiKey ? ['x-goog-api-key'] : [],
+  );
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    ...(params.apiKey.trim() ? { 'x-goog-api-key': params.apiKey.trim() } : {}),
-    ...(params.customHeaders || {}),
+    ...safeCustomHeaders,
+    ...(cleanApiKey ? { 'x-goog-api-key': cleanApiKey } : {}),
   };
   const body = buildGeminiGeneratePayload(params);
 
@@ -927,7 +1018,13 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
       (err as any).status = response.status;
       throw err;
     }
-    const extracted = extractGeminiPayload(JSON.parse(text));
+    let parsedGemini: any;
+    try {
+      parsedGemini = JSON.parse(text);
+    } catch {
+      throw new Error('Gemini 原生接口返回的不是有效 JSON');
+    }
+    const extracted = extractGeminiPayload(parsedGemini);
     return {
       content: extracted.textPiece,
       thinking: extracted.thoughtPiece.trim(),
@@ -1024,6 +1121,20 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
   if (!reply && collectedImages.length === 0 && streamError) {
     throw new Error(`Gemini 原生流式返回错误: ${streamError}`);
   }
+  if (!reply && collectedImages.length === 0 && responseText.trim().startsWith('{')) {
+    try {
+      const fallbackParsed = JSON.parse(responseText);
+      const extracted = extractGeminiPayload(fallbackParsed);
+      if (extracted.textPiece) params.onTextDelta?.(extracted.textPiece);
+      return {
+        content: extracted.textPiece,
+        thinking: extracted.thoughtPiece.trim(),
+        usage: extracted.usage,
+        ...(extracted.citations.length > 0 ? { citations: extracted.citations } : {}),
+        ...(extracted.inlineImages.length > 0 ? { inlineImages: extracted.inlineImages } : {}),
+      };
+    } catch { /* fall through */ }
+  }
   return {
     content: reply,
     thinking: thinking.trim(),
@@ -1043,7 +1154,9 @@ export const isKoboldNativeEndpoint = (baseUrl: string): boolean => {
 };
 
 export const buildKoboldGenerateUrl = (baseUrl: string, stream: boolean): string => {
-  const clean = baseUrl.replace(/\/+$/, '').replace(/\/api\/(?:v1\/generate|extra\/generate\/stream)$/i, '');
+  const clean = baseUrl
+    .replace(/\/+$/, '')
+    .replace(/\/(?:v\d+|api\/(?:v1\/generate|extra\/generate(?:\/stream)?))$/i, '');
   return stream ? `${clean}/api/extra/generate/stream` : `${clean}/api/v1/generate`;
 };
 
@@ -1124,10 +1237,15 @@ export const callOrStreamKoboldAPI = async (
 ): Promise<NativeAdapterResult> => {
   const url = buildKoboldGenerateUrl(params.baseUrl, stream);
   const body = buildKoboldTextCompletionPayload(params);
+  const cleanApiKey = sanitizeApiKeyForHeader(params.apiKey);
+  const safeCustomHeaders = stripConflictingHeaders(
+    params.customHeaders,
+    cleanApiKey ? ['authorization'] : [],
+  );
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    ...(params.apiKey ? { Authorization: `Bearer ${params.apiKey}` } : {}),
-    ...(params.customHeaders || {}),
+    ...safeCustomHeaders,
+    ...(cleanApiKey ? { Authorization: `Bearer ${cleanApiKey}` } : {}),
   };
 
   if (!stream) {
@@ -1139,7 +1257,12 @@ export const callOrStreamKoboldAPI = async (
     if (!response.ok) {
       throw new Error(`KoboldCPP 请求失败 (${response.status}): ${text.slice(0, 600)}`);
     }
-    const parsed = JSON.parse(text);
+    let parsed: any;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error('KoboldCPP 接口返回的不是有效 JSON');
+    }
     const content = String(parsed?.results?.[0]?.text ?? parsed?.choices?.[0]?.text ?? '');
     return { content, thinking: '' };
   }
@@ -1182,6 +1305,16 @@ export const callOrStreamKoboldAPI = async (
   consumeChunk('\n\n');
   if (!response.ok && !reply) {
     throw new Error(`KoboldCPP 流式请求失败 (${response.status}): ${responseText.slice(0, 600)}`);
+  }
+  if (!reply && responseText.trim().startsWith('{')) {
+    try {
+      const fallback = JSON.parse(responseText);
+      const fallbackContent = String(fallback?.results?.[0]?.text ?? fallback?.choices?.[0]?.text ?? '');
+      if (fallbackContent) {
+        reply = fallbackContent;
+        params.onTextDelta?.(reply);
+      }
+    } catch { /* fall through */ }
   }
   return { content: reply, thinking: '' };
 };

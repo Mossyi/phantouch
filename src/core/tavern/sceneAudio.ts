@@ -96,8 +96,19 @@ export class SceneAudioPlayer {
     if (this.audio) this.audio.volume = value;
     if (this.context && this.gain && this.context.state !== 'closed') this.gain.gain.setTargetAtTime(value, this.context.currentTime, 0.12);
   }
+  private stopActiveSources(closeContext: boolean) {
+    for (const source of this.sources) { try { source.stop(); source.disconnect(); } catch {} }
+    this.sources = [];
+    if (this.gain) { try { this.gain.disconnect(); } catch {} this.gain = null; }
+    if (this.audio) { this.audio.onerror = null; this.audio.pause(); this.audio.removeAttribute('src'); this.audio = null; }
+    if (this.objectUrl) { URL.revokeObjectURL(this.objectUrl); this.objectUrl = null; }
+    if (closeContext) {
+      const context = this.context; this.context = null;
+      if (context && context.state !== 'closed') void context.close().catch(() => undefined);
+    }
+  }
   async play(settings: SceneAudioSettings, music?: SceneMusic | null) {
-    this.stop();
+    this.stopActiveSources(settings.sound === 'music');
     const generation = ++this.generation;
     this.volume = normalizeSceneAudioSettings(settings).volume;
     try {
@@ -114,10 +125,15 @@ export class SceneAudioPlayer {
       } else {
         const Context = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
         if (!Context) throw new Error('当前环境不支持环境音播放。');
-        const context = new Context();
+        const context = this.context && this.context.state !== 'closed' ? this.context : new Context();
         this.context = context;
-        await context.resume();
-        if (generation !== this.generation) return;
+        if (context.state === 'suspended') {
+          await Promise.race([
+            context.resume(),
+            new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
+          ]);
+        }
+        if (generation !== this.generation || context.state === 'closed') return;
         const gain = context.createGain(); this.gain = gain;
         gain.connect(context.destination);
         const buffer = context.createBuffer(1, context.sampleRate * 3, context.sampleRate);
@@ -150,12 +166,7 @@ export class SceneAudioPlayer {
   }
   stop() {
     this.generation++;
-    for (const source of this.sources) { try { source.stop(); } catch {} }
-    this.sources = [];
-    if (this.audio) { this.audio.onerror = null; this.audio.pause(); this.audio.removeAttribute('src'); this.audio = null; }
-    if (this.objectUrl) { URL.revokeObjectURL(this.objectUrl); this.objectUrl = null; }
-    const context = this.context; this.context = null; this.gain = null;
-    if (context && context.state !== 'closed') void context.close().catch(() => undefined);
+    this.stopActiveSources(true);
     this.onPlaying(false);
   }
 }

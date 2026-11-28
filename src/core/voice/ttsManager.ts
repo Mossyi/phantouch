@@ -94,20 +94,23 @@ export class TTSManager {
       }
 
       // 绑定真实用户激活事件（touchend/click/keydown，避免非激活事件 touchstart 过早移除监听导致移动端永久未解锁）
-      const unlock = () => {
-        this.unlockAudioContext();
-      };
-      this.unlockHandler = unlock;
-      if (typeof window?.addEventListener === 'function') {
-        window.addEventListener('touchend', unlock, { passive: true });
-        window.addEventListener('click', unlock, { passive: true });
-        window.addEventListener('keydown', unlock, { passive: true });
-      }
+      this.attachUnlockListeners();
     }
   }
 
+  private attachUnlockListeners() {
+    if (this.unlockHandler || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const unlock = () => {
+      this.unlockAudioContext();
+    };
+    this.unlockHandler = unlock;
+    window.addEventListener('touchend', unlock, { passive: true });
+    window.addEventListener('click', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
+  }
+
   private detachUnlockListeners() {
-    if (!this.unlockHandler || typeof window?.removeEventListener !== 'function') return;
+    if (!this.unlockHandler || typeof window === 'undefined' || typeof window.removeEventListener !== 'function') return;
     window.removeEventListener('touchend', this.unlockHandler);
     window.removeEventListener('click', this.unlockHandler);
     window.removeEventListener('keydown', this.unlockHandler);
@@ -660,10 +663,13 @@ export class TTSManager {
     const resolvedRate = Math.max(0.5, Math.min(2, config?.absoluteTuning ? config.rate : (config?.rate || 1.0) * rate));
     const resolvedPitch = Math.max(0.5, Math.min(2, config?.absoluteTuning ? config.pitch : (config?.pitch || 1.0) * pitch));
     if (isAndroidNativeApp()) {
+      const generation = this.playbackGeneration;
       try {
         await NativeTts.speak({ text, lang: 'zh-CN', rate: resolvedRate, pitch: resolvedPitch });
+        if (generation !== this.playbackGeneration) return false;
         return true;
       } catch (error) {
+        if (generation !== this.playbackGeneration) return false;
         console.warn('Android 原生语音不可用，尝试 Web Speech 回退:', error);
       }
     }
@@ -717,12 +723,15 @@ export class TTSManager {
     pitch: number = 1,
   ): Promise<boolean> {
     if (!isAndroidNativeApp()) return false;
+    const generation = this.playbackGeneration;
     try {
       const resolvedRate = Math.max(0.5, Math.min(2, config?.absoluteTuning ? config.rate : (config?.rate || 1) * rate));
       const resolvedPitch = Math.max(0.5, Math.min(2, config?.absoluteTuning ? config.pitch : (config?.pitch || 1) * pitch));
       await NativeTts.speak({ text, lang: 'zh-CN', rate: resolvedRate, pitch: resolvedPitch });
+      if (generation !== this.playbackGeneration) return false;
       return true;
     } catch (error) {
+      if (generation !== this.playbackGeneration) return false;
       console.warn('Android 原生语音回退失败:', error);
       return false;
     }
@@ -873,6 +882,8 @@ export class TTSManager {
         }
         if (error && this.sharedAudioElement === audio) {
           this.sharedAudioElement = null;
+          this.isUnlocked = false;
+          this.attachUnlockListeners();
         }
         if (this.currentPlaybackCancel === finish) this.currentPlaybackCancel = null;
         if (error) {
@@ -911,22 +922,34 @@ export class TTSManager {
    * 其他引擎没有可预取的音频，play() 时再按常规流程朗读。
    * 通话中强制出声，不受「语音反馈」开关影响。
    */
-  prepare(text: string, config?: VoiceConfig): PreparedSpeech {
+  prepare(text: string, config?: VoiceConfig, apiKey?: string): PreparedSpeech {
     const cleaned = this.cleanTextForSpeech(text, config?.preserveNarration === true);
     const engine = this.defaults.engineType;
     const controller = new AbortController();
     const rate = this.defaults.rate;
     const pitch = this.defaults.pitch;
     const gain = Math.max(-10, Math.min(10, config?.gain ?? this.defaults.gain));
+    const resolvedSiliconflowKey = apiKey?.trim() || this.defaults.siliconflowApiKey;
+    const resolvedVolcengineKey = apiKey?.trim() || this.defaults.volcengineApiKey;
     let audioUrl: Promise<string | null> | null = null;
-    if (cleaned && engine === 'siliconflow' && this.defaults.siliconflowApiKey) {
-      audioUrl = this.fetchSiliconflowAudioUrl(cleaned, config, this.defaults.siliconflowApiKey, rate, gain, controller.signal);
-    } else if (cleaned && engine === 'volcengine_tts' && this.defaults.volcengineApiKey) {
-      audioUrl = this.fetchVolcengineAudioUrl(cleaned, config, this.defaults.volcengineApiKey, rate, pitch, gain, controller.signal);
+    if (cleaned && engine === 'siliconflow' && resolvedSiliconflowKey) {
+      audioUrl = this.fetchSiliconflowAudioUrl(cleaned, config, resolvedSiliconflowKey, rate, gain, controller.signal);
+    } else if (cleaned && engine === 'volcengine_tts' && resolvedVolcengineKey) {
+      audioUrl = this.fetchVolcengineAudioUrl(cleaned, config, resolvedVolcengineKey, rate, pitch, gain, controller.signal);
     }
     let canceled = false;
     let activeGeneration: number | null = null;
     let urlConsumedByPlayer = false;
+    const invokeSpeakFallback = async () => {
+      const speakPromise = this.speak(text, config, undefined, undefined, undefined, apiKey, { force: true });
+      const speakGen = this.playbackGeneration;
+      activeGeneration = speakGen;
+      try {
+        await speakPromise;
+      } finally {
+        if (activeGeneration === speakGen) activeGeneration = null;
+      }
+    };
     return {
       text: cleaned,
       cancel: () => {
@@ -950,7 +973,7 @@ export class TTSManager {
           return;
         }
         if (!url) {
-          await this.speak(text, config, undefined, undefined, undefined, undefined, { force: true });
+          await invokeSpeakFallback();
           return;
         }
         this.stopCurrentPlayback(false);
@@ -971,7 +994,7 @@ export class TTSManager {
           await this.playAudioBlobUrl(url);
         } catch {
           if (!canceled && generation === this.playbackGeneration) {
-            await this.speak(text, config, undefined, undefined, undefined, undefined, { force: true });
+            await invokeSpeakFallback();
           }
         } finally {
           if (activeGeneration === generation) activeGeneration = null;

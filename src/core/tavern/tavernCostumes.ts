@@ -1,6 +1,5 @@
 import { parseZipEntries } from './zipAndPngUtils';
 import { readLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
-import { emitTavernSyncMutation } from './tavernSyncEvents';
 import type { TavernCharacterCard, TavernEmotionKey } from './tavernTypes';
 
 export const TAVERN_COSTUMES_STORAGE_KEY = 'ycy_tavern_costumes_v1';
@@ -278,7 +277,6 @@ export const saveTavernCostumeStore = (map: TavernCostumeStoreMap): boolean => {
   const res = writeLargeTavernValue(TAVERN_COSTUMES_STORAGE_KEY, JSON.stringify(normalized));
   const ok = res.persisted;
   if (ok) {
-    emitTavernSyncMutation('card', TAVERN_COSTUMES_STORAGE_KEY, 'upsert');
     if (typeof window !== 'undefined') {
       try {
         window.dispatchEvent(new CustomEvent(TAVERN_COSTUMES_CHANGED_EVENT, { detail: normalized }));
@@ -317,8 +315,9 @@ export const upsertCardCostume = (
     costumes: nextCostumes,
   };
   store[cardId] = nextState;
-  saveTavernCostumeStore(store);
-  return nextState;
+  const normalizedStore = normalizeCostumeStoreMap(store);
+  const saved = saveTavernCostumeStore(normalizedStore);
+  return saved ? (normalizedStore[cardId] || prev) : prev;
 };
 
 export const setCardActiveCostume = (cardId: string, costumeName: string): { ok: boolean; activeCostume: string; message: string } => {

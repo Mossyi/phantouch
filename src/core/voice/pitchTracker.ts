@@ -81,10 +81,17 @@ export class PitchTracker {
 
       const context = new (window.AudioContext || (window as any).webkitAudioContext)();
       pendingContext = context;
+      this.micStream = stream;
+      this.audioCtx = context;
       if (context.state === 'suspended') {
-        await context.resume();
+        await Promise.race([
+          context.resume(),
+          new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
+        ]);
       }
       if (generation !== this.startGeneration) {
+        if (this.micStream === stream) this.micStream = null;
+        if (this.audioCtx === context) this.audioCtx = null;
         stream.getTracks().forEach((track) => track.stop());
         await context.close().catch(() => undefined);
         return false;
@@ -95,8 +102,6 @@ export class PitchTracker {
       analyser.fftSize = 1024;
       source.connect(analyser);
 
-      this.micStream = stream;
-      this.audioCtx = context;
       this.analyser = analyser;
       pendingStream = null;
       pendingContext = null;
@@ -104,6 +109,8 @@ export class PitchTracker {
       this.processAudio();
       return true;
     } catch (err) {
+      if (this.micStream === pendingStream) this.micStream = null;
+      if (this.audioCtx === pendingContext) this.audioCtx = null;
       pendingStream?.getTracks().forEach((track) => track.stop());
       if (pendingContext && pendingContext.state !== 'closed') {
         await pendingContext.close().catch(() => undefined);

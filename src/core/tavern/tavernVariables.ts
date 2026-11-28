@@ -395,9 +395,12 @@ const stripJsCommentsOutsideStrings = (src: string): string => {
 /**
  * 按源码出现顺序扫描文本中形如 `_.set(...)` / `_.add(...)` 的完整平衡括号调用，避免参数内带 `)` 或 `,` 提前截断，同时严格保持交错执行顺序。
  */
-const extractBalancedHelperCalls = (body: string): Array<{ fn: 'set' | 'add'; args: string[] }> => {
+const extractBalancedHelperCalls = (
+  body: string,
+): { calls: Array<{ fn: 'set' | 'add'; args: string[] }>; remainder: string } => {
   const cleanBody = stripJsCommentsOutsideStrings(body);
-  const results: Array<{ fn: 'set' | 'add'; args: string[] }> = [];
+  const calls: Array<{ fn: 'set' | 'add'; args: string[] }> = [];
+  const spans: Array<[number, number]> = [];
   const prefixRe = /_\.(set|add)\s*\(/g;
   let match: RegExpExecArray | null;
   while ((match = prefixRe.exec(cleanBody)) !== null) {
@@ -425,11 +428,20 @@ const extractBalancedHelperCalls = (body: string): Array<{ fn: 'set' | 'add'; ar
     }
     if (depth === 0) {
       const innerArgs = cleanBody.slice(startIdx, i - 1);
-      results.push({ fn, args: parseBalancedCallArgs(innerArgs) });
+      calls.push({ fn, args: parseBalancedCallArgs(innerArgs) });
+      spans.push([match.index, i]);
       prefixRe.lastIndex = i;
     }
   }
-  return results;
+  if (spans.length === 0) return { calls, remainder: cleanBody };
+  let remainder = '';
+  let cursor = 0;
+  for (const [s, e] of spans) {
+    if (s > cursor) remainder += cleanBody.slice(cursor, s);
+    cursor = Math.max(cursor, e);
+  }
+  if (cursor < cleanBody.length) remainder += cleanBody.slice(cursor);
+  return { calls, remainder };
 };
 
 const deepCloneJson = <T>(val: T): T => JSON.parse(JSON.stringify(val));
@@ -686,7 +698,8 @@ export const applyMvuVariableUpdates = (
         : key.split('.');
       if (segments.length > 1 || key.startsWith('stat_data.') || Object.prototype.hasOwnProperty.call(statObj, segments[0])) {
         if (setNestedJsonPath(statObj, segments, typedVal !== undefined ? typedVal : parseLiteralValue(val))) {
-          if (!commitStatData(statObj, [segments.join('.')])) return;
+          commitStatData(statObj, [segments.join('.')]);
+          return;
         }
         if (key.startsWith('stat_data.') || segments.length > 1) return;
       }
@@ -810,7 +823,8 @@ export const applyMvuVariableUpdates = (
     }
 
     // 2. 平衡括号按源码顺序解析 MVU `_.set('path', [old,] new)` 与 `_.add('path', delta)`
-    for (const call of extractBalancedHelperCalls(body)) {
+    const { calls: helperCalls, remainder: bodyWithoutHelpers } = extractBalancedHelperCalls(body);
+    for (const call of helperCalls) {
       if (call.args.length < 2) continue;
       const pathKey = parseScalarLiteral(call.args[0]);
       if (call.fn === 'set') {
@@ -824,8 +838,8 @@ export const applyMvuVariableUpdates = (
       }
     }
 
-    // 3. 兼容简写 `key = value` 或 `key += 5`（仅剥离引号外的注释，保护 URL 等字符串值）
-    for (const line of stripJsCommentsOutsideStrings(body).split(/\r?\n/)) {
+    // 3. 兼容简写 `key = value` 或 `key += 5`（已剥离匹配到的 _.set/_.add 片段，防止多行调用内的 `=` 被误解析）
+    for (const line of bodyWithoutHelpers.split(/\r?\n/)) {
       const cleanLine = line.trim();
       if (!cleanLine || cleanLine.startsWith('_.')) continue;
       const addEq = cleanLine.match(/^([a-zA-Z0-9_.\u4e00-\u9fff]{1,60})\s*([+-])=\s*(-?\d+(?:\.\d+)?)\s*;?$/);
@@ -909,7 +923,17 @@ export const applyMvuVariableUpdates = (
         if (key && !FORBIDDEN_KEYS.has(key)) {
           const deltaTrim = rawVal.trim();
           const delta = deltaTrim === '' ? NaN : Number(deltaTrim);
-          const curRaw = Object.prototype.hasOwnProperty.call(next, key) ? next[key] : '';
+          let curRaw = Object.prototype.hasOwnProperty.call(next, key) ? next[key] : '';
+          if (!Object.prototype.hasOwnProperty.call(next, key)) {
+            const statObj = loadStatData();
+            if (statObj) {
+              const segs = key.startsWith('stat_data.') ? key.slice('stat_data.'.length).split('.') : key.split('.');
+              const nestedVal = unwrapMvuTuple(getNestedJsonPath(statObj, segs));
+              if (nestedVal !== undefined && nestedVal !== null) {
+                curRaw = typeof nestedVal === 'string' ? nestedVal : String(nestedVal);
+              }
+            }
+          }
           const curTrim = curRaw.trim();
           const curNum = curTrim === '' ? 0 : Number(curTrim);
           if (Number.isFinite(delta) && Number.isFinite(curNum)) {

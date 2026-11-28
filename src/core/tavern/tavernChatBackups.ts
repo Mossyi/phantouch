@@ -127,6 +127,24 @@ const compactMessagesForBackup = (messages: TavernBackupMessageInput[]): TavernS
       }
       if (candidateReplies) {
         remaining = Math.max(0, remaining - Math.max(0, totalSwipeChars - content.length));
+        if (swipeInfo) {
+          swipeInfo = swipeInfo.map((slot) => {
+            if (!slot || typeof slot !== 'object') return slot;
+            const slotImages = Array.isArray(slot.images)
+              ? slot.images.filter((img): img is string => typeof img === 'string' && !img.startsWith('data:'))
+              : undefined;
+            const rawSlotThink = typeof slot.thinking === 'string' && slot.thinking ? slot.thinking : undefined;
+            const slotThink = rawSlotThink
+              ? rawSlotThink.slice(0, Math.min(12_000, Math.max(0, remaining)))
+              : undefined;
+            if (slotThink) remaining = Math.max(0, remaining - Math.min(slotThink.length, 4_000));
+            return {
+              ...slot,
+              ...(slotImages !== undefined ? { images: slotImages } : {}),
+              ...(rawSlotThink !== undefined ? { thinking: slotThink } : {}),
+            };
+          });
+        }
       }
     } else {
       swipeInfo = undefined;
