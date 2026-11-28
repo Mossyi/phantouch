@@ -14,6 +14,7 @@ import {
   Image as ImageIcon,
   LayoutGrid,
   MessageSquarePlus,
+  Palette,
   Plus,
   RotateCcw,
   Sparkles,
@@ -50,6 +51,14 @@ import {
   type GeneratedWallpaperThemePalette,
 } from '../../core/tavern/tavernThemeGenerator';
 import { estimateTavernTokens } from '../../core/tavern/tavernContext';
+import {
+  segmentTextForTokenPreview,
+  TAVERN_TOKEN_SLICE_COLORS,
+} from '../../core/tavern/tavernTokenSlices';
+import {
+  TAVERN_CARD_THEME_PRESETS,
+  type TavernCardThemeOverride,
+} from '../../core/tavern/tavernCardThemes';
 import type { TavernTokenBreakdownReport } from '../../core/tavern/tavernPromptDebug';
 import {
   cleanTavernStorageKeys,
@@ -917,6 +926,7 @@ export interface TavernTokenCounterModalProps {
   open: boolean;
   cardName: string;
   report: TavernTokenBreakdownReport | null;
+  sampleText?: string;
   onClose: () => void;
 }
 
@@ -924,10 +934,16 @@ export const TavernTokenCounterModal: React.FC<TavernTokenCounterModalProps> = (
   open,
   cardName,
   report,
+  sampleText,
   onClose,
 }) => {
   const [scratchText, setScratchText] = useState('');
+  const [showColorSlices, setShowColorSlices] = useState(true);
   const scratchTokens = useMemo(() => estimateTavernTokens(scratchText), [scratchText]);
+  const slicePreview = useMemo(
+    () => (showColorSlices ? segmentTextForTokenPreview(scratchText, 400) : null),
+    [scratchText, showColorSlices],
+  );
   if (!open) return null;
 
   const content = (
@@ -991,19 +1007,69 @@ export const TavernTokenCounterModal: React.FC<TavernTokenCounterModalProps> = (
           )}
 
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <label className="text-[11px] font-black text-slate-700">自由文本 Token 测算器（粘贴任意文本实时计算）</label>
-              <span className="rounded-full bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-black text-indigo-700">
-                {scratchTokens.toLocaleString()} tok · {scratchText.length.toLocaleString()} 字
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <label className="text-[11px] font-black text-slate-700">自由文本 Token 测算与彩色切片预览</label>
+              <div className="flex items-center gap-1.5">
+                {sampleText && sampleText.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setScratchText(sampleText.slice(0, 6000))}
+                    className="rounded-full border border-pink-200 bg-pink-50 px-2 py-0.5 text-[9.5px] font-bold text-pink-700 hover:bg-pink-100"
+                  >
+                    填入最新回复
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowColorSlices((v) => !v)}
+                  className={`rounded-full px-2 py-0.5 text-[9.5px] font-bold transition ${
+                    showColorSlices
+                      ? 'bg-violet-600 text-white'
+                      : 'border border-slate-200 bg-white text-slate-600'
+                  }`}
+                >
+                  {showColorSlices ? '🎨 彩色切片: 开' : '🎨 彩色切片: 关'}
+                </button>
+                <span className="rounded-full bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-black text-indigo-700">
+                  {scratchTokens.toLocaleString()} tok · {scratchText.length.toLocaleString()} 字
+                </span>
+              </div>
             </div>
             <textarea
-              rows={5}
+              rows={4}
               value={scratchText}
               onChange={(e) => setScratchText(e.target.value)}
-              placeholder="在此粘贴角色设定、世界书条目或破甲提示词，实时查看中英校准 Token 估算…"
+              placeholder="在此粘贴角色设定、世界书条目或破甲提示词，实时查看中英校准 Token 估算与彩色切片…"
               className="w-full resize-y rounded-2xl border border-slate-200 bg-slate-50/70 p-3 text-xs text-slate-800 outline-none focus:border-pink-400 focus:bg-white"
             />
+            {showColorSlices && slicePreview && slicePreview.slices.length > 0 && (
+              <div className="space-y-1.5 rounded-2xl border border-violet-100 bg-violet-50/35 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[9.5px] font-bold text-slate-600">
+                  <span>
+                    模拟子词切片：<strong className="text-violet-700">{slicePreview.totalSlices}</strong> 片
+                    （中日韩 {slicePreview.cjkCount} 字 · 英文 {slicePreview.latinWordCount} 词）
+                  </span>
+                  {slicePreview.truncated && (
+                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] text-amber-800">
+                      仅预览前 400 片
+                    </span>
+                  )}
+                </div>
+                <div className="max-h-44 overflow-y-auto rounded-xl border border-white/80 bg-white/95 p-2 font-mono text-[11px] leading-6">
+                  {slicePreview.slices.map((slice) => (
+                    <React.Fragment key={slice.index}>
+                      <span
+                        title={`Token #${slice.index + 1} (${slice.text.length} 字符)`}
+                        className={`inline-block rounded border px-1 py-0 mr-0.5 mb-0.5 align-baseline whitespace-pre ${TAVERN_TOKEN_SLICE_COLORS[slice.colorIndex]}`}
+                      >
+                        {slice.displayText}
+                      </span>
+                      {slice.isNewline && <br />}
+                    </React.Fragment>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -8085,6 +8151,228 @@ export const TavernOutputBlueprintModal: React.FC<TavernOutputBlueprintModalProp
               placeholder="例如：正文结尾附一行【环境声景：...】与一行【角色此刻真实心跳：...】"
               className="w-full rounded-xl border border-slate-200 bg-white p-2 text-[10px] outline-none focus:border-indigo-400"
             />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// 25. 角色级独立主题配色 / 气泡样式覆盖弹窗
+// ============================================================
+
+export interface TavernCardThemeModalProps {
+  open: boolean;
+  cardName: string;
+  value: TavernCardThemeOverride | null;
+  onSave: (next: TavernCardThemeOverride | null) => void;
+  onClose: () => void;
+}
+
+export const TavernCardThemeModal: React.FC<TavernCardThemeModalProps> = ({
+  open,
+  cardName,
+  value,
+  onSave,
+  onClose,
+}) => {
+  const [draft, setDraft] = useState<TavernCardThemeOverride>(() => value || {});
+
+  useEffect(() => {
+    if (open) setDraft(value ? { ...value } : {});
+  }, [open, value]);
+
+  if (!open) return null;
+
+  const updateField = <K extends keyof TavernCardThemeOverride>(key: K, nextVal: TavernCardThemeOverride[K]) => {
+    setDraft((prev) => ({ ...prev, presetId: key === 'presetId' ? (nextVal as string) : prev.presetId, [key]: nextVal }));
+  };
+
+  const colorFields: Array<{ key: keyof TavernCardThemeOverride; label: string; fallback: string }> = [
+    { key: 'accentColor', label: '主题强调色', fallback: '#ec4899' },
+    { key: 'aiBubbleBg', label: 'AI 气泡底色', fallback: '#ffffff' },
+    { key: 'aiBubbleText', label: 'AI 气泡字色', fallback: '#1e293b' },
+    { key: 'userBubbleBg', label: '玩家气泡底色', fallback: '#fce7f3' },
+    { key: 'userBubbleText', label: '玩家气泡字色', fallback: '#1e293b' },
+    { key: 'dialogueColor', label: '台词引号色', fallback: '#db2777' },
+    { key: 'italicsColor', label: '旁白斜体色', fallback: '#64748b' },
+  ];
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[96] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[86vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-100 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-pink-100 bg-gradient-to-r from-pink-50/80 to-violet-50/70 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <Palette className="h-4 w-4 text-pink-500" />
+            <span className="text-xs font-black text-slate-800">角色专属主题与气泡样式 · {cardName}</span>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="overflow-y-auto p-4 space-y-4">
+          <div className="space-y-1.5">
+            <div className="text-[10.5px] font-black text-slate-700">一键精选皮肤预设（仅对当前角色生效）</div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {TAVERN_CARD_THEME_PRESETS.map((preset) => {
+                const active = draft.presetId === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => setDraft({ ...preset.override, customCss: draft.customCss })}
+                    className={`rounded-2xl border p-2.5 text-left transition ${
+                      active
+                        ? 'border-pink-400 bg-pink-50/70 shadow-xs'
+                        : 'border-slate-200 bg-white hover:border-pink-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="h-3.5 w-3.5 shrink-0 rounded-full border border-black/10 shadow-xs"
+                        style={{ backgroundColor: preset.swatch }}
+                      />
+                      <span className="text-[11px] font-black text-slate-800">{preset.name}</span>
+                    </div>
+                    <div className="mt-1 text-[9.5px] text-slate-500">{preset.badge}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="space-y-1 text-[10px] font-bold text-slate-700">
+              <span>对话排版模式</span>
+              <select
+                value={draft.chatDisplayMode || 'inherit'}
+                onChange={(e) => updateField('chatDisplayMode', e.target.value as TavernCardThemeOverride['chatDisplayMode'])}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-800 outline-none focus:border-pink-400 focus:bg-white"
+              >
+                <option value="inherit">继承全局设置</option>
+                <option value="bubbles">气泡对话模式</option>
+                <option value="document">轻小说文档模式</option>
+                <option value="single">单屏视觉小说模式</option>
+              </select>
+            </label>
+            <label className="space-y-1 text-[10px] font-bold text-slate-700">
+              <span>头像外观形状</span>
+              <select
+                value={draft.avatarShape || 'inherit'}
+                onChange={(e) => updateField('avatarShape', e.target.value as TavernCardThemeOverride['avatarShape'])}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-800 outline-none focus:border-pink-400 focus:bg-white"
+              >
+                <option value="inherit">继承全局设置</option>
+                <option value="circle">经典圆形头像</option>
+                <option value="rounded">圆角方形头像</option>
+                <option value="portrait">竖幅立绘卡</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[10px] font-bold text-slate-700">
+              <span>气泡圆角弧度</span>
+              <span className="font-mono text-pink-600">{draft.bubbleRadius ?? 18}px</span>
+            </div>
+            <input
+              type="range"
+              min={6}
+              max={28}
+              step={1}
+              value={draft.bubbleRadius ?? 18}
+              onChange={(e) => updateField('bubbleRadius', Number(e.target.value))}
+              className="w-full accent-pink-500"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-[10.5px] font-black text-slate-700">精细调色盘（可选）</div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {colorFields.map((field) => {
+                const current = (draft[field.key] as string | undefined) || '';
+                return (
+                  <label key={field.key} className="flex items-center justify-between gap-1.5 rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-[10px] font-bold text-slate-700">
+                    <span className="truncate">{field.label}</span>
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="color"
+                        value={current || field.fallback}
+                        onChange={(e) => updateField(field.key, e.target.value as never)}
+                        className="h-5 w-6 cursor-pointer rounded border-0 bg-transparent p-0"
+                      />
+                      {current && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            updateField(field.key, undefined as never);
+                          }}
+                          className="text-[9px] text-slate-400 hover:text-rose-500"
+                          title="清除该项配色"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-[10px] font-black text-slate-700">角色专属补充 CSS（自动安全净化，禁用外部资源）</label>
+            <textarea
+              rows={3}
+              value={draft.customCss || ''}
+              onChange={(e) => updateField('customCss', e.target.value)}
+              placeholder=".tavern-chat-root .liquid-bubble-ai { box-shadow: 0 8px 24px rgba(236,72,153,0.14); }"
+              className="w-full rounded-2xl border border-slate-200 bg-slate-50/70 p-2.5 font-mono text-[10.5px] text-slate-800 outline-none focus:border-pink-400 focus:bg-white"
+            />
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 border-t border-pink-100 bg-slate-50/80 px-4 py-3">
+          <button
+            type="button"
+            onClick={() => {
+              onSave(null);
+              onClose();
+            }}
+            className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[10.5px] font-bold text-slate-600 hover:bg-rose-50 hover:text-rose-600"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            恢复全局默认
+          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[10.5px] font-bold text-slate-600"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onSave(draft);
+                onClose();
+              }}
+              className="flex items-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-violet-500 px-4 py-1.5 text-[10.5px] font-black text-white shadow-sm active:scale-95"
+            >
+              <Check className="h-3.5 w-3.5" />
+              保存此角色皮肤
+            </button>
           </div>
         </div>
       </div>

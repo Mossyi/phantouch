@@ -184,6 +184,8 @@ export interface TavernGenerationConfig {
   restoreUserInput?: boolean;
   /** ST 1.19 `openai.js: request_images`：请求原生多模态生图返回（Gemini responseModalities / OpenRouter modalities） */
   requestInlineImages?: boolean;
+  /** 无 Function Calling 模型（Anthropic/Gemini/DeepSeek R1/DZMM 等）的 `<shock>JSON</shock>` 标签硬件联动兜底（默认开启，设为 false 关闭） */
+  shockTagFallbackEnabled?: boolean;
 }
 
 export const DEFAULT_AUTO_SWIPE_BLACKLIST: string[] = [
@@ -439,6 +441,7 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
       : {}),
     ...(raw.restoreUserInput === false ? { restoreUserInput: false } : {}),
     ...(raw.requestInlineImages === true ? { requestInlineImages: true } : {}),
+    ...(raw.shockTagFallbackEnabled === false ? { shockTagFallbackEnabled: false } : {}),
   };
 };
 

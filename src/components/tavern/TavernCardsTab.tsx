@@ -81,7 +81,8 @@ import { exportTextFile } from '../../core/ui/exportFile';
 import { useAppStore } from '../../store/useAppStore';
 import { useOverlayBack } from './useOverlayBack';
 import { TavernCreatorNotesModal, TavernGlobalSearchModal } from './TavernChatToolsModals';
-import { Download, Upload, Zap, Trash2, WandSparkles, Sparkles, Save, X, RefreshCw, Pencil, Plus, Image as ImageIcon, BookOpen, Volume2, Eye, Check, Search, Star, FileImage, Code2, ClipboardPaste, Copy, UserRoundPlus, StickyNote, Tags } from 'lucide-react';
+import { Download, Upload, Zap, Trash2, WandSparkles, Sparkles, Save, X, RefreshCw, Pencil, Plus, Image as ImageIcon, BookOpen, Volume2, Eye, Check, Search, Star, FileImage, Code2, ClipboardPaste, Copy, UserRoundPlus, StickyNote, Tags, Link2 } from 'lucide-react';
+import { fetchCharacterCardFromUrl } from '../../core/tavern/tavernCardUrlImport';
 
 const MAX_AVATAR_UPLOAD_BYTES = 5 * 1024 * 1024;
 const MAX_AVATAR_DATA_URL_LENGTH = 280_000;
@@ -214,7 +215,15 @@ export const TavernCardsTab: React.FC<Props> = ({
   const [showJsonPaste, setShowJsonPaste] = useState(false);
   const [pastedJsonText, setPastedJsonText] = useState('');
   const [jsonPasteError, setJsonPasteError] = useState<string | null>(null);
+  const [showUrlImport, setShowUrlImport] = useState(false);
+  const [cardUrlInput, setCardUrlInput] = useState('');
+  const [cardUrlError, setCardUrlError] = useState<string | null>(null);
+  const urlImportControllerRef = useRef<AbortController | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    urlImportControllerRef.current?.abort();
+  }, []);
 
   const allCardTagEntries = useMemo(() => {
     const counts = new Map<string, number>();
@@ -1435,6 +1444,33 @@ export const TavernCardsTab: React.FC<Props> = ({
     return true;
   };
 
+  const handleImportCardFromUrl = async () => {
+    const rawUrl = cardUrlInput.trim();
+    if (!rawUrl) {
+      setCardUrlError('请先填写以 https:// 开头的角色卡直链（支持 PNG / JSON / .charx / .byaf）。');
+      return;
+    }
+    setCardUrlError(null);
+    urlImportControllerRef.current?.abort();
+    const controller = new AbortController();
+    urlImportControllerRef.current = controller;
+    setIsImporting(true);
+    try {
+      const result = await fetchCharacterCardFromUrl(rawUrl, controller.signal);
+      const ok = await commitImportedCard(result.card);
+      if (ok) {
+        setCardUrlInput('');
+        setShowUrlImport(false);
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      setCardUrlError(error instanceof Error ? error.message : '从链接导入角色卡失败，请检查直链是否有效。');
+    } finally {
+      if (urlImportControllerRef.current === controller) urlImportControllerRef.current = null;
+      setIsImporting(false);
+    }
+  };
+
   const handleImportPastedJson = async () => {
     const raw = pastedJsonText.trim();
     if (!raw) {
@@ -1814,6 +1850,7 @@ export const TavernCardsTab: React.FC<Props> = ({
             type="button"
             onClick={() => {
               setShowJsonPaste((current) => !current);
+              setShowUrlImport(false);
               setJsonPasteError(null);
             }}
             disabled={isImporting}
@@ -1826,8 +1863,104 @@ export const TavernCardsTab: React.FC<Props> = ({
             <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
             <span>粘贴 JSON 导入</span>
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowUrlImport((current) => !current);
+              setShowJsonPaste(false);
+              setCardUrlError(null);
+            }}
+            disabled={isImporting}
+            className={`px-3 py-2.5 rounded-2xl border text-[11.5px] font-bold shadow-xs flex items-center justify-center gap-1.5 active:scale-95 transition-all disabled:opacity-50 ${
+              showUrlImport
+                ? 'border-sky-400 bg-sky-600 text-white'
+                : 'border-sky-200 bg-sky-50/80 hover:bg-sky-100 text-sky-700'
+            }`}
+          >
+            <Link2 className="w-3.5 h-3.5 shrink-0" />
+            <span>URL 导入</span>
+          </button>
         </div>
       </section>
+
+      {showUrlImport && (
+        <section className="rounded-3xl border border-sky-200/90 bg-white/95 backdrop-blur-xl p-5 shadow-[0_12px_36px_rgba(14,165,233,0.08)] space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="flex items-center gap-1.5 text-xs font-black text-sky-700">
+                <Link2 className="h-4 w-4 text-sky-500" />
+                角色卡 URL 一键导入
+              </p>
+              <p className="mt-1 text-[9.5px] leading-relaxed text-slate-500">
+                粘贴公网 HTTPS 角色卡直链，自动识别 PNG (V2/V3)、JSON、.charx 或 .byaf 压缩包（安卓 App 自动绕过跨域限制，上限 15 MB）。
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShowUrlImport(false);
+                setCardUrlError(null);
+              }}
+              className="rounded-lg p-1 text-slate-400 hover:text-slate-600"
+              aria-label="关闭 URL 导入"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <input
+            type="url"
+            value={cardUrlInput}
+            onChange={(event) => {
+              setCardUrlInput(event.target.value);
+              if (cardUrlError) setCardUrlError(null);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !isImporting) {
+                event.preventDefault();
+                void handleImportCardFromUrl();
+              }
+            }}
+            placeholder="https://example.com/cards/character.png 或 .json / .charx"
+            className="w-full rounded-2xl border border-sky-100 bg-slate-50/70 px-3.5 py-2.5 font-mono text-[11px] text-slate-800 outline-none placeholder:text-slate-400 focus:border-sky-400 focus:bg-white"
+          />
+
+          {cardUrlError && (
+            <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[10.5px] font-bold text-rose-700" role="alert">
+              {cardUrlError}
+            </p>
+          )}
+
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const clip = (await navigator.clipboard.readText()).trim();
+                  if (clip) {
+                    setCardUrlInput(clip);
+                    setCardUrlError(null);
+                  }
+                } catch {
+                  setCardUrlError('无法自动读取剪贴板，请长按输入框粘贴链接。');
+                }
+              }}
+              className="rounded-xl border border-sky-200 bg-sky-50/70 px-3 py-2 text-[10.5px] font-bold text-sky-700 hover:bg-sky-100 active:scale-95"
+            >
+              从剪贴板粘贴链接
+            </button>
+            <button
+              type="button"
+              disabled={isImporting || !cardUrlInput.trim()}
+              onClick={() => void handleImportCardFromUrl()}
+              className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 px-4 py-2 text-[11px] font-black text-white shadow-sm shadow-sky-500/20 disabled:opacity-40 active:scale-95"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {isImporting ? '下载解析中…' : '一键下载并导入'}
+            </button>
+          </div>
+        </section>
+      )}
 
       {showJsonPaste && (
         <section className="rounded-3xl border border-indigo-200/90 bg-white/95 backdrop-blur-xl p-5 shadow-[0_12px_36px_rgba(99,102,241,0.08)] space-y-3">

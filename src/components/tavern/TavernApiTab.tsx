@@ -2844,6 +2844,18 @@ export const TavernApiTab: React.FC = () => {
                     />
                     在最新 AI 回复末尾右切候选时自动生成新候选（ST Swipe-to-Generate）
                   </label>
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.shockTagFallbackEnabled !== false}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        shockTagFallbackEnabled: event.target.checked ? undefined : false,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    无 Function Calling 模型启用 {'<shock>JSON</shock>'} 标签硬件联动兜底（兼容 Anthropic / Gemini / DeepSeek R1 / DZMM，安全限幅自动停机）
+                  </label>
                 </div>
                 <div className="mt-2 rounded-xl border border-amber-200/70 bg-amber-50/45 p-2.5 space-y-2">
                   <div className="text-[10px] font-black text-amber-900">📚 ST 1.19 世界书全局扫描策略（world-info.js）</div>

@@ -4,7 +4,8 @@ import { useOverlayBack } from './useOverlayBack';
 import { Capacitor } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
-import { BookOpen, Check, Copy, Database, Download, FileUp, FlaskConical, Pencil, Plus, RefreshCw, Save, Search, Trash2, X } from 'lucide-react';
+import { BookOpen, Check, Copy, Database, Download, FileUp, FlaskConical, Globe, Pencil, Plus, RefreshCw, Save, Search, Trash2, X } from 'lucide-react';
+import { fetchWebPageForDataBank } from '../../core/tavern/tavernWebScraper';
 import {
   MAX_DATA_BANK_DOCS,
   TavernDataBankDoc,
@@ -76,6 +77,9 @@ export const TavernWorldbookManager: React.FC = () => {
   const [dbContent, setDbContent] = useState('');
   const [dbBindCardId, setDbBindCardId] = useState('');
   const [dbQuery, setDbQuery] = useState('');
+  const [dbUrlInput, setDbUrlInput] = useState('');
+  const [dbFetchingUrl, setDbFetchingUrl] = useState(false);
+  const dbUrlControllerRef = useRef<AbortController | null>(null);
   const [entryQuery, setEntryQuery] = useState('');
   const [entryFilter, setEntryFilter] = useState<'all' | 'enabled' | 'disabled' | 'constant' | 'keyword'>('all');
   const [entrySort, setEntrySort] = useState<'order' | 'priority' | 'name'>('order');
@@ -133,6 +137,7 @@ export const TavernWorldbookManager: React.FC = () => {
   const noticeTimerRef = useRef<number | null>(null);
   useEffect(() => () => {
     if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    dbUrlControllerRef.current?.abort();
   }, []);
   const selected = books.find((book) => book.id === selectedId) || books[0] || null;
   const [bookMetaDraft, setBookMetaDraft] = useState<{
@@ -581,6 +586,33 @@ export const TavernWorldbookManager: React.FC = () => {
     setDbContent('');
   };
 
+  const handleFetchDataBankUrl = async () => {
+    const rawUrl = dbUrlInput.trim();
+    if (!rawUrl) return setNotice('请先填写以 https:// 开头的网页链接');
+    if (dataBankDocs.length >= MAX_DATA_BANK_DOCS) return setNotice(`最多保存 ${MAX_DATA_BANK_DOCS} 份知识库文档`);
+    dbUrlControllerRef.current?.abort();
+    const controller = new AbortController();
+    dbUrlControllerRef.current = controller;
+    setDbFetchingUrl(true);
+    try {
+      const scraped = await fetchWebPageForDataBank(rawUrl, controller.signal);
+      const docTitle = dbTitle.trim() || scraped.title || `网页资料 ${dataBankDocs.length + 1}`;
+      const doc = createTavernDataBankDoc(docTitle, scraped.text, {
+        boundCardIds: dbBindCardId ? [dbBindCardId] : [],
+      });
+      if (!doc) throw new Error('抓取正文内容过短，无法分块');
+      commitDataBank([doc, ...dataBankDocs], `🌐 已抓取「${doc.title}」（${scraped.charCount.toLocaleString()} 字 · ${doc.chunks.length} 段）`);
+      setDbUrlInput('');
+      setDbTitle('');
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      setNotice(error instanceof Error ? error.message : '抓取网页正文失败');
+    } finally {
+      if (dbUrlControllerRef.current === controller) dbUrlControllerRef.current = null;
+      setDbFetchingUrl(false);
+    }
+  };
+
   return (
     <div className="space-y-4 text-slate-700">
       <div className="flex items-center gap-1.5 rounded-2xl border border-pink-100 bg-white/85 p-1">
@@ -633,6 +665,29 @@ export const TavernWorldbookManager: React.FC = () => {
               </button>
             </div>
             {notice && <p className="rounded-xl bg-violet-50 px-3 py-1.5 text-[10.5px] font-bold text-violet-700">{notice}</p>}
+            <div className="rounded-2xl border border-sky-100 bg-sky-50/55 p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between text-[10px] font-black text-sky-800">
+                <span className="flex items-center gap-1"><Globe className="h-3.5 w-3.5 text-sky-600" />网页链接一键抓正文入库（HTTPS · 安卓原生免跨域）</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="url"
+                  value={dbUrlInput}
+                  onChange={(e) => setDbUrlInput(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && !dbFetchingUrl) { e.preventDefault(); void handleFetchDataBankUrl(); } }}
+                  placeholder="https://example.com/wiki/setting （自动提取正文并切片）"
+                  className="min-w-0 flex-1 rounded-xl border border-sky-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-800 outline-none focus:border-sky-400"
+                />
+                <button
+                  type="button"
+                  disabled={dbFetchingUrl || !dbUrlInput.trim()}
+                  onClick={() => void handleFetchDataBankUrl()}
+                  className="shrink-0 rounded-xl bg-sky-600 px-3 py-1.5 text-[10.5px] font-black text-white shadow-xs hover:bg-sky-700 disabled:opacity-40 active:scale-95"
+                >
+                  {dbFetchingUrl ? '抓取中…' : '抓取入库'}
+                </button>
+              </div>
+            </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <input
                 type="text"

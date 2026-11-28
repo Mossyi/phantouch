@@ -306,6 +306,7 @@ const TavernNotepadModal = lazy(() => import('./TavernChatToolsModals').then((m)
 const TavernStatsAndBackupModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernStatsAndBackupModal })));
 const TavernSwipePickerModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernSwipePickerModal })));
 const TavernTokenCounterModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernTokenCounterModal })));
+const TavernCardThemeModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernCardThemeModal })));
 const TavernWallpaperModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernWallpaperModal })));
 const TavernObjectivesModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernObjectivesModal })));
 const TavernMemoryBookModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernMemoryBookModal })));
@@ -633,6 +634,24 @@ import { loadTavernSttConfig, processTavernSpeechTranscript } from '../../core/t
 import { matchTavernHotkeyAction, TAVERN_HOTKEY_BINDINGS } from '../../core/tavern/tavernHotkeys';
 import { isTavernMcpToolName } from '../../core/tavern/tavernMcpClient';
 import type { TavernToolTraceEntry } from '../../core/tavern/tavernToolCalling';
+import {
+  buildShockTagProtocolPrompt,
+  executeShockTagCommands,
+  parseShockTagCommands,
+  shouldInjectShockTagBridge,
+  stripShockTagsForDisplay,
+} from '../../core/tavern/tavernShockTagBridge';
+import {
+  TAVERN_QUICK_FORMAT_ACTIONS,
+  applyQuickFormatToInput,
+  type TavernQuickFormatAction,
+} from '../../core/tavern/tavernInputFormat';
+import {
+  buildCardThemeScopedCss,
+  loadCardThemeOverride,
+  saveCardThemeOverride,
+  type TavernCardThemeOverride,
+} from '../../core/tavern/tavernCardThemes';
 import { applyTavernTextRules, loadTavernTextRules } from '../../core/tavern/tavernTextRules';
 import {
   buildTavernDiagnosticReport,
@@ -685,6 +704,7 @@ import {
   MessageSquarePlus,
   Mic,
   MonitorPlay,
+  Palette,
   Pencil,
   Phone,
   PhoneIncoming,
@@ -1461,6 +1481,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     kind: 'swipe' | 'continue';
   } | null>(null);
   const [showFormatBar, setShowFormatBar] = useState(false);
+  const [cardThemeOverride, setCardThemeOverride] = useState<TavernCardThemeOverride | null>(() => loadCardThemeOverride(activeCard.id));
+  const [showCardThemeModal, setShowCardThemeModal] = useState(false);
+  useEffect(() => {
+    setCardThemeOverride(loadCardThemeOverride(activeCard.id));
+  }, [activeCard.id]);
   const [logprobsModalTokens, setLogprobsModalTokens] = useState<ChatMsg['logprobs'] | null>(null);
   const [lockedPersonaId, setLockedPersonaId] = useState<string | null>(() => (
     getChatLockedPersonaId(`${activeCard.id}_main`)
@@ -2050,6 +2075,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   useOverlayBack(() => setShowGroupRelationsModal(false), showGroupRelationsModal);
   useOverlayBack(() => setShowPhraseSnippetsModal(false), showPhraseSnippetsModal);
   useOverlayBack(() => setShowCommandPalette(false), showCommandPalette);
+  useOverlayBack(() => setShowCardThemeModal(false), showCardThemeModal);
   useOverlayBack(() => setShowStoryChoicesModal(false), showStoryChoicesModal);
   useOverlayBack(() => setShowWorldClockModal(false), showWorldClockModal);
   useOverlayBack(() => setSwipeCompareMessageId(null), Boolean(swipeCompareMessageId));
@@ -8048,8 +8074,22 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       const immersiveTailReminder = immersiveContext
         ? buildImmersiveTailReminder(activeCard.name, immersiveContext.groupSettings)
         : '';
+      const shockTagPromptBlock = !isOOC
+        && typeof shouldInjectShockTagBridge === 'function'
+        && typeof buildShockTagProtocolPrompt === 'function'
+        && shouldInjectShockTagBridge({
+          hardwareEnchanted: activeCard.hardwareEnchanted,
+          useImmersiveStory,
+          shockTagFallbackEnabled: currentGenerationConfig.shockTagFallbackEnabled,
+          provider: tavernModelConfig.provider,
+          protocol: tavernModelConfig.provider === 'custom' ? tavernModelConfig.protocol : 'openai',
+          model: activeModelId,
+        })
+        ? buildShockTagProtocolPrompt(DeviceManager.getInstance().getState())
+        : '';
       const rawEffectiveFullSystemPrompt = [
         fullSystemPrompt,
+        shockTagPromptBlock,
         continuationGuidance,
         immersivePromptText,
       ].filter(Boolean).join('\n\n');
@@ -8057,6 +8097,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       let reply = '';
       let rawFallbackReply = '';
       let replyThinking = '';
+      let nativeHardwareToolCount = 0;
       let replyUsage: ChatMsg['usage'] = undefined;
       let replyCitations: ChatMsg['citations'] = undefined;
       let replyLogprobs: ChatMsg['logprobs'] = undefined;
@@ -8122,6 +8163,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           : [memoryBeforePromptText, dzmmAutomaticPrompt, lorebookInjected, aiActionRequest?.instruction, stExtInPromptText, voiceCallActiveRef.current ? PHONE_CALL_PROMPT : ''].filter(Boolean).join('\n\n');
         const rawDzmmSystemPrompt = [
           dzmmBaseSystemPrompt,
+          shockTagPromptBlock,
           continuationGuidance,
           immersivePromptText,
         ].filter(Boolean).join('\n\n');
@@ -8170,6 +8212,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               stExtInPromptText,
               slashInjectAfterText,
               voiceCallActiveRef.current ? PHONE_CALL_PROMPT : '',
+              shockTagPromptBlock,
               continuationGuidance,
               immersivePromptText,
             ].filter(Boolean).join('\n\n'),
@@ -8215,7 +8258,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           onToken: (fullText) => {
             if (!requestAlive()) return;
             const processedText = processReplyWithJailbreakPreset(fullText, compiled, true);
-            const rawVisible = parseLorebookAiActionDecisions(processedText, aiActionRequest).cleanedReply;
+            const rawVisible = typeof stripShockTagsForDisplay === 'function'
+              ? stripShockTagsForDisplay(parseLorebookAiActionDecisions(processedText, aiActionRequest).cleanedReply, true)
+              : parseLorebookAiActionDecisions(processedText, aiActionRequest).cleanedReply;
             const visibleText = applyTavernTextRules(
               sanitizeTavernVisibleContent(rawVisible, true),
               currentTextRules,
@@ -8299,6 +8344,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               stExtInPromptText,
               slashInjectAfterText,
               voiceCallActiveRef.current ? PHONE_CALL_PROMPT : '',
+              shockTagPromptBlock,
               continuationGuidance,
               immersivePromptText,
             ].filter(Boolean).join('\n\n'),
@@ -8419,7 +8465,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             (fullText) => {
               if (!requestAlive()) return;
               const processedText = stitchTavernJailbreakPrefill(fullText, compiled.activePrefillText, compiled.prependPrefillToReply, compiled.stripTags);
-              const rawVisible = parseLorebookAiActionDecisions(processedText, aiActionRequest).cleanedReply;
+              const rawVisible = typeof stripShockTagsForDisplay === 'function'
+                ? stripShockTagsForDisplay(parseLorebookAiActionDecisions(processedText, aiActionRequest).cleanedReply, true)
+                : parseLorebookAiActionDecisions(processedText, aiActionRequest).cleanedReply;
               const visibleText = applyTavernTextRules(
                 sanitizeTavernVisibleContent(rawVisible, true),
                 currentTextRules,
@@ -8480,6 +8528,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             })
           : await runSendWithClient(tavernModelConfig);
         reply = stitchTavernJailbreakPrefill(result.reply, compiled.activePrefillText, compiled.prependPrefillToReply, compiled.stripTags);
+        nativeHardwareToolCount = Array.isArray(result.toolLogs) ? result.toolLogs.length : 0;
         rawFallbackReply = result.rawReply
           ? processReplyWithJailbreakPreset(result.rawReply, compiled, false)
           : '';
@@ -8510,6 +8559,32 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
       const parsedAiActions = parseLorebookAiActionDecisions(reply, aiActionRequest);
       let rawModelReply = stripThinkingArtifacts(parsedAiActions.cleanedReply || '', false) || '（角色暂时没有说话。）';
+      // 无 Function Calling 模型 `<shock>JSON</shock>` 硬件联动兜底：先解析再剥离标签，且若本轮原生工具已执行则绝不重复下发
+      const parsedShockCommands = !isOOC
+        && activeCard.hardwareEnchanted
+        && !useImmersiveStory
+        && currentGenerationConfig.shockTagFallbackEnabled !== false
+        && typeof parseShockTagCommands === 'function'
+        ? parseShockTagCommands(rawModelReply)
+        : [];
+      if (typeof stripShockTagsForDisplay === 'function') {
+        rawModelReply = stripShockTagsForDisplay(rawModelReply, false) || '（角色暂时没有说话。）';
+      }
+      if (
+        parsedShockCommands.length > 0
+        && nativeHardwareToolCount === 0
+        && !roundEmergencyStopped
+        && typeof executeShockTagCommands === 'function'
+      ) {
+        const shockLogs = await executeShockTagCommands(parsedShockCommands, DeviceManager.getInstance());
+        for (const entry of shockLogs) {
+          turnToolTraces.push(entry);
+        }
+        if (shockLogs.length > 0) {
+          const okCount = shockLogs.filter((item) => item.success).length;
+          showFeatureNotice(`⚡ <shock> 标签联动已执行 ${okCount}/${shockLogs.length} 条硬件指令`);
+        }
+      }
       if (immersiveContext) {
         rawModelReply = rescueImmersiveReply(rawModelReply);
         if (!splitImmersiveReply(rawModelReply).record && rawFallbackReply) {
@@ -9835,21 +9910,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     }
   };
 
-  const wrapInputSelection = (prefix: string, suffix: string, placeholder = '') => {
+  const applyQuickFormatBarAction = (action: TavernQuickFormatAction) => {
     const el = inputRef.current;
-    if (!el) {
-      setInput(`${input}${prefix}${placeholder}${suffix}`);
-      return;
-    }
-    const start = el.selectionStart ?? input.length;
-    const end = el.selectionEnd ?? input.length;
-    const selected = input.slice(start, end) || placeholder;
-    const next = `${input.slice(0, start)}${prefix}${selected}${suffix}${input.slice(end)}`;
-    setInput(next);
+    const start = el?.selectionStart ?? input.length;
+    const end = el?.selectionEnd ?? input.length;
+    const res = applyQuickFormatToInput(input, start, end, action);
+    setInput(res.nextValue);
     requestAnimationFrame(() => {
+      if (!el) return;
       el.focus();
-      const cursorPos = start + prefix.length + selected.length;
-      el.setSelectionRange(start + prefix.length, cursorPos);
+      el.setSelectionRange(res.nextSelectionStart, res.nextSelectionEnd);
     });
   };
 
@@ -10259,9 +10329,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
   return (
     <div className="tavern-chat-root flex-1 min-h-0 flex flex-col w-full max-w-md mx-auto relative bg-transparent overflow-hidden" style={immersiveColors}>
-      {(buildTavernVisualCustomCss(generationConfig) || generationConfig.customCss) && (
+      {(buildTavernVisualCustomCss(generationConfig) || generationConfig.customCss || cardThemeOverride) && (
         <style data-tavern-custom-css="">
-          {[buildTavernVisualCustomCss(generationConfig), sanitizeTavernCustomCss(generationConfig.customCss)].filter(Boolean).join('\n')}
+          {[
+            buildTavernVisualCustomCss(generationConfig),
+            sanitizeTavernCustomCss(generationConfig.customCss),
+            buildCardThemeScopedCss(cardThemeOverride),
+          ].filter(Boolean).join('\n')}
         </style>
       )}
       {storyHubTab && <LazyOverlayBoundary><TavernStoryHub
@@ -10786,7 +10860,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   onToggleBulkSelect={stableMsgHandlers.onToggleBulkSelect}
                   collapseNewlines={generationConfig.collapseNewlines === true}
                   autoFixMarkdown={generationConfig.autoFixMarkdown !== false}
-                  chatDisplayMode={generationConfig.chatDisplayMode || 'bubbles'}
+                  chatDisplayMode={(cardThemeOverride?.chatDisplayMode && cardThemeOverride.chatDisplayMode !== 'inherit' ? cardThemeOverride.chatDisplayMode : generationConfig.chatDisplayMode) || 'bubbles'}
                   showMessageIds={generationConfig.showMessageIds === true}
                   hideChatAvatars={generationConfig.hideChatAvatars === true}
                   floorIndex={globalIdx}
@@ -11488,14 +11562,24 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           })()}
 
           {showFormatBar && (
-            <div className="mb-1.5 flex flex-wrap items-center gap-1 rounded-2xl border border-pink-100 bg-white/95 px-2 py-1.5 shadow-xs">
-              <button type="button" onMouseDown={(e) => { e.preventDefault(); wrapInputSelection('*', '*', '动作描写'); }} className="rounded-lg bg-pink-50 px-2 py-0.5 text-[10px] font-bold text-pink-700 hover:bg-pink-100">*动作*</button>
-              <button type="button" onMouseDown={(e) => { e.preventDefault(); wrapInputSelection('“', '”', '台词'); }} className="rounded-lg bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700 hover:bg-rose-100">“台词”</button>
-              <button type="button" onMouseDown={(e) => { e.preventDefault(); wrapInputSelection('（', '）', '内心独白'); }} className="rounded-lg bg-violet-50 px-2 py-0.5 text-[10px] font-bold text-violet-700 hover:bg-violet-100">（心理）</button>
-              <button type="button" onMouseDown={(e) => { e.preventDefault(); wrapInputSelection('**', '**', '强调'); }} className="rounded-lg bg-slate-100 px-2 py-0.5 text-[10px] font-black text-slate-700 hover:bg-slate-200">**粗体**</button>
-              <button type="button" onMouseDown={(e) => { e.preventDefault(); wrapInputSelection('~~', '~~', '划掉'); }} className="rounded-lg bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-500 line-through hover:bg-slate-200">删除线</button>
-              <button type="button" onMouseDown={(e) => { e.preventDefault(); wrapInputSelection('{{user}}', ''); }} className="rounded-lg bg-cyan-50 px-2 py-0.5 font-mono text-[9.5px] font-bold text-cyan-700 hover:bg-cyan-100">{'{{user}}'}</button>
-              <button type="button" onMouseDown={(e) => { e.preventDefault(); wrapInputSelection('{{char}}', ''); }} className="rounded-lg bg-emerald-50 px-2 py-0.5 font-mono text-[9.5px] font-bold text-emerald-700 hover:bg-emerald-100">{'{{char}}'}</button>
+            <div
+              data-allow-scroll="true"
+              className="mb-1.5 flex items-center gap-1.5 overflow-x-auto rounded-2xl border border-pink-100 bg-white/95 px-2 py-1.5 shadow-xs scrollbar-none"
+            >
+              {TAVERN_QUICK_FORMAT_ACTIONS.map((action) => (
+                <button
+                  key={action.id}
+                  type="button"
+                  title={action.title}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    applyQuickFormatBarAction(action);
+                  }}
+                  className={`min-h-[30px] shrink-0 touch-manipulation rounded-xl border px-2.5 py-1 text-[10.5px] font-bold transition-transform active:scale-95 ${action.toneClass}`}
+                >
+                  {action.label}
+                </button>
+              ))}
             </div>
           )}
 
@@ -11525,6 +11609,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               className="hidden"
             />
             <button onClick={() => { setShowQuickMenu((value) => !value); setShowActionMenu(false); }} aria-label="打开快捷指令" className={`liquid-btn shrink-0 rounded-2xl border p-2.5 transition-all ${showQuickMenu ? 'border-pink-300 bg-pink-50 text-pink-600 shadow-sm' : 'border-white/80 bg-white/90 text-slate-600 hover:border-pink-200 hover:text-pink-600 shadow-xs'}`}><Braces className="h-4 w-4" /></button>
+            <button type="button" onClick={() => setShowFormatBar((v) => !v)} aria-label="切换快捷排版条" title="移动端快捷排版条（*动作* / 「对白」 / OOC）" className={`liquid-btn shrink-0 rounded-2xl border p-2.5 transition-all ${showFormatBar ? 'border-pink-300 bg-pink-50 text-pink-600 shadow-sm' : 'border-white/80 bg-white/90 text-slate-600 hover:border-pink-200 hover:text-pink-600 shadow-xs'}`}><Pencil className="h-4 w-4" /></button>
             <textarea
               ref={inputRef}
               rows={2}
@@ -12101,6 +12186,17 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 >
                   <Calculator className="mx-auto h-3.5 w-3.5 text-indigo-600" />
                   <span className="mt-1 block text-[8.5px] font-bold">Token 分析</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowActionMenu(false); setShowCardThemeModal(true); }}
+                  className={`relative rounded-2xl border p-2 text-center shadow-xs ${cardThemeOverride ? 'border-pink-400 bg-pink-50 text-pink-800' : 'border-fuchsia-200 bg-fuchsia-50/70 text-slate-700 hover:bg-fuchsia-100'}`}
+                >
+                  {cardThemeOverride && (
+                    <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-pink-500" />
+                  )}
+                  <Palette className="mx-auto h-3.5 w-3.5 text-pink-600" />
+                  <span className="mt-1 block text-[8.5px] font-bold">角色皮肤</span>
                 </button>
                 <button
                   type="button"
@@ -13682,6 +13778,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         <TavernTokenCounterModal
           open={true}
           cardName={activeCard.nickname || activeCard.name}
+          sampleText={[...messages].reverse().find((m) => m.role === 'assistant')?.content || activeCard.description || ''}
           report={analyzeTavernTokenBreakdown({
             card: activeCard,
             playerPrompt: buildTavernPlayerPromptContext(store.getPlayerProfile(), activeCard.id),
@@ -13693,6 +13790,20 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             contextWindowTokens: generationConfig.contextWindowTokens,
           })}
           onClose={() => setShowTokenCounter(false)}
+        />
+      )}
+
+      {showCardThemeModal && (
+        <TavernCardThemeModal
+          open={true}
+          cardName={activeCard.nickname || activeCard.name}
+          value={cardThemeOverride}
+          onSave={(next) => {
+            const saved = saveCardThemeOverride(activeCard.id, next);
+            setCardThemeOverride(saved);
+            showFeatureNotice(saved ? `🎨 已保存「${activeCard.nickname || activeCard.name}」专属皮肤` : '已恢复全局默认聊天皮肤');
+          }}
+          onClose={() => setShowCardThemeModal(false)}
         />
       )}
 

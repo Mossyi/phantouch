@@ -1,0 +1,419 @@
+/**
+ * 无 Function Calling 模型的 `<shock>JSON</shock>` 硬件联动兜底桥接
+ * （灵感源自 shock-tavern-bridge，严格复用役次元本地安全层与时长封顶策略）
+ *
+ * 适用场景：
+ * - Anthropic / Gemini / Kobold / Text Completion / DZMM 原生通道
+ * - DeepSeek R1 / 第三方中转站等忽略 OpenAI `tools` 参数的模型
+ *
+ * 安全约束：
+ * 1. 仅在角色卡开启 `hardwareEnchanted` 且非沉浸剧情模式下生效；
+ * 2. 严格白名单工具与数值边界，单回合最多执行 2 条指令；
+ * 3. 所有输出类动作强制有界时长（自动归零/自动停机），禁止无限持续刺激；
+ * 4. 遇到 `emergency_stop` 立即中断并跳过后续任何指令；
+ * 5. 若同回合已触发原生 OpenAI Function Calling 硬件工具，则仅剥离标签、绝不重复执行。
+ */
+
+export type ShockTagToolName =
+  | 'set_ems_strength'
+  | 'send_ems_wave'
+  | 'set_toy_motor'
+  | 'toy_pattern'
+  | 'toy_turbo'
+  | 'toy_edge'
+  | 'enema_fill'
+  | 'enema_drain'
+  | 'enema_pattern'
+  | 'emergency_stop';
+
+export interface ParsedShockTagCommand {
+  tool: ShockTagToolName;
+  args: Record<string, unknown>;
+  rawJson: string;
+}
+
+export interface ShockTagDeviceStateSnapshot {
+  ems?: {
+    connected?: boolean;
+    isConnected?: boolean;
+    strengthA?: number;
+    strengthB?: number;
+    maxStrength?: number;
+  };
+  toy?: {
+    connected?: boolean;
+    isConnected?: boolean;
+    motorA?: number;
+    motorB?: number;
+    motorC?: number;
+  };
+  enema?: object | null;
+}
+
+export interface ShockTagDeviceExecutor {
+  setEmsStrength(channel: 'A' | 'B' | 'AB', strength: number, durationSec?: number): Promise<string>;
+  sendEmsWave(channel: 'A' | 'B' | 'AB', waveName: string, durationSec: number): Promise<string>;
+  setToyMotor(motorA: number, motorB: number, motorC: number): Promise<string>;
+  scheduleOutputStop(channel: 'toy' | 'ems' | 'enema', durationSec: number): void;
+  playToyPattern(patternName: string, durationSec: number): Promise<string>;
+  triggerTurbo(durationSec: number): Promise<string>;
+  enemaFill(durationSec: number): Promise<string>;
+  enemaDrain(durationSec: number): Promise<string>;
+  playEnemaPattern(patternName: string, durationSec?: number): Promise<string>;
+  emergencyStop(fromAi?: boolean): Promise<string>;
+}
+
+export interface ShockTagExecutionLog {
+  name: ShockTagToolName;
+  source: 'builtin';
+  args: Record<string, unknown>;
+  success: boolean;
+  summary: string;
+  timestamp: number;
+}
+
+export const MAX_SHOCK_COMMANDS_PER_TURN = 2;
+
+const ALLOWED_SHOCK_TOOLS = new Set<ShockTagToolName>([
+  'set_ems_strength',
+  'send_ems_wave',
+  'set_toy_motor',
+  'toy_pattern',
+  'toy_turbo',
+  'toy_edge',
+  'enema_fill',
+  'enema_drain',
+  'enema_pattern',
+  'emergency_stop',
+]);
+
+const clampFinite = (value: unknown, fallback: number, min: number, max: number): number => {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(num)));
+};
+
+const normalizeChannel = (value: unknown): 'A' | 'B' | 'AB' => {
+  const upper = String(value ?? 'AB').trim().toUpperCase();
+  if (upper === 'A' || upper === 'B' || upper === 'AB') return upper;
+  return 'AB';
+};
+
+const sanitizeName = (value: unknown, fallback: string): string => {
+  const clean = String(value ?? '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 64);
+  return clean || fallback;
+};
+
+/**
+ * 判断当前通道是否应向系统提示词注入 `<shock>` 标签硬件联动协议说明。
+ * - 非 OpenAI 原生工具协议（dzmm / anthropic / gemini / kobold / text_completion）始终注入；
+ * - OpenAI 兼容通道中，已知推理/无工具模型（如 deepseek-r1 / deepseek-reasoner / o1 / qwq）也自动注入；
+ * - 若调用方显式指定 `forceFallbackPrompt`，则对所有协议注入。
+ */
+export const shouldInjectShockTagBridge = (options: {
+  hardwareEnchanted: boolean;
+  useImmersiveStory?: boolean;
+  shockTagFallbackEnabled?: boolean;
+  provider?: string;
+  protocol?: string;
+  model?: string;
+  forceFallbackPrompt?: boolean;
+}): boolean => {
+  if (!options.hardwareEnchanted || options.useImmersiveStory) return false;
+  if (options.shockTagFallbackEnabled === false) return false;
+  if (options.forceFallbackPrompt) return true;
+  if (options.provider === 'dzmm') return true;
+  const proto = String(options.protocol || 'openai').toLowerCase();
+  if (proto !== 'openai') return true;
+  const modelId = String(options.model || '').toLowerCase();
+  return /(?:deepseek-r1|deepseek-reasoner|\bo1(?:[-_]|$)|\bo3-mini|qwq|r1-distill)/i.test(modelId);
+};
+
+/**
+ * 构造注入给无 Function Calling 模型的 `<shock>JSON</shock>` 协议提示词。
+ */
+export const buildShockTagProtocolPrompt = (
+  deviceState?: ShockTagDeviceStateSnapshot | null,
+  options?: { maxEmsStrength?: number },
+): string => {
+  const maxEms = clampFinite(
+    options?.maxEmsStrength ?? deviceState?.ems?.maxStrength,
+    100,
+    1,
+    200,
+  );
+  const statusParts: string[] = [];
+  if (deviceState?.ems?.connected || deviceState?.ems?.isConnected) {
+    statusParts.push(`EMS电击已连(当前A=${deviceState.ems.strengthA ?? 0}/B=${deviceState.ems.strengthB ?? 0},安全上限=${maxEms})`);
+  }
+  if (deviceState?.toy?.connected || deviceState?.toy?.isConnected) {
+    statusParts.push(`玩具马达已连(${deviceState.toy.motorA ?? 0}/${deviceState.toy.motorB ?? 0}/${deviceState.toy.motorC ?? 0})`);
+  }
+  const enemaObj = deviceState?.enema as { connected?: boolean; isConnected?: boolean; status?: string } | null | undefined;
+  if (enemaObj?.connected || enemaObj?.isConnected || enemaObj?.status === 'connected') {
+    statusParts.push('灌肠设备已连');
+  }
+  const statusLine = statusParts.length > 0
+    ? `当前设备状态：${statusParts.join('；')}。`
+    : '当前真实硬件由役次元 App 本地安全层托管（未连接时指令会被本地安全拒绝，请勿伪造结果）。';
+
+  return [
+    '【硬件联动协议（无工具调用模型专用 <shock> 标签通道）】',
+    statusLine,
+    '当且仅当剧情明确需要触发真实硬件动作时，可在正常剧情回复的末尾附加 1~2 个 <shock>{JSON}</shock> 标签（标签会对玩家自动隐藏，不要在正文中提及或解释标签语法）：',
+    `- 电击强度：<shock>{"tool":"set_ems_strength","channel":"AB","strength":20,"duration_sec":5}</shock>（channel: A/B/AB，strength: 0~${maxEms}，duration_sec: 1~60）`,
+    '- 电击波形：<shock>{"tool":"send_ems_wave","channel":"AB","wave_name":"breathe","duration_sec":6}</shock>（duration_sec: 1~60）',
+    '- 玩具马达：<shock>{"tool":"set_toy_motor","motor_a":8,"motor_b":6,"motor_c":0,"duration_sec":20}</shock>（0~20，duration_sec: 1~300）',
+    '- 玩具波形/爆发/控射：<shock>{"tool":"toy_pattern","pattern_name":"gentle","duration_sec":30}</shock> / <shock>{"tool":"toy_turbo","duration_sec":5}</shock> / <shock>{"tool":"toy_edge","rounds":3}</shock>',
+    '- 灌肠联动：<shock>{"tool":"enema_fill","duration_sec":10}</shock> / <shock>{"tool":"enema_drain","duration_sec":10}</shock> / <shock>{"tool":"enema_pattern","pattern_name":"pre_fill","duration_sec":30}</shock>',
+    '- 立即安全停止：<shock>{"tool":"emergency_stop"}</shock>',
+    '硬性安全规则：单回合最多输出 2 个 <shock> 标签；普通对话无需硬件联动时请不要输出任何 <shock> 标签；用户喊停或出现安全词时必须立即输出 emergency_stop。',
+  ].join('\n');
+};
+
+/**
+ * 跳过 Markdown 代码块提取 `<shock>...</shock>`，避免教程/代码演示误触硬件。
+ */
+const stripMarkdownFencedCode = (text: string): string => {
+  const lines = text.split(/\r?\n/);
+  const kept: string[] = [];
+  let fence = '';
+  for (const line of lines) {
+    if (fence) {
+      const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
+      if (closing && closing[0] === fence[0] && closing.length >= fence.length) fence = '';
+      continue;
+    }
+    const opening = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)/.exec(line);
+    if (opening && !(opening[1][0] === '`' && opening[2].includes('`'))) {
+      fence = opening[1];
+      continue;
+    }
+    kept.push(line);
+  }
+  return kept.join('\n');
+};
+
+const normalizeCommandArgs = (
+  tool: ShockTagToolName,
+  raw: Record<string, unknown>,
+): Record<string, unknown> => {
+  switch (tool) {
+    case 'set_ems_strength': {
+      const strength = clampFinite(raw.strength, 0, 0, 200);
+      const durationSec = clampFinite(raw.duration_sec ?? raw.duration, 5, 1, 60);
+      return {
+        channel: normalizeChannel(raw.channel),
+        strength,
+        duration_sec: durationSec,
+      };
+    }
+    case 'send_ems_wave':
+      return {
+        channel: normalizeChannel(raw.channel),
+        wave_name: sanitizeName(raw.wave_name ?? raw.wave, 'breathe'),
+        duration_sec: clampFinite(raw.duration_sec ?? raw.duration, 5, 1, 60),
+      };
+    case 'set_toy_motor':
+      return {
+        motor_a: clampFinite(raw.motor_a ?? raw.motorA, 0, 0, 20),
+        motor_b: clampFinite(raw.motor_b ?? raw.motorB, 0, 0, 20),
+        motor_c: clampFinite(raw.motor_c ?? raw.motorC, 0, 0, 20),
+        duration_sec: clampFinite(raw.duration_sec ?? raw.duration, 30, 1, 300),
+      };
+    case 'toy_pattern':
+      return {
+        pattern_name: sanitizeName(raw.pattern_name ?? raw.pattern, 'gentle'),
+        duration_sec: clampFinite(raw.duration_sec ?? raw.duration, 30, 1, 300),
+      };
+    case 'toy_turbo':
+      return {
+        duration_sec: clampFinite(raw.duration_sec ?? raw.duration, 5, 1, 60),
+      };
+    case 'toy_edge':
+      return {
+        rounds: clampFinite(raw.rounds, 3, 1, 10),
+      };
+    case 'enema_fill':
+    case 'enema_drain':
+      return {
+        duration_sec: clampFinite(raw.duration_sec ?? raw.duration, 10, 1, 60),
+      };
+    case 'enema_pattern': {
+      const out: Record<string, unknown> = {
+        pattern_name: sanitizeName(raw.pattern_name ?? raw.pattern, 'pre_fill'),
+      };
+      if (raw.duration_sec !== undefined || raw.duration !== undefined) {
+        out.duration_sec = clampFinite(raw.duration_sec ?? raw.duration, 30, 1, 120);
+      }
+      return out;
+    }
+    case 'emergency_stop':
+      return {};
+  }
+};
+
+/**
+ * 从模型回复中安全解析 `<shock>JSON</shock>` 指令列表（白名单 + 参数夹逼 + 单回合上限 + 急停短路）。
+ */
+export const parseShockTagCommands = (rawText: string): ParsedShockTagCommand[] => {
+  if (typeof rawText !== 'string' || !/<shock\b/i.test(rawText)) return [];
+  const scannable = stripMarkdownFencedCode(rawText);
+  const commands: ParsedShockTagCommand[] = [];
+  const regex = /<shock\b[^>]*>([\s\S]*?)<\/shock>/gi;
+  let match: RegExpExecArray | null;
+
+  while ((match = regex.exec(scannable)) !== null) {
+    if (commands.length >= MAX_SHOCK_COMMANDS_PER_TURN) break;
+    const body = (match[1] || '').trim();
+    if (!body || body.length > 1024) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+    const obj = parsed as Record<string, unknown>;
+    const toolName = String(obj.tool ?? obj.action ?? obj.name ?? '').trim() as ShockTagToolName;
+    if (!ALLOWED_SHOCK_TOOLS.has(toolName)) continue;
+
+    const normalizedArgs = normalizeCommandArgs(toolName, obj);
+    commands.push({
+      tool: toolName,
+      args: normalizedArgs,
+      rawJson: body,
+    });
+    if (toolName === 'emergency_stop') {
+      // 若同批中出现急停指令，强制成为唯一/最终有效动作，丢弃前置刺激并立即中止解析
+      return [commands[commands.length - 1]];
+    }
+  }
+
+  return commands;
+};
+
+/**
+ * 在展示给用户的正文与流式输出中干净剥离 `<shock>...</shock>` 标签。
+ * 流式输出阶段会同步隐藏末尾未闭合的 `<shock...` 残片，避免原始 JSON 闪烁。
+ */
+export const stripShockTagsForDisplay = (text: string, streaming = false): string => {
+  if (typeof text !== 'string' || !text) return '';
+  let cleaned = text.replace(/<shock\b[^>]*>[\s\S]*?<\/shock>/gi, '');
+  if (streaming) {
+    cleaned = cleaned.replace(/<shock\b[\s\S]*$/i, '');
+    cleaned = cleaned.replace(/<(?:s(?:h(?:o(?:c(?:k)?)?)?)?)?$/i, '');
+  } else {
+    cleaned = cleaned.replace(/<\/?shock\b[^>]*>/gi, '');
+  }
+  return cleaned.replace(/\n{3,}/g, '\n\n').trimEnd();
+};
+
+const isSuccessSummary = (summary: string): boolean => !/(拒绝|未知|未找到|不支持|失败)/.test(summary);
+
+/**
+ * 顺序执行通过安全校验的 `<shock>` 硬件指令，并返回可写入消息 `toolCalls` 的结构化日志。
+ */
+export const executeShockTagCommands = async (
+  commands: readonly ParsedShockTagCommand[],
+  deviceManager: ShockTagDeviceExecutor,
+): Promise<ShockTagExecutionLog[]> => {
+  const logs: ShockTagExecutionLog[] = [];
+  const bounded = commands.slice(0, MAX_SHOCK_COMMANDS_PER_TURN);
+
+  for (const cmd of bounded) {
+    const timestamp = Date.now();
+    try {
+      let summary = '';
+      switch (cmd.tool) {
+        case 'set_ems_strength': {
+          const channel = cmd.args.channel as 'A' | 'B' | 'AB';
+          const strength = Number(cmd.args.strength) || 0;
+          const durationSec = Number(cmd.args.duration_sec) || 5;
+          summary = await deviceManager.setEmsStrength(
+            channel,
+            strength,
+            strength > 0 ? durationSec : undefined,
+          );
+          break;
+        }
+        case 'send_ems_wave': {
+          summary = await deviceManager.sendEmsWave(
+            cmd.args.channel as 'A' | 'B' | 'AB',
+            String(cmd.args.wave_name || 'breathe'),
+            Number(cmd.args.duration_sec) || 5,
+          );
+          break;
+        }
+        case 'set_toy_motor': {
+          const mA = Number(cmd.args.motor_a) || 0;
+          const mB = Number(cmd.args.motor_b) || 0;
+          const mC = Number(cmd.args.motor_c) || 0;
+          const holdSec = Number(cmd.args.duration_sec) || 30;
+          summary = await deviceManager.setToyMotor(mA, mB, mC);
+          if ((mA > 0 || mB > 0 || mC > 0) && isSuccessSummary(summary)) {
+            deviceManager.scheduleOutputStop('toy', holdSec);
+          }
+          break;
+        }
+        case 'toy_pattern': {
+          summary = await deviceManager.playToyPattern(
+            String(cmd.args.pattern_name || 'gentle'),
+            Number(cmd.args.duration_sec) || 30,
+          );
+          break;
+        }
+        case 'toy_turbo': {
+          summary = await deviceManager.triggerTurbo(Number(cmd.args.duration_sec) || 5);
+          break;
+        }
+        case 'toy_edge': {
+          const rounds = Number(cmd.args.rounds) || 3;
+          const res = await deviceManager.playToyPattern('edging_tease', rounds * 20);
+          summary = `开启边缘控射调教（${rounds} 轮）: ${res}`;
+          break;
+        }
+        case 'enema_fill': {
+          summary = await deviceManager.enemaFill(Number(cmd.args.duration_sec) || 10);
+          break;
+        }
+        case 'enema_drain': {
+          summary = await deviceManager.enemaDrain(Number(cmd.args.duration_sec) || 10);
+          break;
+        }
+        case 'enema_pattern': {
+          summary = await deviceManager.playEnemaPattern(
+            String(cmd.args.pattern_name || 'pre_fill'),
+            cmd.args.duration_sec !== undefined ? Number(cmd.args.duration_sec) : undefined,
+          );
+          break;
+        }
+        case 'emergency_stop': {
+          const res = await deviceManager.emergencyStop(true);
+          summary = `AI 标签安全停止已执行（未激活全局急停锁）：${res}`;
+          break;
+        }
+      }
+      logs.push({
+        name: cmd.tool,
+        source: 'builtin',
+        args: cmd.args,
+        success: isSuccessSummary(summary),
+        summary: `[<shock>兜底] ${summary}`,
+        timestamp,
+      });
+      if (cmd.tool === 'emergency_stop') break;
+    } catch (error) {
+      logs.push({
+        name: cmd.tool,
+        source: 'builtin',
+        args: cmd.args,
+        success: false,
+        summary: `[<shock>兜底] 执行失败: ${error instanceof Error ? error.message : String(error)}`,
+        timestamp,
+      });
+    }
+  }
+
+  return logs;
+};
