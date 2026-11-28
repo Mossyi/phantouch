@@ -1,9 +1,11 @@
 {
   "version": "1.1.1",
-  "versionCode": 285,
-  "builtAt": "2026-11-28T11:45:34.974Z",
+  "versionCode": 287,
+  "builtAt": "2026-11-28T16:39:42.432Z",
   "notice": "幻触新版本发布，欢迎体验！",
   "changelog": [
+    "**酒馆硬件深化与 ST 1.19 生态补全（Wave 25–26）**：新增无 Function Calling 模型的 `<shock>JSON</shock>` 标签硬件联动兜底（默认 `@D1` 深度注入贴近最新回复、内置测试脉冲/急停条，兼容 Anthropic/Gemini/DeepSeek R1/DZMM）；新增硬件斜杠命令集（`/ems`/`/wave`/`/toy`/`/enema`/`/shock-stop`/`/shock-status`，支持 QR 按钮与世界书自动化脚本编排）及消息内彩色硬件徽章与顶部执行回执浮窗；新增移动端触控快捷排版条（`*动作*`/`「对白」`/`> 引用`/`((OOC))` 智能反包裹）、Token 彩色切片预览、网页链接抓正文入 Data Bank（HTTPS SSRF 防护 + 安卓原生免跨域）、角色级独立皮肤与气泡样式（6 套预设 + 精细调色盘）、角色卡 URL 一键导入（PNG/JSON/`.charx`/`.byaf`）、设置页真实 DOM 高亮跳转搜索、角色+分支双维度草稿隔离、向量记忆一键全量索引与清理面板、角色级独立 CFG/负向提示词、聊天内互斥倍速音频播放器、角色库批量开关硬件授权以及 `tavern-utilities` 零循环拆包优化。",
+    "**第 5–6 轮全项目深度审计与 Bug 清零**：修复 30+ 处高/中危边界问题（含多设备同步急停、OpenRouter 无限额与 SiliconFlow 余额校验、自定义适配器与流式工具防错、外部媒体拦截与存储一致性加固）。",
     "**第 4 轮深度审计与全链路加固（Wave 4）**：为高潮剥夺特训 EMS 波形补齐显式时长上限并消除急停二次重复调用；修复 DG-LAB / YCY 桥接客户端急停吞错、握手取消 Promise 悬空与控制字符 URL 绕过；修复蓝牙心率手环连接时序、ASMR 双耳节拍振荡器资源泄漏、郊狼 V3 BF 包 NaN 归零及火山 ASR/WAV 截断帧越界；全库 10 处模型/生图/向量/TTS/STT/视觉接口统一接入零依赖 `sanitizeApiKeyForHeader` 兼容多行 Key 池并放行局域网无 Key 服务；修复向量检索 401/429 快速失败正则、匹配 Swipe 大负偏移越界、ST 扩展沙盒注释转义与损坏 manifest/备份包容错。",
     "**全栈多轮深度体检与安全加固（Waves 2–3）**：修复大对象存储延迟驱逐回滚、虚拟列表远楼锚定视口偏移与远端同步并发删除竞态；加固硬件安全急停全通道/多设备同步止停、A/B 独立限时与郊狼 V3 上限同步、契约电击限时、灌肠失败熔断与悬浮窗双通道拒单回滚；完善 LLM 流式多工具越限拦截、多轮用量累加、OpenAI/Anthropic 引用提取、原生适配器非 JSON 兜底、URL/鉴权头清洗与临时 Key 按源绑定；封堵沙盒注释绕过 CSP、外链 `<script>`、ReDoS 重叠量词与 polyglot ZIP 越界，修复 MVU 顶层镜像/多行 `_.set`、STscript 具名参数白名单、记忆截断水位对齐、宏沙盒只读隔离、换装立绘解析及语音/音频/免提麦克风生命周期竞态。",
     "**5 轮全链路深度体检与高危隐患清零**：修复自定义请求头展开中文 `{{char}}`/`{{user}}` 宏触发 `fetch()` 非 ISO-8859-1 异常与 CRLF 风险；为 OpenAI `modalities` 与 Gemini `responseModalities` 补齐纯文模型 HTTP 400/422 自动降级重试及数组多模态正文提取；修复取消/报错还原草稿（`restore_user_input`）重复发送与覆盖新草稿问题；封堵 `forbid_external_media` 在 `<img data-src>`、CSS `url()`、闪照、译文、沉浸剧情及沙盒 CSP 的全部外链绕过；修复沙盒卡片离屏休眠唤醒回退旧快照与 `.tavern-scroll-canvas` 视口根容器偏差；修复 `tavernLazyStoreCache` 嵌套引用污染、`SignInCodeEngine` 误匹配世界书绑定键与误脱敏数字型 `worldbookGlobalTokenCap`；修复 Macros 2.0 嵌套 `{{setvar::k::{{? ...}}}}` 与空变量 `{{if}}` 误判、世界书 `@@fallback` 延迟触发、`.jsonl` 图片与 system 角色往返、`Alt+B/R/C/I` 快捷键陈旧闭包、STscript 管道状态覆盖、Oklch 配色误伤用户气泡、39 个弹窗 Android 返回键 `useOverlayBack` 及 Vite 3 处循环分包警告。",
