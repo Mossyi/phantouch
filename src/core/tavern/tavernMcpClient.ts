@@ -79,7 +79,7 @@ export const normalizeTavernMcpServer = (
   const originChanged = Boolean(prevServer && getOrigin(prevServer.url) !== getOrigin(safeUrl));
   const rememberAuth = !originChanged && raw.rememberAuth === true;
   const rawAuth = !originChanged && typeof raw.authHeader === 'string'
-    ? raw.authHeader.replace(/[\r\n\0]/g, '').trim().slice(0, 400)
+    ? raw.authHeader.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 400)
     : '';
   const discoveredTools = Array.isArray(raw.discoveredTools)
     ? raw.discoveredTools.map(normalizeToolDef).filter((t): t is TavernMcpToolDef => Boolean(t)).slice(0, MAX_MCP_TOOLS_PER_SERVER)
@@ -196,7 +196,7 @@ const mcpJsonRpcRequest = async (
       Accept: 'application/json, text/event-stream',
     };
     const cleanAuth = typeof server.authHeader === 'string'
-      ? server.authHeader.replace(/[\r\n\0]/g, '').trim()
+      ? server.authHeader.replace(/[\u0000-\u001f\u007f]/g, '').trim()
       : '';
     if (cleanAuth) {
       headers.Authorization = cleanAuth.includes(' ')
@@ -221,7 +221,11 @@ const mcpJsonRpcRequest = async (
     // 兼容标准 JSON-RPC 与 Streamable HTTP SSE (`data: {...}`)，严格按 id 或 result/error 匹配响应，避免尾随 notification 覆盖结果
     let payload: any = null;
     if (text.trim().startsWith('{')) {
-      payload = JSON.parse(text);
+      try {
+        payload = JSON.parse(text);
+      } catch {
+        throw new Error('MCP 返回内容不是有效 JSON-RPC');
+      }
     } else {
       const dataLines = text
         .split(/\r?\n/)

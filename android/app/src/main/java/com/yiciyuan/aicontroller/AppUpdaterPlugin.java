@@ -34,6 +34,7 @@ public class AppUpdaterPlugin extends Plugin {
     private static final int READ_TIMEOUT_MS = 30000;
     private static final int MAX_REDIRECTS = 6;
     private static final int BUFFER_SIZE = 64 * 1024;
+    private static final long MAX_APK_BYTES = 500L * 1024L * 1024L;
 
     private volatile boolean cancelRequested = false;
     private volatile Thread downloadThread;
@@ -126,10 +127,24 @@ public class AppUpdaterPlugin extends Plugin {
             return;
         }
         File file = new File(filePath.trim());
+        try {
+            File allowedDir = new File(getContext().getCacheDir(), "updates").getCanonicalFile();
+            File canonicalFile = file.getCanonicalFile();
+            String dirPrefix = allowedDir.getPath() + File.separator;
+            if (!canonicalFile.getPath().startsWith(dirPrefix) || !canonicalFile.getName().toLowerCase(Locale.ROOT).endsWith(".apk")) {
+                call.reject("安装包路径不在应用更新缓存目录内");
+                return;
+            }
+            file = canonicalFile;
+        } catch (Exception error) {
+            call.reject("安装包路径无效", error);
+            return;
+        }
         if (!file.exists() || !file.isFile()) {
             call.reject("安装包不存在，请重新下载");
             return;
         }
+        final File apkFile = file;
         if (!hasInstallPermission()) {
             call.reject("需要先允许本应用安装未知来源的应用");
             return;
@@ -140,7 +155,7 @@ public class AppUpdaterPlugin extends Plugin {
                 Uri uri = FileProvider.getUriForFile(
                     getContext(),
                     getContext().getPackageName() + ".fileprovider",
-                    file
+                    apkFile
                 );
                 Intent intent = new Intent(Intent.ACTION_VIEW);
                 intent.setDataAndType(uri, "application/vnd.android.package-archive");
@@ -182,6 +197,10 @@ public class AppUpdaterPlugin extends Plugin {
                 return;
             }
             long total = connection.getContentLengthLong();
+            if (total > MAX_APK_BYTES) {
+                rejectOnUi(call, "安装包体积异常超过安全上限");
+                return;
+            }
             long downloaded = 0L;
             int lastPercent = -1;
             byte[] buffer = new byte[BUFFER_SIZE];
@@ -192,8 +211,12 @@ public class AppUpdaterPlugin extends Plugin {
                         rejectOnUi(call, "下载已取消");
                         return;
                     }
-                    output.write(buffer, 0, read);
                     downloaded += read;
+                    if (downloaded > MAX_APK_BYTES) {
+                        rejectOnUi(call, "安装包体积异常超过安全上限");
+                        return;
+                    }
+                    output.write(buffer, 0, read);
                     if (total > 0) {
                         int percent = (int) Math.min(100L, downloaded * 100L / total);
                         if (percent != lastPercent) {
@@ -252,8 +275,12 @@ public class AppUpdaterPlugin extends Plugin {
             activeConnection = null;
             if (connection != null) connection.disconnect();
             if (!finished) partial.delete();
-            cancelRequested = false;
-            downloadThread = null;
+            synchronized (this) {
+                if (downloadThread == Thread.currentThread()) {
+                    cancelRequested = false;
+                    downloadThread = null;
+                }
+            }
         }
     }
 
@@ -263,7 +290,12 @@ public class AppUpdaterPlugin extends Plugin {
             if (cancelRequested) {
                 throw new IllegalStateException("下载已取消");
             }
-            HttpURLConnection connection = (HttpURLConnection) new URL(current).openConnection();
+            URL parsedUrl = new URL(current);
+            String protocol = parsedUrl.getProtocol();
+            if (!"https".equalsIgnoreCase(protocol)) {
+                throw new IllegalArgumentException("仅允许通过 HTTPS 下载安装包");
+            }
+            HttpURLConnection connection = (HttpURLConnection) parsedUrl.openConnection();
             activeConnection = connection;
             connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
             connection.setReadTimeout(READ_TIMEOUT_MS);

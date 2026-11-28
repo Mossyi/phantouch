@@ -23,11 +23,14 @@ export const DeviceView: React.FC = () => {
   const [showHelp, setShowHelp] = useState(false);
   // 「已复制」状态的定时器：卸载时清理，避免卸载后仍有回调触发状态更新。
   const dglabCopiedTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
   useEffect(() => {
+    mountedRef.current = true;
     const unsubQr = deviceManager.subscribeDglabQrUrl((nextQr) => {
-      setDglabQrUrl(nextQr);
+      if (mountedRef.current) setDglabQrUrl(nextQr);
     });
     return () => {
+      mountedRef.current = false;
       unsubQr();
       if (dglabCopiedTimerRef.current !== null) window.clearTimeout(dglabCopiedTimerRef.current);
     };
@@ -74,11 +77,11 @@ export const DeviceView: React.FC = () => {
       // DEFAULT_EMS_PROTOCOL_VERSION 的说明）。真实协议以服务/名称识别为准。
     } catch (e: any) {
       const msg = e?.message || String(e);
-      if (!msg.includes('cancelled') && !msg.includes('User cancelled') && !msg.includes('User canceled')) {
+      if (mountedRef.current && !msg.includes('cancelled') && !msg.includes('User cancelled') && !msg.includes('User canceled')) {
         setScanError(msg);
       }
     } finally {
-      setIsScanning(false);
+      if (mountedRef.current) setIsScanning(false);
     }
   };
 
@@ -89,11 +92,13 @@ export const DeviceView: React.FC = () => {
     setBridgeStatus('正在连接本地 API Bridge 并登录腾讯 IM...');
     try {
       await deviceManager.connectBridge(connectCode, bridgeUrl);
-      setBridgeStatus('✅ API Bridge 登录成功，腾讯 IM 已就绪。桥接控制将触发你在幻触 APP 中配置的事件 ID。');
+      if (mountedRef.current) {
+        setBridgeStatus('✅ API Bridge 登录成功，腾讯 IM 已就绪。桥接控制将触发你在幻触 APP 中配置的事件 ID。');
+      }
     } catch (e: any) {
-      setBridgeStatus(`❌ 绑定失败: ${e.message}`);
+      if (mountedRef.current) setBridgeStatus(`❌ 绑定失败: ${e.message}`);
     } finally {
-      setIsBinding(false);
+      if (mountedRef.current) setIsBinding(false);
     }
   };
 
@@ -104,12 +109,14 @@ export const DeviceView: React.FC = () => {
     setDglabStatus('正在连接 DG-LAB WebSocket 服务并生成绑定二维码...');
     try {
       const qrUrl = await deviceManager.connectDGLabSocket(dglabWsUrl);
-      setDglabQrUrl(qrUrl);
-      setDglabStatus('✅ 已生成配对二维码链接，请在手机打开 DG-LAB App 扫码或填入此链接进行绑定。');
+      if (mountedRef.current) {
+        setDglabQrUrl(qrUrl);
+        setDglabStatus('✅ 已生成配对二维码链接，请在手机打开 DG-LAB App 扫码或填入此链接进行绑定。');
+      }
     } catch (e: any) {
-      setDglabStatus(`❌ 连接失败: ${e.message || e}`);
+      if (mountedRef.current) setDglabStatus(`❌ 连接失败: ${e.message || e}`);
     } finally {
-      setIsDglabConnecting(false);
+      if (mountedRef.current) setIsDglabConnecting(false);
     }
   };
 

@@ -4,7 +4,7 @@ import { useOverlayBack } from '../components/tavern/useOverlayBack';
 import { PRESET_PERSONAS } from '../core/ai/personaPrompts';
 import { CompanionMatchCandidate } from '../core/ai/companionMatcher';
 import { CompanionMatchModal } from '../components/CompanionMatchModal';
-import { isLocalApiBaseUrl } from '../core/apiBaseUrl';
+import { isLocalApiBaseUrl, parseLocalNetworkApiBaseUrl } from '../core/apiBaseUrl';
 import { ActionCard } from '../components/ActionCard';
 import { CompanionMessageItem } from '../components/CompanionMessageItem';
 import { TavernJailbreakModal } from '../components/tavern/TavernJailbreakEditor';
@@ -111,7 +111,7 @@ export const ChatView: React.FC = () => {
   const allPersonas = getAllPersonas();
   const currentPersona =
     allPersonas.find((p) => p.id === llmConfig.selectedPersonaId) || PRESET_PERSONAS[0];
-  const canUseConfiguredLlm = Boolean(llmConfig.apiKey || isLocalApiBaseUrl(llmConfig.baseUrl));
+  const canUseConfiguredLlm = Boolean(llmConfig.apiKey || isLocalApiBaseUrl(llmConfig.baseUrl) || parseLocalNetworkApiBaseUrl(llmConfig.baseUrl));
 
   useEffect(() => {
     setVisibleHistoryCount(40);

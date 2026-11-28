@@ -10064,9 +10064,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       let downloadUrl = url;
       let revokeUrl = false;
       let mimeType = inlineImage?.mimeType || 'image/jpeg';
-      if (!inlineImage) {
+      if (!inlineImage && /^https:\/\//i.test(url)) {
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), 15_000);
         try {
-          const response = await fetch(url);
+          const response = await fetch(url, {
+            credentials: 'omit',
+            referrerPolicy: 'no-referrer',
+            signal: controller.signal,
+          });
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const blob = await response.blob();
           mimeType = blob.type || mimeType;
@@ -10074,6 +10080,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           revokeUrl = true;
         } catch {
           // Cross-origin servers may block fetch; direct navigation remains the browser fallback.
+        } finally {
+          window.clearTimeout(timer);
         }
       }
       const anchor = document.createElement('a');

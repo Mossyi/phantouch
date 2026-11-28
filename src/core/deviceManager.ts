@@ -1862,9 +1862,14 @@ export class DeviceManager {
     }
 
     this.triggerHapticFeedback(valA > 50 || valB > 50 ? [80, 40, 80] : 60);
-    // 带时长的指令：到点自动归零，避免"下了强度就再也没人管"。
-    if (holdSeconds !== null && holdSeconds > 0 && (valA > 0 || valB > 0)) {
-      this.scheduleOutputStop('ems', holdSeconds);
+    // 带时长的指令：按通道独立到点自动归零，避免设置 A 通道覆盖/误停 B 通道的定时任务。
+    const targetedOutputActive = channel === 'A'
+      ? valA > 0
+      : channel === 'B'
+        ? valB > 0
+        : (valA > 0 || valB > 0);
+    if (holdSeconds !== null && holdSeconds > 0 && targetedOutputActive) {
+      this.scheduleOutputStop('ems', holdSeconds, channel);
     }
     const holdNote = holdSeconds !== null && holdSeconds > 0
       ? `，${holdSeconds} 秒后自动归零`

@@ -191,12 +191,14 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
     }
   };
 
-  // 根据 stepId 获取 step 对象（优先查找 AI 动态生成的 customSteps）
+  // 根据 stepId 获取 step 对象（优先查找最新持久化的 AI 动态 customSteps，避免 React 状态陈旧）
   const getStepById = (script: DungeonScript, stepId: string): DungeonStep | null => {
     const save = allSaves[script.id];
     if (save?.customSteps && save.customSteps[stepId]) {
       return save.customSteps[stepId];
     }
+    const freshCustomStep = DungeonSaveManager.getInstance().getSave(script.id)?.customSteps?.[stepId];
+    if (freshCustomStep) return freshCustomStep;
     return script.steps[stepId] || null;
   };
 
@@ -280,9 +282,8 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
             HapticEngine.heavyShock();
             const strength = value ?? 30;
             const seconds = durationSec ?? 10;
-            await dev.setEmsStrength('AB', strength);
+            await dev.setEmsStrength('AB', strength, seconds);
             if (!isCurrentHardwareAction()) return;
-            dev.scheduleOutputStop('ems', seconds);
             setLastActionText(`⚡ 电击强度调至: ${strength} (${seconds}s)`);
           } else if (type === 'toy_pattern') {
             hardwareOwnedRef.current = true;
@@ -298,9 +299,9 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
             setLastActionText(`⚡ Turbo 暴走已启动 (${seconds}s)`);
           } else if (type === 'enema_pattern') {
             hardwareOwnedRef.current = true;
-            await dev.playEnemaPattern(target);
+            await dev.playEnemaPattern(target, durationSec);
             if (!isCurrentHardwareAction()) return;
-            setLastActionText(`🌊 启动灌肠调教: ${target}`);
+            setLastActionText(`🌊 启动灌肠调教: ${target}${durationSec ? ` (${durationSec}s)` : ''}`);
           } else if (type === 'stop') {
             hardwareOwnedRef.current = false;
             HapticEngine.heavyShock();

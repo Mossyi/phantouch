@@ -30,7 +30,7 @@ import { FemboyTrainingEngine } from '../core/discipline/femboyTrainingEngine';
 import { AmbientAudioEngine } from '../core/asmr/ambientAudioEngine';
 import { PitchTracker } from '../core/voice/pitchTracker';
 import { DEFAULT_LLM_CONFIG, normalizeLlmConfig } from '../core/llmConfig';
-import { isLocalApiBaseUrl, isVolcengineArkPlanApiBaseUrl } from '../core/apiBaseUrl';
+import { isLocalApiBaseUrl, isVolcengineArkPlanApiBaseUrl, parseLocalNetworkApiBaseUrl } from '../core/apiBaseUrl';
 import { normalizeToolActionLogs } from '../core/ai/toolActionLog';
 import { ChatDisplayConfig, DEFAULT_CHAT_DISPLAY_CONFIG, normalizeChatDisplayConfig } from '../core/ui/chatDisplay';
 
@@ -615,7 +615,7 @@ export const useAppStore = create<AppStore>((set, get) => {
             ? next.apiKey
             : '',
         });
-        return { llmConfig: next, isAutoDomination: next.apiKey || isLocalApiBaseUrl(next.baseUrl) ? state.isAutoDomination : false };
+        return { llmConfig: next, isAutoDomination: next.apiKey || isLocalApiBaseUrl(next.baseUrl) || Boolean(parseLocalNetworkApiBaseUrl(next.baseUrl)) ? state.isAutoDomination : false };
       });
     },
 
@@ -819,7 +819,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     toggleAutoDomination: () => set((state) => ({
       isAutoDomination: state.isAutoDomination
         ? false
-        : Boolean((state.llmConfig.apiKey || isLocalApiBaseUrl(state.llmConfig.baseUrl)) && state.chatHardwareEnabled && !state.safetyConfig.emergencyLock),
+        : Boolean((state.llmConfig.apiKey || isLocalApiBaseUrl(state.llmConfig.baseUrl) || parseLocalNetworkApiBaseUrl(state.llmConfig.baseUrl)) && state.chatHardwareEnabled && !state.safetyConfig.emergencyLock),
     })),
 
     addMessage: (msg) => {

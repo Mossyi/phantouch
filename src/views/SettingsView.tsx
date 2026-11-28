@@ -111,6 +111,7 @@ export const SettingsView: React.FC = () => {
     setNativeTtsStatus('');
     try {
       const status = await TTSManager.getInstance().getAndroidTtsStatus();
+      if (!mountedRef.current) return;
       if (!status) {
         setNativeTtsStatus('当前是浏览器环境；Android 原生 TTS 状态只能在 APK 中检测。');
         return;
@@ -122,7 +123,9 @@ export const SettingsView: React.FC = () => {
         `可用中文音色：${status.chineseVoiceCount} 个`,
       ].filter(Boolean).join(' · '));
     } catch (error) {
-      setNativeTtsStatus(`检测失败：${error instanceof Error ? error.message : String(error)}`);
+      if (mountedRef.current) {
+        setNativeTtsStatus(`检测失败：${error instanceof Error ? error.message : String(error)}`);
+      }
     } finally {
       if (mountedRef.current) {
         setCheckingNativeTts(false);
@@ -270,10 +273,12 @@ export const SettingsView: React.FC = () => {
         setBaseUrlInput(importedBaseUrl);
         setModelInput(importedModel);
       }
-      if (data.safetyConfig && typeof data.safetyConfig === 'object') {
-        setSafetyConfig(data.safetyConfig);
+      if (data.safetyConfig && typeof data.safetyConfig === 'object' && !Array.isArray(data.safetyConfig)) {
+        // 禁止通过导入外部备份静默解除当前生效的急停锁
+        const { emergencyLock: _ignoredEmergencyLock, ...safeImportedSafety } = data.safetyConfig as Record<string, unknown>;
+        setSafetyConfig(safeImportedSafety as Partial<typeof safetyConfig>);
       }
-      if (data.chatDisplayConfig && typeof data.chatDisplayConfig === 'object') {
+      if (data.chatDisplayConfig && typeof data.chatDisplayConfig === 'object' && !Array.isArray(data.chatDisplayConfig)) {
         setChatDisplayConfig(data.chatDisplayConfig);
       }
       if (Array.isArray(data.customPersonas)) {
@@ -665,7 +670,11 @@ export const SettingsView: React.FC = () => {
                         setShowModelPicker(Boolean(activeProvider?.models.length));
                       }}
                       onFocus={() => setShowModelPicker(Boolean(activeProvider?.models.length))}
-                      onBlur={() => window.setTimeout(() => setShowModelPicker(false), 120)}
+                      onBlur={() => {
+                        toastTimersRef.current.push(setTimeout(() => {
+                          if (mountedRef.current) setShowModelPicker(false);
+                        }, 120));
+                      }}
                       placeholder="deepseek-chat"
                       className="w-full bg-white/95 border border-pink-100 text-slate-800 text-xs rounded-xl px-3 py-2 pr-9 outline-none font-mono focus:border-pink-400 focus:ring-2 focus:ring-pink-200/40 shadow-xs"
                     />

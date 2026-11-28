@@ -168,19 +168,29 @@ public class NativeTtsPlugin extends Plugin implements TextToSpeech.OnInitListen
 
             @Override
             public void onDone(String utteranceId) {
-                if (utteranceId.equals(activeUtteranceId)) finishActive(true, null);
+                runOnUiSafe(() -> {
+                    if (utteranceId != null && utteranceId.equals(activeUtteranceId)) {
+                        finishActive(true, null);
+                    }
+                });
             }
 
             @Override
             public void onError(String utteranceId) {
-                if (utteranceId.equals(activeUtteranceId)) finishActive(false, "手机系统语音播放失败");
+                runOnUiSafe(() -> {
+                    if (utteranceId != null && utteranceId.equals(activeUtteranceId)) {
+                        finishActive(false, "手机系统语音播放失败");
+                    }
+                });
             }
 
             @Override
             public void onStop(String utteranceId, boolean interrupted) {
-                if (utteranceId != null && utteranceId.equals(activeUtteranceId)) {
-                    finishActive(false, "语音播放已中断");
-                }
+                runOnUiSafe(() -> {
+                    if (utteranceId != null && utteranceId.equals(activeUtteranceId)) {
+                        finishActive(false, "语音播放已中断");
+                    }
+                });
             }
         });
         Bundle params = new Bundle();
@@ -201,6 +211,7 @@ public class NativeTtsPlugin extends Plugin implements TextToSpeech.OnInitListen
     }
 
     private float clamp(float value, float min, float max) {
+        if (!Float.isFinite(value)) return 1.0f;
         return Math.max(min, Math.min(max, value));
     }
 

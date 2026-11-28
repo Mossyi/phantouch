@@ -61,10 +61,12 @@ export const ControlView: React.FC = () => {
   const builtinWaves = EMSWaveEngine.getAllWaves();
 
   const isActionRunningRef = useRef(false);
+  const mountedRef = useRef(true);
 
   const syncStoreFromDevice = useCallback(() => {
     const fresh = deviceManager.getState();
     useAppStore.setState({ deviceState: fresh });
+    if (!mountedRef.current) return;
     if (!isDraggingARef.current) setLocalStrengthA(fresh.ems.strengthA);
     if (!isDraggingBRef.current) setLocalStrengthB(fresh.ems.strengthB);
   }, [deviceManager]);
@@ -80,12 +82,12 @@ export const ControlView: React.FC = () => {
     void action()
       .then((res) => {
         if (typeof res === 'string' && (res.includes('拒绝执行') || res.includes('拒绝'))) {
-          setActionError(res);
+          if (mountedRef.current) setActionError(res);
           syncStoreFromDevice();
         }
       })
       .catch((error) => {
-        setActionError(error?.message || String(error));
+        if (mountedRef.current) setActionError(error?.message || String(error));
         syncStoreFromDevice();
       })
       .finally(() => {
@@ -103,16 +105,17 @@ export const ControlView: React.FC = () => {
     const b = pendingStrengthB.current;
     pendingStrengthA.current = null;
     pendingStrengthB.current = null;
-    if (a !== null) {
+    const locked = deviceManager.getSafetyConfig().emergencyLock;
+    if (a !== null && (!locked || a === 0)) {
       void deviceManager.setEmsStrength('A', a).catch((error) => {
-        setActionError(error?.message || String(error));
+        if (mountedRef.current) setActionError(error?.message || String(error));
         isDraggingARef.current = false;
         syncStoreFromDevice();
       });
     }
-    if (b !== null) {
+    if (b !== null && (!locked || b === 0)) {
       void deviceManager.setEmsStrength('B', b).catch((error) => {
-        setActionError(error?.message || String(error));
+        if (mountedRef.current) setActionError(error?.message || String(error));
         isDraggingBRef.current = false;
         syncStoreFromDevice();
       });
@@ -120,6 +123,7 @@ export const ControlView: React.FC = () => {
   }, [deviceManager, syncStoreFromDevice]);
 
   useEffect(() => {
+    mountedRef.current = true;
     const unsubscribeEStop = deviceManager.subscribeEmergencyStop(() => {
       pendingMotorRef.current = null;
       pendingStrengthA.current = null;
@@ -130,9 +134,10 @@ export const ControlView: React.FC = () => {
       }
     });
     return () => {
+      mountedRef.current = false;
       unsubscribeEStop();
       pendingMotorRef.current = null;
-      // 组件卸载时 flush 待发强度并清理定时器
+      // 组件卸载时 flush 待发强度（若急停已锁仅放行归零）并清理定时器
       if (strengthDebounceTimer.current) clearTimeout(strengthDebounceTimer.current);
       flushPendingStrength();
       if (dragReleaseTimerA.current) clearTimeout(dragReleaseTimerA.current);
@@ -247,12 +252,12 @@ export const ControlView: React.FC = () => {
     void deviceManager.setToyMotor(next.a, next.b, next.c)
       .then((res) => {
         if (typeof res === 'string' && (res.includes('拒绝执行') || res.includes('拒绝'))) {
-          setActionError(res);
+          if (mountedRef.current) setActionError(res);
           syncStoreFromDevice();
         }
       })
       .catch((error) => {
-        setActionError(error?.message || String(error));
+        if (mountedRef.current) setActionError(error?.message || String(error));
         syncStoreFromDevice();
       })
       .finally(() => {

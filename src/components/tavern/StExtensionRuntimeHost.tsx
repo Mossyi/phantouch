@@ -32,6 +32,54 @@ export interface StExtensionRuntimeHostProps {
  * 实时同步消息与变量上下文、广播 CHAT_CHANGED / MESSAGE_SENT / MESSAGE_RECEIVED 事件，
  * 并接收插件通过 `setExtensionPrompt`、`TavernHelper.insertOrAssignVariables`、`triggerSlash` 回传的指令。
  */
+const FORBIDDEN_EXT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+const sanitizeExtensionObject = (raw: unknown, maxKeys = 120): Record<string, unknown> | null => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>).slice(0, maxKeys)) {
+    const key = String(k || '').trim().slice(0, 80);
+    if (!key || FORBIDDEN_EXT_KEYS.has(key)) continue;
+    clean[key] = v;
+  }
+  return clean;
+};
+
+interface StExtensionSandboxIframeProps {
+  extId: string;
+  cardId: string;
+  srcDoc: string;
+  onAttach: (extId: string, cardId: string, node: HTMLIFrameElement | null) => void;
+  onReady: (extId: string, cardId: string, iframe: HTMLIFrameElement) => void;
+}
+
+const StExtensionSandboxIframe: React.FC<StExtensionSandboxIframeProps> = React.memo(({
+  extId,
+  cardId,
+  srcDoc,
+  onAttach,
+  onReady,
+}) => {
+  const refCb = React.useCallback((node: HTMLIFrameElement | null) => {
+    onAttach(extId, cardId, node);
+  }, [extId, cardId, onAttach]);
+  const handleLoad = React.useCallback((event: React.SyntheticEvent<HTMLIFrameElement>) => {
+    onReady(extId, cardId, event.currentTarget);
+  }, [extId, cardId, onReady]);
+  return (
+    <iframe
+      ref={refCb}
+      onLoad={handleLoad}
+      title={`st-ext-runtime-${extId}`}
+      sandbox="allow-scripts"
+      srcDoc={srcDoc}
+      style={{ display: 'none', width: 0, height: 0, border: 0 }}
+    />
+  );
+});
+
+StExtensionSandboxIframe.displayName = 'StExtensionSandboxIframe';
+
 export const StExtensionRuntimeHost: React.FC<StExtensionRuntimeHostProps> = React.memo(({
   cardId,
   charName,
@@ -119,6 +167,7 @@ export const StExtensionRuntimeHost: React.FC<StExtensionRuntimeHostProps> = Rea
     const extById = new Map(extensions.map((ext) => [ext.id, ext]));
 
     const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== 'null') return;
       const data = event.data;
       if (!data || typeof data !== 'object' || data.__ycyStExt !== true) return;
       const extId = typeof data.extensionId === 'string' ? data.extensionId : '';
@@ -127,29 +176,37 @@ export const StExtensionRuntimeHost: React.FC<StExtensionRuntimeHostProps> = Rea
       const ext = extById.get(extId);
       if (!ext) return;
 
-      if (data.type === 'setExtensionPrompt' && data.payload && typeof data.payload === 'object') {
+      if (data.type === 'setExtensionPrompt' && data.payload && typeof data.payload === 'object' && !Array.isArray(data.payload)) {
         const p = data.payload as Record<string, unknown>;
+        const rawDepth = Number(p.depth);
+        const safeDepth = Number.isFinite(rawDepth) ? Math.min(20, Math.max(0, Math.round(rawDepth))) : 0;
         setStExtensionInjectedPrompt({
           extensionId: ext.id,
-          key: typeof p.key === 'string' && p.key ? p.key : ext.id,
-          content: typeof p.content === 'string' ? p.content : '',
+          key: typeof p.key === 'string' && p.key.trim() ? p.key.trim().slice(0, 64) : ext.id,
+          content: typeof p.content === 'string' ? p.content.slice(0, 16_000) : '',
           position: p.position === 'in_chat' ? 'in_chat' : 'in_prompt',
-          depth: Number.isFinite(Number(p.depth)) ? Number(p.depth) : 0,
+          depth: safeDepth,
           role: p.role === 'user' || p.role === 'assistant' ? p.role : 'system',
         });
-      } else if (data.type === 'updateVariables' && data.payload && typeof data.payload === 'object' && !Array.isArray(data.payload)) {
-        callbacksRef.current.onUpdateVariables(data.payload as Record<string, unknown>, false);
+      } else if (data.type === 'updateVariables') {
+        const cleanPatch = sanitizeExtensionObject(data.payload, 120);
+        if (cleanPatch && Object.keys(cleanPatch).length > 0) {
+          callbacksRef.current.onUpdateVariables(cleanPatch, false);
+        }
       } else if (data.type === 'triggerSlash' && typeof data.payload === 'string') {
-        callbacksRef.current.onTriggerSlash(data.payload);
-      } else if (data.type === 'saveSettings' && data.payload && typeof data.payload === 'object' && !Array.isArray(data.payload)) {
+        const cmd = data.payload.trim().slice(0, 4_000);
+        if (cmd) callbacksRef.current.onTriggerSlash(cmd);
+      } else if (data.type === 'saveSettings') {
+        const cleanSettings = sanitizeExtensionObject(data.payload, 200);
+        if (!cleanSettings) return;
         try {
-          const serialized = JSON.stringify(data.payload);
+          const serialized = JSON.stringify(cleanSettings);
           if (!serialized || serialized.length > 256_000) return;
         } catch {
           return;
         }
         const all = loadInstalledStExtensions();
-        const next = all.map((item) => (item.id === ext.id ? { ...item, settings: data.payload as Record<string, unknown> } : item));
+        const next = all.map((item) => (item.id === ext.id ? { ...item, settings: cleanSettings } : item));
         saveInstalledStExtensions(next, { silent: true });
       } else if (data.type === 'notice' && typeof data.payload === 'string') {
         callbacksRef.current.onNotice?.(`${ext.displayName}：${data.payload.slice(0, 120)}`);
@@ -208,52 +265,56 @@ export const StExtensionRuntimeHost: React.FC<StExtensionRuntimeHostProps> = Rea
     }
   }, [extensions.length, cardId, charName, userName, messages, variables]);
 
+  const handleAttachIframe = React.useCallback((extId: string, frameCardId: string, node: HTMLIFrameElement | null) => {
+    if (node) {
+      iframeRefs.current.set(extId, node);
+    } else {
+      iframeRefs.current.delete(extId);
+      readyIframesRef.current.delete(`${extId}_${frameCardId}`);
+    }
+  }, []);
+
+  const handleReadyIframe = React.useCallback((extId: string, frameCardId: string, iframe: HTMLIFrameElement) => {
+    const frameKey = `${extId}_${frameCardId}`;
+    readyIframesRef.current.add(frameKey);
+    const state = latestStateRef.current;
+    const payloadMessages = state.messages.slice(-40).map((m, i) => ({
+      id: m.id,
+      mesid: i,
+      name: m.role === 'user' ? state.userName : state.charName,
+      is_user: m.role === 'user',
+      mes: m.content.slice(0, 8_000),
+      message: m.content.slice(0, 8_000),
+    }));
+    try {
+      iframe.contentWindow?.postMessage({
+        __ycyStHost: true,
+        type: 'syncContext',
+        payload: { messages: payloadMessages, variables: state.variables },
+      }, '*');
+      iframe.contentWindow?.postMessage({
+        __ycyStHost: true,
+        type: 'event',
+        eventName: 'chat_id_changed',
+        payload: state.cardId,
+      }, '*');
+    } catch {
+      // 忽略卸载竞态
+    }
+  }, []);
+
   if (docs.length === 0) return null;
 
   return (
     <div aria-hidden="true" className="hidden">
       {docs.map(({ ext, srcDoc }) => (
-        <iframe
+        <StExtensionSandboxIframe
           key={`${ext.id}_${cardId}`}
-          ref={(node) => {
-            if (node) iframeRefs.current.set(ext.id, node);
-            else {
-              iframeRefs.current.delete(ext.id);
-              readyIframesRef.current.delete(`${ext.id}_${cardId}`);
-            }
-          }}
-          onLoad={(event) => {
-            const frameKey = `${ext.id}_${cardId}`;
-            readyIframesRef.current.add(frameKey);
-            const state = latestStateRef.current;
-            const payloadMessages = state.messages.slice(-40).map((m, i) => ({
-              id: m.id,
-              mesid: i,
-              name: m.role === 'user' ? state.userName : state.charName,
-              is_user: m.role === 'user',
-              mes: m.content.slice(0, 8_000),
-              message: m.content.slice(0, 8_000),
-            }));
-            try {
-              event.currentTarget.contentWindow?.postMessage({
-                __ycyStHost: true,
-                type: 'syncContext',
-                payload: { messages: payloadMessages, variables: state.variables },
-              }, '*');
-              event.currentTarget.contentWindow?.postMessage({
-                __ycyStHost: true,
-                type: 'event',
-                eventName: 'chat_id_changed',
-                payload: state.cardId,
-              }, '*');
-            } catch {
-              // 忽略卸载竞态
-            }
-          }}
-          title={`st-ext-runtime-${ext.id}`}
-          sandbox="allow-scripts"
+          extId={ext.id}
+          cardId={cardId}
           srcDoc={srcDoc}
-          style={{ display: 'none', width: 0, height: 0, border: 0 }}
+          onAttach={handleAttachIframe}
+          onReady={handleReadyIframe}
         />
       ))}
     </div>

@@ -96,6 +96,8 @@ export const checkForUpdates = async (): Promise<CheckUpdateResult> => {
       
       const response = await fetch(cacheBustUrl, {
         signal: controller.signal,
+        credentials: 'omit',
+        cache: 'no-store',
         headers: { Accept: 'application/json' },
       });
 

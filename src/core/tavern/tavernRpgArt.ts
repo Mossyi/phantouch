@@ -3,7 +3,26 @@
  * 键为「角色卡 id::地点 id」，结束训练时整卡清空。
  */
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import { isPrivateNetworkHost, parseApiBaseUrl } from '../apiBaseUrl';
 import { RPG_PERIOD_LABELS, type RpgLocation } from './tavernRpg';
+
+const SAFE_RASTER_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif']);
+const SAFE_RASTER_DATA_URL_RE = /^data:image\/(?:png|jpe?g|webp|gif);base64,/i;
+const MAX_RPG_ART_BYTES = 10_000_000;
+const RPG_ART_FETCH_TIMEOUT_MS = 15_000;
+
+const parseSafePublicImageUrl = (rawUrl: string): string | null => {
+  const parsed = parseApiBaseUrl(rawUrl);
+  if (!parsed) return null;
+  try {
+    const url = new URL(parsed);
+    if (url.protocol !== 'https:') return null;
+    if (isPrivateNetworkHost(url.hostname)) return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+};
 
 const DB_NAME = 'ycy_tavern_rpg_art';
 const STORE = 'art';
@@ -43,7 +62,9 @@ export const loadRpgArt = async (cardId: string): Promise<Record<string, string>
   try {
     const keys = await run('readonly', (store) => store.getAllKeys(IDBKeyRange.bound(`${cardId}::`, `${cardId}::￿`)));
     const entries = await Promise.all(keys.map(async (key) => [String(key).slice(cardId.length + 2), await run<string>('readonly', (store) => store.get(key))] as const));
-    return Object.fromEntries(entries.filter(([, value]) => typeof value === 'string' && /^(?:data:image\/|https:)/.test(value)));
+    return Object.fromEntries(entries.filter(([, value]) => (
+      typeof value === 'string' && (SAFE_RASTER_DATA_URL_RE.test(value) || Boolean(parseSafePublicImageUrl(value)))
+    )));
   } catch {
     return {};
   }
@@ -87,26 +108,59 @@ const blobToDataUrl = (blob: Blob) => new Promise<string>((resolve, reject) => {
  * 浏览器受跨域限制时，安卓上改用原生 HTTP；都不行就原样返回链接。
  */
 export const fetchImageAsDataUrl = async (url: string): Promise<string> => {
-  if (url.startsWith('data:image/')) return url;
+  if (SAFE_RASTER_DATA_URL_RE.test(url)) return url;
+  if (url.startsWith('data:')) throw new Error('不支持该图片数据格式');
+  const safeUrl = parseSafePublicImageUrl(url);
+  if (!safeUrl) throw new Error('仅支持安全的公网 HTTPS 图片链接');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), RPG_ART_FETCH_TIMEOUT_MS);
   try {
-    const response = await fetch(url);
+    const response = await fetch(safeUrl, {
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      signal: controller.signal,
+    });
     if (response.ok) {
+      const declaredLength = Number(response.headers.get('content-length'));
+      if (Number.isFinite(declaredLength) && declaredLength > MAX_RPG_ART_BYTES) {
+        return safeUrl;
+      }
       const blob = await response.blob();
-      if (blob.type.startsWith('image/')) return await blobToDataUrl(blob);
+      const mime = String(blob.type || '').split(';')[0].trim().toLowerCase();
+      if (blob.size > 0 && blob.size <= MAX_RPG_ART_BYTES && SAFE_RASTER_IMAGE_MIME.has(mime)) {
+        return await blobToDataUrl(blob);
+      }
     }
   } catch {
     // 跨域失败，继续尝试原生请求
+  } finally {
+    clearTimeout(timer);
   }
   if (Capacitor.isNativePlatform()) {
     try {
-      const response = await CapacitorHttp.get({ url, responseType: 'blob' });
-      const contentType = String(response.headers?.['Content-Type'] ?? response.headers?.['content-type'] ?? 'image/png').split(';')[0];
-      if (typeof response.data === 'string' && response.data && contentType.startsWith('image/')) return `data:${contentType};base64,${response.data}`;
+      const response = await CapacitorHttp.get({
+        url: safeUrl,
+        responseType: 'blob',
+        connectTimeout: RPG_ART_FETCH_TIMEOUT_MS,
+        readTimeout: RPG_ART_FETCH_TIMEOUT_MS,
+      });
+      const contentType = String(response.headers?.['Content-Type'] ?? response.headers?.['content-type'] ?? 'image/png')
+        .split(';')[0]
+        .trim()
+        .toLowerCase();
+      if (
+        typeof response.data === 'string'
+        && response.data.length > 0
+        && response.data.length <= Math.ceil(MAX_RPG_ART_BYTES * 1.4)
+        && SAFE_RASTER_IMAGE_MIME.has(contentType)
+      ) {
+        return `data:${contentType};base64,${response.data}`;
+      }
     } catch {
       // ignore
     }
   }
-  return url;
+  return safeUrl;
 };
 
 const PERIOD_LIGHT = ['清晨的柔和晨光', '明亮的白天自然光', '黄昏的暖橙色夕阳光', '深夜的昏暗暖色灯光'];

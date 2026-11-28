@@ -608,7 +608,10 @@ export class VoiceCallSession {
         this.interrupt(false);
       }
       this.set({ phase: 'user_speaking', userCaption: heard });
-      if (this.finalTimer) clearTimeout(this.finalTimer);
+      if (this.finalTimer) {
+        clearTimeout(this.finalTimer);
+        this.finalTimer = null;
+      }
       if (this.finalBuffer.trim()) {
         // 停顿片刻再提交，把一口气说的几段最终结果合成一句
         const lastResultAt = Date.now();

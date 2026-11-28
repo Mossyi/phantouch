@@ -499,6 +499,7 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
   const latestContextRef = useRef(context);
   latestContextRef.current = context;
   const selfUpdatedVarsRef = useRef(false);
+  const selfUpdateTimerRef = useRef<number | null>(null);
 
   // 离屏休眠时释放 srcDoc 字符串，唤醒时用最新 context（含休眠期间变更的变量/消息/存储）重建，彻底消除休眠回退旧快照 Bug
   const srcDoc = useMemo(
@@ -595,15 +596,23 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
         const cleanPatch = sanitizeSandboxVariablePatch(data.payload);
         if (cleanPatch && Object.keys(cleanPatch).length > 0 && onUpdateVariables) {
           selfUpdatedVarsRef.current = true;
+          if (selfUpdateTimerRef.current !== null) window.clearTimeout(selfUpdateTimerRef.current);
           onUpdateVariables(cleanPatch, false);
-          window.setTimeout(() => { selfUpdatedVarsRef.current = false; }, 120);
+          selfUpdateTimerRef.current = window.setTimeout(() => {
+            selfUpdateTimerRef.current = null;
+            selfUpdatedVarsRef.current = false;
+          }, 120);
         }
       } else if (data.type === 'replaceVariables') {
         const cleanPatch = sanitizeSandboxVariablePatch(data.payload);
         if (cleanPatch && onUpdateVariables) {
           selfUpdatedVarsRef.current = true;
+          if (selfUpdateTimerRef.current !== null) window.clearTimeout(selfUpdateTimerRef.current);
           onUpdateVariables(cleanPatch, true);
-          window.setTimeout(() => { selfUpdatedVarsRef.current = false; }, 120);
+          selfUpdateTimerRef.current = window.setTimeout(() => {
+            selfUpdateTimerRef.current = null;
+            selfUpdatedVarsRef.current = false;
+          }, 120);
         }
       } else if (data.type === 'setChatMessages' && Array.isArray(data.payload)) {
         const safeUpdates = data.payload
@@ -661,6 +670,10 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
     };
     window.addEventListener('message', handleMessage);
     return () => {
+      if (selfUpdateTimerRef.current !== null) {
+        window.clearTimeout(selfUpdateTimerRef.current);
+        selfUpdateTimerRef.current = null;
+      }
       sandboxStorageSubscribers.delete(onStorageSync);
       window.removeEventListener('message', handleMessage);
     };

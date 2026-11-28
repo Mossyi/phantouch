@@ -34,6 +34,9 @@ public final class PlanAsrNativeClient {
         "X-Api-Sequence",
     };
 
+    private static final int MAX_PENDING_FRAMES = 256;
+    private static final long MAX_PENDING_BYTES = 8L * 1024L * 1024L;
+
     public interface Listener {
         void onOpen(String socketId);
         void onBinaryMessage(String socketId, byte[] data);
@@ -95,6 +98,7 @@ public final class PlanAsrNativeClient {
                     cancelWatchdog(session);
                     queued = new ArrayList<>(session.pending);
                     session.pending.clear();
+                    session.pendingBytes = 0;
                 }
                 for (byte[] data : queued) {
                     if (!webSocket.send(ByteString.of(data))) {
@@ -156,7 +160,11 @@ public final class PlanAsrNativeClient {
         synchronized (session) {
             if (session.terminal.get()) throw new IllegalStateException("识别连接已关闭");
             if (!session.opened.get() || session.socket == null) {
+                if (session.pending.size() >= MAX_PENDING_FRAMES || session.pendingBytes + payload.length > MAX_PENDING_BYTES) {
+                    throw new IllegalStateException("语音识别发送缓冲已满");
+                }
                 session.pending.add(payload);
+                session.pendingBytes += payload.length;
                 return;
             }
             socket = session.socket;
@@ -227,6 +235,7 @@ public final class PlanAsrNativeClient {
             socket = session.socket;
             session.socket = null;
             session.pending.clear();
+            session.pendingBytes = 0;
         }
         sessions.remove(session.id);
         if (error != null) listener.onError(session.id, publicError(error, session.secret));
@@ -254,6 +263,7 @@ public final class PlanAsrNativeClient {
         private final String id;
         private String secret;
         private final List<byte[]> pending = new ArrayList<>();
+        private long pendingBytes = 0L;
         private final AtomicBoolean opened = new AtomicBoolean(false);
         private final AtomicBoolean terminal = new AtomicBoolean(false);
         private final AtomicBoolean closedNotified = new AtomicBoolean(false);

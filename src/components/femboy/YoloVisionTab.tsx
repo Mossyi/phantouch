@@ -171,7 +171,7 @@ export const YoloVisionTab: React.FC = () => {
     updateVideoEnabled(false);
 
     if (isBlindfold) {
-       void TTSManager.getInstance().speak(`黑房眼罩模式已启动，目标时长${targetMinutes}分钟。立即摆好姿势。`);
+       void TTSManager.getInstance().speak(`黑房眼罩模式已启动，目标时长${safeTargetMinutes}分钟。立即摆好姿势。`);
        lastSpeakTimeRef.current = Date.now() + 5000; // 锁定5秒保证开场白播完
     }
 
@@ -369,14 +369,15 @@ export const YoloVisionTab: React.FC = () => {
           void TTSManager.getInstance().speak(`警告！违规等级 ${newLvl}，按安全设置范围触发随机电击！`);
       }
       
+      // 惩罚持续时间受等级影响 (2秒到5秒)，同时透传给硬件底层自动归零定时保护
+      const duration = 2000 + (newLvl - 1) * 750;
+      const durationSec = Math.ceil(duration / 1000);
       lastSpeakTimeRef.current = Date.now() + 4000;
-      void DeviceManager.getInstance().setEmsStrength('AB', randomIntensity).catch((error) => {
+      void DeviceManager.getInstance().setEmsStrength('AB', randomIntensity, durationSec).catch((error) => {
         console.warn('YOLO 姿态惩罚下发失败:', error);
         disconnect();
       });
       
-      // 惩罚持续时间受等级影响 (2秒到5秒)
-      const duration = 2000 + (newLvl - 1) * 750;
       if (emsTimeoutRef.current) clearTimeout(emsTimeoutRef.current);
       emsTimeoutRef.current = setTimeout(() => {
           emsTimeoutRef.current = null;

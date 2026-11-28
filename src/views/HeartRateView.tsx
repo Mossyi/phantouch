@@ -32,17 +32,29 @@ export const HeartRateView: React.FC = () => {
   } = useAppStore();
 
   const [showHelp, setShowHelp] = useState(false);
+  const [bleError, setBleError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const allPersonas = getAllPersonas();
   const currentPersona =
     allPersonas.find((p) => p.id === llmConfig.selectedPersonaId) || PRESET_PERSONAS[0];
 
   const handleConnectBle = async () => {
+    setBleError(null);
     try {
       await connectHeartRateBle();
     } catch (e: any) {
+      const msg = e?.message || String(e || '蓝牙手环连接失败');
       console.warn('连接蓝牙手环异常:', e);
+      if (mountedRef.current && !/cancel/i.test(msg)) {
+        setBleError(msg);
+      }
     }
   };
 
@@ -156,6 +168,12 @@ export const HeartRateView: React.FC = () => {
       </div>
 
       {/* 主监控卡片 */}
+      {bleError && (
+        <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-bold flex items-center justify-between gap-2">
+          <span>⚠️ 蓝牙心率连接失败：{bleError}</span>
+          <button type="button" onClick={() => setBleError(null)} className="text-rose-500 hover:text-rose-700 shrink-0">关闭</button>
+        </div>
+      )}
       <div className="bg-white/95 backdrop-blur-xl border border-pink-200/90 rounded-3xl p-5 shadow-[0_8px_30px_rgba(233,104,146,0.08)] space-y-4 relative overflow-hidden">
         {/* 连接状态与设备名称 */}
         <div className="flex items-center justify-between text-xs pb-2 border-b border-pink-100">

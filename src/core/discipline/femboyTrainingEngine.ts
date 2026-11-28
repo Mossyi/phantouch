@@ -147,9 +147,9 @@ export class FemboyTrainingEngine {
       // （18/24/28/32 都低于默认随机下限 35），不能让波形先按安全下限起振。
       if (cfg.emsWave) await dev.sendEmsWave('AB', cfg.emsWave, undefined, { autoStartStrength: false });
       if (!isCurrentSession()) return;
-      if (cfg.emsStrengthA) await dev.setEmsStrength('A', cfg.emsStrengthA);
+      if (cfg.emsStrengthA) await dev.setEmsStrength('A', cfg.emsStrengthA, durationSeconds);
       if (!isCurrentSession()) return;
-      if (cfg.emsStrengthB) await dev.setEmsStrength('B', cfg.emsStrengthB);
+      if (cfg.emsStrengthB) await dev.setEmsStrength('B', cfg.emsStrengthB, durationSeconds);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const activeSession = this.state.activeSession;
@@ -178,7 +178,11 @@ export class FemboyTrainingEngine {
         try {
           if (!isCurrentSession()) return;
           if (cfg.toyPattern) await dev.playToyPattern(cfg.toyPattern, durationSeconds);
-          else if (cfg.toyMotorRate) await dev.setToyMotor(cfg.toyMotorRate, 0, 0);
+          else if (cfg.toyMotorRate) {
+            await dev.setToyMotor(cfg.toyMotorRate, 0, 0);
+            if (isCurrentSession() && durationSeconds > 0) dev.scheduleOutputStop('toy', durationSeconds);
+            else if (!isCurrentSession()) await dev.stopToy();
+          }
         } catch (error) {
           skipped.push(`榨精机（${error instanceof Error ? error.message : String(error)}）`);
         }
@@ -334,8 +338,10 @@ export class FemboyTrainingEngine {
 
     // 播报结算语音
     if (task?.mentorVoiceOutro) {
+      if (this.outroTimer) clearTimeout(this.outroTimer);
       const generation = this.sessionGeneration;
       this.outroTimer = setTimeout(() => {
+        this.outroTimer = null;
         if (generation === this.sessionGeneration) void TTSManager.getInstance().speak(task.mentorVoiceOutro);
       }, 500);
     }

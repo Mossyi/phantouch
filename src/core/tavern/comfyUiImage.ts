@@ -224,7 +224,7 @@ const fetchComfyUiImage = async (
       url.toString(),
       typeof window === 'undefined' ? undefined : window.location?.origin,
     );
-    const response = await fetch(requestUrl, { signal: controller.signal });
+    const response = await fetch(requestUrl, { signal: controller.signal, credentials: 'omit' });
     if (!response.ok) throw new Error(`读取 ComfyUI 图片失败（${response.status}）`);
     const contentType = (response.headers.get('content-type') || 'image/png').split(';')[0].trim().toLowerCase();
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(contentType)) throw new Error('ComfyUI 返回的不是有效图片');
