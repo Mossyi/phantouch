@@ -6,6 +6,7 @@
  * 官方目前只接受 16000 Hz、16 bit、单声道 PCM WAV。
  */
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { sanitizeApiKeyForHeader } from '../apiKeyPool';
 export const VOLCENGINE_PLAN_TTS_ENDPOINT = 'https://openspeech.bytedance.com/api/v3/plan/tts/unidirectional';
 export const VOLCENGINE_PLAN_TTS_RESOURCE = 'seed-tts-2.0';
 export const VOLCENGINE_PLAN_ASR_URL = 'wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_nostream';
@@ -61,9 +62,30 @@ export const gzipBytes = async (data: Uint8Array): Promise<Uint8Array> => {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 };
 
+const MAX_PLAN_ASR_GUNZIP_BYTES = 2 * 1024 * 1024;
+
 export const gunzipBytes = async (data: Uint8Array): Promise<Uint8Array> => {
   const stream = asBlob(data).stream().pipeThrough(new DecompressionStream('gzip'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        total += value.byteLength;
+        if (total > MAX_PLAN_ASR_GUNZIP_BYTES) {
+          await reader.cancel().catch(() => undefined);
+          throw new Error('火山方舟 Plan 语音识别响应解压体积超出安全上限');
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return concat(chunks);
 };
 
 const header = (messageType: number, flags: number) => Uint8Array.of(
@@ -166,10 +188,14 @@ const bytesToBase64 = (data: Uint8Array) => {
 };
 
 const base64ToBytes = (value: string) => {
-  const binary = atob(value);
-  const out = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) out[index] = binary.charCodeAt(index);
-  return out;
+  try {
+    const binary = atob(value);
+    const out = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) out[index] = binary.charCodeAt(index);
+    return out;
+  } catch {
+    return new Uint8Array(0);
+  }
 };
 
 const redactSecret = (message: string, headers: Record<string, string>) => {
@@ -417,7 +443,7 @@ export const transcribePlanAsr = async (input: {
   openSocket?: (url: string, headers: Record<string, string>) => PlanAsrSocket;
   segmentDelayMs?: number;
 }): Promise<string> => {
-  const apiKey = input.apiKey.trim();
+  const apiKey = sanitizeApiKeyForHeader(input.apiKey);
   if (!apiKey) throw new Error('请先填写火山方舟 Agent Plan 专属 API Key');
   const wav = ensurePlanAsrWav(input.wav);
   const segments = splitPlanAsrAudio(wav, 200);

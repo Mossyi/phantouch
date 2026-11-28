@@ -138,6 +138,9 @@ export class HeartRateEngine {
         this.lastAdaptiveZone = zone;
         this.evaluateAdaptiveControl(bpm, zone);
         this.lastAdaptiveCheckTime = now;
+      } else if (zone !== 'edge_climax') {
+        // 离开临界区时立即刷新观测区间，确保 7 秒内再次飙升入 edge_climax 时立刻急刹
+        this.lastAdaptiveZone = zone;
       }
     }
 

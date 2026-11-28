@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 
 import { DeviceManager } from '../../core/deviceManager';
+import { isLocalApiBaseUrl, parseLocalNetworkApiBaseUrl } from '../../core/apiBaseUrl';
 import { resolveEnabledEmsCeiling } from '../../core/safetyLimits';
 import { TTSManager } from '../../core/voice/ttsManager';
 import { LLMClient } from '../../core/ai/llmClient';
@@ -161,22 +162,31 @@ export const PavlovLabTab: React.FC = () => {
   const setSafetyConfig = useAppStore(s => s.setSafetyConfig);
   const deviceState = useAppStore(s => s.deviceState);
   const heartRateState = useAppStore(s => s.heartRateState);
-  const hasAiConfig = useAppStore(s => Boolean(s.llmConfig.apiKey));
+  const hasAiConfig = useAppStore(s => Boolean(s.llmConfig.apiKey || isLocalApiBaseUrl(s.llmConfig.baseUrl) || parseLocalNetworkApiBaseUrl(s.llmConfig.baseUrl)));
   const liveHeartRate = useAppStore(s => s.heartRateState.currentBpm);
 
   useEffect(() => progressEngine.subscribe(setProgress), [progressEngine]);
 
   const playTone = (freq: number, type: OscillatorType, dur: number) => {
-    if (!audioCtxRef.current) audioCtxRef.current = new window.AudioContext();
-    const osc = audioCtxRef.current.createOscillator();
-    const gain = audioCtxRef.current.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, audioCtxRef.current.currentTime);
-    osc.connect(gain);
-    gain.connect(audioCtxRef.current.destination);
-    osc.start();
-    gain.gain.exponentialRampToValueAtTime(0.00001, audioCtxRef.current.currentTime + dur);
-    osc.stop(audioCtxRef.current.currentTime + dur);
+    try {
+      const AudioContextCtor = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioContextCtor) return;
+      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+        audioCtxRef.current = new AudioContextCtor();
+      }
+      if (audioCtxRef.current.state === 'suspended') {
+        void audioCtxRef.current.resume().catch(() => undefined);
+      }
+      const osc = audioCtxRef.current.createOscillator();
+      const gain = audioCtxRef.current.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, audioCtxRef.current.currentTime);
+      osc.connect(gain);
+      gain.connect(audioCtxRef.current.destination);
+      osc.start();
+      gain.gain.exponentialRampToValueAtTime(0.00001, audioCtxRef.current.currentTime + dur);
+      osc.stop(audioCtxRef.current.currentTime + dur);
+    } catch {}
   };
 
   const triggerFlash = (color: string) => {
@@ -231,7 +241,8 @@ export const PavlovLabTab: React.FC = () => {
     void (async () => {
       await DeviceManager.getInstance().sendEmsWave('AB', randomWave.id, undefined, { autoStartStrength: false });
       if (generation !== sessionGenerationRef.current) return;
-      await DeviceManager.getInstance().setEmsStrength('AB', safeStrength);
+      const feedbackSec = Math.max(1, Math.ceil(PAVLOV_FEEDBACK_DURATION_MS / 1000));
+      await DeviceManager.getInstance().setEmsStrength('AB', safeStrength, feedbackSec);
       if (generation !== sessionGenerationRef.current) {
         await DeviceManager.getInstance().setEmsStrength('AB', 0);
         return;
@@ -259,11 +270,13 @@ export const PavlovLabTab: React.FC = () => {
     if (!canStartPavlovFeedback(lastToyStartedAtRef.current, now, PAVLOV_REWARD_COOLDOWN_MS)) return;
     lastToyStartedAtRef.current = now;
     const generation = sessionGenerationRef.current;
+    const feedbackSec = Math.max(1, Math.ceil(PAVLOV_FEEDBACK_DURATION_MS / 1000));
     void (isOpossum ? dev.setToyMotor(safeStrength, 0, 0) : dev.setToyMotor(0, 0, safeStrength)).then(() => {
       if (generation !== sessionGenerationRef.current) {
         void DeviceManager.getInstance().setToyMotor(0, 0, 0).catch(() => undefined);
         return;
       }
+      dev.scheduleOutputStop('toy', feedbackSec);
       if (toyStopTimerRef.current) clearTimeout(toyStopTimerRef.current);
       toyStopTimerRef.current = setTimeout(() => {
         toyStopTimerRef.current = null;

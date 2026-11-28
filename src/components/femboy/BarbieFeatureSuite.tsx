@@ -50,26 +50,30 @@ type FeatureTab = 'growth' | 'director' | 'voice' | 'pitch' | 'mirror' | 'postur
 type FeatureCategory = 'daily' | 'intense' | 'system';
 const HARDWARE_OUTPUT_CEILING = 100;
 
-const sendRandomShock = (maxAllowed: number) => {
+const sendRandomShock = (maxAllowed: number, durationSec = 5) => {
   const deviceManager = DeviceManager.getInstance();
   const randomStrength = deviceManager.getRandomEmsStrength(maxAllowed);
   if (randomStrength <= 0) return;
-  void deviceManager.setEmsStrength('AB', randomStrength).catch((error) => {
+  const safeDurationSec = Number.isFinite(durationSec) ? Math.max(1, Math.min(60, Math.ceil(durationSec))) : 5;
+  void deviceManager.setEmsStrength('AB', randomStrength, safeDurationSec).catch((error) => {
     console.error('电击指令发送失败:', error);
   });
 };
 
-const sendRandomToy = (maxAllowed: number) => {
+const sendRandomToy = (maxAllowed: number, durationSec = 10) => {
   const deviceManager = DeviceManager.getInstance();
   const isOpossum = deviceManager.isOpossumToyConnected();
   const randomRate = deviceManager.getRandomToyMotorRate(isOpossum ? 'A' : 'C', maxAllowed);
   if (randomRate <= 0) return;
+  const safeDurationSec = Number.isFinite(durationSec) ? Math.max(1, Math.min(120, Math.ceil(durationSec))) : 10;
   const cmd = isOpossum
     ? deviceManager.setToyMotor(randomRate, 0, 0)
     : deviceManager.setToyMotor(0, 0, randomRate);
-  void cmd.catch((error) => {
-    console.error('榨精机指令发送失败:', error);
-  });
+  void cmd
+    .then(() => deviceManager.scheduleOutputStop('toy', safeDurationSec))
+    .catch((error) => {
+      console.error('榨精机指令发送失败:', error);
+    });
 };
 
 type SuiteState = BarbieSuiteState;
@@ -2445,7 +2449,7 @@ const ChastityCalendar: React.FC<{ state: SuiteState; update: (patch: Partial<Su
   logsRef.current = logs;
 
   const pulseShock = (durationMs: number) => {
-    sendRandomShock(HARDWARE_OUTPUT_CEILING);
+    sendRandomShock(HARDWARE_OUTPUT_CEILING, Math.max(1, Math.ceil(durationMs / 1000)));
     if (shockTimerRef.current) clearTimeout(shockTimerRef.current);
     shockTimerRef.current = setTimeout(() => {
       shockTimerRef.current = null;

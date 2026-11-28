@@ -32,6 +32,9 @@ interface UpdateStore {
   markOtaPendingRestart: (version?: string) => void;
 }
 
+let activeApkCheckPromise: Promise<CheckUpdateResult> | null = null;
+let activeOtaCheckPromise: Promise<OtaCheckResult> | null = null;
+
 export const useUpdateStore = create<UpdateStore>((set, get) => ({
   apkChecking: false,
   apkResult: null,
@@ -43,40 +46,47 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
   notice: '',
 
   checkApk: async () => {
+    if (activeApkCheckPromise) return activeApkCheckPromise;
     set({ apkChecking: true, notice: '' });
-    try {
-      const result = await checkForUpdates();
-      if (result.error) {
-        set({ apkChecking: false, notice: `检查更新失败：${result.error}` });
-      } else if (result.hasUpdate) {
-        const keepOta = get().modalKind === 'ota' && get().otaBusy;
-        set({
-          apkResult: result,
-          apkChecking: false,
-          ...(keepOta ? {} : { modalKind: 'apk' }),
-        });
-      } else {
-        // 结果从“有更新”翻转为“无更新”时（例如已发布的版本被回滚），
-        // 若当前没有正在进行的 APK 下载/安装则同步收起弹窗，否则不强行打断下载。
-        const keepApk = get().modalKind === 'apk' && get().apkBusy;
-        set({
-          apkResult: result,
-          apkChecking: false,
-          ...(get().modalKind === 'apk' && !keepApk ? { modalKind: null } : {}),
-          notice: `当前已是最新版本 (${result.currentVersion})`,
-        });
+    const run = (async () => {
+      try {
+        const result = await checkForUpdates();
+        if (result.error) {
+          set({ apkChecking: false, notice: `检查更新失败：${result.error}` });
+        } else if (result.hasUpdate) {
+          const keepOta = get().modalKind === 'ota' && get().otaBusy;
+          set({
+            apkResult: result,
+            apkChecking: false,
+            ...(keepOta ? {} : { modalKind: 'apk' }),
+          });
+        } else {
+          // 结果从“有更新”翻转为“无更新”时（例如已发布的版本被回滚），
+          // 若当前没有正在进行的 APK 下载/安装则同步收起弹窗，否则不强行打断下载。
+          const keepApk = get().modalKind === 'apk' && get().apkBusy;
+          set({
+            apkResult: result,
+            apkChecking: false,
+            ...(get().modalKind === 'apk' && !keepApk ? { modalKind: null } : {}),
+            notice: `当前已是最新版本 (${result.currentVersion})`,
+          });
+        }
+        return result;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        set({ apkChecking: false, notice: `请求异常：${message}` });
+        return {
+          hasUpdate: false,
+          currentVersion: '',
+          currentVersionCode: 0,
+          error: message,
+        };
+      } finally {
+        activeApkCheckPromise = null;
       }
-      return result;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      set({ apkChecking: false, notice: `请求异常：${message}` });
-      return {
-        hasUpdate: false,
-        currentVersion: '',
-        currentVersionCode: 0,
-        error: message,
-      };
-    }
+    })();
+    activeApkCheckPromise = run;
+    return run;
   },
 
   checkOta: async () => {
@@ -85,26 +95,33 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
       set({ otaResult: result });
       return result;
     }
+    if (activeOtaCheckPromise) return activeOtaCheckPromise;
     set({ otaChecking: true, notice: '' });
-    try {
-      const result = await checkOtaUpdate();
-      set({ otaResult: result, otaChecking: false });
-      if (result.error) {
-        set({ notice: `热更新检查失败：${result.error}` });
-      } else if (result.hasUpdate) {
-        // APK 整包更新的优先级更高：若弹窗已经在提示整包更新，就不要抢占它。
-        if (get().modalKind === null) set({ modalKind: 'ota' });
-      } else {
-        if (get().modalKind === 'ota' && !get().otaBusy) set({ modalKind: null });
-        const customMessage = result.message && result.message !== 'No new version available' ? result.message : '';
-        set({ notice: customMessage || '热更新已是最新，无需下载' });
+    const run = (async () => {
+      try {
+        const result = await checkOtaUpdate();
+        set({ otaResult: result, otaChecking: false });
+        if (result.error) {
+          set({ notice: `热更新检查失败：${result.error}` });
+        } else if (result.hasUpdate) {
+          // APK 整包更新的优先级更高：若弹窗已经在提示整包更新，就不要抢占它。
+          if (get().modalKind === null) set({ modalKind: 'ota' });
+        } else {
+          if (get().modalKind === 'ota' && !get().otaBusy) set({ modalKind: null });
+          const customMessage = result.message && result.message !== 'No new version available' ? result.message : '';
+          set({ notice: customMessage || '热更新已是最新，无需下载' });
+        }
+        return result;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        set({ otaChecking: false, notice: `热更新检查异常：${message}` });
+        return { hasUpdate: false, error: message };
+      } finally {
+        activeOtaCheckPromise = null;
       }
-      return result;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      set({ otaChecking: false, notice: `热更新检查异常：${message}` });
-      return { hasUpdate: false, error: message };
-    }
+    })();
+    activeOtaCheckPromise = run;
+    return run;
   },
 
   openModal: (kind) => set({ modalKind: kind }),

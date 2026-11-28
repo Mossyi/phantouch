@@ -1,6 +1,6 @@
 import type { ChatMessage, LLMConfig, ToolActionLog } from '../../types';
 import { LLMClient, type LlmGenerationOptions, type LlmSendRuntimeOptions } from '../ai/llmClient';
-import { isLocalApiBaseUrl } from '../apiBaseUrl';
+import { isLocalApiBaseUrl, isPrivateNetworkHost, parseLocalNetworkApiBaseUrl } from '../apiBaseUrl';
 import { deleteTavernKvBlob, loadTavernKvBlob, saveTavernKvBlob } from '../tavern/tavernChatRepository';
 import {
   loadTavernConnectionProfiles,
@@ -220,7 +220,9 @@ const fetchMatchGeneratedImage = async (result: string, signal: AbortSignal): Pr
     return new Blob([bytes], { type: normalizedMime });
   }
   const url = new URL(result);
-  if (url.protocol !== 'https:' || url.username || url.password) throw new Error('生图服务未返回可用图片。');
+  if (url.protocol !== 'https:' || url.username || url.password || isPrivateNetworkHost(url.hostname)) {
+    throw new Error('生图服务未返回可用图片。');
+  }
   // Download only the image the selected provider returned. Do not forward its API key or cookies.
   const downloadController = new AbortController();
   let timedOut = false;
@@ -832,7 +834,7 @@ export const formatMatchReply = (
 };
 
 export const hasMatchModel = (config: LLMConfig): boolean =>
-  Boolean(config.model?.trim() && (config.apiKey?.trim() || isLocalApiBaseUrl(config.baseUrl)));
+  Boolean(config.model?.trim() && (config.apiKey?.trim() || isLocalApiBaseUrl(config.baseUrl) || parseLocalNetworkApiBaseUrl(config.baseUrl)));
 
 export const describeMatchError = (error: unknown): string => {
   const raw = error instanceof Error ? error.message : String(error || '');

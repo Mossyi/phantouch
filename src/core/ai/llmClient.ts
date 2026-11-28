@@ -1414,7 +1414,11 @@ export class LLMClient {
           const mA = numberArg('motor_a', 0, 0, 20);
           const mB = numberArg('motor_b', 0, 0, 20);
           const mC = numberArg('motor_c', 0, 0, 20);
+          const holdSec = numberArg('duration_sec', 30, 1, 300);
           const res = await this.deviceManager.setToyMotor(mA, mB, mC);
+          if ((mA > 0 || mB > 0 || mC > 0) && !/(拒绝|未知|未找到|不支持|失败)/.test(res)) {
+            this.deviceManager.scheduleOutputStop('toy', holdSec);
+          }
           return commandResult(res);
         }
         case 'toy_pattern': {
@@ -1445,7 +1449,8 @@ export class LLMClient {
         }
         case 'enema_pattern': {
           const pName = String(args.pattern_name || 'pre_fill').slice(0, 100);
-          const res = await this.deviceManager.playEnemaPattern(pName);
+          const dur = args.duration_sec !== undefined ? numberArg('duration_sec', 30, 1, 120) : undefined;
+          const res = await this.deviceManager.playEnemaPattern(pName, dur);
           return commandResult(res);
         }
         case 'emergency_stop': {

@@ -2,8 +2,9 @@ export type STTResultCallback = (transcript: string, isFinal: boolean) => void;
 export type STTStateCallback = (isListening: boolean, error?: string, isProcessing?: boolean) => void;
 
 import type { SafetyConfig, STTEngineType } from '../../types';
-import { isPrivateNetworkHost, isVolcengineArkPlanApiBaseUrl } from '../apiBaseUrl';
+import { isPrivateNetworkHost, isVolcengineArkPlanApiBaseUrl, parseCustomModelApiBaseUrl } from '../apiBaseUrl';
 import { sanitizeApiKeyForHeader } from '../apiKeyPool';
+import { fetchTextWithTimeout } from '../httpClient';
 import { resolveVolcenginePlanSttResource, transcribePlanAsr } from './volcenginePlanSpeech';
 
 export interface STTOptions {
@@ -285,7 +286,10 @@ export class STTManager {
       const AudioContextCtor = window.AudioContext || (window as any).webkitAudioContext;
       const context: AudioContext = new AudioContextCtor();
       localContext = context;
-      await context.resume();
+      await Promise.race([
+        context.resume(),
+        new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
+      ]);
       if (operationGeneration !== this.operationGeneration) {
         stream.getTracks().forEach((track) => track.stop());
         await context.close().catch(() => undefined);
@@ -395,30 +399,24 @@ export class STTManager {
     }
   }
 
-  private async fetchWithSttTimeout(input: string, init: RequestInit, externalSignal: AbortSignal, timeoutMs = 25_000): Promise<Response> {
-    const controller = new AbortController();
-    let timedOut = false;
-    const onExternalAbort = () => controller.abort();
-    if (externalSignal.aborted) {
-      controller.abort();
-    } else {
-      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-    }
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
+  private async fetchSttJsonWithTimeout(
+    input: string,
+    init: RequestInit,
+    externalSignal: AbortSignal,
+    timeoutMs = 25_000,
+  ): Promise<{ response: Response; payload: any }> {
+    const { response, text } = await fetchTextWithTimeout(
+      input,
+      { ...init, credentials: 'omit', signal: externalSignal },
+      { timeoutMs, maxBytes: 1_000_000, timeoutMessage: '语音识别请求超过 25 秒超时，请重试' },
+    );
+    let payload: any = {};
     try {
-      return await fetch(input, { ...init, signal: controller.signal });
-    } catch (error) {
-      if (timedOut) {
-        throw new Error('语音识别请求超过 25 秒超时，请重试');
-      }
-      throw error;
-    } finally {
-      clearTimeout(timer);
-      externalSignal.removeEventListener('abort', onExternalAbort);
+      payload = text ? JSON.parse(text) : {};
+    } catch {
+      payload = {};
     }
+    return { response, payload };
   }
 
   private async transcribeSiliconflow(wav: Blob, options: STTOptions, signal: AbortSignal): Promise<string> {
@@ -427,7 +425,7 @@ export class STTManager {
     const form = new FormData();
     form.append('file', wav, 'voice-input.wav');
     form.append('model', options.siliconflowModel || 'FunAudioLLM/SenseVoiceSmall');
-    const response = await this.fetchWithSttTimeout(
+    const { response, payload } = await this.fetchSttJsonWithTimeout(
       SILICONFLOW_STT_ENDPOINT,
       {
         method: 'POST',
@@ -436,7 +434,6 @@ export class STTManager {
       },
       signal,
     );
-    const payload = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(payload?.message || payload?.error?.message || `硅基流动识别失败 (${response.status})`);
     return extractTranscript(payload);
   }
@@ -465,7 +462,9 @@ export class STTManager {
 
   /** OpenAI 兼容的 /audio/transcriptions（multipart：file + model + language） */
   private async transcribeOpenAICompatible(wav: Blob, options: STTOptions, signal: AbortSignal): Promise<string> {
-    const base = String(options.openaiBaseUrl || '').trim().replace(/\/+$/, '');
+    const parsedBase = parseCustomModelApiBaseUrl(options.openaiBaseUrl);
+    if (!parsedBase) throw new Error('语音识别接口地址无效，请填写合法的 http/https 地址');
+    const base = parsedBase.replace(/\/audio\/transcriptions$/i, '').replace(/\/+$/, '');
     const form = new FormData();
     form.append('file', wav, 'voice-input.wav');
     form.append('model', String(options.openaiModel || '').trim());
@@ -475,8 +474,7 @@ export class STTManager {
     const headers: Record<string, string> = {};
     const cleanKey = sanitizeApiKeyForHeader(options.openaiApiKey || '');
     if (cleanKey) headers.Authorization = `Bearer ${cleanKey}`;
-    const response = await this.fetchWithSttTimeout(`${base}/audio/transcriptions`, { method: 'POST', headers, body: form }, signal);
-    const payload = await response.json().catch(() => ({}));
+    const { response, payload } = await this.fetchSttJsonWithTimeout(`${base}/audio/transcriptions`, { method: 'POST', headers, body: form }, signal);
     if (!response.ok) throw new Error(payload?.error?.message || payload?.message || `语音识别失败 (${response.status})`);
     return extractTranscript(payload);
   }

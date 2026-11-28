@@ -39,6 +39,7 @@ export const detectTavernBalanceProvider = (baseUrl: string): TavernBalanceEndpo
   } catch {
     return null;
   }
+  if (parsed.protocol !== 'https:') return null;
   const host = parsed.hostname.toLowerCase();
   if (host === 'openrouter.ai' || host.endsWith('.openrouter.ai')) {
     return {
@@ -72,8 +73,13 @@ export const detectTavernBalanceProvider = (baseUrl: string): TavernBalanceEndpo
   return null;
 };
 
+const toFiniteBalanceNumber = (value: unknown): number => {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return Number.NaN;
+  return Number(value);
+};
+
 const fmtAmount = (value: unknown, digits = 4): string | null => {
-  const n = Number(value);
+  const n = toFiniteBalanceNumber(value);
   if (!Number.isFinite(n)) return null;
   return n
     .toFixed(Math.abs(n) >= 100 ? 2 : digits)
@@ -96,8 +102,8 @@ export const parseTavernBalancePayload = (
 
   if (provider === 'openrouter') {
     // /api/v1/credits -> { data: { total_credits, total_usage } }
-    const totalCredits = Number(data.total_credits);
-    const totalUsage = Number(data.total_usage);
+    const totalCredits = toFiniteBalanceNumber(data.total_credits);
+    const totalUsage = toFiniteBalanceNumber(data.total_usage);
     if (Number.isFinite(totalCredits) && Number.isFinite(totalUsage)) {
       const rem = Math.max(0, totalCredits - totalUsage);
       const remStr = `$${fmtAmount(rem, 4) ?? '0'}`;
@@ -113,8 +119,8 @@ export const parseTavernBalancePayload = (
       };
     }
     // /api/v1/auth/key -> { data: { limit, limit_remaining, usage, is_free_tier } }
-    const limitRem = Number(data.limit_remaining);
-    const usage = Number(data.usage);
+    const limitRem = toFiniteBalanceNumber(data.limit_remaining);
+    const usage = toFiniteBalanceNumber(data.usage);
     if (Number.isFinite(limitRem)) {
       const remStr = `$${fmtAmount(limitRem, 4) ?? '0'}`;
       const usedStr = Number.isFinite(usage) ? `$${fmtAmount(usage, 4) ?? '0'}` : undefined;
@@ -244,6 +250,8 @@ export const queryTavernApiBalance = async (
     try {
       const res = await fetchFn(url, {
         method: 'GET',
+        credentials: 'omit',
+        redirect: 'error',
         headers: {
           Authorization: `Bearer ${key}`,
           Accept: 'application/json',

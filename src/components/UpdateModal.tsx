@@ -58,8 +58,20 @@ export function UpdateModal() {
   const apkActionBusyRef = useRef(false);
   const otaActionBusyRef = useRef(false);
   const downloadSessionRef = useRef(0);
+  const mountedRef = useRef(true);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const updateBusy = installing || otaDownloading || otaApplying;
   const handleCloseRef = useRef<() => void>(() => closeModal());
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copiedTimerRef.current) {
+        clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
   useEffect(() => {
     setOtaBusy(otaDownloading || otaApplying);
     return () => setOtaBusy(false);
@@ -132,11 +144,16 @@ export function UpdateModal() {
   const handleCopyApkUrl = async (url: string) => {
     try {
       await navigator.clipboard.writeText(url);
+      if (!mountedRef.current) return;
       setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2000);
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = setTimeout(() => {
+        copiedTimerRef.current = null;
+        if (mountedRef.current) setCopiedLink(false);
+      }, 2000);
       setNotice('下载链接已复制到剪贴板！');
     } catch {
-      setErrorText('复制失败，请手动打开链接');
+      if (mountedRef.current) setErrorText('复制失败，请手动打开链接');
     }
   };
 
@@ -205,9 +222,11 @@ export function UpdateModal() {
     setErrorText('');
     let stopProgress: (() => void) | null = null;
     try {
-      stopProgress = await onOtaDownloadProgress((percent) => setOtaProgress(percent));
+      stopProgress = await onOtaDownloadProgress((percent) => {
+        if (mountedRef.current) setOtaProgress(percent);
+      });
       const { bundle, summary } = await downloadOtaUpdate(otaResult);
-      setOtaApplying(true);
+      if (mountedRef.current) setOtaApplying(true);
       setNotice(immediate ? '热更新已就绪，正在重启应用…' : '热更新已下载，将在下次启动时自动生效');
       await applyOtaBundle(bundle.id, immediate);
       if (!immediate) {
@@ -216,11 +235,13 @@ export function UpdateModal() {
       }
       closeModal();
     } catch (error) {
-      setErrorText(`热更新下载失败：${error instanceof Error ? error.message : String(error)}`);
+      if (mountedRef.current) setErrorText(`热更新下载失败：${error instanceof Error ? error.message : String(error)}`);
     } finally {
       stopProgress?.();
-      setOtaDownloading(false);
-      setOtaApplying(false);
+      if (mountedRef.current) {
+        setOtaDownloading(false);
+        setOtaApplying(false);
+      }
       otaActionBusyRef.current = false;
     }
   };

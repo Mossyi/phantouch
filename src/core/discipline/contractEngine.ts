@@ -308,10 +308,12 @@ export class ContractEngine {
     // 物理震动与硬件脉冲
     HapticEngine.heavyShock();
     const device = DeviceManager.getInstance();
+    const generation = this.contractGeneration;
     void Promise.allSettled([
       device.sendEmsWave('AB', 'electric_sting', 4),
       device.playToyPattern('piston_burst', 4),
     ]).then((results) => {
+      if (generation !== this.contractGeneration || !this.state.isActive) return;
       results.forEach((result) => {
         if (result.status === 'rejected') this.addLog(`⚠️ 硬件动作未执行：${String(result.reason?.message || result.reason)}`);
       });
@@ -343,7 +345,9 @@ export class ContractEngine {
     void TTSManager.getInstance().speak(p);
 
     const device = DeviceManager.getInstance();
+    const waveGen = this.contractGeneration;
     void device.sendEmsWave('AB', 'breathe', 3).catch((error) => {
+      if (waveGen !== this.contractGeneration || !this.state.isActive) return;
       this.addLog(`⚠️ 舒缓波形未执行：${String(error?.message || error)}`);
     });
 

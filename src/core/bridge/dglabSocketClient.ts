@@ -1,4 +1,5 @@
 import { DGLabSocketProtocol } from '../protocol/coyoteProtocol';
+import { parseBridgeWsUrl } from './ycyImClient';
 
 export type DGLabSocketStatus = 'disconnected' | 'connecting' | 'waiting_pair' | 'connected' | 'error';
 
@@ -80,7 +81,12 @@ export class DGLabSocketClient {
    */
   async connect(serverUrl: string = 'ws://127.0.0.1:5678'): Promise<string> {
     this.disconnect();
-    this.wsUrl = serverUrl.trim().replace(/\/+$/, '');
+    const parsedUrl = parseBridgeWsUrl(serverUrl);
+    if (!parsedUrl) {
+      this.updateStatus('error', 'DG-LAB WebSocket 地址无效（仅允许 WSS 或本机/局域网 WS）');
+      throw new Error('DG-LAB WebSocket 地址必须使用 WSS，或使用不含凭据/查询串的本机、局域网 WS 地址');
+    }
+    this.wsUrl = parsedUrl;
     this.clientId = this.generateClientId();
     this.targetId = '';
     this.updateStatus('connecting', '正在连接 WebSocket 服务器...');
@@ -274,8 +280,12 @@ export class DGLabSocketClient {
     this.stopHeartbeat();
     this.heartbeatTimer = setInterval(() => {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        const msg = DGLabSocketProtocol.buildHeartbeatMessage(this.clientId, this.targetId);
-        this.ws.send(msg);
+        try {
+          const msg = DGLabSocketProtocol.buildHeartbeatMessage(this.clientId, this.targetId);
+          this.ws.send(msg);
+        } catch (err) {
+          console.warn('DG-LAB 心跳发送失败:', err);
+        }
       }
     }, 50_000);
   }

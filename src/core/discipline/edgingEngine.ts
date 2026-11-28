@@ -144,11 +144,13 @@ export class EdgingEngine {
     this.addLog(`🔥 第 ${this.state.completedRounds + 1} 轮加温推进中... 正在攀升快感节奏`);
 
     const dev = DeviceManager.getInstance();
+    const generation = this.sessionGeneration;
     // 启动拟真推进律动：九浅一深 + 呼吸电击
     void Promise.allSettled([
       dev.playToyPattern('nine_shallow_one_deep', 120),
       dev.sendEmsWave('AB', 'pinch_crescendo', 120),
     ]).then((results) => {
+      if (generation !== this.sessionGeneration || !this.state.isActive) return;
       results.forEach((result) => {
         if (result.status === 'rejected') this.addLog(`⚠️ 硬件动作未执行：${String(result.reason?.message || result.reason)}`);
       });
@@ -191,7 +193,15 @@ export class EdgingEngine {
     this.notify();
 
     if (this.cooldownTimer) clearInterval(this.cooldownTimer);
+    const cooldownGen = this.sessionGeneration;
     this.cooldownTimer = setInterval(() => {
+      if (cooldownGen !== this.sessionGeneration || !this.state.isActive) {
+        if (this.cooldownTimer) {
+          clearInterval(this.cooldownTimer);
+          this.cooldownTimer = null;
+        }
+        return;
+      }
       const remaining = Math.max(0, Math.ceil((cooldownEndTime - Date.now()) / 1000));
       this.state.cooldownRemainingSec = remaining;
       this.notify();
