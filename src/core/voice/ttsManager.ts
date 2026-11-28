@@ -1,5 +1,6 @@
 import { VoiceConfig, TTSEngineType } from '../../types';
 import { Capacitor, CapacitorHttp, registerPlugin } from '@capacitor/core';
+import { sanitizeApiKeyForHeader } from '../apiKeyPool';
 import { fetchTextWithTimeout } from '../httpClient';
 import {
   buildSiliconflowTtsRequest,
@@ -426,6 +427,8 @@ export class TTSManager {
     gain: number,
     signal: AbortSignal,
   ): Promise<string | null> {
+    const cleanKey = sanitizeApiKeyForHeader(apiKey);
+    if (!cleanKey) return null;
     const controller = new AbortController();
     const abort = () => controller.abort();
     signal.addEventListener('abort', abort, { once: true });
@@ -447,7 +450,7 @@ export class TTSManager {
         const nativeResponse = await CapacitorHttp.post({
           url: 'https://api.siliconflow.cn/v1/audio/speech',
           headers: {
-            Authorization: `Bearer ${apiKey}`,
+            Authorization: `Bearer ${cleanKey}`,
             'Content-Type': 'application/json',
           },
           data: requestBody,
@@ -472,7 +475,7 @@ export class TTSManager {
       const res = await fetch('https://api.siliconflow.cn/v1/audio/speech', {
         method: 'POST',
         headers: {
-          'Authorization': `Bearer ${apiKey}`,
+          'Authorization': `Bearer ${cleanKey}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(requestBody),
@@ -534,6 +537,8 @@ export class TTSManager {
     gain: number,
     signal: AbortSignal,
   ): Promise<string | null> {
+    const cleanKey = sanitizeApiKeyForHeader(apiKey);
+    if (!cleanKey) return null;
     const voice = config?.volcengineVoice
       || this.defaults.volcengineVoice
       || (config?.gender === 'male' ? 'zh_male_m191_uranus_bigtts' : VOLCENGINE_TTS_FEMALE_VOICE);
@@ -543,7 +548,7 @@ export class TTSManager {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-Api-Key': apiKey,
+          'X-Api-Key': cleanKey,
           'X-Api-Resource-Id': resourceId,
           'X-Api-Request-Id': crypto.randomUUID(),
         },

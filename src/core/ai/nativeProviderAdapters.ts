@@ -1,5 +1,8 @@
+import { sanitizeApiKeyForHeader } from '../apiKeyPool';
 import { fetchTextStreamWithTimeout, fetchTextWithTimeout } from '../httpClient';
 import { compileInstructPrompt, type InstructTemplateId } from './instructTemplates';
+
+export { sanitizeApiKeyForHeader };
 
 export type LlmApiProtocol = 'openai' | 'anthropic' | 'gemini' | 'text_completion';
 export type LlmReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high';
@@ -146,15 +149,6 @@ export const expandCustomRequestHeaders = (
     if (clean) out[key] = clean;
   }
   return out;
-};
-
-export const sanitizeApiKeyForHeader = (raw: unknown, maxLen = 4_000): string => {
-  if (typeof raw !== 'string') return '';
-  const firstLine = raw
-    .split(/[\r\n]+/)
-    .map((line) => line.replace(/\0/g, '').trim())
-    .find(Boolean) || '';
-  return firstLine.slice(0, maxLen);
 };
 
 export const stripConflictingHeaders = (

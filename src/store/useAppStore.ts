@@ -454,7 +454,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     AmbientAudioEngine.getInstance().stop();
     PitchTracker.getInstance().stop();
     contractEngine.stopContract(true);
-    edgingEngine.stopSession();
+    edgingEngine.stopSession(false);
     heartRateEngine.disconnect();
     FemboyTrainingEngine.getInstance().abortTask(false);
 

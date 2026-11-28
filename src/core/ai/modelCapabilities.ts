@@ -1,4 +1,5 @@
 import { buildCustomModelChatUrl, isLocalApiBaseUrl, isPrivateNetworkHost, isVolcengineArkPlanApiBaseUrl, parseCustomModelApiBaseUrl } from '../apiBaseUrl';
+import { sanitizeApiKeyForHeader } from '../apiKeyPool';
 import { fetchTextStreamWithTimeout, fetchTextWithTimeout } from '../httpClient';
 
 export type ModelCapability = 'text' | 'stream' | 'conversation' | 'tools';
@@ -27,11 +28,12 @@ export async function probeModelCapability(config: Config, capability: ModelCapa
   const result = (status: CapabilityResult['status'], message: string): CapabilityResult => ({ capability, status, message, elapsedMs: Math.round(performance.now() - start), checkedAt: Date.now() });
   const base = parseCustomModelApiBaseUrl(config.baseUrl);
   if (!base || !config.model.trim()) return result('failed', '请填写有效地址与模型名。');
-  if (!isLocalApiBaseUrl(base) && !isPrivateNetworkHost(new URL(base).hostname) && !config.apiKey.trim()) return result('failed', '请先填写 API Key。');
+  const cleanApiKey = sanitizeApiKeyForHeader(config.apiKey);
+  if (!isLocalApiBaseUrl(base) && !isPrivateNetworkHost(new URL(base).hostname) && !cleanApiKey) return result('failed', '请先填写 API Key。');
   const responses = isVolcengineArkPlanApiBaseUrl(base);
   const url = responses ? `${base}/responses` : buildCustomModelChatUrl(base);
   if (!url) return result('failed', '请填写有效地址与模型名。');
-  const headers = { 'Content-Type': 'application/json', ...(config.apiKey.trim() ? { Authorization: `Bearer ${config.apiKey.trim()}` } : {}) };
+  const headers = { 'Content-Type': 'application/json', ...(cleanApiKey ? { Authorization: `Bearer ${cleanApiKey}` } : {}) };
   const options = { timeoutMs: 60000, maxBytes: 1000000, timeoutMessage: '检测超过 60 秒，请重试或检查模型服务。' };
   const payload = (messages: Array<{ role: string; content: string }>, extra = {}) => ({ model: config.model.trim(), ...(responses ? { input: messages, max_output_tokens: 1024 } : { messages, max_tokens: 1024 }), ...extra });
   const request = async (body: object) => {

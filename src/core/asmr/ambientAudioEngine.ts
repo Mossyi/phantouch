@@ -6,7 +6,7 @@ export class AmbientAudioEngine {
 
   private ctx: AudioContext | null = null;
   private currentType: string | null = null;
-  private noiseNode: AudioNode | null = null;
+  private activeNodes: AudioScheduledSourceNode[] = [];
   private gainNode: GainNode | null = null;
 
   private constructor() {}
@@ -78,7 +78,7 @@ export class AmbientAudioEngine {
     whiteNoise.connect(filter);
     filter.connect(this.gainNode);
     whiteNoise.start(0);
-    this.noiseNode = whiteNoise;
+    this.activeNodes.push(whiteNoise);
   }
 
   private createBinauralBeats(freqLeft: number, freqRight: number) {
@@ -97,21 +97,30 @@ export class AmbientAudioEngine {
     merger.connect(this.gainNode);
     oscLeft.start();
     oscRight.start();
+    this.activeNodes.push(oscLeft, oscRight);
   }
 
   stop() {
-    if (this.noiseNode) {
+    const nodes = this.activeNodes.splice(0);
+    for (const node of nodes) {
       try {
-        (this.noiseNode as any).stop();
+        node.stop();
       } catch {}
-      this.noiseNode = null;
+      try {
+        node.disconnect();
+      } catch {}
+    }
+    if (this.gainNode) {
+      try {
+        this.gainNode.disconnect();
+      } catch {}
+      this.gainNode = null;
     }
     const context = this.ctx;
     this.ctx = null;
     if (context && context.state !== 'closed') {
       void context.close().catch(() => undefined);
     }
-    this.gainNode = null;
     this.currentType = null;
   }
 }

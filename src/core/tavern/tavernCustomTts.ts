@@ -1,4 +1,5 @@
 import { parseCustomModelApiBaseUrl, parseLocalNetworkApiBaseUrl } from '../apiBaseUrl';
+import { sanitizeApiKeyForHeader } from '../apiKeyPool';
 import { stripCustomHiddenTags, stripThinkingArtifacts } from './tavernTextSanitizer';
 
 export const TAVERN_CUSTOM_TTS_STORAGE_KEY = 'ycy_tavern_custom_tts_v1';
@@ -196,7 +197,7 @@ export const buildCustomTtsRequest = (
   const text = String(rawText || '').trim().slice(0, 4_000);
   if (!text) throw new Error('朗读文本为空');
   const cleanBase = config.baseUrl.replace(/\/+$/, '');
-  const key = config.apiKey.trim();
+  const key = sanitizeApiKeyForHeader(config.apiKey);
   const safeSpeed = clampTtsSpeed(config.speed);
 
   if (config.provider === 'openai') {

@@ -1,4 +1,5 @@
 import { parseCustomModelApiBaseUrl, parseLocalNetworkApiBaseUrl } from '../apiBaseUrl';
+import { sanitizeApiKeyForHeader } from '../apiKeyPool';
 import { fetchTextWithTimeout } from '../httpClient';
 import { immersiveHistoryText } from './immersiveEnvelope';
 import type { RecallHit } from './tavernBranchMemory';
@@ -335,13 +336,14 @@ export const fetchOpenAIEmbeddings = async (
   const baseUrl = parseCustomModelApiBaseUrl(config.baseUrl);
   if (!baseUrl) throw new Error('向量 API 地址无效');
   const url = /\/embeddings$/i.test(baseUrl) ? baseUrl : `${baseUrl.replace(/\/+$/, '')}/embeddings`;
+  const cleanApiKey = sanitizeApiKeyForHeader(config.apiKey);
   const { response, text } = await fetchTextWithTimeout(
     url,
     {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(config.apiKey.trim() ? { Authorization: `Bearer ${config.apiKey.trim()}` } : {}),
+        ...(cleanApiKey ? { Authorization: `Bearer ${cleanApiKey}` } : {}),
       },
       body: JSON.stringify({
         model: config.model,
@@ -493,8 +495,10 @@ export const recallSemanticTavernHistory = async (
 
   // 可选二次精排（SiliconFlow / Cohere / Jina `/v1/rerank`）
   if (config.rerankEnabled && preliminary.length > 1) {
-    const rerankKey = (config.rerankApiKey || '').trim()
-      || (getVectorEndpointOrigin(config.rerankBaseUrl || '') === getVectorEndpointOrigin(config.baseUrl) ? config.apiKey.trim() : '');
+    const rerankKey = sanitizeApiKeyForHeader(config.rerankApiKey || '')
+      || (getVectorEndpointOrigin(config.rerankBaseUrl || '') === getVectorEndpointOrigin(config.baseUrl)
+        ? sanitizeApiKeyForHeader(config.apiKey)
+        : '');
     if (rerankKey || parseLocalNetworkApiBaseUrl(config.rerankBaseUrl || '')) {
       try {
         const reranked = await fetchRerankScores(
@@ -601,7 +605,7 @@ export const embedTextsWithCache = async (
       if (firstError === null) firstError = err;
       consecutiveFailures += 1;
       const msg = err instanceof Error ? err.message : String(err);
-      if (/\bHTTP\s+(?:400|401|403|404|429)\b/i.test(msg) || consecutiveFailures >= 2) {
+      if (/(?:\bHTTP\s+|\()(?:400|401|403|404|429)(?:\b|\))/i.test(msg) || consecutiveFailures >= 2) {
         break;
       }
     }
@@ -688,13 +692,14 @@ export const fetchRerankScores = async (
   const baseUrl = parseCustomModelApiBaseUrl(config.baseUrl);
   if (!baseUrl) throw new Error('Rerank API 地址无效');
   const url = /\/rerank$/i.test(baseUrl) ? baseUrl : `${baseUrl.replace(/\/+$/, '')}/rerank`;
+  const cleanApiKey = sanitizeApiKeyForHeader(config.apiKey);
   const { response, text } = await fetchTextWithTimeout(
     url,
     {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(config.apiKey.trim() ? { Authorization: `Bearer ${config.apiKey.trim()}` } : {}),
+        ...(cleanApiKey ? { Authorization: `Bearer ${cleanApiKey}` } : {}),
       },
       body: JSON.stringify({
         model: config.model,

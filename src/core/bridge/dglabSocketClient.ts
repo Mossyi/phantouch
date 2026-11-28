@@ -108,7 +108,13 @@ export class DGLabSocketClient {
             assignTimer = null;
           }
         };
-        this.activeConnectCleanup = clearTimers;
+        this.activeConnectCleanup = () => {
+          clearTimers();
+          if (!isSettled) {
+            isSettled = true;
+            reject(new Error('WebSocket 连接已取消'));
+          }
+        };
         const settleWithQr = () => {
           clearTimers();
           if (!isSettled && this.ws === currentWs) {
@@ -338,6 +344,7 @@ export class DGLabSocketClient {
       this.ws.send(DGLabSocketProtocol.buildClearWaveMessage(this.clientId, this.targetId, 2));
     } catch (e) {
       console.warn('DG-LAB emergencyStop 发生错误:', e);
+      throw e instanceof Error ? e : new Error(String(e));
     }
   }
 

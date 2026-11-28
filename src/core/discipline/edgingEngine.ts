@@ -147,7 +147,7 @@ export class EdgingEngine {
     // 启动拟真推进律动：九浅一深 + 呼吸电击
     void Promise.allSettled([
       dev.playToyPattern('nine_shallow_one_deep', 120),
-      dev.sendEmsWave('AB', 'pinch_crescendo'),
+      dev.sendEmsWave('AB', 'pinch_crescendo', 120),
     ]).then((results) => {
       results.forEach((result) => {
         if (result.status === 'rejected') this.addLog(`⚠️ 硬件动作未执行：${String(result.reason?.message || result.reason)}`);
@@ -233,7 +233,7 @@ export class EdgingEngine {
     const dev = DeviceManager.getInstance();
     void Promise.allSettled([
       dev.playToyPattern('climax_milking', 25),
-      dev.sendEmsWave('AB', 'orgasm_drain'),
+      dev.sendEmsWave('AB', 'orgasm_drain', 25),
     ]);
     this.notify();
 

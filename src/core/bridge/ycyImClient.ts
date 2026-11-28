@@ -21,10 +21,12 @@ const isPrivateBridgeHost = (hostname: string): boolean => {
     || host.endsWith('.lan');
 };
 
+const UNSAFE_BRIDGE_URL_CHARS = /[\u0000-\u001f\u007f\\?#]/;
+
 export const parseBridgeBaseUrl = (value: unknown): string | null => {
   if (typeof value !== 'string') return null;
   const raw = value.trim().replace(/\/+$/, '');
-  if (!raw || raw.length > 2048) return null;
+  if (!raw || raw.length > 2048 || UNSAFE_BRIDGE_URL_CHARS.test(raw)) return null;
   try {
     const parsed = new URL(raw);
     const privateHost = isPrivateBridgeHost(parsed.hostname);
@@ -37,7 +39,7 @@ export const parseBridgeBaseUrl = (value: unknown): string | null => {
     ) {
       return null;
     }
-    return raw;
+    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
   } catch {
     return null;
   }
@@ -46,7 +48,7 @@ export const parseBridgeBaseUrl = (value: unknown): string | null => {
 export const parseBridgeWsUrl = (value: unknown): string | null => {
   if (typeof value !== 'string') return null;
   const raw = value.trim().replace(/\/+$/, '');
-  if (!raw || raw.length > 2048) return null;
+  if (!raw || raw.length > 2048 || UNSAFE_BRIDGE_URL_CHARS.test(raw)) return null;
   try {
     const parsed = new URL(raw);
     const privateHost = isPrivateBridgeHost(parsed.hostname);
@@ -59,7 +61,7 @@ export const parseBridgeWsUrl = (value: unknown): string | null => {
     ) {
       return null;
     }
-    return raw;
+    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
   } catch {
     return null;
   }
@@ -70,6 +72,7 @@ export class YCYIMBridgeClient {
   private ws: WebSocket | null = null;
   private isConnected: boolean = false;
   private onMessageCallback: ((data: any) => void) | null = null;
+  private activeConnectCleanup: (() => void) | null = null;
 
   constructor(bridgeUrl: string = 'http://localhost:3001') {
     this.bridgeUrl = this.validateBridgeUrl(bridgeUrl);
@@ -189,6 +192,8 @@ export class YCYIMBridgeClient {
     }
     return new Promise((resolve, reject) => {
       try {
+        this.activeConnectCleanup?.();
+        this.activeConnectCleanup = null;
         if (this.ws) {
           const prev = this.ws;
           this.ws = null;
@@ -202,8 +207,30 @@ export class YCYIMBridgeClient {
         const socket = new WebSocket(parsedWsUrl);
         this.ws = socket;
         let settled = false;
-        const timeout = setTimeout(() => {
-          if (this.ws === socket) socket.close();
+        let timeout: ReturnType<typeof setTimeout> | null = null;
+        const clearConnectTimeout = () => {
+          if (timeout !== null) {
+            clearTimeout(timeout);
+            timeout = null;
+          }
+        };
+        const cleanup = () => {
+          clearConnectTimeout();
+          if (this.activeConnectCleanup === cleanup) {
+            this.activeConnectCleanup = null;
+          }
+          if (!settled) {
+            settled = true;
+            reject(new Error('Bridge WebSocket 连接已取消'));
+          }
+        };
+        this.activeConnectCleanup = cleanup;
+        timeout = setTimeout(() => {
+          clearConnectTimeout();
+          if (this.activeConnectCleanup === cleanup) this.activeConnectCleanup = null;
+          if (this.ws === socket) {
+            try { socket.close(); } catch {}
+          }
           if (!settled) {
             settled = true;
             reject(new Error('Bridge WebSocket 连接超时'));
@@ -211,7 +238,8 @@ export class YCYIMBridgeClient {
         }, 8000);
 
         socket.onopen = () => {
-          clearTimeout(timeout);
+          clearConnectTimeout();
+          if (this.activeConnectCleanup === cleanup) this.activeConnectCleanup = null;
           if (this.ws === socket) this.isConnected = true;
           if (!settled) {
             settled = true;
@@ -230,7 +258,8 @@ export class YCYIMBridgeClient {
         };
 
         socket.onerror = () => {
-          clearTimeout(timeout);
+          clearConnectTimeout();
+          if (this.activeConnectCleanup === cleanup) this.activeConnectCleanup = null;
           if (!settled) {
             settled = true;
             reject(new Error('Bridge WebSocket 连接失败'));
@@ -238,7 +267,8 @@ export class YCYIMBridgeClient {
         };
 
         socket.onclose = () => {
-          clearTimeout(timeout);
+          clearConnectTimeout();
+          if (this.activeConnectCleanup === cleanup) this.activeConnectCleanup = null;
           if (this.ws === socket) {
             this.isConnected = false;
             this.ws = null;
@@ -265,8 +295,10 @@ export class YCYIMBridgeClient {
   }
 
   disconnect() {
+    this.activeConnectCleanup?.();
+    this.activeConnectCleanup = null;
     if (this.ws) {
-      this.ws.close();
+      try { this.ws.close(); } catch {}
       this.ws = null;
     }
     this.isConnected = false;

@@ -35,7 +35,12 @@ export async function readBackupPackage(file: Blob): Promise<BackupPackage> {
   if (new TextDecoder().decode(prefix.slice(0, 8)) !== MAGIC) throw new Error('不是受支持的幻触备份包');
   const length = new DataView(prefix).getUint32(8, true);
   if (!length || length > MAX_HEADER || 12 + length > file.size) throw new Error('备份目录损坏');
-  const raw = JSON.parse(await file.slice(12, 12 + length).text());
+  let raw: any;
+  try {
+    raw = JSON.parse(await file.slice(12, 12 + length).text());
+  } catch {
+    throw new Error('备份目录损坏');
+  }
   if (raw?.format !== MAGIC || !Array.isArray(raw.categories) || raw.categories.length > 31 || !Array.isArray(raw.tracks) || raw.tracks.length > 200 || !raw.data?.snapshot || typeof raw.data.snapshot !== 'object' || Array.isArray(raw.data.snapshot)) throw new Error('备份结构无效');
   const data = JSON.stringify(raw.data);
   const validation = SignInCodeEngine.restoreFromCode(data, { extended: true, dryRun: true });
@@ -59,7 +64,15 @@ export async function readBackupPackage(file: Blob): Promise<BackupPackage> {
 }
 
 export async function restoreBackupPackage(bundle: BackupPackage, mode: 'merge' | 'overwrite'): Promise<void> {
-  const payload = JSON.parse(bundle.data);
+  let payload: any;
+  try {
+    payload = JSON.parse(bundle.data);
+  } catch {
+    throw new Error('备份数据格式损坏');
+  }
+  if (!payload?.snapshot || typeof payload.snapshot !== 'object' || Array.isArray(payload.snapshot)) {
+    throw new Error('备份数据结构无效');
+  }
   const repository = await exportTavernRepository();
   // IndexedDB-only conversations and kvBlobs count as existing data in non-destructive merge mode.
   if (mode === 'merge') {

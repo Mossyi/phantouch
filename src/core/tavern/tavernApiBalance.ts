@@ -1,4 +1,5 @@
 import { parseCustomModelApiBaseUrl, parseLocalNetworkApiBaseUrl } from '../apiBaseUrl';
+import { sanitizeApiKeyForHeader } from '../apiKeyPool';
 import { parseApiKeyPool } from './tavernKeyPool';
 
 export type TavernApiBalanceProvider = 'openrouter' | 'deepseek' | 'siliconflow' | 'moonshot';
@@ -220,7 +221,7 @@ export const queryTavernApiBalance = async (
       error: '不支持的余额查询域名',
     };
   }
-  const key = parseApiKeyPool(apiKeyRaw)[0] || String(apiKeyRaw || '').trim();
+  const key = sanitizeApiKeyForHeader(parseApiKeyPool(apiKeyRaw)[0] || String(apiKeyRaw || ''));
   if (!key) {
     return {
       ok: false,

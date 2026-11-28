@@ -184,7 +184,16 @@ export const parseStExtensionZip = async (buffer: ArrayBuffer): Promise<Installe
   if (!manifestPath) throw new Error('插件压缩包内未找到 manifest.json');
 
   const rootPrefix = manifestPath.includes('/') ? manifestPath.slice(0, manifestPath.lastIndexOf('/') + 1) : '';
-  const manifest = JSON.parse(decoder.decode(entries.get(manifestPath)!)) as Record<string, unknown>;
+  let parsedManifest: unknown;
+  try {
+    parsedManifest = JSON.parse(decoder.decode(entries.get(manifestPath)!));
+  } catch {
+    throw new Error('插件 manifest.json 格式损坏');
+  }
+  if (!parsedManifest || typeof parsedManifest !== 'object' || Array.isArray(parsedManifest)) {
+    throw new Error('插件 manifest.json 必须为 JSON 对象');
+  }
+  const manifest = parsedManifest as Record<string, unknown>;
   const jsFile = typeof manifest.js === 'string' && manifest.js.trim() ? manifest.js.trim().replace(/^\.\//, '') : 'index.js';
   const cssFile = typeof manifest.css === 'string' && manifest.css.trim() ? manifest.css.trim().replace(/^\.\//, '') : 'style.css';
 
@@ -224,7 +233,9 @@ export const buildStExtensionSandboxDoc = (
   extension: InstalledStExtension,
   context: StExtensionRuntimeContext,
 ): string => {
-  const rewrittenJs = rewriteStExtensionImports(extension.entryJs).replace(/<\/script/gi, '<\\/script');
+  const rewrittenJs = rewriteStExtensionImports(extension.entryJs)
+    .replace(/<\/script/gi, '<\\/script')
+    .replace(/<!--/g, '<\\!--');
   const safeCss = extension.styleCss.replace(/<\/style/gi, '<\\/style');
   const serializedInit = JSON.stringify({
     extensionId: extension.id,
@@ -242,7 +253,7 @@ export const buildStExtensionSandboxDoc = (
       mes: m.content.slice(0, 8_000),
       message: m.content.slice(0, 8_000),
     })),
-  }).replace(/<\/script/gi, '<\\/script');
+  }).replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '<\\!--');
 
   return `<!DOCTYPE html>
 <html lang="zh-CN">

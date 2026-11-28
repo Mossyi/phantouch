@@ -1,4 +1,5 @@
 import { isLocalApiBaseUrl, isSiliconFlowApiBaseUrl, isVolcengineArkApiBaseUrl, parseApiBaseUrl, parseLocalNetworkApiBaseUrl } from '../apiBaseUrl';
+import { sanitizeApiKeyForHeader } from '../apiKeyPool';
 import { fetchTextWithTimeout } from '../httpClient';
 import {
   LOCAL_SD_DEFAULT_BACKEND,
@@ -256,8 +257,10 @@ export const generateTavernAiImage = async (options: TavernImageGenerationOption
   if (isTavernImageGenerationUnsupportedBaseUrl(baseUrl) && options.provider !== 'volcengine_plan') {
     throw new Error('火山方舟 Plan 仅支持对话，不能用于 AI 生图。请在酒馆【官网/迁移】的“AI 生图通道”选择“专用生图 API”，并配置支持 /images/generations 的图片模型。');
   }
-  const apiKey = typeof options.apiKey === 'string' ? options.apiKey.trim().slice(0, 1000) : '';
-  if (!localSd && !apiKey && !isLocalApiBaseUrl(baseUrl)) throw new Error('请先配置 AI 生图 API Key');
+  const apiKey = sanitizeApiKeyForHeader(typeof options.apiKey === 'string' ? options.apiKey.slice(0, 1000) : '');
+  if (!localSd && !apiKey && !isLocalApiBaseUrl(baseUrl) && !parseLocalNetworkApiBaseUrl(baseUrl)) {
+    throw new Error('请先配置 AI 生图 API Key');
+  }
   const model = typeof options.model === 'string' ? options.model.trim().slice(0, 200) : '';
   if (!localSd && !model) throw new Error('请先填写 AI 生图模型 ID');
   const prompt = typeof options.prompt === 'string' ? options.prompt.trim().slice(0, 6000) : '';

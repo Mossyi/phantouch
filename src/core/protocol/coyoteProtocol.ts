@@ -290,14 +290,18 @@ export class CoyoteV3Protocol {
     intBalA: number = 128,
     intBalB: number = 128
   ): Uint8Array {
+    const safeClamp = (value: number, max: number, fallback: number): number => {
+      const n = Number(value);
+      return Number.isFinite(n) ? Math.max(0, Math.min(max, Math.round(n))) : fallback;
+    };
     return new Uint8Array([
       0xbf,
-      Math.max(0, Math.min(200, Math.round(limitA))),
-      Math.max(0, Math.min(200, Math.round(limitB))),
-      Math.max(0, Math.min(255, Math.round(freqBalA))),
-      Math.max(0, Math.min(255, Math.round(freqBalB))),
-      Math.max(0, Math.min(255, Math.round(intBalA))),
-      Math.max(0, Math.min(255, Math.round(intBalB))),
+      safeClamp(limitA, 200, 200),
+      safeClamp(limitB, 200, 200),
+      safeClamp(freqBalA, 255, 128),
+      safeClamp(freqBalB, 255, 128),
+      safeClamp(intBalA, 255, 128),
+      safeClamp(intBalB, 255, 128),
     ]);
   }
 

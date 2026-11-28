@@ -547,7 +547,7 @@ export const switchMatchMessageSwipe = (
     if (message.id !== messageId || !Array.isArray(message.swipes) || message.swipes.length <= 1) return message;
     const total = message.swipes.length;
     const current = Math.min(total - 1, Math.max(0, message.swipeIndex ?? total - 1));
-    const nextIdx = (current + delta + total) % total;
+    const nextIdx = (((current + delta) % total) + total) % total;
     return {
       ...message,
       swipeIndex: nextIdx,

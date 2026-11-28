@@ -25,7 +25,8 @@ import {
   WardrobeItem,
 } from '../../core/wardrobe/wardrobeData';
 import { useAppStore } from '../../store/useAppStore';
-import { buildCustomModelChatUrl } from '../../core/apiBaseUrl';
+import { buildCustomModelChatUrl, isLocalApiBaseUrl, parseLocalNetworkApiBaseUrl } from '../../core/apiBaseUrl';
+import { sanitizeApiKeyForHeader } from '../../core/apiKeyPool';
 import { fetchTextWithTimeout } from '../../core/httpClient';
 import { PersonalWardrobePanel } from './PersonalWardrobePanel';
 
@@ -277,7 +278,9 @@ export const WardrobeDiaryTab: React.FC = () => {
       setFormError('请先上传照片或填写图片网址');
       return;
     }
-    if (!llmConfig.apiKey) {
+    const cleanKey = sanitizeApiKeyForHeader(llmConfig.apiKey);
+    const localVision = isLocalApiBaseUrl(llmConfig.baseUrl) || Boolean(parseLocalNetworkApiBaseUrl(llmConfig.baseUrl));
+    if (!cleanKey && !localVision) {
       setFormError('请先在【系统设置】中配置支持视觉识别的模型与 API Key');
       return;
     }
@@ -296,7 +299,7 @@ export const WardrobeDiaryTab: React.FC = () => {
         signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${llmConfig.apiKey}`,
+          ...(cleanKey ? { Authorization: `Bearer ${cleanKey}` } : {}),
         },
         body: JSON.stringify({
           model: llmConfig.model || 'gpt-4o',

@@ -201,7 +201,6 @@ export class HeartRateEngine {
       if (generation !== this.connectionGeneration) return false;
 
       attemptDeviceId = device.deviceId;
-      this.nativeDeviceId = device.deviceId;
       this.addLog(`📱 正在连接蓝牙手环: ${device.name || device.deviceId}...`);
 
       await BleClient.connect(device.deviceId, () => {
@@ -235,6 +234,7 @@ export class HeartRateEngine {
         return false;
       }
 
+      this.nativeDeviceId = device.deviceId;
       this.state.isConnected = true;
       this.state.deviceName = device.name || '标准蓝牙手环';
       this.state.isSimulator = false;
@@ -297,7 +297,6 @@ export class HeartRateEngine {
       if (generation !== this.connectionGeneration) return false;
 
       attemptDevice = device;
-      this.bluetoothDevice = device;
       this.addLog(`📱 发现设备: ${device.name || '蓝牙手环'}，正在握手连接...`);
 
       const server = await device.gatt.connect();
@@ -315,13 +314,14 @@ export class HeartRateEngine {
         device.gatt.disconnect();
         return false;
       }
-      this.heartRateCharacteristic = characteristic;
 
       await characteristic.startNotifications();
       if (generation !== this.connectionGeneration) {
         device.gatt.disconnect();
         return false;
       }
+      this.bluetoothDevice = device;
+      this.heartRateCharacteristic = characteristic;
       this.webHeartRateListener = ((event: Event) => {
         if (generation !== this.connectionGeneration) return;
         const target = event.target as { value?: DataView } | null;

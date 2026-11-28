@@ -98,6 +98,9 @@ export interface PlanAsrFrame {
 export const parsePlanAsrFrame = async (frame: Uint8Array): Promise<PlanAsrFrame> => {
   if (frame.length < 4) throw new Error('火山方舟 Plan 语音识别返回了不完整的数据帧');
   const headerSize = (frame[0] & 0x0f) * 4;
+  if (headerSize < 4 || headerSize > frame.length) {
+    throw new Error('火山方舟 Plan 语音识别返回了损坏的帧头');
+  }
   const messageType = frame[1] >> 4;
   const flags = frame[1] & 0x0f;
   const compression = frame[2] & 0x0f;
@@ -108,8 +111,11 @@ export const parsePlanAsrFrame = async (frame: Uint8Array): Promise<PlanAsrFrame
   let code = 0;
   if (messageType === SERVER_RESPONSE) payload = payload.slice(4);
   else if (messageType === SERVER_ERROR) {
+    if (payload.byteLength < 4) {
+      throw new Error('火山方舟 Plan 语音识别返回了不完整的错误帧');
+    }
     code = new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getInt32(0, false);
-    payload = payload.slice(8);
+    payload = payload.slice(Math.min(8, payload.byteLength));
   }
   if (compression === GZIP && payload.length) payload = await gunzipBytes(payload);
   let parsed: unknown = null;
@@ -201,6 +207,7 @@ const createBridgeSocket = (bridge: PlanAsrNativeBridge, url: string, headers: R
       closed = true;
       const id = socketId;
       socketId = '';
+      if (id) knownBridgeSocketIds.delete(id);
       handles.splice(0).forEach((handle) => { void handle.remove(); });
       if (id) void bridge.close({ socketId: id }).catch(() => undefined);
       socket.onclose?.();
@@ -251,11 +258,17 @@ const createBridgeSocket = (bridge: PlanAsrNativeBridge, url: string, headers: R
         return;
       }
       const opened = await bridge.open({ url, headers, connectTimeoutMs: 12000 });
-      if (opened.socketId) knownBridgeSocketIds.add(opened.socketId);
       if (closed) {
         void bridge.close({ socketId: opened.socketId }).catch(() => undefined);
         handles.splice(0).forEach((handle) => { void handle.remove(); });
         return;
+      }
+      if (opened.socketId) {
+        if (knownBridgeSocketIds.size >= 200) {
+          const oldest = knownBridgeSocketIds.values().next().value;
+          if (oldest !== undefined) knownBridgeSocketIds.delete(oldest);
+        }
+        knownBridgeSocketIds.add(opened.socketId);
       }
       socketId = opened.socketId;
       const buffered = earlyEvents.splice(0);
@@ -301,15 +314,18 @@ const parseWav = (wav: Uint8Array) => {
     const id = readAscii(wav, offset, 4);
     const size = view.getUint32(offset + 4, true);
     const start = offset + 8;
-    if (id === 'fmt ' && size >= 16) {
+    const end = Math.min(wav.length, start + size);
+    if (id === 'fmt ' && size >= 16 && start + 16 <= wav.length) {
       audioFormat = view.getUint16(start, true);
       channels = view.getUint16(start + 2, true);
       sampleRate = view.getUint32(start + 4, true);
       bitsPerSample = view.getUint16(start + 14, true);
     } else if (id === 'data') {
-      data = wav.slice(start, start + size);
+      data = wav.slice(start, end);
     }
-    offset = start + size + (size % 2);
+    const nextOffset = start + size + (size % 2);
+    if (nextOffset <= offset) break;
+    offset = nextOffset;
   }
   if (!data || !channels || !sampleRate || !bitsPerSample) return null;
   return { audioFormat, channels, sampleRate, bitsPerSample, data };

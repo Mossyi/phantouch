@@ -1,6 +1,7 @@
 import { DungeonEndingType, DungeonRunState, DungeonScript, DungeonStep, DungeonChoice } from '../../types';
 import { useAppStore } from '../../store/useAppStore';
-import { buildCustomModelChatUrl, isLocalApiBaseUrl } from '../apiBaseUrl';
+import { buildCustomModelChatUrl, isLocalApiBaseUrl, parseLocalNetworkApiBaseUrl } from '../apiBaseUrl';
+import { sanitizeApiKeyForHeader } from '../apiKeyPool';
 import { fetchTextWithTimeout } from '../httpClient';
 import { buildDungeonEnding, DEFAULT_DUNGEON_RUN_STATE, normalizeDungeonRunState } from './dungeonRunState';
 
@@ -60,8 +61,9 @@ export class DungeonAIEngine {
     if (!safeConcept) throw new Error('请先填写地牢题材或角色设定');
     const createdAt = Date.now();
     const id = `ai_dungeon_${createdAt}_${Math.random().toString(36).slice(2, 8)}`;
-    const localModel = isLocalApiBaseUrl(llmConfig.baseUrl);
-    let fallbackReason = llmConfig.apiKey || localModel
+    const localModel = isLocalApiBaseUrl(llmConfig.baseUrl) || Boolean(parseLocalNetworkApiBaseUrl(llmConfig.baseUrl));
+    const cleanApiKey = sanitizeApiKeyForHeader(llmConfig.apiKey);
+    let fallbackReason = cleanApiKey || localModel
       ? '模型返回异常，已使用离线创作模板。'
       : '未配置可用模型，已使用离线创作模板。';
 
@@ -106,7 +108,7 @@ export class DungeonAIEngine {
       };
     };
 
-    if ((llmConfig.apiKey && llmConfig.apiKey.trim()) || localModel) {
+    if (cleanApiKey || localModel) {
       try {
         const url = buildCustomModelChatUrl(llmConfig.baseUrl || 'https://api.deepseek.com/v1');
         if (!url) throw new Error('地牢 AI API 地址无效');
@@ -137,7 +139,7 @@ export class DungeonAIEngine {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
-              ...(llmConfig.apiKey?.trim() ? { Authorization: `Bearer ${llmConfig.apiKey.trim()}` } : {}),
+              ...(cleanApiKey ? { Authorization: `Bearer ${cleanApiKey}` } : {}),
             },
             body: JSON.stringify({
               model: llmConfig.model || 'deepseek-chat',
@@ -224,7 +226,9 @@ export class DungeonAIEngine {
     const safeHistory = historyContext.slice(-4).map((item) => String(item).slice(0, 5000));
     const normalizedRunState = normalizeDungeonRunState(runState);
     const mustEnd = forceEnding;
-    let fallbackReason = llmConfig.apiKey || isLocalApiBaseUrl(llmConfig.baseUrl)
+    const localModel = isLocalApiBaseUrl(llmConfig.baseUrl) || Boolean(parseLocalNetworkApiBaseUrl(llmConfig.baseUrl));
+    const cleanApiKey = sanitizeApiKeyForHeader(llmConfig.apiKey);
+    let fallbackReason = cleanApiKey || localModel
       ? '模型返回异常，已使用离线剧情模板。'
       : '未配置可用模型，已使用离线剧情模板。';
 
@@ -282,7 +286,7 @@ ${safeCustomAction ? `用户主动采取了以下行动：【${safeCustomAction}
       ? `用户当前选择或输入了动作：${safeCustomAction}。请以此为触发点，创作下一幕长篇沉浸剧情，并输出对应 JSON。`
       : `请以 ${currentStep.speaker} 的视角和当前地牢设定的深度，长篇推演下一幕危机与身心高潮剧情，输出对应 JSON。`;
 
-    if ((llmConfig.apiKey && llmConfig.apiKey.trim()) || isLocalApiBaseUrl(llmConfig.baseUrl)) {
+    if (cleanApiKey || localModel) {
       try {
         const url = buildCustomModelChatUrl(llmConfig.baseUrl || 'https://api.deepseek.com/v1');
         if (!url) throw new Error('地牢 AI API 地址无效');
@@ -293,7 +297,7 @@ ${safeCustomAction ? `用户主动采取了以下行动：【${safeCustomAction}
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
-              ...(llmConfig.apiKey?.trim() ? { 'Authorization': `Bearer ${llmConfig.apiKey.trim()}` } : {}),
+              ...(cleanApiKey ? { 'Authorization': `Bearer ${cleanApiKey}` } : {}),
             },
             body: JSON.stringify({
               model: llmConfig.model || 'deepseek-chat',
@@ -309,47 +313,46 @@ ${safeCustomAction ? `用户主动采取了以下行动：【${safeCustomAction}
           { timeoutMs: 45_000, maxBytes: 5_000_000, timeoutMessage: '地牢 AI 请求超过 45 秒' },
         );
 
-        if (resp.ok) {
-          const data = JSON.parse(responseText);
-          const raw = data.choices?.[0]?.message?.content || '';
-          const jsonText = this.extractJsonObject(raw);
-          if (jsonText) {
-            const parsed = JSON.parse(jsonText);
-            const narrative = typeof parsed.narrative === 'string' ? parsed.narrative.slice(0, 12000) : '';
-            const dialogue = typeof parsed.dialogue === 'string' ? parsed.dialogue.slice(0, 4000) : '';
-            const rawChoices = Array.isArray(parsed.choices) ? parsed.choices.slice(0, 3) : [];
-            if (!narrative || rawChoices.length < 2) throw new Error('AI 地牢返回的数据结构不完整');
-            const nextId = `step_ai_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-            const source: DungeonStep['generationSource'] = isLocalApiBaseUrl(llmConfig.baseUrl) ? 'local' : 'cloud';
-            return {
-              id: nextId,
-              speaker: currentStep.speaker,
-              avatar: currentStep.avatar || script.avatar,
-              narrative,
-              dialogue: dialogue || '（凝视着你，嘴角泛起意味深长的笑意）',
-              choices: rawChoices.map((c: any, idx: number) => {
-                const requestedEnding = mustEnd || c.nextStepId === 'ending';
-                const endingType = ['surrender', 'conquer', 'punished', 'released'].includes(c.endingType)
-                  ? c.endingType as DungeonEndingType
-                  : undefined;
-                return {
-                  id: `c_ai_${idx}_${Date.now()}`,
-                  text: typeof c.text === 'string' ? c.text.slice(0, 1000) : requestedEnding ? '结束本次探索' : '继续深入探索...',
-                  attitude: ['submissive', 'defiant', 'begging', 'neutral'].includes(c.attitude) ? c.attitude : 'neutral',
-                  replyDialogue: typeof c.replyDialogue === 'string' ? c.replyDialogue.slice(0, 2000) : '你的选择让故事走向了新的阶段。',
-                  hardwareAction: requestedEnding ? undefined : this.sanitizeHardwareAction(c.hardwareAction),
-                  nextStepId: requestedEnding ? 'ending' : 'next_ai_expand',
-                  ...(requestedEnding ? {
-                    endingType,
-                    endingTitle: typeof c.endingTitle === 'string' ? c.endingTitle.slice(0, 500) : undefined,
-                    endingDesc: typeof c.endingDesc === 'string' ? c.endingDesc.slice(0, 20_000) : undefined,
-                  } : {}),
-                } as DungeonChoice;
-              }),
-              generationSource: source,
-              generationNotice: source === 'local' ? '由本地模型生成' : '由云端模型生成',
-            };
-          }
+        if (!resp.ok) throw new Error(`模型请求失败 (${resp.status})`);
+        const data = JSON.parse(responseText);
+        const raw = data.choices?.[0]?.message?.content || '';
+        const jsonText = this.extractJsonObject(raw);
+        if (jsonText) {
+          const parsed = JSON.parse(jsonText);
+          const narrative = typeof parsed.narrative === 'string' ? parsed.narrative.slice(0, 12000) : '';
+          const dialogue = typeof parsed.dialogue === 'string' ? parsed.dialogue.slice(0, 4000) : '';
+          const rawChoices = Array.isArray(parsed.choices) ? parsed.choices.slice(0, 3) : [];
+          if (!narrative || rawChoices.length < 2) throw new Error('AI 地牢返回的数据结构不完整');
+          const nextId = `step_ai_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+          const source: DungeonStep['generationSource'] = localModel ? 'local' : 'cloud';
+          return {
+            id: nextId,
+            speaker: currentStep.speaker,
+            avatar: currentStep.avatar || script.avatar,
+            narrative,
+            dialogue: dialogue || '（凝视着你，嘴角泛起意味深长的笑意）',
+            choices: rawChoices.map((c: any, idx: number) => {
+              const requestedEnding = mustEnd || c.nextStepId === 'ending';
+              const endingType = ['surrender', 'conquer', 'punished', 'released'].includes(c.endingType)
+                ? c.endingType as DungeonEndingType
+                : undefined;
+              return {
+                id: `c_ai_${idx}_${Date.now()}`,
+                text: typeof c.text === 'string' ? c.text.slice(0, 1000) : requestedEnding ? '结束本次探索' : '继续深入探索...',
+                attitude: ['submissive', 'defiant', 'begging', 'neutral'].includes(c.attitude) ? c.attitude : 'neutral',
+                replyDialogue: typeof c.replyDialogue === 'string' ? c.replyDialogue.slice(0, 2000) : '你的选择让故事走向了新的阶段。',
+                hardwareAction: requestedEnding ? undefined : this.sanitizeHardwareAction(c.hardwareAction),
+                nextStepId: requestedEnding ? 'ending' : 'next_ai_expand',
+                ...(requestedEnding ? {
+                  endingType,
+                  endingTitle: typeof c.endingTitle === 'string' ? c.endingTitle.slice(0, 500) : undefined,
+                  endingDesc: typeof c.endingDesc === 'string' ? c.endingDesc.slice(0, 20_000) : undefined,
+                } : {}),
+              } as DungeonChoice;
+            }),
+            generationSource: source,
+            generationNotice: source === 'local' ? '由本地模型生成' : '由云端模型生成',
+          };
         }
       } catch (e: any) {
         if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');

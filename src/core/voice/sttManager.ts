@@ -3,6 +3,7 @@ export type STTStateCallback = (isListening: boolean, error?: string, isProcessi
 
 import type { SafetyConfig, STTEngineType } from '../../types';
 import { isPrivateNetworkHost, isVolcengineArkPlanApiBaseUrl } from '../apiBaseUrl';
+import { sanitizeApiKeyForHeader } from '../apiKeyPool';
 import { resolveVolcenginePlanSttResource, transcribePlanAsr } from './volcenginePlanSpeech';
 
 export interface STTOptions {
@@ -421,6 +422,8 @@ export class STTManager {
   }
 
   private async transcribeSiliconflow(wav: Blob, options: STTOptions, signal: AbortSignal): Promise<string> {
+    const cleanKey = sanitizeApiKeyForHeader(options.siliconflowApiKey || '');
+    if (!cleanKey) throw new Error('硅基流动语音识别 API Key 格式无效');
     const form = new FormData();
     form.append('file', wav, 'voice-input.wav');
     form.append('model', options.siliconflowModel || 'FunAudioLLM/SenseVoiceSmall');
@@ -428,7 +431,7 @@ export class STTManager {
       SILICONFLOW_STT_ENDPOINT,
       {
         method: 'POST',
-        headers: { Authorization: `Bearer ${options.siliconflowApiKey?.trim()}` },
+        headers: { Authorization: `Bearer ${cleanKey}` },
         body: form,
       },
       signal,
@@ -470,7 +473,8 @@ export class STTManager {
     form.append('language', 'zh');
     form.append('response_format', 'json');
     const headers: Record<string, string> = {};
-    if (options.openaiApiKey?.trim()) headers.Authorization = `Bearer ${options.openaiApiKey.trim()}`;
+    const cleanKey = sanitizeApiKeyForHeader(options.openaiApiKey || '');
+    if (cleanKey) headers.Authorization = `Bearer ${cleanKey}`;
     const response = await this.fetchWithSttTimeout(`${base}/audio/transcriptions`, { method: 'POST', headers, body: form }, signal);
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(payload?.error?.message || payload?.message || `语音识别失败 (${response.status})`);

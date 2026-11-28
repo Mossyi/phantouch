@@ -9,6 +9,7 @@ import { PitchData, PitchTracker } from '../../core/voice/pitchTracker';
 import { TTSManager } from '../../core/voice/ttsManager';
 import { HeartRateState } from '../../types';
 import { buildCustomModelChatUrl } from '../../core/apiBaseUrl';
+import { sanitizeApiKeyForHeader } from '../../core/apiKeyPool';
 import { fetchTextWithTimeout } from '../../core/httpClient';
 import { BARBIE_SUITE_DEFAULT_STATE, BarbiePostureSessionRecord, BarbieSuiteState, normalizeBarbieSuiteState } from '../../core/discipline/barbieSuiteState';
 import { BarbieLabEngine } from '../../core/discipline/barbieLabEngine';
@@ -199,6 +200,7 @@ const MirrorCheck: React.FC<{ state: SuiteState; update: (patch: Partial<SuiteSt
              activeController = new AbortController();
              requestRef.current = activeController;
              
+             const cleanVisionKey = sanitizeApiKeyForHeader(llmConfig.apiKey);
              const { response: resp, text: responseText } = await fetchTextWithTimeout(
                rawUrl,
                {
@@ -206,7 +208,7 @@ const MirrorCheck: React.FC<{ state: SuiteState; update: (patch: Partial<SuiteSt
                   signal: activeController.signal,
                   headers: {
                       'Content-Type': 'application/json',
-                      'Authorization': `Bearer ${llmConfig.apiKey}`
+                      ...(cleanVisionKey ? { 'Authorization': `Bearer ${cleanVisionKey}` } : {}),
                   },
                   body: JSON.stringify({
                       model: llmConfig.model || 'gemini-1.5-flash',
