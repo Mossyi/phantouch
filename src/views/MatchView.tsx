@@ -107,6 +107,7 @@ import {
   loadTavernCustomTtsConfig,
   speakWithCustomTts,
   stopCustomTtsPlayback,
+  unlockCustomTtsAudio,
 } from '../core/tavern/tavernCustomTts';
 import { prepareTavernSpeechText, resolveTavernVoiceConfig } from '../core/tavern/tavernVoice';
 import { TTSManager } from '../core/voice/ttsManager';
@@ -804,6 +805,7 @@ export const MatchView: React.FC = () => {
     stopCustomTtsPlayback();
     TTSManager.getInstance().stop();
     TTSManager.getInstance().unlockAudioContext();
+    unlockCustomTtsAudio();
     setSpeakingMessageId(message.id);
 
     let prepared: ReturnType<TTSManager['prepare']> | null = null;
@@ -1021,6 +1023,7 @@ export const MatchView: React.FC = () => {
     STTManager.getInstance().stopListening();
     setVoiceListening(false);
     setVoiceProcessing(false);
+    unlockCustomTtsAudio();
     const controller = new AbortController();
     const message = input !== undefined ? makeMatchMessage('user', text, image ? 'upload' : undefined) : undefined;
     let committed = false;
@@ -1153,11 +1156,22 @@ export const MatchView: React.FC = () => {
       if (!mounted.current || controller.signal.aborted || requests.current.get(id) !== controller) return;
       const live = roomsRef.current[id];
       if (!live) return;
-      const orphanedSiblingIds = new Set(
-        liveRoom.messages.slice(sliceEnd, targetIdx).map((m) => m.id),
-      );
+      const siblingMessages = liveRoom.messages.slice(sliceEnd, targetIdx);
+      const orphanedSiblingIds = new Set(siblingMessages.map((m) => m.id));
+      const combinedOriginal = siblingMessages.length > 0
+        ? [...siblingMessages.map((m) => m.content), targetMessage.content].filter(Boolean).join('\n\n')
+        : null;
       const cleanedLive = orphanedSiblingIds.size > 0
-        ? { ...live, messages: live.messages.filter((m) => !orphanedSiblingIds.has(m.id)) }
+        ? {
+            ...live,
+            messages: live.messages
+              .filter((m) => !orphanedSiblingIds.has(m.id))
+              .map((m) => (
+                m.id === targetMessage.id && combinedOriginal && (!m.swipes || m.swipes.length === 0)
+                  ? { ...m, content: combinedOriginal, swipes: [combinedOriginal], activeSwipeIndex: 0 }
+                  : m
+              )),
+          }
         : live;
       const nextRoom = recordMatchMessageSwipe(cleanedLive, targetMessage.id, result.reply, result.toolCalls);
       commitRooms({ ...roomsRef.current, [id]: nextRoom });
@@ -1469,6 +1483,9 @@ export const MatchView: React.FC = () => {
                       onRewind={() => {
                         const live = roomsRef.current[activeProfile.id];
                         if (!live) return;
+                        summaryControllers.current.get(activeProfile.id)?.abort();
+                        summaryControllers.current.delete(activeProfile.id);
+                        roomResetEpoch.current[activeProfile.id] = (roomResetEpoch.current[activeProfile.id] || 0) + 1;
                         const { room: rewound } = rewindMatchRoomTo(live, message.id);
                         commitRooms({ ...roomsRef.current, [activeProfile.id]: rewound });
                         setSelectedMessageId(null);

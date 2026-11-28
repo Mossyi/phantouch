@@ -631,8 +631,11 @@ export const expandTavernMacros = (
       }
       let argsStr = rawArgs.includes('{{') ? applyVarOps(rawArgs, vars, allowWrites, depth + 1) : rawArgs;
       if (isWrite && argsStr.includes('{{')) {
-        argsStr = expandRisuConditionals(argsStr);
         argsStr = expandInlineUtilMacros(argsStr);
+        argsStr = expandRisuConditionals(argsStr);
+        if (argsStr.includes('{{')) {
+          argsStr = expandInlineUtilMacros(argsStr);
+        }
       }
 
       const evalOp = (): string => {

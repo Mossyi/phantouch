@@ -213,7 +213,15 @@ export const PhoneCallOverlay: React.FC<PhoneCallOverlayProps> = ({
         <span className="rounded-full px-2.5 py-1 text-[11px] font-semibold" style={{ background: 'rgba(255,255,255,0.08)', color: 'rgba(255,255,255,0.75)' }}>
           {sttLabel}
         </span>
-        <button type="button" onClick={onEmergencyStop} className="estop-button" aria-label="紧急停止全部输出">
+        <button
+          type="button"
+          onClick={() => {
+            hangUp();
+            onEmergencyStop();
+          }}
+          className="estop-button"
+          aria-label="紧急停止全部输出"
+        >
           <OctagonX className="h-4 w-4" strokeWidth={2.4} />
           急停
         </button>

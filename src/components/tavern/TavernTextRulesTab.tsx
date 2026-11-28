@@ -45,7 +45,7 @@ export const TavernTextRulesTab: React.FC = () => {
   const [notice, setNotice] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
   const draftRef = useScrollIntoView<HTMLElement>(draft?.id ?? null);
-  useOverlayBack(() => setDraft(null), Boolean(draft));
+  useOverlayBack(() => setDraft(null), Boolean(draft) && subTab === 'rules');
   // 提示条自动消失的定时器：卸载时清理，并在新提示到来时重置，避免上一条的定时器提前清掉新提示。
   const noticeTimerRef = useRef<number | null>(null);
   useEffect(() => () => {
@@ -70,7 +70,7 @@ export const TavernTextRulesTab: React.FC = () => {
 
   const saveDraft = () => {
     if (!draft) return;
-    if (!draft.name.trim() || !draft.pattern) return setNotice('请填写规则名称和查找内容');
+    if (!draft.name.trim() || !draft.pattern.trim()) return setNotice('请填写规则名称和查找内容');
     if (draft.targets.length === 0) return setNotice('请至少选择一个应用范围');
     const regexError = draft.mode === 'regex' ? validateTavernRegexPattern(draft.pattern) : null;
     if (regexError) return setNotice(regexError);
@@ -125,10 +125,12 @@ export const TavernTextRulesTab: React.FC = () => {
       imported.forEach((rule, index) => {
         let id = rule.id;
         if (byId.has(id)) {
-          id = `${rule.id}_${baseStamp}_${index}`.slice(0, 160);
+          const baseExt = `_${baseStamp}_${index}`;
+          id = `${rule.id.slice(0, Math.max(1, 160 - baseExt.length))}${baseExt}`;
           let suffix = 1;
           while (byId.has(id)) {
-            id = `${rule.id}_${baseStamp}_${index}_${suffix++}`.slice(0, 160);
+            const ext = `_${baseStamp}_${index}_${suffix++}`;
+            id = `${rule.id.slice(0, Math.max(1, 160 - ext.length))}${ext}`;
           }
         }
         if (byId.size < MAX_TAVERN_TEXT_RULES) byId.set(id, { ...rule, id });

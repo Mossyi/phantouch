@@ -262,10 +262,10 @@ test('Round13 #6: tavernVectorMemory clears API key on origin change, preserves 
 });
 
 test('Round13 #7-10: UI hygiene fixes (TavernPlayerPresetsTab hydration sync, MessageFinderPanel unmount timer cleanup, TavernStoryHub backdrop close, tavernImageStorage min 1px resize)', () => {
-  // #7: TavernPlayerPresetsTab syncs identity draft when clean on storage hydration
+  // #7: TavernPlayerPresetsTab syncs identity draft when clean on storage hydration (with React 18 batching-safe prevSaved snapshot)
   const presetsTabSrc = fs.readFileSync(path.join(ROOT, 'src/components/tavern/TavernPlayerPresetsTab.tsx'), 'utf8');
   assert.match(presetsTabSrc, /lastSavedIdentityRef\s*=\s*useRef\(profile\.identity\)/);
-  assert.match(presetsTabSrc, /setIdentity\(\(prev\)\s*=>\s*\(prev === lastSavedIdentityRef\.current \? nextProfile\.identity : prev\)\)/);
+  assert.match(presetsTabSrc, /const prevSaved = lastSavedIdentityRef\.current;[\s\S]*?setIdentity\(\(prev\)\s*=>\s*\(prev === prevSaved \? nextProfile\.identity : prev\)\)/);
 
   // #8: MessageFinderPanel clears debounce timer on unmount
   const finderSrc = fs.readFileSync(path.join(ROOT, 'src/components/tavern/MessageFinderPanel.tsx'), 'utf8');

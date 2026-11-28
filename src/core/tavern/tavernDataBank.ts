@@ -346,17 +346,26 @@ export const queryTavernDataBankHybridAsync = async (
       queryVec = allVecs[0];
       chunkVecs = allVecs.slice(1).map((v) => (Array.isArray(v) && v.length > 0 ? v : null));
     } else {
-      const [qVecs, cVecs] = await Promise.all([
-        fetchOpenAIEmbeddings([queryText.slice(0, 2_000)], vCfg, options?.signal),
-        embedTextsWithCache(
-          'databank',
-          capped.map((c) => ({ id: `${c.doc.id}::${c.chunk.id}`, text: c.chunk.text })),
-          vCfg,
-          options?.signal,
-        ),
-      ]);
-      queryVec = qVecs[0];
-      chunkVecs = cVecs;
+      const localController = new AbortController();
+      const onOuterAbort = () => localController.abort();
+      if (options?.signal?.aborted) localController.abort();
+      else options?.signal?.addEventListener('abort', onOuterAbort, { once: true });
+      try {
+        const [qVecs, cVecs] = await Promise.all([
+          fetchOpenAIEmbeddings([queryText.slice(0, 2_000)], vCfg, localController.signal),
+          embedTextsWithCache(
+            'databank',
+            capped.map((c) => ({ id: `${c.doc.id}::${c.chunk.id}`, text: c.chunk.text })),
+            vCfg,
+            localController.signal,
+          ),
+        ]);
+        queryVec = qVecs[0];
+        chunkVecs = cVecs;
+      } finally {
+        localController.abort();
+        options?.signal?.removeEventListener('abort', onOuterAbort);
+      }
     }
     if (options?.signal?.aborted) return [];
     if (!queryVec || queryVec.length === 0) {

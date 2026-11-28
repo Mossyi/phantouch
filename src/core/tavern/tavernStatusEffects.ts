@@ -61,7 +61,9 @@ export const addStatusEffectItem = (
     id: existingIdx >= 0 ? state.effects[existingIdx].id : `eff_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     name: cleanName,
     effectNote: String(item.effectNote || '').trim().slice(0, 100),
-    remainingTurns: item.remainingTurns === null ? null : Math.max(1, Math.min(99, Math.round(item.remainingTurns))),
+    remainingTurns: item.remainingTurns === null
+      ? null
+      : (Number.isFinite(item.remainingTurns) ? Math.max(1, Math.min(99, Math.round(item.remainingTurns))) : null),
   };
   const nextEffects = existingIdx >= 0
     ? state.effects.map((e, i) => (i === existingIdx ? nextItem : e))
@@ -84,8 +86,8 @@ export const tickStatusEffectsTurn = (
   let changed = false;
 
   for (const eff of state.effects) {
-    if (eff.remainingTurns === null) {
-      nextEffects.push(eff);
+    if (eff.remainingTurns === null || !Number.isFinite(eff.remainingTurns)) {
+      nextEffects.push(eff.remainingTurns === null ? eff : { ...eff, remainingTurns: null });
       continue;
     }
     changed = true;

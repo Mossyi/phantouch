@@ -18,6 +18,7 @@ interface UpdateStore {
   otaChecking: boolean;
   otaResult: OtaCheckResult | null;
   otaBusy: boolean;
+  apkBusy: boolean;
   modalKind: UpdateModalKind;
   notice: string;
 
@@ -27,6 +28,8 @@ interface UpdateStore {
   closeModal: () => void;
   setNotice: (message: string) => void;
   setOtaBusy: (busy: boolean) => void;
+  setApkBusy: (busy: boolean) => void;
+  markOtaPendingRestart: (version?: string) => void;
 }
 
 export const useUpdateStore = create<UpdateStore>((set, get) => ({
@@ -35,6 +38,7 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
   otaChecking: false,
   otaResult: null,
   otaBusy: false,
+  apkBusy: false,
   modalKind: null,
   notice: '',
 
@@ -53,11 +57,12 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
         });
       } else {
         // 结果从“有更新”翻转为“无更新”时（例如已发布的版本被回滚），
-        // 必须同步收起仍在提示的弹窗，否则它会继续显示“发现新版本”，与真实状态矛盾。
+        // 若当前没有正在进行的 APK 下载/安装则同步收起弹窗，否则不强行打断下载。
+        const keepApk = get().modalKind === 'apk' && get().apkBusy;
         set({
           apkResult: result,
           apkChecking: false,
-          ...(get().modalKind === 'apk' ? { modalKind: null } : {}),
+          ...(get().modalKind === 'apk' && !keepApk ? { modalKind: null } : {}),
           notice: `当前已是最新版本 (${result.currentVersion})`,
         });
       }
@@ -90,7 +95,7 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
         // APK 整包更新的优先级更高：若弹窗已经在提示整包更新，就不要抢占它。
         if (get().modalKind === null) set({ modalKind: 'ota' });
       } else {
-        if (get().modalKind === 'ota') set({ modalKind: null });
+        if (get().modalKind === 'ota' && !get().otaBusy) set({ modalKind: null });
         const customMessage = result.message && result.message !== 'No new version available' ? result.message : '';
         set({ notice: customMessage || '热更新已是最新，无需下载' });
       }
@@ -106,6 +111,12 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
   closeModal: () => set({ modalKind: null }),
   setNotice: (message) => set({ notice: message }),
   setOtaBusy: (busy) => set({ otaBusy: busy }),
+  setApkBusy: (busy) => set({ apkBusy: busy }),
+  markOtaPendingRestart: (version) => set((state) => ({
+    otaResult: state.otaResult
+      ? { ...state.otaResult, hasUpdate: false, message: version ? `热更新 ${version} 已就绪，下次启动生效` : '热更新已就绪，下次启动生效' }
+      : state.otaResult,
+  })),
 }));
 
 /** 自动检查是否对用户开启（设置页开关）。 */

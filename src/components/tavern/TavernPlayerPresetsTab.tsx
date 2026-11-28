@@ -52,16 +52,17 @@ export const TavernPlayerPresetsTab: React.FC = () => {
   const [, setBindingRefreshTick] = useState(0);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const draftRef = useScrollIntoView<HTMLDivElement>(draft ? (draft.id || 'new-preset') : null);
-  useOverlayBack(() => setDraft(null), Boolean(draft));
+  useOverlayBack(() => setDraft(null), Boolean(draft) && panel === 'presets');
   // 提示条自动消失的定时器：卸载时清理，并在新提示到来时重置，避免上一条的定时器提前清掉新提示。
   const noticeTimerRef = useRef<number | null>(null);
   useEffect(() => {
     const bump = () => {
       const nextProfile = store.getPlayerProfile();
       setProfile(nextProfile);
-      // 仅在用户尚未手动编辑身份草稿时同步最新持久化身份（如大存储水合或云同步后）
-      setIdentity((prev) => (prev === lastSavedIdentityRef.current ? nextProfile.identity : prev));
+      // 仅在用户尚未手动编辑身份草稿时同步最新持久化身份（先捕获 prevSaved 避免 React 18 批处理竞态）
+      const prevSaved = lastSavedIdentityRef.current;
       lastSavedIdentityRef.current = nextProfile.identity;
+      setIdentity((prev) => (prev === prevSaved ? nextProfile.identity : prev));
       setBindingRefreshTick((t) => t + 1);
     };
     window.addEventListener(TAVERN_CARDS_CHANGED_EVENT, bump);

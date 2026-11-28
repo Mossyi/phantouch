@@ -248,6 +248,7 @@ export const buildStExtensionSandboxDoc = (
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none';" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <style>
   html, body { margin: 0; padding: 6px; background: transparent; color: #1e293b; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 12px; line-height: 1.5; }

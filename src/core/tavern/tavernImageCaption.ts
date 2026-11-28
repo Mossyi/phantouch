@@ -111,6 +111,23 @@ export const renderTavernCaptionPrompt = (
  * 将用户上传的图片转为紧凑文本描述，存入消息 `imageCaptions`，
  * 让纯文本聊天模型或超长历史（图片已被剥离节省流量时）依然保留画面记忆。
  */
+const isPrivateOrLocalHostname = (hostname: string): boolean => {
+  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return true;
+  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
+  if (h === '::1' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd')) return true;
+  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  return false;
+};
+
 export const generateTavernImageCaption = async (
   imageDataUrl: string,
   config: LLMConfig,
@@ -119,15 +136,32 @@ export const generateTavernImageCaption = async (
   captionConfigOverride?: Partial<TavernImageCaptionConfig>,
   macroContext?: { user?: string; char?: string },
 ): Promise<string> => {
+  if (signal?.aborted) return '';
   if (typeof imageDataUrl !== 'string') return '';
   const trimmedUrl = imageDataUrl.trim();
-  if (!/^data:image\/|^https?:\/\//i.test(trimmedUrl)) return '';
-  let normalizedImageUrl = trimmedUrl;
-  if (/^data:image\//i.test(trimmedUrl)) {
+  let normalizedImageUrl = '';
+  if (/^data:image\/(?:png|jpe?g|webp|gif);base64,/i.test(trimmedUrl)) {
     const commaIdx = trimmedUrl.indexOf(',');
-    if (commaIdx < 0 || !trimmedUrl.slice(commaIdx + 1).trim()) return '';
+    const b64 = commaIdx >= 0 ? trimmedUrl.slice(commaIdx + 1).trim() : '';
+    if (!b64 || trimmedUrl.length > 18_000_000) return '';
     // 统一 data:image/... 前缀为小写，避免上游大小写敏感校验丢弃图片
-    normalizedImageUrl = `${trimmedUrl.slice(0, commaIdx + 1).toLowerCase()}${trimmedUrl.slice(commaIdx + 1)}`;
+    normalizedImageUrl = `${trimmedUrl.slice(0, commaIdx + 1).toLowerCase()}${b64}`;
+  } else {
+    try {
+      const parsed = new URL(trimmedUrl);
+      if (
+        parsed.protocol !== 'https:'
+        || parsed.username
+        || parsed.password
+        || isPrivateOrLocalHostname(parsed.hostname)
+        || trimmedUrl.length > 4096
+      ) {
+        return '';
+      }
+      normalizedImageUrl = parsed.toString();
+    } catch {
+      return '';
+    }
   }
   const capCfg = mergeCaptionConfigOverride(loadTavernImageCaptionConfig(), captionConfigOverride);
   const renderedPrompt = renderTavernCaptionPrompt(capCfg.prompt, macroContext);

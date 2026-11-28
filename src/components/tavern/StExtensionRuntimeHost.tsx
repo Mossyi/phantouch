@@ -9,6 +9,10 @@ import {
   setStExtensionInjectedPrompt,
 } from '../../core/tavern/stExtensionHost';
 import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
+import {
+  TAVERN_EXTENSION_MASTER_CHANGED_EVENT,
+  isTavernExtensionSubsystemPaused,
+} from '../../core/tavern/tavernExtensionMaster';
 import type { TavernVariableMap } from '../../core/tavern/tavernVariables';
 
 export interface StExtensionRuntimeHostProps {
@@ -43,19 +47,23 @@ export const StExtensionRuntimeHost: React.FC<StExtensionRuntimeHostProps> = Rea
     const onRefresh = () => setHydrationVersion((v) => v + 1);
     window.addEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, onRefresh);
     window.addEventListener(TAVERN_ST_EXTENSIONS_CHANGED_EVENT, onRefresh);
+    window.addEventListener(TAVERN_EXTENSION_MASTER_CHANGED_EVENT, onRefresh);
     return () => {
       window.removeEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, onRefresh);
       window.removeEventListener(TAVERN_ST_EXTENSIONS_CHANGED_EVENT, onRefresh);
+      window.removeEventListener(TAVERN_EXTENSION_MASTER_CHANGED_EVENT, onRefresh);
     };
   }, []);
 
   const extensions = useMemo<InstalledStExtension[]>(
-    () => loadInstalledStExtensions().filter((ext) => ext.enabled),
+    () => (isTavernExtensionSubsystemPaused('plugins') ? [] : loadInstalledStExtensions().filter((ext) => ext.enabled)),
     [cardId, hydrationVersion],
   );
 
   const iframeRefs = useRef<Map<string, HTMLIFrameElement>>(new Map());
   const readyIframesRef = useRef<Set<string>>(new Set());
+  const prevActiveIdsRef = useRef<Set<string>>(new Set());
+  const prevCleanupCardIdRef = useRef<string>(cardId);
   const callbacksRef = useRef({ onUpdateVariables, onTriggerSlash, onNotice });
   callbacksRef.current = { onUpdateVariables, onTriggerSlash, onNotice };
   const latestStateRef = useRef({ cardId, charName, userName, messages, variables });
@@ -64,16 +72,29 @@ export const StExtensionRuntimeHost: React.FC<StExtensionRuntimeHostProps> = Rea
   const lastMessageIdRef = useRef<string | null>(messages.at(-1)?.id ?? null);
   const lastCardIdRef = useRef<string>(cardId);
 
-  // 卸载、切换角色或关闭插件时清除已注入的旧提示词，防止残留污染其他角色对话
+  // 仅在切换角色或具体插件被停用/卸载时清除已注入的旧提示词与 ready 状态，避免刷新列表误清仍在运行的插件
   useEffect(() => {
-    const activeIds = extensions.map((ext) => ext.id);
-    return () => {
-      for (const id of activeIds) {
-        clearStExtensionPromptsFor(id);
+    const nextIds = new Set(extensions.map((ext) => ext.id));
+    const cardChanged = prevCleanupCardIdRef.current !== cardId;
+    for (const prevId of prevActiveIdsRef.current) {
+      if (cardChanged || !nextIds.has(prevId)) {
+        clearStExtensionPromptsFor(prevId);
+        readyIframesRef.current.delete(`${prevId}_${prevCleanupCardIdRef.current}`);
       }
+    }
+    if (cardChanged) {
       readyIframesRef.current.clear();
-    };
+    }
+    prevActiveIdsRef.current = nextIds;
+    prevCleanupCardIdRef.current = cardId;
   }, [extensions, cardId]);
+
+  useEffect(() => () => {
+    for (const id of prevActiveIdsRef.current) {
+      clearStExtensionPromptsFor(id);
+    }
+    readyIframesRef.current.clear();
+  }, []);
 
   // 为每个已启用插件构建稳定的初始沙盒文档（仅在插件或角色变更时重建）
   const docs = useMemo(

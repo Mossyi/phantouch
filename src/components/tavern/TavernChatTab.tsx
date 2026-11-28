@@ -1348,6 +1348,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [worldClockState, setWorldClockState] = useState<TavernWorldClockState>(() => loadTavernWorldClock(activeCard.id));
   const [swipeCompareMessageId, setSwipeCompareMessageId] = useState<string | null>(null);
   const [directorStageCue, setDirectorStageCue] = useState<DirectorStageCueState>(() => createEmptyDirectorStageCue());
+  const directorStageCueRef = useRef<DirectorStageCueState>(directorStageCue);
+  directorStageCueRef.current = directorStageCue;
   const [showPlotOracleModal, setShowPlotOracleModal] = useState(false);
   const [plotOracleState, setPlotOracleState] = useState<TavernPlotOracleState>(() => loadTavernPlotOracle(activeCard.id));
   const [showWritingAnalyticsModal, setShowWritingAnalyticsModal] = useState(false);
@@ -3808,7 +3810,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       assistantPrefillOverride?: string;
       slashInjectBefore?: string;
       slashInjectAfter?: string;
-      onMeta?: (meta: { thinking?: string; usage?: ChatMsg['usage'] }) => void;
+      onMeta?: (meta: { thinking?: string; usage?: ChatMsg['usage']; inlineImages?: string[] }) => void;
     },
   ): Promise<string> => {
     const baseTavernModelConfig = extras?.modelConfigOverride || store.getTavernModelConfig();
@@ -4019,6 +4021,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         latencyMs: Math.max(1, Date.now() - sceneStartedAt),
         model: useCustomModel ? tavernModelConfig.model : llmConfig.model,
       },
+      ...(result.inlineImages && result.inlineImages.length > 0 ? { inlineImages: result.inlineImages } : {}),
     });
     const lastUserMsg = history.slice().reverse().find((m) => m.role === 'user')?.content || '';
     const speakerPrefixRegex = new RegExp(`^(?:\\{\\{char\\}\\}|${speaker.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|角色|AI|Assistant)\\s*[:：]\\s*`, 'i');
@@ -4029,6 +4032,157 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     if (extras?.immersive && typeof rescueImmersiveReply === 'function') strippedReply = rescueImmersiveReply(strippedReply);
     const visible = transformImmersiveBody(sanitizeTavernVisibleContent(strippedReply, false, lastUserMsg), body => applyTavernTextRules(body, textRules, 'assistant_output').text);
     return extras?.immersive ? finalizeImmersiveReply(visible, extras.immersive) : visible;
+  };
+
+  const buildWorkshopDepthEntries = (
+    targetCardId: string,
+    charLabel: string,
+    userName: string,
+    options?: {
+      isOOC?: boolean;
+      includeAutoTickPreview?: boolean;
+      includeStageCue?: boolean;
+    },
+  ): {
+    entries: TavernDepthInjectedMessage[];
+    nextClockToCommit: TavernWorldClockState | null;
+    nextStatusEffectsToCommit: TavernStatusEffectsState | null;
+    shouldClearOneShotCue: boolean;
+  } => {
+    const entries: TavernDepthInjectedMessage[] = [];
+    let nextClockToCommit: TavernWorldClockState | null = null;
+    let nextStatusEffectsToCommit: TavernStatusEffectsState | null = null;
+    let shouldClearOneShotCue = false;
+    if (options?.isOOC) {
+      return { entries, nextClockToCommit, nextStatusEffectsToCommit, shouldClearOneShotCue };
+    }
+
+    const liveObjectives = typeof loadTavernObjectives === 'function' ? loadTavernObjectives(targetCardId) : objectivesState;
+    if (typeof buildTavernObjectivesDepthEntry === 'function' && liveObjectives) {
+      const objEntry = buildTavernObjectivesDepthEntry(liveObjectives);
+      if (objEntry) entries.push(objEntry);
+    }
+    const liveCharStats = typeof loadTavernCharacterStats === 'function' ? loadTavernCharacterStats(targetCardId) : characterStatsState;
+    if (typeof buildCharacterStatsDepthEntry === 'function' && liveCharStats) {
+      const statEntry = buildCharacterStatsDepthEntry(liveCharStats, charLabel);
+      if (statEntry) entries.push(statEntry);
+    }
+    const liveGroupRel = typeof loadTavernGroupRelations === 'function' ? loadTavernGroupRelations(targetCardId) : groupRelationsState;
+    if (typeof buildGroupRelationsDepthEntry === 'function' && liveGroupRel) {
+      const relEntry = buildGroupRelationsDepthEntry(liveGroupRel);
+      if (relEntry) entries.push(relEntry);
+    }
+    const liveClock = typeof loadTavernWorldClock === 'function' ? loadTavernWorldClock(targetCardId) : worldClockState;
+    if (typeof buildWorldClockPromptBlock === 'function' && liveClock?.enabled) {
+      const effectiveClock = options?.includeAutoTickPreview && liveClock.autoTickMinutes > 0 && typeof advanceWorldClock === 'function'
+        ? advanceWorldClock(liveClock, liveClock.autoTickMinutes)
+        : liveClock;
+      if (effectiveClock !== liveClock) nextClockToCommit = effectiveClock;
+      const clockBlock = buildWorldClockPromptBlock(effectiveClock);
+      if (clockBlock) {
+        entries.push({
+          id: 'tavern_world_clock',
+          depth: Math.max(0, Math.min(12, effectiveClock.injectDepth ?? 2)),
+          role: 'system',
+          order: 16,
+          content: clockBlock,
+        });
+      }
+    }
+    const liveCue = directorStageCueRef.current;
+    if (options?.includeStageCue && typeof buildDirectorStagePromptBlock === 'function' && liveCue?.instruction.trim()) {
+      const stageBlock = buildDirectorStagePromptBlock(liveCue);
+      if (stageBlock) {
+        entries.push({
+          id: 'tavern_director_stage_cue',
+          depth: 0,
+          role: 'system',
+          order: 98,
+          content: stageBlock,
+        });
+      }
+      if (!liveCue.sticky) shouldClearOneShotCue = true;
+    }
+    const liveInventory = typeof loadTavernInventory === 'function' ? loadTavernInventory(targetCardId) : inventoryState;
+    if (typeof buildInventoryPromptBlock === 'function' && liveInventory?.enabled) {
+      const invBlock = buildInventoryPromptBlock(liveInventory);
+      if (invBlock) entries.push({ id: 'tavern_inventory', depth: Math.max(0, Math.min(12, liveInventory.injectDepth ?? 2)), role: 'system', order: 17, content: invBlock });
+    }
+    const liveClueBoard = typeof loadTavernClueBoard === 'function' ? loadTavernClueBoard(targetCardId) : clueBoardState;
+    if (typeof buildClueBoardPromptBlock === 'function' && liveClueBoard?.enabled) {
+      const clueBlock = buildClueBoardPromptBlock(liveClueBoard, charLabel);
+      if (clueBlock) entries.push({ id: 'tavern_clue_board', depth: Math.max(0, Math.min(12, liveClueBoard.injectDepth ?? 3)), role: 'system', order: 18, content: clueBlock });
+    }
+    const liveWordBan = typeof loadTavernWordBan === 'function' ? loadTavernWordBan() : wordBanState;
+    if (typeof buildWordBanPromptBlock === 'function' && liveWordBan?.enabled) {
+      const banBlock = buildWordBanPromptBlock(liveWordBan);
+      if (banBlock) entries.push({ id: 'tavern_word_ban', depth: 1, role: 'system', order: 22, content: banBlock });
+    }
+    const liveNarrativeStyle = typeof loadTavernNarrativeStyle === 'function' ? loadTavernNarrativeStyle(targetCardId) : narrativeStyleState;
+    if (typeof buildNarrativeStylePromptBlock === 'function' && liveNarrativeStyle?.enabled) {
+      const styleBlock = buildNarrativeStylePromptBlock(liveNarrativeStyle);
+      if (styleBlock) entries.push({ id: 'tavern_narrative_style', depth: 1, role: 'system', order: 23, content: styleBlock });
+    }
+    const liveArcBeats = typeof loadTavernArcBeats === 'function' ? loadTavernArcBeats(targetCardId) : arcBeatsState;
+    if (typeof buildArcBeatsPromptBlock === 'function' && liveArcBeats?.enabled) {
+      const arcBlock = buildArcBeatsPromptBlock(liveArcBeats);
+      if (arcBlock) entries.push({ id: 'tavern_arc_beats', depth: Math.max(0, Math.min(12, liveArcBeats.injectDepth ?? 2)), role: 'system', order: 19, content: arcBlock });
+    }
+    const liveLocationMap = typeof loadTavernLocationMap === 'function' ? loadTavernLocationMap(targetCardId) : locationMapState;
+    if (typeof buildLocationMapPromptBlock === 'function' && liveLocationMap?.enabled) {
+      const mapBlock = buildLocationMapPromptBlock(liveLocationMap);
+      if (mapBlock) entries.push({ id: 'tavern_location_map', depth: Math.max(0, Math.min(12, liveLocationMap.injectDepth ?? 2)), role: 'system', order: 20, content: mapBlock });
+    }
+    const liveWardrobe = typeof loadTavernWardrobe === 'function' ? loadTavernWardrobe(targetCardId) : wardrobeState;
+    if (typeof buildWardrobePromptBlock === 'function' && liveWardrobe?.enabled) {
+      const wardBlock = buildWardrobePromptBlock(liveWardrobe, charLabel);
+      if (wardBlock) entries.push({ id: 'tavern_wardrobe', depth: Math.max(0, Math.min(12, liveWardrobe.injectDepth ?? 2)), role: 'system', order: 21, content: wardBlock });
+    }
+    const liveSpeechStyle = typeof loadTavernSpeechStyle === 'function' ? loadTavernSpeechStyle(targetCardId) : speechStyleState;
+    if (typeof buildSpeechStylePromptBlock === 'function' && liveSpeechStyle?.enabled) {
+      const voiceBlock = buildSpeechStylePromptBlock(liveSpeechStyle, charLabel);
+      if (voiceBlock) entries.push({ id: 'tavern_speech_style', depth: 1, role: 'system', order: 24, content: voiceBlock });
+    }
+    const liveFactions = typeof loadTavernFactions === 'function' ? loadTavernFactions(targetCardId) : factionsState;
+    if (typeof buildFactionsPromptBlock === 'function' && liveFactions?.enabled) {
+      const facBlock = buildFactionsPromptBlock(liveFactions);
+      if (facBlock) entries.push({ id: 'tavern_factions', depth: Math.max(0, Math.min(12, liveFactions.injectDepth ?? 3)), role: 'system', order: 25, content: facBlock });
+    }
+    const liveStatusEffects = typeof loadTavernStatusEffects === 'function' ? loadTavernStatusEffects(targetCardId) : statusEffectsState;
+    if (typeof buildStatusEffectsPromptBlock === 'function' && liveStatusEffects?.enabled && liveStatusEffects.effects.length > 0) {
+      const effBlock = buildStatusEffectsPromptBlock(liveStatusEffects, charLabel, userName);
+      if (effBlock) entries.push({ id: 'tavern_status_effects', depth: Math.max(0, Math.min(12, liveStatusEffects.injectDepth ?? 2)), role: 'system', order: 26, content: effBlock });
+      if (options?.includeAutoTickPreview && typeof tickStatusEffectsTurn === 'function') {
+        const ticked = tickStatusEffectsTurn(liveStatusEffects);
+        if (ticked.next !== liveStatusEffects) nextStatusEffectsToCommit = ticked.next;
+      }
+    }
+    const liveInWorld = typeof loadTavernInWorldMessages === 'function' ? loadTavernInWorldMessages(targetCardId) : inWorldMessagesState;
+    if (typeof buildInWorldMessagesPromptBlock === 'function' && liveInWorld?.enabled) {
+      const iwBlock = buildInWorldMessagesPromptBlock(liveInWorld);
+      if (iwBlock) entries.push({ id: 'tavern_inworld_msgs', depth: Math.max(0, Math.min(12, liveInWorld.injectDepth ?? 2)), role: 'system', order: 27, content: iwBlock });
+    }
+    const liveContracts = typeof loadTavernContractsLedger === 'function' ? loadTavernContractsLedger(targetCardId) : contractsLedgerState;
+    if (typeof buildContractsLedgerPromptBlock === 'function' && liveContracts?.enabled) {
+      const oathBlock = buildContractsLedgerPromptBlock(liveContracts);
+      if (oathBlock) entries.push({ id: 'tavern_contracts_ledger', depth: Math.max(0, Math.min(12, liveContracts.injectDepth ?? 3)), role: 'system', order: 28, content: oathBlock });
+    }
+    const livePsych = typeof loadTavernPsychProfile === 'function' ? loadTavernPsychProfile(targetCardId) : psychProfileState;
+    if (typeof buildPsychProfilePromptBlock === 'function' && livePsych?.enabled) {
+      const psychBlock = buildPsychProfilePromptBlock(livePsych, charLabel);
+      if (psychBlock) entries.push({ id: 'tavern_psych_profile', depth: 2, role: 'system', order: 29, content: psychBlock });
+    }
+    const liveMilestones = typeof loadTavernMilestones === 'function' ? loadTavernMilestones(targetCardId) : milestonesState;
+    if (typeof buildMilestonesPromptBlock === 'function' && liveMilestones?.enabled) {
+      const msBlock = buildMilestonesPromptBlock(liveMilestones);
+      if (msBlock) entries.push({ id: 'tavern_milestones', depth: Math.max(0, Math.min(12, liveMilestones.injectDepth ?? 3)), role: 'system', order: 30, content: msBlock });
+    }
+    const liveBlueprint = typeof loadTavernOutputBlueprint === 'function' ? loadTavernOutputBlueprint(targetCardId) : outputBlueprintState;
+    if (typeof buildOutputBlueprintPromptBlock === 'function' && liveBlueprint?.enabled) {
+      const bpBlock = buildOutputBlueprintPromptBlock(liveBlueprint);
+      if (bpBlock) entries.push({ id: 'tavern_output_blueprint', depth: 1, role: 'system', order: 31, content: bpBlock });
+    }
+    return { entries, nextClockToCommit, nextStatusEffectsToCommit, shouldClearOneShotCue };
   };
 
   const prepareSceneEcosystemContext = (
@@ -4114,6 +4268,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         anDepthEntries.push({ id: 'wb_after_an', content: combinedWb.afterAnContext, depth: authorNoteState.insertionDepth, role: 'system', order: 200 });
       }
     }
+    const workshopEco = buildWorkshopDepthEntries(activeCard.id, speaker.nickname || speaker.name, userName, {
+      includeStageCue: true,
+    });
     return {
       sessionKey,
       cleanedHistory,
@@ -4126,6 +4283,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         ...extDepthEntries,
         ...slashInjectDepthEntries,
         ...(notepadEcoEntry ? [notepadEcoEntry] : []),
+        ...workshopEco.entries,
       ],
       currentVariables,
       automationIds: combinedWb.automationIds,
@@ -4158,7 +4316,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         const sceneImmersiveCtx = activeImmersiveEnabled && sceneParticipants.length === 1
           ? { ...immersiveCast, protagonist: speaker.name, cardText: immersiveCardText(speaker) }
           : null;
-        let meta: { thinking?: string; usage?: ChatMsg['usage'] } = {};
+        let meta: { thinking?: string; usage?: ChatMsg['usage']; inlineImages?: string[] } = {};
         let reply = (await generateSafeSceneReply(speaker, eco.cleanedHistory, sceneParticipants, controller.signal, promptOverride, undefined, {
           ...(sceneImmersiveCtx ? { immersive: sceneImmersiveCtx } : {}),
           depthEntries: eco.depthEntries,
@@ -4491,7 +4649,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       const regenQuery = generationHistory.slice(Math.max(0, targetIndex - 3), targetIndex).map((m) => m.role === 'assistant' ? immersiveHistoryText(m.content) : m.content).join('\n');
       const regenDb = buildTavernDataBankContext(regenQuery, speaker.id, 3);
       const regenModelOverride = resolveSpeakerModelConfig(speaker.id);
-      let meta: { thinking?: string; usage?: ChatMsg['usage'] } = {};
+      let meta: { thinking?: string; usage?: ChatMsg['usage']; inlineImages?: string[] } = {};
       const guidedEntries: TavernDepthInjectedMessage[] = directorGuidance?.trim()
         ? [
             ...eco.depthEntries,
@@ -4566,6 +4724,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   ...(candidate.thinking ? { thinking: candidate.thinking } : {}),
                   ...(candidate.usage ? { usage: candidate.usage } : {}),
                   ...(candidate.emotion ? { emotion: candidate.emotion } : {}),
+                  ...(candidate.images && candidate.images.length > 0 ? { images: candidate.images } : {}),
                   timestamp: candidate.timestamp,
                 }
               : undefined)
@@ -4573,6 +4732,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           const newMeta: TavernSwipeMeta = {
             ...(meta.thinking ? { thinking: meta.thinking } : {}),
             ...(meta.usage ? { usage: meta.usage } : {}),
+            ...(meta.inlineImages && meta.inlineImages.length > 0 ? { images: meta.inlineImages } : {}),
             emotion: deduced.emotion,
             timestamp: Date.now(),
             ...(meta.usage?.model ? { model: meta.usage.model } : {}),
@@ -4605,7 +4765,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             candidateReplies: candidates,
             activeCandidateIndex: activeIdx,
             swipeInfo,
-            images: undefined,
+            images: meta.inlineImages && meta.inlineImages.length > 0 ? meta.inlineImages : undefined,
             flashImage: undefined,
             translatedContent: undefined,
             translatedThinking: undefined,
@@ -4803,7 +4963,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       if (eco.automationIds.length > 0) void runAutomationQuickReplies(eco.automationIds);
       const contQuery = historyUpToTarget.slice(-3).map((m) => m.role === 'assistant' ? immersiveHistoryText(m.content) : m.content).join('\n');
       const contDb = buildTavernDataBankContext(contQuery, speaker.id, 3);
-      let meta: { thinking?: string; usage?: ChatMsg['usage'] } = {};
+      let meta: { thinking?: string; usage?: ChatMsg['usage']; inlineImages?: string[] } = {};
       let continuation = (await generateSafeSceneReply(
         speaker,
         eco.cleanedHistory,
@@ -4994,6 +5154,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 ...(message.thinking ? { thinking: message.thinking } : { thinking: undefined }),
                 ...(message.usage ? { usage: message.usage } : {}),
                 ...(message.emotion ? { emotion: message.emotion } : {}),
+                ...(message.images && message.images.length > 0 ? { images: message.images } : { images: undefined }),
               }
             : message.swipeInfo?.[idx]
         ));
@@ -5009,7 +5170,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           swipeInfo,
           thinking: targetMeta?.thinking || undefined,
           usage: targetMeta?.usage || undefined,
-          images: undefined,
+          images: targetMeta?.images && targetMeta.images.length > 0 ? targetMeta.images : undefined,
           flashImage: undefined,
           translatedContent: undefined,
           translatedThinking: undefined,
@@ -5054,6 +5215,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 ...(message.thinking ? { thinking: message.thinking } : { thinking: undefined }),
                 ...(message.usage ? { usage: message.usage } : {}),
                 ...(message.emotion ? { emotion: message.emotion } : {}),
+                ...(message.images && message.images.length > 0 ? { images: message.images } : { images: undefined }),
               }
             : message.swipeInfo?.[idx]
         ));
@@ -5069,7 +5231,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           swipeInfo,
           thinking: targetMeta?.thinking || undefined,
           usage: targetMeta?.usage || undefined,
-          images: undefined,
+          images: targetMeta?.images && targetMeta.images.length > 0 ? targetMeta.images : undefined,
           flashImage: undefined,
           translatedContent: undefined,
           translatedThinking: undefined,
@@ -6578,10 +6740,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               : '🎬 已展开导演舞台指令栏（输入 /stage <提示> 或点选预设）';
           }
           if (parsed.action === 'clear') {
-            setDirectorStageCue(createEmptyDirectorStageCue());
+            const cleared = createEmptyDirectorStageCue();
+            directorStageCueRef.current = cleared;
+            setDirectorStageCue(cleared);
             return '已清空导演舞台指令';
           }
-          setDirectorStageCue({ instruction: parsed.instruction, sticky: parsed.sticky });
+          const nextCue = { instruction: parsed.instruction, sticky: parsed.sticky };
+          directorStageCueRef.current = nextCue;
+          setDirectorStageCue(nextCue);
           return `🎬 已装载${parsed.sticky ? '常驻' : '下一轮一次性'}导演指令：${parsed.instruction}`;
         },
         runPlotOracle: (mode, arg) => {
@@ -6949,7 +7115,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           setIsLoading(true);
           try {
             showFeatureNotice(`正在召唤「${guest.name}」临时客串发言…`);
-            let meta: { thinking?: string; usage?: ChatMsg['usage'] } = {};
+            let meta: { thinking?: string; usage?: ChatMsg['usage']; inlineImages?: string[] } = {};
             const reply = (await generateSafeSceneReply(
               guest,
               messagesRef.current,
@@ -7242,6 +7408,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     const finalContent = isOOC && textContent ? `(OOC: ${textContent})` : textContent;
 
     const uploadedImages = attachedImages.length > 0 ? [...attachedImages] : [];
+    const prevAttachedTextFiles = attachedTextFiles.length > 0 ? [...attachedTextFiles] : [];
     const prevAttachedAudios = hasAttachedAudios ? [...attachedAudios] : [];
     const uploadedAudios = hasAttachedAudios
       ? attachedAudios.map((a) => ({ name: a.name, mimeType: a.mimeType, format: a.format, dataUrl: a.dataUrl }))
@@ -7730,150 +7897,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           content: personaOverlaySection,
         });
       }
-      const charStatsDepthEntry = !isOOC && typeof buildCharacterStatsDepthEntry === 'function' && typeof characterStatsState !== 'undefined'
-        ? buildCharacterStatsDepthEntry(characterStatsState, activeCard.nickname || activeCard.name)
-        : null;
-      if (charStatsDepthEntry) {
-        combinedDepthEntries.push(charStatsDepthEntry);
-      }
-      const groupRelDepthEntry = !isOOC && typeof buildGroupRelationsDepthEntry === 'function' && typeof groupRelationsState !== 'undefined'
-        ? buildGroupRelationsDepthEntry(groupRelationsState)
-        : null;
-      if (groupRelDepthEntry) {
-        combinedDepthEntries.push(groupRelDepthEntry);
-      }
-      // ST World Clock @D 注入 + 可选每轮自动推进分钟
-      if (!isOOC && typeof buildWorldClockPromptBlock === 'function' && typeof worldClockState !== 'undefined' && worldClockState.enabled) {
-        const effectiveClock = worldClockState.autoTickMinutes > 0 && typeof advanceWorldClock === 'function'
-          ? advanceWorldClock(worldClockState, worldClockState.autoTickMinutes)
-          : worldClockState;
-        if (effectiveClock !== worldClockState && typeof saveTavernWorldClock === 'function' && typeof setWorldClockState === 'function') {
-          setWorldClockState(saveTavernWorldClock(activeCard.id, effectiveClock));
-        }
-        const clockBlock = buildWorldClockPromptBlock(effectiveClock);
-        if (clockBlock) {
-          combinedDepthEntries.push({
-            id: 'tavern_world_clock',
-            depth: Math.max(0, Math.min(12, effectiveClock.injectDepth ?? 2)),
-            role: 'system',
-            order: 16,
-            content: clockBlock,
-          });
-        }
-      }
-      // ST Director Stage-Direction / OOC Cue @D0（一次性或常驻）
-      if (!isOOC && typeof buildDirectorStagePromptBlock === 'function' && typeof directorStageCue !== 'undefined' && directorStageCue.instruction.trim()) {
-        const stageBlock = buildDirectorStagePromptBlock(directorStageCue);
-        if (stageBlock) {
-          combinedDepthEntries.push({
-            id: 'tavern_director_stage_cue',
-            depth: 0,
-            role: 'system',
-            order: 98,
-            content: stageBlock,
-          });
-        }
-        if (!directorStageCue.sticky && typeof setDirectorStageCue === 'function' && typeof createEmptyDirectorStageCue === 'function') {
-          setDirectorStageCue(createEmptyDirectorStageCue());
-        }
-      }
-      // Wave 22: Inventory (@D2), Clue Board (@D3), Word Ban (@D1), Narrative POV Style (@D1), Arc Beats (@D2)
-      if (!isOOC && typeof buildInventoryPromptBlock === 'function' && typeof inventoryState !== 'undefined' && inventoryState.enabled) {
-        const invBlock = buildInventoryPromptBlock(inventoryState);
-        if (invBlock) {
-          combinedDepthEntries.push({ id: 'tavern_inventory', depth: Math.max(0, Math.min(12, inventoryState.injectDepth ?? 2)), role: 'system', order: 17, content: invBlock });
-        }
-      }
-      if (!isOOC && typeof buildClueBoardPromptBlock === 'function' && typeof clueBoardState !== 'undefined' && clueBoardState.enabled) {
-        const clueBlock = buildClueBoardPromptBlock(clueBoardState, activeCard.nickname || activeCard.name);
-        if (clueBlock) {
-          combinedDepthEntries.push({ id: 'tavern_clue_board', depth: Math.max(0, Math.min(12, clueBoardState.injectDepth ?? 3)), role: 'system', order: 18, content: clueBlock });
-        }
-      }
-      if (!isOOC && typeof buildWordBanPromptBlock === 'function' && typeof wordBanState !== 'undefined' && wordBanState.enabled) {
-        const banBlock = buildWordBanPromptBlock(wordBanState);
-        if (banBlock) {
-          combinedDepthEntries.push({ id: 'tavern_word_ban', depth: 1, role: 'system', order: 22, content: banBlock });
-        }
-      }
-      if (!isOOC && typeof buildNarrativeStylePromptBlock === 'function' && typeof narrativeStyleState !== 'undefined' && narrativeStyleState.enabled) {
-        const styleBlock = buildNarrativeStylePromptBlock(narrativeStyleState);
-        if (styleBlock) {
-          combinedDepthEntries.push({ id: 'tavern_narrative_style', depth: 1, role: 'system', order: 23, content: styleBlock });
-        }
-      }
-      if (!isOOC && typeof buildArcBeatsPromptBlock === 'function' && typeof arcBeatsState !== 'undefined' && arcBeatsState.enabled) {
-        const arcBlock = buildArcBeatsPromptBlock(arcBeatsState);
-        if (arcBlock) {
-          combinedDepthEntries.push({ id: 'tavern_arc_beats', depth: Math.max(0, Math.min(12, arcBeatsState.injectDepth ?? 2)), role: 'system', order: 19, content: arcBlock });
-        }
-      }
-      // Wave 23: Location Map (@D2), Wardrobe (@D2), Speech Fingerprint (@D1), Factions (@D3), Timed Status Effects (@D2 + auto turn tick)
-      if (!isOOC && typeof buildLocationMapPromptBlock === 'function' && typeof locationMapState !== 'undefined' && locationMapState.enabled) {
-        const mapBlock = buildLocationMapPromptBlock(locationMapState);
-        if (mapBlock) {
-          combinedDepthEntries.push({ id: 'tavern_location_map', depth: Math.max(0, Math.min(12, locationMapState.injectDepth ?? 2)), role: 'system', order: 20, content: mapBlock });
-        }
-      }
-      if (!isOOC && typeof buildWardrobePromptBlock === 'function' && typeof wardrobeState !== 'undefined' && wardrobeState.enabled) {
-        const wardBlock = buildWardrobePromptBlock(wardrobeState, activeCard.nickname || activeCard.name);
-        if (wardBlock) {
-          combinedDepthEntries.push({ id: 'tavern_wardrobe', depth: Math.max(0, Math.min(12, wardrobeState.injectDepth ?? 2)), role: 'system', order: 21, content: wardBlock });
-        }
-      }
-      if (!isOOC && typeof buildSpeechStylePromptBlock === 'function' && typeof speechStyleState !== 'undefined' && speechStyleState.enabled) {
-        const voiceBlock = buildSpeechStylePromptBlock(speechStyleState, activeCard.nickname || activeCard.name);
-        if (voiceBlock) {
-          combinedDepthEntries.push({ id: 'tavern_speech_style', depth: 1, role: 'system', order: 24, content: voiceBlock });
-        }
-      }
-      if (!isOOC && typeof buildFactionsPromptBlock === 'function' && typeof factionsState !== 'undefined' && factionsState.enabled) {
-        const facBlock = buildFactionsPromptBlock(factionsState);
-        if (facBlock) {
-          combinedDepthEntries.push({ id: 'tavern_factions', depth: Math.max(0, Math.min(12, factionsState.injectDepth ?? 3)), role: 'system', order: 25, content: facBlock });
-        }
-      }
-      if (!isOOC && typeof buildStatusEffectsPromptBlock === 'function' && typeof statusEffectsState !== 'undefined' && statusEffectsState.enabled && statusEffectsState.effects.length > 0) {
-        const effBlock = buildStatusEffectsPromptBlock(statusEffectsState, activeCard.nickname || activeCard.name, userName);
-        if (effBlock) {
-          combinedDepthEntries.push({ id: 'tavern_status_effects', depth: Math.max(0, Math.min(12, statusEffectsState.injectDepth ?? 2)), role: 'system', order: 26, content: effBlock });
-        }
-        if (typeof tickStatusEffectsTurn === 'function' && typeof saveTavernStatusEffects === 'function' && typeof setStatusEffectsState === 'function') {
-          const ticked = tickStatusEffectsTurn(statusEffectsState);
-          if (ticked.next !== statusEffectsState) {
-            setStatusEffectsState(saveTavernStatusEffects(activeCard.id, ticked.next));
-          }
-        }
-      }
-      // Wave 24: In-World Inbox (@D2), Contracts/Oaths (@D3), Psych Profile (@D2), Milestones (@D3), Output Blueprint (@D1)
-      if (!isOOC && typeof buildInWorldMessagesPromptBlock === 'function' && typeof inWorldMessagesState !== 'undefined' && inWorldMessagesState.enabled) {
-        const iwBlock = buildInWorldMessagesPromptBlock(inWorldMessagesState);
-        if (iwBlock) {
-          combinedDepthEntries.push({ id: 'tavern_inworld_msgs', depth: Math.max(0, Math.min(12, inWorldMessagesState.injectDepth ?? 2)), role: 'system', order: 27, content: iwBlock });
-        }
-      }
-      if (!isOOC && typeof buildContractsLedgerPromptBlock === 'function' && typeof contractsLedgerState !== 'undefined' && contractsLedgerState.enabled) {
-        const oathBlock = buildContractsLedgerPromptBlock(contractsLedgerState);
-        if (oathBlock) {
-          combinedDepthEntries.push({ id: 'tavern_contracts_ledger', depth: Math.max(0, Math.min(12, contractsLedgerState.injectDepth ?? 3)), role: 'system', order: 28, content: oathBlock });
-        }
-      }
-      if (!isOOC && typeof buildPsychProfilePromptBlock === 'function' && typeof psychProfileState !== 'undefined' && psychProfileState.enabled) {
-        const psychBlock = buildPsychProfilePromptBlock(psychProfileState, activeCard.nickname || activeCard.name);
-        if (psychBlock) {
-          combinedDepthEntries.push({ id: 'tavern_psych_profile', depth: 2, role: 'system', order: 29, content: psychBlock });
-        }
-      }
-      if (!isOOC && typeof buildMilestonesPromptBlock === 'function' && typeof milestonesState !== 'undefined' && milestonesState.enabled) {
-        const msBlock = buildMilestonesPromptBlock(milestonesState);
-        if (msBlock) {
-          combinedDepthEntries.push({ id: 'tavern_milestones', depth: Math.max(0, Math.min(12, milestonesState.injectDepth ?? 3)), role: 'system', order: 30, content: msBlock });
-        }
-      }
-      if (!isOOC && typeof buildOutputBlueprintPromptBlock === 'function' && typeof outputBlueprintState !== 'undefined' && outputBlueprintState.enabled) {
-        const bpBlock = buildOutputBlueprintPromptBlock(outputBlueprintState);
-        if (bpBlock) {
-          combinedDepthEntries.push({ id: 'tavern_output_blueprint', depth: 1, role: 'system', order: 31, content: bpBlock });
+      const workshopTurn = typeof buildWorkshopDepthEntries === 'function'
+        ? buildWorkshopDepthEntries(activeCard.id, activeCard.nickname || activeCard.name, userName, {
+            isOOC,
+            includeAutoTickPreview: true,
+            includeStageCue: true,
+          })
+        : { entries: [], nextClockToCommit: null, nextStatusEffectsToCommit: null, shouldClearOneShotCue: false };
+      for (const entry of workshopTurn.entries) {
+        if (!combinedDepthEntries.some((existing) => existing.id === entry.id)) {
+          combinedDepthEntries.push(entry);
         }
       }
       // 发送前一次性导演悄悄话（Pre-send Guided Directive @D0，发完自动清空不入聊天历史）
@@ -8415,6 +8448,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                       updateChatVariables(patch);
                     },
                     worldbooks: sharedWorldbooks,
+                    signal: requestController.signal,
                   });
                   turnToolTraces.push({
                     name: fnName,
@@ -8643,6 +8677,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       setMessages(completedMessages);
       void store.saveSessionAsync(activeCard.id, completedMessages);
       store.touchCardLastChatted(activeCard.id);
+      // 仅在模型成功返回并落盘本轮回复后再提交时钟推进、状态回合扣减与单轮导演指令清理，避免请求失败/中止误消耗
+      if (workshopTurn.nextClockToCommit && typeof saveTavernWorldClock === 'function' && typeof setWorldClockState === 'function') {
+        setWorldClockState(saveTavernWorldClock(activeCard.id, workshopTurn.nextClockToCommit));
+      }
+      if (workshopTurn.nextStatusEffectsToCommit && typeof saveTavernStatusEffects === 'function' && typeof setStatusEffectsState === 'function') {
+        setStatusEffectsState(saveTavernStatusEffects(activeCard.id, workshopTurn.nextStatusEffectsToCommit));
+      }
+      if (workshopTurn.shouldClearOneShotCue && typeof setDirectorStageCue === 'function' && typeof createEmptyDirectorStageCue === 'function') {
+        const clearedCue = createEmptyDirectorStageCue();
+        directorStageCueRef.current = clearedCue;
+        setDirectorStageCue(clearedCue);
+      }
       if (mvuOutcome.changedKeys.length > 0) {
         setChatVariables(mvuOutcome.nextVariables);
         const currentLib = branchLibraryRef.current;
@@ -8808,16 +8854,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           const primaryMeta: TavernSwipeMeta = {
             ...(processedThinking ? { thinking: processedThinking, thinkingDurationMs: Math.max(100, Math.round(performance.now() - turnStartedAt)) } : {}),
             ...(replyUsage ? { usage: replyUsage } : {}),
+            ...(replyInlineImages && replyInlineImages.length > 0 ? { images: replyInlineImages } : {}),
             emotion: deducedEmotion.emotion,
             timestamp: Date.now(),
           };
+          const siblingDepthEntries = [...combinedDepthEntries];
           const bgController = new AbortController();
           const untrackBg = typeof trackAuxController === 'function' ? trackAuxController(bgController) : () => {};
           const bgSessionId = branchLibraryRef.current?.activeSessionId;
           const bgImmersiveCtx = immersiveContext;
           void Promise.allSettled(
             Array.from({ length: extraCount }, async () => {
-              let meta: { thinking?: string; usage?: ChatMsg['usage'] } = {};
+              let meta: { thinking?: string; usage?: ChatMsg['usage']; inlineImages?: string[] } = {};
               const altText = (await generateSafeSceneReply(
                 siblingCard,
                 siblingBaseHistory,
@@ -8827,6 +8875,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 null,
                 {
                   ...(bgImmersiveCtx ? { immersive: bgImmersiveCtx } : {}),
+                  ...(siblingDepthEntries.length > 0 ? { depthEntries: siblingDepthEntries } : {}),
                   generationTrigger: 'regenerate',
                   onMeta: (m) => { meta = m; },
                 },
@@ -8852,6 +8901,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               extraMetas.push({
                 ...(item.value.meta.thinking ? { thinking: item.value.meta.thinking } : {}),
                 ...(item.value.meta.usage ? { usage: item.value.meta.usage } : {}),
+                ...(item.value.meta.inlineImages && item.value.meta.inlineImages.length > 0 ? { images: item.value.meta.inlineImages } : {}),
                 emotion: altEmotion,
                 timestamp: Date.now(),
               });
@@ -8919,7 +8969,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         } else if (
           !forcedPrompt
           && !isEmptyTrigger
-          && Boolean(initialRawText)
+          && (Boolean(initialRawText) || uploadedImages.length > 0 || prevAttachedTextFiles.length > 0 || prevAttachedAudios.length > 0)
           && preGenCfg.restoreUserInput !== false
           && activeCardIdRef.current === requestCardId
           && !(inputRef.current?.value.trim())
@@ -8930,8 +8980,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             setMessages(rolledBack);
             void store.saveSessionAsync(requestCardId, rolledBack);
           }
-          setInput(initialRawText);
+          if (initialRawText) setInput(initialRawText);
           if (uploadedImages.length > 0) setAttachedImages(uploadedImages);
+          if (prevAttachedTextFiles.length > 0 && typeof setAttachedTextFiles === 'function') setAttachedTextFiles(prevAttachedTextFiles);
           if (prevAttachedAudios.length > 0 && typeof setAttachedAudios === 'function') setAttachedAudios(prevAttachedAudios);
           showFeatureNotice('↩️ 已取消生成并恢复刚才的草稿');
         }
@@ -8956,7 +9007,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       } else if (
         !forcedPrompt
         && !isEmptyTrigger
-        && Boolean(initialRawText)
+        && (Boolean(initialRawText) || uploadedImages.length > 0 || prevAttachedTextFiles.length > 0 || prevAttachedAudios.length > 0)
         && preGenCfg.restoreUserInput !== false
         && activeCardIdRef.current === requestCardId
         && !(inputRef.current?.value.trim())
@@ -8964,8 +9015,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         if (userMsg && next.at(-1)?.id === userMsg.id) {
           next.pop();
         }
-        setInput(initialRawText);
+        if (initialRawText) setInput(initialRawText);
         if (uploadedImages.length > 0) setAttachedImages(uploadedImages);
+        if (prevAttachedTextFiles.length > 0 && typeof setAttachedTextFiles === 'function') setAttachedTextFiles(prevAttachedTextFiles);
         if (prevAttachedAudios.length > 0 && typeof setAttachedAudios === 'function') setAttachedAudios(prevAttachedAudios);
       }
       next.push({

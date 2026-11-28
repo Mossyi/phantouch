@@ -173,18 +173,20 @@ export const computeWorldClockSnapshot = (state: TavernWorldClockState): WorldCl
 };
 
 export const advanceWorldClock = (state: TavernWorldClockState, deltaMinutes: number): TavernWorldClockState => {
+  const safeBase = Number.isFinite(state.totalMinutes) ? Math.max(0, Math.round(state.totalMinutes)) : 0;
   const safeDelta = Number.isFinite(deltaMinutes) ? Math.round(deltaMinutes) : 0;
   return {
     ...state,
-    totalMinutes: Math.max(0, Math.round(state.totalMinutes) + safeDelta),
+    totalMinutes: Math.max(0, safeBase + safeDelta),
     updatedAt: Date.now(),
   };
 };
 
 export const jumpWorldClockToNextMorning = (state: TavernWorldClockState, morningHour = 7): TavernWorldClockState => {
-  const safeMinutes = Math.max(0, Math.round(state.totalMinutes));
+  const safeMinutes = Number.isFinite(state.totalMinutes) ? Math.max(0, Math.round(state.totalMinutes)) : 0;
+  const safeHour = Number.isFinite(morningHour) ? Math.max(0, Math.min(23, Math.round(morningHour))) : 7;
   const currentDay = Math.floor(safeMinutes / 1440);
-  const nextDayStart = (currentDay + 1) * 1440 + Math.max(0, Math.min(23, morningHour)) * 60;
+  const nextDayStart = (currentDay + 1) * 1440 + safeHour * 60;
   return {
     ...state,
     totalMinutes: nextDayStart,
@@ -245,10 +247,12 @@ export const addWorldClockScheduledEvent = (
 ): TavernWorldClockState => {
   const cleanTitle = String(title || '').trim();
   if (!cleanTitle) return state;
+  const safeBase = Number.isFinite(state.totalMinutes) ? Math.max(0, Math.round(state.totalMinutes)) : 0;
+  const safeOffset = Number.isFinite(offsetMinutesFromNow) ? Math.round(offsetMinutesFromNow) : 0;
   const ev: WorldClockScheduledEvent = {
     id: `wcev_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     title: cleanTitle,
-    targetTotalMinutes: Math.max(0, Math.round(state.totalMinutes) + Math.round(offsetMinutesFromNow)),
+    targetTotalMinutes: Math.max(0, safeBase + safeOffset),
     note: note.trim() || undefined,
     completed: false,
   };

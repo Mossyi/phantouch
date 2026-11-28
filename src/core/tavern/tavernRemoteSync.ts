@@ -1153,17 +1153,27 @@ export const pushTavernDataToNas = async (options?: {
       }
 
       if (config.allowRemoteDelete) {
-        for (const delKey of [...state.pendingDeletes]) {
+        const latestDeletes = loadTavernNasSyncState().pendingDeletes;
+        for (const delKey of latestDeletes) {
+          if (processedDeletes.has(delKey)) continue;
+          const uploadedVer = processedKeyVersions.get(delKey);
+          if (uploadedVer !== undefined && (keyMutationVersions.get(delKey) || 0) === uploadedVer) {
+            processedDeletes.add(delKey);
+            continue;
+          }
           const parsed = parseSyncItemKey(delKey);
           if (!parsed || !isKindEnabled(config.scope, parsed.kind)) {
             processedDeletes.add(delKey);
             continue;
           }
+          const delVersionBefore = keyMutationVersions.get(delKey) || 0;
           try {
             await deleteSingleItem(config, parsed.kind, parsed.id, webdavManifest);
             delete nextHashes[delKey];
             delete nextMessageCounts[delKey];
-            processedDeletes.add(delKey);
+            if ((keyMutationVersions.get(delKey) || 0) === delVersionBefore) {
+              processedDeletes.add(delKey);
+            }
             result.deleted += 1;
           } catch (error) {
             result.failed += 1;
@@ -1307,8 +1317,10 @@ export const pullTavernDataFromNas = async (
     const store = TavernStore.getInstance();
     await store.hydrateLargeData();
     const state = loadTavernNasSyncState();
+    const targetFingerprint = computeTargetFingerprint(config);
     const nextHashes: Record<string, string> = { ...state.itemHashes };
     const nextMessageCounts: Record<string, number> = { ...state.itemMessageCounts };
+    const restoredKeys = new Set<string>();
 
     await runWithoutSyncEcho(async () => {
       for (let idx = 0; idx < entries.length; idx += 1) {
@@ -1334,6 +1346,7 @@ export const pullTavernDataFromNas = async (
             if (!existing || mode === 'overwrite' || Number(remoteCard.lastChattedAt || 0) >= Number(existing.lastChattedAt || 0)) {
               await store.upsertCardFromSyncAsync(remoteCard);
               result.cardsRestored += 1;
+              restoredKeys.add(key);
               nextHashes[key] = await computeDeterministicHashAsync('card', remoteCard);
             } else {
               result.skipped += 1;
@@ -1350,10 +1363,20 @@ export const pullTavernDataFromNas = async (
             const localMessages = await store.getSessionAsync(item.id);
             const localCount = localMessages?.length ?? 0;
             const remoteCount = remoteSession.messages.length;
+            const remoteHash = await computeDeterministicHashAsync('session', remoteSession);
+            const localLatestTs = localMessages && localMessages.length > 0
+              ? Math.max(...localMessages.map((m: any) => Number(m?.timestamp || 0)))
+              : 0;
+            const remoteUpdatedAt = Number(item.updatedAt || 0);
+            const equalLengthNewer = localCount === remoteCount
+              && remoteCount > 0
+              && nextHashes[key] !== remoteHash
+              && remoteUpdatedAt > localLatestTs;
             const shouldApply = mode === 'overwrite'
               || localCount === 0
               || (localCount <= 1 && remoteCount > 1)
-              || remoteCount > localCount;
+              || remoteCount > localCount
+              || equalLengthNewer;
             if (shouldApply) {
               if (typeof localStorage !== 'undefined') {
                 try { localStorage.removeItem(`ycy_tavern_explicit_reset_${item.id}`); } catch {}
@@ -1385,7 +1408,10 @@ export const pullTavernDataFromNas = async (
               }
               result.sessionsRestored += 1;
               nextHashes[key] = await computeDeterministicHashAsync('session', remoteSession);
-              nextMessageCounts[key] = Math.max(Number(nextMessageCounts[key] || 0), remoteSession.messages.length);
+              restoredKeys.add(key);
+              nextMessageCounts[key] = mode === 'overwrite'
+                ? remoteSession.messages.length
+                : Math.max(Number(nextMessageCounts[key] || 0), remoteSession.messages.length);
             } else {
               result.skipped += 1;
             }
@@ -1402,8 +1428,9 @@ export const pullTavernDataFromNas = async (
             if (mode === 'overwrite') {
               await store.replaceChatArchivesFromSyncAsync(item.id, remoteArchives);
               result.archivesRestored += remoteArchives.length;
+              restoredKeys.add(key);
               nextHashes[key] = await computeDeterministicHashAsync('archive', remoteArchivePayload);
-              nextMessageCounts[key] = Math.max(Number(nextMessageCounts[key] || 0), remoteArchives.length);
+              nextMessageCounts[key] = remoteArchives.length;
             } else {
               const localArchives = await store.getChatArchivesAsync(item.id);
               const existingIds = new Set(localArchives.map((a) => a.id));
@@ -1411,6 +1438,7 @@ export const pullTavernDataFromNas = async (
               if (missing.length > 0) {
                 await store.replaceChatArchivesFromSyncAsync(item.id, [...missing, ...localArchives]);
                 result.archivesRestored += missing.length;
+                restoredKeys.add(key);
                 if (localArchives.length === 0) {
                   nextHashes[key] = await computeDeterministicHashAsync('archive', remoteArchivePayload);
                 }
@@ -1427,6 +1455,7 @@ export const pullTavernDataFromNas = async (
             if (mode === 'overwrite') {
               saveTavernWorldbooks(remoteBooks);
               result.worldbooksRestored += remoteBooks.length;
+              restoredKeys.add(key);
               nextHashes[key] = await computeDeterministicHashAsync('worldbooks', remoteBooks);
             } else {
               const localBooks = loadTavernWorldbooks();
@@ -1555,6 +1584,7 @@ export const pullTavernDataFromNas = async (
               }
             }
             result.presetsRestored += 1;
+            restoredKeys.add(key);
             if (mode === 'overwrite') {
               nextHashes[key] = await computeDeterministicHashAsync('presets', remotePresets);
             }
@@ -1574,13 +1604,21 @@ export const pullTavernDataFromNas = async (
     }
 
     setLiveProgress('');
+    const latestAfterPull = loadTavernNasSyncState();
+    const cleanedPendingDeletes = latestAfterPull.pendingDeletes.filter((k) => !restoredKeys.has(k));
+    const cleanedPendingKeys = mode === 'overwrite'
+      ? latestAfterPull.pendingKeys.filter((k) => !restoredKeys.has(k))
+      : latestAfterPull.pendingKeys;
     saveTavernNasSyncState({
       lastSyncAt: Date.now(),
       lastStatus: result.failed === 0 ? 'ok' : 'error',
       lastError: result.errors[0] || '',
       itemHashes: nextHashes,
       itemMessageCounts: nextMessageCounts,
+      pendingKeys: cleanedPendingKeys,
+      pendingDeletes: cleanedPendingDeletes,
       remoteItemCount: entries.length,
+      targetFingerprint,
     });
     return result;
   } catch (error) {

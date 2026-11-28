@@ -58,6 +58,7 @@ import {
 } from './tavernChatRepository';
 import {
   hydrateLargeTavernStorage,
+  isLargeTavernStorageHydrated,
   readLargeTavernValue,
   removeLargeTavernValue,
   writeLargeTavernValue,
@@ -999,7 +1000,8 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
         const metaTs = Number(m.timestamp);
         const metaModel = typeof m.model === 'string' && m.model.trim() ? m.model.trim().slice(0, 120) : undefined;
         const metaPinned = m.pinned === true;
-        if (!metaThinking && !metaUsage && !metaEmotion && !Number.isFinite(metaTs) && !metaModel && !metaPinned) return undefined;
+        const metaImages = normalizeAttachedImages(m.images, 3_000_000);
+        if (!metaThinking && !metaUsage && !metaEmotion && !Number.isFinite(metaTs) && !metaModel && !metaPinned && !metaImages) return undefined;
         return {
           ...(metaThinking ? { thinking: metaThinking } : {}),
           ...(metaUsage ? { usage: metaUsage } : {}),
@@ -1007,6 +1009,7 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
           ...(Number.isFinite(metaTs) && metaTs > 0 ? { timestamp: metaTs } : {}),
           ...(metaModel ? { model: metaModel } : {}),
           ...(metaPinned ? { pinned: true } : {}),
+          ...(metaImages ? { images: metaImages } : {}),
         };
       });
       if (normalizedSwipes.some(Boolean)) swipeInfo = normalizedSwipes;
@@ -1249,6 +1252,10 @@ export class TavernStore {
     const run = async (): Promise<boolean> => {
       try {
         const { hydratedKeys } = await hydrateLargeTavernStorage();
+        if (!isLargeTavernStorageHydrated()) {
+          // IndexedDB 读失败时严禁将 cardsHydrated 置为 true，避免空/旧卡片列表覆写离线大数据
+          return false;
+        }
         const hadPending = this.pendingCardUpserts.size > 0 || this.pendingCardPatches.size > 0 || this.pendingCardDeletes.size > 0;
         let changed = false;
 
@@ -1307,14 +1314,7 @@ export class TavernStore {
         }
         return changed;
       } catch {
-        const hadPendingOnErr = this.pendingCardUpserts.size > 0 || this.pendingCardPatches.size > 0 || this.pendingCardDeletes.size > 0;
-        this.pendingCardUpserts.clear();
-        this.pendingCardPatches.clear();
-        this.pendingCardDeletes.clear();
-        this.cardsHydrated = true;
-        if (hadPendingOnErr) {
-          void this.saveCardsAsync();
-        }
+        // IDB 回填抛出异常时保持 cardsHydrated=false 与挂起变更，绝不覆盖未水合的大卡数据
         return false;
       } finally {
         this.hydrationPromise = null;

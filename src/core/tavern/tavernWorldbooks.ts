@@ -1307,6 +1307,11 @@ export const matchTavernWorldbooks = (
   if (candidates.length === 0) {
     for (const book of activeBooks) {
       const isCharBound = Boolean(options.cardId && book.boundCardIds?.includes(options.cardId));
+      const fallbackBaseScan = messages
+        .slice(-Math.min(messages.length || 1, book.scanDepth))
+        .map((m) => messageContent(m, includeNames, options.macroContext))
+        .filter(Boolean)
+        .join('\n');
       for (const entry of book.entries) {
         if (!entry.enabled) continue;
         const parsedDeco = parseWorldbookDecorators(entry.content, entry.decorators);
@@ -1317,7 +1322,45 @@ export const matchTavernWorldbooks = (
         if (!matchesCharacterFilter(entry, options.scanData)) continue;
         if (entry.delay && entry.delay > 0 && messageCount < entry.delay) continue;
         const key = `${book.id}::${entry.id}`;
-        if (matchedIds.has(key)) continue;
+        if (matchedIds.has(key) || failedProbIds.has(key)) continue;
+
+        const rawTiming = existingSessionStates?.get(key);
+        const timingStale = Boolean(
+          rawTiming?.activatedAtTurn !== undefined
+          && (
+            turnCount < rawTiming.activatedAtTurn
+            || (turnCount === rawTiming.activatedAtTurn && options.scanData?.trigger === 'regenerate')
+          ),
+        );
+        if (timingStale) staleTimingKeys.add(key);
+        const timing = timingStale ? undefined : rawTiming;
+        const isStickyActive = Boolean(timing?.stickyUntilTurn && turnCount <= timing.stickyUntilTurn);
+        if (!isStickyActive && timing?.cooldownUntilTurn && turnCount <= timing.cooldownUntilTurn) continue;
+
+        if (parsedDeco.excludeKeys.length > 0) {
+          const extraScan = buildEntryExtraScanText(entry, options.scanData);
+          const effectiveScanText = [fallbackBaseScan, globalExtraScan, extraScan].filter(Boolean).join('\n');
+          const effectiveMatchEntry = (
+            (!entry.caseSensitive && options.defaultCaseSensitive)
+            || (!entry.matchWholeWords && options.defaultMatchWholeWords)
+          )
+            ? {
+                ...entry,
+                caseSensitive: entry.caseSensitive || Boolean(options.defaultCaseSensitive),
+                matchWholeWords: entry.matchWholeWords || Boolean(options.defaultMatchWholeWords),
+              }
+            : entry;
+          if (effectiveScanText && parsedDeco.excludeKeys.some((ek) => containsKeyword(effectiveScanText, ek, effectiveMatchEntry, options.macroContext))) {
+            continue;
+          }
+        }
+
+        const prob = entry.probability ?? 100;
+        if (!isStickyActive && prob < 100 && rng() * 100 >= prob) {
+          failedProbIds.add(key);
+          continue;
+        }
+
         matchedIds.add(key);
         const resolvedEntry: TavernWorldbookEntry = {
           ...entry,
@@ -1331,7 +1374,7 @@ export const matchTavernWorldbooks = (
           match: { bookId: book.id, bookName: book.name, entry: resolvedEntry },
           score: 1,
           isCharBound,
-          wasStickyActive: false,
+          wasStickyActive: isStickyActive,
         });
       }
     }

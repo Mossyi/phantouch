@@ -25,6 +25,7 @@ export interface TavernToolCallContext {
   updateVariables: (patch: Record<string, string>) => void;
   worldbooks?: TavernWorldbook[];
   rng?: () => number;
+  signal?: AbortSignal;
 }
 
 /**
@@ -117,7 +118,7 @@ export const executeTavernBuiltInTool = async (
   ctx: TavernToolCallContext,
 ): Promise<{ success: boolean; summary: string }> => {
   if (isTavernMcpToolName(name)) {
-    return callTavernMcpTool(name, args);
+    return callTavernMcpTool(name, args, undefined, ctx.signal);
   }
   const safeArgs: Record<string, any> = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
   switch (name) {

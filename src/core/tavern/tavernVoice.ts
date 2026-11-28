@@ -41,6 +41,13 @@ export const inferTavernVoiceEngine = (voiceId: unknown): TavernRoleTtsEngine | 
   return undefined;
 };
 
+const parseOptionalFiniteNumber = (value: unknown): number | undefined => {
+  if (value === undefined || value === null || typeof value === 'boolean') return undefined;
+  if (typeof value === 'string' && value.trim() === '') return undefined;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+};
+
 export const resolveTavernVoiceConfig = (
   settings: TavernVoiceSettings | undefined,
   currentEngine: TTSEngineType,
@@ -51,15 +58,16 @@ export const resolveTavernVoiceConfig = (
   const option = getTavernTtsVoiceOptions(currentEngine).find((voice) => voice.id === settings.voiceId);
   if (!option) return undefined;
 
-  const rate = Number(settings.speed);
-  const pitch = Number(settings.pitch);
-  const gain = Number(settings.gain);
+  const rate = parseOptionalFiniteNumber(settings.speed);
+  const pitch = parseOptionalFiniteNumber(settings.pitch);
+  const gain = parseOptionalFiniteNumber(settings.gain);
+  const hasExplicitTuning = rate !== undefined || pitch !== undefined || gain !== undefined;
   const config: VoiceConfig = {
     gender: option.gender === '男声' ? 'male' : 'female',
-    rate: Number.isFinite(rate) ? Math.max(0.5, Math.min(2, rate)) : 1,
-    pitch: Number.isFinite(pitch) ? Math.max(0.5, Math.min(2, pitch)) : 1,
-    gain: Number.isFinite(gain) ? Math.max(-10, Math.min(10, gain)) : 0,
-    absoluteTuning: true,
+    rate: rate !== undefined ? Math.max(0.5, Math.min(2, rate)) : 1,
+    pitch: pitch !== undefined ? Math.max(0.5, Math.min(2, pitch)) : 1,
+    gain: gain !== undefined ? Math.max(-10, Math.min(10, gain)) : 0,
+    ...(hasExplicitTuning ? { absoluteTuning: true } : {}),
   };
   if (currentEngine === 'siliconflow') config.siliconflowVoice = option.id;
   if (currentEngine === 'volcengine_tts') config.volcengineVoice = option.id;

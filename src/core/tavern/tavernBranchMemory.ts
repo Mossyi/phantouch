@@ -348,6 +348,10 @@ export const replaceActiveBranchMemory = (library: TavernBranchLibrary, next: Ta
     promptForceWords: next.promptForceWords,
     contextWindowTokens: next.contextWindowTokens,
     historyMessages: next.historyMessages,
+    recallEnabled: next.recallEnabled,
+    blockedMessageIds: next.blockedMessageIds,
+    episodicChunks: next.episodicChunks,
+    updatedAt: next.updatedAt,
     sessionId: current.sessionId,
   };
   const normalized = normalizeTavernMemoryState(mergedInput);
@@ -485,7 +489,6 @@ export const restoreBranchSnapshot = (
     enabled: snapshot.enabled ?? fallbackSession.enabled,
     autoSummarize: snapshot.autoSummarize ?? fallbackSession.autoSummarize,
     autoEveryMessages: snapshot.autoEveryMessages ?? fallbackSession.autoEveryMessages,
-    ...pickSt119MemorySettings(fallbackSession),
     ...pickSt119MemorySettings(snapshot),
     summary: snapshot.summary,
     previousSummary: snapshot.previousSummary,

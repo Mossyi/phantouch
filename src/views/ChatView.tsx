@@ -100,6 +100,8 @@ export const ChatView: React.FC = () => {
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const chatContainerRef = useRef<HTMLDivElement | null>(null);
+  const inputTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const atBottomRef = useRef(true);
 
   const allPersonas = getAllPersonas();
   const currentPersona =
@@ -124,7 +126,7 @@ export const ChatView: React.FC = () => {
   }, [speakMessage, currentPersona.voiceConfig]);
 
   useEffect(() => {
-    if (chatContainerRef.current) {
+    if (chatContainerRef.current && atBottomRef.current) {
       chatContainerRef.current.scrollTo({
         top: chatContainerRef.current.scrollHeight,
         behavior: 'smooth',
@@ -132,10 +134,17 @@ export const ChatView: React.FC = () => {
     }
   }, [messages, isChatLoading]);
 
-  // 视口变动（软键盘弹起/收起）时，自动保持贴底
+  // 输入清空时（发送后或语音重置）恢复输入框默认高度
+  useEffect(() => {
+    if (!input && inputTextareaRef.current) {
+      inputTextareaRef.current.style.height = '';
+    }
+  }, [input]);
+
+  // 视口变动（软键盘弹起/收起）时，仅在贴底时自动保持贴底
   useEffect(() => {
     const handleViewportResize = () => {
-      if (chatContainerRef.current) {
+      if (chatContainerRef.current && atBottomRef.current) {
         chatContainerRef.current.scrollTop = chatContainerRef.current.scrollHeight;
       }
     };
@@ -191,7 +200,7 @@ export const ChatView: React.FC = () => {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       handleSend();
     }
@@ -667,7 +676,14 @@ export const ChatView: React.FC = () => {
       </div>
 
       {/* 消息滚动列表 (自适应高度，仅内容滚动) */}
-      <div ref={chatContainerRef} className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 space-y-3.5 relative z-0 overscroll-contain">
+      <div
+        ref={chatContainerRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          atBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 80;
+        }}
+        className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 space-y-3.5 relative z-0 overscroll-contain"
+      >
         {messages.length > visibleHistoryCount && (
           <div className="flex items-center justify-center gap-2 py-1 animate-fade-in">
             <button
@@ -745,7 +761,8 @@ export const ChatView: React.FC = () => {
             {/* 麦克风语音录制按钮 */}
             <button
               onClick={handleToggleVoiceInput}
-              className={`liquid-btn p-2.5 rounded-2xl border transition-all active:scale-95 shrink-0 ${
+              disabled={isChatLoading && !isListening}
+              className={`liquid-btn p-2.5 rounded-2xl border transition-all active:scale-95 shrink-0 disabled:opacity-45 ${
                 isListening
                   ? 'bg-rose-600 text-white border-rose-500 animate-pulse shadow-md shadow-rose-500/30'
                   : 'bg-white/80 hover:bg-white text-pink-700 border-white/90 shadow-xs backdrop-blur-md'
@@ -756,6 +773,7 @@ export const ChatView: React.FC = () => {
             </button>
 
             <textarea
+              ref={inputTextareaRef}
               rows={2}
               value={input}
               onChange={(e) => setInput(e.target.value)}

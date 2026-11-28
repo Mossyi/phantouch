@@ -1,3 +1,5 @@
+import { Capacitor } from '@capacitor/core';
+import { App } from '@capacitor/app';
 import currentBuild from '../../../version.json';
 import { readPreference, writePreference } from '../ui/localPreferences';
 import { APP_UPDATE_MANIFEST_URL } from './updateEndpoints';
@@ -128,11 +130,28 @@ export const checkForUpdates = async (): Promise<CheckUpdateResult> => {
     };
   }
 
-  const hasUpdate = fetchedInfo.versionCode > currentBuild.versionCode;
+  let effectiveVersion = currentBuild.version;
+  let effectiveVersionCode = currentBuild.versionCode;
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const info = await App.getInfo();
+      const nativeBuildCode = Number.parseInt(String(info?.build ?? ''), 10);
+      if (Number.isFinite(nativeBuildCode) && nativeBuildCode > 0) {
+        effectiveVersionCode = nativeBuildCode;
+      }
+      if (typeof info?.version === 'string' && info.version.trim()) {
+        effectiveVersion = info.version.trim();
+      }
+    } catch {
+      // 原生信息读取失败时回退至构建时 version.json
+    }
+  }
+
+  const hasUpdate = fetchedInfo.versionCode > effectiveVersionCode;
   return {
     hasUpdate,
-    currentVersion: currentBuild.version,
-    currentVersionCode: currentBuild.versionCode,
+    currentVersion: effectiveVersion,
+    currentVersionCode: effectiveVersionCode,
     remoteInfo: fetchedInfo,
   };
 };

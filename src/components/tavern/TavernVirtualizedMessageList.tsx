@@ -21,11 +21,12 @@ const DEFAULT_ESTIMATED_HEIGHT = 180;
 
 interface VirtualRowProps {
   itemId: string;
+  rowSpacingClass: string;
   onMeasure: (id: string, height: number) => void;
   children: React.ReactNode;
 }
 
-const VirtualRow: React.FC<VirtualRowProps> = React.memo(({ itemId, onMeasure, children }) => {
+const VirtualRow: React.FC<VirtualRowProps> = React.memo(({ itemId, rowSpacingClass, onMeasure, children }) => {
   const rowRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -42,10 +43,25 @@ const VirtualRow: React.FC<VirtualRowProps> = React.memo(({ itemId, onMeasure, c
     return () => observer.disconnect();
   }, [itemId, onMeasure]);
 
-  return <div ref={rowRef}>{children}</div>;
+  return <div ref={rowRef} className={rowSpacingClass}>{children}</div>;
 });
 
 VirtualRow.displayName = 'VirtualRow';
+
+const splitSpaceYClass = (className: string): { containerClass: string; rowSpacingClass: string } => {
+  const tokens = className.split(/\s+/).filter(Boolean);
+  let rowSpacingClass = 'pb-3';
+  const kept: string[] = [];
+  for (const token of tokens) {
+    if (token === 'space-y-3') rowSpacingClass = 'pb-3';
+    else if (token === 'space-y-2.5') rowSpacingClass = 'pb-2.5';
+    else if (token === 'space-y-2') rowSpacingClass = 'pb-2';
+    else if (token === 'space-y-4') rowSpacingClass = 'pb-4';
+    else if (token.startsWith('space-y-')) rowSpacingClass = token.replace(/^space-y-/, 'pb-');
+    else kept.push(token);
+  }
+  return { containerClass: kept.join(' '), rowSpacingClass };
+};
 
 /**
  * 轻量可变高度视口窗口化消息列表（支持 500–2000+ 楼长剧情流畅滚动）：
@@ -65,8 +81,10 @@ export function TavernVirtualizedMessageList<T extends { id: string }>({
 }: TavernVirtualizedMessageListProps<T>): React.ReactElement {
   const shouldVirtualize = items.length > virtualizeThreshold;
   const heightCacheRef = useRef<Map<string, number>>(new Map());
+  const itemOffsetsRef = useRef<Map<string, number>>(new Map());
   const [measureVersion, setMeasureVersion] = useState(0);
   const [viewport, setViewport] = useState({ scrollTop: 0, clientHeight: 800 });
+  const { containerClass: virtualContainerClass, rowSpacingClass } = useMemo(() => splitSpaceYClass(className), [className]);
 
   // 清理已删除消息的高度缓存
   useEffect(() => {
@@ -114,25 +132,38 @@ export function TavernVirtualizedMessageList<T extends { id: string }>({
 
   const handleMeasure = useCallback((id: string, height: number) => {
     const prev = heightCacheRef.current.get(id);
+    const baseline = prev ?? estimatedItemHeight;
     if (prev !== undefined && Math.abs(prev - height) < 4) return;
+    const delta = height - baseline;
     heightCacheRef.current.set(id, height);
+    // 向上回翻时，视口上方刚挂载的行从估算高度变为真实高度会产生高度差；补偿 scrollTop 防止阅读跳动
+    const container = scrollContainerRef.current;
+    const itemTop = itemOffsetsRef.current.get(id);
+    if (container && itemTop !== undefined && Math.abs(delta) >= 4 && itemTop + baseline <= container.scrollTop + 4) {
+      container.scrollTop = Math.max(0, container.scrollTop + delta);
+    }
     setMeasureVersion((v) => v + 1);
-  }, []);
+  }, [estimatedItemHeight, scrollContainerRef]);
 
   const layout = useMemo(() => {
     if (!shouldVirtualize) return null;
     const count = items.length;
     const offsets = new Float64Array(count + 1);
+    const offsetMap = new Map<string, number>();
     const cache = heightCacheRef.current;
     for (let i = 0; i < count; i += 1) {
+      offsetMap.set(items[i].id, offsets[i]);
       const h = cache.get(items[i].id) ?? estimatedItemHeight;
       offsets[i + 1] = offsets[i] + h;
     }
+    itemOffsetsRef.current = offsetMap;
 
-    const viewStart = Math.max(0, viewport.scrollTop - overscanPx);
-    const viewEnd = viewport.scrollTop + viewport.clientHeight + overscanPx;
+    const totalHeight = offsets[count];
+    const effectiveScrollTop = Math.max(0, Math.min(viewport.scrollTop, Math.max(0, totalHeight - viewport.clientHeight)));
+    const viewStart = Math.max(0, effectiveScrollTop - overscanPx);
+    const viewEnd = effectiveScrollTop + viewport.clientHeight + overscanPx;
 
-    // 二分查找 startIndex
+    // 二分查找 startIndex（严格钳位 <= count - 1，防止 /cut /del 后列表缩水时渲染出空窗口）
     let lo = 0;
     let hi = count;
     while (lo < hi) {
@@ -140,7 +171,7 @@ export function TavernVirtualizedMessageList<T extends { id: string }>({
       if (offsets[mid + 1] < viewStart) lo = mid + 1;
       else hi = mid;
     }
-    let startIndex = Math.max(0, lo);
+    let startIndex = count > 0 ? Math.max(0, Math.min(count - 1, lo)) : 0;
 
     // 二分查找 endIndex
     lo = startIndex;
@@ -154,16 +185,17 @@ export function TavernVirtualizedMessageList<T extends { id: string }>({
 
     // 若靠近底部或需要保证尾部最新楼层挂载，扩展到尾部
     const tailStart = Math.max(0, count - keepTailCount);
-    if (endIndex >= tailStart - 4 || viewport.scrollTop + viewport.clientHeight >= offsets[count] - overscanPx) {
+    if (endIndex >= tailStart - 4 || effectiveScrollTop + viewport.clientHeight >= totalHeight - overscanPx) {
       endIndex = count;
+      if (startIndex > tailStart) startIndex = tailStart;
     }
 
-    // 若存在定位消息，将其纳入渲染窗口
+    // 若存在定位消息且在当前窗口外，将其作为孤立锚点单独挂载，避免一口气拉伸整个区间导致挂载数百条消息
+    let isolatedPinnedIndex = -1;
     if (pinnedItemId) {
       const pinnedIdx = items.findIndex((it) => it.id === pinnedItemId);
-      if (pinnedIdx >= 0) {
-        startIndex = Math.min(startIndex, pinnedIdx);
-        endIndex = Math.max(endIndex, pinnedIdx + 1);
+      if (pinnedIdx >= 0 && (pinnedIdx < startIndex || pinnedIdx >= endIndex)) {
+        isolatedPinnedIndex = pinnedIdx;
       }
     }
 
@@ -172,6 +204,7 @@ export function TavernVirtualizedMessageList<T extends { id: string }>({
     return {
       startIndex,
       endIndex,
+      isolatedPinnedIndex,
       topSpacerPx,
       bottomSpacerPx,
     };
@@ -188,21 +221,34 @@ export function TavernVirtualizedMessageList<T extends { id: string }>({
   }
 
   const slice = items.slice(layout.startIndex, layout.endIndex);
+  const pinnedItem = layout.isolatedPinnedIndex >= 0 ? items[layout.isolatedPinnedIndex] : null;
+  const pinnedBefore = Boolean(pinnedItem && layout.isolatedPinnedIndex < layout.startIndex);
+  const pinnedAfter = Boolean(pinnedItem && layout.isolatedPinnedIndex >= layout.endIndex);
   return (
-    <div className={className} data-virtualized-list="true" data-rendered-count={slice.length}>
+    <div className={virtualContainerClass} data-virtualized-list="true" data-rendered-count={slice.length + (pinnedItem ? 1 : 0)}>
+      {pinnedBefore && pinnedItem && (
+        <VirtualRow key={pinnedItem.id} itemId={pinnedItem.id} rowSpacingClass={rowSpacingClass} onMeasure={handleMeasure}>
+          {renderItem(pinnedItem, layout.isolatedPinnedIndex)}
+        </VirtualRow>
+      )}
       {layout.topSpacerPx > 0 && (
         <div aria-hidden="true" style={{ height: `${layout.topSpacerPx}px` }} />
       )}
       {slice.map((item, offset) => {
         const realIdx = layout.startIndex + offset;
         return (
-          <VirtualRow key={item.id} itemId={item.id} onMeasure={handleMeasure}>
+          <VirtualRow key={item.id} itemId={item.id} rowSpacingClass={rowSpacingClass} onMeasure={handleMeasure}>
             {renderItem(item, realIdx)}
           </VirtualRow>
         );
       })}
       {layout.bottomSpacerPx > 0 && (
         <div aria-hidden="true" style={{ height: `${layout.bottomSpacerPx}px` }} />
+      )}
+      {pinnedAfter && pinnedItem && (
+        <VirtualRow key={pinnedItem.id} itemId={pinnedItem.id} rowSpacingClass={rowSpacingClass} onMeasure={handleMeasure}>
+          {renderItem(pinnedItem, layout.isolatedPinnedIndex)}
+        </VirtualRow>
       )}
     </div>
   );

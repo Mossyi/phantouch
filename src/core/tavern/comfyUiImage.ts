@@ -211,9 +211,14 @@ const fetchComfyUiImage = async (
   url.searchParams.set('subfolder', image.subfolder);
   url.searchParams.set('type', image.type);
   const controller = new AbortController();
+  let timedOut = false;
   const abort = () => controller.abort(signal?.reason);
-  signal?.addEventListener('abort', abort, { once: true });
-  const timer = globalThis.setTimeout(() => controller.abort(), 30_000);
+  if (signal?.aborted) controller.abort(signal.reason);
+  else signal?.addEventListener('abort', abort, { once: true });
+  const timer = globalThis.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 30_000);
   try {
     const requestUrl = getBrowserCompatibleRequestUrl(
       url.toString(),
@@ -232,6 +237,9 @@ const fetchComfyUiImage = async (
       binary += String.fromCharCode(...bytes.subarray(offset, offset + 32_768));
     }
     return `data:${contentType};base64,${btoa(binary)}`;
+  } catch (error) {
+    if (timedOut && !signal?.aborted) throw new Error('读取 ComfyUI 图片超时');
+    throw error;
   } finally {
     globalThis.clearTimeout(timer);
     signal?.removeEventListener('abort', abort);

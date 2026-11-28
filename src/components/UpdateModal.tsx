@@ -35,6 +35,8 @@ export function UpdateModal() {
   const closeModal = useUpdateStore((state) => state.closeModal);
   const setNotice = useUpdateStore((state) => state.setNotice);
   const setOtaBusy = useUpdateStore((state) => state.setOtaBusy);
+  const setApkBusy = useUpdateStore((state) => state.setApkBusy);
+  const markOtaPendingRestart = useUpdateStore((state) => state.markOtaPendingRestart);
 
   const nativeApp = isAndroidApp();
   const otaSupported = isOtaSupported();
@@ -53,12 +55,19 @@ export function UpdateModal() {
   const [otaDownloading, setOtaDownloading] = useState(false);
   const [otaProgress, setOtaProgress] = useState(0);
   const [otaApplying, setOtaApplying] = useState(false);
+  const apkActionBusyRef = useRef(false);
+  const otaActionBusyRef = useRef(false);
+  const downloadSessionRef = useRef(0);
   const updateBusy = installing || otaDownloading || otaApplying;
   const handleCloseRef = useRef<() => void>(() => closeModal());
   useEffect(() => {
     setOtaBusy(otaDownloading || otaApplying);
     return () => setOtaBusy(false);
   }, [otaDownloading, otaApplying, setOtaBusy]);
+  useEffect(() => {
+    setApkBusy(downloading || installing);
+    return () => setApkBusy(false);
+  }, [downloading, installing, setApkBusy]);
   useOverlayBack(() => {
     if (!updateBusy) handleCloseRef.current();
   }, Boolean(modalKind));
@@ -136,13 +145,13 @@ export function UpdateModal() {
       setErrorText('当前版本未提供 APK 下载地址，请稍后重试');
       return;
     }
-    if (downloading) {
-      await cancelApkDownload().catch(() => {});
-      return;
-    }
+    if (apkActionBusyRef.current) return;
+    apkActionBusyRef.current = true;
+    const session = ++downloadSessionRef.current;
     setErrorText('');
     try {
       const allowed = await canInstallPackages();
+      if (downloadSessionRef.current !== session) return;
       setInstallPermission(allowed);
       if (!allowed) {
         await openInstallPermissionSettings();
@@ -156,16 +165,19 @@ export function UpdateModal() {
       setDownloadTotal(apkInfo?.apkSize || 0);
 
       const stopProgress = await onDownloadProgress((event) => {
+        if (downloadSessionRef.current !== session) return;
         setDownloadProgress(event.progress);
         setDownloadedBytes(event.downloadedBytes);
         if (event.totalBytes > 0) setDownloadTotal(event.totalBytes);
       });
       try {
+        if (downloadSessionRef.current !== session) return;
         const result = await downloadApk({
           url: apkUrl,
           fileName: deriveApkFileName(apkUrl, apkInfo?.version || ''),
           sha256: apkInfo?.apkSha256,
         });
+        if (downloadSessionRef.current !== session) return;
         setInstalling(true);
         setNotice('安装包已下载并校验通过，正在调起系统安装程序…');
         await installApk(result.filePath);
@@ -173,15 +185,21 @@ export function UpdateModal() {
         stopProgress();
       }
     } catch (error) {
-      setErrorText(`应用内更新失败：${error instanceof Error ? error.message : String(error)}`);
+      if (downloadSessionRef.current === session) {
+        setErrorText(`应用内更新失败：${error instanceof Error ? error.message : String(error)}`);
+      }
     } finally {
-      setDownloading(false);
-      setInstalling(false);
+      if (downloadSessionRef.current === session) {
+        setDownloading(false);
+        setInstalling(false);
+      }
+      apkActionBusyRef.current = false;
     }
   };
 
   const handleDownloadOta = async (immediate: boolean) => {
-    if (!otaResult?.hasUpdate) return;
+    if (!otaResult?.hasUpdate || otaActionBusyRef.current) return;
+    otaActionBusyRef.current = true;
     setOtaDownloading(true);
     setOtaProgress(0);
     setErrorText('');
@@ -192,14 +210,18 @@ export function UpdateModal() {
       setOtaApplying(true);
       setNotice(immediate ? '热更新已就绪，正在重启应用…' : '热更新已下载，将在下次启动时自动生效');
       await applyOtaBundle(bundle.id, immediate);
+      if (!immediate) {
+        markOtaPendingRestart(summary.version);
+        setNotice(`已应用热更新 ${summary.version}，下次启动生效`);
+      }
       closeModal();
-      if (!immediate) setNotice(`已应用热更新 ${summary.version}，下次启动生效`);
     } catch (error) {
       setErrorText(`热更新下载失败：${error instanceof Error ? error.message : String(error)}`);
     } finally {
       stopProgress?.();
       setOtaDownloading(false);
       setOtaApplying(false);
+      otaActionBusyRef.current = false;
     }
   };
 
@@ -210,8 +232,10 @@ export function UpdateModal() {
 
   const handleClose = async () => {
     if (closeBlocked) return;
-    if (downloading) {
+    downloadSessionRef.current += 1;
+    if (downloading || apkActionBusyRef.current) {
       await cancelApkDownload().catch(() => {});
+      setDownloading(false);
     }
     closeModal();
   };
@@ -322,7 +346,7 @@ export function UpdateModal() {
                   <button
                     type="button"
                     onClick={handleNativeUpdate}
-                    disabled={installing || !apkUrl}
+                    disabled={downloading || installing || !apkUrl}
                     className="w-full py-2.5 rounded-2xl bg-gradient-to-r from-pink-500 to-rose-500 text-white font-black text-xs shadow-md shadow-pink-500/20 hover:from-pink-600 hover:to-rose-600 active:scale-[0.98] transition flex items-center justify-center gap-1.5 disabled:opacity-60"
                   >
                     {downloading ? <LoaderCircle className="w-4 h-4 animate-spin" /> : <HardDriveDownload className="w-4 h-4" />}

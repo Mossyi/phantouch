@@ -24,7 +24,7 @@ export interface TavernMcpServerConfig {
   lastSyncedAt?: number;
 }
 
-const transientMcpAuth = new Map<string, string>();
+const transientMcpAuth = new Map<string, { auth: string; origin: string }>();
 
 const sanitizeSlug = (raw: string, fallback: string): string => {
   const s = String(raw || '')
@@ -51,9 +51,14 @@ const normalizeToolDef = (value: unknown): TavernMcpToolDef | null => {
     : '';
   if (!name) return null;
   const description = typeof raw.description === 'string' ? raw.description.trim().slice(0, 400) : `Remote MCP tool ${name}`;
-  const inputSchema = raw.inputSchema && typeof raw.inputSchema === 'object' && !Array.isArray(raw.inputSchema)
+  const rawSchema = raw.inputSchema && typeof raw.inputSchema === 'object' && !Array.isArray(raw.inputSchema)
     ? raw.inputSchema as Record<string, unknown>
-    : { type: 'object', properties: {} };
+    : null;
+  const inputSchema: Record<string, unknown> = rawSchema && typeof rawSchema.type === 'string' && rawSchema.type.trim()
+    ? (rawSchema.type === 'object' && (!rawSchema.properties || typeof rawSchema.properties !== 'object')
+        ? { ...rawSchema, properties: {} }
+        : rawSchema)
+    : { type: 'object', properties: {}, ...(rawSchema || {}) };
   return { name, description, inputSchema };
 };
 
@@ -103,7 +108,8 @@ export const loadTavernMcpServers = (): TavernMcpServerConfig[] => {
       .map((item, idx) => {
         const norm = normalizeTavernMcpServer(item, idx);
         if (!norm) return null;
-        const memAuth = transientMcpAuth.get(norm.id);
+        const memEntry = transientMcpAuth.get(norm.id);
+        const memAuth = memEntry && memEntry.origin === getOrigin(norm.url) ? memEntry.auth : '';
         return memAuth && !norm.authHeader ? { ...norm, authHeader: memAuth } : norm;
       })
       .filter((s): s is TavernMcpServerConfig => Boolean(s));
@@ -119,8 +125,12 @@ export const saveTavernMcpServers = (servers: readonly TavernMcpServerConfig[]):
     .map((s, idx) => normalizeTavernMcpServer(s, idx, prevById.get(s.id)))
     .filter((s): s is TavernMcpServerConfig => Boolean(s));
 
+  const activeIds = new Set(normalized.map((s) => s.id));
+  for (const id of [...transientMcpAuth.keys()]) {
+    if (!activeIds.has(id)) transientMcpAuth.delete(id);
+  }
   const toPersist = normalized.map((s) => {
-    if (s.authHeader) transientMcpAuth.set(s.id, s.authHeader);
+    if (s.authHeader) transientMcpAuth.set(s.id, { auth: s.authHeader, origin: getOrigin(s.url) });
     else transientMcpAuth.delete(s.id);
     return {
       ...s,
@@ -135,6 +145,33 @@ export const saveTavernMcpServers = (servers: readonly TavernMcpServerConfig[]):
   return normalized;
 };
 
+const readBoundedResponseText = async (resp: Response, maxBytes = 512_000): Promise<string> => {
+  const reader = resp.body?.getReader?.();
+  if (!reader) return (await resp.text()).slice(0, maxBytes);
+  const decoder = new TextDecoder();
+  let totalBytes = 0;
+  let result = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      if (totalBytes + value.byteLength > maxBytes) {
+        const remain = Math.max(0, maxBytes - totalBytes);
+        if (remain > 0) result += decoder.decode(value.subarray(0, remain), { stream: false });
+        try { await reader.cancel(); } catch {}
+        break;
+      }
+      totalBytes += value.byteLength;
+      result += decoder.decode(value, { stream: true });
+    }
+    result += decoder.decode();
+    return result;
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+};
+
 const mcpJsonRpcRequest = async (
   server: Pick<TavernMcpServerConfig, 'url' | 'authHeader'>,
   method: string,
@@ -147,8 +184,10 @@ const mcpJsonRpcRequest = async (
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const onOuterAbort = () => controller.abort();
-  signal?.addEventListener('abort', onOuterAbort, { once: true });
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener('abort', onOuterAbort, { once: true });
 
+  const reqId = `ycy_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   try {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -164,7 +203,7 @@ const mcpJsonRpcRequest = async (
       headers,
       body: JSON.stringify({
         jsonrpc: '2.0',
-        id: `ycy_${Date.now().toString(36)}`,
+        id: reqId,
         method,
         params,
       }),
@@ -173,8 +212,8 @@ const mcpJsonRpcRequest = async (
     if (!resp.ok) {
       throw new Error(`MCP HTTP ${resp.status}`);
     }
-    const text = (await resp.text()).slice(0, 512_000);
-    // 兼容标准 JSON-RPC 与 Streamable HTTP SSE (`data: {...}`)
+    const text = await readBoundedResponseText(resp, 512_000);
+    // 兼容标准 JSON-RPC 与 Streamable HTTP SSE (`data: {...}`)，严格按 id 或 result/error 匹配响应，避免尾随 notification 覆盖结果
     let payload: any = null;
     if (text.trim().startsWith('{')) {
       payload = JSON.parse(text);
@@ -184,12 +223,17 @@ const mcpJsonRpcRequest = async (
         .filter((l) => l.startsWith('data:'))
         .map((l) => l.slice(5).trim())
         .filter((l) => l && l !== '[DONE]');
-      for (let i = dataLines.length - 1; i >= 0; i -= 1) {
+      const parsedItems: any[] = [];
+      for (const line of dataLines) {
         try {
-          payload = JSON.parse(dataLines[i]);
-          break;
+          const item = JSON.parse(line);
+          if (item && typeof item === 'object') parsedItems.push(item);
         } catch {}
       }
+      payload = parsedItems.find((item) => item.id === reqId)
+        || [...parsedItems].reverse().find((item) => 'result' in item || 'error' in item)
+        || parsedItems[parsedItems.length - 1]
+        || null;
     }
     if (!payload || typeof payload !== 'object') throw new Error('MCP 返回内容不是有效 JSON-RPC');
     if (payload.error) {
@@ -214,9 +258,13 @@ export const discoverTavernMcpTools = async (
     .slice(0, MAX_MCP_TOOLS_PER_SERVER);
 };
 
-export const makeMcpNamespacedToolName = (slug: string, toolName: string): string => (
-  `mcp__${sanitizeSlug(slug, 'srv')}__${toolName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)}`
-);
+export const makeMcpNamespacedToolName = (slug: string, toolName: string): string => {
+  const safeSlug = sanitizeSlug(slug, 'srv').slice(0, 16);
+  const prefix = `mcp__${safeSlug}__`;
+  const maxToolLen = Math.max(8, 64 - prefix.length);
+  const safeTool = toolName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, maxToolLen) || 'tool';
+  return `${prefix}${safeTool}`.slice(0, 64);
+};
 
 export const isTavernMcpToolName = (name: string): boolean => name.startsWith('mcp__');
 
@@ -251,6 +299,9 @@ export const callTavernMcpTool = async (
   servers: readonly TavernMcpServerConfig[] = loadTavernMcpServers(),
   signal?: AbortSignal,
 ): Promise<{ success: boolean; summary: string }> => {
+  if (isTavernExtensionSubsystemPaused('mcp')) {
+    return { success: false, summary: 'MCP 外部工具子系统当前已在总控台中暂停' };
+  }
   for (const server of servers) {
     if (!server.enabled) continue;
     for (const tool of server.discoveredTools) {

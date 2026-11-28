@@ -1,4 +1,5 @@
 import type { TavernCharacterCard } from './tavernTypes';
+import { TavernCardParser } from './tavernCardParser';
 
 export type TavernDuplicateCardMergeMode = 'overwrite_keep_chat' | 'merge_assets_only' | 'save_as_copy';
 
@@ -109,7 +110,7 @@ export const buildTavernCardsZipBundle = (cards: readonly TavernCharacterCard[])
     usedNames.add(filename.toLowerCase());
     entries.push({
       name: filename,
-      bytes: enc.encode(JSON.stringify(card, null, 2)),
+      bytes: enc.encode(TavernCardParser.exportJsonCard(card)),
     });
   }
 

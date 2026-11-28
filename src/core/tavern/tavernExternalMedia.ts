@@ -153,6 +153,15 @@ export const blockExternalMediaInMarkup = (
         /((?:^|[\s/])(?:src|srcset|href|xlink:href|poster|data)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
         (attrFull, prefix: string, d1: string, d2: string, d3: string) => {
           const rawVal = (d1 ?? d2 ?? d3 ?? '').trim();
+          const isSrcset = /\bsrcset\s*=/i.test(prefix);
+          if (isSrcset) {
+            const candidates = rawVal.split(',').map((part) => part.trim().split(/\s+/)[0] || '').filter(Boolean);
+            const remoteCandidates = candidates.filter((u) => isRemoteExternalMediaUrl(u));
+            if (remoteCandidates.length === 0) return attrFull;
+            blockedUrls.push(...remoteCandidates);
+            hit = true;
+            return `${prefix}""`;
+          }
           const firstToken = rawVal.split(',')[0]?.trim().split(/\s+/)[0] || rawVal;
           if (!isRemoteExternalMediaUrl(firstToken)) return attrFull;
           blockedUrls.push(firstToken);
@@ -164,12 +173,18 @@ export const blockExternalMediaInMarkup = (
     },
   );
 
-  // 4. CSS url(https://...) / @import url(https://...)
+  // 4. CSS url(https://...) / @import "https://..." / @import url(https://...)
   out = out.replace(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^)'"\s]+))\s*\)/gi, (full, d1: string, d2: string, d3: string) => {
     const rawVal = (d1 ?? d2 ?? d3 ?? '').trim();
     if (!isRemoteExternalMediaUrl(rawVal)) return full;
     blockedUrls.push(rawVal);
     return 'url("")';
+  });
+  out = out.replace(/@import\s+(?:"([^"]+)"|'([^']+)')/gi, (full, d1: string, d2: string) => {
+    const rawVal = (d1 ?? d2 ?? '').trim();
+    if (!isRemoteExternalMediaUrl(rawVal)) return full;
+    blockedUrls.push(rawVal);
+    return '@import ""';
   });
 
   return {

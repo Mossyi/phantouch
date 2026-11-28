@@ -28,23 +28,31 @@ export function GlobalUpdateChecker() {
     if (import.meta.env.DEV) return;
 
     let disposed = false;
+    let checkingInFlight = false;
 
     const runAutoCheck = async () => {
-      if (disposed) return;
+      if (disposed || checkingInFlight) return;
       if (!isAutoUpdateCheckEnabled()) return;
       if (!isAutoCheckDue()) return;
+      const snapshot = useUpdateStore.getState();
+      if (snapshot.otaBusy || snapshot.apkBusy) return;
 
-      const apkResult = await checkApk();
-      if (disposed) return;
-      if (apkResult.hasUpdate) {
-        markAutoChecked();
-        return;
-      }
-      // 整包没有更新时才检查热更新，避免两个弹窗互相抢占。
-      const otaResult = await checkOta();
-      if (disposed) return;
-      if (!apkResult.error || !otaResult.error) {
-        markAutoChecked();
+      checkingInFlight = true;
+      try {
+        const apkResult = await checkApk();
+        if (disposed) return;
+        if (apkResult.hasUpdate) {
+          markAutoChecked();
+          return;
+        }
+        // 整包没有更新时才检查热更新，避免两个弹窗互相抢占。
+        const otaResult = await checkOta();
+        if (disposed) return;
+        if (!apkResult.error || !otaResult.error) {
+          markAutoChecked();
+        }
+      } finally {
+        checkingInFlight = false;
       }
     };
 

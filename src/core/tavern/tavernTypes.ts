@@ -214,6 +214,8 @@ export interface TavernSwipeMeta {
   model?: string;
   /** ST 1.19 Swipe 收藏标星，方便在多候选中快速锁定最佳版本 */
   pinned?: boolean;
+  /** 本条候选回复附带的内联生成图片 */
+  images?: string[];
 }
 
 export interface TavernMessageCitation {

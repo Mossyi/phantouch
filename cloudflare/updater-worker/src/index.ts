@@ -145,7 +145,7 @@ const handleUpdates = async (request: Request, env: Env, url: URL): Promise<Resp
 
   if (effectiveCode !== null && effectiveCode >= entry.versionCode) return noUpdate();
 
-  if (entry.minNativeVersionCode && Number.isFinite(nativeCode) && nativeCode < entry.minNativeVersionCode) {
+  if (entry.minNativeVersionCode && (validNative === null || validNative < entry.minNativeVersionCode)) {
     return noUpdate('此更新需要先安装新版 APK');
   }
 

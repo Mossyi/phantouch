@@ -12,6 +12,12 @@ export const useSceneAudio = (cardId: string, microphoneActive: boolean) => {
   const [error, setError] = useState('');
   const owner = useRef(cardId);
   const importEpoch = useRef(0);
+  const microphoneActiveRef = useRef(microphoneActive);
+  microphoneActiveRef.current = microphoneActive;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const musicRef = useRef(music);
+  musicRef.current = music;
   const player = useMemo(() => new SceneAudioPlayer(setPlaying, setError), []);
   useEffect(() => {
     owner.current = cardId;
@@ -40,17 +46,20 @@ export const useSceneAudio = (cardId: string, microphoneActive: boolean) => {
     settings, musicName: music?.name || '', playing, loading, error, change, stop,
     async play() {
       setError('');
-      if (microphoneActive) { setError('请先结束语音输入或通话，再播放场景声音。'); return; }
+      if (microphoneActiveRef.current) { setError('请先结束语音输入或通话，再播放场景声音。'); return; }
+      if (typeof document !== 'undefined' && document.hidden) return;
       const epoch = importEpoch.current;
-      try { await player.play(settings, music); }
+      try { await player.play(settingsRef.current, musicRef.current); }
       catch (reason) { if (epoch === importEpoch.current) setError(reason instanceof Error ? reason.message : '播放失败，请重试。'); }
     },
     async switchSound(sound: Exclude<SceneSound, 'music'>) {
-      if (microphoneActive) return;
-      const next: SceneAudioSettings = { ...settings, sound };
+      if (microphoneActiveRef.current) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const next: SceneAudioSettings = { ...settingsRef.current, sound };
+      settingsRef.current = next;
       setSettings(next);
       const epoch = importEpoch.current;
-      try { await player.play(next, music); }
+      try { await player.play(next, musicRef.current); }
       catch (reason) { if (epoch === importEpoch.current) setError(reason instanceof Error ? reason.message : '场景音切换失败'); }
     },
     saveDefault() { const saved = saveSceneAudioSettings(cardId, settings); if (!saved) setError('默认声音未保存，本地空间可能不足。'); return saved; },

@@ -55,6 +55,7 @@ export const useTavernTts = ({
     speaker: TavernCharacterCard,
     customTtsCfg: TavernCustomTtsConfig = loadTavernCustomTtsConfig(),
   ) => {
+    const seq = ttsSequenceRef.current;
     speakingCountRef.current += 1;
     setIsTtsSpeaking(true);
     try {
@@ -63,11 +64,13 @@ export const useTavernTts = ({
       if (effectiveCustomTts.provider !== 'off') {
         try {
           const played = await speakWithCustomTts(text, effectiveCustomTts, undefined, rate);
-          if (played) return;
+          if (played || ttsSequenceRef.current !== seq) return;
         } catch {
+          if (ttsSequenceRef.current !== seq) return;
           // 自定义 TTS 故障时优雅回退至内置 TTS
         }
       }
+      if (ttsSequenceRef.current !== seq) return;
       const liveSafety = useAppStore.getState().safetyConfig;
       const baseVoice = resolveTavernNarrationVoiceConfig(speaker.voiceSettings, liveSafety.ttsEngine);
       await TTSManager.getInstance().speak(
@@ -85,7 +88,7 @@ export const useTavernTts = ({
       speakingCountRef.current = Math.max(0, speakingCountRef.current - 1);
       if (speakingCountRef.current === 0) setIsTtsSpeaking(false);
     }
-  }, [store]);
+  }, [store, ttsSequenceRef]);
 
   const autoSpeakTavernReplies = useCallback((
     replies: Array<{ text: string; speaker: TavernCharacterCard }>,

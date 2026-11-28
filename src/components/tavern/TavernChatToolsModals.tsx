@@ -6765,6 +6765,26 @@ export const TavernNarrativeStyleModal: React.FC<TavernNarrativeStyleModalProps>
           </div>
 
           <div className="space-y-1.5">
+            <div className="text-[10px] font-black text-slate-700">⚖️ 对白与描写比例</div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {([
+                { key: 'balanced', label: '均衡自然' },
+                { key: 'dialogue_heavy', label: '重对白互动' },
+                { key: 'descriptive_heavy', label: '重环境心理' },
+              ] as const).map((b) => (
+                <button
+                  key={b.key}
+                  type="button"
+                  onClick={() => patch({ balanceMode: b.key })}
+                  className={`rounded-xl border px-2 py-1.5 text-center text-[9.5px] font-black transition ${state.balanceMode === b.key ? 'border-indigo-500 bg-indigo-600 text-white' : 'border-slate-200 bg-white text-slate-700 hover:bg-indigo-50'}`}
+                >
+                  {b.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
             <div className="text-[10px] font-black text-slate-700">🖋️ 文风基调预设</div>
             <div className="flex flex-wrap gap-1.5">
               {NARRATIVE_TONE_OPTIONS.map((t) => (
@@ -6913,7 +6933,10 @@ export const TavernArcBeatsModal: React.FC<TavernArcBeatsModalProps> = ({
                       onClick={(e) => {
                         e.stopPropagation();
                         const nextBeats = state.beats.filter((b) => b.id !== beat.id);
-                        onChange({ ...state, beats: nextBeats, currentBeatIndex: Math.min(state.currentBeatIndex, Math.max(0, nextBeats.length - 1)) });
+                        const nextIndex = idx < state.currentBeatIndex
+                          ? Math.max(0, state.currentBeatIndex - 1)
+                          : Math.min(state.currentBeatIndex, Math.max(0, nextBeats.length - 1));
+                        onChange({ ...state, beats: nextBeats, currentBeatIndex: nextIndex });
                       }}
                       className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
                     >
@@ -7305,6 +7328,10 @@ export const TavernSpeechStyleModal: React.FC<TavernSpeechStyleModalProps> = ({
             <label className="block space-y-0.5">
               <span className="font-bold text-slate-600">句式节奏与表达习惯</span>
               <input type="text" value={state.sentenceCadence} onChange={(e) => patch({ sentenceCadence: e.target.value.slice(0, 80) })} placeholder="如：短促冷淡、多反问、善留白停顿" className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 outline-none focus:border-violet-400" />
+            </label>
+            <label className="block space-y-0.5">
+              <span className="font-bold text-slate-600">语气与方言特色</span>
+              <input type="text" value={state.dialectOrTone} onChange={(e) => patch({ dialectOrTone: e.target.value.slice(0, 80) })} placeholder="如：语带微刺却藏不住关切 / 带些京味或关西腔" className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 outline-none focus:border-violet-400" />
             </label>
             <label className="block space-y-0.5">
               <span className="font-bold text-slate-600">语气禁区（绝对不说的话）</span>

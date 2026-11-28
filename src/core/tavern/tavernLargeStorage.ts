@@ -144,7 +144,13 @@ export const readLargeTavernValue = (key: string): string | null => {
   return localRaw;
 };
 
-const mirrorToLocalStorageSafely = (key: string, serialized: string, now: number, hasIdb = typeof indexedDB !== 'undefined'): { localSaved: boolean; offloadedToIdb: boolean } => {
+const mirrorToLocalStorageSafely = (
+  key: string,
+  serialized: string,
+  now: number,
+  hasIdb = typeof indexedDB !== 'undefined',
+  deferLocalEviction = false,
+): { localSaved: boolean; offloadedToIdb: boolean } => {
   if (typeof localStorage === 'undefined') {
     return { localSaved: true, offloadedToIdb: false };
   }
@@ -159,11 +165,13 @@ const mirrorToLocalStorageSafely = (key: string, serialized: string, now: number
         // 无 IndexedDB 兜底时切勿删除旧 localStorage 数据，避免配额失败把原备份一并清空
         return { localSaved: false, offloadedToIdb: false };
       }
-      // localStorage 触发 QuotaExceededError：回收其他大键镜像并释放本键占用，完全交由 IndexedDB 承接
+      // localStorage 触发 QuotaExceededError：先回收其他大键镜像，仅在 IDB 已确认或允许立删时释放本键占用
       reclaimLocalStorageMirrors();
-      lastMirroredLocalValue.delete(key);
-      try { localStorage.removeItem(key); } catch {}
-      try { localStorage.setItem(tsKeyFor(key), String(now)); } catch {}
+      if (!deferLocalEviction) {
+        lastMirroredLocalValue.delete(key);
+        try { localStorage.removeItem(key); } catch {}
+        try { localStorage.setItem(tsKeyFor(key), String(now)); } catch {}
+      }
       return { localSaved: false, offloadedToIdb: true };
     }
   }
@@ -176,9 +184,11 @@ const mirrorToLocalStorageSafely = (key: string, serialized: string, now: number
       return { localSaved: false, offloadedToIdb: false };
     }
   }
-  lastMirroredLocalValue.delete(key);
-  try { localStorage.removeItem(key); } catch {}
-  try { localStorage.setItem(tsKeyFor(key), String(now)); } catch {}
+  if (!deferLocalEviction) {
+    lastMirroredLocalValue.delete(key);
+    try { localStorage.removeItem(key); } catch {}
+    try { localStorage.setItem(tsKeyFor(key), String(now)); } catch {}
+  }
   return { localSaved: false, offloadedToIdb: true };
 };
 
@@ -205,14 +215,21 @@ export const writeLargeTavernValue = (key: string, serialized: string): { persis
   const now = Date.now();
   const epoch = bumpMutationEpoch(key);
   const hasIdb = typeof indexedDB !== 'undefined';
-  const { localSaved, offloadedToIdb } = mirrorToLocalStorageSafely(key, serialized, now, hasIdb);
+  const { localSaved, offloadedToIdb } = mirrorToLocalStorageSafely(key, serialized, now, hasIdb, hasIdb);
   if (localSaved || hasIdb) {
     hydratedCache.set(key, serialized);
     blobUpdatedAtCache.set(key, now);
   }
   if (hasIdb) {
     void saveTavernKvBlob(key, serialized, now).then((ok) => {
-      if (ok && keyMutationEpoch.get(key) === epoch) confirmedIdbValues.set(key, serialized);
+      if (ok && keyMutationEpoch.get(key) === epoch) {
+        confirmedIdbValues.set(key, serialized);
+        if (offloadedToIdb && typeof localStorage !== 'undefined') {
+          lastMirroredLocalValue.delete(key);
+          try { localStorage.removeItem(key); } catch {}
+          try { localStorage.setItem(tsKeyFor(key), String(now)); } catch {}
+        }
+      }
     }).catch(() => {});
   }
   return {
@@ -323,6 +340,10 @@ export const hydrateLargeTavernStorage = async (): Promise<{ hydratedKeys: strin
     requestPersistentStorageQuota();
     const initialEpochs = new Map(keyMutationEpoch);
     const blobs = await listTavernKvBlobs();
+    if (blobs === null) {
+      // IndexedDB 暂不可用或事务失败时绝不能标记 hydratedCompleted=true，防止空列表覆写离线大数据
+      return { hydratedKeys, migratedKeys };
+    }
     const blobMap = new Map(blobs.map((b) => [b.key, b]));
     const keysToProcess = new Set<string>([...LARGE_TAVERN_STORAGE_KEYS, ...blobMap.keys()]);
     // 一并自动迁移旧版 localStorage 中的滚动防误删自动备份（排除 __idb_ts 元数据键），释放 5MB localStorage 空间

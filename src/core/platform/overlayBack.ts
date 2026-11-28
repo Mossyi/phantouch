@@ -31,7 +31,13 @@ export const createBackStack = () => {
         }
       }
       if (!best) return 'exit';
-      best.close();
+      try {
+        best.close();
+      } catch (err) {
+        const idx = layers.findIndex((layer) => layer.id === best!.id);
+        if (idx >= 0) layers.splice(idx, 1);
+        console.warn('返回栈层关闭异常，已自动摘除防止锁死:', err);
+      }
       return 'closed';
     },
     handleEscape(): boolean {
@@ -41,7 +47,13 @@ export const createBackStack = () => {
         if (!best || layer.id > best.id) best = layer;
       }
       if (!best) return false;
-      best.close();
+      try {
+        best.close();
+      } catch (err) {
+        const idx = layers.findIndex((layer) => layer.id === best!.id);
+        if (idx >= 0) layers.splice(idx, 1);
+        console.warn('ESC 浮层关闭异常，已自动摘除防止锁死:', err);
+      }
       return true;
     },
     get size() {

@@ -145,6 +145,7 @@ export const forkTavernCardVariant = (
     id: nextId,
     name: `${source.name} · ${cleanSuffix}`.slice(0, 80),
     source: 'ai_generated',
+    linkedWorldbookId: undefined,
     lastChattedAt: undefined,
     tags: source.tags ? [...source.tags] : undefined,
     alternateGreetings: source.alternateGreetings ? [...source.alternateGreetings] : undefined,

@@ -213,10 +213,11 @@ export const prepareMatchImage = async (file: Blob): Promise<string> => {
 };
 
 const fetchMatchGeneratedImage = async (result: string, signal: AbortSignal): Promise<Blob> => {
-  const inline = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(result);
+  const inline = /^data:(image\/(?:png|jpe?g|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(result);
   if (inline) {
-    const bytes = Uint8Array.from(atob(inline[2]), char => char.charCodeAt(0));
-    return new Blob([bytes], { type: inline[1] });
+    const normalizedMime = inline[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : inline[1].toLowerCase();
+    const bytes = Uint8Array.from(atob(inline[2].replace(/\s+/g, '')), char => char.charCodeAt(0));
+    return new Blob([bytes], { type: normalizedMime });
   }
   const url = new URL(result);
   if (url.protocol !== 'https:' || url.username || url.password) throw new Error('生图服务未返回可用图片。');

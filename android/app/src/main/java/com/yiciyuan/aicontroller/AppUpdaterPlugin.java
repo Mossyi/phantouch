@@ -86,18 +86,21 @@ public class AppUpdaterPlugin extends Plugin {
             call.reject("下载地址不能为空");
             return;
         }
-        Thread running = downloadThread;
-        if (running != null && running.isAlive()) {
-            call.reject("已有更新下载任务正在进行，请稍候");
-            return;
-        }
         final String targetUrl = url.trim();
         final String fileName = sanitizeFileName(call.getString("fileName", "update.apk"));
         final String expectedSha256 = call.getString("sha256", "").trim();
-        cancelRequested = false;
-        Thread thread = new Thread(() -> performDownload(call, targetUrl, fileName, expectedSha256));
-        thread.setDaemon(true);
-        downloadThread = thread;
+        final Thread thread;
+        synchronized (this) {
+            Thread running = downloadThread;
+            if (running != null && running.isAlive()) {
+                call.reject("已有更新下载任务正在进行，请稍候");
+                return;
+            }
+            cancelRequested = false;
+            thread = new Thread(() -> performDownload(call, targetUrl, fileName, expectedSha256));
+            thread.setDaemon(true);
+            downloadThread = thread;
+        }
         thread.start();
     }
 

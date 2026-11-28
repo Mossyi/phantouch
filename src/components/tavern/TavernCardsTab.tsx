@@ -184,6 +184,7 @@ export const TavernCardsTab: React.FC<Props> = ({
   const wallpaperFileInputRef = useRef<HTMLInputElement | null>(null);
   const spriteFileInputRef = useRef<HTMLInputElement | null>(null);
   const writerRequestRef = useRef<AbortController | null>(null);
+  const altGreetingRequestRef = useRef<AbortController | null>(null);
   const handledConversationWriterRequestRef = useRef(0);
   const [avatarUploadError, setAvatarUploadError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
@@ -235,11 +236,14 @@ export const TavernCardsTab: React.FC<Props> = ({
     const res = renameOrMergeTavernCardTag(cards, fromTag, toTag);
     if (res.affectedCount === 0) return;
     for (const updated of res.updatedCards) {
-      await store.upsertCardFromSyncAsync(updated);
+      await store.updateCardInPlaceAsync(updated);
     }
     setCards(store.getCards());
-    setIncludedTags((prev) => prev.map((t) => (t === fromTag ? toTag : t)).filter(Boolean));
-    setExcludedTags((prev) => prev.map((t) => (t === fromTag ? toTag : t)).filter(Boolean));
+    const nextIncluded = [...new Set(includedTags.map((t) => (t === fromTag ? toTag : t)).filter(Boolean))];
+    const nextIncludedSet = new Set(nextIncluded);
+    const nextExcluded = [...new Set(excludedTags.map((t) => (t === fromTag ? toTag : t)).filter((t) => Boolean(t) && !nextIncludedSet.has(t)))];
+    setIncludedTags(nextIncluded);
+    setExcludedTags(nextExcluded);
     setEditingTagSource(null);
     setEditingTagTarget('');
     showNotice(toTag
@@ -462,6 +466,7 @@ export const TavernCardsTab: React.FC<Props> = ({
   useEffect(() => () => {
     writerRequestRef.current?.abort();
     singleFieldRequestRef.current?.abort();
+    altGreetingRequestRef.current?.abort();
   }, []);
   useEffect(() => {
     if (openAiWriterRequest > 0) {
@@ -814,12 +819,17 @@ export const TavernCardsTab: React.FC<Props> = ({
 
   const closeStudioEditor = () => {
     singleFieldRequestRef.current?.abort();
+    altGreetingRequestRef.current?.abort();
     setGeneratingFieldKey(null);
+    setGeneratingAltGreeting(false);
     setEditingCard(null);
   };
   useOverlayBack(closeStudioEditor, Boolean(editingCard));
   useOverlayBack(() => setShowAiWriter(false), showAiWriter);
   useOverlayBack(() => setShowJsonPaste(false), showJsonPaste);
+  useOverlayBack(() => setViewingNotesCard(null), Boolean(viewingNotesCard));
+  useOverlayBack(() => setShowGlobalSearchModal(false), showGlobalSearchModal);
+  useOverlayBack(() => setPendingDuplicateImport(null), Boolean(pendingDuplicateImport));
 
   const buildCharacterSummary = (card: TavernCharacterCard): string => {
     const parts: string[] = [];
@@ -1205,8 +1215,19 @@ export const TavernCardsTab: React.FC<Props> = ({
         savedCard.linkedWorldbookId = synced.book.id;
       }
     } else if (studioLorebookDirty && savedCard.linkedWorldbookId && !savedCard.worldBookEntries?.length) {
-      // 用户在 Studio 中删空了所有内置世界书条目：同步解除/清理专属世界书绑定，避免旧条目残留复活
-      unbindOrRemoveWorldbooksForCard(savedCard.id);
+      // 用户在 Studio 中删空了所有内置世界书条目：仅解除/清理该卡内置的 linkedWorldbookId，不误删外部挂载的其他专属世界书
+      const targetBookId = savedCard.linkedWorldbookId;
+      const nextBooks = loadTavernWorldbooks()
+        .map((book) => {
+          if (book.id !== targetBookId) return book;
+          const prevBound = book.boundCardIds || [];
+          if (prevBound.length === 0) return book;
+          const remainingIds = prevBound.filter((cid) => cid !== savedCard.id);
+          if (remainingIds.length === 0) return null;
+          return { ...book, boundCardIds: remainingIds };
+        })
+        .filter((book): book is TavernWorldbook => book !== null);
+      saveTavernWorldbooks(nextBooks);
       savedCard.linkedWorldbookId = undefined;
     }
     const persisted = await store.addCardAsync(savedCard);
@@ -1548,6 +1569,7 @@ export const TavernCardsTab: React.FC<Props> = ({
       const companionRegex: SillyTavernRegexScript[] = [];
       const companionPresets: Array<{ name: string; jsonText: string }> = [];
       const companionPlugins: PixelTavernPluginBundle[] = [];
+      let risumImportedCount = 0;
 
       for (const file of files) {
         const lowerName = file.name.toLocaleLowerCase();
@@ -1582,6 +1604,8 @@ export const TavernCardsTab: React.FC<Props> = ({
               const importedRx = importStRegexScripts(mod.regexScripts);
               saveGlobalStRegexScripts([...existingRx, ...importedRx]);
             }
+            risumImportedCount += 1;
+            setWorldbooks(loadTavernWorldbooks());
             showNotice(`已导入 RisuAI 模块「${mod.name}」（世界书 ${mod.worldbookEntries.length} 条、正则 ${mod.regexScripts.length} 条）`);
           }
         } else if (lowerName.endsWith('.zip') || file.type === 'application/zip' || file.type === 'application/x-zip-compressed') {
@@ -1712,7 +1736,7 @@ export const TavernCardsTab: React.FC<Props> = ({
         } else {
           alert('存储空间或条目数量已达上限，请先清理部分项目后再导入。');
         }
-      } else {
+      } else if (risumImportedCount === 0) {
         alert('未能解析该文件，请确保是标准的 SillyTavern / 像素酒馆 PNG / JSON / CHARX / ZIP 角色包、世界书、正则或预设 JSON。');
       }
     } catch (err) {
@@ -2315,9 +2339,14 @@ export const TavernCardsTab: React.FC<Props> = ({
                     disabled={generatingAltGreeting || (editingCard.alternateGreetings || []).length >= 24}
                     onClick={async () => {
                       if (generatingAltGreeting) return;
+                      altGreetingRequestRef.current?.abort();
+                      const controller = new AbortController();
+                      altGreetingRequestRef.current = controller;
+                      const targetCardSnapshot = editingCard;
+                      const targetCardId = editingCard.id;
                       setGeneratingAltGreeting(true);
                       try {
-                        const { systemPrompt, userPrompt } = buildAlternateGreetingPrompt(editingCard, altGreetingHint);
+                        const { systemPrompt, userPrompt } = buildAlternateGreetingPrompt(targetCardSnapshot, altGreetingHint);
                         const tavernConfig = store.getTavernModelConfig();
                         let reply = '';
                         if (tavernConfig.provider === 'dzmm') {
@@ -2325,9 +2354,10 @@ export const TavernCardsTab: React.FC<Props> = ({
                             apiToken: tavernConfig.apiKey,
                             model: tavernConfig.model,
                             userName: tavernConfig.userName,
-                            card: editingCard,
+                            card: targetCardSnapshot,
                             messages: [{ role: 'user', content: userPrompt }],
                             systemPrompt,
+                            signal: controller.signal,
                           });
                         } else {
                           const useCustom = tavernConfig.provider === 'custom';
@@ -2345,18 +2375,35 @@ export const TavernCardsTab: React.FC<Props> = ({
                             [{ id: `alt_greet_${Date.now()}`, role: 'user', content: userPrompt, timestamp: Date.now() }],
                             [],
                             systemPrompt,
+                            controller.signal,
                           );
                           reply = res.reply;
                         }
+                        if (controller.signal.aborted) return;
                         const cleaned = parseAlternateGreetingReply(reply);
                         if (!cleaned) throw new Error('模型未返回有效开场白，请重试');
-                        updateEditingCard('alternateGreetings', [...(editingCard.alternateGreetings || []), cleaned].slice(0, 24));
-                        setAltGreetingHint('');
-                        showNotice('✨ AI 已生成一条新备用开场白（记得点击底部保存角色卡）');
+                        let applied = false;
+                        setEditingCard((prev) => {
+                          if (!prev || prev.id !== targetCardId) return prev;
+                          applied = true;
+                          return {
+                            ...prev,
+                            alternateGreetings: [...(prev.alternateGreetings || []), cleaned].slice(0, 24),
+                          };
+                        });
+                        if (applied) {
+                          setAltGreetingHint('');
+                          showNotice('✨ AI 已生成一条新备用开场白（记得点击底部保存角色卡）');
+                        }
                       } catch (err) {
-                        showNotice(err instanceof Error ? `生成开场白失败：${err.message}` : '生成开场白失败');
+                        if (!controller.signal.aborted) {
+                          showNotice(err instanceof Error ? `生成开场白失败：${err.message}` : '生成开场白失败');
+                        }
                       } finally {
-                        setGeneratingAltGreeting(false);
+                        if (altGreetingRequestRef.current === controller) {
+                          altGreetingRequestRef.current = null;
+                          setGeneratingAltGreeting(false);
+                        }
                       }
                     }}
                     className="shrink-0 rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-500 px-2.5 py-1 text-[9.5px] font-black text-white shadow-xs hover:opacity-95 disabled:opacity-45"

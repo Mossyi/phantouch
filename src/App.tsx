@@ -43,9 +43,7 @@ export const App: React.FC = () => {
       const tabParam = url.searchParams.get('tab') || hashTab;
       if (tabParam === 'dungeon') {
         setActiveTab('femboy_training');
-        return;
-      }
-      if (
+      } else if (
         tabParam &&
         [
           'tavern',
@@ -86,28 +84,42 @@ export const App: React.FC = () => {
 
   // 视口与软键盘协同管理（全平台兼顾：Android 10/小米 8 原生收缩、现代手机 Android 14/iOS、Web 端）
   React.useEffect(() => {
+    let disposed = false;
     let removePluginListeners: (() => void) | undefined;
     let nativeKeyboardShown = false;
+    const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+    const scheduleTimer = (fn: () => void, ms: number) => {
+      const id = setTimeout(() => {
+        pendingTimers.delete(id);
+        if (!disposed) fn();
+      }, ms);
+      pendingTimers.add(id);
+    };
 
     // 1. 原生 App 优先使用 Capacitor Keyboard 插件官方事件（Android 11+ / iOS）。
     //    网页端该插件未实现，调用 addListener 只会抛错，因此仅在原生平台注册。
     if (Capacitor.isNativePlatform()) {
       import('@capacitor/keyboard')
         .then(({ Keyboard }) => {
+          if (disposed) return;
           const showHandle = Keyboard.addListener('keyboardWillShow', () => {
+            if (disposed) return;
             nativeKeyboardShown = true;
             setIsKeyboardOpen(true);
           });
           const hideHandle = Keyboard.addListener('keyboardWillHide', () => {
+            if (disposed) return;
             nativeKeyboardShown = false;
             setIsKeyboardOpen(false);
           });
           showHandle.catch(() => {});
           hideHandle.catch(() => {});
-          removePluginListeners = () => {
+          const cleanup = () => {
             showHandle.then((h) => h.remove()).catch(() => {});
             hideHandle.then((h) => h.remove()).catch(() => {});
           };
+          if (disposed) cleanup();
+          else removePluginListeners = cleanup;
         })
         .catch(() => {});
     }
@@ -148,10 +160,10 @@ export const App: React.FC = () => {
     };
 
     const handleFocusCheck = () => {
-      requestAnimationFrame(checkViewportHeight);
-      setTimeout(checkViewportHeight, 150);
-      setTimeout(checkViewportHeight, 350);
-      setTimeout(checkViewportHeight, 600);
+      requestAnimationFrame(() => { if (!disposed) checkViewportHeight(); });
+      scheduleTimer(checkViewportHeight, 150);
+      scheduleTimer(checkViewportHeight, 350);
+      scheduleTimer(checkViewportHeight, 600);
     };
 
     window.addEventListener('resize', checkViewportHeight);
@@ -161,7 +173,7 @@ export const App: React.FC = () => {
     window.addEventListener('focusin', handleFocusCheck);
     window.addEventListener('focusout', handleFocusCheck);
     const handleOrientationChange = () => {
-      setTimeout(() => {
+      scheduleTimer(() => {
         if (!isTextEntryFocused()) baselineHeight = currentViewportHeight();
         checkViewportHeight();
       }, 300);
@@ -220,6 +232,9 @@ export const App: React.FC = () => {
     window.addEventListener('focusin', resetNonScrollContainers, { capture: true });
 
     return () => {
+      disposed = true;
+      pendingTimers.forEach((id) => clearTimeout(id));
+      pendingTimers.clear();
       removePluginListeners?.();
       window.removeEventListener('resize', checkViewportHeight);
       if (window.visualViewport) {

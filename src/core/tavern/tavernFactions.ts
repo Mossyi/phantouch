@@ -110,11 +110,21 @@ export const adjustFactionReputation = (
   delta: number,
 ): { next: TavernFactionsState; matched?: TavernFactionEntry } => {
   const q = String(nameOrId || '').trim().toLowerCase();
+  if (!q) return { next: state, matched: undefined };
   const safeDelta = Number.isFinite(delta) ? Math.round(delta) : 0;
+  const targetIdx = (() => {
+    const exactId = state.factions.findIndex((f) => f.id === nameOrId);
+    if (exactId >= 0) return exactId;
+    const exactName = state.factions.findIndex((f) => f.name.toLowerCase() === q);
+    if (exactName >= 0) return exactName;
+    return state.factions.findIndex((f) => f.name.toLowerCase().includes(q));
+  })();
+  if (targetIdx < 0) return { next: state, matched: undefined };
   let matched: TavernFactionEntry | undefined;
-  const nextFactions = state.factions.map((f) => {
-    if (!matched && (f.id === nameOrId || f.name.toLowerCase() === q || f.name.toLowerCase().includes(q))) {
-      matched = { ...f, reputation: Math.max(-100, Math.min(100, f.reputation + safeDelta)) };
+  const nextFactions = state.factions.map((f, idx) => {
+    if (idx === targetIdx) {
+      const baseRep = Number.isFinite(f.reputation) ? f.reputation : 0;
+      matched = { ...f, reputation: Math.max(-100, Math.min(100, baseRep + safeDelta)) };
       return matched;
     }
     return f;

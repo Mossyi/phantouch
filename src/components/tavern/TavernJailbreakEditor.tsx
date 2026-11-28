@@ -447,6 +447,7 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
     setStopStringsDraft(target?.stopStrings.join('\n') || '');
     setEntrySearch('');
     setOnlyEnabledEntries(false);
+    setDiffBaseKey('');
     if (target) {
       setExpandedIds(target.entries.length <= 4 ? Object.fromEntries(target.entries.filter((e) => !e.marker).map((e) => [e.id, true])) : {});
     }
@@ -875,15 +876,15 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
         const otherPresets = config.presets.filter((p) => p.id !== activePreset.id);
         const resolvedBase = (() => {
           if (diffBaseKey.startsWith('snap:')) {
-            return snapshots.find((s) => `snap:${s.snapshotId}` === diffBaseKey)?.preset || null;
+            return snapshots.find((s) => `snap:${s.snapshotId}` === diffBaseKey)?.preset || snapshots[0]?.preset || otherPresets[0] || null;
           }
           if (diffBaseKey.startsWith('preset:')) {
-            return otherPresets.find((p) => `preset:${p.id}` === diffBaseKey) || null;
+            return otherPresets.find((p) => `preset:${p.id}` === diffBaseKey) || snapshots[0]?.preset || otherPresets[0] || null;
           }
           return snapshots[0]?.preset || otherPresets[0] || null;
         })();
         const activeSnap = diffBaseKey.startsWith('snap:')
-          ? snapshots.find((s) => `snap:${s.snapshotId}` === diffBaseKey)
+          ? (snapshots.find((s) => `snap:${s.snapshotId}` === diffBaseKey) || snapshots[0])
           : (!diffBaseKey ? snapshots[0] : undefined);
         const report = resolvedBase ? diffJailbreakPresets(resolvedBase, activePreset) : null;
         return (
@@ -920,6 +921,8 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
                       type="button"
                       onClick={() => {
                         updateActivePreset(() => ({ ...activeSnap.preset, id: activePreset.id, updatedAt: Date.now() }));
+                        setStripTagDraft(activeSnap.preset.stripTags.join(', '));
+                        setStopStringsDraft(activeSnap.preset.stopStrings.join('\n'));
                         setShowDiffPanel(false);
                       }}
                       className="rounded-lg bg-amber-500 px-2.5 py-1 text-[9.5px] font-black text-white hover:bg-amber-600"
@@ -1113,10 +1116,20 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
                   type="button"
                   onClick={() => {
                     const res = installBuiltInJailbreakPreset(config, starter.id);
+                    if (!res.installed && !exists) {
+                      setErrorNotice(`最多可保存 ${TAVERN_JAILBREAK_MAX_PRESETS} 套方案，请先删除旧方案后再导入「${res.presetName}」。`);
+                      return;
+                    }
                     persistNow(
                       res.config,
                       res.installed ? `✨ 已导入并启用「${res.presetName}」` : `已切换到「${res.presetName}」`,
                     );
+                    const switched = res.config.presets.find((p) => p.id === res.config.activePresetId);
+                    if (switched) {
+                      setStripTagDraft(switched.stripTags.join(', '));
+                      setStopStringsDraft(switched.stopStrings.join('\n'));
+                      setDiffBaseKey('');
+                    }
                   }}
                   className={`rounded-xl border p-2 text-left transition ${
                     exists
@@ -1412,8 +1425,8 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
           </div>
         </div>
 
-        {/* 当导入大型 SillyTavern 预设（>5 条）时显示搜索与批量筛选栏 */}
-        {activePreset.entries.length > 5 && (
+        {/* 当导入大型 SillyTavern 预设（>5 条）或已有筛选条件时显示搜索与批量筛选栏 */}
+        {(activePreset.entries.length > 5 || Boolean(entrySearch.trim()) || onlyEnabledEntries) && (
           <div className="flex flex-wrap items-center gap-1.5">
             <div className="relative min-w-[9rem] flex-1">
               <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-400" />

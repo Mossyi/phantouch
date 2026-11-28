@@ -726,7 +726,7 @@ export const trySaveTavernJailbreakConfig = (
     const res = writeLargeTavernValue(TAVERN_JAILBREAK_STORAGE_KEY, JSON.stringify(normalized));
     persisted = res.persisted;
   }
-  if (!options?.silent && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+  if (persisted && !options?.silent && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     try {
       window.dispatchEvent(new CustomEvent(TAVERN_JAILBREAK_EVENT, { detail: normalized }));
     } catch {
@@ -2416,6 +2416,13 @@ export const installBuiltInJailbreakPreset = (
     }),
     updatedAt: Date.now(),
   };
+  if (config.presets.length >= TAVERN_JAILBREAK_MAX_PRESETS) {
+    return {
+      config,
+      installed: false,
+      presetName: starter.name,
+    };
+  }
   const nextPresets = [...config.presets, preset].slice(0, TAVERN_JAILBREAK_MAX_PRESETS);
   return {
     config: {

@@ -21,6 +21,7 @@ import {
   processReplyWithJailbreakPreset,
 } from '../core/tavern/tavernJailbreak';
 import { TTSManager } from '../core/voice/ttsManager';
+import { stopCustomTtsPlayback } from '../core/tavern/tavernCustomTts';
 import { buildSttOptions, STTManager } from '../core/voice/sttManager';
 import { ContractEngine } from '../core/discipline/contractEngine';
 import { EdgingEngine } from '../core/discipline/edgingEngine';
@@ -432,6 +433,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     activeChatRequest = null;
     chatRequestSequence++;
     ttsManager.stop();
+    stopCustomTtsPlayback();
     sttManager.stopListening();
     AmbientAudioEngine.getInstance().stop();
     PitchTracker.getInstance().stop();

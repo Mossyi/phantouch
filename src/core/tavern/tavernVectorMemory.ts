@@ -572,6 +572,7 @@ export const embedTextsWithCache = async (
   }
 
   let succeededBatches = 0;
+  let consecutiveFailures = 0;
   let firstError: unknown = null;
   for (let offset = 0; offset < missing.length; offset += 24) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -579,6 +580,7 @@ export const embedTextsWithCache = async (
     try {
       const embedded = await fetchOpenAIEmbeddings(batch.map((b) => b.item.text), config, signal);
       succeededBatches += 1;
+      consecutiveFailures = 0;
       for (let j = 0; j < batch.length; j += 1) {
         const vec = embedded[j];
         if (!vec || vec.length === 0) continue;
@@ -597,6 +599,11 @@ export const embedTextsWithCache = async (
     } catch (err) {
       if (signal?.aborted) throw err;
       if (firstError === null) firstError = err;
+      consecutiveFailures += 1;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/\bHTTP\s+(?:400|401|403|404|429)\b/i.test(msg) || consecutiveFailures >= 2) {
+        break;
+      }
     }
   }
   if (missing.length > 0 && succeededBatches === 0 && results.every((r) => r === null) && firstError !== null) {

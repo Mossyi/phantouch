@@ -49,7 +49,7 @@ const safeGeneratedImageUrl = (value: unknown): string | null => {
   }
   try {
     const url = new URL(image);
-    return url.protocol === 'https:' && image.length <= 4096 ? image : null;
+    return url.protocol === 'https:' && !url.username && !url.password && image.length <= 4096 ? image : null;
   } catch {
     return null;
   }
@@ -172,6 +172,9 @@ export const fetchLocalSdResourceCatalog = async (
     fetchLocalSdResource(modelsEndpoint, signal),
     fetchLocalSdResource(samplersEndpoint, signal),
   ]);
+  if (signal?.aborted) {
+    throw (signal.reason || new DOMException('Aborted', 'AbortError'));
+  }
   if (modelsResult.status === 'rejected' && samplersResult.status === 'rejected') {
     const comfyDetail = comfyError instanceof Error ? `；ComfyUI：${comfyError.message}` : '';
     throw new Error(`无法识别本地生图服务，请检查地址、API 与 CORS${comfyDetail}`);
@@ -212,9 +215,14 @@ export const parseLocalSdImageResponse = (value: unknown): string | null => {
   const firstImage = (value as { images?: unknown[] }).images?.[0];
   if (typeof firstImage !== 'string') return null;
   const normalized = firstImage.trim();
-  return safeGeneratedImageUrl(normalized.startsWith('data:image/')
-    ? normalized
-    : `data:image/png;base64,${normalized.replace(/\s+/g, '')}`);
+  if (normalized.startsWith('data:image/')) {
+    return safeGeneratedImageUrl(normalized);
+  }
+  const cleanBase64 = normalized.replace(/\s+/g, '');
+  let mime = 'image/png';
+  if (cleanBase64.startsWith('/9j/')) mime = 'image/jpeg';
+  else if (cleanBase64.startsWith('UklGR')) mime = 'image/webp';
+  return safeGeneratedImageUrl(`data:${mime};base64,${cleanBase64}`);
 };
 
 export const isTavernImageGenerationUnsupportedBaseUrl = (value: unknown): boolean => {
@@ -257,22 +265,34 @@ export const generateTavernAiImage = async (options: TavernImageGenerationOption
   if (localSd) {
     const backend = normalizeLocalSdBackend(options.localSdBackend);
     let useComfyUi = backend === 'comfyui';
+    let comfyCatalog: Awaited<ReturnType<typeof fetchComfyUiResourceCatalog>> | null = null;
     if (backend === 'auto') {
       try {
-        await fetchComfyUiResourceCatalog(baseUrl, options.signal);
+        comfyCatalog = await fetchComfyUiResourceCatalog(baseUrl, options.signal);
         useComfyUi = true;
       } catch (error) {
         if (options.signal?.aborted) throw error;
       }
     }
     if (useComfyUi) {
+      const resolvedModel = model && (!comfyCatalog || comfyCatalog.models.includes(model))
+        ? model
+        : (comfyCatalog?.models[0] || model);
+      const requestedSampler = typeof options.sdSampler === 'string' ? options.sdSampler.trim() : '';
+      const resolvedSampler = requestedSampler && (!comfyCatalog || comfyCatalog.samplers.includes(requestedSampler))
+        ? requestedSampler
+        : (comfyCatalog?.samplers.includes('euler') ? 'euler' : (comfyCatalog?.samplers[0] || requestedSampler));
+      const requestedScheduler = typeof options.sdScheduler === 'string' ? options.sdScheduler.trim() : '';
+      const resolvedScheduler = requestedScheduler && (!comfyCatalog || comfyCatalog.schedulers.includes(requestedScheduler))
+        ? requestedScheduler
+        : (comfyCatalog?.schedulers.includes('normal') ? 'normal' : (comfyCatalog?.schedulers[0] || requestedScheduler));
       return generateComfyUiImage({
         baseUrl,
-        model,
+        model: resolvedModel,
         prompt,
         negativePrompt: options.negativePrompt,
-        sampler: options.sdSampler,
-        scheduler: options.sdScheduler,
+        sampler: resolvedSampler,
+        scheduler: resolvedScheduler,
         steps: options.numInferenceSteps,
         cfgScale: options.sdCfgScale,
         width: options.sdWidth,
@@ -322,7 +342,7 @@ export const generateTavernAiImage = async (options: TavernImageGenerationOption
       ? {
         model,
         prompt,
-        image_size: '1024x1024',
+        image_size: options.imageSize ? normalizeSiliconflowImageSize(options.imageSize) : '1024x1024',
         batch_size: 1,
         ...siliconflowParameters,
         guidance_scale: 7.5,

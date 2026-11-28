@@ -177,7 +177,10 @@ export const saveTavernBranchRecord = (record: TavernBranchRecord): Promise<bool
       let applied = false;
       // A delayed write from another view must not replace a newer saved setting.
       read.onsuccess = () => {
-        if (!read.result || read.result.revision <= record.revision) { store.put(record); applied = true; }
+        if (!read.result || !Number.isSafeInteger(read.result.revision) || read.result.revision <= record.revision) {
+          store.put(record);
+          applied = true;
+        }
       };
       tx.oncomplete = () => resolve(applied);
       tx.onerror = tx.onabort = () => resolve(false);
@@ -441,21 +444,28 @@ export const deleteTavernKvBlob = (key: string): Promise<boolean> => {
   });
 };
 
-export const listTavernKvBlobs = async (): Promise<TavernKvBlobRecord[]> => {
+export const listTavernKvBlobs = async (): Promise<TavernKvBlobRecord[] | null> => {
   await Promise.all([...kvBlobWriteQueues.values()].map((p) => p.catch(() => false)));
   const database = await openTavernChatDatabase();
-  if (!database || !database.objectStoreNames.contains(TAVERN_KV_BLOB_STORE)) return [];
+  if (!database || !database.objectStoreNames.contains(TAVERN_KV_BLOB_STORE)) return null;
   return new Promise((resolve) => {
     try {
       const tx = database.transaction(TAVERN_KV_BLOB_STORE, 'readonly');
       const request = tx.objectStore(TAVERN_KV_BLOB_STORE).getAll();
       tx.oncomplete = () => {
         const rows = Array.isArray(request.result) ? request.result : [];
-        resolve(rows.filter((r): r is TavernKvBlobRecord => Boolean(r && typeof r.key === 'string' && typeof r.value === 'string')));
+        resolve(rows
+          .filter((r): r is TavernKvBlobRecord => Boolean(r && typeof r.key === 'string' && typeof r.value === 'string'))
+          .map((r) => ({
+            key: r.key,
+            value: r.value,
+            updatedAt: Number.isFinite(r.updatedAt) ? r.updatedAt : 0,
+            byteSize: Number.isFinite(Number(r.byteSize)) ? Number(r.byteSize) : r.value.length * 2,
+          })));
       };
-      tx.onerror = tx.onabort = () => resolve([]);
+      tx.onerror = tx.onabort = () => resolve(null);
     } catch {
-      resolve([]);
+      resolve(null);
     }
   });
 };
