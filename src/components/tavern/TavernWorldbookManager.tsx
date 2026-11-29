@@ -7,6 +7,11 @@ import { Share } from '@capacitor/share';
 import { BookOpen, Check, Copy, Database, Download, FileUp, FlaskConical, Globe, Pencil, Plus, RefreshCw, Save, Search, Trash2, X } from 'lucide-react';
 import { fetchWebPageForDataBank } from '../../core/tavern/tavernWebScraper';
 import {
+  fetchMediaWikiArticlesBatch,
+  TAVERN_WIKI_SITE_PRESETS,
+  type TavernWikiSitePresetId,
+} from '../../core/tavern/tavernWikiScraper';
+import {
   MAX_DATA_BANK_DOCS,
   TavernDataBankDoc,
   createTavernDataBankDoc,
@@ -80,6 +85,12 @@ export const TavernWorldbookManager: React.FC = () => {
   const [dbUrlInput, setDbUrlInput] = useState('');
   const [dbFetchingUrl, setDbFetchingUrl] = useState(false);
   const dbUrlControllerRef = useRef<AbortController | null>(null);
+  const [showWikiScraper, setShowWikiScraper] = useState(false);
+  const [wikiPresetId, setWikiPresetId] = useState<TavernWikiSitePresetId>('zh_wiki');
+  const [wikiCustomEndpoint, setWikiCustomEndpoint] = useState('');
+  const [wikiTitlesInput, setWikiTitlesInput] = useState('');
+  const [wikiFetching, setWikiFetching] = useState(false);
+  const wikiControllerRef = useRef<AbortController | null>(null);
   const [entryQuery, setEntryQuery] = useState('');
   const [entryFilter, setEntryFilter] = useState<'all' | 'enabled' | 'disabled' | 'constant' | 'keyword'>('all');
   const [entrySort, setEntrySort] = useState<'order' | 'priority' | 'name'>('order');
@@ -613,6 +624,81 @@ export const TavernWorldbookManager: React.FC = () => {
     }
   };
 
+  const handleWikiBatchImport = async (target: 'worldbook' | 'databank') => {
+    if (!wikiTitlesInput.trim()) return setNotice('请先输入至少 1 个百科词条名（多词条用换行或逗号分隔）');
+    wikiControllerRef.current?.abort();
+    const controller = new AbortController();
+    wikiControllerRef.current = controller;
+    setWikiFetching(true);
+    try {
+      const articles = await fetchMediaWikiArticlesBatch(
+        {
+          presetId: wikiPresetId,
+          customEndpoint: wikiCustomEndpoint,
+          titlesInput: wikiTitlesInput,
+        },
+        controller.signal,
+      );
+      if (articles.length === 0) {
+        setNotice('未抓到有效百科词条，请检查词条名称或站点地址');
+        return;
+      }
+      if (target === 'databank') {
+        if (dataBankDocs.length >= MAX_DATA_BANK_DOCS) {
+          setNotice(`最多保存 ${MAX_DATA_BANK_DOCS} 份知识库文档`);
+          return;
+        }
+        const mergedText = articles
+          .map((art) => `# ${art.title}\n来源：${art.sourceUrl}\n\n${art.extract}`)
+          .join('\n\n---\n\n');
+        const docTitle = articles.length === 1
+          ? `百科 · ${articles[0].title}`
+          : `百科合集 · ${articles[0].title} 等 ${articles.length} 词条`;
+        const doc = createTavernDataBankDoc(docTitle, mergedText, {
+          boundCardIds: dbBindCardId ? [dbBindCardId] : [],
+        });
+        if (!doc) throw new Error('抓取正文内容过短，无法分块');
+        commitDataBank([doc, ...dataBankDocs], `📚 已批量抓取 ${articles.length} 条百科存入 Data Bank（${doc.chunks.length} 段）`);
+        setWikiTitlesInput('');
+        setShowWikiScraper(false);
+        setSubTab('databank');
+        return;
+      }
+      const newEntries = articles.map((art, idx) => ({
+        ...createTavernWorldbookEntry(),
+        comment: `百科 · ${art.title}`,
+        keywords: art.keywords,
+        content: `【${art.title}】\n${art.extract.slice(0, 3_200)}`,
+        order: 100 + idx,
+        priority: 100,
+      }));
+      const currentBook = booksRef.current.find((b) => b.id === selectedId);
+      if (currentBook) {
+        const nextBooks = booksRef.current.map((b) => (
+          b.id === currentBook.id
+            ? { ...b, updatedAt: Date.now(), entries: [...b.entries, ...newEntries] }
+            : b
+        ));
+        commit(nextBooks, `📚 已向《${currentBook.name}》批量导入 ${newEntries.length} 条百科词条`);
+      } else {
+        const freshBook = createTavernWorldbook(`百科设定集 · ${articles[0].title}`);
+        freshBook.entries = newEntries;
+        const nextBooks = [freshBook, ...booksRef.current];
+        if (commit(nextBooks, `📚 已创建《${freshBook.name}》并导入 ${newEntries.length} 条百科词条`)) {
+          setSelectedId(freshBook.id);
+        }
+      }
+      setWikiTitlesInput('');
+      setShowWikiScraper(false);
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      setNotice(error instanceof Error ? error.message : '百科批量抓取失败');
+    } finally {
+      if (wikiControllerRef.current === controller) wikiControllerRef.current = null;
+      setWikiFetching(false);
+    }
+  };
+
   return (
     <div className="space-y-4 text-slate-700">
       <div className="flex items-center gap-1.5 rounded-2xl border border-pink-100 bg-white/85 p-1">
@@ -808,6 +894,18 @@ export const TavernWorldbookManager: React.FC = () => {
           <div className="flex shrink-0 gap-1.5">
             <button
               type="button"
+              onClick={() => setShowWikiScraper((v) => !v)}
+              className={`flex items-center gap-1 rounded-xl border px-2.5 py-2 text-[10px] font-bold transition active:scale-95 ${
+                showWikiScraper
+                  ? 'border-sky-400 bg-sky-600 text-white'
+                  : 'border-sky-200 bg-sky-50/80 text-sky-700 hover:bg-sky-100'
+              }`}
+              title="从中文维基 / 萌娘百科 / Fandom 批量抓取词条入世界书或 Data Bank"
+            >
+              <Globe className="h-3.5 w-3.5" />百科抓取
+            </button>
+            <button
+              type="button"
               onClick={() => fileRef.current?.click()}
               className="flex items-center gap-1 rounded-xl border border-pink-100 bg-pink-50/80 px-3 py-2 text-[10px] font-bold text-pink-700 transition hover:bg-pink-100 active:scale-95"
             >
@@ -822,6 +920,70 @@ export const TavernWorldbookManager: React.FC = () => {
             </button>
           </div>
         </div>
+        {showWikiScraper && (
+          <div className="mt-3 space-y-2 rounded-2xl border border-sky-200 bg-sky-50/65 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-black text-sky-900">📚 Wiki / 百科词条批量抓取（MediaWiki API · 单次最多 10 词条）</span>
+              <button
+                type="button"
+                onClick={() => setShowWikiScraper(false)}
+                aria-label="收起百科抓取"
+                className="rounded-lg p-1 text-sky-600 hover:bg-sky-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <select
+                value={wikiPresetId}
+                onChange={(e) => setWikiPresetId(e.target.value as TavernWikiSitePresetId)}
+                className="rounded-xl border border-sky-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-700 outline-none focus:border-sky-400"
+              >
+                {TAVERN_WIKI_SITE_PRESETS.map((p) => (
+                  <option key={p.id} value={p.id}>{p.label}</option>
+                ))}
+              </select>
+              {wikiPresetId === 'custom' ? (
+                <input
+                  type="url"
+                  value={wikiCustomEndpoint}
+                  onChange={(e) => setWikiCustomEndpoint(e.target.value)}
+                  placeholder="https://xxx.fandom.com/api.php"
+                  className="rounded-xl border border-sky-200 bg-white px-2.5 py-1.5 font-mono text-[10.5px] text-slate-700 outline-none focus:border-sky-400"
+                />
+              ) : (
+                <p className="self-center text-[9.5px] text-sky-700">
+                  {TAVERN_WIKI_SITE_PRESETS.find((p) => p.id === wikiPresetId)?.hint}
+                </p>
+              )}
+            </div>
+            <textarea
+              rows={2}
+              value={wikiTitlesInput}
+              onChange={(e) => setWikiTitlesInput(e.target.value)}
+              placeholder="输入词条名称，多个词条用换行或逗号分隔（例如：亚瑟王, 圣杯, 圆桌骑士）"
+              className="w-full rounded-xl border border-sky-200 bg-white p-2 text-[11px] text-slate-800 outline-none focus:border-sky-400"
+            />
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={wikiFetching || !wikiTitlesInput.trim()}
+                onClick={() => void handleWikiBatchImport('worldbook')}
+                className="flex-1 rounded-xl bg-sky-600 px-3 py-1.5 text-[10.5px] font-black text-white shadow-xs hover:bg-sky-700 disabled:opacity-40 active:scale-95"
+              >
+                {wikiFetching ? '批量抓取中…' : '📖 批量导入当前世界书'}
+              </button>
+              <button
+                type="button"
+                disabled={wikiFetching || !wikiTitlesInput.trim()}
+                onClick={() => void handleWikiBatchImport('databank')}
+                className="flex-1 rounded-xl border border-violet-300 bg-violet-50 px-3 py-1.5 text-[10.5px] font-black text-violet-700 hover:bg-violet-100 disabled:opacity-40 active:scale-95"
+              >
+                {wikiFetching ? '批量抓取中…' : '🗄️ 合并导入 Data Bank'}
+              </button>
+            </div>
+          </div>
+        )}
         {pendingImport && (
           <div className="mt-3 rounded-2xl border border-amber-200 bg-amber-50/90 p-3 space-y-2 shadow-xs">
             <div className="flex items-start justify-between gap-2">

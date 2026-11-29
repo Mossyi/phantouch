@@ -59,6 +59,15 @@ import {
   TAVERN_CARD_THEME_PRESETS,
   type TavernCardThemeOverride,
 } from '../../core/tavern/tavernCardThemes';
+import {
+  composeImaginePrompt,
+  listAllTavernImageStylePresets,
+  loadTavernImageStyleSettings,
+  saveTavernImageStyleSettings,
+  TAVERN_IMAGINE_MODES,
+  type TavernImageStylePreset,
+  type TavernImagineMode,
+} from '../../core/tavern/tavernImageModes';
 import type { TavernTokenBreakdownReport } from '../../core/tavern/tavernPromptDebug';
 import {
   cleanTavernStorageKeys,
@@ -8374,6 +8383,338 @@ export const TavernCardThemeModal: React.FC<TavernCardThemeModalProps> = ({
               保存此角色皮肤
             </button>
           </div>
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// Wave 27: AI 伴聊多模式画图引擎 & 画风预设弹窗 (ST SD Imagine)
+// ============================================================
+
+export interface TavernImagineModalProps {
+  open: boolean;
+  charName: string;
+  charDescription?: string;
+  scenario?: string;
+  lastMessage?: string;
+  userPersona?: string;
+  generating: boolean;
+  onGenerate: (params: {
+    mode: TavernImagineMode;
+    prompt: string;
+    negativePrompt: string;
+    styleName: string;
+    setAsWallpaper?: boolean;
+  }) => Promise<void> | void;
+  onClose: () => void;
+}
+
+export const TavernImagineModal: React.FC<TavernImagineModalProps> = ({
+  open,
+  charName,
+  charDescription,
+  scenario,
+  lastMessage,
+  userPersona,
+  generating,
+  onGenerate,
+  onClose,
+}) => {
+  const [styleSettings, setStyleSettings] = useState(() => loadTavernImageStyleSettings());
+  const [mode, setMode] = useState<TavernImagineMode>('last');
+  const [freeSubject, setFreeSubject] = useState('');
+  const [editedPrompt, setEditedPrompt] = useState('');
+  const [editedNegative, setEditedNegative] = useState('');
+  const [showNewStyleForm, setShowNewStyleForm] = useState(false);
+  const [newStyleName, setNewStyleName] = useState('');
+  const [newStylePrefix, setNewStylePrefix] = useState('');
+  const [newStyleNeg, setNewStyleNeg] = useState('');
+
+  const allStyles = useMemo(() => listAllTavernImageStylePresets(styleSettings), [styleSettings]);
+  const activeStyle: TavernImageStylePreset = useMemo(
+    () => allStyles.find((s) => s.id === styleSettings.activeStyleId) || allStyles[0],
+    [allStyles, styleSettings.activeStyleId],
+  );
+
+  const composed = useMemo(() => composeImaginePrompt({
+    mode,
+    charName,
+    charDescription,
+    scenario,
+    lastMessage,
+    userPersona,
+    freeSubject,
+    stylePreset: activeStyle,
+  }), [mode, charName, charDescription, scenario, lastMessage, userPersona, freeSubject, activeStyle]);
+
+  useEffect(() => {
+    if (!open) return;
+    setEditedPrompt(composed.prompt);
+    setEditedNegative(composed.negativePrompt);
+  }, [open, composed.prompt, composed.negativePrompt]);
+
+  if (!open) return null;
+
+  const updateSettings = (patch: Partial<typeof styleSettings>) => {
+    const saved = saveTavernImageStyleSettings({ ...styleSettings, ...patch });
+    setStyleSettings(saved);
+  };
+
+  const handleAddCustomStyle = () => {
+    const name = newStyleName.trim();
+    if (!name || !newStylePrefix.trim()) return;
+    const nextPreset: TavernImageStylePreset = {
+      id: `custom_style_${Date.now()}`,
+      name: name.slice(0, 40),
+      badge: '自定义',
+      prefix: newStylePrefix.trim().slice(0, 600),
+      negative: newStyleNeg.trim().slice(0, 600),
+    };
+    const saved = saveTavernImageStyleSettings({
+      ...styleSettings,
+      activeStyleId: nextPreset.id,
+      customStyles: [nextPreset, ...styleSettings.customStyles].slice(0, 20),
+    });
+    setStyleSettings(saved);
+    setNewStyleName('');
+    setNewStylePrefix('');
+    setNewStyleNeg('');
+    setShowNewStyleForm(false);
+  };
+
+  const handleRemoveCustomStyle = (id: string) => {
+    const remaining = styleSettings.customStyles.filter((s) => s.id !== id);
+    const saved = saveTavernImageStyleSettings({
+      ...styleSettings,
+      activeStyleId: styleSettings.activeStyleId === id ? 'anime_rich' : styleSettings.activeStyleId,
+      customStyles: remaining,
+    });
+    setStyleSettings(saved);
+  };
+
+  const effectivePrompt = (styleSettings.interactiveMode ? editedPrompt : composed.prompt).trim();
+  const effectiveNeg = (styleSettings.interactiveMode ? editedNegative : composed.negativePrompt).trim();
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center bg-slate-900/55 p-2 sm:p-4 backdrop-blur-xs"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-pink-100 bg-gradient-to-r from-pink-50 via-violet-50 to-sky-50 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <ImageIcon className="h-4 w-4 text-pink-600" />
+            <div>
+              <h3 className="text-xs font-black text-slate-800">AI 伴聊多模式画图引擎（/imagine）</h3>
+              <p className="text-[9.5px] text-slate-500">支持 6 种取景模式、画风预设库、生图前精修与一键设聊天壁纸</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭画图弹窗"
+            className="rounded-xl p-1 text-slate-400 hover:bg-white/80 hover:text-slate-700"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 space-y-3 overflow-y-auto p-4 text-slate-700">
+          {/* 1. 6 种取景模式 */}
+          <div className="space-y-1.5">
+            <div className="text-[10.5px] font-black text-slate-700">1. 选择取景模式</div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {TAVERN_IMAGINE_MODES.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setMode(m.id)}
+                  className={`rounded-2xl border p-2 text-left transition ${
+                    mode === m.id
+                      ? 'border-pink-400 bg-pink-50 text-pink-800 shadow-xs'
+                      : 'border-slate-200 bg-white text-slate-700 hover:border-pink-200 hover:bg-pink-50/40'
+                  }`}
+                >
+                  <div className="flex items-center gap-1 text-[10.5px] font-black">
+                    <span>{m.icon}</span>
+                    <span className="truncate">{m.shortLabel}</span>
+                  </div>
+                  <p className="mt-0.5 line-clamp-2 text-[8.5px] leading-snug text-slate-500">{m.description}</p>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 自由词输入 */}
+          {mode === 'free_extend' && (
+            <div className="space-y-1">
+              <label className="text-[10px] font-black text-slate-700">自由画面描述词（中文或英文均可）</label>
+              <input
+                value={freeSubject}
+                onChange={(e) => setFreeSubject(e.target.value)}
+                placeholder="例如：雨夜霓虹街角打着透明雨伞回眸微笑"
+                className="w-full rounded-xl border border-pink-200 bg-white px-3 py-2 text-xs text-slate-800 outline-none focus:border-pink-400"
+              />
+            </div>
+          )}
+
+          {/* 2. 画风预设库 */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[10.5px] font-black text-slate-700">2. 画风预设库</span>
+              <button
+                type="button"
+                onClick={() => setShowNewStyleForm((v) => !v)}
+                className="flex items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2 py-0.5 text-[9.5px] font-bold text-violet-700 hover:bg-violet-100"
+              >
+                <Plus className="h-3 w-3" />
+                {showNewStyleForm ? '收起' : '新增画风'}
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {allStyles.map((style) => {
+                const selected = activeStyle.id === style.id;
+                return (
+                  <div
+                    key={style.id}
+                    className={`inline-flex items-center rounded-xl border text-[10px] font-bold transition ${
+                      selected
+                        ? 'border-violet-400 bg-violet-600 text-white shadow-xs'
+                        : 'border-slate-200 bg-white text-slate-700 hover:border-violet-300'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => updateSettings({ activeStyleId: style.id })}
+                      className="px-2.5 py-1 text-left"
+                    >
+                      <span>{style.name}</span>
+                      <span className={`ml-1 text-[8.5px] ${selected ? 'text-violet-100' : 'text-slate-400'}`}>
+                        {style.badge}
+                      </span>
+                    </button>
+                    {!style.builtIn && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveCustomStyle(style.id)}
+                        aria-label={`删除画风 ${style.name}`}
+                        className={`pr-2 text-[10px] ${selected ? 'text-violet-100 hover:text-white' : 'text-slate-400 hover:text-rose-500'}`}
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {showNewStyleForm && (
+              <div className="space-y-1.5 rounded-2xl border border-violet-200 bg-violet-50/50 p-2.5">
+                <input
+                  value={newStyleName}
+                  onChange={(e) => setNewStyleName(e.target.value)}
+                  placeholder="画风名称（如：赛博霓虹厚涂）"
+                  className="w-full rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 text-[11px] outline-none"
+                />
+                <input
+                  value={newStylePrefix}
+                  onChange={(e) => setNewStylePrefix(e.target.value)}
+                  placeholder="正面画风起手词（英文 tag，逗号分隔）"
+                  className="w-full rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 font-mono text-[10.5px] outline-none"
+                />
+                <input
+                  value={newStyleNeg}
+                  onChange={(e) => setNewStyleNeg(e.target.value)}
+                  placeholder="负向提示词（可选）"
+                  className="w-full rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 font-mono text-[10.5px] outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={!newStyleName.trim() || !newStylePrefix.trim()}
+                  onClick={handleAddCustomStyle}
+                  className="w-full rounded-xl bg-violet-600 py-1.5 text-[10.5px] font-black text-white disabled:opacity-40"
+                >
+                  保存并应用自定义画风
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* 3. 交互式 Prompt 精修模式 */}
+          <div className="space-y-1.5 rounded-2xl border border-slate-200 bg-slate-50/75 p-3">
+            <label className="flex items-center justify-between text-[10.5px] font-black text-slate-700">
+              <span>3. 生图前手动精修 Prompt（Interactive Mode）</span>
+              <input
+                type="checkbox"
+                checked={styleSettings.interactiveMode}
+                onChange={(e) => updateSettings({ interactiveMode: e.target.checked })}
+                className="accent-pink-500"
+              />
+            </label>
+            {styleSettings.interactiveMode ? (
+              <div className="space-y-1.5">
+                <textarea
+                  rows={3}
+                  value={editedPrompt}
+                  onChange={(e) => setEditedPrompt(e.target.value)}
+                  className="w-full rounded-xl border border-pink-200 bg-white p-2 font-mono text-[10px] leading-relaxed text-slate-800 outline-none focus:border-pink-400"
+                />
+                <input
+                  value={editedNegative}
+                  onChange={(e) => setEditedNegative(e.target.value)}
+                  placeholder="负向词（Negative Prompt）"
+                  className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-[10px] text-slate-600 outline-none"
+                />
+              </div>
+            ) : (
+              <p className="line-clamp-3 rounded-xl bg-white/90 px-2.5 py-1.5 font-mono text-[9.5px] leading-relaxed text-slate-500">
+                {composed.prompt}
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-pink-100 bg-slate-50/90 px-4 py-3">
+          {mode === 'background' ? (
+            <button
+              type="button"
+              disabled={generating || !effectivePrompt}
+              onClick={() => void onGenerate({
+                mode,
+                prompt: effectivePrompt,
+                negativePrompt: effectiveNeg,
+                styleName: activeStyle.name,
+                setAsWallpaper: true,
+              })}
+              className="flex flex-1 items-center justify-center gap-1 rounded-xl border border-sky-300 bg-sky-50 px-3 py-2 text-[10.5px] font-black text-sky-700 hover:bg-sky-100 disabled:opacity-40 active:scale-95"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {generating ? '绘制中…' : '🖼️ 生成并设为聊天壁纸'}
+            </button>
+          ) : (
+            <span className="text-[9.5px] text-slate-400">命令快捷：/imagine face / bg / free ...</span>
+          )}
+          <button
+            type="button"
+            disabled={generating || !effectivePrompt}
+            onClick={() => void onGenerate({
+              mode,
+              prompt: effectivePrompt,
+              negativePrompt: effectiveNeg,
+              styleName: activeStyle.name,
+              setAsWallpaper: false,
+            })}
+            className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 via-rose-500 to-violet-500 px-4 py-2 text-[10.5px] font-black text-white shadow-sm disabled:opacity-40 active:scale-95"
+          >
+            <ImageIcon className="h-3.5 w-3.5" />
+            {generating ? '正在生成画面…' : '🎨 立即生成并插入对话'}
+          </button>
         </div>
       </div>
     </div>

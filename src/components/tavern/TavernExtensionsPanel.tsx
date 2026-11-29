@@ -39,14 +39,26 @@ import {
   BUILT_IN_ST_REGEX_PACKS,
   MAX_ST_REGEX_SCRIPTS,
   SillyTavernRegexScript,
+  TavernRegexPreset,
+  applyTavernRegexPresetById,
+  captureTavernRegexPreset,
   debugStRegexScripts,
   exportStRegexScriptsJson,
   importStRegexScripts,
   installBuiltInStRegexPack,
   loadGlobalStRegexScripts,
+  loadTavernRegexPresets,
   saveGlobalStRegexScripts,
+  saveTavernRegexPresets,
   testStRegexScriptLive,
 } from '../../core/tavern/tavernRegexScripts';
+import {
+  loadTavernTextBlipConfig,
+  playTavernTextBlip,
+  saveTavernTextBlipConfig,
+  type TavernBlipWaveform,
+  type TavernTextBlipConfig,
+} from '../../core/tavern/tavernTextBlip';
 import {
   loadTavernExtensionMasterState,
   saveTavernExtensionMasterState,
@@ -290,8 +302,11 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
     };
   }, []);
 
-  // 2. ST 正则脚本 (regex_scripts)
+  // 2. ST 正则脚本 (regex_scripts) + 方案预设集
   const [stRegexScripts, setStRegexScripts] = useState<SillyTavernRegexScript[]>(() => loadGlobalStRegexScripts());
+  const [regexPresets, setRegexPresets] = useState<TavernRegexPreset[]>(() => loadTavernRegexPresets());
+  const [regexPresetNameInput, setRegexPresetNameInput] = useState('');
+  const [blipConfig, setBlipConfig] = useState<TavernTextBlipConfig>(() => loadTavernTextBlipConfig());
   const [regexDraft, setRegexDraft] = useState<SillyTavernRegexScript | null>(null);
   const [regexQuery, setRegexQuery] = useState('');
   const stRegexFileRef = useRef<HTMLInputElement>(null);
@@ -1313,6 +1328,76 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                 })}
               </div>
             </div>
+          </section>
+
+          <section className="rounded-2xl border border-violet-200/80 bg-violet-50/45 p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-[11px] font-black text-[#4c2479]">📦 正则方案预设集（Regex Presets · {regexPresets.length}/20）</h4>
+                <p className="text-[9px] text-slate-500">保存当前所有正则脚本的开关组合，随时一键切回（支持被连接方案全栈快照联动）。</p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  value={regexPresetNameInput}
+                  onChange={(e) => setRegexPresetNameInput(e.target.value.slice(0, 40))}
+                  placeholder="方案名（如：古风纯享）"
+                  className="w-32 rounded-lg border border-violet-200 bg-white px-2 py-1 text-[10px] text-slate-700 outline-none focus:border-violet-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const name = regexPresetNameInput.trim() || `正则方案 ${regexPresets.length + 1}`;
+                    const preset = captureTavernRegexPreset(name, stRegexScripts);
+                    saveTavernRegexPresets([preset, ...regexPresets.filter((p) => p.name !== preset.name)]);
+                    setRegexPresets(loadTavernRegexPresets());
+                    setRegexPresetNameInput('');
+                    flashNotice(`已保存正则方案「${preset.name}」（启用 ${preset.enabledScriptIds.length} 条）`);
+                  }}
+                  className="rounded-lg bg-violet-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-violet-700 active:scale-95"
+                >
+                  存为方案
+                </button>
+              </div>
+            </div>
+            {regexPresets.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {regexPresets.map((preset) => (
+                  <div
+                    key={preset.id}
+                    className="inline-flex items-center rounded-xl border border-violet-200 bg-white text-[10px] font-bold text-slate-700 shadow-2xs"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const res = applyTavernRegexPresetById(preset.id);
+                        if (!res) return;
+                        setStRegexScripts(res.scripts);
+                        flashNotice(`已切换正则方案「${res.presetName}」（已启用 ${res.enabledCount} 条脚本）`);
+                      }}
+                      className="px-2.5 py-1 text-left hover:text-violet-700"
+                      title={`点击一键启用此方案包含的 ${preset.enabledScriptIds.length} 条正则`}
+                    >
+                      <span>{preset.name}</span>
+                      <span className="ml-1 text-[8.5px] text-violet-500">({preset.enabledScriptIds.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`删除正则方案 ${preset.name}`}
+                      onClick={() => {
+                        saveTavernRegexPresets(regexPresets.filter((p) => p.id !== preset.id));
+                        setRegexPresets(loadTavernRegexPresets());
+                        flashNotice(`已删除正则方案「${preset.name}」`);
+                      }}
+                      className="border-l border-violet-100 px-1.5 py-1 text-slate-400 hover:text-rose-500"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[9.5px] text-slate-400">暂无已保存方案；调好下方脚本开关后点击「存为方案」即可沉淀模板。</p>
+            )}
           </section>
 
           <section className="space-y-2.5">
@@ -2568,7 +2653,19 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                   </label>
                 </div>
 
-                {customTtsConfig.provider === 'gpt_sovits' && (
+                {customTtsConfig.provider === 'minimax' && (
+                  <label className="block text-[10px] font-bold text-[#58337a]">
+                    MiniMax Group ID（可选，按账号要求填写）
+                    <input
+                      value={customTtsConfig.groupId || ''}
+                      onChange={(e) => setCustomTtsConfig((prev) => ({ ...prev, groupId: e.target.value }))}
+                      placeholder="例如：1801234567890"
+                      className="mt-1 w-full rounded-xl border border-purple-100 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800"
+                    />
+                  </label>
+                )}
+
+                {(customTtsConfig.provider === 'gpt_sovits' || customTtsConfig.provider === 'cosyvoice') && (
                   <div className="space-y-2 rounded-2xl border border-purple-100 bg-white/80 p-2.5">
                     <div className="grid grid-cols-[1fr_auto] gap-2">
                       <label className="block text-[10px] font-bold text-[#58337a]">
@@ -2603,6 +2700,41 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                         className="mt-1 w-full rounded-xl border border-purple-100 bg-white px-2.5 py-1.5 text-xs text-slate-800"
                       />
                     </label>
+                  </div>
+                )}
+
+                {availableCards.length > 0 && (
+                  <div className="space-y-2 rounded-2xl border border-purple-100 bg-white/85 p-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10.5px] font-black text-[#4c2479]">🎭 群聊角色声线映射表 (Voice Map)</span>
+                      <span className="text-[9px] text-slate-400">留空则沿用上方默认音色</span>
+                    </div>
+                    <div className="max-h-40 space-y-1.5 overflow-y-auto pr-1">
+                      {availableCards.slice(0, 24).map((card) => {
+                        const mappedVoice = customTtsConfig.voiceMap?.[card.id] || '';
+                        return (
+                          <div key={card.id} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] items-center gap-2">
+                            <span className="truncate text-[10px] font-bold text-slate-700" title={card.name}>
+                              {card.name}
+                            </span>
+                            <input
+                              value={mappedVoice}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setCustomTtsConfig((prev) => {
+                                  const nextMap = { ...(prev.voiceMap || {}) };
+                                  if (val.trim()) nextMap[card.id] = val;
+                                  else delete nextMap[card.id];
+                                  return { ...prev, voiceMap: nextMap };
+                                });
+                              }}
+                              placeholder={customTtsConfig.voiceId || '专属 Voice ID / 音色名'}
+                              className="rounded-lg border border-purple-100 bg-slate-50/70 px-2 py-1 font-mono text-[10px] text-slate-700 outline-none focus:border-purple-400 focus:bg-white"
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
               </>
@@ -2647,6 +2779,84 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
               >
                 <Save className="h-3.5 w-3.5" />
                 保存 TTS 与流式播报设置
+              </button>
+            </div>
+
+            {/* Galgame 风格打字机 Blip 轻音效 */}
+            <div className="mt-3 space-y-2.5 rounded-2xl border border-pink-200/80 bg-pink-50/45 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h5 className="text-[11px] font-black text-[#6a214b]">🎹 Galgame 打字机轻音效 (Text Blip)</h5>
+                  <p className="text-[9px] text-slate-500">纯 Web Audio 零素材合成，流式吐字时发出柔和轻音，不同角色自动微调专属音高。</p>
+                </div>
+                <label className="flex shrink-0 items-center gap-1.5 text-[10px] font-black text-pink-700">
+                  <input
+                    type="checkbox"
+                    checked={blipConfig.enabled}
+                    onChange={(e) => {
+                      const next = saveTavernTextBlipConfig({ enabled: e.target.checked });
+                      setBlipConfig(next);
+                      if (next.enabled) playTavernTextBlip({ force: true, configOverride: next });
+                    }}
+                    className="accent-pink-600"
+                  />
+                  {blipConfig.enabled ? '已开启' : '默认关闭'}
+                </label>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <label className="block text-[9.5px] font-bold text-slate-600">
+                  音色波形
+                  <select
+                    value={blipConfig.waveform}
+                    onChange={(e) => {
+                      const next = saveTavernTextBlipConfig({ waveform: e.target.value as TavernBlipWaveform });
+                      setBlipConfig(next);
+                      playTavernTextBlip({ force: true, configOverride: next });
+                    }}
+                    className="mt-1 w-full rounded-xl border border-pink-200 bg-white px-2 py-1 text-[10.5px] text-slate-700"
+                  >
+                    <option value="sine">柔和正弦</option>
+                    <option value="triangle">清脆三角</option>
+                    <option value="square">复古方波</option>
+                  </select>
+                </label>
+                <label className="block text-[9.5px] font-bold text-slate-600">
+                  基准音高 ({blipConfig.basePitchHz}Hz)
+                  <input
+                    type="range"
+                    min={180}
+                    max={920}
+                    step={20}
+                    value={blipConfig.basePitchHz}
+                    onChange={(e) => {
+                      const next = saveTavernTextBlipConfig({ basePitchHz: Number(e.target.value) });
+                      setBlipConfig(next);
+                    }}
+                    className="mt-2 w-full accent-pink-500"
+                  />
+                </label>
+                <label className="block text-[9.5px] font-bold text-slate-600">
+                  音量 ({Math.round(blipConfig.volume * 100)}%)
+                  <input
+                    type="range"
+                    min={0.02}
+                    max={0.3}
+                    step={0.02}
+                    value={blipConfig.volume}
+                    onChange={(e) => {
+                      const next = saveTavernTextBlipConfig({ volume: Number(e.target.value) });
+                      setBlipConfig(next);
+                    }}
+                    className="mt-2 w-full accent-pink-500"
+                  />
+                </label>
+              </div>
+              <button
+                type="button"
+                onClick={() => playTavernTextBlip({ force: true, configOverride: blipConfig })}
+                className="rounded-xl border border-pink-200 bg-white px-3 py-1 text-[10px] font-bold text-pink-700 hover:bg-pink-50 active:scale-95"
+              >
+                🔊 试听打字轻音
               </button>
             </div>
           </div>

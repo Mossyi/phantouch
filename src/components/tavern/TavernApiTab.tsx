@@ -14,7 +14,7 @@ import { INSTRUCT_TEMPLATE_META, type InstructTemplateId } from '../../core/ai/i
 import { getTavernStorageStats, type TavernStorageStats } from '../../core/tavern/tavernChatRepository';
 import { hydrateLargeTavernStorage, TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
 import {
-  activateConnectionProfileBoundPreset,
+  applyConnectionProfileFullSnapshot,
   applyConnectionProfileToConfig,
   createConnectionProfileFromConfig,
   deleteTavernConnectionProfile,
@@ -25,6 +25,11 @@ import {
   upsertTavernConnectionProfile,
   type TavernConnectionProfile,
 } from '../../core/tavern/tavernConnectionProfiles';
+import {
+  applyTavernRegexPresetById,
+  loadTavernRegexPresets,
+  type TavernRegexPreset,
+} from '../../core/tavern/tavernRegexScripts';
 import {
   loadTavernJailbreakConfig,
   TAVERN_JAILBREAK_EVENT,
@@ -160,6 +165,9 @@ export const TavernApiTab: React.FC = () => {
   const [profiles, setProfiles] = useState<TavernConnectionProfile[]>(() => loadTavernConnectionProfiles());
   const [profileNameInput, setProfileNameInput] = useState('');
   const [profileBoundPresetId, setProfileBoundPresetId] = useState('');
+  const [profileBoundRegexPresetId, setProfileBoundRegexPresetId] = useState('');
+  const [profileCaptureFullSnapshot, setProfileCaptureFullSnapshot] = useState(true);
+  const [regexPresets, setRegexPresets] = useState<TavernRegexPreset[]>(() => loadTavernRegexPresets());
   const [utilityModelConfig, setUtilityModelConfig] = useState<TavernUtilityModelConfig>(() => loadTavernUtilityModelConfig());
   const [reasoningTemplate, setReasoningTemplate] = useState<TavernReasoningTemplateConfig>(() => loadTavernReasoningTemplateConfig());
   const [jailbreakPresets, setJailbreakPresets] = useState<TavernJailbreakPreset[]>(() => loadTavernJailbreakConfig().presets);
@@ -519,24 +527,40 @@ export const TavernApiTab: React.FC = () => {
       logitBias: parsed.logitBias,
     };
     const label = profileNameInput.trim() || `${effectiveConfig.provider === 'dzmm' ? 'DZMM' : (effectiveConfig.protocol || 'openai').toUpperCase()} · ${effectiveConfig.model.slice(0, 20)}`;
-    const profile = createConnectionProfileFromConfig(
+    const baseProfile = createConnectionProfileFromConfig(
       effectiveConfig,
       label,
       undefined,
       profileBoundPresetId || undefined,
     );
-    if (!profile) {
+    if (!baseProfile) {
       alert('当前 API 地址无效，无法保存为连接方案。');
       return;
     }
+    const liveGen = store.getGenerationConfig();
+    const profile: TavernConnectionProfile = {
+      ...baseProfile,
+      ...(profileBoundRegexPresetId ? { boundRegexPresetId: profileBoundRegexPresetId } : {}),
+      ...(profileCaptureFullSnapshot ? {
+        boundReasoningTemplateId: reasoningTemplate.presetId,
+        ...(liveGen.customStoppingStrings && liveGen.customStoppingStrings.length > 0
+          ? { boundStoppingStrings: [...liveGen.customStoppingStrings].slice(0, 12) }
+          : {}),
+        ...(liveGen.userPromptBias && liveGen.userPromptBias.trim()
+          ? { boundStartReplyWith: liveGen.userPromptBias.trim() }
+          : {}),
+      } : {}),
+    };
     const result = upsertTavernConnectionProfile(profile);
     if (!result.saved) {
       alert('连接方案保存失败，本地存储空间可能不足。');
       return;
     }
     setProfiles(result.profiles);
+    setRegexPresets(loadTavernRegexPresets());
     setProfileNameInput('');
     setProfileBoundPresetId('');
+    setProfileBoundRegexPresetId('');
     setConfig((current) => ({ ...current, ...effectiveConfig, activeProfileId: profile.id }));
     try {
       store.setTavernModelConfig({ ...effectiveConfig, activeProfileId: profile.id });
@@ -566,8 +590,36 @@ export const TavernApiTab: React.FC = () => {
       setCustomHeadersError(null);
       setCustomBodyError(null);
       setLogitBiasError(null);
-      const linkedPresetName = activateConnectionProfileBoundPreset(profile);
-      setModelMessage(linkedPresetName ? `已切换方案「${profile.name}」并联动预设「${linkedPresetName}」` : null);
+      const snapshotRes = applyConnectionProfileFullSnapshot(profile, {
+        applyRegexPreset: (rxId) => applyTavernRegexPresetById(rxId),
+        updateGenerationConfig: (patch) => {
+          if (patch.reasoningTemplateId) {
+            const nextReason = saveTavernReasoningTemplateConfig({
+              ...loadTavernReasoningTemplateConfig(),
+              presetId: patch.reasoningTemplateId,
+            });
+            setReasoningTemplate(nextReason);
+          }
+          if (patch.customStoppingStrings || patch.userPromptBias !== undefined) {
+            const curGen = store.getGenerationConfig();
+            const savedGen = store.saveGenerationConfig({
+              ...curGen,
+              ...(patch.customStoppingStrings ? { customStoppingStrings: patch.customStoppingStrings } : {}),
+              ...(patch.userPromptBias !== undefined ? { userPromptBias: patch.userPromptBias } : {}),
+            });
+            if (savedGen) {
+              setGenerationConfig(savedGen);
+              setCustomStoppingStringsText((savedGen.customStoppingStrings || []).join('\n'));
+            }
+          }
+        },
+      });
+      const syncedParts = [
+        snapshotRes.presetName ? `预设「${snapshotRes.presetName}」` : '',
+        snapshotRes.regexPresetName ? `正则「${snapshotRes.regexPresetName}」` : '',
+        ...snapshotRes.updatedGenerationFields,
+      ].filter(Boolean);
+      setModelMessage(syncedParts.length > 0 ? `已切换方案「${profile.name}」并全栈联动：${syncedParts.join(' · ')}` : null);
       setTestState({ loading: false });
       setSavedToast(true);
       scheduleToastReset(() => setSavedToast(false));
@@ -953,6 +1005,29 @@ export const TavernApiTab: React.FC = () => {
                       ))}
                     </select>
                   )}
+                  {regexPresets.length > 0 && (
+                    <select
+                      aria-label="绑定正则方案"
+                      value={profileBoundRegexPresetId}
+                      onChange={(event) => setProfileBoundRegexPresetId(event.target.value)}
+                      className="max-w-[110px] truncate rounded-lg border border-violet-200 bg-white px-1.5 py-1 text-[10px] text-slate-600 outline-none focus:border-violet-400"
+                      title="切换方案时自动联动切换对应正则方案"
+                    >
+                      <option value="">不联动正则</option>
+                      {regexPresets.map((rp) => (
+                        <option key={rp.id} value={rp.id}>正则: {rp.name}</option>
+                      ))}
+                    </select>
+                  )}
+                  <label className="flex items-center gap-1 text-[9.5px] font-bold text-slate-600" title="同时快照保存当前思维链模板、停止词与回复开头引导">
+                    <input
+                      type="checkbox"
+                      checked={profileCaptureFullSnapshot}
+                      onChange={(e) => setProfileCaptureFullSnapshot(e.target.checked)}
+                      className="accent-pink-500"
+                    />
+                    全栈快照
+                  </label>
                   <button
                     type="button"
                     onClick={handleSaveAsProfile}

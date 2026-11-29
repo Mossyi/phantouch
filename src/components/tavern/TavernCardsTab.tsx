@@ -57,7 +57,13 @@ import {
   loadTavernQuickReplySets,
   saveTavernQuickReplySets,
 } from '../../core/tavern/tavernQuickReplies';
-import { CANONICAL_TAVERN_EMOTIONS } from '../../core/tavern/tavernEmotions';
+import {
+  addCardCustomExpressionSprite,
+  CANONICAL_TAVERN_EMOTIONS,
+  loadCardCustomExpressions,
+  removeCardCustomExpressionSprite,
+  type TavernCardCustomExpressionsMap,
+} from '../../core/tavern/tavernEmotions';
 import { createStoredWallpaper, createStoredSprite } from '../../core/tavern/tavernImageStorage';
 import {
   buildAlternateGreetingPrompt,
@@ -1181,6 +1187,46 @@ export const TavernCardsTab: React.FC<Props> = ({
 
   const removeWallpaper = () => {
     updateEditingCard('sceneWallpaper', undefined);
+  };
+
+  const [customExpressions, setCustomExpressions] = useState<TavernCardCustomExpressionsMap>({});
+  const [newCustomExprTag, setNewCustomExprTag] = useState('');
+  const customExprTargetTagRef = useRef<string>('');
+  const customExprFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setCustomExpressions(editingCard?.id ? loadCardCustomExpressions(editingCard.id) : {});
+  }, [editingCard?.id]);
+
+  const triggerUploadCustomExpr = (tag: string) => {
+    const clean = tag.trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff_-]/g, '');
+    if (!clean) {
+      setVisualUploadError('请先输入自定义表情标签名（如 shy、crying、battle 或已有情绪键 happy）');
+      return;
+    }
+    customExprTargetTagRef.current = clean;
+    setVisualUploadError(null);
+    customExprFileInputRef.current?.click();
+  };
+
+  const handleCustomExprFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files || []);
+    const tag = customExprTargetTagRef.current;
+    const targetCardId = editingCard?.id;
+    event.target.value = '';
+    if (files.length === 0 || !tag || !targetCardId) return;
+    setVisualUploadError(null);
+    try {
+      let nextMap = loadCardCustomExpressions(targetCardId);
+      for (const file of files.slice(0, 8)) {
+        const stored = await createStoredSprite(file);
+        nextMap = addCardCustomExpressionSprite(targetCardId, tag, stored);
+      }
+      setCustomExpressions(nextMap);
+      setNewCustomExprTag('');
+    } catch (error) {
+      setVisualUploadError(error instanceof Error ? error.message : '自定义差分上传失败');
+    }
   };
 
   const saveStudioCard = async () => {
@@ -3319,6 +3365,93 @@ export const TavernCardsTab: React.FC<Props> = ({
                     );
                   })}
                 </div>
+              </div>
+
+              {/* Wave 27: 自定义表情差分标签 + 同表情多立绘随机轮换 */}
+              <div className="rounded-3xl border border-violet-200/80 bg-violet-50/45 p-3.5 space-y-2.5">
+                <input
+                  ref={customExprFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  onChange={handleCustomExprFileUpload}
+                  className="hidden"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-[11px] font-black text-violet-900">✨ 自定义表情差分 &amp; 多图轮换</h4>
+                    <p className="text-[9px] text-slate-500">
+                      支持任意标签（如 <code className="font-mono">shy</code> / <code className="font-mono">crying</code> / <code className="font-mono">combat</code>），或填入已有情绪名（如 <code className="font-mono">happy</code>）为同一表情添加最多 8 张轮换差分。
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    value={newCustomExprTag}
+                    onChange={(e) => setNewCustomExprTag(e.target.value.slice(0, 32))}
+                    placeholder="标签名（如 shy / blush / happy）"
+                    className="min-w-0 flex-1 rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-800 outline-none focus:border-violet-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => triggerUploadCustomExpr(newCustomExprTag)}
+                    className="shrink-0 rounded-xl bg-violet-600 px-3 py-1.5 text-[10px] font-black text-white shadow-xs hover:bg-violet-700 active:scale-95"
+                  >
+                    + 上传多图差分
+                  </button>
+                </div>
+                {Object.keys(customExpressions).length > 0 ? (
+                  <div className="space-y-2">
+                    {Object.entries(customExpressions).map(([tag, urls]) => (
+                      <div key={tag} className="rounded-2xl border border-violet-100 bg-white p-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[10.5px] font-black text-violet-800">
+                            [EMOTION:{tag}] <span className="text-[9px] font-bold text-slate-400">({urls.length}/8 张轮换)</span>
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => triggerUploadCustomExpr(tag)}
+                              className="rounded-lg border border-violet-200 bg-violet-50 px-2 py-0.5 text-[9px] font-bold text-violet-700 hover:bg-violet-100"
+                            >
+                              + 追加变体
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!editingCard?.id) return;
+                                setCustomExpressions(removeCardCustomExpressionSprite(editingCard.id, tag));
+                              }}
+                              className="rounded-lg border border-rose-100 bg-rose-50 px-2 py-0.5 text-[9px] font-bold text-rose-600 hover:bg-rose-100"
+                            >
+                              清空
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {urls.map((url, idx) => (
+                            <div key={`${tag}_${idx}`} className="relative h-14 w-12 overflow-hidden rounded-xl border border-violet-100 bg-slate-50">
+                              <img src={url} alt={`${tag}-${idx + 1}`} className="h-full w-full object-contain" />
+                              <button
+                                type="button"
+                                aria-label={`删除 ${tag} 第 ${idx + 1} 张`}
+                                onClick={() => {
+                                  if (!editingCard?.id) return;
+                                  setCustomExpressions(removeCardCustomExpressionSprite(editingCard.id, tag, idx));
+                                }}
+                                className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-slate-900/70 text-[9px] text-white hover:bg-rose-600"
+                              >
+                                ×
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[9.5px] text-slate-400">尚未添加自定义表情或同表情多图变体。</p>
+                )}
               </div>
             </div>
           )}

@@ -127,6 +127,8 @@ const EMOTION_REGEX_MAP: Array<{ key: TavernEmotionKey; regex: RegExp }> = [
 
 export interface EmotionDeductionResult {
   emotion: TavernEmotionKey;
+  /** 若识别到角色自定义表情标签（如 shy / crying / combat），记录该自定义键名 */
+  customExpressionTag?: string;
   cleanedReply: string;
   source: 'tag' | 'hardware' | 'regex' | 'fallback';
 }
@@ -145,6 +147,7 @@ export function deduceTavernEmotion(params: {
   hardwareActive?: boolean;
   hasActivePulse?: boolean;
   fallbackEmotion?: TavernEmotionKey;
+  cardId?: string;
 }): EmotionDeductionResult {
   const rawReply = params.reply ?? params.text ?? '';
   const hardwareActive = params.hardwareActive ?? params.hasActivePulse ?? false;
@@ -152,17 +155,20 @@ export function deduceTavernEmotion(params: {
     ? params.fallbackEmotion
     : 'neutral';
 
-  // 1. 显式内嵌标签捕获与清洗（支持英文与中文表情名、全/半角冒号）
-  const tagMatch = /(?:<!--\s*EMOTION\s*[:：]\s*([a-zA-Z\u4e00-\u9fff_-]+)\s*-->|\[\s*EMOTION\s*[:：]\s*([a-zA-Z\u4e00-\u9fff_-]+)\s*\]|<\s*EMOTION\s*[:：]\s*([a-zA-Z\u4e00-\u9fff_-]+)\s*>)/i.exec(rawReply);
+  // 1. 显式内嵌标签捕获与清洗（支持标准英文/中文表情名，以及角色自定义差分标签）
+  const tagMatch = /(?:<!--\s*EMOTION\s*[:：]\s*([a-zA-Z0-9\u4e00-\u9fff_-]+)\s*-->|\[\s*EMOTION\s*[:：]\s*([a-zA-Z0-9\u4e00-\u9fff_-]+)\s*\]|<\s*EMOTION\s*[:：]\s*([a-zA-Z0-9\u4e00-\u9fff_-]+)\s*>)/i.exec(rawReply);
   if (tagMatch) {
     const rawKey = (tagMatch[1] || tagMatch[2] || tagMatch[3] || '').toLowerCase().trim();
     const mapped = EMOTION_SYNONYM_MAP[rawKey];
-    if (mapped) {
+    const customMap = params.cardId ? loadCardCustomExpressions(params.cardId) : {};
+    const hasCustomTag = Boolean(rawKey && customMap[rawKey]?.length);
+    if (mapped || hasCustomTag) {
       const cleanedReply = rawReply
-        .replace(/(?:<!--\s*EMOTION\s*[:：]\s*[a-zA-Z\u4e00-\u9fff_-]+\s*-->|\[\s*EMOTION\s*[:：]\s*[a-zA-Z\u4e00-\u9fff_-]+\s*\]|<\s*EMOTION\s*[:：]\s*[a-zA-Z\u4e00-\u9fff_-]+\s*>)/gi, '')
+        .replace(/(?:<!--\s*EMOTION\s*[:：]\s*[a-zA-Z0-9\u4e00-\u9fff_-]+\s*-->|\[\s*EMOTION\s*[:：]\s*[a-zA-Z0-9\u4e00-\u9fff_-]+\s*\]|<\s*EMOTION\s*[:：]\s*[a-zA-Z0-9\u4e00-\u9fff_-]+\s*>)/gi, '')
         .trim();
       return {
-        emotion: mapped,
+        emotion: mapped || fallback,
+        ...(hasCustomTag ? { customExpressionTag: rawKey } : {}),
         cleanedReply,
         source: 'tag',
       };
@@ -265,3 +271,131 @@ export function resolveActiveCardSprite(
   // 3. 主头像（图片或Emoji）
   return card.avatar || '';
 }
+
+// ============================================================
+// ST 1.19 `extensions/expressions`: 自定义表情标签 + 同表情多立绘轮换
+// ============================================================
+
+export const TAVERN_CUSTOM_EXPRESSIONS_KEY = 'ycy_tavern_custom_expressions_v1';
+export type TavernCardCustomExpressionsMap = Record<string, string[]>;
+
+const sanitizeExpressionTag = (raw: string): string => (
+  String(raw || '').trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff_-]/g, '').slice(0, 32)
+);
+
+const readAllCustomExpressionStores = (): Record<string, TavernCardCustomExpressionsMap> => {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const parsed = JSON.parse(localStorage.getItem(TAVERN_CUSTOM_EXPRESSIONS_KEY) || '{}');
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, TavernCardCustomExpressionsMap>;
+  } catch {
+    return {};
+  }
+};
+
+export const loadCardCustomExpressions = (cardId?: string | null): TavernCardCustomExpressionsMap => {
+  if (!cardId) return {};
+  const rawMap = readAllCustomExpressionStores()[cardId];
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return {};
+  const clean: TavernCardCustomExpressionsMap = {};
+  for (const [tag, list] of Object.entries(rawMap).slice(0, 32)) {
+    const safeTag = sanitizeExpressionTag(tag);
+    if (!safeTag || !Array.isArray(list)) continue;
+    const urls = [...new Set(list.filter((u): u is string => typeof u === 'string' && Boolean(u.trim())).map((u) => u.trim()))].slice(0, 8);
+    if (urls.length > 0) clean[safeTag] = urls;
+  }
+  return clean;
+};
+
+export const saveCardCustomExpressions = (
+  cardId: string,
+  map: TavernCardCustomExpressionsMap,
+): TavernCardCustomExpressionsMap => {
+  const clean: TavernCardCustomExpressionsMap = {};
+  for (const [tag, list] of Object.entries(map).slice(0, 32)) {
+    const safeTag = sanitizeExpressionTag(tag);
+    if (!safeTag || !Array.isArray(list)) continue;
+    const urls = [...new Set(list.filter((u): u is string => typeof u === 'string' && Boolean(u.trim())).map((u) => u.trim()))].slice(0, 8);
+    if (urls.length > 0) clean[safeTag] = urls;
+  }
+  if (typeof localStorage !== 'undefined' && cardId) {
+    try {
+      const all = readAllCustomExpressionStores();
+      if (Object.keys(clean).length > 0) all[cardId] = clean;
+      else delete all[cardId];
+      localStorage.setItem(TAVERN_CUSTOM_EXPRESSIONS_KEY, JSON.stringify(all));
+    } catch {}
+  }
+  return clean;
+};
+
+export const addCardCustomExpressionSprite = (
+  cardId: string,
+  tag: string,
+  spriteUrl: string,
+): TavernCardCustomExpressionsMap => {
+  const safeTag = sanitizeExpressionTag(tag);
+  const url = String(spriteUrl || '').trim();
+  const current = loadCardCustomExpressions(cardId);
+  if (!safeTag || !url) return current;
+  const list = current[safeTag] ? [...current[safeTag]] : [];
+  if (!list.includes(url)) list.push(url);
+  return saveCardCustomExpressions(cardId, { ...current, [safeTag]: list.slice(0, 8) });
+};
+
+export const removeCardCustomExpressionSprite = (
+  cardId: string,
+  tag: string,
+  index?: number,
+): TavernCardCustomExpressionsMap => {
+  const safeTag = sanitizeExpressionTag(tag);
+  const current = { ...loadCardCustomExpressions(cardId) };
+  if (!safeTag || !current[safeTag]) return current;
+  if (index === undefined) {
+    delete current[safeTag];
+  } else {
+    const next = current[safeTag].filter((_, i) => i !== index);
+    if (next.length > 0) current[safeTag] = next;
+    else delete current[safeTag];
+  }
+  return saveCardCustomExpressions(cardId, current);
+};
+
+export const listCardAvailableExpressionTags = (cardId?: string | null): string[] => {
+  const customKeys = Object.keys(loadCardCustomExpressions(cardId));
+  return [...new Set([...TAVERN_EMOTION_KEYS, ...customKeys])];
+};
+
+/**
+ * 支持自定义标签与多图轮换的立绘解析器（同一表情绑定多张图时按 seed/轮次确定性轮换或随机抽取）。
+ */
+export const resolveCardSpriteWithVariants = (
+  card: TavernCharacterCard | null | undefined,
+  emotion: TavernEmotionKey = 'neutral',
+  options?: { customTag?: string; seed?: number },
+): string => {
+  if (!card) return '';
+  const customMap = loadCardCustomExpressions(card.id);
+  const pickFrom = (list?: readonly string[]): string | null => {
+    if (!list || list.length === 0) return null;
+    const idx = typeof options?.seed === 'number' && Number.isFinite(options.seed)
+      ? Math.abs(Math.round(options.seed)) % list.length
+      : Math.floor(Math.random() * list.length);
+    return list[idx] || list[0] || null;
+  };
+  if (options?.customTag) {
+    const hit = pickFrom(customMap[sanitizeExpressionTag(options.customTag)]);
+    if (hit) return hit;
+  }
+  const canonicalVariants = customMap[emotion];
+  if (canonicalVariants && canonicalVariants.length > 0) {
+    const base = resolveActiveCardSprite(card, emotion);
+    const pool = base && base !== card.avatar && !canonicalVariants.includes(base)
+      ? [base, ...canonicalVariants]
+      : canonicalVariants;
+    const hit = pickFrom(pool);
+    if (hit) return hit;
+  }
+  return resolveActiveCardSprite(card, emotion);
+};

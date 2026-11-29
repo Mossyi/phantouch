@@ -36,6 +36,14 @@ export interface TavernConnectionProfile {
   openRouterAllowFallbacks?: boolean;
   /** ST 1.19 `bind_preset_to_connection`：切换该连接方案时自动联动切换的破甲/编排预设 ID */
   boundPresetId?: string;
+  /** ST 1.19 `connection-manager`：切换方案时联动的正则预设 ID */
+  boundRegexPresetId?: string;
+  /** ST 1.19 `connection-manager`：切换方案时联动的思维链模板 ID */
+  boundReasoningTemplateId?: 'auto' | 'think_xml' | 'thought_xml' | 'zh_bracket' | 'custom';
+  /** ST 1.19 `connection-manager`：切换方案时联动的全局自定义停止词 */
+  boundStoppingStrings?: string[];
+  /** ST 1.19 `connection-manager`：切换方案时联动的开头引导（Start Reply With / userPromptBias） */
+  boundStartReplyWith?: string;
   /** 故障自动切换（Failover）备选连接方案 ID */
   fallbackProfileId?: string;
   topK?: number;
@@ -271,6 +279,25 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
     ...(openRouterQuantizations && openRouterQuantizations.length > 0 ? { openRouterQuantizations } : {}),
     ...(raw.openRouterAllowFallbacks === false ? { openRouterAllowFallbacks: false } : {}),
     ...(boundPresetId ? { boundPresetId } : {}),
+    ...(typeof raw.boundRegexPresetId === 'string' && raw.boundRegexPresetId.trim()
+      ? { boundRegexPresetId: raw.boundRegexPresetId.trim().slice(0, 80) }
+      : {}),
+    ...(typeof raw.boundReasoningTemplateId === 'string'
+      && ['auto', 'think_xml', 'thought_xml', 'zh_bracket', 'custom'].includes(raw.boundReasoningTemplateId)
+      ? { boundReasoningTemplateId: raw.boundReasoningTemplateId as TavernConnectionProfile['boundReasoningTemplateId'] }
+      : {}),
+    ...(Array.isArray(raw.boundStoppingStrings)
+      ? {
+          boundStoppingStrings: [...new Set(
+            raw.boundStoppingStrings
+              .filter((s: unknown): s is string => typeof s === 'string' && Boolean(s.trim()))
+              .map((s: string) => s.slice(0, 80)),
+          )].slice(0, 4),
+        }
+      : {}),
+    ...(typeof raw.boundStartReplyWith === 'string' && raw.boundStartReplyWith.trim()
+      ? { boundStartReplyWith: raw.boundStartReplyWith.slice(0, 400) }
+      : {}),
     ...(fallbackProfileId ? { fallbackProfileId } : {}),
     ...(topK !== undefined ? { topK } : {}),
     ...(minP !== undefined ? { minP } : {}),
@@ -505,7 +532,10 @@ export const buildTavernAuxiliaryLlmGenerationOptions = (
  * 返回被联动激活的预设名称；未绑定或预设不存在时返回 null。
  */
 export const activateConnectionProfileBoundPreset = (
-  profile: Pick<TavernConnectionProfile, 'boundPresetId'>,
+  profile: Pick<
+    TavernConnectionProfile,
+    'boundPresetId' | 'boundRegexPresetId' | 'boundReasoningTemplateId' | 'boundStoppingStrings' | 'boundStartReplyWith'
+  >,
 ): string | null => {
   if (!profile.boundPresetId) return null;
   const jb = loadTavernJailbreakConfig();
@@ -517,4 +547,57 @@ export const activateConnectionProfileBoundPreset = (
     activePresetId: matched.id,
   });
   return matched.name;
+};
+
+export interface FullProfileSnapshotApplyResult {
+  presetName?: string;
+  regexPresetName?: string;
+  updatedGenerationFields: string[];
+}
+
+/**
+ * ST 1.19 `connection-manager` 全栈快照一键联动：
+ * 切换连接方案时一次性同步破甲预设、正则方案、思维链模板、全局停止词与回复开头引导。
+ */
+export const applyConnectionProfileFullSnapshot = (
+  profile: TavernConnectionProfile,
+  hooks: {
+    applyRegexPreset?: (regexPresetId: string) => { presetName: string; enabledCount: number } | null;
+    updateGenerationConfig?: (patch: {
+      reasoningTemplateId?: TavernConnectionProfile['boundReasoningTemplateId'];
+      customStoppingStrings?: string[];
+      userPromptBias?: string;
+    }) => void;
+  } = {},
+): FullProfileSnapshotApplyResult => {
+  const result: FullProfileSnapshotApplyResult = { updatedGenerationFields: [] };
+  const presetName = activateConnectionProfileBoundPreset(profile);
+  if (presetName) result.presetName = presetName;
+
+  if (profile.boundRegexPresetId && hooks.applyRegexPreset) {
+    const rx = hooks.applyRegexPreset(profile.boundRegexPresetId);
+    if (rx) result.regexPresetName = rx.presetName;
+  }
+
+  const genPatch: {
+    reasoningTemplateId?: TavernConnectionProfile['boundReasoningTemplateId'];
+    customStoppingStrings?: string[];
+    userPromptBias?: string;
+  } = {};
+  if (profile.boundReasoningTemplateId) {
+    genPatch.reasoningTemplateId = profile.boundReasoningTemplateId;
+    result.updatedGenerationFields.push('思维链模板');
+  }
+  if (profile.boundStoppingStrings && profile.boundStoppingStrings.length > 0) {
+    genPatch.customStoppingStrings = [...profile.boundStoppingStrings];
+    result.updatedGenerationFields.push('停止词');
+  }
+  if (profile.boundStartReplyWith !== undefined && profile.boundStartReplyWith.trim()) {
+    genPatch.userPromptBias = profile.boundStartReplyWith;
+    result.updatedGenerationFields.push('开头引导');
+  }
+  if (result.updatedGenerationFields.length > 0 && hooks.updateGenerationConfig) {
+    hooks.updateGenerationConfig(genPatch);
+  }
+  return result;
 };

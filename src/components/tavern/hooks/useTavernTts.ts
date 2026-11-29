@@ -5,6 +5,7 @@ import { immersiveBodyText } from '../../../core/tavern/immersiveEnvelope';
 import { resolveCardEffectiveCustomTtsConfig } from '../../../core/tavern/tavernCardOverrides';
 import {
   loadTavernCustomTtsConfig,
+  resolveCustomTtsConfigForSpeaker,
   speakWithCustomTts,
   stopCustomTtsPlayback,
   unlockCustomTtsAudio,
@@ -61,7 +62,11 @@ export const useTavernTts = ({
     setIsTtsSpeaking(true);
     try {
       const rate = store.getGenerationConfig().ttsPlaybackRate ?? 1;
-      const effectiveCustomTts = resolveCardEffectiveCustomTtsConfig(speaker.id, customTtsCfg);
+      const effectiveCustomTts = resolveCustomTtsConfigForSpeaker(
+        resolveCardEffectiveCustomTtsConfig(speaker.id, customTtsCfg),
+        speaker.id,
+        speaker.name,
+      );
       if (effectiveCustomTts.provider !== 'off') {
         try {
           const played = await speakWithCustomTts(text, effectiveCustomTts, undefined, rate);

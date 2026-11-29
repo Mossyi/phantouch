@@ -54,7 +54,15 @@ import {
   deduceTavernEmotion,
   parseLlmEmotionLabel,
   resolveActiveCardSprite,
+  resolveCardSpriteWithVariants,
 } from '../../core/tavern/tavernEmotions';
+import { playTavernTextBlip } from '../../core/tavern/tavernTextBlip';
+import {
+  composeImaginePrompt,
+  parseImagineSlashArg,
+  resolveActiveTavernImageStyle,
+  type TavernImagineMode,
+} from '../../core/tavern/tavernImageModes';
 import { LLMClient } from '../../core/ai/llmClient';
 import { isVolcengineArkPlanApiBaseUrl } from '../../core/apiBaseUrl';
 import { TTSManager } from '../../core/voice/ttsManager';
@@ -307,6 +315,7 @@ const TavernStatsAndBackupModal = lazy(() => import('./TavernChatToolsModals').t
 const TavernSwipePickerModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernSwipePickerModal })));
 const TavernTokenCounterModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernTokenCounterModal })));
 const TavernCardThemeModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernCardThemeModal })));
+const TavernImagineModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernImagineModal })));
 const TavernWallpaperModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernWallpaperModal })));
 const TavernObjectivesModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernObjectivesModal })));
 const TavernMemoryBookModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernMemoryBookModal })));
@@ -1545,8 +1554,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [showFormatBar, setShowFormatBar] = useState(false);
   const [cardThemeOverride, setCardThemeOverride] = useState<TavernCardThemeOverride | null>(() => loadCardThemeOverride(activeCard.id));
   const [showCardThemeModal, setShowCardThemeModal] = useState(false);
+  const [showImagineModal, setShowImagineModal] = useState(false);
+  const [activeCustomExpressionTag, setActiveCustomExpressionTag] = useState<string | undefined>(undefined);
   useEffect(() => {
     setCardThemeOverride(loadCardThemeOverride(activeCard.id));
+    setActiveCustomExpressionTag(undefined);
   }, [activeCard.id]);
   const [logprobsModalTokens, setLogprobsModalTokens] = useState<ChatMsg['logprobs'] | null>(null);
   const [lockedPersonaId, setLockedPersonaId] = useState<string | null>(() => (
@@ -2138,6 +2150,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   useOverlayBack(() => setShowPhraseSnippetsModal(false), showPhraseSnippetsModal);
   useOverlayBack(() => setShowCommandPalette(false), showCommandPalette);
   useOverlayBack(() => setShowCardThemeModal(false), showCardThemeModal);
+  useOverlayBack(() => setShowImagineModal(false), showImagineModal);
   useOverlayBack(() => setShowStoryChoicesModal(false), showStoryChoicesModal);
   useOverlayBack(() => setShowWorldClockModal(false), showWorldClockModal);
   useOverlayBack(() => setSwipeCompareMessageId(null), Boolean(swipeCompareMessageId));
@@ -2215,6 +2228,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     };
     if (!smoothStreamCfgRef.current.enabled) {
       streamRafRef.current = requestAnimationFrame(() => {
+        if (streamingReplyRef.current.length > smoothShownLenRef.current && typeof playTavernTextBlip === 'function') {
+          playTavernTextBlip({ cardId: activeCardIdRef.current });
+        }
         smoothShownLenRef.current = streamingReplyRef.current.length;
         emitStreamingReply(streamingReplyRef.current);
         streamRafRef.current = null;
@@ -2239,6 +2255,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       const speed = smoothStreamCfgRef.current.speed;
       const step = Math.max(speed, Math.min(speed * 6, Math.ceil(diff * (0.08 + speed * 0.04))));
       const nextLen = Math.min(target.length, cur + step);
+      if (nextLen > cur && typeof playTavernTextBlip === 'function') {
+        playTavernTextBlip({ cardId: activeCardIdRef.current });
+      }
       smoothShownLenRef.current = nextLen;
       emitStreamingReply(target.slice(0, nextLen));
       streamRafRef.current = nextLen < target.length ? requestAnimationFrame(tick) : null;
@@ -6133,6 +6152,35 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         },
         notice: (msg) => showFeatureNotice(msg),
         executeHardwareCommand: runTavernHardwareSlashCommand,
+        imagineScene: async (rawArg) => {
+          const parsed = typeof parseImagineSlashArg === 'function'
+            ? parseImagineSlashArg(rawArg)
+            : { mode: 'last' as TavernImagineMode, freeSubject: rawArg };
+          const style = typeof resolveActiveTavernImageStyle === 'function'
+            ? resolveActiveTavernImageStyle()
+            : null;
+          const lastAi = [...messagesRef.current].reverse().find((m) => m.role === 'assistant');
+          const composed = typeof composeImaginePrompt === 'function'
+            ? composeImaginePrompt({
+                mode: parsed.mode,
+                charName: activeCard.nickname || activeCard.name,
+                charDescription: activeCard.description,
+                scenario: activeCard.scenario,
+                lastMessage: lastAi ? immersiveBodyText(lastAi.content) : activeCard.firstMessage,
+                userPersona: store.getPlayerProfile().identity,
+                freeSubject: parsed.freeSubject,
+                stylePreset: style,
+              })
+            : { prompt: parsed.freeSubject || activeCard.name, negativePrompt: '' };
+          await handleRunImagine({
+            mode: parsed.mode,
+            prompt: composed.prompt,
+            negativePrompt: composed.negativePrompt,
+            styleName: style?.name || '默认画风',
+            setAsWallpaper: parsed.mode === 'background',
+          });
+          return '已触发多模式伴聊画图';
+        },
         setInput: (text) => setInput(text),
         speakText: (text) => handleSpeak(text, activeCard.id),
         popup: (text) => showFeatureNotice(text),
@@ -8461,6 +8509,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           ...('audios' in message && Array.isArray((message as any).audios) && (message as any).audios.length > 0 ? { audios: (message as any).audios } : {}),
           timestamp: Date.now(),
         }));
+        const toolGeneratedImages: string[] = [];
+        const imgCfgSnap = store.getTavernImageModelConfig();
+        const imageModelEnabledForTool = Boolean(
+          imgCfgSnap.model?.trim()
+          && (imgCfgSnap.provider === 'local_sd' || Boolean(resolveTavernImageApiKey(imgCfgSnap.provider, imgCfgSnap.apiKey, llmConfig.baseUrl, llmConfig.apiKey))),
+        );
         const buildClientForChannel = (channelCfg: typeof tavernModelConfig) => {
           const channelCustom = channelCfg.provider === 'custom';
           return new LLMClient({
@@ -8564,7 +8618,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               },
               ...(enableTavernTools ? {
                 maxToolIterations: tavernModelConfig.toolRecursionLimit,
-                customTools: typeof getEffectiveTavernTools === 'function' ? getEffectiveTavernTools() : TAVERN_BUILTIN_TOOLS,
+                customTools: typeof getEffectiveTavernTools === 'function'
+                  ? getEffectiveTavernTools(undefined, { enableImageTool: imageModelEnabledForTool })
+                  : TAVERN_BUILTIN_TOOLS,
                 customToolExecutor: async (fnName, fnArgs) => {
                   const toolRes = await executeTavernBuiltInTool(fnName, fnArgs, {
                     cardId: activeCard.id,
@@ -8576,6 +8632,34 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                     },
                     worldbooks: sharedWorldbooks,
                     signal: requestController.signal,
+                    generateSceneImage: imageModelEnabledForTool
+                      ? async (scenePrompt: string, sceneMode?: string) => {
+                          const style = typeof resolveActiveTavernImageStyle === 'function'
+                            ? resolveActiveTavernImageStyle()
+                            : null;
+                          const composed = typeof composeImaginePrompt === 'function'
+                            ? composeImaginePrompt({
+                                mode: (sceneMode as TavernImagineMode) || 'free_extend',
+                                charName: activeCard.nickname || activeCard.name,
+                                charDescription: activeCard.description,
+                                scenario: activeCard.scenario,
+                                freeSubject: scenePrompt,
+                                stylePreset: style,
+                              })
+                            : { prompt: scenePrompt, negativePrompt: '' };
+                          const sourceImg = [activeCard.avatar, ...(activeCard.galleryImages || [])]
+                            .find((v) => typeof v === 'string' && /^(?:https:|data:image\/)/i.test(v.trim()));
+                          const rawUrl = await generateWithConfiguredImageModel(
+                            composed.prompt,
+                            requestController.signal,
+                            sourceImg,
+                            composed.negativePrompt || undefined,
+                          );
+                          const persisted = await compressImageForSession(rawUrl).catch(() => rawUrl);
+                          toolGeneratedImages.push(persisted);
+                          return { ok: true, summary: '已绘制场景插图并附入回复' };
+                        }
+                      : undefined,
                   });
                   turnToolTraces.push({
                     name: fnName,
@@ -8622,7 +8706,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         };
         replyCitations = result.citations;
         replyLogprobs = result.logprobs;
-        replyInlineImages = result.inlineImages;
+        const mergedInline = [...(result.inlineImages || []), ...toolGeneratedImages];
+        replyInlineImages = mergedInline.length > 0 ? mergedInline : undefined;
       }
       if (!requestAlive()) return;
       if (typeof consumeEphemeralTavernPromptInjections === 'function') {
@@ -8739,7 +8824,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         text: reply,
         hasActivePulse: !useImmersiveStory && !roundEmergencyStopped && activeCard.hardwareEnchanted,
         fallbackEmotion: currentGenerationConfig.fallbackEmotion,
+        cardId: activeCard.id,
       });
+      setActiveCustomExpressionTag(deducedEmotion.customExpressionTag);
       if (deducedEmotion.source === 'tag' && deducedEmotion.cleanedReply) {
         reply = deducedEmotion.cleanedReply;
       }
@@ -9468,12 +9555,20 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   };
 
   /** 用酒馆设置里的生图通道生成对话图片。 */
-  const generateWithConfiguredImageModel = (prompt: string, signal: AbortSignal, sourceImage?: string) => {
+  const generateWithConfiguredImageModel = (
+    prompt: string,
+    signal: AbortSignal,
+    sourceImage?: string,
+    negativePromptOverride?: string,
+  ) => {
     const imageConfig = store.getTavernImageModelConfig();
     const useCustomImageApi = imageConfig.provider === 'custom';
     const useVolcenginePlanImageApi = imageConfig.provider === 'volcengine_plan';
     const useLocalSdImageApi = imageConfig.provider === 'local_sd';
     const useDedicatedImageApi = useCustomImageApi || imageConfig.provider === 'siliconflow' || useLocalSdImageApi;
+    const mergedNegative = [imageConfig.negativePrompt, negativePromptOverride]
+      .filter((s) => Boolean(s && s.trim()))
+      .join(', ') || undefined;
     return generateTavernAiImage({
       baseUrl: useDedicatedImageApi || useVolcenginePlanImageApi ? imageConfig.baseUrl : llmConfig.baseUrl,
       apiKey: resolveTavernImageApiKey(imageConfig.provider, imageConfig.apiKey, llmConfig.baseUrl, llmConfig.apiKey),
@@ -9481,7 +9576,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       imageSize: imageConfig.imageSize,
       numInferenceSteps: imageConfig.numInferenceSteps,
       seed: imageConfig.seed,
-      negativePrompt: imageConfig.negativePrompt,
+      negativePrompt: mergedNegative,
       localSdBackend: imageConfig.localSdBackend,
       sdSampler: imageConfig.sdSampler,
       sdScheduler: imageConfig.sdScheduler,
@@ -9558,6 +9653,94 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     } catch (error: any) {
       if (error?.name === 'AbortError' || controller.signal.aborted) return;
       showFeatureNotice(error instanceof Error ? error.message : 'AI 生图失败');
+    } finally {
+      if (aiImageControllerRef.current === controller) {
+        aiImageControllerRef.current = null;
+        setAiImageGeneratingId(null);
+      }
+    }
+  };
+
+  /** Wave 27: 多模式伴聊画图引擎（支持 6 种取景模式 / 画风预设 / 一键设为聊天背景 / /imagine 命令） */
+  const handleRunImagine = async (params: {
+    mode: TavernImagineMode;
+    prompt: string;
+    negativePrompt?: string;
+    styleName?: string;
+    setAsWallpaper?: boolean;
+  }) => {
+    if (aiImageGeneratingId) {
+      showFeatureNotice('当前正在生图中，请稍候…');
+      return;
+    }
+    aiImageControllerRef.current?.abort();
+    const controller = new AbortController();
+    aiImageControllerRef.current = controller;
+    const requestCardId = activeCard.id;
+    const requestSessionId = branchLibraryRef.current?.activeSessionId;
+    setAiImageGeneratingId(`imagine_${Date.now()}`);
+    try {
+      showFeatureNotice(`🎨 正在按「${params.styleName || '默认画风'}」生成画面…`);
+      const sourceImage = params.mode === 'background'
+        ? undefined
+        : [activeCard.avatar, ...(activeCard.galleryImages || [])]
+            .find((value) => typeof value === 'string' && /^(?:https:|data:image\/)/i.test(value.trim()));
+      const imageUrl = await generateWithConfiguredImageModel(
+        params.prompt,
+        controller.signal,
+        sourceImage,
+        params.negativePrompt,
+      );
+      if (
+        controller.signal.aborted
+        || activeCardIdRef.current !== requestCardId
+        || branchLibraryRef.current?.activeSessionId !== requestSessionId
+      ) return;
+      const persistedImageUrl = await compressImageForSession(imageUrl).catch(() => imageUrl);
+      if (
+        controller.signal.aborted
+        || activeCardIdRef.current !== requestCardId
+        || branchLibraryRef.current?.activeSessionId !== requestSessionId
+      ) return;
+      if (params.setAsWallpaper) {
+        setCardWallpaperOverride({ wallpaper: persistedImageUrl, overlay: effectiveSceneWallpaperOverlay });
+        void store.addCardAsync({ ...activeCard, sceneWallpaper: persistedImageUrl });
+        showFeatureNotice('🖼️ 已生成场景空镜并设为当前角色聊天背景');
+        setShowImagineModal(false);
+        return;
+      }
+      const modeLabelMap: Record<TavernImagineMode, string> = {
+        you: '全身照',
+        face: '特写自拍',
+        background: '场景空镜',
+        last: '最新一楼画面',
+        me: '玩家视角',
+        free_extend: '自由扩写',
+      };
+      const aiImageMsg: ChatMsg = {
+        id: `ai_imagine_${Date.now()}`,
+        role: 'assistant',
+        content: `🎨 已按「${modeLabelMap[params.mode] || params.mode} · ${params.styleName || '默认画风'}」生成伴聊插图。`,
+        flashImage: {
+          url: persistedImageUrl,
+          downloadUrl: persistedImageUrl === imageUrl ? undefined : imageUrl,
+          caption: `${activeCard.name} · ${modeLabelMap[params.mode] || 'AI 伴聊图'}`,
+          isBurned: false,
+          kind: 'ai',
+        },
+      };
+      setMessages((current) => {
+        const nextAiMessages = [...current, aiImageMsg];
+        messagesRef.current = nextAiMessages;
+        void store.saveSessionAsync(requestCardId, nextAiMessages);
+        return nextAiMessages;
+      });
+      BountyQuestEngine.getInstance().incrementProgress('tavern_image');
+      setShowImagineModal(false);
+      showFeatureNotice('🎨 伴聊插图已插入对话');
+    } catch (error: any) {
+      if (error?.name === 'AbortError' || controller.signal.aborted) return;
+      showFeatureNotice(error instanceof Error ? error.message : '多模式生图失败');
     } finally {
       if (aiImageControllerRef.current === controller) {
         aiImageControllerRef.current = null;
@@ -10507,7 +10690,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       <div className="liquid-header relative z-10 shrink-0 flex items-center justify-between gap-2 px-3 py-2">
         <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
           <button type="button" aria-label="打开人物档案" onClick={() => setStoryHubTab('profile')} className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-xl text-2xl border border-white/90 shadow-xs">
-            <TavernAvatar avatar={resolveActiveCardSprite(activeCard, activeEmotion)} name={activeCard.name} />
+            <TavernAvatar avatar={resolveCardSpriteWithVariants(activeCard, activeEmotion, { customTag: activeCustomExpressionTag, seed: messages.length })} name={activeCard.name} />
           </button>
           <div className="min-w-0 flex-1 overflow-hidden">
             <div className="flex items-center gap-1 min-w-0 overflow-hidden">
@@ -10828,9 +11011,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 isTtsSpeaking ? 'border-pink-400 shadow-inner' : 'border-white/80'
               }`}>
                 <img
-                  key={activeEmotion}
-                  src={resolveActiveCardSprite(activeCard, activeEmotion)}
-                  alt={`${activeCard.name} - ${activeEmotion}`}
+                  key={`${activeEmotion}_${activeCustomExpressionTag || ''}_${messages.length}`}
+                  src={resolveCardSpriteWithVariants(activeCard, activeEmotion, { customTag: activeCustomExpressionTag, seed: messages.length })}
+                  alt={`${activeCard.name} - ${activeCustomExpressionTag || activeEmotion}`}
                   className={`h-full w-full object-contain tavern-sprite-fade ${isTtsSpeaking ? 'tavern-sprite-speaking' : 'tavern-sprite-breathe'}`}
                 />
               </div>
@@ -11075,6 +11258,86 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             return (
               <div className="space-y-1">
                 <div className="flex items-center gap-1.5 overflow-x-auto px-1 scrollbar-none">
+                  <button
+                    type="button"
+                    onClick={() => { setShowQuickMenu((value) => !value); setShowActionMenu(false); }}
+                    aria-label="打开快捷指令"
+                    className={`flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[9px] font-bold shadow-xs transition ${
+                      showQuickMenu
+                        ? 'border-pink-300 bg-pink-50 text-pink-700'
+                        : 'border-slate-200 bg-white/90 text-slate-600 hover:border-pink-200 hover:text-pink-700'
+                    }`}
+                    title="打开快捷指令菜单"
+                  >
+                    <Braces className="h-3 w-3 shrink-0" />
+                    <span>指令</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowFormatBar((v) => !v)}
+                    aria-label="切换快捷排版条"
+                    className={`flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[9px] font-bold shadow-xs transition ${
+                      showFormatBar
+                        ? 'border-pink-300 bg-pink-50 text-pink-700'
+                        : 'border-slate-200 bg-white/90 text-slate-600 hover:border-pink-200 hover:text-pink-700'
+                    }`}
+                    title="移动端快捷排版条（*动作* / 「对白」 / OOC）"
+                  >
+                    <Pencil className="h-3 w-3 shrink-0" />
+                    <span>排版</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowImagineModal(true)}
+                    aria-label="打开多模式伴聊画图"
+                    className="flex shrink-0 items-center gap-1 rounded-full border border-fuchsia-200 bg-white/90 px-2.5 py-0.5 text-[9px] font-bold text-fuchsia-700 shadow-xs transition hover:bg-fuchsia-50"
+                    title="AI 多模式伴聊画图引擎（全身 / 自拍 / 场景空镜 / 画风预设）"
+                  >
+                    <ImageIcon className="h-3 w-3 shrink-0" />
+                    <span>画图</span>
+                  </button>
+                  {!isLoading && input.trim().length >= 2 && !input.trim().startsWith('/') && (
+                    <button
+                      type="button"
+                      disabled={upgradingDraft}
+                      onClick={() => void runUpgradePlayerDraft(input)}
+                      aria-label="润色升级输入草稿"
+                      className="flex shrink-0 items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[9px] font-bold text-amber-700 shadow-xs transition hover:bg-amber-100 disabled:opacity-40"
+                      title="AI 润色升级当前输入草稿"
+                    >
+                      <Sparkles className={`h-3 w-3 shrink-0 ${upgradingDraft ? 'animate-spin' : ''}`} />
+                      <span>{upgradingDraft ? '润色中' : '润色'}</span>
+                    </button>
+                  )}
+                  {!isLoading && generationConfig.quickImpersonate === true && (
+                    <button
+                      type="button"
+                      disabled={impersonating}
+                      onClick={() => void impersonatePlayerReply()}
+                      aria-label="AI 代我回复"
+                      className="flex shrink-0 items-center gap-1 rounded-full border border-violet-200 bg-violet-50 px-2.5 py-0.5 text-[9px] font-bold text-violet-700 shadow-xs transition hover:bg-violet-100 disabled:opacity-40"
+                      title="AI 代我回复（quick_impersonate）"
+                    >
+                      <WandSparkles className={`h-3 w-3 shrink-0 ${impersonating ? 'animate-pulse' : ''}`} />
+                      <span>代回</span>
+                    </button>
+                  )}
+                  {!isLoading && generationConfig.quickContinue === true && messages.some((m) => m.role === 'assistant') && (
+                    <button
+                      type="button"
+                      disabled={Boolean(continuingMessageId)}
+                      onClick={() => {
+                        const lastAi = [...messages].reverse().find((m) => m.role === 'assistant');
+                        if (lastAi) void continueAssistantMessage(lastAi);
+                      }}
+                      aria-label="一键续写"
+                      className="flex shrink-0 items-center gap-1 rounded-full border border-pink-200 bg-pink-50 px-2.5 py-0.5 text-[9px] font-bold text-pink-700 shadow-xs transition hover:bg-pink-100 disabled:opacity-40"
+                      title="一键续写最后一条 AI 回复（quick_continue）"
+                    >
+                      <Play className={`h-3 w-3 shrink-0 fill-current ${continuingMessageId ? 'animate-pulse' : ''}`} />
+                      <span>续写</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setShowQuickSampler(true)}
@@ -11687,7 +11950,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             </div>
           )}
 
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2" data-composer-row="slim">
             <input
               ref={imageInputRef}
               type="file"
@@ -11712,13 +11975,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               onChange={handleAudioFileSelect}
               className="hidden"
             />
-            <button onClick={() => { setShowQuickMenu((value) => !value); setShowActionMenu(false); }} aria-label="打开快捷指令" className={`liquid-btn shrink-0 rounded-2xl border p-2.5 transition-all ${showQuickMenu ? 'border-pink-300 bg-pink-50 text-pink-600 shadow-sm' : 'border-white/80 bg-white/90 text-slate-600 hover:border-pink-200 hover:text-pink-600 shadow-xs'}`}><Braces className="h-4 w-4" /></button>
-            <button type="button" onClick={() => setShowFormatBar((v) => !v)} aria-label="切换快捷排版条" title="移动端快捷排版条（*动作* / 「对白」 / OOC）" className={`liquid-btn shrink-0 rounded-2xl border p-2.5 transition-all ${showFormatBar ? 'border-pink-300 bg-pink-50 text-pink-600 shadow-sm' : 'border-white/80 bg-white/90 text-slate-600 hover:border-pink-200 hover:text-pink-600 shadow-xs'}`}><Pencil className="h-4 w-4" /></button>
-            <textarea
-              ref={inputRef}
-              rows={2}
-              data-allow-scroll="true"
-              value={input}
+            <div className="relative min-w-0 flex-1">
+              <textarea
+                ref={inputRef}
+                rows={2}
+                data-allow-scroll="true"
+                value={input}
               onChange={(e) => {
                 setInput(e.target.value);
                 setInputCursorPos(e.target.selectionStart ?? e.target.value.length);
@@ -11818,60 +12080,19 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   ? `🔥 已开启狂暴模式，尽情与 ${activeCard.name} 展开极限调教...`
                   : `和 ${activeCard.name} 展开角色扮演（支持 /roll /impersonate /setvar /help）...`
               }
-              className={`min-h-[3.75rem] max-h-[40vh] min-w-0 flex-1 resize-none overflow-y-auto bg-white/95 border text-slate-800 placeholder-slate-400 text-xs leading-relaxed rounded-2xl px-3.5 py-2.5 outline-none transition-all shadow-inner ${
-                isSeseBoosted ? 'border-pink-400 focus:border-pink-500 ring-2 ring-pink-400/30' : 'border-white/80 focus:border-pink-300 focus:ring-2 focus:ring-pink-200/40'
-              }`}
-            />
-            {input.trim().length >= 30 && (
-              <span
-                title="当前输入框草稿的实时估算 Token 数"
-                className="pointer-events-none shrink-0 self-end rounded-lg bg-pink-50/90 border border-pink-200/80 px-1.5 py-0.5 font-mono text-[8.5px] font-bold text-pink-700"
-              >
-                ~{estimateTavernTokenCount(input)}t
-              </span>
-            )}
-
-            {!isLoading && generationConfig.quickImpersonate === true && (
-              <button
-                type="button"
-                disabled={impersonating}
-                onClick={() => void impersonatePlayerReply()}
-                title="AI 代我回复（quick_impersonate）"
-                aria-label="AI 代我回复"
-                className="liquid-btn shrink-0 rounded-2xl border border-violet-200 bg-violet-50/90 p-2.5 text-violet-600 shadow-xs transition-all hover:bg-violet-100 active:scale-95 disabled:opacity-40"
-              >
-                <WandSparkles className={`h-4 w-4 ${impersonating ? 'animate-pulse' : ''}`} />
-              </button>
-            )}
-
-            {!isLoading && generationConfig.quickContinue === true && (
-              <button
-                type="button"
-                disabled={Boolean(continuingMessageId) || !messages.some((m) => m.role === 'assistant')}
-                onClick={() => {
-                  const lastAi = [...messages].reverse().find((m) => m.role === 'assistant');
-                  if (lastAi) void continueAssistantMessage(lastAi);
-                }}
-                title="一键续写最后一条 AI 回复（quick_continue）"
-                aria-label="一键续写"
-                className="liquid-btn shrink-0 rounded-2xl border border-pink-200 bg-pink-50/90 p-2.5 text-pink-600 shadow-xs transition-all hover:bg-pink-100 active:scale-95 disabled:opacity-40"
-              >
-                <Play className={`h-4 w-4 fill-current ${continuingMessageId ? 'animate-pulse' : ''}`} />
-              </button>
-            )}
-
-            {!isLoading && input.trim().length >= 2 && !input.trim().startsWith('/') && (
-              <button
-                type="button"
-                disabled={upgradingDraft}
-                onClick={() => void runUpgradePlayerDraft(input)}
-                title="AI 润色升级当前输入草稿（ST ace-draft-upgrader）"
-                aria-label="润色升级输入草稿"
-                className="liquid-btn shrink-0 rounded-2xl border border-amber-200 bg-amber-50/90 p-2.5 text-amber-600 shadow-xs transition-all hover:bg-amber-100 active:scale-95 disabled:opacity-40"
-              >
-                <Sparkles className={`h-4 w-4 ${upgradingDraft ? 'animate-spin' : ''}`} />
-              </button>
-            )}
+                className={`block w-full min-h-[3.75rem] max-h-[40vh] resize-none overflow-y-auto bg-white/95 border text-slate-800 placeholder-slate-400 text-xs leading-relaxed rounded-2xl px-3.5 py-2.5 outline-none transition-all shadow-inner ${
+                  isSeseBoosted ? 'border-pink-400 focus:border-pink-500 ring-2 ring-pink-400/30' : 'border-white/80 focus:border-pink-300 focus:ring-2 focus:ring-pink-200/40'
+                }`}
+              />
+              {input.trim().length >= 30 && (
+                <span
+                  title="当前输入框草稿的实时估算 Token 数"
+                  className="pointer-events-none absolute right-2 bottom-1.5 rounded-md bg-pink-50/90 border border-pink-200/80 px-1 py-0.5 font-mono text-[8px] font-bold text-pink-700"
+                >
+                  ~{estimateTavernTokenCount(input)}t
+                </span>
+              )}
+            </div>
 
             <button onClick={() => { setShowActionMenu((value) => !value); setShowQuickMenu(false); }} aria-label="打开会话工具" className={`liquid-btn shrink-0 rounded-2xl border p-2.5 transition-all ${showActionMenu ? 'border-pink-300 bg-pink-50 text-pink-600 shadow-sm' : 'border-white/80 bg-white/90 text-slate-600 hover:border-pink-200 hover:text-pink-600 shadow-xs'}`}><Grid2X2 className="h-4 w-4" /></button>
 
@@ -12301,6 +12522,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   )}
                   <Palette className="mx-auto h-3.5 w-3.5 text-pink-600" />
                   <span className="mt-1 block text-[8.5px] font-bold">角色皮肤</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowActionMenu(false); setShowImagineModal(true); }}
+                  className="rounded-2xl border border-pink-200 bg-gradient-to-br from-pink-50 to-violet-50 p-2 text-center text-slate-700 shadow-xs hover:from-pink-100 hover:to-violet-100"
+                >
+                  <ImageIcon className="mx-auto h-3.5 w-3.5 text-pink-600" />
+                  <span className="mt-1 block text-[8.5px] font-bold">多模式画图</span>
                 </button>
                 <button
                   type="button"
@@ -13908,6 +14137,23 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             showFeatureNotice(saved ? `🎨 已保存「${activeCard.nickname || activeCard.name}」专属皮肤` : '已恢复全局默认聊天皮肤');
           }}
           onClose={() => setShowCardThemeModal(false)}
+        />
+      )}
+
+      {showImagineModal && (
+        <TavernImagineModal
+          open={true}
+          charName={activeCard.nickname || activeCard.name}
+          charDescription={activeCard.description}
+          scenario={activeCard.scenario}
+          lastMessage={(() => {
+            const lastAi = [...messages].reverse().find((m) => m.role === 'assistant');
+            return lastAi ? immersiveBodyText(lastAi.content) : activeCard.firstMessage;
+          })()}
+          userPersona={store.getPlayerProfile().identity}
+          generating={Boolean(aiImageGeneratingId)}
+          onGenerate={handleRunImagine}
+          onClose={() => setShowImagineModal(false)}
         />
       )}
 

@@ -26,6 +26,8 @@ export interface TavernToolCallContext {
   worldbooks?: TavernWorldbook[];
   rng?: () => number;
   signal?: AbortSignal;
+  /** 可选：AI 主动生图工具回调（ST `stable-diffusion` function_tool 模式） */
+  generateSceneImage?: (prompt: string, mode?: string) => Promise<{ ok: boolean; summary: string }>;
 }
 
 /**
@@ -105,10 +107,28 @@ export const TAVERN_BUILTIN_TOOLS: Array<Record<string, unknown>> = [
   },
 ];
 
+export const TAVERN_IMAGE_GEN_TOOL: Record<string, unknown> = {
+  type: 'function',
+  function: {
+    name: 'generate_scene_image',
+    description: 'Generate an illustration/CG or character photo for the current story scene and attach it directly to your reply. Call only when a vivid visual moment, new location, outfit change, or selfie is requested or enhances the scene.',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: 'Detailed visual description of the scene/character to draw (English tags or clear Chinese description).' },
+        mode: { type: 'string', enum: ['you', 'face', 'background', 'last', 'free_extend'], description: 'Framing mode: you (full body), face (close-up selfie), background (scenic bg), last (story CG), free_extend (custom).' },
+      },
+      required: ['prompt'],
+    },
+  },
+};
+
 export const getEffectiveTavernTools = (
   mcpServers?: readonly TavernMcpServerConfig[],
+  options?: { enableImageTool?: boolean },
 ): Array<Record<string, unknown>> => [
   ...TAVERN_BUILTIN_TOOLS,
+  ...(options?.enableImageTool ? [TAVERN_IMAGE_GEN_TOOL] : []),
   ...buildTavernMcpOpenAiTools(mcpServers),
 ];
 
@@ -214,6 +234,15 @@ export const executeTavernBuiltInTool = async (
         return { success: true, summary: filter ? `未找到包含「${filter}」的世界书条目目录。` : '当前角色没有绑定的可用世界书条目。' };
       }
       return { success: true, summary: `可用世界书目录（共 ${rows.length} 条）：\n${rows.join('\n')}` };
+    }
+
+    case 'generate_scene_image': {
+      const prompt = typeof safeArgs.prompt === 'string' ? safeArgs.prompt.trim().slice(0, 1_000) : '';
+      const mode = typeof safeArgs.mode === 'string' ? safeArgs.mode.trim() : 'last';
+      if (!prompt) return { success: false, summary: '生图提示词为空' };
+      if (!ctx.generateSceneImage) return { success: false, summary: '当前会话未启用 AI 主动生图通道' };
+      const res = await ctx.generateSceneImage(prompt, mode);
+      return { success: res.ok, summary: res.summary };
     }
 
     default:

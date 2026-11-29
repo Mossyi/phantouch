@@ -1,0 +1,275 @@
+/**
+ * ST 1.19 多模式伴聊画图引擎 + 画风预设库（对标 `extensions/stable-diffusion/index.js`）
+ *
+ * 支持：
+ * - 6 种语义取景模式：角色全身照 (you) / 面部特写自拍 (face) / 当前场景背景 (background) /
+ *   玩家视角 (me) / 最近一楼画面 (last) / 自由短词扩写 (free_extend)；
+ * - 6 套精选画风预设（正面起手词 + 负向词一键切换）+ 用户自定义画风持久化；
+ * - 交互式生图前 Prompt 预览精修（Interactive Mode）与 `/imagine` 命令解析。
+ */
+
+export type TavernImagineMode = 'you' | 'face' | 'background' | 'me' | 'last' | 'free_extend';
+
+export interface TavernImagineModeMeta {
+  id: TavernImagineMode;
+  label: string;
+  shortLabel: string;
+  icon: string;
+  description: string;
+  promptPrefix: string;
+}
+
+export const TAVERN_IMAGINE_MODES: readonly TavernImagineModeMeta[] = [
+  {
+    id: 'you',
+    label: '角色全身照 (You)',
+    shortLabel: '全身照',
+    icon: '🧍',
+    description: '结合角色外貌、服饰与当前氛围绘制完整全身立绘',
+    promptPrefix: 'full body portrait, solo character, detailed outfit and posture',
+  },
+  {
+    id: 'face',
+    label: '面部特写自拍 (Face)',
+    shortLabel: '特写自拍',
+    icon: '🤳',
+    description: '聚焦角色神态、眼神、发饰与表情细节的近景特写',
+    promptPrefix: 'close-up facial portrait, expressive eyes, shallow depth of field, soft rim lighting',
+  },
+  {
+    id: 'background',
+    label: '场景空镜壁纸 (BG)',
+    shortLabel: '场景壁纸',
+    icon: '🏞️',
+    description: '纯环境与氛围空镜（无人物），生成后可一键设为聊天背景',
+    promptPrefix: 'scenic environment background, no humans, atmospheric lighting, detailed architecture and weather',
+  },
+  {
+    id: 'last',
+    label: '最新一楼画面 (Last)',
+    shortLabel: '最新画面',
+    icon: '🎬',
+    description: '将刚才发生的一幕剧情直接定格为 CG 插图',
+    promptPrefix: 'cinematic story CG illustration, dynamic composition, vivid storytelling moment',
+  },
+  {
+    id: 'me',
+    label: '玩家视角 / 自我 (Me)',
+    shortLabel: '玩家视角',
+    icon: '👤',
+    description: '以玩家人设形象或第一人称 POV 视角描绘当前瞬间',
+    promptPrefix: 'first-person POV perspective, immersive visual novel CG',
+  },
+  {
+    id: 'free_extend',
+    label: '自由词扩写 (Free)',
+    shortLabel: '自由词',
+    icon: '✨',
+    description: '输入任意中文/英文短词，结合角色与画风预设生成插图',
+    promptPrefix: 'detailed illustration, expressive composition',
+  },
+];
+
+export interface TavernImageStylePreset {
+  id: string;
+  name: string;
+  badge: string;
+  prefix: string;
+  negative: string;
+  builtIn?: boolean;
+}
+
+export const BUILTIN_TAVERN_IMAGE_STYLE_PRESETS: readonly TavernImageStylePreset[] = [
+  {
+    id: 'anime_rich',
+    name: '日系厚涂插画',
+    badge: '二次元精品',
+    prefix: 'masterpiece, best quality, absurdres, detailed anime illustration, rich painterly shading, luminous eyes',
+    negative: 'lowres, bad anatomy, bad hands, extra fingers, watermark, text, blurry, jpeg artifacts',
+    builtIn: true,
+  },
+  {
+    id: 'cinematic',
+    name: '电影写实光影',
+    badge: '胶片质感',
+    prefix: 'cinematic film still, 35mm photography, volumetric lighting, realistic skin texture, shallow depth of field, bokeh',
+    negative: 'cartoon, anime, 3d render, plastic skin, oversaturated, watermark, text, deformed hands',
+    builtIn: true,
+  },
+  {
+    id: 'cel_watercolor',
+    name: '水彩赛璐璐',
+    badge: '轻小说封面',
+    prefix: 'delicate watercolor anime style, soft pastel palette, light novel cover art, airy lighting, clean lineart',
+    negative: 'harsh shadows, muddy colors, lowres, bad anatomy, text, signature, cropped',
+    builtIn: true,
+  },
+  {
+    id: 'gothic_dark',
+    name: '暗黑哥特华丽',
+    badge: '冷艳氛围',
+    prefix: 'dark gothic fantasy illustration, dramatic chiaroscuro lighting, velvet and lace details, crimson and obsidian accents',
+    negative: 'bright neon, chibi, cartoon, lowres, bad anatomy, watermark, blurry',
+    builtIn: true,
+  },
+  {
+    id: 'pixel_art',
+    name: '精致像素风',
+    badge: '复古 RPG',
+    prefix: 'high detail 16-bit pixel art illustration, vibrant retro JRPG cutscene, crisp pixel edges, dithering',
+    negative: 'blurry, photorealistic, 3d render, smooth gradient, watermark, text',
+    builtIn: true,
+  },
+  {
+    id: 'none',
+    name: '无画风附加',
+    badge: '纯净提示词',
+    prefix: '',
+    negative: '',
+    builtIn: true,
+  },
+];
+
+const IMAGE_STYLE_SETTINGS_KEY = 'ycy_tavern_image_style_settings_v1';
+
+export interface TavernImageStyleSettings {
+  activeStyleId: string;
+  interactiveMode: boolean;
+  customStyles: TavernImageStylePreset[];
+}
+
+export const DEFAULT_TAVERN_IMAGE_STYLE_SETTINGS: TavernImageStyleSettings = {
+  activeStyleId: 'anime_rich',
+  interactiveMode: false,
+  customStyles: [],
+};
+
+export const loadTavernImageStyleSettings = (): TavernImageStyleSettings => {
+  if (typeof localStorage === 'undefined') return { ...DEFAULT_TAVERN_IMAGE_STYLE_SETTINGS };
+  try {
+    const raw = JSON.parse(localStorage.getItem(IMAGE_STYLE_SETTINGS_KEY) || '{}');
+    if (!raw || typeof raw !== 'object') return { ...DEFAULT_TAVERN_IMAGE_STYLE_SETTINGS };
+    const customStyles: TavernImageStylePreset[] = Array.isArray(raw.customStyles)
+      ? raw.customStyles
+          .filter((item: any) => item && typeof item === 'object' && typeof item.id === 'string' && typeof item.name === 'string')
+          .slice(0, 20)
+          .map((item: any) => ({
+            id: String(item.id).slice(0, 60),
+            name: String(item.name).trim().slice(0, 40) || '自定义画风',
+            badge: String(item.badge || '自定义').slice(0, 20),
+            prefix: String(item.prefix || '').slice(0, 600),
+            negative: String(item.negative || '').slice(0, 600),
+          }))
+      : [];
+    return {
+      activeStyleId: typeof raw.activeStyleId === 'string' && raw.activeStyleId.trim()
+        ? raw.activeStyleId.trim()
+        : 'anime_rich',
+      interactiveMode: raw.interactiveMode === true,
+      customStyles,
+    };
+  } catch {
+    return { ...DEFAULT_TAVERN_IMAGE_STYLE_SETTINGS };
+  }
+};
+
+export const saveTavernImageStyleSettings = (next: TavernImageStyleSettings): TavernImageStyleSettings => {
+  const normalized: TavernImageStyleSettings = {
+    activeStyleId: String(next.activeStyleId || 'anime_rich').slice(0, 60),
+    interactiveMode: next.interactiveMode === true,
+    customStyles: Array.isArray(next.customStyles) ? next.customStyles.slice(0, 20) : [],
+  };
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(IMAGE_STYLE_SETTINGS_KEY, JSON.stringify(normalized));
+    } catch {}
+  }
+  return normalized;
+};
+
+export const listAllTavernImageStylePresets = (
+  settings?: TavernImageStyleSettings,
+): TavernImageStylePreset[] => {
+  const s = settings || loadTavernImageStyleSettings();
+  return [...BUILTIN_TAVERN_IMAGE_STYLE_PRESETS, ...s.customStyles];
+};
+
+export const resolveActiveTavernImageStyle = (
+  styleId?: string,
+  settings?: TavernImageStyleSettings,
+): TavernImageStylePreset => {
+  const all = listAllTavernImageStylePresets(settings);
+  const targetId = styleId || (settings || loadTavernImageStyleSettings()).activeStyleId;
+  return all.find((p) => p.id === targetId) || BUILTIN_TAVERN_IMAGE_STYLE_PRESETS[0];
+};
+
+/**
+ * 按取景模式、角色上下文与画风预设合成高质量最终生图 Prompt 与负向词。
+ */
+export const composeImaginePrompt = (params: {
+  mode: TavernImagineMode;
+  charName: string;
+  charDescription?: string;
+  scenario?: string;
+  lastMessage?: string;
+  userPersona?: string;
+  freeSubject?: string;
+  stylePreset?: TavernImageStylePreset | null;
+}): { prompt: string; negativePrompt: string } => {
+  const modeMeta = TAVERN_IMAGINE_MODES.find((m) => m.id === params.mode) || TAVERN_IMAGINE_MODES[3];
+  const style = params.stylePreset ?? resolveActiveTavernImageStyle();
+  const cleanSnippet = (text?: string, max = 320) => String(text || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+
+  let core = '';
+  switch (params.mode) {
+    case 'you':
+      core = `${params.charName}, ${cleanSnippet(params.charDescription, 360) || 'expressive anime character'}`;
+      break;
+    case 'face':
+      core = `${params.charName} close-up face, ${cleanSnippet(params.charDescription, 220)}, ${cleanSnippet(params.lastMessage, 140)}`;
+      break;
+    case 'background':
+      core = `${cleanSnippet(params.scenario, 280) || cleanSnippet(params.lastMessage, 280) || 'atmospheric interior scene'}, no people`;
+      break;
+    case 'me':
+      core = `${cleanSnippet(params.userPersona, 240) || 'protagonist POV'}, facing ${params.charName}, ${cleanSnippet(params.lastMessage, 180)}`;
+      break;
+    case 'free_extend':
+      core = `${cleanSnippet(params.freeSubject, 400) || cleanSnippet(params.lastMessage, 260)}, character reference: ${params.charName}`;
+      break;
+    case 'last':
+    default:
+      core = `${cleanSnippet(params.lastMessage, 360) || cleanSnippet(params.scenario, 260)}, featuring ${params.charName}`;
+      break;
+  }
+
+  const prompt = [style.prefix, modeMeta.promptPrefix, core].filter((s) => Boolean(s && s.trim())).join(', ').slice(0, 1_500);
+  const negativePrompt = [
+    style.negative,
+    params.mode === 'background' ? 'person, character, portrait, face, crowd' : '',
+  ].filter(Boolean).join(', ').slice(0, 800);
+
+  return { prompt, negativePrompt };
+};
+
+/**
+ * 解析 `/imagine` 斜杠命令参数，支持：
+ * `/imagine you`、`/imagine face`、`/imagine bg`、`/imagine last`、`/imagine me`、`/imagine 雨夜天台`
+ */
+export const parseImagineSlashArg = (rawArg: string): { mode: TavernImagineMode; freeSubject: string } => {
+  const trimmed = String(rawArg || '').trim();
+  if (!trimmed) return { mode: 'last', freeSubject: '' };
+  const spaceIdx = trimmed.search(/\s+/);
+  const firstToken = (spaceIdx >= 0 ? trimmed.slice(0, spaceIdx) : trimmed).toLowerCase();
+  const rest = spaceIdx >= 0 ? trimmed.slice(spaceIdx).trim().slice(0, 400) : '';
+  if (firstToken === 'you' || firstToken === 'char' || firstToken === '全身' || firstToken === '全身照') return { mode: 'you', freeSubject: rest };
+  if (firstToken === 'face' || firstToken === 'selfie' || firstToken === '自拍' || firstToken === '特写') return { mode: 'face', freeSubject: rest };
+  if (firstToken === 'bg' || firstToken === 'background' || firstToken === 'scene' || firstToken === '背景' || firstToken === '壁纸') return { mode: 'background', freeSubject: rest };
+  if (firstToken === 'me' || firstToken === 'user' || firstToken === '玩家') return { mode: 'me', freeSubject: rest };
+  if (firstToken === 'last' || firstToken === 'now' || firstToken === '最新') return { mode: 'last', freeSubject: rest };
+  return { mode: 'free_extend', freeSubject: trimmed.slice(0, 400) };
+};

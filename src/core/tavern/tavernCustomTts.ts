@@ -4,7 +4,15 @@ import { stripCustomHiddenTags, stripThinkingArtifacts } from './tavernTextSanit
 
 export const TAVERN_CUSTOM_TTS_STORAGE_KEY = 'ycy_tavern_custom_tts_v1';
 
-export type TavernCustomTtsProvider = 'off' | 'openai' | 'gpt_sovits' | 'fish_audio' | 'elevenlabs';
+export type TavernCustomTtsProvider =
+  | 'off'
+  | 'openai'
+  | 'gpt_sovits'
+  | 'fish_audio'
+  | 'elevenlabs'
+  | 'minimax'
+  | 'gemini_tts'
+  | 'cosyvoice';
 
 export interface TavernCustomTtsConfig {
   provider: TavernCustomTtsProvider;
@@ -14,14 +22,18 @@ export interface TavernCustomTtsConfig {
   model: string;
   voiceId: string;
   speed: number;
-  /** GPT-SoVITS 参考音频路径（服务端路径，如 `ref/char.wav`） */
+  /** MiniMax Group ID（仅 minimax 需要，部分新版接口可留空） */
+  groupId?: string;
+  /** GPT-SoVITS / CosyVoice 参考音频路径（服务端路径，如 `ref/char.wav`） */
   refAudioPath?: string;
-  /** GPT-SoVITS 参考音频对应台词 */
+  /** GPT-SoVITS / CosyVoice 参考音频对应台词 */
   promptText?: string;
   /** GPT-SoVITS 语种（如 `zh`、`ja`、`en`、`auto`） */
   textLang?: 'zh' | 'ja' | 'en' | 'auto';
   /** 是否开启流式分句边生成边播（对内置 TTS 与自定义 TTS 均生效） */
   streamingSpeech: boolean;
+  /** ST 1.19 `extensions/tts: voiceMap` 群聊/多角色声线映射（cardId 或角色名 -> Voice ID） */
+  voiceMap?: Record<string, string>;
 }
 
 export const DEFAULT_TAVERN_CUSTOM_TTS_CONFIG: TavernCustomTtsConfig = {
@@ -77,6 +89,27 @@ export const TAVERN_CUSTOM_TTS_PROVIDER_META: Record<
     defaultVoice: '21m00Tcm4TlvDq8ikWAM',
     hint: '使用 xi-api-key 鉴权，在音色 ID 填写 ElevenLabs Voice ID。',
   },
+  minimax: {
+    label: 'MiniMax T2A v2（高情感中文配音）',
+    defaultUrl: 'https://api.minimax.chat/v1',
+    defaultModel: 'speech-02-hd',
+    defaultVoice: 'female-shaonv',
+    hint: '中文情感表现极佳；填写 API Key 与音色 ID（如 female-shaonv / male-qn-qingse / presenter_female），旧版账号可填 GroupId。',
+  },
+  gemini_tts: {
+    label: 'Google Gemini 原生语音 (Gemini TTS)',
+    defaultUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    defaultModel: 'gemini-2.5-flash-preview-tts',
+    defaultVoice: 'Kore',
+    hint: '调用 Gemini 原生多模态音频输出（音色如 Kore / Puck / Aoede / Zephyr / Fenrir），自动将 PCM 封装为可播放 WAV。',
+  },
+  cosyvoice: {
+    label: 'CosyVoice（本地 / 局域网 / 开源语音）',
+    defaultUrl: 'http://127.0.0.1:9880',
+    defaultModel: 'CosyVoice2-0.5B',
+    defaultVoice: '中文女',
+    hint: '兼容 CosyVoice OpenAI/FastAPI 服务，支持预设音色或零样本参考台词克隆。',
+  },
 };
 
 let transientCustomTtsApiKey = '';
@@ -111,7 +144,9 @@ export const normalizeTavernCustomTtsConfig = (value: unknown): TavernCustomTtsC
   const raw = value && typeof value === 'object' && !Array.isArray(value)
     ? value as Partial<TavernCustomTtsConfig>
     : {};
-  const provider: TavernCustomTtsProvider = ['off', 'openai', 'gpt_sovits', 'fish_audio', 'elevenlabs'].includes(String(raw.provider))
+  const provider: TavernCustomTtsProvider = [
+    'off', 'openai', 'gpt_sovits', 'fish_audio', 'elevenlabs', 'minimax', 'gemini_tts', 'cosyvoice',
+  ].includes(String(raw.provider))
     ? raw.provider as TavernCustomTtsProvider
     : 'off';
   const meta = TAVERN_CUSTOM_TTS_PROVIDER_META[provider];
@@ -121,6 +156,14 @@ export const normalizeTavernCustomTtsConfig = (value: unknown): TavernCustomTtsC
   const textLang: TavernCustomTtsConfig['textLang'] = ['zh', 'ja', 'en', 'auto'].includes(String(raw.textLang))
     ? raw.textLang as TavernCustomTtsConfig['textLang']
     : 'zh';
+  const voiceMap: Record<string, string> = {};
+  if (raw.voiceMap && typeof raw.voiceMap === 'object' && !Array.isArray(raw.voiceMap)) {
+    for (const [k, v] of Object.entries(raw.voiceMap).slice(0, 120)) {
+      const cleanKey = String(k || '').trim().slice(0, 120);
+      const cleanVal = String(v || '').trim().slice(0, 160);
+      if (cleanKey && cleanVal) voiceMap[cleanKey] = cleanVal;
+    }
+  }
 
   return {
     provider,
@@ -130,10 +173,12 @@ export const normalizeTavernCustomTtsConfig = (value: unknown): TavernCustomTtsC
     model: typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim().slice(0, 120) : meta.defaultModel,
     voiceId: typeof raw.voiceId === 'string' ? raw.voiceId.trim().slice(0, 160) : meta.defaultVoice,
     speed,
+    groupId: typeof raw.groupId === 'string' ? raw.groupId.trim().slice(0, 80) : '',
     refAudioPath: typeof raw.refAudioPath === 'string' ? raw.refAudioPath.trim().slice(0, 300) : '',
     promptText: typeof raw.promptText === 'string' ? raw.promptText.trim().slice(0, 500) : '',
     textLang,
     streamingSpeech: raw.streamingSpeech === true,
+    ...(Object.keys(voiceMap).length > 0 ? { voiceMap } : {}),
   };
 };
 
@@ -291,7 +336,156 @@ export const buildCustomTtsRequest = (
     };
   }
 
+  if (config.provider === 'minimax') {
+    const base = /\/t2a_v2$/i.test(cleanBase)
+      ? cleanBase
+      : (/\/v\d+$/i.test(cleanBase) ? `${cleanBase}/t2a_v2` : `${cleanBase}/v1/t2a_v2`);
+    const url = config.groupId ? `${base}?GroupId=${encodeURIComponent(config.groupId)}` : base;
+    return {
+      url,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(key ? { Authorization: `Bearer ${key}` } : {}),
+      },
+      body: JSON.stringify({
+        model: config.model || 'speech-02-hd',
+        text,
+        stream: false,
+        voice_setting: {
+          voice_id: config.voiceId || 'female-shaonv',
+          speed: safeSpeed,
+          vol: 1.0,
+          pitch: 0,
+        },
+        audio_setting: {
+          sample_rate: 32000,
+          bitrate: 128000,
+          format: 'mp3',
+        },
+      }),
+    };
+  }
+
+  if (config.provider === 'gemini_tts') {
+    const modelId = encodeURIComponent(config.model || 'gemini-2.5-flash-preview-tts');
+    const url = /:generateContent$/i.test(cleanBase)
+      ? cleanBase
+      : `${cleanBase}/models/${modelId}:generateContent`;
+    return {
+      url,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(key ? { 'x-goog-api-key': key } : {}),
+      },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text }] }],
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: {
+                voiceName: config.voiceId || 'Kore',
+              },
+            },
+          },
+        },
+      }),
+    };
+  }
+
+  if (config.provider === 'cosyvoice') {
+    const url = /\/audio\/speech$/i.test(cleanBase) || /\/tts$/i.test(cleanBase)
+      ? cleanBase
+      : `${cleanBase}/v1/audio/speech`;
+    return {
+      url,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(key ? { Authorization: `Bearer ${key}` } : {}),
+      },
+      body: JSON.stringify({
+        model: config.model || 'CosyVoice2-0.5B',
+        input: text,
+        voice: config.voiceId || '中文女',
+        speed: safeSpeed,
+        ...(config.promptText ? { prompt_text: config.promptText } : {}),
+        ...(config.refAudioPath ? { ref_audio_path: config.refAudioPath } : {}),
+        response_format: 'wav',
+      }),
+    };
+  }
+
   throw new Error('未启用自定义 TTS 通道');
+};
+
+/**
+ * 解析群聊/单聊指定说话人的最终 Custom TTS 配置（按 Voice Map 映射角色专属音色）。
+ */
+export const resolveCustomTtsConfigForSpeaker = (
+  config: TavernCustomTtsConfig,
+  cardId?: string | null,
+  speakerName?: string | null,
+): TavernCustomTtsConfig => {
+  const map = config.voiceMap;
+  if (!map) return config;
+  const mappedVoice = (cardId && map[cardId]) || (speakerName && map[speakerName.trim()]) || '';
+  if (!mappedVoice) return config;
+  return { ...config, voiceId: mappedVoice };
+};
+
+export const wrapPcm16ToWavBlob = (pcmBytes: Uint8Array, sampleRate = 24000): Blob => {
+  const header = new ArrayBuffer(44);
+  const view = new DataView(header);
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i += 1) view.setUint8(offset + i, str.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + pcmBytes.byteLength, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, pcmBytes.byteLength, true);
+  const safePcm = new Uint8Array(pcmBytes.byteLength);
+  safePcm.set(pcmBytes);
+  return new Blob([header, safePcm], { type: 'audio/wav' });
+};
+
+const decodeHexOrBase64AudioBlob = (payload: any, provider: TavernCustomTtsProvider): Blob | null => {
+  if (provider === 'minimax') {
+    const hex = String(payload?.data?.audio || '');
+    if (!hex || hex.length < 16 || hex.length % 2 !== 0) return null;
+    const out = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < out.length; i += 1) {
+      out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16) || 0;
+    }
+    return new Blob([out], { type: 'audio/mpeg' });
+  }
+  if (provider === 'gemini_tts') {
+    const inline = payload?.candidates?.[0]?.content?.parts?.find((p: any) => p?.inlineData?.data)?.inlineData;
+    const b64 = typeof inline?.data === 'string' ? inline.data : '';
+    if (!b64) return null;
+    const bin = typeof atob === 'function' ? atob(b64) : Buffer.from(b64, 'base64').toString('binary');
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    const mime = String(inline?.mimeType || '');
+    if (/audio\/(?:mpeg|mp3|wav|ogg|webm)/i.test(mime)) {
+      return new Blob([bytes], { type: mime });
+    }
+    const rateMatch = mime.match(/rate=(\d+)/i);
+    const sampleRate = rateMatch ? Number(rateMatch[1]) || 24000 : 24000;
+    return wrapPcm16ToWavBlob(bytes, sampleRate);
+  }
+  return null;
 };
 
 let activeCustomAudio: HTMLAudioElement | null = null;
@@ -400,7 +594,19 @@ export const speakWithCustomTts = async (
     if (Number.isFinite(contentLength) && contentLength > MAX_CUSTOM_TTS_AUDIO_BYTES) {
       throw new Error('TTS 音频体积超过 20 MB 安全上限');
     }
-    const blob = await resp.blob();
+    let blob: Blob;
+    const respCt = (resp.headers.get('content-type') || '').toLowerCase();
+    if ((cfg.provider === 'minimax' || cfg.provider === 'gemini_tts') && respCt.includes('application/json')) {
+      const json = await resp.json();
+      const decoded = decodeHexOrBase64AudioBlob(json, cfg.provider);
+      if (!decoded) {
+        const apiErr = json?.base_resp?.status_msg || json?.error?.message || '音频响应解析失败';
+        throw new Error(`TTS 合成失败: ${String(apiErr).slice(0, 160)}`);
+      }
+      blob = decoded;
+    } else {
+      blob = await resp.blob();
+    }
     if (blob.size > MAX_CUSTOM_TTS_AUDIO_BYTES) {
       throw new Error('TTS 音频体积超过 20 MB 安全上限');
     }

@@ -164,6 +164,7 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'enema', usage: '/enema fill|drain|pattern [秒数或流程名]', description: '联动控制智能灌肠机注水、排空或预设流程', insertText: '/enema fill 8', category: 'script' },
   { name: 'shock-stop', usage: '/shock-stop', description: '立即清零并停止全部真实硬件输出（安全急停）', insertText: '/shock-stop', category: 'script' },
   { name: 'shock-status', usage: '/shock-status', description: '查询当前硬件蓝牙连接与实时输出状态并写入 {{pipe}}', insertText: '/shock-status', category: 'script' },
+  { name: 'imagine', usage: '/imagine [you|face|bg|me|last|自由词]', description: 'ST 1.19 多模式伴聊画图（全身照/特写自拍/背景壁纸/自由扩写）', insertText: '/imagine last', category: 'chat' },
   { name: 'help', usage: '/help', description: '显示全部斜杠命令与 STscript 用法', insertText: '/help', category: 'script' },
 ];
 
@@ -308,7 +309,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup', 'buttons', 'input', 'fuzzy',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
   'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'addswipe', 'getmessage', 'mes-edit', 'costume', 'expression-set', 'expression-list', 'sprite', 'show-gallery', 'translate', 'regex-state', 'expression-fallback', 'wordcount', 'macros', 'run', 'qr-create', 'findwi', 'getwi', 'setwi', 'createwi', 'wi-recommend', 'wi-active', 'save-as-lore', 'persona-overlay', 'annotate', 'autotitle', 'inrep', 'polish', 'upgrade-draft', 'novel', 'collapse-range', 'bio', 'merge-archive', 'dicetray', 'quote-card', 'stats', 'perf', 'extract-branch', 'cost', 'relations', 'snippet', 'palette', 'cmd', 'pin-context', 'extract-npc', 'choices', 'clock', 'compare-swipes', 'stage', 'ooc', 'oracle', 'twist', 'analytics', 'inv', 'bag', 'clues', 'foreshadow', 'banword', 'pov', 'style-lock', 'arc', 'beats', 'map', 'travel', 'outfit', 'wardrobe', 'voice-style', 'factions', 'effects', 'buff', 'sms', 'inbox', 'oaths', 'vow', 'psyche', 'milestone', 'blueprint', 'random', 'calc', 'char-info', 'single', 'timeline', 'tracker', 'context-cutoff', 'cutoff', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
-  'ems', 'wave', 'toy', 'enema', 'shock-stop', 'shock-status',
+  'ems', 'wave', 'toy', 'enema', 'shock-stop', 'shock-status', 'imagine',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -508,6 +509,8 @@ export interface TavernSlashScriptHost {
     tool: string,
     args: Record<string, unknown>,
   ) => Promise<{ ok: boolean; summary: string }> | { ok: boolean; summary: string };
+  /** ST 1.19 `/imagine [you|face|bg|me|last|自由词]` 多模式画图回调 */
+  imagineScene?: (arg: string) => Promise<string> | string;
   rng?: () => number;
 }
 
@@ -1625,6 +1628,17 @@ const runPipelineSegments = async (
           host.notice('当前环境不支持复制命令');
         }
         state.pipe = text;
+        break;
+      }
+
+      case 'imagine': {
+        if (!host.imagineScene) {
+          host.notice('当前环境不支持 /imagine 多模式画图');
+          break;
+        }
+        const imgMsg = await host.imagineScene(stripSurroundingQuotes(arg) || state.pipe);
+        state.pipe = typeof imgMsg === 'string' ? imgMsg : 'OK';
+        if (isStandaloneSingle && state.pipe) host.notice(state.pipe);
         break;
       }
 

@@ -1017,3 +1017,98 @@ export const installBuiltInStRegexPack = (
   }
   return { scripts: next, addedCount, packName: pack.name };
 };
+
+// ============================================================
+// ST 1.19 `extensions/regex/index.js`: 正则方案预设集 (Regex Presets)
+// ============================================================
+
+export const TAVERN_REGEX_PRESETS_KEY = 'ycy_tavern_regex_presets_v1';
+export const MAX_TAVERN_REGEX_PRESETS = 30;
+
+export interface TavernRegexPreset {
+  id: string;
+  name: string;
+  enabledScriptIds: string[];
+  updatedAt: number;
+}
+
+export const loadTavernRegexPresets = (): TavernRegexPreset[] => {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = JSON.parse(localStorage.getItem(TAVERN_REGEX_PRESETS_KEY) || '[]');
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const out: TavernRegexPreset[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== 'object' || typeof item.id !== 'string' || typeof item.name !== 'string') continue;
+      const id = item.id.trim().slice(0, 80);
+      const name = item.name.trim().slice(0, 60);
+      if (!id || !name || seen.has(id)) continue;
+      seen.add(id);
+      const rawEnabledIds: string[] = Array.isArray(item.enabledScriptIds)
+        ? item.enabledScriptIds
+            .filter((s: unknown): s is string => typeof s === 'string' && Boolean(s.trim()))
+            .map((s: string) => s.trim().slice(0, 120))
+        : [];
+      const enabledScriptIds: string[] = [...new Set(rawEnabledIds)];
+      out.push({
+        id,
+        name,
+        enabledScriptIds,
+        updatedAt: Number.isFinite(Number(item.updatedAt)) ? Number(item.updatedAt) : Date.now(),
+      });
+      if (out.length >= MAX_TAVERN_REGEX_PRESETS) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+};
+
+export const saveTavernRegexPresets = (presets: TavernRegexPreset[]): boolean => {
+  if (typeof localStorage === 'undefined') return true;
+  try {
+    localStorage.setItem(TAVERN_REGEX_PRESETS_KEY, JSON.stringify(presets.slice(0, MAX_TAVERN_REGEX_PRESETS)));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export const captureTavernRegexPreset = (
+  name: string,
+  scripts: readonly SillyTavernRegexScript[],
+  existingId?: string,
+): TavernRegexPreset => ({
+  id: existingId && /^[a-zA-Z0-9_-]{1,80}$/.test(existingId)
+    ? existingId
+    : `rxp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+  name: name.trim().slice(0, 60) || '未命名正则方案',
+  enabledScriptIds: scripts.filter((s) => !s.disabled).map((s) => s.id),
+  updatedAt: Date.now(),
+});
+
+export const applyTavernRegexPresetToScripts = (
+  scripts: readonly SillyTavernRegexScript[],
+  preset: TavernRegexPreset,
+): SillyTavernRegexScript[] => {
+  const enabledSet = new Set(preset.enabledScriptIds);
+  return scripts.map((s) => ({
+    ...s,
+    disabled: !enabledSet.has(s.id),
+  }));
+};
+
+export const applyTavernRegexPresetById = (presetId: string): { presetName: string; enabledCount: number; scripts: SillyTavernRegexScript[] } | null => {
+  const presets = loadTavernRegexPresets();
+  const target = presets.find((p) => p.id === presetId);
+  if (!target) return null;
+  const current = loadGlobalStRegexScripts();
+  const next = applyTavernRegexPresetToScripts(current, target);
+  saveGlobalStRegexScripts(next);
+  return {
+    presetName: target.name,
+    enabledCount: next.filter((s) => !s.disabled).length,
+    scripts: next,
+  };
+};
