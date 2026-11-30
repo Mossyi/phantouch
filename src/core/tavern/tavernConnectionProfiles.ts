@@ -39,7 +39,7 @@ export interface TavernConnectionProfile {
   /** ST 1.19 `connection-manager`：切换方案时联动的正则预设 ID */
   boundRegexPresetId?: string;
   /** ST 1.19 `connection-manager`：切换方案时联动的思维链模板 ID */
-  boundReasoningTemplateId?: 'auto' | 'think_xml' | 'thought_xml' | 'zh_bracket' | 'custom';
+  boundReasoningTemplateId?: 'auto' | 'think_xml' | 'thought_xml' | 'gemma4' | 'openai_harmony' | 'zh_bracket' | 'custom';
   /** ST 1.19 `connection-manager`：切换方案时联动的全局自定义停止词 */
   boundStoppingStrings?: string[];
   /** ST 1.19 `connection-manager`：切换方案时联动的开头引导（Start Reply With / userPromptBias） */
@@ -283,7 +283,7 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
       ? { boundRegexPresetId: raw.boundRegexPresetId.trim().slice(0, 80) }
       : {}),
     ...(typeof raw.boundReasoningTemplateId === 'string'
-      && ['auto', 'think_xml', 'thought_xml', 'zh_bracket', 'custom'].includes(raw.boundReasoningTemplateId)
+      && ['auto', 'think_xml', 'thought_xml', 'gemma4', 'openai_harmony', 'zh_bracket', 'custom'].includes(raw.boundReasoningTemplateId)
       ? { boundReasoningTemplateId: raw.boundReasoningTemplateId as TavernConnectionProfile['boundReasoningTemplateId'] }
       : {}),
     ...(Array.isArray(raw.boundStoppingStrings)

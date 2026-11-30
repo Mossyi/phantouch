@@ -14,17 +14,17 @@ const THINK_TAG_ALT = 'thinking|think|thought|reasoning|lsp_thinking|seed:think'
 const THINK_INNERMOST_BLOCK_REGEX = /<+(thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?=\s|>)[^>]*>(?:(?!<+\1(?:_never_used_[a-zA-Z0-9_-]*)?(?=\s|>))[\s\S])*?(?:<+\/+\s*\1(?:_never_used_[a-zA-Z0-9_-]*)?\s*>+|<+\/+\s*\1_never_used_[a-zA-Z0-9_-]*)/gi;
 const ESCAPED_THINK_BLOCK_REGEX = /&lt;+(thinking|think|thought|reasoning|lsp_thinking|seed:think)(?=\s|&gt;)[^&]*&gt;[\s\S]*?&lt;+\/+\s*\1\s*&gt;/gi;
 const BRACKET_THINK_BLOCK_REGEX = /\[(?:THINKING|THINK|thought|reasoning)\][\s\S]*?\[\/(?:THINKING|THINK|thought|reasoning)\]/gi;
-const SPECIAL_TOKEN_THINK_REGEX = /<\|(?:begin_of_thought|thought|thinking)\|?>[\s\S]*?<\|(?:end_of_thought|thought|thinking)\|?>/gi;
+const SPECIAL_TOKEN_THINK_REGEX = /(?:<\|(?:begin_of_thought|thought|thinking)\|?>[\s\S]*?<\|(?:end_of_thought|thought|thinking)\|?>|<\|channel>thought\s*[\s\S]*?<channel\|>|(?:<\|start\|>assistant)?<\|channel\|>analysis<\|message\|>[\s\S]*?(?:<\|start\|>assistant)?<\|channel\|>final<\|message\|>)/gi;
 const MARKDOWN_THINK_REGEX = /```(?:thinking|think|thought|reasoning)(?=[ \t]*\r?\n)[\s\S]*?```/gi;
 
 // 流式传输、网络截断或模型耗尽 Token 时，出现于任何位置尚未闭合的思考块（彻底切除其后所有泄漏内容）
-const UNCLOSED_THINK_ANYWHERE_REGEX = /(?:<+(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?=\s|>)[^>]*>|&lt;+(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?=\s|&gt;)[^&]*&gt;|<\|(?:begin_of_thought|thought|thinking)\|?>|\[(?:THINKING|THINK|thought|reasoning)\]|```(?:thinking|think|thought|reasoning)(?=[ \t]*\r?\n))[\s\S]*$/i;
+const UNCLOSED_THINK_ANYWHERE_REGEX = /(?:<+(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?=\s|>)[^>]*>|&lt;+(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?=\s|&gt;)[^&]*&gt;|<\|(?:begin_of_thought|thought|thinking)\|?>|<\|channel>thought(?:\s|$)|(?:<\|start\|>assistant)?<\|channel\|>analysis<\|message\|>|\[(?:THINKING|THINK|thought|reasoning)\]|```(?:thinking|think|thought|reasoning)(?=[ \t]*\r?\n))[\s\S]*$/i;
 
 // 流式传输中从首部开始尚未闭合的思考块，或模型异常截断时从头到尾未闭合的纯思考内容
-const STREAMING_UNCLOSED_THINK_START = /^\s*(?:<+(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?=\s|>)[^>]*>|&lt;+(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?=\s|&gt;)[^&]*&gt;|<\|(?:begin_of_thought|thought|thinking)\|?>|\[(?:THINKING|THINK|thought|reasoning)\]|```(?:thinking|think|thought|reasoning)(?=[ \t]*\r?\n))[\s\S]*$/i;
+const STREAMING_UNCLOSED_THINK_START = /^\s*(?:<+(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?=\s|>)[^>]*>|&lt;+(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?=\s|&gt;)[^&]*&gt;|<\|(?:begin_of_thought|thought|thinking)\|?>|<\|channel>thought(?:\s|$)|(?:<\|start\|>assistant)?<\|channel\|>analysis<\|message\|>|\[(?:THINKING|THINK|thought|reasoning)\]|```(?:thinking|think|thought|reasoning)(?=[ \t]*\r?\n))[\s\S]*$/i;
 
-// 匹配任何形式的孤立、残留或未闭合 think/thinking/thought/reasoning/seed:think 标签（严格标签名边界，不误杀 <thoughts>）
-const DANGLING_THINK_TAG_REGEX = /(?:<+\/?\s*(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)_never_used_[a-zA-Z0-9_-]*>*|<+\/?\s*(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?=\s|>)[^>]*>+|&lt;+\/?\s*(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?=\s|&gt;)[^&]*&gt;+|<\|(?:begin_of_thought|end_of_thought|thought|thinking|im_start|im_end)\|?>*)/gi;
+// 匹配任何形式的孤立、残留或未闭合 think/thinking/thought/reasoning/seed:think/Gemma4/Harmony 标签（严格标签名边界，不误杀 <thoughts>）
+const DANGLING_THINK_TAG_REGEX = /(?:<+\/?\s*(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)_never_used_[a-zA-Z0-9_-]*>*|<+\/?\s*(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?=\s|>)[^>]*>+|&lt;+\/?\s*(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?=\s|&gt;)[^&]*&gt;+|<\|(?:begin_of_thought|end_of_thought|thought|thinking|im_start|im_end)\|?>*|<\|channel>thought|<channel\|>|(?:<\|start\|>assistant)?<\|channel\|>(?:analysis|final)<\|message\|>)/gi;
 const DANGLING_BRACKET_THINK_REGEX = /\[\/?(?:THINKING|THINK|thought|reasoning)\]/gi;
 const BARE_THINK_NEVER_USED_REGEX = /\bthink_never_used_[a-zA-Z0-9_-]+\b/gi;
 
@@ -253,13 +253,15 @@ export function extractThinkingArtifacts(
   }
   collectMatches(/\[(?:THINKING|THINK|thought|reasoning)\]([\s\S]*?)\[\/(?:THINKING|THINK|thought|reasoning)\]/gi, 1);
   collectMatches(/<\|(?:begin_of_thought|thought|thinking)\|?>([\s\S]*?)<\|(?:end_of_thought|thought|thinking)\|?>/gi, 1);
+  collectMatches(/<\|channel>thought\s*([\s\S]*?)<channel\|>/gi, 1);
+  collectMatches(/(?:<\|start\|>assistant)?<\|channel\|>analysis<\|message\|>([\s\S]*?)(?:<\|start\|>assistant)?<\|channel\|>final<\|message\|>/gi, 1);
   collectMatches(/```(?:thinking|think|thought|reasoning)[ \t]*\r?\n([\s\S]*?)```/gi, 1);
 
   if (customDelimiter?.prefix && customDelimiter?.suffix) {
     const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const pre = customDelimiter.prefix.trim();
     const suf = customDelimiter.suffix.trim();
-    if (pre && suf && pre.length <= 40 && suf.length <= 40) {
+    if (pre && suf && pre.length <= 80 && suf.length <= 80) {
       collectMatches(new RegExp(`${esc(pre)}([\\s\\S]*?)${esc(suf)}`, 'gi'), 1);
     }
   }
@@ -286,8 +288,8 @@ export function formatReasoningForPrompt(
 ): string {
   const clean = typeof thinking === 'string' ? thinking.trim() : '';
   if (!clean) return '';
-  const safePrefix = (prefix || '<think>').trim().slice(0, 40);
-  const safeSuffix = (suffix || '</think>').trim().slice(0, 40);
+  const safePrefix = (prefix || '<think>').trim().slice(0, 80);
+  const safeSuffix = (suffix || '</think>').trim().slice(0, 80);
   return `${safePrefix}\n${clean}\n${safeSuffix}`;
 }
 
@@ -309,7 +311,7 @@ export function stripThinkingArtifacts(raw: string, isStreaming = false): string
   text = text.replace(MARKDOWN_THINK_REGEX, '');
 
     // 非流式下切除正文后半段未闭合的标准思考块（例如 max_tokens 截断导致尾部泄露），同时豁免非行首的代理残缺双尖括号（如 `前文<<think>后文`）以免误删后文
-  const NON_STREAMING_UNCLOSED_THINK_TAIL_REGEX = /(?:(?<!<)<(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?=\s|>)[^>]*>|(?<!&lt;)&lt;(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?=\s|&gt;)[^&]*&gt;|<\|(?:begin_of_thought|thought|thinking)\|?>|\[(?:THINKING|THINK|thought|reasoning)\]|```(?:thinking|think|thought|reasoning)(?=[ \t]*\r?\n))[\s\S]*$/i;
+  const NON_STREAMING_UNCLOSED_THINK_TAIL_REGEX = /(?:(?<!<)<(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?=\s|>)[^>]*>|(?<!&lt;)&lt;(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?=\s|&gt;)[^&]*&gt;|<\|(?:begin_of_thought|thought|thinking)\|?>|<\|channel>thought(?:\s|$)|(?:<\|start\|>assistant)?<\|channel\|>analysis<\|message\|>|\[(?:THINKING|THINK|thought|reasoning)\]|```(?:thinking|think|thought|reasoning)(?=[ \t]*\r?\n))[\s\S]*$/i;
 
   // 2. 处理尚未闭合的思考块：
   // 流式中隐藏任何位置出现的未闭合思考内容；非流式下隐藏从首部开始的未闭合思考或中后部标准未闭合思考块（保留代理残缺双尖括号如 `前文<<think>后文` 的后文）

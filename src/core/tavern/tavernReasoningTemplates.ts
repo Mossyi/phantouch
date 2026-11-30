@@ -1,6 +1,13 @@
 export const TAVERN_REASONING_TEMPLATE_KEY = 'ycy_tavern_reasoning_template_v1';
 
-export type TavernReasoningPresetId = 'auto' | 'think_xml' | 'thought_xml' | 'zh_bracket' | 'custom';
+export type TavernReasoningPresetId =
+  | 'auto'
+  | 'think_xml'
+  | 'thought_xml'
+  | 'gemma4'
+  | 'openai_harmony'
+  | 'zh_bracket'
+  | 'custom';
 
 export interface TavernReasoningTemplateConfig {
   enabled: boolean;
@@ -14,6 +21,12 @@ export interface TavernReasoningTemplateConfig {
 export const BUILTIN_REASONING_TEMPLATES: Record<Exclude<TavernReasoningPresetId, 'auto' | 'custom'>, { label: string; prefix: string; suffix: string }> = {
   think_xml: { label: 'DeepSeek / Qwen (<think>)', prefix: '<think>', suffix: '</think>' },
   thought_xml: { label: 'Gemini / Claude (<thought>)', prefix: '<thought>', suffix: '</thought>' },
+  gemma4: { label: 'Gemma 4 (<|channel>thought)', prefix: '<|channel>thought\n', suffix: '<channel|>' },
+  openai_harmony: {
+    label: 'OpenAI Harmony (gpt-oss)',
+    prefix: '<|start|>assistant<|channel|>analysis<|message|>',
+    suffix: '<|start|>assistant<|channel|>final<|message|>',
+  },
   zh_bracket: { label: '中文标签 ([思考])', prefix: '[思考]', suffix: '[/思考]' },
 };
 
@@ -27,7 +40,7 @@ export const DEFAULT_TAVERN_REASONING_TEMPLATE_CONFIG: TavernReasoningTemplateCo
 
 const sanitizeTag = (val: unknown, fallback: string): string => {
   if (typeof val !== 'string') return fallback;
-  const trimmed = val.trim().slice(0, 40);
+  const trimmed = val.trim().slice(0, 80);
   return trimmed || fallback;
 };
 
@@ -39,6 +52,8 @@ export const normalizeTavernReasoningTemplateConfig = (value: unknown): TavernRe
     raw.presetId === 'auto'
     || raw.presetId === 'think_xml'
     || raw.presetId === 'thought_xml'
+    || raw.presetId === 'gemma4'
+    || raw.presetId === 'openai_harmony'
     || raw.presetId === 'zh_bracket'
     || raw.presetId === 'custom'
   ) ? raw.presetId : 'auto';
@@ -89,6 +104,18 @@ export const resolveReasoningDelimiters = (
     return { prefix: preset.prefix, suffix: preset.suffix };
   }
   const lower = String(modelId || '').toLowerCase();
+  if (/gemma[-_ /]?4/.test(lower)) {
+    return {
+      prefix: BUILTIN_REASONING_TEMPLATES.gemma4.prefix,
+      suffix: BUILTIN_REASONING_TEMPLATES.gemma4.suffix,
+    };
+  }
+  if (/gpt-oss|harmony/.test(lower)) {
+    return {
+      prefix: BUILTIN_REASONING_TEMPLATES.openai_harmony.prefix,
+      suffix: BUILTIN_REASONING_TEMPLATES.openai_harmony.suffix,
+    };
+  }
   if (/gemini|claude|anthropic/.test(lower)) {
     return { prefix: '<thought>', suffix: '</thought>' };
   }
@@ -108,9 +135,14 @@ export const extractCustomReasoningFromReply = (
   const src = String(rawReply || '');
   if (!config.enabled || !src.trim()) return { thinking: '', cleanedReply: src };
   const { prefix, suffix } = resolveReasoningDelimiters(config, modelId);
-  if (!prefix || !suffix) return { thinking: '', cleanedReply: src };
+  const trimmedPrefix = prefix.trim();
+  const trimmedSuffix = suffix.trim();
+  if (!trimmedPrefix || !trimmedSuffix) return { thinking: '', cleanedReply: src };
 
-  const pairRe = new RegExp(`${escapeRegex(prefix)}([\\s\\S]*?)${escapeRegex(suffix)}`, 'gi');
+  const prefixPattern = prefix.endsWith('\n')
+    ? `${escapeRegex(trimmedPrefix)}\\s*`
+    : escapeRegex(prefix);
+  const pairRe = new RegExp(`${prefixPattern}([\\s\\S]*?)${escapeRegex(trimmedSuffix)}`, 'gi');
   const thoughts: string[] = [];
   let cleaned = src.replace(pairRe, (_m, inner: string) => {
     const t = String(inner || '').trim();
@@ -119,9 +151,10 @@ export const extractCustomReasoningFromReply = (
   });
 
   // 处理仅有开头标签未闭合的截断思考块
-  const openIdx = cleaned.indexOf(prefix);
-  if (openIdx >= 0 && cleaned.indexOf(suffix, openIdx + prefix.length) < 0) {
-    const tailThought = cleaned.slice(openIdx + prefix.length).trim();
+  const openToken = cleaned.includes(prefix) ? prefix : trimmedPrefix;
+  const openIdx = cleaned.indexOf(openToken);
+  if (openIdx >= 0 && cleaned.indexOf(trimmedSuffix, openIdx + openToken.length) < 0) {
+    const tailThought = cleaned.slice(openIdx + openToken.length).trim();
     if (tailThought) thoughts.push(tailThought);
     cleaned = cleaned.slice(0, openIdx);
   }

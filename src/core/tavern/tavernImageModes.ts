@@ -131,16 +131,28 @@ export const BUILTIN_TAVERN_IMAGE_STYLE_PRESETS: readonly TavernImageStylePreset
 ];
 
 const IMAGE_STYLE_SETTINGS_KEY = 'ycy_tavern_image_style_settings_v1';
+export const TAVERN_CARD_IMAGE_PROMPTS_KEY = 'ycy_tavern_card_image_prompts_v1';
+const MAX_STORED_CARD_IMAGE_PROMPTS = 200;
+
+export interface TavernCardImagePrompt {
+  /** 角色专属固定外貌/服饰/画风正面词（防跨轮画图“换头”） */
+  positive: string;
+  /** 角色专属画图负面词（叠加到当前画风负向词） */
+  negative: string;
+}
 
 export interface TavernImageStyleSettings {
   activeStyleId: string;
   interactiveMode: boolean;
+  /** ST 1.19 interactive_mode：自然语言对话触发生图（如“发张自拍”“画一张…”） */
+  naturalChatTrigger?: boolean;
   customStyles: TavernImageStylePreset[];
 }
 
 export const DEFAULT_TAVERN_IMAGE_STYLE_SETTINGS: TavernImageStyleSettings = {
   activeStyleId: 'anime_rich',
   interactiveMode: false,
+  naturalChatTrigger: false,
   customStyles: [],
 };
 
@@ -166,6 +178,7 @@ export const loadTavernImageStyleSettings = (): TavernImageStyleSettings => {
         ? raw.activeStyleId.trim()
         : 'anime_rich',
       interactiveMode: raw.interactiveMode === true,
+      naturalChatTrigger: raw.naturalChatTrigger === true,
       customStyles,
     };
   } catch {
@@ -177,6 +190,7 @@ export const saveTavernImageStyleSettings = (next: TavernImageStyleSettings): Ta
   const normalized: TavernImageStyleSettings = {
     activeStyleId: String(next.activeStyleId || 'anime_rich').slice(0, 60),
     interactiveMode: next.interactiveMode === true,
+    naturalChatTrigger: next.naturalChatTrigger === true,
     customStyles: Array.isArray(next.customStyles) ? next.customStyles.slice(0, 20) : [],
   };
   if (typeof localStorage !== 'undefined') {
@@ -184,6 +198,57 @@ export const saveTavernImageStyleSettings = (next: TavernImageStyleSettings): Ta
       localStorage.setItem(IMAGE_STYLE_SETTINGS_KEY, JSON.stringify(normalized));
     } catch {}
   }
+  return normalized;
+};
+
+const readCardImagePromptMap = (): Record<string, TavernCardImagePrompt> => {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = JSON.parse(localStorage.getItem(TAVERN_CARD_IMAGE_PROMPTS_KEY) || '{}');
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out: Record<string, TavernCardImagePrompt> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (!k || k.length > 120 || !v || typeof v !== 'object') continue;
+      const item = v as Partial<TavernCardImagePrompt>;
+      const positive = typeof item.positive === 'string' ? item.positive.trim().slice(0, 600) : '';
+      const negative = typeof item.negative === 'string' ? item.negative.trim().slice(0, 600) : '';
+      if (positive || negative) out[k] = { positive, negative };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+};
+
+export const getCardImagePrompt = (cardId?: string | null): TavernCardImagePrompt => {
+  if (!cardId) return { positive: '', negative: '' };
+  return readCardImagePromptMap()[cardId] || { positive: '', negative: '' };
+};
+
+export const saveCardImagePrompt = (
+  cardId: string,
+  patch: Partial<TavernCardImagePrompt>,
+): TavernCardImagePrompt => {
+  const normalized: TavernCardImagePrompt = {
+    positive: typeof patch.positive === 'string' ? patch.positive.trim().slice(0, 600) : '',
+    negative: typeof patch.negative === 'string' ? patch.negative.trim().slice(0, 600) : '',
+  };
+  if (!cardId || typeof localStorage === 'undefined') return normalized;
+  const map = readCardImagePromptMap();
+  if (normalized.positive || normalized.negative) {
+    map[cardId] = normalized;
+    const keys = Object.keys(map);
+    if (keys.length > MAX_STORED_CARD_IMAGE_PROMPTS) {
+      for (const oldKey of keys.slice(0, keys.length - MAX_STORED_CARD_IMAGE_PROMPTS)) {
+        if (oldKey !== cardId) delete map[oldKey];
+      }
+    }
+  } else {
+    delete map[cardId];
+  }
+  try {
+    localStorage.setItem(TAVERN_CARD_IMAGE_PROMPTS_KEY, JSON.stringify(map));
+  } catch {}
   return normalized;
 };
 
@@ -209,6 +274,8 @@ export const resolveActiveTavernImageStyle = (
 export const composeImaginePrompt = (params: {
   mode: TavernImagineMode;
   charName: string;
+  cardId?: string;
+  cardAppearancePrompt?: Partial<TavernCardImagePrompt> | null;
   charDescription?: string;
   scenario?: string;
   lastMessage?: string;
@@ -218,6 +285,12 @@ export const composeImaginePrompt = (params: {
 }): { prompt: string; negativePrompt: string } => {
   const modeMeta = TAVERN_IMAGINE_MODES.find((m) => m.id === params.mode) || TAVERN_IMAGINE_MODES[3];
   const style = params.stylePreset ?? resolveActiveTavernImageStyle();
+  const resolvedCardPrompt = params.cardAppearancePrompt !== undefined
+    ? {
+        positive: String(params.cardAppearancePrompt?.positive || '').trim().slice(0, 600),
+        negative: String(params.cardAppearancePrompt?.negative || '').trim().slice(0, 600),
+      }
+    : (params.cardId ? getCardImagePrompt(params.cardId) : { positive: '', negative: '' });
   const cleanSnippet = (text?: string, max = 320) => String(text || '')
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
@@ -248,9 +321,12 @@ export const composeImaginePrompt = (params: {
       break;
   }
 
-  const prompt = [style.prefix, modeMeta.promptPrefix, core].filter((s) => Boolean(s && s.trim())).join(', ').slice(0, 1_500);
+  const cardPos = params.mode === 'background' ? '' : resolvedCardPrompt.positive;
+  const cardNeg = params.mode === 'background' ? '' : resolvedCardPrompt.negative;
+  const prompt = [style.prefix, modeMeta.promptPrefix, cardPos, core].filter((s) => Boolean(s && s.trim())).join(', ').slice(0, 1_500);
   const negativePrompt = [
     style.negative,
+    cardNeg,
     params.mode === 'background' ? 'person, character, portrait, face, crowd' : '',
   ].filter(Boolean).join(', ').slice(0, 800);
 
@@ -273,4 +349,40 @@ export const parseImagineSlashArg = (rawArg: string): { mode: TavernImagineMode;
   if (firstToken === 'me' || firstToken === 'user' || firstToken === '玩家') return { mode: 'me', freeSubject: rest };
   if (firstToken === 'last' || firstToken === 'now' || firstToken === '最新') return { mode: 'last', freeSubject: rest };
   return { mode: 'free_extend', freeSubject: trimmed.slice(0, 400) };
+};
+
+/**
+ * ST 1.19 `extensions/stable-diffusion: interactive_mode` 自然语言对话生图意图识别。
+ * 仅在较短（<=80字）、非斜杠命令的用户口语请求时触发，避免误判长篇剧情描写。
+ */
+export const detectNaturalImagineIntent = (
+  userText: string,
+): { mode: TavernImagineMode; freeSubject: string } | null => {
+  const trimmed = String(userText || '').trim();
+  if (!trimmed || trimmed.startsWith('/') || trimmed.length > 80) return null;
+
+  if (/(?:发|来|拍|给我|看看).{0,6}(?:自拍|近照|特写|正脸照|照片看看)|(?:send|show|take)\s+(?:me\s+)?(?:a\s+)?(?:selfie|close[- ]?up)/i.test(trimmed)) {
+    return { mode: 'face', freeSubject: '' };
+  }
+  if (/(?:发|来|拍|画|看看).{0,6}(?:全身照|立绘|今天穿搭|穿搭照|全身)|(?:send|show|draw)\s+(?:me\s+)?(?:a\s+)?(?:full[- ]?body|picture of you|photo of you)/i.test(trimmed)) {
+    return { mode: 'you', freeSubject: '' };
+  }
+  if (/(?:画|发|来|看|生成).{0,6}(?:背景图|场景图|风景图|空镜|聊天壁纸|周围环境)|(?:draw|generate|show)\s+(?:the\s+)?(?:background|scenery|environment)/i.test(trimmed)) {
+    return { mode: 'background', freeSubject: '' };
+  }
+  const freeMatch = trimmed.match(/(?:给我画|帮我画|画|生成|配|发|来)(?:一张|一幅|张|幅)(?:图片?|插图|cg|照片)?(?:[:：，,\s]*)(.*)$/i)
+    || trimmed.match(/(?:给我画|帮我画)(?:图片?|插图|cg)?(?:[:：，,\s]*)(.*)$/i)
+    || trimmed.match(/(?:send me a picture|draw a picture|generate an image)\s*(?:of\s+)?(.*)$/i);
+  if (freeMatch) {
+    const subject = String(freeMatch[1] || '')
+      .replace(/^(?:的|关于|吧|好不好|可以吗|看看|呀|呢)+/, '')
+      .replace(/[。！!？?~～]+$/, '')
+      .trim()
+      .slice(0, 200);
+    if (subject.length >= 2) {
+      return { mode: 'free_extend', freeSubject: subject };
+    }
+    return { mode: 'last', freeSubject: '' };
+  }
+  return null;
 };

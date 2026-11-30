@@ -59,6 +59,8 @@ import {
 import { playTavernTextBlip, unlockTavernBlipAudio } from '../../core/tavern/tavernTextBlip';
 import {
   composeImaginePrompt,
+  detectNaturalImagineIntent,
+  loadTavernImageStyleSettings,
   parseImagineSlashArg,
   resolveActiveTavernImageStyle,
   type TavernImagineMode,
@@ -6404,6 +6406,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           const composed = typeof composeImaginePrompt === 'function'
             ? composeImaginePrompt({
                 mode: parsed.mode,
+                cardId: activeCard.id,
                 charName: activeCard.nickname || activeCard.name,
                 charDescription: activeCard.description,
                 scenario: activeCard.scenario,
@@ -8929,6 +8932,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                           const composed = typeof composeImaginePrompt === 'function'
                             ? composeImaginePrompt({
                                 mode: (sceneMode as TavernImagineMode) || 'free_extend',
+                                cardId: activeCard.id,
                                 charName: activeCard.nickname || activeCard.name,
                                 charDescription: activeCard.description,
                                 scenario: activeCard.scenario,
@@ -9553,6 +9557,43 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         }
       } else {
         autoSpeakTavernReplies([{ text: finalSpeechBody, speaker: activeCard }]);
+      }
+
+      // 6. Wave 32: 对话自然语言自动伴聊出图（ST 1.19 interactive_mode）
+      if (
+        !isOocTurn
+        && !voiceTurnRef.current
+        && !isEmptyTrigger
+        && requestAlive()
+        && typeof loadTavernImageStyleSettings === 'function'
+        && loadTavernImageStyleSettings().naturalChatTrigger === true
+        && typeof detectNaturalImagineIntent === 'function'
+        && typeof composeImaginePrompt === 'function'
+      ) {
+        const imagineIntent = detectNaturalImagineIntent(initialRawText);
+        if (imagineIntent) {
+          const activeImgStyle = typeof resolveActiveTavernImageStyle === 'function'
+            ? resolveActiveTavernImageStyle()
+            : null;
+          const composedImg = composeImaginePrompt({
+            mode: imagineIntent.mode,
+            cardId: activeCard.id,
+            charName: activeCard.nickname || activeCard.name,
+            charDescription: activeCard.description,
+            scenario: activeCard.scenario,
+            lastMessage: finalSpeechBody,
+            userPersona: store.getPlayerProfile().identity,
+            freeSubject: imagineIntent.freeSubject,
+            stylePreset: activeImgStyle,
+          });
+          void handleRunImagine({
+            mode: imagineIntent.mode,
+            prompt: composedImg.prompt,
+            negativePrompt: composedImg.negativePrompt,
+            styleName: activeImgStyle?.name || '默认画风',
+            setAsWallpaper: false,
+          });
+        }
       }
     } catch (e: any) {
       if (!ownsRequest() || !sameHistory()) return;
@@ -11200,7 +11241,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   onClick={() => setShowHeaderMoreMenu(false)}
                   className="fixed inset-0 z-[34] bg-transparent"
                 />
-                <div className="absolute right-0 top-10 z-[36] w-44 rounded-2xl border border-pink-200/90 bg-white/95 p-1.5 shadow-xl backdrop-blur-xl space-y-0.5 text-[11px]">
+                <div className="absolute right-0 top-10 z-[36] w-52 rounded-2xl border border-pink-200/90 bg-white/95 p-1.5 shadow-xl backdrop-blur-xl space-y-0.5 text-[11px]">
                   <button
                     type="button"
                     onClick={() => { setShowHeaderMoreMenu(false); refreshArchives(); setShowArchives(true); }}
@@ -11248,6 +11289,56 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                       <StickyNote className="h-3.5 w-3.5 text-amber-500" />作者说明
                     </button>
                   )}
+                  {(() => {
+                    const savedProfiles = loadTavernConnectionProfiles();
+                    if (savedProfiles.length === 0) return null;
+                    const activeProfId = store.getTavernModelConfig().activeProfileId;
+                    return (
+                      <>
+                        <div className="my-1 border-t border-pink-100" />
+                        <div className="px-2 py-1" data-inchat-profile-switcher="true">
+                          <div className="mb-1 flex items-center justify-between text-[9px] font-black text-slate-400">
+                            <span>⚡ 1 秒热切模型方案</span>
+                            <span>{savedProfiles.length}</span>
+                          </div>
+                          <div className="max-h-32 space-y-0.5 overflow-y-auto">
+                            {savedProfiles.map((prof) => {
+                              const isCurrent = prof.id === activeProfId;
+                              return (
+                                <button
+                                  key={prof.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setShowHeaderMoreMenu(false);
+                                    try {
+                                      store.setTavernModelConfig(applyConnectionProfileToConfig(prof));
+                                      const linkedPreset = activateConnectionProfileBoundPreset(prof);
+                                      setGenerationConfigVersion((v) => v + 1);
+                                      showFeatureNotice(
+                                        linkedPreset
+                                          ? `⚡ 已热切「${prof.name}」并联动预设「${linkedPreset}」`
+                                          : `⚡ 已热切模型方案「${prof.name}」（${prof.model}）`,
+                                      );
+                                    } catch (err) {
+                                      showFeatureNotice(err instanceof Error ? `切换方案失败：${err.message}` : '切换方案失败');
+                                    }
+                                  }}
+                                  className={`flex w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1 text-left text-[10px] font-bold transition ${
+                                    isCurrent
+                                      ? 'bg-pink-50 text-pink-700 ring-1 ring-pink-200'
+                                      : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                                  }`}
+                                >
+                                  <span className="truncate">{isCurrent ? '★ ' : ''}{prof.name}</span>
+                                  <span className="shrink-0 max-w-[68px] truncate font-mono text-[8.5px] text-slate-400">{prof.model}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </>
+                    );
+                  })()}
                   <div className="my-1 border-t border-pink-100" />
                   <button
                     type="button"
@@ -14638,6 +14729,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       {showImagineModal && (
         <TavernImagineModal
           open={true}
+          cardId={activeCard.id}
           charName={activeCard.nickname || activeCard.name}
           charDescription={activeCard.description}
           scenario={activeCard.scenario}

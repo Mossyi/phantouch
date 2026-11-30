@@ -75,8 +75,10 @@ import {
 } from '../../core/tavern/tavernCardThemes';
 import {
   composeImaginePrompt,
+  getCardImagePrompt,
   listAllTavernImageStylePresets,
   loadTavernImageStyleSettings,
+  saveCardImagePrompt,
   saveTavernImageStyleSettings,
   TAVERN_IMAGINE_MODES,
   type TavernImageStylePreset,
@@ -8885,6 +8887,7 @@ export const TavernCardThemeModal: React.FC<TavernCardThemeModalProps> = ({
 
 export interface TavernImagineModalProps {
   open: boolean;
+  cardId?: string;
   charName: string;
   charDescription?: string;
   scenario?: string;
@@ -8903,6 +8906,7 @@ export interface TavernImagineModalProps {
 
 export const TavernImagineModal: React.FC<TavernImagineModalProps> = ({
   open,
+  cardId,
   charName,
   charDescription,
   scenario,
@@ -8915,12 +8919,19 @@ export const TavernImagineModal: React.FC<TavernImagineModalProps> = ({
   const [styleSettings, setStyleSettings] = useState(() => loadTavernImageStyleSettings());
   const [mode, setMode] = useState<TavernImagineMode>('last');
   const [freeSubject, setFreeSubject] = useState('');
+  const [cardAppearance, setCardAppearance] = useState(() => getCardImagePrompt(cardId));
+  const [showAppearanceEditor, setShowAppearanceEditor] = useState(false);
   const [editedPrompt, setEditedPrompt] = useState('');
   const [editedNegative, setEditedNegative] = useState('');
   const [showNewStyleForm, setShowNewStyleForm] = useState(false);
   const [newStyleName, setNewStyleName] = useState('');
   const [newStylePrefix, setNewStylePrefix] = useState('');
   const [newStyleNeg, setNewStyleNeg] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    setCardAppearance(getCardImagePrompt(cardId));
+  }, [open, cardId]);
 
   const allStyles = useMemo(() => listAllTavernImageStylePresets(styleSettings), [styleSettings]);
   const activeStyle: TavernImageStylePreset = useMemo(
@@ -8930,6 +8941,8 @@ export const TavernImagineModal: React.FC<TavernImagineModalProps> = ({
 
   const composed = useMemo(() => composeImaginePrompt({
     mode,
+    cardId,
+    cardAppearancePrompt: cardAppearance,
     charName,
     charDescription,
     scenario,
@@ -8937,15 +8950,15 @@ export const TavernImagineModal: React.FC<TavernImagineModalProps> = ({
     userPersona,
     freeSubject,
     stylePreset: activeStyle,
-  }), [mode, charName, charDescription, scenario, lastMessage, userPersona, freeSubject, activeStyle]);
+  }), [mode, cardId, cardAppearance, charName, charDescription, scenario, lastMessage, userPersona, freeSubject, activeStyle]);
 
   useEffect(() => {
     if (!open) return;
     setEditedPrompt(composed.prompt);
     setEditedNegative(composed.negativePrompt);
-    // 仅在弹窗打开或主动切换取景模式/画风/自由词时同步推荐词，避免后台新消息覆盖用户正在精修的 Prompt
+    // 仅在弹窗打开或主动切换取景模式/画风/自由词/角色固定外貌词时同步推荐词，避免后台新消息覆盖用户正在精修的 Prompt
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, mode, activeStyle.id, freeSubject]);
+  }, [open, mode, activeStyle.id, freeSubject, cardAppearance.positive, cardAppearance.negative]);
 
   if (!open) return null;
 
@@ -9136,6 +9149,73 @@ export const TavernImagineModal: React.FC<TavernImagineModalProps> = ({
               </div>
             )}
           </div>
+
+          {/* 2.5 角色专属固定外貌词（跨轮防换头） + 对话自然语言触发生图 */}
+          {cardId && (
+            <div className="space-y-1.5 rounded-2xl border border-pink-200/80 bg-pink-50/40 p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAppearanceEditor((v) => !v)}
+                  className="flex items-center gap-1.5 text-left text-[10.5px] font-black text-pink-800"
+                >
+                  <span>🎨 角色固定外貌词（防跨轮换头）</span>
+                  {(cardAppearance.positive || cardAppearance.negative) && (
+                    <span className="rounded-full bg-pink-500 px-1.5 py-0.5 text-[8.5px] font-bold text-white">已锁定</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAppearanceEditor((v) => !v)}
+                  className="rounded-lg border border-pink-200 bg-white px-2 py-0.5 text-[9.5px] font-bold text-pink-700 hover:bg-pink-50"
+                >
+                  {showAppearanceEditor ? '收起' : '编辑外貌锁'}
+                </button>
+              </div>
+              {showAppearanceEditor ? (
+                <div className="space-y-1.5 pt-1">
+                  <textarea
+                    rows={2}
+                    value={cardAppearance.positive}
+                    onChange={(e) => {
+                      const next = { ...cardAppearance, positive: e.target.value };
+                      setCardAppearance(next);
+                      saveCardImagePrompt(cardId, next);
+                    }}
+                    placeholder="角色固定外貌/发色/瞳色/服饰提示词（如：silver long hair, crimson eyes, gothic black lace dress）"
+                    className="w-full rounded-xl border border-pink-200 bg-white p-2 font-mono text-[10px] text-slate-800 outline-none focus:border-pink-400"
+                  />
+                  <input
+                    value={cardAppearance.negative}
+                    onChange={(e) => {
+                      const next = { ...cardAppearance, negative: e.target.value };
+                      setCardAppearance(next);
+                      saveCardImagePrompt(cardId, next);
+                    }}
+                    placeholder="角色专属负向词（可选，如：short hair, glasses, modern clothes）"
+                    className="w-full rounded-xl border border-pink-200 bg-white px-2.5 py-1.5 font-mono text-[10px] text-slate-700 outline-none focus:border-pink-400"
+                  />
+                  <p className="text-[9px] text-slate-500">自动保存于「{charName}」名下，每次人物出图自动注入（场景空镜自动跳过）。</p>
+                </div>
+              ) : (
+                <p className="truncate font-mono text-[9px] text-slate-500">
+                  {cardAppearance.positive ? `正面锁：${cardAppearance.positive}` : '未设置固定外貌词，点右侧「编辑外貌锁」锁定角色发色/瞳色/穿搭'}
+                </p>
+              )}
+            </div>
+          )}
+
+          <label className="flex items-center justify-between gap-2 rounded-2xl border border-sky-200/80 bg-sky-50/50 px-3 py-2 text-[10.5px] font-bold text-sky-900 cursor-pointer">
+            <span>
+              💬 对话自然语言触发生图（说「发张自拍」「画一张…」自动伴聊出图）
+            </span>
+            <input
+              type="checkbox"
+              checked={styleSettings.naturalChatTrigger === true}
+              onChange={(e) => updateSettings({ naturalChatTrigger: e.target.checked })}
+              className="h-3.5 w-3.5 shrink-0 accent-sky-600"
+            />
+          </label>
 
           {/* 3. 交互式 Prompt 精修模式 */}
           <div className="space-y-1.5 rounded-2xl border border-slate-200 bg-slate-50/75 p-3">

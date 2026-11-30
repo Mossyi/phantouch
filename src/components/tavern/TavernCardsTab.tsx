@@ -2248,6 +2248,53 @@ export const TavernCardsTab: React.FC<Props> = ({
             </button>
           </div>
 
+          {/* Wave 32: RA_CountCharTokens 逐字段实时 Token 细分仪 */}
+          {(() => {
+            const descTok = estimateTavernTokens([editingCard.description, editingCard.detailedDescription].filter(Boolean).join('\n'));
+            const persTok = estimateTavernTokens(editingCard.personality || '');
+            const scenTok = estimateTavernTokens(editingCard.scenario || '');
+            const sysTok = estimateTavernTokens([
+              editingCard.systemPromptAddon,
+              editingCard.postHistoryInstructions,
+              editingCard.depthPrompt?.prompt,
+            ].filter(Boolean).join('\n'));
+            const greetTok = estimateTavernTokens(editingCard.firstMessage || '');
+            const exTok = estimateTavernTokens(editingCard.mesExamples || '');
+            const permanentTok = descTok + persTok + scenTok + sysTok;
+            const temporaryTok = greetTok + exTok;
+            const totalTok = permanentTok + temporaryTok;
+            const ctxCap = Math.max(4096, store.getGenerationConfig().contextWindowTokens || 32768);
+            const permPct = Math.min(100, Math.round((permanentTok / ctxCap) * 1000) / 10);
+            const isHeavy = permPct >= 25;
+            return (
+              <div
+                data-card-token-breakdown="true"
+                className={`mt-2.5 rounded-2xl border px-3 py-2 text-[9.5px] ${
+                  isHeavy
+                    ? 'border-amber-200 bg-amber-50/80 text-amber-900'
+                    : 'border-slate-200/80 bg-slate-50/80 text-slate-700'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="font-black">
+                    📊 实时 Token 细分：常驻 <span className="font-mono text-pink-600">{permanentTok}</span> · 首轮/范例 <span className="font-mono text-sky-600">{temporaryTok}</span> · 总计 <span className="font-mono">{totalTok}</span>
+                  </span>
+                  <span className={`rounded-full px-1.5 py-0.5 font-mono text-[8.5px] font-bold ${isHeavy ? 'bg-amber-200/80 text-amber-900' : 'bg-white text-slate-500 border border-slate-200'}`}>
+                    占上下文 {permPct}% / {Math.round(ctxCap / 1024)}K
+                  </span>
+                </div>
+                <div className="mt-1.5 flex flex-wrap gap-1 text-[8.5px] font-mono text-slate-500">
+                  <span className="rounded bg-white/90 px-1.5 py-0.5 border border-slate-200/70">描述 {descTok}</span>
+                  <span className="rounded bg-white/90 px-1.5 py-0.5 border border-slate-200/70">性格 {persTok}</span>
+                  <span className="rounded bg-white/90 px-1.5 py-0.5 border border-slate-200/70">场景 {scenTok}</span>
+                  {sysTok > 0 && <span className="rounded bg-white/90 px-1.5 py-0.5 border border-slate-200/70">指令 {sysTok}</span>}
+                  <span className="rounded bg-white/90 px-1.5 py-0.5 border border-sky-200/70 text-sky-700">开场白 {greetTok}</span>
+                  {exTok > 0 && <span className="rounded bg-white/90 px-1.5 py-0.5 border border-sky-200/70 text-sky-700">范例 {exTok}</span>}
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="mt-3 flex gap-1 overflow-x-auto rounded-2xl border border-pink-100/90 bg-white/80 p-1 backdrop-blur-md scrollbar-none shadow-xs">
             {([
               ['basic', '核心身份', Pencil],

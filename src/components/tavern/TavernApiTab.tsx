@@ -2920,9 +2920,11 @@ export const TavernApiTab: React.FC = () => {
                         onChange={(e) => setReasoningTemplate(saveTavernReasoningTemplateConfig({ presetId: e.target.value as TavernReasoningPresetId }))}
                         className="rounded-xl border border-indigo-200 bg-white px-2.5 py-1 text-[10px] font-bold text-slate-700 outline-none"
                       >
-                        <option value="auto">自动按模型匹配（DeepSeek/Qwen/Gemini/Claude）</option>
+                        <option value="auto">自动按模型匹配（DeepSeek/Qwen/Gemini/Claude/Gemma 4/Harmony）</option>
                         <option value="think_xml">XML &lt;think&gt;...&lt;/think&gt;</option>
                         <option value="thought_xml">XML &lt;thought&gt;...&lt;/thought&gt;</option>
+                        <option value="gemma4">Gemma 4 (&lt;|channel&gt;thought...&lt;channel|&gt;)</option>
+                        <option value="openai_harmony">OpenAI Harmony (&lt;|channel|&gt;analysis → final)</option>
                         <option value="zh_bracket">中文方括号 [思考]...[/思考]</option>
                         <option value="custom">自定义起止标签</option>
                       </select>
@@ -2958,6 +2960,42 @@ export const TavernApiTab: React.FC = () => {
                       className="h-3.5 w-3.5 rounded accent-rose-500"
                     />
                     消息底部显示估算 Token 数与生成耗时（message_token_count_enabled）
+                  </label>
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.touchSwipeGestures !== false}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        touchSwipeGestures: event.target.checked ? undefined : false,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    最后一条 AI 气泡左右滑动切换候选回复 / 左滑触发重生成（Touch Swipe Gestures）
+                  </label>
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.doubleTapEditMessage !== false}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        doubleTapEditMessage: event.target.checked ? undefined : false,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    双击消息气泡正文直接进入编辑模式（Double-Tap Quick Edit）
+                  </label>
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.collapseLongOldMessages !== false}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        collapseLongOldMessages: event.target.checked ? undefined : false,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    自动折叠历史超长楼层（&gt;1200 字旧楼折叠并可一键展开，丝滑滚动）
                   </label>
                   <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
                     <input
