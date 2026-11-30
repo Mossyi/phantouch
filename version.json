@@ -1,7 +1,7 @@
 {
   "version": "1.1.1",
-  "versionCode": 288,
-  "builtAt": "2026-11-29T16:37:21.867Z",
+  "versionCode": 289,
+  "builtAt": "2026-11-30T00:49:50.870Z",
   "notice": "幻触新版本发布，欢迎体验！",
   "changelog": [
     "**酒馆硬件深化与 ST 1.19 生态补全（Wave 25–26）**：新增无 Function Calling 模型的 `<shock>JSON</shock>` 标签硬件联动兜底（默认 `@D1` 深度注入贴近最新回复、内置测试脉冲/急停条，兼容 Anthropic/Gemini/DeepSeek R1/DZMM）；新增硬件斜杠命令集（`/ems`/`/wave`/`/toy`/`/enema`/`/shock-stop`/`/shock-status`，支持 QR 按钮与世界书自动化脚本编排）及消息内彩色硬件徽章与顶部执行回执浮窗；新增移动端触控快捷排版条（`*动作*`/`「对白」`/`> 引用`/`((OOC))` 智能反包裹）、Token 彩色切片预览、网页链接抓正文入 Data Bank（HTTPS SSRF 防护 + 安卓原生免跨域）、角色级独立皮肤与气泡样式（6 套预设 + 精细调色盘）、角色卡 URL 一键导入（PNG/JSON/`.charx`/`.byaf`）、设置页真实 DOM 高亮跳转搜索、角色+分支双维度草稿隔离、向量记忆一键全量索引与清理面板、角色级独立 CFG/负向提示词、聊天内互斥倍速音频播放器、角色库批量开关硬件授权以及 `tavern-utilities` 零循环拆包优化。",
