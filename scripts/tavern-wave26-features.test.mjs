@@ -40,18 +40,15 @@ test('Wave 26 #1 & #2: Hardware slash parser, STscript integration, and Shock ba
   assert.equal(isTavernSlashScript('/shock-stop'), true);
   assert.equal(isTavernSlashScript('/shock-status'), true);
 
-  // Positional & named parsing + safety clamping
-  assert.deepEqual(parseShockSlashInvocation('ems', 'AB 999 999'), {
-    tool: 'set_ems_strength',
-    args: { channel: 'AB', strength: 200, duration_sec: 60 },
-  });
+  // Positional & named parsing + safety bounds
+  assert.equal(parseShockSlashInvocation('ems', 'AB 999 999'), null);
   assert.deepEqual(parseShockSlashInvocation('wave', 'channel=A name=electric_sting duration=8'), {
     tool: 'send_ems_wave',
     args: { channel: 'A', wave_name: 'electric_sting', duration_sec: 8 },
   });
-  assert.deepEqual(parseShockSlashInvocation('toy', 'turbo=99'), {
-    tool: 'toy_turbo',
-    args: { duration_sec: 60 },
+  assert.equal(parseShockSlashInvocation('toy', 'turbo=99'), null);
+  assert.deepEqual(parseShockSlashInvocation('toy', 'turbo=8'), {
+    tool: 'toy_turbo', args: { duration_sec: 8 },
   });
   assert.deepEqual(parseShockSlashInvocation('enema', 'drain 15'), {
     tool: 'enema_drain',

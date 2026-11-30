@@ -884,7 +884,8 @@ test('AI companion safety stop clears outputs without latching the global emerge
     assert.equal(manager.getState().ems.strengthA, 0);
     assert.equal(manager.getState().ems.strengthB, 0);
     assert.equal(manager.getSafetyConfig().emergencyLock, false);
-    assert.match(result.toolLogs[0].summary, /未激活全局急停锁/);
+    assert.equal(result.toolLogs[0].success, true);
+    assert.match(result.toolLogs[0].summary, /仿真：已确认停止/);
     assert.equal(result.toolLogs[1].success, false);
     assert.match(result.toolLogs[1].summary, /后续硬件指令已忽略/);
   } finally {

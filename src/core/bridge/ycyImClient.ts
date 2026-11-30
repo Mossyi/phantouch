@@ -1,3 +1,4 @@
+import type { HardwareStopResult } from '../hardwareStopState';
 import { fetchTextWithTimeout } from '../httpClient';
 
 /**
@@ -169,12 +170,27 @@ export class YCYIMBridgeClient {
   /**
    * 向 API-Bridge 发送控制指令
    */
-  async sendCommand(commandId: string): Promise<boolean> {
+  async sendEmergencyStop(opEpoch: number): Promise<HardwareStopResult> {
     try {
       const { response, data } = await this.fetchJsonWithTimeout(`${this.bridgeUrl}/api/send-command`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ commandId }),
+        body: JSON.stringify({ commandId: '_stop_all', opEpoch }),
+      }, 2500);
+      if (!response.ok || data?.success !== true) return { status: 'failed', detail: 'Bridge 未接受停止请求' };
+      return data.stopConfirmed === true && data.opEpoch === opEpoch
+        ? { status: 'confirmed' } : { status: 'sent_unconfirmed', detail: '远端未确认此代次已停止' };
+    } catch (error) {
+      return { status: 'failed', detail: error instanceof Error ? error.message : 'Bridge 停止请求失败' };
+    }
+  }
+
+  async sendCommand(commandId: string, opEpoch?: number): Promise<boolean> {
+    try {
+      const { response, data } = await this.fetchJsonWithTimeout(`${this.bridgeUrl}/api/send-command`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ commandId, opEpoch }),
       });
       return response.ok && data?.success === true;
     } catch {

@@ -193,7 +193,7 @@ test('Wave 28 #3: Gallery fullscreen lightbox, slideshow, wallpaper/avatar/delet
   const diagSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernHardwareDiagCard.tsx'), 'utf8');
   assert.ok(diagSrc.includes('subscribeState'), 'TavernHardwareDiagCard must subscribe to DeviceManager.subscribeState');
   assert.ok(diagSrc.includes('setEmsStrength(channel, clampedStrength, 2)'), 'Test pulse must be fixed 2s clamped pulse');
-  assert.ok(diagSrc.includes('emergencyStop(false)'), 'Soft E-Stop button must call emergencyStop(false)');
+  assert.ok(diagSrc.includes('emergencyStopDetailed(false)') && diagSrc.includes('ok: report.ok'), 'Soft E-Stop button must use the structured stop result');
   assert.ok(diagSrc.includes('channelDisabled'), 'Zero safety ceiling must disable test pulse output');
   assert.ok(diagSrc.includes('safetyConfig.emergencyLock'), 'Emergency lock must block test pulse');
 

@@ -1,3 +1,4 @@
+import type { HardwareStopResult } from '../hardwareStopState';
 import { DGLabSocketProtocol } from '../protocol/coyoteProtocol';
 import { parseBridgeWsUrl } from './ycyImClient';
 
@@ -345,13 +346,14 @@ export class DGLabSocketClient {
   /**
    * 紧急停止：两通道归零并清空波形
    */
-  async emergencyStop(): Promise<void> {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.targetId) return;
+  async emergencyStop(): Promise<HardwareStopResult> {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.targetId) return { status: 'disconnected', detail: 'Socket 未连接或未配对' };
     try {
       this.ws.send(DGLabSocketProtocol.buildSetStrengthMessage(this.clientId, this.targetId, 1, 0));
       this.ws.send(DGLabSocketProtocol.buildSetStrengthMessage(this.clientId, this.targetId, 2, 0));
       this.ws.send(DGLabSocketProtocol.buildClearWaveMessage(this.clientId, this.targetId, 1));
       this.ws.send(DGLabSocketProtocol.buildClearWaveMessage(this.clientId, this.targetId, 2));
+      return { status: 'sent_unconfirmed' };
     } catch (e) {
       console.warn('DG-LAB emergencyStop 发生错误:', e);
       throw e instanceof Error ? e : new Error(String(e));

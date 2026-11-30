@@ -46,7 +46,7 @@ test('Wave 25 #1: <shock>JSON</shock> hardware fallback bridge enforces whitelis
   assert.match(prompt, /emergency_stop/);
   assert.match(prompt, /0~60/);
 
-  // Code block ignored, invalid tools ignored, max 2 commands, bounds clamped
+  // Code block ignored, invalid tools ignored, max 2 commands, invalid bounds rejected
   const raw = [
     '正文开始。',
     '```xml',
@@ -55,15 +55,17 @@ test('Wave 25 #1: <shock>JSON</shock> hardware fallback bridge enforces whitelis
     '<shock>{"tool":"exec_shell","cmd":"rm -rf /"}</shock>',
     '<shock>{"tool":"set_ems_strength","channel":"ab","strength":999,"duration_sec":999}</shock>',
     '<shock>{"tool":"set_toy_motor","motor_a":99,"motor_b":-5,"motor_c":4,"duration_sec":999}</shock>',
+    '<shock>{"tool":"set_ems_strength","channel":"ab","strength":20,"duration_sec":6}</shock>',
+    '<shock>{"tool":"set_toy_motor","motor_a":20,"motor_b":0,"motor_c":4,"duration_sec":30}</shock>',
     '<shock>{"tool":"toy_turbo","duration_sec":3}</shock>',
   ].join('\n');
 
   const cmds = parseShockTagCommands(raw);
   assert.equal(cmds.length, 2);
   assert.equal(cmds[0].tool, 'set_ems_strength');
-  assert.deepEqual(cmds[0].args, { channel: 'AB', strength: 200, duration_sec: 60 });
+  assert.deepEqual(cmds[0].args, { channel: 'AB', strength: 20, duration_sec: 6 });
   assert.equal(cmds[1].tool, 'set_toy_motor');
-  assert.deepEqual(cmds[1].args, { motor_a: 20, motor_b: 0, motor_c: 4, duration_sec: 300 });
+  assert.deepEqual(cmds[1].args, { motor_a: 20, motor_b: 0, motor_c: 4, duration_sec: 30 });
 
   // emergency_stop overrides batch and drops other commands
   const stopBatch = parseShockTagCommands(
@@ -102,9 +104,9 @@ test('Wave 25 #1: <shock>JSON</shock> hardware fallback bridge enforces whitelis
   assert.equal(logs[0].success, true);
   assert.equal(logs[1].success, true);
   assert.deepEqual(calls, [
-    ['setEmsStrength', 'AB', 200, 60],
+    ['setEmsStrength', 'AB', 20, 6],
     ['setToyMotor', 20, 0, 4],
-    ['scheduleOutputStop', 'toy', 300],
+    ['scheduleOutputStop', 'toy', 30],
   ]);
 });
 

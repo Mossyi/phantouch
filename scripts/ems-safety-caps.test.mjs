@@ -64,6 +64,8 @@ const setup = async () => {
     autoPlayVoice: false,
   });
 
+  await manager.syncCoyoteV3HardwareLimits();
+
   return {
     manager,
     emsPackets,

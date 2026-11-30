@@ -75,6 +75,9 @@ const setup = async (safety = {}) => {
     ...safety,
   });
 
+  if (manager.getSafetyConfig().emergencyLock) await manager.emergencyStopDetailed();
+  else await manager.syncCoyoteV3HardwareLimits();
+
   return {
     manager,
     packets,

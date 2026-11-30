@@ -132,6 +132,8 @@ test('Audit Wave 6: HeartRateEngine triggers immediate edge_climax brake on rapi
     hr.setManualSimulatedBpm(135);
     assert.equal(dm.getState().ems.strengthA, 0, '1st edge_climax spike must emergency-stop immediately');
 
+    await dm.emergencyStopDetailed();
+
     // Dip briefly into excited (105 bpm) within 7s window, then restart EMS and spike back to edge_climax (140 bpm)
     hr.setManualSimulatedBpm(105);
     await dm.setEmsStrength('A', 35);
@@ -152,7 +154,7 @@ test('Audit Wave 6: Source contracts for LLM motor/enema auto-stop, Match SSRF, 
   const read = (rel) => fs.readFileSync(path.resolve(ROOT, rel), 'utf8');
 
   const llmSrc = read('src/core/ai/llmClient.ts');
-  assert.match(llmSrc, /case 'set_toy_motor':[\s\S]*?scheduleOutputStop\('toy', holdSec\)/);
+  assert.match(llmSrc, /case 'set_toy_motor':[\s\S]*?setTimedToyMotor\([^;]*holdSec\)/);
   assert.match(llmSrc, /case 'enema_pattern':[\s\S]*?playEnemaPattern\(pName, dur\)/);
 
   const matchSrc = read('src/core/match/matchRooms.ts');

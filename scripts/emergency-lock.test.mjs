@@ -50,11 +50,13 @@ const createBleManager = async () => {
   emsBle.getEmsProtocolVersion = () => 'v1';
   emsBle.isConnected = () => true;
   emsBle.sendPacket = async () => {};
+  emsBle.sendStopPacket = async () => ({ status: 'confirmed' });
   // 玩具 / 灌肠通道同样按「已连接」桩接，便于验证锁定会一并清零
   for (const category of ['toy', 'enema']) {
     const ble = manager.bleManagers[category];
     ble.isConnected = () => true;
     ble.sendPacket = async () => {};
+    ble.sendStopPacket = async () => ({ status: 'confirmed' });
   }
   manager.currentMode = 'ble';
 
@@ -138,6 +140,7 @@ test('急停锁：锁定期间拒绝一切输出指令，解锁后恢复', async
     assert.equal(manager.getState().toy.motorA, 0);
 
     // 解锁后恢复可用
+    await manager.emergencyStopDetailed();
     manager.updateSafetyConfig({ emergencyLock: false });
     assert.equal(manager.getSafetyConfig().emergencyLock, false);
     await manager.setEmsStrength('A', 50);

@@ -796,6 +796,8 @@ export class LLMClient {
   private config: LLMConfig;
   private deviceManager: DeviceManager;
   private hardwareToolsEnabled: boolean;
+  private authorizeHardwareTool?: (name: string, args: Record<string, unknown>) => boolean;
+  private onHardwareToolResult?: (entry: ToolActionLog) => void;
   private generation: LlmGenerationOptions;
   private assistantPrefill?: string;
   private hiddenOutputTags: string[];
@@ -804,6 +806,8 @@ export class LLMClient {
     config: LLMConfig,
     options: {
       hardwareToolsEnabled?: boolean;
+      authorizeHardwareTool?: (name: string, args: Record<string, unknown>) => boolean;
+      onHardwareToolResult?: (entry: ToolActionLog) => void;
       generation?: Partial<LlmGenerationOptions>;
       assistantPrefill?: string;
       hiddenOutputTags?: string[];
@@ -812,6 +816,8 @@ export class LLMClient {
     this.config = normalizeLlmConfig(config);
     this.deviceManager = DeviceManager.getInstance();
     this.hardwareToolsEnabled = options.hardwareToolsEnabled ?? true;
+    this.authorizeHardwareTool = options.authorizeHardwareTool;
+    this.onHardwareToolResult = options.onHardwareToolResult;
     this.generation = normalizeLlmGenerationOptions(options.generation);
     this.assistantPrefill = typeof options.assistantPrefill === 'string' && options.assistantPrefill.trim()
       ? options.assistantPrefill
@@ -1276,6 +1282,10 @@ export class LLMClient {
           preservedRawReply = mergeLlmReplySegments(preservedRawReply, rawSegment);
         }
 
+        // Give a recognized stop intention priority inside the same model batch.
+        if (normalizedToolCalls.calls.some((call) => call.name === 'emergency_stop' && call.argumentsJson !== null)) {
+          aiSafetyStopTriggered = true;
+        }
         for (const tc of normalizedToolCalls.calls) {
           const fnName = tc.name;
           let fnArgs: Record<string, any> = {};
@@ -1292,6 +1302,7 @@ export class LLMClient {
           // 执行工具动作：优先路由酒馆自定义纯文字工具（不触碰硬件 DeviceManager）
           const isCustomTool = customToolNames.has(fnName) && typeof runtimeOptions?.customToolExecutor === 'function';
           let execResult: { success: boolean; summary: string };
+          let hardwareDispatched = false;
           if (!argsValid) {
             execResult = { success: false, summary: '工具参数不是有效的 JSON 对象，未执行' };
           } else if (isCustomTool) {
@@ -1303,13 +1314,14 @@ export class LLMClient {
             }
           } else if (!this.hardwareToolsEnabled && fnName !== 'get_device_status') {
             execResult = { success: false, summary: '硬件调控已被用户关闭（纯文字安全模式），指令已忽略' };
-          } else if (aiSafetyStopTriggered && fnName !== 'get_device_status') {
+          } else if (aiSafetyStopTriggered && fnName !== 'get_device_status' && fnName !== 'emergency_stop') {
             execResult = { success: false, summary: '本轮已执行 AI 安全停止，后续硬件指令已忽略' };
+          } else if (fnName !== 'get_device_status' && this.authorizeHardwareTool && !this.authorizeHardwareTool(fnName, fnArgs)) {
+            execResult = { success: false, summary: '硬件动作已取消：回合或授权失效' };
           } else {
+            if (fnName === 'emergency_stop') aiSafetyStopTriggered = true;
+            hardwareDispatched = fnName !== 'get_device_status';
             execResult = await this.executeTool(fnName, fnArgs);
-          }
-          if (fnName === 'emergency_stop' && execResult.success) {
-            aiSafetyStopTriggered = true;
           }
           
           const log: ToolActionLog = {
@@ -1321,6 +1333,7 @@ export class LLMClient {
             success: execResult.success
           };
           toolLogs.push(log);
+          if (hardwareDispatched) this.onHardwareToolResult?.(log);
 
           // 添加 Tool 结果消息给模型（酒馆自定义工具不泄露硬件状态）
           apiMessages.push({
@@ -1415,10 +1428,7 @@ export class LLMClient {
           const mB = numberArg('motor_b', 0, 0, 20);
           const mC = numberArg('motor_c', 0, 0, 20);
           const holdSec = numberArg('duration_sec', 30, 1, 300);
-          const res = await this.deviceManager.setToyMotor(mA, mB, mC);
-          if ((mA > 0 || mB > 0 || mC > 0) && !/(拒绝|未知|未找到|不支持|失败)/.test(res)) {
-            this.deviceManager.scheduleOutputStop('toy', holdSec);
-          }
+          const res = await this.deviceManager.setTimedToyMotor(mA, mB, mC, holdSec);
           return commandResult(res);
         }
         case 'toy_pattern': {
@@ -1454,8 +1464,8 @@ export class LLMClient {
           return commandResult(res);
         }
         case 'emergency_stop': {
-          const res = await this.deviceManager.emergencyStop(true);
-          return commandResult(`AI 安全停止已执行（未激活全局急停锁）：${res}`);
+          const result = await this.deviceManager.emergencyStopDetailed(true);
+          return { success: result.ok, summary: result.summary };
         }
         case 'get_device_status': {
           const state = this.deviceManager.getState();

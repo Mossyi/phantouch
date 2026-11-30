@@ -38,6 +38,8 @@ export const TAVERN_HARDWARE_AUDIT_SOURCE_LABELS: Record<TavernHardwareAuditSour
 
 const auditListeners = new Set<(logs: TavernHardwareAuditLogEntry[]) => void>();
 let cachedLogs: TavernHardwareAuditLogEntry[] | null = null;
+let auditPersisted = true;
+export const isTavernHardwareAuditPersisted = () => auditPersisted;
 
 const normalizeLogs = (raw: unknown): TavernHardwareAuditLogEntry[] => {
   if (!Array.isArray(raw)) return [];
@@ -86,11 +88,13 @@ export const loadTavernHardwareAuditLogs = (): TavernHardwareAuditLogEntry[] => 
 
 const persistAuditLogs = (logs: TavernHardwareAuditLogEntry[]) => {
   cachedLogs = logs;
+  auditPersisted = false;
   if (typeof localStorage !== 'undefined') {
     try {
       localStorage.setItem(TAVERN_HARDWARE_AUDIT_LOG_KEY, JSON.stringify(logs));
+      auditPersisted = true;
     } catch {
-      // ignore quota
+      // Keep the in-memory audit and expose that persistence failed.
     }
   }
   auditListeners.forEach((cb) => {

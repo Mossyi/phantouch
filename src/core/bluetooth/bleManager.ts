@@ -1,3 +1,4 @@
+import type { HardwareStopResult } from '../hardwareStopState';
 import { Capacitor } from '@capacitor/core';
 import { BleClient, numbersToDataView, dataViewToNumbers } from '@capacitor-community/bluetooth-le';
 import { YCYToyProtocol } from '../protocol/toyProtocol';
@@ -63,6 +64,8 @@ export class BLEManager {
   private onDisconnectCallback: (() => void) | null = null;
   private readonly boundWebDisconnectHandler = () => this.handleDisconnect();
   private connectionGeneration = 0;
+  private stopAttempt = 0;
+  private lastStopResult: HardwareStopResult | undefined;
 
   constructor() {
     this.isNative = Capacitor.isNativePlatform();
@@ -392,11 +395,11 @@ export class BLEManager {
       // 5. 官方规范：Coyote V3 连接建立后写入 BF 软上限初始化包（上层 DeviceManager 随后会立即覆写为用户真实安全上限）
       if (this.dglabModel === 'coyote_v3') {
         try {
-          const bfPacket = CoyoteV3Protocol.buildBFPacket(200, 200, 128, 128, 128, 128);
-          await this.sendPacket(bfPacket, COYOTE_V3_UUIDS.SERVICE, COYOTE_V3_UUIDS.WRITE_CHAR);
+          const bfPacket = CoyoteV3Protocol.buildBFPacket(0, 0, 128, 128, 128, 128);
+          await this.sendPacket(bfPacket, COYOTE_V3_UUIDS.SERVICE, COYOTE_V3_UUIDS.WRITE_CHAR, undefined, true);
           console.log('✅ 已成功写入 Coyote V3 初始 BF 软上限包');
         } catch (bfErr) {
-          console.warn('⚠️ 写入 Coyote V3 BF 软上限包受限:', bfErr);
+          throw new Error('Coyote V3 安全初始化失败：' + (bfErr instanceof Error ? bfErr.message : String(bfErr)));
         }
       }
 
@@ -650,11 +653,11 @@ export class BLEManager {
       // 官方规范：Coyote V3 连接建立后必须立即写入 BF 软上限初始化包
       if (this.dglabModel === 'coyote_v3') {
         try {
-          const bfPacket = CoyoteV3Protocol.buildBFPacket(200, 200, 128, 128, 128, 128);
-          await this.sendPacket(bfPacket, COYOTE_V3_UUIDS.SERVICE, COYOTE_V3_UUIDS.WRITE_CHAR);
-          console.log('✅ Web BLE 已成功写入 Coyote V3 初始 BF 软上限包 (200/200)');
+          const bfPacket = CoyoteV3Protocol.buildBFPacket(0, 0, 128, 128, 128, 128);
+          await this.sendPacket(bfPacket, COYOTE_V3_UUIDS.SERVICE, COYOTE_V3_UUIDS.WRITE_CHAR, undefined, true);
+          console.log('✅ Web BLE 已成功写入 Coyote V3 初始 BF 禁用态');
         } catch (bfErr) {
-          console.warn('⚠️ Web BLE 写入 Coyote V3 BF 软上限包受限:', bfErr);
+          throw new Error('Coyote V3 安全初始化失败：' + (bfErr instanceof Error ? bfErr.message : String(bfErr)));
         }
       }
 
@@ -688,7 +691,46 @@ export class BLEManager {
     }
   }
 
-  async sendPacket(bytes: Uint8Array, customServiceUuid?: string, customCharUuid?: string): Promise<void> {
+  getConnectionGeneration(): number { return this.connectionGeneration; }
+
+  getLastStopResult(): HardwareStopResult | undefined {
+    return this.lastStopResult ? { ...this.lastStopResult } : undefined;
+  }
+
+  async sendStopPacket(bytes: Uint8Array, timeoutMs: number): Promise<HardwareStopResult> {
+    const generation = this.connectionGeneration;
+    const attempt = ++this.stopAttempt;
+    const finish = (result: HardwareStopResult) => {
+      if (attempt === this.stopAttempt) this.lastStopResult = result;
+      return result;
+    };
+    if (!this.isConnected()) return finish({ status: 'disconnected' });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let active = true;
+    try {
+      await Promise.race([
+        this.sendPacket(bytes, undefined, undefined, () => active && attempt === this.stopAttempt),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('BLE 停止送达超时')), timeoutMs);
+        }),
+      ]);
+      return finish(this.connectionGeneration === generation
+        ? { status: 'sent_unconfirmed' } : { status: 'failed', detail: '停止期间连接已变更' });
+    } catch (error) {
+      return finish({ status: 'failed', detail: error instanceof Error ? error.message : 'BLE 停止写入失败' });
+    } finally {
+      active = false;
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  async sendPacket(bytes: Uint8Array, customServiceUuid?: string, customCharUuid?: string, eligible = () => true, requireResponse = false): Promise<void> {
+    const generation = this.connectionGeneration;
+    const deviceId = this.nativeDeviceId;
+    const checkCurrent = () => {
+      if (generation !== this.connectionGeneration || !eligible()) throw new Error('BLE 写入已取消或连接已变更');
+    };
+    checkCurrent();
     const serviceUuid = customServiceUuid || this.activeServiceUuid;
     const writeUuid = customCharUuid || this.activeWriteUuid;
 
@@ -696,10 +738,16 @@ export class BLEManager {
       const targetService = serviceUuid || YCYEMSProtocol.BLE_SERVICE_UUID;
       const targetWrite = writeUuid || YCYEMSProtocol.BLE_WRITE_UUID;
       const dataView = numbersToDataView(Array.from(bytes));
+      if (requireResponse) {
+        await BleClient.write(deviceId!, targetService, targetWrite, dataView);
+        checkCurrent();
+        return;
+      }
       try {
-        await BleClient.writeWithoutResponse(this.nativeDeviceId, targetService, targetWrite, dataView);
+        await BleClient.writeWithoutResponse(deviceId!, targetService, targetWrite, dataView);
       } catch {
-        await BleClient.write(this.nativeDeviceId, targetService, targetWrite, dataView);
+        checkCurrent();
+        await BleClient.write(deviceId!, targetService, targetWrite, dataView);
       }
       return;
     }
@@ -717,6 +765,7 @@ export class BLEManager {
         try {
           const svc = await this.gattServer.getPrimaryService(serviceUuid || this.activeServiceUuid);
           charToWrite = await svc.getCharacteristic(customCharUuid);
+          checkCurrent();
           if (charToWrite) this.cachedCharacteristics.set(lowerKey, charToWrite);
         } catch (err) {
           console.error(`获取自定义特征 (${customCharUuid}) 失败:`, err);
@@ -731,7 +780,14 @@ export class BLEManager {
 
     // writeValueWithoutResponse 在 Chrome 里总是存在，但特征未声明该属性时会直接拒绝
     // （郊狼 V2/V3 的写特征都只有 Write），所以必须按特征属性选择写入方式。
-    if (charToWrite.properties?.writeWithoutResponse && typeof charToWrite.writeValueWithoutResponse === 'function') {
+    checkCurrent();
+    if (requireResponse) {
+      if (!charToWrite.properties?.write || typeof charToWrite.writeValueWithResponse !== 'function') {
+        throw new Error('BLE 安全握手需要支持响应的写特征');
+      }
+      await charToWrite.writeValueWithResponse(bytes);
+      checkCurrent();
+    } else if (charToWrite.properties?.writeWithoutResponse && typeof charToWrite.writeValueWithoutResponse === 'function') {
       await charToWrite.writeValueWithoutResponse(bytes);
     } else if (typeof charToWrite.writeValueWithResponse === 'function') {
       await charToWrite.writeValueWithResponse(bytes);

@@ -51,7 +51,7 @@ const setup = async (sendPacket) => {
   const ems = manager.bleManagers.ems;
   ems.getEmsProtocolVersion = () => 'coyote_v3';
   ems.isConnected = () => true;
-  ems.sendPacket = (packet) => sendPacket(packet, packets);
+  ems.sendPacket = (packet) => packet[0] === 0xbf ? Promise.resolve() : sendPacket(packet, packets);
   for (const category of ['toy', 'enema']) {
     const ble = manager.bleManagers[category];
     ble.isConnected = () => false;
@@ -72,6 +72,8 @@ const setup = async (sendPacket) => {
     autoPlayVoice: false,
   });
 
+  await manager.syncCoyoteV3HardwareLimits();
+
   return {
     manager,
     packets,
@@ -87,7 +89,7 @@ const setup = async (sendPacket) => {
   };
 };
 
-test('一次挂起的写入不再永久卡死队列：超时抛错，后续指令恢复正常', async () => {
+test('一次挂起的写入会超时返回；STOP 未确认时不能恢复输出', async () => {
   let call = 0;
   const { manager, packets, HardwareWriteTimeoutError, cleanup } = await setup((packet) => {
     call += 1;
@@ -102,18 +104,18 @@ test('一次挂起的写入不再永久卡死队列：超时抛错，后续指�
       '挂起的写入必须在超时后抛错，而不是永远 await 不回来',
     );
 
-    // 队列已恢复：后续指令必须能正常完成并真的写出包
     const before = packets.length;
-    await manager.setEmsStrength('B', 20);
-    await sleep(200);
-    assert.ok(packets.length > before, '超时之后的新指令必须能正常写出');
-    assert.equal(manager.getState().ems.strengthB, 20);
+    manager.updateSafetyConfig({ emergencyLock: false });
+    assert.match(await manager.setEmsStrength('B', 20), /急停锁/);
+    assert.equal(packets.length, before, '停止未确认，不得下发新正向输出');
+    assert.equal(manager.getLastEmergencyStopReport()?.devices.ems?.status, 'sent_unconfirmed');
+    assert.equal(manager.getState().ems.strengthB, 0);
   } finally {
     await cleanup();
   }
 });
 
-test('写入超时：本地归零、绕过队列直发停止包、且不锁存全局急停', async () => {
+test('写入超时：本地归零，优先提交停止，未确认时锁存', async () => {
   let call = 0;
   const { manager, packets, refusals, cleanup } = await setup((packet) => {
     call += 1;
@@ -128,11 +130,11 @@ test('写入超时：本地归零、绕过队列直发停止包、且不锁存�
     assert.equal(manager.getState().ems.strengthA, 0, '超时后本地必须归零');
     assert.equal(manager.getState().ems.strengthB, 0, '超时后本地必须归零');
     assert.equal(manager.getState().ems.isShocking, false);
-    assert.ok(packets.some(isStopPacket), '必须绕过卡住的队列直发停止包，让设备真正停机');
+    assert.ok(packets.some(isStopPacket), '必须经保留的传输串行保护尝试提交停止包');
     assert.equal(
       manager.getSafetyConfig().emergencyLock,
-      false,
-      '一次慢写不应永久锁死整个 App（停止包已送出）',
+      true,
+      '发送停止包但未收到设备确认，不等于已经停止',
     );
     assert.equal(refusals.at(-1)?.reason, 'write_timeout', '必须上报 write_timeout，便于 UI 提示');
   } finally {

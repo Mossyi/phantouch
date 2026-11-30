@@ -169,7 +169,7 @@ test('Round 7: HardwareLorebookEngine executes toy_pattern in default persistent
   const src = await readFile(new URL('../src/core/tavern/hardwareLorebook.ts', import.meta.url), 'utf8');
   assert.match(
     src,
-    /else if \(act\.type === 'toy_pattern' && act\.target\) \{\s*const patternSec = aiDurationSec !== null \? aiDurationSec : Math\.max\(1, Math\.min\(300, act\.durationSec \|\| 20\)\);\s*await dev\.playToyPattern\(act\.target, patternSec\);/,
+    /result = await dev\.playToyPattern\(act\.target, aiDurationSec \?\? Math\.max\(1, Math\.min\(300, act\.durationSec \|\| 20\)\)\);/,
   );
   assert.doesNotMatch(src, /else if \(act\.type === 'toy_pattern' && act\.target && aiDurationSec !== null\)/);
 });

@@ -55,6 +55,8 @@ const setupManager = async () => {
   manager.currentState.devices.ems.isConnected = true;
   manager.currentState.connectionStatus = 'connected';
 
+  await manager.syncCoyoteV3HardwareLimits();
+
   return {
     manager,
     emsPackets,
@@ -120,6 +122,7 @@ test('安全不变量：上限为 0 的通道绝不能被写入输出（郊狼 V
   const { manager, emsPackets, cleanup } = await setupManager();
   try {
     manager.updateSafetyConfig({ maxEmsStrengthA: 200, maxEmsStrengthB: 0, minEmsStrength: 35 });
+    await manager.syncCoyoteV3HardwareLimits();
 
     const strength = manager.getRandomEmsStrength(100);
     assert.ok(strength > 0, '重塑类玩法应取到非零强度');
@@ -145,6 +148,7 @@ test('maxAllowed 参数仍然生效，不会被通道上限放大', async () => 
   const { manager, cleanup } = await setupManager();
   try {
     manager.updateSafetyConfig({ maxEmsStrengthA: 200, maxEmsStrengthB: 200, minEmsStrength: 10 });
+    await manager.syncCoyoteV3HardwareLimits();
     const values = sample(manager, 40, 50);
     assert.ok(values.every((value) => value <= 50), `不得突破 maxAllowed=50：${values.join(',')}`);
     assert.ok(values.every((value) => value >= 10));
@@ -157,6 +161,7 @@ test('随机下限钳制到已启用的最强通道，而不是较弱通道', as
   const { manager, cleanup } = await setupManager();
   try {
     manager.updateSafetyConfig({ maxEmsStrengthA: 180, maxEmsStrengthB: 200, minEmsStrength: 200 });
+    await manager.syncCoyoteV3HardwareLimits();
     assert.equal(
       manager.getSafetyConfig().minEmsStrength,
       200,

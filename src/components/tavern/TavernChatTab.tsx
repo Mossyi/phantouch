@@ -1,3 +1,4 @@
+import { canDispatchTavernHardware, makeTavernHardwareTurn, type TavernHardwareOrigin, type TavernHardwareScope } from '../../core/tavern/tavernHardwareDispatch';
 import React, { useState, useRef, useEffect, useMemo, useCallback, lazy, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import { draftKey, loadDraft, writePreference } from '../../core/ui/localPreferences';
@@ -1093,11 +1094,39 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     if (shockToastTimerRef.current !== null) window.clearTimeout(shockToastTimerRef.current);
   }, []);
 
+  const hardwareScopeMounted = useRef(true);
+  useEffect(() => {
+    hardwareScopeMounted.current = true;
+    return () => { hardwareScopeMounted.current = false; };
+  }, []);
+  const captureHardwareScope = (source: TavernHardwareOrigin, isOOC = false): TavernHardwareScope => ({
+    source, isOOC, cardId: activeCardIdRef.current, sessionId: branchLibraryRef.current?.activeSessionId || 'main',
+    stopEpoch: DeviceManager.getInstance().getEmergencyStopEpoch(),
+  });
+  const stillAuthorizedHardware = (scope: TavernHardwareScope, isStop = false) => {
+    if (!hardwareScopeMounted.current) return false;
+    const cardId = store.getActiveCard().id;
+    const session = branchLibraryRef.current?.activeSessionId || 'main';
+    const liveCard = store.getCards().find((card) => card.id === cardId);
+    const liveBranch = branchLibraryRef.current ? activeBranchSession(branchLibraryRef.current) : null;
+    return canDispatchTavernHardware(scope, {
+      cardId, sessionId: session, authorized: liveCard?.hardwareEnchanted === true,
+      immersive: Boolean(liveBranch?.immersiveStory ?? immersiveStory),
+      stopEpoch: DeviceManager.getInstance().getEmergencyStopEpoch(),
+    }, isStop);
+  };
+
   const runTavernHardwareSlashCommand = useCallback(async (
     tool: string,
     args: Record<string, unknown>,
+    scope?: TavernHardwareScope,
   ): Promise<{ ok: boolean; summary: string }> => {
     const dev = DeviceManager.getInstance();
+    if (!scope || !stillAuthorizedHardware(scope, tool === 'emergency_stop' || tool === 'get_device_status')) {
+      const summary = '硬件指令已取消：来源、角色会话或授权失效';
+      triggerShockActionToast('🔒 硬件未授权', summary, false, { source: 'slash_cmd', tool });
+      return { ok: false, summary };
+    }
     if (tool === 'get_device_status') {
       const s = dev.getState();
       const summary = JSON.stringify({
@@ -1107,15 +1136,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       return { ok: true, summary };
     }
     if (tool === 'emergency_stop') {
-      const res = await dev.emergencyStop(true);
+      const report = await dev.emergencyStopDetailed(true);
       const label = formatShockBadgeLabel('emergency_stop', args);
-      triggerShockActionToast(label, res, true, { source: 'emergency_stop', tool: 'emergency_stop' });
-      return { ok: true, summary: res };
-    }
-    if (!activeCard.hardwareEnchanted || immersiveStory) {
-      const msg = '当前角色未开启硬件联动授权（或处于沉浸纯文模式），硬件指令已安全拦截';
-      triggerShockActionToast('🔒 硬件未授权', msg, false, { source: 'slash_cmd', tool });
-      return { ok: false, summary: msg };
+      triggerShockActionToast(label, report.summary, report.ok, { source: 'emergency_stop', tool: 'emergency_stop' });
+      return { ok: report.ok, summary: report.summary };
     }
     if (!isShockHardwareToolName(tool)) {
       return { ok: false, summary: `不支持的硬件指令: ${tool}` };
@@ -1129,7 +1153,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     const summary = first?.summary || (ok ? '硬件指令已执行' : '硬件指令执行失败');
     triggerShockActionToast(formatShockBadgeLabel(tool, args), summary, ok, { source: 'slash_cmd', tool });
     return { ok, summary };
-  }, [activeCard.hardwareEnchanted, immersiveStory, triggerShockActionToast]);
+  }, [store, immersiveStory, triggerShockActionToast]);
   const [immersiveTemplateId, setImmersiveTemplateId] = useState<ImmersiveTemplateId>(DEFAULT_IMMERSIVE_TEMPLATE);
   const [templateOverrides, setTemplateOverrides] = useState(loadImmersiveTemplateLibrary);
   const [templatesReady, setTemplatesReady] = useState(false);
@@ -1192,7 +1216,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   /** 当前这一轮是否由通话发起：流式文本回调给通话、回复不再自动整段朗读 */
   const voiceTurnRef = useRef<{ hooks: CallTurnHooks; reply: string | null; error?: string } | null>(null);
   const isLoadingRef = useRef(false);
-  const handleSendRef = useRef<((forcedPrompt?: string, forcedOoc?: boolean) => Promise<void>) | null>(null);
+  const handleSendRef = useRef<((forcedPrompt?: string, forcedOoc?: boolean, origin?: TavernHardwareOrigin) => Promise<void>) | null>(null);
   useEffect(() => { isLoadingRef.current = isLoading; }, [isLoading]);
   useEffect(() => () => {
     if (scheduledCallTimerRef.current) clearTimeout(scheduledCallTimerRef.current);
@@ -3332,7 +3356,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       return;
     }
     if (isTavernSlashScript(trimmed)) {
-      void handleSendRef.current?.(trimmed, false);
+      void handleSendRef.current?.(trimmed, false, 'sandbox');
       return;
     }
     setInput(trimmed);
@@ -5746,7 +5770,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           impersonate: async () => {},
           continueLast: async () => {},
           setHideRecent: () => {},
-          executeHardwareCommand: runTavernHardwareSlashCommand,
+          // Lifecycle/history automation is text-only; never install a hardware dispatcher.
           dataBankOp: handleSlashDataBankOp,
         });
       } catch {}
@@ -5820,7 +5844,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           impersonate: async () => {},
           continueLast: async () => {},
           setHideRecent: () => {},
-          executeHardwareCommand: runTavernHardwareSlashCommand,
+          // Lifecycle/history automation is text-only; never install a hardware dispatcher.
           dataBankOp: handleSlashDataBankOp,
         });
       } catch {}
@@ -6387,11 +6411,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     return { provider: effective.provider, effectiveModel, linkedPreset };
   };
 
-  const executeSlashInput = async (candidateSlashText: string, clearInput: boolean): Promise<string | undefined> => {
+  const executeSlashInput = async (candidateSlashText: string, clearInput: boolean, origin: TavernHardwareOrigin = 'manual'): Promise<string | undefined> => {
       if (isLoadingRef.current || requestControllerRef.current) return '请等待当前回复完成';
       if (slashScriptDepthRef.current >= 2) return '已有命令正在执行';
       slashScriptDepthRef.current += 1;
       if (clearInput) setInput('');
+      const hardwareScope = captureHardwareScope(origin);
       const slashActiveSess = branchLibraryRef.current ? activeBranchSession(branchLibraryRef.current) : null;
       let liveVars: TavernVariableMap = slashActiveSess?.variables ? normalizeTavernVariables(slashActiveSess.variables) : { ...chatVariables };
       let liveNotepad = notepadState;
@@ -6428,7 +6453,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           updateChatVariables({}, true);
         },
         notice: (msg) => showFeatureNotice(msg),
-        executeHardwareCommand: runTavernHardwareSlashCommand,
+        executeHardwareCommand: (tool, args) => runTavernHardwareSlashCommand(tool, args, hardwareScope),
         dataBankOp: typeof handleSlashDataBankOp === 'function' ? handleSlashDataBankOp : undefined,
         imagineScene: async (rawArg) => {
           const parsed = typeof parseImagineSlashArg === 'function'
@@ -6520,7 +6545,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           return saved ? `已更新 ${param} = ${saved[param]}` : `更新 ${param} 失败`;
         },
         sendMessage: async (text) => {
-          await handleSend(text, false);
+          if (origin === 'sandbox' || origin === 'preview' || origin === 'auto_script') return;
+          await handleSend(text, false, origin);
         },
         insertSystemNote: (text) => {
           const sysMsg: ChatMsg = {
@@ -7785,12 +7811,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       }
   };
 
-  const handleSend = async (forcedPrompt?: string, forcedOoc?: boolean) => {
+  const handleSend = async (forcedPrompt?: string, forcedOoc?: boolean, origin: TavernHardwareOrigin = 'manual') => {
     if (isLoadingRef.current || requestControllerRef.current) return;
     const candidateSlashText = (forcedPrompt ?? input).trim();
     const isOocTurn = forcedOoc ?? isOOCMode;
     if (!isOocTurn && isTavernSlashScript(candidateSlashText)) {
-      const error = await executeSlashInput(candidateSlashText, !forcedPrompt);
+      const error = await executeSlashInput(candidateSlashText, !forcedPrompt, origin);
       if (error) showFeatureNotice(error);
       return;
     }
@@ -7803,6 +7829,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       await handleGroupSend(forcedPrompt, forcedOoc);
       return;
     }
+    const roundStopEpoch = activeCard.hardwareEnchanted ? DeviceManager.getInstance().getEmergencyStopEpoch() : -1;
     // Capture provider, model and profile-owned prompt settings before the first await.
     const globalTavernModelConfig = store.getTavernModelConfig();
     const turnSystemConfig = { ...useAppStore.getState().llmConfig };
@@ -7983,7 +8010,19 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       // 1. 扫描世界书关键词 (角色卡内置世界书 & 共享世界书全部接入 v2 引擎，支持 @D 深度与 3 跳递归)
       let lorebookInjected = '';
       let deferredUserActions: LorebookEntry[] = [];
-      let roundEmergencyStopped = false;
+      const hardwareTurn = makeTavernHardwareTurn();
+      const roundHardwareScope = activeCard.hardwareEnchanted && !isOOC ? {
+        ...captureHardwareScope(origin === 'manual' ? 'live_chat' : origin, isOOC),
+        stopEpoch: roundStopEpoch,
+      } : null;
+      const authorizeRoundHardware = (tool: string) => {
+        const stop = tool === 'emergency_stop';
+        return Boolean(roundHardwareScope && requestAlive() && stillAuthorizedHardware(roundHardwareScope, stop)
+          && hardwareTurn.acquire(stop));
+      };
+      const auditWorldbook = (result: { label: string; tool: string; summary: string; ok: boolean }) =>
+        recordTavernHardwareAuditLog({ ...result, source: 'hardware_lorebook', cardName: activeCard.nickname || activeCard.name });
+      const worldbookHardwareRuntime = { authorize: authorizeRoundHardware, audit: auditWorldbook };
       const visibleMessagesForScan = nextMessages.filter((m) => !m.hiddenFromAi);
       const activeSession = branchLibraryRef.current ? activeBranchSession(branchLibraryRef.current) : null;
       let sessionVariables = activeSession?.variables ? normalizeTavernVariables(activeSession.variables) : chatVariables;
@@ -8129,9 +8168,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         groupSettings: immersiveGroup,
       } : null;
       if (!isOOC && activeCard.hardwareEnchanted && !useImmersiveStory) {
-        const { matchedEntries, actionEntries, deferredActionEntries, injectedContext } = lorebookEngine.processText(rawText, 'user');
+        const { matchedEntries, actionEntries, deferredActionEntries, injectedContext } = lorebookEngine.processText(rawText, 'user', worldbookHardwareRuntime);
         deferredUserActions = deferredActionEntries;
-        roundEmergencyStopped = actionEntries.some((entry) => entry.hardwareAction?.type === 'brake_stop');
+        if (actionEntries.some((entry) => entry.hardwareAction?.type === 'brake_stop')) hardwareTurn.stop();
         if (matchedEntries.length > 0) {
           lorebookInjected = injectedContext;
           setLorebookToast(`📖 命中世界书：${matchedEntries.map((m) => m.keywords[0]).join(', ')}${deferredActionEntries.length ? '，等待 AI 决定档位与时长' : ''}`);
@@ -8143,7 +8182,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       const aiActionRequest = !isOOC
         && activeCard.hardwareEnchanted
         && !useImmersiveStory
-        && !roundEmergencyStopped
+        && !hardwareTurn.stopped
         && tavernModelConfig.provider === 'dzmm'
         ? lorebookEngine.createAiActionRequest([
             ...deferredUserActions,
@@ -8848,6 +8887,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           imgCfgSnap.model?.trim()
           && (imgCfgSnap.provider === 'local_sd' || Boolean(resolveTavernImageApiKey(imgCfgSnap.provider, imgCfgSnap.apiKey, turnSystemConfig.baseUrl, turnSystemConfig.apiKey))),
         );
+        const nativeActuationLogs: Array<{ toolName: string; args: Record<string, unknown>; summary: string; success: boolean; timestamp: number }> = [];
         const buildClientForChannel = (channelCfg: typeof tavernModelConfig) => {
           const channelCustom = channelCfg.provider === 'custom';
           return new LLMClient({
@@ -8858,7 +8898,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             temperature: currentGenerationConfig.temperature,
             selectedPersonaId: 'custom',
           }, {
-            hardwareToolsEnabled: activeCard.hardwareEnchanted && !useImmersiveStory,
+            hardwareToolsEnabled: !useImmersiveStory && Boolean(roundHardwareScope && stillAuthorizedHardware(roundHardwareScope))
+              && hardwareTurn.allowNativeRetry,
+            authorizeHardwareTool: (tool) => isShockHardwareToolName(tool) && authorizeRoundHardware(tool),
+            onHardwareToolResult: (entry) => {
+              nativeActuationLogs.push(entry);
+              recordTavernHardwareAuditLog({
+                source: 'tool_call', tool: entry.toolName, label: formatShockBadgeLabel(entry.toolName, entry.args),
+                summary: entry.summary, ok: entry.success, cardName: activeCard.nickname || activeCard.name,
+              });
+            },
             assistantPrefill: effectivePrefillText,
             hiddenOutputTags: compiled.stripTags,
             generation: {
@@ -9026,9 +9075,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             })
           : await runSendWithClient(tavernModelConfig);
         reply = stitchTavernJailbreakPrefill(result.reply, compiled.activePrefillText, compiled.prependPrefillToReply, compiled.stripTags);
-        const nativeActuationLogs = Array.isArray(result.toolLogs)
-          ? result.toolLogs.filter((l: any) => typeof isShockHardwareToolName === 'function' && isShockHardwareToolName(l?.toolName))
-          : [];
         nativeHardwareToolCount = nativeActuationLogs.length;
         for (const nLog of nativeActuationLogs) {
           const rawLog = nLog as any;
@@ -9057,23 +9103,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             formatShockBadgeLabel(String(leadNative.toolName), leadArgs),
             nativeActuationLogs.length > 1 ? `已执行 ${nativeActuationLogs.length} 条原生硬件联动` : leadSummary,
             leadOk,
-            { source: 'tool_call', tool: String(leadNative.toolName || 'tool') },
           );
-          if (nativeActuationLogs.length > 1 && typeof recordTavernHardwareAuditLog === 'function') {
-            for (const extra of nativeActuationLogs.slice(1) as any[]) {
-              const eArgs = extra?.args && typeof extra.args === 'object' ? extra.args : {};
-              const eSum = typeof extra?.summary === 'string' ? extra.summary : '已执行硬件联动';
-              const eOk = typeof extra?.success === 'boolean' ? extra.success : !/失败|拒绝|未连接|错误/i.test(eSum);
-              recordTavernHardwareAuditLog({
-                source: 'tool_call',
-                tool: String(extra?.toolName || 'tool'),
-                label: formatShockBadgeLabel(String(extra?.toolName || 'tool'), eArgs),
-                summary: eSum,
-                ok: eOk,
-                cardName: activeCard.nickname || activeCard.name,
-              });
-            }
-          }
+
         }
         rawFallbackReply = result.rawReply
           ? processReplyWithJailbreakPreset(result.rawReply, compiled, false)
@@ -9118,16 +9149,20 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         rawModelReply = stripShockTagsForDisplay(rawModelReply, false) || '（角色暂时没有说话。）';
       }
       const hasShockEmergencyStop = parsedShockCommands.some((c) => c.tool === 'emergency_stop');
+      if (hasShockEmergencyStop || (!isOOC && activeCard.hardwareEnchanted && !useImmersiveStory
+        && lorebookEngine.previewText(rawModelReply, 'assistant').actionEntries.some((entry) => entry.hardwareAction?.type === 'brake_stop'))) {
+        hardwareTurn.stop();
+      }
       if (
         parsedShockCommands.length > 0
         && (nativeHardwareToolCount === 0 || hasShockEmergencyStop)
-        && !roundEmergencyStopped
+        && (!hardwareTurn.stopped || hasShockEmergencyStop)
         && typeof executeShockTagCommands === 'function'
       ) {
         const effectiveShockBatch = nativeHardwareToolCount > 0 && hasShockEmergencyStop
           ? parsedShockCommands.filter((c) => c.tool === 'emergency_stop')
           : parsedShockCommands;
-        const shockLogs = await executeShockTagCommands(effectiveShockBatch, DeviceManager.getInstance());
+        const shockLogs = await executeShockTagCommands(effectiveShockBatch, DeviceManager.getInstance(), authorizeRoundHardware);
         for (const entry of shockLogs) {
           turnToolTraces.push(entry);
         }
@@ -9174,18 +9209,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         reply = trimToEndSentence(reply);
       }
       if (!isOOC && activeCard.hardwareEnchanted && !useImmersiveStory) {
-        const assistantLorebook = lorebookEngine.processText(reply, 'assistant');
+        const assistantLorebook = lorebookEngine.processText(reply, 'assistant', worldbookHardwareRuntime);
         const assistantEmergencyStop = assistantLorebook.actionEntries.some(
           (entry) => entry.hardwareAction?.type === 'brake_stop',
         );
-        if (!roundEmergencyStopped && !assistantEmergencyStop) {
+        if (!hardwareTurn.stopped && !assistantEmergencyStop) {
           const executableActions = selectHardwareLorebookActions([
             ...deferredUserActions,
             ...assistantLorebook.deferredActionEntries,
           ]);
           for (const entry of executableActions) {
             const decision = parsedAiActions.decisions.get(entry.id);
-            if (decision) await lorebookEngine.executeAiActionDecision(entry.id, decision);
+            if (decision) await lorebookEngine.executeAiActionDecision(entry.id, decision, worldbookHardwareRuntime);
           }
         }
         if (assistantLorebook.matchedEntries.length > 0) {
@@ -9225,7 +9260,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       // 1.55 推导表情并剥离显式 [emotion:xxx] 标记，避免标签泄露进气泡、翻译或 TTS
       const deducedEmotion = deduceTavernEmotion({
         text: reply,
-        hasActivePulse: !useImmersiveStory && !roundEmergencyStopped && activeCard.hardwareEnchanted,
+        hasActivePulse: !useImmersiveStory && !hardwareTurn.stopped && activeCard.hardwareEnchanted,
         fallbackEmotion: currentGenerationConfig.fallbackEmotion,
         cardId: activeCard.id,
       });
@@ -15080,7 +15115,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           }}
           onRunCommand={async (cmdText) => {
             const error = validateTavernSlashBrowserScript(cmdText);
-            return error ?? await executeSlashInput(cmdText, false);
+            return error ?? await executeSlashInput(cmdText, false, 'preview');
           }}
           onClose={() => setShowSlashBrowserModal(false)}
         />

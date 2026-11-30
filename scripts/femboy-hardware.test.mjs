@@ -83,6 +83,8 @@ const createHarness = async ({ toyConnected, toyFailMode = 'none', emsConnected 
   manager.currentState.devices.ems.isConnected = emsConnected;
   manager.currentState.devices.toy.isConnected = toyConnected;
 
+  if (emsConnected) await manager.syncCoyoteV3HardwareLimits();
+
   const engine = FemboyTrainingEngine.getInstance();
   engine.abortTask(false);
   const task = engine.getTasks().find((item) => (

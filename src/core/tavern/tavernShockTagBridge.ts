@@ -54,6 +54,7 @@ export interface ShockTagDeviceExecutor {
   setEmsStrength(channel: 'A' | 'B' | 'AB', strength: number, durationSec?: number): Promise<string>;
   sendEmsWave(channel: 'A' | 'B' | 'AB', waveName: string, durationSec: number): Promise<string>;
   setToyMotor(motorA: number, motorB: number, motorC: number): Promise<string>;
+  setTimedToyMotor?(motorA: number, motorB: number, motorC: number, duration: number): Promise<string>;
   scheduleOutputStop(channel: 'toy' | 'ems' | 'enema', durationSec: number): void;
   playToyPattern(patternName: string, durationSec: number): Promise<string>;
   triggerTurbo(durationSec: number): Promise<string>;
@@ -61,6 +62,7 @@ export interface ShockTagDeviceExecutor {
   enemaDrain(durationSec: number): Promise<string>;
   playEnemaPattern(patternName: string, durationSec?: number): Promise<string>;
   emergencyStop(fromAi?: boolean): Promise<string>;
+  emergencyStopDetailed?(fromAi?: boolean): Promise<{ ok: boolean; summary: string }>;
 }
 
 export interface ShockTagExecutionLog {
@@ -136,6 +138,9 @@ export const parseShockSlashInvocation = (
     }
   }
 
+  const checked = (tool: ShockTagToolName, args: Record<string, unknown>) =>
+    isValidShockArgs(tool, args) ? { tool, args: normalizeCommandArgs(tool, args) } : null;
+
   if (name === 'shock-stop') {
     return { tool: 'emergency_stop', args: {} };
   }
@@ -154,14 +159,11 @@ export const parseShockSlashInvocation = (
       strength = positional[0];
       duration = duration ?? positional[1];
     }
-    return {
-      tool: 'set_ems_strength',
-      args: normalizeCommandArgs('set_ems_strength', {
-        channel: channel || 'AB',
+    return checked('set_ems_strength', {
+        channel: channel ?? 'AB',
         strength: strength ?? 0,
         duration_sec: duration ?? 5,
-      }),
-    };
+      });
   }
   if (name === 'wave') {
     let channel: string | undefined = named.channel ?? named.ch;
@@ -173,38 +175,32 @@ export const parseShockSlashInvocation = (
     }
     if (!waveName && pos.length >= 1) waveName = pos.shift();
     if (!duration && pos.length >= 1) duration = pos.shift();
-    return {
-      tool: 'send_ems_wave',
-      args: normalizeCommandArgs('send_ems_wave', {
-        channel: channel || 'AB',
+    return checked('send_ems_wave', {
+        channel: channel ?? 'AB',
         wave_name: waveName || 'breathe',
         duration_sec: duration ?? 6,
-      }),
-    };
+      });
   }
   if (name === 'toy') {
     if (named.turbo !== undefined || positional[0]?.toLowerCase() === 'turbo') {
       const dur = named.turbo ?? named.duration ?? positional[1] ?? 5;
-      return { tool: 'toy_turbo', args: normalizeCommandArgs('toy_turbo', { duration_sec: dur }) };
+      return checked('toy_turbo', { duration_sec: dur });
     }
     if (named.edge !== undefined || positional[0]?.toLowerCase() === 'edge') {
       const rounds = named.edge ?? positional[1] ?? 3;
-      return { tool: 'toy_edge', args: normalizeCommandArgs('toy_edge', { rounds }) };
+      return checked('toy_edge', { rounds });
     }
     if (named.pattern !== undefined || positional[0]?.toLowerCase() === 'pattern') {
       const patternName = named.pattern ?? positional[1] ?? 'gentle';
       const dur = named.duration ?? named.duration_sec ?? positional[2] ?? 30;
-      return { tool: 'toy_pattern', args: normalizeCommandArgs('toy_pattern', { pattern_name: patternName, duration_sec: dur }) };
+      return checked('toy_pattern', { pattern_name: patternName, duration_sec: dur });
     }
-    return {
-      tool: 'set_toy_motor',
-      args: normalizeCommandArgs('set_toy_motor', {
+    return checked('set_toy_motor', {
         motor_a: named.a ?? named.motor_a ?? positional[0] ?? 0,
         motor_b: named.b ?? named.motor_b ?? positional[1] ?? 0,
         motor_c: named.c ?? named.motor_c ?? positional[2] ?? 0,
         duration_sec: named.duration ?? named.duration_sec ?? 30,
-      }),
-    };
+      });
   }
   if (name === 'enema') {
     const action = (named.action || positional[0] || '').toLowerCase();
@@ -213,21 +209,15 @@ export const parseShockSlashInvocation = (
       return { tool: 'emergency_stop', args: {} };
     }
     if (action === 'pattern') {
-      return {
-        tool: 'enema_pattern',
-        args: normalizeCommandArgs('enema_pattern', {
+      return checked('enema_pattern', {
           pattern_name: named.name ?? named.pattern ?? positional[1] ?? 'pre_fill',
           duration_sec: named.duration ?? named.duration_sec ?? positional[2],
-        }),
-      };
+        });
     }
     if (action !== 'fill' && action !== 'drain') return null;
     const tool: ShockTagToolName = action === 'drain' ? 'enema_drain' : 'enema_fill';
     const dur = named.duration ?? named.duration_sec ?? positional[1] ?? 10;
-    return {
-      tool,
-      args: normalizeCommandArgs(tool, { duration_sec: dur }),
-    };
+    return checked(tool, { duration_sec: dur });
   }
   return null;
 };
@@ -344,6 +334,7 @@ const stripMarkdownFencedCode = (text: string): string => {
   const lines = text.split(/\r?\n/);
   const kept: string[] = [];
   let fence = '';
+  let inlineTicks = 0;
   for (const line of lines) {
     if (fence) {
       const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
@@ -355,9 +346,37 @@ const stripMarkdownFencedCode = (text: string): string => {
       fence = opening[1];
       continue;
     }
-    kept.push(line);
+    if (/^ {0,3}>/.test(line) || /^(?: {4}|\t)/.test(line)) { kept.push(''); continue; }
+    // Preserve a separator; never stitch code-separated fragments into a control tag.
+    const ticks = String.fromCharCode(96);
+    let visible = '';
+    for (let i = 0; i < line.length;) {
+      if (line[i] !== ticks) { if (!inlineTicks) visible += line[i]; i++; continue; }
+      let j = i + 1;
+      while (line[j] === ticks) j++;
+      if (!inlineTicks) { inlineTicks = j - i; visible += ' '; }
+      else if (inlineTicks === j - i) inlineTicks = 0;
+      i = j;
+    }
+    kept.push(visible);
   }
   return kept.join('\n');
+};
+
+const isValidShockArgs = (tool: ShockTagToolName, raw: Record<string, unknown>): boolean => {
+  const valid = (value: unknown, min: number, max: number) => {
+    if (value === undefined) return true;
+    if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return false;
+    const n = Number(value);
+    return Number.isFinite(n) && n >= min && n <= max;
+  };
+  const provided = (first: string, alternate: string) => raw[first] === undefined ? raw[alternate] : raw[first];
+  if (raw.channel !== undefined && (typeof raw.channel !== 'string' || !/^(A|B|AB)$/i.test(raw.channel.trim()))) return false;
+  if (tool === 'set_ems_strength' && !valid(raw.strength, 0, 200)) return false;
+  if (tool === 'set_toy_motor' && !['a', 'b', 'c'].every((key) => valid(provided('motor_' + key, 'motor' + key.toUpperCase()), 0, 20))) return false;
+  if (tool === 'toy_edge' && !valid(raw.rounds, 1, 10)) return false;
+  const durationMax = tool === 'set_toy_motor' || tool === 'toy_pattern' ? 300 : tool === 'enema_pattern' ? 120 : 60;
+  return tool === 'emergency_stop' || valid(provided('duration_sec', 'duration'), 1, durationMax);
 };
 
 const normalizeCommandArgs = (
@@ -441,7 +460,7 @@ export const parseShockTagCommands = (rawText: string): ParsedShockTagCommand[] 
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
     const obj = parsed as Record<string, unknown>;
     const toolName = String(obj.tool ?? obj.action ?? obj.name ?? '').trim() as ShockTagToolName;
-    if (!ALLOWED_SHOCK_TOOLS.has(toolName)) continue;
+    if (!ALLOWED_SHOCK_TOOLS.has(toolName) || !isValidShockArgs(toolName, obj)) continue;
 
     const normalizedArgs = normalizeCommandArgs(toolName, obj);
     const cmd: ParsedShockTagCommand = {
@@ -477,7 +496,7 @@ export const stripShockTagsForDisplay = (text: string, streaming = false): strin
   return cleaned.replace(/\n{3,}/g, '\n\n').trimEnd();
 };
 
-const isSuccessSummary = (summary: string): boolean => !/(拒绝|未知|未找到|不支持|失败)/.test(summary);
+const isSuccessSummary = (summary: string): boolean => !/(拒绝|未知|未找到|不支持|失败|中止|取消|未确认|待确认|未连接)/.test(summary);
 
 /**
  * 顺序执行通过安全校验的 `<shock>` 硬件指令，并返回可写入消息 `toolCalls` 的结构化日志。
@@ -485,6 +504,7 @@ const isSuccessSummary = (summary: string): boolean => !/(拒绝|未知|未找�
 export const executeShockTagCommands = async (
   commands: readonly ParsedShockTagCommand[],
   deviceManager: ShockTagDeviceExecutor,
+  canDispatch: (tool: ShockTagToolName) => boolean = () => true,
 ): Promise<ShockTagExecutionLog[]> => {
   const logs: ShockTagExecutionLog[] = [];
   const bounded = commands.slice(0, MAX_SHOCK_COMMANDS_PER_TURN);
@@ -492,7 +512,9 @@ export const executeShockTagCommands = async (
   for (const cmd of bounded) {
     const timestamp = Date.now();
     try {
+      if (!canDispatch(cmd.tool)) throw new Error('硬件动作已取消：来源、授权或回合已失效');
       let summary = '';
+      let confirmed: boolean | undefined;
       switch (cmd.tool) {
         case 'set_ems_strength': {
           const channel = cmd.args.channel as 'A' | 'B' | 'AB';
@@ -518,9 +540,10 @@ export const executeShockTagCommands = async (
           const mB = Number(cmd.args.motor_b) || 0;
           const mC = Number(cmd.args.motor_c) || 0;
           const holdSec = Number(cmd.args.duration_sec) || 30;
-          summary = await deviceManager.setToyMotor(mA, mB, mC);
-          if ((mA > 0 || mB > 0 || mC > 0) && isSuccessSummary(summary)) {
-            deviceManager.scheduleOutputStop('toy', holdSec);
+          if (deviceManager.setTimedToyMotor) summary = await deviceManager.setTimedToyMotor(mA, mB, mC, holdSec);
+          else {
+            summary = await deviceManager.setToyMotor(mA, mB, mC);
+            if ((mA > 0 || mB > 0 || mC > 0) && isSuccessSummary(summary)) deviceManager.scheduleOutputStop('toy', holdSec);
           }
           break;
         }
@@ -557,8 +580,13 @@ export const executeShockTagCommands = async (
           break;
         }
         case 'emergency_stop': {
-          const res = await deviceManager.emergencyStop(true);
-          summary = `AI 标签安全停止已执行（未激活全局急停锁）：${res}`;
+          if (deviceManager.emergencyStopDetailed) {
+            const report = await deviceManager.emergencyStopDetailed(true);
+            summary = report.summary;
+            confirmed = report.ok;
+          } else {
+            summary = await deviceManager.emergencyStop(true);
+          }
           break;
         }
       }
@@ -566,11 +594,10 @@ export const executeShockTagCommands = async (
         name: cmd.tool,
         source: 'builtin',
         args: cmd.args,
-        success: isSuccessSummary(summary),
+        success: confirmed ?? isSuccessSummary(summary),
         summary: `[<shock>兜底] ${summary}`,
         timestamp,
       });
-      if (cmd.tool === 'emergency_stop') break;
     } catch (error) {
       logs.push({
         name: cmd.tool,
@@ -581,6 +608,7 @@ export const executeShockTagCommands = async (
         timestamp,
       });
     }
+    if (cmd.tool === 'emergency_stop') break;
   }
 
   return logs;

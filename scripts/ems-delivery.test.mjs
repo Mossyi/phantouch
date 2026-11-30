@@ -83,6 +83,7 @@ const setupV3WithEcho = async (latencyMs) => {
     emergencyLock: false,
     vibrationFeedback: false,
   });
+  await manager.syncCoyoteV3HardwareLimits();
   return { manager, device };
 };
 

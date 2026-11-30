@@ -9,6 +9,7 @@ import {
   loadTavernHardwareAuditLogs,
   recordTavernHardwareAuditLog,
   subscribeTavernHardwareAuditLogs,
+  isTavernHardwareAuditPersisted,
   type TavernHardwareAuditLogEntry,
 } from '../../core/tavern/tavernHardwareAuditLog';
 
@@ -32,6 +33,9 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
   const [channel, setChannel] = useState<'A' | 'B' | 'AB'>('AB');
   const [strength, setStrength] = useState<number>(10);
   const [busy, setBusy] = useState(false);
+  const pulseBusyRef = useRef(false);
+  const [auditPersisted, setAuditPersisted] = useState(isTavernHardwareAuditPersisted);
+  const [stopReport, setStopReport] = useState(() => DeviceManager.getInstance().getLastEmergencyStopReport());
   const [feedback, setFeedback] = useState<string>('');
   const [auditLogs, setAuditLogs] = useState<TavernHardwareAuditLogEntry[]>(() => loadTavernHardwareAuditLogs());
   const [showAuditLogs, setShowAuditLogs] = useState(!compact);
@@ -45,9 +49,11 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
     setDevState(manager.getState());
     const unsub = manager.subscribeState((nextState) => {
       setDevState(nextState);
+      setStopReport(manager.getLastEmergencyStopReport());
     });
     const unsubLogs = subscribeTavernHardwareAuditLogs((nextLogs) => {
       setAuditLogs(nextLogs);
+      setAuditPersisted(isTavernHardwareAuditPersisted());
     });
     return () => {
       try { unsub(); } catch {}
@@ -66,7 +72,11 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
   const safeMaxTest = channelDisabled ? 0 : Math.max(1, Math.min(60, activeCeiling));
   const clampedStrength = channelDisabled ? 0 : Math.max(1, Math.min(safeMaxTest, Math.round(Number(strength) || 1)));
 
-  const emsOnline = Boolean(devState.devices?.ems?.isConnected || devState.connectionMode === 'simulator');
+  const isSocket = devState.connectionMode === 'dglab';
+  const socketStopStatus = stopReport?.devices.dglab?.status;
+  const socketStopUnconfirmed = socketStopStatus === 'sent_unconfirmed' || socketStopStatus === 'failed';
+  const emsOnline = isSocket ? devState.connectionStatus === 'connected'
+    : Boolean(devState.devices?.ems?.isConnected || devState.connectionMode === 'simulator');
   const toyOnline = Boolean(devState.devices?.toy?.isConnected);
   const enemaOnline = Boolean(devState.devices?.enema?.isConnected);
   const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -161,7 +171,7 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
   };
 
   const handleTestPulse = async () => {
-    if (busy) return;
+    if (pulseBusyRef.current) return;
     if (safetyConfig.emergencyLock) {
       emitFeedback('🛑 当前处于急停锁定状态，请先在设备页解除急停锁');
       return;
@@ -170,11 +180,12 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
       emitFeedback('🛑 所选通道当前安全上限为 0（已禁用输出），请先在设备页调高安全上限');
       return;
     }
+    pulseBusyRef.current = true;
     setBusy(true);
     try {
       const res = await DeviceManager.getInstance().setEmsStrength(channel, clampedStrength, 2);
       refreshState();
-      const refused = /拒绝|锁|未接入|失败|上限/.test(res);
+      const refused = /拒绝|锁|未接入|未连接|失败|上限|中止|取消|未确认/.test(res);
       recordTavernHardwareAuditLog({
         source: 'diag_pulse',
         tool: 'set_ems_strength',
@@ -182,7 +193,7 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
         summary: res,
         ok: !refused,
       });
-      emitFeedback(`⚡ 已发 ${channel} 通道 ${clampedStrength} 档 · 2 秒安全微脉冲（${res}）`);
+      emitFeedback(refused ? res : `⚡ 试打结果：${res}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '测试脉冲发送失败';
       recordTavernHardwareAuditLog({
@@ -194,23 +205,24 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
       });
       emitFeedback(`⚠️ ${msg}`);
     } finally {
+      pulseBusyRef.current = false;
       setBusy(false);
     }
   };
 
   const handleSoftStop = async () => {
-    setBusy(true);
     try {
-      const res = await DeviceManager.getInstance().emergencyStop(false);
+      const report = await DeviceManager.getInstance().emergencyStopDetailed(false);
+      setStopReport(report);
       refreshState();
       recordTavernHardwareAuditLog({
         source: 'emergency_stop',
         tool: 'emergency_stop',
         label: '🛑 联调卡一键软急停',
-        summary: res,
-        ok: true,
+        summary: report.summary,
+        ok: report.ok,
       });
-      emitFeedback(`🛑 已执行软急停并清零全部硬件输出（${res}）`);
+      emitFeedback(report.summary);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '急停执行异常';
       recordTavernHardwareAuditLog({
@@ -221,8 +233,6 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
         ok: false,
       });
       emitFeedback(`⚠️ ${msg}`);
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -280,7 +290,8 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
             <span>EMS 电击</span>
           </div>
           <div className="mt-0.5 font-mono text-[8.5px] opacity-85">
-            A:{devState.ems.strengthA}/{maxCeilingA} · B:{devState.ems.strengthB}/{maxCeilingB}
+            {isSocket ? (socketStopUnconfirmed ? '停止待确认' : emsOnline ? '已配对' : '未配对') : null}
+            {' '}A:{devState.ems.strengthA}/{maxCeilingA} · B:{devState.ems.strengthB}/{maxCeilingB}
           </div>
         </div>
         <div className={`rounded-xl border px-2 py-1.5 ${toyOnline ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900' : 'border-slate-200 bg-white/80 text-slate-500'}`}>
@@ -339,7 +350,6 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
         </button>
         <button
           type="button"
-          disabled={busy}
           onClick={() => void handleSoftStop()}
           className="flex items-center justify-center gap-1 rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5 text-[10px] font-black text-rose-700 hover:bg-rose-100 disabled:opacity-40 active:scale-95"
         >
@@ -364,6 +374,7 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
           >
             <History className="h-3.5 w-3.5 text-pink-500" />
             <span>硬件触发审计流水 ({auditLogs.length})</span>
+            {!auditPersisted && <span role="status">仅本次会话（未落盘）</span>}
             <span className="text-[9px] font-bold text-slate-400">{showAuditLogs ? '收起' : '展开'}</span>
           </button>
           {auditLogs.length > 0 && (

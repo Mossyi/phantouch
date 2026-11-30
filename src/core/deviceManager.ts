@@ -1,3 +1,4 @@
+import { formatHardwareStopReport, type HardwareStopDevice, type HardwareStopReport, type HardwareStopResult } from './hardwareStopState';
 import { DeviceSystemState, ConnectionMode, SafetyConfig } from '../types';
 import { YCYToyProtocol } from './protocol/toyProtocol';
 import { YCYEnemaProtocol } from './protocol/enemaProtocol';
@@ -67,6 +68,10 @@ export interface EmsOutputRefusal {
   message: string;
 }
 export type EmsOutputRefusalCallback = (refusal: EmsOutputRefusal) => void;
+class HardwareWriteCancelled extends Error {
+  constructor() { super('硬件写入已取消：操作失效、连接变更或急停锁定'); }
+}
+
 type HardwareWriteChannel = 'ems' | 'toy' | 'enema' | 'sensor' | 'bridge';
 
 const TOY_PATTERN_ALIASES: Record<string, string> = {
@@ -193,7 +198,9 @@ export class DeviceManager {
   private turboTimer: any = null;
   private enemaOperationTimers: Set<ReturnType<typeof setTimeout>> = new Set();
   private toyOperationGeneration = 0;
+  private toyOutputEpoch = 0;
   private enemaOperationGeneration = 0;
+  private enemaIdleWaiters = new Set<() => void>();
   private emsOperationGeneration = 0;
   private emsChannelGenerations: Record<'A' | 'B', number> = { A: 0, B: 0 };
   private emergencyStopGeneration = 0;
@@ -230,6 +237,37 @@ export class DeviceManager {
   };
   /** 单次硬件写入的超时；超时即放弃该次写入并恢复队列（见 HardwareWriteTimeoutError）。 */
   private hardwareWriteTimeoutMs = 6000;
+  private inFlightHardwareWrites = new Map<Promise<void>, HardwareWriteChannel>();
+  private lastEmergencyStopReport?: HardwareStopReport;
+  private pendingEmergencyStop?: Promise<HardwareStopReport>;
+  private unconfirmedStops = new Set<HardwareStopDevice>();
+  private bridgeOpEpoch = Date.now();
+  private coyoteLimitsReady = false;
+  private coyoteLimitRevision = 0;
+  private coyoteStopAck?: { seq: number; connection?: number; complete: () => void };
+
+  getEmergencyStopEpoch(): number { return this.emergencyStopGeneration; }
+
+  getLastEmergencyStopReport(): HardwareStopReport | undefined {
+    return this.lastEmergencyStopReport ? structuredClone(this.lastEmergencyStopReport) : undefined;
+  }
+
+  private latchUnconfirmedStop() {
+    if (this.safetyConfig.emergencyLock) return;
+    this.safetyConfig = { ...this.safetyConfig, emergencyLock: true };
+    this.suppressReentrantEmergencyStop = true;
+    try { this.notifyEmergencyStop(); } finally { this.suppressReentrantEmergencyStop = false; }
+  }
+
+  private captureOutputLease(channel: HardwareWriteChannel, allowWhileLocked = false): () => boolean {
+    const emergency = this.emergencyStopGeneration;
+    const mode = this.modeGeneration;
+    const ble = channel === 'bridge' ? undefined : this.bleManagers[channel];
+    const connection = ble?.getConnectionGeneration?.();
+    return () => emergency === this.emergencyStopGeneration && mode === this.modeGeneration
+      && (!ble || connection === ble.getConnectionGeneration?.())
+      && (allowWhileLocked || (!this.safetyConfig.emergencyLock && !this.pendingEmergencyStop));
+  }
 
   private constructor() {
     this.simulator = new DeviceSimulator();
@@ -477,7 +515,7 @@ export class DeviceManager {
     next.voiceRate = normalizeFiniteRange(next.voiceRate, this.safetyConfig.voiceRate, 0.5, 2);
     next.voicePitch = normalizeFiniteRange(next.voicePitch, this.safetyConfig.voicePitch, 0.5, 2);
     next.voiceGain = normalizeFiniteRange(next.voiceGain, this.safetyConfig.voiceGain, -10, 10);
-    next.emergencyLock = next.emergencyLock === true;
+    next.emergencyLock = next.emergencyLock === true || (wasEmergencyLocked && Boolean(this.pendingEmergencyStop)) || this.unconfirmedStops.size > 0;
     next.vibrationFeedback = next.vibrationFeedback !== false;
     next.voiceFeedback = next.voiceFeedback !== false;
     next.autoPlayVoice = next.autoPlayVoice !== false;
@@ -528,14 +566,18 @@ export class DeviceManager {
       return;
     }
 
-    if (
-      (next.maxEmsStrengthA !== prevMaxA || next.maxEmsStrengthB !== prevMaxB)
+    const shouldSyncLimits =
+      (next.maxEmsStrengthA !== prevMaxA || next.maxEmsStrengthB !== prevMaxB || (wasEmergencyLocked && !next.emergencyLock))
       && this.currentMode === 'ble'
       && this.bleManagers.ems.isConnected()
-      && this.bleManagers.ems.getEmsProtocolVersion() === 'coyote_v3'
-    ) {
-      void this.syncCoyoteV3HardwareLimits().catch(() => {});
-    }
+      && this.bleManagers.ems.getEmsProtocolVersion() === 'coyote_v3';
+    const syncLimits = () => {
+      if (!shouldSyncLimits || this.safetyConfig.emergencyLock) return;
+      void this.syncCoyoteV3HardwareLimits().catch((error) => {
+        if (!(error instanceof HardwareWriteCancelled)) void this.latchEmergencyStop();
+      });
+    };
+    if (shouldSyncLimits) this.coyoteLimitsReady = false;
 
     const outputExceedsNewLimit = this.currentState.ems.strengthA > next.maxEmsStrengthA
       || this.currentState.ems.strengthB > next.maxEmsStrengthB
@@ -544,7 +586,7 @@ export class DeviceManager {
       || this.currentState.toy.motorC > next.maxToyMotorCRate
       || (
         next.maxEnemaDurationSec < previousMaxEnemaDuration
-        && (this.currentState.enema.peristalticState !== 0 || this.currentState.enema.waterPumpState !== 0)
+        && (next.maxEnemaDurationSec === 0 || this.currentState.enema.activePattern !== null || this.currentState.enema.peristalticState !== 0 || this.currentState.enema.waterPumpState !== 0)
       );
     if (outputExceedsNewLimit) {
       // A lowered safety ceiling takes effect immediately. Stopping is safer
@@ -552,8 +594,8 @@ export class DeviceManager {
       // 先登记旧授权值，再发停止指令：设备送达前仍会按旧上限回报。
       this.markEmsStaleReportGrace();
       this.notifyEmergencyStop();
-      void this.emergencyStop();
-    }
+      void this.emergencyStop().then(syncLimits);
+    } else syncLimits();
   }
 
   getRandomEmsStrength(maxAllowed: number = 200): number {
@@ -595,14 +637,21 @@ export class DeviceManager {
 
   private enqueueHardwareWrite(
     channel: HardwareWriteChannel,
-    write: () => Promise<void>,
+    write: (eligible: () => boolean) => Promise<void>,
     supersedePending: boolean = false,
+    allowWhileLocked = false,
   ): Promise<void> {
     if (supersedePending) this.hardwareWriteGenerations[channel]++;
     const generation = this.hardwareWriteGenerations[channel];
+    const lease = this.captureOutputLease(channel, allowWhileLocked);
+    const eligible = () => lease() && generation === this.hardwareWriteGenerations[channel];
     const guardedWrite = async () => {
-      if (generation !== this.hardwareWriteGenerations[channel]) return;
-      await this.withWriteTimeout(channel, write(), generation);
+      if (!eligible()) throw new HardwareWriteCancelled();
+      const raw = write(eligible);
+      this.inFlightHardwareWrites.set(raw, channel);
+      void raw.then(() => this.inFlightHardwareWrites.delete(raw), () => this.inFlightHardwareWrites.delete(raw));
+      await this.withWriteTimeout(channel, raw, generation);
+      if (!eligible()) throw new HardwareWriteCancelled();
     };
     const pending = this.hardwareWriteQueues[channel].then(guardedWrite, guardedWrite);
     // 队列必须无条件能继续。单次写入超时在真正开始执行时才启动，
@@ -671,8 +720,7 @@ export class DeviceManager {
   }
 
   /**
-   * EMS 写入超时后的统一处置：本地归零 → 绕过队列直发停止包 →
-   * 只有连停止包都发不出去时才升级为全局急停锁（避免一次慢写永久锁死整个 App）。
+   * EMS 写入超时不是取消：撤销后续写权限，并锁存至设备确认或人工处置。
    */
   private async handleEmsWriteTimeout(error: HardwareWriteTimeoutError): Promise<never> {
     this.currentState.ems.strengthA = 0;
@@ -681,22 +729,16 @@ export class DeviceManager {
     this.stopCoyoteStreamLoop();
     this.notifyState();
     this.reportOutputRefusal('write_timeout', error.message);
-    try {
-      await this.sendDirectEmsStop();
-    } catch {
-      await this.latchEmergencyStop();
-      throw new Error(`${error.message}；且停止包无法送达，已锁定全局急停`);
-    }
+    // A timeout is not cancellation. Preserve the lock until the transport can prove the stop.
+    await this.latchEmergencyStop();
     throw error;
   }
 
-  private invalidateQueuedHardwareWrites(): Promise<void> {
-    const staleQueues = Object.values(this.hardwareWriteQueues).map((queue) => queue.catch(() => undefined));
+  private invalidateQueuedHardwareWrites(): void {
     (Object.keys(this.hardwareWriteGenerations) as HardwareWriteChannel[]).forEach((channel) => {
       this.hardwareWriteGenerations[channel]++;
       this.hardwareWriteQueues[channel] = Promise.resolve();
     });
-    return Promise.all(staleQueues).then(() => undefined);
   }
 
   /**
@@ -752,10 +794,13 @@ export class DeviceManager {
   private async syncCoyoteV3HardwareLimits(): Promise<void> {
     if (this.currentMode !== 'ble' || !this.bleManagers.ems.isConnected()) return;
     if (this.bleManagers.ems.getEmsProtocolVersion() !== 'coyote_v3') return;
-    const limitA = Math.max(0, Math.min(200, Math.round(this.safetyConfig.maxEmsStrengthA)));
-    const limitB = Math.max(0, Math.min(200, Math.round(this.safetyConfig.maxEmsStrengthB)));
+    const revision = ++this.coyoteLimitRevision;
+    this.coyoteLimitsReady = false;
+    const limitA = Math.max(0, Math.min(200, Math.floor(this.safetyConfig.maxEmsStrengthA)));
+    const limitB = Math.max(0, Math.min(200, Math.floor(this.safetyConfig.maxEmsStrengthB)));
     const packet = CoyoteV3Protocol.buildBFPacket(limitA, limitB, 128, 128, 128, 128);
-    await this.enqueueHardwareWrite('ems', () => this.bleManagers.ems.sendPacket(packet));
+    await this.enqueueHardwareWrite('ems', (eligible) => this.bleManagers.ems.sendPacket(packet, undefined, undefined, eligible, true));
+    if (revision === this.coyoteLimitRevision) this.coyoteLimitsReady = true;
   }
 
   private clearEmsOperations(channel: 'A' | 'B' | 'AB' = 'AB') {
@@ -942,7 +987,8 @@ export class DeviceManager {
   }
 
   private async tickCoyoteStreamFrame() {
-    if (this.safetyConfig.emergencyLock) {
+    const eligibleStream = this.captureOutputLease('ems');
+    if (!eligibleStream()) {
       this.stopCoyoteStreamLoop();
       return;
     }
@@ -955,6 +1001,7 @@ export class DeviceManager {
       this.stopCoyoteStreamLoop();
       return;
     }
+    if (ver === 'coyote_v3' && !this.coyoteLimitsReady) return;
     const strA = this.currentState.ems.strengthA;
     const strB = this.currentState.ems.strengthB;
     if (strA <= 0 && strB <= 0) {
@@ -970,18 +1017,18 @@ export class DeviceManager {
         const waveA = this.currentState.ems.activeWaveA || 'breathe';
         const waveB = this.currentState.ems.activeWaveB || 'breathe';
 
-        if (strA > 0) {
+        if (strA > 0 && eligibleStream()) {
           const [x, y, z] = CoyoteWaveformConverter.getV2Step(waveA, step);
           const packetA = CoyoteV2Protocol.buildWavePacket(x, y, z);
-          await this.enqueueHardwareWrite('ems', () =>
-            this.bleManagers.ems.sendPacket(packetA, COYOTE_V2_UUIDS.SERVICE, COYOTE_V2_UUIDS.WAVE_A_CHAR)
+          await this.enqueueHardwareWrite('ems', (eligible) =>
+            this.bleManagers.ems.sendPacket(packetA, COYOTE_V2_UUIDS.SERVICE, COYOTE_V2_UUIDS.WAVE_A_CHAR, () => eligible() && eligibleStream())
           );
         }
-        if (strB > 0) {
+        if (strB > 0 && eligibleStream()) {
           const [x, y, z] = CoyoteWaveformConverter.getV2Step(waveB, step);
           const packetB = CoyoteV2Protocol.buildWavePacket(x, y, z);
-          await this.enqueueHardwareWrite('ems', () =>
-            this.bleManagers.ems.sendPacket(packetB, COYOTE_V2_UUIDS.SERVICE, COYOTE_V2_UUIDS.WAVE_B_CHAR)
+          await this.enqueueHardwareWrite('ems', (eligible) =>
+            this.bleManagers.ems.sendPacket(packetB, COYOTE_V2_UUIDS.SERVICE, COYOTE_V2_UUIDS.WAVE_B_CHAR, () => eligible() && eligibleStream())
           );
         }
       } else if (ver === 'coyote_v3') {
@@ -1005,7 +1052,7 @@ export class DeviceManager {
           waveFreqB: strB > 0 ? sliceB.freq : [10, 10, 10, 10],
           waveIntensityB: strB > 0 ? sliceB.intensity : [0, 0, 0, 0],
         });
-        await this.enqueueHardwareWrite('ems', () => this.bleManagers.ems.sendPacket(packet));
+        await this.enqueueHardwareWrite('ems', (eligible) => this.bleManagers.ems.sendPacket(packet, undefined, undefined, eligible));
       }
     } catch (err) {
       console.warn('Coyote 波形流式推送异常:', err);
@@ -1112,7 +1159,7 @@ export class DeviceManager {
       const full = [100, 100, 100, 100];
       const none = [0, 0, 0, 0];
       const packet = OpossumProtocol.buildPulsePacket(motorA > 0 ? full : none, motorB > 0 ? full : none);
-      await this.enqueueHardwareWrite('toy', () => this.bleManagers.toy.sendPacket(packet));
+      await this.enqueueHardwareWrite('toy', (eligible) => this.bleManagers.toy.sendPacket(packet, undefined, undefined, eligible));
     } catch (err) {
       console.warn('负鼠震动推流异常:', err);
     } finally {
@@ -1124,24 +1171,24 @@ export class DeviceManager {
   private async writeToyRates(a: number, b: number, c: number): Promise<void> {
     const toy = this.bleManagers.toy;
     if (toy.getToyProtocol() !== 'opossum') {
-      await this.enqueueHardwareWrite('toy', () => toy.sendPacket(YCYToyProtocol.buildRatePacket(a, b, c)), true);
+      await this.enqueueHardwareWrite('toy', (eligible) => toy.sendPacket(YCYToyProtocol.buildRatePacket(a, b, c), undefined, undefined, eligible), true, a <= 0 && b <= 0 && c <= 0);
       return;
     }
     const stopGen = this.emergencyStopGeneration;
     const intensityA = OpossumProtocol.rateToIntensity(a);
     const intensityB = OpossumProtocol.rateToIntensity(b);
     this.opossumCommand = { A: intensityA, B: intensityB, at: Date.now() };
-    await this.enqueueHardwareWrite('toy', async () => {
-      await toy.sendPacket(OpossumProtocol.buildIntensityPacket(intensityA, intensityB));
-      await this.sendOpossumDisplay(intensityA, intensityB);
-    }, true);
+    await this.enqueueHardwareWrite('toy', async (eligible) => {
+      await toy.sendPacket(OpossumProtocol.buildIntensityPacket(intensityA, intensityB), undefined, undefined, eligible);
+      if (eligible()) await this.sendOpossumDisplay(intensityA, intensityB, eligible);
+    }, true, a <= 0 && b <= 0 && c <= 0);
     if (stopGen !== this.emergencyStopGeneration || this.safetyConfig.emergencyLock) return;
     if (a > 0 || b > 0) {
       this.startOpossumStreamLoop();
       void this.tickOpossumStream();
     } else {
       this.stopOpossumStreamLoop();
-      await this.enqueueHardwareWrite('toy', () => toy.sendPacket(OpossumProtocol.buildPulsePacket([0, 0, 0, 0], [0, 0, 0, 0])));
+      await this.enqueueHardwareWrite('toy', (eligible) => toy.sendPacket(OpossumProtocol.buildPulsePacket([0, 0, 0, 0], [0, 0, 0, 0]), undefined, undefined, eligible), false, true);
     }
   }
 
@@ -1149,9 +1196,9 @@ export class DeviceManager {
    * B2 屏幕同步共 24 字节，超过默认 MTU 的单包上限（官方建议 Android 设 MTU 144）。
    * 它只影响屏幕显示，写入失败不能连带让强度指令失败、触发停机。
    */
-  private async sendOpossumDisplay(intensityA: number, intensityB: number): Promise<void> {
+  private async sendOpossumDisplay(intensityA: number, intensityB: number, eligible = () => true): Promise<void> {
     try {
-      await this.bleManagers.toy.sendPacket(OpossumProtocol.buildDisplayPacket(intensityA, intensityB));
+      if (eligible()) await this.bleManagers.toy.sendPacket(OpossumProtocol.buildDisplayPacket(intensityA, intensityB), undefined, undefined, eligible);
     } catch (err) {
       console.warn('负鼠屏幕同步失败（不影响震动输出）:', err);
     }
@@ -1181,7 +1228,7 @@ export class DeviceManager {
     if (parsed.type !== 'intensity') return;
     const command = this.opossumCommand;
     if (
-      command
+      !this.safetyConfig.emergencyLock && command
       && Date.now() - command.at < DeviceManager.OPOSSUM_ECHO_WINDOW_MS
       && (parsed.intensityA !== command.A || parsed.intensityB !== command.B)
     ) {
@@ -1189,17 +1236,18 @@ export class DeviceManager {
     }
 
     // 机身按键也会改强度：超过安全上限或处于急停锁时立刻压回
-    const maxA = this.safetyConfig.emergencyLock ? 0 : OpossumProtocol.rateToIntensity(this.safetyConfig.maxToyMotorARate);
-    const maxB = this.safetyConfig.emergencyLock ? 0 : OpossumProtocol.rateToIntensity(this.safetyConfig.maxToyMotorBRate);
+    const stopped = this.safetyConfig.emergencyLock || Boolean(this.pendingEmergencyStop);
+    const maxA = stopped ? 0 : OpossumProtocol.rateToIntensity(this.safetyConfig.maxToyMotorARate);
+    const maxB = stopped ? 0 : OpossumProtocol.rateToIntensity(this.safetyConfig.maxToyMotorBRate);
     const intensityA = Math.min(parsed.intensityA, maxA);
     const intensityB = Math.min(parsed.intensityB, maxB);
     const clamped = intensityA !== parsed.intensityA || intensityB !== parsed.intensityB;
     if (clamped) this.opossumCommand = { A: intensityA, B: intensityB, at: Date.now() };
     // 官方要求：收到 B3 回报后用 B2 同步屏幕显示
-    void this.enqueueHardwareWrite('toy', async () => {
-      if (clamped) await toy.sendPacket(OpossumProtocol.buildIntensityPacket(intensityA, intensityB));
-      await this.sendOpossumDisplay(intensityA, intensityB);
-    }).catch((err) => console.warn('负鼠显示同步失败:', err));
+    void this.enqueueHardwareWrite('toy', async (eligible) => {
+      if (clamped) await toy.sendPacket(OpossumProtocol.buildIntensityPacket(intensityA, intensityB), undefined, undefined, eligible);
+      if (eligible()) await this.sendOpossumDisplay(intensityA, intensityB, eligible);
+    }, false, intensityA === 0 && intensityB === 0).catch((err) => console.warn('负鼠显示同步失败:', err));
 
     this.currentState.toy.motorA = OpossumProtocol.intensityToRate(intensityA);
     this.currentState.toy.motorB = OpossumProtocol.intensityToRate(intensityB);
@@ -1251,10 +1299,11 @@ export class DeviceManager {
     if (this.currentMode !== 'bridge' || this.currentState.connectionStatus !== 'connected') {
       throw new Error('API Bridge 尚未连接');
     }
+    const opEpoch = ++this.bridgeOpEpoch;
     await this.enqueueHardwareWrite('bridge', async () => {
-      const ok = await this.imClient.sendCommand(normalized);
+      const ok = await this.imClient.sendCommand(normalized, opEpoch);
       if (!ok) throw new Error(`Bridge 事件 ${normalized} 发送失败`);
-    });
+    }, false, normalized === '_stop_all');
     return `已触发役次元事件 ID：${normalized}`;
   }
 
@@ -1333,6 +1382,7 @@ export class DeviceManager {
 
   async connectBle(category: BLECategory): Promise<void> {
     if (this.currentMode !== 'ble') await this.switchMode('ble');
+    if (category === 'ems') this.coyoteLimitsReady = false;
     const modeGen = this.modeGeneration;
     try {
       this.currentState.connectionStatus = 'connecting';
@@ -1351,7 +1401,7 @@ export class DeviceManager {
             info.name = `郊狼 Coyote 3.0 (${info.name || '47L121000'})`;
           }
           // 同步用户真实安全上限到 Coyote V3 硬件软上限 (0xBF)，禁止停留在 200/200
-          await this.syncCoyoteV3HardwareLimits().catch(() => {});
+          await this.syncCoyoteV3HardwareLimits();
         } else if (ver === 'coyote_v2') {
           if (!info.name || info.name.includes('智能硬件') || lowerName.includes('d-lab') || lowerName.includes('estim')) {
             info.name = `郊狼 Coyote 2.0 (${info.name || 'D-LAB'})`;
@@ -1399,6 +1449,7 @@ export class DeviceManager {
         await this.enqueueHardwareWrite('sensor', () => this.bleManagers.sensor.sendPacket(CivetProtocol.buildReportingPacket(true)));
         this.currentState.sensor = { ...this.currentState.sensor, pressureKpa: 0, isReporting: true };
       }
+      if (modeGen !== this.modeGeneration || this.currentMode !== 'ble') return;
       this.currentMode = 'ble';
       this.currentState.connectionMode = 'ble';
       
@@ -1513,7 +1564,10 @@ export class DeviceManager {
       } else if (emsVer === 'coyote_v3') {
         const parsed = CoyoteV3Protocol.parseNotifyPacket(bytes);
         if (parsed.type === 'strength') {
-          if (this.safetyConfig.emergencyLock) {
+          const ack = this.coyoteStopAck;
+          if (ack && parsed.seq === ack.seq && parsed.strengthA === 0 && parsed.strengthB === 0
+            && ack.connection === this.bleManagers.ems.getConnectionGeneration?.()) ack.complete();
+          if (this.safetyConfig.emergencyLock || this.pendingEmergencyStop) {
             const nonStaleA = (parsed.strengthA ?? 0) > 0 && !this.isEmsStaleReport('A', parsed.strengthA ?? 0);
             const nonStaleB = (parsed.strengthB ?? 0) > 0 && !this.isEmsStaleReport('B', parsed.strengthB ?? 0);
             if (nonStaleA || nonStaleB) {
@@ -1661,6 +1715,7 @@ export class DeviceManager {
     if (category !== 'enema') return;
     const res = YCYEnemaProtocol.parseNotifyPacket(bytes);
     if (res.type === 'status' && res.data) {
+      if (res.data.peristaltic === 0 && res.data.waterPump === 0) this.enemaIdleWaiters.forEach((check) => check());
       this.currentState.enema.peristalticState = res.data.peristaltic;
       this.currentState.enema.waterPumpState = res.data.waterPump;
       if (this.safetyConfig.emergencyLock && (res.data.peristaltic !== 0 || res.data.waterPump !== 0)) {
@@ -1699,7 +1754,7 @@ export class DeviceManager {
       this.assertFiniteNumber(durationSec, '电击时长');
       holdSeconds = durationSec <= 0 ? 0 : Math.min(3600, Math.max(1, durationSec));
     }
-    if (this.safetyConfig.emergencyLock && strength > 0) {
+    if ((this.safetyConfig.emergencyLock || this.pendingEmergencyStop) && strength > 0) {
       const message = '急停锁已激活，拒绝执行';
       this.reportOutputRefusal('emergency_lock', message);
       return message;
@@ -1707,6 +1762,7 @@ export class DeviceManager {
     if (this.currentMode === 'bridge' && strength > 0) {
       throw new Error('API Bridge 不支持直接设置 EMS 强度，请使用已配置的事件 ID');
     }
+    if (this.currentMode === 'ble' && strength > 0 && this.bleManagers.ems.getEmsProtocolVersion() === 'coyote_v3' && !this.coyoteLimitsReady) return '拒绝输出：Coyote V3 安全上限未同步';
     if (this.currentMode === 'ble' && strength > 0 && !this.bleManagers.ems.isConnected()) {
       throw new Error('EMS 蓝牙设备尚未连接');
     }
@@ -1716,12 +1772,14 @@ export class DeviceManager {
     this.invalidateScheduledOutputStop('ems', channel);
     const stopChannels: Array<'A' | 'B'> = channel === 'AB' ? ['A', 'B'] : [channel];
     for (const ch of stopChannels) {
+      this.emsChannelGenerations[ch]++;
       if (this.activeEmsStopTimers[ch]) {
         clearTimeout(this.activeEmsStopTimers[ch]!);
         this.activeEmsStopTimers[ch] = null;
       }
     }
     const stopGen = this.emergencyStopGeneration;
+    const channelOwners = { ...this.emsChannelGenerations };
 
     let valA = this.currentState.ems.strengthA;
     let valB = this.currentState.ems.strengthB;
@@ -1763,7 +1821,7 @@ export class DeviceManager {
         const ver = this.bleManagers.ems.getEmsProtocolVersion();
         if (ver === 'coyote_v2') {
           const packet = CoyoteV2Protocol.buildStrengthPacket(strengthA, strengthB);
-          await this.enqueueHardwareWrite('ems', () => this.bleManagers.ems.sendPacket(packet), true);
+          await this.enqueueHardwareWrite('ems', (eligible) => this.bleManagers.ems.sendPacket(packet, undefined, undefined, eligible), true, strengthA <= 0 && strengthB <= 0);
           if (strength > 0 && (stopGen !== this.emergencyStopGeneration || this.safetyConfig.emergencyLock)) {
             return '急停已触发，已中止本次电击下发';
           }
@@ -1780,7 +1838,7 @@ export class DeviceManager {
             modeB: 3,
             seq: this.nextCoyoteSeq(),
           });
-          await this.enqueueHardwareWrite('ems', () => this.bleManagers.ems.sendPacket(packet), true);
+          await this.enqueueHardwareWrite('ems', (eligible) => this.bleManagers.ems.sendPacket(packet, undefined, undefined, eligible), true, strengthA <= 0 && strengthB <= 0);
           if (strength > 0 && (stopGen !== this.emergencyStopGeneration || this.safetyConfig.emergencyLock)) {
             return '急停已触发，已中止本次电击下发';
           }
@@ -1792,17 +1850,17 @@ export class DeviceManager {
             void this.tickCoyoteStreamFrame();
           } else {
             this.stopCoyoteStreamLoop();
-            await this.enqueueHardwareWrite('ems', () => this.bleManagers.ems.sendPacket(CoyoteV3Protocol.buildStopPacket(this.nextCoyoteSeq())), true);
+            await this.enqueueHardwareWrite('ems', (eligible) => this.bleManagers.ems.sendPacket(CoyoteV3Protocol.buildStopPacket(this.nextCoyoteSeq()), undefined, undefined, eligible), true, true);
           }
         } else if (ver === 'v1') {
-          await this.enqueueHardwareWrite('ems', async () => {
+          await this.enqueueHardwareWrite('ems', async (eligible) => {
             if (channel === 'AB' && strengthA === strengthB) {
-              await this.bleManagers.ems.sendPacket(YCYEMSProtocol.buildV1ChannelPacket(3, strengthA, this.getWaveModeIndex(this.currentState.ems.activeWaveA)));
+              await this.bleManagers.ems.sendPacket(YCYEMSProtocol.buildV1ChannelPacket(3, strengthA, this.getWaveModeIndex(this.currentState.ems.activeWaveA)), undefined, undefined, eligible);
             } else {
-              if (channel === 'A' || channel === 'AB') await this.bleManagers.ems.sendPacket(YCYEMSProtocol.buildV1ChannelPacket(1, strengthA, this.getWaveModeIndex(this.currentState.ems.activeWaveA)));
-              if (channel === 'B' || channel === 'AB') await this.bleManagers.ems.sendPacket(YCYEMSProtocol.buildV1ChannelPacket(2, strengthB, this.getWaveModeIndex(this.currentState.ems.activeWaveB)));
+              if (eligible() && (channel === 'A' || channel === 'AB')) await this.bleManagers.ems.sendPacket(YCYEMSProtocol.buildV1ChannelPacket(1, strengthA, this.getWaveModeIndex(this.currentState.ems.activeWaveA)), undefined, undefined, eligible);
+              if (eligible() && (channel === 'B' || channel === 'AB')) await this.bleManagers.ems.sendPacket(YCYEMSProtocol.buildV1ChannelPacket(2, strengthB, this.getWaveModeIndex(this.currentState.ems.activeWaveB)), undefined, undefined, eligible);
             }
-          }, true);
+          }, true, strengthA <= 0 && strengthB <= 0);
         } else {
           const packet = YCYEMSProtocol.buildFixedModePacket(
             strengthA,
@@ -1810,17 +1868,19 @@ export class DeviceManager {
             this.getWaveModeIndex(this.currentState.ems.activeWaveA),
             this.getWaveModeIndex(this.currentState.ems.activeWaveB)
           );
-          await this.enqueueHardwareWrite('ems', () => this.bleManagers.ems.sendPacket(packet), true);
+          await this.enqueueHardwareWrite('ems', (eligible) => this.bleManagers.ems.sendPacket(packet, undefined, undefined, eligible), true, strengthA <= 0 && strengthB <= 0);
         }
       } catch (e) {
+        if (e instanceof HardwareWriteCancelled) return e.message;
         if (e instanceof HardwareWriteTimeoutError) await this.handleEmsWriteTimeout(e);
         await this.latchEmergencyStop();
         throw new Error(`BLE EMS 数据下发失败: ${e instanceof Error ? e.message : String(e)}`);
       }
     } else if (this.currentMode === 'dglab' && this.dglabClient.isConnected()) {
       try {
-        if (channel === 'A' || channel === 'AB') await this.dglabClient.setStrength(1, valA);
-        if (channel === 'B' || channel === 'AB') await this.dglabClient.setStrength(2, valB);
+        const eligible = this.captureOutputLease('ems', valA <= 0 && valB <= 0);
+        if (eligible() && (channel === 'A' || channel === 'AB')) await this.dglabClient.setStrength(1, valA);
+        if (eligible() && (channel === 'B' || channel === 'AB')) await this.dglabClient.setStrength(2, valB);
         if (valA <= 0 && (channel === 'A' || channel === 'AB')) {
           await this.dglabClient.clearWave(1);
           this.resetDglabChannel('A');
@@ -1869,7 +1929,9 @@ export class DeviceManager {
         ? valB > 0
         : (valA > 0 || valB > 0);
     if (holdSeconds !== null && holdSeconds > 0 && targetedOutputActive) {
-      this.scheduleOutputStop('ems', holdSeconds, channel);
+      for (const target of stopChannels) {
+        if (channelOwners[target] === this.emsChannelGenerations[target]) this.scheduleOutputStop('ems', holdSeconds, target);
+      }
     }
     const holdNote = holdSeconds !== null && holdSeconds > 0
       ? `，${holdSeconds} 秒后自动归零`
@@ -1883,7 +1945,7 @@ export class DeviceManager {
     durationSec?: number,
     options: EmsWaveOptions = {},
   ): Promise<string> {
-    if (this.safetyConfig.emergencyLock) {
+    if (this.safetyConfig.emergencyLock || this.pendingEmergencyStop) {
       const message = '急停锁已激活，拒绝执行';
       this.reportOutputRefusal('emergency_lock', message);
       return message;
@@ -1895,13 +1957,18 @@ export class DeviceManager {
       throw new Error('DG-LAB 郊狼 App 尚未扫码绑定');
     }
 
+    if (this.currentMode === 'ble' && this.bleManagers.ems.getEmsProtocolVersion() === 'coyote_v3' && !this.coyoteLimitsReady) {
+      return '拒绝输出：Coyote V3 安全上限未同步';
+    }
+    if (this.currentMode === 'bridge' && (
+      this.safetyConfig.maxEmsStrengthA <= 0 || this.safetyConfig.maxEmsStrengthB <= 0
+    )) return '拒绝输出：Bridge 无法隔离已禁用的 EMS 通道';
+    if (durationSec !== undefined) this.assertFiniteNumber(durationSec, '波形时长');
     const wave = EMSWaveEngine.getWave(waveName);
     if (!wave) return `未知波形: ${waveName}`;
     this.invalidateScheduledOutputStop('ems', channel);
     this.clearEmsOperations(channel);
     const emsGen = this.emsOperationGeneration;
-    const chGenA = this.emsChannelGenerations.A;
-    const chGenB = this.emsChannelGenerations.B;
     const stopGen = this.emergencyStopGeneration;
     const canonicalWaveId = wave.id;
     if (durationSec !== undefined) {
@@ -1953,6 +2020,9 @@ export class DeviceManager {
       return '电击波形已被新指令或急停中止';
     }
 
+    const chGenA = this.emsChannelGenerations.A;
+    const chGenB = this.emsChannelGenerations.B;
+
     // 2. 硬件下发
     if (this.currentMode === 'ble') {
       try {
@@ -1973,9 +2043,9 @@ export class DeviceManager {
             void this.tickCoyoteStreamFrame();
           }
         } else if (ver === 'v1') {
-          await this.enqueueHardwareWrite('ems', async () => {
-            if (channel === 'A' || channel === 'AB') await this.bleManagers.ems.sendPacket(YCYEMSProtocol.buildV1ChannelPacket(1, this.currentState.ems.strengthA, this.getWaveModeIndex(nextWaveA)));
-            if (channel === 'B' || channel === 'AB') await this.bleManagers.ems.sendPacket(YCYEMSProtocol.buildV1ChannelPacket(2, this.currentState.ems.strengthB, this.getWaveModeIndex(nextWaveB)));
+          await this.enqueueHardwareWrite('ems', async (eligible) => {
+            if (eligible() && (channel === 'A' || channel === 'AB')) await this.bleManagers.ems.sendPacket(YCYEMSProtocol.buildV1ChannelPacket(1, this.currentState.ems.strengthA, this.getWaveModeIndex(nextWaveA)), undefined, undefined, eligible);
+            if (eligible() && (channel === 'B' || channel === 'AB')) await this.bleManagers.ems.sendPacket(YCYEMSProtocol.buildV1ChannelPacket(2, this.currentState.ems.strengthB, this.getWaveModeIndex(nextWaveB)), undefined, undefined, eligible);
           }, true);
         } else {
           const packet = YCYEMSProtocol.buildFixedModePacket(
@@ -1987,6 +2057,7 @@ export class DeviceManager {
           await this.enqueueHardwareWrite('ems', () => this.bleManagers.ems.sendPacket(packet), true);
         }
       } catch (e) {
+        if (e instanceof HardwareWriteCancelled) return e.message;
         if (e instanceof HardwareWriteTimeoutError) await this.handleEmsWriteTimeout(e);
         await this.latchEmergencyStop();
         throw new Error(`BLE 波形下发失败: ${e instanceof Error ? e.message : String(e)}`);
@@ -2042,6 +2113,7 @@ export class DeviceManager {
       const timerChannels: Array<'A' | 'B'> = channel === 'AB' ? ['A', 'B'] : [channel];
       for (const ch of timerChannels) {
         const expectedChGen = ch === 'A' ? chGenA : chGenB;
+        if (expectedChGen !== this.emsChannelGenerations[ch]) continue;
         if (this.activeEmsStopTimers[ch]) {
           clearTimeout(this.activeEmsStopTimers[ch]!);
           this.activeEmsStopTimers[ch] = null;
@@ -2079,13 +2151,14 @@ export class DeviceManager {
     this.assertFiniteNumber(motorB, '马达 B 速率');
     this.assertFiniteNumber(motorC, '马达 C 速率');
     const isStopping = motorA <= 0 && motorB <= 0 && motorC <= 0;
-    if (this.safetyConfig.emergencyLock && !isStopping) return '急停锁已激活，拒绝执行';
+    if ((this.safetyConfig.emergencyLock || this.pendingEmergencyStop) && !isStopping) return '急停锁已激活，拒绝执行';
     if (this.currentMode === 'bridge' && !isStopping) {
       throw new Error('API Bridge 不支持直接设置马达速率，请使用已配置的事件 ID');
     }
     if (this.currentMode === 'ble' && !isStopping && !this.bleManagers.toy.isConnected()) {
       throw new Error('玩具蓝牙设备尚未连接');
     }
+    this.toyOutputEpoch++;
     this.invalidateScheduledOutputStop('toy');
     if (isStopping && !options?.preservePattern) {
       this.clearToyOperations();
@@ -2115,6 +2188,7 @@ export class DeviceManager {
       try {
         await this.writeToyRates(a, b, c);
       } catch (e) {
+        if (e instanceof HardwareWriteCancelled) return e.message;
         const detail = e instanceof Error ? e.message : String(e);
         // 马达不是生命保障通道：先把本通道归零并确认停机指令真的送达。
         // 只有连停止指令都发不出去时才升级为全局急停锁，
@@ -2145,8 +2219,21 @@ export class DeviceManager {
     return `马达速率已调整: A(主抽插):${a} B(吮吸):${b} C(旋转):${c}`;
   }
 
+  async setTimedToyMotor(a: number, b: number, c: number, durationSec: number): Promise<string> {
+    this.assertFiniteNumber(durationSec, '马达时长');
+    const stopEpoch = this.emergencyStopGeneration;
+    const expected = this.toyOutputEpoch + 1;
+    const result = await this.setToyMotor(a, b, c);
+    if (stopEpoch === this.emergencyStopGeneration && expected === this.toyOutputEpoch
+      && !this.safetyConfig.emergencyLock && !/(拒绝|失败|取消|中止)/.test(result)
+      && (this.currentState.toy.motorA > 0 || this.currentState.toy.motorB > 0 || this.currentState.toy.motorC > 0)) {
+      this.scheduleOutputStop('toy', durationSec);
+    }
+    return result;
+  }
+
   async playToyPattern(patternId: string, durationSec: number = 30): Promise<string> {
-    if (this.safetyConfig.emergencyLock) return '急停锁已激活，拒绝执行';
+    if (this.safetyConfig.emergencyLock || this.pendingEmergencyStop) return '急停锁已激活，拒绝执行';
 
     const canonicalPatternId = TOY_PATTERN_ALIASES[patternId] || patternId;
     const pattern = TOY_PATTERNS[canonicalPatternId];
@@ -2234,7 +2321,7 @@ export class DeviceManager {
   }
 
   async triggerTurbo(durationSec: number = 5): Promise<string> {
-    if (this.safetyConfig.emergencyLock) return '急停锁已激活，拒绝执行';
+    if (this.safetyConfig.emergencyLock || this.pendingEmergencyStop) return '急停锁已激活，拒绝执行';
     this.assertFiniteNumber(durationSec, 'Turbo 时长');
     if (this.currentMode === 'ble' && !this.bleManagers.toy.isConnected()) {
       throw new Error('玩具蓝牙设备尚未连接');
@@ -2325,8 +2412,34 @@ export class DeviceManager {
 
   // ================= 智能灌肠机控制 =================
 
+  private async stopOldEnemaPump(eligible: () => boolean) {
+    if (!eligible()) throw new HardwareWriteCancelled();
+    const enema = this.bleManagers.enema;
+    await enema.sendPacket(YCYEnemaProtocol.buildStopPacket(), undefined, undefined, eligible);
+    if (!eligible()) throw new HardwareWriteCancelled();
+    // A GATT write is not a pump acknowledgement. Wait for a fresh idle status.
+    let release = () => {};
+    const idle = new Promise<void>((resolve, reject) => {
+      let finished = false;
+      const finish = (error?: Error) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        this.enemaIdleWaiters.delete(check);
+        if (error) reject(error); else resolve();
+      };
+      const check = () => finish(eligible() ? undefined : new HardwareWriteCancelled());
+      const timer = setTimeout(() => finish(new Error('旧水泵未确认停止，已取消作业切换')), 1000);
+      release = () => finish();
+      this.enemaIdleWaiters.add(check);
+    });
+    try {
+      await Promise.all([idle, enema.sendPacket(YCYEnemaProtocol.buildQueryStatusPacket(), undefined, undefined, eligible)]);
+    } finally { release(); }
+  }
+
   async enemaFill(durationSec: number): Promise<string> {
-    if (this.safetyConfig.emergencyLock) return '急停锁已激活，拒绝执行';
+    if (this.safetyConfig.emergencyLock || this.pendingEmergencyStop) return '急停锁已激活，拒绝执行';
 
     this.assertFiniteNumber(durationSec, '注水时长');
     if (this.currentMode === 'bridge') {
@@ -2335,6 +2448,7 @@ export class DeviceManager {
     if (this.currentMode === 'ble' && !this.bleManagers.enema.isConnected()) {
       throw new Error('灌肠机蓝牙设备尚未连接');
     }
+    const oldPumpRunning = this.currentState.enema.waterPumpState !== 0;
     this.clearEnemaOperations();
     const generation = this.enemaOperationGeneration;
     const stopGen = this.emergencyStopGeneration;
@@ -2342,6 +2456,16 @@ export class DeviceManager {
     if (maxDuration <= 0) return '灌肠机自动输出上限为 0，拒绝执行';
     const dur = Math.max(1, Math.min(maxDuration, Math.round(durationSec)));
     
+    if (this.currentMode === 'ble' && oldPumpRunning) {
+      try {
+        await this.enqueueHardwareWrite('enema', this.stopOldEnemaPump.bind(this), true);
+      } catch (error) {
+        if (!(error instanceof HardwareWriteCancelled)) await this.latchEmergencyStop();
+        throw error;
+      }
+      if (generation !== this.enemaOperationGeneration || stopGen !== this.emergencyStopGeneration || this.safetyConfig.emergencyLock) return '已取消作业切换';
+    }
+
     // 1. 同步状态与仿真
     this.simulator.setEnemaPeristaltic(1);
     this.currentState.enema.peristalticState = 1;
@@ -2352,8 +2476,9 @@ export class DeviceManager {
     if (this.currentMode === 'ble') {
       try {
         const packet = YCYEnemaProtocol.buildPeristalticPacket(1, dur);
-        await this.enqueueHardwareWrite('enema', () => this.bleManagers.enema.sendPacket(packet), true);
+        await this.enqueueHardwareWrite('enema', (eligible) => this.bleManagers.enema.sendPacket(packet, undefined, undefined, eligible), true);
       } catch (e) {
+        if (e instanceof HardwareWriteCancelled) return e.message;
         await this.latchEmergencyStop();
         throw new Error(`BLE 灌肠注水下发失败: ${e instanceof Error ? e.message : String(e)}`);
       }
@@ -2377,7 +2502,7 @@ export class DeviceManager {
   }
 
   async enemaDrain(durationSec: number): Promise<string> {
-    if (this.safetyConfig.emergencyLock) return '急停锁已激活，拒绝执行';
+    if (this.safetyConfig.emergencyLock || this.pendingEmergencyStop) return '急停锁已激活，拒绝执行';
 
     this.assertFiniteNumber(durationSec, '排水时长');
     if (this.currentMode === 'bridge') {
@@ -2386,12 +2511,23 @@ export class DeviceManager {
     if (this.currentMode === 'ble' && !this.bleManagers.enema.isConnected()) {
       throw new Error('灌肠机蓝牙设备尚未连接');
     }
+    const oldPumpRunning = this.currentState.enema.waterPumpState !== 0;
     this.clearEnemaOperations();
     const generation = this.enemaOperationGeneration;
     const stopGen = this.emergencyStopGeneration;
     const maxDuration = Math.floor(this.safetyConfig.maxEnemaDurationSec);
     if (maxDuration <= 0) return '灌肠机自动输出上限为 0，拒绝执行';
     const dur = Math.max(1, Math.min(maxDuration, Math.round(durationSec)));
+
+    if (this.currentMode === 'ble' && oldPumpRunning) {
+      try {
+        await this.enqueueHardwareWrite('enema', this.stopOldEnemaPump.bind(this), true);
+      } catch (error) {
+        if (!(error instanceof HardwareWriteCancelled)) await this.latchEmergencyStop();
+        throw error;
+      }
+      if (generation !== this.enemaOperationGeneration || stopGen !== this.emergencyStopGeneration || this.safetyConfig.emergencyLock) return '已取消作业切换';
+    }
 
     // 1. 同步状态与仿真
     this.simulator.setEnemaPeristaltic(2);
@@ -2405,11 +2541,12 @@ export class DeviceManager {
       try {
         const p1 = YCYEnemaProtocol.buildPeristalticPacket(2, dur);
         const p2 = YCYEnemaProtocol.buildWaterPumpPacket(1, dur);
-        await this.enqueueHardwareWrite('enema', async () => {
-          await this.bleManagers.enema.sendPacket(p1);
-          await this.bleManagers.enema.sendPacket(p2);
+        await this.enqueueHardwareWrite('enema', async (eligible) => {
+          await this.bleManagers.enema.sendPacket(p1, undefined, undefined, eligible);
+          if (eligible()) await this.bleManagers.enema.sendPacket(p2, undefined, undefined, eligible);
         }, true);
       } catch (e) {
+        if (e instanceof HardwareWriteCancelled) return e.message;
         await this.latchEmergencyStop();
         throw new Error(`BLE 灌肠排水下发失败: ${e instanceof Error ? e.message : String(e)}`);
       }
@@ -2438,7 +2575,7 @@ export class DeviceManager {
     patternId: string,
     maxTotalSec: number = DEFAULT_ENEMA_PATTERN_MAX_TOTAL_SEC,
   ): Promise<string> {
-    if (this.safetyConfig.emergencyLock) return '急停锁已激活，拒绝执行';
+    if (this.safetyConfig.emergencyLock || this.pendingEmergencyStop) return '急停锁已激活，拒绝执行';
     if (this.safetyConfig.maxEnemaDurationSec <= 0) return '灌肠机自动输出上限为 0，拒绝执行';
 
     const canonicalPatternId = ENEMA_PATTERN_ALIASES[patternId] || patternId;
@@ -2500,7 +2637,9 @@ export class DeviceManager {
 
       const [dir, pump, configuredDuration] = seq[stepIndex];
       const isPumpRunning = dir !== 0 || pump !== 0;
+      if (this.safetyConfig.maxEnemaDurationSec <= 0) { await this.stopEnema(); return; }
       const rawDur = isPumpRunning ? this.getRandomEnemaDuration(configuredDuration) : configuredDuration;
+      if (isPumpRunning && rawDur <= 0) { await this.stopEnema(); return; }
       const remainingBeforeSendSec = Math.max(1, Math.floor(totalLimitSec - elapsedSec));
       const dur = Math.max(1, Math.min(rawDur, remainingBeforeSendSec));
       this.simulator.setEnemaPeristaltic(dir);
@@ -2511,11 +2650,14 @@ export class DeviceManager {
 
       if (this.currentMode === 'ble') {
         try {
-          await this.enqueueHardwareWrite('enema', async () => {
-            await this.bleManagers.enema.sendPacket(YCYEnemaProtocol.buildPeristalticPacket(dir, Math.round(dur)));
-            await this.bleManagers.enema.sendPacket(YCYEnemaProtocol.buildWaterPumpPacket(pump, Math.round(dur)));
+          await this.enqueueHardwareWrite('enema', async (eligible) => {
+            const maySend = () => eligible() && generation === this.enemaOperationGeneration && this.safetyConfig.maxEnemaDurationSec > 0;
+            if (!maySend()) return;
+            await this.bleManagers.enema.sendPacket(YCYEnemaProtocol.buildPeristalticPacket(dir, Math.round(dur)), undefined, undefined, maySend);
+            if (maySend()) await this.bleManagers.enema.sendPacket(YCYEnemaProtocol.buildWaterPumpPacket(pump, Math.round(dur)), undefined, undefined, maySend);
           }, true);
         } catch (e) {
+          if (e instanceof HardwareWriteCancelled) return;
           await this.latchEmergencyStop();
           throw new Error(`BLE 灌肠序列下发失败: ${e instanceof Error ? e.message : String(e)}`);
         }
@@ -2550,7 +2692,7 @@ export class DeviceManager {
       if (this.bleManagers.enema.isConnected()) {
         const packet = YCYEnemaProtocol.buildStopPacket();
         try {
-          await this.enqueueHardwareWrite('enema', () => this.bleManagers.enema.sendPacket(packet), true);
+          await this.enqueueHardwareWrite('enema', (eligible) => this.bleManagers.enema.sendPacket(packet, undefined, undefined, eligible), true, true);
         } catch (queueErr) {
           try {
             await this.sendPacketWithTimeout(this.bleManagers.enema.sendPacket(packet));
@@ -2568,13 +2710,33 @@ export class DeviceManager {
   // ================= 全局一键紧急制动 (E-STOP) =================
 
   async emergencyStop(recordAchievement: boolean = false): Promise<string> {
+    return (await this.emergencyStopDetailed(recordAchievement)).summary;
+  }
+
+  emergencyStopDetailed(recordAchievement = false): Promise<HardwareStopReport> {
+    if (this.pendingEmergencyStop) return this.pendingEmergencyStop;
     if (this.suppressReentrantEmergencyStop) {
-      return '⚠️ 全局安全急停已在执行中';
+      return Promise.resolve(formatHardwareStopReport(this.emergencyStopGeneration, {}));
     }
+    let settle!: (report: HardwareStopReport) => void;
+    let reject!: (error: unknown) => void;
+    const pending = new Promise<HardwareStopReport>((resolve, fail) => { settle = resolve; reject = fail; });
+    this.pendingEmergencyStop = pending;
+    void this.performEmergencyStop(recordAchievement).then(settle, reject);
+    void pending.then(() => {
+      if (this.pendingEmergencyStop === pending) this.pendingEmergencyStop = undefined;
+    }, () => {
+      if (this.pendingEmergencyStop === pending) this.pendingEmergencyStop = undefined;
+    });
+    return pending;
+  }
+
+  private async performEmergencyStop(recordAchievement: boolean): Promise<HardwareStopReport> {
     this.emergencyStopGeneration++;
     const stopGen = this.emergencyStopGeneration;
     const stoppedMode = this.currentMode;
-    const staleWrites = this.invalidateQueuedHardwareWrites();
+    const runningWrites = [...this.inFlightHardwareWrites];
+    this.invalidateQueuedHardwareWrites();
     this.stopCoyoteStreamLoop();
     this.stopDglabStreamLoop();
     this.stopOpossumStreamLoop();
@@ -2606,81 +2768,113 @@ export class DeviceManager {
     this.currentState.enema.patternRemainingSec = 0;
     this.notifyState();
 
-    const stopPhysicalOutputs = async (includeDglab: boolean) => {
-      this.simulator.emergencyStop();
+    this.opossumCommand = this.isOpossumConnected() ? { A: 0, B: 0, at: Date.now() } : null;
+    const devices: HardwareStopReport['devices'] = {};
+    const expected = new Set<HardwareStopDevice>();
+    const targetBle = (['ems', 'toy', 'enema'] as const).filter((kind) =>
+      this.bleManagers[kind].isConnected() || (stoppedMode === 'ble' && this.currentState.devices?.[kind]?.isConnected),
+    );
+    targetBle.forEach((kind) => expected.add(kind));
+    const wantsDglab = stoppedMode === 'dglab' || this.dglabClient.isConnected();
+    const wantsBridge = stoppedMode === 'bridge';
+    const bridgeReady = wantsBridge && (this.currentState.connectionStatus === 'connected' || this.unconfirmedStops.has('bridge'));
+    if (this.dglabClient.isConnected()) expected.add('dglab');
+    if (bridgeReady) expected.add('bridge');
+
+    const stopPhysicalOutputs = async (only?: HardwareStopDevice) => {
       const attempts: Promise<void>[] = [];
-      if (includeDglab && (stoppedMode === 'dglab' || this.dglabClient.isConnected())) {
-        attempts.push(this.dglabClient.emergencyStop());
+      const track = (kind: HardwareStopDevice, operation: () => Promise<HardwareStopResult>) => {
+        attempts.push((async () => {
+          try { devices[kind] = await operation(); }
+          catch (error) { devices[kind] = { status: 'failed', detail: error instanceof Error ? error.message : '停止下发异常' }; }
+        })());
+      };
+      if (!only) {
+        this.simulator.emergencyStop();
+        if (stoppedMode === 'simulator') devices.simulator = { status: 'confirmed' };
       }
-      if (this.bleManagers.ems.isConnected()) {
-        const ver = this.bleManagers.ems.getEmsProtocolVersion();
-        if (ver === 'coyote_v2') {
-          attempts.push(this.sendPacketWithTimeout(this.bleManagers.ems.sendPacket(CoyoteV2Protocol.buildStopPacket())));
-        } else if (ver === 'coyote_v3') {
-          attempts.push(this.sendPacketWithTimeout(this.bleManagers.ems.sendPacket(CoyoteV3Protocol.buildStopPacket(this.nextCoyoteSeq()))));
-        } else if (ver === 'v1') {
-          attempts.push(this.sendPacketWithTimeout(this.bleManagers.ems.sendPacket(YCYEMSProtocol.buildV1StopPacket())));
-        } else {
-          attempts.push(this.sendPacketWithTimeout(this.bleManagers.ems.sendPacket(YCYEMSProtocol.buildStopPacket())));
-        }
+      if (wantsDglab && (!only || only === 'dglab')) track('dglab', () => this.dglabClient.emergencyStop());
+      for (const kind of targetBle) {
+        if (only && only !== kind) continue;
+        track(kind, async () => {
+          const ble = this.bleManagers[kind];
+          if (!ble.isConnected()) return { status: 'disconnected' };
+          let packet: Uint8Array;
+          let expectsSeq: number | undefined;
+          if (kind === 'ems') {
+            const ver = this.bleManagers.ems.getEmsProtocolVersion();
+            if (ver === 'coyote_v3') expectsSeq = this.nextCoyoteSeq();
+            packet = ver === 'coyote_v2' ? CoyoteV2Protocol.buildStopPacket()
+              : ver === 'coyote_v3' ? CoyoteV3Protocol.buildStopPacket(expectsSeq)
+              : ver === 'v1' ? YCYEMSProtocol.buildV1StopPacket() : YCYEMSProtocol.buildStopPacket();
+          } else packet = kind === 'toy' ? this.toyStopPacket() : YCYEnemaProtocol.buildStopPacket();
+          const timeout = Math.max(50, Math.min(2500, this.hardwareWriteTimeoutMs));
+          if (expectsSeq === undefined) return ble.sendStopPacket(packet, timeout);
+          let complete!: (confirmed: boolean) => void;
+          const ackPromise = new Promise<boolean>((resolve) => { complete = resolve; });
+          const expectedAck = { seq: expectsSeq, connection: ble.getConnectionGeneration?.(), complete: () => complete(true) };
+          this.coyoteStopAck = expectedAck;
+          const timer = setTimeout(() => complete(false), timeout);
+          try {
+            const result = await ble.sendStopPacket(packet, timeout);
+            return result.status === 'sent_unconfirmed' && await ackPromise ? { status: 'confirmed' } : result;
+          } finally {
+            clearTimeout(timer);
+            if (this.coyoteStopAck === expectedAck) this.coyoteStopAck = undefined;
+          }
+        });
       }
-      if (this.bleManagers.toy.isConnected()) {
-        attempts.push(this.sendPacketWithTimeout(this.bleManagers.toy.sendPacket(this.toyStopPacket())));
+      if (bridgeReady && (!only || only === 'bridge')) {
+        const opEpoch = ++this.bridgeOpEpoch;
+        track('bridge', () => this.imClient.sendEmergencyStop(opEpoch));
+      } else if (!only && wantsBridge && !bridgeReady) {
+        devices.bridge = { status: 'disconnected' };
       }
-      if (this.bleManagers.enema.isConnected()) {
-        attempts.push(this.sendPacketWithTimeout(this.bleManagers.enema.sendPacket(YCYEnemaProtocol.buildStopPacket())));
-      }
-      if (stoppedMode === 'bridge') {
-        attempts.push(this.imClient.sendCommand('_stop_all').then((ok) => {
-          if (!ok) throw new Error('桥接急停失败');
-        }));
-      }
-      const results = await Promise.allSettled(attempts);
-      const failures = results
-        .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
-        .map((result) => result.reason instanceof Error ? result.reason.message : String(result.reason));
-      if (failures.length > 0) throw new Error(failures.join('; '));
+      await Promise.all(attempts);
     };
 
-    let stopError: unknown = null;
-    try {
-      await stopPhysicalOutputs(true);
-    } catch (error) {
-      stopError = error;
+    const publish = () => {
+      for (const [kind, result] of Object.entries(devices) as [HardwareStopDevice, HardwareStopResult][]) {
+        if (result.status === 'confirmed') this.unconfirmedStops.delete(kind);
+        else if (expected.has(kind) || result.status === 'failed' || result.status === 'sent_unconfirmed') this.unconfirmedStops.add(kind);
+      }
+      for (const kind of this.unconfirmedStops) devices[kind] ??= this.lastEmergencyStopReport?.devices[kind]
+        ?? { status: 'sent_unconfirmed', detail: '之前的停止仍未确认' };
+      const report = formatHardwareStopReport(stopGen, { ...devices });
+      if (this.emergencyStopGeneration === stopGen) {
+        this.lastEmergencyStopReport = report;
+        if (this.unconfirmedStops.size) this.latchUnconfirmedStop();
+        if (Object.values(devices).some((result) => result.status === 'failed')) this.currentState.connectionStatus = 'error';
+        this.notifyState();
+      }
+      return report;
+    };
+
+    await stopPhysicalOutputs();
+    for (const kind of expected) {
+      if (devices[kind]?.status === 'confirmed'
+        && runningWrites.some(([write, channel]) => channel === kind && this.inFlightHardwareWrites.has(write))) {
+        devices[kind] = { status: 'sent_unconfirmed', detail: '先前写入仍未结束，等待再次确认停止' };
+      }
+    }
+    const report = publish();
+    // Retry a particular device when its outstanding writes drain; a stuck
+    // transport must not prevent other devices from confirming their stops.
+    for (const kind of expected) {
+      const stale = runningWrites.filter(([, channel]) => channel === kind).map(([write]) => write);
+      if (!stale.length) continue;
+      void Promise.allSettled(stale).then(async () => {
+        if (this.currentMode !== stoppedMode || this.emergencyStopGeneration !== stopGen
+          || (kind === 'ems' && this.emsOperationGeneration !== emsGen)
+          || (kind === 'toy' && this.toyOperationGeneration !== toyGen)
+          || (kind === 'enema' && this.enemaOperationGeneration !== enemaGen)) return;
+        await stopPhysicalOutputs(kind);
+        if (this.emergencyStopGeneration === stopGen) publish();
+      }).catch((error) => console.warn('急停补偿指令发送失败:', error));
     }
 
-    // An already-running write may finish after the first stop packet. Send a
-    // second stop once the stale queue drains so an old command cannot revive output,
-    // unless a brand-new session/command has already been started afterwards.
-    void staleWrites.then(() => {
-      const noNewSession = (
-        this.currentMode === stoppedMode
-        && this.emergencyStopGeneration === stopGen
-        && this.emsOperationGeneration === emsGen
-        && this.toyOperationGeneration === toyGen
-        && this.enemaOperationGeneration === enemaGen
-        && !this.currentState.ems.isShocking
-        && this.currentState.toy.motorA === 0
-        && this.currentState.toy.motorB === 0
-        && this.currentState.toy.motorC === 0
-        && this.currentState.enema.peristalticState === 0
-        && this.currentState.enema.waterPumpState === 0
-      );
-      if (!noNewSession) return;
-      return stopPhysicalOutputs(false);
-    }).catch((error) => {
-      console.warn('急停补偿指令发送失败:', error);
-    });
-
-    if (stopError) {
-      this.currentState.connectionStatus = 'error';
-      this.notifyState();
-    }
     this.triggerHapticFeedback([300, 100, 300]);
-    if (recordAchievement) AchievementEngine.getInstance().checkHardwareAction('stop');
-    if (stopError) {
-      return `⚠️ 本地状态已急停，但实体设备停止指令发送失败：${stopError instanceof Error ? stopError.message : String(stopError)}`;
-    }
-    return '⚠️ 全局安全急停已执行：所有电击已清零，马达与水泵已彻底关闭！';
+    if (recordAchievement && report.ok) AchievementEngine.getInstance().checkHardwareAction('stop');
+    return report;
   }
 }

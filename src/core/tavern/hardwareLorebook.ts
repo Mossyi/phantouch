@@ -564,6 +564,11 @@ const cloneDefaultEntries = (): LorebookEntry[] => DEFAULT_HARDWARE_LOREBOOK.map
   hardwareAction: entry.hardwareAction ? { ...entry.hardwareAction } : undefined,
 }));
 
+interface LorebookHardwareRuntime {
+  authorize?: (tool: string) => boolean;
+  audit?: (result: { label: string; tool: string; summary: string; ok: boolean }) => void;
+}
+
 export class HardwareLorebookEngine {
   private static instance: HardwareLorebookEngine;
   private entries: LorebookEntry[] = [];
@@ -720,7 +725,7 @@ export class HardwareLorebookEngine {
   processText(
     text: string,
     source: LorebookMessageSource = 'user',
-    options: { deferAiActions?: boolean } = { deferAiActions: true },
+    options: { deferAiActions?: boolean } & LorebookHardwareRuntime = {},
   ): HardwareLorebookMatchResult {
     const matchedEntries = matchHardwareLorebookEntries(this.entries, text, source);
     const now = Date.now();
@@ -736,7 +741,7 @@ export class HardwareLorebookEngine {
       : actionEntries.filter((entry) => entry.hardwareAction?.type !== 'brake_stop');
     const immediateEntries = actionEntries.filter((entry) => !deferredActionEntries.includes(entry));
     if (immediateEntries.length > 0) {
-      void this.executeActionsSequentially(immediateEntries).catch((error) => {
+      void this.executeActionsSequentially(immediateEntries, options).catch((error) => {
         console.warn('世界书即时动作执行失败:', error);
       });
     }
@@ -749,7 +754,7 @@ export class HardwareLorebookEngine {
     };
   }
 
-  async executeAiActionDecision(entryId: string, decision: LorebookAiActionDecision): Promise<boolean> {
+  async executeAiActionDecision(entryId: string, decision: LorebookAiActionDecision, runtime: LorebookHardwareRuntime = {}): Promise<boolean> {
     const entry = this.entries.find((item) => item.id === entryId && item.enabled);
     const action = entry?.hardwareAction;
     if (!entry || !action || action.type === 'brake_stop') return false;
@@ -763,23 +768,26 @@ export class HardwareLorebookEngine {
       ? Math.min(maximum, isToy ? safety.minToyMotorRate : safety.minEmsStrength)
       : 1;
     const level = usesLevel ? Math.max(minimum, Math.min(maximum, Math.round(decision.level))) : 1;
-    if (level <= 0) return false;
+    if (level <= 0) {
+      runtime.audit?.({ label: '世界书：' + (entry.keywords[0] || entry.id), tool: action.type, summary: '拒绝：输出上限为零', ok: false });
+      return false;
+    }
 
     let durationSec: number | null = null;
     if (action.stopMode === 'timed') {
       if (decision.durationSec === null || !Number.isFinite(decision.durationSec)) return false;
       durationSec = Math.max(1, Math.min(action.durationSec || 10, Math.round(decision.durationSec)));
     }
-    const issued = await this.executeHardwareAction(entry, level, durationSec);
+    const issued = await this.executeHardwareAction(entry, level, durationSec, runtime);
     if (!issued) return false;
     this.lastTriggeredAt.set(entry.id, Date.now());
     return true;
   }
 
-  private async executeActionsSequentially(entries: LorebookEntry[]): Promise<void> {
+  private async executeActionsSequentially(entries: LorebookEntry[], runtime: LorebookHardwareRuntime): Promise<void> {
     for (const entry of entries) {
       if (entry.hardwareAction?.type === 'brake_stop') {
-        if (await this.executeHardwareAction(entry)) this.lastTriggeredAt.set(entry.id, Date.now());
+        if (await this.executeHardwareAction(entry, undefined, null, runtime)) this.lastTriggeredAt.set(entry.id, Date.now());
       } else if (entry.hardwareAction) {
         // 立即模式（非急停动作）：基于用户当前安全上下限与条目默认配置安全执行
         const safety = useAppStore.getState().safetyConfig;
@@ -794,7 +802,7 @@ export class HardwareLorebookEngine {
           : 1;
         const defaultLevel = Math.max(minLevel, Math.min(maxLevel, isToy ? 5 : 15));
         const durationSec = act.durationSec ?? 10;
-        if (await this.executeHardwareAction(entry, defaultLevel, durationSec)) {
+        if (await this.executeHardwareAction(entry, defaultLevel, durationSec, runtime)) {
           this.lastTriggeredAt.set(entry.id, Date.now());
         }
       }
@@ -805,57 +813,52 @@ export class HardwareLorebookEngine {
     entry: LorebookEntry,
     aiLevel?: number,
     aiDurationSec: number | null = null,
+    runtime: LorebookHardwareRuntime = {},
   ): Promise<boolean> {
-    if (!entry.hardwareAction) return false;
-    const dev = DeviceManager.getInstance();
     const act = entry.hardwareAction;
-
-    if (act.type === 'brake_stop') {
-      await dev.emergencyStop();
-      return true;
+    if (!act) return false;
+    const tool = act.type === 'brake_stop' ? 'emergency_stop' : act.type;
+    const label = '世界书：' + (entry.keywords[0] || entry.id);
+    const report = (summary: string, ok: boolean) => {
+      runtime.audit?.({ label, tool, summary, ok });
+      return ok;
+    };
+    const accepted = (result: string) => !/(拒绝|未知|未找到|不支持|失败|中止|取消|未确认|待确认|未连接|不会产生)/.test(result);
+    if (runtime.authorize && !runtime.authorize(tool)) return report('已取消：回合、来源或授权失效', false);
+    const dev = DeviceManager.getInstance();
+    try {
+      if (act.type === 'brake_stop') {
+        const result = await dev.emergencyStopDetailed();
+        return report(result.summary, result.ok);
+      }
+      if (!Number.isFinite(aiLevel) || Number(aiLevel) <= 0) return report('拒绝：没有有效的动作强度', false);
+      const stopEpoch = dev.getEmergencyStopEpoch();
+      const level = Math.round(Number(aiLevel));
+      const hold = act.stopMode === 'timed' && aiDurationSec !== null
+        ? aiDurationSec : Math.max(1, Math.min(300, act.durationSec || 60));
+      let result: string;
+      if (act.type === 'ems_wave' && act.target) {
+        const strength = await dev.setEmsStrength('AB', level, hold);
+        if (!accepted(strength)) return report(strength, false);
+        if (stopEpoch !== dev.getEmergencyStopEpoch() || (runtime.authorize && !runtime.authorize(tool))) {
+          return report('已取消后续波形：回合或授权失效', false);
+        }
+        result = await dev.sendEmsWave('AB', act.target, hold, { autoStartStrength: false });
+      } else if (act.type === 'ems_strength') {
+        const channel = act.target === 'A' || act.target === 'B' ? act.target : 'AB';
+        result = await dev.setEmsStrength(channel, level, hold);
+      } else if (act.type === 'toy_motor') {
+        result = await dev.setTimedToyMotor(level, Math.round(level * 0.8), Math.round(level * 0.9), hold);
+      } else if (act.type === 'toy_pattern' && act.target) {
+        result = await dev.playToyPattern(act.target, aiDurationSec ?? Math.max(1, Math.min(300, act.durationSec || 20)));
+      } else if (act.type === 'enema_fill' && aiDurationSec !== null) {
+        result = await dev.enemaFill(aiDurationSec);
+      } else if (act.type === 'enema_drain' && aiDurationSec !== null) {
+        result = await dev.enemaDrain(aiDurationSec);
+      } else return report('拒绝：动作配置不完整', false);
+      return report(result, stopEpoch === dev.getEmergencyStopEpoch() && accepted(result));
+    } catch (error) {
+      return report(error instanceof Error ? error.message : '世界书硬件动作失败', false);
     }
-    if (!Number.isFinite(aiLevel) || Number(aiLevel) <= 0) return false;
-    const level = Math.round(Number(aiLevel));
-
-    const outputType: 'ems' | 'toy' | 'enema' = act.type === 'toy_motor' || act.type === 'toy_pattern'
-      ? 'toy'
-      : act.type === 'enema_fill' || act.type === 'enema_drain' ? 'enema' : 'ems';
-
-    let issued = false;
-    if (act.type === 'ems_wave' && act.target) {
-      // 先把强度压到 AI 本轮的安全决策值，避免切换波形时短暂沿用旧的较高强度。
-      await dev.setEmsStrength('AB', level);
-      await dev.sendEmsWave('AB', act.target);
-      issued = true;
-    } else if (act.type === 'ems_strength') {
-      const channel = act.target === 'A' || act.target === 'B' ? act.target : 'AB';
-      await dev.setEmsStrength(channel, level);
-      issued = true;
-    } else if (act.type === 'toy_motor') {
-      await dev.setToyMotor(level, Math.round(level * 0.8), Math.round(level * 0.9));
-      issued = true;
-    } else if (act.type === 'toy_pattern' && act.target) {
-      const patternSec = aiDurationSec !== null ? aiDurationSec : Math.max(1, Math.min(300, act.durationSec || 20));
-      await dev.playToyPattern(act.target, patternSec);
-      issued = true;
-    } else if (act.type === 'enema_fill' && aiDurationSec !== null) {
-      await dev.enemaFill(aiDurationSec);
-      issued = true;
-    } else if (act.type === 'enema_drain' && aiDurationSec !== null) {
-      await dev.enemaDrain(aiDurationSec);
-      issued = true;
-    }
-    if (!issued) return false;
-
-    if (act.stopMode === 'timed' && aiDurationSec !== null) {
-      if (outputType === 'ems') dev.scheduleOutputStop('ems', aiDurationSec);
-      else if (act.type === 'toy_motor') dev.scheduleOutputStop('toy', aiDurationSec);
-    } else {
-      // 持续模式也必须具备最大时限保护（默认最多持续 300 秒），防止失控永久输出
-      const fallbackMaxSec = Math.max(1, Math.min(300, act.durationSec || 60));
-      if (outputType === 'ems') dev.scheduleOutputStop('ems', fallbackMaxSec);
-      else if (act.type === 'toy_motor') dev.scheduleOutputStop('toy', fallbackMaxSec);
-    }
-    return true;
   }
 }
