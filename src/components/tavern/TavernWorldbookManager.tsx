@@ -14,11 +14,15 @@ import {
 import {
   MAX_DATA_BANK_DOCS,
   TavernDataBankDoc,
+  TavernDataBankScope,
   createTavernDataBankDoc,
   loadTavernDataBankDocs,
+  moveDataBankDocScope,
   queryTavernDataBank,
+  resolveDataBankDocScope,
   saveTavernDataBankDocs,
 } from '../../core/tavern/tavernDataBank';
+import { loadBranchLibrary } from '../../core/tavern/tavernBranchMemory';
 import {
   MAX_TAVERN_WORLDBOOKS,
   TAVERN_WORLDBOOKS_CHANGED_EVENT,
@@ -81,6 +85,7 @@ export const TavernWorldbookManager: React.FC = () => {
   const [dbTitle, setDbTitle] = useState('');
   const [dbContent, setDbContent] = useState('');
   const [dbBindCardId, setDbBindCardId] = useState('');
+  const [dbScopeFilter, setDbScopeFilter] = useState<'all' | TavernDataBankScope>('all');
   const [dbQuery, setDbQuery] = useState('');
   const [dbUrlInput, setDbUrlInput] = useState('');
   const [dbFetchingUrl, setDbFetchingUrl] = useState(false);
@@ -849,25 +854,93 @@ export const TavernWorldbookManager: React.FC = () => {
           </section>
 
           <section className="space-y-2">
-            {dataBankDocs.map((doc) => {
-              const boundName = doc.boundCardIds.length === 0
-                ? '全局生效'
-                : doc.boundCardIds.map((id) => availableCards.find((c) => c.id === id)?.name || '已删角色').join('、');
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+              <div className="flex flex-wrap items-center gap-1">
+                {([
+                  ['all', `全部 (${dataBankDocs.length})`],
+                  ['global', `🌐 全局 (${dataBankDocs.filter((d) => resolveDataBankDocScope(d) === 'global').length})`],
+                  ['character', `🎭 角色 (${dataBankDocs.filter((d) => resolveDataBankDocScope(d) === 'character').length})`],
+                  ['chat', `🌿 分支 (${dataBankDocs.filter((d) => resolveDataBankDocScope(d) === 'chat').length})`],
+                ] as const).map(([sc, lbl]) => (
+                  <button
+                    key={sc}
+                    type="button"
+                    onClick={() => setDbScopeFilter(sc)}
+                    className={`rounded-full px-2.5 py-0.5 text-[9.5px] font-bold transition ${
+                      dbScopeFilter === sc
+                        ? 'bg-violet-600 text-white shadow-xs'
+                        : 'border border-violet-200/80 bg-white text-slate-600 hover:bg-violet-50'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+              <span className="text-[9px] text-slate-400">支持斜杠命令 /db-list /db-get /db-add /db-del</span>
+            </div>
+            {dataBankDocs
+              .filter((doc) => dbScopeFilter === 'all' || resolveDataBankDocScope(doc) === dbScopeFilter)
+              .map((doc) => {
+              const scope = resolveDataBankDocScope(doc);
+              const activeCardForMove = TavernStore.getInstance().getActiveCard();
+              const resolveLiveSessionKey = (cid?: string) => {
+                if (!cid) return undefined;
+                try {
+                  const lib = loadBranchLibrary(cid, null, []);
+                  return `${cid}_${lib.activeSessionId || 'main'}`;
+                } catch {
+                  return `${cid}_main`;
+                }
+              };
+              const activeSessionKeyForMove = resolveLiveSessionKey(activeCardForMove?.id);
+              const boundName = scope === 'global'
+                ? '🌐 全局生效'
+                : scope === 'chat'
+                  ? `🌿 分支: ${doc.boundSessionKey || '当前会话'}`
+                  : `🎭 ${doc.boundCardIds.map((id) => availableCards.find((c) => c.id === id)?.name || '已删角色').join('、')}`;
               return (
-                <article key={doc.id} className="flex items-center justify-between gap-3 rounded-2xl border border-pink-100 bg-white/95 px-3.5 py-2.5 shadow-sm">
+                <article key={doc.id} className="flex flex-col gap-2 rounded-2xl border border-pink-100 bg-white/95 px-3.5 py-2.5 shadow-sm sm:flex-row sm:items-center sm:justify-between">
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="truncate text-xs font-bold text-slate-800">{doc.title}</span>
                       <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[9.5px] font-bold text-violet-600">
                         {doc.chunks.length} 片段
                       </span>
-                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[9.5px] text-slate-500">
+                      <span className={`rounded-full px-2 py-0.5 text-[9.5px] font-bold ${
+                        scope === 'chat'
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : scope === 'character'
+                            ? 'bg-pink-50 text-pink-700'
+                            : 'bg-slate-100 text-slate-500'
+                      }`}>
                         {boundName}
                       </span>
                     </div>
                     <p className="mt-0.5 truncate text-[10px] text-slate-400">{doc.chunks[0]?.text}</p>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    <select
+                      aria-label={`迁移 ${doc.title} 作用域`}
+                      value={scope}
+                      onChange={(e) => {
+                        const targetScope = e.target.value as TavernDataBankScope;
+                        const targetCardId = dbBindCardId || doc.boundCardIds[0] || activeCardForMove?.id;
+                        const nextDocs = moveDataBankDocScope(dataBankDocs, doc.id, targetScope, {
+                          cardId: targetCardId,
+                          sessionKey: doc.boundSessionKey || resolveLiveSessionKey(targetCardId) || activeSessionKeyForMove,
+                        });
+                        commitDataBank(
+                          nextDocs,
+                          `已将「${doc.title}」迁移至${targetScope === 'global' ? '全局' : targetScope === 'chat' ? '当前分支' : '角色专属'}作用域`,
+                        );
+                      }}
+                      className="rounded-lg border border-violet-200 bg-violet-50/50 px-1.5 py-1 text-[9.5px] font-bold text-violet-700 outline-none"
+                      title="一键在全局 / 角色 / 当前分支三层作用域之间迁移"
+                    >
+                      <option value="global">迁移→全局</option>
+                      <option value="character">迁移→角色</option>
+                      <option value="chat">迁移→分支</option>
+                    </select>
                     <button
                       type="button"
                       onClick={() => commitDataBank(dataBankDocs.map((d) => (d.id === doc.id ? { ...d, enabled: !d.enabled } : d)))}

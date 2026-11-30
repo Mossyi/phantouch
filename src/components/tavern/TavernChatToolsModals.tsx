@@ -6,6 +6,8 @@ import {
   Brain,
   Calculator,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Copy,
   Download,
@@ -15,6 +17,8 @@ import {
   LayoutGrid,
   MessageSquarePlus,
   Palette,
+  Pause,
+  Play,
   Plus,
   RotateCcw,
   Sparkles,
@@ -22,6 +26,7 @@ import {
   StickyNote,
   Target,
   Trash2,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -1369,6 +1374,9 @@ export interface TavernGalleryModalProps {
   onClose: () => void;
   onPreview: (url: string) => void;
   onDownload?: (url: string) => void;
+  onSetWallpaper?: (url: string) => void;
+  onSetAvatar?: (url: string) => void;
+  onDeleteItems?: (ids: string[]) => void;
 }
 
 export const TavernGalleryModal: React.FC<TavernGalleryModalProps> = ({
@@ -1378,12 +1386,75 @@ export const TavernGalleryModal: React.FC<TavernGalleryModalProps> = ({
   onClose,
   onPreview,
   onDownload,
+  onSetWallpaper,
+  onSetAvatar,
+  onDeleteItems,
 }) => {
   const [filter, setFilter] = useState<'all' | 'uploaded' | 'generated' | 'card_asset'>('all');
-  const visible = useMemo(
-    () => (filter === 'all' ? items : items.filter((it) => it.source === filter)),
-    [items, filter],
-  );
+  const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'name'>('newest');
+  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
+  const [slideshowPlaying, setSlideshowPlaying] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const touchStartXRef = React.useRef<number | null>(null);
+
+  const visible = useMemo(() => {
+    const filtered = filter === 'all' ? [...items] : items.filter((it) => it.source === filter);
+    if (sortBy === 'name') {
+      filtered.sort((a, b) => a.label.localeCompare(b.label, 'zh-Hans-CN'));
+    } else if (sortBy === 'oldest') {
+      filtered.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+    } else {
+      filtered.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+    }
+    return filtered;
+  }, [items, filter, sortBy]);
+
+  useEffect(() => {
+    if (!open) {
+      setLightboxIdx(null);
+      setSlideshowPlaying(false);
+      setSelectMode(false);
+      setSelectedIds([]);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (lightboxIdx !== null && visible.length === 0) {
+      setLightboxIdx(null);
+      setSlideshowPlaying(false);
+    } else if (lightboxIdx !== null && lightboxIdx >= visible.length) {
+      setLightboxIdx(Math.max(0, visible.length - 1));
+    }
+  }, [visible.length, lightboxIdx]);
+
+  useEffect(() => {
+    if (!open || lightboxIdx === null || !slideshowPlaying || visible.length <= 1) return;
+    const timer = window.setInterval(() => {
+      setLightboxIdx((cur) => (cur === null ? null : (cur + 1) % visible.length));
+    }, 3500);
+    return () => window.clearInterval(timer);
+  }, [open, lightboxIdx, slideshowPlaying, visible.length]);
+
+  useEffect(() => {
+    if (!open || lightboxIdx === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSlideshowPlaying(false);
+        setLightboxIdx(null);
+      } else if (e.key === 'ArrowRight' && visible.length > 1) {
+        setLightboxIdx((cur) => (cur === null ? 0 : (cur + 1) % visible.length));
+      } else if (e.key === 'ArrowLeft' && visible.length > 1) {
+        setLightboxIdx((cur) => (cur === null ? 0 : (cur - 1 + visible.length) % visible.length));
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        setSlideshowPlaying((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, lightboxIdx, visible.length]);
+
   if (!open) return null;
 
   const sourceBadge: Record<TavernGalleryMediaItem['source'], string> = {
@@ -1392,44 +1463,110 @@ export const TavernGalleryModal: React.FC<TavernGalleryModalProps> = ({
     card_asset: '卡内素材',
   };
 
+  const activeLightboxItem = lightboxIdx !== null ? visible[lightboxIdx] : null;
+  const toggleSelectId = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
   const content = (
     <div
       className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-pink-100 bg-white shadow-2xl"
+        className="flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-pink-100 bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-pink-100 bg-pink-50/60 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-pink-100 bg-pink-50/60 px-4 py-3">
           <div className="flex items-center gap-2">
             <ImageIcon className="h-4 w-4 text-pink-500" />
-            <span className="text-xs font-black text-slate-800">{cardName} · 媒体画廊 ({items.length})</span>
+            <span className="text-xs font-black text-slate-800">{cardName} · 媒体画廊 ({visible.length}/{items.length})</span>
           </div>
-          <button type="button" onClick={onClose} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            {visible.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLightboxIdx(0);
+                  setSlideshowPlaying(visible.length > 1);
+                }}
+                className="flex items-center gap-1 rounded-xl border border-pink-200 bg-white px-2.5 py-1 text-[10px] font-bold text-pink-700 hover:bg-pink-50"
+                title="全屏灯箱并自动幻灯片放映"
+              >
+                <Play className="h-3 w-3 fill-current" />幻灯片
+              </button>
+            )}
+            {onDeleteItems && visible.some((it) => it.source !== 'card_asset') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectMode((v) => !v);
+                  setSelectedIds([]);
+                }}
+                className={`rounded-xl border px-2.5 py-1 text-[10px] font-bold transition ${
+                  selectMode
+                    ? 'border-rose-300 bg-rose-50 text-rose-700'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {selectMode ? '退出清理' : '多选清理'}
+              </button>
+            )}
+            <button type="button" onClick={onClose} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap gap-1.5 border-b border-slate-100 px-4 py-2">
-          {([
-            ['all', '全部'],
-            ['generated', 'AI 生图'],
-            ['uploaded', '对话上传'],
-            ['card_asset', '角色卡立绘/表情'],
-          ] as const).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setFilter(id)}
-              className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold transition ${
-                filter === id ? 'bg-pink-500 text-white' : 'border border-pink-100 bg-pink-50/60 text-pink-700'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2">
+          <div className="flex flex-wrap gap-1.5">
+            {([
+              ['all', '全部'],
+              ['generated', 'AI 生图'],
+              ['uploaded', '对话上传'],
+              ['card_asset', '角色卡立绘/表情'],
+            ] as const).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setFilter(id)}
+                className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold transition ${
+                  filter === id ? 'bg-pink-500 text-white' : 'border border-pink-100 bg-pink-50/60 text-pink-700'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <select
+            aria-label="画廊排序方式"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as 'newest' | 'oldest' | 'name')}
+            className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-bold text-slate-600 outline-none"
+          >
+            <option value="newest">最新优先</option>
+            <option value="oldest">最早优先</option>
+            <option value="name">按名称 A-Z</option>
+          </select>
         </div>
+
+        {selectMode && onDeleteItems && (
+          <div className="flex items-center justify-between gap-2 border-b border-rose-100 bg-rose-50/70 px-4 py-2 text-[10px]">
+            <span className="font-bold text-rose-800">已选 {selectedIds.length} 张聊天/AI 生图素材</span>
+            <button
+              type="button"
+              disabled={selectedIds.length === 0}
+              onClick={() => {
+                onDeleteItems(selectedIds);
+                setSelectedIds([]);
+                setSelectMode(false);
+              }}
+              className="flex items-center gap-1 rounded-xl bg-rose-600 px-3 py-1 font-black text-white disabled:opacity-40"
+            >
+              <Trash2 className="h-3 w-3" />删除所选
+            </button>
+          </div>
+        )}
 
         <div className="overflow-y-auto p-4">
           {visible.length === 0 ? (
@@ -1438,36 +1575,206 @@ export const TavernGalleryModal: React.FC<TavernGalleryModalProps> = ({
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-              {visible.map((item) => (
-                <div key={item.id} className="group relative overflow-hidden rounded-2xl border border-pink-100 bg-slate-50">
-                  <button
-                    type="button"
-                    onClick={() => onPreview(item.url)}
-                    className="block aspect-square w-full overflow-hidden"
+              {visible.map((item, idx) => {
+                const deletable = item.source !== 'card_asset';
+                const checked = selectedIds.includes(item.id);
+                return (
+                  <div
+                    key={item.id}
+                    className={`group relative overflow-hidden rounded-2xl border bg-slate-50 transition ${
+                      checked ? 'border-rose-400 ring-2 ring-rose-300/60' : 'border-pink-100'
+                    }`}
                   >
-                    <img src={item.url} alt={item.label} className="h-full w-full object-cover transition group-hover:scale-105" />
-                  </button>
-                  <div className="flex items-center justify-between gap-1 bg-white/95 px-2 py-1.5">
-                    <span className="truncate text-[9.5px] font-bold text-slate-700" title={item.label}>
-                      {sourceBadge[item.source]} · {item.label}
-                    </span>
-                    {onDownload && (
-                      <button
-                        type="button"
-                        onClick={() => onDownload(item.url)}
-                        aria-label="下载图片"
-                        className="shrink-0 rounded-lg p-1 text-slate-500 hover:bg-pink-50 hover:text-pink-600"
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selectMode) {
+                          if (deletable) toggleSelectId(item.id);
+                          return;
+                        }
+                        setLightboxIdx(idx);
+                      }}
+                      className="block aspect-square w-full overflow-hidden"
+                    >
+                      <img src={item.url} alt={item.label} className="h-full w-full object-cover transition group-hover:scale-105" />
+                    </button>
+                    {selectMode && deletable && (
+                      <span
+                        className={`pointer-events-none absolute right-2 top-2 flex h-5 w-5 items-center justify-center rounded-full border text-[10px] font-black ${
+                          checked ? 'border-rose-500 bg-rose-500 text-white' : 'border-white bg-black/45 text-white'
+                        }`}
                       >
-                        <Download className="h-3 w-3" />
-                      </button>
+                        {checked ? '✓' : ''}
+                      </span>
                     )}
+                    <div className="flex items-center justify-between gap-1 bg-white/95 px-2 py-1.5">
+                      <span className="truncate text-[9.5px] font-bold text-slate-700" title={item.label}>
+                        {sourceBadge[item.source]} · {item.label}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        {onSetWallpaper && (
+                          <button
+                            type="button"
+                            onClick={() => onSetWallpaper(item.url)}
+                            aria-label="设为聊天壁纸"
+                            title="一键设为聊天壁纸"
+                            className="rounded-lg p-1 text-slate-500 hover:bg-sky-50 hover:text-sky-600"
+                          >
+                            <Sparkles className="h-3 w-3" />
+                          </button>
+                        )}
+                        {onSetAvatar && (
+                          <button
+                            type="button"
+                            onClick={() => onSetAvatar(item.url)}
+                            aria-label="设为角色头像"
+                            title="一键设为角色头像"
+                            className="rounded-lg p-1 text-slate-500 hover:bg-violet-50 hover:text-violet-600"
+                          >
+                            <UserCheck className="h-3 w-3" />
+                          </button>
+                        )}
+                        {onDownload && (
+                          <button
+                            type="button"
+                            onClick={() => onDownload(item.url)}
+                            aria-label="下载图片"
+                            title="下载图片"
+                            className="rounded-lg p-1 text-slate-500 hover:bg-pink-50 hover:text-pink-600"
+                          >
+                            <Download className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
       </div>
+
+      {/* 全屏灯箱 & 幻灯片轮播覆层 */}
+      {activeLightboxItem && lightboxIdx !== null && (
+        <div
+          className="fixed inset-0 z-[130] flex flex-col bg-slate-950/95 text-white backdrop-blur-md"
+          onClick={(e) => {
+            e.stopPropagation();
+            setSlideshowPlaying(false);
+            setLightboxIdx(null);
+          }}
+          onTouchStart={(e) => {
+            touchStartXRef.current = e.touches[0]?.clientX ?? null;
+          }}
+          onTouchEnd={(e) => {
+            const startX = touchStartXRef.current;
+            const endX = e.changedTouches[0]?.clientX;
+            touchStartXRef.current = null;
+            if (startX === null || endX === undefined || visible.length <= 1) return;
+            const dx = endX - startX;
+            if (dx > 48) setLightboxIdx((lightboxIdx - 1 + visible.length) % visible.length);
+            else if (dx < -48) setLightboxIdx((lightboxIdx + 1) % visible.length);
+          }}
+        >
+          <div className="flex items-center justify-between gap-2 px-4 py-3" onClick={(e) => e.stopPropagation()}>
+            <div className="min-w-0">
+              <div className="truncate text-xs font-black">
+                {sourceBadge[activeLightboxItem.source]} · {activeLightboxItem.label}
+              </div>
+              <div className="font-mono text-[10px] text-slate-400">
+                {lightboxIdx + 1} / {visible.length}{slideshowPlaying ? ' · 幻灯片播放中 (3.5s)' : ''}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {visible.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setSlideshowPlaying((v) => !v)}
+                  className={`flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[10.5px] font-bold ${
+                    slideshowPlaying
+                      ? 'border-pink-400 bg-pink-600 text-white'
+                      : 'border-white/20 bg-white/10 text-white hover:bg-white/20'
+                  }`}
+                >
+                  {slideshowPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                  {slideshowPlaying ? '暂停轮播' : '自动轮播'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSlideshowPlaying(false);
+                  setLightboxIdx(null);
+                }}
+                aria-label="关闭灯箱"
+                className="rounded-xl border border-white/20 bg-white/10 p-1.5 hover:bg-white/20"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="relative flex flex-1 items-center justify-center overflow-hidden px-10 py-2" onClick={(e) => e.stopPropagation()}>
+            {visible.length > 1 && (
+              <button
+                type="button"
+                aria-label="上一张"
+                onClick={() => setLightboxIdx((lightboxIdx - 1 + visible.length) % visible.length)}
+                className="absolute left-2 z-10 flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-black/50 text-white hover:bg-black/75 active:scale-95"
+              >
+                <ChevronLeft className="h-5 w-5" />
+              </button>
+            )}
+            <img
+              src={activeLightboxItem.url}
+              alt={activeLightboxItem.label}
+              onClick={() => onPreview(activeLightboxItem.url)}
+              className="max-h-full max-w-full rounded-2xl object-contain shadow-2xl"
+            />
+            {visible.length > 1 && (
+              <button
+                type="button"
+                aria-label="下一张"
+                onClick={() => setLightboxIdx((lightboxIdx + 1) % visible.length)}
+                className="absolute right-2 z-10 flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-black/50 text-white hover:bg-black/75 active:scale-95"
+              >
+                <ChevronRight className="h-5 w-5" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-center gap-2 border-t border-white/10 bg-black/40 px-4 py-3" onClick={(e) => e.stopPropagation()}>
+            {onSetWallpaper && (
+              <button
+                type="button"
+                onClick={() => onSetWallpaper(activeLightboxItem.url)}
+                className="flex items-center gap-1 rounded-xl border border-sky-400/50 bg-sky-500/20 px-3 py-1.5 text-[11px] font-bold text-sky-200 hover:bg-sky-500/35"
+              >
+                <Sparkles className="h-3.5 w-3.5" />设为聊天壁纸
+              </button>
+            )}
+            {onSetAvatar && (
+              <button
+                type="button"
+                onClick={() => onSetAvatar(activeLightboxItem.url)}
+                className="flex items-center gap-1 rounded-xl border border-violet-400/50 bg-violet-500/20 px-3 py-1.5 text-[11px] font-bold text-violet-200 hover:bg-violet-500/35"
+              >
+                <UserCheck className="h-3.5 w-3.5" />设为角色头像
+              </button>
+            )}
+            {onDownload && (
+              <button
+                type="button"
+                onClick={() => onDownload(activeLightboxItem.url)}
+                className="flex items-center gap-1 rounded-xl border border-pink-400/50 bg-pink-500/20 px-3 py-1.5 text-[11px] font-bold text-pink-200 hover:bg-pink-500/35"
+              >
+                <Download className="h-3.5 w-3.5" />下载原图
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
   return typeof document !== 'undefined' ? createPortal(content, document.body) : content;

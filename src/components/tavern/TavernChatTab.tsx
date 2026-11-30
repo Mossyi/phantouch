@@ -224,7 +224,17 @@ import {
   buildTavernAuxiliaryLlmGenerationOptions,
   loadTavernConnectionProfiles,
 } from '../../core/tavern/tavernConnectionProfiles';
-import { buildTavernDataBankContext, buildTavernDataBankHybridContextAsync } from '../../core/tavern/tavernDataBank';
+import {
+  buildTavernDataBankContext,
+  buildTavernDataBankHybridContextAsync,
+  createTavernDataBankDoc,
+  findDataBankDocByQuery,
+  getDataBankDocFullText,
+  loadTavernDataBankDocs,
+  MAX_DATA_BANK_DOCS,
+  resolveDataBankDocScope,
+  saveTavernDataBankDocs,
+} from '../../core/tavern/tavernDataBank';
 import { StExtensionRuntimeHost } from './StExtensionRuntimeHost';
 import type { TavernPromptInspectorSnapshot } from './TavernPromptInspectorModal';
 const TavernVnStage = lazy(() => import('./TavernVnStage').then((m) => ({ default: m.TavernVnStage })));
@@ -304,6 +314,7 @@ import {
 import type { TavernGalleryMediaItem } from './TavernChatToolsModals';
 const TavernDataMaidModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernDataMaidModal })));
 const TavernGalleryModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernGalleryModal })));
+const TavernHardwareDiagCard = lazy(() => import('./TavernHardwareDiagCard').then((m) => ({ default: m.TavernHardwareDiagCard })));
 const TavernCreatorNotesModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernCreatorNotesModal })));
 const TavernGroupStrategyModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernGroupStrategyModal })));
 const TavernGuidedRegenModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernGuidedRegenModal })));
@@ -1410,6 +1421,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [showTokenCounter, setShowTokenCounter] = useState(false);
   const [showDataMaid, setShowDataMaid] = useState(false);
   const [showGalleryModal, setShowGalleryModal] = useState(false);
+  const [showHardwareDiagModal, setShowHardwareDiagModal] = useState(false);
   const [showHotkeyHelpModal, setShowHotkeyHelpModal] = useState(false);
   const [showGlobalSearchModal, setShowGlobalSearchModal] = useState(false);
   const [showTrackerModal, setShowTrackerModal] = useState(false);
@@ -2128,6 +2140,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   useOverlayBack(() => setShowDataMaid(false), showDataMaid);
   useOverlayBack(() => setLogprobsModalTokens(null), Boolean(logprobsModalTokens));
   useOverlayBack(() => setShowGalleryModal(false), showGalleryModal);
+  useOverlayBack(() => setShowHardwareDiagModal(false), showHardwareDiagModal);
   useOverlayBack(() => setShowWallpaperModal(false), showWallpaperModal);
   useOverlayBack(() => setShowInjectionsModal(false), showInjectionsModal);
   useOverlayBack(() => setShowObjectivesModal(false), showObjectivesModal);
@@ -4441,7 +4454,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       for (const speaker of speakers) {
         const eco = prepareSceneEcosystemContext(speaker, currentHistory);
         const recentQuery = currentHistory.slice(-3).map((m) => m.role === 'assistant' ? immersiveHistoryText(m.content) : m.content).join('\n');
-        const dbRes = buildTavernDataBankContext(recentQuery, speaker.id, 3);
+        const dbSessionKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
+        const dbRes = buildTavernDataBankContext(recentQuery, speaker.id, 3, dbSessionKey);
         const speakerModelOverride = resolveSpeakerModelConfig(speaker.id);
         const sceneParticipants = groupParticipants.length > 1 ? groupParticipants : [speaker];
         const sceneImmersiveCtx = activeImmersiveEnabled && sceneParticipants.length === 1
@@ -4785,7 +4799,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       const eco = prepareSceneEcosystemContext(speaker, generationHistory.slice(0, targetIndex), 'regenerate');
       if (eco.automationIds.length > 0) void runAutomationQuickReplies(eco.automationIds);
       const regenQuery = generationHistory.slice(Math.max(0, targetIndex - 3), targetIndex).map((m) => m.role === 'assistant' ? immersiveHistoryText(m.content) : m.content).join('\n');
-      const regenDb = buildTavernDataBankContext(regenQuery, speaker.id, 3);
+      const regenDbSessionKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
+      const regenDb = buildTavernDataBankContext(regenQuery, speaker.id, 3, regenDbSessionKey);
       const regenModelOverride = resolveSpeakerModelConfig(speaker.id);
       let meta: { thinking?: string; usage?: ChatMsg['usage']; inlineImages?: string[] } = {};
       const guidedEntries: TavernDepthInjectedMessage[] = directorGuidance?.trim()
@@ -5101,7 +5116,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       );
       if (eco.automationIds.length > 0) void runAutomationQuickReplies(eco.automationIds);
       const contQuery = historyUpToTarget.slice(-3).map((m) => m.role === 'assistant' ? immersiveHistoryText(m.content) : m.content).join('\n');
-      const contDb = buildTavernDataBankContext(contQuery, speaker.id, 3);
+      const contDbSessionKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
+      const contDb = buildTavernDataBankContext(contQuery, speaker.id, 3, contDbSessionKey);
       let meta: { thinking?: string; usage?: ChatMsg['usage']; inlineImages?: string[] } = {};
       let continuation = (await generateSafeSceneReply(
         speaker,
@@ -5505,6 +5521,91 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     showFeatureNotice(`已删除末尾 ${drop} 条消息（可在「误删恢复」中撤销）`);
   };
 
+  const handleSlashDataBankOp = useCallback((
+    action: 'list' | 'get' | 'add' | 'del',
+    payload: {
+      scope?: 'all' | 'global' | 'character' | 'chat';
+      name?: string;
+      query?: string;
+      content?: string;
+    },
+  ): { ok: boolean; output: string } => {
+    const sessionKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
+    const allDocs = loadTavernDataBankDocs();
+    const matchesScope = (doc: (typeof allDocs)[number], scope?: 'all' | 'global' | 'character' | 'chat') => {
+      const resolved = resolveDataBankDocScope(doc);
+      if (scope === 'global') return resolved === 'global';
+      if (scope === 'character') return resolved === 'character' && doc.boundCardIds.includes(activeCard.id);
+      if (scope === 'chat') return resolved === 'chat' && doc.boundSessionKey === sessionKey;
+      return resolved === 'global'
+        || (resolved === 'character' && doc.boundCardIds.includes(activeCard.id))
+        || (resolved === 'chat' && doc.boundSessionKey === sessionKey);
+    };
+    const scopedDocs = allDocs.filter((doc) => matchesScope(doc, payload.scope));
+
+    if (action === 'list') {
+      if (scopedDocs.length === 0) return { ok: true, output: 'Data Bank 暂无匹配文档' };
+      const lines = scopedDocs.map((doc) => `[${resolveDataBankDocScope(doc)}] ${doc.title} (${doc.chunks.length}段)`);
+      return { ok: true, output: lines.join('\n') };
+    }
+
+    if (action === 'get') {
+      const q = (payload.query || payload.name || '').trim();
+      if (!q) return { ok: false, output: '' };
+      const hit = findDataBankDocByQuery(scopedDocs, q) || findDataBankDocByQuery(allDocs, q);
+      if (!hit) return { ok: false, output: '' };
+      return { ok: true, output: getDataBankDocFullText(hit) };
+    }
+
+    if (action === 'add') {
+      const content = String(payload.content || '').trim();
+      if (!content) return { ok: false, output: '内容为空，未写入 Data Bank' };
+      const targetScope: 'global' | 'character' | 'chat' = payload.scope === 'global'
+        ? 'global'
+        : payload.scope === 'chat'
+          ? 'chat'
+          : 'character';
+      const title = (payload.name || '').trim().slice(0, 80)
+        || `脚本笔记_${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`;
+      const created = createTavernDataBankDoc(title, content, {
+        scope: targetScope,
+        boundCardIds: targetScope === 'global' ? [] : [activeCard.id],
+        boundSessionKey: targetScope === 'chat' ? sessionKey : undefined,
+      });
+      if (!created) return { ok: false, output: '正文分块失败，未写入 Data Bank' };
+      const lowerTitle = created.title.toLowerCase();
+      const existingIdx = allDocs.findIndex((doc) => (
+        doc.title.toLowerCase() === lowerTitle
+        && resolveDataBankDocScope(doc) === targetScope
+        && (targetScope !== 'character' || doc.boundCardIds.includes(activeCard.id))
+        && (targetScope !== 'chat' || doc.boundSessionKey === sessionKey)
+      ));
+      const nextDocs = existingIdx >= 0
+        ? allDocs.map((doc, idx) => (
+            idx === existingIdx
+              ? { ...created, id: doc.id, createdAt: doc.createdAt }
+              : doc
+          ))
+        : [created, ...allDocs].slice(0, MAX_DATA_BANK_DOCS);
+      saveTavernDataBankDocs(nextDocs);
+      const scopeLabel = targetScope === 'global' ? '全局' : targetScope === 'chat' ? '当前分支' : '角色';
+      return {
+        ok: true,
+        output: `已${existingIdx >= 0 ? '更新' : '写入'} Data Bank（${scopeLabel}）：${created.title}（${created.chunks.length}段）`,
+      };
+    }
+
+    const q = (payload.query || payload.name || '').trim();
+    if (!q) return { ok: false, output: '请提供要删除的 Data Bank 文档名或 ID' };
+    const hit = payload.scope && payload.scope !== 'all'
+      ? findDataBankDocByQuery(scopedDocs, q)
+      : (findDataBankDocByQuery(scopedDocs, q) || findDataBankDocByQuery(allDocs, q));
+    if (!hit) return { ok: false, output: `未找到 Data Bank 文档：${q}` };
+    const remaining = allDocs.filter((doc) => doc.id !== hit.id);
+    saveTavernDataBankDocs(remaining);
+    return { ok: true, output: `已删除 Data Bank 文档：${hit.title}` };
+  }, [activeCard.id]);
+
   const runAutoQuickReplies = useCallback(async (trigger: TavernQuickReplyLifecycleTrigger) => {
     const scripts = getAutoQuickRepliesForTrigger(loadTavernQuickReplySets(), activeCard.id, trigger);
     if (scripts.length === 0) return;
@@ -5547,10 +5648,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           continueLast: async () => {},
           setHideRecent: () => {},
           executeHardwareCommand: runTavernHardwareSlashCommand,
+          dataBankOp: handleSlashDataBankOp,
         });
       } catch {}
     }
-  }, [activeCard.id, activeCard.name, activeCard.nickname, runTavernHardwareSlashCommand]);
+  }, [activeCard.id, activeCard.name, activeCard.nickname, handleSlashDataBankOp, runTavernHardwareSlashCommand]);
 
   const lastChatChangeCardRef = useRef<string | null>(null);
   useEffect(() => {
@@ -5620,10 +5722,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           continueLast: async () => {},
           setHideRecent: () => {},
           executeHardwareCommand: runTavernHardwareSlashCommand,
+          dataBankOp: handleSlashDataBankOp,
         });
       } catch {}
     }
-  }, [activeCard.id, activeCard.name, activeCard.nickname, runTavernHardwareSlashCommand]);
+  }, [activeCard.id, activeCard.name, activeCard.nickname, handleSlashDataBankOp, runTavernHardwareSlashCommand]);
 
   const handleCutFromMessage = (message: ChatMsg) => {
     const idx = messages.findIndex((m) => m.id === message.id);
@@ -6181,6 +6284,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         },
         notice: (msg) => showFeatureNotice(msg),
         executeHardwareCommand: runTavernHardwareSlashCommand,
+        dataBankOp: typeof handleSlashDataBankOp === 'function' ? handleSlashDataBankOp : undefined,
         imagineScene: async (rawArg) => {
           const parsed = typeof parseImagineSlashArg === 'function'
             ? parseImagineSlashArg(rawArg)
@@ -7796,10 +7900,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         }
       }
       const dataBankQueryText = [...visibleMessagesForScan.slice(-3).map((m) => m.role === 'assistant' ? immersiveHistoryText(m.content) : m.content), rawText].filter(Boolean).join('\n');
+      const dataBankSessionKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
       const dataBankResult = !isOOC
         ? (currentGenerationConfig.dataBankVectorRag
-            ? await buildTavernDataBankHybridContextAsync(dataBankQueryText, activeCard.id, { topK: 3, signal: requestController.signal })
-            : buildTavernDataBankContext(dataBankQueryText, activeCard.id, 3))
+            ? await buildTavernDataBankHybridContextAsync(dataBankQueryText, activeCard.id, { topK: 3, sessionKey: dataBankSessionKey, signal: requestController.signal })
+            : buildTavernDataBankContext(dataBankQueryText, activeCard.id, 3, dataBankSessionKey))
         : { context: '', hits: [] };
       if (!requestAlive()) return;
       const allLorebookMatches = combinedWorldbookResult.matches.filter((match) => !match.entry.constant);
@@ -12606,6 +12711,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 </button>
                 <button
                   type="button"
+                  onClick={() => { setShowActionMenu(false); setShowHardwareDiagModal(true); }}
+                  className="rounded-2xl border border-rose-200 bg-gradient-to-br from-rose-50 to-pink-50 p-2 text-center text-slate-700 shadow-xs hover:from-rose-100 hover:to-pink-100"
+                >
+                  <Zap className="mx-auto h-3.5 w-3.5 text-rose-500" />
+                  <span className="mt-1 block text-[8.5px] font-bold">硬件联调</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     setShowActionMenu(false);
                     setAutoBackups(loadTavernAutoBackups(activeCard.id));
@@ -14257,7 +14370,131 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           onClose={() => setShowGalleryModal(false)}
           onPreview={(url) => { setShowGalleryModal(false); setPreviewModalImage(url); }}
           onDownload={(url) => void downloadSceneCard(url)}
+          onSetWallpaper={(url) => {
+            setCardWallpaperOverride({ wallpaper: url, overlay: effectiveSceneWallpaperOverlay });
+            void store.addCardAsync({ ...activeCard, sceneWallpaper: url });
+            showFeatureNotice('🖼️ 已设为当前角色场景壁纸');
+          }}
+          onSetAvatar={(url) => {
+            void store.addCardAsync({ ...activeCard, avatar: url });
+            showFeatureNotice('👤 已设为当前角色新头像');
+          }}
+          onDeleteItems={(ids) => {
+            const idSet = new Set(ids);
+            if (idSet.size === 0) return;
+            const deletedMsgGen = new Set<string>();
+            const deletedMsgUploadUrls = new Map<string, Set<string>>();
+            const deletedGalleryUrls = new Set<string>();
+            let skippedReadonly = 0;
+
+            for (const item of galleryMediaItems) {
+              if (!idSet.has(item.id)) continue;
+              if (item.id.startsWith('gen_')) {
+                deletedMsgGen.add(item.id.slice(4));
+              } else if (item.id.startsWith('up_')) {
+                const lastUnderscore = item.id.lastIndexOf('_');
+                const msgId = lastUnderscore > 3 ? item.id.slice(3, lastUnderscore) : '';
+                if (msgId) {
+                  const urls = deletedMsgUploadUrls.get(msgId) || new Set<string>();
+                  urls.add(item.url);
+                  deletedMsgUploadUrls.set(msgId, urls);
+                }
+              } else if (item.id.startsWith('gal_')) {
+                deletedGalleryUrls.add(item.url);
+              } else {
+                skippedReadonly += 1;
+              }
+            }
+
+            let removedCount = 0;
+            if (deletedMsgGen.size > 0 || deletedMsgUploadUrls.size > 0) {
+              const nextMessages = messagesRef.current.map((m) => {
+                let changed = false;
+                let nextMsg = m;
+                if (deletedMsgGen.has(m.id) && m.flashImage) {
+                  const { flashImage: _removedFlash, ...rest } = nextMsg;
+                  nextMsg = rest;
+                  changed = true;
+                  removedCount += 1;
+                }
+                const dropUrls = deletedMsgUploadUrls.get(m.id);
+                if (dropUrls && Array.isArray(nextMsg.images) && nextMsg.images.length > 0) {
+                  const nextImages: string[] = [];
+                  const nextCaptions: string[] = [];
+                  nextMsg.images.forEach((imgUrl, idx) => {
+                    if (dropUrls.has(imgUrl)) {
+                      removedCount += 1;
+                      changed = true;
+                    } else {
+                      nextImages.push(imgUrl);
+                      if (nextMsg.imageCaptions && nextMsg.imageCaptions[idx] !== undefined) {
+                        nextCaptions.push(nextMsg.imageCaptions[idx]);
+                      }
+                    }
+                  });
+                  if (changed) {
+                    nextMsg = {
+                      ...nextMsg,
+                      images: nextImages.length > 0 ? nextImages : undefined,
+                      imageCaptions: nextCaptions.length > 0 ? nextCaptions : undefined,
+                    };
+                  }
+                }
+                return changed ? nextMsg : m;
+              });
+              if (removedCount > 0) {
+                messagesRef.current = nextMessages;
+                setMessages(nextMessages);
+                void store.saveSessionAsync(activeCard.id, nextMessages);
+              }
+            }
+
+            if (deletedGalleryUrls.size > 0 && Array.isArray(activeCard.galleryImages)) {
+              const nextGallery = activeCard.galleryImages.filter((u) => !deletedGalleryUrls.has(u));
+              removedCount += activeCard.galleryImages.length - nextGallery.length;
+              void store.addCardAsync({ ...activeCard, galleryImages: nextGallery });
+            }
+
+            if (removedCount > 0 && skippedReadonly > 0) {
+              showFeatureNotice(`已清理 ${removedCount} 张画廊图片（跳过 ${skippedReadonly} 张卡内立绘/素材）`);
+            } else if (removedCount > 0) {
+              showFeatureNotice(`已从画廊删除 ${removedCount} 张图片`);
+            } else if (skippedReadonly > 0) {
+              showFeatureNotice('角色卡内置立绘/V3 素材请在角色卡编辑器内管理');
+            }
+          }}
         />
+      )}
+
+      {showHardwareDiagModal && typeof document !== 'undefined' && createPortal(
+        <div
+          className="fixed inset-0 z-[98] flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+          onClick={() => setShowHardwareDiagModal(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-3xl border border-pink-200 bg-white p-4 shadow-2xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h4 className="text-sm font-black text-slate-800">🧪 酒馆硬件联动联调卡</h4>
+                <p className="text-[10px] text-slate-500">无需离开酒馆即可核验设备灯号、测试 2 秒安全微脉冲或执行软急停</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHardwareDiagModal(false)}
+                aria-label="关闭硬件联调卡"
+                className="rounded-xl border border-pink-100 bg-pink-50/60 p-1.5 text-slate-500 hover:text-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <Suspense fallback={<div className="py-6 text-center text-xs text-slate-400">加载联调面板中…</div>}>
+              <TavernHardwareDiagCard onStatusFeedback={showFeatureNotice} />
+            </Suspense>
+          </div>
+        </div>,
+        document.body,
       )}
 
       {showHotkeyHelpModal && typeof document !== 'undefined' && createPortal(

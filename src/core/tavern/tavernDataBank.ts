@@ -20,18 +20,47 @@ export interface TavernDataBankChunk {
   tokens: string[];
 }
 
+export type TavernDataBankScope = 'global' | 'character' | 'chat';
+
 export interface TavernDataBankDoc {
   id: string;
   title: string;
   enabled: boolean;
+  /** 作用域：global（全局）/ character（指定角色）/ chat（仅当前聊天分支） */
+  scope?: TavernDataBankScope;
   /** 绑定的角色卡 ID 列表，空数组代表全局生效 */
   boundCardIds: string[];
+  /** 当 scope === 'chat' 时绑定的会话分支键（形如 `${cardId}_${sessionId}`） */
+  boundSessionKey?: string;
   chunkSize: number;
   overlap: number;
   chunks: TavernDataBankChunk[];
   createdAt: number;
   updatedAt: number;
 }
+
+export const resolveDataBankDocScope = (doc: Pick<TavernDataBankDoc, 'scope' | 'boundCardIds' | 'boundSessionKey'>): TavernDataBankScope => {
+  if (doc.scope === 'chat' && doc.boundSessionKey?.trim()) return 'chat';
+  if (doc.boundSessionKey?.trim() && doc.scope !== 'global' && doc.scope !== 'character') return 'chat';
+  if (doc.scope === 'character' || (doc.boundCardIds && doc.boundCardIds.length > 0)) return 'character';
+  return 'global';
+};
+
+export const isDataBankDocActiveForContext = (
+  doc: TavernDataBankDoc,
+  cardId?: string,
+  sessionKey?: string,
+): boolean => {
+  if (!doc.enabled) return false;
+  const scope = resolveDataBankDocScope(doc);
+  if (scope === 'global') return true;
+  if (scope === 'chat') {
+    if (!doc.boundSessionKey) return false;
+    if (sessionKey) return doc.boundSessionKey === sessionKey;
+    return Boolean(cardId && doc.boundSessionKey.startsWith(`${cardId}_`));
+  }
+  return Boolean(cardId && doc.boundCardIds.includes(cardId));
+};
 
 const tokenizeText = (input: string): string[] => {
   const lower = String(input || '').toLowerCase();
@@ -116,13 +145,25 @@ export const normalizeDataBankDocs = (raw: unknown): TavernDataBankDoc[] => {
           .filter((c): c is TavernDataBankChunk => c !== null)
       : [];
     if (chunks.length === 0) continue;
+    const boundCardIds = Array.isArray(obj.boundCardIds)
+      ? [...new Set(obj.boundCardIds.filter((cid): cid is string => typeof cid === 'string').map((cid) => cid.trim()).filter(Boolean))].slice(0, 50)
+      : [];
+    const boundSessionKey = typeof obj.boundSessionKey === 'string' && obj.boundSessionKey.trim()
+      ? obj.boundSessionKey.trim().slice(0, 160)
+      : undefined;
+    const rawScope = obj.scope === 'global' || obj.scope === 'character' || obj.scope === 'chat' ? obj.scope : undefined;
+    const scope: TavernDataBankScope = rawScope === 'chat' && boundSessionKey
+      ? 'chat'
+      : rawScope === 'character' || boundCardIds.length > 0
+        ? 'character'
+        : (boundSessionKey ? 'chat' : 'global');
     out.push({
       id,
       title: typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim().slice(0, 80) : `设定集 ${out.length + 1}`,
       enabled: obj.enabled !== false,
-      boundCardIds: Array.isArray(obj.boundCardIds)
-        ? [...new Set(obj.boundCardIds.filter((cid): cid is string => typeof cid === 'string').map((cid) => cid.trim()).filter(Boolean))].slice(0, 50)
-        : [],
+      scope,
+      boundCardIds: scope === 'global' ? [] : boundCardIds,
+      ...(scope === 'chat' && boundSessionKey ? { boundSessionKey } : {}),
       chunkSize: Number.isFinite(Number(obj.chunkSize)) ? Math.min(1_500, Math.max(180, Math.round(Number(obj.chunkSize)))) : 500,
       overlap: Number.isFinite(Number(obj.overlap)) ? Math.min(400, Math.max(0, Math.round(Number(obj.overlap)))) : 80,
       chunks,
@@ -150,7 +191,13 @@ export const saveTavernDataBankDocs = (docs: TavernDataBankDoc[]): boolean => {
 export const createTavernDataBankDoc = (
   title: string,
   rawText: string,
-  options?: { boundCardIds?: string[]; chunkSize?: number; overlap?: number },
+  options?: {
+    scope?: TavernDataBankScope;
+    boundCardIds?: string[];
+    boundSessionKey?: string;
+    chunkSize?: number;
+    overlap?: number;
+  },
 ): TavernDataBankDoc | null => {
   const chunkSize = options?.chunkSize ?? 500;
   const overlap = options?.overlap ?? 80;
@@ -179,17 +226,76 @@ export const createTavernDataBankDoc = (
   const chunks = chunkDataBankText(normalizedText, chunkSize, overlap);
   if (chunks.length === 0) return null;
   const now = Date.now();
+  const boundSessionKey = options?.boundSessionKey?.trim().slice(0, 160) || undefined;
+  const boundCardIds = options?.boundCardIds || [];
+  const scope: TavernDataBankScope = options?.scope === 'chat' && boundSessionKey
+    ? 'chat'
+    : options?.scope === 'character' || boundCardIds.length > 0
+      ? 'character'
+      : (boundSessionKey ? 'chat' : 'global');
   return {
     id: `db_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     title: String(title || '').trim().slice(0, 80) || '未命名设定集',
     enabled: true,
-    boundCardIds: options?.boundCardIds || [],
+    scope,
+    boundCardIds: scope === 'global' ? [] : boundCardIds,
+    ...(scope === 'chat' && boundSessionKey ? { boundSessionKey } : {}),
     chunkSize,
     overlap,
     chunks,
     createdAt: now,
     updatedAt: now,
   };
+};
+
+/**
+ * ST 1.19 `extensions/attachments` 三层作用域迁移：在全局 / 角色 / 当前聊天分支间一键迁移文档。
+ */
+export const moveDataBankDocScope = (
+  docs: readonly TavernDataBankDoc[],
+  docId: string,
+  targetScope: TavernDataBankScope,
+  target: { cardId?: string; sessionKey?: string } = {},
+): TavernDataBankDoc[] => {
+  const now = Date.now();
+  return docs.map((doc) => {
+    if (doc.id !== docId) return doc;
+    if (targetScope === 'global') {
+      return { ...doc, scope: 'global', boundCardIds: [], boundSessionKey: undefined, updatedAt: now };
+    }
+    if (targetScope === 'chat' && target.sessionKey?.trim()) {
+      return {
+        ...doc,
+        scope: 'chat',
+        boundCardIds: target.cardId ? [target.cardId] : doc.boundCardIds,
+        boundSessionKey: target.sessionKey.trim().slice(0, 160),
+        updatedAt: now,
+      };
+    }
+    const nextCards = target.cardId ? [target.cardId] : doc.boundCardIds;
+    return {
+      ...doc,
+      scope: nextCards.length > 0 ? 'character' : 'global',
+      boundCardIds: nextCards,
+      boundSessionKey: undefined,
+      updatedAt: now,
+    };
+  });
+};
+
+export const getDataBankDocFullText = (doc: TavernDataBankDoc): string => (
+  doc.chunks.map((c) => c.text).join('\n\n')
+);
+
+export const findDataBankDocByQuery = (
+  docs: readonly TavernDataBankDoc[],
+  query: string,
+): TavernDataBankDoc | null => {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return null;
+  return docs.find((d) => d.id.toLowerCase() === q || d.title.toLowerCase() === q)
+    || docs.find((d) => d.title.toLowerCase().includes(q))
+    || null;
 };
 
 export interface DataBankSearchHit {
@@ -204,10 +310,10 @@ export interface DataBankSearchHit {
 export const queryTavernDataBank = (
   queryText: string,
   cardId?: string,
-  options?: { topK?: number; minScore?: number; docsOverride?: TavernDataBankDoc[] },
+  options?: { topK?: number; minScore?: number; sessionKey?: string; docsOverride?: TavernDataBankDoc[] },
 ): DataBankSearchHit[] => {
   const docs = (options?.docsOverride ?? loadTavernDataBankDocs()).filter(
-    (doc) => doc.enabled && (doc.boundCardIds.length === 0 || (cardId && doc.boundCardIds.includes(cardId))),
+    (doc) => isDataBankDocActiveForContext(doc, cardId, options?.sessionKey),
   );
   if (docs.length === 0) return [];
   const queryTokens = tokenizeText(queryText);
@@ -247,8 +353,9 @@ export const buildTavernDataBankContext = (
   queryText: string,
   cardId?: string,
   topK = 3,
+  sessionKey?: string,
 ): { context: string; hits: DataBankSearchHit[] } => {
-  const hits = queryTavernDataBank(queryText, cardId, { topK });
+  const hits = queryTavernDataBank(queryText, cardId, { topK, sessionKey });
   if (hits.length === 0) return { context: '', hits: [] };
   const context = [
     '【知识库参考资料（Data Bank 检索）】',
@@ -268,6 +375,7 @@ export const queryTavernDataBankHybridAsync = async (
   options?: {
     topK?: number;
     minScore?: number;
+    sessionKey?: string;
     vectorConfig?: TavernVectorConfig;
     docsOverride?: TavernDataBankDoc[];
     embedder?: (texts: string[]) => Promise<number[][]>;
@@ -278,7 +386,7 @@ export const queryTavernDataBankHybridAsync = async (
   const minScore = options?.minScore ?? 0.28;
   const allDocs = options?.docsOverride ?? loadTavernDataBankDocs();
   const docs = allDocs.filter(
-    (doc) => doc.enabled && (doc.boundCardIds.length === 0 || (cardId && doc.boundCardIds.includes(cardId))),
+    (doc) => isDataBankDocActiveForContext(doc, cardId, options?.sessionKey),
   );
   if (docs.length === 0 || !queryText.trim()) return [];
 
@@ -286,7 +394,7 @@ export const queryTavernDataBankHybridAsync = async (
   const hasAuthOrLocal = Boolean(vCfg.apiKey.trim() || parseLocalNetworkApiBaseUrl(vCfg.baseUrl));
   const canEmbed = Boolean(options?.embedder || (vCfg.enabled && vCfg.baseUrl.trim() && hasAuthOrLocal));
   if (!canEmbed) {
-    return queryTavernDataBank(queryText, cardId, { topK, docsOverride: options?.docsOverride }).map((h) => ({ ...h, matchType: 'keyword' }));
+    return queryTavernDataBank(queryText, cardId, { topK, sessionKey: options?.sessionKey, docsOverride: options?.docsOverride }).map((h) => ({ ...h, matchType: 'keyword' }));
   }
 
   // 先做本地关键词打分 Map，并按「高关键词命中优先 + 跨文档轮询覆盖」挑选最多 120 块做向量化，避免第 1 篇长文档挤占全部名额
@@ -409,6 +517,7 @@ export const buildTavernDataBankHybridContextAsync = async (
   cardId?: string,
   options?: {
     topK?: number;
+    sessionKey?: string;
     vectorConfig?: TavernVectorConfig;
     docsOverride?: TavernDataBankDoc[];
     embedder?: (texts: string[]) => Promise<number[][]>;

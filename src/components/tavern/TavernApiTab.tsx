@@ -89,7 +89,7 @@ import {
   type TavernExternalMediaPolicy,
 } from '../../core/tavern/tavernExternalMedia';
 import { LLMClient } from '../../core/ai/llmClient';
-import { DeviceManager } from '../../core/deviceManager';
+import { TavernHardwareDiagCard } from './TavernHardwareDiagCard';
 import {
   clearSettingDomHighlights,
   focusHighlightedSettingElement,
@@ -842,8 +842,6 @@ export const TavernApiTab: React.FC = () => {
   const [domHighlightCount, setDomHighlightCount] = useState(0);
   const [domHighlightIndex, setDomHighlightIndex] = useState(0);
   const domHighlightedElsRef = useRef<HTMLElement[]>([]);
-  const [shockTestStrength, setShockTestStrength] = useState(12);
-  const [shockTestFeedback, setShockTestFeedback] = useState('');
 
   useEffect(() => {
     const root = apiSettingsRootRef.current;
@@ -3053,51 +3051,8 @@ export const TavernApiTab: React.FC = () => {
                             <option value={4}>@D4 倒数第 4 轮</option>
                           </select>
                         </label>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <label className="flex items-center gap-1 text-[9.5px] font-bold text-slate-600">
-                            测试强度
-                            <input
-                              type="number"
-                              min={1}
-                              max={60}
-                              value={shockTestStrength}
-                              onChange={(e) => setShockTestStrength(Math.max(1, Math.min(60, Number(e.target.value) || 10)))}
-                              className="w-12 rounded-lg border border-pink-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-800"
-                            />
-                          </label>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                const res = await DeviceManager.getInstance().setEmsStrength('AB', shockTestStrength, 2);
-                                setShockTestFeedback(`⚡ ${res}`);
-                              } catch (err) {
-                                setShockTestFeedback(err instanceof Error ? err.message : '测试脉冲执行失败');
-                              }
-                            }}
-                            className="rounded-lg bg-pink-600 px-2.5 py-1 text-[9.5px] font-black text-white shadow-xs hover:bg-pink-700 active:scale-95"
-                          >
-                            ⚡ 2秒轻脉冲测试
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                const res = await DeviceManager.getInstance().emergencyStop(true);
-                                setShockTestFeedback(`🛑 ${res}`);
-                              } catch (err) {
-                                setShockTestFeedback(err instanceof Error ? err.message : '急停失败');
-                              }
-                            }}
-                            className="rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 text-[9.5px] font-black text-rose-700 hover:bg-rose-100 active:scale-95"
-                          >
-                            🛑 安全停止
-                          </button>
-                        </div>
                       </div>
-                      {shockTestFeedback && (
-                        <p className="rounded-lg bg-white/85 px-2.5 py-1 text-[9.5px] font-bold text-pink-800">{shockTestFeedback}</p>
-                      )}
+                      <TavernHardwareDiagCard compact />
                     </div>
                   )}
                 </div>
