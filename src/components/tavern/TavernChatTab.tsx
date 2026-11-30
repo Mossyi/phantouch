@@ -217,7 +217,12 @@ import {
   type TavernQuickReplyLifecycleTrigger,
 } from '../../core/tavern/tavernQuickReplies';
 import { getActiveStExtensionPrompts, loadInstalledStExtensions } from '../../core/tavern/stExtensionHost';
-import { loadTavernVectorConfig, recallSemanticTavernHistory } from '../../core/tavern/tavernVectorMemory';
+import {
+  collectWorldbookVectorCandidates,
+  loadTavernVectorConfig,
+  matchWorldbookEntriesByVectorAsync,
+  recallSemanticTavernHistory,
+} from '../../core/tavern/tavernVectorMemory';
 import {
   activateConnectionProfileBoundPreset,
   applyConnectionProfileToConfig,
@@ -7839,6 +7844,43 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       const summaryScanText = memoryState.scanSummaryForWorldInfo && memoryState.summary && memoryState.summaryValid !== false
         ? memoryState.summary
         : '';
+      // ST 1.19 世界书向量语义触发（Vectorized World Info）：稠密向量 + BM25（可选 Rerank），失败时自动静默回退
+      let vectorMatchedWorldbookKeys: Set<string> | undefined;
+      const wiVectorCfg = typeof loadTavernVectorConfig === 'function' ? loadTavernVectorConfig() : null;
+      if (
+        !isOOC
+        && isTavernPromptSectionEnabled(currentGenerationConfig, 'worldbook')
+        && wiVectorCfg?.worldInfoEnabled
+        && typeof collectWorldbookVectorCandidates === 'function'
+        && typeof matchWorldbookEntriesByVectorAsync === 'function'
+      ) {
+        try {
+          const wiCandidates = collectWorldbookVectorCandidates(activeCard, sharedWorldbooks, {
+            chatBoundWorldbookIds,
+            personaBoundWorldbookIds,
+            includeAllEntries: wiVectorCfg.worldInfoForAll === true,
+          });
+          if (wiCandidates.length > 0) {
+            const wiQueryCount = Math.min(6, Math.max(1, wiVectorCfg.queryMessages || 2));
+            const wiQueryText = [
+              ...visibleMessagesForScan
+                .slice(-wiQueryCount)
+                .map((m) => (m.role === 'assistant' ? immersiveHistoryText(m.content) : m.content)),
+              rawText,
+            ].filter(Boolean).join('\n');
+            const wiVecRes = await matchWorldbookEntriesByVectorAsync(wiQueryText, wiCandidates, {
+              config: wiVectorCfg,
+              signal: requestController.signal,
+            });
+            if (!requestAlive()) return;
+            if (wiVecRes.matchedKeys.size > 0) {
+              vectorMatchedWorldbookKeys = wiVecRes.matchedKeys;
+            }
+          }
+        } catch {
+          // 向量接口不可用或超时时静默回退至关键词 + 本地词法余弦匹配，绝不阻塞发消息
+        }
+      }
       const combinedWorldbookResult = !isOOC && isTavernPromptSectionEnabled(currentGenerationConfig, 'worldbook')
         ? TavernCardParser.resolveCombinedWorldbookInjection(
             activeCard,
@@ -7860,6 +7902,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               insertionStrategy: currentGenerationConfig.worldbookInsertionStrategy,
               defaultCaseSensitive: currentGenerationConfig.worldbookDefaultCaseSensitive,
               defaultMatchWholeWords: currentGenerationConfig.worldbookDefaultMatchWholeWords,
+              ...(vectorMatchedWorldbookKeys ? { vectorMatchedEntryKeys: vectorMatchedWorldbookKeys } : {}),
+              ...(wiVectorCfg?.worldInfoEnabled && typeof wiVectorCfg.worldInfoMinScore === 'number'
+                ? { vectorThreshold: wiVectorCfg.worldInfoMinScore }
+                : {}),
               worldInfoRegexScripts: currentStRegexScripts,
               scanData: { trigger: (isSilentEmptyAdvance || /^[（(]?\s*继续\s*[)）]?$/.test(rawText.trim())) ? 'continue' : 'normal' },
             },
@@ -7911,7 +7957,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       const droppedCount = combinedWorldbookResult.droppedMatches.length;
       if (allLorebookMatches.length > 0 || droppedCount > 0) {
         const hitLabel = allLorebookMatches.length > 0
-          ? `📚 剧情世界书：${allLorebookMatches.slice(0, 4).map((match) => match.entry.name || match.entry.keywords[0] || '常驻设定').join('、')}`
+          ? `📚 剧情世界书：${allLorebookMatches.slice(0, 4).map((match) => `${match.triggerSource === 'vector' ? '🧠' : ''}${match.entry.name || match.entry.keywords[0] || '常驻设定'}`).join('、')}`
           : '📚 剧情世界书';
         const overflowSuffix = droppedCount > 0 ? `（⚠️ ${droppedCount} 条超出预算未注入）` : '';
         setLorebookToast(`${hitLabel}${overflowSuffix}`);

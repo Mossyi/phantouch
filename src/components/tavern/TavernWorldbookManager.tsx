@@ -23,6 +23,7 @@ import {
   saveTavernDataBankDocs,
 } from '../../core/tavern/tavernDataBank';
 import { loadBranchLibrary } from '../../core/tavern/tavernBranchMemory';
+import { loadTavernVectorConfig, saveTavernVectorConfig } from '../../core/tavern/tavernVectorMemory';
 import {
   MAX_TAVERN_WORLDBOOKS,
   TAVERN_WORLDBOOKS_CHANGED_EVENT,
@@ -97,6 +98,8 @@ export const TavernWorldbookManager: React.FC = () => {
   const [wikiFetching, setWikiFetching] = useState(false);
   const wikiControllerRef = useRef<AbortController | null>(null);
   const [entryQuery, setEntryQuery] = useState('');
+  const [wiVectorEnabled, setWiVectorEnabled] = useState<boolean>(() => loadTavernVectorConfig().worldInfoEnabled === true);
+  const [wiVectorForAll, setWiVectorForAll] = useState<boolean>(() => loadTavernVectorConfig().worldInfoForAll === true);
   const [entryFilter, setEntryFilter] = useState<'all' | 'enabled' | 'disabled' | 'constant' | 'keyword'>('all');
   const [entrySort, setEntrySort] = useState<'order' | 'priority' | 'name'>('order');
   const [pendingImport, setPendingImport] = useState<{
@@ -1734,6 +1737,31 @@ export const TavernWorldbookManager: React.FC = () => {
                         </button>
                       </>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cur = loadTavernVectorConfig();
+                        const nextEnabled = !wiVectorEnabled;
+                        const saved = saveTavernVectorConfig({ ...cur, worldInfoEnabled: nextEnabled });
+                        setWiVectorEnabled(saved.worldInfoEnabled === true);
+                        setWiVectorForAll(saved.worldInfoForAll === true);
+                        setNotice(nextEnabled
+                          ? `🧠 已开启世界书稠密向量语义触发（可在「扩展→向量记忆」调整阈值/全局兜底与一键预索引）`
+                          : '已关闭世界书稠密向量语义触发（已标记词条仍保留本地词法余弦回退）');
+                      }}
+                      className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
+                        wiVectorEnabled
+                          ? 'border-violet-400 bg-violet-600 text-white shadow-xs'
+                          : 'border-violet-200 bg-violet-50/70 text-violet-700 hover:bg-violet-100'
+                      }`}
+                      title="切换 ST 1.19 世界书稠密向量语义触发（无需命中字面关键词也能按语义相似度召回条目）"
+                    >
+                      🧠 向量触发:{wiVectorEnabled ? (wiVectorForAll ? '全局开' : '已开') : '关'}
+                      {(() => {
+                        const vecCnt = selected.entries.filter((e) => e.enabled && e.vectorized).length;
+                        return vecCnt > 0 ? ` (${vecCnt})` : '';
+                      })()}
+                    </button>
                     {filteredSelectedEntries.length > 0 && filteredSelectedEntries.length < selected.entries.length && (
                       <button
                         type="button"

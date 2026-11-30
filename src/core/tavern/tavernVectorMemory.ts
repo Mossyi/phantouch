@@ -3,6 +3,8 @@ import { sanitizeApiKeyForHeader } from '../apiKeyPool';
 import { fetchTextWithTimeout } from '../httpClient';
 import { immersiveHistoryText } from './immersiveEnvelope';
 import type { RecallHit } from './tavernBranchMemory';
+import type { TavernCharacterCard } from './tavernTypes';
+import type { TavernWorldbook } from './tavernWorldbooks';
 
 export const TAVERN_VECTOR_CONFIG_KEY = 'ycy_tavern_vector_config_v1';
 const VECTOR_DB_NAME = 'ycy_tavern_vector_memory_db';
@@ -26,6 +28,14 @@ export interface TavernVectorConfig {
   queryMessages: number;
   /** ST 1.19 `include_wi`：是否允许向量召回片段附带参与世界书关键词扫描 */
   includeWorldInfo: boolean;
+  /** ST 1.19 `enabled_world_info`：启用世界书真实稠密向量语义触发 */
+  worldInfoEnabled?: boolean;
+  /** ST 1.19 `enabled_for_all`：全局语义兜底——未勾选 vectorized 的普通世界书条目也允许被语义向量唤起 */
+  worldInfoForAll?: boolean;
+  /** ST 1.19 `max_entries`：单轮世界书语义向量最多激活条目数（1..15，默认 5） */
+  worldInfoMaxEntries?: number;
+  /** 世界书向量语义相似度阈值（0.05..0.95，默认 0.30） */
+  worldInfoMinScore?: number;
   /** 混合检索二次精排（Rerank API，兼容硅基流动 / Cohere / Jina `/v1/rerank`） */
   rerankEnabled?: boolean;
   rerankBaseUrl?: string;
@@ -47,6 +57,10 @@ export const DEFAULT_TAVERN_VECTOR_CONFIG: TavernVectorConfig = {
   protectRecent: 8,
   queryMessages: 2,
   includeWorldInfo: false,
+  worldInfoEnabled: false,
+  worldInfoForAll: false,
+  worldInfoMaxEntries: 5,
+  worldInfoMinScore: 0.3,
   rerankEnabled: false,
   rerankBaseUrl: 'https://api.siliconflow.cn/v1',
   rerankModel: 'BAAI/bge-reranker-v2-m3',
@@ -75,6 +89,8 @@ export const normalizeTavernVectorConfig = (value: unknown): TavernVectorConfig 
     : DEFAULT_TAVERN_VECTOR_CONFIG.chunkSize;
   const rerankBaseUrl = parseCustomModelApiBaseUrl(raw.rerankBaseUrl) || DEFAULT_TAVERN_VECTOR_CONFIG.rerankBaseUrl!;
   const rerankRememberApiKey = raw.rerankRememberApiKey === true;
+  const wiMaxRaw = Number(raw.worldInfoMaxEntries);
+  const wiMinScoreRaw = Number(raw.worldInfoMinScore);
   return {
     enabled: raw.enabled === true,
     baseUrl,
@@ -88,6 +104,10 @@ export const normalizeTavernVectorConfig = (value: unknown): TavernVectorConfig 
     protectRecent: Number.isFinite(protectRaw) ? Math.min(30, Math.max(0, Math.round(protectRaw))) : 8,
     queryMessages: Number.isFinite(queryMsgRaw) ? Math.min(6, Math.max(1, Math.round(queryMsgRaw))) : 2,
     includeWorldInfo: raw.includeWorldInfo === true,
+    worldInfoEnabled: raw.worldInfoEnabled === true,
+    worldInfoForAll: raw.worldInfoForAll === true,
+    worldInfoMaxEntries: Number.isFinite(wiMaxRaw) ? Math.min(15, Math.max(1, Math.round(wiMaxRaw))) : 5,
+    worldInfoMinScore: Number.isFinite(wiMinScoreRaw) ? Math.min(0.95, Math.max(0.05, Math.round(wiMinScoreRaw * 100) / 100)) : 0.3,
     rerankEnabled: raw.rerankEnabled === true,
     rerankBaseUrl,
     rerankModel: typeof raw.rerankModel === 'string' && raw.rerankModel.trim() ? raw.rerankModel.trim().slice(0, 160) : DEFAULT_TAVERN_VECTOR_CONFIG.rerankModel,
@@ -917,4 +937,302 @@ export const vectorizeChatMessagesBatch = async (
   }
 
   return { totalChunks: total, newlyEmbedded, alreadyCached };
+};
+
+export interface TavernVectorWorldbookCandidate {
+  /** 与 `matchTavernWorldbooks` 保持完全一致的键：`${bookId}::${entryId}` */
+  key: string;
+  bookId: string;
+  bookName: string;
+  entryId: string;
+  entryName: string;
+  keywords: string[];
+  content: string;
+  vectorized?: boolean;
+}
+
+export interface TavernVectorWorldbookHit {
+  key: string;
+  bookId: string;
+  bookName: string;
+  entryId: string;
+  entryName: string;
+  score: number;
+}
+
+const buildWorldbookCandidateDocument = (candidate: TavernVectorWorldbookCandidate): string => (
+  [
+    candidate.entryName ? `条目：${candidate.entryName}` : '',
+    candidate.keywords.length > 0 ? `关键词：${candidate.keywords.join('、')}` : '',
+    candidate.content.trim().slice(0, 1_200),
+  ].filter(Boolean).join('\n')
+);
+
+/**
+ * 收集当前对话上下文中所有可参与「向量语义触发」的世界书候选条目
+ * （对齐 ST 1.19 `extensions/vectors/index.js: activateWorldInfo` 及 `TavernCardParser.resolveCombinedWorldbookInjection` 书籍过滤规则）。
+ */
+export const collectWorldbookVectorCandidates = (
+  card: Pick<TavernCharacterCard, 'id' | 'name' | 'linkedWorldbookId' | 'worldBookName' | 'worldBookEntries'> | null | undefined,
+  sharedBooks: readonly TavernWorldbook[],
+  options: {
+    chatBoundWorldbookIds?: string[];
+    personaBoundWorldbookIds?: string[];
+    includeAllEntries?: boolean;
+    maxCandidates?: number;
+  } = {},
+): TavernVectorWorldbookCandidate[] => {
+  const includeAll = options.includeAllEntries === true;
+  const maxCandidates = Math.min(300, Math.max(1, options.maxCandidates ?? 180));
+  const chatBoundSet = new Set(options.chatBoundWorldbookIds || []);
+  const personaBoundSet = new Set(options.personaBoundWorldbookIds || []);
+  const out: TavernVectorWorldbookCandidate[] = [];
+  const seenKeys = new Set<string>();
+
+  const pushEntry = (
+    bookId: string,
+    bookName: string,
+    entry: {
+      id: string;
+      name?: string;
+      keywords?: string[];
+      content?: string;
+      enabled?: boolean;
+      constant?: boolean;
+      vectorized?: boolean;
+    },
+  ) => {
+    if (out.length >= maxCandidates) return;
+    if (entry.enabled === false || entry.constant === true) return;
+    if (!includeAll && entry.vectorized !== true) return;
+    const cleanContent = String(entry.content || '').trim();
+    if (!cleanContent) return;
+    const key = `${bookId}::${entry.id}`;
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    out.push({
+      key,
+      bookId,
+      bookName,
+      entryId: entry.id,
+      entryName: String(entry.name || entry.keywords?.[0] || entry.id).trim(),
+      keywords: Array.isArray(entry.keywords) ? entry.keywords.filter((k) => typeof k === 'string' && k.trim()).map((k) => k.trim()) : [],
+      content: cleanContent,
+      ...(entry.vectorized ? { vectorized: true } : {}),
+    });
+  };
+
+  if (card) {
+    const hasSyncedLinkedBook = Boolean(
+      card.linkedWorldbookId && sharedBooks.some((book) => book.id === card.linkedWorldbookId),
+    );
+    if (!hasSyncedLinkedBook && Array.isArray(card.worldBookEntries) && card.worldBookEntries.length > 0) {
+      const embeddedBookId = `cardbook_${card.id}`;
+      const embeddedBookName = card.worldBookName || `${card.name} 内置世界书`;
+      card.worldBookEntries.forEach((entry, index) => {
+        pushEntry(embeddedBookId, embeddedBookName, {
+          id: entry.id || `cardbook_${index}`,
+          name: entry.name,
+          keywords: entry.keywords,
+          content: entry.content,
+          enabled: entry.enabled,
+          constant: entry.constant,
+          vectorized: entry.vectorized,
+        });
+      });
+    }
+  }
+
+  for (const book of sharedBooks) {
+    if (out.length >= maxCandidates) break;
+    const explicitlyBound = chatBoundSet.has(book.id) || personaBoundSet.has(book.id);
+    if (!book.enabled && !explicitlyBound) continue;
+    if (!explicitlyBound && card?.id && book.boundCardIds && book.boundCardIds.length > 0 && !book.boundCardIds.includes(card.id)) {
+      continue;
+    }
+    for (const entry of book.entries || []) {
+      pushEntry(book.id, book.name, entry);
+      if (out.length >= maxCandidates) break;
+    }
+  }
+
+  return out;
+};
+
+/**
+ * ST 1.19 `extensions/vectors/index.js: activateWorldInfo` 真实稠密向量语义召回：
+ * 结合 IndexedDB 向量缓存、余弦相似度、轻量 BM25 专有名词补偿与可选 Rerank 精排，
+ * 返回命中的世界书条目键集合（`${bookId}::${entryId}`），供 `resolveCombinedWorldbookInjection` 精准唤起。
+ */
+export const matchWorldbookEntriesByVectorAsync = async (
+  queryText: string,
+  candidates: readonly TavernVectorWorldbookCandidate[],
+  options: {
+    config?: TavernVectorConfig;
+    signal?: AbortSignal;
+    /** 可选测试注入嵌入器（绕过真实 HTTP） */
+    embedFn?: (texts: string[], signal?: AbortSignal) => Promise<number[][]>;
+  } = {},
+): Promise<{ matchedKeys: Set<string>; hits: TavernVectorWorldbookHit[] }> => {
+  const config = options.config || loadTavernVectorConfig();
+  const cleanQuery = String(queryText || '').trim();
+  if (!config.worldInfoEnabled || !cleanQuery || candidates.length === 0) {
+    return { matchedKeys: new Set(), hits: [] };
+  }
+  const hasRemoteCredential = Boolean(config.apiKey.trim() || parseLocalNetworkApiBaseUrl(config.baseUrl));
+  if (!options.embedFn && !hasRemoteCredential) {
+    return { matchedKeys: new Set(), hits: [] };
+  }
+
+  const maxEntries = Math.min(15, Math.max(1, config.worldInfoMaxEntries ?? 5));
+  const minScore = Math.min(0.95, Math.max(0.05, config.worldInfoMinScore ?? 0.3));
+  const docs = candidates.map(buildWorldbookCandidateDocument);
+
+  let queryVec: number[] | null = null;
+  let candidateVecs: Array<number[] | null> = [];
+
+  if (options.embedFn) {
+    const allVecs = await options.embedFn([cleanQuery.slice(0, 1_500), ...docs], options.signal);
+    queryVec = allVecs[0] || null;
+    candidateVecs = allVecs.slice(1).map((v) => (Array.isArray(v) && v.length > 0 ? v : null));
+  } else {
+    const [qRes, cRes] = await Promise.all([
+      fetchOpenAIEmbeddings([cleanQuery.slice(0, 1_500)], config, options.signal),
+      embedTextsWithCache(
+        'worldbook_vec',
+        candidates.map((c, idx) => ({ id: c.key, text: docs[idx] })),
+        config,
+        options.signal,
+      ),
+    ]);
+    queryVec = qRes[0] || null;
+    candidateVecs = cRes;
+  }
+
+  if (!queryVec || queryVec.length === 0) {
+    return { matchedKeys: new Set(), hits: [] };
+  }
+
+  const bm25Scores = computeBm25LexicalScores(cleanQuery, docs);
+  let scored = candidates
+    .map((candidate, idx) => {
+      const vec = candidateVecs[idx];
+      if (!vec || vec.length === 0) return null;
+      const cos = Math.max(0, cosineSimilarity(queryVec!, vec));
+      const bm25 = bm25Scores[idx] || 0;
+      const blended = Math.min(1, cos * 0.85 + bm25 * 0.15);
+      return {
+        candidate,
+        doc: docs[idx],
+        cosine: cos,
+        score: Math.round(blended * 1000) / 1000,
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null)
+    .sort((a, b) => b.score - a.score);
+
+  if (config.rerankEnabled && !options.embedFn && scored.length > 1) {
+    try {
+      const topPool = scored.slice(0, Math.min(20, Math.max(maxEntries * 2, 10)));
+      const reranked = await fetchRerankScores(
+        cleanQuery.slice(0, 1_500),
+        topPool.map((p) => p.doc),
+        config,
+        options.signal,
+      );
+      if (reranked.length > 0) {
+        const rrMap = new Map(reranked.map((r) => [r.index, r.relevanceScore]));
+        scored = topPool
+          .map((item, i) => {
+            const rr = rrMap.get(i);
+            const nextScore = rr !== undefined ? Math.round((rr * 0.7 + item.score * 0.3) * 1000) / 1000 : item.score;
+            return { ...item, score: nextScore };
+          })
+          .sort((a, b) => b.score - a.score);
+      }
+    } catch {
+      // Rerank 失败时自动回退至余弦 + BM25 混合得分
+    }
+  }
+
+  const picked = scored
+    .filter((item) => item.score >= minScore)
+    .slice(0, maxEntries);
+
+  const hits: TavernVectorWorldbookHit[] = picked.map((item) => ({
+    key: item.candidate.key,
+    bookId: item.candidate.bookId,
+    bookName: item.candidate.bookName,
+    entryId: item.candidate.entryId,
+    entryName: item.candidate.entryName,
+    score: item.score,
+  }));
+
+  return {
+    matchedKeys: new Set(hits.map((h) => h.key)),
+    hits,
+  };
+};
+
+/**
+ * 一键预索引当前世界书候选条目向量（命中 IndexedDB 缓存的条目自动跳过，零重复计费）。
+ */
+export const vectorizeWorldbookEntriesBatch = async (
+  candidates: readonly TavernVectorWorldbookCandidate[],
+  config: TavernVectorConfig,
+  onProgress?: (progress: { done: number; total: number; newlyEmbedded: number }) => void,
+  signal?: AbortSignal,
+): Promise<{ totalEntries: number; newlyEmbedded: number; alreadyCached: number }> => {
+  if (!config.baseUrl) throw new Error('请先配置 Embedding API 地址');
+  const total = candidates.length;
+  if (total === 0) {
+    onProgress?.({ done: 0, total: 0, newlyEmbedded: 0 });
+    return { totalEntries: 0, newlyEmbedded: 0, alreadyCached: 0 };
+  }
+
+  const endpointTag = contentHash(config.baseUrl.trim().toLowerCase());
+  const missing: Array<{ candidate: TavernVectorWorldbookCandidate; text: string; key: string; hash: string }> = [];
+  let alreadyCached = 0;
+
+  for (const candidate of candidates) {
+    if (signal?.aborted) throw new DOMException('已取消世界书向量化', 'AbortError');
+    const text = buildWorldbookCandidateDocument(candidate);
+    const hash = contentHash(text);
+    const key = `worldbook_vec::${endpointTag}::${config.model}::${candidate.key}`;
+    const cached = await getCachedVector(key);
+    if (cached && cached.hash === hash && Array.isArray(cached.vector) && cached.vector.length > 0) {
+      alreadyCached += 1;
+    } else {
+      missing.push({ candidate, text, key, hash });
+    }
+  }
+
+  let done = alreadyCached;
+  let newlyEmbedded = 0;
+  onProgress?.({ done, total, newlyEmbedded });
+
+  for (let offset = 0; offset < missing.length; offset += 24) {
+    if (signal?.aborted) throw new DOMException('已取消世界书向量化', 'AbortError');
+    const batch = missing.slice(offset, offset + 24);
+    const vectors = await fetchOpenAIEmbeddings(batch.map((b) => b.text), config, signal);
+    for (let i = 0; i < batch.length; i += 1) {
+      const vec = vectors[i];
+      if (!vec || vec.length === 0) continue;
+      const item = batch[i];
+      await putCachedVector({
+        key: item.key,
+        cardId: 'worldbook_vec',
+        messageId: item.candidate.key,
+        model: config.model,
+        hash: item.hash,
+        vector: vec,
+        updatedAt: Date.now(),
+      });
+      newlyEmbedded += 1;
+      done += 1;
+    }
+    onProgress?.({ done, total, newlyEmbedded });
+  }
+
+  return { totalEntries: total, newlyEmbedded, alreadyCached };
 };

@@ -87,12 +87,16 @@ import {
 import {
   TavernVectorConfig,
   clearTavernVectorIndex,
+  collectWorldbookVectorCandidates,
   getTavernVectorIndexStats,
   loadTavernVectorConfig,
   saveTavernVectorConfig,
   vectorizeChatMessagesBatch,
+  vectorizeWorldbookEntriesBatch,
   type TavernVectorIndexStats,
 } from '../../core/tavern/tavernVectorMemory';
+import { loadTavernWorldbooks } from '../../core/tavern/tavernWorldbooks';
+import { loadChatWorldbookIds } from '../../core/tavern/tavernData';
 import {
   TavernTranslationConfig,
   loadTavernTranslationConfig,
@@ -2194,6 +2198,60 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
               召回的语义片段也参与世界书关键词触发（ST include_wi）
             </label>
 
+            {/* ST 1.19 世界书向量语义触发（Vectorized World Info） */}
+            <div className="space-y-2 rounded-2xl border border-violet-200/80 bg-violet-50/45 p-3">
+              <label className="flex items-center justify-between gap-2 text-[10.5px] font-black text-violet-900 cursor-pointer">
+                <span>🧠 启用世界书向量语义触发（ST Vectorized World Info）</span>
+                <input
+                  type="checkbox"
+                  checked={vectorConfig.worldInfoEnabled === true}
+                  onChange={(e) => setVectorConfig((prev) => ({ ...prev, worldInfoEnabled: e.target.checked }))}
+                  className="h-3.5 w-3.5 accent-violet-600"
+                />
+              </label>
+              <p className="text-[9px] text-violet-800/85">
+                未命中字面关键词时，通过稠密向量余弦相似度 + BM25（可选 Rerank）自动唤起语义相关的世界书条目，自动复用上方 Embedding 通道与 IndexedDB 缓存。
+              </p>
+              {vectorConfig.worldInfoEnabled && (
+                <div className="space-y-2 pt-1">
+                  <label className="flex items-center gap-2 text-[9.5px] font-bold text-violet-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={vectorConfig.worldInfoForAll === true}
+                      onChange={(e) => setVectorConfig((prev) => ({ ...prev, worldInfoForAll: e.target.checked }))}
+                      className="h-3.5 w-3.5 accent-violet-600"
+                    />
+                    对全部已启用世界书条目生效（全局语义兜底，不限于单独勾选「向量语义」的条目 · ST enabled_for_all）
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block text-[9.5px] font-bold text-violet-800">
+                      单轮最多激活条数 (1-15)
+                      <input
+                        type="number"
+                        min={1}
+                        max={15}
+                        value={vectorConfig.worldInfoMaxEntries ?? 5}
+                        onChange={(e) => setVectorConfig((prev) => ({ ...prev, worldInfoMaxEntries: Math.min(15, Math.max(1, Number(e.target.value) || 5)) }))}
+                        className="mt-1 w-full rounded-xl border border-violet-100 bg-white px-2.5 py-1.5 font-mono text-[10px]"
+                      />
+                    </label>
+                    <label className="block text-[9.5px] font-bold text-violet-800">
+                      语义相似度阈值 (0.05-0.95)
+                      <input
+                        type="number"
+                        step={0.05}
+                        min={0.05}
+                        max={0.95}
+                        value={vectorConfig.worldInfoMinScore ?? 0.3}
+                        onChange={(e) => setVectorConfig((prev) => ({ ...prev, worldInfoMinScore: Math.min(0.95, Math.max(0.05, Number(e.target.value) || 0.3)) }))}
+                        className="mt-1 w-full rounded-xl border border-violet-100 bg-white px-2.5 py-1.5 font-mono text-[10px]"
+                      />
+                    </label>
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* 混合检索 BM25 + Embedding + Rerank 二次精排 */}
             <div className="space-y-2 rounded-2xl border border-emerald-200/80 bg-emerald-50/45 p-3">
               <label className="flex items-center justify-between gap-2 text-[10.5px] font-black text-emerald-900 cursor-pointer">
@@ -2353,6 +2411,57 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                     className="rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-3 py-1.5 text-[10px] font-black text-white shadow-xs active:scale-95"
                   >
                     🚀 一键全量向量化当前角色历史
+                  </button>
+                )}
+                {!vectorizing && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (vectorizing) return;
+                      const store = TavernStore.getInstance();
+                      const activeCard = store.getActiveCard();
+                      const saved = saveTavernVectorConfig(vectorConfig);
+                      setVectorConfig(saved);
+                      const candidates = collectWorldbookVectorCandidates(
+                        activeCard,
+                        loadTavernWorldbooks(),
+                        {
+                          chatBoundWorldbookIds: activeCard ? loadChatWorldbookIds(activeCard.id) : [],
+                          includeAllEntries: saved.worldInfoForAll === true,
+                        },
+                      );
+                      if (candidates.length === 0) {
+                        return flashNotice(saved.worldInfoForAll
+                          ? '当前暂无已启用的非蓝灯世界书条目可索引'
+                          : '当前没有勾选「向量语义激活」的词条（可勾选上方「对全部世界书条目生效」或先在世界书里标记词条）');
+                      }
+                      vectorizeControllerRef.current?.abort();
+                      const controller = new AbortController();
+                      vectorizeControllerRef.current = controller;
+                      setVectorizing(true);
+                      try {
+                        setVectorProgress({ done: 0, total: candidates.length, newlyEmbedded: 0 });
+                        const res = await vectorizeWorldbookEntriesBatch(
+                          candidates,
+                          saved,
+                          (p) => { if (isMountedRef.current) setVectorProgress(p); },
+                          controller.signal,
+                        );
+                        if (!isMountedRef.current) return;
+                        flashNotice(`🧠 世界书向量预索引完成：共 ${res.totalEntries} 条（新增 ${res.newlyEmbedded}，命中缓存 ${res.alreadyCached}）`);
+                        await refreshVectorStats();
+                      } catch (err) {
+                        if (isMountedRef.current && !(err instanceof DOMException && err.name === 'AbortError')) {
+                          flashNotice(err instanceof Error ? err.message : '世界书向量预索引失败');
+                        }
+                      } finally {
+                        if (vectorizeControllerRef.current === controller) vectorizeControllerRef.current = null;
+                        if (isMountedRef.current) setVectorizing(false);
+                      }
+                    }}
+                    className="rounded-xl border border-violet-300 bg-violet-50 px-3 py-1.5 text-[10px] font-black text-violet-800 hover:bg-violet-100 active:scale-95"
+                  >
+                    🧠 一键预索引当前世界书向量
                   </button>
                 )}
                 <button

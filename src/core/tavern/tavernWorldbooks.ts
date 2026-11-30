@@ -145,6 +145,8 @@ export interface TavernWorldbookMatch {
   bookId: string;
   bookName: string;
   entry: TavernWorldbookEntry;
+  /** 触发来源（常驻 / 关键词 / 向量语义 / 粘性续期 / 兜底） */
+  triggerSource?: 'constant' | 'keyword' | 'vector' | 'sticky' | 'fallback';
 }
 
 export interface TavernWorldbookDepthEntry {
@@ -1211,15 +1213,23 @@ export const matchTavernWorldbooks = (
 
           let triggered = false;
           let hitScore = 0;
+          let triggerSource: TavernWorldbookMatch['triggerSource'];
           if (entry.constant || forceActivate || isStickyActive) {
             triggered = true;
             hitScore = entry.constant || forceActivate ? 100 : 1;
+            triggerSource = entry.constant || forceActivate ? 'constant' : 'sticky';
           } else if (entry.vectorized === true) {
             // ST 1.19 向量语义触发：优先使用外部稠密向量召回集合，未提供时启用本地中英双语 n-gram 余弦相似度
             const externallyMatched = Boolean(options.vectorMatchedEntryKeys?.has(key));
             if (externallyMatched) {
-              triggered = true;
-              hitScore = 50;
+              const prob = entry.probability ?? 100;
+              if (prob >= 100 || rng() * 100 < prob) {
+                triggered = true;
+                hitScore = 50;
+                triggerSource = 'vector';
+              } else {
+                failedProbIds.add(key);
+              }
             } else if (effectiveScanText) {
               const docText = `${entry.name} ${entry.keywords.join(' ')} ${cleanBody.slice(0, 600)}`;
               const sim = computeWorldbookLexicalCosine(effectiveScanText, docText);
@@ -1228,6 +1238,7 @@ export const matchTavernWorldbooks = (
                 if (prob >= 100 || rng() * 100 < prob) {
                   triggered = true;
                   hitScore = Math.max(1, Math.round(sim * 100));
+                  triggerSource = 'vector';
                 } else {
                   failedProbIds.add(key);
                 }
@@ -1240,9 +1251,29 @@ export const matchTavernWorldbooks = (
               if (prob >= 100 || rng() * 100 < prob) {
                 triggered = true;
                 hitScore = countKeywordScore(effectiveScanText, effectiveMatchEntry, options.macroContext);
+                triggerSource = 'keyword';
               } else {
                 failedProbIds.add(key);
               }
+            } else if (options.vectorMatchedEntryKeys?.has(key)) {
+              // ST 1.19 `enabled_for_all`：全局语义兜底——未命中字面关键词但命中稠密向量召回
+              const prob = entry.probability ?? 100;
+              if (prob >= 100 || rng() * 100 < prob) {
+                triggered = true;
+                hitScore = 45;
+                triggerSource = 'vector';
+              } else {
+                failedProbIds.add(key);
+              }
+            }
+          } else if (options.vectorMatchedEntryKeys?.has(key)) {
+            const prob = entry.probability ?? 100;
+            if (prob >= 100 || rng() * 100 < prob) {
+              triggered = true;
+              hitScore = 45;
+              triggerSource = 'vector';
+            } else {
+              failedProbIds.add(key);
             }
           }
 
@@ -1261,6 +1292,7 @@ export const matchTavernWorldbooks = (
               bookId: book.id,
               bookName: book.name,
               entry: resolvedEntry,
+              ...(triggerSource ? { triggerSource } : {}),
             },
             score: hitScore,
             isCharBound,
