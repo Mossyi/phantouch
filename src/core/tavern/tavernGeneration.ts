@@ -144,6 +144,12 @@ export interface TavernGenerationConfig {
   reasoningAutoExpand?: boolean;
   /** ST 1.19 `message_token_count_enabled`：每条消息显示估算 Token 数与耗时信息（默认开启，设为 false 隐藏） */
   showMessageTokenCount?: boolean;
+  /** ST 1.19 `gestures`：移动端左右滑动 AI 气泡切换/新抽 Swipe 候选回复（默认开启，设为 false 关闭） */
+  touchSwipeGestures?: boolean;
+  /** 双击消息气泡原地快速进入编辑（默认开启，设为 false 关闭） */
+  doubleTapEditMessage?: boolean;
+  /** 超过 1200 字的较早历史楼层（非最新 2 条）自动柔和折叠以提升长对话滚动帧率（默认开启，设为 false 关闭） */
+  collapseLongOldMessages?: boolean;
   /** ST 1.19 `openai.js: n`：单次发送并行生成候选回复数（1..4，默认 1；>1 时自动产出多条 Swipe 供切换） */
   candidateCount?: number;
   /** ST 1.19 `openai.js: assistant_impersonation`：AI 代写玩家回复时的开头引导预填文本（支持宏） */
@@ -403,6 +409,9 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(raw.quickImpersonate === true ? { quickImpersonate: true } : {}),
     ...(raw.reasoningAutoExpand === true ? { reasoningAutoExpand: true } : {}),
     ...(raw.showMessageTokenCount === false ? { showMessageTokenCount: false } : {}),
+    ...(raw.touchSwipeGestures === false ? { touchSwipeGestures: false } : {}),
+    ...(raw.doubleTapEditMessage === false ? { doubleTapEditMessage: false } : {}),
+    ...(raw.collapseLongOldMessages === false ? { collapseLongOldMessages: false } : {}),
     ...(raw.candidateCount !== undefined && Number(raw.candidateCount) > 1
       ? { candidateCount: finiteNumber(raw.candidateCount, 1, 1, 4, 0) }
       : {}),

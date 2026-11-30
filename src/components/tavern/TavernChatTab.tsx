@@ -322,6 +322,7 @@ const TavernGalleryModal = lazy(() => import('./TavernChatToolsModals').then((m)
 const TavernHardwareDiagCard = lazy(() => import('./TavernHardwareDiagCard').then((m) => ({ default: m.TavernHardwareDiagCard })));
 const TavernMacroBrowserModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernMacroBrowserModal })));
 const TavernRecentChatsModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernRecentChatsModal })));
+const TavernSlashCommandBrowserModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernSlashCommandBrowserModal })));
 const TavernCreatorNotesModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernCreatorNotesModal })));
 const TavernGroupStrategyModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernGroupStrategyModal })));
 const TavernGuidedRegenModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernGuidedRegenModal })));
@@ -755,6 +756,7 @@ import {
   Mic,
   Minimize2,
   MonitorPlay,
+  MoreHorizontal,
   OctagonX,
   Palette,
   Pencil,
@@ -773,6 +775,7 @@ import {
   Sparkles,
   Square,
   Target,
+  Terminal,
   Trash2,
   Upload,
   UserCheck,
@@ -1462,6 +1465,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [showGalleryModal, setShowGalleryModal] = useState(false);
   const [showHardwareDiagModal, setShowHardwareDiagModal] = useState(false);
   const [showMacroBrowserModal, setShowMacroBrowserModal] = useState(false);
+  const [showSlashBrowserModal, setShowSlashBrowserModal] = useState(false);
+  const [showHeaderMoreMenu, setShowHeaderMoreMenu] = useState(false);
   const [showRecentChatsModal, setShowRecentChatsModal] = useState(false);
   const [recentChatsList, setRecentChatsList] = useState<TavernRecentChatItem[]>([]);
   const [tavernFullscreen, setTavernFullscreen] = useState<boolean>(() => isTavernFullscreenActive());
@@ -2220,6 +2225,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   useOverlayBack(() => setShowGalleryModal(false), showGalleryModal);
   useOverlayBack(() => setShowHardwareDiagModal(false), showHardwareDiagModal);
   useOverlayBack(() => setShowMacroBrowserModal(false), showMacroBrowserModal);
+  useOverlayBack(() => setShowSlashBrowserModal(false), showSlashBrowserModal);
+  useOverlayBack(() => setShowHeaderMoreMenu(false), showHeaderMoreMenu);
   useOverlayBack(() => setShowRecentChatsModal(false), showRecentChatsModal);
   useOverlayBack(() => applyTavernFullscreen(false), tavernFullscreen);
   useOverlayBack(() => setShowWallpaperModal(false), showWallpaperModal);
@@ -5941,23 +5948,43 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   };
 
   const handleMessageTouchEnd = (e: React.TouchEvent, messageId: string, hasCandidates: boolean) => {
-    if (!hasCandidates || !touchStartPosRef.current || touchStartPosRef.current.messageId !== messageId) {
+    if (!touchStartPosRef.current || touchStartPosRef.current.messageId !== messageId) {
       touchStartPosRef.current = null;
       return;
     }
     const touch = e.changedTouches[0];
-    if (touch) {
-      const deltaX = touch.clientX - touchStartPosRef.current.x;
-      const deltaY = touch.clientY - touchStartPosRef.current.y;
-      if (Math.abs(deltaX) > 40 && Math.abs(deltaX) > Math.abs(deltaY) * 1.4) {
-        if (deltaX > 0) {
-          switchAssistantCandidate(messageId, -1);
-        } else {
+    const startX = touchStartPosRef.current.x;
+    const startY = touchStartPosRef.current.y;
+    touchStartPosRef.current = null;
+    if (!touch || store.getGenerationConfig().touchSwipeGestures === false) return;
+
+    const deltaX = touch.clientX - startX;
+    const deltaY = touch.clientY - startY;
+    if (Math.abs(deltaX) > 52 && Math.abs(deltaX) > Math.abs(deltaY) * 1.6) {
+      const targetMsg = messagesRef.current.find((m) => m.id === messageId);
+      if (!targetMsg || targetMsg.role !== 'assistant') return;
+      if (deltaX > 0) {
+        if (hasCandidates) switchAssistantCandidate(messageId, -1);
+      } else {
+        const candidates = targetMsg.candidateReplies || [];
+        const activeIdx = Number.isInteger(targetMsg.activeCandidateIndex)
+          ? targetMsg.activeCandidateIndex!
+          : Math.max(0, candidates.indexOf(targetMsg.content));
+        const hasNextCandidate = hasCandidates && activeIdx < candidates.length - 1;
+        if (hasNextCandidate) {
           switchAssistantCandidate(messageId, 1);
+        } else {
+          // 滑到最新一条 AI 消息末尾再左滑：直接触发新抽一条候选回复（对齐 ST 1.19 Swipe 手势）
+          const lastAssistant = [...messagesRef.current].reverse().find((m) => m.role === 'assistant');
+          if (lastAssistant?.id === messageId && !isLoadingRef.current && messagesRef.current.length > 1) {
+            showFeatureNotice('👆 左滑新抽一条候选回复…');
+            void regenerateAssistantMessage(targetMsg);
+          } else if (hasCandidates) {
+            switchAssistantCandidate(messageId, 1);
+          }
         }
       }
     }
-    touchStartPosRef.current = null;
   };
 
   const commitMessageEdit = async () => {
@@ -10811,6 +10838,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     onToggleContextPin: (_m: ChatMsg) => {},
     onPickMove: (_text: string) => {},
     onOpenGroupSettings: () => {},
+    onDoubleClickEdit: (_m: ChatMsg) => {},
   });
   msgHandlersRef.current = {
     onNodeRef: (id, node) => {
@@ -10877,6 +10905,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     },
     onPickMove: fillImmersiveMove,
     onOpenGroupSettings: openImmersiveGroupSettings,
+    onDoubleClickEdit: (m) => {
+      setEditingMessage({
+        id: m.id,
+        content: m.role === 'user' ? m.content.replace(/^\(OOC:\s*|\)$/g, '') : immersiveBodyText(m.content),
+      });
+    },
   };
   const stableMsgHandlers = useMemo(() => ({
     onNodeRef: (id: string, node: HTMLDivElement | null) => msgHandlersRef.current.onNodeRef(id, node),
@@ -10911,6 +10945,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     onToggleContextPin: (m: ChatMsg) => msgHandlersRef.current.onToggleContextPin(m),
     onPickMove: (text: string) => msgHandlersRef.current.onPickMove(text),
     onOpenGroupSettings: () => msgHandlersRef.current.onOpenGroupSettings(),
+    onDoubleClickEdit: (m: ChatMsg) => msgHandlersRef.current.onDoubleClickEdit(m),
   }), []);
   const immersiveItemProp = useMemo(() => (immersiveStory ? {
     template: currentTemplate,
@@ -11091,58 +11126,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           </div>
         </div>
 
-        {/* 常用会话状态；导演笔记与调试收纳在底部工具菜单 */}
-        <div className="flex items-center gap-1 shrink-0">
-          {activeCard.creatorNotes?.trim() && (
-            <button
-              type="button"
-              onClick={() => setShowCreatorNotesModal(true)}
-              className="p-1.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 text-[10px] transition-all shadow-xs liquid-btn"
-              title="查看角色卡作者说明 (Creator Notes)"
-              aria-label="查看角色卡作者说明"
-            >
-              <StickyNote className="w-3.5 h-3.5" />
-            </button>
-          )}
-          <button
-            onClick={() => { showVnStageRef.current = true; setVnStreamingReply(streamingShownRef.current || streamingReplyRef.current); setShowVnStage(true); }}
-            className="p-1.5 rounded-xl border border-white/80 bg-white/90 text-slate-500 hover:text-amber-600 hover:border-amber-200 text-[10px] transition-all shadow-xs liquid-btn"
-            title="全屏 VN 视觉小说舞台"
-            aria-label="进入全屏 VN 视觉小说舞台"
-          >
-            <MonitorPlay className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={openMemoryManager}
-            className={`p-1.5 rounded-xl border text-[10px] transition-all shadow-xs liquid-btn ${memoryContext ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : 'border-white/80 bg-white/90 text-slate-500 hover:text-emerald-600 hover:border-emerald-200'}`}
-            title="长期记忆与上下文"
-            aria-label="打开长期记忆与上下文"
-          >
-            <Brain className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={() => setShowGroupModal(true)}
-            className={`p-1.5 rounded-xl border text-[10px] transition-all shadow-xs liquid-btn ${isGroupScene ? 'border-pink-300 bg-pink-50 text-pink-700' : 'border-white/80 bg-white/90 text-slate-500 hover:text-pink-600 hover:border-pink-200'}`}
-            title="多人酒馆成员"
-            aria-label="设置多人酒馆成员"
-          >
-            <Users className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={() => { refreshArchives(); setShowArchives(true); }}
-            className="p-1.5 rounded-xl bg-white/90 text-slate-500 hover:text-pink-600 border border-white/80 text-[10px] transition-all shadow-xs liquid-btn"
-            title="存档与分支"
-            aria-label="打开存档与分支"
-          >
-            <Archive className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={startNewConversation}
-            className="p-1.5 rounded-xl bg-white/90 text-slate-500 hover:text-rose-600 border border-white/80 text-[10px] transition-all shadow-xs liquid-btn"
-            title="重开对话"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-          </button>
+        {/* 移动端极简 4 键顶栏：把完整角色名与副标题空间让给主体，其余次高频入口收纳进顶栏更多菜单 */}
+        <div className="relative flex items-center gap-1 shrink-0" data-tavern-header-actions="slim">
           <button
             type="button"
             onClick={() => {
@@ -11180,19 +11165,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           >
             <Mic className="h-3.5 w-3.5" />
           </button>
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setShowCallMenu((value) => !value)}
-              aria-label="语音通话"
-              aria-expanded={showCallMenu}
-              title="语音通话"
-              className={`relative rounded-xl border p-1.5 text-[10px] transition-all shadow-xs liquid-btn ${scheduledCallAt ? 'border-emerald-300 bg-emerald-50 text-emerald-600' : 'border-white/80 bg-white/90 text-slate-500 hover:border-pink-200 hover:text-pink-600'}`}
-            >
-              <Phone className="h-3.5 w-3.5" />
-              {scheduledCallAt && <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-white" />}
-            </button>
-          </div>
           <button
             type="button"
             onClick={() => applyTavernFullscreen(true)}
@@ -11202,6 +11174,92 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           >
             <Maximize2 className="h-3.5 w-3.5" />
           </button>
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setShowHeaderMoreMenu((v) => !v)}
+              aria-label="展开顶栏更多会话功能"
+              aria-expanded={showHeaderMoreMenu}
+              title="更多（存档 / VN 舞台 / 记忆 / 群聊 / 通话 / 重开）"
+              className={`relative rounded-xl border p-1.5 text-[10px] transition-all shadow-xs liquid-btn ${
+                showHeaderMoreMenu
+                  ? 'border-pink-300 bg-pink-50 text-pink-600'
+                  : 'border-white/80 bg-white/90 text-slate-600 hover:border-pink-200 hover:text-pink-600'
+              }`}
+            >
+              <MoreHorizontal className="h-3.5 w-3.5" />
+              {(scheduledCallAt || isGroupScene || memoryContext) && (
+                <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-white" />
+              )}
+            </button>
+            {showHeaderMoreMenu && (
+              <>
+                <button
+                  type="button"
+                  aria-label="关闭顶栏更多菜单"
+                  onClick={() => setShowHeaderMoreMenu(false)}
+                  className="fixed inset-0 z-[34] bg-transparent"
+                />
+                <div className="absolute right-0 top-10 z-[36] w-44 rounded-2xl border border-pink-200/90 bg-white/95 p-1.5 shadow-xl backdrop-blur-xl space-y-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => { setShowHeaderMoreMenu(false); refreshArchives(); setShowArchives(true); }}
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-600"
+                  >
+                    <Archive className="h-3.5 w-3.5 text-pink-500" />存档与分支
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setShowHeaderMoreMenu(false); openMemoryManager(); }}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-emerald-50 hover:text-emerald-700"
+                  >
+                    <span className="flex items-center gap-2"><Brain className="h-3.5 w-3.5 text-emerald-500" />长期记忆</span>
+                    {memoryContext && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setShowHeaderMoreMenu(false); showVnStageRef.current = true; setVnStreamingReply(streamingShownRef.current || streamingReplyRef.current); setShowVnStage(true); }}
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-amber-50 hover:text-amber-700"
+                  >
+                    <MonitorPlay className="h-3.5 w-3.5 text-amber-500" />VN 视觉小说舞台
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setShowHeaderMoreMenu(false); setShowGroupModal(true); }}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-600"
+                  >
+                    <span className="flex items-center gap-2"><Users className="h-3.5 w-3.5 text-pink-500" />多人酒馆群聊</span>
+                    {isGroupScene && <span className="rounded bg-pink-100 px-1 text-[8.5px] font-black text-pink-700">群像</span>}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setShowHeaderMoreMenu(false); setShowCallMenu((value) => !value); }}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-emerald-50 hover:text-emerald-700"
+                  >
+                    <span className="flex items-center gap-2"><Phone className="h-3.5 w-3.5 text-emerald-600" />语音通话</span>
+                    {scheduledCallAt && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />}
+                  </button>
+                  {activeCard.creatorNotes?.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => { setShowHeaderMoreMenu(false); setShowCreatorNotesModal(true); }}
+                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-amber-800 hover:bg-amber-50"
+                    >
+                      <StickyNote className="h-3.5 w-3.5 text-amber-500" />作者说明
+                    </button>
+                  )}
+                  <div className="my-1 border-t border-pink-100" />
+                  <button
+                    type="button"
+                    onClick={() => { setShowHeaderMoreMenu(false); startNewConversation(); }}
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-rose-600 hover:bg-rose-50"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />重开当前对话
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </div>
       )}
@@ -11551,6 +11609,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   onEditPrivateNote={stableMsgHandlers.onEditPrivateNote}
                   onRewriteMessage={stableMsgHandlers.onRewriteMessage}
                   onToggleContextPin={stableMsgHandlers.onToggleContextPin}
+                  onDoubleClickEdit={stableMsgHandlers.onDoubleClickEdit}
+                  doubleTapEditEnabled={generationConfig.doubleTapEditMessage !== false}
+                  collapseLongOldMessages={generationConfig.collapseLongOldMessages !== false}
+                  touchSwipeGestures={generationConfig.touchSwipeGestures !== false}
+                  isLastAssistantMessage={!isUser && globalIdx === messages.length - 1}
                   />
                 </React.Fragment>
               );
@@ -12942,6 +13005,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 >
                   <Code className="mx-auto h-3.5 w-3.5 text-violet-600" />
                   <span className="mt-1 block text-[8.5px] font-bold">宏浏览器</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowActionMenu(false); setShowSlashBrowserModal(true); }}
+                  className="rounded-2xl border border-cyan-200 bg-cyan-50/70 p-2 text-center text-slate-700 shadow-xs hover:bg-cyan-100"
+                >
+                  <Terminal className="mx-auto h-3.5 w-3.5 text-cyan-600" />
+                  <span className="mt-1 block text-[8.5px] font-bold">命令浏览器</span>
                 </button>
                 <button
                   type="button"
@@ -14877,6 +14948,20 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           }}
           onCopyFeedback={(msg) => showFeatureNotice(msg)}
           onClose={() => setShowMacroBrowserModal(false)}
+        />
+      )}
+
+      {showSlashBrowserModal && (
+        <TavernSlashCommandBrowserModal
+          open={true}
+          onInsertCommand={(cmdText) => {
+            setInput(cmdText);
+            showFeatureNotice(`⌨️ 已填入命令 ${cmdText}`);
+          }}
+          onRunCommand={(cmdText) => {
+            void handleSend(cmdText);
+          }}
+          onClose={() => setShowSlashBrowserModal(false)}
         />
       )}
 

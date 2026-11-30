@@ -33,7 +33,7 @@ import {
 import type { TavernCharacterCard, TavernMessageTokenLogprob, TavernSwipeMeta } from '../../core/tavern/tavernTypes';
 import type { TavernGenerationConfig } from '../../core/tavern/tavernGeneration';
 import type { TavernJailbreakConfig } from '../../core/tavern/tavernJailbreak';
-import type { TavernPromptInjection } from '../../core/tavern/tavernSlashCommands';
+import { TAVERN_SLASH_COMMAND_CATALOG, type TavernPromptInjection, type TavernSlashCommandCatalogItem } from '../../core/tavern/tavernSlashCommands';
 import type { TavernNotepadState } from '../../core/tavern/tavernNotepad';
 import type { TavernAutoBackupSnapshot, TavernChatStatsSummary, TavernGlobalStatsSummary } from '../../core/tavern/tavernChatBackups';
 import { isVideoBackgroundUrl, type TavernSceneBackground } from '../../core/tavern/tavernBackgrounds';
@@ -9522,6 +9522,186 @@ export const TavernRecentChatsModal: React.FC<TavernRecentChatsModalProps> = ({
               );
             })
           )}
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+
+// ============================================================
+// ST 1.19 可视化「斜杠命令浏览器 & STscript 交互试跑器 (SlashCommandBrowser)」
+// ============================================================
+
+export interface TavernSlashCommandBrowserModalProps {
+  open: boolean;
+  onInsertCommand: (cmdText: string) => void;
+  onRunCommand: (cmdText: string) => void;
+  onClose: () => void;
+}
+
+const SLASH_CATEGORY_LABELS: Record<TavernSlashCommandCatalogItem['category'], string> = {
+  chat: '对话控制',
+  prompt: '提示词与知识',
+  vars: '变量状态',
+  script: '脚本与硬件',
+};
+
+export const TavernSlashCommandBrowserModal: React.FC<TavernSlashCommandBrowserModalProps> = ({
+  open,
+  onInsertCommand,
+  onRunCommand,
+  onClose,
+}) => {
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState<'all' | TavernSlashCommandCatalogItem['category']>('all');
+  const [scriptDraft, setScriptDraft] = useState('/roll 1d20+3');
+
+  const filteredCommands = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return TAVERN_SLASH_COMMAND_CATALOG.filter((item) => {
+      if (category !== 'all' && item.category !== category) return false;
+      if (!q) return true;
+      return item.name.toLowerCase().includes(q)
+        || item.usage.toLowerCase().includes(q)
+        || item.description.toLowerCase().includes(q);
+    });
+  }, [query, category]);
+
+  if (!open) return null;
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[96] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[86vh] supports-[height:100dvh]:max-h-[86dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-cyan-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-cyan-100 bg-gradient-to-r from-cyan-50 via-white to-pink-50 px-4 py-3">
+          <div>
+            <h4 className="text-xs font-black text-slate-800">⌨️ 斜杠命令浏览器 &amp; STscript 试跑器</h4>
+            <p className="text-[9.5px] text-slate-500">ST 1.19 SlashCommandBrowser · 共 {TAVERN_SLASH_COMMAND_CATALOG.length} 条命令，支持 `|` 管道与 {'{{pipe}}'} 串联</p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭命令浏览器" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div data-allow-scroll="true" className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5 space-y-3">
+          <div className="rounded-2xl border border-cyan-200/80 bg-cyan-50/45 p-2.5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[10px] font-black text-cyan-900">
+              <span>⚡ STscript 管道试跑条</span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={!scriptDraft.trim()}
+                  onClick={() => {
+                    onInsertCommand(scriptDraft.trim());
+                    onClose();
+                  }}
+                  className="rounded-lg border border-cyan-300 bg-white px-2 py-0.5 text-[9px] font-bold text-cyan-800 hover:bg-cyan-50 disabled:opacity-40"
+                >
+                  插入输入框
+                </button>
+                <button
+                  type="button"
+                  disabled={!scriptDraft.trim()}
+                  onClick={() => {
+                    const cmd = scriptDraft.trim();
+                    onClose();
+                    onRunCommand(cmd);
+                  }}
+                  className="rounded-lg bg-cyan-600 px-2.5 py-0.5 text-[9px] font-black text-white hover:bg-cyan-700 disabled:opacity-40"
+                >
+                  ▶ 立即执行
+                </button>
+              </div>
+            </div>
+            <input
+              type="text"
+              value={scriptDraft}
+              onChange={(e) => setScriptDraft(e.target.value)}
+              placeholder="/roll 1d20 | /echo 点数：{{pipe}}"
+              className="w-full rounded-xl border border-cyan-200 bg-white px-2.5 py-1.5 font-mono text-[10.5px] text-slate-800 outline-none focus:border-cyan-400"
+            />
+          </div>
+
+          <div className="space-y-2">
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索斜杠命令（如 ems / wave / db / inject / if / imagine / roll）…"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-700 outline-none focus:border-cyan-400 focus:bg-white"
+            />
+            <div className="flex flex-wrap gap-1">
+              <button
+                type="button"
+                onClick={() => setCategory('all')}
+                className={`rounded-full px-2.5 py-0.5 text-[9.5px] font-bold transition ${
+                  category === 'all' ? 'bg-cyan-600 text-white' : 'border border-slate-200 bg-white text-slate-600'
+                }`}
+              >
+                全部 ({TAVERN_SLASH_COMMAND_CATALOG.length})
+              </button>
+              {(Object.entries(SLASH_CATEGORY_LABELS) as Array<[TavernSlashCommandCatalogItem['category'], string]>).map(([catKey, catLabel]) => (
+                <button
+                  key={catKey}
+                  type="button"
+                  onClick={() => setCategory(catKey)}
+                  className={`rounded-full px-2.5 py-0.5 text-[9.5px] font-bold transition ${
+                    category === catKey ? 'bg-cyan-600 text-white' : 'border border-slate-200 bg-white text-slate-600'
+                  }`}
+                >
+                  {catLabel}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            {filteredCommands.map((item) => (
+              <div
+                key={item.name}
+                className="rounded-2xl border border-slate-100 bg-slate-50/70 px-3 py-2 space-y-1 hover:border-cyan-200 hover:bg-cyan-50/35 transition"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <code className="shrink-0 rounded-md bg-cyan-100/80 px-1.5 py-0.5 font-mono text-[10px] font-black text-cyan-900">
+                      /{item.name}
+                    </code>
+                    <span className="truncate font-mono text-[9.5px] text-slate-500">{item.usage}</span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setScriptDraft(item.insertText.trim() || `/${item.name}`)}
+                      className="rounded-lg border border-cyan-200 bg-white px-2 py-0.5 text-[9px] font-bold text-cyan-700 hover:bg-cyan-50"
+                    >
+                      填入试跑
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onInsertCommand(item.insertText);
+                        onClose();
+                      }}
+                      className="rounded-lg bg-pink-500 px-2 py-0.5 text-[9px] font-black text-white hover:bg-pink-600"
+                    >
+                      插入
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[9.5px] text-slate-600">{item.description}</p>
+              </div>
+            ))}
+            {filteredCommands.length === 0 && (
+              <div className="py-8 text-center text-[11px] text-slate-400">未匹配到相关斜杠命令</div>
+            )}
+          </div>
         </div>
       </div>
     </div>

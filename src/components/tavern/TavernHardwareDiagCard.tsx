@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { History, RefreshCw, ShieldAlert, Trash2, Zap } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Activity, History, RefreshCw, ShieldAlert, Trash2, Zap } from 'lucide-react';
 import { DeviceManager } from '../../core/deviceManager';
 import { useAppStore } from '../../store/useAppStore';
 import type { DeviceSystemState } from '../../types';
@@ -69,6 +69,91 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
   const emsOnline = Boolean(devState.devices?.ems?.isConnected || devState.connectionMode === 'simulator');
   const toyOnline = Boolean(devState.devices?.toy?.isConnected);
   const enemaOnline = Boolean(devState.devices?.enema?.isConnected);
+  const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const toyPeak = Math.max(devState.toy.motorA || 0, devState.toy.motorB || 0, devState.toy.motorC || 0);
+
+  // 实时双通道示波条（源自 shock-tavern WaveVisualizer.tsx；全通道归零时仅静绘待机基线，零空闲功耗）
+  useEffect(() => {
+    const canvas = waveCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const sA = devState.ems.strengthA || 0;
+    const sB = devState.ems.strengthB || 0;
+    const waveA = devState.ems.activeWaveA;
+    const waveB = devState.ems.activeWaveB;
+    const isActive = sA > 0 || sB > 0 || toyPeak > 0;
+
+    let rafId = 0;
+    let phase = 0;
+    let lastTs = performance.now();
+
+    const drawFrame = (now: number) => {
+      const dt = Math.min(50, Math.max(0, now - lastTs));
+      lastTs = now;
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const w = Math.max(220, Math.floor(rect.width || 280));
+      const h = 44;
+      if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+        canvas.width = w * dpr;
+        canvas.height = h * dpr;
+      }
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.fillStyle = '#fff9fb';
+      ctx.fillRect(0, 0, w, h);
+
+      // 淡粉晶格网格
+      ctx.strokeStyle = 'rgba(244, 114, 182, 0.14)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let x = 0; x < w; x += 18) { ctx.moveTo(x, 0); ctx.lineTo(x, h); }
+      ctx.moveTo(0, h / 2);
+      ctx.lineTo(w, h / 2);
+      ctx.stroke();
+
+      const midY = h / 2;
+      const drawChannel = (val: number, maxVal: number, color: string, offsetPhase: number, waveName?: string | null) => {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = val > 0 ? 1.8 : 1;
+        ctx.beginPath();
+        const amp = val > 0 ? Math.min(midY - 3, Math.max(2.5, Math.sqrt(val / Math.max(1, maxVal)) * (midY - 3))) : 0;
+        const freq = waveName ? 0.085 : 0.045;
+        for (let x = 0; x < w; x += 2) {
+          let y = midY;
+          if (amp > 0) {
+            if (waveName === 'heartbeat') {
+              const beat = Math.exp(-Math.pow(((x + offsetPhase * 24) % 54) - 27, 2) / 16);
+              y = midY - beat * amp * 1.35 + Math.sin(x * freq + phase + offsetPhase) * 2.5;
+            } else {
+              y = midY + Math.sin(x * freq + phase + offsetPhase) * amp * Math.cos(x * 0.015);
+            }
+          }
+          if (x === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      };
+
+      drawChannel(sA, 200, sA > 0 ? '#0284c7' : 'rgba(2,132,199,0.28)', 0, waveA);
+      drawChannel(sB, 200, sB > 0 ? '#e11d48' : 'rgba(225,29,72,0.28)', 1.4, waveB);
+      if (toyPeak > 0) {
+        drawChannel(toyPeak, 20, '#9333ea', 2.7, devState.toy.activePattern);
+      }
+      ctx.restore();
+
+      if (isActive) {
+        phase += (dt > 0 ? dt / 16.666 : 1) * 0.22;
+        rafId = requestAnimationFrame(drawFrame);
+      }
+    };
+
+    drawFrame(performance.now());
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [devState.ems.strengthA, devState.ems.strengthB, devState.ems.activeWaveA, devState.ems.activeWaveB, devState.toy.activePattern, toyPeak]);
 
   const emitFeedback = (msg: string) => {
     setFeedback(msg);
@@ -169,6 +254,22 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
         >
           <RefreshCw className="h-3 w-3" />刷新
         </button>
+      </div>
+
+      {/* 实时硬件波形示波条 */}
+      <div className="overflow-hidden rounded-xl border border-pink-100 bg-white/95" data-hardware-wave-visualizer="true">
+        <div className="flex items-center justify-between border-b border-pink-50 px-2 py-0.5 text-[8.5px] font-bold text-slate-500">
+          <span className="flex items-center gap-1 text-pink-700">
+            <Activity className="h-2.5 w-2.5" />
+            实时波形示波器
+          </span>
+          <span className="flex items-center gap-2 font-mono">
+            <span className="text-sky-600">A:{devState.ems.strengthA}</span>
+            <span className="text-rose-600">B:{devState.ems.strengthB}</span>
+            {toyPeak > 0 && <span className="text-purple-600">马达:{toyPeak}</span>}
+          </span>
+        </div>
+        <canvas ref={waveCanvasRef} className="block h-[44px] w-full" aria-label="实时硬件输出波形" />
       </div>
 
       {/* 三路硬件实时灯号 */}

@@ -143,6 +143,11 @@ export interface TavernMessageItemProps {
   ttsNarrateTranslatedOnly?: boolean;
   forbidExternalMedia?: boolean;
   onAllowExternalMedia?: () => void;
+  onDoubleClickEdit?: (msg: ChatMsg) => void;
+  doubleTapEditEnabled?: boolean;
+  collapseLongOldMessages?: boolean;
+  touchSwipeGestures?: boolean;
+  isLastAssistantMessage?: boolean;
 }
 
 export const areTavernMessageItemPropsEqual = (
@@ -183,6 +188,10 @@ export const areTavernMessageItemPropsEqual = (
     || prev.showMessageTokenCount !== next.showMessageTokenCount
     || prev.ttsNarrateTranslatedOnly !== next.ttsNarrateTranslatedOnly
     || prev.forbidExternalMedia !== next.forbidExternalMedia
+    || prev.doubleTapEditEnabled !== next.doubleTapEditEnabled
+    || prev.collapseLongOldMessages !== next.collapseLongOldMessages
+    || prev.touchSwipeGestures !== next.touchSwipeGestures
+    || prev.isLastAssistantMessage !== next.isLastAssistantMessage
   ) {
     return false;
   }
@@ -292,6 +301,11 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   ttsNarrateTranslatedOnly = false,
   forbidExternalMedia = false,
   onAllowExternalMedia,
+  onDoubleClickEdit,
+  doubleTapEditEnabled = true,
+  collapseLongOldMessages = true,
+  touchSwipeGestures = true,
+  isLastAssistantMessage = false,
 }) => {
   const [thinkingOpen, setThinkingOpen] = React.useState(reasoningAutoExpand);
   React.useEffect(() => {
@@ -302,6 +316,9 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   const [manualSandboxOpen, setManualSandboxOpen] = React.useState(false);
   const [showOriginalToggle, setShowOriginalToggle] = React.useState(false);
   const [showMoreActions, setShowMoreActions] = React.useState(false);
+  const [longExpanded, setLongExpanded] = React.useState(false);
+  const [swipeOffsetX, setSwipeOffsetX] = React.useState(0);
+  const localTouchOriginRef = React.useRef<{ x: number; y: number } | null>(null);
   const estimatedMsgTokens = React.useMemo(
     () => (msg.usage?.completionTokens ?? estimateTavernTokenCount(msg.content)),
     [msg.content, msg.usage?.completionTokens],
@@ -402,14 +419,50 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
       )}
 
       <div
-        onTouchStart={(event) => { if ((event.target as Element).closest('button,input,textarea,select,a')) return; onTouchStart(event, msg); }}
-        onTouchMove={onTouchMove}
-        onTouchEnd={(event) => { if ((event.target as Element).closest('button,input,textarea,select,a')) return; onTouchEnd(event, msg.id, Boolean(msg.candidateReplies && msg.candidateReplies.length > 1)); }}
-        onTouchCancel={onTouchCancel}
+        onTouchStart={(event) => {
+          if ((event.target as Element).closest('button,input,textarea,select,a')) return;
+          const t = event.touches[0];
+          if (t && !isUser && touchSwipeGestures && !isLoading && (isLastAssistantMessage || Boolean(msg.candidateReplies && msg.candidateReplies.length > 1))) {
+            localTouchOriginRef.current = { x: t.clientX, y: t.clientY };
+          }
+          onTouchStart(event, msg);
+        }}
+        onTouchMove={(event) => {
+          onTouchMove();
+          const origin = localTouchOriginRef.current;
+          const t = event.touches[0];
+          if (origin && t) {
+            const dx = t.clientX - origin.x;
+            const dy = t.clientY - origin.y;
+            if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+              setSwipeOffsetX(Math.max(-26, Math.min(26, Math.round(dx * 0.32))));
+            } else if (Math.abs(dy) > 18) {
+              localTouchOriginRef.current = null;
+              setSwipeOffsetX(0);
+            }
+          }
+        }}
+        onTouchEnd={(event) => {
+          localTouchOriginRef.current = null;
+          if (swipeOffsetX !== 0) setSwipeOffsetX(0);
+          if ((event.target as Element).closest('button,input,textarea,select,a')) return;
+          onTouchEnd(event, msg.id, Boolean(msg.candidateReplies && msg.candidateReplies.length > 1));
+        }}
+        onTouchCancel={() => {
+          localTouchOriginRef.current = null;
+          if (swipeOffsetX !== 0) setSwipeOffsetX(0);
+          onTouchCancel();
+        }}
+        onDoubleClick={(event) => {
+          if (!doubleTapEditEnabled || !onDoubleClickEdit || isLoading) return;
+          if ((event.target as Element).closest('button,a,input,textarea,select,code,pre,[data-no-double-tap]')) return;
+          onDoubleClickEdit(msg);
+        }}
         onContextMenu={(event) => {
           event.preventDefault();
           onContextMenu(event, msg);
         }}
+        style={swipeOffsetX !== 0 ? { transform: `translateX(${swipeOffsetX}px)`, transition: 'transform 60ms ease-out' } : undefined}
         className={`${
           showImmersive
             ? 'w-full max-w-full border story-template-message rounded-xl px-3.5 py-3'
@@ -878,28 +931,53 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
         ) : msg.content ? (
           <div className="space-y-1.5" data-tavern-msg-scope={scopedInlineCss ? msgScopeId : undefined}>
             {scopedInlineCss && <style data-tavern-inline-style="">{scopedInlineCss}</style>}
-            {(!msg.translatedContent || translationDisplayMode === 'bilingual' || showOriginalToggle) && (
-              <div
-                className="whitespace-pre-wrap font-sans"
-                style={{ fontSize, lineHeight: 1.6 }}
-              >
-                <TavernMessageContent
-                  content={displayProseText}
-                  searchQuery={searchQuery}
-                  enabled={narrativeHighlight}
-                  isUser={isUser && !msg.isOOC}
-                  isDark={isImmersiveUserBubble}
-                  onSelectOption={!isUser ? onSandboxSetInputText : undefined}
-                  forbidExternalMedia={!isUser && forbidExternalMedia}
-                  onAllowExternalMedia={onAllowExternalMedia}
-                />
-                {isBookmarked && (
-                  <span className="ml-1.5 inline-flex items-center text-amber-400 align-middle" title="已收藏">
-                    <Bookmark className="h-3 w-3 fill-amber-400/80" />
-                  </span>
-                )}
-              </div>
-            )}
+            {(!msg.translatedContent || translationDisplayMode === 'bilingual' || showOriginalToggle) && (() => {
+              const shouldAutoCollapseLong = Boolean(
+                collapseLongOldMessages
+                && typeof messageDepth === 'number'
+                && messageDepth >= 2
+                && !searchQuery.trim()
+                && displayProseText.length > 1200,
+              );
+              const isCollapsedLong = shouldAutoCollapseLong && !longExpanded;
+              return (
+                <div className="relative">
+                  <div
+                    className={`whitespace-pre-wrap font-sans ${isCollapsedLong ? 'max-h-72 overflow-hidden' : ''}`}
+                    style={{ fontSize, lineHeight: 1.6 }}
+                  >
+                    <TavernMessageContent
+                      content={displayProseText}
+                      searchQuery={searchQuery}
+                      enabled={narrativeHighlight}
+                      isUser={isUser && !msg.isOOC}
+                      isDark={isImmersiveUserBubble}
+                      onSelectOption={!isUser ? onSandboxSetInputText : undefined}
+                      forbidExternalMedia={!isUser && forbidExternalMedia}
+                      onAllowExternalMedia={onAllowExternalMedia}
+                    />
+                    {isBookmarked && (
+                      <span className="ml-1.5 inline-flex items-center text-amber-400 align-middle" title="已收藏">
+                        <Bookmark className="h-3 w-3 fill-amber-400/80" />
+                      </span>
+                    )}
+                  </div>
+                  {isCollapsedLong && (
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-white via-white/85 to-transparent" />
+                  )}
+                  {shouldAutoCollapseLong && (
+                    <button
+                      type="button"
+                      data-no-double-tap="true"
+                      onClick={() => setLongExpanded((v) => !v)}
+                      className="relative z-10 mt-1.5 inline-flex items-center gap-1 rounded-full border border-pink-200/90 bg-pink-50/85 px-2.5 py-0.5 text-[9.5px] font-bold text-pink-700 hover:bg-pink-100 transition"
+                    >
+                      {longExpanded ? '收起长楼层' : `📖 展开全文（约 ${displayProseText.length} 字）`}
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
             {msg.translatedContent && (
               <div className={`rounded-xl border px-2.5 py-2 ${translationDisplayMode === 'bilingual' ? 'border-sky-200/80 bg-sky-50/55 text-slate-700' : 'border-transparent bg-transparent px-0 py-0'}`}>
                 <div className="mb-1 flex items-center justify-between gap-2 text-[9px] font-bold text-sky-700">
