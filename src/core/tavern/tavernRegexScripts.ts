@@ -431,6 +431,10 @@ const expandRegexPatternMacros = (
   return out;
 };
 
+const readOnlyRegexMacros = (ctx?: TavernMacroContext): TavernMacroContext | undefined => ctx
+  ? { ...ctx, readOnly: true, onVariableChange: undefined, onGlobalVariableChange: undefined }
+  : undefined;
+
 const compileStRegex = (
   rawPattern: string,
   substituteRegex?: 0 | 1 | 2,
@@ -447,7 +451,7 @@ const compileStRegex = (
     flags = slashMatch[2];
   }
   if (macroContext && (substituteRegex === 1 || substituteRegex === 2) && source.includes('{{')) {
-    source = expandRegexPatternMacros(source, substituteRegex, macroContext);
+    source = expandRegexPatternMacros(source, substituteRegex, readOnlyRegexMacros(macroContext)!);
   }
   if (!source || source.length > 2_000) return null;
   // 拦截极端指数回溯模式，保障手机 WebView 不卡死
@@ -514,7 +518,12 @@ export const applyStRegexScripts = (
       // 并将宏展开结果中可能出现的 `$` 转义为 `$$`，防止宏值含 `$10`/`$&`/`{{match}}` 被二次误解析。
       const expandedMacroSlots: string[] = [];
       let templateForMatch = script.replaceString;
-      if (options.macroContext && templateForMatch.includes('{{')) {
+      let prepared = false;
+      const prepareReplacement = () => {
+        if (prepared) return;
+        prepared = true;
+        const macroContext = readOnlyRegexMacros(options.macroContext);
+        if (!macroContext || !templateForMatch.includes('{{')) return;
         const MATCH_SENTINEL = '\uE002YCY_ST_MATCH\uE003';
         const refSlots: string[] = [];
         const shielded = templateForMatch
@@ -523,7 +532,7 @@ export const applyStRegexScripts = (
             const idx = refSlots.push(refTok) - 1;
             return `\uE006YCY_REF${idx}\uE007`;
           });
-        const expandedWhole = expandTavernMacros(shielded, options.macroContext);
+        const expandedWhole = expandTavernMacros(shielded, macroContext);
         templateForMatch = expandedWhole
           .replace(/\{\{match\}\}/gi, (lit) => {
             const idx = expandedMacroSlots.push(lit) - 1;
@@ -533,9 +542,10 @@ export const applyStRegexScripts = (
           .replace(/\uE006YCY_REF(\d+)\uE007/g, (_, idxStr) => refSlots[Number(idxStr)] ?? '')
           .split(MATCH_SENTINEL)
           .join('{{match}}');
-      }
+      };
 
       text = text.replace(regex, (...args) => {
+        prepareReplacement();
         const fullMatch = String(args[0] ?? '');
         const lastArg = args[args.length - 1];
         const hasNamedGroups = Boolean(lastArg && typeof lastArg === 'object' && !Array.isArray(lastArg));

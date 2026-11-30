@@ -1406,8 +1406,11 @@ export const TavernApiTab: React.FC = () => {
                     className="mt-1 w-full rounded-xl border border-pink-100 bg-pink-50/20 px-3 py-2 text-xs text-slate-800 outline-none focus:border-pink-400 focus:bg-white"
                   >
                     <option value="">不启用兜底（主力通道报错即停）</option>
+                    {profiles.some((p) => p.id === config.fallbackProfileId && p.provider === 'dzmm') && (
+                      <option value={config.fallbackProfileId} disabled>DZMM 不支持作为备选，请重新选择</option>
+                    )}
                     {profiles
-                      .filter((p) => p.id !== config.activeProfileId)
+                      .filter((p) => p.id !== config.activeProfileId && p.provider !== 'dzmm')
                       .map((p) => (
                         <option key={p.id} value={p.id}>
                           备选：{p.name} ({p.model || p.protocol})
@@ -1566,13 +1569,14 @@ export const TavernApiTab: React.FC = () => {
                       <label className="flex items-start gap-2 text-[10.5px] text-indigo-900 cursor-pointer">
                         <input
                           type="checkbox"
-                          checked={config.enableToolCalling === true}
+                          checked={config.enableToolCalling === true && config.protocol !== 'text_completion'}
+                          disabled={config.protocol === 'text_completion'}
                           onChange={(event) => setConfig({ ...config, enableToolCalling: event.target.checked || undefined })}
                           className="mt-0.5 h-3.5 w-3.5 accent-indigo-600"
                         />
-                        <span><strong>酒馆原生 Tool Calling</strong>：允许模型在回复前主动掷骰、读写剧情变量或检索世界书/资料库（纯文本安全隔离，不触碰硬件）。</span>
+                        <span><strong>酒馆原生 Tool Calling</strong>{config.protocol === 'text_completion' ? '（文本补全不支持）' : ''}：允许模型在回复前主动掷骰、读写剧情变量或检索世界书/资料库（纯文本安全隔离，不触碰硬件）。</span>
                       </label>
-                      {config.enableToolCalling === true && (
+                      {config.enableToolCalling === true && config.protocol !== 'text_completion' && (
                         <div className="flex flex-wrap items-center gap-2 pl-5 text-[10px] text-indigo-900">
                           <span className="font-bold">最大工具递归轮次 (ST 1.18):</span>
                           <input

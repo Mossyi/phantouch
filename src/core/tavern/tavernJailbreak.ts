@@ -884,6 +884,7 @@ const mergeAdjacentMessages = <T extends TavernJailbreakMessage>(
       const mergedAudios = prevAudios.length || nextAudios.length ? [...prevAudios, ...nextAudios].slice(0, 2) : undefined;
       out[out.length - 1] = {
         ...prev,
+        ...(item.role === 'user' && (nextImages.length || nextAudios.length) && item.id ? { id: item.id } : {}),
         content: mergedContent,
         ...(mergedImages ? { images: mergedImages } : {}),
         ...(mergedAudios ? { audios: mergedAudios } : {}),
@@ -902,6 +903,13 @@ const applyPromptPostProcessing = <T extends TavernJailbreakMessage>(
   trailingPrefillCount: number,
 ): { systemPrompt: string; messages: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })> } => {
   if (mode === 'none') return { systemPrompt, messages };
+
+  // After flattening a turn the wire adapter cannot distinguish its media origin.
+  const latestRealUser = [...messages].reverse().find((msg) => msg.role === 'user' && !/^(?:jb_|author_note_)/.test(String(msg.id || '')));
+  messages = messages.map((msg) => {
+    if (msg === latestRealUser || (!msg.images?.length && !msg.audios?.length)) return msg;
+    return { ...msg, images: undefined, audios: undefined };
+  });
 
   let nextSystem = systemPrompt;
   const working = messages.map((m) => ({ ...m }));
@@ -1189,6 +1197,7 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
   };
   /** ST 1.19 全局 `squash_system_messages` 覆盖开关 */
   squashSystemMessages?: boolean;
+  pure?: boolean;
   /** ST 1.19 全局 `names_behavior` 覆盖模式 */
   namesBehaviorOverride?: -1 | 0 | 1 | 2;
 }): CompiledTavernJailbreakPayload<T> => {
@@ -1270,24 +1279,24 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
       ...(input.initialVariables || {}),
     }),
   );
-  const sharedGlobalVars = input.macroContext?.globalVariables
-    ? input.macroContext.globalVariables
-    : loadGlobalTavernVariables();
+  const currentGlobals = input.macroContext?.globalVariables ?? loadGlobalTavernVariables();
+  const sharedGlobalVars = input.pure ? { ...currentGlobals } : currentGlobals;
   let sharedGlobalVarsDirty = false;
   const macroContext: PresetMacroExtraContext = {
     ...(input.macroContext ?? {}),
     // 局部变量统一由 vars 维护，避免某条目 {{deletevar}} 删除变量后在下一条目被 macroContext.variables 复活
     variables: undefined,
+    ...(input.pure ? { onVariableChange: undefined } : {}),
     lastUserMessage,
     lastCharMessage,
     globalVariables: sharedGlobalVars,
     onGlobalVariableChange: (k, v) => {
       sharedGlobalVarsDirty = true;
-      input.macroContext?.onGlobalVariableChange?.(k, v);
+      if (!input.pure) input.macroContext?.onGlobalVariableChange?.(k, v);
     },
   };
   const flushSharedGlobalVars = () => {
-    if (sharedGlobalVarsDirty && !input.macroContext?.globalVariables) {
+    if (!input.pure && sharedGlobalVarsDirty && !input.macroContext?.globalVariables) {
       saveGlobalTavernVariables(sharedGlobalVars);
       sharedGlobalVarsDirty = false;
     }

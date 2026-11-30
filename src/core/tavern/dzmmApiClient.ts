@@ -1,3 +1,4 @@
+import { createSseParser } from '../ai/sseParser';
 import { TavernCharacterCard } from './tavernTypes';
 import { fetchTextWithTimeout } from '../httpClient';
 import { sanitizeApiKeyForHeader } from '../apiKeyPool';
@@ -199,77 +200,38 @@ export class DZMMApiClient {
       }
     };
 
-    let firstErrorDetail: string | null = null;
-    if (!response.ok) {
+    for (let attempt = 1; !response.ok; attempt++) {
       let detail = '';
       try {
         detail = (await readBoundedBody(100_000)).slice(0, 4_000);
       } catch (err) {
-        if (timedOut) {
-          cleanup();
-          throw new Error('DZMM 请求超过 90 秒');
-        }
-        if (options.signal?.aborted) {
-          cleanup();
-          throw err;
-        }
-        detail = '';
-      }
-      const rejected = penaltyKeysToDrop(
-        response.status,
-        detail,
-        Object.keys(requestBody).filter((key) => key === 'frequency_penalty' || key === 'presence_penalty'),
-        false,
-      );
-      const dropStop = Boolean(
-        requestBody.stop
-        && (response.status === 400 || response.status === 422)
-        && /\bstop(?:ping)?\b/i.test(detail),
-      );
-      if (rejected.length > 0 || dropStop) {
-        for (const key of rejected) delete requestBody[key];
-        if (dropStop) delete requestBody.stop;
-        try {
-          response = await fetch(`${DZMM_CARD_CHAT_BASE_URL}/chat/completions`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Accept: 'text/event-stream, application/json',
-              Authorization: `Bearer ${apiToken}`,
-            },
-            body: JSON.stringify(requestBody),
-            signal: controller.signal,
-          });
-        } catch (error) {
-          cleanup();
-          if (timedOut) throw new Error('DZMM 请求超过 90 秒');
-          throw error;
-        }
-      } else {
-        firstErrorDetail = detail.slice(0, 500);
-      }
-    }
-
-    if (!response.ok) {
-      let detail = firstErrorDetail ?? '';
-      if (firstErrorDetail === null) {
-        try {
-          detail = (await readBoundedBody(100_000)).slice(0, 500);
-        } catch (err) {
-          if (timedOut) throw new Error('DZMM 请求超过 90 秒');
-          throw err;
-        } finally {
-          cleanup();
-        }
-      } else {
         cleanup();
+        if (timedOut) throw new Error('DZMM 请求超过 90 秒');
+        throw err;
       }
-      let sanitizedDetail = detail;
-      if (apiToken) {
-        sanitizedDetail = sanitizedDetail.split(apiToken).join('***');
+      const rejected = penaltyKeysToDrop(response.status, detail, Object.keys(requestBody), false);
+      const dropStop = Boolean(requestBody.stop && (response.status === 400 || response.status === 422)
+        && /\bstop(?:ping)?\b/i.test(detail)
+        && /unsupported|not support|not allowed|unknown|unrecognized|not permitted|invalid parameter|不支持|无效参数/i.test(detail));
+      if (attempt >= 4 || (rejected.length === 0 && !dropStop)) {
+        cleanup();
+        const safeDetail = detail.slice(0, 500).split(apiToken).join('***').replace(/Bearer\s+[a-zA-Z0-9_.-]+/gi, 'Bearer ***');
+        throw new Error(`DZMM Card Chat 请求失败（${response.status}）${safeDetail ? `：${safeDetail}` : ''}`);
       }
-      sanitizedDetail = sanitizedDetail.replace(/Bearer\s+[a-zA-Z0-9_\-.]+/gi, 'Bearer ***');
-      throw new Error(`DZMM Card Chat 请求失败（${response.status}）${sanitizedDetail ? `：${sanitizedDetail}` : ''}`);
+      for (const key of rejected) delete requestBody[key];
+      if (dropStop) delete requestBody.stop;
+      try {
+        response = await fetch(`${DZMM_CARD_CHAT_BASE_URL}/chat/completions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json', Authorization: `Bearer ${apiToken}` },
+          body: JSON.stringify(requestBody),
+          signal: controller.signal,
+        });
+      } catch (err) {
+        cleanup();
+        if (timedOut) throw new Error('DZMM 请求超过 90 秒');
+        throw err;
+      }
     }
 
     const contentType = response.headers.get('content-type') || '';
@@ -305,11 +267,9 @@ export class DZMMApiClient {
     let reply = '';
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
-    let pending = '';
-    const processLine = (line: string) => {
-      if (!line.startsWith('data:')) return;
-      const raw = line.slice(5).trim();
-      if (!raw || raw === '[DONE]') return;
+    let receivedBytes = 0;
+    const sse = createSseParser((raw) => {
+      if (!raw || raw.trim() === '[DONE]') return;
       let event: any;
       try { event = JSON.parse(raw); } catch { return; }
       if (event?.error) {
@@ -322,23 +282,18 @@ export class DZMMApiClient {
         if (reply.length > 200_000) throw new Error('DZMM 回复文本超过安全限制');
         options.onToken?.(reply, content);
       }
-    };
+    }, 512_000);
 
     try {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         resetIdleTimeout();
-        pending += decoder.decode(value, { stream: true });
-        if (pending.length > 512_000) {
-          throw new Error('DZMM 流式响应单行超过安全长度限制');
-        }
-        const lines = pending.split(/\r?\n/);
-        pending = lines.pop() || '';
-        lines.forEach(processLine);
+        receivedBytes += value.byteLength;
+        if (receivedBytes > 5_000_000) throw new Error('DZMM 流式响应超过安全大小限制');
+        sse.push(decoder.decode(value, { stream: true }));
       }
-      pending += decoder.decode();
-      if (pending) processLine(pending);
+      sse.push(decoder.decode());
     } catch (error) {
       reader.cancel().catch(() => {});
       if (timedOut) throw new Error('DZMM 请求超过 90 秒');

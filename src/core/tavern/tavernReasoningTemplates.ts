@@ -1,3 +1,5 @@
+import { shieldNonThinkingCode } from './tavernCodeShield';
+
 export const TAVERN_REASONING_TEMPLATE_KEY = 'ycy_tavern_reasoning_template_v1';
 
 export type TavernReasoningPresetId =
@@ -144,7 +146,8 @@ export const extractCustomReasoningFromReply = (
     : escapeRegex(prefix);
   const pairRe = new RegExp(`${prefixPattern}([\\s\\S]*?)${escapeRegex(trimmedSuffix)}`, 'gi');
   const thoughts: string[] = [];
-  let cleaned = src.replace(pairRe, (_m, inner: string) => {
+  const { shielded, restore } = shieldNonThinkingCode(src);
+  let cleaned = shielded.replace(pairRe, (_m, inner: string) => {
     const t = String(inner || '').trim();
     if (t) thoughts.push(t);
     return '';
@@ -160,8 +163,8 @@ export const extractCustomReasoningFromReply = (
   }
 
   return {
-    thinking: thoughts.join('\n\n').trim(),
-    cleanedReply: cleaned.replace(/^\s+/, '').trim(),
+    thinking: restore(thoughts.join('\n\n')).trim(),
+    cleanedReply: restore(cleaned).replace(/^\s+/, '').trim(),
   };
 };
 

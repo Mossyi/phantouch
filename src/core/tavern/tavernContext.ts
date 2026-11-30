@@ -22,6 +22,7 @@ export interface TavernContextWindowResult<T extends TavernContextMessage> {
   reservedOutputTokens: number;
   runtimeReserveTokens: number;
   promptOverflowTokens: number;
+  hardOverflow: boolean;
 }
 
 export interface TavernContextWindowInput<T extends TavernContextMessage> {
@@ -33,6 +34,9 @@ export interface TavernContextWindowInput<T extends TavernContextMessage> {
 
 const MESSAGE_OVERHEAD_TOKENS = 6;
 const CONTEXT_SAFETY_RESERVE_TOKENS = 128;
+const messageMediaTokens = (message: { images?: unknown[]; audios?: unknown[] }) =>
+  (Array.isArray(message.images) ? message.images.length * 128 : 0)
+  + (Array.isArray(message.audios) ? message.audios.length * 256 : 0);
 
 const boundedInteger = (value: unknown, fallback: number, minimum: number, maximum: number): number => {
   const parsed = Number(value);
@@ -81,7 +85,7 @@ const truncateTextToTokenBudget = (value: string, tokenBudget: number): string =
       high = keptCharacters - 1;
     }
   }
-  return best || safeSliceHead(source, Math.max(1, Math.min(source.length, tokenBudget)));
+  return best;
 };
 
 export const buildTavernContextWindow = <T extends TavernContextMessage>(
@@ -93,7 +97,7 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
   const runtimeReserveTokens = boundedInteger(input.runtimeReserveTokens, 256, 0, maxReserveTokens);
   const reservedOutputTokens = generation.maxTokens;
   const inputBudgetTokens = Math.max(
-    256,
+    0,
     contextWindowTokens - reservedOutputTokens - runtimeReserveTokens - CONTEXT_SAFETY_RESERVE_TOKENS,
   );
   const promptTokens = estimateTavernTokenCount(input.systemPrompt);
@@ -140,19 +144,19 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
       break;
     }
   }
-  const latestImageTokens = latestConversationIndex >= 0 && Array.isArray((source[latestConversationIndex] as any).images)
-    ? ((source[latestConversationIndex] as any).images.length * 128)
+  const latestImageTokens = latestConversationIndex >= 0
+    ? messageMediaTokens(source[latestConversationIndex] as T & { images?: unknown[]; audios?: unknown[] })
     : 0;
   const latestActualTokens = latestConversationIndex >= 0
     ? estimateTavernTokenCount(source[latestConversationIndex].content) + latestImageTokens + MESSAGE_OVERHEAD_TOKENS
     : 0;
   const minLatestBudget = Math.max(256, latestImageTokens + MESSAGE_OVERHEAD_TOKENS + 32);
-  let remainingHistoryTokens = Math.max(minLatestBudget, inputBudgetTokens - promptTokens);
+  let remainingHistoryTokens = Math.max(0, inputBudgetTokens - promptTokens);
 
   const includeMessage = (index: number, allowTruncation: boolean) => {
     if (selected.has(index) || remainingHistoryTokens <= MESSAGE_OVERHEAD_TOKENS) return;
     const message = source[index];
-    const imageTokens = Array.isArray((message as any).images) ? ((message as any).images.length * 128) : 0;
+    const imageTokens = messageMediaTokens(message as T & { images?: unknown[]; audios?: unknown[] });
     const contentTokens = estimateTavernTokenCount(message.content) + imageTokens;
     const fullTokens = contentTokens + MESSAGE_OVERHEAD_TOKENS;
     if (fullTokens <= remainingHistoryTokens) {
@@ -212,7 +216,7 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
     .map(([, message]) => message);
   const historyTokens = messages.reduce(
     (total, message) => {
-      const imgTokens = Array.isArray((message as any).images) ? ((message as any).images.length * 128) : 0;
+      const imgTokens = messageMediaTokens(message as T & { images?: unknown[]; audios?: unknown[] });
       return total + estimateTavernTokenCount(message.content) + imgTokens + MESSAGE_OVERHEAD_TOKENS;
     },
     0,
@@ -231,6 +235,7 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
     reservedOutputTokens,
     runtimeReserveTokens,
     promptOverflowTokens: Math.max(0, promptTokens - inputBudgetTokens),
+    hardOverflow: promptTokens > inputBudgetTokens || (latestConversationIndex >= 0 && !selected.has(latestConversationIndex)),
   };
 };
 
@@ -316,3 +321,39 @@ export const computeTavernContextCutoffMessageId = <T extends TavernContextMessa
     historyBudgetTokens,
   };
 };
+
+/** Final request gate: discard older dialogue before rejecting the required prompt and input. */
+export function fitCompiledTavernRequest<T extends TavernContextMessage & { id?: string; images?: unknown[]; audios?: unknown[] }>(
+  systemPrompt: string, messages: readonly T[], generation: unknown, runtimeReserveTokens = 0,
+): { messages: T[]; estimatedTokens: number; hardOverflow: boolean } {
+  const cfg = normalizeTavernGenerationConfig(generation);
+  const budget = cfg.contextWindowTokens - cfg.maxTokens - CONTEXT_SAFETY_RESERVE_TOKENS - runtimeReserveTokens;
+  const cost = (msg: T) => estimateTavernTokenCount(msg.content) + MESSAGE_OVERHEAD_TOKENS + messageMediaTokens(msg);
+  const keep = [...messages];
+  const isInjected = (msg: T) => /^(?:jb_|author_note_)/.test(String(msg.id || ''));
+  const newest = [...messages].reverse();
+  const latest = newest.find((msg) => msg.role === 'user' && !isInjected(msg));
+  const latestTurn = newest.find((msg) => msg.role !== 'system' && !isInjected(msg));
+  let estimatedTokens = estimateTavernTokenCount(systemPrompt) + keep.reduce((n, msg) => n + cost(msg), 0);
+  for (let i = 0; i < keep.length && estimatedTokens > budget;) {
+    const msg = keep[i];
+    if (msg !== latest && msg !== latestTurn && msg.role !== 'system' && !isInjected(msg)) {
+      estimatedTokens -= cost(msg);
+      keep.splice(i, 1);
+    } else i++;
+  }
+  // Do not trim a synthetic single-user payload: it contains required system text.
+  if (estimatedTokens > budget && latest && latest === latestTurn && keep.includes(latest)) {
+    const originalTokens = estimateTavernTokenCount(latest.content);
+    const allowed = originalTokens - (estimatedTokens - budget);
+    if (allowed >= Math.min(32, originalTokens)) {
+      const text = truncateTextToTokenBudget(latest.content, allowed);
+      if (text.trim() || messageMediaTokens(latest)) {
+        const trimmed = { ...latest, content: text };
+        keep[keep.indexOf(latest)] = trimmed;
+        estimatedTokens += cost(trimmed) - cost(latest);
+      }
+    }
+  }
+  return { messages: keep, estimatedTokens, hardOverflow: estimatedTokens > budget };
+}

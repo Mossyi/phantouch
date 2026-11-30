@@ -5,6 +5,7 @@
  * 内部硬件指令、多重状态标签，并消除大模型在局部生成或无缝续写中的循环重复内容。
  */
 
+import { shieldNonThinkingCode } from './tavernCodeShield';
 import { stripRpgTags } from './tavernRpg';
 import { composeImmersiveEnvelope, immersiveBodyText, splitImmersiveReply } from './immersiveEnvelope';
 
@@ -57,33 +58,6 @@ const trimPartialModelControlTail = (text: string): string => {
  * 在思考标签提取/剥离前临时屏蔽非思考类的 Markdown 代码块（如 ```xml\n<think>...</think>\n```）与行内代码（`<think>`），
  * 防止教学示例或代码片段中的 `<think>` 被误删或误抽入思维链抽屉。
  */
-const CODE_SHIELD_OPEN = '\uE002YCYCODE';
-const CODE_SHIELD_CLOSE = '\uE003';
-const SHIELD_THINK_CLOSE_RE = /<+\/+\s*(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?:\s*>+|\b)/i;
-const SHIELD_THINK_OPEN_RE = /<+(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?=\s|>)/i;
-const shieldNonThinkingCode = (raw: string, isStreaming = false): { shielded: string; restore: (s: string) => string } => {
-  if (!raw.includes('`')) return { shielded: raw, restore: (s) => s };
-  const slots: string[] = [];
-  const stash = (full: string) => {
-    // 若代码片段跨过了未配对的 `</think>` 闭合标签（例如思考块内部有未闭合反引号并与正文反引号错配），禁止屏蔽以免吞掉思考闭合标签
-    if (SHIELD_THINK_CLOSE_RE.test(full) && !SHIELD_THINK_OPEN_RE.test(full)) {
-      return full;
-    }
-    const idx = slots.push(full) - 1;
-    return `${CODE_SHIELD_OPEN}${idx}${CODE_SHIELD_CLOSE}`;
-  };
-  let out = raw.replace(/```(?!(?:thinking|think|thought|reasoning)(?=[ \t]*\r?\n))[^\r\n]*\r?\n[\s\S]*?```/gi, stash);
-  if (isStreaming) {
-    out = out.replace(/```(?!(?:thinking|think|thought|reasoning)(?=[ \t]*\r?\n))[^\r\n]*\r?\n[\s\S]*$/i, stash);
-  }
-  out = out.replace(/`[^`\r\n]+`/g, stash);
-  if (slots.length === 0) return { shielded: raw, restore: (s) => s };
-  return {
-    shielded: out,
-    restore: (s: string) => s.replace(/\uE002YCYCODE(\d+)\uE003/g, (_, i) => slots[Number(i)] ?? ''),
-  };
-};
-
 const stripNestedXmlThinkBlocks = (input: string): string => {
   const openOnlyRe = /<+(thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?=\s|>)[^>]*>/gi;
   const closeOnlyRe = /<+\/+\s*(thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?\s*>+|<+\/+\s*(thinking|think|thought|reasoning|lsp_thinking|seed:think)_never_used_[a-zA-Z0-9_-]*/gi;
@@ -243,6 +217,7 @@ export function extractThinkingArtifacts(
   const { shielded, restore } = shieldNonThinkingCode(raw, false);
   let text = shielded;
   const unclosedPrefillTags = findUnclosedPrefillTags(prefill, extraTags);
+  let unclosedPrefillOnly = false;
   if (unclosedPrefillTags.length > 0) {
     for (let i = unclosedPrefillTags.length - 1; i >= 0; i -= 1) {
       const tag = unclosedPrefillTags[i];
@@ -255,11 +230,17 @@ export function extractThinkingArtifacts(
       if (!openRegex.test(text)) {
         if (closeRegex.test(text)) {
           text = `<${tag}>${text}`;
+        } else {
+          unclosedPrefillOnly = true;
         }
       }
     }
   }
   const chunks: string[] = [];
+  if (unclosedPrefillOnly) {
+    const val = restore(text).trim();
+    if (val) chunks.push(val);
+  }
   const collectMatches = (regex: RegExp, groupIndex = 1) => {
     const flags = regex.flags.includes('g') ? regex.flags : `${regex.flags}g`;
     const copy = new RegExp(regex.source, flags);
@@ -428,7 +409,7 @@ export function stripCustomHiddenTags(
         }
       }
     }
-    if (stillInsidePrefillBlock && isStreaming) {
+    if (stillInsidePrefillBlock) {
       // 流式阶段正在输出预填打开的思考内容，外层尚未出现闭合标签前先隐藏防闪烁
       return '';
     }
@@ -534,10 +515,11 @@ export function deduplicateRepetitiveText(raw: string, userPrompt?: string): str
       const firstParagraph = trimmed.split(/\n+/)[0].trim();
       if (!DEDUP_PLACEHOLDER_TEST_RE.test(firstParagraph)) {
         const normFirstPara = normalizeForComparison(firstParagraph);
-        if (normFirstPara === normUser || (normFirstPara.length >= normUser.length && normFirstPara.startsWith(normUser))) {
+        if (normFirstPara === normUser) {
           text = trimmed.slice(firstParagraph.length).replace(/^\s+/, '');
-        } else if (trimmed.startsWith(cleanUser)) {
-          text = trimmed.slice(cleanUser.length).replace(/^\s+/, '');
+        } else if (normFirstPara.startsWith(normUser) && trimmed.startsWith(cleanUser)
+          && /^[\s,，。.!?！？:：;；、—-]/u.test(trimmed.slice(cleanUser.length))) {
+          text = trimmed.slice(cleanUser.length).replace(/^[\s,，。.!?！？:：;；、—-]+/u, '');
         }
       }
     }
@@ -772,7 +754,9 @@ export function mergeContinuationContent(previous: string, incoming: string): st
   // 4. 自然拼接：如果 previous 最后一个字符未结句（如汉字、字母、逗号），直接连接；否则换行连接
   const lastChar = p.slice(-1);
   if (/[，、；:：a-zA-Z0-9\u4e00-\u9fa5]/.test(lastChar)) {
-    return deduplicateRepetitiveText((p + c).trim());
+    const boundary = previous.match(/\s+$/)?.[0] || incoming.match(/^\s+/)?.[0]
+      || (/[a-zA-Z0-9]$/.test(p) && /^[a-zA-Z0-9]/.test(c) ? ' ' : '');
+    return deduplicateRepetitiveText((p + boundary + c).trim());
   }
   return deduplicateRepetitiveText((p + '\n\n' + c).trim());
 }

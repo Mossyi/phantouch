@@ -16,6 +16,7 @@ const branch = await load('src/core/tavern/tavernBranchMemory.ts');
 const voice = await load('src/core/tavern/tavernVoice.ts');
 const settings = await load('src/core/tavern/immersiveGroupSettings.ts');
 const jailbreak = await load('src/core/tavern/tavernJailbreak.ts');
+const { fitCompiledTavernRequest } = await load('src/core/tavern/tavernContext.ts');
 const worldbooks = await load('src/core/tavern/tavernWorldbooks.ts');
 const { IMMERSIVE_TEMPLATES } = await load('src/core/tavern/immersiveTemplates.ts');
 const cast = { protagonist: '阿宁', playerName: '旅人', cardText: '阿宁是店主，周晚是店员。' };
@@ -178,6 +179,7 @@ test('真实请求入口投影历史、注入群聊设定并关闭硬件工具',
     expandTavernMacros: (text) => text,
     estimateTavernJailbreakReserveTokens: jailbreak.estimateTavernJailbreakReserveTokens,
     compileTavernJailbreakPayload: jailbreak.compileTavernJailbreakPayload,
+    fitCompiledTavernRequest,
     processReplyWithJailbreakPreset: jailbreak.processReplyWithJailbreakPreset,
     stitchTavernJailbreakPrefill: jailbreak.stitchTavernJailbreakPrefill,
     buildImmersiveStoryPrompt: story.buildImmersiveStoryPrompt, buildImmersiveTailReminder: story.buildImmersiveTailReminder, immersiveHistoryText: envelope.immersiveHistoryText, buildBudgetedHistory: budget, llmConfig: {},

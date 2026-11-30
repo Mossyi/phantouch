@@ -335,10 +335,10 @@ test('Prefill 打开思考标签（<thinking> / 自定义 <cot>）在流式与�
     m.processReplyWithJailbreakPreset('内部规划</thinking>\n\n<cot>步骤1</cot>她推开了门。<scratchpad>备注</scratchpad>「你来了。」', compiled, false),
     '她推开了门。「你来了。」',
   );
-  // 容错：若模型忽略了 <thinking> 预填直接输出正常正文，成文阶段不能把整条回复误清空
+  // 缺少明确闭合时无法区分正文与隐式推理，最终清洗也必须保守隐藏
   assert.equal(
     m.processReplyWithJailbreakPreset('她微笑着递过一杯热茶。', compiled, false),
-    '她微笑着递过一杯热茶。',
+    '',
   );
   // 流式分片末尾刚好切在自定义隐藏标签前缀（如 `<co` 或 `</scra`）时不闪烁泄漏
   assert.equal(

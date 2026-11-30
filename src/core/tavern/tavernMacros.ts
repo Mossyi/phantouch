@@ -51,6 +51,7 @@ export interface TavernMacroContext {
   /** 世界书 `position === 'outlet'` 输出槽位映射（供 `{{outlet::name}}` 渲染） */
   outlets?: Record<string, string>;
   variables?: Record<string, string>;
+  readOnly?: boolean;
   globalVariables?: Record<string, string>;
   original?: string;
   v3Assets?: Record<string, string>;
@@ -638,8 +639,8 @@ export const expandTavernMacros = (
       const rawArgs = opMatch[2] ?? '';
       const isGlobal = op.includes('globalvar');
       const isWrite = op.startsWith('set') || op.startsWith('add') || op.startsWith('inc') || op.startsWith('dec') || op.startsWith('delete') || op.startsWith('flush');
-      if (isWrite && !allowWrites) {
-        out += full;
+      if (isWrite && (!allowWrites || context.readOnly)) {
+        out += context.readOnly ? '' : full;
         continue;
       }
       if (!isGlobal && !vars) {
@@ -1011,12 +1012,14 @@ export const expandTavernMacros = (
    * - `{{#if}}` 与 `{{if}}` 混排错配 `{{/if}}`；
    * - 未闭合 `{{if}}` 导致后续全部宏失效。
    */
+  const deepConditionSlots: string[] = [];
+  const conditionOpen = '\\{\\{(#if(?:_pure)?|if)(?=[\\s}])';
   const evaluateMacroSegment = (text: string, vars: Record<string, string> | undefined, depth = 0): string => {
     if (!text) return '';
-    if (depth > 12) return expandRisuConditionals(applyVarOps(text, vars, true));
+    if (depth > 12) return `\uE00AYCY_DEPTH${deepConditionSlots.push(text) - 1}\uE00B`;
 
-    const openTagRe = /\{\{(#if(?:_pure)?|if)(?=[\s}])|\{\{\/if\}\}/gi;
-    if (!/\{\{#?if(?=[\s}])/i.test(text)) {
+    const openTagRe = new RegExp(conditionOpen, 'gi');
+    if (!new RegExp(conditionOpen, 'i').test(text)) {
       return expandRisuConditionals(applyVarOps(text, vars, true));
     }
 
@@ -1049,7 +1052,7 @@ export const expandTavernMacros = (
 
       const isRisuIf = openMatch[1].startsWith('#');
       // 在平衡嵌套深度下定位匹配的 `{{/if}}` 与顶层 `{{:else}}` / `{{else}}`
-      const scanRe = /\{\{(#if(?:_pure)?|if)(?=[\s}])|\{\{\/if\}\}|\{\{:else\}\}|\{\{else\}\}/gi;
+      const scanRe = new RegExp(`${conditionOpen}|\\{\\{/if\\}\\}|\\{\\{:?else\\}\\}`, 'gi');
       scanRe.lastIndex = headerEnd;
       let nestedDepth = 1;
       let topElseStart = -1;
@@ -1181,7 +1184,7 @@ export const expandTavernMacros = (
   result = result.replace(/\{\{trim\}\}((?:(?!\{\{trim\}\})[\s\S])*?)\{\{\/trim\}\}/gi, (_m, inner: string) => inner.trim());
   result = result.replace(/[ \t\r\n]*\{\{trim\}\}[ \t\r\n]*/gi, '');
 
-  return restoreUntrustedChatText(result).slice(0, 100_000);
+  return restoreUntrustedChatText(result).replace(/\uE00AYCY_DEPTH(\d+)\uE00B/g, (_, i) => deepConditionSlots[Number(i)] ?? '').slice(0, 100_000);
 };
 
 export type TavernMacroCategory =

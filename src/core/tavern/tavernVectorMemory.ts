@@ -257,6 +257,12 @@ const contentHash = (text: string): string => {
   return h.toString(16);
 };
 
+const vectorEndpointTag = (baseUrl: string): string => {
+  let canonical = baseUrl.trim();
+  try { canonical = new URL(canonical).href; } catch { /* validated by the fetch path */ }
+  return `v2-${contentHash(canonical)}`;
+};
+
 interface CachedVectorRecord {
   key: string;
   cardId: string;
@@ -440,7 +446,7 @@ export const recallSemanticTavernHistory = async (
   const missing: Array<{ idx: number; item: typeof cappedCorpus[number]; key: string; hash: string }> = [];
   const vectors: Array<number[] | null> = new Array(cappedCorpus.length).fill(null);
 
-  const endpointTag = contentHash(config.baseUrl.trim().toLowerCase());
+  const endpointTag = vectorEndpointTag(config.baseUrl);
   for (let i = 0; i < cappedCorpus.length; i += 1) {
     const item = cappedCorpus[i];
     const hash = contentHash(item.text);
@@ -582,7 +588,7 @@ export const embedTextsWithCache = async (
   const results: Array<number[] | null> = new Array(items.length).fill(null);
   const missing: Array<{ idx: number; item: { id: string; text: string }; key: string; hash: string }> = [];
 
-  const endpointTag = contentHash(config.baseUrl.trim().toLowerCase());
+  const endpointTag = vectorEndpointTag(config.baseUrl);
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
     const hash = contentHash(item.text);
@@ -886,7 +892,7 @@ export const vectorizeChatMessagesBatch = async (
         id: itemId,
         text: piece,
         hash,
-        key: `${cardId}::${config.model}::${itemId}`,
+        key: `${cardId}::${vectorEndpointTag(config.baseUrl)}::${config.model}::${itemId}`,
       });
     }
   }
@@ -980,6 +986,7 @@ export const collectWorldbookVectorCandidates = (
     personaBoundWorldbookIds?: string[];
     includeAllEntries?: boolean;
     maxCandidates?: number;
+    isEligible?: (bookId: string, entry: unknown) => boolean;
   } = {},
 ): TavernVectorWorldbookCandidate[] => {
   const includeAll = options.includeAllEntries === true;
@@ -1000,11 +1007,15 @@ export const collectWorldbookVectorCandidates = (
       enabled?: boolean;
       constant?: boolean;
       vectorized?: boolean;
+      decorators?: string[];
     },
   ) => {
     if (out.length >= maxCandidates) return;
     if (entry.enabled === false || entry.constant === true) return;
     if (!includeAll && entry.vectorized !== true) return;
+    if (options.isEligible && !options.isEligible(bookId, entry)) return;
+    if (entry.decorators?.some((line) => /^@@dont_activate\b/i.test(line.trim()))
+      || /^\s*@@dont_activate\b/im.test(entry.content || '')) return;
     const cleanContent = String(entry.content || '').trim();
     if (!cleanContent) return;
     const key = `${bookId}::${entry.id}`;
@@ -1031,6 +1042,7 @@ export const collectWorldbookVectorCandidates = (
       const embeddedBookName = card.worldBookName || `${card.name} 内置世界书`;
       card.worldBookEntries.forEach((entry, index) => {
         pushEntry(embeddedBookId, embeddedBookName, {
+          ...entry,
           id: entry.id || `cardbook_${index}`,
           name: entry.name,
           keywords: entry.keywords,
@@ -1190,7 +1202,7 @@ export const vectorizeWorldbookEntriesBatch = async (
     return { totalEntries: 0, newlyEmbedded: 0, alreadyCached: 0 };
   }
 
-  const endpointTag = contentHash(config.baseUrl.trim().toLowerCase());
+  const endpointTag = vectorEndpointTag(config.baseUrl);
   const missing: Array<{ candidate: TavernVectorWorldbookCandidate; text: string; key: string; hash: string }> = [];
   let alreadyCached = 0;
 

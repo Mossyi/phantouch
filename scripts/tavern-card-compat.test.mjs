@@ -4150,7 +4150,7 @@ test('五轮深度排障 第 2 轮回归：LLM 适配器(OpenRouter/Gemini/Kobol
   assert.equal(kbPayload.ban_eos_token, true);
   assert.deepEqual(kbPayload.dry_sequence_breakers, ['\n', ':']);
 
-  // 8. buildTavernContextWindow 过滤 hiddenFromAi 且紧预算下保留多图末条消息
+  // 8. 过滤 hiddenFromAi，紧预算可行时保留多图末条消息；不可行时明确超窗
   const ctxRes = ctx.buildTavernContextWindow({
     systemPrompt: '设'.repeat(10_000),
     messages: [
@@ -4159,8 +4159,19 @@ test('五轮深度排障 第 2 轮回归：LLM 适配器(OpenRouter/Gemini/Kobol
     ],
     generation: { contextWindowTokens: 4096, maxTokens: 1024, historyMessages: 20 },
   });
-  assert.equal(ctxRes.messages.length, 1);
-  assert.equal(ctxRes.messages[0].images.length, 3);
+  assert.equal(ctxRes.hardOverflow, true);
+  assert.equal(ctxRes.messages.length, 0);
+  const feasible = ctx.buildTavernContextWindow({
+    systemPrompt: '设'.repeat(1000),
+    messages: [
+      { role: 'user', content: '隐藏消息', hiddenFromAi: true },
+      { role: 'user', content: '看图', images: ['https://a.png', 'https://b.png', 'https://c.png'] },
+    ],
+    generation: { contextWindowTokens: 4096, maxTokens: 1024, historyMessages: 20 },
+  });
+  assert.equal(feasible.hardOverflow, false);
+  assert.equal(feasible.messages.length, 1);
+  assert.equal(feasible.messages[0].images.length, 3);
 
   // 9. sanitizeTriggers 支持 4/5 项触发器不过滤，forbidOverrides 不泄露给兄弟条目，strict 往返不降级为 merge
   assert.deepEqual(jb.sanitizeTriggers(['normal', 'continue', 'regenerate', 'group']), ['normal', 'continue', 'regenerate', 'group']);

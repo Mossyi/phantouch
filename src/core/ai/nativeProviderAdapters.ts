@@ -1,3 +1,4 @@
+import { createSseParser, LlmStreamInterrupted } from './sseParser';
 import { sanitizeApiKeyForHeader } from '../apiKeyPool';
 import { fetchTextStreamWithTimeout, fetchTextWithTimeout } from '../httpClient';
 import { compileInstructPrompt, type InstructTemplateId } from './instructTemplates';
@@ -797,7 +798,6 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
     return parseAnthropicJsonBody(text);
   }
 
-  let buffer = '';
   let reply = '';
   let thinking = '';
   let rawInputTokens: number | undefined;
@@ -809,12 +809,7 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   const streamCitations: LlmWebCitation[] = [];
   const seenStreamCit = new Set<string>();
 
-  const consumeEvent = (eventBlock: string) => {
-    const data = eventBlock
-      .split('\n')
-      .filter((line) => line.startsWith('data:'))
-      .map((line) => line.slice(5).trim())
-      .join('\n');
+  const consumeEvent = (data: string) => {
     if (!data || data === '[DONE]') return;
     try {
       const parsed = JSON.parse(data);
@@ -856,15 +851,9 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
     } catch { /* Ignore non-JSON SSE keepalive */ }
   };
 
-  const consumeChunk = (chunk: string) => {
-    buffer = (buffer + chunk).replace(/\r\n/g, '\n');
-    let idx = buffer.indexOf('\n\n');
-    while (idx >= 0) {
-      consumeEvent(buffer.slice(0, idx));
-      buffer = buffer.slice(idx + 2);
-      idx = buffer.indexOf('\n\n');
-    }
-  };
+  const sse = createSseParser(consumeEvent);
+
+  const consumeChunk = (chunk: string) => sse.push(chunk);
 
   const { response, text: responseText } = await fetchTextStreamWithTimeout(
     url,
@@ -872,14 +861,13 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
     consumeChunk,
     { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'Claude 原生流式请求超过 90 秒' },
   );
-  consumeChunk('\n\n');
   if (!response.ok && !reply) {
     let detail = responseText.slice(0, 1000);
     try { detail = JSON.parse(responseText)?.error?.message || detail; } catch {}
     throw new Error(`Claude 原生流式请求失败 (${response.status}): ${detail}`);
   }
-  if (streamError && !reply) {
-    throw new Error(`Claude 原生流式请求失败: ${streamError}`);
+  if (streamError) {
+    throw new LlmStreamInterrupted(`Claude 原生流式请求失败: ${streamError}`, reply);
   }
   if (!reply && responseText.trim().startsWith('{')) {
     try {
@@ -1028,7 +1016,6 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
     };
   }
 
-  let buffer = '';
   let reply = '';
   let thinking = '';
   let latestUsage: LlmUsageStats | undefined;
@@ -1037,12 +1024,7 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
   const collectedImages: string[] = [];
 
   let streamError = '';
-  const consumeEvent = (eventBlock: string) => {
-    const data = eventBlock
-      .split('\n')
-      .filter((line) => line.startsWith('data:'))
-      .map((line) => line.slice(5).trim())
-      .join('\n');
+  const consumeEvent = (data: string) => {
     if (!data || data === '[DONE]') return;
     try {
       const parsed = JSON.parse(data);
@@ -1076,15 +1058,9 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
     } catch { /* Ignore non-JSON chunk */ }
   };
 
-  const consumeChunk = (chunk: string) => {
-    buffer = (buffer + chunk).replace(/\r\n/g, '\n');
-    let idx = buffer.indexOf('\n\n');
-    while (idx >= 0) {
-      consumeEvent(buffer.slice(0, idx));
-      buffer = buffer.slice(idx + 2);
-      idx = buffer.indexOf('\n\n');
-    }
-  };
+  let sse = createSseParser(consumeEvent);
+
+  const consumeChunk = (chunk: string) => sse.push(chunk);
 
   let activeStreamBody = body;
   let { response, text: responseText } = await fetchTextStreamWithTimeout(
@@ -1094,7 +1070,7 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
     { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'Gemini 原生流式请求超过 90 秒' },
   );
   if (!response.ok && !reply && collectedImages.length === 0 && shouldRetryGeminiWithoutInlineImages(response.status, responseText)) {
-    buffer = '';
+    sse = createSseParser(consumeEvent);
     streamError = '';
     activeStreamBody = buildGeminiGeneratePayload({ ...params, requestInlineImages: false });
     ({ response, text: responseText } = await fetchTextStreamWithTimeout(
@@ -1104,7 +1080,6 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
       { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'Gemini 原生流式请求超过 90 秒' },
     ));
   }
-  consumeChunk('\n\n');
   if (!response.ok && !reply && collectedImages.length === 0) {
     let detail = responseText.slice(0, 1000);
     try { detail = JSON.parse(responseText)?.error?.message || detail; } catch {}
@@ -1112,8 +1087,8 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
     (err as any).status = response.status;
     throw err;
   }
-  if (!reply && collectedImages.length === 0 && streamError) {
-    throw new Error(`Gemini 原生流式返回错误: ${streamError}`);
+  if (streamError) {
+    throw new LlmStreamInterrupted(`Gemini 原生流式返回错误: ${streamError}`, reply, collectedImages.length > 0);
   }
   if (!reply && collectedImages.length === 0 && responseText.trim().startsWith('{')) {
     try {
@@ -1261,14 +1236,8 @@ export const callOrStreamKoboldAPI = async (
     return { content, thinking: '' };
   }
 
-  let buffer = '';
   let reply = '';
-  const consumeEvent = (block: string) => {
-    const data = block
-      .split('\n')
-      .filter((l) => l.startsWith('data:'))
-      .map((l) => l.slice(5).trim())
-      .join('\n');
+  const consumeEvent = (data: string) => {
     if (!data || data === '[DONE]') return;
     try {
       const json = JSON.parse(data);
@@ -1281,22 +1250,14 @@ export const callOrStreamKoboldAPI = async (
       }
     } catch {}
   };
-  const consumeChunk = (chunk: string) => {
-    buffer = (buffer + chunk).replace(/\r\n/g, '\n');
-    let idx = buffer.indexOf('\n\n');
-    while (idx >= 0) {
-      consumeEvent(buffer.slice(0, idx));
-      buffer = buffer.slice(idx + 2);
-      idx = buffer.indexOf('\n\n');
-    }
-  };
+  const sse = createSseParser(consumeEvent);
+  const consumeChunk = (chunk: string) => sse.push(chunk);
   const { response, text: responseText } = await fetchTextStreamWithTimeout(
     url,
     { method: 'POST', headers, body: JSON.stringify(body), signal: params.signal },
     consumeChunk,
     { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'KoboldCPP 流式请求超时' },
   );
-  consumeChunk('\n\n');
   if (!response.ok && !reply) {
     throw new Error(`KoboldCPP 流式请求失败 (${response.status}): ${responseText.slice(0, 600)}`);
   }

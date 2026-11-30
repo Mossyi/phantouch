@@ -1,3 +1,4 @@
+import { createSseParser, LlmStreamInterrupted } from './sseParser';
 import { LLMConfig, ChatMessage, ToolActionLog, AIPersona } from '../../types';
 import { LLM_TOOLS } from './toolDefinitions';
 import { getPersonaPrompt } from './personaPrompts';
@@ -999,6 +1000,9 @@ export class LLMClient {
       ? (expandCustomRequestMacros(this.generation.customBody, effectiveMacroCtx) as Record<string, unknown>)
       : undefined;
     const activeProtocol: LlmApiProtocol = this.generation.protocol || 'openai';
+    if (activeProtocol === 'text_completion' && (this.hardwareToolsEnabled || runtimeOptions?.customTools?.length)) {
+      throw new Error('文本补全协议不支持工具调用，请关闭工具调用后重试');
+    }
     const isKoboldRoute = activeProtocol === 'text_completion' && isKoboldNativeEndpoint(this.config.baseUrl);
     if (activeProtocol === 'anthropic' || activeProtocol === 'gemini' || isKoboldRoute) {
       const rawBaseUrl = parseCustomModelApiBaseUrl(this.config.baseUrl);
@@ -1009,6 +1013,7 @@ export class LLMClient {
           && Boolean(this.generation.reasoningEffort && this.generation.reasoningEffort !== 'none'))
       );
       const nativeStripPrefill = isAnthropicThinkingActive ? undefined : effectivePrefill;
+      let nativePartial = '';
       const nativeParams = {
         baseUrl: rawBaseUrl,
         apiKey: this.config.apiKey,
@@ -1031,14 +1036,17 @@ export class LLMClient {
         customBody: expandedCustomBody,
         signal,
         onTextDelta: onTextDelta
-          ? (fullText: string) => onTextDelta(stripCustomHiddenTags(fullText, effectiveHiddenTags, true, nativeStripPrefill))
+          ? (fullText: string) => {
+              nativePartial = stripCustomHiddenTags(fullText, effectiveHiddenTags, true, nativeStripPrefill);
+              onTextDelta(nativePartial);
+            }
           : undefined,
       };
-      const nativeResult = activeProtocol === 'anthropic'
-        ? await callOrStreamAnthropicAPI(nativeParams)
+      const nativeResult = await (activeProtocol === 'anthropic'
+        ? callOrStreamAnthropicAPI(nativeParams)
         : activeProtocol === 'gemini'
-          ? await callOrStreamGeminiAPI(nativeParams)
-          : await callOrStreamKoboldAPI(
+          ? callOrStreamGeminiAPI(nativeParams)
+          : callOrStreamKoboldAPI(
               {
                 ...nativeParams,
                 assistantPrefill: effectivePrefill,
@@ -1062,7 +1070,15 @@ export class LLMClient {
                 banEosToken: this.generation.banEosToken,
               },
               Boolean(onTextDelta),
-            );
+            )).catch((error: unknown) => {
+        if (signal?.aborted) throw error;
+        if (error instanceof LlmStreamInterrupted) {
+          throw new LlmStreamInterrupted(error.message,
+            stripCustomHiddenTags(error.partialReply, effectiveHiddenTags, true, nativeStripPrefill), error.nonRetryable);
+        }
+        if (nativePartial) throw new LlmStreamInterrupted(error instanceof Error ? error.message : String(error), nativePartial, true);
+        throw error;
+      });
       const latencyMs = Math.max(1, Math.round(performance.now() - requestStartedAt));
       const cleanNativeReply = stripCustomHiddenTags(nativeResult.content, effectiveHiddenTags, false, nativeStripPrefill).trim().slice(0, 200_000);
       const tagThinking = extractThinkingArtifacts(nativeResult.content, effectiveHiddenTags, nativeStripPrefill);
@@ -1125,7 +1141,7 @@ export class LLMClient {
         .map((t: any) => String(t?.function?.name || t?.name || '').trim())
         .filter(Boolean),
     );
-    const hasActiveTools = this.hardwareToolsEnabled || Boolean(customTools);
+    const hasActiveTools = activeProtocol !== 'text_completion' && (this.hardwareToolsEnabled || Boolean(customTools));
 
     while (currentIteration < maxIterations) {
       currentIteration++;
@@ -1141,18 +1157,29 @@ export class LLMClient {
       // Tool calls stay buffered until the SSE response finishes, so incomplete JSON
       // can never reach a hardware action while ordinary text appears immediately.
       let message: CompatibleAssistantMessage | null = null;
+      let attemptPreview = preservedReply;
+      const publishDelta = (iterationText: string) => {
+        attemptPreview = mergeLlmReplySegments(preservedReply, iterationText);
+        onTextDelta?.(attemptPreview);
+      };
       try {
         message = onTextDelta
           ? await this.streamOpenAICompatibleAPI(
               apiMessages,
               signal,
-              (iterationText) => onTextDelta(mergeLlmReplySegments(preservedReply, iterationText)),
+              publishDelta,
               hasActiveTools,
               iterationCallCtx,
             )
           : await this.callOpenAICompatibleAPI(apiMessages, signal, iterationCallCtx);
       } catch (firstError: any) {
         if (signal?.aborted) throw firstError;
+        if (firstError instanceof LlmStreamInterrupted && (preservedReply || firstError.nonRetryable)) {
+          throw new LlmStreamInterrupted(firstError.message,
+            mergeLlmReplySegments(preservedReply, firstError.partialReply), true);
+        }
+        if (firstError?.nonRetryable) throw firstError;
+        if (attemptPreview) throw new LlmStreamInterrupted(firstError instanceof Error ? firstError.message : String(firstError), attemptPreview, true);
         const hadImage = hasImageParts(apiMessages);
         if (hadImage && isMultimodalUnsupportedError(firstError)) {
           console.warn('⚠️ 远端模型不支持多模态视觉图片，已自动降级为纯文本重试:', firstError?.message);
@@ -1162,7 +1189,7 @@ export class LLMClient {
               ? await this.streamOpenAICompatibleAPI(
                   apiMessages,
                   signal,
-                  (iterationText) => onTextDelta(mergeLlmReplySegments(preservedReply, iterationText)),
+                  publishDelta,
                   hasActiveTools,
                   iterationCallCtx,
                 )
@@ -1487,7 +1514,8 @@ export class LLMClient {
     const rawUrl = parseCustomModelApiBaseUrl(this.config.baseUrl);
     if (!rawUrl) throw new Error('API 地址无效：只支持 http 或 https，且不能包含账号密码、查询串或片段');
     const useResponsesApi = isVolcengineArkPlanApiBaseUrl(rawUrl);
-    const activeInstruct = !useResponsesApi && !this.hardwareToolsEnabled && !(callCtx.customTools && callCtx.customTools.length > 0)
+    const textOnly = this.generation.protocol === 'text_completion';
+    const activeInstruct = !useResponsesApi && (textOnly || (!this.hardwareToolsEnabled && !callCtx.customTools?.length))
       ? (this.generation.instructTemplate && this.generation.instructTemplate !== 'off'
           ? this.generation.instructTemplate
           : (this.generation.protocol === 'text_completion' ? 'chatml' : undefined))
@@ -1710,7 +1738,8 @@ export class LLMClient {
     if (isVolcengineArkPlanApiBaseUrl(rawUrl)) {
       return this.streamOpenAIResponsesAPI(messages, signal, onTextDelta, includeTools, rawUrl, callCtx);
     }
-    const activeInstruct = !includeTools
+    const textOnly = this.generation.protocol === 'text_completion';
+    const activeInstruct = (textOnly || !includeTools)
       ? (this.generation.instructTemplate && this.generation.instructTemplate !== 'off'
           ? this.generation.instructTemplate
           : (this.generation.protocol === 'text_completion' ? 'chatml' : undefined))
@@ -1720,7 +1749,6 @@ export class LLMClient {
       : undefined;
     const url = activeInstruct ? buildTextCompletionsUrl(rawUrl) : buildCustomModelChatUrl(rawUrl);
     if (!url) throw new Error('API 地址无效：只支持 http 或 https，且不能包含账号密码、查询串或片段');
-    let buffer = '';
     let reply = '';
     let streamError = '';
     let reasoningContent = '';
@@ -1738,11 +1766,7 @@ export class LLMClient {
     }>();
     let lastToolIndex = 0;
     let toolCallLimitExceeded = false;
-    const consumeEvent = (event: string) => {
-      const data = event.split('\n')
-        .filter((line) => line.startsWith('data:'))
-        .map((line) => line.slice(5).trim())
-        .join('\n');
+    const consumeEvent = (data: string) => {
       if (!data || data === '[DONE]') return;
       try {
         const parsed = JSON.parse(data);
@@ -1871,15 +1895,8 @@ export class LLMClient {
         // Some compatible providers send keepalive records that are not JSON payloads.
       }
     };
-    const consumeChunk = (chunk: string) => {
-      buffer = (buffer + chunk).replace(/\r\n/g, '\n');
-      let boundary = buffer.indexOf('\n\n');
-      while (boundary >= 0) {
-        consumeEvent(buffer.slice(0, boundary));
-        buffer = buffer.slice(boundary + 2);
-        boundary = buffer.indexOf('\n\n');
-      }
-    };
+    let sse = createSseParser(consumeEvent);
+    const consumeChunk = (chunk: string) => sse.push(chunk);
 
     const cleanApiKey = sanitizeApiKeyForHeader(this.config.apiKey);
     const expandedCustomHeaders = stripConflictingHeaders(
@@ -1919,7 +1936,7 @@ export class LLMClient {
     let responseText = '';
     while (resp === null || !resp.ok) {
       // 每次重试前清空上次 400 错误体残留在 SSE buffer 中的非流式 JSON，避免污染重试后的首个 data: 事件
-      buffer = '';
+      sse = createSseParser(consumeEvent);
       streamError = '';
       const extraBody: Record<string, unknown> = includeExtraParams
         ? buildAdvancedOpenAiSamplerBody(this.generation, rawUrl, callCtx.requestMacroContext)
@@ -2021,7 +2038,6 @@ export class LLMClient {
       }
       if (!retried) break;
     }
-    consumeChunk('\n\n');
     if (!resp?.ok) {
       let errMsg = responseText.slice(0, 2000);
       try {
@@ -2045,8 +2061,9 @@ export class LLMClient {
         tool_calls.push({ id: `overflow-${tool_calls.length}`, type: 'function', function: { name: 'overflow', arguments: '{}' } });
       }
     }
-    if (!reply && tool_calls.length === 0 && streamedInlineImages.length === 0 && streamError) {
-      throw new Error(`API 流式返回错误: ${streamError}`);
+    if (streamError) {
+      const partial = stripCustomHiddenTags(reply, callCtx.hiddenOutputTags, true, callCtx.assistantPrefill);
+      throw new LlmStreamInterrupted(`API 流式返回错误: ${streamError}`, partial, Boolean(reply || tool_calls.length || streamedInlineImages.length));
     }
     if (reply || tool_calls.length > 0 || streamedInlineImages.length > 0) {
       const reasoning_details = [...streamedReasoningDetails.entries()]
@@ -2128,17 +2145,12 @@ export class LLMClient {
     callCtx: LlmCallRuntimeContext,
   ): Promise<CompatibleAssistantMessage> {
     const url = rawUrl.endsWith('/responses') ? rawUrl : `${rawUrl}/responses`;
-    let buffer = '';
     let reply = '';
     let completedResponse: any = null;
     let streamError = '';
     const streamedOutput = new Map<number, Record<string, any>>();
 
-    const consumeEvent = (event: string) => {
-      const data = event.split('\n')
-        .filter((line) => line.startsWith('data:'))
-        .map((line) => line.slice(5).trim())
-        .join('\n');
+    const consumeEvent = (data: string) => {
       if (!data || data === '[DONE]') return;
       try {
         const parsed = JSON.parse(data);
@@ -2186,15 +2198,8 @@ export class LLMClient {
         // Ignore provider keepalive records that are not JSON.
       }
     };
-    const consumeChunk = (chunk: string) => {
-      buffer = (buffer + chunk).replace(/\r\n/g, '\n');
-      let boundary = buffer.indexOf('\n\n');
-      while (boundary >= 0) {
-        consumeEvent(buffer.slice(0, boundary));
-        buffer = buffer.slice(boundary + 2);
-        boundary = buffer.indexOf('\n\n');
-      }
-    };
+    let sse = createSseParser(consumeEvent);
+    const consumeChunk = (chunk: string) => sse.push(chunk);
 
     const activeResponsesTools = includeTools
       ? toResponsesTools([
@@ -2229,7 +2234,6 @@ export class LLMClient {
       consumeChunk,
       { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: '火山方舟流式请求超过 90 秒' },
     );
-    consumeChunk('\n\n');
     if (!resp.ok) {
       let errMsg = responseText.slice(0, 2000);
       try {
@@ -2238,7 +2242,8 @@ export class LLMClient {
       } catch {}
       throw new Error(`火山方舟 Responses 请求失败 (${resp.status}): ${errMsg}`);
     }
-    if (streamError) throw new Error(`火山方舟 Responses 请求失败: ${streamError}`);
+    if (streamError) throw new LlmStreamInterrupted(`火山方舟 Responses 请求失败: ${streamError}`,
+      stripCustomHiddenTags(reply, callCtx.hiddenOutputTags, true, callCtx.assistantPrefill), Boolean(reply || streamedOutput.size));
 
     if (!completedResponse && streamedOutput.size === 0) {
       try {
@@ -2250,9 +2255,9 @@ export class LLMClient {
         .sort(([left], [right]) => left - right)
         .map(([, item]) => item),
     });
-    const rawContent = reply || normalized.content || '';
+    const rawContent = completedResponse && normalized.content ? normalized.content : (reply || normalized.content || '');
     const content = stripCustomHiddenTags(rawContent, callCtx.hiddenOutputTags, false, callCtx.assistantPrefill);
-    if (!reply && content) onTextDelta(content);
+    if (rawContent !== reply && content) onTextDelta(content);
     const respUsage = extractOpenAIUsageStats(completedResponse?.usage, this.config.model);
     const respFinish = normalizeLlmFinishReason(
       completedResponse?.incomplete_details?.reason

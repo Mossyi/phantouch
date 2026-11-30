@@ -37,6 +37,7 @@ export interface TavernItemizedPromptRecord {
   messageId: string;
   sentAt: number;
   provider: string;
+  protocol?: string;
   model: string;
   systemPrompt: string;
   messages: Array<{ role: string; content: string }>;
@@ -45,6 +46,7 @@ export interface TavernItemizedPromptRecord {
   jailbreakPresetName?: string;
   appliedJailbreakEntries?: string[];
   assistantPrefill?: string;
+  persisted?: boolean;
   actualUsage?: {
     promptTokens?: number;
     completionTokens?: number;
@@ -58,18 +60,24 @@ export interface TavernItemizedPromptRecord {
 
 const itemizedPromptMemory = new Map<string, Map<string, TavernItemizedPromptRecord>>();
 let itemizedHydrated = false;
+let itemizedPreviouslyPersisted = false;
 
 export const clearItemizedPromptSnapshots = (): void => {
   itemizedPromptMemory.clear();
   itemizedHydrated = false;
+  itemizedPreviouslyPersisted = false;
 };
 
 const hydrateItemizedOnce = () => {
   if (typeof localStorage !== 'undefined') {
     try {
-      if (localStorage.getItem(TAVERN_ITEMIZED_PROMPTS_STORAGE_KEY) === null && itemizedPromptMemory.size > 0) {
+      if (itemizedPreviouslyPersisted && localStorage.getItem(TAVERN_ITEMIZED_PROMPTS_STORAGE_KEY) === null) {
         // 存储已被 Data Maid 或外部清理，同步清空内存缓存避免下次写入时“僵尸复活”
-        itemizedPromptMemory.clear();
+        for (const [cardId, map] of itemizedPromptMemory) {
+          for (const [messageId, item] of map) if (item.persisted !== false) map.delete(messageId);
+          if (!map.size) itemizedPromptMemory.delete(cardId);
+        }
+        itemizedPreviouslyPersisted = false;
         itemizedHydrated = true;
         return;
       }
@@ -81,6 +89,7 @@ const hydrateItemizedOnce = () => {
   try {
     const raw = localStorage.getItem(TAVERN_ITEMIZED_PROMPTS_STORAGE_KEY);
     if (!raw) return;
+    itemizedPreviouslyPersisted = true;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
     for (const [cardId, list] of Object.entries(parsed as Record<string, unknown>).slice(-MAX_ITEMIZED_CARDS)) {
@@ -88,7 +97,7 @@ const hydrateItemizedOnce = () => {
       const map = new Map<string, TavernItemizedPromptRecord>();
       for (const item of list.slice(-MAX_ITEMIZED_PROMPTS_PER_CARD)) {
         if (item && typeof item === 'object' && typeof (item as any).messageId === 'string') {
-          map.set((item as any).messageId, item as TavernItemizedPromptRecord);
+          map.set((item as any).messageId, { ...(item as TavernItemizedPromptRecord), persisted: true });
         }
       }
       if (map.size > 0) itemizedPromptMemory.set(cardId, map);
@@ -106,9 +115,13 @@ const persistItemized = () => {
     }
     const out: Record<string, TavernItemizedPromptRecord[]> = {};
     for (const [cardId, map] of itemizedPromptMemory.entries()) {
-      out[cardId] = [...map.values()].slice(-MAX_ITEMIZED_PROMPTS_PER_CARD);
+      out[cardId] = [...map.values()].slice(-MAX_ITEMIZED_PROMPTS_PER_CARD).map((item) => ({ ...item, persisted: true }));
     }
     localStorage.setItem(TAVERN_ITEMIZED_PROMPTS_STORAGE_KEY, JSON.stringify(out));
+    itemizedPreviouslyPersisted = true;
+    for (const map of itemizedPromptMemory.values()) {
+      for (const item of map.values()) item.persisted = true;
+    }
   } catch {}
 };
 
@@ -117,6 +130,7 @@ export const saveItemizedPromptSnapshot = (cardId: string, record: TavernItemize
   hydrateItemizedOnce();
   const compact: TavernItemizedPromptRecord = {
     ...record,
+    persisted: false,
     systemPrompt: String(record.systemPrompt || '').slice(0, 14_000),
     messages: (record.messages || []).slice(-18).map((m) => ({
       role: String(m.role || 'user'),

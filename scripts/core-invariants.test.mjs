@@ -3532,7 +3532,8 @@ test('tavern context budgeting preserves the latest turn and priority system not
       historyMessages: 200, contextWindowTokens: 4_096,
     },
   });
-  assert.equal(overflow.messages[0].id, 'must_send');
+  assert.equal(overflow.hardOverflow, true);
+  assert.equal(overflow.messages.length, 0, '超窗不得构造可发送历史');
   assert.ok(overflow.promptOverflowTokens > 0);
 });
 

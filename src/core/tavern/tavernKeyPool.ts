@@ -184,6 +184,9 @@ export const executeWithKeyPoolAndFallback = async <T>(params: {
     if (params.signal?.aborted || !params.fallbackConfig || !isRetryableKeyOrChannelError(primaryErr)) {
       throw primaryErr;
     }
+    if (params.fallbackConfig.config.provider === 'dzmm') {
+      throw new Error('主力通道失败；当前不支持 DZMM 备选，请选择自定义模型方案');
+    }
     params.onSwitchNotice?.(`主力通道故障，已自动切换备选兜底方案「${params.fallbackConfig.profileName}」继续生成…`);
     return runChannel(params.fallbackConfig.config, 'fallback');
   }

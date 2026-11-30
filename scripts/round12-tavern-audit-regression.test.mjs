@@ -305,5 +305,5 @@ test('Round12 #13: rescueTruncatedImmersiveJson rescues the LAST truncated block
   assert.match(zipSrc, /await writer\.abort\(error\)\.catch\(\(\) => undefined\);/);
 
   const dzmmSrc = fs.readFileSync(path.join(ROOT, 'src/core/tavern/dzmmApiClient.ts'), 'utf8');
-  assert.match(dzmmSrc, /if \(firstErrorDetail === null\) \{[\s\S]*?if \(timedOut\) throw new Error\('DZMM 请求超过 90 秒'\);/);
+  assert.match(dzmmSrc, /for \(let attempt = 1; !response\.ok; attempt\+\+\) \{[\s\S]*?catch \(err\) \{\s*cleanup\(\);\s*if \(timedOut\) throw new Error\('DZMM 请求超过 90 秒'\);/);
 });
