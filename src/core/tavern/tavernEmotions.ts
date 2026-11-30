@@ -1,5 +1,6 @@
 import { TavernCharacterCard, TavernEmotionKey } from './tavernTypes';
 import { resolveCardActiveExpressions } from './tavernCostumes';
+import { readLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
 
 export interface TavernEmotionMeta {
   key: TavernEmotionKey;
@@ -155,12 +156,13 @@ export function deduceTavernEmotion(params: {
     ? params.fallbackEmotion
     : 'neutral';
 
-  // 1. 显式内嵌标签捕获与清洗（支持标准英文/中文表情名，以及角色自定义差分标签）
-  const tagMatch = /(?:<!--\s*EMOTION\s*[:：]\s*([a-zA-Z0-9\u4e00-\u9fff_-]+)\s*-->|\[\s*EMOTION\s*[:：]\s*([a-zA-Z0-9\u4e00-\u9fff_-]+)\s*\]|<\s*EMOTION\s*[:：]\s*([a-zA-Z0-9\u4e00-\u9fff_-]+)\s*>)/i.exec(rawReply);
-  if (tagMatch) {
+  // 1. 显式内嵌标签捕获与清洗（扫描全部标签，支持标准英文/中文表情名及角色自定义差分标签）
+  const tagRegex = /(?:<!--\s*EMOTION\s*[:：]\s*([a-zA-Z0-9\u4e00-\u9fff_-]+)\s*-->|\[\s*EMOTION\s*[:：]\s*([a-zA-Z0-9\u4e00-\u9fff_-]+)\s*\]|<\s*EMOTION\s*[:：]\s*([a-zA-Z0-9\u4e00-\u9fff_-]+)\s*>)/gi;
+  const customMap = params.cardId ? loadCardCustomExpressions(params.cardId) : {};
+  let tagMatch: RegExpExecArray | null;
+  while ((tagMatch = tagRegex.exec(rawReply)) !== null) {
     const rawKey = (tagMatch[1] || tagMatch[2] || tagMatch[3] || '').toLowerCase().trim();
     const mapped = EMOTION_SYNONYM_MAP[rawKey];
-    const customMap = params.cardId ? loadCardCustomExpressions(params.cardId) : {};
     const hasCustomTag = Boolean(rawKey && customMap[rawKey]?.length);
     if (mapped || hasCustomTag) {
       const cleanedReply = rawReply
@@ -283,12 +285,23 @@ const sanitizeExpressionTag = (raw: string): string => (
   String(raw || '').trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff_-]/g, '').slice(0, 32)
 );
 
+let cachedCustomExprRaw: string | null = null;
+let cachedCustomExprStore: Record<string, TavernCardCustomExpressionsMap> = {};
+
 const readAllCustomExpressionStores = (): Record<string, TavernCardCustomExpressionsMap> => {
-  if (typeof localStorage === 'undefined') return {};
+  const raw = readLargeTavernValue(TAVERN_CUSTOM_EXPRESSIONS_KEY);
+  if (!raw) {
+    cachedCustomExprRaw = null;
+    cachedCustomExprStore = {};
+    return cachedCustomExprStore;
+  }
+  if (raw === cachedCustomExprRaw) return cachedCustomExprStore;
   try {
-    const parsed = JSON.parse(localStorage.getItem(TAVERN_CUSTOM_EXPRESSIONS_KEY) || '{}');
+    const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    return parsed as Record<string, TavernCardCustomExpressionsMap>;
+    cachedCustomExprRaw = raw;
+    cachedCustomExprStore = parsed as Record<string, TavernCardCustomExpressionsMap>;
+    return cachedCustomExprStore;
   } catch {
     return {};
   }
@@ -319,12 +332,17 @@ export const saveCardCustomExpressions = (
     const urls = [...new Set(list.filter((u): u is string => typeof u === 'string' && Boolean(u.trim())).map((u) => u.trim()))].slice(0, 8);
     if (urls.length > 0) clean[safeTag] = urls;
   }
-  if (typeof localStorage !== 'undefined' && cardId) {
+  if (cardId) {
     try {
-      const all = readAllCustomExpressionStores();
+      const all = { ...readAllCustomExpressionStores() };
       if (Object.keys(clean).length > 0) all[cardId] = clean;
       else delete all[cardId];
-      localStorage.setItem(TAVERN_CUSTOM_EXPRESSIONS_KEY, JSON.stringify(all));
+      const serialized = JSON.stringify(all);
+      const res = writeLargeTavernValue(TAVERN_CUSTOM_EXPRESSIONS_KEY, serialized);
+      if (res.persisted) {
+        cachedCustomExprRaw = serialized;
+        cachedCustomExprStore = all;
+      }
     } catch {}
   }
   return clean;
@@ -390,9 +408,9 @@ export const resolveCardSpriteWithVariants = (
   }
   const canonicalVariants = customMap[emotion];
   if (canonicalVariants && canonicalVariants.length > 0) {
-    const base = resolveActiveCardSprite(card, emotion);
-    const pool = base && base !== card.avatar && !canonicalVariants.includes(base)
-      ? [base, ...canonicalVariants]
+    const explicitBase = resolveCardActiveExpressions(card)[emotion]?.trim() || '';
+    const pool = explicitBase && !canonicalVariants.includes(explicitBase)
+      ? [explicitBase, ...canonicalVariants]
       : canonicalVariants;
     const hit = pickFrom(pool);
     if (hit) return hit;

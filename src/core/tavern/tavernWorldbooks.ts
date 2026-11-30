@@ -636,6 +636,7 @@ export const normalizeTavernWorldbookEntry = (
     ...(decorators.length > 0 ? { decorators } : {}),
     ...(vectorized ? { vectorized: true } : {}),
     ...(automationId ? { automationId } : {}),
+    ...(Number.isFinite(Number(raw.order)) ? { order: Math.min(99_999, Math.max(0, Math.round(Number(raw.order)))) } : {}),
   };
 };
 
@@ -2638,7 +2639,7 @@ export const applyWorldbookEntryOrderReindex = (
     return {
       ...entry,
       order: clampedOrder,
-      priority: Math.min(100, Math.max(1, clampedOrder <= 100 ? clampedOrder : Math.round(clampedOrder / 10))),
+      priority: Math.min(9_999, Math.max(0, clampedOrder)),
     };
   });
 

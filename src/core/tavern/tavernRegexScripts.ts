@@ -1065,10 +1065,15 @@ export const loadTavernRegexPresets = (): TavernRegexPreset[] => {
   }
 };
 
+export const TAVERN_REGEX_PRESETS_EVENT = 'ycy:tavern-regex-presets-changed';
+
 export const saveTavernRegexPresets = (presets: TavernRegexPreset[]): boolean => {
   if (typeof localStorage === 'undefined') return true;
   try {
     localStorage.setItem(TAVERN_REGEX_PRESETS_KEY, JSON.stringify(presets.slice(0, MAX_TAVERN_REGEX_PRESETS)));
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(TAVERN_REGEX_PRESETS_EVENT));
+    }
     return true;
   } catch {
     return false;
@@ -1105,7 +1110,7 @@ export const applyTavernRegexPresetById = (presetId: string): { presetName: stri
   if (!target) return null;
   const current = loadGlobalStRegexScripts();
   const next = applyTavernRegexPresetToScripts(current, target);
-  saveGlobalStRegexScripts(next);
+  if (!saveGlobalStRegexScripts(next)) return null;
   return {
     presetName: target.name,
     enabledCount: next.filter((s) => !s.disabled).length,

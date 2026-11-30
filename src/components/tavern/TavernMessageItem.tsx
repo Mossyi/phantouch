@@ -644,7 +644,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
           );
         })()}
 
-        {Array.isArray((msg as any).audios) && (msg as any).audios.length > 0 && (
+        {Array.isArray((msg as any).audios) && (msg as any).audios.length > 0 ? (
           <div className="my-1.5 space-y-1.5">
             {((msg as any).audios as Array<{ name?: string; dataUrl?: string }>).map((audio, aIdx) => (
               audio?.dataUrl ? (
@@ -657,7 +657,24 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
               ) : null
             ))}
           </div>
-        )}
+        ) : Array.isArray((msg as any).audioLabels) && (msg as any).audioLabels.length > 0 ? (
+          <div className="my-1.5 flex flex-wrap gap-1.5">
+            {((msg as any).audioLabels as string[]).map((label, aIdx) => (
+              <span
+                key={`msg_audio_lbl_${aIdx}`}
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[9.5px] font-bold ${
+                  showImmersive
+                    ? 'border-white/25 bg-black/35 text-white'
+                    : isUser
+                      ? 'border-white/40 bg-white/20 text-white'
+                      : 'border-pink-200 bg-pink-50 text-pink-700'
+                }`}
+              >
+                🎵 {label}
+              </span>
+            ))}
+          </div>
+        ) : null}
 
         {msg.images && msg.images.length > 0 && (
           <div className="flex flex-wrap gap-2 my-1.5">
@@ -728,7 +745,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                 <div className="mb-1 flex items-center gap-1 text-[9px] font-bold text-amber-200/90">
                   <Languages className="h-3 w-3" />译文
                 </div>
-                <p className="whitespace-pre-wrap font-sans leading-relaxed" style={{ fontSize, lineHeight: 1.7 }}>
+                <div className="whitespace-pre-wrap font-sans leading-relaxed" style={{ fontSize, lineHeight: 1.7 }}>
                   <TavernMessageContent
                     content={msg.translatedContent}
                     searchQuery={searchQuery}
@@ -738,7 +755,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                     forbidExternalMedia={!isUser && forbidExternalMedia}
                     onAllowExternalMedia={onAllowExternalMedia}
                   />
-                </p>
+                </div>
               </div>
             )}
           </div>

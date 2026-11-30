@@ -3100,9 +3100,17 @@ export const TavernQuickSamplerDrawer: React.FC<TavernQuickSamplerDrawerProps> =
                 min={128}
                 max={8192}
                 step={128}
-                value={draft.maxTokens}
+                value={draft.maxTokens || ''}
                 onChange={(e) => {
-                  const val = Math.min(8192, Math.max(128, Number(e.target.value) || 2048));
+                  const raw = e.target.value;
+                  const parsed = Number(raw);
+                  setDraft((prev) => ({ ...prev, maxTokens: raw === '' ? 0 : (Number.isFinite(parsed) ? parsed : prev.maxTokens) }));
+                  if (Number.isFinite(parsed) && parsed >= 128 && parsed <= 8192) {
+                    onSaveGeneration({ ...draft, maxTokens: Math.round(parsed) });
+                  }
+                }}
+                onBlur={() => {
+                  const val = Math.min(8192, Math.max(128, Math.round(Number(draft.maxTokens) || 2048)));
                   const next = { ...draft, maxTokens: val };
                   setDraft(next);
                   onSaveGeneration(next);
@@ -3117,9 +3125,17 @@ export const TavernQuickSamplerDrawer: React.FC<TavernQuickSamplerDrawerProps> =
                 min={4}
                 max={200}
                 step={2}
-                value={draft.historyMessages}
+                value={draft.historyMessages || ''}
                 onChange={(e) => {
-                  const val = Math.min(200, Math.max(4, Number(e.target.value) || 30));
+                  const raw = e.target.value;
+                  const parsed = Number(raw);
+                  setDraft((prev) => ({ ...prev, historyMessages: raw === '' ? 0 : (Number.isFinite(parsed) ? parsed : prev.historyMessages) }));
+                  if (Number.isFinite(parsed) && parsed >= 4 && parsed <= 200) {
+                    onSaveGeneration({ ...draft, historyMessages: Math.round(parsed) });
+                  }
+                }}
+                onBlur={() => {
+                  const val = Math.min(200, Math.max(4, Math.round(Number(draft.historyMessages) || 30)));
                   const next = { ...draft, historyMessages: val };
                   setDraft(next);
                   onSaveGeneration(next);
@@ -4685,26 +4701,29 @@ export const TavernQuoteCardModal: React.FC<TavernQuoteCardModalProps> = ({
       const img = new Image();
       const svgBlob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
       const svgUrl = URL.createObjectURL(svgBlob);
-      await new Promise<void>((resolve, reject) => {
-        img.onload = () => resolve();
-        img.onerror = () => reject(new Error('SVG 渲染失败'));
-        img.src = svgUrl;
-      });
-      const canvas = document.createElement('canvas');
-      canvas.width = 1080;
-      canvas.height = 1350;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(img, 0, 0);
-        const pngUrl = canvas.toDataURL('image/png');
-        const a = document.createElement('a');
-        a.href = pngUrl;
-        a.download = `${safeName}.png`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
+      try {
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve();
+          img.onerror = () => reject(new Error('SVG 渲染失败'));
+          img.src = svgUrl;
+        });
+        const canvas = document.createElement('canvas');
+        canvas.width = 1080;
+        canvas.height = 1350;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0);
+          const pngUrl = canvas.toDataURL('image/png');
+          const a = document.createElement('a');
+          a.href = pngUrl;
+          a.download = `${safeName}.png`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        }
+      } finally {
+        URL.revokeObjectURL(svgUrl);
       }
-      URL.revokeObjectURL(svgUrl);
     } catch {
       const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
       const url = URL.createObjectURL(blob);
@@ -8454,7 +8473,9 @@ export const TavernImagineModal: React.FC<TavernImagineModalProps> = ({
     if (!open) return;
     setEditedPrompt(composed.prompt);
     setEditedNegative(composed.negativePrompt);
-  }, [open, composed.prompt, composed.negativePrompt]);
+    // 仅在弹窗打开或主动切换取景模式/画风/自由词时同步推荐词，避免后台新消息覆盖用户正在精修的 Prompt
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, mode, activeStyle.id, freeSubject]);
 
   if (!open) return null;
 

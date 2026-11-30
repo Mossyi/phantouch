@@ -71,7 +71,8 @@ export const segmentTextForTokenPreview = (
     };
   }
 
-  const limit = Math.max(1, Math.min(2000, Math.round(maxSlices)));
+  const safeMax = Number.isFinite(maxSlices) ? maxSlices : 400;
+  const limit = Math.max(1, Math.min(2000, Math.round(safeMax)));
   const slices: TavernTokenSlice[] = [];
   let totalSlices = 0;
   let cjkCount = 0;

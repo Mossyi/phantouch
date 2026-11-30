@@ -855,9 +855,11 @@ const expandStopStrings = (
     let text = raw
       .replace(/\\n/g, '\n')
       .replace(/\\r/g, '\r')
-      .replace(/\\t/g, '\t')
-      .replace(/\{\{(?:getvar|getglobalvar)::([^}]+)\}\}/gi, (_, key: string) => vars.get(key.trim()) ?? '');
-    text = expandTavernMacros(text, macroContext).slice(0, 120);
+      .replace(/\\t/g, '\t');
+    const mergedVars = vars.size > 0
+      ? { ...(macroContext.variables || {}), ...Object.fromEntries(vars) }
+      : macroContext.variables;
+    text = expandTavernMacros(text, { ...macroContext, variables: mergedVars }).slice(0, 120);
     if (!text || seen.has(text)) continue;
     seen.add(text);
     out.push(text);

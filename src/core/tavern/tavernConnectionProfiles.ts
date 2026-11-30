@@ -290,13 +290,13 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
       ? {
           boundStoppingStrings: [...new Set(
             raw.boundStoppingStrings
-              .filter((s: unknown): s is string => typeof s === 'string' && Boolean(s.trim()))
+              .filter((s: unknown): s is string => typeof s === 'string' && s.length > 0)
               .map((s: string) => s.slice(0, 80)),
-          )].slice(0, 4),
+          )].slice(0, 8),
         }
       : {}),
     ...(typeof raw.boundStartReplyWith === 'string' && raw.boundStartReplyWith.trim()
-      ? { boundStartReplyWith: raw.boundStartReplyWith.slice(0, 400) }
+      ? { boundStartReplyWith: raw.boundStartReplyWith.slice(0, 300) }
       : {}),
     ...(fallbackProfileId ? { fallbackProfileId } : {}),
     ...(topK !== undefined ? { topK } : {}),

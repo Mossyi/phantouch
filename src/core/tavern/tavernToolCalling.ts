@@ -238,11 +238,16 @@ export const executeTavernBuiltInTool = async (
 
     case 'generate_scene_image': {
       const prompt = typeof safeArgs.prompt === 'string' ? safeArgs.prompt.trim().slice(0, 1_000) : '';
-      const mode = typeof safeArgs.mode === 'string' ? safeArgs.mode.trim() : 'last';
+      const rawMode = typeof safeArgs.mode === 'string' ? safeArgs.mode.trim() : '';
+      const mode = ['you', 'face', 'background', 'last', 'me', 'free_extend'].includes(rawMode) ? rawMode : 'free_extend';
       if (!prompt) return { success: false, summary: '生图提示词为空' };
       if (!ctx.generateSceneImage) return { success: false, summary: '当前会话未启用 AI 主动生图通道' };
-      const res = await ctx.generateSceneImage(prompt, mode);
-      return { success: res.ok, summary: res.summary };
+      try {
+        const res = await ctx.generateSceneImage(prompt, mode);
+        return { success: res.ok, summary: res.summary };
+      } catch (err) {
+        return { success: false, summary: err instanceof Error ? err.message : 'AI 生图执行失败' };
+      }
     }
 
     default:

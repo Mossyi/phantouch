@@ -38,6 +38,7 @@ import {
 import {
   BUILT_IN_ST_REGEX_PACKS,
   MAX_ST_REGEX_SCRIPTS,
+  MAX_TAVERN_REGEX_PRESETS,
   SillyTavernRegexScript,
   TavernRegexPreset,
   applyTavernRegexPresetById,
@@ -1333,7 +1334,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
           <section className="rounded-2xl border border-violet-200/80 bg-violet-50/45 p-3 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h4 className="text-[11px] font-black text-[#4c2479]">📦 正则方案预设集（Regex Presets · {regexPresets.length}/20）</h4>
+                <h4 className="text-[11px] font-black text-[#4c2479]">📦 正则方案预设集（Regex Presets · {regexPresets.length}/{MAX_TAVERN_REGEX_PRESETS}）</h4>
                 <p className="text-[9px] text-slate-500">保存当前所有正则脚本的开关组合，随时一键切回（支持被连接方案全栈快照联动）。</p>
               </div>
               <div className="flex items-center gap-1.5">
@@ -1347,8 +1348,13 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                   type="button"
                   onClick={() => {
                     const name = regexPresetNameInput.trim() || `正则方案 ${regexPresets.length + 1}`;
-                    const preset = captureTavernRegexPreset(name, stRegexScripts);
-                    saveTavernRegexPresets([preset, ...regexPresets.filter((p) => p.name !== preset.name)]);
+                    const existing = regexPresets.find((p) => p.name === name);
+                    const preset = captureTavernRegexPreset(name, stRegexScripts, existing?.id);
+                    const ok = saveTavernRegexPresets([preset, ...regexPresets.filter((p) => p.id !== preset.id)]);
+                    if (!ok) {
+                      flashNotice('保存正则方案失败，本地存储空间可能不足');
+                      return;
+                    }
                     setRegexPresets(loadTavernRegexPresets());
                     setRegexPresetNameInput('');
                     flashNotice(`已保存正则方案「${preset.name}」（启用 ${preset.enabledScriptIds.length} 条）`);
@@ -2207,8 +2213,17 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                       Rerank 接口地址
                       <input
                         type="text"
-                        value={vectorConfig.rerankBaseUrl || 'https://api.siliconflow.cn/v1'}
-                        onChange={(e) => setVectorConfig((prev) => ({ ...prev, rerankBaseUrl: e.target.value }))}
+                        value={vectorConfig.rerankBaseUrl ?? ''}
+                        onChange={(e) => {
+                          const nextUrl = e.target.value;
+                          setVectorConfig((prev) => {
+                            const sameScope = getVectorCredentialScope(prev.rerankBaseUrl || '') === getVectorCredentialScope(nextUrl);
+                            return sameScope
+                              ? { ...prev, rerankBaseUrl: nextUrl }
+                              : { ...prev, rerankBaseUrl: nextUrl, rerankApiKey: '', rerankRememberApiKey: false };
+                          });
+                        }}
+                        placeholder="https://api.siliconflow.cn/v1"
                         className="mt-1 w-full rounded-xl border border-emerald-100 bg-white px-2.5 py-1.5 font-mono text-[10px]"
                       />
                     </label>
@@ -2216,8 +2231,9 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                       Rerank 模型 ID
                       <input
                         type="text"
-                        value={vectorConfig.rerankModel || 'BAAI/bge-reranker-v2-m3'}
+                        value={vectorConfig.rerankModel ?? ''}
                         onChange={(e) => setVectorConfig((prev) => ({ ...prev, rerankModel: e.target.value }))}
+                        placeholder="BAAI/bge-reranker-v2-m3"
                         className="mt-1 w-full rounded-xl border border-emerald-100 bg-white px-2.5 py-1.5 font-mono text-[10px]"
                       />
                     </label>
@@ -2301,18 +2317,20 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                   <button
                     type="button"
                     onClick={async () => {
+                      if (vectorizing) return;
                       const store = TavernStore.getInstance();
                       const activeCard = store.getActiveCard();
                       if (!activeCard) return flashNotice('未找到当前角色卡');
                       const saved = saveTavernVectorConfig(vectorConfig);
                       setVectorConfig(saved);
-                      const history = (await store.getSessionAsync(activeCard.id)) || [];
                       vectorizeControllerRef.current?.abort();
                       const controller = new AbortController();
                       vectorizeControllerRef.current = controller;
                       setVectorizing(true);
-                      setVectorProgress({ done: 0, total: history.length, newlyEmbedded: 0 });
                       try {
+                        const history = (await store.getSessionAsync(activeCard.id)) || [];
+                        if (!isMountedRef.current || controller.signal.aborted) return;
+                        setVectorProgress({ done: 0, total: history.length, newlyEmbedded: 0 });
                         const res = await vectorizeChatMessagesBatch(
                           activeCard.id,
                           history,
@@ -2320,10 +2338,11 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                           (p) => { if (isMountedRef.current) setVectorProgress(p); },
                           controller.signal,
                         );
+                        if (!isMountedRef.current) return;
                         flashNotice(`🚀 向量化完成：共 ${res.totalChunks} 块（新增 ${res.newlyEmbedded}，命中缓存 ${res.alreadyCached}）`);
                         await refreshVectorStats();
                       } catch (err) {
-                        if (!(err instanceof DOMException && err.name === 'AbortError')) {
+                        if (isMountedRef.current && !(err instanceof DOMException && err.name === 'AbortError')) {
                           flashNotice(err instanceof Error ? err.message : '批量向量化失败');
                         }
                       } finally {
@@ -2343,6 +2362,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                     const activeCard = TavernStore.getInstance().getActiveCard();
                     if (!activeCard) return;
                     const removed = await clearTavernVectorIndex(activeCard.id);
+                    setVectorProgress(null);
                     flashNotice(`已清空「${activeCard.name}」的 ${removed} 条向量索引`);
                     await refreshVectorStats();
                   }}
@@ -2355,6 +2375,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                   disabled={vectorizing}
                   onClick={async () => {
                     const removed = await clearTavernVectorIndex();
+                    setVectorProgress(null);
                     flashNotice(`已清空全部 ${removed} 条向量索引缓存`);
                     await refreshVectorStats();
                   }}

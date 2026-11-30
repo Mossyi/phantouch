@@ -11,6 +11,7 @@ import {
   deleteTavernSessionRecord,
 } from './tavernChatRepository';
 import { clearItemizedPromptSnapshots, TAVERN_ITEMIZED_PROMPTS_STORAGE_KEY } from './tavernPromptDebug';
+import { resetWorldbookTimingState } from './tavernWorldbooks';
 
 export type TavernDataMaidCategory =
   | 'orphan_session'
@@ -52,6 +53,7 @@ export const formatBytesReadable = (bytes: number): string => {
 const NON_CARD_GLOBAL_KEYS = new Set([
   'ycy_tavern_chat_persona_lock_v1',
   'ycy_tavern_group_chat_settings_v1',
+  'ycy_tavern_group_relations_v1',
   'ycy_tavern_chat_repository',
 ]);
 
@@ -69,6 +71,12 @@ const KNOWN_CARD_PREFIXES: Array<{ prefix: string; category: TavernDataMaidCateg
   { prefix: 'ycy_tavern_branches_', category: 'orphan_session', label: '孤立分支树' },
   { prefix: 'ycy_tavern_author_note_', category: 'orphan_session', label: '孤立作者注释' },
   { prefix: 'ycy_tavern_notepad_v1_', category: 'orphan_session', label: '孤立剧情便签' },
+  { prefix: 'ycy_tavern_objectives_v1_', category: 'orphan_session', label: '孤立剧情目标' },
+  { prefix: 'ycy_tavern_scene_tracker_v1_', category: 'orphan_session', label: '孤立场景追踪' },
+  { prefix: 'ycy_tavern_explicit_reset_', category: 'orphan_session', label: '孤立重开标记' },
+  { prefix: 'ycy_tavern_scene_audio_', category: 'orphan_session', label: '孤立场景音效状态' },
+  { prefix: 'ycy_tavern_rpg_slots_', category: 'orphan_session', label: '孤立 RPG 存档位' },
+  { prefix: 'ycy_tavern_stats_', category: 'orphan_session', label: '孤立角色数值' },
   { prefix: 'ycy_tavern_bookmarks_', category: 'orphan_session', label: '孤立消息书签' },
   { prefix: 'ycy_tavern_group_opts_', category: 'orphan_session', label: '孤立群聊选项' },
   { prefix: 'ycy_tavern_group_', category: 'orphan_session', label: '孤立群聊成员' },
@@ -222,8 +230,14 @@ export const cleanTavernStorageKeys = (storageKeys: readonly string[]): { remove
       if (baseKey === TAVERN_ITEMIZED_PROMPTS_STORAGE_KEY) {
         clearItemizedPromptSnapshots();
       }
+      if (baseKey === 'ycy_tavern_wi_timing_v1') {
+        resetWorldbookTimingState();
+      }
       if (baseKey.startsWith('ycy_tavern_chat_') && !baseKey.startsWith('ycy_tavern_chat_worldbooks_')) {
         const cid = baseKey.slice('ycy_tavern_chat_'.length);
+        if (cid) void deleteTavernSessionRecord(cid).catch(() => undefined);
+      } else if (baseKey.startsWith('ycy_tavern_session_idb_')) {
+        const cid = baseKey.slice('ycy_tavern_session_idb_'.length);
         if (cid) void deleteTavernSessionRecord(cid).catch(() => undefined);
       } else if (baseKey.startsWith('ycy_tavern_archives_')) {
         const cid = baseKey.slice('ycy_tavern_archives_'.length);

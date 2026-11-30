@@ -1,3 +1,4 @@
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { parseCustomModelApiBaseUrl, parseLocalNetworkApiBaseUrl } from '../apiBaseUrl';
 import { sanitizeApiKeyForHeader } from '../apiKeyPool';
 import { stripCustomHiddenTags, stripThinkingArtifacts } from './tavernTextSanitizer';
@@ -398,7 +399,7 @@ export const buildCustomTtsRequest = (
   if (config.provider === 'cosyvoice') {
     const url = /\/audio\/speech$/i.test(cleanBase) || /\/tts$/i.test(cleanBase)
       ? cleanBase
-      : `${cleanBase}/v1/audio/speech`;
+      : (/\/v\d+$/i.test(cleanBase) ? `${cleanBase}/audio/speech` : `${cleanBase}/v1/audio/speech`);
     return {
       url,
       method: 'POST',
@@ -431,7 +432,12 @@ export const resolveCustomTtsConfigForSpeaker = (
 ): TavernCustomTtsConfig => {
   const map = config.voiceMap;
   if (!map) return config;
-  const mappedVoice = (cardId && map[cardId]) || (speakerName && map[speakerName.trim()]) || '';
+  const trimmedName = speakerName ? speakerName.trim() : '';
+  const byId = cardId && Object.prototype.hasOwnProperty.call(map, cardId) ? map[cardId] : '';
+  const byName = trimmedName && Object.prototype.hasOwnProperty.call(map, trimmedName) ? map[trimmedName] : '';
+  const mappedVoice = typeof byId === 'string' && byId.trim()
+    ? byId.trim()
+    : (typeof byName === 'string' && byName.trim() ? byName.trim() : '');
   if (!mappedVoice) return config;
   return { ...config, voiceId: mappedVoice };
 };
@@ -460,13 +466,26 @@ export const wrapPcm16ToWavBlob = (pcmBytes: Uint8Array, sampleRate = 24000): Bl
   return new Blob([header, safePcm], { type: 'audio/wav' });
 };
 
+const decodeBase64ToBytes = (rawB64: string): Uint8Array | null => {
+  const cleaned = String(rawB64 || '').replace(/[\r\n\s]+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+  if (!cleaned) return null;
+  try {
+    const bin = typeof atob === 'function' ? atob(cleaned) : Buffer.from(cleaned, 'base64').toString('binary');
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  } catch {
+    return null;
+  }
+};
+
 const decodeHexOrBase64AudioBlob = (payload: any, provider: TavernCustomTtsProvider): Blob | null => {
   if (provider === 'minimax') {
-    const hex = String(payload?.data?.audio || '');
-    if (!hex || hex.length < 16 || hex.length % 2 !== 0) return null;
+    const hex = String(payload?.data?.audio || '').trim();
+    if (!hex || hex.length < 16 || hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) return null;
     const out = new Uint8Array(hex.length / 2);
     for (let i = 0; i < out.length; i += 1) {
-      out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16) || 0;
+      out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
     }
     return new Blob([out], { type: 'audio/mpeg' });
   }
@@ -474,12 +493,11 @@ const decodeHexOrBase64AudioBlob = (payload: any, provider: TavernCustomTtsProvi
     const inline = payload?.candidates?.[0]?.content?.parts?.find((p: any) => p?.inlineData?.data)?.inlineData;
     const b64 = typeof inline?.data === 'string' ? inline.data : '';
     if (!b64) return null;
-    const bin = typeof atob === 'function' ? atob(b64) : Buffer.from(b64, 'base64').toString('binary');
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    const bytes = decodeBase64ToBytes(b64);
+    if (!bytes || bytes.byteLength === 0) return null;
     const mime = String(inline?.mimeType || '');
     if (/audio\/(?:mpeg|mp3|wav|ogg|webm)/i.test(mime)) {
-      return new Blob([bytes], { type: mime });
+      return new Blob([bytes.slice()], { type: mime });
     }
     const rateMatch = mime.match(/rate=(\d+)/i);
     const sampleRate = rateMatch ? Number(rateMatch[1]) || 24000 : 24000;
@@ -572,40 +590,86 @@ export const speakWithCustomTts = async (
 
   try {
     const req = buildCustomTtsRequest(cfg, cleanText);
-    fetchTimeoutId = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, 30_000);
-    const resp = await fetch(req.url, {
-      method: req.method,
-      headers: req.headers,
-      body: req.body,
-      signal: controller.signal,
-    });
-    if (controller.signal.aborted) {
-      if (timedOut) throw new Error('TTS 请求超过 30 秒超时');
-      return false;
-    }
-    if (!resp.ok) {
-      const errText = await resp.text().catch(() => '');
-      throw new Error(`TTS 请求失败 (${resp.status}): ${errText.slice(0, 160) || resp.statusText}`);
-    }
-    const contentLength = Number(resp.headers.get('content-length') || 0);
-    if (Number.isFinite(contentLength) && contentLength > MAX_CUSTOM_TTS_AUDIO_BYTES) {
-      throw new Error('TTS 音频体积超过 20 MB 安全上限');
-    }
+    const isJsonAudioProvider = cfg.provider === 'minimax' || cfg.provider === 'gemini_tts';
     let blob: Blob;
-    const respCt = (resp.headers.get('content-type') || '').toLowerCase();
-    if ((cfg.provider === 'minimax' || cfg.provider === 'gemini_tts') && respCt.includes('application/json')) {
-      const json = await resp.json();
-      const decoded = decodeHexOrBase64AudioBlob(json, cfg.provider);
-      if (!decoded) {
-        const apiErr = json?.base_resp?.status_msg || json?.error?.message || '音频响应解析失败';
-        throw new Error(`TTS 合成失败: ${String(apiErr).slice(0, 160)}`);
+
+    if (typeof Capacitor !== 'undefined' && typeof Capacitor.isNativePlatform === 'function' && Capacitor.isNativePlatform()) {
+      // 安卓原生强制走 CapacitorHttp.post，二进制音频必须声明 responseType: 'arraybuffer'，避免 patched fetch 用 UTF-8 文本解码破坏 MP3/WAV 字节流
+      let parsedBody: unknown = req.body;
+      try { parsedBody = JSON.parse(req.body); } catch {}
+      const nativeRes = await CapacitorHttp.post({
+        url: req.url,
+        headers: req.headers,
+        data: parsedBody,
+        responseType: isJsonAudioProvider ? 'json' : 'arraybuffer',
+        connectTimeout: 30_000,
+        readTimeout: 30_000,
+      });
+      if (controller.signal.aborted) return false;
+      if (nativeRes.status < 200 || nativeRes.status >= 300) {
+        const errSnippet = typeof nativeRes.data === 'string' ? nativeRes.data : JSON.stringify(nativeRes.data ?? '');
+        throw new Error(`TTS 请求失败 (${nativeRes.status}): ${errSnippet.slice(0, 160)}`);
       }
-      blob = decoded;
+      if (isJsonAudioProvider) {
+        let jsonPayload: any = nativeRes.data;
+        if (typeof jsonPayload === 'string') {
+          try { jsonPayload = JSON.parse(jsonPayload); } catch {}
+        }
+        const decoded = decodeHexOrBase64AudioBlob(jsonPayload, cfg.provider);
+        if (!decoded) {
+          const apiErr = jsonPayload?.base_resp?.status_msg || jsonPayload?.error?.message || '音频响应解析失败';
+          throw new Error(`TTS 合成失败: ${String(apiErr).slice(0, 160)}`);
+        }
+        blob = decoded;
+      } else {
+        const headers = nativeRes.headers || {};
+        const ct = String(headers['content-type'] || headers['Content-Type'] || (cfg.provider === 'gpt_sovits' || cfg.provider === 'cosyvoice' ? 'audio/wav' : 'audio/mpeg'));
+        let bytes: Uint8Array | null = null;
+        if (typeof nativeRes.data === 'string') {
+          bytes = decodeBase64ToBytes(nativeRes.data);
+        } else if (nativeRes.data instanceof ArrayBuffer) {
+          bytes = new Uint8Array(nativeRes.data);
+        } else if (ArrayBuffer.isView(nativeRes.data)) {
+          bytes = new Uint8Array(nativeRes.data.buffer, nativeRes.data.byteOffset, nativeRes.data.byteLength);
+        }
+        if (!bytes || bytes.byteLength === 0) throw new Error('TTS 返回了空的音频字节流');
+        blob = new Blob([bytes.slice()], { type: ct });
+      }
     } else {
-      blob = await resp.blob();
+      fetchTimeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, 30_000);
+      const resp = await fetch(req.url, {
+        method: req.method,
+        headers: req.headers,
+        body: req.body,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) {
+        if (timedOut) throw new Error('TTS 请求超过 30 秒超时');
+        return false;
+      }
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        throw new Error(`TTS 请求失败 (${resp.status}): ${errText.slice(0, 160) || resp.statusText}`);
+      }
+      const contentLength = Number(resp.headers.get('content-length') || 0);
+      if (Number.isFinite(contentLength) && contentLength > MAX_CUSTOM_TTS_AUDIO_BYTES) {
+        throw new Error('TTS 音频体积超过 20 MB 安全上限');
+      }
+      const respCt = (resp.headers.get('content-type') || '').toLowerCase();
+      if (isJsonAudioProvider && !respCt.startsWith('audio/')) {
+        const json = await resp.json();
+        const decoded = decodeHexOrBase64AudioBlob(json, cfg.provider);
+        if (!decoded) {
+          const apiErr = json?.base_resp?.status_msg || json?.error?.message || '音频响应解析失败';
+          throw new Error(`TTS 合成失败: ${String(apiErr).slice(0, 160)}`);
+        }
+        blob = decoded;
+      } else {
+        blob = await resp.blob();
+      }
     }
     if (blob.size > MAX_CUSTOM_TTS_AUDIO_BYTES) {
       throw new Error('TTS 音频体积超过 20 MB 安全上限');

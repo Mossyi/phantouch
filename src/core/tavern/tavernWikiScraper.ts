@@ -13,8 +13,12 @@
  * - 安卓原生走 `CapacitorHttp.get` 自动绕过跨域。
  */
 
-import { Capacitor, CapacitorHttp } from '@capacitor/core';
-import { validateSafePublicHttpsUrl } from './tavernWebScraper';
+import { Capacitor } from '@capacitor/core';
+import {
+  capacitorSafePublicHttpsGet,
+  readResponseUtf8WithCap,
+  validateSafePublicHttpsUrl,
+} from './tavernWebScraper';
 
 export type TavernWikiSitePresetId = 'zh_wiki' | 'en_wiki' | 'moegirl' | 'custom';
 
@@ -103,6 +107,11 @@ export const buildMediaWikiQueryUrl = (apiEndpoint: string, titles: readonly str
   url.searchParams.set('prop', 'extracts');
   url.searchParams.set('explaintext', '1');
   url.searchParams.set('exsectionformat', 'plain');
+  // 多词条查询必须指定 exlimit=max 且在 >1 个词条时启用 exintro=1，否则 MediaWiki 会强制把 exlimit 降为 1 导致第 2~10 条正文被静默丢弃
+  url.searchParams.set('exlimit', 'max');
+  if (cleanTitles.length > 1) {
+    url.searchParams.set('exintro', '1');
+  }
   url.searchParams.set('redirects', '1');
   url.searchParams.set('format', 'json');
   url.searchParams.set('formatversion', '2');
@@ -170,19 +179,26 @@ export const fetchMediaWikiArticlesBatch = async (
 
   let parsedJson: unknown;
   if (typeof Capacitor !== 'undefined' && typeof Capacitor.isNativePlatform === 'function' && Capacitor.isNativePlatform()) {
-    if (signal?.aborted) throw new DOMException('已取消抓取', 'AbortError');
-    const res = await CapacitorHttp.get({
+    const res = await capacitorSafePublicHttpsGet({
       url: queryUrl,
-      headers: { Accept: 'application/json' },
-      connectTimeout: WIKI_FETCH_TIMEOUT_MS,
-      readTimeout: WIKI_FETCH_TIMEOUT_MS,
-      responseType: 'json',
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'PhantouchTavernBot/1.1 (https://github.com/Mossyi/phantouch)',
+      },
+      timeoutMs: WIKI_FETCH_TIMEOUT_MS,
+      maxBytes: MAX_WIKI_RESPONSE_BYTES,
+      responseType: 'text',
+      signal,
     });
-    if (res.status < 200 || res.status >= 400) {
-      throw new Error(`百科接口返回 HTTP ${res.status}`);
+    const rawStr = typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '');
+    if (new TextEncoder().encode(rawStr).byteLength > MAX_WIKI_RESPONSE_BYTES) {
+      throw new Error('百科返回体积超过 2 MB 安全上限');
     }
-    if (typeof res.url === 'string' && res.url) validateSafePublicHttpsUrl(res.url);
-    parsedJson = typeof res.data === 'string' ? JSON.parse(res.data) : res.data;
+    try {
+      parsedJson = JSON.parse(rawStr);
+    } catch {
+      throw new Error('百科接口返回的不是有效 JSON 格式');
+    }
   } else {
     const controller = new AbortController();
     const onAbort = () => controller.abort();
@@ -206,11 +222,12 @@ export const fetchMediaWikiArticlesBatch = async (
       });
       if (response.url) validateSafePublicHttpsUrl(response.url);
       if (!response.ok) throw new Error(`百科接口返回 HTTP ${response.status}`);
-      const text = await response.text();
-      if (new TextEncoder().encode(text).byteLength > MAX_WIKI_RESPONSE_BYTES) {
-        throw new Error('百科返回体积超过 2 MB 安全上限');
+      const text = await readResponseUtf8WithCap(response, MAX_WIKI_RESPONSE_BYTES);
+      try {
+        parsedJson = JSON.parse(text);
+      } catch {
+        throw new Error('百科接口返回的不是有效 JSON 格式');
       }
-      parsedJson = JSON.parse(text);
     } catch (error) {
       if (controller.signal.aborted) {
         if (signal?.aborted) throw new DOMException('已取消抓取', 'AbortError');

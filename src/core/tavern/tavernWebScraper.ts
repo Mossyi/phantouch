@@ -178,7 +178,7 @@ export const extractReadableTextFromHtml = (
   };
 };
 
-const readResponseUtf8WithCap = async (response: Response, maxBytes: number): Promise<string> => {
+export const readResponseUtf8WithCap = async (response: Response, maxBytes: number): Promise<string> => {
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > maxBytes) {
     throw new Error(`网页体积超过 ${Math.round(maxBytes / (1024 * 1024))} MB 安全上限`);
@@ -212,6 +212,72 @@ const readResponseUtf8WithCap = async (response: Response, maxBytes: number): Pr
   }
 };
 
+export interface SafeNativeHttpGetResult {
+  status: number;
+  finalUrl: string;
+  headers: Record<string, string>;
+  data: unknown;
+}
+
+/**
+ * 安卓原生安全公网 HTTPS GET：
+ * - 开启 `disableRedirects: true` 并手动逐跳校验 `Location`，彻底杜绝跳转内网 SSRF；
+ * - 严格仅接受 200..299，拒绝未跳转 3xx；
+ * - 响应前/后双重检查 `AbortSignal`，预检 `content-length` 防 OOM。
+ */
+export const capacitorSafePublicHttpsGet = async (options: {
+  url: string;
+  headers?: Record<string, string>;
+  timeoutMs: number;
+  maxBytes: number;
+  responseType: 'text' | 'json' | 'arraybuffer';
+  signal?: AbortSignal;
+}): Promise<SafeNativeHttpGetResult> => {
+  let currentUrl = validateSafePublicHttpsUrl(options.url).href;
+  const maxHops = 5;
+  for (let hop = 0; hop <= maxHops; hop += 1) {
+    if (options.signal?.aborted) throw new DOMException('已取消请求', 'AbortError');
+    const res = await CapacitorHttp.get({
+      url: currentUrl,
+      headers: options.headers || {},
+      connectTimeout: options.timeoutMs,
+      readTimeout: options.timeoutMs,
+      responseType: options.responseType,
+      disableRedirects: true,
+    });
+    if (options.signal?.aborted) throw new DOMException('已取消请求', 'AbortError');
+    const rawHeaders = (res.headers || {}) as Record<string, string>;
+    const normalizedHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawHeaders)) {
+      normalizedHeaders[k.toLowerCase()] = String(v ?? '');
+    }
+    if ([301, 302, 303, 307, 308].includes(res.status)) {
+      const location = normalizedHeaders.location;
+      if (!location) throw new Error(`远端返回重定向 HTTP ${res.status} 但缺少目标地址`);
+      if (hop >= maxHops) throw new Error('重定向次数超过安全上限（最多 5 次）');
+      currentUrl = validateSafePublicHttpsUrl(new URL(location, currentUrl).href).href;
+      continue;
+    }
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`目标地址返回 HTTP ${res.status}`);
+    }
+    const finalUrl = typeof res.url === 'string' && res.url
+      ? validateSafePublicHttpsUrl(res.url).href
+      : currentUrl;
+    const declaredLen = Number(normalizedHeaders['content-length']);
+    if (Number.isFinite(declaredLen) && declaredLen > options.maxBytes) {
+      throw new Error(`响应体积超过 ${Math.round(options.maxBytes / (1024 * 1024))} MB 安全上限`);
+    }
+    return {
+      status: res.status,
+      finalUrl,
+      headers: normalizedHeaders,
+      data: res.data,
+    };
+  }
+  throw new Error('重定向次数超过安全上限');
+};
+
 export interface FetchedWebPageForDataBank extends ExtractedWebArticle {
   finalUrl: string;
 }
@@ -231,22 +297,17 @@ export const fetchWebPageForDataBank = async (
   let finalUrl = safeUrl.href;
 
   if (typeof Capacitor !== 'undefined' && typeof Capacitor.isNativePlatform === 'function' && Capacitor.isNativePlatform()) {
-    if (signal?.aborted) throw new DOMException('已取消抓取', 'AbortError');
-    const res = await CapacitorHttp.get({
+    const res = await capacitorSafePublicHttpsGet({
       url: safeUrl.href,
       headers: {
         Accept: 'text/html,text/plain,text/markdown,application/xhtml+xml;q=0.9,*/*;q=0.5',
       },
-      connectTimeout: WEB_SCRAPE_TIMEOUT_MS,
-      readTimeout: WEB_SCRAPE_TIMEOUT_MS,
+      timeoutMs: WEB_SCRAPE_TIMEOUT_MS,
+      maxBytes: MAX_WEB_SCRAPE_BYTES,
       responseType: 'text',
+      signal,
     });
-    if (res.status < 200 || res.status >= 400) {
-      throw new Error(`目标网页返回 HTTP ${res.status}`);
-    }
-    if (typeof res.url === 'string' && res.url) {
-      finalUrl = validateSafePublicHttpsUrl(res.url).href;
-    }
+    finalUrl = res.finalUrl;
     html = typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '');
     if (new TextEncoder().encode(html).byteLength > MAX_WEB_SCRAPE_BYTES) {
       throw new Error('网页体积超过 2 MB 安全上限');

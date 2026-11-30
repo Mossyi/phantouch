@@ -154,6 +154,7 @@ export const resolveCardEffectiveJailbreakConfig = (
     config: {
       ...globalJailbreakConfig,
       enabled: true,
+      autoMatchByModel: false,
       activePresetId: matched.id,
     },
     overriddenPresetName: matched.name,

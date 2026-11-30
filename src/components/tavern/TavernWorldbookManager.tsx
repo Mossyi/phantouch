@@ -149,8 +149,12 @@ export const TavernWorldbookManager: React.FC = () => {
   useEffect(() => () => {
     if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
     dbUrlControllerRef.current?.abort();
+    wikiControllerRef.current?.abort();
   }, []);
   const selected = books.find((book) => book.id === selectedId) || books[0] || null;
+  useEffect(() => {
+    setSelectedFolder('');
+  }, [selected?.id]);
   const [bookMetaDraft, setBookMetaDraft] = useState<{
     id: string;
     name: string;
@@ -225,9 +229,9 @@ export const TavernWorldbookManager: React.FC = () => {
     return true;
   };
 
-  const updateSelected = (patch: Partial<TavernWorldbook>, message = '') => {
-    if (!selected) return;
-    commit(booksRef.current.map((book) => book.id === selected.id ? { ...book, ...patch, updatedAt: Date.now() } : book), message);
+  const updateSelected = (patch: Partial<TavernWorldbook>, message = ''): boolean => {
+    if (!selected) return false;
+    return commit(booksRef.current.map((book) => book.id === selected.id ? { ...book, ...patch, updatedAt: Date.now() } : book), message);
   };
 
   const addBook = () => {
@@ -644,7 +648,8 @@ export const TavernWorldbookManager: React.FC = () => {
         return;
       }
       if (target === 'databank') {
-        if (dataBankDocs.length >= MAX_DATA_BANK_DOCS) {
+        const latestDocs = loadTavernDataBankDocs();
+        if (latestDocs.length >= MAX_DATA_BANK_DOCS) {
           setNotice(`最多保存 ${MAX_DATA_BANK_DOCS} 份知识库文档`);
           return;
         }
@@ -658,7 +663,7 @@ export const TavernWorldbookManager: React.FC = () => {
           boundCardIds: dbBindCardId ? [dbBindCardId] : [],
         });
         if (!doc) throw new Error('抓取正文内容过短，无法分块');
-        commitDataBank([doc, ...dataBankDocs], `📚 已批量抓取 ${articles.length} 条百科存入 Data Bank（${doc.chunks.length} 段）`);
+        commitDataBank([doc, ...latestDocs], `📚 已批量抓取 ${articles.length} 条百科存入 Data Bank（${doc.chunks.length} 段）`);
         setWikiTitlesInput('');
         setShowWikiScraper(false);
         setSubTab('databank');
@@ -672,24 +677,30 @@ export const TavernWorldbookManager: React.FC = () => {
         order: 100 + idx,
         priority: 100,
       }));
-      const currentBook = booksRef.current.find((b) => b.id === selectedId);
+      const currentBook = booksRef.current.find((b) => b.id === selectedId) || booksRef.current[0];
+      let savedOk = false;
       if (currentBook) {
         const nextBooks = booksRef.current.map((b) => (
           b.id === currentBook.id
             ? { ...b, updatedAt: Date.now(), entries: [...b.entries, ...newEntries] }
             : b
         ));
-        commit(nextBooks, `📚 已向《${currentBook.name}》批量导入 ${newEntries.length} 条百科词条`);
+        savedOk = commit(nextBooks, `📚 已向《${currentBook.name}》批量导入 ${newEntries.length} 条百科词条`);
       } else {
+        if (booksRef.current.length >= MAX_TAVERN_WORLDBOOKS) {
+          setNotice(`已达到最多 ${MAX_TAVERN_WORLDBOOKS} 本世界书上限，请先选中或删除一本世界书`);
+          return;
+        }
         const freshBook = createTavernWorldbook(`百科设定集 · ${articles[0].title}`);
         freshBook.entries = newEntries;
         const nextBooks = [freshBook, ...booksRef.current];
-        if (commit(nextBooks, `📚 已创建《${freshBook.name}》并导入 ${newEntries.length} 条百科词条`)) {
-          setSelectedId(freshBook.id);
-        }
+        savedOk = commit(nextBooks, `📚 已创建《${freshBook.name}》并导入 ${newEntries.length} 条百科词条`);
+        if (savedOk) setSelectedId(freshBook.id);
       }
-      setWikiTitlesInput('');
-      setShowWikiScraper(false);
+      if (savedOk) {
+        setWikiTitlesInput('');
+        setShowWikiScraper(false);
+      }
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return;
       setNotice(error instanceof Error ? error.message : '百科批量抓取失败');

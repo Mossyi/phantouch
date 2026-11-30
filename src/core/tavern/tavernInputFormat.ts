@@ -141,7 +141,7 @@ export const applyQuickFormatToInput = (
 
   if (action.mode === 'line_prefix') {
     const linePrefix = action.prefix || '> ';
-    const lineStart = src.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+    const lineStart = start === 0 ? 0 : src.lastIndexOf('\n', start - 1) + 1;
     const rawLineEnd = src.indexOf('\n', end);
     const lineEnd = rawLineEnd === -1 ? src.length : rawLineEnd;
     const block = src.slice(lineStart, lineEnd);

@@ -44,21 +44,43 @@ export const TavernAudioPlayer: React.FC<TavernAudioPlayerProps> = ({
   const [rateIndex, setRateIndex] = useState(0);
 
   useEffect(() => {
+    const el = audioRef.current;
     const onOtherPlay = (event: Event) => {
       const detail = (event as CustomEvent<{ id?: string }>).detail;
-      if (detail?.id && detail.id !== playerId && audioRef.current && !audioRef.current.paused) {
-        audioRef.current.pause();
+      if (detail?.id && detail.id !== playerId && el && !el.paused) {
+        el.pause();
       }
     };
     window.addEventListener(TAVERN_AUDIO_EXCLUSIVE_EVENT, onOtherPlay);
     return () => {
       window.removeEventListener(TAVERN_AUDIO_EXCLUSIVE_EVENT, onOtherPlay);
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current.currentTime = 0;
+      if (el) {
+        try {
+          el.pause();
+          if (el.readyState > 0) el.currentTime = 0;
+        } catch {}
       }
     };
   }, [playerId]);
+
+  useEffect(() => {
+    setIsPlaying(false);
+    setCurrentTime(0);
+    setDuration(0);
+    const el = audioRef.current;
+    if (el) {
+      el.playbackRate = PLAYBACK_RATES[rateIndex];
+      el.muted = muted;
+    }
+  }, [src]);
+
+  useEffect(() => {
+    const el = audioRef.current;
+    if (el) {
+      el.playbackRate = PLAYBACK_RATES[rateIndex];
+      el.muted = muted;
+    }
+  }, [rateIndex, muted]);
 
   const togglePlay = async () => {
     const el = audioRef.current;
@@ -78,9 +100,11 @@ export const TavernAudioPlayer: React.FC<TavernAudioPlayerProps> = ({
   const handleSeek = (event: React.ChangeEvent<HTMLInputElement>) => {
     const el = audioRef.current;
     const next = Number(event.target.value);
-    if (!el || !Number.isFinite(next)) return;
-    el.currentTime = next;
-    setCurrentTime(next);
+    if (!el || !Number.isFinite(next) || duration <= 0 || el.readyState === 0) return;
+    try {
+      el.currentTime = Math.min(duration, Math.max(0, next));
+      setCurrentTime(next);
+    } catch {}
   };
 
   const cycleRate = () => {
@@ -111,8 +135,13 @@ export const TavernAudioPlayer: React.FC<TavernAudioPlayerProps> = ({
       <audio
         ref={audioRef}
         src={src}
+        muted={muted}
         preload="metadata"
-        onLoadedMetadata={(e) => setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0)}
+        onLoadedMetadata={(e) => {
+          e.currentTarget.playbackRate = PLAYBACK_RATES[rateIndex];
+          e.currentTarget.muted = muted;
+          setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0);
+        }}
         onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime || 0)}
         onPlay={() => setIsPlaying(true)}
         onPause={() => setIsPlaying(false)}

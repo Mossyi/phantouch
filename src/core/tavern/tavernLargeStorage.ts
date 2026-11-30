@@ -16,6 +16,7 @@ export const LARGE_TAVERN_STORAGE_KEYS = [
   'ycy_tavern_quick_replies_v1',
   'ycy_tavern_bg_library_v1',
   'ycy_tavern_costumes_v1',
+  'ycy_tavern_custom_expressions_v1',
   'ycy_tavern_ai_matches',
   'ycy_match_favorites_v1',
 ] as const;
@@ -239,8 +240,15 @@ export const writeLargeTavernValue = (key: string, serialized: string): { persis
           try { localStorage.removeItem(key); } catch {}
           try { localStorage.setItem(tsKeyFor(key), String(now)); } catch {}
         }
+      } else if (!ok && !localSaved && keyMutationEpoch.get(key) === epoch) {
+        // IDB 写入失败时尽力回退写回 localStorage，避免 >40K 数据刷新后静默丢失
+        mirrorToLocalStorageSafely(key, serialized, now, false, false);
       }
-    }).catch(() => {});
+    }).catch(() => {
+      if (!localSaved && keyMutationEpoch.get(key) === epoch) {
+        mirrorToLocalStorageSafely(key, serialized, now, false, false);
+      }
+    });
   }
   return {
     persisted: localSaved || hasIdb,

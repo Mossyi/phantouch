@@ -28,6 +28,7 @@ import {
 import {
   applyTavernRegexPresetById,
   loadTavernRegexPresets,
+  TAVERN_REGEX_PRESETS_EVENT,
   type TavernRegexPreset,
 } from '../../core/tavern/tavernRegexScripts';
 import {
@@ -178,11 +179,16 @@ export const TavernApiTab: React.FC = () => {
       const presets = loadTavernJailbreakConfig().presets;
       setJailbreakPresets(presets);
       setProfileBoundPresetId((prev) => (prev && presets.some((p) => p.id === prev) ? prev : ''));
+      const rxPresets = loadTavernRegexPresets();
+      setRegexPresets(rxPresets);
+      setProfileBoundRegexPresetId((prev) => (prev && rxPresets.some((p) => p.id === prev) ? prev : ''));
     };
     window.addEventListener(TAVERN_JAILBREAK_EVENT, syncPresets);
+    window.addEventListener(TAVERN_REGEX_PRESETS_EVENT, syncPresets);
     window.addEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, syncPresets);
     return () => {
       window.removeEventListener(TAVERN_JAILBREAK_EVENT, syncPresets);
+      window.removeEventListener(TAVERN_REGEX_PRESETS_EVENT, syncPresets);
       window.removeEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, syncPresets);
     };
   }, []);
@@ -642,8 +648,15 @@ export const TavernApiTab: React.FC = () => {
 
   const handleDeleteProfile = (id: string) => {
     setProfiles(deleteTavernConnectionProfile(id));
-    if (config.activeProfileId === id) {
-      const next = { ...config, activeProfileId: undefined };
+    if (utilityModelConfig.profileId === id) {
+      setUtilityModelConfig(saveTavernUtilityModelConfig({ ...utilityModelConfig, enabled: false, profileId: '' }));
+    }
+    if (config.activeProfileId === id || config.fallbackProfileId === id) {
+      const next = {
+        ...config,
+        ...(config.activeProfileId === id ? { activeProfileId: undefined } : {}),
+        ...(config.fallbackProfileId === id ? { fallbackProfileId: undefined } : {}),
+      };
       setConfig(next);
       try {
         store.setTavernModelConfig(next);
@@ -1341,13 +1354,16 @@ export const TavernApiTab: React.FC = () => {
                             || current.baseUrl.includes('siliconflow.cn')
                             || current.baseUrl.includes('openai.com')
                             || current.baseUrl.includes('anthropic.com')
-                            || current.baseUrl.includes('generativelanguage.googleapis.com');
-                          return {
+                            || current.baseUrl.includes('generativelanguage.googleapis.com')
+                            || current.baseUrl.includes('127.0.0.1:5001');
+                          const next: TavernModelConfig = {
                             ...current,
                             protocol: proto,
                             baseUrl: isDefaultUrl ? defaultUrl : current.baseUrl,
                             enablePromptCache: proto === 'anthropic' ? (current.enablePromptCache ?? true) : current.enablePromptCache,
                           };
+                          const sameScope = getTavernCredentialScope(current) === getTavernCredentialScope(next);
+                          return sameScope ? next : { ...next, apiKey: '', rememberApiKey: false };
                         })}
                         className={`rounded-lg px-2 py-1.5 text-[10.5px] font-bold transition ${
                           active
@@ -1575,7 +1591,7 @@ export const TavernApiTab: React.FC = () => {
                           </span>
                         </div>
                       )}
-                      {(config.protocol || 'openai') === 'openai' && (
+                      {((config.protocol || 'openai') === 'openai' || config.protocol === 'text_completion') && (
                         <label className="flex items-start gap-2 text-[10.5px] text-indigo-900 cursor-pointer">
                           <input
                             type="checkbox"
@@ -1765,7 +1781,7 @@ export const TavernApiTab: React.FC = () => {
                       </div>
                     </div>
 
-                    {(config.protocol || 'openai') === 'openai' && (
+                    {((config.protocol || 'openai') === 'openai' || config.protocol === 'text_completion') && (
                       <div className="grid grid-cols-1 gap-2.5">
                         <div>
                           <label className="text-[10.5px] font-bold text-slate-700">Text Completion / Instruct 模板（本地模型可选）</label>

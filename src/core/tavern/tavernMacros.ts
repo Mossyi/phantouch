@@ -542,6 +542,12 @@ export const expandTavernMacros = (
     });
   }
 
+  // 3.6 二次展开角色字段 / {{original}} / {{outlet::...}} 内部嵌套的 {{char}} / {{user}} 占位符（shieldedChatSlots 仍保持隔离，不误伤用户聊天内容）
+  result = result.replace(/\{\{char\}\}/gi, () => charName);
+  result = result.replace(/<(?:char|bot)>/gi, () => charName);
+  result = result.replace(/\{\{user\}\}/gi, () => userName);
+  result = result.replace(/<user>/gi, () => userName);
+
   // 4. 变量读写与 RisuAI CBS 条件宏（完整支持局部 vars + 持久化 global vars + inc/dec/has/delete）：
   const safeVarKey = (rawKey: string): string => {
     const key = rawKey.trim();

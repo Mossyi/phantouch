@@ -520,20 +520,28 @@ export const applyMarkdownEscapeStrings = (text: string, escapeStrings?: string)
  */
 export const sanitizeTavernCustomCss = (css?: string): string => {
   if (typeof css !== 'string' || !css.trim()) return '';
-  return css
-    .slice(0, 8_000)
-    .replace(/\\/g, '')
-    .replace(/<\/?style\b[^>]*>/gi, '')
-    .replace(/@(?:import|charset)\b[^;]*;?/gi, '')
-    .replace(/@font-face\b[^{]*\{[^}]*\}/gi, '')
-    .replace(/expression\s*\([^)]*\)/gi, '')
-    .replace(/(?:-webkit-)?image-set\s*\([^)]*\)/gi, 'none')
-    .replace(/url\s*\([^)]*\)/gi, 'none')
-    .replace(/(?:javascript|vbscript|data)\s*:/gi, '')
-    .replace(/:\/\//g, '')
-    .replace(/behavior\s*:[^;]*(;|$)/gi, '')
-    .replace(/-moz-binding\s*:[^;]*(;|$)/gi, '')
-    .trim();
+  let next = css.slice(0, 8_000).replace(/\/\*[\s\S]*?\*\//g, '');
+  let prev = '';
+  let passes = 0;
+  while (next !== prev && passes < 6) {
+    prev = next;
+    passes += 1;
+    next = next
+      .replace(/\\/g, '')
+      .replace(/[<>]/g, '')
+      .replace(/@(?:import|charset|namespace)\b[^;{}]*;?/gi, '')
+      .replace(/@font-face\b[^{]*\{[^}]*\}/gi, '')
+      .replace(/expression\s*\([^)]*\)/gi, '')
+      .replace(/(?:-webkit-)?image-set\s*\([^)]*\)/gi, 'none')
+      .replace(/url\s*\([^)]*\)/gi, 'none')
+      .replace(/(?:javascript|vbscript|data)\s*:/gi, '')
+      .replace(/:\/\//g, '')
+      .replace(/\/\//g, '')
+      .replace(/behavior\s*:[^;]*(;|$)/gi, '')
+      .replace(/-moz-binding\s*:[^;]*(;|$)/gi, '')
+      .replace(/position\s*:\s*fixed\b[^;]*(;|$)/gi, '');
+  }
+  return next.trim();
 };
 
 /**

@@ -44,22 +44,25 @@ export const buildCustomModelChatUrl = (value: unknown): string | null => {
 const isPrivateIpv4Host = (hostname: string): boolean => {
   const parts = hostname.split('.').map(Number);
   if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false;
-  return parts[0] === 10
+  return parts[0] === 0
+    || parts[0] === 10
     || parts[0] === 127
     || (parts[0] === 169 && parts[1] === 254)
     || (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31)
     || (parts[0] === 192 && parts[1] === 168)
-    || (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127);
+    || (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127)
+    || (parts[0] === 198 && (parts[1] === 18 || parts[1] === 19))
+    || parts[0] >= 224;
 };
 
 export const isPrivateNetworkHost = (value: unknown): boolean => {
   if (typeof value !== 'string') return false;
-  const hostname = value.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const hostname = value.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!hostname) return false;
-  if (hostname === 'localhost' || hostname === '::1') return true;
+  if (hostname === 'localhost' || hostname.endsWith('.localhost') || hostname === '::1') return true;
   if (isPrivateIpv4Host(hostname)) return true;
   if (/^(?:fc|fd)[0-9a-f]{2}:/.test(hostname) || /^fe[89ab][0-9a-f]:/.test(hostname)) return true;
-  return hostname.endsWith('.local') || hostname.endsWith('.lan') || !hostname.includes('.');
+  return hostname.endsWith('.local') || hostname.endsWith('.lan') || hostname.endsWith('.internal') || !hostname.includes('.');
 };
 
 // Local model servers commonly use plain HTTP on a private LAN. Keep that

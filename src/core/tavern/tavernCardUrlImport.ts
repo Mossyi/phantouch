@@ -8,10 +8,10 @@
  * 4. 安卓原生环境走 `CapacitorHttp.get` 自动穿透 CORS，Web 端走 `fetch`（`credentials: 'omit'`）。
  */
 
-import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import { Capacitor } from '@capacitor/core';
 import { TavernCardParser } from './tavernCardParser';
 import type { TavernCharacterCard } from './tavernTypes';
-import { validateSafePublicHttpsUrl } from './tavernWebScraper';
+import { capacitorSafePublicHttpsGet, validateSafePublicHttpsUrl } from './tavernWebScraper';
 
 export const MAX_CARD_URL_IMPORT_BYTES = 15 * 1024 * 1024;
 const CARD_URL_IMPORT_TIMEOUT_MS = 20_000;
@@ -180,26 +180,34 @@ export const fetchCharacterCardFromUrl = async (
   let bytes: Uint8Array;
 
   if (typeof Capacitor !== 'undefined' && typeof Capacitor.isNativePlatform === 'function' && Capacitor.isNativePlatform()) {
-    if (signal?.aborted) throw new DOMException('已取消导入', 'AbortError');
-    const res = await CapacitorHttp.get({
+    const res = await capacitorSafePublicHttpsGet({
       url: safeUrl.href,
       headers: {
         Accept: 'image/png,application/json,application/zip,application/octet-stream,*/*;q=0.5',
       },
-      connectTimeout: CARD_URL_IMPORT_TIMEOUT_MS,
-      readTimeout: CARD_URL_IMPORT_TIMEOUT_MS,
+      timeoutMs: CARD_URL_IMPORT_TIMEOUT_MS,
+      maxBytes: MAX_CARD_URL_IMPORT_BYTES,
       responseType: 'arraybuffer',
+      signal,
     });
-    if (res.status < 200 || res.status >= 400) {
-      throw new Error(`下载角色卡失败（HTTP ${res.status}）`);
-    }
-    if (typeof res.url === 'string' && res.url) {
-      finalUrl = validateSafePublicHttpsUrl(res.url).href;
-    }
-    const headers = res.headers || {};
-    contentType = String(headers['content-type'] || headers['Content-Type'] || '');
+    finalUrl = res.finalUrl;
+    contentType = res.headers['content-type'] || '';
     if (typeof res.data === 'string') {
-      bytes = base64ToUint8Array(res.data);
+      // 先校验长度再解码，防止大响应 OOM；同时兼容安卓对 UTF-8 BOM JSON 返回原始字符串的情况
+      if (res.data.length > Math.ceil(MAX_CARD_URL_IMPORT_BYTES * 1.45)) {
+        throw new Error('角色卡文件超过 15 MB 安全上限');
+      }
+      const trimmedStr = res.data.replace(/^\uFEFF/, '').trimStart();
+      if (contentType.toLowerCase().includes('application/json') || trimmedStr.startsWith('{') || trimmedStr.startsWith('[')) {
+        bytes = new TextEncoder().encode(trimmedStr);
+        contentType = contentType || 'application/json';
+      } else {
+        try {
+          bytes = base64ToUint8Array(res.data);
+        } catch {
+          bytes = new TextEncoder().encode(res.data);
+        }
+      }
     } else if (res.data instanceof ArrayBuffer) {
       bytes = new Uint8Array(res.data);
     } else if (ArrayBuffer.isView(res.data)) {

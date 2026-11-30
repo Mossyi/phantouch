@@ -62,10 +62,9 @@ export const useTavernTts = ({
     setIsTtsSpeaking(true);
     try {
       const rate = store.getGenerationConfig().ttsPlaybackRate ?? 1;
-      const effectiveCustomTts = resolveCustomTtsConfigForSpeaker(
-        resolveCardEffectiveCustomTtsConfig(speaker.id, customTtsCfg),
+      const effectiveCustomTts = resolveCardEffectiveCustomTtsConfig(
         speaker.id,
-        speaker.name,
+        resolveCustomTtsConfigForSpeaker(customTtsCfg, speaker.id, speaker.name),
       );
       if (effectiveCustomTts.provider !== 'off') {
         try {
@@ -112,8 +111,8 @@ export const useTavernTts = ({
         ),
       }))
       .filter((reply) => shouldAutoPlayTavernVoice(liveAutoPlay, reply.text));
-    const sequence = ++ttsSequenceRef.current;
     if (prepared.length === 0) return;
+    const sequence = ++ttsSequenceRef.current;
     stopCustomTtsPlayback();
     TTSManager.getInstance().stop();
     void (async () => {

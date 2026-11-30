@@ -1000,7 +1000,7 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
         const metaTs = Number(m.timestamp);
         const metaModel = typeof m.model === 'string' && m.model.trim() ? m.model.trim().slice(0, 120) : undefined;
         const metaPinned = m.pinned === true;
-        const metaImages = normalizeAttachedImages(m.images, 3_000_000);
+        const metaImages = normalizeAttachedImages(m.images, 4, 3_000_000);
         if (!metaThinking && !metaUsage && !metaEmotion && !Number.isFinite(metaTs) && !metaModel && !metaPinned && !metaImages) return undefined;
         return {
           ...(metaThinking ? { thinking: metaThinking } : {}),
@@ -1351,6 +1351,7 @@ export class TavernStore {
     if (!this.cardsHydrated) {
       await this.hydrateLargeData();
     }
+    if (!this.cardsHydrated) return false;
     try {
       const res = await writeLargeTavernValueAsync('ycy_tavern_cards', JSON.stringify([...this.cards, ...this.hiddenPresetCards]));
       return res.persisted;
@@ -1511,6 +1512,7 @@ export class TavernStore {
     if (!this.cardsHydrated) {
       await this.hydrateLargeData();
     }
+    if (!this.cardsHydrated) return false;
     const prevCards = this.cards;
     const prevActiveId = this.activeCardId;
     this.cards = [normalized, ...this.cards.filter((item) => item.id !== normalized.id)];
@@ -1536,6 +1538,7 @@ export class TavernStore {
     if (!this.cardsHydrated) {
       await this.hydrateLargeData();
     }
+    if (!this.cardsHydrated) return false;
     const prevCards = this.cards;
     const existingIndex = this.cards.findIndex((item) => item.id === normalized.id);
     if (existingIndex >= 0) {
@@ -1573,6 +1576,7 @@ export class TavernStore {
     }
     if (!this.cardsHydrated) {
       this.pendingCardUpserts.delete(id);
+      this.pendingCardPatches.delete(id);
       this.pendingCardDeletes.add(id);
     }
     this.clearSession(id);
@@ -1592,9 +1596,58 @@ export class TavernStore {
         localStorage.removeItem(`ycy_tavern_group_opts_${safeCardId}`);
         localStorage.removeItem(`ycy_tavern_notepad_v1_${safeCardId}`);
         localStorage.removeItem(`ycy_tavern_objectives_v1_${safeCardId}`);
+        localStorage.removeItem(`ycy_tavern_scene_tracker_v1_${safeCardId}`);
+        localStorage.removeItem(`ycy_tavern_explicit_reset_${safeCardId}`);
+        localStorage.removeItem(`ycy_tavern_scene_audio_${safeCardId}`);
+        localStorage.removeItem(`ycy_tavern_rpg_slots_${safeCardId}`);
+        localStorage.removeItem(`ycy_rpg_unlocked_endings_${safeCardId}`);
         localStorage.removeItem(`ycy_tavern_chat_worldbooks_${safeCardId}`);
         removeLargeTavernValue(`ycy_tavern_auto_backups_${safeCardId}`);
         removeLargeTavernValue(`ycy_tavern_immersive_group_${safeCardId}`);
+        // 清理大存储/全局映射表中归属于该卡的立绘差分、换装、皮肤、覆盖与草稿，防止删卡后孤立残留
+        const pruneLargeMapKey = (storageKey: string) => {
+          try {
+            const raw = readLargeTavernValue(storageKey);
+            if (!raw) return;
+            const map = JSON.parse(raw);
+            if (map && typeof map === 'object' && !Array.isArray(map) && Object.prototype.hasOwnProperty.call(map, safeCardId)) {
+              delete map[safeCardId];
+              writeLargeTavernValue(storageKey, JSON.stringify(map));
+            }
+          } catch {}
+        };
+        pruneLargeMapKey('ycy_tavern_custom_expressions_v1');
+        pruneLargeMapKey('ycy_tavern_costumes_v1');
+        const pruneSmallMapKey = (storageKey: string, subField?: string) => {
+          try {
+            const raw = localStorage.getItem(storageKey);
+            if (!raw) return;
+            const parsed = JSON.parse(raw);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+            const target = subField ? parsed[subField] : parsed;
+            if (!target || typeof target !== 'object' || Array.isArray(target)) return;
+            let changed = false;
+            if (Object.prototype.hasOwnProperty.call(target, safeCardId)) {
+              delete target[safeCardId];
+              changed = true;
+            }
+            if (storageKey === 'ycy_tavern_input_drafts_v1') {
+              const prefix = `${safeCardId}::`;
+              for (const k of Object.keys(target)) {
+                if (k.startsWith(prefix)) {
+                  delete target[k];
+                  changed = true;
+                }
+              }
+            }
+            if (changed) localStorage.setItem(storageKey, JSON.stringify(parsed));
+          } catch {}
+        };
+        pruneSmallMapKey('ycy_tavern_card_themes_v1');
+        pruneSmallMapKey('ycy_tavern_card_overrides_v1');
+        pruneSmallMapKey('ycy_tavern_input_drafts_v1');
+        pruneSmallMapKey('ycy_tavern_custom_tts_v1', 'voiceMap');
+        pruneSmallMapKey('ycy_tavern_text_blip_v1', 'perCardPitch');
         unbindOrRemoveWorldbooksForCard(safeCardId);
       }
     } catch {}
@@ -1981,6 +2034,8 @@ export class TavernStore {
     this.lastSavedSessionRef.delete(safeCardId);
     const normalized = normalizeTavernMessages(messages);
     this.sessionMemoryCache.set(safeCardId, normalized);
+    // 先撤销旧的 IDB 已落盘标记，防止 reclaimLocalStorageMirrors 误把更新的同步会话当作旧镜像回收
+    try { localStorage.removeItem(`ycy_tavern_session_idb_${safeCardId}`); } catch {}
     const saved = this.writeSessionMirror(safeCardId, JSON.stringify(normalized));
     if (saved) emitTavernSyncMutation('session', safeCardId, 'upsert');
     return saved;
@@ -2010,12 +2065,14 @@ export class TavernStore {
     const finishRepositorySave = (removeMirror: boolean) => {
       if (!isCurrent() || getLocalTavernSessionUpdatedAt(safeCardId) !== previousMirrorAt) return;
       clearLocalTavernSessionDeleted(safeCardId);
+      // 若需卸载本地镜像，先删旧的大体积 ycy_tavern_chat_* 腾出配额，再写极小的 idb 标记，防止满配额时标记写入失败
+      if (removeMirror) {
+        try {
+          localStorage.removeItem(`ycy_tavern_chat_${safeCardId}`);
+          localStorage.removeItem(tavernSessionUpdatedKey(safeCardId));
+        } catch {}
+      }
       try { localStorage.setItem(`ycy_tavern_session_idb_${safeCardId}`, '1'); } catch {}
-      if (!removeMirror) return;
-      try {
-        localStorage.removeItem(`ycy_tavern_chat_${safeCardId}`);
-        localStorage.removeItem(tavernSessionUpdatedKey(safeCardId));
-      } catch {}
     };
     const savePromise = (async (): Promise<boolean> => {
       try {
@@ -2028,13 +2085,16 @@ export class TavernStore {
             return true;
           }
         }
+        // 写入新镜像前先清掉旧 idb 标记，避免 IDB 尚未落盘完成时被误回收
+        try { localStorage.removeItem(`ycy_tavern_session_idb_${safeCardId}`); } catch {}
         const localSaved = this.writeSessionMirror(safeCardId, serialized);
         const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized);
         if (!isCurrent()) return localSaved || repositorySaved;
-        if (repositorySaved) {
+        if (repositorySaved && !localSaved) {
+          finishRepositorySave(true);
+        } else if (repositorySaved) {
           try { localStorage.setItem(`ycy_tavern_session_idb_${safeCardId}`, '1'); } catch {}
         }
-        if (repositorySaved && !localSaved) finishRepositorySave(true);
         const ok = localSaved || repositorySaved;
         if (ok) emitTavernSyncMutation('session', safeCardId, 'upsert');
         return ok;

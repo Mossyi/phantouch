@@ -60,10 +60,18 @@ export const normalizeTavernTextBlipConfig = (value: unknown): TavernTextBlipCon
   };
 };
 
+let cachedBlipRaw: string | null = null;
+let cachedBlipConfig: TavernTextBlipConfig | null = null;
+
 export const loadTavernTextBlipConfig = (): TavernTextBlipConfig => {
   if (typeof localStorage === 'undefined') return { ...DEFAULT_TAVERN_TEXT_BLIP_CONFIG };
   try {
-    return normalizeTavernTextBlipConfig(JSON.parse(localStorage.getItem(TAVERN_TEXT_BLIP_KEY) || '{}'));
+    const raw = localStorage.getItem(TAVERN_TEXT_BLIP_KEY);
+    if (raw === cachedBlipRaw && cachedBlipConfig) return cachedBlipConfig;
+    const normalized = normalizeTavernTextBlipConfig(JSON.parse(raw || '{}'));
+    cachedBlipRaw = raw;
+    cachedBlipConfig = normalized;
+    return normalized;
   } catch {
     return { ...DEFAULT_TAVERN_TEXT_BLIP_CONFIG };
   }
@@ -74,7 +82,10 @@ export const saveTavernTextBlipConfig = (patch: Partial<TavernTextBlipConfig>): 
   const next = normalizeTavernTextBlipConfig({ ...current, ...patch });
   if (typeof localStorage !== 'undefined') {
     try {
-      localStorage.setItem(TAVERN_TEXT_BLIP_KEY, JSON.stringify(next));
+      const serialized = JSON.stringify(next);
+      localStorage.setItem(TAVERN_TEXT_BLIP_KEY, serialized);
+      cachedBlipRaw = serialized;
+      cachedBlipConfig = next;
     } catch {}
   }
   return next;
@@ -107,6 +118,20 @@ export const resolveCardBlipVoice = (
 let sharedBlipCtx: AudioContext | null = null;
 let lastBlipAt = 0;
 
+export const unlockTavernBlipAudio = (): void => {
+  if (typeof window === 'undefined') return;
+  const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return;
+  try {
+    if (!sharedBlipCtx || sharedBlipCtx.state === 'closed') {
+      sharedBlipCtx = new AudioCtx();
+    }
+    if ((sharedBlipCtx.state as string) !== 'running') {
+      void sharedBlipCtx.resume().catch(() => {});
+    }
+  } catch {}
+};
+
 export const playTavernTextBlip = (options?: {
   cardId?: string;
   force?: boolean;
@@ -124,8 +149,10 @@ export const playTavernTextBlip = (options?: {
     if (!sharedBlipCtx || sharedBlipCtx.state === 'closed') {
       sharedBlipCtx = new AudioCtx();
     }
-    if (sharedBlipCtx.state === 'suspended') {
+    // 若 AudioContext 处于 suspended 或 iOS interrupted，只尝试异步 resume 并立即返回，绝不在冻结时钟上堆叠 OscillatorNode 防爆音与泄漏
+    if ((sharedBlipCtx.state as string) !== 'running') {
       void sharedBlipCtx.resume().catch(() => {});
+      if (!options?.force) return false;
     }
     const ctx = sharedBlipCtx;
     const { pitchHz, waveform } = resolveCardBlipVoice(cfg, options?.cardId);

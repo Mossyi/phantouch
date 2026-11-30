@@ -224,26 +224,27 @@ export const composeImaginePrompt = (params: {
     .trim()
     .slice(0, max);
 
+  const extraFree = cleanSnippet(params.freeSubject, 400);
   let core = '';
   switch (params.mode) {
     case 'you':
-      core = `${params.charName}, ${cleanSnippet(params.charDescription, 360) || 'expressive anime character'}`;
+      core = [params.charName, cleanSnippet(params.charDescription, 360) || 'expressive anime character', extraFree].filter(Boolean).join(', ');
       break;
     case 'face':
-      core = `${params.charName} close-up face, ${cleanSnippet(params.charDescription, 220)}, ${cleanSnippet(params.lastMessage, 140)}`;
+      core = [`${params.charName} close-up face`, cleanSnippet(params.charDescription, 220), extraFree || cleanSnippet(params.lastMessage, 140)].filter(Boolean).join(', ');
       break;
     case 'background':
-      core = `${cleanSnippet(params.scenario, 280) || cleanSnippet(params.lastMessage, 280) || 'atmospheric interior scene'}, no people`;
+      core = [extraFree || cleanSnippet(params.scenario, 280) || cleanSnippet(params.lastMessage, 280) || 'atmospheric interior scene', 'no people'].filter(Boolean).join(', ');
       break;
     case 'me':
-      core = `${cleanSnippet(params.userPersona, 240) || 'protagonist POV'}, facing ${params.charName}, ${cleanSnippet(params.lastMessage, 180)}`;
+      core = [cleanSnippet(params.userPersona, 240) || 'protagonist POV', `facing ${params.charName}`, extraFree || cleanSnippet(params.lastMessage, 180)].filter(Boolean).join(', ');
       break;
     case 'free_extend':
-      core = `${cleanSnippet(params.freeSubject, 400) || cleanSnippet(params.lastMessage, 260)}, character reference: ${params.charName}`;
+      core = `${extraFree || cleanSnippet(params.lastMessage, 260)}, character reference: ${params.charName}`;
       break;
     case 'last':
     default:
-      core = `${cleanSnippet(params.lastMessage, 360) || cleanSnippet(params.scenario, 260)}, featuring ${params.charName}`;
+      core = `${extraFree || cleanSnippet(params.lastMessage, 360) || cleanSnippet(params.scenario, 260)}, featuring ${params.charName}`;
       break;
   }
 

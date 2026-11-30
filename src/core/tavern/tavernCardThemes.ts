@@ -259,28 +259,38 @@ export const buildCardThemeScopedCss = (override?: TavernCardThemeOverride | nul
   const rules: string[] = [];
 
   if (norm.accentColor) {
-    rules.push(`.tavern-chat-root { --tavern-card-accent: ${norm.accentColor}; }`);
-    rules.push(`.tavern-chat-root .liquid-bubble-ai { border-color: ${norm.accentColor}44 !important; }`);
+    rules.push(`html[data-theme] .tavern-chat-root, .tavern-chat-root { --tavern-card-accent: ${norm.accentColor}; }`);
+    rules.push(`html[data-theme] .tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-ai { border-color: ${norm.accentColor}44 !important; }`);
   }
   if (norm.aiBubbleBg || norm.aiBubbleText || norm.bubbleRadius !== undefined) {
     const props: string[] = [];
     if (norm.aiBubbleBg) props.push(`background: ${norm.aiBubbleBg} !important;`);
     if (norm.aiBubbleText) props.push(`color: ${norm.aiBubbleText} !important;`);
     if (norm.bubbleRadius !== undefined) props.push(`border-radius: ${norm.bubbleRadius}px !important;`);
-    rules.push(`.tavern-chat-root .liquid-bubble-ai { ${props.join(' ')} }`);
+    rules.push(`html[data-theme] .tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-ai { ${props.join(' ')} }`);
+    if (norm.aiBubbleText) {
+      rules.push(`html[data-theme] .tavern-chat-root .liquid-bubble-ai .text-slate-800, .tavern-chat-root .liquid-bubble-ai .text-slate-800 { color: ${norm.aiBubbleText} !important; }`);
+    }
   }
   if (norm.userBubbleBg || norm.userBubbleText || norm.bubbleRadius !== undefined) {
     const props: string[] = [];
     if (norm.userBubbleBg) props.push(`background: ${norm.userBubbleBg} !important;`);
     if (norm.userBubbleText) props.push(`color: ${norm.userBubbleText} !important;`);
     if (norm.bubbleRadius !== undefined) props.push(`border-radius: ${norm.bubbleRadius}px !important;`);
-    rules.push(`.tavern-chat-root .liquid-bubble-user { ${props.join(' ')} }`);
+    rules.push(`html[data-theme] .tavern-chat-root .liquid-bubble-user, .tavern-chat-root .liquid-bubble-user { ${props.join(' ')} }`);
+    if (norm.userBubbleText) {
+      rules.push(`html[data-theme] .tavern-chat-root .liquid-bubble-user .text-white, .tavern-chat-root .liquid-bubble-user .text-white { color: ${norm.userBubbleText} !important; }`);
+    }
   }
   if (norm.dialogueColor) {
-    rules.push(`.tavern-chat-root .tavern-dialogue-quote { color: ${norm.dialogueColor} !important; }`);
+    rules.push(`html[data-theme] .tavern-chat-root .tavern-dialogue-quote, .tavern-chat-root .tavern-dialogue-quote { color: ${norm.dialogueColor} !important; }`);
   }
   if (norm.italicsColor) {
-    rules.push(`.tavern-chat-root .tavern-narrative-italic, .tavern-chat-root .liquid-bubble-ai em { color: ${norm.italicsColor} !important; }`);
+    rules.push(`html[data-theme] .tavern-chat-root .tavern-narrative-italic, html[data-theme] .tavern-chat-root .liquid-bubble-ai em, .tavern-chat-root .tavern-narrative-italic, .tavern-chat-root .liquid-bubble-ai em { color: ${norm.italicsColor} !important; }`);
+  }
+  if (norm.chatDisplayMode === 'single') {
+    rules.push('.tavern-chat-root .tavern-msg-row:not(:last-of-type) { display: none !important; }');
+    rules.push('.tavern-chat-root .tavern-msg-row:last-of-type { margin-top: auto; }');
   }
   if (norm.avatarShape === 'circle') {
     rules.push(`.tavern-chat-root .tavern-msg-avatar { border-radius: 9999px !important; }`);
@@ -290,7 +300,18 @@ export const buildCardThemeScopedCss = (override?: TavernCardThemeOverride | nul
     rules.push(`.tavern-chat-root .tavern-msg-avatar { border-radius: 10px !important; height: 48px !important; width: 34px !important; }`);
   }
   if (norm.customCss) {
-    rules.push(norm.customCss);
+    // 强制将自定义 CSS 的顶层选择器限定在 .tavern-chat-root 作用域内，防止污染全局急停/导航栏
+    const scopedCustom = norm.customCss
+      .replace(/(^|[}\n])\s*([^@{}\n][^{}]*)\{/g, (_m, sep: string, rawSel: string) => {
+        const scopedSel = rawSel
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .map((s) => (s.includes('.tavern-chat-root') ? s : `.tavern-chat-root ${s}`))
+          .join(', ');
+        return `${sep}${scopedSel} {`;
+      });
+    rules.push(scopedCustom);
   }
 
   return rules.join('\n');

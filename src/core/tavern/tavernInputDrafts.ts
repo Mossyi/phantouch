@@ -88,6 +88,21 @@ export const saveTavernInputDraft = (
   writeDraftMap(map);
 };
 
+export const clearCardInputDrafts = (cardId?: string | null): void => {
+  const c = String(cardId || '').trim();
+  if (!c) return;
+  const map = readDraftMap();
+  const prefix = `${c}::`;
+  let changed = false;
+  for (const k of Object.keys(map)) {
+    if (k.startsWith(prefix)) {
+      delete map[k];
+      changed = true;
+    }
+  }
+  if (changed) writeDraftMap(map);
+};
+
 export const clearTavernInputDraft = (cardId?: string | null, sessionId?: string | null): void => {
   saveTavernInputDraft(cardId, sessionId, '');
 };

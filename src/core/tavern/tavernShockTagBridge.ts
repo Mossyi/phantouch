@@ -207,7 +207,11 @@ export const parseShockSlashInvocation = (
     };
   }
   if (name === 'enema') {
-    const action = (named.action || positional[0] || 'fill').toLowerCase();
+    const action = (named.action || positional[0] || '').toLowerCase();
+    if (!action) return null;
+    if (action === 'stop' || action === 'off') {
+      return { tool: 'emergency_stop', args: {} };
+    }
     if (action === 'pattern') {
       return {
         tool: 'enema_pattern',
@@ -217,8 +221,9 @@ export const parseShockSlashInvocation = (
         }),
       };
     }
+    if (action !== 'fill' && action !== 'drain') return null;
     const tool: ShockTagToolName = action === 'drain' ? 'enema_drain' : 'enema_fill';
-    const dur = named.duration ?? named.duration_sec ?? (positional[0] && /^\d+$/.test(positional[0]) ? positional[0] : positional[1]) ?? 10;
+    const dur = named.duration ?? named.duration_sec ?? positional[1] ?? 10;
     return {
       tool,
       args: normalizeCommandArgs(tool, { duration_sec: dur }),
@@ -291,21 +296,27 @@ export const buildShockTagProtocolPrompt = (
   deviceState?: ShockTagDeviceStateSnapshot | null,
   options?: { maxEmsStrength?: number },
 ): string => {
+  const sysDevices = (deviceState as { devices?: Record<string, { isConnected?: boolean }> } | null | undefined)?.devices;
+  const emsRaw = deviceState?.ems as { connected?: boolean; isConnected?: boolean; strengthA?: number; strengthB?: number; maxStrength?: number; limitA?: number; limitB?: number } | null | undefined;
+  const derivedCeiling = emsRaw?.maxStrength
+    ?? (typeof emsRaw?.limitA === 'number' || typeof emsRaw?.limitB === 'number'
+      ? Math.max(emsRaw?.limitA ?? 0, emsRaw?.limitB ?? 0) || undefined
+      : undefined);
   const maxEms = clampFinite(
-    options?.maxEmsStrength ?? deviceState?.ems?.maxStrength,
+    options?.maxEmsStrength ?? derivedCeiling,
     100,
     1,
     200,
   );
   const statusParts: string[] = [];
-  if (deviceState?.ems?.connected || deviceState?.ems?.isConnected) {
-    statusParts.push(`EMS电击已连(当前A=${deviceState.ems.strengthA ?? 0}/B=${deviceState.ems.strengthB ?? 0},安全上限=${maxEms})`);
+  if (emsRaw?.connected || emsRaw?.isConnected || sysDevices?.ems?.isConnected) {
+    statusParts.push(`EMS电击已连(当前A=${emsRaw?.strengthA ?? 0}/B=${emsRaw?.strengthB ?? 0},安全上限=${maxEms})`);
   }
-  if (deviceState?.toy?.connected || deviceState?.toy?.isConnected) {
-    statusParts.push(`玩具马达已连(${deviceState.toy.motorA ?? 0}/${deviceState.toy.motorB ?? 0}/${deviceState.toy.motorC ?? 0})`);
+  if (deviceState?.toy?.connected || deviceState?.toy?.isConnected || sysDevices?.toy?.isConnected) {
+    statusParts.push(`玩具马达已连(${deviceState?.toy?.motorA ?? 0}/${deviceState?.toy?.motorB ?? 0}/${deviceState?.toy?.motorC ?? 0})`);
   }
   const enemaObj = deviceState?.enema as { connected?: boolean; isConnected?: boolean; status?: string } | null | undefined;
-  if (enemaObj?.connected || enemaObj?.isConnected || enemaObj?.status === 'connected') {
+  if (enemaObj?.connected || enemaObj?.isConnected || enemaObj?.status === 'connected' || sysDevices?.enema?.isConnected) {
     statusParts.push('灌肠设备已连');
   }
   const statusLine = statusParts.length > 0
@@ -419,7 +430,6 @@ export const parseShockTagCommands = (rawText: string): ParsedShockTagCommand[] 
   let match: RegExpExecArray | null;
 
   while ((match = regex.exec(scannable)) !== null) {
-    if (commands.length >= MAX_SHOCK_COMMANDS_PER_TURN) break;
     const body = (match[1] || '').trim();
     if (!body || body.length > 1024) continue;
     let parsed: unknown;
@@ -434,14 +444,17 @@ export const parseShockTagCommands = (rawText: string): ParsedShockTagCommand[] 
     if (!ALLOWED_SHOCK_TOOLS.has(toolName)) continue;
 
     const normalizedArgs = normalizeCommandArgs(toolName, obj);
-    commands.push({
+    const cmd: ParsedShockTagCommand = {
       tool: toolName,
       args: normalizedArgs,
       rawJson: body,
-    });
+    };
     if (toolName === 'emergency_stop') {
-      // 若同批中出现急停指令，强制成为唯一/最终有效动作，丢弃前置刺激并立即中止解析
-      return [commands[commands.length - 1]];
+      // 即使前置已有 2 条刺激指令，只要后续出现急停指令也必须覆盖为唯一动作，绝不漏掉急停
+      return [cmd];
+    }
+    if (commands.length < MAX_SHOCK_COMMANDS_PER_TURN) {
+      commands.push(cmd);
     }
   }
 
