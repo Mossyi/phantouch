@@ -36,7 +36,16 @@ import type { TavernJailbreakConfig } from '../../core/tavern/tavernJailbreak';
 import type { TavernPromptInjection } from '../../core/tavern/tavernSlashCommands';
 import type { TavernNotepadState } from '../../core/tavern/tavernNotepad';
 import type { TavernAutoBackupSnapshot, TavernChatStatsSummary, TavernGlobalStatsSummary } from '../../core/tavern/tavernChatBackups';
-import type { TavernSceneBackground } from '../../core/tavern/tavernBackgrounds';
+import { isVideoBackgroundUrl, type TavernSceneBackground } from '../../core/tavern/tavernBackgrounds';
+import {
+  TAVERN_MACRO_CATALOG,
+  TAVERN_MACRO_CATEGORY_LABELS,
+  expandTavernMacros,
+  type TavernMacroCategory,
+  type TavernMacroContext,
+} from '../../core/tavern/tavernMacros';
+import { formatRelativeChatTime, type TavernRecentChatItem } from '../../core/tavern/tavernRecentChats';
+import { TavernAvatar } from './TavernAvatar';
 import {
   addTavernObjective,
   MAX_TAVERN_OBJECTIVES,
@@ -2173,12 +2182,19 @@ export interface TavernWallpaperModalProps {
   cardId?: string;
   wallpaper?: string;
   overlay?: number;
+  fit?: 'cover' | 'contain';
+  blur?: number;
   sceneBackgrounds?: TavernSceneBackground[];
   autoBgSwitch?: boolean;
   onUpdateSceneBackgrounds?: (items: TavernSceneBackground[]) => void;
   onToggleAutoBgSwitch?: (enabled: boolean) => void;
   onApplyThemePalette?: (palette: GeneratedWallpaperThemePalette) => void;
-  onSave: (nextWallpaper: string | undefined, nextOverlay: number) => void;
+  onSave: (
+    nextWallpaper: string | undefined,
+    nextOverlay: number,
+    nextFit?: 'cover' | 'contain',
+    nextBlur?: number,
+  ) => void;
   onClose: () => void;
 }
 
@@ -2188,6 +2204,8 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
   cardId,
   wallpaper,
   overlay = 0.65,
+  fit = 'cover',
+  blur = 2,
   sceneBackgrounds = [],
   autoBgSwitch = true,
   onUpdateSceneBackgrounds,
@@ -2197,12 +2215,17 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
   onClose,
 }) => {
   const clampOverlay = (value: number) => Math.max(0.2, Math.min(0.9, Number.isFinite(value) ? value : 0.65));
+  const clampBlur = (value: number) => Math.max(0, Math.min(16, Number.isFinite(value) ? Math.round(value) : 2));
   const [draftUrl, setDraftUrl] = useState<string | undefined>(wallpaper);
   const [draftOverlay, setDraftOverlay] = useState<number>(() => clampOverlay(overlay));
+  const [draftFit, setDraftFit] = useState<'cover' | 'contain'>(fit === 'contain' ? 'contain' : 'cover');
+  const [draftBlur, setDraftBlur] = useState<number>(() => clampBlur(blur));
+  const [videoUrlInput, setVideoUrlInput] = useState('');
   const [uploadError, setUploadError] = useState('');
   const [extractedPalette, setExtractedPalette] = useState<GeneratedWallpaperThemePalette | null>(null);
   const [extractingPalette, setExtractingPalette] = useState(false);
   const [bgCategoryFilter, setBgCategoryFilter] = useState('全部');
+  const [bgSortOrder, setBgSortOrder] = useState<'newest' | 'az'>('newest');
   const [bgNameDraft, setBgNameDraft] = useState('');
   const [bgCategoryDraft, setBgCategoryDraft] = useState('室内');
   const [bgKeywordsDraft, setBgKeywordsDraft] = useState('');
@@ -2212,12 +2235,15 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
     if (open) {
       setDraftUrl(wallpaper);
       setDraftOverlay(clampOverlay(overlay));
+      setDraftFit(fit === 'contain' ? 'contain' : 'cover');
+      setDraftBlur(clampBlur(blur));
+      setVideoUrlInput('');
       setUploadError('');
       setExtractedPalette(null);
       setBgNameDraft('');
       setBgKeywordsDraft('');
     }
-  }, [open, wallpaper, overlay]);
+  }, [open, wallpaper, overlay, fit, blur]);
 
   useEffect(() => {
     setExtractedPalette(null);
@@ -2229,13 +2255,20 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
     return [...cats];
   }, [sceneBackgrounds]);
 
-  const filteredBackgrounds = useMemo(() => (
-    bgCategoryFilter === '全部'
-      ? sceneBackgrounds
-      : sceneBackgrounds.filter((bg) => (bg.category || '默认场景') === bgCategoryFilter)
-  ), [sceneBackgrounds, bgCategoryFilter]);
+  const filteredBackgrounds = useMemo(() => {
+    const base = bgCategoryFilter === '全部'
+      ? [...sceneBackgrounds]
+      : sceneBackgrounds.filter((bg) => (bg.category || '默认场景') === bgCategoryFilter);
+    return base.sort((a, b) => (
+      bgSortOrder === 'az'
+        ? a.name.localeCompare(b.name, 'zh-CN')
+        : (b.createdAt || 0) - (a.createdAt || 0)
+    ));
+  }, [sceneBackgrounds, bgCategoryFilter, bgSortOrder]);
 
   if (!open) return null;
+
+  const isDraftVideo = isVideoBackgroundUrl(draftUrl);
 
   const handleSaveToLibrary = () => {
     if (!draftUrl || !onUpdateSceneBackgrounds) return;
@@ -2252,6 +2285,8 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
       keywords,
       ...(bgCardScoped && cardId ? { cardId } : {}),
       overlay: Math.round(draftOverlay * 100),
+      fit: draftFit,
+      blur: draftBlur,
       createdAt: Date.now(),
     };
     onUpdateSceneBackgrounds([nextBg, ...sceneBackgrounds]);
@@ -2263,8 +2298,31 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (file.type.startsWith('video/')) {
+      if (!/^video\/(?:mp4|webm|ogg)$/i.test(file.type)) {
+        setUploadError('动态壁纸仅支持 MP4 / WebM 短视频');
+        return;
+      }
+      if (file.size > 4_000_000) {
+        setUploadError('本地动态视频壁纸请控制在 4 MB 以内（更大视频请填下方外链 URL）');
+        return;
+      }
+      try {
+        setUploadError('');
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onerror = () => reject(new Error('视频读取失败'));
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.readAsDataURL(file);
+        });
+        setDraftUrl(dataUrl);
+      } catch (err) {
+        setUploadError(err instanceof Error ? err.message : '视频壁纸读取失败');
+      }
+      return;
+    }
     if (!file.type.startsWith('image/')) {
-      setUploadError('请选择图片文件');
+      setUploadError('请选择图片或 MP4/WebM 动态壁纸文件');
       return;
     }
     if (file.size > 10_000_000) {
@@ -2300,14 +2358,31 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
         </div>
 
         <div data-allow-scroll="true" className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 space-y-3.5">
-          <div className="relative h-32 w-full overflow-hidden rounded-2xl border border-slate-200 bg-slate-100">
+          <div className="relative h-32 w-full overflow-hidden rounded-2xl border border-slate-200 bg-slate-900">
             {draftUrl ? (
               <>
-                <img src={draftUrl} alt="壁纸预览" className="h-full w-full object-cover" />
+                {isDraftVideo ? (
+                  <video
+                    src={draftUrl}
+                    autoPlay
+                    loop
+                    muted
+                    playsInline
+                    className={`h-full w-full ${draftFit === 'contain' ? 'object-contain' : 'object-cover'}`}
+                    style={draftBlur > 0 ? { filter: `blur(${draftBlur}px)` } : undefined}
+                  />
+                ) : (
+                  <img
+                    src={draftUrl}
+                    alt="壁纸预览"
+                    className={`h-full w-full ${draftFit === 'contain' ? 'object-contain' : 'object-cover'}`}
+                    style={draftBlur > 0 ? { filter: `blur(${draftBlur}px)` } : undefined}
+                  />
+                )}
                 <div className="absolute inset-0" style={{ backgroundColor: `rgba(2, 6, 23, ${draftOverlay})` }} />
                 <div className="absolute inset-0 flex items-center justify-center">
                   <span className="rounded-2xl bg-white/90 px-3 py-1.5 text-[11px] font-bold text-slate-800 shadow">
-                    对话气泡对比度预览 · 遮罩 {Math.round(draftOverlay * 100)}%
+                    {isDraftVideo ? '🎞️ 动态壁纸 · ' : ''}遮罩 {Math.round(draftOverlay * 100)}% · 模糊 {draftBlur}px
                   </span>
                 </div>
               </>
@@ -2318,20 +2393,61 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
             )}
           </div>
 
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-[10.5px] font-bold text-slate-700">
-              <span>暗化遮罩浓度</span>
-              <span className="font-mono text-pink-600">{Math.round(draftOverlay * 100)}%</span>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10.5px] font-bold text-slate-700">
+                <span>暗化遮罩浓度</span>
+                <span className="font-mono text-pink-600">{Math.round(draftOverlay * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min={0.2}
+                max={0.9}
+                step={0.05}
+                value={draftOverlay}
+                onChange={(e) => setDraftOverlay(Number(e.target.value))}
+                className="w-full accent-pink-500"
+              />
             </div>
-            <input
-              type="range"
-              min={0.2}
-              max={0.9}
-              step={0.05}
-              value={draftOverlay}
-              onChange={(e) => setDraftOverlay(Number(e.target.value))}
-              className="w-full accent-pink-500"
-            />
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10.5px] font-bold text-slate-700">
+                <span>背景模糊度 (Blur)</span>
+                <span className="font-mono text-pink-600">{draftBlur} px</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={16}
+                step={1}
+                value={draftBlur}
+                onChange={(e) => setDraftBlur(clampBlur(Number(e.target.value)))}
+                className="w-full accent-pink-500"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-pink-100 bg-pink-50/40 px-3 py-1.5 text-[10px]">
+            <span className="font-bold text-slate-700">画面适配模式（ST Fitting）</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setDraftFit('cover')}
+                className={`rounded-lg px-2.5 py-0.5 font-bold transition ${
+                  draftFit === 'cover' ? 'bg-pink-500 text-white' : 'border border-pink-200 bg-white text-slate-600'
+                }`}
+              >
+                填充裁切 (Cover)
+              </button>
+              <button
+                type="button"
+                onClick={() => setDraftFit('contain')}
+                className={`rounded-lg px-2.5 py-0.5 font-bold transition ${
+                  draftFit === 'contain' ? 'bg-pink-500 text-white' : 'border border-pink-200 bg-white text-slate-600'
+                }`}
+              >
+                完整留白 (Contain)
+              </button>
+            </div>
           </div>
 
           <div className="space-y-1.5">
@@ -2356,8 +2472,8 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-pink-200 bg-pink-50 px-3 py-1.5 text-[10.5px] font-bold text-pink-700 hover:bg-pink-100">
               <ImageIcon className="h-3.5 w-3.5" />
-              上传本地壁纸
-              <input type="file" accept="image/*" onChange={(e) => void handleFileChange(e)} className="hidden" />
+              上传图片 / 动态视频壁纸
+              <input type="file" accept="image/*,video/mp4,video/webm" onChange={(e) => void handleFileChange(e)} className="hidden" />
             </label>
             {draftUrl && (
               <button
@@ -2413,6 +2529,33 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
             </div>
           )}
           {uploadError && <p className="text-[10px] font-bold text-rose-600">{uploadError}</p>}
+
+          <div className="flex items-center gap-1.5">
+            <input
+              type="url"
+              value={videoUrlInput}
+              onChange={(e) => setVideoUrlInput(e.target.value)}
+              placeholder="粘贴图片 / GIF / MP4 / WebM 动态壁纸直链 URL…"
+              className="flex-1 rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-[10px] text-slate-700 outline-none focus:border-pink-400 focus:bg-white"
+            />
+            <button
+              type="button"
+              disabled={!videoUrlInput.trim()}
+              onClick={() => {
+                const candidate = videoUrlInput.trim();
+                if (!/^https?:\/\//i.test(candidate)) {
+                  setUploadError('请输入以 http:// 或 https:// 开头的图片/视频直链');
+                  return;
+                }
+                setUploadError('');
+                setDraftUrl(candidate);
+                setVideoUrlInput('');
+              }}
+              className="shrink-0 rounded-xl bg-slate-800 px-3 py-1.5 text-[10px] font-bold text-white hover:bg-slate-700 disabled:opacity-40"
+            >
+              载入链接
+            </button>
+          </div>
 
           {/* 动态场景背景库 & 自动切图 */}
           {onUpdateSceneBackgrounds && (
@@ -2486,21 +2629,32 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
 
               {sceneBackgrounds.length > 0 && (
                 <>
-                  <div className="flex flex-wrap gap-1">
-                    {bgCategories.map((cat) => (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => setBgCategoryFilter(cat)}
-                        className={`rounded-full px-2 py-0.5 text-[9.5px] font-bold transition ${
-                          bgCategoryFilter === cat
-                            ? 'bg-indigo-600 text-white'
-                            : 'bg-white text-slate-600 border border-indigo-100 hover:border-indigo-300'
-                        }`}
-                      >
-                        {cat}
-                      </button>
-                    ))}
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex flex-wrap gap-1">
+                      {bgCategories.map((cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setBgCategoryFilter(cat)}
+                          className={`rounded-full px-2 py-0.5 text-[9.5px] font-bold transition ${
+                            bgCategoryFilter === cat
+                              ? 'bg-indigo-600 text-white'
+                              : 'bg-white text-slate-600 border border-indigo-100 hover:border-indigo-300'
+                          }`}
+                        >
+                          {cat}
+                        </button>
+                      ))}
+                    </div>
+                    <select
+                      aria-label="场景背景排序"
+                      value={bgSortOrder}
+                      onChange={(e) => setBgSortOrder(e.target.value as 'newest' | 'az')}
+                      className="rounded-lg border border-indigo-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-indigo-700 outline-none"
+                    >
+                      <option value="newest">最新优先</option>
+                      <option value="az">按名称 A-Z</option>
+                    </select>
                   </div>
                   <div className="grid grid-cols-2 gap-2 max-h-44 overflow-y-auto pr-0.5">
                     {filteredBackgrounds.map((bg) => (
@@ -2517,10 +2671,19 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
                             if (typeof bg.overlay === 'number') {
                               setDraftOverlay(clampOverlay(bg.overlay / 100));
                             }
+                            if (bg.fit) setDraftFit(bg.fit);
+                            if (typeof bg.blur === 'number') setDraftBlur(clampBlur(bg.blur));
                           }}
                           className="block w-full text-left"
                         >
-                          <div className="h-14 w-full bg-cover bg-center" style={{ backgroundImage: `url("${bg.imageUrl}")` }} />
+                          {isVideoBackgroundUrl(bg.imageUrl) ? (
+                            <div className="relative h-14 w-full overflow-hidden bg-slate-900">
+                              <video src={bg.imageUrl} muted loop playsInline className="h-full w-full object-cover" />
+                              <span className="absolute right-1 top-1 rounded bg-black/70 px-1 text-[8px] font-bold text-white">🎞️ 动态</span>
+                            </div>
+                          ) : (
+                            <div className="h-14 w-full bg-cover bg-center" style={{ backgroundImage: `url("${bg.imageUrl}")` }} />
+                          )}
                           <div className="px-2 py-1">
                             <div className="flex items-center justify-between gap-1">
                               <span className="truncate text-[10px] font-bold text-slate-800">{bg.name}</span>
@@ -2558,7 +2721,7 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
             <button
               type="button"
               onClick={() => {
-                onSave(draftUrl, draftOverlay);
+                onSave(draftUrl, draftOverlay, draftFit, draftBlur);
                 onClose();
               }}
               className="rounded-xl bg-pink-500 px-4 py-1.5 text-[11px] font-black text-white shadow-sm hover:bg-pink-600"
@@ -9043,6 +9206,322 @@ export const TavernImagineModal: React.FC<TavernImagineModalProps> = ({
             <ImageIcon className="h-3.5 w-3.5" />
             {generating ? '正在生成画面…' : '🎨 立即生成并插入对话'}
           </button>
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+
+// ============================================================
+// ST 1.19 可视化「宏指令浏览器 & 实时沙盒预览 (MacroBrowser)」
+// ============================================================
+
+export interface TavernMacroBrowserModalProps {
+  open: boolean;
+  macroContext: TavernMacroContext;
+  onInsertMacro: (snippet: string) => void;
+  onCopyFeedback?: (msg: string) => void;
+  onClose: () => void;
+}
+
+export const TavernMacroBrowserModal: React.FC<TavernMacroBrowserModalProps> = ({
+  open,
+  macroContext,
+  onInsertMacro,
+  onCopyFeedback,
+  onClose,
+}) => {
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState<'all' | TavernMacroCategory>('all');
+  const [sandboxExpr, setSandboxExpr] = useState('你好，{{user}}！现在是 {{date}} {{time}}，我是 {{char}}。骰子：{{roll::1d20}}');
+
+  const filteredMacros = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return TAVERN_MACRO_CATALOG.filter((m) => {
+      if (category !== 'all' && m.category !== category) return false;
+      if (!q) return true;
+      return m.syntax.toLowerCase().includes(q)
+        || m.label.toLowerCase().includes(q)
+        || m.description.toLowerCase().includes(q)
+        || m.id.toLowerCase().includes(q);
+    });
+  }, [query, category]);
+
+  const sandboxOutput = useMemo(() => {
+    if (!open || !sandboxExpr.trim()) return '';
+    try {
+      const safeCtx: TavernMacroContext = {
+        ...macroContext,
+        variables: macroContext.variables ? { ...macroContext.variables } : {},
+      };
+      return expandTavernMacros(sandboxExpr, safeCtx);
+    } catch (err) {
+      return `⚠️ 展开异常：${err instanceof Error ? err.message : String(err)}`;
+    }
+  }, [open, sandboxExpr, macroContext]);
+
+  if (!open) return null;
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[96] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[86vh] supports-[height:100dvh]:max-h-[86dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-violet-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-violet-100 bg-gradient-to-r from-violet-50 via-white to-pink-50 px-4 py-3">
+          <div>
+            <h4 className="text-xs font-black text-slate-800">🧩 宏指令浏览器 &amp; 实时沙盒预览</h4>
+            <p className="text-[9.5px] text-slate-500">ST 1.19 MacroBrowser · 共 {TAVERN_MACRO_CATALOG.length} 条内置宏，在当前对话上下文中实时试算</p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭宏浏览器" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div data-allow-scroll="true" className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5 space-y-3">
+          <div className="rounded-2xl border border-violet-200/80 bg-violet-50/45 p-2.5 space-y-1.5">
+            <div className="flex items-center justify-between text-[10px] font-black text-violet-900">
+              <span>🧪 实时沙盒求值（不污染真实变量）</span>
+              <button
+                type="button"
+                onClick={() => {
+                  onInsertMacro(sandboxExpr);
+                  onClose();
+                }}
+                className="rounded-lg bg-violet-600 px-2 py-0.5 text-[9px] font-bold text-white hover:bg-violet-700"
+              >
+                插入输入框
+              </button>
+            </div>
+            <textarea
+              rows={2}
+              value={sandboxExpr}
+              onChange={(e) => setSandboxExpr(e.target.value)}
+              placeholder="输入任意 {{...}} 宏表达式实时试算…"
+              className="w-full rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 font-mono text-[10.5px] text-slate-800 outline-none focus:border-violet-400"
+            />
+            <div className="rounded-xl border border-violet-100 bg-white/95 px-2.5 py-1.5 text-[10.5px] text-slate-700 whitespace-pre-wrap break-words">
+              <span className="mr-1.5 rounded bg-emerald-100 px-1 py-0.2 text-[8.5px] font-black text-emerald-700">输出</span>
+              {sandboxOutput || '（空输出）'}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索宏名称、语法或用途（如 roll / var / char / if）…"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-700 outline-none focus:border-violet-400 focus:bg-white"
+            />
+            <div className="flex flex-wrap gap-1">
+              <button
+                type="button"
+                onClick={() => setCategory('all')}
+                className={`rounded-full px-2.5 py-0.5 text-[9.5px] font-bold transition ${
+                  category === 'all' ? 'bg-violet-600 text-white' : 'border border-slate-200 bg-white text-slate-600'
+                }`}
+              >
+                全部 ({TAVERN_MACRO_CATALOG.length})
+              </button>
+              {(Object.entries(TAVERN_MACRO_CATEGORY_LABELS) as Array<[TavernMacroCategory, string]>).map(([catKey, catLabel]) => (
+                <button
+                  key={catKey}
+                  type="button"
+                  onClick={() => setCategory(catKey)}
+                  className={`rounded-full px-2.5 py-0.5 text-[9.5px] font-bold transition ${
+                    category === catKey ? 'bg-violet-600 text-white' : 'border border-slate-200 bg-white text-slate-600'
+                  }`}
+                >
+                  {catLabel}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            {filteredMacros.map((item) => {
+              let livePreview = '';
+              try {
+                livePreview = expandTavernMacros(item.sampleExpr, {
+                  ...macroContext,
+                  variables: macroContext.variables ? { ...macroContext.variables } : {},
+                }).replace(/\s+/g, ' ').trim().slice(0, 80);
+              } catch {
+                livePreview = '';
+              }
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-2xl border border-slate-100 bg-slate-50/70 px-3 py-2 space-y-1 hover:border-violet-200 hover:bg-violet-50/35 transition"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <code className="truncate rounded-md bg-violet-100/80 px-1.5 py-0.5 font-mono text-[10px] font-black text-violet-900">
+                        {item.syntax}
+                      </code>
+                      <span className="truncate text-[10.5px] font-bold text-slate-700">{item.label}</span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setSandboxExpr(item.sampleExpr)}
+                        className="rounded-lg border border-violet-200 bg-white px-2 py-0.5 text-[9px] font-bold text-violet-700 hover:bg-violet-50"
+                      >
+                        试算
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(item.insertText);
+                          onCopyFeedback?.(`已复制宏 ${item.insertText}`);
+                        }}
+                        className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[9px] font-bold text-slate-600 hover:bg-slate-100"
+                      >
+                        复制
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onInsertMacro(item.insertText);
+                          onClose();
+                        }}
+                        className="rounded-lg bg-pink-500 px-2 py-0.5 text-[9px] font-black text-white hover:bg-pink-600"
+                      >
+                        插入
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[9.5px] text-slate-500">{item.description}</p>
+                  {livePreview && (
+                    <div className="truncate rounded-lg bg-white/90 px-2 py-0.5 font-mono text-[9px] text-emerald-700 border border-emerald-100">
+                      当前值：{livePreview}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {filteredMacros.length === 0 && (
+              <div className="py-8 text-center text-[11px] text-slate-400">未匹配到相关宏指令</div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+// ============================================================
+// ST 1.19「最近对话 & 置顶会话」快速续聊弹窗（酒馆对话页直达）
+// ============================================================
+
+export interface TavernRecentChatsModalProps {
+  open: boolean;
+  activeCardId: string;
+  items: TavernRecentChatItem[];
+  onSelectCard: (cardId: string) => void;
+  onTogglePin: (cardId: string) => void;
+  onClose: () => void;
+}
+
+export const TavernRecentChatsModal: React.FC<TavernRecentChatsModalProps> = ({
+  open,
+  activeCardId,
+  items,
+  onSelectCard,
+  onTogglePin,
+  onClose,
+}) => {
+  if (!open) return null;
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[96] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[82vh] supports-[height:100dvh]:max-h-[82dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-pink-100 bg-pink-50/70 px-4 py-3">
+          <div>
+            <h4 className="text-xs font-black text-slate-800">📌 最近对话 &amp; 置顶会话</h4>
+            <p className="text-[9.5px] text-slate-500">跨角色卡快速切换续聊，常用剧情可置顶在最前</p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭最近对话" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div data-allow-scroll="true" className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 space-y-2">
+          {items.length === 0 ? (
+            <div className="py-10 text-center text-[11px] text-slate-400">
+              暂无跨角色历史会话。与不同角色聊过几轮后将自动汇总在这里。
+            </div>
+          ) : (
+            items.map((item) => {
+              const isCurrent = item.cardId === activeCardId;
+              return (
+                <div
+                  key={item.cardId}
+                  className={`flex items-center gap-2 rounded-2xl border px-3 py-2 transition ${
+                    isCurrent
+                      ? 'border-pink-400 bg-pink-50/70 shadow-2xs'
+                      : item.pinned
+                        ? 'border-amber-200 bg-amber-50/40'
+                        : 'border-slate-100 bg-slate-50/60 hover:border-pink-200'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectCard(item.cardId);
+                      onClose();
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                  >
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white bg-white text-lg shadow-2xs">
+                      <TavernAvatar avatar={item.avatar} name={item.cardName} />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5">
+                        <span className="truncate text-[11.5px] font-black text-slate-800">{item.cardName}</span>
+                        {isCurrent && (
+                          <span className="shrink-0 rounded bg-pink-500 px-1.5 py-0.2 text-[8px] font-black text-white">当前</span>
+                        )}
+                        {item.pinned && (
+                          <span className="shrink-0 rounded bg-amber-100 px-1 py-0.2 text-[8px] font-black text-amber-800">置顶</span>
+                        )}
+                        <span className="shrink-0 font-mono text-[8.5px] text-slate-400">
+                          {item.messageCount}条 · {formatRelativeChatTime(item.lastTimestamp)}
+                        </span>
+                      </span>
+                      <span className="mt-0.5 block truncate text-[10px] text-slate-500">
+                        {item.lastMessageRole === 'user' ? '我：' : ''}{item.lastMessagePreview}
+                      </span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onTogglePin(item.cardId)}
+                    className={`shrink-0 rounded-xl border px-2 py-1 text-[9.5px] font-bold transition ${
+                      item.pinned
+                        ? 'border-amber-300 bg-amber-100 text-amber-800'
+                        : 'border-slate-200 bg-white text-slate-500 hover:border-amber-300'
+                    }`}
+                  >
+                    {item.pinned ? '已顶' : '置顶'}
+                  </button>
+                </div>
+              );
+            })
+          )}
         </div>
       </div>
     </div>

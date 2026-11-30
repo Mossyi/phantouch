@@ -89,6 +89,13 @@ import { useOverlayBack } from './useOverlayBack';
 import { TavernCreatorNotesModal, TavernGlobalSearchModal } from './TavernChatToolsModals';
 import { Download, Upload, Zap, Trash2, WandSparkles, Sparkles, Save, X, RefreshCw, Pencil, Plus, Image as ImageIcon, BookOpen, Volume2, Eye, Check, Search, Star, FileImage, Code2, ClipboardPaste, Copy, UserRoundPlus, StickyNote, Tags, Link2 } from 'lucide-react';
 import { fetchCharacterCardFromUrl } from '../../core/tavern/tavernCardUrlImport';
+import {
+  buildRecentTavernChatsAsync,
+  formatRelativeChatTime,
+  loadPinnedTavernChatCardIds,
+  togglePinnedTavernChatCard,
+  type TavernRecentChatItem,
+} from '../../core/tavern/tavernRecentChats';
 
 const MAX_AVATAR_UPLOAD_BYTES = 5 * 1024 * 1024;
 const MAX_AVATAR_DATA_URL_LENGTH = 280_000;
@@ -214,6 +221,10 @@ export const TavernCardsTab: React.FC<Props> = ({
   } | null>(null);
   const [bulkSelectedIds, setBulkSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkTagDraft, setBulkTagDraft] = useState('');
+  const [bulkWorldbookId, setBulkWorldbookId] = useState('');
+  const [recentChatItems, setRecentChatItems] = useState<TavernRecentChatItem[]>([]);
+  const [pinnedChatIds, setPinnedChatIds] = useState<string[]>(() => loadPinnedTavernChatCardIds());
+  const [recentChatsExpanded, setRecentChatsExpanded] = useState(false);
   const [showTagManager, setShowTagManager] = useState(false);
   const [editingTagSource, setEditingTagSource] = useState<string | null>(null);
   const [editingTagTarget, setEditingTagTarget] = useState('');
@@ -230,6 +241,19 @@ export const TavernCardsTab: React.FC<Props> = ({
   useEffect(() => () => {
     urlImportControllerRef.current?.abort();
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void buildRecentTavernChatsAsync(cards, (cid) => store.getSessionAsync(cid), {
+      pinnedIds: pinnedChatIds,
+      maxItems: 12,
+    }).then((items) => {
+      if (!cancelled) setRecentChatItems(items);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [cards, pinnedChatIds, store]);
 
   const allCardTagEntries = useMemo(() => {
     const counts = new Map<string, number>();
@@ -3508,6 +3532,85 @@ export const TavernCardsTab: React.FC<Props> = ({
           </span>
         </div>
 
+        {/* ST 1.19 Welcome Screen：最近对话 & 置顶会话快速续聊面板 */}
+        {recentChatItems.length > 0 && (
+          <div className="rounded-2xl border border-pink-100/90 bg-white/90 px-3 py-2.5 shadow-xs space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] font-black text-pink-700">📌 最近对话 &amp; 置顶续聊</span>
+                <span className="rounded-full bg-pink-50 px-1.5 py-0.5 font-mono text-[8.5px] font-bold text-pink-600">
+                  {recentChatItems.length}
+                </span>
+              </div>
+              {recentChatItems.length > 3 && (
+                <button
+                  type="button"
+                  onClick={() => setRecentChatsExpanded((v) => !v)}
+                  className="text-[9px] font-bold text-slate-500 hover:text-pink-600"
+                >
+                  {recentChatsExpanded ? '收起' : `展开全部 (${recentChatItems.length})`}
+                </button>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              {(recentChatsExpanded ? recentChatItems : recentChatItems.slice(0, 3)).map((item) => {
+                const targetCard = cards.find((c) => c.id === item.cardId);
+                if (!targetCard) return null;
+                return (
+                  <div
+                    key={item.cardId}
+                    className={`flex items-center gap-2 rounded-xl border px-2.5 py-1.5 transition ${
+                      item.pinned
+                        ? 'border-amber-200/90 bg-amber-50/45'
+                        : 'border-pink-100/80 bg-pink-50/30 hover:border-pink-200 hover:bg-pink-50/60'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onSelectCardAndChat(targetCard)}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left active:scale-[0.99]"
+                    >
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white bg-white text-base shadow-2xs">
+                        <TavernAvatar avatar={item.avatar} name={item.cardName} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1.5">
+                          <span className="truncate text-[11px] font-black text-slate-800">{item.cardName}</span>
+                          {item.pinned && (
+                            <span className="shrink-0 rounded bg-amber-100 px-1 py-0.2 text-[8px] font-black text-amber-800">置顶</span>
+                          )}
+                          <span className="shrink-0 font-mono text-[8.5px] text-slate-400">
+                            {item.messageCount}条 · {formatRelativeChatTime(item.lastTimestamp)}
+                          </span>
+                        </span>
+                        <span className="mt-0.5 block truncate text-[9.5px] text-slate-500">
+                          {item.lastMessageRole === 'user' ? '我：' : ''}{item.lastMessagePreview}
+                        </span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const res = togglePinnedTavernChatCard(item.cardId);
+                        setPinnedChatIds(res.pinnedIds);
+                        showNotice(res.pinned ? `📌 已置顶「${item.cardName}」会话` : `已取消置顶「${item.cardName}」`);
+                      }}
+                      title={item.pinned ? '取消置顶会话' : '置顶会话'}
+                      className={`shrink-0 rounded-lg border px-2 py-1 text-[9px] font-bold transition ${
+                        item.pinned
+                          ? 'border-amber-300 bg-amber-100 text-amber-800'
+                          : 'border-slate-200 bg-white text-slate-500 hover:border-amber-300 hover:text-amber-700'
+                      }`}
+                    >
+                      {item.pinned ? '已顶' : '置顶'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* ST 1.19 Hotswap 最近常聊快切条 */}
         {(() => {
           const recentCards = [...cards]
@@ -3749,6 +3852,22 @@ export const TavernCardsTab: React.FC<Props> = ({
                     disabled={bulkSelectedIds.size === 0}
                     onClick={async () => {
                       const targets = cards.filter((c) => bulkSelectedIds.has(c.id));
+                      const allPinned = targets.every((c) => c.pinned === true);
+                      for (const c of targets) {
+                        await store.updateCardInPlaceAsync({ ...c, pinned: !allPinned });
+                      }
+                      setCards(store.getCards());
+                      showNotice(allPinned ? `已取消 ${targets.length} 张角色卡星标` : `⭐ 已批量星标置顶 ${targets.length} 张角色卡`);
+                    }}
+                    className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 font-bold text-amber-800 disabled:opacity-40"
+                  >
+                    ⭐ 批量星标
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkSelectedIds.size === 0}
+                    onClick={async () => {
+                      const targets = cards.filter((c) => bulkSelectedIds.has(c.id));
                       for (const c of targets) {
                         if (!c.hardwareEnchanted) await store.updateCardInPlaceAsync({ ...c, hardwareEnchanted: true });
                       }
@@ -3824,6 +3943,42 @@ export const TavernCardsTab: React.FC<Props> = ({
                   批量删标签
                 </button>
               </div>
+              {worldbooks.length > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={bulkWorldbookId}
+                    onChange={(e) => setBulkWorldbookId(e.target.value)}
+                    aria-label="选择要批量绑定的世界书"
+                    className="flex-1 rounded-lg border border-violet-200 bg-white px-2 py-1 text-[10px] text-slate-700 outline-none"
+                  >
+                    <option value="">选择世界书进行批量绑定…</option>
+                    {worldbooks.map((wb) => (
+                      <option key={wb.id} value={wb.id}>
+                        📚 {wb.name} ({wb.entries.length}条)
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!bulkWorldbookId || bulkSelectedIds.size === 0}
+                    onClick={() => {
+                      const targetIds = [...bulkSelectedIds];
+                      const nextBooks = worldbooks.map((wb) => {
+                        if (wb.id !== bulkWorldbookId) return wb;
+                        const merged = [...new Set([...(wb.boundCardIds || []), ...targetIds])];
+                        return { ...wb, boundCardIds: merged, updatedAt: Date.now() };
+                      });
+                      saveTavernWorldbooks(nextBooks);
+                      setWorldbooks(loadTavernWorldbooks());
+                      const wbName = worldbooks.find((w) => w.id === bulkWorldbookId)?.name || '世界书';
+                      showNotice(`📚 已将「${wbName}」批量绑定到 ${targetIds.length} 张角色卡`);
+                    }}
+                    className="rounded-lg bg-violet-600 px-2.5 py-1 text-[10px] font-bold text-white disabled:opacity-40"
+                  >
+                    批量绑世界书
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>

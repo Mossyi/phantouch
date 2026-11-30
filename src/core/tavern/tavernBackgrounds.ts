@@ -14,8 +14,28 @@ export interface TavernSceneBackground {
   /** 可选绑定到特定角色卡；为空表示全局通用场景库 */
   cardId?: string;
   overlay?: number;
+  /** 壁纸填充方式：cover（全屏裁切） / contain（完整留白） */
+  fit?: 'cover' | 'contain';
+  /** 背景毛玻璃模糊度（0..16 px，默认 2） */
+  blur?: number;
   createdAt: number;
 }
+
+export const isVideoBackgroundUrl = (url: unknown): boolean => {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (/^data:video\/(?:mp4|webm|ogg);base64,/i.test(trimmed)) return true;
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      return /\.(?:mp4|webm|mov|m4v|ogv)$/i.test(parsed.pathname);
+    } catch {
+      return /\.(?:mp4|webm|mov|m4v|ogv)(?:[?#]|$)/i.test(trimmed);
+    }
+  }
+  return false;
+};
 
 const createBgId = (): string => {
   const rand = typeof crypto !== 'undefined' && crypto.randomUUID
@@ -27,7 +47,8 @@ const createBgId = (): string => {
 const isSafeBackgroundUrl = (url: unknown): url is string => {
   if (typeof url !== 'string') return false;
   const trimmed = url.trim();
-  return /^(?:https?:\/\/|data:image\/(?:png|jpe?g|webp|gif);base64,)/i.test(trimmed) && trimmed.length <= 6_000_000;
+  return /^(?:https?:\/\/|data:(?:image\/(?:png|jpe?g|webp|gif)|video\/(?:mp4|webm|ogg));base64,)/i.test(trimmed)
+    && trimmed.length <= 8_000_000;
 };
 
 export const normalizeTavernBackgrounds = (value: unknown): TavernSceneBackground[] => {
@@ -51,6 +72,9 @@ export const normalizeTavernBackgrounds = (value: unknown): TavernSceneBackgroun
     const cardId = typeof raw.cardId === 'string' && raw.cardId.trim() ? raw.cardId.trim().slice(0, 120) : undefined;
     const overlayNum = Number(raw.overlay);
     const overlay = Number.isFinite(overlayNum) ? Math.min(85, Math.max(0, Math.round(overlayNum))) : undefined;
+    const fit: 'cover' | 'contain' | undefined = raw.fit === 'contain' ? 'contain' : (raw.fit === 'cover' ? 'cover' : undefined);
+    const blurNum = Number(raw.blur);
+    const blur = Number.isFinite(blurNum) ? Math.min(16, Math.max(0, Math.round(blurNum))) : undefined;
     const createdAt = Number.isFinite(Number(raw.createdAt)) && Number(raw.createdAt) > 0 ? Math.round(Number(raw.createdAt)) : Date.now();
     out.push({
       id,
@@ -60,6 +84,8 @@ export const normalizeTavernBackgrounds = (value: unknown): TavernSceneBackgroun
       keywords,
       ...(cardId ? { cardId } : {}),
       ...(overlay !== undefined ? { overlay } : {}),
+      ...(fit ? { fit } : {}),
+      ...(blur !== undefined ? { blur } : {}),
       createdAt,
     });
   }

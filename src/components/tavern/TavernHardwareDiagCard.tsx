@@ -1,8 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { RefreshCw, ShieldAlert, Zap } from 'lucide-react';
+import { History, RefreshCw, ShieldAlert, Trash2, Zap } from 'lucide-react';
 import { DeviceManager } from '../../core/deviceManager';
 import { useAppStore } from '../../store/useAppStore';
 import type { DeviceSystemState } from '../../types';
+import {
+  TAVERN_HARDWARE_AUDIT_SOURCE_LABELS,
+  clearTavernHardwareAuditLogs,
+  loadTavernHardwareAuditLogs,
+  recordTavernHardwareAuditLog,
+  subscribeTavernHardwareAuditLogs,
+  type TavernHardwareAuditLogEntry,
+} from '../../core/tavern/tavernHardwareAuditLog';
 
 export interface TavernHardwareDiagCardProps {
   compact?: boolean;
@@ -25,6 +33,8 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
   const [strength, setStrength] = useState<number>(10);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string>('');
+  const [auditLogs, setAuditLogs] = useState<TavernHardwareAuditLogEntry[]>(() => loadTavernHardwareAuditLogs());
+  const [showAuditLogs, setShowAuditLogs] = useState(!compact);
 
   const refreshState = () => {
     setDevState(DeviceManager.getInstance().getState());
@@ -36,8 +46,12 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
     const unsub = manager.subscribeState((nextState) => {
       setDevState(nextState);
     });
+    const unsubLogs = subscribeTavernHardwareAuditLogs((nextLogs) => {
+      setAuditLogs(nextLogs);
+    });
     return () => {
       try { unsub(); } catch {}
+      try { unsubLogs(); } catch {}
     };
   }, []);
 
@@ -75,9 +89,25 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
     try {
       const res = await DeviceManager.getInstance().setEmsStrength(channel, clampedStrength, 2);
       refreshState();
+      const refused = /拒绝|锁|未接入|失败|上限/.test(res);
+      recordTavernHardwareAuditLog({
+        source: 'diag_pulse',
+        tool: 'set_ems_strength',
+        label: `⚡ ${channel} 通道 ${clampedStrength} 档 · 2s 试打`,
+        summary: res,
+        ok: !refused,
+      });
       emitFeedback(`⚡ 已发 ${channel} 通道 ${clampedStrength} 档 · 2 秒安全微脉冲（${res}）`);
     } catch (err) {
-      emitFeedback(err instanceof Error ? `⚠️ ${err.message}` : '⚠️ 测试脉冲发送失败');
+      const msg = err instanceof Error ? err.message : '测试脉冲发送失败';
+      recordTavernHardwareAuditLog({
+        source: 'diag_pulse',
+        tool: 'set_ems_strength',
+        label: `⚡ ${channel} 通道 ${clampedStrength} 档 · 2s 试打`,
+        summary: msg,
+        ok: false,
+      });
+      emitFeedback(`⚠️ ${msg}`);
     } finally {
       setBusy(false);
     }
@@ -88,9 +118,24 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
     try {
       const res = await DeviceManager.getInstance().emergencyStop(false);
       refreshState();
+      recordTavernHardwareAuditLog({
+        source: 'emergency_stop',
+        tool: 'emergency_stop',
+        label: '🛑 联调卡一键软急停',
+        summary: res,
+        ok: true,
+      });
       emitFeedback(`🛑 已执行软急停并清零全部硬件输出（${res}）`);
     } catch (err) {
-      emitFeedback(err instanceof Error ? `⚠️ ${err.message}` : '⚠️ 急停执行异常');
+      const msg = err instanceof Error ? err.message : '急停执行异常';
+      recordTavernHardwareAuditLog({
+        source: 'emergency_stop',
+        tool: 'emergency_stop',
+        label: '🛑 联调卡一键软急停',
+        summary: msg,
+        ok: false,
+      });
+      emitFeedback(`⚠️ ${msg}`);
     } finally {
       setBusy(false);
     }
@@ -207,6 +252,68 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
           {feedback}
         </p>
       )}
+
+      {/* 酒馆硬件触发审计流水抽屉（源自 shock-tavern TavernHostView bridgeLogs） */}
+      <div className="rounded-xl border border-pink-100 bg-white/85 px-2.5 py-2 space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setShowAuditLogs((v) => !v)}
+            className="flex items-center gap-1.5 text-[10px] font-black text-slate-700 hover:text-pink-700"
+          >
+            <History className="h-3.5 w-3.5 text-pink-500" />
+            <span>硬件触发审计流水 ({auditLogs.length})</span>
+            <span className="text-[9px] font-bold text-slate-400">{showAuditLogs ? '收起' : '展开'}</span>
+          </button>
+          {auditLogs.length > 0 && (
+            <button
+              type="button"
+              onClick={() => clearTavernHardwareAuditLogs()}
+              className="flex items-center gap-0.5 rounded-lg px-1.5 py-0.5 text-[9px] font-bold text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+            >
+              <Trash2 className="h-3 w-3" />清空
+            </button>
+          )}
+        </div>
+        {showAuditLogs && (
+          auditLogs.length === 0 ? (
+            <p className="text-[9.5px] text-slate-400">
+              暂无记录。在酒馆中由 AI 触发 &lt;shock&gt; / 工具调用 / 硬件世界书 / 斜杠命令或上方微脉冲试打后，将实时记录于此。
+            </p>
+          ) : (
+            <div data-allow-scroll="true" className="max-h-40 space-y-1 overflow-y-auto pr-0.5">
+              {auditLogs.map((log) => (
+                <div
+                  key={log.id}
+                  className={`rounded-lg border px-2 py-1 text-[9.5px] ${
+                    log.ok ? 'border-emerald-100 bg-emerald-50/45 text-slate-700' : 'border-rose-200 bg-rose-50/75 text-rose-800'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex min-w-0 items-center gap-1">
+                      <span className={`shrink-0 rounded px-1 py-0.2 text-[8px] font-black ${
+                        log.ok ? 'bg-pink-100 text-pink-700' : 'bg-rose-200 text-rose-800'
+                      }`}>
+                        {TAVERN_HARDWARE_AUDIT_SOURCE_LABELS[log.source]}
+                      </span>
+                      <span className="truncate font-black">{log.label}</span>
+                    </div>
+                    <span className="shrink-0 font-mono text-[8.5px] text-slate-400">
+                      {new Date(log.timestamp).toLocaleTimeString('zh-CN', { hour12: false })}
+                    </span>
+                  </div>
+                  {(log.summary || log.cardName) && (
+                    <div className="mt-0.5 flex items-center justify-between gap-2 text-[8.5px] opacity-80">
+                      <span className="truncate">{log.summary || (log.ok ? '执行成功' : '执行被拒')}</span>
+                      {log.cardName && <span className="shrink-0 text-slate-400">@{log.cardName}</span>}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )
+        )}
+      </div>
     </div>
   );
 };

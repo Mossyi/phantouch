@@ -51,9 +51,11 @@ export interface TavernCharacterCard {
   suggestedReplies?: string[];
   galleryImages?: string[];
   voiceSettings?: TavernVoiceSettings;
-  // 角色专属场景背景壁纸与可调节暗色遮罩（防刺眼、保高对比度）
+  // 角色专属场景背景壁纸与可调节暗色遮罩（防刺眼、保高对比度；支持静态/动态视频壁纸与适配/模糊度）
   sceneWallpaper?: string;
   sceneWallpaperOverlay?: number;
+  sceneWallpaperFit?: 'cover' | 'contain';
+  sceneWallpaperBlur?: number;
   // 角色表情立绘差分集合（8套标准情绪立绘）
   expressions?: TavernCharacterExpressions;
   /** .charx V3 内嵌额外图片资产（背景、CG 等，键名为资产名称或路径） */

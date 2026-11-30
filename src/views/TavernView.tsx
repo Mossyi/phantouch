@@ -1,5 +1,10 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { TAVERN_CARDS_CHANGED_EVENT, TavernStore } from '../core/tavern/tavernData';
+import {
+  TAVERN_FULLSCREEN_CHANGED_EVENT,
+  isTavernFullscreenActive,
+  setTavernFullscreenActive,
+} from '../core/tavern/tavernHardwareAuditLog';
 import { TavernCharacterCard } from '../core/tavern/tavernTypes';
 import { TavernChatTab } from '../components/tavern/TavernChatTab';
 import { SegmentedTabs, SegmentedTabItem } from '../components/SegmentedTabs';
@@ -20,7 +25,26 @@ export const TavernView: React.FC = () => {
   const [activeCard, setActiveCard] = useState<TavernCharacterCard>(store.getActiveCard());
   const [openCardWriterRequest, setOpenCardWriterRequest] = useState(0);
   const [conversationWriterRequest, setConversationWriterRequest] = useState<{ id: number; brief: string } | null>(null);
+  const [tavernFullscreen, setTavernFullscreen] = useState<boolean>(() => isTavernFullscreenActive());
   useBackLayer(activeSubTab !== 'chat', () => setActiveSubTab('chat'), 'subnav');
+
+  useEffect(() => {
+    const onFs = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ active?: boolean }>).detail;
+      setTavernFullscreen(Boolean(detail?.active));
+    };
+    window.addEventListener(TAVERN_FULLSCREEN_CHANGED_EVENT, onFs);
+    return () => {
+      window.removeEventListener(TAVERN_FULLSCREEN_CHANGED_EVENT, onFs);
+      setTavernFullscreenActive(false);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeSubTab !== 'chat' && isTavernFullscreenActive()) {
+      setTavernFullscreenActive(false);
+    }
+  }, [activeSubTab]);
 
   useEffect(() => {
     let cancelled = false;
@@ -60,15 +84,17 @@ export const TavernView: React.FC = () => {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col w-full overflow-hidden">
-      <div className="subnav-bar relative z-20 shrink-0 px-2.5 py-1">
-        <SegmentedTabs
-          ariaLabel="酒馆分区"
-          items={subTabs}
-          value={activeSubTab}
-          onChange={setActiveSubTab}
-          className="mx-auto max-w-md"
-        />
-      </div>
+      {!(tavernFullscreen && activeSubTab === 'chat') && (
+        <div className="subnav-bar relative z-20 shrink-0 px-2.5 py-1">
+          <SegmentedTabs
+            ariaLabel="酒馆分区"
+            items={subTabs}
+            value={activeSubTab}
+            onChange={setActiveSubTab}
+            className="mx-auto max-w-md"
+          />
+        </div>
+      )}
 
       {/* 渲染具体的子模块 */}
       {activeSubTab === 'chat' ? (

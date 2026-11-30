@@ -320,6 +320,8 @@ import type { TavernGalleryMediaItem } from './TavernChatToolsModals';
 const TavernDataMaidModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernDataMaidModal })));
 const TavernGalleryModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernGalleryModal })));
 const TavernHardwareDiagCard = lazy(() => import('./TavernHardwareDiagCard').then((m) => ({ default: m.TavernHardwareDiagCard })));
+const TavernMacroBrowserModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernMacroBrowserModal })));
+const TavernRecentChatsModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernRecentChatsModal })));
 const TavernCreatorNotesModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernCreatorNotesModal })));
 const TavernGroupStrategyModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernGroupStrategyModal })));
 const TavernGuidedRegenModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernGuidedRegenModal })));
@@ -600,12 +602,25 @@ import {
 import { exportTextFile } from '../../core/ui/exportFile';
 import {
   isAutoBackgroundSwitchEnabled,
+  isVideoBackgroundUrl,
   loadTavernBackgrounds,
   matchSceneBackgroundForText,
   saveTavernBackgrounds,
   setAutoBackgroundSwitchEnabled,
   type TavernSceneBackground,
 } from '../../core/tavern/tavernBackgrounds';
+import {
+  isTavernFullscreenActive,
+  recordTavernHardwareAuditLog,
+  setTavernFullscreenActive,
+  type TavernHardwareAuditSource,
+} from '../../core/tavern/tavernHardwareAuditLog';
+import {
+  buildRecentTavernChatsAsync,
+  loadPinnedTavernChatCardIds,
+  togglePinnedTavernChatCard,
+  type TavernRecentChatItem,
+} from '../../core/tavern/tavernRecentChats';
 import {
   createTavernAudioAttachmentFromDataUrl,
   isSupportedTavernAudioFile,
@@ -730,13 +745,17 @@ import {
   GitBranch,
   Grid2X2,
   HardDrive,
+  History as HistoryIcon,
   Layers3,
   Music2,
   IdCard,
   Image as ImageIcon,
+  Maximize2,
   MessageSquarePlus,
   Mic,
+  Minimize2,
   MonitorPlay,
+  OctagonX,
   Palette,
   Pencil,
   Phone,
@@ -1034,14 +1053,29 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [immersiveStory, setImmersiveStory] = useState(false);
   const [shockActionToast, setShockActionToast] = useState<{ label: string; summary: string; ok: boolean } | null>(null);
   const shockToastTimerRef = useRef<number | null>(null);
-  const triggerShockActionToast = useCallback((label: string, summary: string, ok: boolean) => {
+  const triggerShockActionToast = useCallback((
+    label: string,
+    summary: string,
+    ok: boolean,
+    audit?: { source: TavernHardwareAuditSource; tool: string },
+  ) => {
     setShockActionToast({ label, summary, ok });
+    if (audit && typeof recordTavernHardwareAuditLog === 'function') {
+      recordTavernHardwareAuditLog({
+        source: audit.source,
+        tool: audit.tool,
+        label,
+        summary,
+        ok,
+        cardName: activeCard.nickname || activeCard.name,
+      });
+    }
     if (shockToastTimerRef.current !== null) window.clearTimeout(shockToastTimerRef.current);
     shockToastTimerRef.current = window.setTimeout(() => {
       shockToastTimerRef.current = null;
       setShockActionToast(null);
     }, 3400);
-  }, []);
+  }, [activeCard.name, activeCard.nickname]);
   useEffect(() => () => {
     if (shockToastTimerRef.current !== null) window.clearTimeout(shockToastTimerRef.current);
   }, []);
@@ -1062,12 +1096,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     if (tool === 'emergency_stop') {
       const res = await dev.emergencyStop(true);
       const label = formatShockBadgeLabel('emergency_stop', args);
-      triggerShockActionToast(label, res, true);
+      triggerShockActionToast(label, res, true, { source: 'emergency_stop', tool: 'emergency_stop' });
       return { ok: true, summary: res };
     }
     if (!activeCard.hardwareEnchanted || immersiveStory) {
       const msg = '当前角色未开启硬件联动授权（或处于沉浸纯文模式），硬件指令已安全拦截';
-      triggerShockActionToast('🔒 硬件未授权', msg, false);
+      triggerShockActionToast('🔒 硬件未授权', msg, false, { source: 'slash_cmd', tool });
       return { ok: false, summary: msg };
     }
     if (!isShockHardwareToolName(tool)) {
@@ -1080,7 +1114,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     const first = logs[0];
     const ok = Boolean(first?.success);
     const summary = first?.summary || (ok ? '硬件指令已执行' : '硬件指令执行失败');
-    triggerShockActionToast(formatShockBadgeLabel(tool, args), summary, ok);
+    triggerShockActionToast(formatShockBadgeLabel(tool, args), summary, ok, { source: 'slash_cmd', tool });
     return { ok, summary };
   }, [activeCard.hardwareEnchanted, immersiveStory, triggerShockActionToast]);
   const [immersiveTemplateId, setImmersiveTemplateId] = useState<ImmersiveTemplateId>(DEFAULT_IMMERSIVE_TEMPLATE);
@@ -1427,6 +1461,38 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [showDataMaid, setShowDataMaid] = useState(false);
   const [showGalleryModal, setShowGalleryModal] = useState(false);
   const [showHardwareDiagModal, setShowHardwareDiagModal] = useState(false);
+  const [showMacroBrowserModal, setShowMacroBrowserModal] = useState(false);
+  const [showRecentChatsModal, setShowRecentChatsModal] = useState(false);
+  const [recentChatsList, setRecentChatsList] = useState<TavernRecentChatItem[]>([]);
+  const [tavernFullscreen, setTavernFullscreen] = useState<boolean>(() => isTavernFullscreenActive());
+  const [fullscreenEmsReadout, setFullscreenEmsReadout] = useState<{ a: number; b: number }>(() => {
+    const s = DeviceManager.getInstance().getState();
+    return { a: s.ems.strengthA, b: s.ems.strengthB };
+  });
+  const applyTavernFullscreen = useCallback((next: boolean) => {
+    setTavernFullscreen(next);
+    setTavernFullscreenActive(next);
+  }, []);
+  useEffect(() => {
+    if (!tavernFullscreen) return;
+    const manager = DeviceManager.getInstance();
+    const s = manager.getState();
+    setFullscreenEmsReadout({ a: s.ems.strengthA, b: s.ems.strengthB });
+    return manager.subscribeState((nextState) => {
+      setFullscreenEmsReadout({ a: nextState.ems.strengthA, b: nextState.ems.strengthB });
+    });
+  }, [tavernFullscreen]);
+  useEffect(() => () => {
+    setTavernFullscreenActive(false);
+  }, []);
+  const refreshRecentChatsList = useCallback(async (overridePinned?: string[]) => {
+    const items = await buildRecentTavernChatsAsync(
+      store.getCards(),
+      (cid) => store.getSessionAsync(cid),
+      { pinnedIds: overridePinned ?? loadPinnedTavernChatCardIds(), maxItems: 20 },
+    );
+    setRecentChatsList(items);
+  }, [store]);
   const [showHotkeyHelpModal, setShowHotkeyHelpModal] = useState(false);
   const [showGlobalSearchModal, setShowGlobalSearchModal] = useState(false);
   const [showTrackerModal, setShowTrackerModal] = useState(false);
@@ -1619,11 +1685,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const textFileInputRef = useRef<HTMLInputElement | null>(null);
   const audioFileInputRef = useRef<HTMLInputElement | null>(null);
   const [showWallpaperModal, setShowWallpaperModal] = useState(false);
-  const [cardWallpaperOverride, setCardWallpaperOverride] = useState<{ wallpaper?: string; overlay?: number } | null>(null);
+  const [cardWallpaperOverride, setCardWallpaperOverride] = useState<{
+    wallpaper?: string;
+    overlay?: number;
+    fit?: 'cover' | 'contain';
+    blur?: number;
+  } | null>(null);
   const [showInjectionsModal, setShowInjectionsModal] = useState(false);
   const [, setInjectionsVersion] = useState(0);
   const effectiveSceneWallpaper = cardWallpaperOverride ? cardWallpaperOverride.wallpaper : activeCard.sceneWallpaper;
   const effectiveSceneWallpaperOverlay = cardWallpaperOverride?.overlay ?? activeCard.sceneWallpaperOverlay ?? 0.65;
+  const effectiveSceneWallpaperFit: 'cover' | 'contain' = cardWallpaperOverride?.fit ?? activeCard.sceneWallpaperFit ?? 'cover';
+  const effectiveSceneWallpaperBlur = cardWallpaperOverride?.blur ?? activeCard.sceneWallpaperBlur ?? 2;
 
   const processAudioAttachmentFiles = async (fileList: File[]) => {
     const remainingSlots = MAX_TAVERN_AUDIO_ATTACHMENTS - attachedAudios.length;
@@ -2146,6 +2219,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   useOverlayBack(() => setLogprobsModalTokens(null), Boolean(logprobsModalTokens));
   useOverlayBack(() => setShowGalleryModal(false), showGalleryModal);
   useOverlayBack(() => setShowHardwareDiagModal(false), showHardwareDiagModal);
+  useOverlayBack(() => setShowMacroBrowserModal(false), showMacroBrowserModal);
+  useOverlayBack(() => setShowRecentChatsModal(false), showRecentChatsModal);
+  useOverlayBack(() => applyTavernFullscreen(false), tavernFullscreen);
   useOverlayBack(() => setShowWallpaperModal(false), showWallpaperModal);
   useOverlayBack(() => setShowInjectionsModal(false), showInjectionsModal);
   useOverlayBack(() => setShowObjectivesModal(false), showObjectivesModal);
@@ -8908,7 +8984,23 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             formatShockBadgeLabel(String(leadNative.toolName), leadArgs),
             nativeActuationLogs.length > 1 ? `已执行 ${nativeActuationLogs.length} 条原生硬件联动` : leadSummary,
             leadOk,
+            { source: 'tool_call', tool: String(leadNative.toolName || 'tool') },
           );
+          if (nativeActuationLogs.length > 1 && typeof recordTavernHardwareAuditLog === 'function') {
+            for (const extra of nativeActuationLogs.slice(1) as any[]) {
+              const eArgs = extra?.args && typeof extra.args === 'object' ? extra.args : {};
+              const eSum = typeof extra?.summary === 'string' ? extra.summary : '已执行硬件联动';
+              const eOk = typeof extra?.success === 'boolean' ? extra.success : !/失败|拒绝|未连接|错误/i.test(eSum);
+              recordTavernHardwareAuditLog({
+                source: 'tool_call',
+                tool: String(extra?.toolName || 'tool'),
+                label: formatShockBadgeLabel(String(extra?.toolName || 'tool'), eArgs),
+                summary: eSum,
+                ok: eOk,
+                cardName: activeCard.nickname || activeCard.name,
+              });
+            }
+          }
         }
         rawFallbackReply = result.rawReply
           ? processReplyWithJailbreakPreset(result.rawReply, compiled, false)
@@ -8974,7 +9066,20 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               formatShockBadgeLabel(lead.name, lead.args),
               shockLogs.length > 1 ? `已执行 ${okCount}/${shockLogs.length} 条硬件联动` : lead.summary,
               okCount > 0,
+              { source: 'shock_tag', tool: String(lead.name || 'shock') },
             );
+            if (shockLogs.length > 1 && typeof recordTavernHardwareAuditLog === 'function') {
+              for (const extra of shockLogs.slice(1)) {
+                recordTavernHardwareAuditLog({
+                  source: 'shock_tag',
+                  tool: String(extra.name || 'shock'),
+                  label: formatShockBadgeLabel(extra.name, extra.args),
+                  summary: extra.summary,
+                  ok: Boolean(extra.success),
+                  cardName: activeCard.nickname || activeCard.name,
+                });
+              }
+            }
           }
           showFeatureNotice(`⚡ <shock> 标签联动已执行 ${okCount}/${shockLogs.length} 条硬件指令`);
         }
@@ -10891,17 +10996,31 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       )}
       <input ref={archiveImportInputRef} type="file" accept="application/json,.json,.jsonl,text/plain" onChange={(event) => void importChatLibrary(event)} className="hidden" />
 
-      {/* 角色专属场景背景壁纸 (带深度暗色遮罩与柔和模糊，保证气泡与文字超高对比度) */}
+      {/* 角色专属场景背景壁纸 (支持静态图片 / 动态 MP4·WebM·GIF 视频壁纸 + 适配模式 + 可调模糊与遮罩) */}
       {effectiveSceneWallpaper && (
-        <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
-          <img
-            src={effectiveSceneWallpaper}
-            alt=""
-            aria-hidden="true"
-            className="h-full w-full object-cover object-center transition-all duration-700 ease-out"
-          />
+        <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden bg-slate-950">
+          {isVideoBackgroundUrl(effectiveSceneWallpaper) ? (
+            <video
+              src={effectiveSceneWallpaper}
+              autoPlay
+              loop
+              muted
+              playsInline
+              aria-hidden="true"
+              className={`h-full w-full ${effectiveSceneWallpaperFit === 'contain' ? 'object-contain' : 'object-cover'} object-center transition-all duration-700 ease-out`}
+              style={effectiveSceneWallpaperBlur > 0 ? { filter: `blur(${effectiveSceneWallpaperBlur}px)` } : undefined}
+            />
+          ) : (
+            <img
+              src={effectiveSceneWallpaper}
+              alt=""
+              aria-hidden="true"
+              className={`h-full w-full ${effectiveSceneWallpaperFit === 'contain' ? 'object-contain' : 'object-cover'} object-center transition-all duration-700 ease-out`}
+              style={effectiveSceneWallpaperBlur > 0 ? { filter: `blur(${effectiveSceneWallpaperBlur}px)` } : undefined}
+            />
+          )}
           <div
-            className="absolute inset-0 transition-opacity duration-500 backdrop-blur-[2px]"
+            className="absolute inset-0 transition-opacity duration-500"
             style={{
               backgroundColor: `rgba(2, 6, 23, ${effectiveSceneWallpaperOverlay})`,
             }}
@@ -10910,7 +11029,42 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         </div>
       )}
 
-      {/* 🍎 顶部角色信息与工具栏 (Apple Liquid Header) */}
+      {/* 沉浸全屏时的极简悬浮安全胶囊：实时显示 A/B 电击强度 + 一键急停 + 退出全屏 */}
+      {tavernFullscreen && (
+        <div
+          data-tavern-fullscreen-pill="true"
+          className="fixed right-2.5 top-[max(0.5rem,env(safe-area-inset-top,0px)+0.25rem)] z-[95] flex items-center gap-1.5 rounded-full border border-white/20 bg-slate-950/82 px-2.5 py-1 text-[10px] font-black text-white shadow-xl backdrop-blur-md"
+        >
+          <span className="flex items-center gap-1 font-mono text-pink-300" title="当前 EMS A/B 实时输出强度">
+            <Zap className="h-3 w-3" />
+            {fullscreenEmsReadout.a}/{fullscreenEmsReadout.b}
+          </span>
+          <button
+            type="button"
+            onClick={async () => {
+              const res = await DeviceManager.getInstance().emergencyStop(true);
+              triggerShockActionToast('🛑 全屏一键急停', res, true, { source: 'emergency_stop', tool: 'emergency_stop' });
+            }}
+            aria-label="沉浸全屏一键急停"
+            title="立即急停全部硬件"
+            className="flex items-center gap-0.5 rounded-full bg-rose-600 px-2 py-0.5 text-[9.5px] font-black text-white shadow-xs active:scale-95"
+          >
+            <OctagonX className="h-3 w-3" />急停
+          </button>
+          <button
+            type="button"
+            onClick={() => applyTavernFullscreen(false)}
+            aria-label="退出沉浸全屏"
+            title="退出沉浸全屏"
+            className="grid h-5 w-5 place-items-center rounded-full bg-white/15 text-slate-100 hover:bg-white/25 active:scale-95"
+          >
+            <Minimize2 className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+
+      {/* 🍎 顶部角色信息与工具栏 (Apple Liquid Header；沉浸全屏时隐藏腾出最大阅读空间) */}
+      {!tavernFullscreen && (
       <div className="liquid-header relative z-10 shrink-0 flex items-center justify-between gap-2 px-3 py-2">
         <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
           <button type="button" aria-label="打开人物档案" onClick={() => setStoryHubTab('profile')} className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-xl text-2xl border border-white/90 shadow-xs">
@@ -11039,11 +11193,21 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               {scheduledCallAt && <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-white" />}
             </button>
           </div>
+          <button
+            type="button"
+            onClick={() => applyTavernFullscreen(true)}
+            aria-label="进入沉浸全屏模式"
+            title="沉浸全屏（隐藏顶栏与底栏，保留悬浮急停）"
+            className="rounded-xl border border-white/80 bg-white/90 p-1.5 text-[10px] text-slate-500 transition-all hover:border-pink-200 hover:text-pink-600 shadow-xs liquid-btn"
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+          </button>
         </div>
       </div>
+      )}
 
       {/* ST 1.19 Hotswap 星标常聊角色 1 秒快切栏 */}
-      {generationConfig.showHotswapBar && (() => {
+      {!tavernFullscreen && generationConfig.showHotswapBar && (() => {
         const pinnedCards = availableCards.filter((c) => c.pinned);
         if (pinnedCards.length < 2) return null;
         return (
@@ -11466,7 +11630,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       </div>
 
       {/* 🍎 底部功能栏：Apple Liquid Dock 悬浮微光质感 */}
-      <div className="tavern-chat-composer liquid-dock shrink-0 px-3 pt-2.5 z-20">
+      <div className={`tavern-chat-composer liquid-dock shrink-0 px-3 pt-2.5 z-20 ${tavernFullscreen ? '!pb-[max(0.6rem,env(safe-area-inset-bottom,0px))]' : ''}`}>
         <div className="-translate-y-2 space-y-2.5">
           {(isVoiceListening || isVoiceProcessing || voiceTranscript) && (
             <button type="button" onClick={toggleVoiceInput} className="flex w-full items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50/90 px-3.5 py-2 text-left text-[10px] font-bold text-rose-800 backdrop-blur-xs">
@@ -12762,6 +12926,34 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 >
                   <Zap className="mx-auto h-3.5 w-3.5 text-rose-500" />
                   <span className="mt-1 block text-[8.5px] font-bold">硬件联调</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowActionMenu(false); applyTavernFullscreen(!tavernFullscreen); }}
+                  className={`rounded-2xl border p-2 text-center shadow-xs ${tavernFullscreen ? 'border-slate-800 bg-slate-900 text-white' : 'border-slate-200 bg-slate-50/80 text-slate-700 hover:bg-slate-100'}`}
+                >
+                  {tavernFullscreen ? <Minimize2 className="mx-auto h-3.5 w-3.5 text-pink-300" /> : <Maximize2 className="mx-auto h-3.5 w-3.5 text-slate-600" />}
+                  <span className="mt-1 block text-[8.5px] font-bold">{tavernFullscreen ? '退出全屏' : '沉浸全屏'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowActionMenu(false); setShowMacroBrowserModal(true); }}
+                  className="rounded-2xl border border-violet-200 bg-violet-50/70 p-2 text-center text-slate-700 shadow-xs hover:bg-violet-100"
+                >
+                  <Code className="mx-auto h-3.5 w-3.5 text-violet-600" />
+                  <span className="mt-1 block text-[8.5px] font-bold">宏浏览器</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowActionMenu(false);
+                    setShowRecentChatsModal(true);
+                    void refreshRecentChatsList();
+                  }}
+                  className="rounded-2xl border border-amber-200 bg-amber-50/70 p-2 text-center text-slate-700 shadow-xs hover:bg-amber-100"
+                >
+                  <HistoryIcon className="mx-auto h-3.5 w-3.5 text-amber-600" />
+                  <span className="mt-1 block text-[8.5px] font-bold">最近续聊</span>
                 </button>
                 <button
                   type="button"
@@ -14629,6 +14821,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           charName={activeCard.nickname || activeCard.name}
           wallpaper={effectiveSceneWallpaper}
           overlay={effectiveSceneWallpaperOverlay}
+          fit={effectiveSceneWallpaperFit}
+          blur={effectiveSceneWallpaperBlur}
           sceneBackgrounds={sceneBackgrounds}
           autoBgSwitch={autoBgSwitch}
           onUpdateSceneBackgrounds={(nextItems) => {
@@ -14652,15 +14846,58 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             showFeatureNotice(`🎨 已按壁纸 Oklch 适配配色（台词 ${palette.dialogueColor} / 旁白 ${palette.italicsColor}）`);
           }}
           onClose={() => setShowWallpaperModal(false)}
-          onSave={(nextWallpaper, nextOverlay) => {
-            setCardWallpaperOverride({ wallpaper: nextWallpaper, overlay: nextOverlay });
+          onSave={(nextWallpaper, nextOverlay, nextFit, nextBlur) => {
+            const resolvedFit = nextFit === 'contain' ? 'contain' : 'cover';
+            const resolvedBlur = typeof nextBlur === 'number' && Number.isFinite(nextBlur) ? Math.max(0, Math.min(16, Math.round(nextBlur))) : effectiveSceneWallpaperBlur;
+            setCardWallpaperOverride({
+              wallpaper: nextWallpaper,
+              overlay: nextOverlay,
+              fit: resolvedFit,
+              blur: resolvedBlur,
+            });
             void store.addCardAsync({
               ...activeCard,
               sceneWallpaper: nextWallpaper,
               sceneWallpaperOverlay: nextOverlay,
+              sceneWallpaperFit: resolvedFit,
+              sceneWallpaperBlur: resolvedBlur,
             });
-            showFeatureNotice(nextWallpaper ? '场景壁纸与遮罩已应用' : '已恢复默认聊天背景');
+            showFeatureNotice(nextWallpaper ? '场景壁纸与适配参数已应用' : '已恢复默认聊天背景');
           }}
+        />
+      )}
+
+      {showMacroBrowserModal && (
+        <TavernMacroBrowserModal
+          open={true}
+          macroContext={buildRichMacroContext(messages, store.getTavernModelConfig().userName || '旅人', chatVariables)}
+          onInsertMacro={(snippet) => {
+            setInput(input ? `${input}${snippet}` : snippet);
+            showFeatureNotice(`🧩 已插入宏 ${snippet}`);
+          }}
+          onCopyFeedback={(msg) => showFeatureNotice(msg)}
+          onClose={() => setShowMacroBrowserModal(false)}
+        />
+      )}
+
+      {showRecentChatsModal && (
+        <TavernRecentChatsModal
+          open={true}
+          activeCardId={activeCard.id}
+          items={recentChatsList}
+          onSelectCard={(cardId) => {
+            const target = store.getCards().find((c) => c.id === cardId);
+            if (target && onSelectCard) {
+              onSelectCard(target);
+              showFeatureNotice(`已切换至「${target.nickname || target.name}」续聊`);
+            }
+          }}
+          onTogglePin={(cardId) => {
+            const res = togglePinnedTavernChatCard(cardId);
+            void refreshRecentChatsList(res.pinnedIds);
+            showFeatureNotice(res.pinned ? '📌 已置顶该会话' : '已取消置顶');
+          }}
+          onClose={() => setShowRecentChatsModal(false)}
         />
       )}
 

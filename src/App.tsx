@@ -11,6 +11,11 @@ import { GlobalUpdateChecker } from './components/GlobalUpdateChecker';
 import { ensureAppBackListener, handleEscape } from './core/platform/overlayBack';
 import { useBackLayer } from './components/tavern/useOverlayBack';
 import { startTavernRealtimeSync } from './core/tavern/tavernRemoteSync';
+import {
+  TAVERN_FULLSCREEN_CHANGED_EVENT,
+  isTavernFullscreenActive,
+  setTavernFullscreenActive,
+} from './core/tavern/tavernHardwareAuditLog';
 const MatchView = lazy(() => import('./views/MatchView').then((module) => ({ default: module.MatchView })));
 const FemboyTrainingView = lazy(() => import('./views/FemboyTrainingView').then((module) => ({ default: module.FemboyTrainingView })));
 const DisciplineHubView = lazy(() => import('./views/DisciplineHubView').then((module) => ({ default: module.DisciplineHubView })));
@@ -34,6 +39,24 @@ export const App: React.FC = () => {
   const contractState = useAppStore((state) => state.contractState);
   const edgingState = useAppStore((state) => state.edgingState);
   const heartRateState = useAppStore((state) => state.heartRateState);
+  const [tavernFullscreen, setTavernFullscreen] = React.useState<boolean>(() => isTavernFullscreenActive());
+
+  React.useEffect(() => {
+    const onFs = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ active?: boolean }>).detail;
+      setTavernFullscreen(Boolean(detail?.active));
+    };
+    window.addEventListener(TAVERN_FULLSCREEN_CHANGED_EVENT, onFs);
+    return () => window.removeEventListener(TAVERN_FULLSCREEN_CHANGED_EVENT, onFs);
+  }, []);
+
+  React.useEffect(() => {
+    if (activeTab !== 'tavern' && isTavernFullscreenActive()) {
+      setTavernFullscreenActive(false);
+    }
+  }, [activeTab]);
+
+  const hideAppChromeForTavernFullscreen = tavernFullscreen && activeTab === 'tavern';
 
   // 支持通过 URL ?tab= 参数直接切换激活页面
   React.useEffect(() => {
@@ -336,8 +359,8 @@ export const App: React.FC = () => {
       {/* 暖白底色 + 顶部一抹玫瑰光晕（纯渐变，无模糊滤镜，低端机零负担） */}
       <div className="app-backdrop pointer-events-none fixed inset-0 z-0" aria-hidden="true" />
 
-      {/* 顶部设备状态栏 */}
-      <DeviceStatusBar />
+      {/* 顶部设备状态栏（酒馆沉浸全屏时隐藏，改由右上角极简悬浮安全胶囊承接实时强度与急停） */}
+      {!hideAppChromeForTavernFullscreen && <DeviceStatusBar />}
 
       {/* 突击查岗悬浮响应弹窗 */}
       <ContractSurgeModal />
@@ -371,8 +394,8 @@ export const App: React.FC = () => {
         </Suspense>
       </main>
 
-      {/* 全局右下悬浮急停按钮 */}
-      <FloatingEmergencyStop />
+      {/* 全局右下悬浮急停按钮（酒馆沉浸全屏时由右上角安全胶囊替代避免遮挡输入区） */}
+      {!hideAppChromeForTavernFullscreen && <FloatingEmergencyStop />}
 
       {/* 📱 极简画中画与赛博悬浮窗组件 */}
       <FloatingPipWindow />
@@ -384,7 +407,7 @@ export const App: React.FC = () => {
       <nav
         aria-label="主导航"
         className={`absolute inset-x-3 z-30 bottom-[calc(0.25rem+clamp(0.35rem,env(safe-area-inset-bottom,0px),1.75rem))] select-none transition-all duration-300 ${
-          isKeyboardOpen ? 'translate-y-[150%] opacity-0 pointer-events-none' : 'translate-y-0 opacity-100 pointer-events-auto'
+          isKeyboardOpen || hideAppChromeForTavernFullscreen ? 'translate-y-[150%] opacity-0 pointer-events-none' : 'translate-y-0 opacity-100 pointer-events-auto'
         }`}
       >
         <div className="app-dock mx-auto grid h-14 max-w-md grid-cols-5 items-stretch rounded-[1.375rem] px-1.5 py-1">

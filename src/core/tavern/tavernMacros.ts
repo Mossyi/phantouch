@@ -1172,3 +1172,73 @@ export const expandTavernMacros = (
 
   return restoreUntrustedChatText(result).slice(0, 100_000);
 };
+
+export type TavernMacroCategory =
+  | 'names'
+  | 'character'
+  | 'chat'
+  | 'variables'
+  | 'random'
+  | 'time'
+  | 'logic'
+  | 'format';
+
+export interface TavernMacroCatalogEntry {
+  id: string;
+  category: TavernMacroCategory;
+  syntax: string;
+  insertText: string;
+  label: string;
+  description: string;
+  sampleExpr: string;
+}
+
+export const TAVERN_MACRO_CATEGORY_LABELS: Record<TavernMacroCategory, string> = {
+  names: '姓名与身份',
+  character: '角色卡与人设',
+  chat: '对话与楼层',
+  variables: '变量读写',
+  random: '随机与掷骰',
+  time: '日期与时间',
+  logic: '条件与算术',
+  format: '排版与插槽',
+};
+
+/**
+ * ST 1.19 `MacroBrowser.js` 可视化宏指令目录（供实时沙盒浏览器检索与一键插入）。
+ */
+export const TAVERN_MACRO_CATALOG: readonly TavernMacroCatalogEntry[] = [
+  { id: 'char', category: 'names', syntax: '{{char}}', insertText: '{{char}}', label: '角色名称', description: '当前角色卡的昵称或角色名', sampleExpr: '{{char}}' },
+  { id: 'user', category: 'names', syntax: '{{user}}', insertText: '{{user}}', label: '玩家名称', description: '当前玩家的称呼/姓名', sampleExpr: '{{user}}' },
+  { id: 'group', category: 'names', syntax: '{{group}}', insertText: '{{group}}', label: '群聊成员列表', description: '当前群聊场景内全部参与角色名', sampleExpr: '{{group}}' },
+  { id: 'persona', category: 'character', syntax: '{{persona}}', insertText: '{{persona}}', label: '玩家人设', description: '当前生效的玩家人设简介', sampleExpr: '{{persona}}' },
+  { id: 'description', category: 'character', syntax: '{{description}}', insertText: '{{description}}', label: '角色设定', description: '角色卡的 Description 描述段', sampleExpr: '{{description}}' },
+  { id: 'personality', category: 'character', syntax: '{{personality}}', insertText: '{{personality}}', label: '角色性格', description: '角色卡的 Personality 性格摘要', sampleExpr: '{{personality}}' },
+  { id: 'scenario', category: 'character', syntax: '{{scenario}}', insertText: '{{scenario}}', label: '当前场景', description: '角色卡的 Scenario 剧情背景', sampleExpr: '{{scenario}}' },
+  { id: 'charPrompt', category: 'character', syntax: '{{charPrompt}}', insertText: '{{charPrompt}}', label: '卡内系统指令', description: '角色卡自带的 System Prompt', sampleExpr: '{{charPrompt}}' },
+  { id: 'lastMessage', category: 'chat', syntax: '{{lastMessage}}', insertText: '{{lastMessage}}', label: '最新一条消息', description: '对话中最后一条消息正文', sampleExpr: '{{lastMessage}}' },
+  { id: 'lastUserMessage', category: 'chat', syntax: '{{lastUserMessage}}', insertText: '{{lastUserMessage}}', label: '最新玩家发言', description: '玩家最后发送的一条消息正文', sampleExpr: '{{lastUserMessage}}' },
+  { id: 'lastCharMessage', category: 'chat', syntax: '{{lastCharMessage}}', insertText: '{{lastCharMessage}}', label: '最新角色回复', description: '角色最后输出的一条回复正文', sampleExpr: '{{lastCharMessage}}' },
+  { id: 'lastMessageId', category: 'chat', syntax: '{{lastMessageId}}', insertText: '{{lastMessageId}}', label: '最新楼层号', description: '当前会话最后一条消息索引（0 起）', sampleExpr: '{{lastMessageId}}' },
+  { id: 'idle_duration', category: 'chat', syntax: '{{idle_duration}}', insertText: '{{idle_duration}}', label: '距上次发言时长', description: '距上一条消息经过的自然语言时长', sampleExpr: '{{idle_duration}}' },
+  { id: 'getvar', category: 'variables', syntax: '{{getvar::键名}}', insertText: '{{getvar::}}', label: '读取会话变量', description: '读取当前对话分支内的局部变量值', sampleExpr: '{{getvar::mood}}' },
+  { id: 'setvar', category: 'variables', syntax: '{{setvar::键名::值}}', insertText: '{{setvar::key::value}}', label: '设置会话变量', description: '写入会话局部变量（返回空串）', sampleExpr: '{{setvar::demo::ok}}{{getvar::demo}}' },
+  { id: 'addvar', category: 'variables', syntax: '{{addvar::键名::增量}}', insertText: '{{addvar::score::1}}', label: '变量数值增减', description: '对数值型会话变量执行加减运算', sampleExpr: '{{setvar::hp::10}}{{addvar::hp::5}}{{getvar::hp}}' },
+  { id: 'getglobalvar', category: 'variables', syntax: '{{getglobalvar::键名}}', insertText: '{{getglobalvar::}}', label: '读取全局变量', description: '跨角色卡共享的全局变量', sampleExpr: '{{getglobalvar::world_era}}' },
+  { id: 'hasvar', category: 'variables', syntax: '{{hasvar::键名}}', insertText: '{{hasvar::}}', label: '变量是否存在', description: '判断局部变量是否已定义（true/false）', sampleExpr: '{{hasvar::mood}}' },
+  { id: 'random', category: 'random', syntax: '{{random::A::B::C}}', insertText: '{{random::选项1::选项2}}', label: '随机抽取', description: '每次求值从候选列表中随机选一项', sampleExpr: '{{random::微雨::晴空::雾夜}}' },
+  { id: 'pick', category: 'random', syntax: '{{pick::A::B::C}}', insertText: '{{pick::选项1::选项2}}', label: '稳定随机抽取', description: '按会话种子稳定抽选同一候选项', sampleExpr: '{{pick::红茶::咖啡::气泡水}}' },
+  { id: 'roll', category: 'random', syntax: '{{roll::1d20+3}}', insertText: '{{roll::1d20}}', label: '跑团掷骰', description: '支持 NdM±K 标准跑团骰子表达式', sampleExpr: '{{roll::2d6+2}}' },
+  { id: 'time', category: 'time', syntax: '{{time}}', insertText: '{{time}}', label: '当前时间', description: '本地当前时分（如 14:30）', sampleExpr: '{{time}}' },
+  { id: 'date', category: 'time', syntax: '{{date}}', insertText: '{{date}}', label: '当前日期', description: '本地当前日期', sampleExpr: '{{date}}' },
+  { id: 'weekday', category: 'time', syntax: '{{weekday}}', insertText: '{{weekday}}', label: '星期几', description: '本地当前星期名称', sampleExpr: '{{weekday}}' },
+  { id: 'isodate', category: 'time', syntax: '{{isodate}}', insertText: '{{isodate}}', label: 'ISO 日期', description: 'YYYY-MM-DD 标准日期', sampleExpr: '{{isodate}}' },
+  { id: 'isotime', category: 'time', syntax: '{{isotime}}', insertText: '{{isotime}}', label: 'ISO 时间', description: 'HH:mm 标准 24 小时时间', sampleExpr: '{{isotime}}' },
+  { id: 'math', category: 'logic', syntax: '{{? 表达式}}', insertText: '{{? 1 + 2}}', label: '安全算术求值', description: '支持加减乘除括号与嵌套宏计算', sampleExpr: '{{? (12 + 8) * 2}}' },
+  { id: 'if', category: 'logic', syntax: '{{if 条件}}真{{else}}假{{/if}}', insertText: '{{if {{getvar::flag}} == 1}}已开启{{else}}未开启{{/if}}', label: '条件分支', description: 'Macros 2.0 块级条件渲染（支持 == != > < >= <=）', sampleExpr: '{{if 5 > 3}}条件成立{{else}}不成立{{/if}}' },
+  { id: 'outlet', category: 'format', syntax: '{{outlet::插槽名}}', insertText: '{{outlet::}}', label: '世界书 Outlet 插槽', description: '将指定 Outlet 名的世界书条目精准嵌入此处', sampleExpr: '{{outlet::rules}}' },
+  { id: 'img', category: 'format', syntax: '{{img::资产名}}', insertText: '{{img::}}', label: 'V3 内嵌图片', description: '展开 .charx V3 卡内嵌图片资产为 Markdown', sampleExpr: '{{img::bg}}' },
+  { id: 'newline', category: 'format', syntax: '{{newline::2}}', insertText: '{{newline}}', label: '插入换行', description: '插入 1~10 个换行符', sampleExpr: '第一行{{newline}}第二行' },
+  { id: 'trim', category: 'format', syntax: '{{trim}}文本{{/trim}}', insertText: '{{trim}}', label: '裁剪多余空白', description: '去除块内或相邻两侧多余空白与换行', sampleExpr: '{{trim}}  紧凑文本  {{/trim}}' },
+  { id: 'comment', category: 'format', syntax: '{{// 注释内容}}', insertText: '{{// 备注}}', label: '隐藏注释', description: '仅作者可见，发送模型前自动剥离', sampleExpr: '可见正文{{// 这段不会发给模型}}' },
+];
