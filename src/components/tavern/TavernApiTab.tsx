@@ -2995,7 +2995,7 @@ export const TavernApiTab: React.FC = () => {
                       }))}
                       className="h-3.5 w-3.5 rounded accent-rose-500"
                     />
-                    自动折叠历史超长楼层（&gt;1200 字旧楼折叠并可一键展开，丝滑滚动）
+                    自动折叠历史超长楼层（&gt;1200 字的普通／沉浸正文可一键展开；HTML 沙盒卡除外）
                   </label>
                   <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
                     <input

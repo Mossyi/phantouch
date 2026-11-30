@@ -279,7 +279,7 @@ const getLocalTavernArchiveUpdatedAt = (cardId: string): number => {
   }
 };
 
-const normalizeAvatar = (value: unknown): string => {
+export const normalizeAvatar = (value: unknown): string => {
   if (typeof value !== 'string') return '🎴';
   const avatar = value.trim();
   if (!avatar || avatar.toLowerCase() === 'none' || avatar.startsWith('blob:')) return '🎴';
@@ -556,15 +556,29 @@ export const normalizeTavernImageModelConfig = (value: unknown): TavernImageMode
   };
 };
 
+export const MAX_TAVERN_VIDEO_WALLPAPER_BYTES = 4_000_000;
+export const isTavernVideoWallpaperMime = (mime: string): boolean => /^video\/(mp4|webm|ogg)$/i.test(mime);
+
 export const normalizeSceneWallpaper = (value: unknown): string | undefined => {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   if (!trimmed) return undefined;
-  if (trimmed.startsWith('data:image/')) {
+  if (/^data:image\//i.test(trimmed)) {
     return trimmed.length <= 600_000 ? trimmed : undefined;
   }
-  if (trimmed.startsWith('https://') || trimmed.startsWith('http://localhost') || trimmed.startsWith('http://127.0.0.1')) {
-    return trimmed.length <= 2048 ? trimmed : undefined;
+  if (/^data:video\//i.test(trimmed)) {
+    if (trimmed.length > 32 + 4 * Math.ceil(MAX_TAVERN_VIDEO_WALLPAPER_BYTES / 3)) return undefined;
+    const match = /^data:(video\/(?:mp4|webm|ogg));base64,([a-z0-9+/]+={0,2})$/i.exec(trimmed);
+    if (!match || match[2].length % 4 !== 0) return undefined;
+    const data = match[2];
+    const bytes = data.length * 3 / 4 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0);
+    return bytes <= MAX_TAVERN_VIDEO_WALLPAPER_BYTES ? trimmed : undefined;
+  }
+  if (trimmed.length <= 2048) {
+    try {
+      const url = new URL(trimmed);
+      if (url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname))) return trimmed;
+    } catch {}
   }
   return undefined;
 };
@@ -788,6 +802,9 @@ export const normalizeTavernCard = (value: unknown): TavernCharacterCard | null 
     voiceSettings: normalizeVoiceSettings(card.voiceSettings),
     sceneWallpaper: normalizeSceneWallpaper(card.sceneWallpaper),
     sceneWallpaperOverlay: normalizeSceneWallpaperOverlay(card.sceneWallpaperOverlay),
+    sceneWallpaperFit: card.sceneWallpaperFit === 'cover' || card.sceneWallpaperFit === 'contain' ? card.sceneWallpaperFit : undefined,
+    sceneWallpaperBlur: typeof card.sceneWallpaperBlur === 'number' && Number.isFinite(card.sceneWallpaperBlur)
+      ? Math.min(16, Math.max(0, Math.round(card.sceneWallpaperBlur))) : undefined,
     expressions: normalizeExpressions(card.expressions),
     ...(v3Assets && Object.keys(v3Assets).length > 0 ? { v3Assets } : {}),
     dzmmPublishMeta: card.dzmmPublishMeta && typeof card.dzmmPublishMeta === 'object'
@@ -1118,6 +1135,7 @@ export class TavernStore {
   private playerProfile: TavernPlayerProfile = { identity: '', presets: [] };
   private cardsHydrated = typeof indexedDB === 'undefined';
   private pendingCardUpserts = new Map<string, TavernCharacterCard>();
+  private targetedCardWrites: Promise<void> = Promise.resolve();
   private pendingCardPatches = new Map<string, Partial<TavernCharacterCard>>();
   private pendingCardDeletes = new Set<string>();
   private archiveMutations = new Map<string, Promise<unknown>>();
@@ -1367,6 +1385,8 @@ export class TavernStore {
     this.saveMeta();
   }
 
+  hasHydratedCards(): boolean { return this.cardsHydrated; }
+
   getCards(): TavernCharacterCard[] {
     return this.cards.map((card) => ({ ...card }));
   }
@@ -1566,6 +1586,29 @@ export class TavernStore {
       emitTavernSyncMutation('card', card.id, 'upsert');
     }
     return saved;
+  }
+
+  /** Serialize field-level writes and resolve the latest card only when the write starts. */
+  patchCardInPlaceAsync(id: string, patch: Partial<Omit<TavernCharacterCard, 'id'>> | ((card: TavernCharacterCard) => Partial<Omit<TavernCharacterCard, 'id'>>)): Promise<boolean> {
+    const write = this.targetedCardWrites.then(async () => {
+      if (!this.cardsHydrated) await this.hydrateLargeData();
+      if (!this.cardsHydrated) return false;
+      const current = this.cards.find((card) => card.id === id);
+      if (!current) return false;
+      const fields = typeof patch === 'function' ? patch({ ...current }) : patch;
+      const next = normalizeTavernCard({ ...current, ...fields, id });
+      if (!next) return false;
+      this.cards = this.cards.map((card) => card === current ? next : card);
+      if (!await this.saveCardsAsync()) {
+        this.cards = this.cards.map((card) => card === next ? current : card);
+        return false;
+      }
+      this.emitCardsChanged();
+      emitTavernSyncMutation('card', id, 'upsert');
+      return true;
+    });
+    this.targetedCardWrites = write.then(() => undefined, () => undefined);
+    return write.catch(() => false);
   }
 
   deleteCard(id: string): boolean {

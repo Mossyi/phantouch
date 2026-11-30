@@ -229,3 +229,7 @@ export const applyQuickFormatToInput = (
     unwrapped: false,
   };
 };
+
+/** Ordinary chat text, including trailing parentheses, is never unwrapped. */
+export const unwrapTavernOocMessage = (content: string, isOoc?: boolean): string =>
+  isOoc ? (/^\(OOC:\s*([\s\S]*)\)$/.exec(content)?.[1] ?? content) : content;

@@ -50,6 +50,11 @@ const baseBindings = () => ({
   activeCard: {id:'first'}, activeCardIdRef: {current:'first'}, messages: [], messagesRef: {current: []},
   store: { getGenerationConfig: () => ({ autoCaptionEnabled: true }), getTavernModelConfig: () => ({}), saveSessionAsync: noop },
   resolveCardGenerationConfig: cfg => cfg, memoryState: {},
+  resolveCardEffectiveModelConfig: (_id, config) => ({config}),
+  resolveCardEffectiveJailbreakConfig: (_id, config) => ({config}),
+  loadTavernJailbreakConfig: () => ({}), loadGlobalStRegexScripts: () => [],
+  loadTavernReasoningTemplateConfig: () => ({}),
+  useAppStore: { getState: () => ({llmConfig: {}}) },
   buildRichMacroContext: noop, chatVariables: {}, expandTavernMacros: text => text, llmConfig: {},
   formatMessageWithTextAttachments: text => text,
   setIsLoading: noop, setPendingAutoSwipe: noop, streamingReplyRef: {current:''}, setStreamingReply: noop, resetStreamingReply: noop,
@@ -341,8 +346,11 @@ test('二轮：单聊等待期间裁剪消息，不再用原上下文继续请�
     runAutoQuickReplies:()=>{entered(); return waitForReply;},
     loadTavernWorldbooks:()=>{reachedWorldbook=true; throw Error('end fixture');},
   });
-  const sending = handler('handleSend',bindings)().catch(noop);
-  await waitForHook;
+  const sending = handler('handleSend',bindings)();
+  await Promise.race([
+    waitForHook,
+    sending.then(() => { throw new Error('发送在进入等待钩子前提前结束'); }),
+  ]);
   bindings.memoryEpochRef.current += 1;
   bindings.messagesRef.current=[];
   finish();

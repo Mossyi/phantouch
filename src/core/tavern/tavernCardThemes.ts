@@ -333,19 +333,24 @@ export const buildCardThemeScopedCss = (override?: TavernCardThemeOverride | nul
   const norm = normalizeCardThemeOverride(override);
   if (!norm) return '';
   const rules: string[] = [];
+  // Emit explicit selectors for older Android WebViews as well as modern engines.
+  const scopedMessages = (role: 'ai' | 'user', suffix = '') =>
+    [`.liquid-bubble-${role}`, `.tavern-document-${role}`]
+      .flatMap((selector) => ['html[data-theme] ', ''].map((prefix) => `${prefix}.tavern-chat-root ${selector}${suffix}`))
+      .join(', ');
 
   if (norm.accentColor) {
     rules.push(`html[data-theme] .tavern-chat-root, .tavern-chat-root { --tavern-card-accent: ${norm.accentColor}; }`);
-    rules.push(`html[data-theme] .tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-ai { border-color: ${norm.accentColor}44 !important; }`);
+    rules.push(`${scopedMessages('ai')} { border-color: ${norm.accentColor}44 !important; }`);
   }
   if (norm.aiBubbleBg || norm.aiBubbleText || norm.bubbleRadius !== undefined) {
     const props: string[] = [];
     if (norm.aiBubbleBg) props.push(`background: ${norm.aiBubbleBg} !important;`);
     if (norm.aiBubbleText) props.push(`color: ${norm.aiBubbleText} !important;`);
     if (norm.bubbleRadius !== undefined) props.push(`border-radius: ${norm.bubbleRadius}px !important;`);
-    rules.push(`html[data-theme] .tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-ai { ${props.join(' ')} }`);
+    rules.push(`${scopedMessages('ai')} { ${props.join(' ')} }`);
     if (norm.aiBubbleText) {
-      rules.push(`html[data-theme] .tavern-chat-root .liquid-bubble-ai .text-slate-800, .tavern-chat-root .liquid-bubble-ai .text-slate-800 { color: ${norm.aiBubbleText} !important; }`);
+      rules.push(`${scopedMessages('ai', ' .text-slate-800')} { color: ${norm.aiBubbleText} !important; }`);
     }
   }
   if (norm.userBubbleBg || norm.userBubbleText || norm.bubbleRadius !== undefined) {
@@ -353,16 +358,20 @@ export const buildCardThemeScopedCss = (override?: TavernCardThemeOverride | nul
     if (norm.userBubbleBg) props.push(`background: ${norm.userBubbleBg} !important;`);
     if (norm.userBubbleText) props.push(`color: ${norm.userBubbleText} !important;`);
     if (norm.bubbleRadius !== undefined) props.push(`border-radius: ${norm.bubbleRadius}px !important;`);
-    rules.push(`html[data-theme] .tavern-chat-root .liquid-bubble-user, .tavern-chat-root .liquid-bubble-user { ${props.join(' ')} }`);
+    rules.push(`${scopedMessages('user')} { ${props.join(' ')} }`);
     if (norm.userBubbleText) {
-      rules.push(`html[data-theme] .tavern-chat-root .liquid-bubble-user .text-white, .tavern-chat-root .liquid-bubble-user .text-white { color: ${norm.userBubbleText} !important; }`);
+      rules.push(`${scopedMessages('user', ' .text-white')} { color: ${norm.userBubbleText} !important; }`);
     }
+  }
+  if (norm.aiBubbleText || norm.userBubbleText) {
+    if (norm.aiBubbleText) rules.push(`.tavern-chat-root .tavern-document-ai .tavern-document-name { color: ${norm.aiBubbleText} !important; }`);
+    if (norm.userBubbleText) rules.push(`.tavern-chat-root .tavern-document-user .tavern-document-name { color: ${norm.userBubbleText} !important; }`);
   }
   if (norm.dialogueColor) {
     rules.push(`html[data-theme] .tavern-chat-root .tavern-dialogue-quote, .tavern-chat-root .tavern-dialogue-quote { color: ${norm.dialogueColor} !important; }`);
   }
   if (norm.italicsColor) {
-    rules.push(`html[data-theme] .tavern-chat-root .tavern-narrative-italic, html[data-theme] .tavern-chat-root .liquid-bubble-ai em, .tavern-chat-root .tavern-narrative-italic, .tavern-chat-root .liquid-bubble-ai em { color: ${norm.italicsColor} !important; }`);
+    rules.push(`html[data-theme] .tavern-chat-root .tavern-narrative-italic, .tavern-chat-root .tavern-narrative-italic, ${scopedMessages('ai', ' em')} { color: ${norm.italicsColor} !important; }`);
   }
   if (norm.chatDisplayMode === 'single') {
     rules.push('.tavern-chat-root .tavern-msg-row:not(:last-of-type) { display: none !important; }');

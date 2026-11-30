@@ -14,6 +14,8 @@ import {
   TavernStoredMessage,
   loadChatWorldbookIds,
   normalizeTavernMessages,
+  normalizeSceneWallpaper,
+  normalizeAvatar,
 } from '../../core/tavern/tavernData';
 import { TavernCardParser } from '../../core/tavern/tavernCardParser';
 import { expandTavernMacros, type TavernMacroContext } from '../../core/tavern/tavernMacros';
@@ -137,6 +139,7 @@ import {
   applyReasoningBackInjectionToMessages,
   extractCustomReasoningFromReply,
   loadTavernReasoningTemplateConfig,
+  saveTavernReasoningTemplateConfig,
 } from '../../core/tavern/tavernReasoningTemplates';
 import {
   formatImageCaptionsForContext,
@@ -196,6 +199,7 @@ import {
   detectRichHtmlCardMarkup,
   isCardScopedRegexMuted,
   loadGlobalStRegexScripts,
+  applyTavernRegexPresetById,
   saveGlobalStRegexScripts,
   setCardScopedRegexMuted,
 } from '../../core/tavern/tavernRegexScripts';
@@ -226,7 +230,7 @@ import {
   recallSemanticTavernHistory,
 } from '../../core/tavern/tavernVectorMemory';
 import {
-  activateConnectionProfileBoundPreset,
+  applyConnectionProfileFullSnapshot,
   applyConnectionProfileToConfig,
   buildTavernAuxiliaryLlmGenerationOptions,
   loadTavernConnectionProfiles,
@@ -234,13 +238,14 @@ import {
 import {
   buildTavernDataBankContext,
   buildTavernDataBankHybridContextAsync,
-  createTavernDataBankDoc,
+  createTavernDataBankDocChecked,
+  findExactDataBankDocForDeletion,
   findDataBankDocByQuery,
   getDataBankDocFullText,
-  loadTavernDataBankDocs,
+  runTavernDataBankTransaction,
   MAX_DATA_BANK_DOCS,
   resolveDataBankDocScope,
-  saveTavernDataBankDocs,
+  saveTavernDataBankDocsAsync,
 } from '../../core/tavern/tavernDataBank';
 import { StExtensionRuntimeHost } from './StExtensionRuntimeHost';
 import type { TavernPromptInspectorSnapshot } from './TavernPromptInspectorModal';
@@ -256,6 +261,7 @@ import {
   getTavernInputAutocompleteSuggestions,
   getTavernPromptInjections,
   isTavernSlashScript,
+  validateTavernSlashBrowserScript,
   setTavernPromptInjection,
   TAVERN_SLASH_COMMAND_CATALOG,
 } from '../../core/tavern/tavernSlashCommands';
@@ -613,6 +619,7 @@ import {
   type TavernSceneBackground,
 } from '../../core/tavern/tavernBackgrounds';
 import {
+  TAVERN_FULLSCREEN_CHANGED_EVENT,
   isTavernFullscreenActive,
   recordTavernHardwareAuditLog,
   setTavernFullscreenActive,
@@ -620,7 +627,7 @@ import {
 } from '../../core/tavern/tavernHardwareAuditLog';
 import {
   buildRecentTavernChatsAsync,
-  loadPinnedTavernChatCardIds,
+  prunePinnedTavernChats,
   togglePinnedTavernChatCard,
   type TavernRecentChatItem,
 } from '../../core/tavern/tavernRecentChats';
@@ -696,6 +703,7 @@ import {
   TAVERN_QUICK_FORMAT_ACTIONS,
   applyQuickFormatToInput,
   type TavernQuickFormatAction,
+  unwrapTavernOocMessage,
 } from '../../core/tavern/tavernInputFormat';
 import {
   buildCardThemeScopedCss,
@@ -1472,33 +1480,30 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [showRecentChatsModal, setShowRecentChatsModal] = useState(false);
   const [recentChatsList, setRecentChatsList] = useState<TavernRecentChatItem[]>([]);
   const [tavernFullscreen, setTavernFullscreen] = useState<boolean>(() => isTavernFullscreenActive());
-  const [fullscreenEmsReadout, setFullscreenEmsReadout] = useState<{ a: number; b: number }>(() => {
-    const s = DeviceManager.getInstance().getState();
-    return { a: s.ems.strengthA, b: s.ems.strengthB };
-  });
   const applyTavernFullscreen = useCallback((next: boolean) => {
     setTavernFullscreen(next);
     setTavernFullscreenActive(next);
   }, []);
   useEffect(() => {
-    if (!tavernFullscreen) return;
-    const manager = DeviceManager.getInstance();
-    const s = manager.getState();
-    setFullscreenEmsReadout({ a: s.ems.strengthA, b: s.ems.strengthB });
-    return manager.subscribeState((nextState) => {
-      setFullscreenEmsReadout({ a: nextState.ems.strengthA, b: nextState.ems.strengthB });
-    });
-  }, [tavernFullscreen]);
+    const onFullscreenChanged = () => setTavernFullscreen(isTavernFullscreenActive());
+    window.addEventListener(TAVERN_FULLSCREEN_CHANGED_EVENT, onFullscreenChanged);
+    return () => window.removeEventListener(TAVERN_FULLSCREEN_CHANGED_EVENT, onFullscreenChanged);
+  }, []);
   useEffect(() => () => {
     setTavernFullscreenActive(false);
   }, []);
+  const recentChatsRequestRef = useRef(0);
   const refreshRecentChatsList = useCallback(async (overridePinned?: string[]) => {
+    const requestId = ++recentChatsRequestRef.current;
+    await store.hydrateLargeData();
+    if (recentChatsRequestRef.current !== requestId) return;
+    const cards = store.getCards();
     const items = await buildRecentTavernChatsAsync(
-      store.getCards(),
+      cards,
       (cid) => store.getSessionAsync(cid),
-      { pinnedIds: overridePinned ?? loadPinnedTavernChatCardIds(), maxItems: 20 },
+      { pinnedIds: overridePinned ?? (store.hasHydratedCards() ? prunePinnedTavernChats(cards.map((card) => card.id)) : undefined), maxItems: 20 },
     );
-    setRecentChatsList(items);
+    if (recentChatsRequestRef.current === requestId) setRecentChatsList(items);
   }, [store]);
   const [showHotkeyHelpModal, setShowHotkeyHelpModal] = useState(false);
   const [showGlobalSearchModal, setShowGlobalSearchModal] = useState(false);
@@ -5109,7 +5114,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         const lastUser = [...messagesRef.current].reverse().find((m) => m.role === 'user');
         if (lastUser) {
           event.preventDefault();
-          setEditingMessage({ id: lastUser.id, content: lastUser.content.replace(/^\(OOC:\s*|\)$/g, '') });
+          setEditingMessage({ id: lastUser.id, content: unwrapTavernOocMessage(lastUser.content, lastUser.isOOC) });
         }
         return;
       }
@@ -5619,9 +5624,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       query?: string;
       content?: string;
     },
-  ): { ok: boolean; output: string } => {
+    origin: { cardId?: string; sessionKey?: string },
+  ): Promise<{ ok: boolean; output: string }> => runTavernDataBankTransaction(async (allDocs) => {
     const sessionKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
-    const allDocs = loadTavernDataBankDocs();
+    if (origin.cardId !== activeCard.id || origin.sessionKey !== sessionKey || store.getActiveCard().id !== activeCard.id) {
+      return { ok: false, output: '已取消 Data Bank 命令：角色或会话作用域已变更' };
+    }
     const matchesScope = (doc: (typeof allDocs)[number], scope?: 'all' | 'global' | 'character' | 'chat') => {
       const resolved = resolveDataBankDocScope(doc);
       if (scope === 'global') return resolved === 'global';
@@ -5642,7 +5650,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     if (action === 'get') {
       const q = (payload.query || payload.name || '').trim();
       if (!q) return { ok: false, output: '' };
-      const hit = findDataBankDocByQuery(scopedDocs, q) || findDataBankDocByQuery(allDocs, q);
+      const hit = findDataBankDocByQuery(scopedDocs, q);
       if (!hit) return { ok: false, output: '' };
       return { ok: true, output: getDataBankDocFullText(hit) };
     }
@@ -5657,12 +5665,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           : 'character';
       const title = (payload.name || '').trim().slice(0, 80)
         || `脚本笔记_${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`;
-      const created = createTavernDataBankDoc(title, content, {
+      const { doc: created, error } = createTavernDataBankDocChecked(title, content, {
         scope: targetScope,
         boundCardIds: targetScope === 'global' ? [] : [activeCard.id],
         boundSessionKey: targetScope === 'chat' ? sessionKey : undefined,
       });
-      if (!created) return { ok: false, output: '正文分块失败，未写入 Data Bank' };
+      if (!created) return { ok: false, output: error };
       const lowerTitle = created.title.toLowerCase();
       const existingIdx = allDocs.findIndex((doc) => (
         doc.title.toLowerCase() === lowerTitle
@@ -5670,14 +5678,17 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         && (targetScope !== 'character' || doc.boundCardIds.includes(activeCard.id))
         && (targetScope !== 'chat' || doc.boundSessionKey === sessionKey)
       ));
+      if (existingIdx < 0 && allDocs.length >= MAX_DATA_BANK_DOCS) {
+        return { ok: false, output: 'Data Bank 已满，请先删除一份文档，未写入' };
+      }
       const nextDocs = existingIdx >= 0
         ? allDocs.map((doc, idx) => (
             idx === existingIdx
               ? { ...created, id: doc.id, createdAt: doc.createdAt }
               : doc
           ))
-        : [created, ...allDocs].slice(0, MAX_DATA_BANK_DOCS);
-      saveTavernDataBankDocs(nextDocs);
+        : [created, ...allDocs];
+      if (!await saveTavernDataBankDocsAsync(nextDocs)) return { ok: false, output: 'Data Bank 保存失败，未确认写入' };
       const scopeLabel = targetScope === 'global' ? '全局' : targetScope === 'chat' ? '当前分支' : '角色';
       return {
         ok: true,
@@ -5687,14 +5698,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
     const q = (payload.query || payload.name || '').trim();
     if (!q) return { ok: false, output: '请提供要删除的 Data Bank 文档名或 ID' };
-    const hit = payload.scope && payload.scope !== 'all'
-      ? findDataBankDocByQuery(scopedDocs, q)
-      : (findDataBankDocByQuery(scopedDocs, q) || findDataBankDocByQuery(allDocs, q));
-    if (!hit) return { ok: false, output: `未找到 Data Bank 文档：${q}` };
+    const hit = findExactDataBankDocForDeletion(scopedDocs, q);
+    if (!hit) return { ok: false, output: '未找到唯一、可见的 Data Bank 文档：' + q };
     const remaining = allDocs.filter((doc) => doc.id !== hit.id);
-    saveTavernDataBankDocs(remaining);
+    if (!await saveTavernDataBankDocsAsync(remaining)) return { ok: false, output: 'Data Bank 保存失败，未确认删除' };
     return { ok: true, output: `已删除 Data Bank 文档：${hit.title}` };
-  }, [activeCard.id]);
+  }), [activeCard.id, store]);
 
   const runAutoQuickReplies = useCallback(async (trigger: TavernQuickReplyLifecycleTrigger) => {
     const scripts = getAutoQuickRepliesForTrigger(loadTavernQuickReplySets(), activeCard.id, trigger);
@@ -5942,7 +5951,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
   const touchStartPosRef = useRef<{ x: number; y: number; messageId: string } | null>(null);
 
+  const canSwipeMessage = useCallback(() =>
+    !isLoadingRef.current && !requestControllerRef.current && store.getGenerationConfig().touchSwipeGestures !== false, [store]);
   const handleMessageTouchStart = (e: React.TouchEvent, messageId: string) => {
+    touchStartPosRef.current = null;
+    if (!canSwipeMessage()) return;
     const touch = e.touches[0];
     if (touch) {
       touchStartPosRef.current = { x: touch.clientX, y: touch.clientY, messageId };
@@ -5958,7 +5971,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     const startX = touchStartPosRef.current.x;
     const startY = touchStartPosRef.current.y;
     touchStartPosRef.current = null;
-    if (!touch || store.getGenerationConfig().touchSwipeGestures === false) return;
+    if (!touch || !canSwipeMessage()) return;
 
     const deltaX = touch.clientX - startX;
     const deltaY = touch.clientY - startY;
@@ -6085,7 +6098,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       macroContext: editMacroCtx,
       isEdit: true,
     });
-    const revisedUser = { ...source[messageIndex], content: source[messageIndex].isOOC ? `(OOC: ${regexUserEdited.replace(/^\(OOC:\s*|\)$/g, '')})` : regexUserEdited };
+    const revisedUser = { ...source[messageIndex], content: source[messageIndex].isOOC ? `(OOC: ${unwrapTavernOocMessage(regexUserEdited, true)})` : regexUserEdited };
     const baseHistory = [...source.slice(0, messageIndex), revisedUser];
     const library = branchLibraryRef.current;
     if (!library || !commitLibrary(forkBranchSession(library, baseHistory), true, baseHistory)) {
@@ -6348,16 +6361,37 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     showFeatureNotice(`已清除 ${count} 条消息的译文（原文完整保留）`);
   };
 
-  const handleSend = async (forcedPrompt?: string, forcedOoc?: boolean) => {
-    // isLoading 要等下一次渲染才变，连点会在那之前再进一次。用 ref 在第一次进入时立刻占住。
-    if (isLoadingRef.current || requestControllerRef.current) return;
-    // 0. 拦截输入框与快捷回复原生斜杠命令及 STscript 管道（支持 `|`、`{{pipe}}`、`/if`、`/let`、`/roll`、`/gen` 等）
-    const candidateSlashText = (forcedPrompt ?? input).trim();
-    const isOocTurn = forcedOoc ?? isOOCMode;
-    if (!isOocTurn && isTavernSlashScript(candidateSlashText)) {
-      if (slashScriptDepthRef.current >= 2) return;
+  const applyChatConnectionProfile = (profile: Parameters<typeof applyConnectionProfileFullSnapshot>[0]) => {
+    if (isLoadingRef.current || requestControllerRef.current) throw new Error('请等待当前回复完成后再切换方案');
+    store.setTavernModelConfig(applyConnectionProfileToConfig(profile));
+    applyConnectionProfileFullSnapshot(profile, {
+      applyRegexPreset: applyTavernRegexPresetById,
+      updateGenerationConfig: ({ reasoningTemplateId, customStoppingStrings, userPromptBias }) => {
+        if (reasoningTemplateId) saveTavernReasoningTemplateConfig({
+          ...loadTavernReasoningTemplateConfig(), presetId: reasoningTemplateId,
+        });
+        if (customStoppingStrings !== undefined || userPromptBias !== undefined) {
+          store.saveGenerationConfig({
+            ...store.getGenerationConfig(),
+            ...(customStoppingStrings !== undefined ? { customStoppingStrings } : {}),
+            ...(userPromptBias !== undefined ? { userPromptBias } : {}),
+          });
+        }
+      },
+    });
+    const effective = resolveCardEffectiveModelConfig(activeCard.id, store.getTavernModelConfig()).config;
+    const effectiveModel = effective.provider === 'system' ? useAppStore.getState().llmConfig.model : effective.model;
+    const jb = resolveCardEffectiveJailbreakConfig(activeCard.id, loadTavernJailbreakConfig()).config;
+    const linkedPreset = jb.enabled ? resolveActiveTavernJailbreakPreset(jb, effectiveModel).preset?.name : undefined;
+    setGenerationConfigVersion((v) => v + 1);
+    return { provider: effective.provider, effectiveModel, linkedPreset };
+  };
+
+  const executeSlashInput = async (candidateSlashText: string, clearInput: boolean): Promise<string | undefined> => {
+      if (isLoadingRef.current || requestControllerRef.current) return '请等待当前回复完成';
+      if (slashScriptDepthRef.current >= 2) return '已有命令正在执行';
       slashScriptDepthRef.current += 1;
-      if (!forcedPrompt) setInput('');
+      if (clearInput) setInput('');
       const slashActiveSess = branchLibraryRef.current ? activeBranchSession(branchLibraryRef.current) : null;
       let liveVars: TavernVariableMap = slashActiveSess?.variables ? normalizeTavernVariables(slashActiveSess.variables) : { ...chatVariables };
       let liveNotepad = notepadState;
@@ -6377,7 +6411,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       let liveContractsLedger = contractsLedgerState;
       let liveMilestones = milestonesState;
       try {
-      await executeTavernSlashScript(candidateSlashText, {
+      const result = await executeTavernSlashScript(candidateSlashText, {
+        dataBankCardId: activeCard.id,
         sessionKey: `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`,
         charName: activeCard.nickname || activeCard.name,
         userName: store.getTavernModelConfig().userName || '旅人',
@@ -7389,11 +7424,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             || profiles.find((p) => p.name.toLowerCase().includes(q) || p.model.toLowerCase().includes(q));
           if (!matched) return `未找到匹配「${query}」的连接方案`;
           try {
-            store.setTavernModelConfig(applyConnectionProfileToConfig(matched));
-            const linkedPreset = activateConnectionProfileBoundPreset(matched);
+            const { effectiveModel, linkedPreset } = applyChatConnectionProfile(matched);
             return linkedPreset
               ? `已切换连接方案「${matched.name}」并联动预设「${linkedPreset}」`
-              : `已切换连接方案「${matched.name}」（${matched.model}）`;
+              : `已切换连接方案「${matched.name}」（${effectiveModel}）`;
           } catch (e) {
             return e instanceof Error ? `切换方案失败：${e.message}` : '切换方案失败';
           }
@@ -7743,9 +7777,21 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         promptButtons: openSlashButtonsDialog,
         promptInput: openSlashInputDialog,
       });
+      return !result.handled ? '无法解析斜杠命令' : result.abortedReason;
+      } catch (error) {
+        return error instanceof Error ? error.message : '执行斜杠命令失败';
       } finally {
         slashScriptDepthRef.current = Math.max(0, slashScriptDepthRef.current - 1);
       }
+  };
+
+  const handleSend = async (forcedPrompt?: string, forcedOoc?: boolean) => {
+    if (isLoadingRef.current || requestControllerRef.current) return;
+    const candidateSlashText = (forcedPrompt ?? input).trim();
+    const isOocTurn = forcedOoc ?? isOOCMode;
+    if (!isOocTurn && isTavernSlashScript(candidateSlashText)) {
+      const error = await executeSlashInput(candidateSlashText, !forcedPrompt);
+      if (error) showFeatureNotice(error);
       return;
     }
 
@@ -7757,6 +7803,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       await handleGroupSend(forcedPrompt, forcedOoc);
       return;
     }
+    // Capture provider, model and profile-owned prompt settings before the first await.
+    const globalTavernModelConfig = store.getTavernModelConfig();
+    const turnSystemConfig = { ...useAppStore.getState().llmConfig };
+    const tavernModelConfig = resolveCardEffectiveModelConfig(activeCard.id, globalTavernModelConfig).config;
+    const activeModelId = tavernModelConfig.provider === 'system' ? turnSystemConfig.model : tavernModelConfig.model;
+    const currentJailbreakConfig = resolveCardEffectiveJailbreakConfig(activeCard.id, loadTavernJailbreakConfig()).config;
+    const turnRegex = loadGlobalStRegexScripts();
+    const turnReasoningConfig = loadTavernReasoningTemplateConfig();
     const preGenCfg = resolveCardGenerationConfig(store.getGenerationConfig(), memoryState);
     const initialRawText = (forcedPrompt ?? input).trim();
     const hasAttachedAudios = typeof attachedAudios !== 'undefined' && Array.isArray(attachedAudios) && attachedAudios.length > 0;
@@ -7783,7 +7837,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     }
     userScrolledUpRef.current = false;
 
-    const userName = store.getTavernModelConfig().userName || '旅人';
+    const userName = globalTavernModelConfig.userName || '旅人';
     const richInputMacroCtx = buildRichMacroContext(messages, userName, chatVariables);
     const expandedText = rawText ? expandTavernMacros(rawText, richInputMacroCtx) : '';
     const isOOC = forcedOoc ?? isOOCMode;
@@ -7820,7 +7874,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       // ST 1.19 `extensions/caption`：若开启自动识图描述且本轮附带图片，先生成简洁描述写入消息元数据（支持辅助轻量模型分流）
       let generatedImageCaptions: string[] | undefined;
       if (uploadedImages.length > 0 && preGenCfg.autoCaptionEnabled) {
-        const rawCapModelCfg = store.getTavernModelConfig();
+        const rawCapModelCfg = globalTavernModelConfig;
         const capModelCfg = (typeof resolveTavernUtilityModelForTask === 'function'
           ? resolveTavernUtilityModelForTask('image_caption')?.config
           : null) || rawCapModelCfg;
@@ -7832,10 +7886,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             cap = (await generateTavernImageCaption(
               imgUrl,
               {
-                ...llmConfig,
-                apiKey: useCustomCap ? capModelCfg.apiKey : llmConfig.apiKey,
-                baseUrl: useCustomCap ? capModelCfg.baseUrl : llmConfig.baseUrl,
-                model: useCustomCap ? capModelCfg.model : llmConfig.model,
+                ...turnSystemConfig,
+                apiKey: useCustomCap ? capModelCfg.apiKey : turnSystemConfig.apiKey,
+                baseUrl: useCustomCap ? capModelCfg.baseUrl : turnSystemConfig.baseUrl,
+                model: useCustomCap ? capModelCfg.model : turnSystemConfig.model,
                 temperature: 0.3,
                 selectedPersonaId: 'custom',
               },
@@ -7874,8 +7928,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       const currentGenerationConfig = preGenCfg;
       const currentTextRules = loadTavernTextRules();
       const currentStRegexScripts = [
-        ...loadGlobalStRegexScripts(),
-        ...getActivePresetRegexScripts(loadTavernJailbreakConfig(), jailbreakModelId),
+        ...turnRegex,
+        ...getActivePresetRegexScripts(currentJailbreakConfig, activeModelId),
         ...(scopedRegexMuted ? [] : (activeCard.regexScripts || [])),
       ];
       const preSendMacroCtx = buildRichMacroContext(nextMessages, userName, chatVariables);
@@ -7943,10 +7997,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       const slashScanTexts = getTavernPromptInjections(worldbookSessionKey)
         .filter((p) => p.scan && p.text.trim())
         .map((p) => expandTavernMacros(p.text, turnRichMacroCtx));
-      const activeTurnModelId = store.getTavernModelConfig().provider === 'system'
-        ? llmConfig.model
-        : store.getTavernModelConfig().model;
-      const presetFormats = getActivePresetNudgePrompts(loadTavernJailbreakConfig(), activeTurnModelId);
+      const presetFormats = getActivePresetNudgePrompts(currentJailbreakConfig, activeModelId);
       const summaryScanText = memoryState.scanSummaryForWorldInfo && memoryState.summary && memoryState.summaryValid !== false
         ? memoryState.summary
         : '';
@@ -8088,10 +8139,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         }
       }
 
-      const globalTavernModelConfig = store.getTavernModelConfig();
-      const tavernModelConfig = typeof resolveCardEffectiveModelConfig === 'function'
-        ? resolveCardEffectiveModelConfig(activeCard.id, globalTavernModelConfig).config
-        : globalTavernModelConfig;
       // DZMM 不支持本地 function calling，才使用隐藏标记协议；其他通道只走原生工具，避免重复执行。
       const aiActionRequest = !isOOC
         && activeCard.hardwareEnchanted
@@ -8449,11 +8496,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       const continuationGuidance = isContinueInstruction && lastAssistantMsg
         ? buildContinuationInstruction(lastAssistantMsg.content)
         : '';
-      const globalJailbreakConfig = loadTavernJailbreakConfig();
-      const currentJailbreakConfig = typeof resolveCardEffectiveJailbreakConfig === 'function'
-        ? resolveCardEffectiveJailbreakConfig(activeCard.id, globalJailbreakConfig).config
-        : globalJailbreakConfig;
-      const activeModelId = tavernModelConfig.provider === 'system' ? llmConfig.model : tavernModelConfig.model;
       const jbReserveTokens = estimateTavernJailbreakReserveTokens(currentJailbreakConfig, activeModelId);
       const depthReserveTokens = Math.min(
         16_384,
@@ -8583,7 +8625,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           immersivePromptText,
         ].filter(Boolean).join('\n\n');
         const historyWithReasoning = typeof applyReasoningBackInjectionToMessages === 'function' && typeof loadTavernReasoningTemplateConfig === 'function'
-          ? applyReasoningBackInjectionToMessages(transformedMessages, loadTavernReasoningTemplateConfig(), activeModelId)
+          ? applyReasoningBackInjectionToMessages(transformedMessages, turnReasoningConfig, activeModelId)
           : transformedMessages;
         const budgetedMessages = prependNewChatPrompt(buildBudgetedHistory(historyWithReasoning, [
           rawDzmmSystemPrompt,
@@ -8700,7 +8742,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         const nonDzmmHistory = !currentGenerationConfig.reasoningAddToPrompts
           && typeof applyReasoningBackInjectionToMessages === 'function'
           && typeof loadTavernReasoningTemplateConfig === 'function'
-          ? applyReasoningBackInjectionToMessages(transformedMessages, loadTavernReasoningTemplateConfig(), activeModelId)
+          ? applyReasoningBackInjectionToMessages(transformedMessages, turnReasoningConfig, activeModelId)
           : transformedMessages;
         const budgetedMessages = prependNewChatPrompt(buildBudgetedHistory(
           nonDzmmHistory,
@@ -8781,7 +8823,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           sentAt: Date.now(),
           provider: tavernModelConfig.provider,
           protocol: useCustomModel ? (tavernModelConfig.protocol || 'openai') : 'openai',
-          model: useCustomModel ? tavernModelConfig.model : llmConfig.model,
+          model: useCustomModel ? tavernModelConfig.model : turnSystemConfig.model,
           presetName: compiled.activePresetName,
           postProcessing: compiled.postProcessing,
           prefill: effectivePrefillText,
@@ -8804,15 +8846,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         const imgCfgSnap = store.getTavernImageModelConfig();
         const imageModelEnabledForTool = Boolean(
           imgCfgSnap.model?.trim()
-          && (imgCfgSnap.provider === 'local_sd' || Boolean(resolveTavernImageApiKey(imgCfgSnap.provider, imgCfgSnap.apiKey, llmConfig.baseUrl, llmConfig.apiKey))),
+          && (imgCfgSnap.provider === 'local_sd' || Boolean(resolveTavernImageApiKey(imgCfgSnap.provider, imgCfgSnap.apiKey, turnSystemConfig.baseUrl, turnSystemConfig.apiKey))),
         );
         const buildClientForChannel = (channelCfg: typeof tavernModelConfig) => {
           const channelCustom = channelCfg.provider === 'custom';
           return new LLMClient({
-            ...llmConfig,
-            apiKey: channelCustom ? channelCfg.apiKey : llmConfig.apiKey,
-            baseUrl: channelCustom ? channelCfg.baseUrl : llmConfig.baseUrl,
-            model: channelCustom ? channelCfg.model : llmConfig.model,
+            ...turnSystemConfig,
+            apiKey: channelCustom ? channelCfg.apiKey : turnSystemConfig.apiKey,
+            baseUrl: channelCustom ? channelCfg.baseUrl : turnSystemConfig.baseUrl,
+            model: channelCustom ? channelCfg.model : turnSystemConfig.model,
             temperature: currentGenerationConfig.temperature,
             selectedPersonaId: 'custom',
           }, {
@@ -9038,7 +9080,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           : '';
         replyThinking = result.thinking || extractThinkingArtifacts(result.rawReply || '', compiled.stripTags, compiled.activePrefillText);
         if (typeof extractCustomReasoningFromReply === 'function' && typeof loadTavernReasoningTemplateConfig === 'function') {
-          const customReasoned = extractCustomReasoningFromReply(reply, loadTavernReasoningTemplateConfig(), activeModelId);
+          const customReasoned = extractCustomReasoningFromReply(reply, turnReasoningConfig, activeModelId);
           if (customReasoned.thinking) {
             replyThinking = replyThinking ? `${replyThinking}\n\n${customReasoned.thinking}` : customReasoned.thinking;
             if (customReasoned.cleanedReply) reply = customReasoned.cleanedReply;
@@ -9046,7 +9088,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         }
         replyUsage = result.usage || {
           latencyMs: Math.max(1, Math.round(performance.now() - turnStartedAt)),
-          model: useCustomModel ? tavernModelConfig.model : llmConfig.model,
+          model: useCustomModel ? tavernModelConfig.model : turnSystemConfig.model,
         };
         replyCitations = result.citations;
         replyLogprobs = result.logprobs;
@@ -9331,7 +9373,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           const nextOverlay = typeof matchedBg.overlay === 'number'
             ? Math.max(0.2, Math.min(0.9, matchedBg.overlay / 100))
             : effectiveSceneWallpaperOverlay;
-          setCardWallpaperOverride({ wallpaper: matchedBg.imageUrl, overlay: nextOverlay });
+          setCardWallpaperOverride({ wallpaper: matchedBg.imageUrl, overlay: nextOverlay, fit: matchedBg.fit, blur: matchedBg.blur });
           showFeatureNotice(`🖼️ 场景已自动切换：${matchedBg.name}`);
         }
       }
@@ -9592,6 +9634,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             negativePrompt: composedImg.negativePrompt,
             styleName: activeImgStyle?.name || '默认画风',
             setAsWallpaper: false,
+            automatic: true,
           });
         }
       }
@@ -9990,8 +10033,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   };
 
   const generateAiImageForMessage = async (sourceMessage: ChatMsg) => {
-    if (aiImageGeneratingId) return;
-    aiImageControllerRef.current?.abort();
+    if (aiImageControllerRef.current) return;
     const controller = new AbortController();
     aiImageControllerRef.current = controller;
     const requestCardId = activeCard.id;
@@ -10065,12 +10107,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     negativePrompt?: string;
     styleName?: string;
     setAsWallpaper?: boolean;
+    automatic?: boolean;
   }) => {
-    if (aiImageGeneratingId) {
-      showFeatureNotice('当前正在生图中，请稍候…');
+    if (aiImageControllerRef.current) {
+      if (!params.automatic) showFeatureNotice('当前正在生图中，请稍候…');
       return;
     }
-    aiImageControllerRef.current?.abort();
     const controller = new AbortController();
     aiImageControllerRef.current = controller;
     const requestCardId = activeCard.id;
@@ -10100,8 +10142,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         || branchLibraryRef.current?.activeSessionId !== requestSessionId
       ) return;
       if (params.setAsWallpaper) {
-        setCardWallpaperOverride({ wallpaper: persistedImageUrl, overlay: effectiveSceneWallpaperOverlay });
-        void store.addCardAsync({ ...activeCard, sceneWallpaper: persistedImageUrl });
+        const wallpaper = normalizeSceneWallpaper(persistedImageUrl);
+        if (!wallpaper || !await store.patchCardInPlaceAsync(requestCardId, { sceneWallpaper: wallpaper })) {
+          throw new Error('场景空镜已生成，但壁纸保存失败');
+        }
+        if (controller.signal.aborted || activeCardIdRef.current !== requestCardId
+          || branchLibraryRef.current?.activeSessionId !== requestSessionId) return;
+        setCardWallpaperOverride({ wallpaper, overlay: effectiveSceneWallpaperOverlay });
         showFeatureNotice('🖼️ 已生成场景空镜并设为当前角色聊天背景');
         setShowImagineModal(false);
         return;
@@ -10892,7 +10939,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       clearAssistantLongPress();
       handleMessageTouchEnd(event, msgId, hasCandidates);
     },
-    onTouchCancel: clearAssistantLongPress,
+    onTouchCancel: () => { touchStartPosRef.current = null; clearAssistantLongPress(); },
     onContextMenu: (event, m) => { openAssistantMessageMenu(m, event.clientX, event.clientY); },
     onPreviewImage: setPreviewModalImage,
     onRemoveImage: handleRemoveMessageImage,
@@ -10949,7 +10996,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     onDoubleClickEdit: (m) => {
       setEditingMessage({
         id: m.id,
-        content: m.role === 'user' ? m.content.replace(/^\(OOC:\s*|\)$/g, '') : immersiveBodyText(m.content),
+        content: m.role === 'user' ? unwrapTavernOocMessage(m.content, m.isOOC) : immersiveBodyText(m.content),
       });
     },
   };
@@ -11102,40 +11149,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             }}
           />
           <div className="absolute inset-0 bg-gradient-to-b from-black/70 via-transparent to-black/90 pointer-events-none" />
-        </div>
-      )}
-
-      {/* 沉浸全屏时的极简悬浮安全胶囊：实时显示 A/B 电击强度 + 一键急停 + 退出全屏 */}
-      {tavernFullscreen && (
-        <div
-          data-tavern-fullscreen-pill="true"
-          className="fixed right-2.5 top-[max(0.5rem,env(safe-area-inset-top,0px)+0.25rem)] z-[95] flex items-center gap-1.5 rounded-full border border-white/20 bg-slate-950/82 px-2.5 py-1 text-[10px] font-black text-white shadow-xl backdrop-blur-md"
-        >
-          <span className="flex items-center gap-1 font-mono text-pink-300" title="当前 EMS A/B 实时输出强度">
-            <Zap className="h-3 w-3" />
-            {fullscreenEmsReadout.a}/{fullscreenEmsReadout.b}
-          </span>
-          <button
-            type="button"
-            onClick={async () => {
-              const res = await DeviceManager.getInstance().emergencyStop(true);
-              triggerShockActionToast('🛑 全屏一键急停', res, true, { source: 'emergency_stop', tool: 'emergency_stop' });
-            }}
-            aria-label="沉浸全屏一键急停"
-            title="立即急停全部硬件"
-            className="flex items-center gap-0.5 rounded-full bg-rose-600 px-2 py-0.5 text-[9.5px] font-black text-white shadow-xs active:scale-95"
-          >
-            <OctagonX className="h-3 w-3" />急停
-          </button>
-          <button
-            type="button"
-            onClick={() => applyTavernFullscreen(false)}
-            aria-label="退出沉浸全屏"
-            title="退出沉浸全屏"
-            className="grid h-5 w-5 place-items-center rounded-full bg-white/15 text-slate-100 hover:bg-white/25 active:scale-95"
-          >
-            <Minimize2 className="h-3 w-3" />
-          </button>
         </div>
       )}
 
@@ -11311,13 +11324,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                                   onClick={() => {
                                     setShowHeaderMoreMenu(false);
                                     try {
-                                      store.setTavernModelConfig(applyConnectionProfileToConfig(prof));
-                                      const linkedPreset = activateConnectionProfileBoundPreset(prof);
-                                      setGenerationConfigVersion((v) => v + 1);
+                                      const { effectiveModel, linkedPreset } = applyChatConnectionProfile(prof);
                                       showFeatureNotice(
                                         linkedPreset
                                           ? `⚡ 已热切「${prof.name}」并联动预设「${linkedPreset}」`
-                                          : `⚡ 已热切模型方案「${prof.name}」（${prof.model}）`,
+                                          : `⚡ 已热切模型方案「${prof.name}」（${effectiveModel}）`,
                                       );
                                     } catch (err) {
                                       showFeatureNotice(err instanceof Error ? `切换方案失败：${err.message}` : '切换方案失败');
@@ -11646,6 +11657,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   onTouchMove={stableMsgHandlers.onTouchMove}
                   onTouchEnd={stableMsgHandlers.onTouchEnd}
                   onTouchCancel={stableMsgHandlers.onTouchCancel}
+                  canSwipeMessage={canSwipeMessage}
                   onContextMenu={stableMsgHandlers.onContextMenu}
                   onPreviewImage={stableMsgHandlers.onPreviewImage}
                   onRemoveImage={stableMsgHandlers.onRemoveImage}
@@ -14295,7 +14307,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         <>
           <button type="button" aria-label="关闭 AI 回复菜单" onClick={() => setAssistantMessageMenu(null)} className="fixed inset-0 z-[105] cursor-default bg-black/10" />
           <div className="fixed z-[110] max-h-[65vh] supports-[height:100dvh]:max-h-[65dvh] w-48 overflow-y-auto overscroll-contain rounded-2xl border border-pink-200 bg-white p-1.5 shadow-[0_16px_36px_rgba(15,23,42,0.18)]" style={{ left: assistantMessageMenu.x, top: assistantMessageMenu.y }}>
-            <button type="button" onClick={() => { setEditingMessage({ id: assistantMessageMenu.message.id, content: assistantMessageMenu.message.role === 'user' ? assistantMessageMenu.message.content.replace(/^\(OOC:\s*|\)$/g, '') : immersiveBodyText(assistantMessageMenu.message.content) }); setAssistantMessageMenu(null); }} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[11px] font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-600"><Pencil className="h-3.5 w-3.5 text-pink-500" />{assistantMessageMenu.message.role === 'assistant' ? '编辑 AI 回复' : '编辑消息'}</button>
+            <button type="button" onClick={() => { setEditingMessage({ id: assistantMessageMenu.message.id, content: assistantMessageMenu.message.role === 'user' ? unwrapTavernOocMessage(assistantMessageMenu.message.content, assistantMessageMenu.message.isOOC) : immersiveBodyText(assistantMessageMenu.message.content) }); setAssistantMessageMenu(null); }} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[11px] font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-600"><Pencil className="h-3.5 w-3.5 text-pink-500" />{assistantMessageMenu.message.role === 'assistant' ? '编辑 AI 回复' : '编辑消息'}</button>
             <button
               type="button"
               onClick={() => {
@@ -14771,14 +14783,30 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           onClose={() => setShowGalleryModal(false)}
           onPreview={(url) => { setShowGalleryModal(false); setPreviewModalImage(url); }}
           onDownload={(url) => void downloadSceneCard(url)}
-          onSetWallpaper={(url) => {
-            setCardWallpaperOverride({ wallpaper: url, overlay: effectiveSceneWallpaperOverlay });
-            void store.addCardAsync({ ...activeCard, sceneWallpaper: url });
-            showFeatureNotice('🖼️ 已设为当前角色场景壁纸');
+          onSetWallpaper={async (url) => {
+            try {
+              const wallpaper = normalizeSceneWallpaper(await compressImageForSession(url, 580_000));
+              if (!wallpaper || !await store.patchCardInPlaceAsync(activeCard.id, { sceneWallpaper: wallpaper })) {
+                throw new Error('图片无法保存为壁纸');
+              }
+              if (store.getActiveCard().id === activeCard.id) {
+                setCardWallpaperOverride({ wallpaper, overlay: effectiveSceneWallpaperOverlay });
+                showFeatureNotice('🖼️ 已设为当前角色场景壁纸');
+              }
+            } catch {
+              showFeatureNotice('图片无法保存为壁纸');
+            }
           }}
-          onSetAvatar={(url) => {
-            void store.addCardAsync({ ...activeCard, avatar: url });
-            showFeatureNotice('👤 已设为当前角色新头像');
+          onSetAvatar={async (url) => {
+            try {
+              const avatar = normalizeAvatar(await compressImageForSession(url, 280_000));
+              if (avatar === '🎴' || !await store.patchCardInPlaceAsync(activeCard.id, { avatar })) {
+                throw new Error('图片无法保存为头像');
+              }
+              showFeatureNotice('👤 已设为当前角色新头像');
+            } catch {
+              showFeatureNotice('图片无法保存为头像');
+            }
           }}
           onDeleteItems={(ids) => {
             const idSet = new Set(ids);
@@ -14853,7 +14881,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             if (deletedGalleryUrls.size > 0 && Array.isArray(activeCard.galleryImages)) {
               const nextGallery = activeCard.galleryImages.filter((u) => !deletedGalleryUrls.has(u));
               removedCount += activeCard.galleryImages.length - nextGallery.length;
-              void store.addCardAsync({ ...activeCard, galleryImages: nextGallery });
+              void store.patchCardInPlaceAsync(activeCard.id, { galleryImages: nextGallery });
             }
 
             if (removedCount > 0 && skippedReadonly > 0) {
@@ -15009,23 +15037,23 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             showFeatureNotice(`🎨 已按壁纸 Oklch 适配配色（台词 ${palette.dialogueColor} / 旁白 ${palette.italicsColor}）`);
           }}
           onClose={() => setShowWallpaperModal(false)}
-          onSave={(nextWallpaper, nextOverlay, nextFit, nextBlur) => {
+          onSave={async (nextWallpaper, nextOverlay, nextFit, nextBlur) => {
             const resolvedFit = nextFit === 'contain' ? 'contain' : 'cover';
             const resolvedBlur = typeof nextBlur === 'number' && Number.isFinite(nextBlur) ? Math.max(0, Math.min(16, Math.round(nextBlur))) : effectiveSceneWallpaperBlur;
-            setCardWallpaperOverride({
-              wallpaper: nextWallpaper,
-              overlay: nextOverlay,
-              fit: resolvedFit,
-              blur: resolvedBlur,
-            });
-            void store.addCardAsync({
-              ...activeCard,
-              sceneWallpaper: nextWallpaper,
+            const wallpaper = normalizeSceneWallpaper(nextWallpaper);
+            if ((nextWallpaper && !wallpaper) || !await store.patchCardInPlaceAsync(activeCard.id, {
+              sceneWallpaper: wallpaper,
               sceneWallpaperOverlay: nextOverlay,
               sceneWallpaperFit: resolvedFit,
               sceneWallpaperBlur: resolvedBlur,
-            });
+            })) {
+              showFeatureNotice('场景壁纸保存失败');
+              return false;
+            }
+            if (store.getActiveCard().id !== activeCard.id) return false;
+            setCardWallpaperOverride({ wallpaper, overlay: nextOverlay, fit: resolvedFit, blur: resolvedBlur });
             showFeatureNotice(nextWallpaper ? '场景壁纸与适配参数已应用' : '已恢复默认聊天背景');
+            return true;
           }}
         />
       )}
@@ -15050,8 +15078,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             setInput(cmdText);
             showFeatureNotice(`⌨️ 已填入命令 ${cmdText}`);
           }}
-          onRunCommand={(cmdText) => {
-            void handleSend(cmdText);
+          onRunCommand={async (cmdText) => {
+            const error = validateTavernSlashBrowserScript(cmdText);
+            return error ?? await executeSlashInput(cmdText, false);
           }}
           onClose={() => setShowSlashBrowserModal(false)}
         />
@@ -15070,9 +15099,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             }
           }}
           onTogglePin={(cardId) => {
-            const res = togglePinnedTavernChatCard(cardId);
+            const res = togglePinnedTavernChatCard(cardId, store.getCards().map((card) => card.id));
             void refreshRecentChatsList(res.pinnedIds);
-            showFeatureNotice(res.pinned ? '📌 已置顶该会话' : '已取消置顶');
+            showFeatureNotice(res.error || (res.pinned ? '📌 已置顶该会话' : '已取消置顶'));
           }}
           onClose={() => setShowRecentChatsModal(false)}
         />

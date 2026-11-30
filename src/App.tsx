@@ -395,7 +395,10 @@ export const App: React.FC = () => {
       </main>
 
       {/* 全局右下悬浮急停按钮（酒馆沉浸全屏时由右上角安全胶囊替代避免遮挡输入区） */}
-      {!hideAppChromeForTavernFullscreen && <FloatingEmergencyStop />}
+      <FloatingEmergencyStop
+        compact={hideAppChromeForTavernFullscreen}
+        onExitFullscreen={() => setTavernFullscreenActive(false)}
+      />
 
       {/* 📱 极简画中画与赛博悬浮窗组件 */}
       <FloatingPipWindow />

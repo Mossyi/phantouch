@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAppStore } from '../store/useAppStore';
-import { OctagonAlert, Check } from 'lucide-react';
+import { OctagonAlert, Check, Minimize2, Zap } from 'lucide-react';
+import { createPortal } from 'react-dom';
 
-export const FloatingEmergencyStop: React.FC = () => {
+export const FloatingEmergencyStop: React.FC<{ compact?: boolean; onExitFullscreen?: () => void }> = ({ compact = false, onExitFullscreen }) => {
   const { triggerEmergencyStop, activeTab, deviceState } = useAppStore();
   const [isPressed, setIsPressed] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -31,7 +32,7 @@ export const FloatingEmergencyStop: React.FC = () => {
     (deviceState?.enema?.peristalticState ?? 0) > 0
   );
 
-  const shouldShowButton = (activeTab !== 'chat' && activeTab !== 'tavern') && (isHardwareActive || isStopping);
+  const shouldShowButton = compact || (activeTab !== 'chat' && activeTab !== 'tavern' && (isHardwareActive || isStopping));
 
   if (!shouldShowButton && !toast) {
     return null;
@@ -45,6 +46,8 @@ export const FloatingEmergencyStop: React.FC = () => {
     try {
       const msg = await triggerEmergencyStop();
       setToast(msg);
+    } catch {
+      setToast('急停指令失败，请立即使用设备物理急停');
     } finally {
       timer1Ref.current = setTimeout(() => {
         setIsPressed(false);
@@ -55,11 +58,22 @@ export const FloatingEmergencyStop: React.FC = () => {
     }
   };
 
-  return (
+  return createPortal(
     <>
+      {compact && (
+        <div data-tavern-fullscreen-pill="true" className="fixed right-2.5 top-[max(0.5rem,env(safe-area-inset-top,0px)+0.25rem)] z-[11000] flex items-center gap-1.5 rounded-full border border-white/20 bg-slate-950/90 px-2.5 py-1 text-[10px] font-black text-white shadow-xl">
+          <span className="flex items-center gap-1 font-mono text-pink-300" title="当前 EMS A/B 实时输出强度">
+            <Zap className="h-3 w-3" />{deviceState?.ems?.strengthA ?? 0}/{deviceState?.ems?.strengthB ?? 0}
+          </span>
+          <button type="button" aria-label="沉浸全屏一键急停" onClick={handleClick}
+            className="rounded-full bg-rose-600 px-2 py-1 text-white active:scale-95">急停</button>
+          <button type="button" aria-label="退出沉浸全屏" onClick={onExitFullscreen}
+            className="grid h-6 w-6 place-items-center rounded-full bg-white/15"><Minimize2 className="h-3 w-3" /></button>
+        </div>
+      )}
       {/* 悬浮右下急停按钮（仅在硬件活跃输出时唤醒） */}
-      {shouldShowButton && (
-        <div className="fixed bottom-[calc(5.25rem+clamp(0px,env(safe-area-inset-bottom,0px),1.75rem))] right-3.5 z-50 animate-in fade-in zoom-in-75 duration-200">
+      {shouldShowButton && !compact && (
+        <div className="fixed bottom-[calc(5.25rem+clamp(0px,env(safe-area-inset-bottom,0px),1.75rem))] right-3.5 z-[11000] animate-in fade-in zoom-in-75 duration-200">
           <button
             onClick={handleClick}
             className={`relative group flex items-center justify-center w-12 h-12 rounded-full shadow-2xl transition-all duration-200 border-2 ${
@@ -80,11 +94,11 @@ export const FloatingEmergencyStop: React.FC = () => {
 
       {/* 极速急停 Toast 提示 */}
       {toast && (
-        <div className="liquid-glass fixed top-[calc(max(3.8rem,env(safe-area-inset-top,0px)+2.75rem))] left-1/2 -translate-x-1/2 z-50 border border-rose-300 text-rose-800 text-xs px-4 py-2.5 rounded-2xl shadow-xl flex items-center gap-2 animate-bounce font-bold">
+        <div className="liquid-glass fixed top-[calc(max(3.8rem,env(safe-area-inset-top,0px)+2.75rem))] left-1/2 -translate-x-1/2 z-[11000] border border-rose-300 text-rose-800 text-xs px-4 py-2.5 rounded-2xl shadow-xl flex items-center gap-2 animate-bounce font-bold">
           <Check className="w-4 h-4 text-emerald-600" />
           <span>{toast}</span>
         </div>
       )}
-    </>
+    </>, document.body,
   );
 };

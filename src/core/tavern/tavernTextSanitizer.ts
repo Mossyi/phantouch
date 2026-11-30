@@ -31,6 +31,28 @@ const BARE_THINK_NEVER_USED_REGEX = /\bthink_never_used_[a-zA-Z0-9_-]+\b/gi;
 // 流式传输尾部正在输出、尚未补全的思考标签碎片（如 <、<<、<<think、</seed:think 等）
 const STREAMING_PARTIAL_TAG_END = /(?:<+\/?\s*(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:_never_used_[a-zA-Z0-9_-]*)?(?:\s[^>]*)?>?|&lt;+\/?\s*(?:thinking|think|thought|reasoning|lsp_thinking|seed:think)(?:\s[^&]*)?&gt;?|\s*<+|\s*&lt;+)$/i;
 
+const STREAMING_MODEL_CONTROL_TOKENS = [
+  '<|channel>thought', '<channel|>',
+  '<|start|>assistant<|channel|>analysis<|message|>',
+  '<|start|>assistant<|channel|>final<|message|>',
+  '<|channel|>analysis<|message|>', '<|channel|>final<|message|>',
+  '<|begin_of_thought|>', '<|end_of_thought|>',
+];
+const trimPartialModelControlTail = (text: string): string => {
+  const start = Math.max(0, text.length - 64);
+  const tail = text.slice(start).toLowerCase();
+  // The text is already code-shielded; a genuine literal reappears as soon as it
+  // stops matching a control prefix, or when the stream completes.
+  for (let index = tail.indexOf('<'); index !== -1; index = tail.indexOf('<', index + 1)) {
+    const suffix = tail.slice(index);
+    if (STREAMING_MODEL_CONTROL_TOKENS.some((token) => token.startsWith(suffix))) {
+      return text.slice(0, start + index);
+    }
+  }
+  return text;
+};
+
+
 /**
  * 在思考标签提取/剥离前临时屏蔽非思考类的 Markdown 代码块（如 ```xml\n<think>...</think>\n```）与行内代码（`<think>`），
  * 防止教学示例或代码片段中的 `<think>` 被误删或误抽入思维链抽屉。
@@ -317,7 +339,7 @@ export function stripThinkingArtifacts(raw: string, isStreaming = false): string
   // 流式中隐藏任何位置出现的未闭合思考内容；非流式下隐藏从首部开始的未闭合思考或中后部标准未闭合思考块（保留代理残缺双尖括号如 `前文<<think>后文` 的后文）
   if (isStreaming) {
     text = text.replace(UNCLOSED_THINK_ANYWHERE_REGEX, '');
-    text = text.replace(STREAMING_PARTIAL_TAG_END, '');
+    text = trimPartialModelControlTail(text).replace(STREAMING_PARTIAL_TAG_END, '');
   } else if (STREAMING_UNCLOSED_THINK_START.test(text)) {
     text = text.replace(STREAMING_UNCLOSED_THINK_START, '');
   } else {

@@ -225,15 +225,17 @@ export const getCardImagePrompt = (cardId?: string | null): TavernCardImagePromp
   return readCardImagePromptMap()[cardId] || { positive: '', negative: '' };
 };
 
-export const saveCardImagePrompt = (
+export const MAX_CARD_IMAGE_PROMPT_LENGTH = 600;
+
+export const saveCardImagePromptChecked = (
   cardId: string,
   patch: Partial<TavernCardImagePrompt>,
-): TavernCardImagePrompt => {
+): { prompt: TavernCardImagePrompt; saved: boolean } => {
   const normalized: TavernCardImagePrompt = {
-    positive: typeof patch.positive === 'string' ? patch.positive.trim().slice(0, 600) : '',
-    negative: typeof patch.negative === 'string' ? patch.negative.trim().slice(0, 600) : '',
+    positive: typeof patch.positive === 'string' ? patch.positive.trim().slice(0, MAX_CARD_IMAGE_PROMPT_LENGTH) : '',
+    negative: typeof patch.negative === 'string' ? patch.negative.trim().slice(0, MAX_CARD_IMAGE_PROMPT_LENGTH) : '',
   };
-  if (!cardId || typeof localStorage === 'undefined') return normalized;
+  if (!cardId || typeof localStorage === 'undefined') return { prompt: normalized, saved: false };
   const map = readCardImagePromptMap();
   if (normalized.positive || normalized.negative) {
     map[cardId] = normalized;
@@ -248,9 +250,14 @@ export const saveCardImagePrompt = (
   }
   try {
     localStorage.setItem(TAVERN_CARD_IMAGE_PROMPTS_KEY, JSON.stringify(map));
-  } catch {}
-  return normalized;
+    return { prompt: normalized, saved: true };
+  } catch {
+    return { prompt: normalized, saved: false };
+  }
 };
+
+export const saveCardImagePrompt = (...args: Parameters<typeof saveCardImagePromptChecked>): TavernCardImagePrompt =>
+  saveCardImagePromptChecked(...args).prompt;
 
 export const listAllTavernImageStylePresets = (
   settings?: TavernImageStyleSettings,
@@ -359,6 +366,8 @@ export const detectNaturalImagineIntent = (
   userText: string,
 ): { mode: TavernImagineMode; freeSubject: string } | null => {
   const trimmed = String(userText || '').trim();
+  if (/^[「『“‘"']/.test(trimmed)) return null;
+  if (/(?:别|不必|不许|不要|不用|无需|不需要|没必要|不用再|何必|干嘛|为什么要)[^，。！？!?;；]{0,16}(?:发|来|拍|给|画|生成|配|看)|\b(?:don['’]t|do not|no need to|why would you)\s+(?:send|show|take|draw|generate)\b/i.test(trimmed)) return null;
   if (!trimmed || trimmed.startsWith('/') || trimmed.length > 80) return null;
 
   if (/(?:发|来|拍|给我|看看).{0,6}(?:自拍|近照|特写|正脸照|照片看看)|(?:send|show|take)\s+(?:me\s+)?(?:a\s+)?(?:selfie|close[- ]?up)/i.test(trimmed)) {

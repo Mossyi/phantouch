@@ -66,7 +66,8 @@ test('Wave 31 #3-#6: Slim 4-button mobile header, swipe-to-roll, double-tap edit
   const msgSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernMessageItem.tsx'), 'utf8');
   assert.ok(msgSrc.includes('onDoubleClick='), 'TavernMessageItem must support double-click quick edit');
   assert.ok(msgSrc.includes('data-no-double-tap="true"'), 'Collapse toggle must opt out of double-tap edit');
-  assert.ok(msgSrc.includes('shouldAutoCollapseLong'), 'TavernMessageItem must softly collapse long old messages (>1200 chars)');
+  assert.match(msgSrc, /messageDepth >= 2 && !searchQuery\.trim\(\) && length > 1200/);
+  assert.match(msgSrc, /wrapProse=\{wrapOldProse\}/, 'Immersive prose must share the old-message fold');
   assert.ok(msgSrc.includes('swipeOffsetX'), 'TavernMessageItem must render live horizontal swipe feedback');
 
   const diagSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernHardwareDiagCard.tsx'), 'utf8');

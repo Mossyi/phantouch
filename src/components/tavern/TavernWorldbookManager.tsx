@@ -15,12 +15,13 @@ import {
   MAX_DATA_BANK_DOCS,
   TavernDataBankDoc,
   TavernDataBankScope,
-  createTavernDataBankDoc,
+  createTavernDataBankDocChecked,
   loadTavernDataBankDocs,
   moveDataBankDocScope,
   queryTavernDataBank,
   resolveDataBankDocScope,
-  saveTavernDataBankDocs,
+  runTavernDataBankTransaction,
+  saveTavernDataBankDocsAsync,
 } from '../../core/tavern/tavernDataBank';
 import { loadBranchLibrary } from '../../core/tavern/tavernBranchMemory';
 import { loadTavernVectorConfig, saveTavernVectorConfig } from '../../core/tavern/tavernVectorMemory';
@@ -562,10 +563,13 @@ export const TavernWorldbookManager: React.FC = () => {
   const globalWbHits = globalWbSearch.trim() ? searchAcrossAllWorldbooks(books, globalWbSearch, 30) : [];
   const wbConflicts = showWbConflicts ? detectWorldbookConflicts(books, 30) : [];
 
-  const commitDataBank = (nextDocs: TavernDataBankDoc[], msg = '') => {
-    if (!saveTavernDataBankDocs(nextDocs)) {
-      setNotice('知识库保存失败');
-      return;
+  const commitDataBank = async (update: (docs: TavernDataBankDoc[]) => TavernDataBankDoc[], msg = '') => {
+    try {
+      const saved = await runTavernDataBankTransaction(async (docs) => saveTavernDataBankDocsAsync(update(docs)));
+      if (!saved) throw new Error('知识库保存失败');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : '知识库保存失败');
+      return false;
     }
     setDataBankDocs(loadTavernDataBankDocs());
     if (msg) {
@@ -576,7 +580,13 @@ export const TavernWorldbookManager: React.FC = () => {
         setNotice('');
       }, 2400);
     }
+    return true;
   };
+
+  const addDataBankDoc = (doc: TavernDataBankDoc, msg: string) => commitDataBank((docs) => {
+    if (docs.length >= MAX_DATA_BANK_DOCS) throw new Error(`最多保存 ${MAX_DATA_BANK_DOCS} 份知识库文档`);
+    return [doc, ...docs];
+  }, msg);
 
   const handleImportDataBankFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -584,12 +594,11 @@ export const TavernWorldbookManager: React.FC = () => {
     try {
       if (file.size > 4_000_000) throw new Error('知识库文档不能超过 4 MB');
       const text = await file.text();
-      const doc = createTavernDataBankDoc(file.name.replace(/\.[a-z0-9]+$/i, ''), text, {
+      const { doc, error } = createTavernDataBankDocChecked(file.name.replace(/\.[a-z0-9]+$/i, ''), text, {
         boundCardIds: dbBindCardId ? [dbBindCardId] : [],
       });
-      if (!doc) throw new Error('文档内容为空或无法分块');
-      if (dataBankDocs.length >= MAX_DATA_BANK_DOCS) throw new Error(`最多保存 ${MAX_DATA_BANK_DOCS} 份知识库文档`);
-      commitDataBank([doc, ...dataBankDocs], `已分块导入「${doc.title}」（${doc.chunks.length} 个片段）`);
+      if (!doc) throw new Error(error);
+      await addDataBankDoc(doc, `已分块导入「${doc.title}」（${doc.chunks.length} 个片段）`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : '知识库导入失败');
     } finally {
@@ -597,14 +606,14 @@ export const TavernWorldbookManager: React.FC = () => {
     }
   };
 
-  const handleAddDataBankPaste = () => {
+  const handleAddDataBankPaste = async () => {
     if (!dbContent.trim()) return setNotice('请先粘贴设定集或小说正文');
     if (dataBankDocs.length >= MAX_DATA_BANK_DOCS) return setNotice(`最多保存 ${MAX_DATA_BANK_DOCS} 份知识库文档`);
-    const doc = createTavernDataBankDoc(dbTitle.trim() || `设定文档 ${dataBankDocs.length + 1}`, dbContent, {
+    const { doc, error } = createTavernDataBankDocChecked(dbTitle.trim() || `设定文档 ${dataBankDocs.length + 1}`, dbContent, {
       boundCardIds: dbBindCardId ? [dbBindCardId] : [],
     });
-    if (!doc) return setNotice('文本内容太短，无法分块');
-    commitDataBank([doc, ...dataBankDocs], `已切片存入「${doc.title}」（${doc.chunks.length} 段）`);
+    if (!doc) return setNotice(error);
+    if (!await addDataBankDoc(doc, `已切片存入「${doc.title}」（${doc.chunks.length} 段）`)) return;
     setDbTitle('');
     setDbContent('');
   };
@@ -619,12 +628,15 @@ export const TavernWorldbookManager: React.FC = () => {
     setDbFetchingUrl(true);
     try {
       const scraped = await fetchWebPageForDataBank(rawUrl, controller.signal);
+      if (controller.signal.aborted) return;
+      const latestDocs = loadTavernDataBankDocs();
+      if (latestDocs.length >= MAX_DATA_BANK_DOCS) throw new Error(`最多保存 ${MAX_DATA_BANK_DOCS} 份知识库文档`);
       const docTitle = dbTitle.trim() || scraped.title || `网页资料 ${dataBankDocs.length + 1}`;
-      const doc = createTavernDataBankDoc(docTitle, scraped.text, {
+      const { doc, error } = createTavernDataBankDocChecked(docTitle, scraped.text, {
         boundCardIds: dbBindCardId ? [dbBindCardId] : [],
       });
-      if (!doc) throw new Error('抓取正文内容过短，无法分块');
-      commitDataBank([doc, ...dataBankDocs], `🌐 已抓取「${doc.title}」（${scraped.charCount.toLocaleString()} 字 · ${doc.chunks.length} 段）`);
+      if (!doc) throw new Error(error);
+      if (!await addDataBankDoc(doc, `🌐 已抓取「${doc.title}」（${scraped.charCount.toLocaleString()} 字 · ${doc.chunks.length} 段）`)) return;
       setDbUrlInput('');
       setDbTitle('');
     } catch (error) {
@@ -667,11 +679,11 @@ export const TavernWorldbookManager: React.FC = () => {
         const docTitle = articles.length === 1
           ? `百科 · ${articles[0].title}`
           : `百科合集 · ${articles[0].title} 等 ${articles.length} 词条`;
-        const doc = createTavernDataBankDoc(docTitle, mergedText, {
+        const { doc, error } = createTavernDataBankDocChecked(docTitle, mergedText, {
           boundCardIds: dbBindCardId ? [dbBindCardId] : [],
         });
-        if (!doc) throw new Error('抓取正文内容过短，无法分块');
-        commitDataBank([doc, ...latestDocs], `📚 已批量抓取 ${articles.length} 条百科存入 Data Bank（${doc.chunks.length} 段）`);
+        if (!doc) throw new Error(error);
+        if (!await addDataBankDoc(doc, `📚 已批量抓取 ${articles.length} 条百科存入 Data Bank（${doc.chunks.length} 段）`)) return;
         setWikiTitlesInput('');
         setShowWikiScraper(false);
         setSubTab('databank');
@@ -928,12 +940,10 @@ export const TavernWorldbookManager: React.FC = () => {
                       onChange={(e) => {
                         const targetScope = e.target.value as TavernDataBankScope;
                         const targetCardId = dbBindCardId || doc.boundCardIds[0] || activeCardForMove?.id;
-                        const nextDocs = moveDataBankDocScope(dataBankDocs, doc.id, targetScope, {
+                        void commitDataBank((docs) => moveDataBankDocScope(docs, doc.id, targetScope, {
                           cardId: targetCardId,
                           sessionKey: doc.boundSessionKey || resolveLiveSessionKey(targetCardId) || activeSessionKeyForMove,
-                        });
-                        commitDataBank(
-                          nextDocs,
+                        }),
                           `已将「${doc.title}」迁移至${targetScope === 'global' ? '全局' : targetScope === 'chat' ? '当前分支' : '角色专属'}作用域`,
                         );
                       }}
@@ -946,7 +956,7 @@ export const TavernWorldbookManager: React.FC = () => {
                     </select>
                     <button
                       type="button"
-                      onClick={() => commitDataBank(dataBankDocs.map((d) => (d.id === doc.id ? { ...d, enabled: !d.enabled } : d)))}
+                      onClick={() => commitDataBank((docs) => docs.map((d) => (d.id === doc.id ? { ...d, enabled: !d.enabled } : d)))}
                       className={`rounded-lg px-2 py-1 text-[10px] font-bold ${
                         doc.enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-400'
                       }`}
@@ -955,7 +965,7 @@ export const TavernWorldbookManager: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => commitDataBank(dataBankDocs.filter((d) => d.id !== doc.id), '已删除知识库文档')}
+                      onClick={() => commitDataBank((docs) => docs.filter((d) => d.id !== doc.id), '已删除知识库文档')}
                       className="rounded-lg border border-pink-100 p-1 text-rose-500 hover:bg-rose-50"
                     >
                       <Trash2 className="h-3.5 w-3.5" />

@@ -322,6 +322,7 @@ export const MAX_STSCRIPT_DEPTH = 6;
 
 export interface TavernSlashScriptHost {
   sessionKey?: string;
+  dataBankCardId?: string;
   charName?: string;
   userName?: string;
   getVariables: () => TavernVariableMap;
@@ -525,6 +526,7 @@ export interface TavernSlashScriptHost {
       query?: string;
       content?: string;
     },
+    origin: { cardId?: string; sessionKey?: string },
   ) => Promise<{ ok: boolean; output: string }> | { ok: boolean; output: string };
   rng?: () => number;
 }
@@ -1697,9 +1699,9 @@ const runPipelineSegments = async (
           name: nameOpt || undefined,
           query: action === 'get' || action === 'del' ? bodyText : undefined,
           content: action === 'add' ? bodyText : undefined,
-        });
+        }, { cardId: host.dataBankCardId, sessionKey: host.sessionKey });
         state.pipe = res.output;
-        if (isStandaloneSingle && res.output) host.notice(res.output.slice(0, 140));
+        if ((isStandaloneSingle || !res.ok) && res.output) host.notice(res.output.slice(0, 140));
         break;
       }
 
@@ -3250,6 +3252,31 @@ export const getTavernInputAutocompleteSuggestions = (
     }
   }
   return null;
+};
+
+/** Strict validation for the command browser; never treat invalid input as chat. */
+export const validateTavernSlashBrowserScript = (script: string, depth = 0): string | undefined => {
+  if (depth > MAX_STSCRIPT_DEPTH) return '脚本嵌套太深';
+  const segments = splitStScriptPipeline(script.trim());
+  if (!segments.length || !isTavernSlashScript(script)) return '请输入有效的斜杠命令';
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index];
+    if (/^\/:\s*\S+/.test(segment)) continue;
+    if (index > 0 && !segment.startsWith('/')) continue; // STscript 管道字面值
+    const command = /^\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?$/i.exec(segment);
+    const name = command?.[1].toLowerCase();
+    if (!name || !KNOWN_STSCRIPT_COMMANDS.has(name)) return '无法识别的斜杠命令：' + segment.split(/\s/, 1)[0];
+    if (name === 'if') {
+      const blocks = parseIfCommandBlocks(command?.[2] ?? '');
+      if (!blocks) return '用法错误：/if 条件 {: 脚本 :}';
+      for (const block of [blocks.thenBlock, blocks.elseBlock]) {
+        if (block.trim().startsWith('/')) {
+          const error = validateTavernSlashBrowserScript(block, depth + 1);
+          if (error) return error;
+        }
+      }
+    }
+  }
 };
 
 export const executeTavernSlashScript = async (

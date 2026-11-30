@@ -58,6 +58,17 @@ export interface TavernMacroContext {
   onGlobalVariableChange?: (key: string, value: string | null) => void;
 }
 
+/** Preview mutating macros against an isolated snapshot, never the real save callbacks. */
+export const previewTavernMacros = (expression: string, context: TavernMacroContext): string =>
+  expandTavernMacros(expression, {
+    ...context,
+    variables: { ...context.variables },
+    globalVariables: { ...(context.globalVariables ?? loadGlobalTavernVariables()) },
+    onVariableChange: undefined,
+    onGlobalVariableChange: undefined,
+  });
+
+
 const fnv1aHash32 = (input: string): number => {
   let hash = 0x811c9dc5;
   for (let i = 0; i < input.length; i += 1) {

@@ -295,7 +295,7 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
           )].slice(0, 8),
         }
       : {}),
-    ...(typeof raw.boundStartReplyWith === 'string' && raw.boundStartReplyWith.trim()
+    ...(typeof raw.boundStartReplyWith === 'string'
       ? { boundStartReplyWith: raw.boundStartReplyWith.slice(0, 300) }
       : {}),
     ...(fallbackProfileId ? { fallbackProfileId } : {}),
@@ -588,11 +588,11 @@ export const applyConnectionProfileFullSnapshot = (
     genPatch.reasoningTemplateId = profile.boundReasoningTemplateId;
     result.updatedGenerationFields.push('思维链模板');
   }
-  if (profile.boundStoppingStrings && profile.boundStoppingStrings.length > 0) {
+  if (profile.boundStoppingStrings !== undefined) {
     genPatch.customStoppingStrings = [...profile.boundStoppingStrings];
     result.updatedGenerationFields.push('停止词');
   }
-  if (profile.boundStartReplyWith !== undefined && profile.boundStartReplyWith.trim()) {
+  if (profile.boundStartReplyWith !== undefined) {
     genPatch.userPromptBias = profile.boundStartReplyWith;
     result.updatedGenerationFields.push('开头引导');
   }

@@ -17,6 +17,7 @@ interface ImmersiveStoryCardProps {
   searchQuery?: string;
   forbidExternalMedia?: boolean;
   onAllowExternalMedia?: () => void;
+  wrapProse?: (prose: React.ReactNode, length: number) => React.ReactNode;
 }
 
 const Section: React.FC<{
@@ -50,7 +51,7 @@ const Prose: React.FC<{
     : segment.text.split(/\r?\n/).filter(line => line.trim()).map((line, part) => <p key={`prose-${index}-${part}`}><TavernMessageContent content={line} searchQuery={searchQuery} enabled={false} isUser={false} isDark forbidExternalMedia={forbidExternalMedia} onAllowExternalMedia={onAllowExternalMedia} /></p>))}
 </>;
 
-export const ImmersiveStoryCard: React.FC<ImmersiveStoryCardProps> = ({ view, memory, template = IMMERSIVE_TEMPLATES[DEFAULT_IMMERSIVE_TEMPLATE], onPickMove, onOpenGroupSettings, fontSize = 14, searchQuery = '', forbidExternalMedia = false, onAllowExternalMedia }) => {
+export const ImmersiveStoryCard: React.FC<ImmersiveStoryCardProps> = ({ view, memory, template = IMMERSIVE_TEMPLATES[DEFAULT_IMMERSIVE_TEMPLATE], onPickMove, onOpenGroupSettings, fontSize = 14, searchQuery = '', forbidExternalMedia = false, onAllowExternalMedia, wrapProse }) => {
   const prefix = useId();
   const [open, setOpen] = useState({ status: false, group: false, sketch: false, memory: false, moves: false });
   const toggle = (key: keyof typeof open) => setOpen(current => ({ ...current, [key]: !current[key] }));
@@ -63,6 +64,7 @@ export const ImmersiveStoryCard: React.FC<ImmersiveStoryCardProps> = ({ view, me
     const value = view.playerStatus[key];
     return value ? [{ key, label: IMMERSIVE_PLAYER_FIELDS[key].label, value }] : [];
   });
+  const prose = <div className="story-prose"><Prose text={view.body} searchQuery={searchQuery} forbidExternalMedia={forbidExternalMedia} onAllowExternalMedia={onAllowExternalMedia} /></div>;
   const groupLabel = template === IMMERSIVE_TEMPLATES.classic ? view.groupTitle || template.group[0] : template.group[0];
   return <article className="immersive-story" style={style}>
     {(status.date || status.time || status.clock) && <header className="story-date-header">
@@ -71,7 +73,7 @@ export const ImmersiveStoryCard: React.FC<ImmersiveStoryCardProps> = ({ view, me
       {(status.weekday || status.season) && <div className="story-season">{[status.weekday, status.season].filter(Boolean).join(' · ')}</div>}
       {status.clock && <time className="story-clock">{status.clock}</time>}
     </header>}
-    <div className="story-prose"><Prose text={view.body} searchQuery={searchQuery} forbidExternalMedia={forbidExternalMedia} onAllowExternalMedia={onAllowExternalMedia} /></div>
+    {wrapProse ? wrapProse(prose, view.body.length) : prose}
     <div className="story-sections">
       <Section id={`${prefix}-status`} title="玩家状态栏" subtitle="Player status" open={open.status} onToggle={() => toggle('status')}>
         {rows.length ? <dl className="story-table">

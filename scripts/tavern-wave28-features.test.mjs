@@ -204,7 +204,7 @@ test('Wave 28 #3: Gallery fullscreen lightbox, slideshow, wallpaper/avatar/delet
   assert.equal(chatSrc.includes('好感'), false, 'TavernChatTab.tsx must never contain 好感');
   assert.ok(chatSrc.includes('showHardwareDiagModal'), 'TavernChatTab must wire Hardware Diag modal');
   assert.ok(chatSrc.includes('handleSlashDataBankOp'), 'TavernChatTab must wire /db-* slash handler');
-  assert.ok(chatSrc.includes('onSetWallpaper={(url)'), 'TavernChatTab must wire gallery onSetWallpaper');
-  assert.ok(chatSrc.includes('onSetAvatar={(url)'), 'TavernChatTab must wire gallery onSetAvatar');
+  assert.match(chatSrc, /onSetWallpaper=\{async \(url\)[\s\S]{0,350}await store\.patchCardInPlaceAsync/);
+  assert.match(chatSrc, /onSetAvatar=\{async \(url\)[\s\S]{0,350}await store\.patchCardInPlaceAsync/);
   assert.ok(chatSrc.includes('onDeleteItems={(ids)'), 'TavernChatTab must wire gallery onDeleteItems');
 });

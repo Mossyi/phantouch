@@ -92,7 +92,7 @@ import { fetchCharacterCardFromUrl } from '../../core/tavern/tavernCardUrlImport
 import {
   buildRecentTavernChatsAsync,
   formatRelativeChatTime,
-  loadPinnedTavernChatCardIds,
+  prunePinnedTavernChats,
   togglePinnedTavernChatCard,
   type TavernRecentChatItem,
 } from '../../core/tavern/tavernRecentChats';
@@ -220,10 +220,35 @@ export const TavernCardsTab: React.FC<Props> = ({
     silentNotice?: boolean;
   } | null>(null);
   const [bulkSelectedIds, setBulkSelectedIds] = useState<Set<string>>(() => new Set());
+  const bulkWriteRef = useRef(false);
+  const [bulkWriting, setBulkWriting] = useState(false);
   const [bulkTagDraft, setBulkTagDraft] = useState('');
   const [bulkWorldbookId, setBulkWorldbookId] = useState('');
+
+  const withBulkCardWrite = async (operation: () => Promise<void>) => {
+    if (bulkWriteRef.current) return;
+    bulkWriteRef.current = true;
+    setBulkWriting(true);
+    try {
+      await operation();
+    } finally {
+      bulkWriteRef.current = false;
+      setBulkWriting(false);
+    }
+  };
+  const runBulkCardPatch = (
+    patch: { pinned?: boolean; hardwareEnchanted?: boolean },
+    label: string,
+  ) => withBulkCardWrite(async () => {
+    const ids = [...bulkSelectedIds];
+    if (!ids.length) return;
+    let saved = 0;
+    for (const id of ids) if (await store.patchCardInPlaceAsync(id, patch)) saved += 1;
+    setCards(store.getCards());
+    showNotice(label + '：成功 ' + saved + ' / ' + ids.length + ' 张' + (saved < ids.length ? '（有未保存项）' : ''));
+  });
   const [recentChatItems, setRecentChatItems] = useState<TavernRecentChatItem[]>([]);
-  const [pinnedChatIds, setPinnedChatIds] = useState<string[]>(() => loadPinnedTavernChatCardIds());
+  const [pinVersion, setPinVersion] = useState(0);
   const [recentChatsExpanded, setRecentChatsExpanded] = useState(false);
   const [showTagManager, setShowTagManager] = useState(false);
   const [editingTagSource, setEditingTagSource] = useState<string | null>(null);
@@ -245,7 +270,7 @@ export const TavernCardsTab: React.FC<Props> = ({
   useEffect(() => {
     let cancelled = false;
     void buildRecentTavernChatsAsync(cards, (cid) => store.getSessionAsync(cid), {
-      pinnedIds: pinnedChatIds,
+      pinnedIds: store.hasHydratedCards() ? prunePinnedTavernChats(cards.map((card) => card.id)) : undefined,
       maxItems: 12,
     }).then((items) => {
       if (!cancelled) setRecentChatItems(items);
@@ -253,7 +278,7 @@ export const TavernCardsTab: React.FC<Props> = ({
     return () => {
       cancelled = true;
     };
-  }, [cards, pinnedChatIds, store]);
+  }, [cards, pinVersion, store]);
 
   const allCardTagEntries = useMemo(() => {
     const counts = new Map<string, number>();
@@ -341,7 +366,7 @@ export const TavernCardsTab: React.FC<Props> = ({
 
   const [tagStyles, setTagStyles] = useState<TavernTagStyleMap>(() => loadTavernTagStyles());
 
-  const handleBulkRemoveTag = async () => {
+  const handleBulkRemoveTag = () => withBulkCardWrite(async () => {
     const tag = bulkTagDraft.trim().slice(0, 24);
     if (!tag || bulkSelectedIds.size === 0) return;
     const toUpdate = batchApplyTagToCards(cards, bulkSelectedIds, tag, 'remove');
@@ -351,26 +376,28 @@ export const TavernCardsTab: React.FC<Props> = ({
     }
     let updated = 0;
     for (const nextCard of toUpdate) {
-      if (await store.updateCardInPlaceAsync(nextCard)) updated += 1;
+      if (await store.patchCardInPlaceAsync(nextCard.id, (current) => {
+        const [next] = batchApplyTagToCards([current], new Set([current.id]), tag, 'remove');
+        return next ? { tags: next.tags, tag: next.tag } : {};
+      })) updated += 1;
     }
     setCards(store.getCards());
     setBulkTagDraft('');
     showNotice(`已从 ${updated} 张角色卡批量移除标签「${tag}」`);
-  };
+  });
 
-  const handleBulkAddTag = async () => {
+  const handleBulkAddTag = () => withBulkCardWrite(async () => {
     const tag = bulkTagDraft.trim().slice(0, 24);
     if (!tag || bulkSelectedIds.size === 0) return;
     let updated = 0;
     let failed = 0;
     for (const card of cards) {
       if (!bulkSelectedIds.has(card.id)) continue;
-      const existingTags = card.tags && card.tags.length > 0
-        ? card.tags
-        : card.tag.split('/').map((t) => t.trim()).filter(Boolean);
-      const nextTags = [...new Set([...existingTags, tag])].slice(0, 20);
-      const nextTagLabel = nextTags.join('/').slice(0, 120);
-      const saved = await store.updateCardInPlaceAsync({ ...card, tags: nextTags, tag: nextTagLabel });
+      const saved = await store.patchCardInPlaceAsync(card.id, (current) => {
+        const existingTags = current.tags?.length ? current.tags : current.tag.split('/').map((tag) => tag.trim()).filter(Boolean);
+        const tags = [...new Set([...existingTags, tag])].slice(0, 20);
+        return { tags, tag: tags.join('/').slice(0, 120) };
+      });
       if (saved) updated += 1;
       else failed += 1;
     }
@@ -381,7 +408,7 @@ export const TavernCardsTab: React.FC<Props> = ({
         ? `已为 ${updated} 张角色卡添加标签「${tag}」，${failed} 张保存失败`
         : `已为 ${updated} 张角色卡批量添加标签「${tag}」`,
     );
-  };
+  });
 
   const handleBulkExportCards = async () => {
     const chosen = cards.filter((c) => bulkSelectedIds.has(c.id));
@@ -427,6 +454,7 @@ export const TavernCardsTab: React.FC<Props> = ({
   };
 
   const handleBulkDeleteCards = () => {
+    if (bulkWriteRef.current) return;
     const targets = cards.filter((c) => bulkSelectedIds.has(c.id));
     if (targets.length === 0) {
       showNotice('未选中可删除的角色卡');
@@ -3638,9 +3666,9 @@ export const TavernCardsTab: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        const res = togglePinnedTavernChatCard(item.cardId);
-                        setPinnedChatIds(res.pinnedIds);
-                        showNotice(res.pinned ? `📌 已置顶「${item.cardName}」会话` : `已取消置顶「${item.cardName}」`);
+                        const res = togglePinnedTavernChatCard(item.cardId, store.hasHydratedCards() ? store.getCards().map((card) => card.id) : undefined);
+                        setPinVersion((version) => version + 1);
+                        showNotice(res.error || (res.pinned ? `📌 已置顶「${item.cardName}」会话` : `已取消置顶「${item.cardName}」`));
                       }}
                       title={item.pinned ? '取消置顶会话' : '置顶会话'}
                       className={`shrink-0 rounded-lg border px-2 py-1 text-[9px] font-bold transition ${
@@ -3888,7 +3916,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                   </button>
                   <button
                     type="button"
-                    disabled={bulkSelectedIds.size === 0}
+                    disabled={bulkWriting || bulkSelectedIds.size === 0}
                     onClick={() => setBulkSelectedIds(new Set())}
                     className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 font-bold text-slate-500 disabled:opacity-40"
                   >
@@ -3896,15 +3924,10 @@ export const TavernCardsTab: React.FC<Props> = ({
                   </button>
                   <button
                     type="button"
-                    disabled={bulkSelectedIds.size === 0}
-                    onClick={async () => {
-                      const targets = cards.filter((c) => bulkSelectedIds.has(c.id));
-                      const allPinned = targets.every((c) => c.pinned === true);
-                      for (const c of targets) {
-                        await store.updateCardInPlaceAsync({ ...c, pinned: !allPinned });
-                      }
-                      setCards(store.getCards());
-                      showNotice(allPinned ? `已取消 ${targets.length} 张角色卡星标` : `⭐ 已批量星标置顶 ${targets.length} 张角色卡`);
+                    disabled={bulkWriting || bulkSelectedIds.size === 0}
+                    onClick={() => {
+                      const allPinned = store.getCards().filter((card) => bulkSelectedIds.has(card.id)).every((card) => card.pinned);
+                      void runBulkCardPatch({ pinned: !allPinned }, allPinned ? '批量取消星标' : '批量星标');
                     }}
                     className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 font-bold text-amber-800 disabled:opacity-40"
                   >
@@ -3912,37 +3935,23 @@ export const TavernCardsTab: React.FC<Props> = ({
                   </button>
                   <button
                     type="button"
-                    disabled={bulkSelectedIds.size === 0}
-                    onClick={async () => {
-                      const targets = cards.filter((c) => bulkSelectedIds.has(c.id));
-                      for (const c of targets) {
-                        if (!c.hardwareEnchanted) await store.updateCardInPlaceAsync({ ...c, hardwareEnchanted: true });
-                      }
-                      setCards(store.getCards());
-                      showNotice(`⚡ 已为 ${targets.length} 张角色卡批量开启硬件联动授权`);
-                    }}
+                    disabled={bulkWriting || bulkSelectedIds.size === 0}
+                    onClick={() => void runBulkCardPatch({ hardwareEnchanted: true }, '批量开启硬件联动授权')}
                     className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 font-bold text-amber-800 disabled:opacity-40"
                   >
                     ⚡ 批量开硬件
                   </button>
                   <button
                     type="button"
-                    disabled={bulkSelectedIds.size === 0}
-                    onClick={async () => {
-                      const targets = cards.filter((c) => bulkSelectedIds.has(c.id));
-                      for (const c of targets) {
-                        if (c.hardwareEnchanted) await store.updateCardInPlaceAsync({ ...c, hardwareEnchanted: false });
-                      }
-                      setCards(store.getCards());
-                      showNotice(`🔒 已为 ${targets.length} 张角色卡批量关闭硬件联动授权`);
-                    }}
+                    disabled={bulkWriting || bulkSelectedIds.size === 0}
+                    onClick={() => void runBulkCardPatch({ hardwareEnchanted: false }, '批量关闭硬件联动授权')}
                     className="rounded-lg border border-slate-200 bg-slate-100 px-2 py-0.5 font-bold text-slate-700 disabled:opacity-40"
                   >
                     🔒 批量关硬件
                   </button>
                   <button
                     type="button"
-                    disabled={bulkSelectedIds.size === 0}
+                    disabled={bulkWriting || bulkSelectedIds.size === 0}
                     onClick={handleBulkExportCards}
                     className="rounded-lg border border-cyan-200 bg-cyan-50 px-2 py-0.5 font-bold text-cyan-700 disabled:opacity-40"
                   >
@@ -3950,7 +3959,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                   </button>
                   <button
                     type="button"
-                    disabled={bulkSelectedIds.size === 0}
+                    disabled={bulkWriting || bulkSelectedIds.size === 0}
                     onClick={() => { void handleBulkExportZip(); }}
                     className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-bold text-indigo-700 disabled:opacity-40"
                   >
@@ -3958,7 +3967,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                   </button>
                   <button
                     type="button"
-                    disabled={bulkSelectedIds.size === 0}
+                    disabled={bulkWriting || bulkSelectedIds.size === 0}
                     onClick={handleBulkDeleteCards}
                     className="rounded-lg bg-rose-500 px-2 py-0.5 font-bold text-white disabled:opacity-40"
                   >
@@ -3975,7 +3984,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                 />
                 <button
                   type="button"
-                  disabled={!bulkTagDraft.trim() || bulkSelectedIds.size === 0}
+                  disabled={bulkWriting || !bulkTagDraft.trim() || bulkSelectedIds.size === 0}
                   onClick={handleBulkAddTag}
                   className="rounded-lg bg-pink-500 px-2.5 py-1 text-[10px] font-bold text-white disabled:opacity-40"
                 >
@@ -3983,7 +3992,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={!bulkTagDraft.trim() || bulkSelectedIds.size === 0}
+                  disabled={bulkWriting || !bulkTagDraft.trim() || bulkSelectedIds.size === 0}
                   onClick={handleBulkRemoveTag}
                   className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-bold text-rose-600 disabled:opacity-40"
                 >
@@ -4007,7 +4016,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                   </select>
                   <button
                     type="button"
-                    disabled={!bulkWorldbookId || bulkSelectedIds.size === 0}
+                    disabled={bulkWriting || !bulkWorldbookId || bulkSelectedIds.size === 0}
                     onClick={() => {
                       const targetIds = [...bulkSelectedIds];
                       const nextBooks = worldbooks.map((wb) => {

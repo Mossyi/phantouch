@@ -259,6 +259,8 @@ test('Round10 #9: TavernChatTab, TavernCardsTab & TavernStore structural regress
   assert.match(chatSrc, /branchHydrationRef\.current\.then\(\(\) => \{[\s\S]{0,160}runAutoQuickReplies\(trigger\)/);
   assert.match(chatSrc, /historyMessages:\s*Math\.max\(1,\s*compiledMessagesWithBias\.length\)/);
   assert.doesNotMatch(chatSrc, /if \(mvuOutcome\.changedKeys\.length > 0 && mvuOutcome\.cleanedReply\)/);
-  assert.match(cardsSrc, /store\.updateCardInPlaceAsync\(\{\s*\.\.\.card,\s*tags:\s*nextTags,\s*tag:\s*nextTagLabel\s*\}\)/);
+  const bulkTag = cardsSrc.slice(cardsSrc.indexOf('const handleBulkAddTag'), cardsSrc.indexOf('const handleBulkExportCards'));
+  assert.match(bulkTag, /store\.patchCardInPlaceAsync\(card\.id, \(current\) =>/);
+  assert.doesNotMatch(bulkTag, /store\.updateCardInPlaceAsync/);
   assert.match(dataSrc, /const prevCards = this\.cards;\s*const prevActiveId = this\.activeCardId;[\s\S]{0,260}if \(!saved\) \{\s*this\.cards = prevCards;\s*this\.activeCardId = prevActiveId;\s*return false;\s*\}/);
 });

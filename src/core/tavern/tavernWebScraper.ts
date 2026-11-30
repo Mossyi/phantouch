@@ -102,6 +102,7 @@ export interface ExtractedWebArticle {
   title: string;
   text: string;
   charCount: number;
+  truncated?: boolean;
 }
 
 /**
@@ -118,12 +119,14 @@ export const extractReadableTextFromHtml = (
 
   const looksLikeHtml = /<(?:!doctype|html|head|body|article|main|div|p|h1|h2|section|script)\b/i.test(input);
   if (!looksLikeHtml) {
-    const cleanPlain = input.replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, MAX_WEB_SCRAPE_TEXT_CHARS);
+    const plain = input.replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    const cleanPlain = plain.slice(0, MAX_WEB_SCRAPE_TEXT_CHARS);
     const firstHeading = cleanPlain.match(/^#\s+(.{1,80})/m)?.[1]?.trim();
     return {
       title: (firstHeading || fallbackTitleFromUrl(sourceUrl)).slice(0, 80),
       text: cleanPlain,
       charCount: cleanPlain.length,
+      ...(plain.length > cleanPlain.length ? { truncated: true } : {}),
     };
   }
 
@@ -175,6 +178,7 @@ export const extractReadableTextFromHtml = (
     title,
     text: trimmed,
     charCount: trimmed.length,
+    ...(text.length > trimmed.length ? { truncated: true } : {}),
   };
 };
 
@@ -359,6 +363,7 @@ export const fetchWebPageForDataBank = async (
   }
 
   const extracted = extractReadableTextFromHtml(html, finalUrl);
+  if (extracted.truncated) throw new Error(`网页正文超过 ${MAX_WEB_SCRAPE_TEXT_CHARS} 字符，未导入`);
   if (extracted.text.length < 20) {
     throw new Error('未能从该页面提取到有效正文（可能是纯动态渲染站点或需要登录）');
   }

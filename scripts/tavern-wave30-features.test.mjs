@@ -214,7 +214,10 @@ test('Wave 30 UI & Safety contracts across App, TavernView, CardsTab, DiagCard, 
 
   const chatSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8');
   assert.equal(chatSrc.includes('好感'), false, 'TavernChatTab.tsx must never contain 好感');
-  assert.ok(chatSrc.includes('data-tavern-fullscreen-pill="true"'), 'TavernChatTab must render floating safety pill in fullscreen mode');
+  const emergencySrc = fs.readFileSync(path.resolve(ROOT, 'src/components/EmergencyStopBtn.tsx'), 'utf8');
+  assert.ok(emergencySrc.includes('data-tavern-fullscreen-pill="true"'), 'App-owned emergency control renders the compact fullscreen pill');
+  assert.ok(appSrc.includes('compact={hideAppChromeForTavernFullscreen}'));
+  assert.ok(!chatSrc.includes('data-tavern-fullscreen-pill="true"'), 'only one fullscreen emergency control');
   assert.ok(chatSrc.includes('showMacroBrowserModal'), 'TavernChatTab must wire TavernMacroBrowserModal');
   assert.ok(chatSrc.includes('showRecentChatsModal'), 'TavernChatTab must wire TavernRecentChatsModal');
   assert.ok(chatSrc.includes('isVideoBackgroundUrl(effectiveSceneWallpaper)'), 'TavernChatTab must render <video> for dynamic wallpapers');

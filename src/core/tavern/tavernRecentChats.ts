@@ -34,27 +34,38 @@ export const loadPinnedTavernChatCardIds = (): string[] => {
   }
 };
 
-export const savePinnedTavernChatCardIds = (ids: readonly string[]): string[] => {
-  const clean = [...new Set(ids.filter((id) => typeof id === 'string' && id.trim().length > 0).map((id) => id.trim()))]
-    .slice(0, MAX_PINNED_TAVERN_CHATS);
-  if (typeof localStorage !== 'undefined') {
-    try {
-      localStorage.setItem(TAVERN_PINNED_CHATS_KEY, JSON.stringify(clean));
-    } catch {
-      // ignore quota
-    }
+export const savePinnedTavernChatCardIds = (ids: readonly string[]): boolean => {
+  const clean = [...new Set(ids.map((id) => id.trim()).filter(Boolean))];
+  if (clean.length > MAX_PINNED_TAVERN_CHATS || typeof localStorage === 'undefined') return false;
+  try {
+    localStorage.setItem(TAVERN_PINNED_CHATS_KEY, JSON.stringify(clean));
+    return true;
+  } catch {
+    return false;
   }
-  return clean;
 };
 
-export const togglePinnedTavernChatCard = (cardId: string): { pinned: boolean; pinnedIds: string[] } => {
-  const cleanId = String(cardId || '').trim();
-  if (!cleanId) return { pinned: false, pinnedIds: loadPinnedTavernChatCardIds() };
+export const prunePinnedTavernChats = (validIds: readonly string[]): string[] => {
   const current = loadPinnedTavernChatCardIds();
+  const valid = new Set(validIds);
+  const next = current.filter((id) => valid.has(id));
+  if (next.length !== current.length) savePinnedTavernChatCardIds(next);
+  return next;
+};
+
+export const togglePinnedTavernChatCard = (cardId: string, validIds?: readonly string[]): {
+  pinned: boolean; pinnedIds: string[]; error?: string;
+} => {
+  const cleanId = String(cardId || '').trim();
+  const current = validIds ? prunePinnedTavernChats(validIds) : loadPinnedTavernChatCardIds();
   const exists = current.includes(cleanId);
+  if (!cleanId || (validIds && !validIds.includes(cleanId))) return { pinned: false, pinnedIds: current, error: '该角色已不存在' };
+  if (!exists && current.length >= MAX_PINNED_TAVERN_CHATS) {
+    return { pinned: false, pinnedIds: current, error: '最多置顶 20 个会话，请先取消其中一个' };
+  }
   const next = exists ? current.filter((id) => id !== cleanId) : [cleanId, ...current];
-  const saved = savePinnedTavernChatCardIds(next);
-  return { pinned: !exists, pinnedIds: saved };
+  if (!savePinnedTavernChatCardIds(next)) return { pinned: exists, pinnedIds: current, error: '会话置顶保存失败' };
+  return { pinned: !exists, pinnedIds: next };
 };
 
 export const formatRelativeChatTime = (timestamp: number, now = Date.now()): string => {

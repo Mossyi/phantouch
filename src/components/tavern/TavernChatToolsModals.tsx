@@ -1,3 +1,5 @@
+import { useOverlayBack } from './useOverlayBack';
+import { isTavernVideoWallpaperMime, MAX_TAVERN_VIDEO_WALLPAPER_BYTES, normalizeSceneWallpaper } from '../../core/tavern/tavernData';
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -42,6 +44,7 @@ import {
   TAVERN_MACRO_CATEGORY_LABELS,
   expandTavernMacros,
   type TavernMacroCategory,
+  previewTavernMacros,
   type TavernMacroContext,
 } from '../../core/tavern/tavernMacros';
 import { formatRelativeChatTime, type TavernRecentChatItem } from '../../core/tavern/tavernRecentChats';
@@ -78,7 +81,8 @@ import {
   getCardImagePrompt,
   listAllTavernImageStylePresets,
   loadTavernImageStyleSettings,
-  saveCardImagePrompt,
+  saveCardImagePromptChecked,
+  MAX_CARD_IMAGE_PROMPT_LENGTH,
   saveTavernImageStyleSettings,
   TAVERN_IMAGINE_MODES,
   type TavernImageStylePreset,
@@ -1405,6 +1409,10 @@ export const TavernGalleryModal: React.FC<TavernGalleryModalProps> = ({
   const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'name'>('newest');
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [slideshowPlaying, setSlideshowPlaying] = useState(false);
+  useOverlayBack(() => {
+    setSlideshowPlaying(false);
+    setLightboxIdx(null);
+  }, open && lightboxIdx !== null);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const touchStartXRef = React.useRef<number | null>(null);
@@ -1450,10 +1458,7 @@ export const TavernGalleryModal: React.FC<TavernGalleryModalProps> = ({
   useEffect(() => {
     if (!open || lightboxIdx === null) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setSlideshowPlaying(false);
-        setLightboxIdx(null);
-      } else if (e.key === 'ArrowRight' && visible.length > 1) {
+      if (e.key === 'ArrowRight' && visible.length > 1) {
         setLightboxIdx((cur) => (cur === null ? 0 : (cur + 1) % visible.length));
       } else if (e.key === 'ArrowLeft' && visible.length > 1) {
         setLightboxIdx((cur) => (cur === null ? 0 : (cur - 1 + visible.length) % visible.length));
@@ -2196,7 +2201,7 @@ export interface TavernWallpaperModalProps {
     nextOverlay: number,
     nextFit?: 'cover' | 'contain',
     nextBlur?: number,
-  ) => void;
+  ) => Promise<boolean>;
   onClose: () => void;
 }
 
@@ -2224,6 +2229,8 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
   const [draftBlur, setDraftBlur] = useState<number>(() => clampBlur(blur));
   const [videoUrlInput, setVideoUrlInput] = useState('');
   const [uploadError, setUploadError] = useState('');
+  const [savingWallpaper, setSavingWallpaper] = useState(false);
+  const [failedPreviewUrl, setFailedPreviewUrl] = useState<string | undefined>();
   const [extractedPalette, setExtractedPalette] = useState<GeneratedWallpaperThemePalette | null>(null);
   const [extractingPalette, setExtractingPalette] = useState(false);
   const [bgCategoryFilter, setBgCategoryFilter] = useState('全部');
@@ -2241,6 +2248,7 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
       setDraftBlur(clampBlur(blur));
       setVideoUrlInput('');
       setUploadError('');
+      setFailedPreviewUrl(undefined);
       setExtractedPalette(null);
       setBgNameDraft('');
       setBgKeywordsDraft('');
@@ -2273,7 +2281,7 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
   const isDraftVideo = isVideoBackgroundUrl(draftUrl);
 
   const handleSaveToLibrary = () => {
-    if (!draftUrl || !onUpdateSceneBackgrounds) return;
+    if (!draftUrl || failedPreviewUrl === draftUrl || !onUpdateSceneBackgrounds) return;
     const keywords = bgKeywordsDraft
       .split(/[,，、\s]+/)
       .map((s) => s.trim())
@@ -2301,11 +2309,11 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
     e.target.value = '';
     if (!file) return;
     if (file.type.startsWith('video/')) {
-      if (!/^video\/(?:mp4|webm|ogg)$/i.test(file.type)) {
-        setUploadError('动态壁纸仅支持 MP4 / WebM 短视频');
+      if (!isTavernVideoWallpaperMime(file.type)) {
+        setUploadError('动态壁纸仅支持 MP4 / WebM / Ogg 短视频');
         return;
       }
-      if (file.size > 4_000_000) {
+      if (file.size > MAX_TAVERN_VIDEO_WALLPAPER_BYTES) {
         setUploadError('本地动态视频壁纸请控制在 4 MB 以内（更大视频请填下方外链 URL）');
         return;
       }
@@ -2317,7 +2325,9 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
           reader.onload = () => resolve(String(reader.result || ''));
           reader.readAsDataURL(file);
         });
-        setDraftUrl(dataUrl);
+        const validated = normalizeSceneWallpaper(dataUrl);
+        if (!validated) throw new Error('视频壁纸格式或大小无效');
+        setDraftUrl(validated);
       } catch (err) {
         setUploadError(err instanceof Error ? err.message : '视频壁纸读取失败');
       }
@@ -2361,11 +2371,16 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
 
         <div data-allow-scroll="true" className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 space-y-3.5">
           <div className="relative h-32 w-full overflow-hidden rounded-2xl border border-slate-200 bg-slate-900">
+            {draftUrl && failedPreviewUrl === draftUrl && (
+              <p role="alert" className="absolute inset-x-0 bottom-0 z-10 bg-rose-950 px-2 py-1 text-white">无法载入该壁纸，请更换文件或链接。</p>
+            )}
             {draftUrl ? (
               <>
                 {isDraftVideo ? (
                   <video
                     src={draftUrl}
+                    onError={() => setFailedPreviewUrl(draftUrl)}
+                    onLoadedData={() => setFailedPreviewUrl((current) => current === draftUrl ? undefined : current)}
                     autoPlay
                     loop
                     muted
@@ -2376,6 +2391,8 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
                 ) : (
                   <img
                     src={draftUrl}
+                    onError={() => setFailedPreviewUrl(draftUrl)}
+                    onLoad={() => setFailedPreviewUrl((current) => current === draftUrl ? undefined : current)}
                     alt="壁纸预览"
                     className={`h-full w-full ${draftFit === 'contain' ? 'object-contain' : 'object-cover'}`}
                     style={draftBlur > 0 ? { filter: `blur(${draftBlur}px)` } : undefined}
@@ -2544,9 +2561,9 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
               type="button"
               disabled={!videoUrlInput.trim()}
               onClick={() => {
-                const candidate = videoUrlInput.trim();
-                if (!/^https?:\/\//i.test(candidate)) {
-                  setUploadError('请输入以 http:// 或 https:// 开头的图片/视频直链');
+                const candidate = normalizeSceneWallpaper(videoUrlInput);
+                if (!candidate || !/^https?:\/\//i.test(candidate)) {
+                  setUploadError('请输入有效的 HTTPS 图片/视频直链（本机 HTTP 除外）');
                   return;
                 }
                 setUploadError('');
@@ -2722,9 +2739,15 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => {
-                onSave(draftUrl, draftOverlay, draftFit, draftBlur);
-                onClose();
+              disabled={savingWallpaper || Boolean(draftUrl && failedPreviewUrl === draftUrl)}
+              onClick={async () => {
+                setSavingWallpaper(true);
+                try {
+                  if (await onSave(draftUrl, draftOverlay, draftFit, draftBlur)) onClose();
+                  else setUploadError('保存失败，请检查壁纸地址、格式或剩余存储空间');
+                } finally {
+                  setSavingWallpaper(false);
+                }
               }}
               className="rounded-xl bg-pink-500 px-4 py-1.5 text-[11px] font-black text-white shadow-sm hover:bg-pink-600"
             >
@@ -8921,8 +8944,9 @@ export const TavernImagineModal: React.FC<TavernImagineModalProps> = ({
   const [freeSubject, setFreeSubject] = useState('');
   const [cardAppearance, setCardAppearance] = useState(() => getCardImagePrompt(cardId));
   const [showAppearanceEditor, setShowAppearanceEditor] = useState(false);
-  const [editedPrompt, setEditedPrompt] = useState('');
-  const [editedNegative, setEditedNegative] = useState('');
+  const [appearanceSaveFailed, setAppearanceSaveFailed] = useState(false);
+  const [promptOverride, setEditedPrompt] = useState<string | null>(null);
+  const [negativeOverride, setEditedNegative] = useState<string | null>(null);
   const [showNewStyleForm, setShowNewStyleForm] = useState(false);
   const [newStyleName, setNewStyleName] = useState('');
   const [newStylePrefix, setNewStylePrefix] = useState('');
@@ -8931,6 +8955,9 @@ export const TavernImagineModal: React.FC<TavernImagineModalProps> = ({
   useEffect(() => {
     if (!open) return;
     setCardAppearance(getCardImagePrompt(cardId));
+    setAppearanceSaveFailed(false);
+    setEditedPrompt(null);
+    setEditedNegative(null);
   }, [open, cardId]);
 
   const allStyles = useMemo(() => listAllTavernImageStylePresets(styleSettings), [styleSettings]);
@@ -8952,13 +8979,15 @@ export const TavernImagineModal: React.FC<TavernImagineModalProps> = ({
     stylePreset: activeStyle,
   }), [mode, cardId, cardAppearance, charName, charDescription, scenario, lastMessage, userPersona, freeSubject, activeStyle]);
 
-  useEffect(() => {
-    if (!open) return;
-    setEditedPrompt(composed.prompt);
-    setEditedNegative(composed.negativePrompt);
-    // 仅在弹窗打开或主动切换取景模式/画风/自由词/角色固定外貌词时同步推荐词，避免后台新消息覆盖用户正在精修的 Prompt
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, mode, activeStyle.id, freeSubject, cardAppearance.positive, cardAppearance.negative]);
+  const editedPrompt = promptOverride ?? composed.prompt;
+  const editedNegative = negativeOverride ?? composed.negativePrompt;
+  const updateAppearance = (field: 'positive' | 'negative', value: string, normalizeDraft = false) => {
+    if (!cardId) return;
+    const next = { ...cardAppearance, [field]: value.slice(0, MAX_CARD_IMAGE_PROMPT_LENGTH) };
+    const result = saveCardImagePromptChecked(cardId, next);
+    setCardAppearance(normalizeDraft ? result.prompt : next);
+    setAppearanceSaveFailed(!result.saved);
+  };
 
   if (!open) return null;
 
@@ -9160,7 +9189,7 @@ export const TavernImagineModal: React.FC<TavernImagineModalProps> = ({
                   className="flex items-center gap-1.5 text-left text-[10.5px] font-black text-pink-800"
                 >
                   <span>🎨 角色固定外貌词（防跨轮换头）</span>
-                  {(cardAppearance.positive || cardAppearance.negative) && (
+                  {!appearanceSaveFailed && (cardAppearance.positive || cardAppearance.negative) && (
                     <span className="rounded-full bg-pink-500 px-1.5 py-0.5 text-[8.5px] font-bold text-white">已锁定</span>
                   )}
                 </button>
@@ -9172,26 +9201,23 @@ export const TavernImagineModal: React.FC<TavernImagineModalProps> = ({
                   {showAppearanceEditor ? '收起' : '编辑外貌锁'}
                 </button>
               </div>
+              {appearanceSaveFailed && <p role="alert" className="text-[10px] text-rose-700">外貌锁未保存，当前只在此弹窗生效。</p>}
               {showAppearanceEditor ? (
                 <div className="space-y-1.5 pt-1">
                   <textarea
                     rows={2}
                     value={cardAppearance.positive}
-                    onChange={(e) => {
-                      const next = { ...cardAppearance, positive: e.target.value };
-                      setCardAppearance(next);
-                      saveCardImagePrompt(cardId, next);
-                    }}
+                    maxLength={MAX_CARD_IMAGE_PROMPT_LENGTH}
+                    onChange={(e) => updateAppearance('positive', e.target.value)}
+                    onBlur={(e) => updateAppearance('positive', e.target.value, true)}
                     placeholder="角色固定外貌/发色/瞳色/服饰提示词（如：silver long hair, crimson eyes, gothic black lace dress）"
                     className="w-full rounded-xl border border-pink-200 bg-white p-2 font-mono text-[10px] text-slate-800 outline-none focus:border-pink-400"
                   />
                   <input
                     value={cardAppearance.negative}
-                    onChange={(e) => {
-                      const next = { ...cardAppearance, negative: e.target.value };
-                      setCardAppearance(next);
-                      saveCardImagePrompt(cardId, next);
-                    }}
+                    maxLength={MAX_CARD_IMAGE_PROMPT_LENGTH}
+                    onChange={(e) => updateAppearance('negative', e.target.value)}
+                    onBlur={(e) => updateAppearance('negative', e.target.value, true)}
                     placeholder="角色专属负向词（可选，如：short hair, glasses, modern clothes）"
                     className="w-full rounded-xl border border-pink-200 bg-white px-2.5 py-1.5 font-mono text-[10px] text-slate-700 outline-none focus:border-pink-400"
                   />
@@ -9242,6 +9268,10 @@ export const TavernImagineModal: React.FC<TavernImagineModalProps> = ({
                   placeholder="负向词（Negative Prompt）"
                   className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-[10px] text-slate-600 outline-none"
                 />
+                {(promptOverride !== null || negativeOverride !== null) && (
+                  <button type="button" onClick={() => { setEditedPrompt(null); setEditedNegative(null); }}
+                    className="text-[10px] font-bold text-pink-700">恢复推荐提示词</button>
+                )}
               </div>
             ) : (
               <p className="line-clamp-3 rounded-xl bg-white/90 px-2.5 py-1.5 font-mono text-[9.5px] leading-relaxed text-slate-500">
@@ -9332,11 +9362,7 @@ export const TavernMacroBrowserModal: React.FC<TavernMacroBrowserModalProps> = (
   const sandboxOutput = useMemo(() => {
     if (!open || !sandboxExpr.trim()) return '';
     try {
-      const safeCtx: TavernMacroContext = {
-        ...macroContext,
-        variables: macroContext.variables ? { ...macroContext.variables } : {},
-      };
-      return expandTavernMacros(sandboxExpr, safeCtx);
+      return previewTavernMacros(sandboxExpr, macroContext);
     } catch (err) {
       return `⚠️ 展开异常：${err instanceof Error ? err.message : String(err)}`;
     }
@@ -9428,10 +9454,7 @@ export const TavernMacroBrowserModal: React.FC<TavernMacroBrowserModalProps> = (
             {filteredMacros.map((item) => {
               let livePreview = '';
               try {
-                livePreview = expandTavernMacros(item.sampleExpr, {
-                  ...macroContext,
-                  variables: macroContext.variables ? { ...macroContext.variables } : {},
-                }).replace(/\s+/g, ' ').trim().slice(0, 80);
+                livePreview = previewTavernMacros(item.sampleExpr, macroContext).replace(/\s+/g, ' ').trim().slice(0, 80);
               } catch {
                 livePreview = '';
               }
@@ -9617,7 +9640,7 @@ export const TavernRecentChatsModal: React.FC<TavernRecentChatsModalProps> = ({
 export interface TavernSlashCommandBrowserModalProps {
   open: boolean;
   onInsertCommand: (cmdText: string) => void;
-  onRunCommand: (cmdText: string) => void;
+  onRunCommand: (cmdText: string) => Promise<string | undefined>;
   onClose: () => void;
 }
 
@@ -9637,6 +9660,8 @@ export const TavernSlashCommandBrowserModal: React.FC<TavernSlashCommandBrowserM
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<'all' | TavernSlashCommandCatalogItem['category']>('all');
   const [scriptDraft, setScriptDraft] = useState('/roll 1d20+3');
+  const [scriptError, setScriptError] = useState('');
+  const [scriptRunning, setScriptRunning] = useState(false);
 
   const filteredCommands = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -9688,11 +9713,19 @@ export const TavernSlashCommandBrowserModal: React.FC<TavernSlashCommandBrowserM
                 </button>
                 <button
                   type="button"
-                  disabled={!scriptDraft.trim()}
-                  onClick={() => {
-                    const cmd = scriptDraft.trim();
-                    onClose();
-                    onRunCommand(cmd);
+                  disabled={!scriptDraft.trim() || scriptRunning}
+                  onClick={async () => {
+                    setScriptRunning(true);
+                    setScriptError('');
+                    try {
+                      const error = await onRunCommand(scriptDraft.trim());
+                      if (error) setScriptError(error);
+                      else onClose();
+                    } catch {
+                      setScriptError('执行斜杠命令失败');
+                    } finally {
+                      setScriptRunning(false);
+                    }
                   }}
                   className="rounded-lg bg-cyan-600 px-2.5 py-0.5 text-[9px] font-black text-white hover:bg-cyan-700 disabled:opacity-40"
                 >
@@ -9703,10 +9736,11 @@ export const TavernSlashCommandBrowserModal: React.FC<TavernSlashCommandBrowserM
             <input
               type="text"
               value={scriptDraft}
-              onChange={(e) => setScriptDraft(e.target.value)}
+              onChange={(e) => { setScriptDraft(e.target.value); setScriptError(''); }}
               placeholder="/roll 1d20 | /echo 点数：{{pipe}}"
               className="w-full rounded-xl border border-cyan-200 bg-white px-2.5 py-1.5 font-mono text-[10.5px] text-slate-800 outline-none focus:border-cyan-400"
             />
+            {scriptError && <p role="alert" className="text-[10px] font-bold text-rose-700">{scriptError}</p>}
           </div>
 
           <div className="space-y-2">

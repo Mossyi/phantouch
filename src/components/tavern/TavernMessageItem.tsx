@@ -74,6 +74,7 @@ export interface TavernMessageItemProps {
   onTouchMove: () => void;
   onTouchEnd: (event: React.TouchEvent<HTMLDivElement>, msgId: string, hasCandidates: boolean) => void;
   onTouchCancel: () => void;
+  canSwipeMessage?: () => boolean;
   onContextMenu: (event: React.MouseEvent, msg: ChatMsg) => void;
   onPreviewImage: (img: string) => void;
   onRemoveImage: (msgId: string, index: number) => void;
@@ -247,6 +248,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   onTouchMove,
   onTouchEnd,
   onTouchCancel,
+  canSwipeMessage,
   onContextMenu,
   onPreviewImage,
   onRemoveImage,
@@ -393,6 +395,26 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
     : 'rounded-full p-1.5 hover:bg-pink-50 hover:text-pink-600 transition-colors disabled:cursor-wait disabled:opacity-50';
 
   const isDocumentMode = chatDisplayMode === 'document' && !showImmersive;
+  const wrapOldProse = (prose: React.ReactNode, length: number) => {
+    const canCollapse = collapseLongOldMessages && typeof messageDepth === 'number'
+      && messageDepth >= 2 && !searchQuery.trim() && length > 1200;
+    if (!canCollapse) return prose;
+    return (
+      <div>
+        <div className="relative">
+          <div className={longExpanded ? undefined : 'max-h-72 overflow-hidden'}>{prose}</div>
+          {!longExpanded && (
+            <div className={`pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t ${showImmersive ? 'from-slate-950/80' : 'from-white/90'} to-transparent`} />
+          )}
+        </div>
+        <button type="button" data-no-double-tap="true" aria-expanded={longExpanded}
+          onClick={() => setLongExpanded((value) => !value)}
+          className="mt-1.5 inline-flex items-center gap-1 rounded-full border border-pink-200/90 bg-pink-50/85 px-2.5 py-0.5 text-[9.5px] font-bold text-pink-700 hover:bg-pink-100">
+          {longExpanded ? '收起长楼层' : `📖 展开全文（约 ${length} 字）`}
+        </button>
+      </div>
+    );
+  };
 
   return (
     <div
@@ -422,7 +444,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
         onTouchStart={(event) => {
           if ((event.target as Element).closest('button,input,textarea,select,a')) return;
           const t = event.touches[0];
-          if (t && !isUser && touchSwipeGestures && !isLoading && (isLastAssistantMessage || Boolean(msg.candidateReplies && msg.candidateReplies.length > 1))) {
+          if (t && !isUser && touchSwipeGestures && (canSwipeMessage?.() ?? !isLoading) && (isLastAssistantMessage || Boolean(msg.candidateReplies && msg.candidateReplies.length > 1))) {
             localTouchOriginRef.current = { x: t.clientX, y: t.clientY };
           }
           onTouchStart(event, msg);
@@ -431,7 +453,10 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
           onTouchMove();
           const origin = localTouchOriginRef.current;
           const t = event.touches[0];
-          if (origin && t) {
+          if (!(canSwipeMessage?.() ?? !isLoading) && origin) {
+            localTouchOriginRef.current = null;
+            setSwipeOffsetX(0);
+          } else if (origin && t) {
             const dx = t.clientX - origin.x;
             const dy = t.clientY - origin.y;
             if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.5) {
@@ -474,8 +499,8 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
             ? 'shadow-[0_14px_34px_rgba(18,5,10,.38)]'
             : isDocumentMode
               ? isUser
-                ? 'bg-pink-50/45 border-l-2 border-l-pink-400 text-slate-800'
-                : 'bg-white/85 border-l-2 border-l-slate-300 text-slate-800'
+                ? 'tavern-document-user bg-pink-50/45 border-l-2 border-l-pink-400 text-slate-800'
+                : 'tavern-document-ai bg-white/85 border-l-2 border-l-slate-300 text-slate-800'
               : isUser
             ? msg.isOOC
               ? 'bg-slate-100/95 text-slate-700 border border-slate-300/80 italic shadow-sm'
@@ -496,7 +521,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                 </div>
               )}
               {isDocumentMode && (
-                <span className={`font-black truncate ${isUser ? 'text-pink-600' : 'text-slate-700'}`}>
+                <span className={`tavern-document-name font-black truncate ${isUser ? 'text-pink-600' : 'text-slate-700'}`}>
                   {isUser ? (sandboxContext?.userName || '你') : messageSpeaker.name}
                 </span>
               )}
@@ -784,6 +809,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
           <div className="space-y-2">
             <ImmersiveStoryCard
               view={immersiveView}
+              wrapProse={wrapOldProse}
               memory={immersive.memory}
               template={immersive.template}
               onPickMove={immersive.onPickMove}
@@ -931,19 +957,9 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
         ) : msg.content ? (
           <div className="space-y-1.5" data-tavern-msg-scope={scopedInlineCss ? msgScopeId : undefined}>
             {scopedInlineCss && <style data-tavern-inline-style="">{scopedInlineCss}</style>}
-            {(!msg.translatedContent || translationDisplayMode === 'bilingual' || showOriginalToggle) && (() => {
-              const shouldAutoCollapseLong = Boolean(
-                collapseLongOldMessages
-                && typeof messageDepth === 'number'
-                && messageDepth >= 2
-                && !searchQuery.trim()
-                && displayProseText.length > 1200,
-              );
-              const isCollapsedLong = shouldAutoCollapseLong && !longExpanded;
-              return (
-                <div className="relative">
+            {(!msg.translatedContent || translationDisplayMode === 'bilingual' || showOriginalToggle) && wrapOldProse(
                   <div
-                    className={`whitespace-pre-wrap font-sans ${isCollapsedLong ? 'max-h-72 overflow-hidden' : ''}`}
+                    className="whitespace-pre-wrap font-sans"
                     style={{ fontSize, lineHeight: 1.6 }}
                   >
                     <TavernMessageContent
@@ -961,23 +977,9 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                         <Bookmark className="h-3 w-3 fill-amber-400/80" />
                       </span>
                     )}
-                  </div>
-                  {isCollapsedLong && (
-                    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-white via-white/85 to-transparent" />
-                  )}
-                  {shouldAutoCollapseLong && (
-                    <button
-                      type="button"
-                      data-no-double-tap="true"
-                      onClick={() => setLongExpanded((v) => !v)}
-                      className="relative z-10 mt-1.5 inline-flex items-center gap-1 rounded-full border border-pink-200/90 bg-pink-50/85 px-2.5 py-0.5 text-[9.5px] font-bold text-pink-700 hover:bg-pink-100 transition"
-                    >
-                      {longExpanded ? '收起长楼层' : `📖 展开全文（约 ${displayProseText.length} 字）`}
-                    </button>
-                  )}
-                </div>
-              );
-            })()}
+                  </div>,
+              displayProseText.length,
+            )}
             {msg.translatedContent && (
               <div className={`rounded-xl border px-2.5 py-2 ${translationDisplayMode === 'bilingual' ? 'border-sky-200/80 bg-sky-50/55 text-slate-700' : 'border-transparent bg-transparent px-0 py-0'}`}>
                 <div className="mb-1 flex items-center justify-between gap-2 text-[9px] font-bold text-sky-700">
