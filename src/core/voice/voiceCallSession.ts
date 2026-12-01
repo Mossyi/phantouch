@@ -195,6 +195,7 @@ export class VoiceCallSession {
   };
   private listeners = new Set<Listener>();
   private active = false;
+  private connectGeneration = 0;
   private turnId = 0;
   private queue: SpeechQueue | null = null;
   private turnPromise: Promise<void> | null = null;
@@ -218,6 +219,8 @@ export class VoiceCallSession {
   // 浏览器识别
   private recognition: any = null;
   private finalBuffer = '';
+  private interimBuffer = '';
+  private speechDeadline: ReturnType<typeof setTimeout> | null = null;
   private finalTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly deps: VoiceCallDeps) {
@@ -253,23 +256,25 @@ export class VoiceCallSession {
   async connect(opening?: string): Promise<void> {
     if (this.active) return;
     this.active = true;
+    const generation = ++this.connectGeneration;
     this.set({ phase: 'connecting', error: null, userCaption: '', aiCaption: '' });
     try {
-      if (this.snapshot.sttMode === 'cloud') await this.startMicrophone();
+      if (this.snapshot.sttMode === 'cloud') await this.startMicrophone(generation);
       else this.startBrowserRecognition();
     } catch (error) {
-      this.fail(describeMicrophoneFailure(error));
+      if (this.active && this.connectGeneration === generation) this.fail(describeMicrophoneFailure(error));
       return;
     }
-    if (!this.active) return;
+    if (!this.active || this.connectGeneration !== generation) return;
     this.set({ phase: 'listening', connectedAt: Date.now() });
-    this.requestWakeLock();
+    this.requestWakeLock(generation);
     if (opening) this.startTurn(opening, false);
   }
 
   hangUp() {
     if (!this.active && this.snapshot.phase === 'ended') return;
     this.active = false;
+    ++this.connectGeneration;
     this.interrupt(false);
     this.stopMicrophone();
     this.stopBrowserRecognition();
@@ -287,7 +292,7 @@ export class VoiceCallSession {
         clearTimeout(this.finalTimer);
         this.finalTimer = null;
       }
-      this.finalBuffer = '';
+      this.clearBrowserUtterance();
       if (this.snapshot.phase === 'user_speaking') this.set({ phase: 'listening' });
     }
   }
@@ -314,7 +319,7 @@ export class VoiceCallSession {
         clearTimeout(this.finalTimer);
         this.finalTimer = null;
       }
-      this.finalBuffer = '';
+      this.clearBrowserUtterance();
     }
     this.deps.stopSpeech();
     this.deps.interruptTurn();
@@ -450,12 +455,13 @@ export class VoiceCallSession {
 
   // ================= 云端识别：麦克风 + 语音活动检测 =================
 
-  private async startMicrophone() {
+  private async startMicrophone(generation: number) {
+    const isCurrent = () => this.active && this.connectGeneration === generation;
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('当前环境无法使用麦克风');
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     });
-    if (!this.active) {
+    if (!isCurrent()) {
       stream.getTracks().forEach((track) => track.stop());
       return;
     }
@@ -469,8 +475,9 @@ export class VoiceCallSession {
         context.resume(),
         new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
       ]);
-      if (!this.active) {
-        this.stopMicrophone();
+      if (!isCurrent()) {
+        stream.getTracks().forEach((track) => track.stop());
+        if (context.state !== 'closed') void context.close().catch(() => undefined);
         return;
       }
       const source = context.createMediaStreamSource(stream);
@@ -489,7 +496,7 @@ export class VoiceCallSession {
       processor.connect(sink);
       sink.connect(context.destination);
     } catch (error) {
-      this.stopMicrophone();
+      if (isCurrent()) this.stopMicrophone();
       stream.getTracks().forEach((track) => track.stop());
       if (context && context.state !== 'closed') void context.close().catch(() => undefined);
       throw error;
@@ -578,6 +585,19 @@ export class VoiceCallSession {
   private browserSttErrorCount = 0;
   private browserSttRestartTimer: ReturnType<typeof setTimeout> | null = null;
 
+  private clearBrowserUtterance() {
+    if (this.finalTimer !== null) clearTimeout(this.finalTimer);
+    if (this.speechDeadline !== null) clearTimeout(this.speechDeadline);
+    this.finalTimer = this.speechDeadline = null;
+    this.finalBuffer = this.interimBuffer = '';
+  }
+
+  private submitBrowserUtterance(includeInterim: boolean) {
+    const text = (this.finalBuffer + (includeInterim ? this.interimBuffer : '')).trim();
+    this.clearBrowserUtterance();
+    if (text && this.active && !this.snapshot.muted) this.startTurn(text, true, Date.now(), Date.now());
+  }
+
   private startBrowserRecognition() {
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRec) {
@@ -590,19 +610,20 @@ export class VoiceCallSession {
     recognition.lang = this.deps.sttOptions.language || 'zh-CN';
     recognition.onresult = (event: any) => {
       this.browserSttErrorCount = 0;
-      if (!this.active || this.snapshot.muted) return;
+      if (!this.active || this.recognition !== recognition || this.snapshot.muted) return;
       let interim = '';
       for (let index = event.resultIndex; index < event.results.length; index += 1) {
         const text = String(event.results[index][0]?.transcript || '');
         if (event.results[index].isFinal) this.finalBuffer += text;
         else interim += text;
       }
-      const heard = `${this.finalBuffer}${interim}`.trim();
+      this.interimBuffer = interim;
+      const heard = (this.finalBuffer + this.interimBuffer).trim();
       if (!heard) return;
       if (this.isPeerBusy()) {
         // 浏览器识别没有回声消除保障：听到的内容若只是角色正在说的话，视为回声
         if (!this.snapshot.bargeInEnabled || this.isEcho(heard) || normalizeForComparison(heard).length < 3) {
-          this.finalBuffer = '';
+          this.clearBrowserUtterance();
           return;
         }
         this.interrupt(false);
@@ -612,15 +633,11 @@ export class VoiceCallSession {
         clearTimeout(this.finalTimer);
         this.finalTimer = null;
       }
-      if (this.finalBuffer.trim()) {
-        // 停顿片刻再提交，把一口气说的几段最终结果合成一句
-        const lastResultAt = Date.now();
-        this.finalTimer = setTimeout(() => {
-          const text = this.finalBuffer.trim();
-          this.finalBuffer = '';
-          this.finalTimer = null;
-          if (text && this.active && !this.snapshot.muted) this.startTurn(text, true, lastResultAt, Date.now());
-        }, 600);
+      if (this.speechDeadline === null) {
+        this.speechDeadline = setTimeout(() => this.submitBrowserUtterance(true), MAX_UTTERANCE_MS);
+      }
+      if (this.finalBuffer.trim() && !this.interimBuffer.trim()) {
+        this.finalTimer = setTimeout(() => this.submitBrowserUtterance(false), 600);
       }
     };
     recognition.onerror = (event: any) => {
@@ -664,6 +681,7 @@ export class VoiceCallSession {
     recognition.onend = () => {
       // Chrome 在长时间静音后会自动结束识别，通话中需要持续收音（带退避，防止错误时同步死循环）
       if (this.active && this.recognition === recognition) {
+        if (this.finalBuffer.trim() || this.interimBuffer.trim()) this.submitBrowserUtterance(true);
         if (this.snapshot.phase === 'user_speaking' && !this.finalTimer && !this.finalBuffer.trim()) {
           this.set({ phase: 'listening' });
         }
@@ -678,9 +696,7 @@ export class VoiceCallSession {
     if (this.browserSttRestartTimer) clearTimeout(this.browserSttRestartTimer);
     this.browserSttRestartTimer = null;
     this.browserSttErrorCount = 0;
-    if (this.finalTimer) clearTimeout(this.finalTimer);
-    this.finalTimer = null;
-    this.finalBuffer = '';
+    this.clearBrowserUtterance();
     const recognition = this.recognition;
     this.recognition = null;
     if (recognition) {
@@ -701,6 +717,7 @@ export class VoiceCallSession {
 
   private fail(message: string) {
     this.active = false;
+    ++this.connectGeneration;
     this.interrupt(false);
     this.stopMicrophone();
     this.stopBrowserRecognition();
@@ -710,11 +727,11 @@ export class VoiceCallSession {
 
   private wakeLock: any = null;
 
-  private requestWakeLock() {
+  private requestWakeLock(generation: number) {
     try {
       void (navigator as any).wakeLock?.request?.('screen')
         .then((lock: any) => {
-          if (!this.active) {
+          if (!this.active || generation !== this.connectGeneration) {
             try { void lock?.release?.(); } catch {}
             return;
           }

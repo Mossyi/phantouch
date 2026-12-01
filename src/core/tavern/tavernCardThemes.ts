@@ -384,20 +384,7 @@ export const buildCardThemeScopedCss = (override?: TavernCardThemeOverride | nul
   } else if (norm.avatarShape === 'portrait') {
     rules.push(`.tavern-chat-root .tavern-msg-avatar { border-radius: 10px !important; height: 48px !important; width: 34px !important; }`);
   }
-  if (norm.customCss) {
-    // 强制将自定义 CSS 的顶层选择器限定在 .tavern-chat-root 作用域内，防止污染全局急停/导航栏
-    const scopedCustom = norm.customCss
-      .replace(/(^|[}\n])\s*([^@{}\n][^{}]*)\{/g, (_m, sep: string, rawSel: string) => {
-        const scopedSel = rawSel
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean)
-          .map((s) => (s.includes('.tavern-chat-root') ? s : `.tavern-chat-root ${s}`))
-          .join(', ');
-        return `${sep}${scopedSel} {`;
-      });
-    rules.push(scopedCustom);
-  }
+  if (norm.customCss) rules.push(norm.customCss);
 
   return rules.join('\n');
 };

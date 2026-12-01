@@ -227,15 +227,14 @@ export function UpdateModal() {
       });
       const { bundle, summary } = await downloadOtaUpdate(otaResult);
       if (mountedRef.current) setOtaApplying(true);
-      setNotice(immediate ? '热更新已就绪，正在重启应用…' : '热更新已下载，将在下次启动时自动生效');
       await applyOtaBundle(bundle.id, immediate);
       if (!immediate) {
         markOtaPendingRestart(summary.version);
-        setNotice(`已应用热更新 ${summary.version}，下次启动生效`);
       }
       closeModal();
     } catch (error) {
-      if (mountedRef.current) setErrorText(`热更新下载失败：${error instanceof Error ? error.message : String(error)}`);
+      setNotice('');
+      if (mountedRef.current) setErrorText('热更新下载或排程失败：' + (error instanceof Error ? error.message : String(error)));
     } finally {
       stopProgress?.();
       if (mountedRef.current) {

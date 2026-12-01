@@ -67,13 +67,9 @@ test('Round 9 #2: speakWithCustomTts rejects oversized Content-Length and oversi
       /20 MB/,
     );
 
-    globalThis.fetch = async () => ({
-      ok: true,
-      status: 200,
-      statusText: 'OK',
-      headers: new Headers(),
-      blob: async () => ({ size: 21 * 1024 * 1024 }),
-    });
+    globalThis.fetch = async () => new Response(new ReadableStream({
+      pull(controller) { controller.enqueue(new Uint8Array(1024 * 1024)); },
+    }));
     await assert.rejects(
       () => speakWithCustomTts('测试文本', cfg),
       /20 MB/,

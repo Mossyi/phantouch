@@ -152,6 +152,7 @@ export const prepareTavernSpeechText = (text: unknown, options?: TavernSpeechPre
       const piece = (m[1] || m[2] || m[3] || m[4] || '').trim();
       if (piece) quotes.push(piece);
     }
+    if (quotes.length === 0) return '';
     if (quotes.length > 0) {
       cleaned = quotes.reduce((acc, q) => {
         if (!acc) return q;

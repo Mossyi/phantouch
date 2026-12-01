@@ -133,7 +133,8 @@ export class SceneAudioPlayer {
             new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
           ]);
         }
-        if (generation !== this.generation || context.state === 'closed') return;
+        if (generation !== this.generation) return;
+        if (context.state !== 'running') throw new Error('音频尚未解锁，请再次点击播放。');
         const gain = context.createGain(); this.gain = gain;
         gain.connect(context.destination);
         const buffer = context.createBuffer(1, context.sampleRate * 3, context.sampleRate);

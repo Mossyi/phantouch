@@ -1,3 +1,4 @@
+import { isOtaSupported } from '../core/updater/otaUpdater';
 import { useEffect } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { App } from '@capacitor/app';
@@ -6,6 +7,7 @@ import {
   isAutoUpdateCheckEnabled,
   isAutoCheckDue,
   markAutoChecked,
+  AUTO_UPDATE_RETRY_MS,
 } from '../core/updater/updateStore';
 import { UpdateModal } from './UpdateModal';
 
@@ -29,33 +31,44 @@ export function GlobalUpdateChecker() {
 
     let disposed = false;
     let checkingInFlight = false;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleRetry = () => {
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        if (!document.hidden) void runAutoCheck();
+      }, AUTO_UPDATE_RETRY_MS + 100);
+    };
 
     const runAutoCheck = async () => {
       if (disposed || checkingInFlight) return;
       if (!isAutoUpdateCheckEnabled()) return;
-      if (!isAutoCheckDue()) return;
+      if (!isAutoCheckDue('apk') && !(isOtaSupported() && isAutoCheckDue('ota'))) return;
       const snapshot = useUpdateStore.getState();
       if (snapshot.otaBusy || snapshot.apkBusy) return;
 
       checkingInFlight = true;
       try {
-        const apkResult = await checkApk();
-        if (disposed) return;
-        if (apkResult.hasUpdate) {
-          markAutoChecked();
-          return;
+        if (isAutoCheckDue('apk')) {
+          const apkResult = await checkApk();
+          if (disposed) return;
+          markAutoChecked('apk', !apkResult.error);
+          if (apkResult.error) scheduleRetry();
         }
-        // 整包没有更新时才检查热更新，避免两个弹窗互相抢占。
-        const otaResult = await checkOta();
-        if (disposed) return;
-        if (!apkResult.error || !otaResult.error) {
-          markAutoChecked();
+        // Leave the APK dialog in front; retry OTA independently on a subsequent foreground check.
+        if (useUpdateStore.getState().apkResult?.hasUpdate) return;
+        if (isOtaSupported() && isAutoCheckDue('ota')) {
+          const otaResult = await checkOta();
+          if (disposed) return;
+          markAutoChecked('ota', !otaResult.error);
+          if (otaResult.error) scheduleRetry();
         }
       } finally {
         checkingInFlight = false;
       }
     };
 
+    if (isOtaSupported()) void useUpdateStore.getState().refreshPendingOta();
     void runAutoCheck();
 
     let appListenerHandle: { remove: () => Promise<void> } | null = null;
@@ -77,6 +90,7 @@ export function GlobalUpdateChecker() {
 
     return () => {
       disposed = true;
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
       if (appListenerHandle) {
         void appListenerHandle.remove();
         appListenerHandle = null;

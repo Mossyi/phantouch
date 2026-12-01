@@ -1,7 +1,7 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
-import { notifyOtaReady, rollbackOta, isOtaSupported } from './core/updater/otaUpdater';
+import { rollbackOta, isOtaSupported } from './core/updater/otaUpdater';
 import './index.css';
 import './styles/themes.css';
 import { applyUiTheme, getUiTheme } from './core/ui/theme';
@@ -107,9 +107,6 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     </GlobalErrorBoundary>
   </React.StrictMode>,
 );
-
-// 必须在启动早期调用：确认本次启动成功，否则原生层会回滚有问题的热更新包。
-void notifyOtaReady();
 
 const isNativeApp = Boolean((window as any).Capacitor?.isNativePlatform?.());
 if (import.meta.env.PROD && !isNativeApp && 'serviceWorker' in navigator) {

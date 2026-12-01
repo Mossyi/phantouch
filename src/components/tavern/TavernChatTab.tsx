@@ -1,3 +1,4 @@
+import { blocksTavernMessageGesture } from './tavernMessageGestures';
 import { buildWorldbookVectorEligibility } from '../../core/tavern/tavernWorldbooks';
 import { canDispatchTavernHardware, makeTavernHardwareTurn, type TavernHardwareOrigin, type TavernHardwareScope } from '../../core/tavern/tavernHardwareDispatch';
 import React, { useState, useRef, useEffect, useMemo, useCallback, lazy, Suspense } from 'react';
@@ -211,6 +212,7 @@ import {
   loadTavernExternalMediaPolicy,
   TAVERN_EXTERNAL_MEDIA_STORAGE_KEY,
   type TavernExternalMediaPolicy,
+  isRemoteExternalMediaUrl,
 } from '../../core/tavern/tavernExternalMedia';
 import {
   createQuickReplyProgrammatically,
@@ -224,6 +226,7 @@ import {
   type ResolvedTavernQuickReply,
   type TavernQuickReplyLifecycleTrigger,
 } from '../../core/tavern/tavernQuickReplies';
+import { captureTavernMcpRoutes } from '../../core/tavern/tavernMcpClient';
 import { getActiveStExtensionPrompts, loadInstalledStExtensions } from '../../core/tavern/stExtensionHost';
 import {
   collectWorldbookVectorCandidates,
@@ -1743,6 +1746,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [showInjectionsModal, setShowInjectionsModal] = useState(false);
   const [, setInjectionsVersion] = useState(0);
   const effectiveSceneWallpaper = cardWallpaperOverride ? cardWallpaperOverride.wallpaper : activeCard.sceneWallpaper;
+  const wallpaperBlocked = Boolean(effectiveSceneWallpaper && forbidExternalMediaForActiveCard && isRemoteExternalMediaUrl(effectiveSceneWallpaper));
+  const visibleSceneWallpaper = wallpaperBlocked ? undefined : effectiveSceneWallpaper;
   const effectiveSceneWallpaperOverlay = cardWallpaperOverride?.overlay ?? activeCard.sceneWallpaperOverlay ?? 0.65;
   const effectiveSceneWallpaperFit: 'cover' | 'contain' = cardWallpaperOverride?.fit ?? activeCard.sceneWallpaperFit ?? 'cover';
   const effectiveSceneWallpaperBlur = cardWallpaperOverride?.blur ?? activeCard.sceneWallpaperBlur ?? 2;
@@ -3329,16 +3334,43 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     return out;
   }, [activeCard.id, externalConfigVersion]);
 
+  const sandboxBranchId = branchLibraryRef.current?.activeSessionId || 'main';
+  const sandboxSessionKey = JSON.stringify([activeCard.id, sandboxBranchId]);
+  const sandboxGrantKey = 'ycy_tavern_sandbox_write_permission_v1';
+  const readSandboxGrant = (cardId: string) => {
+    try { const ids: unknown = JSON.parse(localStorage.getItem(sandboxGrantKey) || '[]'); return Array.isArray(ids) && ids.includes(cardId); }
+    catch { return false; }
+  };
+  const [sandboxWritesAllowed, setSandboxWritesAllowed] = useState(() => readSandboxGrant(activeCard.id));
+  const canWriteFromSandbox = (source: ChatMsg, branchId: string) =>
+    activeCardIdRef.current === activeCard.id && (branchLibraryRef.current?.activeSessionId || 'main') === branchId
+      && branchReadyRef.current && !isLoadingRef.current && !requestControllerRef.current
+      && readSandboxGrant(activeCard.id)
+      && source.role === 'assistant' && messagesRef.current.includes(source);
+
+  const toggleSandboxWrites = () => {
+    const enabled = readSandboxGrant(activeCard.id);
+    if (!enabled && !window.confirm('允许本角色的互动 HTML（包括模型生成内容）读取会话并修改聊天、变量和提示词？只对你信任的角色开启。')) return;
+    try {
+      const parsed: unknown = JSON.parse(localStorage.getItem(sandboxGrantKey) || '[]');
+      const ids = Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string' && id !== activeCard.id) : [];
+      localStorage.setItem(sandboxGrantKey, JSON.stringify(enabled ? ids : [...ids, activeCard.id]));
+      setSandboxWritesAllowed(!enabled);
+    } catch { showFeatureNotice('互动卡片授权未保存。'); }
+  };
+
   const sandboxContext = useMemo(() => {
     const startIdx = Math.max(0, messages.length - 24);
     return {
+      cardId: activeCard.id,
+      branchId: sandboxBranchId,
       charName: activeCard.nickname || activeCard.name,
       userName: store.getTavernModelConfig().userName || '旅人',
       variables: chatVariables,
       messages: messages.slice(startIdx).map((m, i) => ({ id: m.id, message_id: startIdx + i, role: m.role, content: m.content })),
       lorebookEntries: sandboxLorebookEntries,
     };
-  }, [activeCard.nickname, activeCard.name, chatVariables, messages, sandboxLorebookEntries]);
+  }, [activeCard.id, sandboxBranchId, activeCard.nickname, activeCard.name, chatVariables, messages, sandboxLorebookEntries]);
 
   const cardHasInitVar = useMemo(
     () => Object.keys(resolveCardInitVariables(activeCard)).length > 0,
@@ -4532,7 +4564,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     );
     const notepadEcoEntry = buildTavernNotepadDepthEntry(notepadState, richMacroCtx);
     const enabledExtIds = new Set(loadInstalledStExtensions().filter((ext) => ext.enabled).map((ext) => ext.id));
-    const extDepthEntries: TavernDepthInjectedMessage[] = getActiveStExtensionPrompts(enabledExtIds)
+    const extDepthEntries: TavernDepthInjectedMessage[] = getActiveStExtensionPrompts(enabledExtIds, JSON.stringify([activeCard.id, branchLibraryRef.current?.activeSessionId || 'main']))
       .filter((p) => p.position === 'in_chat')
       .map((p, idx) => ({ id: `stext_${p.extensionId}_${p.key}_${idx}`, content: p.content, depth: p.depth, role: p.role, order: 100 + idx }));
     const activeSlashInjections = getTavernPromptInjections(sessionKey);
@@ -5897,9 +5929,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     handleCutFromIndex(idx);
   };
 
-  const handleSandboxSetChatMessages = useCallback((updates: Array<{ message_id?: number; id?: string; message: string }>) => {
-    if (!updates.length) return;
+  const handleSandboxSetChatMessages = useCallback((updates: Array<{ message_id?: number; id?: string; message: string }>, authorized: () => boolean) => {
+    if (!updates.length || !authorized()) return;
     setMessages((current) => {
+      if (!authorized()) return current;
       const next = [...current];
       let changed = false;
       for (const u of updates) {
@@ -5933,8 +5966,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     });
   }, [activeCard.id]);
 
-  const handleSandboxCreateChatMessages = useCallback((items: Array<{ role?: 'user' | 'assistant' | 'system'; message: string }>) => {
-    if (!items.length) return;
+  const handleSandboxCreateChatMessages = useCallback((items: Array<{ role?: 'user' | 'assistant' | 'system'; message: string }>, authorized: () => boolean) => {
+    if (!items.length || !authorized()) return;
     const created: ChatMsg[] = items
       .filter((it) => typeof it.message === 'string' && it.message.trim())
       .slice(0, 5)
@@ -5946,6 +5979,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       }));
     if (created.length === 0) return;
     setMessages((current) => {
+      if (!authorized()) return current;
       const next = [...current, ...created];
       void store.saveSessionAsync(activeCard.id, next);
       noteMemorySourcesChanged(next);
@@ -5953,22 +5987,22 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     });
   }, [activeCard.id]);
 
-  const handleSandboxDeleteChatMessages = useCallback((targets: Array<number | string>) => {
-    if (!targets.length) return;
-    setMessages((current) => {
-      const idxSet = new Set<number>();
-      const idSet = new Set<string>();
-      for (const t of targets) {
-        if (typeof t === 'number') idxSet.add(t);
-        else if (typeof t === 'string') idSet.add(t);
-      }
-      const next = current.filter((m, idx) => idx === 0 || (!idxSet.has(idx) && !idSet.has(m.id)));
-      if (next.length === 0 || next.length === current.length) return current;
-      void store.saveSessionAsync(activeCard.id, next);
-      noteMemorySourcesChanged(next);
-      return next;
-    });
-  }, [activeCard.id]);
+  const handleSandboxDeleteChatMessages = async (targets: Array<number | string>, authorized: () => boolean) => {
+    if (!targets.length || !authorized()) return;
+    const history = messagesRef.current;
+    const next = history.filter((m, idx) => idx === 0 || !(targets.includes(idx) || targets.includes(m.id)));
+    const count = history.length - next.length;
+    if (!count || !window.confirm('互动卡片请求删除 ' + count + ' 条消息。删除前会保存恢复快照，是否继续？')) return;
+    if (!await recordAutoBackupBeforeMutation('互动卡片删除消息前', history)) {
+      showFeatureNotice('未删除消息：无法保存恢复快照或会话已变更。');
+      return;
+    }
+    if (!authorized() || messagesRef.current !== history) return;
+    messagesRef.current = next;
+    setMessages(next);
+    void store.saveSessionAsync(activeCard.id, next);
+    noteMemorySourcesChanged(next);
+  };
 
   const handleSandboxInjectPrompt = useCallback((payload: {
     id: string;
@@ -6017,7 +6051,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     !isLoadingRef.current && !requestControllerRef.current && store.getGenerationConfig().touchSwipeGestures !== false, [store]);
   const handleMessageTouchStart = (e: React.TouchEvent, messageId: string) => {
     touchStartPosRef.current = null;
-    if (!canSwipeMessage()) return;
+    if (!canSwipeMessage() || blocksTavernMessageGesture(e.target, e.currentTarget)) return;
     const touch = e.touches[0];
     if (touch) {
       touchStartPosRef.current = { x: touch.clientX, y: touch.clientY, messageId };
@@ -6033,7 +6067,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     const startX = touchStartPosRef.current.x;
     const startY = touchStartPosRef.current.y;
     touchStartPosRef.current = null;
-    if (!touch || !canSwipeMessage()) return;
+    if (!touch || !canSwipeMessage() || blocksTavernMessageGesture(e.target, e.currentTarget)) return;
 
     const deltaX = touch.clientX - startX;
     const deltaY = touch.clientY - startY;
@@ -8240,7 +8274,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       if (!requestAlive()) return;
 
       const enabledStExtIds = new Set(loadInstalledStExtensions().filter((ext) => ext.enabled).map((ext) => ext.id));
-      const activeStExtPrompts = getActiveStExtensionPrompts(enabledStExtIds);
+      const activeStExtPrompts = getActiveStExtensionPrompts(enabledStExtIds, JSON.stringify([activeCard.id, requestSessionId || 'main']));
       const stExtInPromptText = activeStExtPrompts
         .filter((prompt) => prompt.position === 'in_prompt')
         .map((prompt) => prompt.content)
@@ -8647,6 +8681,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       let replyLogprobs: ChatMsg['logprobs'] = undefined;
       let replyInlineImages: string[] | undefined = undefined;
       let latestCompiledSnapshot: TavernPromptInspectorSnapshot | null = null;
+      const mcpTurn = captureTavernMcpRoutes();
       const turnStartedAt = performance.now();
 
       // 流式分句边生成边播控制器（严格遵循全局自动语音开关 + streamingSpeech 开关；若开启“仅朗读译文”则等待译文完成后整段播报）
@@ -9091,7 +9126,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               ...(enableTavernTools ? {
                 maxToolIterations: tavernModelConfig.toolRecursionLimit,
                 customTools: typeof getEffectiveTavernTools === 'function'
-                  ? getEffectiveTavernTools(undefined, { enableImageTool: imageModelEnabledForTool })
+                  ? getEffectiveTavernTools(undefined, { enableImageTool: imageModelEnabledForTool, mcpTools: mcpTurn.tools })
                   : TAVERN_BUILTIN_TOOLS,
                 customToolExecutor: async (fnName, fnArgs) => {
                   const toolRes = await executeTavernBuiltInTool(fnName, fnArgs, {
@@ -9104,6 +9139,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                     },
                     worldbooks: sharedWorldbooks,
                     signal: requestController.signal,
+                     mcpRoutes: mcpTurn.routes,
                     generateSceneImage: imageModelEnabledForTool
                       ? async (scenePrompt: string, sceneMode?: string) => {
                           const style = typeof resolveActiveTavernImageStyle === 'function'
@@ -11258,11 +11294,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       <input ref={archiveImportInputRef} type="file" accept="application/json,.json,.jsonl,text/plain" onChange={(event) => void importChatLibrary(event)} className="hidden" />
 
       {/* 角色专属场景背景壁纸 (支持静态图片 / 动态 MP4·WebM·GIF 视频壁纸 + 适配模式 + 可调模糊与遮罩) */}
-      {effectiveSceneWallpaper && (
+      {visibleSceneWallpaper && (
         <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden bg-slate-950">
-          {isVideoBackgroundUrl(effectiveSceneWallpaper) ? (
+          {isVideoBackgroundUrl(visibleSceneWallpaper) ? (
             <video
-              src={effectiveSceneWallpaper}
+              src={visibleSceneWallpaper}
               autoPlay
               loop
               muted
@@ -11273,7 +11309,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             />
           ) : (
             <img
-              src={effectiveSceneWallpaper}
+              src={visibleSceneWallpaper}
               alt=""
               aria-hidden="true"
               className={`h-full w-full ${effectiveSceneWallpaperFit === 'contain' ? 'object-contain' : 'object-cover'} object-center transition-all duration-700 ease-out`}
@@ -11288,6 +11324,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           />
           <div className="absolute inset-0 bg-gradient-to-b from-black/70 via-transparent to-black/90 pointer-events-none" />
         </div>
+      )}
+      {wallpaperBlocked && (
+        <button type="button" className="relative z-10 mx-auto my-1 rounded-lg border border-pink-200 bg-white px-3 py-1 text-xs text-slate-700"
+          onClick={handleAllowExternalMediaForActiveCard}>远程壁纸已拦截 · 信任本卡外链</button>
       )}
 
       {/* 🍎 顶部角色信息与工具栏 (Apple Liquid Header；沉浸全屏时隐藏腾出最大阅读空间) */}
@@ -11820,13 +11860,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   translationDisplayMode={currentTranslationDisplayMode}
                   translatingMessageId={translatingMessageId === msg.id ? translatingMessageId : null}
                   onTranslateMessage={stableMsgHandlers.onTranslateMessage}
-                  onSandboxTriggerSlash={handleSandboxTriggerSlash}
-                  onSandboxUpdateVariables={updateChatVariables}
-                  onSandboxSetInputText={handleSandboxSetInputText}
-                  onSandboxSetChatMessages={handleSandboxSetChatMessages}
-                  onSandboxCreateChatMessages={handleSandboxCreateChatMessages}
-                  onSandboxDeleteChatMessages={handleSandboxDeleteChatMessages}
-                  onSandboxInjectPrompt={handleSandboxInjectPrompt}
+                  sandboxWritesAllowed={sandboxWritesAllowed}
+                  onSandboxTriggerSlash={(text) => { if (canWriteFromSandbox(msg, sandboxBranchId)) handleSandboxSetInputText(text); }}
+                  onSandboxUpdateVariables={(patch, replace) => { if (canWriteFromSandbox(msg, sandboxBranchId)) updateChatVariables(patch, replace); }}
+                  onSandboxSetInputText={(text) => { if (canWriteFromSandbox(msg, sandboxBranchId)) handleSandboxSetInputText(text); }}
+                  onSandboxSetChatMessages={(updates) => handleSandboxSetChatMessages(updates, () => canWriteFromSandbox(msg, sandboxBranchId))}
+                  onSandboxCreateChatMessages={(items) => handleSandboxCreateChatMessages(items, () => canWriteFromSandbox(msg, sandboxBranchId))}
+                  onSandboxDeleteChatMessages={(targets) => void handleSandboxDeleteChatMessages(targets, () => canWriteFromSandbox(msg, sandboxBranchId))}
+                  onSandboxInjectPrompt={(payload) => { if (canWriteFromSandbox(msg, sandboxBranchId)) handleSandboxInjectPrompt(payload); }}
                   onEditThinking={stableMsgHandlers.onEditThinking}
                   onCutFromMessage={stableMsgHandlers.onCutFromMessage}
                   bulkSelectMode={bulkSelectMode}
@@ -12982,6 +13023,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   场景壁纸{effectiveSceneWallpaper ? ' · 已设' : ''}
                 </span>
               </button>
+              <button type="button" onClick={toggleSandboxWrites} aria-pressed={sandboxWritesAllowed}
+                className="rounded-2xl border border-pink-100 bg-white p-2 text-[9px] font-bold text-slate-700">
+                互动卡片写权限：{sandboxWritesAllowed ? '已授权' : '只读'}
+              </button>
               <button
                 type="button"
                 onClick={() => { setShowActionMenu(false); setShowGalleryModal(true); }}
@@ -13596,6 +13641,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
       <StExtensionRuntimeHost
         cardId={activeCard.id}
+        sessionKey={sandboxSessionKey}
+        isSessionCurrent={() => activeCardIdRef.current === activeCard.id && (branchLibraryRef.current?.activeSessionId || 'main') === sandboxBranchId}
         charName={activeCard.name}
         userName={store.getTavernModelConfig().userName || '旅人'}
         messages={messages}
@@ -15149,7 +15196,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           open={true}
           cardId={activeCard.id}
           charName={activeCard.nickname || activeCard.name}
-          wallpaper={effectiveSceneWallpaper}
+          wallpaper={visibleSceneWallpaper}
           overlay={effectiveSceneWallpaperOverlay}
           fit={effectiveSceneWallpaperFit}
           blur={effectiveSceneWallpaperBlur}

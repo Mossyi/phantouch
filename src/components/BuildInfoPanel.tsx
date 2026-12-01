@@ -8,7 +8,7 @@ import {
   getLastCheckTime,
 } from '../core/updater/appUpdater';
 import { useUpdateStore } from '../core/updater/updateStore';
-import { isOtaSupported, getOtaCurrentVersion } from '../core/updater/otaUpdater';
+import { isOtaSupported, getOtaCurrentVersion, restartPendingOta } from '../core/updater/otaUpdater';
 import { RefreshCw, Zap } from 'lucide-react';
 
 /**
@@ -23,6 +23,7 @@ export function BuildInfoPanel() {
   const [otaCurrent, setOtaCurrent] = useState<string | null>(null);
 
   const apkChecking = useUpdateStore((state) => state.apkChecking);
+  const otaPendingVersion = useUpdateStore((state) => state.otaPendingVersion);
   const otaChecking = useUpdateStore((state) => state.otaChecking);
   const notice = useUpdateStore((state) => state.notice);
   const checkApk = useUpdateStore((state) => state.checkApk);
@@ -103,12 +104,15 @@ export function BuildInfoPanel() {
             </div>
             <button
               type="button"
-              onClick={() => void checkOta()}
+              onClick={() => {
+                if (!otaPendingVersion) { void checkOta(); return; }
+                void restartPendingOta().catch((error) => setNotice('无法重启热更新：' + (error instanceof Error ? error.message : String(error))));
+              }}
               disabled={otaChecking}
               className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 font-bold text-[10px] border border-amber-200 transition flex items-center gap-1 disabled:opacity-50"
             >
               <RefreshCw className={`w-3 h-3 ${otaChecking ? 'animate-spin' : ''}`} />
-              <span>{otaChecking ? '检查中…' : '检查热更新'}</span>
+              <span>{otaChecking ? '检查中…' : otaPendingVersion ? otaPendingVersion + ' · 重启生效' : '检查热更新'}</span>
             </button>
           </div>
           <p className="text-[9.5px] text-slate-400 leading-4">

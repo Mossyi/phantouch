@@ -836,7 +836,10 @@ export class TTSManager {
         if (safetyTimer) clearTimeout(safetyTimer);
         audio.onended = null;
         audio.onerror = null;
-        if (this.currentAudioElement === audio) this.currentAudioElement = null;
+        if (this.currentAudioElement === audio) {
+          try { audio.pause(); audio.removeAttribute('src'); audio.load(); } catch {}
+          this.currentAudioElement = null;
+        }
         if (this.currentPlaybackCancel === finish) this.currentPlaybackCancel = null;
         error ? reject(error) : resolve();
       };
@@ -882,6 +885,7 @@ export class TTSManager {
           try {
             audio.pause();
             audio.removeAttribute('src');
+            audio.load();
           } catch {}
           this.currentAudioElement = null;
         }
@@ -1021,14 +1025,13 @@ export class TTSManager {
     this.playbackGeneration++;
     const cancel = this.currentPlaybackCancel;
     this.currentPlaybackCancel = null;
-    if (this.currentAudioElement) {
-      try {
-        this.currentAudioElement.pause();
-        this.currentAudioElement.currentTime = 0;
-        this.currentAudioElement = null;
-      } catch {}
-    }
     cancel?.();
+    const audio = this.currentAudioElement;
+    if (audio) {
+      try { audio.pause(); } catch {}
+      try { audio.removeAttribute('src'); audio.load(); } catch {}
+      if (this.currentAudioElement === audio) this.currentAudioElement = null;
+    }
     if (this.synth) {
       try {
         this.synth.cancel();

@@ -529,28 +529,46 @@ export const applyMarkdownEscapeStrings = (text: string, escapeStrings?: string)
  */
 export const sanitizeTavernCustomCss = (css?: string): string => {
   if (typeof css !== 'string' || !css.trim()) return '';
-  let next = css.slice(0, 8_000).replace(/\/\*[\s\S]*?\*\//g, '');
-  let prev = '';
-  let passes = 0;
-  while (next !== prev && passes < 6) {
-    prev = next;
-    passes += 1;
-    next = next
-      .replace(/\\/g, '')
-      .replace(/[<>]/g, '')
-      .replace(/@(?:import|charset|namespace)\b[^;{}]*;?/gi, '')
-      .replace(/@font-face\b[^{]*\{[^}]*\}/gi, '')
-      .replace(/expression\s*\([^)]*\)/gi, '')
-      .replace(/(?:-webkit-)?image-set\s*\([^)]*\)/gi, 'none')
-      .replace(/url\s*\([^)]*\)/gi, 'none')
-      .replace(/(?:javascript|vbscript|data)\s*:/gi, '')
-      .replace(/:\/\//g, '')
-      .replace(/\/\//g, '')
-      .replace(/behavior\s*:[^;]*(;|$)/gi, '')
-      .replace(/-moz-binding\s*:[^;]*(;|$)/gi, '')
-      .replace(/position\s*:\s*fixed\b[^;]*(;|$)/gi, '');
+  const root = '.tavern-chat-root';
+  const allowedProperty = /^(?:color|background|background-color|font(?:-family|-size|-weight|-style)?|line-height|letter-spacing|word-spacing|text-(?:align|decoration|indent|transform|shadow)|white-space|overflow-wrap|word-break|border(?:-(?:top|right|bottom|left|width|style|color|radius))?|(?:margin|padding)(?:-(?:top|right|bottom|left|inline|block))?|box-shadow|display|opacity)$/i;
+  const safeSelector = /^(?:[.#]?[a-zA-Z_][\w-]*|[*]|[ >]|:(?:hover|active|focus-visible|first-child|last-child|first-of-type|last-of-type)\b)+$/;
+  const safeFunction = /^(?:rgb|rgba|hsl|hsla|hwb|oklab|oklch|lch|lab|color|calc|min|max|clamp|linear-gradient|radial-gradient|repeating-linear-gradient)$/i;
+  const input = css.slice(0, 8_000).replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '').replace(/<[^>]*>/g, '');
+  const out: string[] = [];
+  let cursor = 0;
+  while (cursor < input.length) {
+    const open = input.indexOf('{', cursor);
+    if (open < 0) break;
+    const selector = input.slice(cursor, open).trim().split(';').at(-1)?.trim() || '';
+    let depth = 1;
+    let close = open + 1;
+    for (; close < input.length && depth; close++) {
+      if (input[close] === '{') depth++;
+      if (input[close] === '}') depth--;
+    }
+    if (depth) break;
+    const body = input.slice(open + 1, close - 1);
+    cursor = close;
+    if (!selector || selector.startsWith('@') || /[{}]/.test(body)) continue;
+    const selectors = selector.split(',').map((item) => item.trim());
+    if (!selectors.every((item) => safeSelector.test(item) && !/^(?:html|body)(?:$|[.#: >])/.test(item))) continue;
+    const declarations = body.split(';').flatMap((decl) => {
+      const delimiter = decl.indexOf(':');
+      if (delimiter < 1) return [];
+      const property = decl.slice(0, delimiter).trim().toLowerCase();
+      const value = decl.slice(delimiter + 1).trim();
+      if (!allowedProperty.test(property) || !value || /[\\@{}<>:]|\/\//.test(value)) return [];
+      if ([...value.matchAll(/([a-z_-]+)\s*\(/gi)].some((match) => !safeFunction.test(match[1]))) return [];
+      return [property + ': ' + value];
+    });
+    if (declarations.length) {
+      const scoped = selectors.map((item) => item === root || item.startsWith(root + ' ') || item.startsWith(root + '>')
+        ? item : root + ' ' + item);
+      out.push(scoped.join(', ') + ' { ' + declarations.join('; ') + '; }');
+    }
   }
-  return next.trim();
+  return out.join('\n');
 };
 
 /**

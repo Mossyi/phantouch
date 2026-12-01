@@ -1,3 +1,4 @@
+import { blocksTavernMessageGesture } from './tavernMessageGestures';
 import React from 'react';
 import {
   X,
@@ -142,6 +143,7 @@ export interface TavernMessageItemProps {
   reasoningAutoExpand?: boolean;
   showMessageTokenCount?: boolean;
   ttsNarrateTranslatedOnly?: boolean;
+  sandboxWritesAllowed?: boolean;
   forbidExternalMedia?: boolean;
   onAllowExternalMedia?: () => void;
   onDoubleClickEdit?: (msg: ChatMsg) => void;
@@ -188,6 +190,7 @@ export const areTavernMessageItemPropsEqual = (
     || prev.reasoningAutoExpand !== next.reasoningAutoExpand
     || prev.showMessageTokenCount !== next.showMessageTokenCount
     || prev.ttsNarrateTranslatedOnly !== next.ttsNarrateTranslatedOnly
+    || prev.sandboxWritesAllowed !== next.sandboxWritesAllowed
     || prev.forbidExternalMedia !== next.forbidExternalMedia
     || prev.doubleTapEditEnabled !== next.doubleTapEditEnabled
     || prev.collapseLongOldMessages !== next.collapseLongOldMessages
@@ -213,7 +216,9 @@ export const areTavernMessageItemPropsEqual = (
   if (prev.sandboxContext !== next.sandboxContext) {
     if (!prev.sandboxContext || !next.sandboxContext) return false;
     if (
-      prev.sandboxContext.charName !== next.sandboxContext.charName
+      prev.sandboxContext.cardId !== next.sandboxContext.cardId
+      || prev.sandboxContext.branchId !== next.sandboxContext.branchId
+      || prev.sandboxContext.charName !== next.sandboxContext.charName
       || prev.sandboxContext.userName !== next.sandboxContext.userName
       || prev.sandboxContext.messageId !== next.sandboxContext.messageId
       || prev.sandboxContext.messageIndex !== next.sandboxContext.messageIndex
@@ -301,6 +306,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   reasoningAutoExpand = false,
   showMessageTokenCount = true,
   ttsNarrateTranslatedOnly = false,
+  sandboxWritesAllowed = false,
   forbidExternalMedia = false,
   onAllowExternalMedia,
   onDoubleClickEdit,
@@ -442,7 +448,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
 
       <div
         onTouchStart={(event) => {
-          if ((event.target as Element).closest('button,input,textarea,select,a')) return;
+          if (event.touches.length !== 1 || blocksTavernMessageGesture(event.target, event.currentTarget)) { localTouchOriginRef.current = null; onTouchCancel(); return; }
           const t = event.touches[0];
           if (t && !isUser && touchSwipeGestures && (canSwipeMessage?.() ?? !isLoading) && (isLastAssistantMessage || Boolean(msg.candidateReplies && msg.candidateReplies.length > 1))) {
             localTouchOriginRef.current = { x: t.clientX, y: t.clientY };
@@ -453,7 +459,8 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
           onTouchMove();
           const origin = localTouchOriginRef.current;
           const t = event.touches[0];
-          if (!(canSwipeMessage?.() ?? !isLoading) && origin) {
+          if (event.touches.length !== 1 || blocksTavernMessageGesture(event.target, event.currentTarget) || !(canSwipeMessage?.() ?? !isLoading)) {
+            onTouchCancel();
             localTouchOriginRef.current = null;
             setSwipeOffsetX(0);
           } else if (origin && t) {
@@ -462,6 +469,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
             if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.5) {
               setSwipeOffsetX(Math.max(-26, Math.min(26, Math.round(dx * 0.32))));
             } else if (Math.abs(dy) > 18) {
+              onTouchCancel();
               localTouchOriginRef.current = null;
               setSwipeOffsetX(0);
             }
@@ -470,7 +478,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
         onTouchEnd={(event) => {
           localTouchOriginRef.current = null;
           if (swipeOffsetX !== 0) setSwipeOffsetX(0);
-          if ((event.target as Element).closest('button,input,textarea,select,a')) return;
+          if (blocksTavernMessageGesture(event.target, event.currentTarget)) { onTouchCancel(); return; }
           onTouchEnd(event, msg.id, Boolean(msg.candidateReplies && msg.candidateReplies.length > 1));
         }}
         onTouchCancel={() => {
@@ -480,7 +488,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
         }}
         onDoubleClick={(event) => {
           if (!doubleTapEditEnabled || !onDoubleClickEdit || isLoading) return;
-          if ((event.target as Element).closest('button,a,input,textarea,select,code,pre,[data-no-double-tap]')) return;
+          if (blocksTavernMessageGesture(event.target, event.currentTarget, true)) return;
           onDoubleClickEdit(msg);
         }}
         onContextMenu={(event) => {
@@ -900,7 +908,8 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                   key={`sb_${segIdx}`}
                   html={safeSandboxHtml}
                   context={sandboxContext}
-                  forbidExternalMedia={!isUser && forbidExternalMedia}
+                  allowWrites={sandboxWritesAllowed}
+                  forbidExternalMedia={forbidExternalMedia}
                   onTriggerSlash={onSandboxTriggerSlash}
                   onUpdateVariables={onSandboxUpdateVariables}
                   onSetInputText={onSandboxSetInputText}

@@ -106,7 +106,7 @@ export function TavernVirtualizedMessageList<T extends { id: string }>({
       const nextTop = container.scrollTop;
       const nextHeight = container.clientHeight || 800;
       setViewport((prev) => (
-        Math.abs(prev.scrollTop - nextTop) >= 48 || Math.abs(prev.clientHeight - nextHeight) >= 48
+        Math.abs(prev.scrollTop - nextTop) >= 48 || prev.clientHeight !== nextHeight
           ? { scrollTop: nextTop, clientHeight: nextHeight }
           : prev
       ));
@@ -120,7 +120,10 @@ export function TavernVirtualizedMessageList<T extends { id: string }>({
     syncViewport();
     container.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('resize', onScroll, { passive: true });
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(onScroll);
+    observer?.observe(container);
     return () => {
+      observer?.disconnect();
       container.removeEventListener('scroll', onScroll);
       window.removeEventListener('resize', onScroll);
       if (rafId) {
@@ -199,27 +202,7 @@ export function TavernVirtualizedMessageList<T extends { id: string }>({
       }
     }
 
-    const pinnedBefore = isolatedPinnedIndex >= 0 && isolatedPinnedIndex < startIndex;
-    const pinnedAfter = isolatedPinnedIndex >= 0 && isolatedPinnedIndex >= endIndex;
-    const topSpacerBeforePinnedPx = pinnedBefore ? Math.max(0, Math.round(offsets[isolatedPinnedIndex])) : 0;
-    const topSpacerPx = pinnedBefore
-      ? Math.max(0, Math.round(offsets[startIndex] - offsets[isolatedPinnedIndex + 1]))
-      : Math.max(0, Math.round(offsets[startIndex]));
-    const bottomSpacerPx = pinnedAfter
-      ? Math.max(0, Math.round(offsets[isolatedPinnedIndex] - offsets[endIndex]))
-      : Math.max(0, Math.round(offsets[count] - offsets[endIndex]));
-    const bottomSpacerAfterPinnedPx = pinnedAfter
-      ? Math.max(0, Math.round(offsets[count] - offsets[isolatedPinnedIndex + 1]))
-      : 0;
-    return {
-      startIndex,
-      endIndex,
-      isolatedPinnedIndex,
-      topSpacerBeforePinnedPx,
-      topSpacerPx,
-      bottomSpacerPx,
-      bottomSpacerAfterPinnedPx,
-    };
+    return { startIndex, endIndex, isolatedPinnedIndex, offsets };
   }, [estimatedItemHeight, items, keepTailCount, measureVersion, overscanPx, pinnedItemId, shouldVirtualize, viewport.clientHeight, viewport.scrollTop]);
 
   if (!shouldVirtualize || !layout) {
@@ -232,42 +215,29 @@ export function TavernVirtualizedMessageList<T extends { id: string }>({
     );
   }
 
-  const slice = items.slice(layout.startIndex, layout.endIndex);
-  const pinnedItem = layout.isolatedPinnedIndex >= 0 ? items[layout.isolatedPinnedIndex] : null;
-  const pinnedBefore = Boolean(pinnedItem && layout.isolatedPinnedIndex < layout.startIndex);
-  const pinnedAfter = Boolean(pinnedItem && layout.isolatedPinnedIndex >= layout.endIndex);
+  const indices = Array.from({ length: layout.endIndex - layout.startIndex }, (_, offset) => layout.startIndex + offset);
+  if (layout.isolatedPinnedIndex >= 0) {
+    indices.push(layout.isolatedPinnedIndex);
+    indices.sort((a, b) => a - b);
+  }
+  const rows: React.ReactNode[] = [];
+  let cursor = 0;
+  for (const index of indices) {
+    const gap = layout.offsets[index] - layout.offsets[cursor];
+    const item = items[index];
+    if (gap > 0) rows.push(<div key={'before:' + item.id} aria-hidden="true" style={{ height: gap }} />);
+    rows.push(
+      <VirtualRow key={'row:' + item.id} itemId={item.id} rowSpacingClass={rowSpacingClass} onMeasure={handleMeasure}>
+        {renderItem(item, index)}
+      </VirtualRow>,
+    );
+    cursor = index + 1;
+  }
+  const gapAfter = layout.offsets[items.length] - layout.offsets[cursor];
+  if (gapAfter > 0) rows.push(<div key="after:all" aria-hidden="true" style={{ height: gapAfter }} />);
   return (
-    <div className={virtualContainerClass} data-virtualized-list="true" data-rendered-count={slice.length + (pinnedItem ? 1 : 0)}>
-      {pinnedBefore && layout.topSpacerBeforePinnedPx > 0 && (
-        <div aria-hidden="true" style={{ height: `${layout.topSpacerBeforePinnedPx}px` }} />
-      )}
-      {pinnedBefore && pinnedItem && (
-        <VirtualRow key={pinnedItem.id} itemId={pinnedItem.id} rowSpacingClass={rowSpacingClass} onMeasure={handleMeasure}>
-          {renderItem(pinnedItem, layout.isolatedPinnedIndex)}
-        </VirtualRow>
-      )}
-      {layout.topSpacerPx > 0 && (
-        <div aria-hidden="true" style={{ height: `${layout.topSpacerPx}px` }} />
-      )}
-      {slice.map((item, offset) => {
-        const realIdx = layout.startIndex + offset;
-        return (
-          <VirtualRow key={item.id} itemId={item.id} rowSpacingClass={rowSpacingClass} onMeasure={handleMeasure}>
-            {renderItem(item, realIdx)}
-          </VirtualRow>
-        );
-      })}
-      {layout.bottomSpacerPx > 0 && (
-        <div aria-hidden="true" style={{ height: `${layout.bottomSpacerPx}px` }} />
-      )}
-      {pinnedAfter && pinnedItem && (
-        <VirtualRow key={pinnedItem.id} itemId={pinnedItem.id} rowSpacingClass={rowSpacingClass} onMeasure={handleMeasure}>
-          {renderItem(pinnedItem, layout.isolatedPinnedIndex)}
-        </VirtualRow>
-      )}
-      {pinnedAfter && layout.bottomSpacerAfterPinnedPx > 0 && (
-        <div aria-hidden="true" style={{ height: `${layout.bottomSpacerAfterPinnedPx}px` }} />
-      )}
+    <div className={virtualContainerClass} data-virtualized-list="true" data-rendered-count={indices.length}>
+      {rows}
     </div>
   );
 }

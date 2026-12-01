@@ -1,3 +1,4 @@
+import { createSseParser } from '../ai/sseParser';
 import { parseCustomModelApiBaseUrl } from '../apiBaseUrl';
 import { isTavernExtensionSubsystemPaused } from './tavernExtensionMaster';
 
@@ -147,30 +148,60 @@ export const saveTavernMcpServers = (servers: readonly TavernMcpServerConfig[]):
   return normalized;
 };
 
-const readBoundedResponseText = async (resp: Response, maxBytes = 512_000): Promise<string> => {
-  const reader = resp.body?.getReader?.();
-  if (!reader) return (await resp.text()).slice(0, maxBytes);
+type McpRpcReply = { result?: unknown; error?: { code: number; message: string } };
+
+const matchMcpReply = (raw: unknown, id: string): McpRpcReply | null => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const value = raw as Record<string, unknown>;
+  if (value.jsonrpc !== '2.0' || value.id !== id) return null;
+  const hasResult = Object.prototype.hasOwnProperty.call(value, 'result');
+  const hasError = Object.prototype.hasOwnProperty.call(value, 'error');
+  if (hasResult === hasError) throw new Error('MCP 返回了无效的结果结构');
+  if (hasError) {
+    const e = value.error as McpRpcReply['error'];
+    if (!e || !Number.isInteger(e.code) || typeof e.message !== 'string') throw new Error('MCP 返回了无效的错误结构');
+    return { error: e };
+  }
+  return { result: value.result };
+};
+
+const readMcpReply = async (response: Response, id: string): Promise<McpRpcReply> => {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('MCP 返回空响应');
+  const maxBytes = 512_000;
   const decoder = new TextDecoder();
   let totalBytes = 0;
-  let result = '';
+  let text = '';
+  let reply: McpRpcReply | null = null;
+  const isSse = /text\/event-stream/i.test(response.headers.get('content-type') || '');
+  const parser = createSseParser((event) => {
+    if (reply) return;
+    let data: unknown;
+    try { data = JSON.parse(event); } catch { return; }
+    reply = matchMcpReply(data, id);
+  }, maxBytes);
   try {
-    while (true) {
+    while (!reply) {
       const { value, done } = await reader.read();
       if (done) break;
-      if (!value) continue;
-      if (totalBytes + value.byteLength > maxBytes) {
-        const remain = Math.max(0, maxBytes - totalBytes);
-        if (remain > 0) result += decoder.decode(value.subarray(0, remain), { stream: false });
-        try { await reader.cancel(); } catch {}
-        break;
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) throw new Error('MCP 响应超过大小限制');
+        const chunk = decoder.decode(value, { stream: true });
+        if (isSse) parser.push(chunk);
+        else text += chunk;
       }
-      totalBytes += value.byteLength;
-      result += decoder.decode(value, { stream: true });
     }
-    result += decoder.decode();
-    return result;
+    if (!isSse) {
+      let parsed: unknown;
+      try { parsed = JSON.parse(text + decoder.decode()); } catch { throw new Error('MCP 返回内容不是有效 JSON-RPC'); }
+      reply = matchMcpReply(parsed, id);
+    }
+    if (!reply) throw new Error('MCP 未返回当前请求的有效响应');
+    return reply;
   } finally {
-    try { reader.releaseLock(); } catch {}
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
 };
 
@@ -217,37 +248,8 @@ const mcpJsonRpcRequest = async (
     if (!resp.ok) {
       throw new Error(`MCP HTTP ${resp.status}`);
     }
-    const text = await readBoundedResponseText(resp, 512_000);
-    // 兼容标准 JSON-RPC 与 Streamable HTTP SSE (`data: {...}`)，严格按 id 或 result/error 匹配响应，避免尾随 notification 覆盖结果
-    let payload: any = null;
-    if (text.trim().startsWith('{')) {
-      try {
-        payload = JSON.parse(text);
-      } catch {
-        throw new Error('MCP 返回内容不是有效 JSON-RPC');
-      }
-    } else {
-      const dataLines = text
-        .split(/\r?\n/)
-        .filter((l) => l.startsWith('data:'))
-        .map((l) => l.slice(5).trim())
-        .filter((l) => l && l !== '[DONE]');
-      const parsedItems: any[] = [];
-      for (const line of dataLines) {
-        try {
-          const item = JSON.parse(line);
-          if (item && typeof item === 'object') parsedItems.push(item);
-        } catch {}
-      }
-      payload = parsedItems.find((item) => item.id === reqId)
-        || [...parsedItems].reverse().find((item) => 'result' in item || 'error' in item)
-        || parsedItems[parsedItems.length - 1]
-        || null;
-    }
-    if (!payload || typeof payload !== 'object') throw new Error('MCP 返回内容不是有效 JSON-RPC');
-    if (payload.error) {
-      throw new Error(String(payload.error?.message || 'MCP 工具调用出错'));
-    }
+    const payload = await readMcpReply(resp, reqId);
+    if (payload.error) throw new Error(payload.error.message);
     return payload.result;
   } finally {
     clearTimeout(timer);
@@ -267,54 +269,89 @@ export const discoverTavernMcpTools = async (
     .slice(0, MAX_MCP_TOOLS_PER_SERVER);
 };
 
-export const makeMcpNamespacedToolName = (slug: string, toolName: string): string => {
-  const safeSlug = sanitizeSlug(slug, 'srv').slice(0, 16);
-  const prefix = `mcp__${safeSlug}__`;
-  const maxToolLen = Math.max(8, 64 - prefix.length);
-  const safeTool = toolName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, maxToolLen) || 'tool';
-  return `${prefix}${safeTool}`.slice(0, 64);
+export interface TavernMcpRoute {
+  readonly serverId: string;
+  readonly serverUrl: string;
+  readonly toolName: string;
+  readonly descriptor: string;
+}
+
+export const makeMcpNamespacedToolName = (serverId: string, toolName: string): string => {
+  let hash = 0xcbf29ce484222325n;
+  for (const char of JSON.stringify([serverId, toolName])) {
+    hash = BigInt.asUintN(64, (hash ^ BigInt(char.codePointAt(0)!)) * 0x100000001b3n);
+  }
+  const label = toolName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
+  return 'mcp__' + label + '__' + hash.toString(16).padStart(16, '0');
+};
+
+export const captureTavernMcpRoutes = (
+  servers: readonly TavernMcpServerConfig[] = loadTavernMcpServers(),
+) => {
+  const routes = new Map<string, TavernMcpRoute>();
+  const definitions = new Map<string, Record<string, unknown>>();
+  const duplicates = new Set<string>();
+  if (!isTavernExtensionSubsystemPaused('mcp')) for (const server of servers) {
+    if (!server.enabled) continue;
+    for (const tool of server.discoveredTools) {
+      const alias = makeMcpNamespacedToolName(server.id, tool.name);
+      if (routes.has(alias)) {
+        routes.delete(alias);
+        definitions.delete(alias);
+        duplicates.add(alias);
+      }
+      if (duplicates.has(alias)) continue;
+      routes.set(alias, Object.freeze({
+        serverId: server.id, serverUrl: server.url, toolName: tool.name, descriptor: JSON.stringify(tool),
+      }));
+      definitions.set(alias, { type: 'function', function: {
+        name: alias, description: '[MCP:' + server.name + '] ' + tool.description,
+        parameters: tool.inputSchema || { type: 'object', properties: {} },
+      } });
+    }
+  }
+  return { routes: routes as ReadonlyMap<string, TavernMcpRoute>, tools: [...definitions.values()] };
+};
+
+export const executeCapturedTavernMcpTool = async (
+  name: string,
+  args: Record<string, unknown>,
+  routes: ReadonlyMap<string, TavernMcpRoute>,
+  signal?: AbortSignal,
+) => {
+  const route = routes.get(name);
+  const matching = route ? loadTavernMcpServers().filter((server) =>
+    server.enabled && server.id === route.serverId && server.url === route.serverUrl
+      && server.discoveredTools.some((tool) => tool.name === route.toolName && JSON.stringify(tool) === route.descriptor)
+  ) : [];
+  if (!route || matching.length !== 1 || signal?.aborted || isTavernExtensionSubsystemPaused('mcp')) {
+    return { success: false, summary: '本回合的 MCP 工具已停用、变更或取消' };
+  }
+  return callTavernMcpTool(name, args, matching, signal, route);
 };
 
 export const isTavernMcpToolName = (name: string): boolean => name.startsWith('mcp__');
 
 export const buildTavernMcpOpenAiTools = (
   servers: readonly TavernMcpServerConfig[] = loadTavernMcpServers(),
-): Array<Record<string, unknown>> => {
-  if (isTavernExtensionSubsystemPaused('mcp')) return [];
-  const out: Array<Record<string, unknown>> = [];
-  const seen = new Set<string>();
-  for (const server of servers) {
-    if (!server.enabled) continue;
-    for (const tool of server.discoveredTools) {
-      const namespaced = makeMcpNamespacedToolName(server.slug, tool.name);
-      if (seen.has(namespaced)) continue;
-      seen.add(namespaced);
-      out.push({
-        type: 'function',
-        function: {
-          name: namespaced,
-          description: `[MCP:${server.name}] ${tool.description}`,
-          parameters: tool.inputSchema || { type: 'object', properties: {} },
-        },
-      });
-    }
-  }
-  return out;
-};
+): Array<Record<string, unknown>> => captureTavernMcpRoutes(servers).tools;
 
 export const callTavernMcpTool = async (
   namespacedName: string,
   args: Record<string, unknown>,
   servers: readonly TavernMcpServerConfig[] = loadTavernMcpServers(),
   signal?: AbortSignal,
+  boundRoute?: TavernMcpRoute,
 ): Promise<{ success: boolean; summary: string }> => {
   if (isTavernExtensionSubsystemPaused('mcp')) {
     return { success: false, summary: 'MCP 外部工具子系统当前已在总控台中暂停' };
   }
+  const route = boundRoute ?? captureTavernMcpRoutes(servers).routes.get(namespacedName);
+  if (!route || signal?.aborted) return { success: false, summary: '未找到已启用且唯一的 MCP 工具' };
   for (const server of servers) {
-    if (!server.enabled) continue;
+    if (!server.enabled || server.id !== route.serverId || server.url !== route.serverUrl) continue;
     for (const tool of server.discoveredTools) {
-      if (makeMcpNamespacedToolName(server.slug, tool.name) !== namespacedName) continue;
+      if (tool.name !== route.toolName || JSON.stringify(tool) !== route.descriptor) continue;
       try {
         const result = await mcpJsonRpcRequest(server, 'tools/call', {
           name: tool.name,

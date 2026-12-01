@@ -180,7 +180,7 @@ test('ST staging #5: Remote MCP-over-HTTP discovers tools, exposes namespaced Op
 
     const openAiTools = buildTavernMcpOpenAiTools([updatedSrv]);
     assert.equal(openAiTools.length, 1);
-    const nsName = makeMcpNamespacedToolName('rpg', 'get_weather');
+    const nsName = makeMcpNamespacedToolName(updatedSrv.id, 'get_weather');
     assert.equal(openAiTools[0].function.name, nsName);
     assert.ok(getEffectiveTavernTools([updatedSrv]).length > 4);
 

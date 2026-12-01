@@ -1,3 +1,5 @@
+import { createTavernDocumentId } from '../../core/tavern/tavernDocumentBridge';
+import { useTavernDocumentBridge } from './useTavernDocumentBridge';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Brain,
@@ -33,7 +35,6 @@ import {
   loadInstalledStExtensions,
   parseStExtensionZip,
   saveInstalledStExtensions,
-  setStExtensionInjectedPrompt,
 } from '../../core/tavern/stExtensionHost';
 import {
   BUILT_IN_ST_REGEX_PACKS,
@@ -149,6 +150,7 @@ const StExtensionSandboxCard: React.FC<StExtensionSandboxCardProps> = ({
   const [height, setHeight] = useState(140);
   const [lastError, setLastError] = useState('');
 
+  const documentId = useMemo(createTavernDocumentId, [extension.id, extension.entryJs, extension.styleCss, extension.installedAt]);
   const srcDoc = useMemo(
     () =>
       buildStExtensionSandboxDoc(extension, {
@@ -157,42 +159,26 @@ const StExtensionSandboxCard: React.FC<StExtensionSandboxCardProps> = ({
         characterId: 'settings_preview',
         messages: [],
         variables: {},
-      }),
-    [extension.id, extension.entryJs, extension.styleCss, extension.installedAt],
+      }, documentId),
+    [documentId],
   );
 
-  useEffect(() => {
-    const handleMessage = (event: MessageEvent) => {
-      if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
-      const data = event.data;
-      if (!data || typeof data !== 'object' || data.__ycyStExt !== true) return;
-      if (data.extensionId !== extension.id) return;
+  const bridge = useTavernDocumentBridge(iframeRef, documentId, (raw) => {
+      if (!raw || typeof raw !== 'object') return;
+      const data = raw as { __ycyStExt?: boolean; extensionId?: string; type?: string; payload?: unknown };
+      if (data.__ycyStExt !== true || data.extensionId !== extension.id) return;
 
       if (data.type === 'resize' && typeof data.payload === 'number') {
         const nextH = Math.min(900, Math.max(72, Math.round(data.payload)));
         setHeight(nextH);
       } else if (data.type === 'saveSettings' && data.payload && typeof data.payload === 'object' && !Array.isArray(data.payload)) {
         onUpdateSettings(extension.id, data.payload as Record<string, unknown>);
-      } else if (data.type === 'setExtensionPrompt' && data.payload && typeof data.payload === 'object') {
-        const p = data.payload as Record<string, unknown>;
-        setStExtensionInjectedPrompt({
-          extensionId: extension.id,
-          key: typeof p.key === 'string' && p.key ? p.key : extension.id,
-          content: typeof p.content === 'string' ? p.content : '',
-          position: p.position === 'in_chat' ? 'in_chat' : 'in_prompt',
-          depth: Number.isFinite(Number(p.depth)) ? Number(p.depth) : 0,
-          role: p.role === 'user' || p.role === 'assistant' ? p.role : 'system',
-        });
       } else if (data.type === 'notice' && typeof data.payload === 'string') {
         onNotice(`${extension.displayName}：${data.payload.slice(0, 120)}`);
       } else if (data.type === 'error' && typeof data.payload === 'string') {
         setLastError(data.payload.slice(0, 220));
       }
-    };
-
-    window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
-  }, [extension.id, extension.displayName, onNotice, onUpdateSettings]);
+  });
 
   return (
     <div className="mt-2.5 overflow-hidden rounded-xl border border-pink-100 bg-slate-50/70">
@@ -206,7 +192,9 @@ const StExtensionSandboxCard: React.FC<StExtensionSandboxCardProps> = ({
         </div>
       )}
       <iframe
+        key={documentId}
         ref={iframeRef}
+        onLoad={bridge.onLoad}
         title={`st-extension-${extension.id}`}
         sandbox="allow-scripts"
         srcDoc={srcDoc}

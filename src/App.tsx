@@ -1,3 +1,4 @@
+import { notifyOtaReady } from './core/updater/otaUpdater';
 import React, { lazy, Suspense } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { useAppStore } from './store/useAppStore';
@@ -32,6 +33,11 @@ import {
   Ban,
   Lock,
 } from 'lucide-react';
+
+function CommittedAppScreen() {
+  React.useEffect(() => { void notifyOtaReady(); }, []);
+  return null;
+}
 
 export const App: React.FC = () => {
   const activeTab = useAppStore((state) => state.activeTab);
@@ -391,6 +397,7 @@ export const App: React.FC = () => {
               <SpaceHubView />
             </div>
           )}
+          <CommittedAppScreen />
         </Suspense>
       </main>
 

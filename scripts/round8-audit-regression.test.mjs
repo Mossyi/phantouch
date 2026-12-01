@@ -416,8 +416,8 @@ test('Round 8 source contracts: Android plugins, Voice, Biometrics, Overlays, Ex
 
   const extHostSrc = await readSource('../src/components/tavern/StExtensionRuntimeHost.tsx');
   assert.match(extHostSrc, /clearStExtensionPromptsFor/);
-  assert.match(extHostSrc, /readyIframesRef/);
-  assert.match(extHostSrc, /serialized\.length\s*>\s*256_000/);
+  assert.match(extHostSrc, /useTavernDocumentBridge/);
+  assert.match(extHostSrc, /JSON\.stringify\(cleanSettings\)\.length > 256_000/);
 
   const diarySrc = await readSource('../src/components/tavern/TavernDiaryCapsuleTab.tsx');
   assert.match(diarySrc, /createPortal\(/);

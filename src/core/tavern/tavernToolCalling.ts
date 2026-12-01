@@ -4,7 +4,8 @@ import { TavernVariableMap, mergeTavernVariables, resolveNestedVariablePath } fr
 import { TavernWorldbook, matchTavernWorldbooks } from './tavernWorldbooks';
 import {
   buildTavernMcpOpenAiTools,
-  callTavernMcpTool,
+  executeCapturedTavernMcpTool,
+  type TavernMcpRoute,
   isTavernMcpToolName,
   type TavernMcpServerConfig,
 } from './tavernMcpClient';
@@ -26,6 +27,7 @@ export interface TavernToolCallContext {
   worldbooks?: TavernWorldbook[];
   rng?: () => number;
   signal?: AbortSignal;
+  mcpRoutes?: ReadonlyMap<string, TavernMcpRoute>;
   /** 可选：AI 主动生图工具回调（ST `stable-diffusion` function_tool 模式） */
   generateSceneImage?: (prompt: string, mode?: string) => Promise<{ ok: boolean; summary: string }>;
 }
@@ -125,11 +127,11 @@ export const TAVERN_IMAGE_GEN_TOOL: Record<string, unknown> = {
 
 export const getEffectiveTavernTools = (
   mcpServers?: readonly TavernMcpServerConfig[],
-  options?: { enableImageTool?: boolean },
+  options?: { enableImageTool?: boolean; mcpTools?: Array<Record<string, unknown>> },
 ): Array<Record<string, unknown>> => [
   ...TAVERN_BUILTIN_TOOLS,
   ...(options?.enableImageTool ? [TAVERN_IMAGE_GEN_TOOL] : []),
-  ...buildTavernMcpOpenAiTools(mcpServers),
+  ...(options?.mcpTools ?? buildTavernMcpOpenAiTools(mcpServers)),
 ];
 
 export const executeTavernBuiltInTool = async (
@@ -138,7 +140,7 @@ export const executeTavernBuiltInTool = async (
   ctx: TavernToolCallContext,
 ): Promise<{ success: boolean; summary: string }> => {
   if (isTavernMcpToolName(name)) {
-    return callTavernMcpTool(name, args, undefined, ctx.signal);
+    return executeCapturedTavernMcpTool(name, args, ctx.mcpRoutes ?? new Map(), ctx.signal);
   }
   const safeArgs: Record<string, any> = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
   switch (name) {

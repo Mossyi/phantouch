@@ -162,9 +162,10 @@ test('Round11 #4: stExtensionHost dispatches change event unless silent, and Run
   }
 
   const hostSrc = fs.readFileSync(path.join(ROOT, 'src/components/tavern/StExtensionRuntimeHost.tsx'), 'utf8');
-  assert.match(hostSrc, /window\.addEventListener\(TAVERN_ST_EXTENSIONS_CHANGED_EVENT/);
-  assert.match(hostSrc, /saveInstalledStExtensions\(next,\s*\{\s*silent:\s*true\s*\}\)/);
-  assert.match(hostSrc, /if \(lastCardIdRef\.current !== cardId\) \{[\s\S]*?lastMessageIdRef\.current = messages\.at\(-1\)\?\.id \?\? null;[\s\S]*?return;/);
+  assert.match(hostSrc, /events = \[.*TAVERN_ST_EXTENSIONS_CHANGED_EVENT/);
+  assert.match(hostSrc, /settings: cleanSettings.*\{ silent: true \}/);
+  assert.match(hostSrc, /lastMessageId\.current = current\.current\.messages\.at\(-1\)\?\.id/);
+  assert.match(hostSrc, /eventName: 'chat_id_changed', payload: sessionKey/);
 });
 
 test('Round11 #5: TavernWorldbookManager uses booksRef synchronously in commit, flushBookMetaDraft, and updateSelected', () => {
@@ -280,7 +281,7 @@ test('Round11 #10: sanitizeTavernCustomCss blocks CSS escape url, image-set, @fo
     </style><script>alert(1)</script>
   `;
   const clean = mod.sanitizeTavernCustomCss(malicious);
-  assert.equal(/evil\.test/i.test(clean), true); // text itself may remain, but no url/import/protocol/tag!
+  assert.equal(/evil\.test/i.test(clean), false); // URL-shaped values are discarded, not rewritten.
   assert.equal(/url\s*\(/i.test(clean), false, `url() leaked: ${clean}`);
   assert.equal(/image-set\s*\(/i.test(clean), false, `image-set() leaked: ${clean}`);
   assert.equal(/@font-face/i.test(clean), false, `@font-face leaked: ${clean}`);

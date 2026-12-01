@@ -156,10 +156,11 @@ test('Audit Wave 5: DZMMApiClient strips ASCII control characters from API token
 test('Audit Wave 5: Source contracts for ST extension host, views, safety, voice & Android Java plugins', () => {
   const read = (rel) => fs.readFileSync(path.resolve(ROOT, rel), 'utf8');
 
-  // 1. StExtensionRuntimeHost: memoized iframe component prevents ref-thrash wiping readyIframesRef + origin/prototype hardening
+  // 1. ST iframe traffic is scoped to the original document and validates incoming payloads.
   const extHost = read('src/components/tavern/StExtensionRuntimeHost.tsx');
-  assert.match(extHost, /const StExtensionSandboxIframe:[\s\S]*?React\.memo/);
-  assert.match(extHost, /if \(event\.origin !== 'null'\) return;/);
+  assert.match(extHost, /useTavernDocumentBridge\(iframeRef, documentId/);
+  const bridge = read('src/core/tavern/tavernDocumentBridge.ts');
+  assert.match(bridge, /event\.source === frame && event\.origin === 'null'/);
   assert.match(extHost, /sanitizeExtensionObject/);
 
   // 2. TavernSandboxFrame: cleans up selfUpdateTimerRef on reschedule and unmount

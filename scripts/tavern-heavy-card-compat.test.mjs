@@ -49,6 +49,8 @@ const uiStubPlugin = {
         export const useMemo = (fn) => fn();
         export const useState = (x) => [x, noop];
         export const useEffect = noop;
+        export const useLayoutEffect = noop;
+        export const useCallback = (fn) => fn;
         export const useRef = (x) => ({ current: x });
         export const jsx = noop;
         export const jsxs = noop;

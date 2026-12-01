@@ -2,6 +2,7 @@ import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater, BundleInfo, LatestVersion } from '@capgo/capacitor-updater';
 import { readPreference, writePreference } from '../ui/localPreferences';
 import { OTA_UPDATE_URL } from './updateEndpoints';
+import build from '../../../version.json';
 
 /**
  * 幻触 (Phantouch) Web 层热更新 (OTA) 桥接层。
@@ -52,8 +53,10 @@ export const isOtaSupported = (): boolean =>
  * 必须在应用启动后尽快调用：告知原生层本次启动成功。
  * 若新包在 appReadyTimeout 内没有调用，原生层会自动回滚到上一个可用包。
  */
+let otaReadySent = false;
 export const notifyOtaReady = async (): Promise<void> => {
-  if (!isOtaSupported()) return;
+  if (!isOtaSupported() || otaReadySent) return;
+  otaReadySent = true;
   try {
     await CapacitorUpdater.notifyAppReady();
   } catch (error) {
@@ -90,6 +93,62 @@ export const clearLegacyOtaUpdateUrl = (): void => {
   }
 };
 
+const readReleaseVersion = (value: unknown): bigint[] | null =>
+  typeof value === 'string' && /^(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}$/.test(value)
+    ? value.split('.').map((part) => BigInt(part)) : null;
+
+export const isNewerOtaVersion = (candidate: unknown, current: unknown): boolean => {
+  const first = readReleaseVersion(candidate);
+  const second = readReleaseVersion(current);
+  if (!first || !second) return false;
+  for (let i = 0; i < 3; i++) {
+    if (first[i] !== second[i]) return first[i] > second[i];
+  }
+  return false;
+};
+
+const effectiveOtaVersion = (nativeVersion: string | null): string | null =>
+  nativeVersion === 'builtin' ? build.version.split('.').slice(0, 2).join('.') + '.' + build.versionCode : nativeVersion;
+
+const isTrustedOtaUrl = (value: unknown, prefix: string): boolean => {
+  if (typeof value !== 'string' || value !== value.trim()) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.origin === new URL(OTA_UPDATE_URL).origin
+      && !url.username && !url.password && !url.hash && url.pathname.startsWith(prefix)
+      && url.pathname.length > prefix.length;
+  } catch { return false; }
+};
+
+const isSha256 = (value: unknown): boolean => typeof value === 'string' && /^[a-f0-9]{64}$/i.test(value);
+
+export const isValidOtaRelease = (release: Pick<LatestVersion, 'version' | 'url' | 'checksum' | 'manifest'>): boolean => {
+  if (!readReleaseVersion(release.version) || !isTrustedOtaUrl(release.url, '/bundles/') || !isSha256(release.checksum)) return false;
+  if (release.manifest === undefined) return true;
+  if (!Array.isArray(release.manifest) || release.manifest.length === 0 || release.manifest.length > 30_000) return false;
+  const seen = new Set<string>();
+  return release.manifest.every((file) => {
+    if (!file || typeof file.file_name !== 'string' || file.file_name.length > 300 || /[\\:%\u0000-\u001f]/.test(file.file_name)
+      || file.file_name.split('/').some((part) => !part || part === '.' || part === '..')
+      || seen.has(file.file_name) || !isSha256(file.file_hash) || !isTrustedOtaUrl(file.download_url, '/files/')) return false;
+    seen.add(file.file_name);
+    return true;
+  });
+};
+
+export const getPendingOtaVersion = async (): Promise<string | null | undefined> => {
+  if (!isOtaSupported()) return null;
+  try {
+    const pending = await CapacitorUpdater.getNextBundle();
+    return readReleaseVersion(pending?.version) ? pending!.version : null;
+  } catch { return undefined; }
+};
+
+export const restartPendingOta = async (): Promise<void> => {
+  if (!isOtaSupported()) throw new Error('当前环境不支持热更新');
+  await CapacitorUpdater.reload();
+};
+
 /** 向自托管更新源查询是否有新的 Web 层包。 */
 export const checkOtaUpdate = async (): Promise<OtaCheckResult> => {
   if (!isOtaSupported()) {
@@ -98,7 +157,7 @@ export const checkOtaUpdate = async (): Promise<OtaCheckResult> => {
   clearLegacyOtaUpdateUrl();
   try {
     const latest = await CapacitorUpdater.getLatest();
-    const currentVersion = await getOtaCurrentVersion();
+    const currentVersion = effectiveOtaVersion(await getOtaCurrentVersion());
     writePreference(PREF_KEY_OTA_LAST_CHECK, Date.now());
     const upToDate = latest?.kind === 'up_to_date' || latest?.error === 'no_new_version_available';
     if (upToDate) {
@@ -110,18 +169,18 @@ export const checkOtaUpdate = async (): Promise<OtaCheckResult> => {
         latest,
       };
     }
-    if (latest?.error || !latest?.url) {
+    if (latest?.error || !latest || !isValidOtaRelease(latest) || !readReleaseVersion(currentVersion)) {
       return {
         hasUpdate: false,
         version: latest?.version,
         message: latest?.message,
         currentVersion: currentVersion ?? undefined,
         latest,
-        error: latest?.message || latest?.error || '更新服务未返回有效下载地址',
+        error: latest?.message || latest?.error || '热更新清单或当前版本无效',
       };
     }
     return {
-      hasUpdate: true,
+      hasUpdate: isNewerOtaVersion(latest.version, currentVersion),
       version: latest.version,
       url: latest.url,
       checksum: latest.checksum,
@@ -146,9 +205,13 @@ export const downloadOtaUpdate = async (result: OtaCheckResult): Promise<{ bundl
   const latest = result.latest;
   const url = latest?.url || result.url;
   const version = latest?.version || result.version;
-  if (!url || !version) throw new Error('缺少热更新包下载信息');
-
-  const baseOptions = { url, version, checksum: latest?.checksum || result.checksum };
+  const checksum = latest?.checksum || result.checksum;
+  if (!result.hasUpdate || !url || !version || !isValidOtaRelease({ url, version, checksum, manifest: latest?.manifest })
+    || !isNewerOtaVersion(version, effectiveOtaVersion(await getOtaCurrentVersion()))) {
+    throw new Error('热更新清单无效或版本未递增');
+  }
+  if (await getPendingOtaVersion() === version) throw new Error('此版本已下载，重启即可生效');
+  const baseOptions = { url, version, checksum };
 
   if (latest?.manifest && latest.manifest.length > 0) {
     try {
@@ -195,7 +258,7 @@ export const onOtaDownloadProgress = async (
  * immediate=true ：立即重载，会销毁当前 JS 上下文。
  */
 export const applyOtaBundle = async (id: string, immediate = false): Promise<void> => {
-  if (!isOtaSupported()) return;
+  if (!isOtaSupported()) throw new Error('当前环境不支持热更新');
   if (immediate) {
     await CapacitorUpdater.set({ id });
     return;

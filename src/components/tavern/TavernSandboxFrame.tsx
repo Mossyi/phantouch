@@ -1,7 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { buildTavernDocumentTransport, buildTavernFrameCsp, createTavernDocumentId } from '../../core/tavern/tavernDocumentBridge';
+import { useTavernDocumentBridge } from './useTavernDocumentBridge';
 import { hydrateVariablesForSandbox, type TavernVariableMap } from '../../core/tavern/tavernVariables';
 
 export interface TavernSandboxContextSnapshot {
+  cardId?: string;
+  branchId?: string;
   charName: string;
   userName: string;
   messageId: string;
@@ -38,30 +42,37 @@ export interface TavernSandboxFrameProps {
     ephemeral?: boolean;
     scan?: boolean;
   }) => void;
+  allowWrites?: boolean;
   maxHeight?: number;
   forbidExternalMedia?: boolean;
 }
 
 // 仅在内存内为同会话多沙盒 iframe 共享卡片 UI 偏好（例如暗黑主题切换键 cangxuan_unified_theme），绝不读写宿主 localStorage 或密钥
-const sandboxMemoryStorage = new Map<string, string>();
-const sandboxStorageSubscribers = new Set<(key: string, value: string | null) => void>();
-
-const setSandboxMemoryStorageItem = (
-  key: string,
-  value: string | null,
-  excludeSubscriber?: (key: string, value: string | null) => void,
-) => {
-  const safeKey = String(key || '').slice(0, 120);
-  if (!safeKey || safeKey === '__proto__' || safeKey === 'constructor' || safeKey === 'prototype') return;
-  if (value === null) {
-    sandboxMemoryStorage.delete(safeKey);
-  } else {
-    if (!sandboxMemoryStorage.has(safeKey) && sandboxMemoryStorage.size >= 64) return;
-    sandboxMemoryStorage.set(safeKey, String(value).slice(0, 4_000));
+type StorageListener = (key: string, value: string | null) => void;
+const sandboxSessions = new Map<string, { values: Map<string, string>; subscribers: Set<StorageListener> }>();
+const getSandboxSession = (key: string) => {
+  let session = sandboxSessions.get(key);
+  if (!session) {
+    session = { values: new Map(), subscribers: new Set() };
+    sandboxSessions.set(key, session);
+    if (sandboxSessions.size > 64) {
+      const expired = [...sandboxSessions].find(([id, item]) => id !== key && item.subscribers.size === 0);
+      if (expired) sandboxSessions.delete(expired[0]);
+    }
   }
-  for (const fn of sandboxStorageSubscribers) {
-    if (fn === excludeSubscriber) continue;
-    try { fn(safeKey, value); } catch {}
+  return session;
+};
+
+const setSandboxMemoryStorageItem = (scope: string, key: string, value: string | null) => {
+  const { values, subscribers } = getSandboxSession(scope);
+  const safeKey = String(key || '').slice(0, 120);
+  if (!safeKey || FORBIDDEN_SANDBOX_KEYS.has(safeKey)) return;
+  const normalized = value === null ? null : value.slice(0, 4_000);
+  if (normalized === null) values.delete(safeKey);
+  else if (values.has(safeKey) || values.size < 64) values.set(safeKey, normalized);
+  else return;
+  for (const fn of subscribers) {
+    try { fn(safeKey, normalized); } catch {}
   }
 };
 
@@ -88,7 +99,7 @@ const sanitizeSandboxVariablePatch = (raw: unknown): Record<string, unknown> | n
 export const buildTavernSandboxSrcDoc = (
   html: string,
   context: TavernSandboxContextSnapshot,
-  options?: { forbidExternalMedia?: boolean },
+  options?: { forbidExternalMedia?: boolean; documentId?: string; storageScope?: string; displayOnly?: boolean },
 ): string => {
   const hydratedVars = hydrateVariablesForSandbox(context.variables, context.userName);
   const slicedMessages = context.messages.slice(-40);
@@ -127,36 +138,45 @@ export const buildTavernSandboxSrcDoc = (
       enabled: e.enabled !== false,
       constant: Boolean(e.constant),
     })),
-    initialStorage: Object.fromEntries(sandboxMemoryStorage.entries()),
+    initialStorage: options?.storageScope ? Object.fromEntries(getSandboxSession(options.storageScope).values) : {},
   })
     .replace(/</g, '\\u003c')
     .replace(/>/g, '\\u003e')
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
 
-  const bridgeScript = `<script>
+  const displayNonce = options?.displayOnly && /^[a-f0-9]{48}$/.test(options.documentId || '') ? options.documentId : undefined;
+  const bridgeScript = `<script${displayNonce ? ' nonce="' + displayNonce + '"' : ''}>
 (function(){
   var __ctx = ${serializedCtx};
   var __listeners = {};
   var __memStore = Object.assign(Object.create(null), __ctx.initialStorage || {});
   var __sessStore = Object.create(null);
+  ${buildTavernDocumentTransport(options?.documentId)}
   function post(type, payload) {
-    try { window.parent.postMessage({ __ycyTavernSandbox: true, type: type, payload: payload }, '*'); } catch (e) {}
+    try { postToHost({ __ycyTavernSandbox: true, type: type, payload: payload }); } catch (e) {}
   }
   function makeStorage(backing, syncHost) {
     return {
       getItem: function(k) { return Object.prototype.hasOwnProperty.call(backing, String(k)) ? backing[String(k)] : null; },
       setItem: function(k, v) {
-        var key = String(k), val = String(v);
+        var key = String(k).slice(0, 120), val = String(v).slice(0, 4000);
+        if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') return;
+        if (!Object.prototype.hasOwnProperty.call(backing, key) && Object.keys(backing).length >= 64) return;
         backing[key] = val;
         if (syncHost) post('sandboxStorageSet', { key: key, value: val });
       },
       removeItem: function(k) {
-        var key = String(k);
+        var key = String(k).slice(0, 120);
         delete backing[key];
         if (syncHost) post('sandboxStorageSet', { key: key, value: null });
       },
-      clear: function() { for (var k in backing) delete backing[k]; },
+      clear: function() {
+        for (var k in backing) {
+          delete backing[k];
+          if (syncHost) post('sandboxStorageSet', { key: k, value: null });
+        }
+      },
       key: function(i) { return Object.keys(backing)[i] || null; },
       get length() { return Object.keys(backing).length; },
     };
@@ -166,7 +186,7 @@ export const buildTavernSandboxSrcDoc = (
     Object.defineProperty(window, 'sessionStorage', { value: makeStorage(__sessStore, false), configurable: true });
   } catch (e) {}
 
-  window.addEventListener('message', function(ev) {
+  listenToHost(function(ev) {
     var d = ev && ev.data;
     if (!d || typeof d !== 'object' || d.__ycySandboxHostSync !== true) return;
     if (d.type === 'storageSync' && typeof d.key === 'string') {
@@ -423,9 +443,7 @@ export const buildTavernSandboxSrcDoc = (
 })();
 </script>`;
 
-  const cspMeta = options?.forbidExternalMedia
-    ? `<meta http-equiv="Content-Security-Policy" content="default-src 'unsafe-inline' 'unsafe-eval' data: blob:; img-src data: blob:; media-src data: blob:; font-src data: blob:; style-src 'unsafe-inline' data: blob:; connect-src 'none'; frame-src 'none';" />`
-    : '';
+  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${buildTavernFrameCsp(!options?.forbidExternalMedia, displayNonce)}" />`;
   const trimmedHtml = String(html || '').trim();
   const isFullHtmlDoc = /^(?:<!doctype\s+html\b|<\s*html\b)/i.test(trimmedHtml);
   if (isFullHtmlDoc) {
@@ -433,14 +451,14 @@ export const buildTavernSandboxSrcDoc = (
     const headLead = cspMeta ? `${cspMeta}\n${bridgeScript}` : bridgeScript;
     // 跳过前导空白、DOCTYPE 与 HTML 注释，避免 `<!-- <head> -->` 或早于 <head> 的 <script> 绕过 CSP/桥接注入
     const leadingPreludeRe = /^(?:\s|<!doctype[^>]*>|<!--[\s\S]*?-->)*/i;
-    const prelude = (trimmedHtml.match(leadingPreludeRe) || [''])[0];
-    const afterPrelude = trimmedHtml.slice(prelude.length);
-    const htmlOpenMatch = afterPrelude.match(/^<html\b[^>]*>/i);
+    const prelude = '<!DOCTYPE html>';
+    const afterPrelude = trimmedHtml.replace(leadingPreludeRe, '');
+    const htmlOpenMatch = afterPrelude.match(/^<html(?:\s+[a-z_:][\w:.-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s<>"'=]+))?)*\s*>/i);
     if (htmlOpenMatch) {
       const afterHtml = afterPrelude.slice(htmlOpenMatch[0].length);
       const htmlCommentPad = (afterHtml.match(/^(?:\s|<!--[\s\S]*?-->)*/) || [''])[0];
       const afterHtmlPad = afterHtml.slice(htmlCommentPad.length);
-      const headOpenMatch = afterHtmlPad.match(/^<head\b[^>]*>/i);
+      const headOpenMatch = afterHtmlPad.match(/^<head\s*>/i);
       if (headOpenMatch) {
         const headBody = afterHtmlPad.slice(headOpenMatch[0].length);
         const withStyle = /<\/head>/i.test(headBody)
@@ -450,7 +468,7 @@ export const buildTavernSandboxSrcDoc = (
       }
       return `${prelude}${htmlOpenMatch[0]}\n<head>${headLead}\n${injectStyle}</head>\n${afterHtml}`;
     }
-    const directHeadMatch = afterPrelude.match(/^<head\b[^>]*>/i);
+    const directHeadMatch = afterPrelude.match(/^<head\s*>/i);
     if (directHeadMatch) {
       const headBody = afterPrelude.slice(directHeadMatch[0].length);
       const withStyle = /<\/head>/i.test(headBody)
@@ -491,6 +509,7 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
   onInjectPrompt,
   maxHeight = 820,
   forbidExternalMedia = false,
+  allowWrites = false,
 }) => {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -501,11 +520,27 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
   const selfUpdatedVarsRef = useRef(false);
   const selfUpdateTimerRef = useRef<number | null>(null);
 
-  // 离屏休眠时释放 srcDoc 字符串，唤醒时用最新 context（含休眠期间变更的变量/消息/存储）重建，彻底消除休眠回退旧快照 Bug
-  const srcDoc = useMemo(
-    () => (inViewportWindow ? buildTavernSandboxSrcDoc(html, latestContextRef.current, { forbidExternalMedia }) : ''),
-    [inViewportWindow, html, context.charName, context.userName, context.messageId, context.lorebookEntries?.length, forbidExternalMedia],
-  );
+  const scope = JSON.stringify([context.cardId || '', context.branchId || 'main']);
+  const documentId = useMemo(createTavernDocumentId,
+    [inViewportWindow, html, context.messageId, scope, allowWrites, forbidExternalMedia]);
+  const hostReceiver = useRef<(data: unknown) => void>(() => {});
+  const bridge = useTavernDocumentBridge(iframeRef, documentId, (data) => hostReceiver.current(data), () => {
+    if (!allowWrites) return;
+    const latest = latestContextRef.current;
+    bridge.post({ __ycySandboxHostSync: true, type: 'variablesSync',
+      variables: hydrateVariablesForSandbox(latest.variables, latest.userName) });
+  });
+  // Unprivileged documents only see their own display data.
+  const srcDoc = useMemo(() => {
+    if (!inViewportWindow) return '';
+    const ctx = latestContextRef.current;
+    const snapshot = allowWrites ? ctx : {
+      ...ctx, variables: {}, messages: ctx.messages.filter((message) => message.id === ctx.messageId), lorebookEntries: [],
+    };
+    return buildTavernSandboxSrcDoc(html, snapshot, {
+      forbidExternalMedia, documentId, ...(allowWrites ? { storageScope: scope } : { displayOnly: true }),
+    });
+  }, [inViewportWindow, html, documentId, allowWrites, forbidExternalMedia, scope]);
 
   const varsSignature = useMemo(() => JSON.stringify(context.variables || {}), [context.variables]);
   const prevVarsSigRef = useRef(varsSignature);
@@ -517,13 +552,11 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
       return;
     }
     try {
+      if (!allowWrites) return;
       const hydrated = hydrateVariablesForSandbox(context.variables, context.userName);
-      iframeRef.current?.contentWindow?.postMessage(
-        { __ycySandboxHostSync: true, type: 'variablesSync', variables: hydrated },
-        '*',
-      );
+      bridge.post({ __ycySandboxHostSync: true, type: 'variablesSync', variables: hydrated });
     } catch {}
-  }, [varsSignature, context.variables, context.userName]);
+  }, [varsSignature, context.variables, context.userName, allowWrites, bridge.post]);
 
   const messagesSignature = useMemo(
     () => context.messages.map((m) => {
@@ -540,6 +573,7 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
   useEffect(() => {
     if (prevMessagesSigRef.current === messagesSignature) return;
     prevMessagesSigRef.current = messagesSignature;
+    if (!allowWrites) return;
     try {
       const sliced = context.messages.slice(-40);
       const offset = Math.max(0, context.messages.length - sliced.length);
@@ -555,29 +589,22 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
       }));
       const found = payloadMessages.find((m) => m.id === context.messageId);
       const nextMsgIdx = found ? found.message_id : context.messageIndex;
-      iframeRef.current?.contentWindow?.postMessage(
-        { __ycySandboxHostSync: true, type: 'messagesSync', messages: payloadMessages, messageIndex: nextMsgIdx },
-        '*',
-      );
+      bridge.post({ __ycySandboxHostSync: true, type: 'messagesSync', messages: payloadMessages, messageIndex: nextMsgIdx });
     } catch {}
-  }, [messagesSignature, context.messages, context.charName, context.userName, context.messageId, context.messageIndex]);
+  }, [messagesSignature, context.messages, context.charName, context.userName, context.messageId, context.messageIndex, allowWrites, bridge.post]);
 
   useEffect(() => {
     const onStorageSync = (key: string, value: string | null) => {
-      try {
-        iframeRef.current?.contentWindow?.postMessage(
-          { __ycySandboxHostSync: true, type: 'storageSync', key, value },
-          '*',
-        );
-      } catch {}
+      bridge.post({ __ycySandboxHostSync: true, type: 'storageSync', key, value });
     };
-    sandboxStorageSubscribers.add(onStorageSync);
+    const session = allowWrites && inViewportWindow ? getSandboxSession(scope) : null;
+    session?.subscribers.add(onStorageSync);
 
-    const handleMessage = (event: MessageEvent) => {
-      if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
-      if (event.origin !== 'null') return;
-      const data = event.data;
-      if (!data || typeof data !== 'object' || data.__ycyTavernSandbox !== true) return;
+    const handleMessage = (raw: unknown) => {
+      if (!raw || typeof raw !== 'object') return;
+      const data = raw as { __ycyTavernSandbox?: boolean; type?: string; payload?: unknown };
+      if (data.__ycyTavernSandbox !== true) return;
+      if (data.type !== 'resize' && !allowWrites) return;
       if (data.type === 'resize' && typeof data.payload === 'number' && Number.isFinite(data.payload)) {
         const clamped = Math.min(maxHeight, Math.max(40, Math.ceil(data.payload)));
         setHeight((prev) => (Math.abs(prev - clamped) >= 2 ? clamped : prev));
@@ -590,7 +617,7 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
       } else if (data.type === 'sandboxStorageSet' && data.payload && typeof data.payload === 'object') {
         const p = data.payload as { key?: unknown; value?: unknown };
         if (typeof p.key === 'string') {
-          setSandboxMemoryStorageItem(p.key, p.value === null ? null : String(p.value), onStorageSync);
+          setSandboxMemoryStorageItem(scope, p.key, p.value === null ? null : String(p.value));
         }
       } else if (data.type === 'updateVariables') {
         const cleanPatch = sanitizeSandboxVariablePatch(data.payload);
@@ -668,16 +695,16 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
         }
       }
     };
-    window.addEventListener('message', handleMessage);
+    hostReceiver.current = handleMessage;
     return () => {
       if (selfUpdateTimerRef.current !== null) {
         window.clearTimeout(selfUpdateTimerRef.current);
         selfUpdateTimerRef.current = null;
       }
-      sandboxStorageSubscribers.delete(onStorageSync);
-      window.removeEventListener('message', handleMessage);
+      session?.subscribers.delete(onStorageSync);
+      if (hostReceiver.current === handleMessage) hostReceiver.current = () => {};
     };
-  }, [maxHeight, onTriggerSlash, onSetInputText, onUpdateVariables, onSetChatMessages, onCreateChatMessages, onDeleteChatMessages, onInjectPrompt]);
+  }, [maxHeight, onTriggerSlash, onSetInputText, onUpdateVariables, onSetChatMessages, onCreateChatMessages, onDeleteChatMessages, onInjectPrompt, allowWrites, scope, inViewportWindow, bridge.post]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -695,26 +722,16 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
     return () => observer.disconnect();
   }, []);
 
-  const handleIframeLoad = () => {
-    try {
-      const ctxNow = latestContextRef.current;
-      const hydrated = hydrateVariablesForSandbox(ctxNow.variables, ctxNow.userName);
-      iframeRef.current?.contentWindow?.postMessage(
-        { __ycySandboxHostSync: true, type: 'variablesSync', variables: hydrated },
-        '*',
-      );
-    } catch {}
-  };
-
   return (
     <div ref={containerRef} style={{ width: '100%', minHeight: `${height}px` }}>
       {inViewportWindow ? (
         <iframe
+          key={documentId}
           ref={iframeRef}
           title="酒馆美化沙盒卡片"
           sandbox="allow-scripts"
           srcDoc={srcDoc}
-          onLoad={handleIframeLoad}
+          onLoad={bridge.onLoad}
           style={{ width: '100%', height: `${height}px`, border: 'none', background: 'transparent', display: 'block' }}
           className="rounded-xl"
         />

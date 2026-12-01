@@ -220,5 +220,5 @@ test('Wave 30 UI & Safety contracts across App, TavernView, CardsTab, DiagCard, 
   assert.ok(!chatSrc.includes('data-tavern-fullscreen-pill="true"'), 'only one fullscreen emergency control');
   assert.ok(chatSrc.includes('showMacroBrowserModal'), 'TavernChatTab must wire TavernMacroBrowserModal');
   assert.ok(chatSrc.includes('showRecentChatsModal'), 'TavernChatTab must wire TavernRecentChatsModal');
-  assert.ok(chatSrc.includes('isVideoBackgroundUrl(effectiveSceneWallpaper)'), 'TavernChatTab must render <video> for dynamic wallpapers');
+  assert.ok(chatSrc.includes('isVideoBackgroundUrl(visibleSceneWallpaper)'), 'TavernChatTab must render <video> for dynamic wallpapers');
 });

@@ -1,3 +1,4 @@
+import { buildTavernDocumentTransport, buildTavernFrameCsp } from './tavernDocumentBridge';
 import { parseZipEntries } from './zipAndPngUtils';
 import type { TavernVariableMap } from './tavernVariables';
 import { readLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
@@ -39,32 +40,35 @@ export interface StExtensionRuntimeContext {
   variables: TavernVariableMap;
 }
 
-const runtimePromptRegistry = new Map<string, StExtensionInjectedPrompt>();
+const runtimePromptRegistry = new Map<string, StExtensionInjectedPrompt & { sessionKey: string; documentId: string }>();
 
-export const setStExtensionInjectedPrompt = (prompt: StExtensionInjectedPrompt) => {
-  const compositeKey = `${prompt.extensionId}::${prompt.key}`;
+export const setStExtensionInjectedPrompt = (prompt: StExtensionInjectedPrompt, sessionKey = '', documentId = '') => {
+  const compositeKey = JSON.stringify([sessionKey, documentId, prompt.extensionId, prompt.key]);
   if (!prompt.content.trim()) {
     runtimePromptRegistry.delete(compositeKey);
     return;
   }
+  if (!runtimePromptRegistry.has(compositeKey)
+    && [...runtimePromptRegistry.values()].filter((item) => item.documentId === documentId && item.sessionKey === sessionKey && item.extensionId === prompt.extensionId).length >= 32) return;
   runtimePromptRegistry.set(compositeKey, {
-    ...prompt,
+    ...prompt, sessionKey, documentId,
     content: prompt.content.slice(0, 12_000),
     depth: Math.min(20, Math.max(0, Math.round(prompt.depth))),
   });
 };
 
-export const clearStExtensionPromptsFor = (extensionId: string) => {
-  for (const key of [...runtimePromptRegistry.keys()]) {
-    if (key.startsWith(`${extensionId}::`)) runtimePromptRegistry.delete(key);
+export const clearStExtensionPromptsFor = (extensionId: string, sessionKey?: string, documentId?: string) => {
+  for (const [key, item] of runtimePromptRegistry) {
+    if (item.extensionId === extensionId && (sessionKey === undefined || item.sessionKey === sessionKey)
+      && (documentId === undefined || item.documentId === documentId)) runtimePromptRegistry.delete(key);
   }
 };
 
-export const getActiveStExtensionPrompts = (enabledIds?: Set<string>): StExtensionInjectedPrompt[] => {
+export const getActiveStExtensionPrompts = (enabledIds?: Set<string>, sessionKey = ''): StExtensionInjectedPrompt[] => {
   if (isTavernExtensionSubsystemPaused('plugins')) return [];
   const out: StExtensionInjectedPrompt[] = [];
   for (const item of runtimePromptRegistry.values()) {
-    if (enabledIds && !enabledIds.has(item.extensionId)) continue;
+    if (item.sessionKey !== sessionKey || (enabledIds && !enabledIds.has(item.extensionId))) continue;
     out.push(item);
   }
   return out;
@@ -232,6 +236,7 @@ export const parseStExtensionZip = async (buffer: ArrayBuffer): Promise<Installe
 export const buildStExtensionSandboxDoc = (
   extension: InstalledStExtension,
   context: StExtensionRuntimeContext,
+  documentId?: string,
 ): string => {
   const rewrittenJs = rewriteStExtensionImports(extension.entryJs)
     .replace(/<\/script/gi, '<\\/script')
@@ -259,7 +264,7 @@ export const buildStExtensionSandboxDoc = (
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none';" />
+<meta http-equiv="Content-Security-Policy" content="${buildTavernFrameCsp(false)}" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <style>
   html, body { margin: 0; padding: 6px; background: transparent; color: #1e293b; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 12px; line-height: 1.5; }
@@ -277,6 +282,7 @@ export const buildStExtensionSandboxDoc = (
 <script>
 (function(){
   var __init = ${serializedInit};
+  ${buildTavernDocumentTransport(documentId)}
   var __listeners = {};
   var __macros = {};
   var __commands = {};
@@ -284,7 +290,7 @@ export const buildStExtensionSandboxDoc = (
   __extSettings[__init.extensionId] = Object.assign({}, __init.settings);
 
   function post(type, payload) {
-    try { window.parent.postMessage({ __ycyStExt: true, extensionId: __init.extensionId, type: type, payload: payload }, '*'); } catch (e) {}
+    try { postToHost({ __ycyStExt: true, extensionId: __init.extensionId, type: type, payload: payload }); } catch (e) {}
   }
 
   var event_types = {
@@ -473,7 +479,7 @@ export const buildStExtensionSandboxDoc = (
     var h = Math.max(document.body ? document.body.scrollHeight : 0, 40);
     post('resize', Math.min(1200, h + 12));
   }
-  window.addEventListener('message', function(ev) {
+  listenToHost(function(ev) {
     var d = ev.data;
     if (!d || typeof d !== 'object' || d.__ycyStHost !== true) return;
     if (d.type === 'event' && d.eventName) eventSource.emit(d.eventName, d.payload);

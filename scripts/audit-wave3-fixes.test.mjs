@@ -363,7 +363,7 @@ test('Audit Wave 3: static guards for hardware safety, voice/audio lifecycle, st
   assert.match(syncSrc, /keyMutationVersions\.get\(doneKey\)[^\n]+=== seenVer/);
   assert.match(syncSrc, /keyMutationVersions\.get\(key\)[^\n]+=== version/);
   const vlist = read('src/components/tavern/TavernVirtualizedMessageList.tsx');
-  assert.ok(vlist.includes('topSpacerBeforePinnedPx') && vlist.includes('bottomSpacerAfterPinnedPx'));
+  assert.ok(vlist.includes('indices.push(layout.isolatedPinnedIndex)') && vlist.includes('layout.offsets[items.length] - layout.offsets[cursor]'));
 
   // Voice, Audio, Store & PiP
   const tts = read('src/core/voice/ttsManager.ts');

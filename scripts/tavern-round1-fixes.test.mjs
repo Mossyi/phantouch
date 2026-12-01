@@ -198,7 +198,7 @@ test('#10 negative phrases do not generate; automatic work cannot abort manual w
 
 test('#11 touch animation and swipe commit use the same actual generation lock', () => {
   assert.match(chat, /const canSwipeMessage = useCallback\(\(\) =>\s*!isLoadingRef\.current && !requestControllerRef\.current/);
-  assert.match(chat, /if \(!touch \|\| !canSwipeMessage\(\)\) return/);
+  assert.match(chat, /if \(!touch \|\| !canSwipeMessage\(\) \|\| blocksTavernMessageGesture/);
   assert.match(message, /canSwipeMessage\?\.\(\) \?\? !isLoading/);
   assert.match(chat, /canSwipeMessage=\{canSwipeMessage\}/);
 });

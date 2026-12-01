@@ -154,7 +154,7 @@ test('Audit Wave 2: MCP enforces <=64 char tool name, normalizes empty schema, r
     };
 
     const callRes = await mcpMod.callTavernMcpTool(
-      mcpMod.makeMcpNamespacedToolName('demo', 'ping'),
+      mcpMod.makeMcpNamespacedToolName(norm.id, 'ping'),
       {},
       [norm],
     );
@@ -164,7 +164,7 @@ test('Audit Wave 2: MCP enforces <=64 char tool name, normalizes empty schema, r
     // Pausing MCP master switch must block tool calls
     masterMod.saveTavernExtensionMasterState({ paused: true, pauseMcp: true });
     const pausedRes = await mcpMod.callTavernMcpTool(
-      mcpMod.makeMcpNamespacedToolName('demo', 'ping'),
+      mcpMod.makeMcpNamespacedToolName(norm.id, 'ping'),
       {},
       [norm],
     );
