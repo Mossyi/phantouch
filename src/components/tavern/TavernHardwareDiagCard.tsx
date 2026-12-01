@@ -13,6 +13,13 @@ import {
   isTavernHardwareAuditPersisted,
   type TavernHardwareAuditLogEntry,
 } from '../../core/tavern/tavernHardwareAuditLog';
+import {
+  extractAuditLogIntensityPoints,
+  getTavernAiIntensityScale,
+  setTavernAiIntensityScale,
+  subscribeTavernAiIntensityScale,
+  type TavernAiIntensityScale,
+} from '../../core/tavern/tavernHardwareDispatch';
 
 export interface TavernHardwareDiagCardProps {
   compact?: boolean;
@@ -185,6 +192,9 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
     { id: 'soft_breathe', label: '柔和呼吸', icon: '✨', ratio: 0.25, durationSec: 4, waveName: 'breathe' },
   ];
 
+  const [aiIntensityScale, setAiIntensityScaleState] = useState<TavernAiIntensityScale>(() => getTavernAiIntensityScale());
+  useEffect(() => subscribeTavernAiIntensityScale(setAiIntensityScaleState), []);
+
   const handleQuickPreset = async (preset: (typeof QUICK_SHOCK_PRESETS)[number]) => {
     if (pulseBusyRef.current) return;
     if (safetyConfig.emergencyLock) {
@@ -200,7 +210,7 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
     setBusy(true);
     HapticEngine.pulse();
     try {
-      const targetStrength = Math.max(1, Math.min(safeMaxTest, Math.round(safeMaxTest * preset.ratio)));
+      const targetStrength = Math.max(1, Math.min(safeMaxTest, Math.round(safeMaxTest * preset.ratio * aiIntensityScale)));
       const manager = DeviceManager.getInstance();
       const res = preset.waveName
         ? await manager.sendEmsWave(channel, preset.waveName, preset.durationSec)
@@ -438,6 +448,63 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
             </button>
           ))}
         </div>
+      </div>
+
+      {/* Wave 35: 会话级 AI 力度软限幅倍率 & 近 20 次触发强度趋势图 */}
+      <div className="rounded-xl border border-indigo-100 bg-white/90 px-2.5 py-2 space-y-2" data-ai-intensity-scaler="true">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <span className="text-[9.5px] font-black text-slate-700">
+            🛡️ 会话 AI 力度软限幅（仅向下收紧，不破硬件硬上限）
+          </span>
+          <div className="flex items-center gap-1">
+            {([0.25, 0.5, 0.75, 1] as TavernAiIntensityScale[]).map((ratio) => (
+              <button
+                key={ratio}
+                type="button"
+                onClick={() => {
+                  setTavernAiIntensityScale(ratio);
+                  HapticEngine.light();
+                  emitFeedback(`🛡️ 本次酒馆会话 AI 力度软倍率已设为 ${Math.round(ratio * 100)}%`);
+                }}
+                className={`rounded-lg px-2 py-0.5 font-mono text-[9px] font-black transition ${
+                  aiIntensityScale === ratio
+                    ? 'bg-indigo-600 text-white shadow-2xs'
+                    : 'border border-indigo-100 bg-indigo-50/50 text-indigo-700 hover:bg-indigo-100'
+                }`}
+              >
+                {Math.round(ratio * 100)}%
+              </button>
+            ))}
+          </div>
+        </div>
+        {(() => {
+          const points = extractAuditLogIntensityPoints(auditLogs, 20);
+          if (points.length === 0) return null;
+          const maxVal = Math.max(20, ...points.map((p) => p.value));
+          return (
+            <div className="space-y-1" data-hardware-sparkline="true">
+              <div className="flex items-center justify-between text-[8.5px] font-bold text-slate-400">
+                <span>📊 近 {points.length} 次触发强度趋势</span>
+                <span className="font-mono">峰值 {Math.max(...points.map((p) => p.value))}</span>
+              </div>
+              <div className="flex h-10 items-end gap-1 rounded-lg bg-slate-950/90 px-2 py-1.5">
+                {points.map((pt) => {
+                  const pct = Math.max(12, Math.min(100, Math.round((pt.value / maxVal) * 100)));
+                  return (
+                    <div
+                      key={pt.id}
+                      title={`${pt.label} · 强度估算 ${pt.value}${pt.ok ? '' : '（被拒）'}`}
+                      className={`flex-1 rounded-t-sm transition-all ${
+                        pt.ok ? 'bg-gradient-to-t from-pink-500 to-rose-300' : 'bg-rose-700/75'
+                      }`}
+                      style={{ height: `${pct}%` }}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {feedback && (

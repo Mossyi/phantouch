@@ -41,6 +41,14 @@ import type { TavernNotepadState } from '../../core/tavern/tavernNotepad';
 import type { TavernAutoBackupSnapshot, TavernChatStatsSummary, TavernGlobalStatsSummary } from '../../core/tavern/tavernChatBackups';
 import { isVideoBackgroundUrl, type TavernSceneBackground } from '../../core/tavern/tavernBackgrounds';
 import {
+  buildWallpaperFilterCss,
+  buildWallpaperVignetteBackground,
+  loadTavernWallpaperFilters,
+  saveTavernWallpaperFilters,
+  togglePinnedSceneBackground,
+  type TavernWallpaperFilterConfig,
+} from '../../core/tavern/tavernWallpaperFilters';
+import {
   TAVERN_MACRO_CATALOG,
   TAVERN_MACRO_CATEGORY_LABELS,
   expandTavernMacros,
@@ -2094,6 +2102,7 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
   const [draftOverlay, setDraftOverlay] = useState<number>(() => clampOverlay(overlay));
   const [draftFit, setDraftFit] = useState<'cover' | 'contain'>(fit === 'contain' ? 'contain' : 'cover');
   const [draftBlur, setDraftBlur] = useState<number>(() => clampBlur(blur));
+  const [wpFilters, setWpFilters] = useState<TavernWallpaperFilterConfig>(() => loadTavernWallpaperFilters());
   const [videoUrlInput, setVideoUrlInput] = useState('');
   const [uploadError, setUploadError] = useState('');
   const [savingWallpaper, setSavingWallpaper] = useState(false);
@@ -2128,20 +2137,26 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
 
   const bgCategories = useMemo(() => {
     const cats = new Set<string>(['全部']);
+    if (wpFilters.pinnedBgIds.length > 0) cats.add('⭐ 置顶收藏');
     sceneBackgrounds.forEach((bg) => cats.add(bg.category || '默认场景'));
     return [...cats];
-  }, [sceneBackgrounds]);
+  }, [sceneBackgrounds, wpFilters.pinnedBgIds.length]);
 
   const filteredBackgrounds = useMemo(() => {
+    const pinnedSet = new Set(wpFilters.pinnedBgIds);
     const base = bgCategoryFilter === '全部'
       ? [...sceneBackgrounds]
-      : sceneBackgrounds.filter((bg) => (bg.category || '默认场景') === bgCategoryFilter);
-    return base.sort((a, b) => (
-      bgSortOrder === 'az'
+      : bgCategoryFilter === '⭐ 置顶收藏'
+        ? sceneBackgrounds.filter((bg) => pinnedSet.has(bg.id))
+        : sceneBackgrounds.filter((bg) => (bg.category || '默认场景') === bgCategoryFilter);
+    return base.sort((a, b) => {
+      const pinDiff = (pinnedSet.has(b.id) ? 1 : 0) - (pinnedSet.has(a.id) ? 1 : 0);
+      if (pinDiff !== 0) return pinDiff;
+      return bgSortOrder === 'az'
         ? a.name.localeCompare(b.name, 'zh-CN')
-        : (b.createdAt || 0) - (a.createdAt || 0)
-    ));
-  }, [sceneBackgrounds, bgCategoryFilter, bgSortOrder]);
+        : (b.createdAt || 0) - (a.createdAt || 0);
+    });
+  }, [sceneBackgrounds, bgCategoryFilter, bgSortOrder, wpFilters.pinnedBgIds]);
 
   if (!open) return null;
 
@@ -2253,7 +2268,7 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
                     muted
                     playsInline
                     className={`h-full w-full ${draftFit === 'contain' ? 'object-contain' : 'object-cover'}`}
-                    style={draftBlur > 0 ? { filter: `blur(${draftBlur}px)` } : undefined}
+                    style={buildWallpaperFilterCss(draftBlur, wpFilters) ? { filter: buildWallpaperFilterCss(draftBlur, wpFilters) } : undefined}
                   />
                 ) : (
                   <img
@@ -2262,10 +2277,13 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
                     onLoad={() => setFailedPreviewUrl((current) => current === draftUrl ? undefined : current)}
                     alt="壁纸预览"
                     className={`h-full w-full ${draftFit === 'contain' ? 'object-contain' : 'object-cover'}`}
-                    style={draftBlur > 0 ? { filter: `blur(${draftBlur}px)` } : undefined}
+                    style={buildWallpaperFilterCss(draftBlur, wpFilters) ? { filter: buildWallpaperFilterCss(draftBlur, wpFilters) } : undefined}
                   />
                 )}
                 <div className="absolute inset-0" style={{ backgroundColor: `rgba(2, 6, 23, ${draftOverlay})` }} />
+                {wpFilters.vignette > 0 && (
+                  <div className="pointer-events-none absolute inset-0" style={{ background: buildWallpaperVignetteBackground(wpFilters.vignette) }} />
+                )}
                 <div className="absolute inset-0 flex items-center justify-center">
                   <span className="rounded-2xl bg-white/90 px-3 py-1.5 text-[11px] font-bold text-slate-800 shadow">
                     {isDraftVideo ? '🎞️ 动态壁纸 · ' : ''}遮罩 {Math.round(draftOverlay * 100)}% · 模糊 {draftBlur}px
@@ -2308,6 +2326,54 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
                 value={draftBlur}
                 onChange={(e) => setDraftBlur(clampBlur(Number(e.target.value)))}
                 className="w-full accent-pink-500"
+              />
+            </div>
+          </div>
+
+          <div data-wallpaper-lighting-filters="true" className="grid grid-cols-3 gap-2 rounded-2xl border border-indigo-100 bg-indigo-50/35 p-2.5">
+            <div className="space-y-0.5">
+              <div className="flex items-center justify-between text-[9.5px] font-bold text-slate-700">
+                <span>亮度</span>
+                <span className="font-mono text-indigo-600">{wpFilters.brightness}%</span>
+              </div>
+              <input
+                type="range"
+                min={40}
+                max={150}
+                step={5}
+                value={wpFilters.brightness}
+                onChange={(e) => setWpFilters(saveTavernWallpaperFilters({ brightness: Number(e.target.value) }))}
+                className="w-full accent-indigo-500"
+              />
+            </div>
+            <div className="space-y-0.5">
+              <div className="flex items-center justify-between text-[9.5px] font-bold text-slate-700">
+                <span>饱和度</span>
+                <span className="font-mono text-indigo-600">{wpFilters.saturation}%</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={180}
+                step={5}
+                value={wpFilters.saturation}
+                onChange={(e) => setWpFilters(saveTavernWallpaperFilters({ saturation: Number(e.target.value) }))}
+                className="w-full accent-indigo-500"
+              />
+            </div>
+            <div className="space-y-0.5">
+              <div className="flex items-center justify-between text-[9.5px] font-bold text-slate-700">
+                <span>电影暗角</span>
+                <span className="font-mono text-indigo-600">{wpFilters.vignette}%</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={85}
+                step={5}
+                value={wpFilters.vignette}
+                onChange={(e) => setWpFilters(saveTavernWallpaperFilters({ vignette: Number(e.target.value) }))}
+                className="w-full accent-indigo-500"
               />
             </div>
           </div>
@@ -2584,13 +2650,23 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
                         </button>
                         <div className="flex items-center justify-between border-t border-slate-100 px-2 py-1">
                           <span className="text-[8.5px] text-slate-400">{bg.cardId ? '当前角色' : '全局'}</span>
-                          <button
-                            type="button"
-                            onClick={() => onUpdateSceneBackgrounds(sceneBackgrounds.filter((item) => item.id !== bg.id))}
-                            className="text-[9px] font-bold text-rose-500 hover:text-rose-700"
-                          >
-                            删除
-                          </button>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setWpFilters(togglePinnedSceneBackground(bg.id))}
+                              title={wpFilters.pinnedBgIds.includes(bg.id) ? '取消置顶收藏' : '置顶收藏此场景壁纸'}
+                              className={`text-[9px] font-bold ${wpFilters.pinnedBgIds.includes(bg.id) ? 'text-amber-500' : 'text-slate-400 hover:text-amber-500'}`}
+                            >
+                              {wpFilters.pinnedBgIds.includes(bg.id) ? '★ 已置顶' : '☆ 置顶'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onUpdateSceneBackgrounds(sceneBackgrounds.filter((item) => item.id !== bg.id))}
+                              className="text-[9px] font-bold text-rose-500 hover:text-rose-700"
+                            >
+                              删除
+                            </button>
+                          </div>
                         </div>
                       </div>
                     ))}

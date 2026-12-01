@@ -165,6 +165,18 @@ import {
   TavernGroupQueueBar,
 } from './TavernGroupQueueBar';
 import {
+  buildWallpaperFilterCss,
+  buildWallpaperVignetteBackground,
+  loadTavernWaifuMode,
+  loadTavernWallpaperFilters,
+  saveTavernWaifuMode,
+  TAVERN_WALLPAPER_FILTERS_EVENT,
+  type TavernWallpaperFilterConfig,
+} from '../../core/tavern/tavernWallpaperFilters';
+const TavernWaifuPortraitBar = lazy(() =>
+  import('./TavernWaifuPortraitBar').then((m) => ({ default: m.TavernWaifuPortraitBar })),
+);
+import {
   applyTavernMemorySummary,
   buildTavernMemoryContext,
   buildTavernMemorySummaryRequest,
@@ -1803,6 +1815,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const effectiveSceneWallpaperOverlay = cardWallpaperOverride?.overlay ?? activeCard.sceneWallpaperOverlay ?? 0.65;
   const effectiveSceneWallpaperFit: 'cover' | 'contain' = cardWallpaperOverride?.fit ?? activeCard.sceneWallpaperFit ?? 'cover';
   const effectiveSceneWallpaperBlur = cardWallpaperOverride?.blur ?? activeCard.sceneWallpaperBlur ?? 2;
+  const [waifuMode, setWaifuMode] = useState<boolean>(() => loadTavernWaifuMode());
+  const [wallpaperFilters, setWallpaperFilters] = useState<TavernWallpaperFilterConfig>(() => loadTavernWallpaperFilters());
+  useEffect(() => {
+    const syncFilters = () => setWallpaperFilters(loadTavernWallpaperFilters());
+    window.addEventListener(TAVERN_WALLPAPER_FILTERS_EVENT, syncFilters);
+    return () => window.removeEventListener(TAVERN_WALLPAPER_FILTERS_EVENT, syncFilters);
+  }, []);
+  const effectiveWallpaperFilterCss = buildWallpaperFilterCss(effectiveSceneWallpaperBlur, wallpaperFilters);
+  const effectiveWallpaperVignetteBg = buildWallpaperVignetteBackground(wallpaperFilters.vignette);
 
   const processAudioAttachmentFiles = async (fileList: File[]) => {
     const remainingSlots = MAX_TAVERN_AUDIO_ATTACHMENTS - attachedAudios.length;
@@ -6927,6 +6948,25 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           const anchor = messagesRef.current[messagesRef.current.length - 1];
           if (anchor) await forkBranchFromMessage(anchor, title);
         },
+        getCharacterField: (field) => {
+          if (field === 'name') return activeCard.nickname || activeCard.name || '';
+          if (field === 'description') return activeCard.description || '';
+          if (field === 'personality') return activeCard.personality || '';
+          if (field === 'scenario') return activeCard.scenario || '';
+          if (field === 'first_mes' || field === 'firstmessage') return activeCard.firstMessage || '';
+          if (field === 'notes' || field === 'creator_notes') return activeCard.creatorNotes || '';
+          if (field === 'version') return activeCard.characterVersion || '';
+          if (field === 'tags') return (activeCard.tags || []).join(', ') || activeCard.tag || '';
+          return '';
+        },
+        listCheckpoints: () => {
+          const lib = branchLibraryRef.current;
+          const sessions = lib?.sessions || [];
+          const branchLines = sessions.map((s) => `${s.sessionId === lib?.activeSessionId ? '★ ' : ''}分支 ${s.sessionId}`);
+          const archLines = archives.slice(0, 10).map((a) => `存档「${a.title}」(${a.messages.length}楼)`);
+          const combined = [...branchLines, ...archLines];
+          return combined.length > 0 ? combined.join('\n') : '当前仅有主线分支';
+        },
         triggerSummarize: async () => {
           await runMemorySummary(messagesRef.current, memoryState);
         },
@@ -11661,7 +11701,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               playsInline
               aria-hidden="true"
               className={`h-full w-full ${effectiveSceneWallpaperFit === 'contain' ? 'object-contain' : 'object-cover'} object-center transition-all duration-700 ease-out`}
-              style={effectiveSceneWallpaperBlur > 0 ? { filter: `blur(${effectiveSceneWallpaperBlur}px)` } : undefined}
+              style={effectiveWallpaperFilterCss ? { filter: effectiveWallpaperFilterCss } : undefined}
             />
           ) : (
             <img
@@ -11669,7 +11709,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               alt=""
               aria-hidden="true"
               className={`h-full w-full ${effectiveSceneWallpaperFit === 'contain' ? 'object-contain' : 'object-cover'} object-center transition-all duration-700 ease-out`}
-              style={effectiveSceneWallpaperBlur > 0 ? { filter: `blur(${effectiveSceneWallpaperBlur}px)` } : undefined}
+              style={effectiveWallpaperFilterCss ? { filter: effectiveWallpaperFilterCss } : undefined}
             />
           )}
           <div
@@ -11678,6 +11718,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               backgroundColor: `rgba(2, 6, 23, ${effectiveSceneWallpaperOverlay})`,
             }}
           />
+          {effectiveWallpaperVignetteBg && (
+            <div
+              className="pointer-events-none absolute inset-0 transition-opacity duration-500"
+              style={{ background: effectiveWallpaperVignetteBg }}
+            />
+          )}
           <div className="absolute inset-0 bg-gradient-to-b from-black/70 via-transparent to-black/90 pointer-events-none" />
         </div>
       )}
@@ -11814,6 +11860,19 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   </button>
                   <button
                     type="button"
+                    onClick={() => {
+                      const next = saveTavernWaifuMode(!waifuMode);
+                      setWaifuMode(next);
+                      setShowHeaderMoreMenu(false);
+                      showFeatureNotice(next ? '🎭 已开启伴聊悬浮表情立绘模式' : '已关闭伴聊悬浮立绘');
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-600"
+                  >
+                    <span className="flex items-center gap-2"><Sparkles className="h-3.5 w-3.5 text-pink-500" />伴聊悬浮立绘</span>
+                    {waifuMode && <span className="rounded bg-pink-100 px-1 text-[8.5px] font-black text-pink-700">开启</span>}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => { setShowHeaderMoreMenu(false); setShowGroupModal(true); }}
                     className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-600"
                   >
@@ -11903,6 +11962,21 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
       {/* Wave 33: ST 1.19 后台流式任务悬浮状态条（StreamingDisplay） */}
       <TavernStreamingDisplayBar />
+
+      {/* Wave 35: ST 1.19 伴聊悬浮表情立绘模式（waifuMode） */}
+      {waifuMode && (
+        <React.Suspense fallback={null}>
+          <TavernWaifuPortraitBar
+            speaker={activeCard}
+            emotion={activeEmotion}
+            onPreviewImage={setPreviewModalImage}
+            onClose={() => {
+              saveTavernWaifuMode(false);
+              setWaifuMode(false);
+            }}
+          />
+        </React.Suspense>
+      )}
 
       {/* ST 1.19 Hotswap 星标常聊角色 1 秒快切栏 */}
       {!tavernFullscreen && generationConfig.showHotswapBar && (() => {

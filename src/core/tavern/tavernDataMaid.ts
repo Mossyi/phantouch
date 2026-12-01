@@ -60,6 +60,9 @@ const NON_CARD_GLOBAL_KEYS = new Set([
   'ycy_tavern_card_image_prompts_v1',
   'ycy_tavern_auto_backups_v1',
   'ycy_tavern_haptics_enabled_v1',
+  'ycy_tavern_wallpaper_filters_v1',
+  'ycy_tavern_waifu_mode_v1',
+  'ycy_tavern_card_revisions_v1',
 ]);
 
 const KNOWN_CARD_PREFIXES: Array<{ prefix: string; category: TavernDataMaidCategory; label: string; isSessionBody?: boolean }> = [

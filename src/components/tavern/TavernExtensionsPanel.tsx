@@ -1246,6 +1246,22 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                   className="w-10 text-center font-mono outline-none"
                 />
               </label>
+              <button
+                type="button"
+                onClick={async () => {
+                  const store = TavernStore.getInstance();
+                  const active = store.getActiveCard();
+                  if (!active) return flashNotice('未找到当前角色卡');
+                  const sess = (await store.getSessionAsync(active.id)) || [];
+                  const latestAi = [...sess].reverse().find((m) => m.role === 'assistant' && m.content.trim());
+                  if (!latestAi) return flashNotice('当前角色暂无可载入的 AI 回复样本');
+                  setRegexDebugInput(latestAi.content.slice(0, 6_000));
+                  flashNotice(`已载入「${active.nickname || active.name}」最新一条 AI 回复用于试跑`);
+                }}
+                className="rounded-lg border border-indigo-200 bg-white px-2 py-0.5 text-[9.5px] font-bold text-indigo-700 hover:bg-indigo-50"
+              >
+                📥 载入最新 AI 回复
+              </button>
             </div>
             <textarea
               rows={3}
@@ -1255,9 +1271,12 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
               className="w-full resize-y rounded-xl border border-indigo-200 bg-white p-2.5 font-mono text-[10.5px] text-slate-800 outline-none focus:border-indigo-400"
             />
             {regexDebugTrace && (
-              <div className="space-y-2 rounded-xl border border-indigo-100 bg-white p-2.5 text-[10px]">
-                <div className="flex items-center justify-between border-b border-indigo-50 pb-1.5 font-bold text-slate-700">
-                  <span>最终替换输出（命中 {regexDebugTrace.matchedScriptCount} 条脚本）</span>
+              <div data-regex-timing-bench="true" className="space-y-2 rounded-xl border border-indigo-100 bg-white p-2.5 text-[10px]">
+                <div className="flex flex-wrap items-center justify-between gap-1 border-b border-indigo-50 pb-1.5 font-bold text-slate-700">
+                  <span>
+                    最终替换输出（命中 {regexDebugTrace.matchedScriptCount} 条 · 耗时 {regexDebugTrace.totalDurationMs.toFixed(2)}ms
+                    {regexDebugTrace.slowScriptCount > 0 ? ` · ⚠️ ${regexDebugTrace.slowScriptCount} 条慢正则` : ''}）
+                  </span>
                   <span className="font-mono text-[9.5px] text-slate-400">{regexDebugTrace.input.length} → {regexDebugTrace.output.length} 字</span>
                 </div>
                 <pre className="max-h-36 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-2 font-mono text-[10px] text-slate-800">
@@ -1268,19 +1287,29 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                     {regexDebugTrace.steps.map((step) => (
                       <div key={step.scriptId} className="flex flex-wrap items-center justify-between gap-1 rounded-lg border border-slate-100 px-2 py-1">
                         <span className="font-bold text-slate-700">{step.scriptName}</span>
-                        <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
-                          step.status === 'matched'
-                            ? 'bg-emerald-100 text-emerald-700'
-                            : step.status === 'invalid'
-                              ? 'bg-rose-100 text-rose-700'
-                              : 'bg-slate-100 text-slate-500'
-                        }`}>
-                          {step.status === 'matched'
-                            ? `命中 ${step.matchCount} 次`
-                            : step.status === 'no_match'
-                              ? '未命中'
-                              : step.reason || '已跳过'}
-                        </span>
+                        <div className="flex items-center gap-1">
+                          {step.status !== 'skipped' && (
+                            <span className={`rounded px-1.5 py-0.5 font-mono text-[8.5px] font-bold ${
+                              step.isSlow ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-500'
+                            }`}>
+                              {step.isSlow ? `⚠️ ${step.durationMs.toFixed(2)}ms` : `${step.durationMs.toFixed(2)}ms`}
+                              {step.charDelta !== 0 ? ` · ${step.charDelta > 0 ? '+' : ''}${step.charDelta}字` : ''}
+                            </span>
+                          )}
+                          <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                            step.status === 'matched'
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : step.status === 'invalid'
+                                ? 'bg-rose-100 text-rose-700'
+                                : 'bg-slate-100 text-slate-500'
+                          }`}>
+                            {step.status === 'matched'
+                              ? `命中 ${step.matchCount} 次`
+                              : step.status === 'no_match'
+                                ? '未命中'
+                                : step.reason || '已跳过'}
+                          </span>
+                        </div>
                         {step.sampleMatches.length > 0 && (
                           <div className="w-full truncate font-mono text-[9px] text-indigo-600">
                             捕获样例：{step.sampleMatches.join(' | ')}

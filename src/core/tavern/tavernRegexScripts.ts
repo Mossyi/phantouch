@@ -602,14 +602,25 @@ export interface StRegexDebugStep {
   before: string;
   after: string;
   sampleMatches: string[];
+  /** 单条脚本执行耗时（毫秒） */
+  durationMs: number;
+  /** 替换前后字符数净变化 */
+  charDelta: number;
+  /** 单条耗时 >= 8ms 标记为慢正则 */
+  isSlow?: boolean;
 }
 
 export interface StRegexDebugTrace {
   input: string;
   output: string;
   matchedScriptCount: number;
+  totalDurationMs: number;
+  slowScriptCount: number;
   steps: StRegexDebugStep[];
 }
+
+const nowMs = (): number => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
+const roundMs = (ms: number): number => Math.round(Math.max(0, ms) * 100) / 100;
 
 /**
  * ST 1.19 `extensions/regex/debugger.html` 实时分步调试器：
@@ -626,45 +637,48 @@ export const debugStRegexScripts = (
   },
 ): StRegexDebugTrace => {
   if (!input || !Array.isArray(scripts) || scripts.length === 0) {
-    return { input: input || '', output: input || '', matchedScriptCount: 0, steps: [] };
+    return { input: input || '', output: input || '', matchedScriptCount: 0, totalDurationMs: 0, slowScriptCount: 0, steps: [] };
   }
   const placementCode = REGEX_PLACEMENT_CODE[options.placement] ?? 2;
   let text = input.slice(0, MAX_ST_REGEX_INPUT);
   const steps: StRegexDebugStep[] = [];
   let matchedScriptCount = 0;
+  let totalDurationMs = 0;
+  let slowScriptCount = 0;
 
   for (const script of scripts) {
     if (!script) continue;
     if (script.disabled) {
-      steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'skipped', reason: '已停用', matchCount: 0, before: text, after: text, sampleMatches: [] });
+      steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'skipped', reason: '已停用', matchCount: 0, before: text, after: text, sampleMatches: [], durationMs: 0, charDelta: 0 });
       continue;
     }
     if (!script.placement.includes(placementCode)) {
-      steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'skipped', reason: '作用域不匹配', matchCount: 0, before: text, after: text, sampleMatches: [] });
+      steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'skipped', reason: '作用域不匹配', matchCount: 0, before: text, after: text, sampleMatches: [], durationMs: 0, charDelta: 0 });
       continue;
     }
     if (options.mode === 'prompt' && script.markdownOnly && !script.promptOnly) {
-      steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'skipped', reason: '仅界面展示 (markdownOnly)', matchCount: 0, before: text, after: text, sampleMatches: [] });
+      steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'skipped', reason: '仅界面展示 (markdownOnly)', matchCount: 0, before: text, after: text, sampleMatches: [], durationMs: 0, charDelta: 0 });
       continue;
     }
     if (options.mode === 'display' && script.promptOnly && !script.markdownOnly) {
-      steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'skipped', reason: '仅发给模型 (promptOnly)', matchCount: 0, before: text, after: text, sampleMatches: [] });
+      steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'skipped', reason: '仅发给模型 (promptOnly)', matchCount: 0, before: text, after: text, sampleMatches: [], durationMs: 0, charDelta: 0 });
       continue;
     }
     if (typeof options.depth === 'number') {
       if (script.minDepth !== null && script.minDepth !== undefined && options.depth < script.minDepth) {
-        steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'skipped', reason: `深度 ${options.depth} < minDepth ${script.minDepth}`, matchCount: 0, before: text, after: text, sampleMatches: [] });
+        steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'skipped', reason: `深度 ${options.depth} < minDepth ${script.minDepth}`, matchCount: 0, before: text, after: text, sampleMatches: [], durationMs: 0, charDelta: 0 });
         continue;
       }
       if (script.maxDepth !== null && script.maxDepth !== undefined && options.depth > script.maxDepth) {
-        steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'skipped', reason: `深度 ${options.depth} > maxDepth ${script.maxDepth}`, matchCount: 0, before: text, after: text, sampleMatches: [] });
+        steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'skipped', reason: `深度 ${options.depth} > maxDepth ${script.maxDepth}`, matchCount: 0, before: text, after: text, sampleMatches: [], durationMs: 0, charDelta: 0 });
         continue;
       }
     }
 
+    const t0 = nowMs();
     const regex = compileStRegex(script.findRegex, script.substituteRegex, options.macroContext);
     if (!regex) {
-      steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'invalid', reason: '正则语法无效或含高危回溯', matchCount: 0, before: text, after: text, sampleMatches: [] });
+      steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'invalid', reason: '正则语法无效或含高危回溯', matchCount: 0, before: text, after: text, sampleMatches: [], durationMs: roundMs(nowMs() - t0), charDelta: 0 });
       continue;
     }
 
@@ -684,6 +698,10 @@ export const debugStRegexScripts = (
         }
       }
       const after = applyStRegexScripts(before, [script], { ...options, ignoreMasterPause: true });
+      const durationMs = roundMs(nowMs() - t0);
+      totalDurationMs = roundMs(totalDurationMs + durationMs);
+      const isSlow = durationMs >= 8;
+      if (isSlow) slowScriptCount += 1;
       text = after;
       const changed = after !== before || matchCount > 0;
       if (changed) matchedScriptCount += 1;
@@ -695,13 +713,18 @@ export const debugStRegexScripts = (
         before,
         after,
         sampleMatches,
+        durationMs,
+        charDelta: after.length - before.length,
+        ...(isSlow ? { isSlow: true } : {}),
       });
     } catch {
-      steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'invalid', reason: '执行异常', matchCount: 0, before, after: before, sampleMatches: [] });
+      const durationMs = roundMs(nowMs() - t0);
+      totalDurationMs = roundMs(totalDurationMs + durationMs);
+      steps.push({ scriptId: script.id, scriptName: script.scriptName, status: 'invalid', reason: '执行异常', matchCount: 0, before, after: before, sampleMatches: [], durationMs, charDelta: 0 });
     }
   }
 
-  return { input, output: text, matchedScriptCount, steps };
+  return { input, output: text, matchedScriptCount, totalDurationMs, slowScriptCount, steps };
 };
 
 export interface StRegexLiveTestResult {

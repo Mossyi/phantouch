@@ -595,6 +595,55 @@ export const expandTavernMacros = (
 
   const applyVarOps = (seg: string, vars: Record<string, string> | undefined, allowWrites: boolean, depth = 0): string => {
     if (!seg.includes('{{') || depth > 8) return seg;
+
+    // ST 1.19 Macros 2.0 块级作用域变量赋值：
+    // 支持 {{setvar::k}}多行内容{{/setvar}} / {{#setvar::k}}保留首尾空白{{/setvar}} / setglobalvar / addvar / addglobalvar
+    if (/\{\{\s*#?\s*(?:setvar|setglobalvar|addvar|addglobalvar)::/i.test(seg)) {
+      seg = seg.replace(
+        /\{\{\s*(#?)\s*(setvar|setglobalvar|addvar|addglobalvar)::([^{}]+?)\}\}([\s\S]*?)\{\{\s*\/\s*\2\s*\}\}/gi,
+        (full, hashFlag: string, rawOp: string, rawKey: string, rawBody: string) => {
+          const op = rawOp.toLowerCase();
+          const isGlobal = op.includes('globalvar');
+          if (!allowWrites || context.readOnly) return context.readOnly ? '' : full;
+          if (!isGlobal && !vars) return full;
+          const expandedKey = rawKey.includes('{{') ? applyVarOps(rawKey, vars, allowWrites, depth + 1) : rawKey;
+          const key = safeVarKey(expandedKey.slice(0, 80));
+          if (!key) return '';
+          let evaluatedBody = rawBody.includes('{{') ? applyVarOps(rawBody, vars, allowWrites, depth + 1) : rawBody;
+          if (evaluatedBody.includes('{{')) {
+            evaluatedBody = expandInlineUtilMacros(evaluatedBody);
+            evaluatedBody = expandRisuConditionals(evaluatedBody);
+          }
+          const finalVal = (hashFlag === '#' ? evaluatedBody : evaluatedBody.trim()).slice(0, 4_000);
+          if (op === 'setvar' && vars) {
+            vars[key] = finalVal;
+            context.onVariableChange?.(key, finalVal);
+          } else if (op === 'setglobalvar') {
+            commitGlobalVar(key, finalVal);
+          } else if (op === 'addvar' && vars) {
+            const curRaw = readOwnString(vars, key);
+            const curNum = curRaw.trim() === '' ? 0 : Number(curRaw.trim());
+            const deltaNum = finalVal.trim() === '' ? NaN : Number(finalVal.trim());
+            const nextVal = Number.isFinite(curNum) && Number.isFinite(deltaNum)
+              ? String(curNum + deltaNum)
+              : `${curRaw}${finalVal}`.slice(0, 4_000);
+            vars[key] = nextVal;
+            context.onVariableChange?.(key, nextVal);
+          } else if (op === 'addglobalvar') {
+            const gvars = ensureGlobalVars();
+            const curRaw = readOwnString(gvars, key);
+            const curNum = curRaw.trim() === '' ? 0 : Number(curRaw.trim());
+            const deltaNum = finalVal.trim() === '' ? NaN : Number(finalVal.trim());
+            const nextVal = Number.isFinite(curNum) && Number.isFinite(deltaNum)
+              ? String(curNum + deltaNum)
+              : `${curRaw}${finalVal}`.slice(0, 4_000);
+            commitGlobalVar(key, nextVal);
+          }
+          return '';
+        },
+      );
+    }
+
     let out = '';
     let cursor = 0;
 
@@ -1146,6 +1195,12 @@ export const expandTavernMacros = (
         return rolled ? String(rolled.total) : full;
       });
       out = out.replace(/\{\{reverse(?:::|:)([^{}]{1,500})\}\}/gi, (_m, rawStr: string) => [...rawStr].reverse().join(''));
+      out = out.replace(/\{\{upper(?:::|:)([^{}]{1,2000})\}\}/gi, (_m, rawStr: string) => rawStr.toUpperCase());
+      out = out.replace(/\{\{lower(?:::|:)([^{}]{1,2000})\}\}/gi, (_m, rawStr: string) => rawStr.toLowerCase());
+      out = out.replace(/\{\{trim(?:::|:)([^{}]{1,2000})\}\}/gi, (_m, rawStr: string) => rawStr.trim());
+      out = out.replace(/\{\{replace::([^{}]{1,2000})::([^{}]{1,200})::([^{}]{0,500})\}\}/gi, (_m, srcStr: string, findStr: string, repStr: string) => (
+        findStr ? srcStr.split(findStr).join(repStr) : srcStr
+      ));
       if (out === prevUtil || !out.includes('{{')) break;
     }
     return out;
@@ -1236,6 +1291,8 @@ export const TAVERN_MACRO_CATALOG: readonly TavernMacroCatalogEntry[] = [
   { id: 'lastMessageId', category: 'chat', syntax: '{{lastMessageId}}', insertText: '{{lastMessageId}}', label: '最新楼层号', description: '当前会话最后一条消息索引（0 起）', sampleExpr: '{{lastMessageId}}' },
   { id: 'idle_duration', category: 'chat', syntax: '{{idle_duration}}', insertText: '{{idle_duration}}', label: '距上次发言时长', description: '距上一条消息经过的自然语言时长', sampleExpr: '{{idle_duration}}' },
   { id: 'getvar', category: 'variables', syntax: '{{getvar::键名}}', insertText: '{{getvar::}}', label: '读取会话变量', description: '读取当前对话分支内的局部变量值', sampleExpr: '{{getvar::mood}}' },
+  { id: 'var_short', category: 'variables', syntax: '{{.键名}} / {{$全局键}}', insertText: '{{.}}', label: 'Macros 2.0 变量简写', description: '点号读取会话局部变量，美元符读取跨角色全局变量', sampleExpr: '{{setvar::hero::林}}角色：{{.hero}}' },
+  { id: 'setvar_block', category: 'variables', syntax: '{{setvar::键名}}多行值{{/setvar}}', insertText: '{{setvar::note}}\n内容\n{{/setvar}}', label: '块级多行变量赋值', description: '支持多行模板赋值；加 # 前缀（{{#setvar::k}}）可保留首尾空白', sampleExpr: '{{setvar::tag}}  夜雨微凉  {{/setvar}}[{{.tag}}]' },
   { id: 'setvar', category: 'variables', syntax: '{{setvar::键名::值}}', insertText: '{{setvar::key::value}}', label: '设置会话变量', description: '写入会话局部变量（返回空串）', sampleExpr: '{{setvar::demo::ok}}{{getvar::demo}}' },
   { id: 'addvar', category: 'variables', syntax: '{{addvar::键名::增量}}', insertText: '{{addvar::score::1}}', label: '变量数值增减', description: '对数值型会话变量执行加减运算', sampleExpr: '{{setvar::hp::10}}{{addvar::hp::5}}{{getvar::hp}}' },
   { id: 'getglobalvar', category: 'variables', syntax: '{{getglobalvar::键名}}', insertText: '{{getglobalvar::}}', label: '读取全局变量', description: '跨角色卡共享的全局变量', sampleExpr: '{{getglobalvar::world_era}}' },
@@ -1253,6 +1310,7 @@ export const TAVERN_MACRO_CATALOG: readonly TavernMacroCatalogEntry[] = [
   { id: 'outlet', category: 'format', syntax: '{{outlet::插槽名}}', insertText: '{{outlet::}}', label: '世界书 Outlet 插槽', description: '将指定 Outlet 名的世界书条目精准嵌入此处', sampleExpr: '{{outlet::rules}}' },
   { id: 'img', category: 'format', syntax: '{{img::资产名}}', insertText: '{{img::}}', label: 'V3 内嵌图片', description: '展开 .charx V3 卡内嵌图片资产为 Markdown', sampleExpr: '{{img::bg}}' },
   { id: 'newline', category: 'format', syntax: '{{newline::2}}', insertText: '{{newline}}', label: '插入换行', description: '插入 1~10 个换行符', sampleExpr: '第一行{{newline}}第二行' },
-  { id: 'trim', category: 'format', syntax: '{{trim}}文本{{/trim}}', insertText: '{{trim}}', label: '裁剪多余空白', description: '去除块内或相邻两侧多余空白与换行', sampleExpr: '{{trim}}  紧凑文本  {{/trim}}' },
+  { id: 'trim', category: 'format', syntax: '{{trim}}文本{{/trim}}', insertText: '{{trim}}', label: '裁剪多余空白', description: '去除块内或相邻两侧多余空白与换行（也支持 {{trim::文本}}）', sampleExpr: '{{trim}}  紧凑文本  {{/trim}}' },
+  { id: 'str_transform', category: 'format', syntax: '{{upper::文本}} / {{lower::文本}} / {{replace::原文::旧::新}}', insertText: '{{upper::}}', label: '大小写与文本替换', description: 'Macros 2.0 内联字符串大小写转换、反转与字面替换', sampleExpr: '{{upper::hello}} / {{replace::abc::b::Z}}' },
   { id: 'comment', category: 'format', syntax: '{{// 注释内容}}', insertText: '{{// 备注}}', label: '隐藏注释', description: '仅作者可见，发送模型前自动剥离', sampleExpr: '可见正文{{// 这段不会发给模型}}' },
 ];

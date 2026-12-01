@@ -33,6 +33,14 @@ import {
   mergeDuplicateTavernCard,
   type TavernDuplicateCardMergeMode,
 } from '../../core/tavern/tavernCardMerge';
+import {
+  applyCardRevisionToCard,
+  recordCardRevision,
+  type TavernCardRevisionEntry,
+} from '../../core/tavern/tavernCardRevisions';
+const TavernCardRevisionsModal = lazy(() =>
+  import('./TavernCardRevisionsModal').then((m) => ({ default: m.TavernCardRevisionsModal })),
+);
 import { estimateTavernTokens } from '../../core/tavern/tavernContext';
 import {
   TAVERN_WORLDBOOKS_CHANGED_EVENT,
@@ -91,7 +99,7 @@ import { exportTextFile } from '../../core/ui/exportFile';
 import { useAppStore } from '../../store/useAppStore';
 import { useOverlayBack } from './useOverlayBack';
 import { TavernCreatorNotesModal, TavernGlobalSearchModal } from './TavernChatToolsModals';
-import { Download, Upload, Zap, Trash2, WandSparkles, Sparkles, Save, X, RefreshCw, Pencil, Plus, Image as ImageIcon, BookOpen, Volume2, Eye, Check, Search, Star, FileImage, Code2, ClipboardPaste, Copy, UserRoundPlus, StickyNote, Tags, Link2 } from 'lucide-react';
+import { Download, Upload, Zap, Trash2, WandSparkles, Sparkles, Save, X, RefreshCw, Pencil, Plus, Image as ImageIcon, BookOpen, Volume2, Eye, Check, Search, Star, FileImage, Code2, ClipboardPaste, Copy, UserRoundPlus, StickyNote, Tags, Link2, History } from 'lucide-react';
 import { fetchCharacterCardFromUrl } from '../../core/tavern/tavernCardUrlImport';
 import {
   buildRecentTavernChatsAsync,
@@ -372,6 +380,7 @@ export const TavernCardsTab: React.FC<Props> = ({
 
   const [tagStyles, setTagStyles] = useState<TavernTagStyleMap>(() => loadTavernTagStyles());
   const [folderExpandOverrides, setFolderExpandOverrides] = useState<Record<string, boolean>>({});
+  const [revisionsCard, setRevisionsCard] = useState<TavernCharacterCard | null>(null);
 
   const handleBulkRemoveTag = () => withBulkCardWrite(async () => {
     const tag = bulkTagDraft.trim().slice(0, 24);
@@ -1343,6 +1352,10 @@ export const TavernCardsTab: React.FC<Props> = ({
         .filter((book): book is TavernWorldbook => book !== null);
       saveTavernWorldbooks(nextBooks);
       savedCard.linkedWorldbookId = undefined;
+    }
+    const existingBeforeSave = cards.find((c) => c.id === savedCard.id);
+    if (existingBeforeSave) {
+      recordCardRevision(existingBeforeSave, '编辑保存前自动快照');
     }
     const persisted = await store.addCardAsync(savedCard);
     if (!persisted) {
@@ -4207,6 +4220,18 @@ export const TavernCardsTab: React.FC<Props> = ({
                         <button
                           onClick={(event) => {
                             event.stopPropagation();
+                            setRevisionsCard(card);
+                          }}
+                          type="button"
+                          aria-label={`查看 ${card.name} 修订时光机`}
+                          title="角色卡修订时光机（查看历史修改 Diff 与一键回滚）"
+                          className="rounded-md p-1 text-slate-400 hover:bg-amber-50 hover:text-amber-600 transition"
+                        >
+                          <History className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          onClick={(event) => {
+                            event.stopPropagation();
                             const preset = buildPersonaPresetFromCard(card);
                             const saved = store.upsertPlayerPreset(preset);
                             if (!saved) {
@@ -4498,6 +4523,9 @@ export const TavernCardsTab: React.FC<Props> = ({
                   onClick={async () => {
                     const pending = pendingDuplicateImport;
                     setPendingDuplicateImport(null);
+                    if (mode === 'overwrite_keep_chat') {
+                      recordCardRevision(pending.existing, '重名覆盖导入前自动快照');
+                    }
                     const merged = mergeDuplicateTavernCard(pending.existing, pending.incoming, mode);
                     if (merged.regexScripts?.length) {
                       merged.regexScripts = merged.regexScripts.map((s) => ({ ...s, cardId: merged.id }));
@@ -4542,6 +4570,28 @@ export const TavernCardsTab: React.FC<Props> = ({
               }
             }}
             onClose={() => setShowLifetimeStatsModal(false)}
+          />
+        </Suspense>
+      )}
+      {revisionsCard && (
+        <Suspense fallback={null}>
+          <TavernCardRevisionsModal
+            open={true}
+            card={revisionsCard}
+            onRollback={async (targetCard, rev: TavernCardRevisionEntry) => {
+              recordCardRevision(targetCard, '回滚历史版本前自动备份');
+              const restored = applyCardRevisionToCard(targetCard, rev);
+              const ok = await store.updateCardInPlaceAsync(restored);
+              if (!ok) {
+                showNotice('角色卡回滚保存失败，请检查存储空间');
+                return;
+              }
+              setCards(store.getCards());
+              setRevisionsCard(restored);
+              if (activeCardId === restored.id) onSelectCard(restored);
+              showNotice(`⏪ 已回滚「${restored.name}」至历史快照（${rev.reason}）`);
+            }}
+            onClose={() => setRevisionsCard(null)}
           />
         </Suspense>
       )}

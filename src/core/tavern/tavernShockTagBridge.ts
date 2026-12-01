@@ -50,6 +50,8 @@ export interface ShockTagDeviceStateSnapshot {
   enema?: object | null;
 }
 
+import { scaleAiHardwareIntensity } from './tavernHardwareDispatch';
+
 export interface ShockTagDeviceExecutor {
   setEmsStrength(channel: 'A' | 'B' | 'AB', strength: number, durationSec?: number): Promise<string>;
   sendEmsWave(channel: 'A' | 'B' | 'AB', waveName: string, durationSec: number): Promise<string>;
@@ -518,7 +520,8 @@ export const executeShockTagCommands = async (
       switch (cmd.tool) {
         case 'set_ems_strength': {
           const channel = cmd.args.channel as 'A' | 'B' | 'AB';
-          const strength = Number(cmd.args.strength) || 0;
+          const rawStrength = Number(cmd.args.strength) || 0;
+          const strength = rawStrength > 0 ? scaleAiHardwareIntensity(rawStrength, 1) : 0;
           const durationSec = Number(cmd.args.duration_sec) || 5;
           summary = await deviceManager.setEmsStrength(
             channel,
@@ -536,9 +539,9 @@ export const executeShockTagCommands = async (
           break;
         }
         case 'set_toy_motor': {
-          const mA = Number(cmd.args.motor_a) || 0;
-          const mB = Number(cmd.args.motor_b) || 0;
-          const mC = Number(cmd.args.motor_c) || 0;
+          const mA = scaleAiHardwareIntensity(Number(cmd.args.motor_a) || 0, 1);
+          const mB = scaleAiHardwareIntensity(Number(cmd.args.motor_b) || 0, 1);
+          const mC = scaleAiHardwareIntensity(Number(cmd.args.motor_c) || 0, 1);
           const holdSec = Number(cmd.args.duration_sec) || 30;
           if (deviceManager.setTimedToyMotor) summary = await deviceManager.setTimedToyMotor(mA, mB, mC, holdSec);
           else {

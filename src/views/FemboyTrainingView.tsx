@@ -1,16 +1,17 @@
-import React, { useState, useEffect } from 'react';
+import React, { Suspense, lazy, useState, useEffect } from 'react';
 import { FemboyTrainingEngine } from '../core/discipline/femboyTrainingEngine';
 import { FEMBOY_STAGE_GUIDES } from '../core/discipline/femboyTasksData';
 import { FemboyTrainingState, TrainingTask, TrainingStage } from '../types';
 import { PRESET_PERSONAS } from '../core/ai/personaPrompts';
-import { WardrobeDiaryTab } from '../components/femboy/WardrobeDiaryTab';
-import { HypnosisAsmrTab } from '../components/femboy/HypnosisAsmrTab';
-import { CertificateTab } from '../components/femboy/CertificateTab';
-import { PavlovLabTab } from '../components/femboy/PavlovLabTab';
-import { BarbieLabTab } from '../components/femboy/BarbieLabTab';
-import { YoloVisionTab } from '../components/femboy/YoloVisionTab';
-import { DungeonView } from './DungeonView';
 import { useAppStore } from '../store/useAppStore';
+
+const WardrobeDiaryTab = lazy(() => import('../components/femboy/WardrobeDiaryTab').then((m) => ({ default: m.WardrobeDiaryTab })));
+const HypnosisAsmrTab = lazy(() => import('../components/femboy/HypnosisAsmrTab').then((m) => ({ default: m.HypnosisAsmrTab })));
+const CertificateTab = lazy(() => import('../components/femboy/CertificateTab').then((m) => ({ default: m.CertificateTab })));
+const PavlovLabTab = lazy(() => import('../components/femboy/PavlovLabTab').then((m) => ({ default: m.PavlovLabTab })));
+const BarbieLabTab = lazy(() => import('../components/femboy/BarbieLabTab').then((m) => ({ default: m.BarbieLabTab })));
+const YoloVisionTab = lazy(() => import('../components/femboy/YoloVisionTab').then((m) => ({ default: m.YoloVisionTab })));
+const DungeonView = lazy(() => import('./DungeonView').then((m) => ({ default: m.DungeonView })));
 import {
   Castle,
   Sparkles,
@@ -153,14 +154,16 @@ export const FemboyTrainingView: React.FC = () => {
         />
       </div>
 
-      {/* ================= 视图按 Tab 条件渲染 ================= */}
-      {activeSubTab === 'lab' && <BarbieLabTab />}
-      {activeSubTab === 'pavlov' && <PavlovLabTab />}
-      {activeSubTab === 'yolo' && <YoloVisionTab />}
-      {activeSubTab === 'asmr' && <HypnosisAsmrTab />}
-      {activeSubTab === 'dungeon' && <DungeonView embedded />}
-      {activeSubTab === 'wardrobe' && <WardrobeDiaryTab />}
-      {activeSubTab === 'contract' && <CertificateTab />}
+      {/* ================= 视图按 Tab 条件渲染（按需懒加载，显著压缩首屏主包体积） ================= */}
+      <Suspense fallback={<div className="rounded-3xl border border-pink-100 bg-white/80 p-8 text-center text-xs font-bold text-slate-400">模块加载中…</div>}>
+        {activeSubTab === 'lab' && <BarbieLabTab />}
+        {activeSubTab === 'pavlov' && <PavlovLabTab />}
+        {activeSubTab === 'yolo' && <YoloVisionTab />}
+        {activeSubTab === 'asmr' && <HypnosisAsmrTab />}
+        {activeSubTab === 'dungeon' && <DungeonView embedded />}
+        {activeSubTab === 'wardrobe' && <WardrobeDiaryTab />}
+        {activeSubTab === 'contract' && <CertificateTab />}
+      </Suspense>
 
       {activeSubTab === 'camp' && (
         <>

@@ -172,6 +172,17 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'db-enable', usage: '/db-enable <标题或ID>', description: '启用指定 Data Bank 文档参与检索', insertText: '/db-enable ', category: 'prompt' },
   { name: 'db-disable', usage: '/db-disable <标题或ID>', description: '暂停指定 Data Bank 文档参与检索', insertText: '/db-disable ', category: 'prompt' },
   { name: 'db-del', usage: '/db-del <标题或ID>', description: '删除指定的 Data Bank 文档', insertText: '/db-del ', category: 'prompt' },
+  { name: 'delay', usage: '/delay <毫秒0-15000>', description: 'ST 1.19 脚本节拍延迟（适用于多步剧情或硬件节奏编排）', insertText: '/delay 1000', category: 'script' },
+  { name: 'beep', usage: '/beep', description: 'ST 1.19 播放轻量提示音并触发手机轻微触感', insertText: '/beep', category: 'script' },
+  { name: 'abort', usage: '/abort [原因]', description: 'ST 1.19 立即中止当前 STscript 后续管道执行', insertText: '/abort ', category: 'script' },
+  { name: 'add', usage: '/add <数A> [数B]', description: 'ST 1.19 管道加法（单参数时自动与 {{pipe}} 相加）', insertText: '/add 10', category: 'script' },
+  { name: 'sub', usage: '/sub <数A> [数B]', description: 'ST 1.19 管道减法（单参数时为 {{pipe}} - 数A）', insertText: '/sub 5', category: 'script' },
+  { name: 'mul', usage: '/mul <数A> [数B]', description: 'ST 1.19 管道乘法（单参数时为 {{pipe}} * 数A）', insertText: '/mul 2', category: 'script' },
+  { name: 'div', usage: '/div <数A> [数B]', description: 'ST 1.19 管道除法（除数为 0 时安全返回 0）', insertText: '/div 2', category: 'script' },
+  { name: 'char-get', usage: '/char-get [name|description|personality|scenario|first_mes|notes|version]', description: 'ST 1.19 读取当前角色卡指定设定字段写入 {{pipe}}', insertText: '/char-get name', category: 'chat' },
+  { name: 'clipboard-set', usage: '/clipboard-set [文本]', description: 'ST 1.19 将参数或 {{pipe}} 写入系统剪贴板', insertText: '/clipboard-set ', category: 'script' },
+  { name: 'branch-create', usage: '/branch-create [分支名]', description: 'ST 1.19 在当前楼层创建一个新剧情分支', insertText: '/branch-create ', category: 'chat' },
+  { name: 'checkpoint-list', usage: '/checkpoint-list', description: 'ST 1.19 列出当前会话检查点与分支摘要写入 {{pipe}}', insertText: '/checkpoint-list', category: 'chat' },
   { name: 'help', usage: '/help', description: '显示全部斜杠命令与 STscript 用法', insertText: '/help', category: 'script' },
 ];
 
@@ -318,6 +329,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'addswipe', 'getmessage', 'mes-edit', 'costume', 'expression-set', 'expression-list', 'sprite', 'show-gallery', 'translate', 'regex-state', 'expression-fallback', 'wordcount', 'macros', 'run', 'qr-create', 'findwi', 'getwi', 'setwi', 'createwi', 'wi-recommend', 'wi-active', 'save-as-lore', 'persona-overlay', 'annotate', 'autotitle', 'inrep', 'polish', 'upgrade-draft', 'novel', 'collapse-range', 'bio', 'merge-archive', 'dicetray', 'quote-card', 'stats', 'perf', 'extract-branch', 'cost', 'relations', 'snippet', 'palette', 'cmd', 'pin-context', 'extract-npc', 'choices', 'clock', 'compare-swipes', 'stage', 'ooc', 'oracle', 'twist', 'analytics', 'inv', 'bag', 'clues', 'foreshadow', 'banword', 'pov', 'style-lock', 'arc', 'beats', 'map', 'travel', 'outfit', 'wardrobe', 'voice-style', 'factions', 'effects', 'buff', 'sms', 'inbox', 'oaths', 'vow', 'psyche', 'milestone', 'blueprint', 'random', 'calc', 'char-info', 'single', 'timeline', 'tracker', 'context-cutoff', 'cutoff', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
   'ems', 'wave', 'toy', 'enema', 'shock-stop', 'shock-status', 'imagine',
   'db-list', 'db-get', 'db-add', 'db-update', 'db-enable', 'db-disable', 'db-del',
+  'delay', 'beep', 'abort', 'add', 'sub', 'mul', 'div', 'char-get', 'clipboard-set', 'branch-create', 'checkpoint-list',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -532,6 +544,10 @@ export interface TavernSlashScriptHost {
     },
     origin: { cardId?: string; sessionKey?: string },
   ) => Promise<{ ok: boolean; output: string }> | { ok: boolean; output: string };
+  /** ST 1.19 `/char-get` 读取角色设定字段回调 */
+  getCharacterField?: (field: string) => string;
+  /** ST 1.19 `/checkpoint-list` 列出当前会话检查点/分支列表回调 */
+  listCheckpoints?: () => string;
   rng?: () => number;
 }
 
@@ -1588,8 +1604,9 @@ const runPipelineSegments = async (
       }
 
       case 'delay': {
-        const ms = Math.min(5_000, Math.max(0, Math.round(Number(arg.trim()) || 0)));
-        if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
+        const msRaw = Number(stripSurroundingQuotes(arg || state.pipe).trim());
+        const ms = Number.isFinite(msRaw) ? Math.min(15_000, Math.max(0, Math.round(msRaw))) : 0;
+        if (ms > 0) await new Promise<void>((resolve) => setTimeout(resolve, ms));
         break;
       }
 
@@ -1738,6 +1755,85 @@ const runPipelineSegments = async (
         state.pipe = hwRes.summary || (hwRes.ok ? 'OK' : 'FAILED');
         if (isStandaloneSingle || !hwRes.ok) {
           host.notice(hwRes.summary || (hwRes.ok ? '硬件指令已执行' : '硬件指令被安全拦截'));
+        }
+        break;
+      }
+
+      case 'beep': {
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          try { navigator.vibrate(20); } catch {}
+        }
+        if (typeof window !== 'undefined') {
+          try {
+            const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+            if (AudioCtx) {
+              const ctx = new AudioCtx();
+              const osc = ctx.createOscillator();
+              const gain = ctx.createGain();
+              osc.type = 'sine';
+              osc.frequency.value = 880;
+              gain.gain.setValueAtTime(0.04, ctx.currentTime);
+              gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.14);
+              osc.connect(gain);
+              gain.connect(ctx.destination);
+              osc.start();
+              osc.stop(ctx.currentTime + 0.15);
+              setTimeout(() => { void ctx.close().catch(() => {}); }, 240);
+            }
+          } catch {}
+        }
+        if (isStandaloneSingle) host.notice('🔔 提示音已触发');
+        break;
+      }
+
+      case 'abort': {
+        const reason = stripSurroundingQuotes(arg).trim() || '由 /abort 主动中止';
+        state.abortedReason = reason;
+        break;
+      }
+
+      case 'char-get': {
+        const field = (stripSurroundingQuotes(arg).trim() || 'name').toLowerCase();
+        const val = host.getCharacterField
+          ? host.getCharacterField(field)
+          : (field === 'name' ? (host.charName || '') : '');
+        state.pipe = val;
+        if (isStandaloneSingle) host.notice(val ? `${field}: ${val.slice(0, 100)}` : `未找到角色字段：${field}`);
+        break;
+      }
+
+      case 'clipboard-set': {
+        const textToCopy = stripSurroundingQuotes(arg || state.pipe);
+        if (host.copyToClipboard) {
+          await host.copyToClipboard(textToCopy);
+        } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          try { await navigator.clipboard.writeText(textToCopy); } catch {}
+        }
+        state.pipe = textToCopy;
+        if (isStandaloneSingle) host.notice(textToCopy ? `📋 已复制 ${textToCopy.length} 字到剪贴板` : '剪贴板内容为空');
+        break;
+      }
+
+      case 'branch-create': {
+        const label = stripSurroundingQuotes(arg || state.pipe).trim();
+        if (host.createBranch) {
+          await host.createBranch(label || undefined);
+          state.pipe = label || '新分支';
+          if (isStandaloneSingle) host.notice(`已创建新剧情分支：${label || '自动命名'}`);
+        } else {
+          host.notice('当前环境不支持 /branch-create');
+        }
+        break;
+      }
+
+      case 'checkpoint-list': {
+        if (host.listCheckpoints) {
+          const listStr = host.listCheckpoints();
+          state.pipe = listStr;
+          if (isStandaloneSingle) host.notice(listStr || '当前暂无检查点/分支');
+        } else {
+          state.pipe = '';
+          if (isStandaloneSingle) host.notice('当前环境不支持 /checkpoint-list');
         }
         break;
       }
