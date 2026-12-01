@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Activity, History, RefreshCw, ShieldAlert, Trash2, Zap } from 'lucide-react';
 import { DeviceManager } from '../../core/deviceManager';
+import { HapticEngine } from '../../core/platform/hapticEngine';
 import { useAppStore } from '../../store/useAppStore';
 import type { DeviceSystemState } from '../../types';
 import {
@@ -168,6 +169,66 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
   const emitFeedback = (msg: string) => {
     setFeedback(msg);
     onStatusFeedback?.(msg);
+  };
+
+  const QUICK_SHOCK_PRESETS: ReadonlyArray<{
+    id: string;
+    label: string;
+    icon: string;
+    ratio: number;
+    durationSec: number;
+    waveName?: string;
+  }> = [
+    { id: 'gentle_tap', label: '轻提醒', icon: '🔔', ratio: 0.15, durationSec: 2 },
+    { id: 'heartbeat_rhythm', label: '心跳律动', icon: '💓', ratio: 0.25, durationSec: 3, waveName: 'heartbeat' },
+    { id: 'tide_caress', label: '潮汐轻抚', icon: '🌊', ratio: 0.3, durationSec: 4, waveName: 'tide' },
+    { id: 'soft_breathe', label: '柔和呼吸', icon: '✨', ratio: 0.25, durationSec: 4, waveName: 'breathe' },
+  ];
+
+  const handleQuickPreset = async (preset: (typeof QUICK_SHOCK_PRESETS)[number]) => {
+    if (pulseBusyRef.current) return;
+    if (safetyConfig.emergencyLock) {
+      HapticEngine.heavyShock();
+      emitFeedback('🛑 当前处于急停锁定状态，请先在设备页解除急停锁');
+      return;
+    }
+    if (channelDisabled) {
+      emitFeedback('🛑 所选通道当前安全上限为 0（已禁用输出），请先在设备页调高安全上限');
+      return;
+    }
+    pulseBusyRef.current = true;
+    setBusy(true);
+    HapticEngine.pulse();
+    try {
+      const targetStrength = Math.max(1, Math.min(safeMaxTest, Math.round(safeMaxTest * preset.ratio)));
+      const manager = DeviceManager.getInstance();
+      const res = preset.waveName
+        ? await manager.sendEmsWave(channel, preset.waveName, preset.durationSec)
+        : await manager.setEmsStrength(channel, targetStrength, preset.durationSec);
+      refreshState();
+      const refused = /拒绝|锁|未接入|未连接|失败|上限|中止|取消|未确认/.test(String(res || ''));
+      recordTavernHardwareAuditLog({
+        source: 'diag_pulse',
+        tool: preset.waveName ? 'send_ems_wave' : 'set_ems_strength',
+        label: `情景预设：${preset.label} (${channel})`,
+        ok: !refused,
+        summary: String(res || `已执行 ${preset.label} (${preset.durationSec}s)`),
+      });
+      emitFeedback(refused ? String(res) : `${preset.icon} ${preset.label}：${String(res || '已安全下发')}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '预设下发失败';
+      recordTavernHardwareAuditLog({
+        source: 'diag_pulse',
+        tool: preset.waveName ? 'send_ems_wave' : 'set_ems_strength',
+        label: `情景预设：${preset.label} (${channel})`,
+        ok: false,
+        summary: msg,
+      });
+      emitFeedback(`⚠️ ${preset.label} 失败：${msg}`);
+    } finally {
+      pulseBusyRef.current = false;
+      setBusy(false);
+    }
   };
 
   const handleTestPulse = async () => {
@@ -356,6 +417,27 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
           <ShieldAlert className="h-3.5 w-3.5" />
           软急停
         </button>
+      </div>
+
+      {/* Wave 33: 一键安全硬件情景预设快捷触发栏（严格受通道上限与急停锁保护） */}
+      <div className="space-y-1" data-shock-quick-presets="true">
+        <div className="flex items-center justify-between text-[9px] font-bold text-slate-500">
+          <span>🎛️ 一键情景预设（按当前上限安全缩放 · 限时自动归零）</span>
+        </div>
+        <div className="grid grid-cols-4 gap-1.5">
+          {QUICK_SHOCK_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              disabled={busy || channelDisabled || safetyConfig.emergencyLock}
+              onClick={() => void handleQuickPreset(preset)}
+              className="flex flex-col items-center justify-center rounded-xl border border-pink-200/80 bg-white/95 px-1.5 py-1.5 text-[9.5px] font-black text-slate-700 shadow-2xs transition hover:border-pink-400 hover:bg-pink-50 hover:text-pink-700 disabled:opacity-40 active:scale-95"
+            >
+              <span>{preset.icon} {preset.label}</span>
+              <span className="mt-0.5 font-mono text-[8px] font-semibold text-slate-400">{preset.durationSec}s</span>
+            </button>
+          ))}
+        </div>
       </div>
 
       {feedback && (

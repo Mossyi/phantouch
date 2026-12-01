@@ -586,19 +586,26 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                 type="button"
                 aria-expanded={thinkingOpen}
                 onClick={() => setThinkingOpen((open) => !open)}
-                className="flex flex-1 items-center justify-between gap-2 text-left font-bold hover:opacity-80 transition-opacity"
+                className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left font-bold hover:opacity-80 transition-opacity"
               >
-                <span className="flex items-center gap-1.5">
-                  <Brain className={`h-3 w-3 ${showImmersive ? 'text-amber-300' : 'text-purple-500'}`} />
-                  <span>
-                    思考过程（{msg.thinking.length} 字
-                    {typeof msg.thinkingDurationMs === 'number' && msg.thinkingDurationMs > 0
-                      ? ` · 用时 ${(msg.thinkingDurationMs / 1000).toFixed(1)}s`
-                      : ''}
-                    ）
-                  </span>
+                <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+                  <Brain className={`h-3 w-3 shrink-0 ${showImmersive ? 'text-amber-300' : 'text-purple-500'}`} />
+                  <span>思考过程</span>
                 </span>
-                <ChevronDown className={`h-3 w-3 transition-transform ${thinkingOpen ? 'rotate-180' : ''}`} />
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span
+                    data-thinking-meta-chip="true"
+                    className={`truncate rounded-full px-1.5 py-0.5 font-mono text-[9px] font-bold whitespace-nowrap ${
+                      showImmersive ? 'bg-white/10 text-amber-200' : 'bg-purple-100/80 text-purple-700'
+                    }`}
+                  >
+                    {msg.thinking.length}字
+                    {typeof msg.thinkingDurationMs === 'number' && msg.thinkingDurationMs > 0
+                      ? ` · ${(msg.thinkingDurationMs / 1000).toFixed(1)}s`
+                      : ''}
+                  </span>
+                  <ChevronDown className={`h-3 w-3 shrink-0 transition-transform ${thinkingOpen ? 'rotate-180' : ''}`} />
+                </span>
               </button>
               {onEditThinking && thinkingOpen && !editingThinking && (
                 <button
@@ -1407,6 +1414,7 @@ export interface TavernStreamingBubbleProps {
   activeCard: TavernCharacterCard;
   immersiveStory: boolean;
   hideAvatar?: boolean;
+  streamFadeIn?: boolean;
   fontSize: number;
   narrativeHighlight: boolean;
   fallbackEmotion: TavernEmotionKey;
@@ -1422,6 +1430,7 @@ export const TavernStreamingBubble = React.memo(({
   activeCard,
   immersiveStory,
   hideAvatar = false,
+  streamFadeIn = false,
   fontSize,
   narrativeHighlight,
   fallbackEmotion,
@@ -1468,7 +1477,7 @@ export const TavernStreamingBubble = React.memo(({
 
   if (immersiveStory) {
     return (
-      <div className="w-full max-w-full rounded-xl border story-template-message px-3.5 py-3 shadow-[0_14px_34px_rgba(24,6,11,.32)]">
+      <div className={`w-full max-w-full rounded-xl border story-template-message px-3.5 py-3 shadow-[0_14px_34px_rgba(24,6,11,.32)]${streamFadeIn ? ' tavern-stream-fade-in' : ''}`}>
         <div className="mb-2 flex items-center justify-between border-b border-rose-200/15 pb-1.5 text-[10px] font-bold tracking-wide text-rose-200/80">
           <span className="flex items-center gap-2">
             <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-md border border-amber-200/30 bg-rose-950/80 text-xs">
@@ -1494,7 +1503,7 @@ export const TavernStreamingBubble = React.memo(({
   }
 
   return (
-    <div className="flex justify-start gap-2">
+    <div className={`flex justify-start gap-2${streamFadeIn ? ' tavern-stream-fade-in' : ''}`}>
       {!hideAvatar && <div className="w-8 h-8 rounded-xl bg-pink-50 border border-white/90 flex items-center justify-center text-lg shrink-0 overflow-hidden shadow-xs">
         <TavernAvatar avatar={resolveActiveCardSprite(activeCard, displayEmotion)} name={activeCard.name} />
       </div>}

@@ -33,6 +33,7 @@ import {
 } from '../../core/tavern/tavernRegexScripts';
 import {
   loadTavernJailbreakConfig,
+  saveTavernJailbreakConfig,
   TAVERN_JAILBREAK_EVENT,
   type TavernJailbreakPreset,
 } from '../../core/tavern/tavernJailbreak';
@@ -89,6 +90,8 @@ import {
   type TavernExternalMediaPolicy,
 } from '../../core/tavern/tavernExternalMedia';
 import { LLMClient } from '../../core/ai/llmClient';
+import { isTavernHapticsEnabled, setTavernHapticsEnabled, HapticEngine } from '../../core/platform/hapticEngine';
+import { ST_OFFICIAL_SAMPLER_PRESETS, ST_OFFICIAL_SYSPROMPT_PRESETS } from '../../core/tavern/tavernOfficialPresets';
 import { TavernHardwareDiagCard } from './TavernHardwareDiagCard';
 import {
   clearSettingDomHighlights,
@@ -3001,6 +3004,111 @@ export const TavernApiTab: React.FC = () => {
                     />
                     自动折叠历史超长楼层（&gt;1200 字的普通／沉浸正文可一键展开；HTML 沙盒卡除外）
                   </label>
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.streamFadeIn === true}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        streamFadeIn: event.target.checked || undefined,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    流式回复柔和淡入动效（stream_fade_in，自动尊重系统减弱动画偏好）
+                  </label>
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      defaultChecked={isTavernHapticsEnabled()}
+                      onChange={(event) => {
+                        setTavernHapticsEnabled(event.target.checked);
+                        if (event.target.checked) HapticEngine.light();
+                      }}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    手机机身触觉震动反馈（滑动切 Swipe、急停重击、微脉冲同步震动）
+                  </label>
+                  {/* Wave 33: ST 1.19 官方系统提示词 & 采样器一键预设库 */}
+                  <div className="sm:col-span-2 rounded-2xl border border-indigo-200/80 bg-indigo-50/40 p-3 space-y-2" data-st-official-presets-panel="true">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10.5px] font-black text-indigo-900">📚 ST 1.19 官方采样器 &amp; 系统提示词一键模板库</span>
+                      <span className="text-[9px] font-bold text-indigo-500">一键应用</span>
+                    </div>
+                    <div className="space-y-1">
+                      <div className="text-[9.5px] font-bold text-slate-500">采样器预设（textgen 官方）</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {ST_OFFICIAL_SAMPLER_PRESETS.map((sp) => (
+                          <button
+                            key={sp.id}
+                            type="button"
+                            title={sp.description}
+                            onClick={() => {
+                              setGenerationConfig((prev) => ({
+                                ...prev,
+                                presetId: 'custom',
+                                temperature: sp.temperature,
+                                topP: sp.topP,
+                                frequencyPenalty: sp.frequencyPenalty,
+                                presencePenalty: sp.presencePenalty,
+                              }));
+                              HapticEngine.light();
+                            }}
+                            className="rounded-xl border border-indigo-200 bg-white px-2.5 py-1 text-[9.5px] font-bold text-indigo-800 hover:bg-indigo-100 active:scale-95 transition"
+                          >
+                            {sp.name} ({sp.temperature})
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <div className="text-[9.5px] font-bold text-slate-500">系统提示词预设（sysprompt 官方，一键写入并启用破甲预设库）</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {ST_OFFICIAL_SYSPROMPT_PRESETS.map((sys) => (
+                          <button
+                            key={sys.id}
+                            type="button"
+                            title={sys.description}
+                            onClick={() => {
+                              const jb = loadTavernJailbreakConfig();
+                              const presetId = `st_official_${sys.id}`;
+                              const nextPreset = {
+                                id: presetId,
+                                name: `ST 官方 · ${sys.name}`,
+                                description: sys.description,
+                                enabled: true,
+                                postProcessing: 'semi_strict' as const,
+                                entries: [{
+                                  id: `${presetId}_main`,
+                                  name: sys.name,
+                                  enabled: true,
+                                  role: 'system' as const,
+                                  position: 'before_system' as const,
+                                  depth: 0,
+                                  order: 1,
+                                  content: sys.content,
+                                }],
+                              };
+                              const exists = jb.presets.some((p) => p.id === presetId);
+                              const nextPresets = exists
+                                ? jb.presets.map((p) => (p.id === presetId ? nextPreset : p))
+                                : [nextPreset, ...jb.presets];
+                              saveTavernJailbreakConfig({
+                                ...jb,
+                                enabled: true,
+                                activePresetId: presetId,
+                                presets: nextPresets,
+                              });
+                              HapticEngine.successTada();
+                              alert(`已启用 ST 官方系统提示词模板「${sys.name}」（可在「预设」页进一步微调）`);
+                            }}
+                            className="rounded-xl border border-pink-200 bg-white px-2.5 py-1 text-[9.5px] font-bold text-pink-700 hover:bg-pink-50 active:scale-95 transition"
+                          >
+                            {sys.badge} · {sys.name.split(' (')[0]}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
                   <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
                     <input
                       type="checkbox"

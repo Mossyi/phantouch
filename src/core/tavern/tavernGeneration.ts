@@ -48,6 +48,8 @@ export interface TavernGenerationConfig {
   sendIfEmptyText?: string;
   /** ST 1.19 `smooth_streaming`：流式回复平滑逐字缓冲渲染 */
   smoothStreaming?: boolean;
+  /** ST 1.19 `stream_fade_in`：流式回复柔和淡入动效 */
+  streamFadeIn?: boolean;
   /** ST 1.19 对话引号高亮与旁白斜体柔化排版开关 */
   quoteHighlight?: boolean;
   /** ST 1.19 `extensions/caption`：上传图片自动生成文字描述，便于纯文本模型和长历史记忆图片 */
@@ -307,6 +309,7 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
       ? { sendIfEmptyText: raw.sendIfEmptyText.trim().slice(0, 200) }
       : {}),
     ...(raw.smoothStreaming === true ? { smoothStreaming: true } : {}),
+    ...(raw.streamFadeIn === true ? { streamFadeIn: true } : {}),
     ...(raw.quoteHighlight === true ? { quoteHighlight: true } : {}),
     ...(raw.autoCaptionEnabled === true ? { autoCaptionEnabled: true } : {}),
     ...(raw.wrapInQuotes === true ? { wrapInQuotes: true } : {}),

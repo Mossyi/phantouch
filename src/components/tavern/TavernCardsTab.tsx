@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState, useRef } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { TavernAvatar } from './TavernAvatar';
+const TavernLifetimeStatsModal = lazy(() => import('./TavernLifetimeStatsModal').then((m) => ({ default: m.TavernLifetimeStatsModal })));
 import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
@@ -209,6 +210,8 @@ export const TavernCardsTab: React.FC<Props> = ({
   const [sortMode, setSortMode] = useState<'pinned_recent' | 'tokens_desc' | 'name' | 'default'>('pinned_recent');
   const [bulkMode, setBulkMode] = useState(false);
   const [showGlobalSearchModal, setShowGlobalSearchModal] = useState(false);
+  const [showLifetimeStatsModal, setShowLifetimeStatsModal] = useState(false);
+  useOverlayBack(() => setShowLifetimeStatsModal(false), showLifetimeStatsModal);
   const [altGreetingHint, setAltGreetingHint] = useState('');
   const [generatingAltGreeting, setGeneratingAltGreeting] = useState(false);
   const [revealedSpoilerIds, setRevealedSpoilerIds] = useState<Set<string>>(() => new Set());
@@ -1897,9 +1900,19 @@ export const TavernCardsTab: React.FC<Props> = ({
             🎴
           </div>
           <div className="min-w-0 flex-1">
-            <h3 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
-              <span>本地角色卡工坊</span>
-            </h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
+                <span>本地角色卡工坊</span>
+              </h3>
+              <button
+                type="button"
+                data-open-lifetime-stats="true"
+                onClick={() => setShowLifetimeStatsModal(true)}
+                className="shrink-0 rounded-xl border border-pink-200 bg-pink-50/80 px-2 py-0.5 text-[9.5px] font-black text-pink-700 hover:bg-pink-100 active:scale-95 transition"
+              >
+                📊 生涯统计
+              </button>
+            </div>
             <p className="mt-0.5 text-[10px] leading-relaxed text-slate-500">
               兼容 SillyTavern V2/V3 PNG / JSON / .charx / .zip 角色包；内置世界书自动同步，支持多选附带世界书一起导入
             </p>
@@ -4414,6 +4427,23 @@ export const TavernCardsTab: React.FC<Props> = ({
           </div>
         </div>,
         document.body,
+      )}
+      {showLifetimeStatsModal && (
+        <Suspense fallback={null}>
+          <TavernLifetimeStatsModal
+            open={true}
+            cards={cards}
+            getMessagesForCard={(cid) => store.getSession(cid) || []}
+            onSelectCard={(cid) => {
+              const target = cards.find((c) => c.id === cid);
+              if (target) {
+                setActiveCardId(target.id);
+                onSelectCard(target);
+              }
+            }}
+            onClose={() => setShowLifetimeStatsModal(false)}
+          />
+        </Suspense>
       )}
     </div>
   );

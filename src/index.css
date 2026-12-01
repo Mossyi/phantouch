@@ -954,6 +954,21 @@ button[class*="bg-rose-500"] {
   to { opacity: 1; }
 }
 
+.tavern-stream-fade-in {
+  animation: tavern-stream-fade 0.28s ease-out both;
+}
+
+@keyframes tavern-stream-fade {
+  from { opacity: 0.45; transform: translateY(2px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tavern-stream-fade-in {
+    animation: none;
+  }
+}
+
 @keyframes shrink {
   from { width: 100%; }
   to { width: 0%; }

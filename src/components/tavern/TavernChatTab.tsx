@@ -360,37 +360,44 @@ const TavernSceneTrackerModal = lazy(() => import('./TavernChatToolsModals').the
 const TavernTimelineModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernTimelineModal })));
 const TavernWorldbookRecommenderModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernWorldbookRecommenderModal })));
 const TavernQuickPersonaModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernQuickPersonaModal })));
-const TavernSlopInspectorModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernSlopInspectorModal })));
-const TavernRewriteMessageModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernRewriteMessageModal })));
-const TavernNovelReaderModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernNovelReaderModal })));
-const TavernChapterCollapseModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernChapterCollapseModal })));
-const TavernCharacterBioModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernCharacterBioModal })));
-const TavernDiceTrayModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernDiceTrayModal })));
-const TavernQuoteCardModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernQuoteCardModal })));
-const TavernCharacterStatsModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernCharacterStatsModal })));
-const TavernGroupRelationsModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernGroupRelationsModal })));
-const TavernPhraseSnippetsModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernPhraseSnippetsModal })));
-const TavernCommandPaletteModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernCommandPaletteModal })));
-const TavernStoryChoicesModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernStoryChoicesModal })));
-const TavernWorldClockModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernWorldClockModal })));
-const TavernSwipeCompareModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernSwipeCompareModal })));
-const TavernPlotOracleModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernPlotOracleModal })));
-const TavernWritingAnalyticsModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernWritingAnalyticsModal })));
-const TavernInventoryModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernInventoryModal })));
-const TavernClueBoardModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernClueBoardModal })));
-const TavernWordBanModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernWordBanModal })));
-const TavernNarrativeStyleModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernNarrativeStyleModal })));
-const TavernArcBeatsModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernArcBeatsModal })));
-const TavernLocationMapModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernLocationMapModal })));
-const TavernWardrobeModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernWardrobeModal })));
-const TavernSpeechStyleModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernSpeechStyleModal })));
-const TavernFactionsModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernFactionsModal })));
-const TavernStatusEffectsModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernStatusEffectsModal })));
-const TavernInWorldMessagesModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernInWorldMessagesModal })));
-const TavernContractsLedgerModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernContractsLedgerModal })));
-const TavernPsychProfileModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernPsychProfileModal })));
-const TavernMilestonesModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernMilestonesModal })));
-const TavernOutputBlueprintModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernOutputBlueprintModal })));
+const TavernSlopInspectorModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernSlopInspectorModal })));
+const TavernRewriteMessageModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernRewriteMessageModal })));
+const TavernNovelReaderModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernNovelReaderModal })));
+const TavernChapterCollapseModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernChapterCollapseModal })));
+const TavernCharacterBioModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernCharacterBioModal })));
+const TavernDiceTrayModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernDiceTrayModal })));
+const TavernQuoteCardModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernQuoteCardModal })));
+const TavernCharacterStatsModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernCharacterStatsModal })));
+const TavernGroupRelationsModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernGroupRelationsModal })));
+const TavernPhraseSnippetsModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernPhraseSnippetsModal })));
+const TavernCommandPaletteModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernCommandPaletteModal })));
+const TavernStoryChoicesModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernStoryChoicesModal })));
+const TavernWorldClockModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernWorldClockModal })));
+const TavernSwipeCompareModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernSwipeCompareModal })));
+const TavernPlotOracleModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernPlotOracleModal })));
+const TavernWritingAnalyticsModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernWritingAnalyticsModal })));
+const TavernInventoryModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernInventoryModal })));
+const TavernClueBoardModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernClueBoardModal })));
+const TavernWordBanModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernWordBanModal })));
+const TavernNarrativeStyleModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernNarrativeStyleModal })));
+const TavernArcBeatsModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernArcBeatsModal })));
+const TavernLocationMapModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernLocationMapModal })));
+const TavernWardrobeModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernWardrobeModal })));
+const TavernSpeechStyleModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernSpeechStyleModal })));
+const TavernFactionsModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernFactionsModal })));
+const TavernStatusEffectsModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernStatusEffectsModal })));
+const TavernInWorldMessagesModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernInWorldMessagesModal })));
+const TavernContractsLedgerModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernContractsLedgerModal })));
+const TavernPsychProfileModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernPsychProfileModal })));
+const TavernMilestonesModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernMilestonesModal })));
+const TavernOutputBlueprintModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernOutputBlueprintModal })));
+import { TavernStreamingDisplayBar } from './TavernStreamingDisplayBar';
+import {
+  finishTavernBackgroundTask,
+  startTavernBackgroundTask,
+  updateTavernBackgroundTask,
+} from '../../core/tavern/tavernBackgroundTasks';
+import { HapticEngine } from '../../core/platform/hapticEngine';
 import { TavernVirtualizedMessageList } from './TavernVirtualizedMessageList';
 import { resolveTavernBuiltInTtsKey, useTavernTts } from './hooks/useTavernTts';
 import { useTavernBatchSelection } from './hooks/useTavernBatchSelection';
@@ -1725,6 +1732,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     setActiveCustomExpressionTag(undefined);
   }, [activeCard.id]);
   const [logprobsModalTokens, setLogprobsModalTokens] = useState<ChatMsg['logprobs'] | null>(null);
+  const [logprobsModalMessageId, setLogprobsModalMessageId] = useState<string | null>(null);
   const [lockedPersonaId, setLockedPersonaId] = useState<string | null>(() => (
     getChatLockedPersonaId(`${activeCard.id}_main`)
   ));
@@ -5565,6 +5573,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
   const selectAssistantCandidate = (messageId: string, targetIndex: number) => {
     if (regeneratingMessageId === messageId || continuingMessageId === messageId) return;
+    if (typeof HapticEngine !== 'undefined') HapticEngine.medium();
     const curList = messagesRef.current;
     const targetMsg = curList.find((m) => m.id === messageId);
     let switchedOpeningContent: string | null = null;
@@ -6424,6 +6433,104 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     }
   };
 
+  /** Wave 33: Logprobs 分歧词重续（ST 1.19 logprobs.js Reroll from Alternative Token，生成新 Swipe 候选且不触发硬件） */
+  const handleRerollFromLogprobPrefix = async (messageId: string, prefixText: string) => {
+    if (isLoading || isLoadingRef.current || requestControllerRef.current || regeneratingMessageId || continuingMessageId) {
+      showFeatureNotice('当前正在生成中，请稍候再试');
+      return;
+    }
+    const requestCardId = activeCard.id;
+    const requestSessionId = branchLibraryRef.current?.activeSessionId;
+    const curMsgs = messagesRef.current;
+    const targetIdx = curMsgs.findIndex((m) => m.id === messageId && m.role === 'assistant');
+    if (targetIdx < 0) return;
+    const targetMsg = curMsgs[targetIdx];
+    const cleanPrefix = String(prefixText || '');
+    const speaker = getMessageSpeaker(targetMsg);
+    const controller = new AbortController();
+    requestControllerRef.current = controller;
+    setRegeneratingMessageId(messageId);
+    const taskId = startTavernBackgroundTask({
+      id: `logprob_reroll_${Date.now()}`,
+      label: `🎯 分歧词重续 · ${speaker.name}`,
+      preview: cleanPrefix.slice(-120) || '正在从选定词元重新续写…',
+      onStop: () => controller.abort(),
+    });
+    try {
+      const historyBefore = curMsgs.slice(0, targetIdx);
+      const rerollPrompt = cleanPrefix.trim()
+        ? `请严格紧接以下已确定的回复开头继续往下自然写完（绝对不要重复开头已写过的字句）：\n\n${cleanPrefix}`
+        : '请换一种不同的措辞与叙事角度重新回应上一轮内容。';
+      const eco = prepareSceneEcosystemContext(speaker, historyBefore, 'regenerate');
+      let meta: { thinking?: string; usage?: ChatMsg['usage']; inlineImages?: string[] } = {};
+      const continuation = (await generateSafeSceneReply(
+        speaker,
+        eco.cleanedHistory,
+        groupParticipants.length > 1 ? groupParticipants : [speaker],
+        controller.signal,
+        null,
+        rerollPrompt,
+        {
+          generationTrigger: 'regenerate',
+          onMeta: (m) => { meta = m; },
+        },
+      )).trim();
+      if (
+        controller.signal.aborted
+        || activeCardIdRef.current !== requestCardId
+        || branchLibraryRef.current?.activeSessionId !== requestSessionId
+      ) return;
+      const mergedReply = cleanPrefix
+        ? mergeContinuationContent(cleanPrefix, continuation)
+        : continuation;
+      if (!mergedReply.trim()) {
+        finishTavernBackgroundTask(taskId, 'error', '未生成有效续写内容');
+        return;
+      }
+      const nextEmotion = deduceTavernEmotion({ text: mergedReply, hasActivePulse: false }).emotion;
+      setMessages((current) => {
+        const next = current.map((m) => {
+          if (m.id !== messageId) return m;
+          const baseReplies = m.candidateReplies && m.candidateReplies.length > 0 ? m.candidateReplies : [m.content];
+          const baseMeta = Array.from({ length: baseReplies.length }, (_, i) => m.swipeInfo?.[i]);
+          const appendedReplies = [...baseReplies, mergedReply].slice(0, 12);
+          const appendedMeta = [...baseMeta, {
+            ...(meta.thinking ? { thinking: meta.thinking } : {}),
+            ...(meta.usage ? { usage: meta.usage } : {}),
+            emotion: nextEmotion,
+            timestamp: Date.now(),
+          }].slice(0, 12);
+          return {
+            ...m,
+            content: mergedReply,
+            thinking: meta.thinking,
+            usage: meta.usage,
+            candidateReplies: appendedReplies,
+            activeCandidateIndex: appendedReplies.length - 1,
+            swipeInfo: appendedMeta,
+            logprobs: undefined,
+          };
+        });
+        messagesRef.current = next;
+        void store.saveSessionAsync(requestCardId, next);
+        return next;
+      });
+      finishTavernBackgroundTask(taskId, 'done', `已生成新分歧候选（共 ${mergedReply.length} 字）`);
+      HapticEngine.successTada();
+      showFeatureNotice('🎯 已从选定候选词重续为新 Swipe（原候选已完整保留）');
+    } catch (err: any) {
+      if (err?.name !== 'AbortError' && !controller.signal.aborted) {
+        finishTavernBackgroundTask(taskId, 'error', err?.message || '分歧词重续失败');
+        showFeatureNotice(`分歧词重续失败：${err?.message || '网络异常'}`);
+      } else {
+        finishTavernBackgroundTask(taskId, 'stopped', '已中止分歧词重续');
+      }
+    } finally {
+      if (requestControllerRef.current === controller) requestControllerRef.current = null;
+      setRegeneratingMessageId((curr) => (curr === messageId ? null : curr));
+    }
+  };
+
   /** ST 1.19 `extensions/translate: onTranslateChatClick` 一键批量翻译未译助手回复 */
   const translateWholeChat = async () => {
     if (translatingMessageId || isLoading) return;
@@ -6438,6 +6545,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     const controller = new AbortController();
     const untrack = trackAuxController(controller);
     let doneCount = 0;
+    const bgTaskId = startTavernBackgroundTask({
+      id: `batch_translate_${Date.now()}`,
+      label: `🌐 批量翻译 (${batch.length} 条)`,
+      preview: `正在准备翻译最近 ${batch.length} 条未译回复…`,
+      onStop: () => controller.abort(),
+    });
     showFeatureNotice(`正在批量翻译最近 ${batch.length} 条未译回复…`);
     try {
       for (const msg of batch) {
@@ -6448,6 +6561,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         ) break;
         setTranslatingMessageId(msg.id);
         const body = immersiveBodyText(msg.content).trim();
+        updateTavernBackgroundTask(bgTaskId, {
+          label: `🌐 批量翻译 (${doneCount + 1}/${batch.length})`,
+          preview: body.slice(0, 100),
+        });
         const { systemPrompt, userPrompt } = buildTavernTranslationPrompt(body, 'zh-CN');
         const rawOut = await runTavernTextModel(systemPrompt, userPrompt, controller.signal, 'translate_batch');
         if (
@@ -6467,11 +6584,17 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         }
       }
       if (!controller.signal.aborted && activeCardIdRef.current === requestCardId) {
+        finishTavernBackgroundTask(bgTaskId, 'done', `已完成 ${doneCount}/${batch.length} 条译文`);
         showFeatureNotice(doneCount > 0 ? `批量翻译完成：共译出 ${doneCount} 条回复` : '未生成有效译文');
+      } else {
+        finishTavernBackgroundTask(bgTaskId, 'stopped', `已中止（已完成 ${doneCount} 条）`);
       }
     } catch (error: any) {
       if (error?.name !== 'AbortError' && !controller.signal.aborted) {
+        finishTavernBackgroundTask(bgTaskId, 'error', error?.message || '网络异常');
         showFeatureNotice(`批量翻译中断（已完成 ${doneCount} 条）：${error?.message || '网络异常'}`);
+      } else {
+        finishTavernBackgroundTask(bgTaskId, 'stopped', `已中止（已完成 ${doneCount} 条）`);
       }
     } finally {
       untrack();
@@ -11585,6 +11708,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       </div>
       )}
 
+      {/* Wave 33: ST 1.19 后台流式任务悬浮状态条（StreamingDisplay） */}
+      <TavernStreamingDisplayBar />
+
       {/* ST 1.19 Hotswap 星标常聊角色 1 秒快切栏 */}
       {!tavernFullscreen && generationConfig.showHotswapBar && (() => {
         const pinnedCards = availableCards.filter((c) => c.pinned);
@@ -12008,6 +12134,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             activeCard={activeCard}
             immersiveStory={immersiveStory}
             hideAvatar={singleFocus || generationConfig.hideChatAvatars === true}
+            streamFadeIn={generationConfig.streamFadeIn === true}
             fontSize={chatDisplayConfig.tavernFontSize}
             narrativeHighlight={chatDisplayConfig.tavernNarrativeHighlight !== false}
             fallbackEmotion={generationConfig.fallbackEmotion || 'neutral'}
@@ -12037,7 +12164,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             const activeObjectivesCount = objectivesState.items.filter((i) => i.status === 'active').length;
             return (
               <div className="space-y-1">
-                <div className="flex items-center gap-1.5 overflow-x-auto px-1 scrollbar-none">
+                <div className="relative" data-chip-bar-fade="true">
+                  <div className="flex items-center gap-1.5 overflow-x-auto pl-1 pr-7 scrollbar-none">
                   <button
                     type="button"
                     onClick={() => { setShowQuickMenu((value) => !value); setShowActionMenu(false); }}
@@ -12222,6 +12350,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   )}
                   {isSeseBoosted && <button onClick={() => setIsSeseBoosted(false)} className="flex shrink-0 items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-[9px] font-bold text-rose-700 shadow-xs"><Flame className="h-3 w-3 text-rose-500" />增强已开启 <X className="h-2.5 w-2.5" /></button>}
                   {isOOCMode && <button onClick={() => setIsOOCMode(false)} className="flex shrink-0 items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[9px] font-bold text-sky-700 shadow-xs">OOC 模式 <X className="h-2.5 w-2.5" /></button>}
+                  </div>
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 right-0 w-7 bg-gradient-to-l from-white/95 via-white/65 to-transparent"
+                  />
                 </div>
                 {showPersonaSwitcher && personaPresets.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1 rounded-2xl border border-indigo-200 bg-indigo-50/95 px-2.5 py-1.5 shadow-sm">
@@ -14630,6 +14763,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 type="button"
                 onClick={() => {
                   setLogprobsModalTokens(assistantMessageMenu.message.logprobs || null);
+                  setLogprobsModalMessageId(assistantMessageMenu.message.id);
                   setAssistantMessageMenu(null);
                 }}
                 className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[11px] font-bold text-indigo-700 hover:bg-indigo-50"
@@ -15010,7 +15144,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         <TavernLogprobsModal
           open={true}
           logprobs={logprobsModalTokens}
-          onClose={() => setLogprobsModalTokens(null)}
+          onRerollFromToken={logprobsModalMessageId ? (prefix) => void handleRerollFromLogprobPrefix(logprobsModalMessageId, prefix) : undefined}
+          onClose={() => {
+            setLogprobsModalTokens(null);
+            setLogprobsModalMessageId(null);
+          }}
         />
       )}
 

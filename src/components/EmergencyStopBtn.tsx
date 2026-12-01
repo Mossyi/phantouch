@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useAppStore } from '../store/useAppStore';
 import { OctagonAlert, Check, Minimize2, Zap } from 'lucide-react';
 import { createPortal } from 'react-dom';
+import { HapticEngine } from '../core/platform/hapticEngine';
 
 export const FloatingEmergencyStop: React.FC<{ compact?: boolean; onExitFullscreen?: () => void }> = ({ compact = false, onExitFullscreen }) => {
   const { triggerEmergencyStop, activeTab, deviceState } = useAppStore();
@@ -41,6 +42,7 @@ export const FloatingEmergencyStop: React.FC<{ compact?: boolean; onExitFullscre
   const handleClick = async () => {
     if (isExecutingRef.current) return;
     isExecutingRef.current = true;
+    HapticEngine.heavyShock();
     setIsStopping(true);
     setIsPressed(true);
     try {
