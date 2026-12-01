@@ -122,7 +122,7 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
   };
 
   const modalContent = (
-    <div className="fixed inset-0 z-[10035] flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm" onClick={onClose}>
+    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm" onClick={onClose}>
       <div
         role="dialog"
         aria-modal="true"

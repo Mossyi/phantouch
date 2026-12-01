@@ -84,7 +84,9 @@ export default {
           950: '#380d24',
         }
       },
+      backdropBlur: { xs: '2px' },
       boxShadow: {
+        '2xs': '0 1px 1px rgba(34, 26, 32, 0.04)',
         xs: '0 1px 2px rgba(34, 26, 32, 0.05)',
         soft: '0 1px 2px rgba(34, 26, 32, 0.04), 0 8px 24px -10px rgba(34, 26, 32, 0.12)',
         lift: '0 2px 4px rgba(34, 26, 32, 0.04), 0 18px 40px -16px rgba(34, 26, 32, 0.22)',

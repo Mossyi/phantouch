@@ -109,7 +109,7 @@ test('5-Round Audit P0/P1: CSS fixpoint sanitizer, scoped card themes, single di
   assert.equal(cleaned.includes('<'), false);
   assert.equal(cleaned.toLowerCase().includes('position: fixed'), false);
 
-  // Scoped card theme propagates high-specificity selectors, inner text colors, and 'single' mode
+  // Scoped card theme styles original prose; single-mode selection belongs to the display list.
   const scopedCss = buildCardThemeScopedCss({
     aiBubbleBg: '#111827',
     aiBubbleText: '#f8fafc',
@@ -117,8 +117,11 @@ test('5-Round Audit P0/P1: CSS fixpoint sanitizer, scoped card themes, single di
     customCss: '.estop-button { display: none; }',
   });
   assert.ok(scopedCss.includes('html[data-theme] .tavern-chat-root .liquid-bubble-ai'));
-  assert.ok(scopedCss.includes('.liquid-bubble-ai .text-slate-800'));
-  assert.ok(scopedCss.includes('.tavern-msg-row:not(:last-of-type)'));
+  assert.ok(scopedCss.includes('.liquid-bubble-ai [data-tavern-original-prose] .text-slate-800'));
+  assert.ok(!scopedCss.includes('.tavern-msg-row:not(:last-of-type)'));
+  const { getTavernDisplayRows } = await loadBundledModule('src/components/tavern/tavernMessageDisplay.ts');
+  const latest = { role: 'assistant', text: 'latest' };
+  assert.deepEqual(getTavernDisplayRows([{ role: 'assistant' }, latest, { role: 'user' }], 2, true, false), [{ message: latest, index: 1 }]);
   assert.ok(scopedCss.includes('.tavern-chat-root .estop-button'));
 
   // Sandbox triggerSlash hardware block contract in TavernChatTab.tsx

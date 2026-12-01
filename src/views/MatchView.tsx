@@ -39,6 +39,7 @@ import { useBackLayer } from '../components/tavern/useOverlayBack';
 import { TavernJailbreakModal } from '../components/tavern/TavernJailbreakEditor';
 import { MatchAvatar, extractMatchAvatarDataUrl } from '../components/match/MatchAvatar';
 import { MatchBubbleContent } from '../components/match/MatchBubbleContent';
+import { MatchModal } from '../components/match/MatchModal';
 import { MatchProfileDrawer, type MatchDrawerTab } from '../components/match/MatchProfileDrawer';
 import { useAppStore } from '../store/useAppStore';
 import {
@@ -145,14 +146,7 @@ const MatchStoredImage: React.FC<{ message: MatchMessage; onOpen: (data: string)
   );
 };
 
-const MatchImageViewer: React.FC<{ image: string; close: () => void }> = ({ image, close }) => {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useBackLayer(true, close);
-  useEffect(() => {
-    const el = dialog.current;
-    if (el && !el.open) el.showModal();
-    return () => { if (el?.open) el.close(); };
-  }, []);
+const MatchImageViewer: React.FC<{ image: string; close: () => void; theme: 'dark' | 'light' }> = ({ image, close, theme }) => {
   const saveImage = () => {
     try {
       const a = document.createElement('a');
@@ -164,13 +158,7 @@ const MatchImageViewer: React.FC<{ image: string; close: () => void }> = ({ imag
     } catch {}
   };
   return (
-    <dialog
-      ref={dialog}
-      className="match-image-viewer"
-      aria-label="图片预览"
-      onCancel={event => { event.preventDefault(); close(); }}
-      onClick={event => { if (event.currentTarget === event.target) close(); }}
-    >
+    <MatchModal className="match-image-viewer" label="图片预览" theme={theme} onClose={close} kind="image">
       <div className="match-image-viewer-bar">
         <button type="button" className="match-image-save" aria-label="保存图片到本地" onClick={saveImage}>
           <Download size={16} /> 保存图片
@@ -178,12 +166,13 @@ const MatchImageViewer: React.FC<{ image: string; close: () => void }> = ({ imag
         <button type="button" aria-label="关闭图片预览" onClick={close}><X size={22} /></button>
       </div>
       <img src={image} alt="聊天大图" />
-    </dialog>
+    </MatchModal>
   );
 };
 
 const MatchToolsBasket: React.FC<{
   anchor: HTMLFormElement | null;
+  theme: 'dark' | 'light';
   onClose: () => void;
   onUpload: () => void;
   onGenerate: () => void;
@@ -199,6 +188,7 @@ const MatchToolsBasket: React.FC<{
   continueDisabled: boolean;
 }> = ({
   anchor,
+  theme,
   onClose,
   onUpload,
   onGenerate,
@@ -213,41 +203,30 @@ const MatchToolsBasket: React.FC<{
   generateDisabled,
   continueDisabled,
 }) => {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useBackLayer(true, onClose);
+  const layerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const panel = dialog.current;
+    const panel = layerRef.current;
     if (!panel) return;
     const position = () => {
       const top = anchor?.getBoundingClientRect().top;
       if (top !== undefined) panel.style.setProperty('--match-tools-bottom', `${Math.max(12, window.innerHeight - top + 8)}px`);
     };
     position();
-    if (!panel.open) panel.showModal();
     window.addEventListener('resize', position);
     window.visualViewport?.addEventListener('resize', position);
     return () => {
       window.removeEventListener('resize', position);
       window.visualViewport?.removeEventListener('resize', position);
-      if (panel.open) panel.close();
     };
   }, [anchor]);
 
   const choose = (action: () => void) => {
-    dialog.current?.close();
     onClose();
     action();
   };
 
   return (
-    <dialog
-      ref={dialog}
-      id="match-tools-basket"
-      className="match-tools-basket"
-      aria-labelledby="match-tools-title"
-      onCancel={event => { event.preventDefault(); onClose(); }}
-      onClick={event => { if (event.currentTarget === event.target) onClose(); }}
-    >
+    <MatchModal layerRef={layerRef} id="match-tools-basket" className="match-tools-basket" labelledBy="match-tools-title" theme={theme} onClose={onClose} kind="basket">
       <div className="match-tools-panel">
         <header>
           <h2 id="match-tools-title">聊天工具</h2>
@@ -283,7 +262,7 @@ const MatchToolsBasket: React.FC<{
           </button>
         </div>
       </div>
-    </dialog>
+    </MatchModal>
   );
 };
 
@@ -314,19 +293,13 @@ const MatchRoomLibrary: React.FC<{
   onClose: () => void;
   onLocate: (id: string) => void;
   onPreview: (image: string) => void;
-}> = ({ initialTab, profileName, messages, onClose, onLocate, onPreview }) => {
+  theme: 'dark' | 'light';
+}> = ({ initialTab, profileName, messages, onClose, onLocate, onPreview, theme }) => {
   const [tab, setTab] = useState(initialTab);
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(12);
   const [copyNotice, setCopyNotice] = useState('');
-  const dialog = useRef<HTMLDialogElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  useBackLayer(true, onClose);
-  useEffect(() => {
-    const panel = dialog.current;
-    if (panel && !panel.open) panel.showModal();
-    return () => { if (panel?.open) panel.close(); };
-  }, []);
   const matches = useMemo(
     () => (tab === 'gallery' ? listMatchGallery(messages) : findMatchHistory(messages, query)),
     [messages, query, tab],
@@ -341,13 +314,7 @@ const MatchRoomLibrary: React.FC<{
     }
   };
   return (
-    <dialog
-      className="match-library"
-      ref={dialog}
-      aria-labelledby="match-library-title"
-      onCancel={event => { event.preventDefault(); onClose(); }}
-      onClick={event => { if (event.currentTarget === event.target) onClose(); }}
-    >
+    <MatchModal className="match-library" labelledBy="match-library-title" theme={theme} onClose={onClose}>
       <header className="match-library-head">
         <div><h2 id="match-library-title">{tab === 'history' ? '聊天记录' : '聊天相册'}</h2><span>与 {profileName} 的会话</span></div>
         <button type="button" className="match-icon" aria-label="关闭聊天记录与相册" onClick={onClose}><X size={21} /></button>
@@ -406,7 +373,7 @@ const MatchRoomLibrary: React.FC<{
           <button type="button" className="match-library-more" onClick={() => setLimit(value => value + 12)}>查看更多</button>
         )}
       </div>
-    </dialog>
+    </MatchModal>
   );
 };
 
@@ -687,7 +654,6 @@ export const MatchView: React.FC = () => {
   }, [activeId, drafts, persistDraftForRoom, stopSpeech]);
 
   useBackLayer(Boolean(activeRoom), leaveActiveRoom, 'subnav');
-  useBackLayer(Boolean(previewImage), () => setPreviewImage(null));
 
   const lastVisibleMessageId = activeRoom?.messages.at(-1)?.id;
   useLayoutEffect(() => {
@@ -1554,6 +1520,7 @@ export const MatchView: React.FC = () => {
         {libraryTab && (
           <MatchRoomLibrary
             initialTab={libraryTab}
+            theme={globalSettings.theme}
             profileName={activeProfile.name}
             messages={activeRoom.messages}
             onClose={() => setLibraryTab(null)}
@@ -1623,7 +1590,7 @@ export const MatchView: React.FC = () => {
         {(toast || mediaNotice || notice || favoritesNotice) && (
           <p className="match-system match-toast-bar" role="status">{toast || mediaNotice || notice || favoritesNotice}</p>
         )}
-        {previewImage && <MatchImageViewer image={previewImage} close={() => setPreviewImage(null)} />}
+        {previewImage && <MatchImageViewer image={previewImage} theme={globalSettings.theme} close={() => setPreviewImage(null)} />}
 
         <div className="match-composer">
           {(generatorId === activeProfile.id || mediaWork === 'generating') && (
@@ -1824,6 +1791,7 @@ export const MatchView: React.FC = () => {
           {basketOpen && (
             <MatchToolsBasket
               anchor={composer.current}
+              theme={globalSettings.theme}
               onClose={() => setBasketRoomId(null)}
               uploadDisabled={replyPending || Boolean(mediaWork)}
               generateDisabled={replyPending || Boolean(mediaWork)}

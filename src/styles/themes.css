@@ -532,3 +532,7 @@ html[data-theme="neon"] [class*="text-cyan-9"] {
 html[data-theme="neon"] [class*="border-cyan-"] {
   border-color: rgba(125, 211, 252, 0.35) !important;
 }
+
+html[data-theme="neon"] .tavern-branch-banner,
+html[data-theme="neon"] .tavern-translation { background: var(--surface-strong); color: var(--ink); }
+html[data-theme="neon"] .tavern-translation .text-sky-700 { color: var(--info); }

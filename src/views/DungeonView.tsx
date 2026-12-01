@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAppStore } from '../store/useAppStore';
+import { createPortal } from 'react-dom';
+import { useVisibleViewport } from '../components/useVisibleViewport';
 import { useOverlayBack } from '../components/tavern/useOverlayBack';
 import { DUNGEON_SCRIPTS } from '../core/dungeon/dungeonData';
 import { DungeonEndingType, DungeonHardwareMode, DungeonRunState, DungeonScript, DungeonStep, DungeonChoice } from '../types';
@@ -71,6 +73,7 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
   );
   const [showRecycleBin, setShowRecycleBin] = useState(false);
   const [showAiCreator, setShowAiCreator] = useState(false);
+  const aiCreatorViewport = useVisibleViewport(showAiCreator);
   const [aiCreatorPrompt, setAiCreatorPrompt] = useState('');
   const [isAiCreating, setIsAiCreating] = useState(false);
   const [aiCreatorMessage, setAiCreatorMessage] = useState<string | null>(null);
@@ -1106,10 +1109,13 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
         </div>
       )}
 
-      {showAiCreator && (
-        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-sm space-y-4 rounded-3xl border border-pink-200 bg-white p-5 shadow-2xl">
-            <div className="flex items-start gap-3">
+      {showAiCreator && createPortal(
+        <div data-dungeon-creator-layer="true" className="fixed inset-0 z-[105] flex items-center justify-center bg-black/50 p-2 sm:p-4 backdrop-blur-sm"
+          style={aiCreatorViewport && { ...aiCreatorViewport, right: 'auto', bottom: 'auto' }}>
+          <div role="dialog" aria-modal="true" aria-label="AI 地牢编剧"
+            className="flex max-h-[90vh] supports-[height:100dvh]:max-h-[90dvh] flex-col overflow-hidden w-full max-w-sm rounded-3xl border border-pink-200 bg-white shadow-2xl"
+            style={aiCreatorViewport && { maxHeight: aiCreatorViewport.height * 0.9 }}>
+            <div className="flex shrink-0 items-start gap-3 px-4 py-2.5">
               <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-pink-200 bg-pink-50 text-2xl shadow-xs">🪄</span>
               <div>
                 <h3 className="text-sm font-black text-slate-800">AI 地牢编剧</h3>
@@ -1117,6 +1123,7 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
               </div>
             </div>
 
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-2 px-4 py-2">
             <textarea
               value={aiCreatorPrompt}
               onChange={(event) => setAiCreatorPrompt(event.target.value)}
@@ -1135,7 +1142,8 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
               <p className="rounded-xl border border-pink-200 bg-pink-50 p-2.5 text-[10px] leading-relaxed text-pink-700">{aiCreatorMessage}</p>
             )}
 
-            <div className="grid grid-cols-2 gap-2">
+            </div>
+            <footer className="grid shrink-0 grid-cols-2 gap-2 border-t border-pink-100 px-4 py-2">
               <button
                 type="button"
                 onClick={isAiCreating ? cancelAiCreation : () => setShowAiCreator(false)}
@@ -1151,9 +1159,9 @@ export const DungeonView: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
               >
                 <Wand2 className="mr-1 inline h-4 w-4" />{isAiCreating ? '正在创作…' : '生成并开始'}
               </button>
-            </div>
+            </footer>
           </div>
-        </div>
+        </div>, document.body,
       )}
 
       {showRecycleBin && (

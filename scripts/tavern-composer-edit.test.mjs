@@ -18,5 +18,5 @@ test('角色卡编辑打开在页面最上层，不藏在列表滚动位置上�
   assert.match(cards, /createPortal\(/);
   assert.match(cards, /role="dialog"/);
   assert.match(cards, /aria-label=\{editingCard\.name \? `编辑角色：\$\{editingCard\.name\}`/);
-  assert.match(cards, /z-\[10020\]/);
+  assert.match(cards, /z-\[120\]/);
 });

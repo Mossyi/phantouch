@@ -65,7 +65,7 @@ export const FloatingEmergencyStop: React.FC<{ compact?: boolean; onExitFullscre
           <span className="flex items-center gap-1 font-mono text-pink-300" title="当前 EMS A/B 实时输出强度">
             <Zap className="h-3 w-3" />{deviceState?.ems?.strengthA ?? 0}/{deviceState?.ems?.strengthB ?? 0}
           </span>
-          <button type="button" aria-label="沉浸全屏一键急停" onClick={handleClick}
+          <button type="button" data-global-emergency-stop aria-label="沉浸全屏一键急停" onClick={handleClick}
             className="rounded-full bg-rose-600 px-2 py-1 text-white active:scale-95">急停</button>
           <button type="button" aria-label="退出沉浸全屏" onClick={onExitFullscreen}
             className="grid h-6 w-6 place-items-center rounded-full bg-white/15"><Minimize2 className="h-3 w-3" /></button>
@@ -75,6 +75,7 @@ export const FloatingEmergencyStop: React.FC<{ compact?: boolean; onExitFullscre
       {shouldShowButton && !compact && (
         <div className="fixed bottom-[calc(5.25rem+clamp(0px,env(safe-area-inset-bottom,0px),1.75rem))] right-3.5 z-[11000] animate-in fade-in zoom-in-75 duration-200">
           <button
+            data-global-emergency-stop
             onClick={handleClick}
             className={`relative group flex items-center justify-center w-12 h-12 rounded-full shadow-2xl transition-all duration-200 border-2 ${
               isPressed

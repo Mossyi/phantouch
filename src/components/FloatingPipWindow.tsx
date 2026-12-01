@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { createPortal } from 'react-dom';
 import { useAppStore } from '../store/useAppStore';
 import { DeviceManager } from '../core/deviceManager';
 import { resolveEnabledEmsCeiling } from '../core/safetyLimits';
@@ -577,7 +576,7 @@ export const FloatingPipWindow: React.FC = () => {
             maxWidth: 'calc(100vw - 16px)',
             maxHeight: `calc(100vh - ${Math.max(16, panelPos.y)}px - 16px)`,
             overflowY: 'auto',
-            zIndex: 9999,
+            zIndex: 70,
             transition: isDraggingPanel ? 'none' : 'box-shadow 0.2s',
           }}
           className="bg-white/95 backdrop-blur-2xl border border-pink-200/90 rounded-3xl p-3 shadow-[0_24px_50px_-10px_rgba(244,63,142,0.28)] flex flex-col select-none text-slate-800 animate-in fade-in zoom-in-95 duration-150"
@@ -774,7 +773,7 @@ export const FloatingPipWindow: React.FC = () => {
             position: 'fixed',
             left: orbPos.x,
             top: orbPos.y,
-            zIndex: 9999,
+            zIndex: 70,
             transition: isDraggingOrb ? 'none' : 'left 0.25s ease-out, transform 0.15s ease-out',
           }}
           onMouseDown={handleOrbDragStart}
@@ -809,8 +808,6 @@ export const FloatingPipWindow: React.FC = () => {
     </>
   );
 
-  if (typeof document !== 'undefined') {
-    return createPortal(content, document.body);
-  }
+  // Keep the shell's local modal layers above PiP too, not just body portals.
   return content;
 };

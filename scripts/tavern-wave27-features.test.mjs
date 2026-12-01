@@ -39,7 +39,7 @@ test('Wave 27 #0: Slim mobile composer row keeps ONLY textarea + Grid2X2 + Send/
   const slimMarker = 'data-composer-row="slim"';
   const startIdx = src.indexOf(slimMarker);
   assert.ok(startIdx > 0, 'Slim composer row marker must exist');
-  const endIdx = src.indexOf('{(showQuickMenu || showActionMenu || showMessageFinder)', startIdx);
+  const endIdx = src.indexOf('aria-label="关闭会话菜单"', startIdx);
   assert.ok(endIdx > startIdx, 'Composer row end marker must exist');
 
   const bottomRow = src.slice(startIdx, endIdx);

@@ -12,6 +12,7 @@ export function MessageFinderPanel({
   query,
   onQuery,
   onLocate,
+  previewMessage,
   bookmarks,
   onRemove,
   onClose,
@@ -22,6 +23,7 @@ export function MessageFinderPanel({
   query: string;
   onQuery: (query: string) => void;
   onLocate: (id: string) => void;
+  previewMessage?: { id: string; content: string };
   bookmarks: MessageBookmark[];
   onRemove: (bookmark: MessageBookmark) => void;
   onClose: () => void;
@@ -61,8 +63,8 @@ export function MessageFinderPanel({
   const matches = findMessageIds(messages, query), index = Math.min(cursor, Math.max(0, matches.length - 1));
   const jump = (next: number) => { if (!matches.length) return; const position = (next + matches.length) % matches.length; setCursor(position); onLocate(matches[position]); };
   return (
-    <section className="rounded-3xl border border-pink-300 bg-white p-3 space-y-2.5 text-xs shadow-[0_16px_36px_rgba(15,23,42,0.22)] text-slate-800">
-      <div className="flex items-center gap-1.5 border-b border-slate-100 pb-2">
+    <section role="dialog" aria-modal="true" aria-label="搜索和收藏" className="flex max-h-full w-full max-w-md flex-col gap-2.5 overflow-hidden rounded-3xl border border-pink-300 bg-white p-3 text-xs shadow-[0_16px_36px_rgba(15,23,42,0.22)] text-slate-800">
+      <div className="flex shrink-0 items-center gap-1.5 border-b border-slate-100 pb-2">
         <button
           type="button"
           className={`px-3 py-1.5 rounded-xl font-bold transition-colors ${tab === 'search' ? 'bg-pink-50 text-pink-600 border border-pink-200' : 'text-slate-600 hover:bg-slate-50'}`}
@@ -86,12 +88,11 @@ export function MessageFinderPanel({
         </button>
       </div>
 
-      {tab === 'search' ? (
-        <>
+      {tab === 'search' && (
           <input
-            autoFocus
+            autoFocus={!previewMessage}
             aria-label="搜索当前对话"
-            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-pink-400 focus:bg-white transition-all"
+            className="w-full shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-pink-400 focus:bg-white transition-all"
             maxLength={100}
             placeholder="搜索当前对话，回车定位；存档请在存档库搜索"
             value={localInput}
@@ -110,6 +111,19 @@ export function MessageFinderPanel({
               }
             }}
           />
+      )}
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      {previewMessage && (
+        <div key={previewMessage.id} className="mb-2 rounded-xl border border-pink-100 px-2.5 py-2">
+          <h4 className="font-bold">定位结果 · 单消息模式</h4>
+          <p className="mt-1 max-h-28 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">
+            {highlightMessage(immersiveBodyText(previewMessage.content), query).map((part, i) =>
+              part.hit ? <mark key={i} className="bg-amber-200 text-slate-950">{part.text}</mark> : part.text)}
+          </p>
+        </div>
+      )}
+      {tab === 'search' ? (
+        <>
           <div className="flex items-center justify-between gap-2 pt-0.5">
             <div className="flex gap-1.5">
               <button
@@ -224,7 +238,7 @@ export function MessageFinderPanel({
           )}
         </>
       ) : (
-        <div className="max-h-52 overflow-y-auto space-y-2 pr-1">
+        <div className="space-y-2 pr-1">
           {bookmarks.length > 0 && onExportBookmarks && (
             <div className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50/70 px-2.5 py-1.5">
               <span className="text-[10px] font-bold text-amber-800">共收藏 {bookmarks.length} 条剧情高光</span>
@@ -279,6 +293,7 @@ export function MessageFinderPanel({
           })}
         </div>
       )}
+      </div>
     </section>
   );
 }

@@ -1007,3 +1007,9 @@ button[class*="bg-rose-500"] {
     background: rgba(255, 255, 255, 0.96);
   }
 }
+
+.tavern-branch-banner { color: var(--ink); background: var(--surface-strong); border-color: var(--line); }
+.tavern-translation { --tavern-translation-ink: var(--ink); background: #f0f9ff; color: var(--tavern-translation-ink); border-color: var(--line); }
+.tavern-translation .text-slate-800 { color: var(--tavern-translation-ink) !important; }
+
+[data-tavern-original-prose] :is(pre, table) { overflow-wrap: normal; }

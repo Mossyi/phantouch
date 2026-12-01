@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useVisibleViewport } from './useVisibleViewport';
 import { useOverlayBack } from './tavern/useOverlayBack';
 import { App } from '@capacitor/app';
 import { useUpdateStore } from '../core/updater/updateStore';
@@ -30,6 +32,7 @@ import { Download, Copy, Check, Sparkles, X, ShieldAlert, LoaderCircle, HardDriv
  */
 export function UpdateModal() {
   const modalKind = useUpdateStore((state) => state.modalKind);
+  const visibleViewport = useVisibleViewport(Boolean(modalKind));
   const apkResult = useUpdateStore((state) => state.apkResult);
   const otaResult = useUpdateStore((state) => state.otaResult);
   const closeModal = useUpdateStore((state) => state.closeModal);
@@ -266,16 +269,19 @@ export function UpdateModal() {
     ? otaResult?.version
     : apkInfo ? `${apkInfo.version} (构建 ${apkInfo.versionCode})` : '';
 
-  return (
-    <div
-      className="fixed inset-0 z-[80] bg-black/75 flex items-center justify-center p-4 backdrop-blur-sm"
+  return createPortal(
+    <div data-update-modal-layer="true"
+      className="fixed inset-0 z-[140] bg-black/75 flex items-center justify-center p-2 sm:p-4 backdrop-blur-sm"
+      style={visibleViewport && { ...visibleViewport, right: 'auto', bottom: 'auto' }}
       onClick={closeBlocked ? undefined : handleClose}
     >
       <div
-        className="bg-white rounded-3xl p-5 max-w-sm w-full shadow-2xl space-y-3.5 border border-pink-200/80"
+        role="dialog" aria-modal="true" aria-label={title}
+        className="flex max-h-[90vh] supports-[height:100dvh]:max-h-[90dvh] flex-col overflow-hidden bg-white rounded-3xl max-w-sm w-full shadow-2xl border border-pink-200/80"
+        style={visibleViewport && { maxHeight: visibleViewport.height * 0.9 }}
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-4 py-2.5">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-pink-500 to-rose-500 text-white flex items-center justify-center shadow-xs">
               {modalKind === 'ota' ? <Zap className="w-4 h-4" /> : <Sparkles className="w-4 h-4" />}
@@ -296,6 +302,7 @@ export function UpdateModal() {
           </button>
         </div>
 
+        <div data-update-scroll-body className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-2.5 px-4 py-2">
         {modalKind === 'ota' ? (
           <>
             <p className="text-[10.5px] text-slate-600 leading-relaxed bg-amber-50 p-3 rounded-2xl border border-amber-200">
@@ -310,6 +317,64 @@ export function UpdateModal() {
                 <p className="text-[9.5px] text-amber-700 text-center">{otaProgress}% · 正在下载变化文件</p>
               </div>
             )}
+
+          </>
+        ) : (
+          <>
+            <div className="space-y-1.5 bg-slate-50 p-3 rounded-2xl border border-slate-200/70">
+              <p className="text-[10.5px] font-bold text-slate-700">更新内容：</p>
+              {apkInfo?.changelog && apkInfo.changelog.length > 0 ? (
+                <ul className="list-disc pl-4 space-y-1 text-[10px] text-slate-600 leading-relaxed">
+                  {apkInfo.changelog.map((item, index) => <li key={index}>{item}</li>)}
+                </ul>
+              ) : (
+                <p className="text-[10px] text-slate-500">常规性能优化与已知问题修复。</p>
+              )}
+            </div>
+
+            {apkInfo?.notice && (
+              <p className="text-[9.5px] text-amber-700 bg-amber-50 p-2 rounded-xl border border-amber-200">
+                {apkInfo.notice}
+              </p>
+            )}
+
+                  {downloading && (
+                    <div className="space-y-1">
+                      <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-pink-500 to-rose-500 transition-all"
+                          style={{ width: `${downloadProgress}%` }}
+                        />
+                      </div>
+                      <p className="text-[9.5px] text-slate-500 text-center">
+                        {formatBytes(downloadedBytes)}{downloadTotal > 0 ? ` / ${formatBytes(downloadTotal)}` : ''} · 下载中请勿关闭应用
+                      </p>
+                    </div>
+                  )}
+
+                  {installPermission === false && (
+                    <p className="text-[9.5px] text-amber-700 bg-amber-50 p-2 rounded-xl border border-amber-200 flex items-start gap-1.5">
+                      <ShieldAlert className="w-3 h-3 mt-0.5 shrink-0" />
+                      <span>系统尚未允许本应用安装更新。点击后会先跳转授权页，允许后返回重试即可。</span>
+                    </p>
+                  )}
+          </>
+        )}
+
+        {modalKind === 'ota' && otaSupported && (
+          <p className="text-[9px] text-slate-400 text-center">
+            热更新只更新界面与逻辑；涉及原生插件或权限变更时仍需整包更新。
+          </p>
+        )}
+
+        {errorText && (
+          <p className="p-2 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-medium">
+            {errorText}
+          </p>
+        )}
+        </div>
+        <footer className="shrink-0 border-t border-slate-100 px-4 py-2">
+          {modalKind === 'ota' ? (
             <div className="flex flex-col gap-2">
               <div className="flex gap-1.5">
                 <button
@@ -340,26 +405,7 @@ export function UpdateModal() {
                 暂不更新
               </button>
             </div>
-          </>
-        ) : (
-          <>
-            <div className="space-y-1.5 bg-slate-50 p-3 rounded-2xl border border-slate-200/70 max-h-48 overflow-y-auto">
-              <p className="text-[10.5px] font-bold text-slate-700">更新内容：</p>
-              {apkInfo?.changelog && apkInfo.changelog.length > 0 ? (
-                <ul className="list-disc pl-4 space-y-1 text-[10px] text-slate-600 leading-relaxed">
-                  {apkInfo.changelog.map((item, index) => <li key={index}>{item}</li>)}
-                </ul>
-              ) : (
-                <p className="text-[10px] text-slate-500">常规性能优化与已知问题修复。</p>
-              )}
-            </div>
-
-            {apkInfo?.notice && (
-              <p className="text-[9.5px] text-amber-700 bg-amber-50 p-2 rounded-xl border border-amber-200">
-                {apkInfo.notice}
-              </p>
-            )}
-
+          ) : (
             <div className="space-y-2 pt-1">
               {nativeApp && (
                 <>
@@ -375,26 +421,7 @@ export function UpdateModal() {
                     </span>
                   </button>
 
-                  {downloading && (
-                    <div className="space-y-1">
-                      <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-gradient-to-r from-pink-500 to-rose-500 transition-all"
-                          style={{ width: `${downloadProgress}%` }}
-                        />
-                      </div>
-                      <p className="text-[9.5px] text-slate-500 text-center">
-                        {formatBytes(downloadedBytes)}{downloadTotal > 0 ? ` / ${formatBytes(downloadTotal)}` : ''} · 下载中请勿关闭应用
-                      </p>
-                    </div>
-                  )}
 
-                  {installPermission === false && (
-                    <p className="text-[9.5px] text-amber-700 bg-amber-50 p-2 rounded-xl border border-amber-200 flex items-start gap-1.5">
-                      <ShieldAlert className="w-3 h-3 mt-0.5 shrink-0" />
-                      <span>系统尚未允许本应用安装更新。点击后会先跳转授权页，允许后返回重试即可。</span>
-                    </p>
-                  )}
                 </>
               )}
 
@@ -430,21 +457,9 @@ export function UpdateModal() {
                 </button>
               </div>
             </div>
-          </>
-        )}
-
-        {modalKind === 'ota' && otaSupported && (
-          <p className="text-[9px] text-slate-400 text-center">
-            热更新只更新界面与逻辑；涉及原生插件或权限变更时仍需整包更新。
-          </p>
-        )}
-
-        {errorText && (
-          <p className="p-2 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-medium">
-            {errorText}
-          </p>
-        )}
+          )}
+        </footer>
       </div>
-    </div>
+    </div>, document.body,
   );
 }

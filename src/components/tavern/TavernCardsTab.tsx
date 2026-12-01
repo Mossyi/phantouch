@@ -2202,7 +2202,7 @@ export const TavernCardsTab: React.FC<Props> = ({
       )}
 
       {editingCard && typeof document !== 'undefined' && createPortal(
-        <div className="fixed inset-0 z-[10020] flex items-end justify-center bg-black/50 sm:items-center sm:p-4" onClick={closeStudioEditor}>
+        <div className="fixed inset-0 z-[120] flex items-end justify-center bg-black/50 sm:items-center sm:p-4" onClick={closeStudioEditor}>
         <section
           role="dialog"
           aria-modal="true"

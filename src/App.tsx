@@ -10,6 +10,7 @@ import { OutputRefusalToast } from './components/OutputRefusalToast';
 import { FloatingPipWindow } from './components/FloatingPipWindow';
 import { GlobalUpdateChecker } from './components/GlobalUpdateChecker';
 import { ensureAppBackListener, handleEscape } from './core/platform/overlayBack';
+import { createKeyboardViewportTracker, type ViewportOrientation } from './core/platform/viewportLayout';
 import { useBackLayer } from './components/tavern/useOverlayBack';
 import { startTavernRealtimeSync } from './core/tavern/tavernRemoteSync';
 import {
@@ -115,7 +116,7 @@ export const App: React.FC = () => {
   React.useEffect(() => {
     let disposed = false;
     let removePluginListeners: (() => void) | undefined;
-    let nativeKeyboardShown = false;
+    let nativeKeyboardShown: boolean | null = null;
     const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
     const scheduleTimer = (fn: () => void, ms: number) => {
       const id = setTimeout(() => {
@@ -168,24 +169,18 @@ export const App: React.FC = () => {
       return el.tagName === 'INPUT' && !NON_TEXT_INPUT_TYPES.has((el as HTMLInputElement).type);
     };
 
-    const currentViewportHeight = () => Math.min(window.innerHeight, window.visualViewport?.height ?? window.innerHeight);
-    // 基准取「没有文本框聚焦时」观测到的视口高度，而不是屏幕高度
-    let baselineHeight = currentViewportHeight();
-
+    const trackKeyboard = createKeyboardViewportTracker();
+    const getOrientation = (): ViewportOrientation => {
+      const type = window.screen.orientation?.type;
+      if (type) return type.startsWith('landscape') ? 'landscape' : 'portrait';
+      if (typeof window.orientation === 'number') return Math.abs(window.orientation) === 90 ? 'landscape' : 'portrait';
+      // Screen geometry is not reduced by adjustResize unlike window.innerHeight.
+      if (window.screen.width && window.screen.height) return window.screen.width > window.screen.height ? 'landscape' : 'portrait';
+      return window.innerWidth > window.innerHeight ? 'landscape' : 'portrait';
+    };
     const checkViewportHeight = () => {
-      const minH = currentViewportHeight();
-      const textFocused = isTextEntryFocused();
-      if (!textFocused) baselineHeight = minH;
-      if (!isTouchDevice || !textFocused) {
-        if (!nativeKeyboardShown) setIsKeyboardOpen(false);
-        return;
-      }
-      const diff = baselineHeight - minH;
-      if (diff > 140) {
-        setIsKeyboardOpen(true);
-      } else if (diff < 70 && !nativeKeyboardShown) {
-        setIsKeyboardOpen(false);
-      }
+      const height = Math.min(window.innerHeight, window.visualViewport?.height ?? window.innerHeight);
+      setIsKeyboardOpen(trackKeyboard(getOrientation(), height, isTouchDevice && isTextEntryFocused(), nativeKeyboardShown));
     };
 
     const handleFocusCheck = () => {
@@ -195,6 +190,7 @@ export const App: React.FC = () => {
       scheduleTimer(checkViewportHeight, 600);
     };
 
+    checkViewportHeight(); // Record the unobstructed viewport before the first input gains focus.
     window.addEventListener('resize', checkViewportHeight);
     if (window.visualViewport) {
       window.visualViewport.addEventListener('resize', checkViewportHeight);
@@ -202,10 +198,7 @@ export const App: React.FC = () => {
     window.addEventListener('focusin', handleFocusCheck);
     window.addEventListener('focusout', handleFocusCheck);
     const handleOrientationChange = () => {
-      scheduleTimer(() => {
-        if (!isTextEntryFocused()) baselineHeight = currentViewportHeight();
-        checkViewportHeight();
-      }, 300);
+      scheduleTimer(checkViewportHeight, 300);
     };
     window.addEventListener('orientationchange', handleOrientationChange);
 

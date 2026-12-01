@@ -110,6 +110,7 @@ export interface TavernMessageItemProps {
   onSandboxTriggerSlash?: (command: string) => void;
   onSandboxUpdateVariables?: (patch: Record<string, unknown>, replace?: boolean) => void;
   onSandboxSetInputText?: (text: string) => void;
+  onPickNativeOption?: (text: string) => void;
   onSandboxSetChatMessages?: (updates: Array<{ message_id?: number; id?: string; message: string }>) => void;
   onSandboxCreateChatMessages?: (items: Array<{ role?: 'user' | 'assistant' | 'system'; message: string }>) => void;
   onSandboxDeleteChatMessages?: (targets: Array<number | string>) => void;
@@ -281,6 +282,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   onSandboxTriggerSlash,
   onSandboxUpdateVariables,
   onSandboxSetInputText,
+  onPickNativeOption,
   onSandboxSetChatMessages,
   onSandboxCreateChatMessages,
   onSandboxDeleteChatMessages,
@@ -854,7 +856,8 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                 return (
                   <div
                     key={`prose_${segIdx}`}
-                    className="whitespace-pre-wrap font-sans"
+                    data-tavern-original-prose
+                    className="whitespace-pre-wrap font-sans [overflow-wrap:anywhere]"
                     style={{ fontSize, lineHeight: 1.6 }}
                   >
                     <TavernMessageContent
@@ -863,7 +866,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                       enabled={narrativeHighlight}
                       isUser={false}
                       isDark={false}
-                      onSelectOption={onSandboxSetInputText}
+                      onSelectOption={onPickNativeOption}
                       forbidExternalMedia={forbidExternalMedia}
                       onAllowExternalMedia={onAllowExternalMedia}
                     />
@@ -945,7 +948,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
               </span>
             )}
             {msg.translatedContent && (
-              <div className="rounded-xl border border-sky-200/80 bg-sky-50/55 px-2.5 py-2 text-slate-700">
+              <div data-tavern-translation className="tavern-translation rounded-xl border px-2.5 py-2">
                 <div className="mb-1 flex items-center gap-1 text-[9px] font-bold text-sky-700">
                   <Languages className="h-3 w-3" />译文
                 </div>
@@ -968,7 +971,8 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
             {scopedInlineCss && <style data-tavern-inline-style="">{scopedInlineCss}</style>}
             {(!msg.translatedContent || translationDisplayMode === 'bilingual' || showOriginalToggle) && wrapOldProse(
                   <div
-                    className="whitespace-pre-wrap font-sans"
+                    data-tavern-original-prose
+                    className="whitespace-pre-wrap font-sans [overflow-wrap:anywhere]"
                     style={{ fontSize, lineHeight: 1.6 }}
                   >
                     <TavernMessageContent
@@ -977,7 +981,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                       enabled={narrativeHighlight}
                       isUser={isUser && !msg.isOOC}
                       isDark={isImmersiveUserBubble}
-                      onSelectOption={!isUser ? onSandboxSetInputText : undefined}
+                      onSelectOption={!isUser ? onPickNativeOption : undefined}
                       forbidExternalMedia={!isUser && forbidExternalMedia}
                       onAllowExternalMedia={onAllowExternalMedia}
                     />
@@ -990,7 +994,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
               displayProseText.length,
             )}
             {msg.translatedContent && (
-              <div className={`rounded-xl border px-2.5 py-2 ${translationDisplayMode === 'bilingual' ? 'border-sky-200/80 bg-sky-50/55 text-slate-700' : 'border-transparent bg-transparent px-0 py-0'}`}>
+              <div data-tavern-translation className="tavern-translation rounded-xl border px-2.5 py-2">
                 <div className="mb-1 flex items-center justify-between gap-2 text-[9px] font-bold text-sky-700">
                   <span className="flex items-center gap-1"><Languages className="h-3 w-3" />译文</span>
                   {translationDisplayMode === 'translated_only' && (
@@ -1402,6 +1406,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
 export interface TavernStreamingBubbleProps {
   activeCard: TavernCharacterCard;
   immersiveStory: boolean;
+  hideAvatar?: boolean;
   fontSize: number;
   narrativeHighlight: boolean;
   fallbackEmotion: TavernEmotionKey;
@@ -1416,6 +1421,7 @@ export interface TavernStreamingBubbleProps {
 export const TavernStreamingBubble = React.memo(({
   activeCard,
   immersiveStory,
+  hideAvatar = false,
   fontSize,
   narrativeHighlight,
   fallbackEmotion,
@@ -1489,11 +1495,11 @@ export const TavernStreamingBubble = React.memo(({
 
   return (
     <div className="flex justify-start gap-2">
-      <div className="w-8 h-8 rounded-xl bg-pink-50 border border-white/90 flex items-center justify-center text-lg shrink-0 overflow-hidden shadow-xs">
+      {!hideAvatar && <div className="w-8 h-8 rounded-xl bg-pink-50 border border-white/90 flex items-center justify-center text-lg shrink-0 overflow-hidden shadow-xs">
         <TavernAvatar avatar={resolveActiveCardSprite(activeCard, displayEmotion)} name={activeCard.name} />
-      </div>
-      <div className="liquid-bubble-ai max-w-[85%] rounded-2xl p-3 leading-relaxed text-slate-800 shadow-md" style={{ fontSize: `${fontSize}px` }}>
-        <p className="whitespace-pre-wrap font-sans">
+      </div>}
+      <div className="liquid-bubble-ai min-w-0 max-w-[85%] rounded-2xl p-3 leading-relaxed text-slate-800 shadow-md" style={{ fontSize: `${fontSize}px` }}>
+        <p data-tavern-original-prose className="whitespace-pre-wrap font-sans [overflow-wrap:anywhere]">
           <TavernMessageContent
             content={displayText}
             searchQuery=""

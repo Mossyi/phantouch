@@ -2020,7 +2020,7 @@ export const TavernJailbreakModal: React.FC<TavernJailbreakModalProps> = ({
   return createPortal(
     <div
       onClick={onClose}
-      className="fixed inset-0 z-[9998] flex items-end justify-center bg-black/50 backdrop-blur-xs sm:items-center sm:p-4"
+      className="fixed inset-0 z-[115] flex items-end justify-center bg-black/50 backdrop-blur-xs sm:items-center sm:p-4"
     >
       <div
         role="dialog"

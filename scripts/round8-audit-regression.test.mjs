@@ -424,12 +424,13 @@ test('Round 8 source contracts: Android plugins, Voice, Biometrics, Overlays, Ex
   assert.match(diarySrc, /catch\s*\(err\)/);
 
   const drawerSrc = await readSource('../src/components/match/MatchProfileDrawer.tsx');
-  assert.match(drawerSrc, /if\s*\(el\s*&&\s*!el\.open\)\s*el\.showModal\(\)/);
-
   const matchSrc = await readSource('../src/views/MatchView.tsx');
-  assert.match(matchSrc, /const MatchImageViewer[\s\S]*?useBackLayer\(true,\s*close\)/);
-  assert.match(matchSrc, /if\s*\(!panel\.open\)\s*panel\.showModal\(\)/);
-  assert.match(matchSrc, /if\s*\(panel\s*&&\s*!panel\.open\)\s*panel\.showModal\(\)/);
+  const modalSrc = await readSource('../src/components/match/MatchModal.tsx');
+  assert.match(drawerSrc, /<MatchModal\b/);
+  assert.equal((matchSrc.match(/<MatchModal\b/g) ?? []).length, 3);
+  assert.doesNotMatch(drawerSrc + matchSrc, /\.showModal\(/);
+  assert.match(modalSrc, /useBackLayer\(true, onClose\)/);
+  assert.match(modalSrc, /createPortal\([\s\S]*?document.body/);
 
   const hrSrc = await readSource('../src/core/biometrics/heartRateEngine.ts');
   assert.match(hrSrc, /let attemptDeviceId: string \| null = null/);

@@ -350,7 +350,7 @@ export const buildCardThemeScopedCss = (override?: TavernCardThemeOverride | nul
     if (norm.bubbleRadius !== undefined) props.push(`border-radius: ${norm.bubbleRadius}px !important;`);
     rules.push(`${scopedMessages('ai')} { ${props.join(' ')} }`);
     if (norm.aiBubbleText) {
-      rules.push(`${scopedMessages('ai', ' .text-slate-800')} { color: ${norm.aiBubbleText} !important; }`);
+      rules.push(`${scopedMessages('ai', ' [data-tavern-original-prose] .text-slate-800')} { color: ${norm.aiBubbleText} !important; }`);
     }
   }
   if (norm.userBubbleBg || norm.userBubbleText || norm.bubbleRadius !== undefined) {
@@ -372,10 +372,6 @@ export const buildCardThemeScopedCss = (override?: TavernCardThemeOverride | nul
   }
   if (norm.italicsColor) {
     rules.push(`html[data-theme] .tavern-chat-root .tavern-narrative-italic, .tavern-chat-root .tavern-narrative-italic, ${scopedMessages('ai', ' em')} { color: ${norm.italicsColor} !important; }`);
-  }
-  if (norm.chatDisplayMode === 'single') {
-    rules.push('.tavern-chat-root .tavern-msg-row:not(:last-of-type) { display: none !important; }');
-    rules.push('.tavern-chat-root .tavern-msg-row:last-of-type { margin-top: auto; }');
   }
   if (norm.avatarShape === 'circle') {
     rules.push(`.tavern-chat-root .tavern-msg-avatar { border-radius: 9999px !important; }`);

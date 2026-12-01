@@ -134,7 +134,7 @@ export const TavernVariablesModal: React.FC<TavernVariablesModalProps> = ({
   };
 
   const modalContent = (
-    <div className="fixed inset-0 z-[10030] flex items-center justify-center bg-black/65 p-3 backdrop-blur-sm" onClick={onClose}>
+    <div className="fixed inset-0 z-[119] flex items-center justify-center bg-black/65 p-3 backdrop-blur-sm" onClick={onClose}>
       <div
         role="dialog"
         aria-modal="true"

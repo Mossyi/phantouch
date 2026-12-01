@@ -245,7 +245,7 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[9990] flex flex-col justify-between overflow-hidden bg-neutral-950 text-white select-none"
+      className="fixed inset-0 z-[100] flex flex-col justify-between overflow-hidden bg-neutral-950 text-white select-none"
       onClick={handleAdvanceClick}
     >
       {/* 1. 全屏背景层 */}

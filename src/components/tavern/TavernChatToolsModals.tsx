@@ -1673,9 +1673,11 @@ export const TavernGalleryModal: React.FC<TavernGalleryModalProps> = ({
           )}
         </div>
       </div>
+    </div>
+  );
 
-      {/* 全屏灯箱 & 幻灯片轮播覆层 */}
-      {activeLightboxItem && lightboxIdx !== null && (
+  // Separate body portal: a lightbox is not part of the gallery stacking context.
+  const lightbox = activeLightboxItem && lightboxIdx !== null && (
         <div
           className="fixed inset-0 z-[130] flex flex-col bg-slate-950/95 text-white backdrop-blur-md"
           onClick={(e) => {
@@ -1793,10 +1795,8 @@ export const TavernGalleryModal: React.FC<TavernGalleryModalProps> = ({
             )}
           </div>
         </div>
-      )}
-    </div>
   );
-  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+  return typeof document !== 'undefined' ? <>{createPortal(content, document.body)}{lightbox && createPortal(lightbox, document.body)}</> : <>{content}{lightbox}</>;
 };
 
 
@@ -6084,7 +6084,7 @@ export const TavernWorldClockModal: React.FC<TavernWorldClockModalProps> = ({
 
   const content = (
     <div
-      className="fixed inset-0 z-[10125] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs"
+      className="fixed inset-0 z-[101] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
@@ -6377,7 +6377,7 @@ export const TavernSwipeCompareModal: React.FC<TavernSwipeCompareModalProps> = (
 
   const content = (
     <div
-      className="fixed inset-0 z-[10126] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs"
+      className="fixed inset-0 z-[102] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
@@ -6536,7 +6536,7 @@ export const TavernPlotOracleModal: React.FC<TavernPlotOracleModalProps> = ({
 
   const content = (
     <div
-      className="fixed inset-0 z-[10127] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs"
+      className="fixed inset-0 z-[103] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
@@ -6704,7 +6704,7 @@ export const TavernWritingAnalyticsModal: React.FC<TavernWritingAnalyticsModalPr
 
   const content = (
     <div
-      className="fixed inset-0 z-[10128] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs"
+      className="fixed inset-0 z-[104] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
@@ -6863,7 +6863,7 @@ export const TavernInventoryModal: React.FC<TavernInventoryModalProps> = ({
   };
 
   const content = (
-    <div className="fixed inset-0 z-[10129] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
+    <div className="fixed inset-0 z-[105] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
       <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-amber-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-amber-100 bg-gradient-to-r from-amber-50 to-orange-50 px-4 py-3">
           <div>
@@ -7033,7 +7033,7 @@ export const TavernClueBoardModal: React.FC<TavernClueBoardModalProps> = ({
   };
 
   const content = (
-    <div className="fixed inset-0 z-[10130] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
+    <div className="fixed inset-0 z-[106] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
       <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-rose-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-rose-100 bg-gradient-to-r from-rose-50 to-amber-50 px-4 py-3">
           <div>
@@ -7188,7 +7188,7 @@ export const TavernWordBanModal: React.FC<TavernWordBanModalProps> = ({
   };
 
   const content = (
-    <div className="fixed inset-0 z-[10131] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
+    <div className="fixed inset-0 z-[107] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
       <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-red-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-red-100 bg-gradient-to-r from-red-50 to-orange-50 px-4 py-3">
           <div>
@@ -7307,7 +7307,7 @@ export const TavernNarrativeStyleModal: React.FC<TavernNarrativeStyleModalProps>
   const patch = (partial: Partial<TavernNarrativeStyleState>) => onChange({ ...state, enabled: true, ...partial });
 
   const content = (
-    <div className="fixed inset-0 z-[10132] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
+    <div className="fixed inset-0 z-[108] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
       <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-indigo-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-indigo-100 bg-gradient-to-r from-indigo-50 to-sky-50 px-4 py-3">
           <div>
@@ -7452,7 +7452,7 @@ export const TavernArcBeatsModal: React.FC<TavernArcBeatsModalProps> = ({
   };
 
   const content = (
-    <div className="fixed inset-0 z-[10133] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
+    <div className="fixed inset-0 z-[109] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
       <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-emerald-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-emerald-100 bg-gradient-to-r from-emerald-50 to-teal-50 px-4 py-3">
           <div>
@@ -7605,7 +7605,7 @@ export const TavernLocationMapModal: React.FC<TavernLocationMapModalProps> = ({
   };
 
   const content = (
-    <div className="fixed inset-0 z-[10134] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
+    <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
       <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-cyan-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-cyan-100 bg-gradient-to-r from-cyan-50 to-sky-50 px-4 py-3">
           <div>
@@ -7748,7 +7748,7 @@ export const TavernWardrobeModal: React.FC<TavernWardrobeModalProps> = ({
   };
 
   const content = (
-    <div className="fixed inset-0 z-[10135] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
+    <div className="fixed inset-0 z-[111] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
       <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-pink-100 bg-gradient-to-r from-pink-50 to-rose-50 px-4 py-3">
           <div>
@@ -7875,7 +7875,7 @@ export const TavernSpeechStyleModal: React.FC<TavernSpeechStyleModalProps> = ({
   };
 
   const content = (
-    <div className="fixed inset-0 z-[10136] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
+    <div className="fixed inset-0 z-[112] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
       <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-violet-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-violet-100 bg-gradient-to-r from-violet-50 to-purple-50 px-4 py-3">
           <div>
@@ -7987,7 +7987,7 @@ export const TavernFactionsModal: React.FC<TavernFactionsModalProps> = ({
   };
 
   const content = (
-    <div className="fixed inset-0 z-[10137] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
+    <div className="fixed inset-0 z-[113] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
       <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-amber-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-amber-100 bg-gradient-to-r from-amber-50 to-yellow-50 px-4 py-3">
           <div>
@@ -8092,7 +8092,7 @@ export const TavernStatusEffectsModal: React.FC<TavernStatusEffectsModalProps> =
   };
 
   const content = (
-    <div className="fixed inset-0 z-[10138] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
+    <div className="fixed inset-0 z-[114] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
       <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-fuchsia-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-fuchsia-100 bg-gradient-to-r from-fuchsia-50 to-pink-50 px-4 py-3">
           <div>
@@ -8214,7 +8214,7 @@ export const TavernInWorldMessagesModal: React.FC<TavernInWorldMessagesModalProp
   };
 
   const content = (
-    <div className="fixed inset-0 z-[10139] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
+    <div className="fixed inset-0 z-[115] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
       <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-blue-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-blue-100 bg-gradient-to-r from-blue-50 to-sky-50 px-4 py-3">
           <div>
@@ -8320,7 +8320,7 @@ export const TavernContractsLedgerModal: React.FC<TavernContractsLedgerModalProp
   };
 
   const content = (
-    <div className="fixed inset-0 z-[10140] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
+    <div className="fixed inset-0 z-[116] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
       <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-indigo-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-indigo-100 bg-gradient-to-r from-indigo-50 to-purple-50 px-4 py-3">
           <div>
@@ -8423,7 +8423,7 @@ export const TavernPsychProfileModal: React.FC<TavernPsychProfileModalProps> = (
   const patch = (p: Partial<TavernPsychProfileState>) => onChange({ ...state, enabled: true, ...p });
 
   const content = (
-    <div className="fixed inset-0 z-[10141] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
+    <div className="fixed inset-0 z-[117] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
       <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-rose-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-rose-100 bg-gradient-to-r from-rose-50 to-pink-50 px-4 py-3">
           <div>
@@ -8542,7 +8542,7 @@ export const TavernMilestonesModal: React.FC<TavernMilestonesModalProps> = ({
   };
 
   const content = (
-    <div className="fixed inset-0 z-[10142] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
+    <div className="fixed inset-0 z-[118] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
       <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-amber-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-amber-100 bg-gradient-to-r from-amber-50 to-orange-50 px-4 py-3">
           <div>
@@ -8622,7 +8622,7 @@ export const TavernOutputBlueprintModal: React.FC<TavernOutputBlueprintModalProp
   };
 
   const content = (
-    <div className="fixed inset-0 z-[10143] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
+    <div className="fixed inset-0 z-[119] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
       <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-slate-100 bg-gradient-to-r from-slate-50 to-indigo-50 px-4 py-3">
           <div>

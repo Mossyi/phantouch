@@ -464,8 +464,8 @@ export const WardrobeDiaryTab: React.FC = () => {
                     <p className="mt-3 whitespace-pre-wrap text-[11px] leading-5 text-[#475467]">{entry.content}</p>
                     {!!entry.outfitSnapshot?.length && <p className="mt-2 text-[10px] text-[#667085]">当时搭配：{entry.outfitSnapshot.join(' + ')}</p>}
                     {!!entry.tags.length && <div className="mt-2 flex flex-wrap gap-1.5">{entry.tags.map((tag) => <span key={tag} className="rounded-full bg-[#fff0f4] px-2 py-1 text-[9px] font-bold text-[#b93765]">#{tag}</span>)}</div>}
-                    <div className="mt-3 grid grid-cols-4 gap-1.5 rounded-2xl bg-[#f7f7f8] p-2">
-                      {[["舒适", entry.comfort], ["自信", entry.confidence], ["完成", entry.styleScore], ["分钟", entry.minutes]].map(([label, value]) => <div key={label} className="text-center"><div className="text-[11px] font-black text-[#d94d7f]">{value}</div><div className="text-[8.5px] font-bold text-[#7a8493]">{label}</div></div>)}
+                    <div className="mt-3 grid grid-cols-4 gap-1.5 rounded-2xl bg-[var(--surface)] p-2">
+                      {[["舒适", entry.comfort], ["自信", entry.confidence], ["完成", entry.styleScore], ["分钟", entry.minutes]].map(([label, value]) => <div key={label} className="text-center"><div className="text-[11px] font-black text-[var(--ink)]">{value}</div><div className="text-[8.5px] font-bold text-[var(--ink-secondary)]">{label}</div></div>)}
                     </div>
                     <div className="mt-2 flex justify-end gap-1"><button type="button" onClick={() => openEdit(entry)} className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-[10px] font-bold text-[#536273]"><Edit3 className="h-3 w-3" /> 编辑</button><button type="button" onClick={() => deleteDiary(entry)} className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-[10px] font-bold text-[#c53f61]"><Trash2 className="h-3 w-3" /> 删除</button></div>
                   </div>
@@ -474,7 +474,7 @@ export const WardrobeDiaryTab: React.FC = () => {
             })}
           </div>
         ) : (
-          <div className="rounded-3xl border border-dashed border-[#e0cbd3] bg-[#fffafb] px-5 py-9 text-center"><div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-white text-[#d94d7f] shadow-sm"><Shirt className="h-5 w-5" /></div><h4 className="mt-3 text-xs font-black text-[#344054]">{state.diaries.length ? '没有符合条件的记录' : '衣橱还没有留下故事'}</h4><p className="mt-1 text-[10px] text-[#7a8493]">记录穿了什么、感觉如何，下次搭配会更有依据。</p>{!state.diaries.length && <button type="button" onClick={() => openCreate()} className="mt-3 rounded-full bg-[#d94d7f] px-4 py-2 text-[10px] font-black text-white">写第一条</button>}</div>
+          <div className="rounded-3xl border border-dashed border-[var(--line)] bg-[var(--surface)] px-5 py-9 text-center"><div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-white text-[#d94d7f] shadow-sm"><Shirt className="h-5 w-5" /></div><h4 className="mt-3 text-xs font-black text-[var(--ink)]">{state.diaries.length ? '没有符合条件的记录' : '衣橱还没有留下故事'}</h4><p className="mt-1 text-[10px] text-[var(--ink-secondary)]">记录穿了什么、感觉如何，下次搭配会更有依据。</p>{!state.diaries.length && <button type="button" onClick={() => openCreate()} className="mt-3 rounded-full bg-[#d94d7f] px-4 py-2 text-[10px] font-black text-white">写第一条</button>}</div>
         )}
       </section>
 

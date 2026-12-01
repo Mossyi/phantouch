@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import {
   BookMarked,
   Brain,
@@ -22,7 +22,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { TTSEngineType } from '../../types';
-import { useBackLayer } from '../tavern/useOverlayBack';
+import { MatchModal } from './MatchModal';
 import type { MatchProfile } from '../../core/match/matchProfiles';
 import {
   formatMatchTranscriptExport,
@@ -102,15 +102,6 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [exportNotice, setExportNotice] = useState('');
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  useBackLayer(true, onClose);
-
-  useEffect(() => {
-    const el = dialogRef.current;
-    if (el && !el.open) el.showModal();
-    return () => { if (el?.open) el.close(); };
-  }, []);
-
   const roomSettings = room.settings || {};
   const affinity = getMatchAffinityStage(room.affinity);
   const memories: readonly MatchRoomMemoryItem[] = room.memories || [];
@@ -148,13 +139,7 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
   };
 
   return (
-    <dialog
-      ref={dialogRef}
-      className="match-drawer"
-      aria-labelledby="match-drawer-title"
-      onCancel={(event) => { event.preventDefault(); onClose(); }}
-      onClick={(event) => { if (event.currentTarget === event.target) onClose(); }}
-    >
+    <MatchModal className="match-drawer" labelledBy="match-drawer-title" theme={globalSettings.theme} onClose={onClose}>
       <header className="match-drawer-head">
         <div>
           <h2 id="match-drawer-title">角色与聊天设定</h2>
@@ -610,6 +595,6 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
           </div>
         )}
       </div>
-    </dialog>
+    </MatchModal>
   );
 };

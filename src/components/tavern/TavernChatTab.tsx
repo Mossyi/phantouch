@@ -1,8 +1,11 @@
 import { blocksTavernMessageGesture } from './tavernMessageGestures';
 import { buildWorldbookVectorEligibility } from '../../core/tavern/tavernWorldbooks';
 import { canDispatchTavernHardware, makeTavernHardwareTurn, type TavernHardwareOrigin, type TavernHardwareScope } from '../../core/tavern/tavernHardwareDispatch';
-import React, { useState, useRef, useEffect, useMemo, useCallback, lazy, Suspense } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, lazy, Suspense } from 'react';
 import { createPortal } from 'react-dom';
+import { useVisibleViewport } from '../useVisibleViewport';
+import { getAnchoredMenuLayout } from '../../core/platform/viewportLayout';
+import { getTavernDisplayRows } from './tavernMessageDisplay';
 import { draftKey, loadDraft, writePreference } from '../../core/ui/localPreferences';
 import { exportBookmarksAsMarkdown, highlightMessage, loadMessageBookmarks, replaceTextInTavernMessages, toggleMessageBookmark } from '../../core/tavern/messageFinder';
 import { MessageFinderPanel, ArchiveMessageMatches } from './MessageFinderPanel';
@@ -1517,6 +1520,32 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [showMacroBrowserModal, setShowMacroBrowserModal] = useState(false);
   const [showSlashBrowserModal, setShowSlashBrowserModal] = useState(false);
   const [showHeaderMoreMenu, setShowHeaderMoreMenu] = useState(false);
+  const headerMoreButton = useRef<HTMLButtonElement>(null);
+  const [headerMoreAnchor, setHeaderMoreAnchor] = useState<DOMRect>();
+  const headerMoreViewport = useVisibleViewport(showHeaderMoreMenu);
+  useLayoutEffect(() => {
+    if (!showHeaderMoreMenu) return;
+    const refreshAnchor = () => {
+      if (!headerMoreButton.current) setShowHeaderMoreMenu(false);
+      else setHeaderMoreAnchor(headerMoreButton.current.getBoundingClientRect());
+    };
+    refreshAnchor();
+    window.addEventListener('resize', refreshAnchor);
+    window.visualViewport?.addEventListener('resize', refreshAnchor);
+    window.visualViewport?.addEventListener('scroll', refreshAnchor);
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Element && event.target.closest('[data-tavern-header-more-layer]')) return;
+      refreshAnchor();
+    };
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      window.removeEventListener('resize', refreshAnchor);
+      window.visualViewport?.removeEventListener('resize', refreshAnchor);
+      window.visualViewport?.removeEventListener('scroll', refreshAnchor);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [showHeaderMoreMenu]);
+  const headerMoreLayout = headerMoreAnchor && headerMoreViewport && getAnchoredMenuLayout(headerMoreAnchor, headerMoreViewport);
   const [showRecentChatsModal, setShowRecentChatsModal] = useState(false);
   const [recentChatsList, setRecentChatsList] = useState<TavernRecentChatItem[]>([]);
   const [tavernFullscreen, setTavernFullscreen] = useState<boolean>(() => isTavernFullscreenActive());
@@ -2083,6 +2112,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   };
 
   const [showMessageFinder, setShowMessageFinder] = useState(false);
+  const finderViewport = useVisibleViewport(showMessageFinder);
   showMessageFinderRef.current = showMessageFinder;
   const [messageQuery, setMessageQuery] = useState('');
   const [locatedMessage, setLocatedMessage] = useState('');
@@ -2143,14 +2173,30 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     });
   };
 
-  const renderedMessages = useMemo(() => {
-    if (messages.length <= visibleHistoryCount) return messages;
-    return messages.slice(-visibleHistoryCount);
-  }, [messages, visibleHistoryCount]);
+  const modelProvider = store.getTavernModelConfig().provider;
+  const globalGenerationConfig = store.getGenerationConfig();
+  const generationConfig = resolveCardGenerationConfig(
+    globalGenerationConfig,
+    showMemoryModal ? memoryDraft : memoryState,
+  );
+  const chatDisplayMode = (cardThemeOverride?.chatDisplayMode && cardThemeOverride.chatDisplayMode !== 'inherit'
+    ? cardThemeOverride.chatDisplayMode : generationConfig.chatDisplayMode) || 'bubbles';
+  const singleFocus = chatDisplayMode === 'single';
+  const displayRows = useMemo(
+    () => getTavernDisplayRows(messages, visibleHistoryCount, singleFocus, isLoading),
+    [messages, visibleHistoryCount, singleFocus, isLoading],
+  );
+  const renderedMessages = useMemo(() => displayRows.map(({ message }) => message), [displayRows]);
 
   const pendingLocateIdRef = useRef<string | null>(null);
   const locateMessage = (id: string) => {
     setLocatedMessage(id);
+    if (singleFocus && displayRows[0]?.message.id !== id) {
+      // Preview historical hits without replacing the latest single-mode message.
+      pendingLocateIdRef.current = null;
+      setShowMessageFinder(true);
+      return;
+    }
     pendingLocateIdRef.current = id;
     const list = messagesRef.current;
     const targetIndex = list.findIndex((m) => m.id === id);
@@ -2421,12 +2467,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     streamRafRef.current = requestAnimationFrame(tick);
   }, [emitStreamingReply, store]);
 
-  const modelProvider = store.getTavernModelConfig().provider;
-  const globalGenerationConfig = store.getGenerationConfig();
-  const generationConfig = resolveCardGenerationConfig(
-    globalGenerationConfig,
-    showMemoryModal ? memoryDraft : memoryState,
-  );
   const [cardsVersion, setCardsVersion] = useState(0);
   useEffect(() => {
     const onCardsChanged = () => setCardsVersion((v) => v + 1);
@@ -11409,6 +11449,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           <div className="relative">
             <button
               type="button"
+              ref={headerMoreButton}
               onClick={() => setShowHeaderMoreMenu((v) => !v)}
               aria-label="展开顶栏更多会话功能"
               aria-expanded={showHeaderMoreMenu}
@@ -11424,15 +11465,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-white" />
               )}
             </button>
-            {showHeaderMoreMenu && (
-              <>
+            {showHeaderMoreMenu && !tavernFullscreen && headerMoreLayout && createPortal(
+              <div data-tavern-header-more-layer="true" className="fixed inset-0 z-[110]">
                 <button
                   type="button"
                   aria-label="关闭顶栏更多菜单"
                   onClick={() => setShowHeaderMoreMenu(false)}
-                  className="fixed inset-0 z-[34] bg-transparent"
+                  className="absolute inset-0 bg-transparent"
                 />
-                <div className="absolute right-0 top-10 z-[36] w-52 rounded-2xl border border-pink-200/90 bg-white/95 p-1.5 shadow-xl backdrop-blur-xl space-y-0.5 text-[11px]">
+                <div style={headerMoreLayout} className="fixed overflow-y-auto overscroll-contain rounded-2xl border border-pink-200/90 bg-white/95 p-1.5 shadow-xl backdrop-blur-xl space-y-0.5 text-[11px]">
                   <button
                     type="button"
                     onClick={() => { setShowHeaderMoreMenu(false); refreshArchives(); setShowArchives(true); }}
@@ -11537,7 +11578,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                     <RotateCcw className="h-3.5 w-3.5" />重开当前对话
                   </button>
                 </div>
-              </>
+              </div>, document.body,
             )}
           </div>
         </div>
@@ -11585,7 +11626,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         const parentArch = curArch?.kind === 'branch' && curArch.parentArchiveId ? archives.find((a) => a.id === curArch.parentArchiveId) : undefined;
         if (!curArch || !parentArch) return null;
         return (
-          <div className="relative z-10 shrink-0 flex items-center justify-between gap-2 border-b border-indigo-200/70 bg-indigo-50/90 px-3 py-1 text-[10px] text-indigo-800 backdrop-blur-xs">
+          <div className="relative z-10 shrink-0 flex items-center justify-between gap-2 tavern-branch-banner border-b px-3 py-1 text-[10px] backdrop-blur-xs">
             <span className="min-w-0 truncate font-bold">🌿 分支：{curArch.title}</span>
             <button
               type="button"
@@ -11704,7 +11745,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         </div>
       )}
       {featureNotice && typeof document !== 'undefined' && createPortal(
-        <div className="fixed top-16 left-1/2 z-[10200] w-max max-w-[88%] -translate-x-1/2 rounded-full border border-pink-200 bg-white/95 px-3.5 py-1.5 text-center text-[10px] font-bold text-pink-700 shadow-xl backdrop-blur-md">
+        <div className="fixed top-16 left-1/2 z-[120] pointer-events-none w-max max-w-[88%] -translate-x-1/2 rounded-full border border-pink-200 bg-white/95 px-3.5 py-1.5 text-center text-[10px] font-bold text-pink-700 shadow-xl backdrop-blur-md">
           {featureNotice}
         </div>,
         document.body,
@@ -11767,7 +11808,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           className={`tavern-scroll-canvas flex-1 min-h-0 overflow-y-auto p-3 space-y-3 overscroll-contain ${immersiveStory ? `!px-1.5 !py-2 ${activeCard.sceneWallpaper ? '' : 'story-template-canvas'}` : ''}`}
         >
           <div ref={messagesContentRef} className={immersiveStory ? 'space-y-2.5' : 'space-y-3'}>
-          {messages.length > visibleHistoryCount && (
+          {!singleFocus && messages.length > visibleHistoryCount && (
             <div className="flex items-center justify-center gap-2 py-1.5 animate-fade-in">
               <button
                 type="button"
@@ -11796,7 +11837,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             renderItem={(msg, renderedIdx) => {
               const isUser = msg.role === 'user';
               const messageSpeaker = getMessageSpeaker(msg);
-              const globalIdx = Math.max(0, messages.length - renderedMessages.length) + renderedIdx;
+              const globalIdx = displayRows[renderedIdx].index;
               const showCutoffBanner = contextCutoffInfo.droppedCount > 0 && contextCutoffInfo.firstIncludedMessageId === msg.id;
               return (
                 <React.Fragment key={msg.id}>
@@ -11864,6 +11905,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   onSandboxTriggerSlash={(text) => { if (canWriteFromSandbox(msg, sandboxBranchId)) handleSandboxSetInputText(text); }}
                   onSandboxUpdateVariables={(patch, replace) => { if (canWriteFromSandbox(msg, sandboxBranchId)) updateChatVariables(patch, replace); }}
                   onSandboxSetInputText={(text) => { if (canWriteFromSandbox(msg, sandboxBranchId)) handleSandboxSetInputText(text); }}
+                  onPickNativeOption={(text) => {
+                    if (activeCardIdRef.current !== activeCard.id || (branchLibraryRef.current?.activeSessionId || 'main') !== sandboxBranchId
+                        || !branchReadyRef.current || msg.role !== 'assistant' || !messagesRef.current.includes(msg)) return;
+                    handleSandboxSetInputText(text); // Only fills the draft; never executes or sends.
+                  }}
                   onSandboxSetChatMessages={(updates) => handleSandboxSetChatMessages(updates, () => canWriteFromSandbox(msg, sandboxBranchId))}
                   onSandboxCreateChatMessages={(items) => handleSandboxCreateChatMessages(items, () => canWriteFromSandbox(msg, sandboxBranchId))}
                   onSandboxDeleteChatMessages={(targets) => void handleSandboxDeleteChatMessages(targets, () => canWriteFromSandbox(msg, sandboxBranchId))}
@@ -11875,9 +11921,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   onToggleBulkSelect={stableMsgHandlers.onToggleBulkSelect}
                   collapseNewlines={generationConfig.collapseNewlines === true}
                   autoFixMarkdown={generationConfig.autoFixMarkdown !== false}
-                  chatDisplayMode={(cardThemeOverride?.chatDisplayMode && cardThemeOverride.chatDisplayMode !== 'inherit' ? cardThemeOverride.chatDisplayMode : generationConfig.chatDisplayMode) || 'bubbles'}
+                  chatDisplayMode={chatDisplayMode}
                   showMessageIds={generationConfig.showMessageIds === true}
-                  hideChatAvatars={generationConfig.hideChatAvatars === true}
+                  hideChatAvatars={singleFocus || generationConfig.hideChatAvatars === true}
                   floorIndex={globalIdx}
                   markdownEscapeStrings={generationConfig.markdownEscapeStrings}
                   showTimestamps={generationConfig.showTimestamps === true}
@@ -11961,6 +12007,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           <TavernStreamingBubble
             activeCard={activeCard}
             immersiveStory={immersiveStory}
+            hideAvatar={singleFocus || generationConfig.hideChatAvatars === true}
             fontSize={chatDisplayConfig.tavernFontSize}
             narrativeHighlight={chatDisplayConfig.tavernNarrativeHighlight !== false}
             fallbackEmotion={generationConfig.fallbackEmotion || 'neutral'}
@@ -12852,7 +12899,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         </div>
       </div>
 
-      {(showQuickMenu || showActionMenu || showMessageFinder) && <button aria-label="关闭会话菜单" onClick={() => { setShowQuickMenu(false); setShowActionMenu(false); if (showMessageFinder) { setShowMessageFinder(false); setMessageQuery(''); setLocatedMessage(''); } }} className="fixed inset-0 z-[35] bg-black/25" />}
+      {(showQuickMenu || showActionMenu) && <button aria-label="关闭会话菜单" onClick={() => { setShowQuickMenu(false); setShowActionMenu(false); }} className="fixed inset-0 z-[35] bg-black/25" />}
 
       {showQuickMenu && (
         <div className="tavern-quick-menu absolute bottom-[calc(10.1rem+clamp(0px,env(safe-area-inset-bottom,0px),1.75rem))] left-2 z-40 max-h-[52vh] w-72 overflow-y-auto rounded-2xl border border-pink-200 bg-white p-2 shadow-[0_16px_36px_rgba(15,23,42,0.18)]">
@@ -13478,13 +13525,19 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         </div>
       )}
 
-      {showMessageFinder && (
-        <div className="absolute bottom-[calc(10.1rem+clamp(0px,env(safe-area-inset-bottom,0px),1.75rem))] right-2 left-2 max-w-md mx-auto z-40">
+      {showMessageFinder && createPortal(
+        <div data-tavern-finder-layer="true" className="fixed inset-0 z-[110] flex justify-center items-start bg-black/25 p-2"
+          style={finderViewport && { ...finderViewport, right: 'auto', bottom: 'auto' }}
+          onClick={(event) => {
+            if (event.target !== event.currentTarget) return;
+            setShowMessageFinder(false); setMessageQuery(''); setLocatedMessage('');
+          }}>
           <MessageFinderPanel
             messages={messages}
             query={messageQuery}
             onQuery={setMessageQuery}
             onLocate={locateMessage}
+            previewMessage={singleFocus && displayRows[0]?.message.id !== locatedMessage ? messages.find((msg) => msg.id === locatedMessage) : undefined}
             bookmarks={bookmarks}
             onRemove={toggleBookmark}
             onExportBookmarks={() => {
@@ -13517,7 +13570,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               setLocatedMessage('');
             }}
           />
-        </div>
+        </div>, document.body,
       )}
 
       {/* 闪照限时查看弹窗 */}
@@ -13854,7 +13907,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       )}
 
       {showMemoryModal && (
-        <div className="fixed inset-0 z-[10020] flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm">
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm">
           <div className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/[0.98] backdrop-blur-xl shadow-2xl">
             <div className="flex items-start justify-between border-b border-pink-100 px-4 py-3">
               <div>
@@ -14650,7 +14703,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       {editingMessage && typeof document !== 'undefined' && createPortal(
         <div
           onClick={() => setEditingMessage(null)}
-          className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm pointer-events-auto"
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm pointer-events-auto"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -14670,7 +14723,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       {previewModalImage && typeof document !== 'undefined' && createPortal(
         <div
           onClick={() => setPreviewModalImage(null)}
-          className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/90 p-4 backdrop-blur-md cursor-zoom-out"
+          className="fixed inset-0 z-[130] flex items-center justify-center bg-black/90 p-4 backdrop-blur-md cursor-zoom-out"
         >
           <button
             type="button"
@@ -16083,7 +16136,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
       {slashDialog && typeof document !== 'undefined' && createPortal(
         <div
-          className="fixed inset-0 z-[9995] flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-[115] flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
           onClick={() => closeSlashDialog(null)}
         >
           <div
