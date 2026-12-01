@@ -1,9 +1,10 @@
 {
   "version": "1.1.1",
-  "versionCode": 297,
-  "builtAt": "2026-12-01T15:05:00.000Z",
+  "versionCode": 298,
+  "builtAt": "2026-12-01T16:00:00.000Z",
   "notice": "幻触新版本发布，欢迎体验！",
   "changelog": [
+    "**酒馆 ST 1.14–1.19 深度能力与核心分包瘦身（Wave 36）**：新增「单轮临时导演引导（Guided Generations）」（6 套快捷模板 + 发送/重摇/续写/代写四模式，消费一次自动清空不污染 Author's Note，支持 `/guided`）；新增「聊天输入历史回溯（Input History）」（桌面 `Alt+↑/↓` 完整保留未发草稿，移动端顶栏 `⋯` 一键筛选/速填）；补齐 ST 1.16–1.18 现代去复读采样器（`Top-K`、`Min-P`、`Rep Penalty`、`DRY` 含 `dry_penalty_last_n`、`XTC`、`Adaptive-P`）、OpenRouter 供应商白名单/黑名单路由过滤与工具调用最大递归轮次上限（1–10 轮）及代写保留草稿前缀；升级楼层静默存档点（Checkpoints），对应消息挂上可点击 `🚩 存档点` 徽章且时间线支持筛选；角色卡备用开场支持一键「⭐ 设为主开场」与置顶，聊天内新增按会话隔离的独立系统提示词覆盖（追加/覆写）；壁纸设置上线 ST 1.17 虚拟文件夹归类、面包屑导航与夹内随机轮换（`/bg-folder`）；补齐 `/swipe-go` `/swipe-del` `/reasoning-get` `/reasoning-set` `/char-set` `/checkpoint-create` `/checkpoint-go` `/sysprompt-override` 等 10 条 STscript 命令；将 871 kB `tavern-core` 按无环拓扑拆分为 5 个独立分包（主核心降至 77 kB，0 循环分包）。",
     "**酒馆 ST 1.19 生态深化与分包瘦身（Wave 35）**：新增 Macros 2.0 块级变量赋值（`{{setvar::k}}...{{/setvar}}`、`{{#setvar}}` 保留空白、`{{setglobalvar}}`/`{{addvar}}`/`{{addglobalvar}}`）及内联字符串转换（`{{upper}}`/`{{lower}}`/`{{trim}}`/`{{replace}}`）；补全 STscript 1.19 斜杠命令目录与流程/工具指令（`/delay` `/beep` `/abort` `/add` `/sub` `/mul` `/div` `/char-get` `/clipboard-set` `/branch-create` `/checkpoint-list`）；ST 正则实测台新增逐条耗时诊断、慢正则告警（≥8ms）与「📥 载入最新 AI 回复」；新增「伴聊悬浮立绘模式（Waifu Portrait）」、壁纸光影滤镜（亮度/饱和度/电影暗角）与⭐置顶收藏夹；新增角色卡「版本时光机」（编辑/覆盖前自动留存轻量快照、字段 Diff 对比与一键可逆回滚）；硬件联调卡新增 20 步强度迷你柱状趋势图与会话级向下软衰减器（25%–100%）；将 `FemboyTrainingView` 7 个子模块全量懒加载并将 `TavernMessageItem` 独立拆包，`TavernView` 降至 487 kB（0 循环分包）。",
     "**酒馆 ST 1.19 生态补齐与架构瘦身（Wave 34）**：新增角色卡「标签文件夹」折叠归档系统（支持普通标签 / 展开夹 / 折叠归档夹与叠放头像预览）；聊天附件与 Data Bank 新增纯前端零后端富文档提取（支持 `.docx` / `.epub` / `.html` / `.pdf` 按需动态加载）；新增 AI 识图精修模式（`refine_mode` 发送前可编辑确认）及聊天历史旧图一键「🔍 识图 / 重配识图」；多人酒馆群聊新增实时「发言队列」预览条（支持一键插队、临时跳过与立即发言）；向量记忆新增「入库前 LLM 提炼事实摘要（`vectors.summarize`）」与分阶段批量向量化进度条；补齐 Data Bank 斜杠命令 `/db-update`（支持 `append=true`）、`/db-enable`、`/db-disable`；新增顶部实时硬件执行胶囊通知 `ShockActionToast`（3.2 秒淡出 + 机身触感，永不遮挡急停）；世界书多选新增「⚙️ 批量属性编辑」与「📦 导出选中子集 JSON」；拆出 4 个独立按需懒加载分包（0 循环依赖，`TavernView` 与 `tavern-core` 体积均净下降）。",
     "**酒馆进阶体验与性能瘦身（Wave 33）**：新增 Logprobs 交互式「分歧词重续」（点选任意词元与 Top-K 候选词直接沿新分支生成新 Swipe）；新增后台流式任务悬浮状态条（支持批量翻译/重续实时进度预览与一键中止）；内置 ST 1.19 官方系统提示词（5 套）与采样器（4 套）一键模板库；角色库新增全酒馆「跨角色生涯统计总览」（初次互动、总字数、Swipe、思考耗时与 Top 5 排行）；新增流式柔和淡入动效（`stream_fade_in`）与手机机身体感震动引擎（`HapticEngine`）；酒馆硬件联调卡新增 4 个一键情景预设快捷触发（受通道上限与急停保护）；将 301 kB 巨型弹窗包按需拆分为 3 个独立懒加载子包（主包直降 49% 至 154 kB，0 循环分包），并精修窄屏思考过程单行折叠头与底部芯片条右侧渐隐。",
