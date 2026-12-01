@@ -196,6 +196,26 @@ export interface TavernGenerationConfig {
   shockTagFallbackEnabled?: boolean;
   /** `<shock>` 协议提示词注入深度（0 = 系统提示词顶部；1..6 = 聊天内 @D 深度注入，默认 1 贴近最新回复，防长对话遗忘） */
   shockTagPromptDepth?: number;
+  /** ST 1.18 可配置工具调用递归深度上限（1..10，默认 5，防 MCP/硬件工具循环失控） */
+  toolCallingMaxRounds?: number;
+  /** ST 1.18 代我回复（Impersonate）保留最后一条用户消息前缀 */
+  impersonateLastUserPrefix?: boolean;
+  /** ST 1.16–1.18 全局现代采样器（单通道未单独覆盖时作为兜底生效） */
+  topK?: number;
+  minP?: number;
+  repetitionPenalty?: number;
+  dryMultiplier?: number;
+  dryBase?: number;
+  dryAllowedLength?: number;
+  dryPenaltyLastN?: number;
+  xtcProbability?: number;
+  xtcThreshold?: number;
+  adaptiveTarget?: number;
+  adaptiveDecay?: number;
+  /** ST 1.17 OpenRouter 供应商路由过滤（仅 OpenRouter 域名自动生效） */
+  openRouterProviders?: string[];
+  openRouterIgnoreProviders?: string[];
+  openRouterAllowFallbacks?: boolean;
 }
 
 export const DEFAULT_AUTO_SWIPE_BLACKLIST: string[] = [
@@ -459,8 +479,102 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(raw.shockTagPromptDepth !== undefined && raw.shockTagPromptDepth !== null && raw.shockTagPromptDepth !== '' && Number.isFinite(Number(raw.shockTagPromptDepth))
       ? { shockTagPromptDepth: finiteNumber(raw.shockTagPromptDepth, 1, 0, 6, 0) }
       : {}),
+    ...(raw.toolCallingMaxRounds !== undefined && raw.toolCallingMaxRounds !== null && raw.toolCallingMaxRounds !== '' && Number.isFinite(Number(raw.toolCallingMaxRounds))
+      ? { toolCallingMaxRounds: finiteNumber(raw.toolCallingMaxRounds, 5, 1, 10, 0) }
+      : {}),
+    ...(raw.impersonateLastUserPrefix === true ? { impersonateLastUserPrefix: true } : {}),
+    ...(raw.topK !== undefined && Number(raw.topK) >= 1
+      ? { topK: finiteNumber(raw.topK, 0, 1, 500, 0) }
+      : {}),
+    ...(raw.minP !== undefined && Number(raw.minP) > 0
+      ? { minP: finiteNumber(raw.minP, 0, 0.001, 1, 3) }
+      : {}),
+    ...(raw.repetitionPenalty !== undefined && Number(raw.repetitionPenalty) >= 0.5 && Number(raw.repetitionPenalty) !== 1
+      ? { repetitionPenalty: finiteNumber(raw.repetitionPenalty, 1, 0.5, 2, 3) }
+      : {}),
+    ...(raw.dryMultiplier !== undefined && Number(raw.dryMultiplier) > 0
+      ? { dryMultiplier: finiteNumber(raw.dryMultiplier, 0, 0.05, 5, 2) }
+      : {}),
+    ...(raw.dryBase !== undefined && Number(raw.dryBase) >= 1
+      ? { dryBase: finiteNumber(raw.dryBase, 1.75, 1, 4, 2) }
+      : {}),
+    ...(raw.dryAllowedLength !== undefined && Number(raw.dryAllowedLength) >= 1
+      ? { dryAllowedLength: finiteNumber(raw.dryAllowedLength, 2, 1, 20, 0) }
+      : {}),
+    ...(raw.dryPenaltyLastN !== undefined && Number(raw.dryPenaltyLastN) > 0
+      ? { dryPenaltyLastN: finiteNumber(raw.dryPenaltyLastN, 0, 1, 8_192, 0) }
+      : {}),
+    ...(raw.xtcProbability !== undefined && Number(raw.xtcProbability) > 0
+      ? { xtcProbability: finiteNumber(raw.xtcProbability, 0, 0.01, 1, 3) }
+      : {}),
+    ...(raw.xtcThreshold !== undefined && Number(raw.xtcThreshold) >= 0 && Number(raw.xtcThreshold) <= 0.5 && raw.xtcThreshold !== ''
+      ? { xtcThreshold: finiteNumber(raw.xtcThreshold, 0.1, 0, 0.5, 3) }
+      : {}),
+    ...(raw.adaptiveTarget !== undefined && Number(raw.adaptiveTarget) > 0 && Number(raw.adaptiveTarget) < 1
+      ? { adaptiveTarget: finiteNumber(raw.adaptiveTarget, 0, 0.01, 0.99, 3) }
+      : {}),
+    ...(raw.adaptiveDecay !== undefined && Number(raw.adaptiveDecay) >= 0 && Number(raw.adaptiveDecay) <= 0.99 && raw.adaptiveDecay !== ''
+      ? { adaptiveDecay: finiteNumber(raw.adaptiveDecay, 0.9, 0, 0.99, 3) }
+      : {}),
+    ...(Array.isArray(raw.openRouterProviders) && raw.openRouterProviders.length > 0
+      ? {
+          openRouterProviders: [...new Set(
+            raw.openRouterProviders
+              .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+              .map((s) => s.trim().slice(0, 60)),
+          )].slice(0, 10),
+        }
+      : {}),
+    ...(Array.isArray(raw.openRouterIgnoreProviders) && raw.openRouterIgnoreProviders.length > 0
+      ? {
+          openRouterIgnoreProviders: [...new Set(
+            raw.openRouterIgnoreProviders
+              .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+              .map((s) => s.trim().slice(0, 60)),
+          )].slice(0, 12),
+        }
+      : {}),
+    ...(raw.openRouterAllowFallbacks === false ? { openRouterAllowFallbacks: false } : {}),
   };
 };
+
+/**
+ * 合并单通道高级采样器与全局默认采样器（单通道显式配置优先，否则回退至全局生成设置）。
+ */
+export const resolveEffectiveAdvancedSamplers = (
+  gen: TavernGenerationConfig,
+  channel?: {
+    topK?: number;
+    minP?: number;
+    repetitionPenalty?: number;
+    dryMultiplier?: number;
+    dryBase?: number;
+    dryAllowedLength?: number;
+    dryPenaltyLastN?: number;
+    xtcProbability?: number;
+    xtcThreshold?: number;
+    adaptiveTarget?: number;
+    adaptiveDecay?: number;
+    openRouterProviders?: string[];
+    openRouterIgnoreProviders?: string[];
+    openRouterAllowFallbacks?: boolean;
+  } | null,
+) => ({
+  ...(channel?.topK !== undefined ? { topK: channel.topK } : gen.topK !== undefined ? { topK: gen.topK } : {}),
+  ...(channel?.minP !== undefined ? { minP: channel.minP } : gen.minP !== undefined ? { minP: gen.minP } : {}),
+  ...(channel?.repetitionPenalty !== undefined ? { repetitionPenalty: channel.repetitionPenalty } : gen.repetitionPenalty !== undefined ? { repetitionPenalty: gen.repetitionPenalty } : {}),
+  ...(channel?.dryMultiplier !== undefined ? { dryMultiplier: channel.dryMultiplier } : gen.dryMultiplier !== undefined ? { dryMultiplier: gen.dryMultiplier } : {}),
+  ...(channel?.dryBase !== undefined ? { dryBase: channel.dryBase } : gen.dryBase !== undefined ? { dryBase: gen.dryBase } : {}),
+  ...(channel?.dryAllowedLength !== undefined ? { dryAllowedLength: channel.dryAllowedLength } : gen.dryAllowedLength !== undefined ? { dryAllowedLength: gen.dryAllowedLength } : {}),
+  ...(channel?.dryPenaltyLastN !== undefined ? { dryPenaltyLastN: channel.dryPenaltyLastN } : gen.dryPenaltyLastN !== undefined ? { dryPenaltyLastN: gen.dryPenaltyLastN } : {}),
+  ...(channel?.xtcProbability !== undefined ? { xtcProbability: channel.xtcProbability } : gen.xtcProbability !== undefined ? { xtcProbability: gen.xtcProbability } : {}),
+  ...(channel?.xtcThreshold !== undefined ? { xtcThreshold: channel.xtcThreshold } : gen.xtcThreshold !== undefined ? { xtcThreshold: gen.xtcThreshold } : {}),
+  ...(channel?.adaptiveTarget !== undefined ? { adaptiveTarget: channel.adaptiveTarget } : gen.adaptiveTarget !== undefined ? { adaptiveTarget: gen.adaptiveTarget } : {}),
+  ...(channel?.adaptiveDecay !== undefined ? { adaptiveDecay: channel.adaptiveDecay } : gen.adaptiveDecay !== undefined ? { adaptiveDecay: gen.adaptiveDecay } : {}),
+  ...(channel?.openRouterProviders?.length ? { openRouterProviders: channel.openRouterProviders } : gen.openRouterProviders?.length ? { openRouterProviders: gen.openRouterProviders } : {}),
+  ...(channel?.openRouterIgnoreProviders?.length ? { openRouterIgnoreProviders: channel.openRouterIgnoreProviders } : gen.openRouterIgnoreProviders?.length ? { openRouterIgnoreProviders: gen.openRouterIgnoreProviders } : {}),
+  ...(channel?.openRouterAllowFallbacks === false || gen.openRouterAllowFallbacks === false ? { openRouterAllowFallbacks: false } : {}),
+});
 
 // Display cleanup must not rewrite code, including partially streamed fenced blocks.
 const transformOutsideMarkdownCode = (text: string, transform: (part: string) => string, closeFence = false): string => {

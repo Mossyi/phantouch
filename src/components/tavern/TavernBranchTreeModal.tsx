@@ -141,8 +141,8 @@ export const computeBranchDiff = (
 };
 
 const KIND_STYLE: Record<TavernChatArchive['kind'], { label: string; cls: string; stroke: string; fill: string }> = {
-  branch: { label: '分支', cls: 'bg-pink-100 text-pink-700 border-pink-200', stroke: '#ec4899', fill: '#fdf2f8' },
-  checkpoint: { label: '检查点', cls: 'bg-emerald-100 text-emerald-700 border-emerald-200', stroke: '#10b981', fill: '#ecfdf5' },
+  branch: { label: '🌿 分支', cls: 'bg-pink-100 text-pink-700 border-pink-200', stroke: '#ec4899', fill: '#fdf2f8' },
+  checkpoint: { label: '🚩 存档点', cls: 'bg-emerald-100 text-emerald-700 border-emerald-200', stroke: '#10b981', fill: '#ecfdf5' },
   auto: { label: '自动', cls: 'bg-sky-100 text-sky-700 border-sky-200', stroke: '#0ea5e9', fill: '#f0f9ff' },
   save: { label: '存档', cls: 'bg-amber-100 text-amber-700 border-amber-200', stroke: '#f59e0b', fill: '#fffbeb' },
 };
@@ -219,12 +219,23 @@ export const TavernBranchTreeModal: React.FC<TavernBranchTreeModalProps> = ({
   onClose,
 }) => {
   const [viewMode, setViewMode] = useState<'graph' | 'list' | 'diff'>('graph');
+  const [kindFilter, setKindFilter] = useState<'all' | 'branch' | 'checkpoint'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(activeArchiveId);
   const [diffLeftId, setDiffLeftId] = useState<string>('');
   const [diffRightId, setDiffRightId] = useState<string>('');
 
-  const roots = useMemo(() => buildArchiveBranchTree(archives), [archives]);
+  const filteredArchives = useMemo(() => {
+    if (kindFilter === 'all') return archives;
+    return archives.filter((a) => a.kind === kindFilter);
+  }, [archives, kindFilter]);
+
+  const checkpointCount = useMemo(
+    () => archives.filter((a) => a.kind === 'checkpoint').length,
+    [archives],
+  );
+
+  const roots = useMemo(() => buildArchiveBranchTree(filteredArchives), [filteredArchives]);
   const graph = useMemo(() => computeBranchGraphLayout(roots), [roots]);
 
   const matchedIds = useMemo(() => {
@@ -266,11 +277,33 @@ export const TavernBranchTreeModal: React.FC<TavernBranchTreeModalProps> = ({
               <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800">
                 <GitBranch className="h-4 w-4 shrink-0 text-pink-500" />可视化剧情时间线 · Timeline ({archives.length})
               </h3>
-              <p className="mt-0.5 text-[10px] text-slate-500">支持 SVG 分支节点图与跨分支全文检索，点击节点预览并一键回溯。</p>
+              <p className="mt-0.5 text-[10px] text-slate-500">支持 SVG 分支节点图、静默存档点筛选与跨分支全文检索，点击节点预览并一键回溯。</p>
             </div>
             <button type="button" onClick={onClose} aria-label="关闭分支树" className="shrink-0 rounded-xl border border-pink-100 bg-white p-1.5 text-slate-500 hover:text-slate-800">
               <X className="h-4 w-4" />
             </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {([
+              { id: 'all' as const, label: `全部 (${archives.length})` },
+              { id: 'branch' as const, label: `🌿 分支 (${archives.filter((a) => a.kind === 'branch').length})` },
+              { id: 'checkpoint' as const, label: `🚩 存档点 (${checkpointCount})` },
+            ]).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setKindFilter(tab.id)}
+                className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold transition ${
+                  kindFilter === tab.id
+                    ? tab.id === 'checkpoint'
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-pink-600 text-white'
+                    : 'border border-pink-100 bg-white text-slate-600 hover:bg-pink-50'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1">

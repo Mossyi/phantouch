@@ -43,8 +43,11 @@ import { isVideoBackgroundUrl, type TavernSceneBackground } from '../../core/tav
 import {
   buildWallpaperFilterCss,
   buildWallpaperVignetteBackground,
+  listWallpaperFolders,
   loadTavernWallpaperFilters,
+  pickRandomBackgroundInFolder,
   saveTavernWallpaperFilters,
+  setSceneBackgroundFolder,
   togglePinnedSceneBackground,
   type TavernWallpaperFilterConfig,
 } from '../../core/tavern/tavernWallpaperFilters';
@@ -2135,6 +2138,15 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
     setExtractedPalette(null);
   }, [draftUrl]);
 
+  const [activeVirtualFolder, setActiveVirtualFolder] = useState<string | null>(null);
+  const [editingFolderBgId, setEditingFolderBgId] = useState<string | null>(null);
+  const [folderInputDraft, setFolderInputDraft] = useState('');
+
+  const virtualFolders = useMemo(
+    () => listWallpaperFolders(wpFilters.bgFolders, sceneBackgrounds),
+    [wpFilters.bgFolders, sceneBackgrounds],
+  );
+
   const bgCategories = useMemo(() => {
     const cats = new Set<string>(['全部']);
     if (wpFilters.pinnedBgIds.length > 0) cats.add('⭐ 置顶收藏');
@@ -2144,11 +2156,13 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
 
   const filteredBackgrounds = useMemo(() => {
     const pinnedSet = new Set(wpFilters.pinnedBgIds);
-    const base = bgCategoryFilter === '全部'
-      ? [...sceneBackgrounds]
-      : bgCategoryFilter === '⭐ 置顶收藏'
-        ? sceneBackgrounds.filter((bg) => pinnedSet.has(bg.id))
-        : sceneBackgrounds.filter((bg) => (bg.category || '默认场景') === bgCategoryFilter);
+    const base = activeVirtualFolder
+      ? sceneBackgrounds.filter((bg) => (wpFilters.bgFolders[bg.id] || '').trim() === activeVirtualFolder)
+      : bgCategoryFilter === '全部'
+        ? [...sceneBackgrounds]
+        : bgCategoryFilter === '⭐ 置顶收藏'
+          ? sceneBackgrounds.filter((bg) => pinnedSet.has(bg.id))
+          : sceneBackgrounds.filter((bg) => (bg.category || '默认场景') === bgCategoryFilter);
     return base.sort((a, b) => {
       const pinDiff = (pinnedSet.has(b.id) ? 1 : 0) - (pinnedSet.has(a.id) ? 1 : 0);
       if (pinDiff !== 0) return pinDiff;
@@ -2156,7 +2170,7 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
         ? a.name.localeCompare(b.name, 'zh-CN')
         : (b.createdAt || 0) - (a.createdAt || 0);
     });
-  }, [sceneBackgrounds, bgCategoryFilter, bgSortOrder, wpFilters.pinnedBgIds]);
+  }, [sceneBackgrounds, bgCategoryFilter, bgSortOrder, wpFilters.pinnedBgIds, wpFilters.bgFolders, activeVirtualFolder]);
 
   if (!open) return null;
 
@@ -2608,6 +2622,50 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
                       <option value="az">按名称 A-Z</option>
                     </select>
                   </div>
+                  {activeVirtualFolder ? (
+                    <div className="mb-1.5 flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-2.5 py-1">
+                      <div className="flex items-center gap-1 text-[10px] font-bold text-amber-800">
+                        <button
+                          type="button"
+                          onClick={() => setActiveVirtualFolder(null)}
+                          className="underline decoration-amber-400 hover:text-amber-950"
+                        >
+                          🏠 全部壁纸
+                        </button>
+                        <span className="text-amber-400">/</span>
+                        <span>📁 {activeVirtualFolder} ({filteredBackgrounds.length})</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const picked = pickRandomBackgroundInFolder(activeVirtualFolder, sceneBackgrounds, wpFilters.bgFolders, draftUrl);
+                          if (picked) {
+                            setDraftUrl(picked.imageUrl);
+                            if (typeof picked.overlay === 'number') setDraftOverlay(clampOverlay(picked.overlay / 100));
+                            if (picked.fit) setDraftFit(picked.fit);
+                            if (typeof picked.blur === 'number') setDraftBlur(clampBlur(picked.blur));
+                          }
+                        }}
+                        className="rounded-lg border border-amber-300 bg-white px-2 py-0.5 text-[9.5px] font-bold text-amber-700 hover:bg-amber-100"
+                      >
+                        🎲 随机换一张
+                      </button>
+                    </div>
+                  ) : virtualFolders.length > 0 ? (
+                    <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                      {virtualFolders.map((vf) => (
+                        <button
+                          key={vf.name}
+                          type="button"
+                          onClick={() => setActiveVirtualFolder(vf.name)}
+                          className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50/60 px-2 py-0.5 text-[9.5px] font-bold text-amber-800 hover:bg-amber-100"
+                        >
+                          <span>📁 {vf.name}</span>
+                          <span className="rounded bg-white/90 px-1 text-[8.5px] text-amber-700">{vf.count}</span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
                   <div className="grid grid-cols-2 gap-2 max-h-44 overflow-y-auto pr-0.5">
                     {filteredBackgrounds.map((bg) => (
                       <div
@@ -2649,15 +2707,32 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
                           </div>
                         </button>
                         <div className="flex items-center justify-between border-t border-slate-100 px-2 py-1">
-                          <span className="text-[8.5px] text-slate-400">{bg.cardId ? '当前角色' : '全局'}</span>
-                          <div className="flex items-center gap-2">
+                          <span className="truncate text-[8.5px] text-slate-400">
+                            {wpFilters.bgFolders[bg.id] ? `📁 ${wpFilters.bgFolders[bg.id]}` : (bg.cardId ? '当前角色' : '全局')}
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (editingFolderBgId === bg.id) {
+                                  setEditingFolderBgId(null);
+                                } else {
+                                  setEditingFolderBgId(bg.id);
+                                  setFolderInputDraft(wpFilters.bgFolders[bg.id] || '');
+                                }
+                              }}
+                              title="归类到虚拟文件夹（ST 1.17）"
+                              className="text-[9px] font-bold text-indigo-500 hover:text-indigo-700"
+                            >
+                              📁 夹
+                            </button>
                             <button
                               type="button"
                               onClick={() => setWpFilters(togglePinnedSceneBackground(bg.id))}
                               title={wpFilters.pinnedBgIds.includes(bg.id) ? '取消置顶收藏' : '置顶收藏此场景壁纸'}
                               className={`text-[9px] font-bold ${wpFilters.pinnedBgIds.includes(bg.id) ? 'text-amber-500' : 'text-slate-400 hover:text-amber-500'}`}
                             >
-                              {wpFilters.pinnedBgIds.includes(bg.id) ? '★ 已置顶' : '☆ 置顶'}
+                              {wpFilters.pinnedBgIds.includes(bg.id) ? '★' : '☆'}
                             </button>
                             <button
                               type="button"
@@ -2668,6 +2743,28 @@ export const TavernWallpaperModal: React.FC<TavernWallpaperModalProps> = ({
                             </button>
                           </div>
                         </div>
+                        {editingFolderBgId === bg.id && (
+                          <div className="flex items-center gap-1 border-t border-indigo-100 bg-indigo-50/40 px-2 py-1">
+                            <input
+                              type="text"
+                              maxLength={24}
+                              value={folderInputDraft}
+                              onChange={(e) => setFolderInputDraft(e.target.value)}
+                              placeholder="文件夹名（留空移出）"
+                              className="min-w-0 flex-1 rounded border border-indigo-200 bg-white px-1.5 py-0.5 text-[9.5px] text-slate-800"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setWpFilters(setSceneBackgroundFolder(bg.id, folderInputDraft));
+                                setEditingFolderBgId(null);
+                              }}
+                              className="rounded bg-indigo-600 px-1.5 py-0.5 text-[9px] font-bold text-white"
+                            >
+                              保存
+                            </button>
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>

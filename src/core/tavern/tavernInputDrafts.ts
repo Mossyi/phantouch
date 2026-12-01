@@ -114,3 +114,152 @@ export const clearCardInputDrafts = (cardId?: string | null): void => {
 export const clearTavernInputDraft = (cardId?: string | null, sessionId?: string | null): void => {
   saveTavernInputDraft(cardId, sessionId, '');
 };
+
+/**
+ * ST 社区核心扩展 `InputHistory`：已发送消息与 `/slash` 命令输入历史回溯
+ *
+ * 支持桌面 `Alt+↑ / Alt+↓` 逐条回溯、移动端点击历史芯片速填，自动去重并按最近时间排序。
+ */
+export const TAVERN_INPUT_HISTORY_KEY = 'ycy_tavern_input_history_v1';
+const MAX_INPUT_HISTORY_ITEMS = 80;
+const MAX_INPUT_HISTORY_CHARS = 4_000;
+
+export interface TavernInputHistoryEntry {
+  text: string;
+  isCommand: boolean;
+  cardId?: string;
+  createdAt: number;
+}
+
+const readInputHistoryRaw = (): TavernInputHistoryEntry[] => {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = JSON.parse(localStorage.getItem(TAVERN_INPUT_HISTORY_KEY) || '[]');
+    if (!Array.isArray(raw)) return [];
+    const out: TavernInputHistoryEntry[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const text = typeof (item as TavernInputHistoryEntry).text === 'string'
+        ? (item as TavernInputHistoryEntry).text.slice(0, MAX_INPUT_HISTORY_CHARS)
+        : '';
+      if (!text.trim()) continue;
+      const cardId = typeof (item as TavernInputHistoryEntry).cardId === 'string' && (item as TavernInputHistoryEntry).cardId?.trim()
+        ? (item as TavernInputHistoryEntry).cardId!.trim().slice(0, 120)
+        : undefined;
+      out.push({
+        text,
+        isCommand: text.trim().startsWith('/'),
+        ...(cardId ? { cardId } : {}),
+        createdAt: Number.isFinite(Number((item as TavernInputHistoryEntry).createdAt))
+          ? Number((item as TavernInputHistoryEntry).createdAt)
+          : Date.now(),
+      });
+    }
+    return out.slice(0, MAX_INPUT_HISTORY_ITEMS);
+  } catch {
+    return [];
+  }
+};
+
+const writeInputHistoryRaw = (entries: TavernInputHistoryEntry[]): boolean => {
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    localStorage.setItem(TAVERN_INPUT_HISTORY_KEY, JSON.stringify(entries.slice(0, MAX_INPUT_HISTORY_ITEMS)));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export const recordTavernInputHistory = (
+  text: string,
+  cardId?: string | null,
+): TavernInputHistoryEntry[] => {
+  const clean = String(text || '').trim().slice(0, MAX_INPUT_HISTORY_CHARS);
+  if (!clean) return readInputHistoryRaw();
+  const safeCardId = String(cardId || '').trim().slice(0, 120) || undefined;
+  const existing = readInputHistoryRaw().filter((item) => item.text !== clean);
+  const next: TavernInputHistoryEntry[] = [
+    {
+      text: clean,
+      isCommand: clean.startsWith('/'),
+      ...(safeCardId ? { cardId: safeCardId } : {}),
+      createdAt: Date.now(),
+    },
+    ...existing,
+  ].slice(0, MAX_INPUT_HISTORY_ITEMS);
+  writeInputHistoryRaw(next);
+  return next;
+};
+
+export const loadTavernInputHistory = (options?: {
+  cardId?: string | null;
+  filter?: 'all' | 'commands' | 'messages';
+  limit?: number;
+}): TavernInputHistoryEntry[] => {
+  let list = readInputHistoryRaw();
+  const filter = options?.filter || 'all';
+  if (filter === 'commands') list = list.filter((e) => e.isCommand);
+  else if (filter === 'messages') list = list.filter((e) => !e.isCommand);
+  const cardId = String(options?.cardId || '').trim();
+  if (cardId) {
+    // 当前角色卡与全局指令优先排前，保留其他卡记录便于复用
+    list = [...list].sort((a, b) => {
+      const aMatch = a.cardId === cardId || a.isCommand ? 1 : 0;
+      const bMatch = b.cardId === cardId || b.isCommand ? 1 : 0;
+      if (aMatch !== bMatch) return bMatch - aMatch;
+      return b.createdAt - a.createdAt;
+    });
+  }
+  const limit = Math.max(1, Math.min(MAX_INPUT_HISTORY_ITEMS, options?.limit ?? 30));
+  return list.slice(0, limit);
+};
+
+export const deleteTavernInputHistoryItem = (text: string): TavernInputHistoryEntry[] => {
+  const next = readInputHistoryRaw().filter((item) => item.text !== text);
+  writeInputHistoryRaw(next);
+  return next;
+};
+
+export const clearTavernInputHistory = (cardId?: string | null): void => {
+  const cleanCard = String(cardId || '').trim();
+  if (!cleanCard) {
+    writeInputHistoryRaw([]);
+    return;
+  }
+  writeInputHistoryRaw(readInputHistoryRaw().filter((item) => item.cardId !== cleanCard));
+};
+
+export const stepInputHistoryCursor = (
+  entries: readonly TavernInputHistoryEntry[],
+  currentIndex: number,
+  direction: 'prev' | 'next',
+  savedLiveDraft: string,
+  currentInput: string,
+): { nextIndex: number; nextText: string; nextSavedDraft: string } => {
+  if (entries.length === 0) {
+    return { nextIndex: -1, nextText: currentInput, nextSavedDraft: savedLiveDraft };
+  }
+  if (direction === 'prev') {
+    const nextSaved = currentIndex === -1 ? currentInput : savedLiveDraft;
+    const nextIdx = Math.min(entries.length - 1, currentIndex + 1);
+    return {
+      nextIndex: nextIdx,
+      nextText: entries[nextIdx]?.text ?? currentInput,
+      nextSavedDraft: nextSaved,
+    };
+  }
+  if (currentIndex <= 0) {
+    return {
+      nextIndex: -1,
+      nextText: currentIndex === 0 ? savedLiveDraft : currentInput,
+      nextSavedDraft: savedLiveDraft,
+    };
+  }
+  const nextIdx = currentIndex - 1;
+  return {
+    nextIndex: nextIdx,
+    nextText: entries[nextIdx]?.text ?? savedLiveDraft,
+    nextSavedDraft: savedLiveDraft,
+  };
+};

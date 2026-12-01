@@ -67,6 +67,8 @@ export interface LlmGenerationOptions {
   excludeBodyParams?: string[];
   openRouterMiddleOut?: 'auto' | 'on' | 'off';
   openRouterProviders?: string[];
+  /** ST 1.17 OpenRouter 供应商黑名单（provider.ignore），屏蔽限速/降智/审查节点 */
+  openRouterIgnoreProviders?: string[];
   openRouterQuantizations?: string[];
   openRouterAllowFallbacks?: boolean;
   topK?: number;
@@ -77,9 +79,14 @@ export interface LlmGenerationOptions {
   dryMultiplier?: number;
   dryBase?: number;
   dryAllowedLength?: number;
+  /** ST 1.16+ DRY 回看窗口长度（0 = 全上下文，1..8192） */
+  dryPenaltyLastN?: number;
   drySequenceBreakers?: string;
   xtcProbability?: number;
   xtcThreshold?: number;
+  /** ST 1.16 Adaptive-P 采样器目标概率（0..1）与衰减因子（0..0.99） */
+  adaptiveTarget?: number;
+  adaptiveDecay?: number;
   topNSigma?: number;
   typicalP?: number;
   topA?: number;
@@ -227,8 +234,11 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
   const dryMultiplier = parseOptNum(raw.dryMultiplier);
   const dryBase = parseOptNum(raw.dryBase);
   const dryAllowedLength = parseOptNum(raw.dryAllowedLength);
+  const dryPenaltyLastN = parseOptNum(raw.dryPenaltyLastN);
   const xtcProbability = parseOptNum(raw.xtcProbability);
   const xtcThreshold = parseOptNum(raw.xtcThreshold);
+  const adaptiveTarget = parseOptNum(raw.adaptiveTarget);
+  const adaptiveDecay = parseOptNum(raw.adaptiveDecay);
   const minTemp = parseOptNum(raw.minTemp);
   const maxTemp = parseOptNum(raw.maxTemp);
   const cfgScale = parseOptNum(raw.cfgScale);
@@ -286,6 +296,15 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
           )].slice(0, 10),
         }
       : {}),
+    ...(Array.isArray(raw.openRouterIgnoreProviders)
+      ? {
+          openRouterIgnoreProviders: [...new Set(
+            raw.openRouterIgnoreProviders
+              .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+              .map((s) => s.trim().slice(0, 60)),
+          )].slice(0, 12),
+        }
+      : {}),
     ...(Array.isArray(raw.openRouterQuantizations)
       ? {
           openRouterQuantizations: [...new Set(
@@ -313,9 +332,12 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
     ...(Number.isFinite(dryMultiplier) && dryMultiplier > 0 && dryMultiplier <= 5 ? { dryMultiplier: Math.round(dryMultiplier * 100) / 100 } : {}),
     ...(Number.isFinite(dryBase) && dryBase >= 1 && dryBase <= 4 ? { dryBase: Math.round(dryBase * 100) / 100 } : {}),
     ...(Number.isFinite(dryAllowedLength) && dryAllowedLength >= 1 && dryAllowedLength <= 20 ? { dryAllowedLength: Math.round(dryAllowedLength) } : {}),
+    ...(Number.isFinite(dryPenaltyLastN) && dryPenaltyLastN > 0 && dryPenaltyLastN <= 8_192 ? { dryPenaltyLastN: Math.round(dryPenaltyLastN) } : {}),
     ...(typeof raw.drySequenceBreakers === 'string' && raw.drySequenceBreakers.trim() ? { drySequenceBreakers: raw.drySequenceBreakers.trim().slice(0, 200) } : {}),
     ...(Number.isFinite(xtcProbability) && xtcProbability > 0 && xtcProbability <= 1 ? { xtcProbability: Math.round(xtcProbability * 1000) / 1000 } : {}),
     ...(Number.isFinite(xtcThreshold) && xtcThreshold >= 0 && xtcThreshold <= 0.5 ? { xtcThreshold: Math.round(xtcThreshold * 1000) / 1000 } : {}),
+    ...(Number.isFinite(adaptiveTarget) && adaptiveTarget > 0 && adaptiveTarget < 1 ? { adaptiveTarget: Math.round(adaptiveTarget * 1000) / 1000 } : {}),
+    ...(Number.isFinite(adaptiveDecay) && adaptiveDecay >= 0 && adaptiveDecay <= 0.99 ? { adaptiveDecay: Math.round(adaptiveDecay * 1000) / 1000 } : {}),
     ...(Number.isFinite(Number(raw.topNSigma)) && Number(raw.topNSigma) > 0 && Number(raw.topNSigma) <= 5 ? { topNSigma: Math.round(Number(raw.topNSigma) * 100) / 100 } : {}),
     ...(Number.isFinite(Number(raw.typicalP)) && Number(raw.typicalP) > 0 && Number(raw.typicalP) < 1 ? { typicalP: Math.round(Number(raw.typicalP) * 1000) / 1000 } : {}),
     ...(Number.isFinite(Number(raw.topA)) && Number(raw.topA) > 0 && Number(raw.topA) <= 1 ? { topA: Math.round(Number(raw.topA) * 1000) / 1000 } : {}),
@@ -336,7 +358,7 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
   };
 };
 
-const buildAdvancedOpenAiSamplerBody = (
+export const buildAdvancedOpenAiSamplerBody = (
   gen: LlmGenerationOptions,
   baseUrl = '',
   macroCtx?: CustomRequestMacroContext,
@@ -345,6 +367,9 @@ const buildAdvancedOpenAiSamplerBody = (
   const openRouterProviderBlock: Record<string, unknown> = {};
   if (gen.openRouterProviders && gen.openRouterProviders.length > 0) {
     openRouterProviderBlock.order = gen.openRouterProviders;
+  }
+  if (gen.openRouterIgnoreProviders && gen.openRouterIgnoreProviders.length > 0) {
+    openRouterProviderBlock.ignore = gen.openRouterIgnoreProviders;
   }
   if (gen.openRouterQuantizations && gen.openRouterQuantizations.length > 0) {
     openRouterProviderBlock.quantizations = gen.openRouterQuantizations;
@@ -381,6 +406,7 @@ const buildAdvancedOpenAiSamplerBody = (
     dry_multiplier: gen.dryMultiplier,
     ...(typeof gen.dryBase === 'number' ? { dry_base: gen.dryBase } : {}),
     ...(typeof gen.dryAllowedLength === 'number' ? { dry_allowed_length: gen.dryAllowedLength } : {}),
+    ...(typeof gen.dryPenaltyLastN === 'number' && gen.dryPenaltyLastN > 0 ? { dry_penalty_last_n: gen.dryPenaltyLastN } : {}),
     ...(gen.drySequenceBreakers ? {
       dry_sequence_breakers: (() => {
         try {
@@ -394,6 +420,10 @@ const buildAdvancedOpenAiSamplerBody = (
   ...(typeof gen.xtcProbability === 'number' && gen.xtcProbability > 0 ? {
     xtc_probability: gen.xtcProbability,
     ...(typeof gen.xtcThreshold === 'number' ? { xtc_threshold: gen.xtcThreshold } : {}),
+  } : {}),
+  ...(typeof gen.adaptiveTarget === 'number' && gen.adaptiveTarget > 0 && gen.adaptiveTarget < 1 ? {
+    adaptive_target: gen.adaptiveTarget,
+    ...(typeof gen.adaptiveDecay === 'number' ? { adaptive_decay: gen.adaptiveDecay } : {}),
   } : {}),
   ...(typeof gen.topNSigma === 'number' && gen.topNSigma > 0 ? { top_n_sigma: gen.topNSigma } : {}),
   ...(typeof gen.typicalP === 'number' && gen.typicalP > 0 && gen.typicalP < 1 ? { typical_p: gen.typicalP } : {}),

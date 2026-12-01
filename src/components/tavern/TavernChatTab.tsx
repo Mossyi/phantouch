@@ -169,10 +169,22 @@ import {
   buildWallpaperVignetteBackground,
   loadTavernWaifuMode,
   loadTavernWallpaperFilters,
+  pickRandomBackgroundInFolder,
   saveTavernWaifuMode,
   TAVERN_WALLPAPER_FILTERS_EVENT,
   type TavernWallpaperFilterConfig,
 } from '../../core/tavern/tavernWallpaperFilters';
+import {
+  clearOneShotGuidedPrompt,
+  consumeOneShotGuidedPrompt,
+  injectGuidedPromptIntoMessages,
+  peekOneShotGuidedPrompt,
+  setOneShotGuidedPrompt,
+  TAVERN_GUIDED_PRESETS,
+  type TavernGuidedGenMode,
+  type TavernGuidedGenPayload,
+} from '../../core/tavern/tavernGuidedGen';
+import { recordCardRevision } from '../../core/tavern/tavernCardRevisions';
 const TavernWaifuPortraitBar = lazy(() =>
   import('./TavernWaifuPortraitBar').then((m) => ({ default: m.TavernWaifuPortraitBar })),
 );
@@ -441,9 +453,13 @@ import {
   type TavernUtilityTaskKind,
 } from '../../core/tavern/tavernUtilityModel';
 import {
+  applyChatSystemPromptOverride,
   getTavernCardOverride,
+  loadChatSystemPromptOverride,
   resolveCardEffectiveJailbreakConfig,
   resolveCardEffectiveModelConfig,
+  saveChatSystemPromptOverride,
+  type TavernChatSysPromptOverride,
 } from '../../core/tavern/tavernCardOverrides';
 import {
   appendObjectiveChainSteps,
@@ -698,6 +714,7 @@ import {
   isTavernPromptSectionEnabled,
   mergeCustomStoppingStrings,
   playTavernReplyChime,
+  resolveEffectiveAdvancedSamplers,
   sanitizeTavernCustomCss,
   stitchUserPromptBias,
   toggleMarkdownSelection,
@@ -738,8 +755,14 @@ import {
   type ShockTagToolName,
 } from '../../core/tavern/tavernShockTagBridge';
 import {
+  clearTavernInputHistory,
+  deleteTavernInputHistoryItem,
   loadTavernInputDraft,
+  loadTavernInputHistory,
+  recordTavernInputHistory,
   saveTavernInputDraft,
+  stepInputHistoryCursor,
+  type TavernInputHistoryEntry,
 } from '../../core/tavern/tavernInputDrafts';
 import {
   TAVERN_QUICK_FORMAT_ACTIONS,
@@ -1824,6 +1847,46 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   }, []);
   const effectiveWallpaperFilterCss = buildWallpaperFilterCss(effectiveSceneWallpaperBlur, wallpaperFilters);
   const effectiveWallpaperVignetteBg = buildWallpaperVignetteBackground(wallpaperFilters.vignette);
+  const getGuidedSessionKey = () => `${activeCard.id}::${branchLibraryRef.current?.activeSessionId || 'main'}`;
+  const [guidedPrompt, setGuidedPromptState] = useState<TavernGuidedGenPayload | null>(() => peekOneShotGuidedPrompt(`${activeCard.id}::main`));
+  const [showGuidedBar, setShowGuidedBar] = useState(false);
+  const [guidedDraftText, setGuidedDraftText] = useState('');
+  const [guidedDraftMode, setGuidedDraftMode] = useState<TavernGuidedGenMode>('send');
+  const [showInputHistoryBar, setShowInputHistoryBar] = useState(false);
+  const [inputHistoryFilter, setInputHistoryFilter] = useState<'all' | 'commands' | 'messages'>('all');
+  const [inputHistoryVersion, setInputHistoryVersion] = useState(0);
+  const inputHistoryCursorRef = useRef<number>(-1);
+  const inputHistorySavedDraftRef = useRef<string>('');
+  const [chatSysPromptOverride, setChatSysPromptOverrideState] = useState<TavernChatSysPromptOverride | null>(
+    () => loadChatSystemPromptOverride(activeCard.id, 'main'),
+  );
+  const [showChatSysPromptBar, setShowChatSysPromptBar] = useState(false);
+  const [chatSysPromptDraft, setChatSysPromptDraft] = useState('');
+  const [chatSysPromptMode, setChatSysPromptMode] = useState<'replace' | 'append'>('append');
+  useEffect(() => {
+    const sessId = branchLibraryRef.current?.activeSessionId || 'main';
+    const nextKey = `${activeCard.id}::${sessId}`;
+    setGuidedPromptState(peekOneShotGuidedPrompt(nextKey));
+    const loadedOverride = loadChatSystemPromptOverride(activeCard.id, sessId);
+    setChatSysPromptOverrideState(loadedOverride);
+    setChatSysPromptDraft(loadedOverride?.text || '');
+    setChatSysPromptMode(loadedOverride?.mode || 'append');
+    inputHistoryCursorRef.current = -1;
+    inputHistorySavedDraftRef.current = '';
+  }, [activeCard.id, activeArchiveId]);
+  const inputHistoryEntries = useMemo<TavernInputHistoryEntry[]>(
+    () => loadTavernInputHistory({ cardId: activeCard.id, filter: inputHistoryFilter, limit: 24 }),
+    [activeCard.id, inputHistoryFilter, inputHistoryVersion],
+  );
+  const checkpointByMessageId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const arch of archives) {
+      if (arch.kind === 'checkpoint' && arch.sourceMessageId && !map.has(arch.sourceMessageId)) {
+        map.set(arch.sourceMessageId, arch.title.replace(/^检查点\s*·\s*/, '').slice(0, 24) || '存档点');
+      }
+    }
+    return map;
+  }, [archives]);
 
   const processAudioAttachmentFiles = async (fileList: File[]) => {
     const remainingSlots = MAX_TAVERN_AUDIO_ATTACHMENTS - attachedAudios.length;
@@ -6520,10 +6583,17 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       const expandedPresetImp = presetImpPrompt
         ? expandTavernMacros(presetImpPrompt, buildRichMacroContext(historySnapshot, userName, chatVariables))
         : '';
-      const rawImpPrefill = store.getGenerationConfig().assistantImpersonationPrefill || '';
+      const genCfgSnap = store.getGenerationConfig();
+      const rawImpPrefill = genCfgSnap.assistantImpersonationPrefill || '';
       const expandedImpPrefill = rawImpPrefill
         ? expandTavernMacros(rawImpPrefill, buildRichMacroContext(historySnapshot, userName, chatVariables)).trim()
         : '';
+      const lastUserDraftPrefix = genCfgSnap.impersonateLastUserPrefix && input.trim()
+        ? input.trim()
+        : '';
+      const combinedImpPrefill = [expandedImpPrefill, lastUserDraftPrefix].filter(Boolean).join('');
+      const impGuided = consumeOneShotGuidedPrompt(getGuidedSessionKey(), 'impersonate');
+      if (impGuided) setGuidedPromptState(null);
       const recent = historySnapshot
         .filter((m) => !m.hiddenFromAi)
         .slice(-10)
@@ -6539,8 +6609,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       const userPrompt = [
         `【当前场景】${activeCard.scenario || activeCard.description.slice(0, 400)}`,
         recent ? `【近期对话】\n${recent}` : '',
+        impGuided?.text ? `【本轮临时导演引导】${impGuided.text}` : '',
         guidance.trim() ? `【玩家指定方向】${guidance.trim()}` : '请结合上下文自然接话。',
-        expandedImpPrefill ? `【请紧接以下开头继续往下写，不要重复开头本身】\n${expandedImpPrefill}` : '',
+        combinedImpPrefill ? `【请紧接以下开头继续往下写，不要重复开头本身】\n${combinedImpPrefill}` : '',
       ].filter(Boolean).join('\n\n');
       const raw = await runTavernTextModel(systemPrompt, userPrompt, controller.signal, 'impersonate');
       if (
@@ -6955,17 +7026,87 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           if (field === 'scenario') return activeCard.scenario || '';
           if (field === 'first_mes' || field === 'firstmessage') return activeCard.firstMessage || '';
           if (field === 'notes' || field === 'creator_notes') return activeCard.creatorNotes || '';
+          if (field === 'system' || field === 'systemprompt') return activeCard.systemPromptAddon || '';
           if (field === 'version') return activeCard.characterVersion || '';
           if (field === 'tags') return (activeCard.tags || []).join(', ') || activeCard.tag || '';
           return '';
+        },
+        setCharacterField: async (field, value) => {
+          const patch: Partial<TavernCharacterCard> = {};
+          if (field === 'notes' || field === 'creator_notes') patch.creatorNotes = value.slice(0, 8_000);
+          else if (field === 'scenario') patch.scenario = value.slice(0, 12_000);
+          else if (field === 'personality') patch.personality = value.slice(0, 12_000);
+          else if (field === 'description') patch.description = value.slice(0, 16_000);
+          else if (field === 'system' || field === 'systemprompt') patch.systemPromptAddon = value.slice(0, 8_000);
+          else return false;
+          recordCardRevision(activeCard, `/char-set ${field}`);
+          return await store.patchCardInPlaceAsync(activeCard.id, patch);
         },
         listCheckpoints: () => {
           const lib = branchLibraryRef.current;
           const sessions = lib?.sessions || [];
           const branchLines = sessions.map((s) => `${s.sessionId === lib?.activeSessionId ? '★ ' : ''}分支 ${s.sessionId}`);
-          const archLines = archives.slice(0, 10).map((a) => `存档「${a.title}」(${a.messages.length}楼)`);
+          const archLines = archives.slice(0, 10).map((a) => `${a.kind === 'checkpoint' ? '🚩 ' : ''}存档「${a.title}」(${a.messages.length}楼)`);
           const combined = [...branchLines, ...archLines];
           return combined.length > 0 ? combined.join('\n') : '当前仅有主线分支';
+        },
+        jumpCheckpoint: async (query) => {
+          const checkpoints = archives.filter((a) => a.kind === 'checkpoint');
+          const pool = checkpoints.length > 0 ? checkpoints : archives;
+          if (pool.length === 0) return null;
+          const idxNum = Number(query);
+          let matched: TavernChatArchive | undefined;
+          if (Number.isInteger(idxNum) && idxNum >= 1 && idxNum <= pool.length) {
+            matched = pool[idxNum - 1];
+          } else {
+            const q = query.toLowerCase();
+            matched = pool.find((a) => a.title.toLowerCase().includes(q));
+          }
+          if (!matched) return null;
+          const ok = await restoreArchive(matched);
+          return ok ? matched.title : null;
+        },
+        setGuidedPrompt: (text, mode = 'send') => {
+          const k = getGuidedSessionKey();
+          if (!text.trim()) {
+            clearOneShotGuidedPrompt(k);
+            setGuidedPromptState(null);
+            return;
+          }
+          const saved = setOneShotGuidedPrompt(k, { text, mode });
+          setGuidedPromptState(saved);
+        },
+        getLastReasoning: () => {
+          const lastAi = [...messagesRef.current].reverse().find((m) => m.role === 'assistant');
+          return lastAi?.thinking || '';
+        },
+        setLastReasoning: (text) => {
+          const lastAi = [...messagesRef.current].reverse().find((m) => m.role === 'assistant');
+          if (!lastAi) return false;
+          handleEditMessageThinking(lastAi.id, text);
+          return true;
+        },
+        switchBackgroundFolder: (folder) => {
+          const picked = pickRandomBackgroundInFolder(folder, sceneBackgrounds, wallpaperFilters.bgFolders, effectiveSceneWallpaper);
+          if (!picked) return null;
+          const nextOverlay = typeof picked.overlay === 'number' ? Math.min(0.85, Math.max(0.2, picked.overlay / 100)) : effectiveSceneWallpaperOverlay;
+          setCardWallpaperOverride({
+            wallpaper: picked.imageUrl,
+            overlay: nextOverlay,
+            fit: picked.fit || effectiveSceneWallpaperFit,
+            blur: typeof picked.blur === 'number' ? picked.blur : effectiveSceneWallpaperBlur,
+          });
+          return picked.name;
+        },
+        setChatSystemPromptOverride: (text, mode = 'append') => {
+          const sessId = branchLibraryRef.current?.activeSessionId || 'main';
+          const saved = saveChatSystemPromptOverride(activeCard.id, sessId, text ? { text, mode } : null);
+          setChatSysPromptOverrideState(saved);
+          setChatSysPromptDraft(saved?.text || '');
+          setChatSysPromptMode(saved?.mode || 'append');
+          return saved
+            ? `已设置本会话系统提示词覆盖（${saved.mode === 'replace' ? '完整覆写' : '追加模式'}，${saved.text.length} 字）`
+            : '已清除本会话独立系统提示词覆盖';
         },
         triggerSummarize: async () => {
           await runMemorySummary(messagesRef.current, memoryState);
@@ -8201,6 +8342,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           const label = title || `检查点 · ${history.length}楼`;
           void store.saveChatArchiveAsync(activeCard.id, history, 'checkpoint', label, {
             parentArchiveId: activeArchiveId || undefined,
+            sourceMessageId: history[history.length - 1]?.id,
             branchMemory: branchLibraryRef.current ? archiveBranchSnapshot(branchLibraryRef.current, history) : undefined,
           }).then((saved) => {
             if (!saved) {
@@ -8268,6 +8410,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     if (branchCommitBusyRef.current || isLoadingRef.current || requestControllerRef.current) return;
     const candidateSlashText = (forcedPrompt ?? input).trim();
     const isOocTurn = forcedOoc ?? isOOCMode;
+    if (candidateSlashText && !forcedPrompt && typeof recordTavernInputHistory === 'function') {
+      recordTavernInputHistory(candidateSlashText, activeCard.id);
+      if (typeof setInputHistoryVersion === 'function') setInputHistoryVersion((v) => v + 1);
+      if (typeof inputHistoryCursorRef !== 'undefined') inputHistoryCursorRef.current = -1;
+      if (typeof inputHistorySavedDraftRef !== 'undefined') inputHistorySavedDraftRef.current = '';
+    }
     if (!isOocTurn && isTavernSlashScript(candidateSlashText)) {
       const error = await executeSlashInput(candidateSlashText, !forcedPrompt, origin);
       if (error) showFeatureNotice(error);
@@ -9268,6 +9416,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           model: tavernModelConfig.model,
         };
       } else {
+        const activeTurnSessionId = branchLibraryRef.current?.activeSessionId || 'main';
+        const activeChatSysOverride = typeof loadChatSystemPromptOverride === 'function'
+          ? loadChatSystemPromptOverride(activeCard.id, activeTurnSessionId)
+          : null;
+        const turnGuidedPrompt = typeof consumeOneShotGuidedPrompt === 'function'
+          ? consumeOneShotGuidedPrompt(`${activeCard.id}::${activeTurnSessionId}`)
+          : null;
+        if (turnGuidedPrompt && typeof setGuidedPromptState === 'function') setGuidedPromptState(null);
         const buildCompiledForChannel = (modelId: string, pure: boolean, requiredOnly = false) => {
           const channelFormats = getActivePresetNudgePrompts(currentJailbreakConfig, modelId);
           const channelMacroCtx = { ...jbMacroCtx, model: modelId, ...(pure ? { readOnly: true } : {}) };
@@ -9347,13 +9503,28 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             currentGenerationConfig.customStoppingStrings,
             (s) => expandTavernMacros(s, { ...turnMacroCtxWithOutlets, model: modelId, ...(pure ? { readOnly: true } : {}) }),
           );
-          const compiledMessagesWithBias = !compiled.activePrefillText && expandedUserBias
+          const compiledWithSysOverride = activeChatSysOverride && typeof applyChatSystemPromptOverride === 'function'
+            ? {
+                ...compiled,
+                systemPrompt: applyChatSystemPromptOverride(compiled.systemPrompt, activeChatSysOverride, {
+                  charName: activeCard.nickname || activeCard.name,
+                  userName,
+                }),
+              }
+            : compiled;
+          const guidedBaseMessages = turnGuidedPrompt && typeof injectGuidedPromptIntoMessages === 'function'
+            ? injectGuidedPromptIntoMessages(compiledWithSysOverride.messages, turnGuidedPrompt, {
+                charName: activeCard.nickname || activeCard.name,
+                userName,
+              })
+            : compiledWithSysOverride.messages;
+          const compiledMessagesWithBias = !compiledWithSysOverride.activePrefillText && expandedUserBias
             ? [
-                ...compiled.messages,
+                ...guidedBaseMessages,
                 { id: `jb_pf_user_bias_${Date.now()}`, role: 'assistant' as const, content: expandedUserBias, timestamp: Date.now() },
               ]
-            : compiled.messages;
-          return { compiled, effectivePrefillText, effectiveStopStrings, compiledMessagesWithBias };
+            : guidedBaseMessages;
+          return { compiled: compiledWithSysOverride, effectivePrefillText, effectiveStopStrings, compiledMessagesWithBias };
         };
         const formatAttemptHistory = (items: ReturnType<typeof buildCompiledForChannel>['compiledMessagesWithBias']) => items.map((message) => ({
           id: message.id,
@@ -9446,6 +9617,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 customHeaders: channelCfg.customHeaders,
                 customBody: channelCfg.customBody,
               } : {}),
+              ...(typeof resolveEffectiveAdvancedSamplers === 'function'
+                ? resolveEffectiveAdvancedSamplers(currentGenerationConfig, channelCustom ? channelCfg : null)
+                : {}),
             },
           });
         };
@@ -9517,7 +9691,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 userName,
               },
               ...(enableTavernTools ? {
-                maxToolIterations: tavernModelConfig.toolRecursionLimit,
+                maxToolIterations: channelCfg.toolRecursionLimit ?? currentGenerationConfig.toolCallingMaxRounds ?? 5,
                 customTools: typeof getEffectiveTavernTools === 'function'
                   ? getEffectiveTavernTools(undefined, { enableImageTool: imageModelEnabledForTool, mcpTools: mcpTurn.tools })
                   : TAVERN_BUILTIN_TOOLS,
@@ -10950,16 +11124,17 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     }
   };
 
-  const saveMessageCheckpoint = async (message: ChatMsg) => {
+  const saveMessageCheckpoint = async (message: ChatMsg, customTitle?: string): Promise<TavernChatArchive | null> => {
     const currentList = messagesRef.current;
     const messageIndex = currentList.findIndex((candidate) => candidate.id === message.id);
-    if (messageIndex < 0) return;
+    if (messageIndex < 0) return null;
     const checkpointMessages = currentList.slice(0, messageIndex + 1);
+    const title = customTitle?.trim() || `检查点 · ${message.content.replace(/\s+/g, ' ').slice(0, 34) || '剧情节点'}`;
     const archive = await store.saveChatArchiveAsync(
       activeCard.id,
       checkpointMessages,
       'checkpoint',
-      `检查点 · ${message.content.replace(/\s+/g, ' ').slice(0, 34) || '剧情节点'}`,
+      title,
       {
         parentArchiveId: activeArchiveId || undefined,
         sourceMessageId: message.id,
@@ -10968,11 +11143,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     );
     if (!archive) {
       showFeatureNotice('检查点保存失败，本地空间可能不足');
-      return;
+      return null;
     }
     await refreshArchives();
     setAssistantMessageMenu(null);
-    showFeatureNotice('已保存消息检查点，可随时从这里开启分支');
+    showFeatureNotice(`🚩 已静默保存存档点「${title}」（停留在当前楼层）`);
+    return archive;
   };
 
   // ST 1.19 `bookmarks.js` 从任意楼层一键分叉新分支（先自动归档保留原时间线，再切入新分支）
@@ -11873,6 +12049,44 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   </button>
                   <button
                     type="button"
+                    onClick={() => {
+                      setShowHeaderMoreMenu(false);
+                      setGuidedDraftText(guidedPrompt?.text || '');
+                      setGuidedDraftMode(guidedPrompt?.mode || 'send');
+                      setShowGuidedBar((v) => !v);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-violet-50 hover:text-violet-700"
+                  >
+                    <span className="flex items-center gap-2"><span className="text-xs">🎯</span>单轮导演引导</span>
+                    {guidedPrompt && <span className="rounded bg-violet-100 px-1 text-[8.5px] font-black text-violet-700">待生效</span>}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHeaderMoreMenu(false);
+                      setInputHistoryVersion((v) => v + 1);
+                      setShowInputHistoryBar((v) => !v);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-sky-50 hover:text-sky-700"
+                  >
+                    <span className="flex items-center gap-2"><span className="text-xs">🕘</span>输入历史回溯</span>
+                    {inputHistoryEntries.length > 0 && <span className="text-[9px] font-mono text-slate-400">{inputHistoryEntries.length}</span>}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHeaderMoreMenu(false);
+                      setChatSysPromptDraft(chatSysPromptOverride?.text || '');
+                      setChatSysPromptMode(chatSysPromptOverride?.mode || 'append');
+                      setShowChatSysPromptBar((v) => !v);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-emerald-50 hover:text-emerald-700"
+                  >
+                    <span className="flex items-center gap-2"><span className="text-xs">📝</span>本会话系统指令</span>
+                    {chatSysPromptOverride && <span className="rounded bg-emerald-100 px-1 text-[8.5px] font-black text-emerald-700">已覆写</span>}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => { setShowHeaderMoreMenu(false); setShowGroupModal(true); }}
                     className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-600"
                   >
@@ -12285,6 +12499,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   onCopyMessage={stableMsgHandlers.onCopyMessage}
                   onSpeak={stableMsgHandlers.onSpeak}
                   onSaveCheckpoint={stableMsgHandlers.onSaveCheckpoint}
+                  checkpointLabel={checkpointByMessageId.get(msg.id)}
+                  onOpenCheckpoint={() => setShowBranchTree(true)}
                   onGenerateAiImage={stableMsgHandlers.onGenerateAiImage}
                   onSwitchCandidate={stableMsgHandlers.onSwitchCandidate}
                   onDeleteCandidate={stableMsgHandlers.onDeleteCandidate}
@@ -13154,6 +13370,243 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             </div>
           )}
 
+          {guidedPrompt && !showGuidedBar && (
+            <div className="mb-1.5 flex items-center justify-between gap-2 rounded-2xl border border-violet-200 bg-violet-50/90 px-2.5 py-1 text-[10.5px] text-violet-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setGuidedDraftText(guidedPrompt.text);
+                  setGuidedDraftMode(guidedPrompt.mode);
+                  setShowGuidedBar(true);
+                }}
+                className="min-w-0 flex-1 truncate text-left font-bold"
+                title="点击编辑单轮导演引导"
+              >
+                🎯 单轮引导（{guidedPrompt.mode} · 仅下轮生效）：{guidedPrompt.text}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  clearOneShotGuidedPrompt(getGuidedSessionKey());
+                  setGuidedPromptState(null);
+                }}
+                className="shrink-0 rounded-lg border border-violet-200 bg-white px-1.5 py-0.5 text-[9.5px] font-bold text-violet-600 hover:bg-violet-100"
+              >
+                清空
+              </button>
+            </div>
+          )}
+
+          {showGuidedBar && (
+            <div className="mb-1.5 space-y-1.5 rounded-2xl border border-violet-200 bg-white/95 p-2.5 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-black text-violet-700">🎯 单轮临时导演引导（消费一次后自动清除）</span>
+                <button type="button" onClick={() => setShowGuidedBar(false)} className="text-[10px] font-bold text-slate-400 hover:text-slate-600">收起</button>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {TAVERN_GUIDED_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => {
+                      setGuidedDraftText(preset.text);
+                      setGuidedDraftMode(preset.mode);
+                    }}
+                    className="rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-[9.5px] font-bold text-violet-700 hover:bg-violet-100"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+              <textarea
+                rows={2}
+                maxLength={1500}
+                value={guidedDraftText}
+                onChange={(e) => setGuidedDraftText(e.target.value)}
+                placeholder="输入仅对下一次回复生效的临时导演指令（支持 {{char}} / {{user}}）…"
+                className="w-full resize-none rounded-xl border border-violet-200 bg-violet-50/30 px-2.5 py-1.5 text-[11px] text-slate-800 outline-none focus:border-violet-400 focus:bg-white"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1 text-[9.5px]">
+                  {(['send', 'swipe', 'continue', 'impersonate'] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setGuidedDraftMode(m)}
+                      className={`rounded-lg px-2 py-0.5 font-bold ${
+                        guidedDraftMode === m ? 'bg-violet-600 text-white' : 'border border-slate-200 bg-white text-slate-600'
+                      }`}
+                    >
+                      {m === 'send' ? '通用/发送' : m === 'swipe' ? '重摇' : m === 'continue' ? '续写' : '代写'}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearOneShotGuidedPrompt(getGuidedSessionKey());
+                      setGuidedPromptState(null);
+                      setGuidedDraftText('');
+                      setShowGuidedBar(false);
+                    }}
+                    className="rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-bold text-slate-500"
+                  >
+                    清除
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const saved = setOneShotGuidedPrompt(getGuidedSessionKey(), { text: guidedDraftText, mode: guidedDraftMode });
+                      setGuidedPromptState(saved);
+                      setShowGuidedBar(false);
+                      showFeatureNotice(saved ? '🎯 单轮导演引导已挂载，下一次生成自动生效并清空' : '已清除单轮导演引导');
+                    }}
+                    className="rounded-lg bg-violet-600 px-2.5 py-1 text-[10px] font-black text-white hover:bg-violet-700"
+                  >
+                    挂载本轮
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {showInputHistoryBar && (
+            <div className="mb-1.5 space-y-1.5 rounded-2xl border border-sky-200 bg-white/95 p-2.5 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-black text-sky-700">🕘 输入历史回溯（桌面亦可用 Alt+↑ / Alt+↓）</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearTavernInputHistory(activeCard.id);
+                      setInputHistoryVersion((v) => v + 1);
+                    }}
+                    className="text-[9.5px] font-bold text-rose-500 hover:text-rose-700"
+                  >
+                    清空本卡
+                  </button>
+                  <button type="button" onClick={() => setShowInputHistoryBar(false)} className="text-[10px] font-bold text-slate-400 hover:text-slate-600">收起</button>
+                </div>
+              </div>
+              <div className="flex items-center gap-1">
+                {([
+                  { id: 'all' as const, label: '全部' },
+                  { id: 'commands' as const, label: '/斜杠命令' },
+                  { id: 'messages' as const, label: '剧情消息' },
+                ]).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setInputHistoryFilter(tab.id)}
+                    className={`rounded-full px-2 py-0.5 text-[9.5px] font-bold ${
+                      inputHistoryFilter === tab.id ? 'bg-sky-600 text-white' : 'border border-sky-100 bg-sky-50/60 text-sky-700'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              {inputHistoryEntries.length === 0 ? (
+                <p className="text-[10px] text-slate-400">暂无已发送历史记录。</p>
+              ) : (
+                <div data-allow-scroll="true" className="max-h-32 space-y-1 overflow-y-auto pr-0.5">
+                  {inputHistoryEntries.map((item) => (
+                    <div key={`${item.createdAt}_${item.text.slice(0, 20)}`} className="flex items-center gap-1.5 rounded-xl border border-slate-100 bg-slate-50/70 px-2 py-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInput(item.text);
+                          setShowInputHistoryBar(false);
+                          inputRef.current?.focus();
+                        }}
+                        className="min-w-0 flex-1 truncate text-left text-[10.5px] text-slate-700 hover:text-sky-700"
+                      >
+                        {item.isCommand && <span className="mr-1 rounded bg-sky-100 px-1 font-mono text-[9px] font-bold text-sky-700">CMD</span>}
+                        {item.text}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          deleteTavernInputHistoryItem(item.text);
+                          setInputHistoryVersion((v) => v + 1);
+                        }}
+                        className="shrink-0 text-[9.5px] text-slate-400 hover:text-rose-500"
+                        title="删除该条历史"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {showChatSysPromptBar && (
+            <div className="mb-1.5 space-y-1.5 rounded-2xl border border-emerald-200 bg-white/95 p-2.5 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-black text-emerald-700">📝 本会话独立系统指令（ST 1.14 Per-Chat Override）</span>
+                <button type="button" onClick={() => setShowChatSysPromptBar(false)} className="text-[10px] font-bold text-slate-400 hover:text-slate-600">收起</button>
+              </div>
+              <textarea
+                rows={3}
+                maxLength={8000}
+                value={chatSysPromptDraft}
+                onChange={(e) => setChatSysPromptDraft(e.target.value)}
+                placeholder="只对当前角色当前剧情分支生效，不影响全局预设或其他分支（支持 {{char}} / {{user}}）…"
+                className="w-full resize-none rounded-xl border border-emerald-200 bg-emerald-50/20 px-2.5 py-1.5 text-[11px] text-slate-800 outline-none focus:border-emerald-400 focus:bg-white"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1 text-[9.5px]">
+                  <button
+                    type="button"
+                    onClick={() => setChatSysPromptMode('append')}
+                    className={`rounded-lg px-2 py-0.5 font-bold ${chatSysPromptMode === 'append' ? 'bg-emerald-600 text-white' : 'border border-slate-200 text-slate-600'}`}
+                  >
+                    追加到系统指令末尾
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChatSysPromptMode('replace')}
+                    className={`rounded-lg px-2 py-0.5 font-bold ${chatSysPromptMode === 'replace' ? 'bg-emerald-600 text-white' : 'border border-slate-200 text-slate-600'}`}
+                  >
+                    完整覆写主系统指令
+                  </button>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const sessId = branchLibraryRef.current?.activeSessionId || 'main';
+                      saveChatSystemPromptOverride(activeCard.id, sessId, null);
+                      setChatSysPromptOverrideState(null);
+                      setChatSysPromptDraft('');
+                      setShowChatSysPromptBar(false);
+                      showFeatureNotice('已清除本会话系统指令覆盖');
+                    }}
+                    className="rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-bold text-slate-500"
+                  >
+                    恢复默认
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const sessId = branchLibraryRef.current?.activeSessionId || 'main';
+                      const saved = saveChatSystemPromptOverride(activeCard.id, sessId, { text: chatSysPromptDraft, mode: chatSysPromptMode });
+                      setChatSysPromptOverrideState(saved);
+                      setShowChatSysPromptBar(false);
+                      showFeatureNotice(saved ? `📝 已保存本会话系统指令（${saved.mode === 'replace' ? '覆写' : '追加'}）` : '已清除本会话系统指令覆盖');
+                    }}
+                    className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[10px] font-black text-white hover:bg-emerald-700"
+                  >
+                    保存本会话
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="flex min-w-0 items-center gap-2" data-composer-row="slim">
             <input
               ref={imageInputRef}
@@ -13211,6 +13664,23 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               onDrop={handleDrop}
               onDragOver={(e) => e.preventDefault()}
               onKeyDown={(event) => {
+                if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+                  const entries = loadTavernInputHistory({ cardId: activeCard.id, filter: 'all', limit: 40 });
+                  if (entries.length > 0) {
+                    event.preventDefault();
+                    const stepped = stepInputHistoryCursor(
+                      entries,
+                      inputHistoryCursorRef.current,
+                      event.key === 'ArrowUp' ? 'prev' : 'next',
+                      inputHistorySavedDraftRef.current,
+                      input,
+                    );
+                    inputHistoryCursorRef.current = stepped.nextIndex;
+                    inputHistorySavedDraftRef.current = stepped.nextSavedDraft;
+                    setInput(stepped.nextText);
+                    return;
+                  }
+                }
                 if (generationConfig.enableMdHotkeys !== false && (event.ctrlKey || event.metaKey) && !event.altKey) {
                   let mdMarker = '';
                   if (event.shiftKey && event.code === 'Backquote') mdMarker = '~~';

@@ -25,11 +25,15 @@ export default defineConfig({
             if (/\/(tavernRemoteSync|tavernSyncCrypto|stExtensionHost|tavernMcpClient|tavernVectorMemory|tavernDataBank|tavernToolCalling)/.test(id)) return 'tavern-sync-ext';
             if (/\/(tavernWorldClock|tavernSwipeCompare|tavernDirectorStage|tavernPlotOracle|tavernWritingAnalytics|tavernInventory|tavernClueBoard|tavernWordBan|tavernNarrativeStyle|tavernArcBeats|tavernLocationMap|tavernWardrobe|tavernSpeechStyle|tavernFactions|tavernStatusEffects|tavernInWorldMessages|tavernContractsLedger|tavernPsychProfile|tavernMilestones|tavernOutputBlueprint|tavernCharacterStats|tavernGroupRelations|tavernPhraseSnippets|tavernStoryChoices|tavernDiceTray|tavernQuoteCard|tavernNovelExport|tavernSlopInspector|tavernCostEstimator|tavernThemeGenerator)/.test(id)) return 'tavern-workshop';
             if (/\/(presetCards)/.test(id)) return 'tavern-preset-cards';
-            if (/\/(tavernInputFormat|tavernInputDrafts|tavernTokenSlices|tavernCardThemes|tavernWebScraper|tavernWikiScraper|tavernImageModes|tavernTextBlip|tavernSettingSearch|tavernHotkeys|tavernApiBalance|tavernDiagnostics|tavernDataMaid|tavernKeyPool|tavernCustomModels|tavernPresetDiff|tavernHardwareAuditLog|tavernRecentChats|tavernOfficialPresets|tavernLifetimeStats|tavernBackgroundTasks|tavernWallpaperFilters|tavernCardRevisions)/.test(id)) return 'tavern-utilities';
+            if (/\/(tavernInputFormat|tavernInputDrafts|tavernTokenSlices|tavernCardThemes|tavernWebScraper|tavernWikiScraper|tavernImageModes|tavernTextBlip|tavernSettingSearch|tavernHotkeys|tavernApiBalance|tavernDiagnostics|tavernDataMaid|tavernKeyPool|tavernCustomModels|tavernPresetDiff|tavernHardwareAuditLog|tavernRecentChats|tavernOfficialPresets|tavernLifetimeStats|tavernBackgroundTasks|tavernWallpaperFilters|tavernCardRevisions|tavernGuidedGen)/.test(id)) return 'tavern-utilities';
             if (/\/(tavernRichDocParser)/.test(id)) return 'tavern-rich-doc-parser';
             if (/\/(tavernImageGenerator|comfyUiImage|tavernImageCaption|tavernImageStorage|tavernImagePrompt|sceneAudio|tavernAudioAttachments|tavernTextAttachments|tavernExternalMedia|tavernTranslator|tavernSpeechCommands)/.test(id)) return 'tavern-media-ext';
             if (/\/(hardwareLorebook|tavernChatBackups|signInCodeEngine|tavernNotepad|tavernGroupChat|tavernObjectives|tavernMemoryBooks|tavernSceneTracker|tavernPersonaOverlay|tavernGlobalSearch|tavernReasoningTemplates|tavernLogitBias|tavernReplySuggestions|tavernSteppedThinking|tavernTagManager|tavernChatActions|messageFinder|tavernQuickReplies)/.test(id)) return 'tavern-features-ext';
-            return 'tavern-core';
+            if (/\/(tavernWorldbooks)\.ts$/.test(id)) return 'tavern-worldbooks';
+            if (/\/(tavernJailbreak|tavernConnectionProfiles|tavernCardOverrides|tavernUtilityModel|immersiveTemplateGeneration)\.ts$/.test(id)) return 'tavern-jailbreak';
+            if (/\/(tavernVariables|tavernHardwareDispatch|tavernShockTagBridge|tavernSlashCommands|tavernMacros|tavernRegexScripts|tavernAuthorNote)\.ts$/.test(id)) return 'tavern-script-engine';
+            if (/\/(tavernData|tavernBranchMemory)\.ts$/.test(id)) return 'tavern-core';
+            return 'tavern-foundation';
           }
           return undefined;
         },

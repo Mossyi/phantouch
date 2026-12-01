@@ -183,6 +183,16 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'clipboard-set', usage: '/clipboard-set [文本]', description: 'ST 1.19 将参数或 {{pipe}} 写入系统剪贴板', insertText: '/clipboard-set ', category: 'script' },
   { name: 'branch-create', usage: '/branch-create [分支名]', description: 'ST 1.19 在当前楼层创建一个新剧情分支', insertText: '/branch-create ', category: 'chat' },
   { name: 'checkpoint-list', usage: '/checkpoint-list', description: 'ST 1.19 列出当前会话检查点与分支摘要写入 {{pipe}}', insertText: '/checkpoint-list', category: 'chat' },
+  { name: 'checkpoint-create', usage: '/checkpoint-create [名称]', description: 'ST 原生静默存档点：留在当前楼层不动，拍下命名里程碑', insertText: '/checkpoint-create ', category: 'chat' },
+  { name: 'checkpoint-go', usage: '/checkpoint-go <名称或序号>', description: '按名称或序号跳转到已保存的静默存档点', insertText: '/checkpoint-go 1', category: 'chat' },
+  { name: 'guided', usage: '/guided [mode=send|swipe|continue|impersonate] <本轮引导词>', description: '单轮一次性导演引导（仅下一次生成生效，消费后自动清除）', insertText: '/guided ', category: 'prompt' },
+  { name: 'swipe-go', usage: '/swipe-go <序号1..N>', description: 'ST 1.17 直接跳转到最新 AI 回复的第 N 条候选（1-based）', insertText: '/swipe-go 1', category: 'chat' },
+  { name: 'swipe-del', usage: '/swipe-del', description: 'ST 1.17 删除最新 AI 回复当前选中的候选 Swipe', insertText: '/swipe-del', category: 'chat' },
+  { name: 'reasoning-get', usage: '/reasoning-get', description: 'ST 1.17 读取最新 AI 回复的思维链写入 {{pipe}}', insertText: '/reasoning-get', category: 'chat' },
+  { name: 'reasoning-set', usage: '/reasoning-set <思维链文本>', description: 'ST 1.17 改写最新 AI 回复的思维链内容', insertText: '/reasoning-set ', category: 'chat' },
+  { name: 'char-set', usage: '/char-set <notes|scenario|personality|description|system> <新内容>', description: 'ST 1.17 动态更新当前角色卡指定设定字段（自动留存版本快照）', insertText: '/char-set notes ', category: 'chat' },
+  { name: 'bg-folder', usage: '/bg-folder <文件夹名>', description: 'ST 1.17 从指定壁纸虚拟文件夹随机切换一张场景背景', insertText: '/bg-folder ', category: 'chat' },
+  { name: 'sysprompt-override', usage: '/sysprompt-override [mode=replace|append] <文本|clear>', description: 'ST 1.14 设置或清空当前会话独立的系统提示词覆盖', insertText: '/sysprompt-override ', category: 'prompt' },
   { name: 'help', usage: '/help', description: '显示全部斜杠命令与 STscript 用法', insertText: '/help', category: 'script' },
 ];
 
@@ -330,6 +340,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'ems', 'wave', 'toy', 'enema', 'shock-stop', 'shock-status', 'imagine',
   'db-list', 'db-get', 'db-add', 'db-update', 'db-enable', 'db-disable', 'db-del',
   'delay', 'beep', 'abort', 'add', 'sub', 'mul', 'div', 'char-get', 'clipboard-set', 'branch-create', 'checkpoint-list',
+  'checkpoint-create', 'checkpoint-go', 'guided', 'swipe-go', 'swipe-del', 'reasoning-get', 'reasoning-set', 'char-set', 'bg-folder', 'sysprompt-override',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -546,8 +557,22 @@ export interface TavernSlashScriptHost {
   ) => Promise<{ ok: boolean; output: string }> | { ok: boolean; output: string };
   /** ST 1.19 `/char-get` 读取角色设定字段回调 */
   getCharacterField?: (field: string) => string;
+  /** ST 1.17 `/char-set` 修改角色设定字段回调 */
+  setCharacterField?: (field: string, value: string) => Promise<boolean> | boolean;
   /** ST 1.19 `/checkpoint-list` 列出当前会话检查点/分支列表回调 */
   listCheckpoints?: () => string;
+  /** ST `/checkpoint-go` 按名称或序号跳转到静默存档点 */
+  jumpCheckpoint?: (query: string) => Promise<string | null> | string | null;
+  /** Guided Generations `/guided` 设置单轮临时导演引导 */
+  setGuidedPrompt?: (text: string, mode?: 'send' | 'swipe' | 'continue' | 'impersonate') => void;
+  /** ST 1.17 `/reasoning-get` 读取最新 AI 消息思维链 */
+  getLastReasoning?: () => string;
+  /** ST 1.17 `/reasoning-set` 修改最新 AI 消息思维链 */
+  setLastReasoning?: (text: string) => boolean | void;
+  /** ST 1.17 `/bg-folder` 从指定虚拟文件夹随机换壁纸 */
+  switchBackgroundFolder?: (folder: string) => string | null;
+  /** ST 1.14 `/sysprompt-override` 读写当前会话独立系统提示词覆盖 */
+  setChatSystemPromptOverride?: (text: string | null, mode?: 'replace' | 'append') => string;
   rng?: () => number;
 }
 
@@ -1834,6 +1859,166 @@ const runPipelineSegments = async (
         } else {
           state.pipe = '';
           if (isStandaloneSingle) host.notice('当前环境不支持 /checkpoint-list');
+        }
+        break;
+      }
+
+      case 'checkpoint-create': {
+        const title = stripSurroundingQuotes(arg || state.pipe).trim();
+        if (host.createCheckpoint) {
+          const created = await host.createCheckpoint(title || undefined);
+          state.pipe = created || title || '存档点';
+          if (isStandaloneSingle) host.notice(created ? `🚩 已静默创建存档点：${created}` : '存档点创建失败');
+        } else {
+          host.notice('当前环境不支持 /checkpoint-create');
+        }
+        break;
+      }
+
+      case 'checkpoint-go': {
+        const query = stripSurroundingQuotes(arg || state.pipe).trim();
+        if (!query) {
+          host.notice('用法：/checkpoint-go <存档点名称或序号>');
+          break;
+        }
+        if (host.jumpCheckpoint) {
+          const jumped = await host.jumpCheckpoint(query);
+          state.pipe = jumped || '';
+          if (isStandaloneSingle) host.notice(jumped ? `🚩 已跳转至存档点：${jumped}` : `未找到匹配的存档点：${query}`);
+        } else {
+          host.notice('当前环境不支持 /checkpoint-go');
+        }
+        break;
+      }
+
+      case 'guided': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const guideText = stripSurroundingQuotes(positional || state.pipe).trim();
+        const rawMode = String(named.mode || 'send').trim().toLowerCase();
+        const mode: 'send' | 'swipe' | 'continue' | 'impersonate' =
+          rawMode === 'swipe' || rawMode === 'continue' || rawMode === 'impersonate' ? rawMode : 'send';
+        if (host.setGuidedPrompt) {
+          if (!guideText || guideText.toLowerCase() === 'clear' || guideText === '清空') {
+            host.setGuidedPrompt('', mode);
+            state.pipe = '';
+            if (isStandaloneSingle) host.notice('已清空单轮导演引导');
+          } else {
+            host.setGuidedPrompt(guideText, mode);
+            state.pipe = guideText;
+            if (isStandaloneSingle) host.notice(`🎯 已挂载单轮引导（${mode}）：${guideText.slice(0, 60)}`);
+          }
+        } else {
+          host.notice('当前环境不支持 /guided');
+        }
+        break;
+      }
+
+      case 'swipe-go': {
+        const idxNum = Math.round(Number(stripSurroundingQuotes(arg || state.pipe).trim()));
+        if (!Number.isInteger(idxNum) || idxNum < 1) {
+          host.notice('用法：/swipe-go <序号1..N>');
+          break;
+        }
+        if (host.swipeLastMessage) {
+          const msg = host.swipeLastMessage(idxNum);
+          if (typeof msg === 'string') {
+            state.pipe = msg;
+            if (isStandaloneSingle) host.notice(msg);
+          }
+        } else {
+          host.notice('当前环境不支持 /swipe-go');
+        }
+        break;
+      }
+
+      case 'swipe-del': {
+        if (host.deleteCurrentSwipe) {
+          const msg = host.deleteCurrentSwipe();
+          if (typeof msg === 'string') {
+            state.pipe = msg;
+            if (isStandaloneSingle) host.notice(msg);
+          }
+        } else {
+          host.notice('当前环境不支持 /swipe-del');
+        }
+        break;
+      }
+
+      case 'reasoning-get': {
+        if (host.getLastReasoning) {
+          const txt = host.getLastReasoning();
+          state.pipe = txt;
+          if (isStandaloneSingle) host.notice(txt ? `思维链（${txt.length} 字）：${txt.slice(0, 80)}` : '最新回复暂无思维链');
+        } else {
+          state.pipe = '';
+          if (isStandaloneSingle) host.notice('当前环境不支持 /reasoning-get');
+        }
+        break;
+      }
+
+      case 'reasoning-set': {
+        const nextText = stripSurroundingQuotes(arg || state.pipe);
+        if (host.setLastReasoning) {
+          const ok = host.setLastReasoning(nextText);
+          state.pipe = nextText;
+          if (isStandaloneSingle) host.notice(ok === false ? '未找到可更新思维链的 AI 回复' : '已更新最新回复思维链');
+        } else {
+          host.notice('当前环境不支持 /reasoning-set');
+        }
+        break;
+      }
+
+      case 'char-set': {
+        const m = arg.trim().match(/^(\S+)(?:\s+([\s\S]+))?$/);
+        const field = (m?.[1] || '').trim().toLowerCase();
+        const val = m && m[2] !== undefined ? stripSurroundingQuotes(m[2]) : state.pipe;
+        if (!field) {
+          host.notice('用法：/char-set <notes|scenario|personality|description|system> <内容>');
+          break;
+        }
+        if (host.setCharacterField) {
+          const ok = await host.setCharacterField(field, val);
+          state.pipe = ok ? val : '';
+          if (isStandaloneSingle) host.notice(ok ? `已更新角色字段 ${field}` : `不支持或无法更新字段：${field}`);
+        } else {
+          host.notice('当前环境不支持 /char-set');
+        }
+        break;
+      }
+
+      case 'bg-folder': {
+        const folder = stripSurroundingQuotes(arg || state.pipe).trim();
+        if (!folder) {
+          host.notice('用法：/bg-folder <文件夹名>');
+          break;
+        }
+        if (host.switchBackgroundFolder) {
+          const pickedName = host.switchBackgroundFolder(folder);
+          state.pipe = pickedName || '';
+          if (isStandaloneSingle) host.notice(pickedName ? `🖼️ 已从「${folder}」切换壁纸：${pickedName}` : `文件夹「${folder}」内暂无壁纸`);
+        } else {
+          host.notice('当前环境不支持 /bg-folder');
+        }
+        break;
+      }
+
+      case 'sysprompt-override': {
+        const { named, positional } = parseNamedArgsAndRest(arg);
+        const rawMode = String(named.mode || 'append').trim().toLowerCase();
+        const mode: 'replace' | 'append' = rawMode === 'replace' ? 'replace' : 'append';
+        const body = stripSurroundingQuotes(positional || '').trim();
+        if (host.setChatSystemPromptOverride) {
+          if (!body || body.toLowerCase() === 'clear' || body === '清空') {
+            const summary = host.setChatSystemPromptOverride(null, mode);
+            state.pipe = '';
+            if (isStandaloneSingle) host.notice(summary || '已清除本会话独立系统提示词覆盖');
+          } else {
+            const summary = host.setChatSystemPromptOverride(body, mode);
+            state.pipe = body;
+            if (isStandaloneSingle) host.notice(summary || `已设置本会话系统提示词覆盖（${mode}）`);
+          }
+        } else {
+          host.notice('当前环境不支持 /sysprompt-override');
         }
         break;
       }

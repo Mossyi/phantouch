@@ -182,3 +182,129 @@ export const resolveCardEffectiveCustomTtsConfig = (
     ...(override.customTtsPromptText ? { promptText: override.customTtsPromptText } : {}),
   };
 };
+
+/**
+ * ST 1.14 `Per-Chat System Prompt Override`（单会话独立系统提示词覆盖）
+ *
+ * 按 `cardId::sessionId` 独立存储，不修改全局预设、也不影响同角色其他剧情分支。
+ */
+export const TAVERN_CHAT_SYSPROMPT_KEY = 'ycy_tavern_chat_sysprompt_v1';
+const MAX_CHAT_SYSPROMPT_CHARS = 8_000;
+const MAX_CHAT_SYSPROMPT_ENTRIES = 120;
+
+export interface TavernChatSysPromptOverride {
+  text: string;
+  /** replace = 覆写主系统提示词；append = 附加到当前系统提示词末尾 */
+  mode: 'replace' | 'append';
+  updatedAt: number;
+}
+
+const makeChatSysPromptKey = (cardId?: string | null, sessionId?: string | null): string => {
+  const c = sanitizeId(cardId);
+  if (!c) return '';
+  const s = sanitizeId(sessionId) || 'main';
+  return `${c}::${s}`;
+};
+
+const readChatSysPromptMap = (): Record<string, TavernChatSysPromptOverride> => {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = JSON.parse(localStorage.getItem(TAVERN_CHAT_SYSPROMPT_KEY) || '{}');
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out: Record<string, TavernChatSysPromptOverride> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (!/^[a-zA-Z0-9_-]{1,120}::[a-zA-Z0-9_-]{1,120}$/.test(k)) continue;
+      if (!v || typeof v !== 'object') continue;
+      const obj = v as Partial<TavernChatSysPromptOverride>;
+      const text = typeof obj.text === 'string' ? obj.text.trim().slice(0, MAX_CHAT_SYSPROMPT_CHARS) : '';
+      if (!text) continue;
+      out[k] = {
+        text,
+        mode: obj.mode === 'replace' ? 'replace' : 'append',
+        updatedAt: Number.isFinite(Number(obj.updatedAt)) ? Number(obj.updatedAt) : Date.now(),
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+};
+
+const writeChatSysPromptMap = (map: Record<string, TavernChatSysPromptOverride>): boolean => {
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    const kept = Object.fromEntries(
+      Object.entries(map)
+        .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+        .slice(0, MAX_CHAT_SYSPROMPT_ENTRIES),
+    );
+    localStorage.setItem(TAVERN_CHAT_SYSPROMPT_KEY, JSON.stringify(kept));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export const loadChatSystemPromptOverride = (
+  cardId?: string | null,
+  sessionId?: string | null,
+): TavernChatSysPromptOverride | null => {
+  const key = makeChatSysPromptKey(cardId, sessionId);
+  if (!key) return null;
+  return readChatSysPromptMap()[key] || null;
+};
+
+export const saveChatSystemPromptOverride = (
+  cardId?: string | null,
+  sessionId?: string | null,
+  override?: { text: string; mode?: 'replace' | 'append' } | null,
+): TavernChatSysPromptOverride | null => {
+  const key = makeChatSysPromptKey(cardId, sessionId);
+  if (!key) return null;
+  const map = readChatSysPromptMap();
+  const cleanText = override?.text?.trim().slice(0, MAX_CHAT_SYSPROMPT_CHARS) || '';
+  if (!cleanText) {
+    delete map[key];
+    writeChatSysPromptMap(map);
+    return null;
+  }
+  const entry: TavernChatSysPromptOverride = {
+    text: cleanText,
+    mode: override?.mode === 'replace' ? 'replace' : 'append',
+    updatedAt: Date.now(),
+  };
+  map[key] = entry;
+  writeChatSysPromptMap(map);
+  return entry;
+};
+
+export const clearCardChatSystemPromptOverrides = (cardId?: string | null): void => {
+  const c = sanitizeId(cardId);
+  if (!c) return;
+  const map = readChatSysPromptMap();
+  const prefix = `${c}::`;
+  let changed = false;
+  for (const key of Object.keys(map)) {
+    if (key.startsWith(prefix)) {
+      delete map[key];
+      changed = true;
+    }
+  }
+  if (changed) writeChatSysPromptMap(map);
+};
+
+export const applyChatSystemPromptOverride = (
+  baseSystemPrompt: string,
+  override: TavernChatSysPromptOverride | null | undefined,
+  options?: { charName?: string; userName?: string },
+): string => {
+  if (!override?.text?.trim()) return baseSystemPrompt;
+  const expanded = override.text
+    .replace(/\{\{char\}\}/gi, options?.charName?.trim() || '角色')
+    .replace(/\{\{user\}\}/gi, options?.userName?.trim() || '用户')
+    .trim();
+  if (!expanded) return baseSystemPrompt;
+  if (override.mode === 'replace') return expanded;
+  const base = String(baseSystemPrompt || '').trim();
+  return base ? `${base}\n\n[会话独立系统指令]\n${expanded}` : expanded;
+};

@@ -154,6 +154,9 @@ export interface TavernMessageItemProps {
   isLastAssistantMessage?: boolean;
   captioningImageKey?: string | null;
   onCaptionMessageImage?: (msg: ChatMsg, imageIndex: number) => void;
+  /** 该楼层绑定的静默存档点标题（存在时在气泡旁显示可点击的 🚩 存档点徽章） */
+  checkpointLabel?: string;
+  onOpenCheckpoint?: () => void;
 }
 
 export const areTavernMessageItemPropsEqual = (
@@ -170,6 +173,7 @@ export const areTavernMessageItemPropsEqual = (
     || prev.narrativeHighlight !== next.narrativeHighlight
     || prev.searchQuery !== next.searchQuery
     || prev.isBookmarked !== next.isBookmarked
+    || prev.checkpointLabel !== next.checkpointLabel
     || prev.isLoading !== next.isLoading
     || prev.continuingMessageId !== next.continuingMessageId
     || prev.regeneratingMessageId !== next.regeneratingMessageId
@@ -321,6 +325,8 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   isLastAssistantMessage = false,
   captioningImageKey = null,
   onCaptionMessageImage,
+  checkpointLabel,
+  onOpenCheckpoint,
 }) => {
   const [thinkingOpen, setThinkingOpen] = React.useState(reasoningAutoExpand);
   React.useEffect(() => {
@@ -974,6 +980,17 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
               <span className="inline-flex items-center text-amber-400 align-middle" title="已收藏">
                 <Bookmark className="h-3 w-3 fill-amber-400/80" />
               </span>
+            )}
+            {checkpointLabel && (
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); onOpenCheckpoint?.(); }}
+                title={`静默存档点：${checkpointLabel}（点击打开时间线）`}
+                className="ml-1 inline-flex items-center gap-0.5 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700 align-middle hover:bg-emerald-100"
+              >
+                <span>🚩</span>
+                <span className="max-w-[96px] truncate">{checkpointLabel}</span>
+              </button>
             )}
             {msg.translatedContent && (
               <div data-tavern-translation className="tavern-translation rounded-xl border px-2.5 py-2">

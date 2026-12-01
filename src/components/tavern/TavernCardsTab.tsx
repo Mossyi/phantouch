@@ -2726,8 +2726,37 @@ export const TavernCardsTab: React.FC<Props> = ({
                     {(editingCard.alternateGreetings || []).map((greeting, idx) => (
                       <div key={`alt_${idx}`} className="rounded-xl border border-pink-100 bg-white p-2 space-y-1">
                         <div className="flex items-center justify-between gap-1 text-[9px] font-bold text-slate-500">
-                          <span>备用开场 #{idx + 1}</span>
-                          <div className="flex items-center gap-1">
+                          <span>备用开场 #{idx + 1} · {greeting.length} 字</span>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <button
+                              type="button"
+                              title="与主开场白互换（设为默认开场）"
+                              onClick={() => {
+                                const list = [...(editingCard.alternateGreetings || [])];
+                                const prevMain = editingCard.firstMessage || '';
+                                const promoted = list[idx] || '';
+                                if (!promoted.trim()) return;
+                                list[idx] = prevMain;
+                                setEditingCard((prev) => prev ? {
+                                  ...prev,
+                                  firstMessage: promoted,
+                                  alternateGreetings: list.filter((g) => typeof g === 'string'),
+                                } : prev);
+                              }}
+                              className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-amber-700 hover:bg-amber-100"
+                            >⭐ 设为主开场</button>
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              title="置顶到备用开场 #1"
+                              onClick={() => {
+                                const list = [...(editingCard.alternateGreetings || [])];
+                                const [picked] = list.splice(idx, 1);
+                                list.unshift(picked);
+                                updateEditingCard('alternateGreetings', list);
+                              }}
+                              className="rounded border border-slate-200 px-1.5 py-0.5 text-slate-500 disabled:opacity-30"
+                            >⏫</button>
                             <button
                               type="button"
                               disabled={idx === 0}

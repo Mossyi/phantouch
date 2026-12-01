@@ -105,6 +105,75 @@ export const setSceneBackgroundFolder = (bgId: string, folder: string): TavernWa
   return saveTavernWallpaperFilters({ bgFolders: nextFolders });
 };
 
+export interface WallpaperVirtualFolderSummary {
+  name: string;
+  count: number;
+  previewImageUrl?: string;
+}
+
+/**
+ * ST 1.17 虚拟壁纸文件夹统计（优先使用用户显式归类的 bgFolders，未显式归类时可按 category 补充）。
+ */
+export const listWallpaperFolders = (
+  bgFolders: Readonly<Record<string, string>>,
+  backgrounds: ReadonlyArray<{ id: string; imageUrl: string; category?: string }>,
+): WallpaperVirtualFolderSummary[] => {
+  const map = new Map<string, WallpaperVirtualFolderSummary>();
+  for (const bg of backgrounds) {
+    const folder = (bgFolders[bg.id] || '').trim();
+    if (!folder) continue;
+    const existing = map.get(folder);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      map.set(folder, { name: folder, count: 1, previewImageUrl: bg.imageUrl });
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+};
+
+export const renameWallpaperFolder = (
+  oldName: string,
+  newName: string,
+): TavernWallpaperFilterConfig => {
+  const cleanOld = String(oldName || '').trim();
+  const cleanNew = String(newName || '').trim().slice(0, 24);
+  const current = loadTavernWallpaperFilters();
+  if (!cleanOld || cleanOld === cleanNew) return current;
+  const nextFolders: Record<string, string> = {};
+  for (const [id, folder] of Object.entries(current.bgFolders)) {
+    if (folder === cleanOld) {
+      if (cleanNew) nextFolders[id] = cleanNew;
+    } else {
+      nextFolders[id] = folder;
+    }
+  }
+  return saveTavernWallpaperFilters({ bgFolders: nextFolders });
+};
+
+export const pickRandomBackgroundInFolder = <T extends { id: string; imageUrl: string; category?: string; name?: string }>(
+  folderName: string,
+  backgrounds: readonly T[],
+  bgFolders: Readonly<Record<string, string>>,
+  currentImageUrl?: string,
+  rng: () => number = Math.random,
+): T | null => {
+  const target = String(folderName || '').trim().toLowerCase();
+  if (!target) return null;
+  const candidates = backgrounds.filter((bg) => {
+    const customFolder = (bgFolders[bg.id] || '').trim().toLowerCase();
+    const cat = String(bg.category || '').trim().toLowerCase();
+    return customFolder === target || (!customFolder && cat === target);
+  });
+  if (candidates.length === 0) return null;
+  const pool = candidates.length > 1 && currentImageUrl
+    ? candidates.filter((bg) => bg.imageUrl !== currentImageUrl)
+    : candidates;
+  const effective = pool.length > 0 ? pool : candidates;
+  const idx = Math.floor(Math.min(0.9999999, Math.max(0, rng())) * effective.length);
+  return effective[idx] || effective[0] || null;
+};
+
 export const buildWallpaperFilterCss = (
   blurPx: number,
   filters: Pick<TavernWallpaperFilterConfig, 'brightness' | 'saturation'>,
