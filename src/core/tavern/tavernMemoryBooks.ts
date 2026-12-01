@@ -5,6 +5,8 @@ import {
   createTavernWorldbook,
   createTavernWorldbookEntry,
   loadTavernWorldbooks,
+  MAX_TAVERN_WORLDBOOKS,
+  MAX_TAVERN_WORLDBOOK_ENTRIES,
   saveTavernWorldbooks,
   type TavernWorldbook,
   type TavernWorldbookEntry,
@@ -164,9 +166,7 @@ export const findCardMemoryBook = (
   cardId: string,
   books: readonly TavernWorldbook[] = loadTavernWorldbooks(),
 ): TavernWorldbook | null => {
-  const byTag = books.find((b) => b.boundCardIds?.includes(cardId) && b.name.includes('记忆书'));
-  if (byTag) return byTag;
-  return books.find((b) => b.boundCardIds?.includes(cardId)) || null;
+  return books.find((b) => b.boundCardIds?.length === 1 && b.boundCardIds[0] === cardId && b.name.includes('记忆书')) || null;
 };
 
 export const applyMemoryBookProposalsToWorldbooks = (
@@ -183,6 +183,8 @@ export const applyMemoryBookProposalsToWorldbooks = (
   bookName: string;
   addedCount: number;
   updatedCount: number;
+  saved: boolean;
+  error?: string;
 } => {
   const sourceBooks = options?.booksOverride
     ? options.booksOverride.map((b) => ({ ...b, entries: b.entries.map((e) => ({ ...e })) }))
@@ -195,11 +197,15 @@ export const applyMemoryBookProposalsToWorldbooks = (
       bookName: existing?.name || '',
       addedCount: 0,
       updatedCount: 0,
+      saved: true,
     };
   }
 
   let targetBook = (options?.targetBookId ? sourceBooks.find((b) => b.id === options.targetBookId) : null)
     || findCardMemoryBook(card.id, sourceBooks);
+  if (!targetBook && sourceBooks.length >= MAX_TAVERN_WORLDBOOKS) {
+    return { books: sourceBooks, bookId: '', bookName: '', addedCount: 0, updatedCount: 0, saved: false, error: '世界书已满，未保存记忆书' };
+  }
   if (!targetBook) {
     targetBook = createTavernWorldbook(`《${card.name}》· 记忆书`);
     targetBook.description = `由 AI 记忆书自动沉淀的 ${card.name} 长期剧情设定与事件库`;
@@ -230,6 +236,9 @@ export const applyMemoryBookProposalsToWorldbooks = (
         continue;
       }
     }
+    if (targetBook.entries.length >= MAX_TAVERN_WORLDBOOK_ENTRIES) {
+      return { books: options?.booksOverride ?? loadTavernWorldbooks(), bookId: targetBook.id, bookName: targetBook.name, addedCount: 0, updatedCount: 0, saved: false, error: '记忆书已满，未覆盖原条目' };
+    }
     const baseEntry = createTavernWorldbookEntry();
     targetBook.entries.unshift({
       ...baseEntry,
@@ -245,10 +254,9 @@ export const applyMemoryBookProposalsToWorldbooks = (
   }
   targetBook.updatedAt = Date.now();
 
-  if (options?.persist !== false) {
-    saveTavernWorldbooks(sourceBooks);
-  }
+  const saved = options?.persist === false || saveTavernWorldbooks(sourceBooks);
   return {
+    saved,
     books: sourceBooks,
     bookId: targetBook.id,
     bookName: targetBook.name,

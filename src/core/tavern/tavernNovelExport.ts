@@ -62,26 +62,23 @@ export const exportTavernChatAsNovel = (
     return true;
   });
 
+  const sections = filtered.map((msg) => ({ msg, body: cleanMessageForNovelExport(msg.content) })).filter(({ body }) => body);
   const blocks: string[] = [];
   const exportedAt = formatExportTime(Date.now());
   if (options.format === 'md') {
     blocks.push(`# 《${card.name}》剧情实录`);
-    blocks.push(`> 导出时间：${exportedAt} · 共 ${filtered.length} 节`);
+    blocks.push(`> 导出时间：${exportedAt} · 共 ${sections.length} 节`);
     if (card.scenario?.trim()) {
       blocks.push(`> 故事背景：${card.scenario.trim().replace(/\s+/g, ' ').slice(0, 200)}`);
     }
     blocks.push('---');
   } else {
     blocks.push(`《${card.name}》剧情实录`);
-    blocks.push(`导出时间：${exportedAt} · 共 ${filtered.length} 节`);
+    blocks.push(`导出时间：${exportedAt} · 共 ${sections.length} 节`);
     blocks.push('====================================');
   }
 
-  let exportedCount = 0;
-  for (const msg of filtered) {
-    const body = cleanMessageForNovelExport(msg.content);
-    if (!body) continue;
-    exportedCount += 1;
+  for (const { msg, body } of sections) {
     const speaker = msg.role === 'user'
       ? userName
       : (options.resolveSpeakerName ? options.resolveSpeakerName(msg.speakerCardId) : card.name);
@@ -99,6 +96,6 @@ export const exportTavernChatAsNovel = (
   return {
     filename: `${safeCardName}-纯享小说-${dateStamp}.${ext}`,
     content: blocks.join('\n\n') + '\n',
-    exportedCount,
+    exportedCount: sections.length,
   };
 };

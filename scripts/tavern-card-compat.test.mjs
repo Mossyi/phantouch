@@ -2007,7 +2007,7 @@ test('SillyTavern 1.19.1 四期 3：纯文本 Tool Calling、ST 正则分步调�
   const report = maid.scanTavernStorageDataMaid(['c_rpg']);
   assert.ok(report.items.some((it) => it.storageKey === 'ycy_tavern_session_deleted_card_99' && it.safeToDelete));
   assert.equal(report.items.some((it) => it.storageKey === 'ycy_tavern_session_c_rpg'), false);
-  const cleaned = maid.cleanTavernStorageKeys(['ycy_tavern_session_deleted_card_99']);
+  const cleaned = maid.cleanTavernStorageKeys(['ycy_tavern_session_deleted_card_99'], ['c_rpg']);
   assert.equal(cleaned.removedCount, 1);
   assert.equal(localStorage.getItem('ycy_tavern_session_deleted_card_99'), null);
 
@@ -4241,14 +4241,14 @@ test('五轮深度排障 第 2 轮回归：LLM 适配器(OpenRouter/Gemini/Kobol
   }]);
   assert.equal(prof.loadTavernConnectionProfiles()[0].apiKey, '');
 
-  // 12. 1GB+ IndexedDB 扩容：即使 localStorage 抛出 QuotaExceededError，破甲预设仍可落盘并无损读回
+  // 12. IDB 接口存在但无法写入时，预设不能报告已落盘
   const lsMod = await load('../src/core/tavern/tavernLargeStorage.ts');
   lsMod.resetLargeTavernStorageCache();
   assert.ok(lsMod.LARGE_TAVERN_STORAGE_KEYS.includes(jb.TAVERN_JAILBREAK_STORAGE_KEY));
   const origIdb = globalThis.indexedDB;
   const origLs = globalThis.localStorage;
   try {
-    globalThis.indexedDB = { open: () => ({}) };
+    globalThis.indexedDB = { open: () => { throw new Error('fixture IDB unavailable'); } };
     globalThis.localStorage = {
       length: 0,
       key: () => null,
@@ -4266,10 +4266,9 @@ test('五轮深度排障 第 2 轮回归：LLM 适配器(OpenRouter/Gemini/Kobol
         entries: [{ id: 'e1', name: '主条目', enabled: true, role: 'system', position: 'before_system', depth: 0, order: 1, content: 'A'.repeat(45_000) }],
       }],
     }, { silent: true });
-    assert.equal(bigSave.persisted, true);
-    const reloaded = jb.loadTavernJailbreakConfig();
-    assert.equal(reloaded.presets[0].name, '超大破甲预设');
-    assert.equal(reloaded.presets[0].entries[0].content.length, 45_000);
+    assert.equal(bigSave.persisted, false);
+    assert.equal(bigSave.config.presets[0].entries[0].content.length, 45_000);
+    assert.ok(!jb.loadTavernJailbreakConfig().presets.some((preset) => preset.id === 'big_1'));
   } finally {
     globalThis.indexedDB = origIdb;
     globalThis.localStorage = origLs;

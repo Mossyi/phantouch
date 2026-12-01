@@ -4,12 +4,15 @@ import {
   normalizeExpressions,
   normalizeSceneWallpaper,
   normalizeSceneWallpaperOverlay,
+  normalizeSceneWallpaperFit,
+  normalizeSceneWallpaperBlur,
 } from './tavernData';
 import { readCardTwists } from './tavernRpgFun';
 import { importStRegexScripts, type SillyTavernRegexScript } from './tavernRegexScripts';
 import { TAVERN_EMOTION_KEYS } from './tavernEmotions';
 import {
   buildZipBytes,
+  MAX_PNG_CARD_BYTES,
   embedCardMetadataIntoPng,
   extractPngCardTextChunks,
   parseZipEntries,
@@ -549,6 +552,8 @@ export class TavernCardParser {
         ...(worldBookRecursiveScan !== undefined ? { worldBookRecursiveScan } : {}),
         sceneWallpaper: normalizeSceneWallpaper(charData.sceneWallpaper || charData.scene_wallpaper || charData.extensions?.yiciyuan?.sceneWallpaper || data?.extensions?.yiciyuan?.sceneWallpaper),
         sceneWallpaperOverlay: normalizeSceneWallpaperOverlay(charData.sceneWallpaperOverlay ?? charData.scene_wallpaper_overlay ?? charData.extensions?.yiciyuan?.sceneWallpaperOverlay ?? data?.extensions?.yiciyuan?.sceneWallpaperOverlay),
+        sceneWallpaperFit: normalizeSceneWallpaperFit(charData.sceneWallpaperFit ?? charData.scene_wallpaper_fit ?? charData.extensions?.yiciyuan?.sceneWallpaperFit),
+        sceneWallpaperBlur: normalizeSceneWallpaperBlur(charData.sceneWallpaperBlur ?? charData.scene_wallpaper_blur ?? charData.extensions?.yiciyuan?.sceneWallpaperBlur),
         expressions: normalizeExpressions(charData.expressions || charData.extensions?.yiciyuan?.expressions || data?.extensions?.yiciyuan?.expressions),
         // 社区角色卡中的提示词不应在未确认时获得硬件权限。
         hardwareEnchanted: false,
@@ -771,6 +776,8 @@ export class TavernCardParser {
           ...(card.depthPrompt?.prompt ? { depth_prompt: card.depthPrompt } : {}),
           yiciyuan: {
             exported_at: new Date().toISOString(),
+            sceneWallpaperFit: normalizeSceneWallpaperFit(card.sceneWallpaperFit),
+            sceneWallpaperBlur: normalizeSceneWallpaperBlur(card.sceneWallpaperBlur),
             hardware_enchanted: false,
             ...(!/^data:image\//i.test(card.avatar || '') && card.avatar ? { avatar: card.avatar } : {}),
             ...(card.sceneWallpaperOverlay !== undefined ? { sceneWallpaperOverlay: card.sceneWallpaperOverlay } : {}),
@@ -857,7 +864,7 @@ export class TavernCardParser {
    * 解析 PNG 格式角色卡（提取常见 tEXt 与 iTXt 数据块中的 chara / ccv3 元数据）
    */
   static async parsePngCard(file: File): Promise<TavernCharacterCard | null> {
-    if (file.size > 10 * 1024 * 1024) throw new Error('PNG 角色卡不能超过 10 MB');
+    if (file.size > MAX_PNG_CARD_BYTES) throw new Error('PNG 角色卡不能超过 10 MB');
     return new Promise((resolve) => {
       const reader = new FileReader();
       reader.onload = async () => {

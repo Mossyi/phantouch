@@ -122,7 +122,9 @@ test('Round13 #2: tavernRemoteSync wraps WebDAV JSON.parse safely and avoids com
   assert.ok(pullFnIdx > 0, 'pullTavernDataFromNas not found');
   const pullFnBody = src.slice(pullFnIdx, pullFnIdx + 12000);
   // In merge mode, archive/worldbooks/presets only record remote hash when local was empty
-  assert.match(pullFnBody, /if\s*\(localArchives\.length === 0\)\s*\{\s*nextHashes\[key\]\s*=\s*await computeDeterministicHashAsync\('archive'/);
+  assert.match(pullFnBody, /if \(merged\.matchesRemote\)\s*nextHashes\[key\]\s*=\s*await computeDeterministicHashAsync\('archive'/);
+  const archiveStore = fs.readFileSync(path.join(ROOT, 'src/core/tavern/tavernData.ts'), 'utf8');
+  assert.match(archiveStore, /matchesRemote: current\.length === 0 && accepted\.length === input\.length/);
   assert.match(pullFnBody, /if\s*\(localBooks\.length === 0\)\s*\{\s*nextHashes\[key\]\s*=\s*await computeDeterministicHashAsync\('worldbooks'/);
   // In card/session branches, nextHashes is updated inside the applied branch, never inside the skipped else branch
   assert.match(pullFnBody, /result\.sessionsRestored \+= 1;\s*nextHashes\[key\]\s*=\s*await computeDeterministicHashAsync\('session'/);

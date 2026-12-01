@@ -80,16 +80,19 @@ const blobUpdatedAtCache = new Map<string, number>();
 const confirmedIdbValues = new Map<string, string>();
 const keyMutationEpoch = new Map<string, number>();
 let hydratedCompleted = false;
+let storageGeneration = 0;
+let mutationSerial = 0;
 let activeHydrationPromise: Promise<{ hydratedKeys: string[]; migratedKeys: string[] }> | null = null;
 
 const tsKeyFor = (key: string) => `${key}__idb_ts`;
 const bumpMutationEpoch = (key: string): number => {
-  const next = (keyMutationEpoch.get(key) || 0) + 1;
+  const next = ++mutationSerial;
   keyMutationEpoch.set(key, next);
   return next;
 };
 
 export const resetLargeTavernStorageCache = () => {
+  storageGeneration++;
   hydratedCache.clear();
   lastMirroredLocalValue.clear();
   blobUpdatedAtCache.clear();
@@ -153,7 +156,7 @@ const mirrorToLocalStorageSafely = (
   deferLocalEviction = false,
 ): { localSaved: boolean; offloadedToIdb: boolean } => {
   if (typeof localStorage === 'undefined') {
-    return { localSaved: true, offloadedToIdb: false };
+    return { localSaved: false, offloadedToIdb: hasIdb };
   }
   if (serialized.length <= LOCAL_STORAGE_MIRROR_MAX_CHARS) {
     try {
@@ -185,6 +188,7 @@ const mirrorToLocalStorageSafely = (
     try {
       localStorage.setItem(key, serialized);
       lastMirroredLocalValue.set(key, serialized);
+      try { localStorage.setItem(tsKeyFor(key), String(now)); } catch {}
       return { localSaved: true, offloadedToIdb: false };
     } catch {
       return { localSaved: false, offloadedToIdb: false };
@@ -222,38 +226,30 @@ const reconcileLocalMirrorFromIdb = (key: string, value: string, updatedAt: numb
   } catch {}
 };
 
-export const writeLargeTavernValue = (key: string, serialized: string): { persisted: boolean; offloadedToIdb: boolean } => {
-  const now = Date.now();
+export const writeLargeTavernValue = (key: string, serialized: string): {
+  persisted: boolean;
+  offloadedToIdb: boolean;
+  completion: Promise<{ persisted: boolean; offloadedToIdb: boolean }>;
+} => {
+  const now = Math.max(Date.now(), getLargeTavernUpdatedAt(key) + 1);
   const epoch = bumpMutationEpoch(key);
   const hasIdb = typeof indexedDB !== 'undefined';
-  const { localSaved, offloadedToIdb } = mirrorToLocalStorageSafely(key, serialized, now, hasIdb, hasIdb);
-  if (localSaved || hasIdb) {
+  // A synchronous caller may only acknowledge a confirmed local write.
+  const { localSaved } = mirrorToLocalStorageSafely(key, serialized, now, false);
+  if (localSaved) {
     hydratedCache.set(key, serialized);
     blobUpdatedAtCache.set(key, now);
   }
-  if (hasIdb) {
-    void saveTavernKvBlob(key, serialized, now).then((ok) => {
-      if (ok && keyMutationEpoch.get(key) === epoch) {
-        confirmedIdbValues.set(key, serialized);
-        if (offloadedToIdb && typeof localStorage !== 'undefined') {
-          lastMirroredLocalValue.delete(key);
-          try { localStorage.removeItem(key); } catch {}
-          try { localStorage.setItem(tsKeyFor(key), String(now)); } catch {}
-        }
-      } else if (!ok && !localSaved && keyMutationEpoch.get(key) === epoch) {
-        // IDB 写入失败时尽力回退写回 localStorage，避免 >40K 数据刷新后静默丢失
-        mirrorToLocalStorageSafely(key, serialized, now, false, false);
-      }
-    }).catch(() => {
-      if (!localSaved && keyMutationEpoch.get(key) === epoch) {
-        mirrorToLocalStorageSafely(key, serialized, now, false, false);
-      }
-    });
-  }
-  return {
-    persisted: localSaved || hasIdb,
-    offloadedToIdb: offloadedToIdb && hasIdb,
-  };
+  const completion = (hasIdb ? saveTavernKvBlob(key, serialized, now) : Promise.resolve(false)).then((idbSaved) => {
+    if (keyMutationEpoch.get(key) === epoch && idbSaved) {
+      confirmedIdbValues.set(key, serialized);
+      hydratedCache.set(key, serialized);
+      blobUpdatedAtCache.set(key, now);
+      if (!localSaved || serialized.length > LOCAL_STORAGE_MIRROR_MAX_CHARS) reconcileLocalMirrorFromIdb(key, serialized, now);
+    }
+    return { persisted: localSaved || idbSaved, offloadedToIdb: idbSaved && (!localSaved || serialized.length > LOCAL_STORAGE_MIRROR_MAX_CHARS) };
+  });
+  return { persisted: localSaved, offloadedToIdb: false, completion };
 };
 
 /**
@@ -263,7 +259,7 @@ export const writeLargeTavernValueAsync = async (
   key: string,
   serialized: string,
 ): Promise<{ persisted: boolean; offloadedToIdb: boolean }> => {
-  const now = Date.now();
+  const now = Math.max(Date.now(), getLargeTavernUpdatedAt(key) + 1);
   const epoch = bumpMutationEpoch(key);
   const hasIdb = typeof indexedDB !== 'undefined';
   let idbSaved = false;
@@ -290,10 +286,11 @@ export const writeLargeTavernValueAsync = async (
 
 export const readLargeTavernValueAsync = async (key: string): Promise<string | null> => {
   const epochBefore = keyMutationEpoch.get(key) || 0;
+  const generation = storageGeneration;
   const syncVal = readLargeTavernValue(key);
   if (typeof indexedDB === 'undefined') return syncVal;
   const blob = await loadTavernKvBlob(key);
-  if ((keyMutationEpoch.get(key) || 0) !== epochBefore) {
+  if (storageGeneration !== generation || (keyMutationEpoch.get(key) || 0) !== epochBefore) {
     // 等待 IDB 期间发生了新的写/删，直接返回当前最新缓存
     return readLargeTavernValue(key);
   }
@@ -356,9 +353,10 @@ export const hydrateLargeTavernStorage = async (): Promise<{ hydratedKeys: strin
     }
 
     requestPersistentStorageQuota();
+    const generation = storageGeneration;
     const initialEpochs = new Map(keyMutationEpoch);
     const blobs = await listTavernKvBlobs();
-    if (blobs === null) {
+    if (blobs === null || storageGeneration !== generation) {
       // IndexedDB 暂不可用或事务失败时绝不能标记 hydratedCompleted=true，防止空列表覆写离线大数据
       return { hydratedKeys, migratedKeys };
     }
@@ -377,6 +375,7 @@ export const hydrateLargeTavernStorage = async (): Promise<{ hydratedKeys: strin
     }
 
     for (const key of keysToProcess) {
+      if (storageGeneration !== generation) return { hydratedKeys, migratedKeys };
       if (key.endsWith('__idb_ts')) continue;
       if ((keyMutationEpoch.get(key) || 0) !== (initialEpochs.get(key) || 0)) {
         // 水合期间有并发写/删，绝不用旧 IDB 快照回滚或复活已删键
@@ -425,6 +424,7 @@ export const hydrateLargeTavernStorage = async (): Promise<{ hydratedKeys: strin
       }
     }
 
+    if (storageGeneration !== generation) return { hydratedKeys, migratedKeys };
     hydratedCompleted = true;
 
     if (hydratedKeys.length > 0 && typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
@@ -436,8 +436,9 @@ export const hydrateLargeTavernStorage = async (): Promise<{ hydratedKeys: strin
     return { hydratedKeys, migratedKeys };
   };
 
-  activeHydrationPromise = run().finally(() => {
-    activeHydrationPromise = null;
+  const pending = run().finally(() => {
+    if (activeHydrationPromise === pending) activeHydrationPromise = null;
   });
-  return activeHydrationPromise;
+  activeHydrationPromise = pending;
+  return pending;
 };

@@ -335,8 +335,8 @@ export interface TavernSlashScriptHost {
   continueLast: () => void | Promise<void>;
   setHideRecent: (count: number, hide: boolean) => void;
   setHideRange?: (startIndex: number, endIndex: number, hide: boolean) => void;
-  cutFromIndex?: (index: number) => void;
-  deleteRecent?: (count: number) => void;
+  cutFromIndex?: (index: number) => void | Promise<void>;
+  deleteRecent?: (count: number) => void | Promise<void>;
   generateQuiet?: (prompt: string) => Promise<string>;
   setInput?: (text: string) => void;
   speakText?: (text: string) => void;
@@ -365,10 +365,10 @@ export interface TavernSlashScriptHost {
   openTimeline?: () => string;
   /** ST `Tracker` `/tracker`：打开场景状态追踪面板或触发 AI 同步 */
   manageSceneTracker?: (arg: string) => Promise<string> | string;
-  deleteMessagesByName?: (name: string) => string;
+  deleteMessagesByName?: (name: string) => string | Promise<string>;
   deleteCurrentSwipe?: () => string;
   createCheckpoint?: (title?: string) => string;
-  backToMainChat?: () => string;
+  backToMainChat?: () => string | Promise<string>;
   setCardBackground?: (urlOrClear: string) => string;
   jumpToFloor?: (target: string) => string;
   /** ST 1.19 `/buttons`：弹出多选按钮交互弹窗，返回所选标签（取消时返回 null） */
@@ -1260,7 +1260,7 @@ const runPipelineSegments = async (
           break;
         }
         if (host.cutFromIndex) {
-          host.cutFromIndex(idx);
+          await host.cutFromIndex(idx);
         } else {
           host.notice('当前场景不支持 /cut 裁剪消息');
         }
@@ -1271,7 +1271,7 @@ const runPipelineSegments = async (
         const n = Number(arg.trim());
         const count = Number.isInteger(n) && n >= 1 ? Math.min(50, n) : 1;
         if (host.deleteRecent) {
-          host.deleteRecent(count);
+          await host.deleteRecent(count);
         } else {
           host.notice('当前场景不支持 /del 删除消息');
         }
@@ -1947,7 +1947,7 @@ const runPipelineSegments = async (
         if (!target) {
           host.notice('用法：/delname <角色名 或 user>');
         } else if (host.deleteMessagesByName) {
-          const res = host.deleteMessagesByName(target);
+          const res = await host.deleteMessagesByName(target);
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -1981,7 +1981,7 @@ const runPipelineSegments = async (
 
       case 'backtomain': {
         if (host.backToMainChat) {
-          const res = host.backToMainChat();
+          const res = await host.backToMainChat();
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {

@@ -3,7 +3,6 @@ import {
   hasUnhydratedIdbRecord,
   readLargeTavernValue,
   readLargeTavernValueAsync,
-  removeLargeTavernValue,
   writeLargeTavernValue,
   writeLargeTavernValueAsync,
 } from './tavernLargeStorage';
@@ -189,17 +188,19 @@ export const loadTavernAutoBackups = (cardId: string): TavernAutoBackupSnapshot[
  * 对齐 SillyTavern `chat-backups.js`：在清空对话、裁剪 `/cut`、批量删除或覆盖导入前，
  * 自动落盘滚动防误删快照（最多保留最近 5 份，优先 IndexedDB 1GB+ 存储）。
  */
-export const saveTavernAutoBackup = (
+const createBackupSnapshot = (
   cardId: string,
   reason: string,
   messages: TavernBackupMessageInput[],
+  preserveFull = false,
 ): TavernAutoBackupSnapshot | null => {
-  const key = safeKey(cardId);
-  if (!key || !Array.isArray(messages) || messages.length === 0) return null;
-  const compact = compactMessagesForBackup(messages);
+  if (!safeKey(cardId) || !Array.isArray(messages) || messages.length === 0) return null;
+  const compact = preserveFull
+    ? messages.map((msg) => ({ ...msg, timestamp: Number.isFinite(msg.timestamp) ? msg.timestamp! : Date.now() }))
+    : compactMessagesForBackup(messages);
   if (compact.length === 0) return null;
   const last = compact[compact.length - 1];
-  const snapshot: TavernAutoBackupSnapshot = {
+  return {
     id: `autobak_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     cardId,
     reason: String(reason || '自动备份').slice(0, 60),
@@ -208,40 +209,55 @@ export const saveTavernAutoBackup = (
     preview: String(last?.content || '').replace(/\s+/g, ' ').trim().slice(0, 80),
     messages: compact,
   };
-  if (hasUnhydratedIdbRecord(key)) {
-    // 若 IndexedDB 尚未完成水合，异步读取旧快照再合并写入，绝不覆写抹掉旧备份
-    void readLargeTavernValueAsync(key).then((raw) => {
-      const merged = [snapshot, ...parseBackupSnapshots(raw, cardId)].slice(0, MAX_TAVERN_AUTO_BACKUPS);
-      return writeLargeTavernValueAsync(key, JSON.stringify(merged));
-    }).catch(() => {});
-    return snapshot;
-  }
-  const existing = loadTavernAutoBackups(cardId);
-  const next = [snapshot, ...existing].slice(0, MAX_TAVERN_AUTO_BACKUPS);
-  if (typeof localStorage !== 'undefined' || typeof indexedDB !== 'undefined') {
-    for (let limit = next.length; limit >= 1; limit -= 1) {
-      const res = writeLargeTavernValue(key, JSON.stringify(next.slice(0, limit)));
-      if (res.persisted) return snapshot;
-    }
-  }
-  return null;
 };
 
-export const deleteTavernAutoBackup = (cardId: string, backupId: string): TavernAutoBackupSnapshot[] => {
-  const key = safeKey(cardId);
-  if (!key) return [];
-  if (hasUnhydratedIdbRecord(key)) {
-    void readLargeTavernValueAsync(key).then((raw) => {
-      const remaining = parseBackupSnapshots(raw, cardId).filter((b) => b.id !== backupId);
-      if (remaining.length === 0) removeLargeTavernValue(key);
-      else void writeLargeTavernValueAsync(key, JSON.stringify(remaining));
-    }).catch(() => {});
-    return [];
-  }
-  const next = loadTavernAutoBackups(cardId).filter((b) => b.id !== backupId);
-  if (next.length === 0) removeLargeTavernValue(key);
-  else writeLargeTavernValue(key, JSON.stringify(next));
+const backupMutations = new Map<string, Promise<unknown>>();
+const enqueueBackupMutation = <T>(key: string, fn: () => Promise<T>): Promise<T> => {
+  const previous = backupMutations.get(key) || Promise.resolve();
+  const next = previous.then(fn, fn);
+  backupMutations.set(key, next);
+  const release = () => { if (backupMutations.get(key) === next) backupMutations.delete(key); };
+  void next.then(release, release);
   return next;
+};
+
+/** Legacy synchronous local entry point. Cold or pending IDB writes must use the async API. */
+export const saveTavernAutoBackup = (cardId: string, reason: string, messages: TavernBackupMessageInput[]): TavernAutoBackupSnapshot | null => {
+  const key = safeKey(cardId);
+  const snapshot = createBackupSnapshot(cardId, reason, messages);
+  if (!snapshot || !key || backupMutations.has(key) || hasUnhydratedIdbRecord(key)) return null;
+  const existing = loadTavernAutoBackups(cardId);
+  const next = [snapshot, ...existing].slice(0, MAX_TAVERN_AUTO_BACKUPS);
+  return writeLargeTavernValue(key, JSON.stringify(next)).persisted ? snapshot : null;
+};
+
+export const saveTavernAutoBackupAsync = (
+  cardId: string, reason: string, messages: TavernBackupMessageInput[],
+): Promise<TavernAutoBackupSnapshot | null> => {
+  const key = safeKey(cardId);
+  const snapshot = createBackupSnapshot(cardId, reason, messages, true);
+  if (!key || !snapshot) return Promise.resolve(null);
+  return enqueueBackupMutation(key, async () => {
+    const wasCold = hasUnhydratedIdbRecord(key);
+    const raw = await readLargeTavernValueAsync(key);
+    if (wasCold && raw === null) return null;
+    const next = [snapshot, ...parseBackupSnapshots(raw, cardId)].slice(0, MAX_TAVERN_AUTO_BACKUPS);
+    const saved = await writeLargeTavernValueAsync(key, JSON.stringify(next));
+    return saved.persisted ? snapshot : null;
+  }).catch(() => null);
+};
+
+export const deleteTavernAutoBackup = (cardId: string, backupId: string): Promise<TavernAutoBackupSnapshot[] | null> => {
+  const key = safeKey(cardId);
+  if (!key) return Promise.resolve(null);
+  return enqueueBackupMutation(key, async () => {
+    const wasCold = hasUnhydratedIdbRecord(key);
+    const raw = await readLargeTavernValueAsync(key);
+    if (wasCold && raw === null) return null;
+    const next = parseBackupSnapshots(raw, cardId).filter((b) => b.id !== backupId);
+    const saved = await writeLargeTavernValueAsync(key, JSON.stringify(next));
+    return saved.persisted ? next : null;
+  }).catch(() => null);
 };
 
 const CHAT_KEYWORD_STOPWORDS = new Set([

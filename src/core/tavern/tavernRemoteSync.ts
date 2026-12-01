@@ -159,6 +159,7 @@ export interface TavernNasPullResult {
   cardsRestored: number;
   sessionsRestored: number;
   archivesRestored: number;
+  archivesSkippedFull: number;
   worldbooksRestored: number;
   presetsRestored: number;
   skipped: number;
@@ -1046,7 +1047,7 @@ export const pushTavernDataToNas = async (options?: {
     const nextHashes: Record<string, string> = targetChanged ? {} : { ...state.itemHashes };
     const nextMessageCounts: Record<string, number> = targetChanged ? {} : { ...state.itemMessageCounts };
     const processedKeyVersions = new Map<string, number>();
-    const processedDeletes = new Set<string>();
+    const processedDeletes = new Map<string, number>();
 
     const mergePendingAfterPush = () => {
       const latest = loadTavernNasSyncState();
@@ -1061,7 +1062,9 @@ export const pushTavernDataToNas = async (options?: {
       if (!config.allowRemoteDelete) {
         mergedDeletes.clear();
       } else {
-        for (const delKey of processedDeletes) mergedDeletes.delete(delKey);
+        for (const [key, version] of processedDeletes) {
+          if ((keyMutationVersions.get(key) || 0) === version) mergedDeletes.delete(key);
+        }
       }
       return { mergedPending, mergedDeletes };
     };
@@ -1143,9 +1146,6 @@ export const pushTavernDataToNas = async (options?: {
             nextMessageCounts[key] = Math.max(previousCount, counts.messageCount);
           }
           processedKeyVersions.set(key, seenVersion);
-          if ((keyMutationVersions.get(key) || 0) === seenVersion) {
-            processedDeletes.add(key);
-          }
           result.uploaded += 1;
         } catch (error) {
           result.failed += 1;
@@ -1157,24 +1157,19 @@ export const pushTavernDataToNas = async (options?: {
       if (config.allowRemoteDelete) {
         const latestDeletes = loadTavernNasSyncState().pendingDeletes;
         for (const delKey of latestDeletes) {
-          if (processedDeletes.has(delKey)) continue;
-          const uploadedVer = processedKeyVersions.get(delKey);
-          if (uploadedVer !== undefined && (keyMutationVersions.get(delKey) || 0) === uploadedVer) {
-            processedDeletes.add(delKey);
-            continue;
-          }
+          if (!loadTavernNasSyncState().pendingDeletes.includes(delKey)) continue;
+          const delVersionBefore = keyMutationVersions.get(delKey) || 0;
           const parsed = parseSyncItemKey(delKey);
           if (!parsed || !isKindEnabled(config.scope, parsed.kind)) {
-            processedDeletes.add(delKey);
+            processedDeletes.set(delKey, delVersionBefore);
             continue;
           }
-          const delVersionBefore = keyMutationVersions.get(delKey) || 0;
           try {
             await deleteSingleItem(config, parsed.kind, parsed.id, webdavManifest);
             delete nextHashes[delKey];
             delete nextMessageCounts[delKey];
             if ((keyMutationVersions.get(delKey) || 0) === delVersionBefore) {
-              processedDeletes.add(delKey);
+              processedDeletes.set(delKey, delVersionBefore);
             }
             result.deleted += 1;
           } catch (error) {
@@ -1191,7 +1186,6 @@ export const pushTavernDataToNas = async (options?: {
         webdavManifestPendingSave = false;
       }
 
-      const { mergedPending, mergedDeletes } = mergePendingAfterPush();
       let remoteItemCount = state.remoteItemCount;
       let remoteTotalBytes = state.remoteTotalBytes;
       if (config.mode === 'nas_server' && (result.uploaded > 0 || result.deleted > 0 || isFullScan)) {
@@ -1209,6 +1203,7 @@ export const pushTavernDataToNas = async (options?: {
       }
 
       setLiveProgress('');
+      const { mergedPending, mergedDeletes } = mergePendingAfterPush();
       saveTavernNasSyncState({
         lastSyncAt: result.failed === 0 ? Date.now() : state.lastSyncAt,
         lastStatus: result.failed === 0 ? 'ok' : 'error',
@@ -1293,6 +1288,7 @@ export const pullTavernDataFromNas = async (
     cardsRestored: 0,
     sessionsRestored: 0,
     archivesRestored: 0,
+    archivesSkippedFull: 0,
     worldbooksRestored: 0,
     presetsRestored: 0,
     skipped: 0,
@@ -1323,11 +1319,14 @@ export const pullTavernDataFromNas = async (
     const nextHashes: Record<string, string> = { ...state.itemHashes };
     const nextMessageCounts: Record<string, number> = { ...state.itemMessageCounts };
     const restoredKeys = new Set<string>();
-
-    await runWithoutSyncEcho(async () => {
+    const applyVersions = new Map<string, number>();
+    {
       for (let idx = 0; idx < entries.length; idx += 1) {
         const item = entries[idx];
         const key = makeSyncItemKey(item.kind, item.id);
+        const blockedByDelete = () => mode === 'merge' && loadTavernNasSyncState().pendingDeletes.includes(key);
+        if (blockedByDelete()) { result.skipped += 1; continue; }
+        applyVersions.set(key, keyMutationVersions.get(key) || 0);
         await yieldToUi();
         setLiveProgress(`正在解密恢复 ${idx + 1}/${entries.length}…`);
         try {
@@ -1337,16 +1336,17 @@ export const pullTavernDataFromNas = async (
             continue;
           }
           const decrypted = await decryptSyncPayload<any>(envelope, config.passphrase, config.vaultId);
+          if (blockedByDelete()) { result.skipped += 1; continue; }
 
           if (item.kind === 'card') {
             const remoteCard = decrypted as TavernCharacterCard;
-            if (!remoteCard || typeof remoteCard !== 'object' || !remoteCard.id) {
+            if (!remoteCard || typeof remoteCard !== 'object' || remoteCard.id !== item.id) {
               result.skipped += 1;
               continue;
             }
             const existing = store.getCards().find((c) => c.id === remoteCard.id);
             if (!existing || mode === 'overwrite' || Number(remoteCard.lastChattedAt || 0) >= Number(existing.lastChattedAt || 0)) {
-              await store.upsertCardFromSyncAsync(remoteCard);
+              if (!await store.upsertCardFromSyncAsync(remoteCard)) throw new Error('角色卡未能落盘');
               result.cardsRestored += 1;
               restoredKeys.add(key);
               nextHashes[key] = await computeDeterministicHashAsync('card', remoteCard);
@@ -1379,34 +1379,35 @@ export const pullTavernDataFromNas = async (
               || (localCount <= 1 && remoteCount > 1)
               || remoteCount > localCount
               || equalLengthNewer;
+            if (blockedByDelete()) { result.skipped += 1; continue; }
             if (shouldApply) {
               if (typeof localStorage !== 'undefined') {
                 try { localStorage.removeItem(`ycy_tavern_explicit_reset_${item.id}`); } catch {}
               }
-              await store.saveSessionAsync(item.id, remoteSession.messages);
+              if (!await store.saveSessionAsync(item.id, remoteSession.messages, 'remote')) throw new Error('会话未能落盘');
               const normalizedRemoteBranch = remoteSession.branchLibrary
                 ? normalizeBranchLibrary(remoteSession.branchLibrary)
                 : null;
               if (normalizedRemoteBranch) {
-                await saveBranchLibraryAsync(item.id, reconcileBranchLibrary(normalizedRemoteBranch, remoteSession.messages));
+                if (!await saveBranchLibraryAsync(item.id, reconcileBranchLibrary(normalizedRemoteBranch, remoteSession.messages), 'remote')) throw new Error('分支库未能落盘');
               }
               if (remoteSession.memory) {
-                store.saveMemory(item.id, remoteSession.memory);
+                runWithoutSyncEcho(() => store.saveMemory(item.id, remoteSession.memory));
                 if (!normalizedRemoteBranch) {
                   const existingBranch = await loadBranchLibraryAsync(item.id, remoteSession.memory, remoteSession.messages);
                   const updatedBranch = reconcileBranchLibrary(
                     replaceActiveBranchMemory(existingBranch, remoteSession.memory),
                     remoteSession.messages,
                   );
-                  await saveBranchLibraryAsync(item.id, updatedBranch);
+                  if (!await saveBranchLibraryAsync(item.id, updatedBranch, 'remote')) throw new Error('分支库未能落盘');
                 }
               }
-              if (remoteSession.authorNote) store.saveAuthorNote(item.id, remoteSession.authorNote);
+              if (remoteSession.authorNote) runWithoutSyncEcho(() => store.saveAuthorNote(item.id, remoteSession.authorNote));
               if (remoteSession.groupScene?.participantIds) {
-                store.saveGroupScene(item.id, remoteSession.groupScene.participantIds);
+                runWithoutSyncEcho(() => store.saveGroupScene(item.id, remoteSession.groupScene.participantIds));
               }
               if (Array.isArray(remoteSession.chatWorldbookIds)) {
-                saveChatWorldbookIds(item.id, remoteSession.chatWorldbookIds);
+                runWithoutSyncEcho(() => saveChatWorldbookIds(item.id, remoteSession.chatWorldbookIds));
               }
               result.sessionsRestored += 1;
               nextHashes[key] = await computeDeterministicHashAsync('session', remoteSession);
@@ -1428,26 +1429,21 @@ export const pullTavernDataFromNas = async (
               continue;
             }
             if (mode === 'overwrite') {
-              await store.replaceChatArchivesFromSyncAsync(item.id, remoteArchives);
+              if (!await store.replaceChatArchivesFromSyncAsync(item.id, remoteArchives)) throw new Error('存档未能落盘');
               result.archivesRestored += remoteArchives.length;
               restoredKeys.add(key);
               nextHashes[key] = await computeDeterministicHashAsync('archive', remoteArchivePayload);
               nextMessageCounts[key] = remoteArchives.length;
             } else {
-              const localArchives = await store.getChatArchivesAsync(item.id);
-              const existingIds = new Set(localArchives.map((a) => a.id));
-              const missing = remoteArchives.filter((a) => a && typeof a.id === 'string' && !existingIds.has(a.id));
-              if (missing.length > 0) {
-                await store.replaceChatArchivesFromSyncAsync(item.id, [...missing, ...localArchives]);
-                result.archivesRestored += missing.length;
+              const merged = await store.mergeChatArchivesFromSyncAsync(item.id, remoteArchives);
+              result.archivesRestored += merged.imported;
+              result.archivesSkippedFull += merged.skippedFull;
+              if (merged.imported > 0) {
                 restoredKeys.add(key);
-                if (localArchives.length === 0) {
-                  nextHashes[key] = await computeDeterministicHashAsync('archive', remoteArchivePayload);
-                }
-                nextMessageCounts[key] = Math.max(Number(nextMessageCounts[key] || 0), localArchives.length + missing.length);
-              } else {
-                result.skipped += 1;
+                if (merged.matchesRemote) nextHashes[key] = await computeDeterministicHashAsync('archive', remoteArchivePayload);
+                nextMessageCounts[key] = Math.max(Number(nextMessageCounts[key] || 0), (await store.getChatArchivesAsync(item.id)).length);
               }
+              else result.skipped += 1;
             }
             continue;
           }
@@ -1455,7 +1451,7 @@ export const pullTavernDataFromNas = async (
           if (item.kind === 'worldbooks') {
             const remoteBooks = Array.isArray(decrypted) ? decrypted as TavernWorldbook[] : [];
             if (mode === 'overwrite') {
-              saveTavernWorldbooks(remoteBooks);
+              runWithoutSyncEcho(() => saveTavernWorldbooks(remoteBooks));
               result.worldbooksRestored += remoteBooks.length;
               restoredKeys.add(key);
               nextHashes[key] = await computeDeterministicHashAsync('worldbooks', remoteBooks);
@@ -1472,7 +1468,7 @@ export const pullTavernDataFromNas = async (
                 }
               }
               if (changed > 0) {
-                saveTavernWorldbooks([...byId.values()]);
+                runWithoutSyncEcho(() => saveTavernWorldbooks([...byId.values()]));
                 result.worldbooksRestored += changed;
                 if (localBooks.length === 0) {
                   nextHashes[key] = await computeDeterministicHashAsync('worldbooks', remoteBooks);
@@ -1492,7 +1488,7 @@ export const pullTavernDataFromNas = async (
             }
             if (mode === 'overwrite') {
               if (remotePresets.jailbreakConfig) {
-                saveTavernJailbreakConfig(remotePresets.jailbreakConfig);
+                runWithoutSyncEcho(() => saveTavernJailbreakConfig(remotePresets.jailbreakConfig));
               }
               if (Array.isArray(remotePresets.quickReplySets)) {
                 saveTavernQuickReplySets(remotePresets.quickReplySets);
@@ -1501,10 +1497,10 @@ export const pullTavernDataFromNas = async (
                 saveGlobalStRegexScripts(remotePresets.globalRegexScripts);
               }
               if (remotePresets.playerProfile) {
-                store.importPlayerProfile(remotePresets.playerProfile);
+                runWithoutSyncEcho(() => store.importPlayerProfile(remotePresets.playerProfile));
               }
               if (remotePresets.generationConfig) {
-                store.saveGenerationConfig(remotePresets.generationConfig);
+                runWithoutSyncEcho(() => store.saveGenerationConfig(remotePresets.generationConfig));
               }
               if (remotePresets.utilityModelConfig) {
                 saveTavernUtilityModelConfig(remotePresets.utilityModelConfig);
@@ -1528,10 +1524,10 @@ export const pullTavernDataFromNas = async (
                   (p) => p && typeof p.id === 'string' && !existingIds.has(p.id),
                 );
                 if (missingPresets.length > 0) {
-                  saveTavernJailbreakConfig({
+                  runWithoutSyncEcho(() => saveTavernJailbreakConfig({
                     ...localJb,
                     presets: [...localJb.presets, ...missingPresets],
-                  });
+                  }));
                 }
               }
               if (Array.isArray(remotePresets.quickReplySets)) {
@@ -1564,10 +1560,10 @@ export const pullTavernDataFromNas = async (
                   ? localProfile.identity
                   : (remotePresets.playerProfile.identity || '');
                 if (missingPlayerPresets.length > 0 || (!localProfile.identity?.trim() && mergedIdentity)) {
-                  store.importPlayerProfile({
+                  runWithoutSyncEcho(() => store.importPlayerProfile({
                     identity: mergedIdentity,
                     presets: [...(localProfile.presets || []), ...missingPlayerPresets],
-                  });
+                  }));
                 }
               }
               if (remotePresets.cardOverrides && typeof remotePresets.cardOverrides === 'object') {
@@ -1597,7 +1593,7 @@ export const pullTavernDataFromNas = async (
           result.errors.push(`${key}: ${error instanceof Error ? error.message : '解密或恢复失败'}`);
         }
       }
-    });
+    }
 
     if ((result.sessionsRestored > 0 || result.archivesRestored > 0) && typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
       try {
@@ -1607,9 +1603,11 @@ export const pullTavernDataFromNas = async (
 
     setLiveProgress('');
     const latestAfterPull = loadTavernNasSyncState();
-    const cleanedPendingDeletes = latestAfterPull.pendingDeletes.filter((k) => !restoredKeys.has(k));
+    const restoredSameVersion = (k: string) => restoredKeys.has(k) && applyVersions.get(k) === (keyMutationVersions.get(k) || 0);
+    const cleanedPendingDeletes = mode === 'overwrite'
+      ? latestAfterPull.pendingDeletes.filter((k) => !restoredSameVersion(k)) : latestAfterPull.pendingDeletes;
     const cleanedPendingKeys = mode === 'overwrite'
-      ? latestAfterPull.pendingKeys.filter((k) => !restoredKeys.has(k))
+      ? latestAfterPull.pendingKeys.filter((k) => !restoredSameVersion(k))
       : latestAfterPull.pendingKeys;
     saveTavernNasSyncState({
       lastSyncAt: Date.now(),

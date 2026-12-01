@@ -80,6 +80,18 @@ export const findZipStartOffset = (bytes: Uint8Array): number => {
   return 0;
 };
 
+/** A bounded container hint; parseZipEntries still validates the actual directory. */
+export const hasZipCentralDirectory = (bytes: Uint8Array): boolean => {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let at = bytes.byteLength - 22; at >= Math.max(0, bytes.byteLength - 65_557); at--) {
+    if (readUint32LE(view, at) !== 0x06054b50 || at + 22 + readUint16LE(view, at + 20) !== bytes.byteLength) continue;
+    const size = readUint32LE(view, at + 12);
+    const count = readUint16LE(view, at + 10);
+    if (count > 0 && count <= MAX_ZIP_ENTRIES && size >= 46 && at >= size && readUint32LE(view, at - size) === 0x02014b50) return true;
+  }
+  return false;
+};
+
 export const parseZipEntries = async (buffer: ArrayBuffer): Promise<Map<string, Uint8Array>> => {
   const bytes = new Uint8Array(buffer);
   const view = new DataView(buffer);
@@ -175,6 +187,8 @@ export const parseZipEntries = async (buffer: ArrayBuffer): Promise<Map<string, 
   return result;
 };
 
+export const MAX_PNG_CARD_BYTES = 10 * 1024 * 1024;
+const MAX_PNG_CARD_TEXT_BYTES = 8_000_000;
 const PNG_SIGNATURE = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
 
 export const isPngBytes = (bytes: Uint8Array): boolean => (
@@ -203,7 +217,7 @@ export const extractPngCardTextChunks = async (
     const dataEnd = dataStart + length;
     if (dataEnd + 4 > bytes.byteLength) break;
 
-    if (type === 'tEXt' && length > 0 && length <= 8_000_000) {
+    if (type === 'tEXt' && length > 0 && length <= MAX_PNG_CARD_TEXT_BYTES) {
       const chunk = bytes.subarray(dataStart, dataEnd);
       const nul = chunk.indexOf(0);
       if (nul > 0) {
@@ -220,7 +234,7 @@ export const extractPngCardTextChunks = async (
             : latin1.decode(payloadBytes);
         }
       }
-    } else if (type === 'zTXt' && length > 0 && length <= 8_000_000) {
+    } else if (type === 'zTXt' && length > 0 && length <= MAX_PNG_CARD_TEXT_BYTES) {
       const chunk = bytes.subarray(dataStart, dataEnd);
       const nul = chunk.indexOf(0);
       if (nul > 0 && nul + 2 < chunk.length && chunk[nul + 1] === 0) {
@@ -232,7 +246,7 @@ export const extractPngCardTextChunks = async (
           } catch { /* ignore damaged zTXt */ }
         }
       }
-    } else if (type === 'iTXt' && length > 0 && length <= 8_000_000) {
+    } else if (type === 'iTXt' && length > 0 && length <= MAX_PNG_CARD_TEXT_BYTES) {
       const chunk = bytes.subarray(dataStart, dataEnd);
       const nul1 = chunk.indexOf(0);
       if (nul1 > 0 && nul1 + 3 < chunk.length) {
@@ -350,11 +364,20 @@ export const embedCardMetadataIntoPng = (
     offset = chunkEnd;
   }
 
-  const charaChunk = createPngTextChunk('chara', encodeBase64Utf8(JSON.stringify(v2Json)));
-  const ccv3Chunk = createPngTextChunk('ccv3', encodeBase64Utf8(JSON.stringify(v3Json)));
+  const v2 = JSON.stringify(v2Json);
+  const v3 = JSON.stringify(v3Json);
+  const encodedLength = (value: string) => 4 * Math.ceil(new TextEncoder().encode(value).length / 3);
+  const sizes = [encodedLength(v2) + 6, encodedLength(v3) + 5];
+  const overhead = keptChunks.reduce((n, chunk) => n + chunk.byteLength, 36);
+  if (sizes.some((n) => n > MAX_PNG_CARD_TEXT_BYTES) || overhead + sizes[0] + sizes[1] > MAX_PNG_CARD_BYTES) {
+    throw new Error('PNG 角色卡超过可导入的 10 MB 或元数据上限，请改用 JSON 或 .charx 导出。');
+  }
+  const charaChunk = createPngTextChunk('chara', encodeBase64Utf8(v2));
+  const ccv3Chunk = createPngTextChunk('ccv3', encodeBase64Utf8(v3));
   const finalIend = iendChunk || new Uint8Array([0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]);
   const allParts = [...keptChunks, charaChunk, ccv3Chunk, finalIend];
   const totalLen = allParts.reduce((sum, part) => sum + part.byteLength, 0);
+  if (totalLen > MAX_PNG_CARD_BYTES) throw new Error('PNG 角色卡超过 10 MB，请改用 JSON 或 .charx 导出。');
   const output = new Uint8Array(totalLen);
   let pos = 0;
   for (const part of allParts) {

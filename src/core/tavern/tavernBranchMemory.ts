@@ -12,7 +12,7 @@ import { normalizeStoryPlayState, reconcileStoryPlayState, type StoryPlayState }
 import { deleteTavernBranchRecord, loadTavernBranchRecord, saveTavernBranchRecord } from './tavernChatRepository';
 import { normalizeImmersiveTemplateId, type ImmersiveTemplateId } from './immersiveTemplates';
 import { normalizeTavernVariables, type TavernVariableMap } from './tavernVariables';
-import { emitTavernSyncMutation } from './tavernSyncEvents';
+import { emitTavernSyncMutation, type TavernSyncOrigin } from './tavernSyncEvents';
 
 export const TAVERN_BRANCH_LIBRARY_VERSION = 1;
 export const TAVERN_RECALL_MAX_HITS = 3;
@@ -736,13 +736,13 @@ export const saveBranchLibrary = (cardId: string, library: TavernBranchLibrary):
   return ok;
 };
 
-export const saveBranchLibraryAsync = async (cardId: string, library: TavernBranchLibrary): Promise<boolean> => {
+export const saveBranchLibraryAsync = async (cardId: string, library: TavernBranchLibrary, origin: TavernSyncOrigin = 'local'): Promise<boolean> => {
   const stamped = stampBranchLibrary(cardId, library);
   const localSaved = writeLocalBranchLibrary(cardId, library, stamped);
   const databaseSave = saveTavernBranchRecord({ cardId, library: stamped, revision: stamped._storageRevision });
   // A full localStorage does not imply a full IndexedDB. Acknowledge only durable writes.
   const ok = localSaved || await databaseSave;
-  if (ok) emitTavernSyncMutation('session', cardId, 'upsert');
+  if (ok) emitTavernSyncMutation('session', cardId, 'upsert', origin);
   return ok;
 };
 

@@ -10,6 +10,7 @@
 
 import { Capacitor } from '@capacitor/core';
 import { TavernCardParser } from './tavernCardParser';
+import { hasZipCentralDirectory, MAX_PNG_CARD_BYTES } from './zipAndPngUtils';
 import type { TavernCharacterCard } from './tavernTypes';
 import { capacitorSafePublicHttpsGet, validateSafePublicHttpsUrl } from './tavernWebScraper';
 
@@ -67,18 +68,13 @@ const base64ToUint8Array = (base64: string): Uint8Array => {
   return new Uint8Array(Buffer.from(clean, 'base64'));
 };
 
-const readResponseBytesWithCap = async (response: Response, maxBytes: number): Promise<Uint8Array> => {
+const readResponseBytesWithCap = async (response: Response, maxBytes: number, controller: AbortController): Promise<Uint8Array> => {
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > maxBytes) {
+    controller.abort();
     throw new Error(`角色卡文件超过 ${Math.round(maxBytes / (1024 * 1024))} MB 安全上限`);
   }
-  if (!response.body) {
-    const buf = new Uint8Array(await response.arrayBuffer());
-    if (buf.byteLength > maxBytes) {
-      throw new Error(`角色卡文件超过 ${Math.round(maxBytes / (1024 * 1024))} MB 安全上限`);
-    }
-    return buf;
-  }
+  if (!response.body) throw new Error('当前环境无法按流安全读取角色卡，请下载文件后再导入');
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -88,7 +84,8 @@ const readResponseBytesWithCap = async (response: Response, maxBytes: number): P
       if (done) break;
       total += value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel().catch(() => undefined);
+        controller.abort();
+        void reader.cancel().catch(() => undefined);
         throw new Error(`角色卡文件超过 ${Math.round(maxBytes / (1024 * 1024))} MB 安全上限`);
       }
       chunks.push(value);
@@ -116,10 +113,10 @@ const fileNameFromUrl = (url: string, fallbackExt: string): string => {
 /**
  * 将已下载的字节流按魔数分派至对应角色卡解析器（PNG / CHARX / BYAF / ZIP / JSON）。
  */
-export const parseCharacterCardFromBytes = async (
+const parseCardWithFormat = async (
   bytes: Uint8Array,
   options: { url?: string; contentType?: string } = {},
-): Promise<TavernCharacterCard> => {
+): Promise<{ card: TavernCharacterCard; format: NonNullable<DetectedCardBinaryFormat> }> => {
   if (bytes.byteLength > MAX_CARD_URL_IMPORT_BYTES) {
     throw new Error('角色卡文件超过 15 MB 安全上限');
   }
@@ -136,29 +133,35 @@ export const parseCharacterCardFromBytes = async (
     const text = new TextDecoder('utf-8').decode(bytes).replace(/^\uFEFF/, '');
     const card = TavernCardParser.parseJsonCard(text);
     if (!card) throw new Error('JSON 解析失败：未检测到有效的 SillyTavern V2/V3 角色卡字段');
-    return card;
+    return { card, format };
   }
 
-  if (format === 'png') {
-    const copy = new Uint8Array(bytes.byteLength);
-    copy.set(bytes);
-    const file = new File([copy], fileNameFromUrl(options.url || '', 'png'), { type: 'image/png' });
-    const card = await TavernCardParser.parsePngCard(file);
-    if (!card) throw new Error('PNG 中未发现有效的 chara / ccv3 角色卡元数据（可能已被图床二次压缩剥离）');
-    return card;
-  }
-
-  // format === 'zip' (.charx / .byaf / .zip bundle)
   const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  if (format === 'png') {
+    if (bytes.byteLength <= MAX_PNG_CARD_BYTES && await TavernCardParser.readEmbeddedCharacterJsonAsync(buf)) {
+      const file = new File([buf], fileNameFromUrl(options.url || '', 'png'), { type: 'image/png' });
+      const card = await TavernCardParser.parsePngCard(file);
+      if (card) return { card, format };
+    }
+    if (!hasZipCentralDirectory(bytes)) {
+      if (bytes.byteLength > MAX_PNG_CARD_BYTES) throw new Error('PNG 角色卡不能超过 10 MB');
+      throw new Error('PNG 中未发现有效的 chara / ccv3 角色卡元数据（可能已被图床二次压缩剥离）');
+    }
+  }
+
   const charx = await TavernCardParser.parseCharxCard(buf);
-  if (charx) return charx;
+  if (charx) return { card: charx, format: 'zip' };
   const byaf = await TavernCardParser.parseByafCard(buf);
-  if (byaf) return byaf;
+  if (byaf) return { card: byaf, format: 'zip' };
   const bundle = await TavernCardParser.parseZipCardBundle(buf);
-  if (bundle?.card) return bundle.card;
-  if (bundle?.cards?.[0]) return bundle.cards[0];
+  if (bundle?.card) return { card: bundle.card, format: 'zip' };
+  if (bundle?.cards?.[0]) return { card: bundle.cards[0], format: 'zip' };
   throw new Error('压缩包内未找到有效的 .charx / .byaf / PNG / JSON 角色卡');
 };
+
+export const parseCharacterCardFromBytes = async (
+  bytes: Uint8Array, options: { url?: string; contentType?: string } = {},
+): Promise<TavernCharacterCard> => (await parseCardWithFormat(bytes, options)).card;
 
 export interface UrlCardImportResult {
   card: TavernCharacterCard;
@@ -188,6 +191,7 @@ export const fetchCharacterCardFromUrl = async (
       timeoutMs: CARD_URL_IMPORT_TIMEOUT_MS,
       maxBytes: MAX_CARD_URL_IMPORT_BYTES,
       responseType: 'arraybuffer',
+      requireLengthPreflight: true,
       signal,
     });
     finalUrl = res.finalUrl;
@@ -233,25 +237,31 @@ export const fetchCharacterCardFromUrl = async (
     }, CARD_URL_IMPORT_TIMEOUT_MS);
 
     try {
-      const response = await fetch(safeUrl.href, {
-        method: 'GET',
-        mode: 'cors',
-        credentials: 'omit',
-        referrerPolicy: 'no-referrer',
-        redirect: 'follow',
-        headers: {
-          Accept: 'image/png,application/json,application/zip,application/octet-stream,*/*;q=0.5',
-        },
-        signal: controller.signal,
-      });
-      if (response.url) {
-        finalUrl = validateSafePublicHttpsUrl(response.url).href;
+      let response: Response;
+      for (let hop = 0; ; hop++) {
+        response = await fetch(finalUrl, {
+          method: 'GET', mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer',
+          redirect: 'manual',
+          headers: { Accept: 'image/png,application/json,application/zip,application/octet-stream,*/*;q=0.5' },
+          signal: controller.signal,
+        });
+        if (response.type === 'opaqueredirect' || response.redirected) {
+          controller.abort();
+          throw new Error('浏览器无法验证重定向，请使用原文件直链');
+        }
+        if (response.url && validateSafePublicHttpsUrl(response.url).href !== finalUrl) {
+          controller.abort();
+          throw new Error('响应地址与已验证地址不一致');
+        }
+        if (![301, 302, 303, 307, 308].includes(response.status)) break;
+        const location = response.headers.get('location');
+        void response.body?.cancel().catch(() => undefined);
+        if (!location || hop >= 5) throw new Error('重定向缺少可验证地址或超过安全上限');
+        finalUrl = validateSafePublicHttpsUrl(new URL(location, finalUrl).href).href;
       }
-      if (!response.ok) {
-        throw new Error(`下载角色卡失败（HTTP ${response.status}）`);
-      }
+      if (!response.ok) throw new Error(`下载角色卡失败（HTTP ${response.status}）`);
       contentType = response.headers.get('content-type') || '';
-      bytes = await readResponseBytesWithCap(response, MAX_CARD_URL_IMPORT_BYTES);
+      bytes = await readResponseBytesWithCap(response, MAX_CARD_URL_IMPORT_BYTES, controller);
     } catch (error) {
       if (controller.signal.aborted) {
         if (signal?.aborted) throw new DOMException('已取消导入', 'AbortError');
@@ -268,12 +278,12 @@ export const fetchCharacterCardFromUrl = async (
     }
   }
 
-  const format = detectCardFormatFromBytes(bytes, contentType, finalUrl);
-  const card = await parseCharacterCardFromBytes(bytes, { url: finalUrl, contentType });
+  if (signal?.aborted) throw new DOMException('已取消导入', 'AbortError');
+  const { card, format } = await parseCardWithFormat(bytes, { url: finalUrl, contentType });
   return {
     card,
     finalUrl,
-    format: format || 'json',
+    format,
     byteLength: bytes.byteLength,
   };
 };

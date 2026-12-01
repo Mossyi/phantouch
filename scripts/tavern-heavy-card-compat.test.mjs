@@ -104,7 +104,9 @@ test('Wave 4.1: IndexedDB Large Storage offloads on localStorage quota overflow 
     },
   ];
   const serialized = JSON.stringify(heavyPluginList);
-  const writeRes = largeStorage.writeLargeTavernValue('ycy_tavern_st_extensions_v1', serialized);
+  const pending = largeStorage.writeLargeTavernValue('ycy_tavern_st_extensions_v1', serialized);
+  assert.equal(pending.persisted, false);
+  const writeRes = await pending.completion;
   assert.equal(writeRes.persisted, true);
   assert.equal(writeRes.offloadedToIdb, true);
   assert.equal(globalThis.localStorage.getItem('ycy_tavern_st_extensions_v1'), null);

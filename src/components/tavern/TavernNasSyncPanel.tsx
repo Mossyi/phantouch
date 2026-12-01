@@ -135,7 +135,7 @@ export function TavernNasSyncPanel() {
       const res = await pullTavernDataFromNas(mode, saved);
       if (res.ok) {
         setNotice(
-          `恢复完成：角色卡 ${res.cardsRestored}、聊天会话 ${res.sessionsRestored}、历史存档 ${res.archivesRestored}、世界书 ${res.worldbooksRestored}、预设 ${res.presetsRestored}（跳过 ${res.skipped}）。`,
+          `恢复完成：角色卡 ${res.cardsRestored}、聊天会话 ${res.sessionsRestored}、历史存档 ${res.archivesRestored}、世界书 ${res.worldbooksRestored}、预设 ${res.presetsRestored}（跳过 ${res.skipped} 项，因满额跳过 ${res.archivesSkippedFull} 份存档）。`,
         );
       } else {
         setNotice(`恢复出现错误（失败 ${res.failed} 项）：${res.errors[0] || '请检查加密口令是否一致'}`);

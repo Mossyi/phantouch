@@ -51,6 +51,7 @@ export const validateSafePublicHttpsUrl = (rawUrl: string): URL => {
   if (isPrivateNetworkHost(parsed.hostname) || isObfuscatedNumericHost(parsed.hostname)) {
     throw new Error('禁止访问内网、本机或局域网地址');
   }
+  parsed.hash = '';
   return parsed;
 };
 
@@ -235,43 +236,58 @@ export const capacitorSafePublicHttpsGet = async (options: {
   timeoutMs: number;
   maxBytes: number;
   responseType: 'text' | 'json' | 'arraybuffer';
+  requireLengthPreflight?: boolean;
   signal?: AbortSignal;
-}): Promise<SafeNativeHttpGetResult> => {
+}, http: Pick<typeof CapacitorHttp, 'request' | 'get'> = CapacitorHttp): Promise<SafeNativeHttpGetResult> => {
   let currentUrl = validateSafePublicHttpsUrl(options.url).href;
   const maxHops = 5;
   for (let hop = 0; hop <= maxHops; hop += 1) {
     if (options.signal?.aborted) throw new DOMException('已取消请求', 'AbortError');
-    const res = await CapacitorHttp.get({
+    const request = {
       url: currentUrl,
-      headers: options.headers || {},
+      headers: options.requireLengthPreflight ? { ...(options.headers || {}), 'Accept-Encoding': 'identity' } : options.headers || {},
       connectTimeout: options.timeoutMs,
       readTimeout: options.timeoutMs,
-      responseType: options.responseType,
       disableRedirects: true,
-    });
-    if (options.signal?.aborted) throw new DOMException('已取消请求', 'AbortError');
-    const rawHeaders = (res.headers || {}) as Record<string, string>;
-    const normalizedHeaders: Record<string, string> = {};
-    for (const [k, v] of Object.entries(rawHeaders)) {
-      normalizedHeaders[k.toLowerCase()] = String(v ?? '');
+    };
+    const checkAbort = () => {
+      if (options.signal?.aborted) throw new DOMException('已取消请求', 'AbortError');
+    };
+    const inspect = (res: { url?: string; status: number; headers?: Record<string, string> }) => {
+      checkAbort();
+      const headers = Object.fromEntries(Object.entries(res.headers || {}).map(([k, v]) => [k.toLowerCase(), String(v ?? '')]));
+      if (res.url && validateSafePublicHttpsUrl(res.url).href !== currentUrl) {
+        throw new Error('原生下载返回了未经预检的跳转地址');
+      }
+      let nextUrl: string | undefined;
+      if ([301, 302, 303, 307, 308].includes(res.status)) {
+        if (!headers.location || hop >= maxHops) throw new Error('重定向缺少可验证地址或超过安全上限');
+        nextUrl = validateSafePublicHttpsUrl(new URL(headers.location, currentUrl).href).href;
+      } else if (res.status < 200 || res.status >= 300) {
+        throw new Error(`目标地址返回 HTTP ${res.status}`);
+      }
+      return { headers, nextUrl };
+    };
+    const checkLength = (headers: Record<string, string>, required: boolean) => {
+      const raw = headers['content-length']?.trim() || '';
+      if (!/^\d+$/.test(raw)) {
+        if (required) throw new Error('服务器未提供可验证的文件大小，请下载到本地后导入');
+      } else if (Number(raw) > options.maxBytes) {
+        throw new Error(`响应体积超过 ${Math.round(options.maxBytes / (1024 * 1024))} MB 安全上限`);
+      }
+    };
+    if (options.requireLengthPreflight) {
+      const head = inspect(await http.request({ ...request, method: 'HEAD', responseType: 'text' }));
+      if (head.nextUrl) { currentUrl = head.nextUrl; continue; }
+      if (head.headers['content-encoding'] && head.headers['content-encoding'].toLowerCase() !== 'identity') throw new Error('文件大小无法安全预检，请下载到本地后导入');
+      checkLength(head.headers, true);
     }
-    if ([301, 302, 303, 307, 308].includes(res.status)) {
-      const location = normalizedHeaders.location;
-      if (!location) throw new Error(`远端返回重定向 HTTP ${res.status} 但缺少目标地址`);
-      if (hop >= maxHops) throw new Error('重定向次数超过安全上限（最多 5 次）');
-      currentUrl = validateSafePublicHttpsUrl(new URL(location, currentUrl).href).href;
-      continue;
-    }
-    if (res.status < 200 || res.status >= 300) {
-      throw new Error(`目标地址返回 HTTP ${res.status}`);
-    }
-    const finalUrl = typeof res.url === 'string' && res.url
-      ? validateSafePublicHttpsUrl(res.url).href
-      : currentUrl;
-    const declaredLen = Number(normalizedHeaders['content-length']);
-    if (Number.isFinite(declaredLen) && declaredLen > options.maxBytes) {
-      throw new Error(`响应体积超过 ${Math.round(options.maxBytes / (1024 * 1024))} MB 安全上限`);
-    }
+    checkAbort();
+    const res = await http.get({ ...request, responseType: options.responseType });
+    const { headers: normalizedHeaders, nextUrl } = inspect(res);
+    if (nextUrl) { currentUrl = nextUrl; continue; }
+    checkLength(normalizedHeaders, false);
+    const finalUrl = currentUrl;
     return {
       status: res.status,
       finalUrl,

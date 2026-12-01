@@ -1,10 +1,9 @@
 import {
   exportTavernRepository,
-  saveTavernArchiveRecord,
-  saveTavernBranchRecord,
-  saveTavernSessionRecord,
+  commitTavernRepositoryBatch,
+  type TavernRepositoryWrite,
 } from './tavernChatRepository';
-import { branchStorageRevision, stampBranchLibrary } from './tavernBranchMemory';
+import { branchStorageRevision, normalizeBranchLibrary, stampBranchLibrary } from './tavernBranchMemory';
 import { TAVERN_NOTEPAD_STORAGE_PREFIX, normalizeTavernNotepadState } from './tavernNotepad';
 import { normalizeTavernJailbreakConfig, TAVERN_JAILBREAK_STORAGE_KEY } from './tavernJailbreak';
 import {
@@ -14,8 +13,6 @@ import {
   hasUnhydratedIdbRecord,
   readLargeTavernValue,
   resetLargeTavernStorageCache,
-  writeLargeTavernValue,
-  writeLargeTavernValueAsync,
 } from './tavernLargeStorage';
 import { invalidateCachedJsonRecord } from './tavernLazyStoreCache';
 
@@ -25,6 +22,62 @@ export const extractTavernChatSessionCardId = (key: string): string | null => {
     return null;
   }
   return key.match(/^ycy_tavern_chat_([a-zA-Z0-9_-]{1,160})$/)?.[1] ?? null;
+};
+
+type RestoreEntry = {
+  key: string;
+  serialized: string;
+  kind?: 'session' | 'archive' | 'branch' | 'blob';
+  cardId?: string;
+};
+
+interface RestoreResult {
+  success: boolean;
+  message: string;
+  pending?: boolean;
+  entries?: readonly RestoreEntry[];
+  merge?: boolean;
+}
+
+const restoreKind = (key: string): Pick<RestoreEntry, 'kind' | 'cardId'> => {
+  const session = extractTavernChatSessionCardId(key);
+  if (session) return { kind: 'session', cardId: session };
+  const archive = key.match(/^ycy_tavern_archives_([a-zA-Z0-9_-]{1,160})$/)?.[1];
+  if (archive) return { kind: 'archive', cardId: archive };
+  const branch = key.match(/^ycy_tavern_branch_library_([a-zA-Z0-9_-]{1,160})$/)?.[1];
+  if (branch) return { kind: 'branch', cardId: branch };
+  if ((LARGE_TAVERN_STORAGE_KEYS as readonly string[]).includes(key) || key.startsWith('ycy_tavern_immersive_group_')) return { kind: 'blob' };
+  return {};
+};
+
+const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const isMessageList = (value: unknown): value is unknown[] => Array.isArray(value) && value.every((msg) =>
+  isRecord(msg) && ['user', 'assistant', 'system'].includes(String(msg.role)) && typeof msg.content === 'string');
+
+const ARRAY_BLOBS = new Set([
+  'ycy_tavern_cards', 'ycy_tavern_st_extensions_v1', 'ycy_tavern_worldbooks',
+  'ycy_tavern_data_bank_v1', 'ycy_tavern_st_regex_scripts_v1',
+  'ycy_tavern_quick_replies_v1', 'ycy_tavern_bg_library_v1',
+  'ycy_tavern_ai_matches', 'ycy_match_favorites_v1',
+]);
+
+const validRestoreValue = (key: string, kind: RestoreEntry['kind'], value: unknown): boolean => {
+  if (kind === 'session') return isMessageList(value);
+  if (kind === 'archive') return Array.isArray(value) && value.every((entry) => isRecord(entry) && isMessageList(entry.messages));
+  if (kind === 'branch') return Boolean(normalizeBranchLibrary(value));
+  if (kind === 'blob') {
+    if (ARRAY_BLOBS.has(key)) return Array.isArray(value);
+    return isRecord(value) || (key === 'ycy_tavern_immersive_templates' && Array.isArray(value));
+  }
+  if (key.startsWith('ycy_tavern_chat_worldbooks_')) return Array.isArray(value) && value.every((id) => typeof id === 'string');
+  return value !== undefined && value !== null;
+};
+
+const storageTimestampKeys = (entry: RestoreEntry): string[] => {
+  if (entry.kind === 'session') return [`ycy_tavern_session_updated_${entry.cardId}`, `ycy_tavern_session_idb_${entry.cardId}`, `ycy_tavern_session_deleted_${entry.cardId}`];
+  if (entry.kind === 'archive') return [`ycy_tavern_archive_library_updated_${entry.cardId}`];
+  if (entry.kind === 'blob') return [`${entry.key}__idb_ts`];
+  return [];
 };
 
 /**
@@ -64,6 +117,8 @@ export class SignInCodeEngine {
     'ycy_safety_config',
     'ycy_tavern_active_id',
     'ycy_tavern_capsules',
+    'ycy_tavern_input_drafts_v1',
+    'ycy_tavern_card_image_prompts_v1',
     'ycy_tavern_cards',
     'ycy_tavern_diaries',
     'ycy_tavern_image_config',
@@ -393,204 +448,181 @@ export class SignInCodeEngine {
   static restoreFromCode(
     codeOrJson: string,
     options: { extended?: boolean; mode?: 'merge' | 'overwrite'; dryRun?: boolean; deferRepositoryFlush?: boolean } = {},
-  ): {
-    success: boolean;
-    message: string;
-    restoredLargeEntries?: Array<[string, string]>;
-    restoredRepositoryEntries?: Array<{ kind: 'session' | 'archive' | 'branch'; cardId: string; serialized: string }>;
-  } {
+  ): RestoreResult {
     try {
       let jsonStr = codeOrJson.trim();
-      if (!jsonStr || jsonStr.length > (options.extended ? 50_000_000 : 5_000_000)) {
-        return { success: false, message: '迁移码为空或超过 5 MB 安全限制。' };
-      }
-
-      // 若是 base64 则解码
+      const maxBytes = options.extended ? 50_000_000 : 5_000_000;
+      if (!jsonStr || jsonStr.length > Math.ceil(maxBytes * 4 / 3)) throw new Error('迁移码为空或超过安全限制');
       if (!jsonStr.startsWith('{')) {
-        try {
-          jsonStr = decodeURIComponent(escape(atob(jsonStr)));
-        } catch {
-          jsonStr = atob(jsonStr);
-        }
+        const binary = atob(jsonStr);
+        jsonStr = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)));
       }
+      if (new TextEncoder().encode(jsonStr).length > maxBytes) throw new Error('解码后的迁移数据超过安全限制');
 
       const data = JSON.parse(jsonStr);
-      if (!data.snapshot || typeof data.snapshot !== 'object' || Array.isArray(data.snapshot)) {
-        return { success: false, message: '无效的赛博登录码凭据。' };
-      }
-
+      if (!isRecord(data?.snapshot)) throw new Error('无效的赛博登录码凭据');
       const entries = Object.entries(data.snapshot);
-      if (entries.length > (options.extended ? 5000 : 500)) return { success: false, message: '迁移数据项过多，已拒绝恢复。' };
-      const validated: Array<[string, string]> = [];
-      for (const [key, value] of entries) {
+      if (entries.length > (options.extended ? 5000 : 500)) throw new Error('迁移数据项过多');
+      const validated: RestoreEntry[] = [];
+      for (const [key, input] of entries) {
         if (!this.isBackupKey(key)) continue;
-        let serialized: string | undefined;
-        if (
-          value && typeof value === 'object' && !Array.isArray(value) &&
-          '__ycyStorageFormat' in value && 'value' in value
-        ) {
-          const envelope = value as { __ycyStorageFormat?: unknown; value?: unknown };
-          if (envelope.__ycyStorageFormat === 'raw') {
-            if (!this.RAW_STRING_KEYS.has(key)) continue;
-            serialized = String(this.sanitizeValue(key, envelope.value) ?? '');
-          } else if (envelope.__ycyStorageFormat === 'json') {
-            serialized = JSON.stringify(this.sanitizeValue(key, envelope.value));
-          } else {
-            continue;
-          }
-        } else if (this.RAW_STRING_KEYS.has(key) && typeof value === 'string') {
-          // 兼容旧版迁移码中没有格式信封的纯字符串状态。
-          serialized = value;
-        } else {
-          serialized = JSON.stringify(this.sanitizeValue(key, value));
+        const type = restoreKind(key);
+        const enveloped = isRecord(input) && '__ycyStorageFormat' in input;
+        const format = enveloped ? input.__ycyStorageFormat : undefined;
+        const raw = format === 'raw' || (!enveloped && this.RAW_STRING_KEYS.has(key) && typeof input === 'string');
+        const value = enveloped ? input.value : input;
+        // Unapproved raw settings are never applied, including legacy malformed config exports.
+        if (raw && !this.RAW_STRING_KEYS.has(key)) continue;
+        if ((enveloped && format !== 'json' && format !== 'raw')
+          || (raw && typeof value !== 'string')
+          || !validRestoreValue(key, type.kind, value)) {
+          throw new Error(`数据项 ${key} 的结构无效`);
         }
-        if (typeof serialized !== 'string') continue;
-        if (serialized.length > (options.extended ? 20_000_000 : 2_000_000)) {
-          return { success: false, message: `数据项 ${key} 超过 2 MB 安全限制。` };
+        const safe = this.sanitizeValue(key, value);
+        const serialized = raw ? String(safe) : JSON.stringify(safe);
+        if (typeof serialized !== 'string' || serialized.length > (options.extended ? 20_000_000 : 2_000_000)) {
+          throw new Error(`数据项 ${key} 无效或超过大小上限`);
         }
-        const mergeSessionId = extractTavernChatSessionCardId(key);
-        const largeKeyExists = localStorage.getItem(key) !== null
-          || readLargeTavernValue(key) !== null
-          || hasUnhydratedIdbRecord(key)
-          || (mergeSessionId !== null && localStorage.getItem(`ycy_tavern_session_idb_${mergeSessionId}`) === '1');
-        if (options.mode !== 'merge' || !largeKeyExists) {
-          const branchCardId = key.match(/^ycy_tavern_branch_library_([a-zA-Z0-9_-]{1,160})$/)?.[1];
-          // An intentional restore must outrank a previous IndexedDB fallback.
-          if (branchCardId && !options.dryRun) serialized = JSON.stringify(stampBranchLibrary(branchCardId, JSON.parse(serialized)));
-          validated.push([key, serialized]);
-        }
+        validated.push({ key, serialized, ...type });
       }
-
       if (options.dryRun) return { success: true, message: `校验通过，可恢复 ${validated.length} 项` };
 
-      const restoredRepositoryTimestampKeys = validated.flatMap(([key]) => {
-        const sessionCardId = extractTavernChatSessionCardId(key);
-        if (sessionCardId) return [`ycy_tavern_session_updated_${sessionCardId}`, `ycy_tavern_session_idb_${sessionCardId}`];
-        const archiveCardId = key.match(/^ycy_tavern_archives_([a-zA-Z0-9_-]{1,160})$/)?.[1];
-        return archiveCardId ? [`ycy_tavern_archive_library_updated_${archiveCardId}`] : [];
-      });
-      const largeKeySetForRollback = new Set<string>(LARGE_TAVERN_STORAGE_KEYS);
-      const restoredLargeTsKeys = validated
-        .filter(([key]) => largeKeySetForRollback.has(key) || key.startsWith('ycy_tavern_immersive_group_'))
-        .map(([key]) => `${key}__idb_ts`);
-      const restoredKeys = [...new Set([...validated.map(([key]) => key), ...restoredRepositoryTimestampKeys, ...restoredLargeTsKeys])];
-      const previousValues = restoredKeys.map((key) => [key, localStorage.getItem(key)] as const);
-      const restoredLargeEntries: Array<[string, string]> = [];
-      const restoredRepositoryEntries: Array<{ kind: 'session' | 'archive' | 'branch'; cardId: string; serialized: string }> = [];
-      try {
-        const largeKeySet = new Set<string>(LARGE_TAVERN_STORAGE_KEYS);
-        const hasIdb = typeof indexedDB !== 'undefined';
-        const deferredLargePairs: Array<[string, string]> = [];
-        for (const [key, serialized] of validated) {
-          if (largeKeySet.has(key) || key.startsWith('ycy_tavern_immersive_group_')) {
-            deferredLargePairs.push([key, serialized]);
-            continue;
-          }
-          const sessionCardId = extractTavernChatSessionCardId(key);
-          const archiveCardId = key.match(/^ycy_tavern_archives_([a-zA-Z0-9_-]{1,160})$/)?.[1];
-          const branchCardId = key.match(/^ycy_tavern_branch_library_([a-zA-Z0-9_-]{1,160})$/)?.[1];
-          const repoKind: 'session' | 'archive' | 'branch' | null = sessionCardId
-            ? 'session'
-            : archiveCardId
-              ? 'archive'
-              : branchCardId
-                ? 'branch'
-                : null;
-          const repoCardId = sessionCardId || archiveCardId || branchCardId || '';
-          if (repoKind && repoCardId && hasIdb && serialized.length > LOCAL_STORAGE_MIRROR_MAX_CHARS) {
-            restoredRepositoryEntries.push({ kind: repoKind, cardId: repoCardId, serialized });
-            try { localStorage.removeItem(key); } catch {}
-            continue;
-          }
-          try {
-            localStorage.setItem(key, serialized);
-            if (sessionCardId) {
-              try { localStorage.removeItem(`ycy_tavern_session_idb_${sessionCardId}`); } catch {}
-              if (hasIdb) {
-                restoredRepositoryEntries.push({ kind: 'session', cardId: sessionCardId, serialized });
-              }
-            } else if (archiveCardId && hasIdb) {
-              restoredRepositoryEntries.push({ kind: 'archive', cardId: archiveCardId, serialized });
-            } else if (branchCardId && hasIdb) {
-              restoredRepositoryEntries.push({ kind: 'branch', cardId: branchCardId, serialized });
-            }
-          } catch (quotaErr) {
-            if (repoKind && repoCardId && hasIdb) {
-              restoredRepositoryEntries.push({ kind: repoKind, cardId: repoCardId, serialized });
-              try { localStorage.removeItem(key); } catch {}
-            } else {
-              throw quotaErr;
-            }
-          }
-        }
-        for (const [key, serialized] of deferredLargePairs) {
-          const res = writeLargeTavernValue(key, serialized);
-          if (!res.persisted) throw new Error(`写入 ${key} 失败，本地存储空间不足`);
-          restoredLargeEntries.push([key, serialized]);
-        }
-        const restoredAt = String(Date.now());
-        for (const key of restoredRepositoryTimestampKeys) {
-          if (key.startsWith('ycy_tavern_session_idb_')) continue;
-          try { localStorage.setItem(key, restoredAt); } catch {}
-        }
-        if (restoredRepositoryEntries.length > 0 && !options.deferRepositoryFlush) {
-          void SignInCodeEngine.flushRestoredRepositoryEntries(restoredRepositoryEntries).catch(() => undefined);
-        }
-        invalidateCachedJsonRecord();
-      } catch (error) {
-        for (const [key, previous] of previousValues) {
-          try {
-            if (previous === null) localStorage.removeItem(key);
-            else localStorage.setItem(key, previous);
-          } catch {}
-        }
-        resetLargeTavernStorageCache();
-        invalidateCachedJsonRecord();
-        throw error;
+      const merge = options.mode === 'merge';
+      const selected = merge ? validated.filter((entry) => !this.existsLocally(entry)) : validated;
+      if (typeof indexedDB !== 'undefined' && selected.some((entry) => entry.kind)) {
+        // The success flag here describes validation only. No previous copy has been touched.
+        return { success: true, pending: true, entries: selected, merge, message: '校验通过，等待持久化确认' };
       }
-
-      return {
-        success: true,
-        message: `成功恢复 ${validated.length} 项核心数据（API Key 未导入）！页面即将刷新。`,
-        restoredLargeEntries,
-        restoredRepositoryEntries,
-      };
-    } catch (e: any) {
-      return { success: false, message: `恢复失败: ${e.message}` };
+      return this.applyLocalRestore(selected);
+    } catch (error) {
+      return { success: false, message: `恢复失败: ${error instanceof Error ? error.message : String(error)}` };
     }
   }
 
-  private static async flushRestoredRepositoryEntries(
-    entries: Array<{ kind: 'session' | 'archive' | 'branch'; cardId: string; serialized: string }>,
-  ): Promise<void> {
-    for (const entry of entries) {
-      const parsed = JSON.parse(entry.serialized);
-      if (entry.kind === 'session' && Array.isArray(parsed)) {
-        const ok = await saveTavernSessionRecord(entry.cardId, parsed);
-        if (ok) {
-          try { localStorage.setItem(`ycy_tavern_session_idb_${entry.cardId}`, '1'); } catch {}
+  private static existsLocally(entry: RestoreEntry): boolean {
+    return localStorage.getItem(entry.key) !== null
+      || (entry.kind === 'blob' && (readLargeTavernValue(entry.key) !== null || hasUnhydratedIdbRecord(entry.key)))
+      || (entry.kind === 'session' && localStorage.getItem(`ycy_tavern_session_idb_${entry.cardId}`) === '1');
+  }
+
+  private static applyLocalRestore(entries: readonly RestoreEntry[]): RestoreResult {
+    const previous = new Map<string, string | null>();
+    const set = (key: string, value: string | null) => {
+      const old = localStorage.getItem(key);
+      if (old === value) return;
+      if (!previous.has(key)) previous.set(key, old);
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    };
+    let failedKey = '';
+    try {
+      for (const entry of entries) {
+        failedKey = entry.key;
+        const value = entry.kind === 'branch'
+          ? JSON.stringify(stampBranchLibrary(entry.cardId!, JSON.parse(entry.serialized)))
+          : entry.serialized;
+        set(entry.key, value);
+        for (const meta of storageTimestampKeys(entry)) {
+          const marker = meta.startsWith('ycy_tavern_session_idb_') || meta.startsWith('ycy_tavern_session_deleted_');
+          set(meta, marker ? null : String(Math.max(Date.now(), Number(localStorage.getItem(meta) || 0) + 1)));
         }
-      } else if (entry.kind === 'archive' && Array.isArray(parsed)) {
-        await saveTavernArchiveRecord(entry.cardId, parsed);
-      } else if (entry.kind === 'branch' && parsed && typeof parsed === 'object') {
-        await saveTavernBranchRecord({
-          cardId: entry.cardId,
-          library: parsed,
-          revision: Date.now(),
-        });
       }
+      resetLargeTavernStorageCache();
+      invalidateCachedJsonRecord();
+      return this.completed(entries.length);
+    } catch {
+      let rolledBack = true;
+      for (const [key, old] of [...previous].reverse()) {
+        try {
+          if (localStorage.getItem(key) === old) continue;
+          if (old === null) localStorage.removeItem(key);
+          else localStorage.setItem(key, old);
+        } catch { rolledBack = false; }
+      }
+      resetLargeTavernStorageCache();
+      invalidateCachedJsonRecord();
+      return { success: false, message: `恢复失败: ${failedKey} 未落盘${rolledBack ? '，已保留本机原数据' : '，浏览器未能完整回滚，请保留备份'}` };
     }
   }
 
-  static async flushRestoredAsync(result: {
-    restoredLargeEntries?: Array<[string, string]>;
-    restoredRepositoryEntries?: Array<{ kind: 'session' | 'archive' | 'branch'; cardId: string; serialized: string }>;
-  }): Promise<void> {
-    for (const [key, serialized] of result.restoredLargeEntries || []) {
-      await writeLargeTavernValueAsync(key, serialized);
-    }
-    if (result.restoredRepositoryEntries?.length) {
-      await this.flushRestoredRepositoryEntries(result.restoredRepositoryEntries);
+  private static completed(count: number): RestoreResult {
+    return { success: true, message: `成功恢复 ${count} 项核心数据（API Key 未导入）！页面即将刷新。` };
+  }
+
+  static async flushRestoredAsync(result: RestoreResult): Promise<RestoreResult> {
+    if (!result.success || !result.pending || !result.entries) return result;
+    let entries = result.entries;
+    let failedKey = '';
+    const stagedLocal = new Map<string, { old: string | null; applied: string }>();
+    try {
+      const repository = await exportTavernRepository();
+      const sessions = new Map(repository.sessions.map((record) => [record.cardId, record]));
+      const archives = new Map(repository.archives.map((record) => [record.cardId, record]));
+      const branches = new Map(repository.branchLibraries.map((record) => [record.cardId, record]));
+      const blobs = new Map(repository.kvBlobs.map((record) => [record.key, record]));
+      if (result.merge) {
+        entries = entries.filter((e) => !this.existsLocally(e)
+          && !(e.kind === 'session' ? sessions.has(e.cardId!) : e.kind === 'archive' ? archives.has(e.cardId!)
+            : e.kind === 'branch' ? branches.has(e.cardId!) : e.kind === 'blob' && blobs.has(e.key)));
+      }
+      const records: TavernRepositoryWrite[] = [];
+      const metadata = new Map<RestoreEntry, number>();
+      for (const entry of entries) {
+        failedKey = entry.key;
+        if (!entry.kind) {
+          const old = localStorage.getItem(entry.key);
+          localStorage.setItem(entry.key, entry.serialized);
+          stagedLocal.set(entry.key, { old, applied: entry.serialized });
+          continue;
+        }
+        const cardId = entry.cardId!;
+        if (entry.kind === 'branch') {
+          const library = stampBranchLibrary(cardId, { ...JSON.parse(entry.serialized), _storageRevision: branches.get(cardId)?.revision ?? 0 });
+          records.push({ kind: 'branch', record: { cardId, library, revision: library._storageRevision } });
+          continue;
+        }
+        const oldAt = entry.kind === 'session' ? sessions.get(cardId)?.updatedAt
+          : entry.kind === 'archive' ? archives.get(cardId)?.updatedAt : blobs.get(entry.key)?.updatedAt;
+        const updatedAt = Math.max(Date.now(), (oldAt || 0) + 1, ...storageTimestampKeys(entry).map((key) => (Number(localStorage.getItem(key)) || 0) + 1));
+        metadata.set(entry, updatedAt);
+        if (entry.kind === 'session') records.push({ kind: 'session', record: { cardId, messages: JSON.parse(entry.serialized), version: 1, updatedAt } });
+        else if (entry.kind === 'archive') records.push({ kind: 'archive', record: { cardId, archives: JSON.parse(entry.serialized), version: 1, updatedAt } });
+        else records.push({ kind: 'blob', record: { key: entry.key, value: entry.serialized, byteSize: new TextEncoder().encode(entry.serialized).byteLength, updatedAt } });
+      }
+      failedKey = entries.filter((entry) => entry.kind).map((entry) => entry.key).join('、');
+      if (!await commitTavernRepositoryBatch(records)) throw new Error('IndexedDB 事务未提交');
+      // The old mirrors were retained throughout the transaction. Updating them is now optional.
+      for (const entry of entries) {
+        if (!entry.kind) continue;
+        try {
+          if (entry.serialized.length <= LOCAL_STORAGE_MIRROR_MAX_CHARS && entry.kind !== 'branch') {
+            try { localStorage.setItem(entry.key, entry.serialized); }
+            catch { localStorage.removeItem(entry.key); }
+          } else {
+            localStorage.removeItem(entry.key);
+          }
+          for (const meta of storageTimestampKeys(entry)) {
+            if (meta.startsWith('ycy_tavern_session_deleted_')) localStorage.removeItem(meta);
+            else if (meta.startsWith('ycy_tavern_session_idb_')) localStorage.setItem(meta, '1');
+            else localStorage.setItem(meta, String(metadata.get(entry)));
+          }
+        } catch {}
+      }
+      resetLargeTavernStorageCache();
+      invalidateCachedJsonRecord();
+      return this.completed(entries.length);
+    } catch (error) {
+      let rollbackOk = true;
+      for (const [key, { old, applied }] of [...stagedLocal].reverse()) {
+        try {
+          if (localStorage.getItem(key) !== applied) continue;
+          if (old === null) localStorage.removeItem(key);
+          else localStorage.setItem(key, old);
+        } catch { rollbackOk = false; }
+      }
+      resetLargeTavernStorageCache();
+      invalidateCachedJsonRecord();
+      return { success: false, message: `恢复失败: ${failedKey || entries.filter((entry) => entry.kind).map((entry) => entry.key).join('、')} — ${error instanceof Error ? error.message : String(error)}${rollbackOk ? '；已保留原数据' : '；本地回滚不完整'}` };
     }
   }
 }

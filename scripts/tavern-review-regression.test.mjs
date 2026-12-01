@@ -44,7 +44,7 @@ function setupStorage() {
 }
 const baseBindings = () => ({
   memoryEpochRef: {current:0}, input: '你好', isLoading: false, isLoadingRef: { current: false },
-  requestControllerRef: { current: null }, isTavernSlashScript: () => false,
+  branchCommitBusyRef: { current: false }, requestControllerRef: { current: null }, isTavernSlashScript: () => false,
   attachedImages: [], attachedTextFiles: [], isOOCMode: false, userScrolledUpRef: {current:true},
   branchReadyRef: {current: true}, branchHydrationRef: { current: Promise.resolve() },
   activeCard: {id:'first'}, activeCardIdRef: {current:'first'}, messages: [], messagesRef: {current: []},
@@ -187,7 +187,7 @@ test('分叉存档等待期间切换角色，不写入另一角色的当前对�
   const archives = [], writes = [];
   let finish;
   Object.assign(bindings, {
-    activeArchiveId:null, saveTavernAutoBackup:noop, archiveBranchSnapshot:api.archiveBranchSnapshot,
+    activeArchiveId:null, recordAutoBackupBeforeMutation:async () => true, archiveBranchSnapshot:api.archiveBranchSnapshot,
     forkBranchSession:api.forkBranchSession, commitLibrary:() => true,
     setMessages: value=>writes.push(value), setActiveArchiveId:noop, refreshArchives:noop, setAssistantMessageMenu:noop,
   });
@@ -195,7 +195,9 @@ test('分叉存档等待期间切换角色，不写入另一角色的当前对�
     archives.push(args);
     return archives.length === 1 ? new Promise(resolve => { finish = resolve; }) : {id:'second_archive'};
   };
-  const pending = handler('forkBranchFromMessage',bindings)(history[0]).catch(noop);
+  const pending = handler('forkBranchFromMessage',bindings)(history[0]);
+  await Promise.resolve();
+  assert.equal(typeof finish, 'function');
   bindings.activeCardIdRef.current = 'other';
   finish({id:'first_archive'});
   await pending;
@@ -203,16 +205,16 @@ test('分叉存档等待期间切换角色，不写入另一角色的当前对�
   assert.equal(writes.length,0);
 });
 
-test('不能恢复分支状态时不替换当前聊天', () => {
+test('不能恢复分支状态时不替换当前聊天', async () => {
   const old = [{id:'old',role:'user',content:'原聊天'}];
   const bindings = {...baseBindings(), messagesRef:{current:old}, branchLibraryRef:{current:{}}, confirm:()=>true};
   const writes = [];
   Object.assign(bindings, {
-    restoreBranchSnapshot:noop, commitLibrary:()=>null, setRegeneratingMessageId:noop, setContinuingMessageId:noop,
+    restoreBranchSnapshot:noop, commitActiveConversation:async ()=>false, recordAutoBackupBeforeMutation:async ()=>true, setRegeneratingMessageId:noop, setContinuingMessageId:noop,
     suggestionControllerRef:{current:null}, aiImageControllerRef:{current:null},
     bumpMemoryEpoch:noop, setMessages: value=>writes.push(value), setActiveArchiveId:noop, setShowArchives:noop,
   });
-  handler('restoreArchive',bindings)({id:'arch',title:'存档',messages:[{id:'archmsg',role:'assistant',content:'档案'}]});
+  assert.equal(await handler('restoreArchive',bindings)({id:'arch',cardId:'first',title:'存档',messages:[{id:'archmsg',role:'assistant',content:'档案'}]}), false);
   assert.equal(bindings.messagesRef.current,old);
   assert.equal(writes.length,0);
 });
@@ -308,13 +310,13 @@ test('二轮：防误删快照写满时不返回假成功', () => {
   assert.deepEqual(api.loadTavernAutoBackups('audit_quota_bak'),[]);
 });
 
-test('二轮：覆盖误删快照前若无法再备份当前聊天，保留当前正文', () => {
+test('二轮：覆盖误删快照前若无法再备份当前聊天，保留当前正文', async () => {
   const messages = [{id:'now',role:'user',content:'当前聊天'}];
   const backup = {cardId:'first',reason:'已有快照',messageCount:1,messages:[{id:'old',role:'user',content:'旧聊天'}]};
   const bindings = {...baseBindings(),messagesRef:{current:messages},window:{confirm:()=>true},recordAutoBackupBeforeMutation:()=>null,noteMemorySourcesChanged:noop};
   const shown=[];
   bindings.setMessages = value => shown.push(value);
-  handler('handleRestoreAutoBackup',bindings)(backup);
+  await handler('handleRestoreAutoBackup',bindings)(backup);
   assert.deepEqual(shown,[]);
 });
 

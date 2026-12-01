@@ -1114,7 +1114,8 @@ export const TavernTokenCounterModal: React.FC<TavernTokenCounterModalProps> = (
 
 export interface TavernDataMaidModalProps {
   open: boolean;
-  validCardIds: string[];
+  validCardIds: string[] | null;
+  getValidCardIds: () => string[] | null;
   onClose: () => void;
   onCleaned?: (removedCount: number, freedBytes: number) => void;
 }
@@ -1122,6 +1123,7 @@ export interface TavernDataMaidModalProps {
 export const TavernDataMaidModal: React.FC<TavernDataMaidModalProps> = ({
   open,
   validCardIds,
+  getValidCardIds,
   onClose,
   onCleaned,
 }) => {
@@ -1155,7 +1157,8 @@ export const TavernDataMaidModal: React.FC<TavernDataMaidModalProps> = ({
   const handleClean = () => {
     const keys = [...selectedKeys];
     if (keys.length === 0) return;
-    const res = cleanTavernStorageKeys(keys);
+    const selectedLarge = new Set(report.items.filter((item) => item.category === 'large_session' && selectedKeys.has(item.storageKey)).map((item) => item.storageKey));
+    const res = cleanTavernStorageKeys(keys, getValidCardIds(), selectedLarge);
     setSelectedKeys(new Set());
     setResultNotice(`已安全清理 ${res.removedCount} 项，释放 ${formatBytesReadable(res.freedBytes)}`);
     setRefreshTick((t) => t + 1);

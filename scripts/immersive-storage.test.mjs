@@ -102,7 +102,8 @@ test('数据库回退中的设置被完整备份，手动恢复的旧档优先�
   const backup = JSON.parse(await api.SignInCodeEngine.generateCompleteBackup('tavern', true));
   assert.equal(enabled(api, backup.snapshot[key].value), true);
   storage.setItem = set;
-  const restored = api.SignInCodeEngine.restoreFromCode(JSON.stringify({ snapshot: { [key]: library } }), { extended: true });
+  const plan = api.SignInCodeEngine.restoreFromCode(JSON.stringify({ snapshot: { [key]: library } }), { extended: true });
+  const restored = await api.SignInCodeEngine.flushRestoredAsync(plan);
   assert.equal(restored.success, true, restored.message);
   const again = await fresh();
   assert.equal(enabled(again, await again.loadBranchLibraryAsync(cardId, {}, history)), false);

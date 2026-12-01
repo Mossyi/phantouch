@@ -71,17 +71,17 @@ test('Round11 #1: tavernDataMaid protects global chat/group keys and strips __id
       'ycy_tavern_group_chat_settings_v1',
       'ycy_tavern_chat_card_deleted',
       'ycy_tavern_chat_card_deleted__idb_ts',
-    ]);
+    ], ['card_active']);
     assert.equal(removed.removedCount, 2);
     assert.equal(storage.getItem('ycy_tavern_chat_persona_lock_v1'), '{"card_1":"persona_1"}');
     assert.equal(storage.getItem('ycy_tavern_group_chat_settings_v1'), '{"card_1":{"enabled":true}}');
     assert.equal(storage.getItem('ycy_tavern_chat_card_deleted'), null);
     assert.equal(storage.getItem('ycy_tavern_chat_card_deleted__idb_ts'), null);
 
-    // Source check: __idb_ts stripped before extracting cardId for IDB deletion
+    // Separating metadata from owner records keeps a timestamp cleanup from deleting a stored chat.
     const src = fs.readFileSync(path.join(ROOT, 'src/core/tavern/tavernDataMaid.ts'), 'utf8');
-    assert.match(src, /const baseKey = key\.endsWith\('__idb_ts'\) \? key\.slice\(0, -'__idb_ts'\.length\) : key;/);
-    assert.match(src, /if \(baseKey\.startsWith\('ycy_tavern_chat_'\) && !baseKey\.startsWith\('ycy_tavern_chat_worldbooks_'\)\) \{\s*const cid = baseKey\.slice\('ycy_tavern_chat_'\.length\);/);
+    assert.match(src, /get\(baseKey, true\)/);
+    assert.match(src, /if \(owner && !owner\.metadata\)[\s\S]{0,170}deleteTavernSessionRecord\(owner\.cardId\)/);
   } finally {
     globalThis.localStorage = prevStorage;
   }

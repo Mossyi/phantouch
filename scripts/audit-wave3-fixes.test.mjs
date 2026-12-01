@@ -360,7 +360,8 @@ test('Audit Wave 3: static guards for hardware safety, voice/audio lifecycle, st
 
   // Sync & Virtualized List
   const syncSrc = read('src/core/tavern/tavernRemoteSync.ts');
-  assert.ok(syncSrc.includes('(keyMutationVersions.get(key) || 0) === seenVersion'));
+  assert.match(syncSrc, /keyMutationVersions\.get\(doneKey\)[^\n]+=== seenVer/);
+  assert.match(syncSrc, /keyMutationVersions\.get\(key\)[^\n]+=== version/);
   const vlist = read('src/components/tavern/TavernVirtualizedMessageList.tsx');
   assert.ok(vlist.includes('topSpacerBeforePinnedPx') && vlist.includes('bottomSpacerAfterPinnedPx'));
 

@@ -21,7 +21,7 @@ export interface TavernBranchTreeModalProps {
   open: boolean;
   archives: TavernChatArchive[];
   activeArchiveId: string | null;
-  onRestore: (archive: TavernChatArchive) => boolean | void;
+  onRestore: (archive: TavernChatArchive) => boolean | void | Promise<boolean>;
   onClose: () => void;
 }
 
@@ -246,8 +246,8 @@ export const TavernBranchTreeModal: React.FC<TavernBranchTreeModalProps> = ({
 
   const selectedArchive = archives.find((a) => a.id === (selectedId || activeArchiveId)) || graph.nodes[0]?.archive || null;
 
-  const handleJump = (archive: TavernChatArchive) => {
-    const accepted = onRestore(archive);
+  const handleJump = async (archive: TavernChatArchive) => {
+    const accepted = await onRestore(archive);
     if (accepted !== false) onClose();
   };
 

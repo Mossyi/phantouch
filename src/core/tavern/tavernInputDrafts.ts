@@ -1,3 +1,5 @@
+import { TAVERN_SYNC_MUTATION_EVENT, type TavernSyncMutationDetail } from './tavernSyncEvents';
+
 /**
  * 未发送输入草稿按角色/分支独立自动暂存恢复（Per-Card & Per-Session Draft Persistence）
  *
@@ -8,6 +10,18 @@ const TAVERN_INPUT_DRAFTS_KEY = 'ycy_tavern_input_drafts_v1';
 const MAX_SAVED_DRAFTS = 80;
 const MAX_DRAFT_CHARS = 12_000;
 
+const DRAFT_KEY = /^[a-zA-Z0-9_-]{1,160}::[a-zA-Z0-9_-]{1,80}$/;
+const pendingDrafts = new Map<string, string>();
+const discardPendingCardDrafts = (cardId: string) => {
+  for (const key of pendingDrafts.keys()) if (key.startsWith(cardId + '::')) pendingDrafts.delete(key);
+};
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener(TAVERN_SYNC_MUTATION_EVENT, (event) => {
+    const detail = (event as CustomEvent<TavernSyncMutationDetail>).detail;
+    if (detail?.kind === 'card' && detail.action === 'delete') discardPendingCardDrafts(detail.id);
+  });
+}
+
 interface DraftEntry {
   text: string;
   updatedAt: number;
@@ -17,7 +31,8 @@ const makeDraftKey = (cardId?: string | null, sessionId?: string | null): string
   const c = String(cardId || '').trim();
   if (!c) return '';
   const s = String(sessionId || 'main').trim() || 'main';
-  return `${c}::${s}`;
+  const key = `${c}::${s}`;
+  return DRAFT_KEY.test(key) ? key : '';
 };
 
 const readDraftMap = (): Record<string, DraftEntry> => {
@@ -29,7 +44,7 @@ const readDraftMap = (): Record<string, DraftEntry> => {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
     const out: Record<string, DraftEntry> = {};
     for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!k || k.length > 200) continue;
+      if (!DRAFT_KEY.test(k)) continue;
       if (v && typeof v === 'object' && typeof (v as DraftEntry).text === 'string') {
         const text = (v as DraftEntry).text.slice(0, MAX_DRAFT_CHARS);
         if (text.trim()) {
@@ -46,46 +61,38 @@ const readDraftMap = (): Record<string, DraftEntry> => {
   }
 };
 
-const writeDraftMap = (map: Record<string, DraftEntry>): void => {
-  if (typeof localStorage === 'undefined') return;
-  const entries = Object.entries(map);
-  if (entries.length > MAX_SAVED_DRAFTS) {
-    entries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
-    const trimmed = Object.fromEntries(entries.slice(0, MAX_SAVED_DRAFTS));
-    try {
-      localStorage.setItem(TAVERN_INPUT_DRAFTS_KEY, JSON.stringify(trimmed));
-    } catch {}
-    return;
-  }
+const writeDraftMap = (map: Record<string, DraftEntry>, key?: string): boolean => {
   try {
-    localStorage.setItem(TAVERN_INPUT_DRAFTS_KEY, JSON.stringify(map));
-  } catch {}
+    const entries = Object.entries(map).sort((a, b) => b[1].updatedAt - a[1].updatedAt);
+    const kept = Object.fromEntries(entries.slice(0, MAX_SAVED_DRAFTS));
+    if (key && map[key] && !kept[key]) return false;
+    localStorage.setItem(TAVERN_INPUT_DRAFTS_KEY, JSON.stringify(kept));
+    return true;
+  } catch { return false; }
 };
 
 export const loadTavernInputDraft = (cardId?: string | null, sessionId?: string | null): string => {
   const key = makeDraftKey(cardId, sessionId);
   if (!key) return '';
-  return readDraftMap()[key]?.text || '';
+  return pendingDrafts.get(key) ?? readDraftMap()[key]?.text ?? '';
 };
 
 export const saveTavernInputDraft = (
   cardId?: string | null,
   sessionId?: string | null,
   text?: string,
-): void => {
+): boolean => {
   const key = makeDraftKey(cardId, sessionId);
-  if (!key) return;
+  if (!key) return false;
   const map = readDraftMap();
-  const clean = typeof text === 'string' ? text.slice(0, MAX_DRAFT_CHARS) : '';
-  if (!clean.trim()) {
-    if (key in map) {
-      delete map[key];
-      writeDraftMap(map);
-    }
-    return;
-  }
-  map[key] = { text: clean, updatedAt: Date.now() };
-  writeDraftMap(map);
+  const value = typeof text === 'string' ? text.slice(0, MAX_DRAFT_CHARS) : '';
+  const clean = value.trim() ? value : '';
+  if (clean) map[key] = { text: clean, updatedAt: Date.now() };
+  else delete map[key];
+  const ok = writeDraftMap(map, key);
+  if (ok) pendingDrafts.delete(key);
+  else pendingDrafts.set(key, clean);
+  return ok;
 };
 
 export const clearCardInputDrafts = (cardId?: string | null): void => {
@@ -93,6 +100,7 @@ export const clearCardInputDrafts = (cardId?: string | null): void => {
   if (!c) return;
   const map = readDraftMap();
   const prefix = `${c}::`;
+  discardPendingCardDrafts(c);
   let changed = false;
   for (const k of Object.keys(map)) {
     if (k.startsWith(prefix)) {

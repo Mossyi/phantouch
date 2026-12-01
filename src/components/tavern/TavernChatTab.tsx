@@ -322,7 +322,7 @@ import {
   formatPerformanceTelemetrySummary,
   loadTavernAutoBackups,
   parseAutoChatTitleReply,
-  saveTavernAutoBackup,
+  saveTavernAutoBackupAsync,
   spliceTavernChatMessages,
   type TavernAutoBackupSnapshot,
 } from '../../core/tavern/tavernChatBackups';
@@ -1056,8 +1056,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const setInput = (value: string) => {
     setInputState(value);
     const activeSessId = branchLibraryRef.current?.activeSessionId || 'main';
-    saveTavernInputDraft(activeCardIdRef.current, activeSessId, value);
-    if (activeSessId === 'main' && !writePreference(draftKey(activeCardIdRef.current), value.slice(0, 50000))) {
+    const saved = saveTavernInputDraft(activeCardIdRef.current, activeSessId, value);
+    const legacySaved = activeSessId === 'main' && writePreference(draftKey(activeCardIdRef.current), value.slice(0, 50000));
+    if (!saved && !legacySaved) {
       setFeatureNotice('草稿未能保存到本机，请保留当前页面或复制文字。');
     }
   };
@@ -1400,10 +1401,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     setSwipeGridMessageId(null);
   }, [activeCard.id, exitBulkSelect]);
 
-  const recordAutoBackupBeforeMutation = useCallback((reason: string, sourceMessages?: ChatMsg[]) => {
-    const snap = saveTavernAutoBackup(activeCard.id, reason, sourceMessages ?? messagesRef.current);
-    if (snap) setAutoBackups(loadTavernAutoBackups(activeCard.id));
-    return snap;
+  const recordAutoBackupBeforeMutation = useCallback(async (reason: string, history = messagesRef.current) => {
+    const cardId = activeCard.id;
+    const library = branchLibraryRef.current;
+    const epoch = memoryEpochRef.current;
+    const stillCurrent = () => activeCardIdRef.current === cardId
+      && branchLibraryRef.current?.activeSessionId === library?.activeSessionId
+      && memoryEpochRef.current === epoch && messagesRef.current === history;
+    if (!stillCurrent()) return false;
+    const snap = await saveTavernAutoBackupAsync(cardId, reason, history);
+    if (!snap || !stillCurrent()) return false;
+    setAutoBackups(loadTavernAutoBackups(cardId));
+    return true;
   }, [activeCard.id]);
 
   const handleBulkHideSelected = (hideFlag: boolean) => {
@@ -1420,20 +1429,20 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     setBulkSelectMode(false);
   };
 
-  const handleBulkDeleteSelected = () => {
+  const handleBulkDeleteSelected = async () => {
     if (bulkSelectedIds.length === 0) return;
     if (!window.confirm(`确定批量删除已选中的 ${bulkSelectedIds.length} 条消息吗？（删除前会自动保存防误删快照）`)) return;
-    if (!recordAutoBackupBeforeMutation(`批量删除 ${bulkSelectedIds.length} 条前备份`, messagesRef.current)) {
+    const history = messagesRef.current;
+    if (!await recordAutoBackupBeforeMutation(`批量删除 ${bulkSelectedIds.length} 条前备份`, history)) {
       showFeatureNotice('防误删快照保存失败，未删除消息');
       return;
     }
     const selectedSet = new Set(bulkSelectedIds);
-    setMessages((current) => {
-      const next = current.filter((m) => !selectedSet.has(m.id));
-      void store.saveSessionAsync(activeCard.id, next);
-      noteMemorySourcesChanged(next);
-      return next;
-    });
+    const next = history.filter((m) => !selectedSet.has(m.id));
+    messagesRef.current = next;
+    setMessages(next);
+    void store.saveSessionAsync(activeCard.id, next);
+    noteMemorySourcesChanged(next);
     showFeatureNotice(`已批量删除 ${bulkSelectedIds.length} 条消息（可在「误删恢复」中撤销）`);
     setBulkSelectedIds([]);
     setBulkSelectMode(false);
@@ -1455,10 +1464,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     }
   };
 
-  const handleRestoreAutoBackup = (backup: TavernAutoBackupSnapshot) => {
+  const handleRestoreAutoBackup = async (backup: TavernAutoBackupSnapshot) => {
     if (!window.confirm(`确定恢复快照「${backup.reason}」（共 ${backup.messageCount} 条消息）吗？当前对话会先自动备份。`)) return;
     if (backup.cardId !== activeCard.id) return;
-    if (messagesRef.current.length > 0 && !recordAutoBackupBeforeMutation('恢复快照前自动备份', messagesRef.current)) {
+    if (messagesRef.current.length > 0 && !await recordAutoBackupBeforeMutation('恢复快照前自动备份', messagesRef.current)) {
       showFeatureNotice('当前对话备份失败，未恢复快照');
       return;
     }
@@ -1477,8 +1486,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     showFeatureNotice(`已恢复 ${backup.messageCount} 条历史对话`);
   };
 
-  const handleDeleteAutoBackup = (backupId: string) => {
-    setAutoBackups(deleteTavernAutoBackup(activeCard.id, backupId));
+  const handleDeleteAutoBackup = async (backupId: string) => {
+    const next = await deleteTavernAutoBackup(activeCard.id, backupId);
+    if (activeCardIdRef.current !== activeCard.id) return;
+    if (next) setAutoBackups(next);
+    else showFeatureNotice('恢复快照删除未落盘，已保留原列表');
   };
   const [memoryDraft, setMemoryDraft] = useState<TavernMemoryState>(() => store.getMemory(activeCard.id));
   const [memorySummaryLoading, setMemorySummaryLoading] = useState(false);
@@ -1881,7 +1893,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     showFeatureNotice(nextHidden ? '已将该消息设为对 AI 隐藏（仅保留界面显示）' : '已恢复该消息对 AI 可见');
   };
 
-  const deleteMessage = (messageId: string) => {
+  const deleteMessage = async (messageId: string) => {
     if (messages.length <= 1) {
       showFeatureNotice('不能删除最后一条开场白；如需重置请使用右上角“新对话”');
       return;
@@ -1894,7 +1906,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     ) {
       return;
     }
-    if (!recordAutoBackupBeforeMutation('删除单条消息前', messagesRef.current)) {
+    const history = messagesRef.current;
+    if (!await recordAutoBackupBeforeMutation('删除单条消息前', history)) {
       showFeatureNotice('防误删快照保存失败，未删除消息');
       return;
     }
@@ -1913,55 +1926,53 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       aiImageControllerRef.current?.abort();
       setAiImageGeneratingId(null);
     }
-    setMessages((current) => {
-      const next = current.filter((m) => m.id !== messageId);
-      void store.saveSessionAsync(activeCard.id, next);
-      noteMemorySourcesChanged(next);
-      return next;
-    });
+    const next = history.filter((m) => m.id !== messageId);
+    messagesRef.current = next;
+    setMessages(next);
+    void store.saveSessionAsync(activeCard.id, next);
+    noteMemorySourcesChanged(next);
     showFeatureNotice('消息已删除');
   };
 
-  const truncateFromMessage = (messageId: string) => {
-    const idx = messages.findIndex((m) => m.id === messageId);
+  const truncateFromMessage = async (messageId: string) => {
+    const history = messagesRef.current;
+    const idx = history.findIndex((m) => m.id === messageId);
     if (idx < 0) return;
     if (idx === 0) {
       showFeatureNotice('不能从第 1 条开场白截断；如需重开请使用「新对话」');
       return;
     }
-    const dropCount = messages.length - idx;
+    const dropCount = history.length - idx;
     if (!confirm(`确定删除这条消息及其后的全部内容吗？\n\n将共移除 ${dropCount} 条消息并回溯到此楼之前，此操作无法撤销。`)) {
       return;
     }
+    if (!await recordAutoBackupBeforeMutation('截断消息前', history)) { showFeatureNotice('无法保存恢复快照，未截断对话'); return; }
     requestControllerRef.current?.abort();
     resetStreamingReply();
     setEditingMessage(null);
     setRegeneratingMessageId(null);
     setContinuingMessageId(null);
-    setMessages((current) => {
-      const cutAt = current.findIndex((m) => m.id === messageId);
-      if (cutAt <= 0) return current;
-      saveTavernAutoBackup(activeCard.id, '截断消息前', current);
-      const next = current.slice(0, cutAt);
-      messagesRef.current = next;
-      void store.saveSessionAsync(activeCard.id, next);
-      noteMemorySourcesChanged(next);
-      return next;
-    });
+    const next = history.slice(0, idx);
+    messagesRef.current = next;
+    setMessages(next);
+    void store.saveSessionAsync(activeCard.id, next);
+    noteMemorySourcesChanged(next);
     showFeatureNotice(`已回溯截断 ${dropCount} 条消息`);
   };
 
-  const insertMessageAtAnchor = (
+  const insertMessageAtAnchor = async (
     anchorMessageId: string,
     position: 'before' | 'after',
     payload: { role: 'user' | 'assistant' | 'system'; content: string },
   ) => {
     const cleanContent = payload.content.trim();
     if (!cleanContent) return;
+    const history = messagesRef.current;
+    if (!await recordAutoBackupBeforeMutation('插入消息前', history)) return;
     setMessages((current) => {
+      if (current !== history) return current;
       const idx = current.findIndex((m) => m.id === anchorMessageId);
       if (idx < 0) return current;
-      saveTavernAutoBackup(activeCard.id, '插入消息前', current);
       const insertAt = position === 'before' ? idx : idx + 1;
       const newMsg: ChatMsg = {
         id: createMessageId('msg_ins'),
@@ -2339,6 +2350,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     auxControllersRef.current.clear();
   };
   const branchLibraryRef = useRef<TavernBranchLibrary | null>(null);
+  const branchCommitBusyRef = useRef(false);
   const branchHydrationRef = useRef<Promise<void>>(Promise.resolve());
   const branchReadyRef = useRef(false);
   const storySettingsWriteRef = useRef<symbol | null>(null);
@@ -3484,7 +3496,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     }
   };
 
-  const mergeArchiveIntoCurrent = (archive: TavernChatArchive) => {
+  const mergeArchiveIntoCurrent = async (archive: TavernChatArchive) => {
     if (!archive.messages || archive.messages.length === 0) {
       showFeatureNotice('该存档没有可合并的消息');
       return;
@@ -3492,8 +3504,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     if (!window.confirm(`确定要将存档「${archive.title}」（${archive.messages.length} 条消息）拼接追加到当前对话末尾吗？\n\n系统会在合并前自动保存一份恢复备份。`)) {
       return;
     }
-    if (messagesRef.current.length > 0) {
-      recordAutoBackupBeforeMutation(`合并存档「${archive.title}」前备份`, messagesRef.current);
+    if (messagesRef.current.length > 0 && !await recordAutoBackupBeforeMutation(`合并存档「${archive.title}」前备份`, messagesRef.current)) {
+      showFeatureNotice('无法保存恢复快照，未合并存档');
+      return;
     }
     const res = spliceTavernChatMessages(messagesRef.current, archive.messages as ChatMsg[], 'append');
     messagesRef.current = res.messages;
@@ -5611,14 +5624,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     showFeatureNotice(clean ? '已更新本条思维链' : '已移除本条思维链');
   };
 
-  const handleCutFromIndex = (startIndex: number) => {
+  const handleCutFromIndex = async (startIndex: number) => {
     const history = messagesRef.current;
     if (startIndex <= 0) {
       showFeatureNotice('不能裁剪第 1 条开场白；如需重开请使用「新对话」');
       return;
     }
     if (startIndex >= history.length) return;
-    if (!recordAutoBackupBeforeMutation(`裁剪第 ${startIndex + 1} 楼及之后前备份`, history)) {
+    if (!await recordAutoBackupBeforeMutation(`裁剪第 ${startIndex + 1} 楼及之后前备份`, history)) {
       showFeatureNotice('防误删快照保存失败，未裁剪对话');
       return;
     }
@@ -5632,7 +5645,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     showFeatureNotice(`已裁剪第 ${startIndex + 1} 楼及之后的对话（可在「误删恢复」中撤销）`);
   };
 
-  const handleDeleteRecentMessages = (count: number) => {
+  const handleDeleteRecentMessages = async (count: number) => {
     const history = messagesRef.current;
     const maxDroppable = Math.max(0, history.length - 1);
     const drop = Math.min(maxDroppable, Math.floor(count));
@@ -5640,7 +5653,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       if (history.length <= 1) showFeatureNotice('已保留第 1 条开场白，没有可删除的后续消息');
       return;
     }
-    if (!recordAutoBackupBeforeMutation(`/del 删除末尾 ${drop} 条前备份`, history)) {
+    if (!await recordAutoBackupBeforeMutation(`/del 删除末尾 ${drop} 条前备份`, history)) {
       showFeatureNotice('防误删快照保存失败，未删除消息');
       return;
     }
@@ -7732,7 +7745,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           setShowTrackerModal(true);
           return `已打开「${activeCard.name}」场景状态追踪面板`;
         },
-        deleteMessagesByName: (targetName) => {
+        deleteMessagesByName: async (targetName) => {
           const q = targetName.trim().toLowerCase();
           const curUser = (store.getTavernModelConfig().userName || '旅人').trim().toLowerCase();
           const isUserTarget = q === 'user' || q === '玩家' || q === '我' || q === curUser;
@@ -7753,7 +7766,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           const safeNext = remaining.length > 0 ? remaining : before.slice(0, 1);
           const actualRemoved = before.length - safeNext.length;
           if (actualRemoved === 0) return `仅剩首条消息，已保留以免清空对话`;
-          recordAutoBackupBeforeMutation(`/delname ${targetName} 前自动备份`, before);
+          if (!await recordAutoBackupBeforeMutation(`/delname ${targetName} 前自动备份`, before)) return '无法保存恢复快照，未删除消息';
           messagesRef.current = safeNext;
           setMessages(safeNext);
           void store.saveSessionAsync(activeCard.id, safeNext);
@@ -7783,11 +7796,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           });
           return `已在当前进度打下检查点「${label}」（未跳出当前对话）`;
         },
-        backToMainChat: () => {
+        backToMainChat: async () => {
           const curArch = activeArchiveId ? archives.find((a) => a.id === activeArchiveId) : undefined;
           const parent = curArch?.parentArchiveId ? archives.find((a) => a.id === curArch.parentArchiveId) : undefined;
           if (!parent) return '当前已在主线或未找到父级主线存档';
-          const ok = restoreArchive(parent);
+          const ok = await restoreArchive(parent);
           return ok ? `已返回主线存档「${parent.title}」` : '已取消返回主线存档';
         },
         setCardBackground: (urlOrClear) => {
@@ -7837,7 +7850,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   };
 
   const handleSend = async (forcedPrompt?: string, forcedOoc?: boolean, origin: TavernHardwareOrigin = 'manual') => {
-    if (isLoadingRef.current || requestControllerRef.current) return;
+    if (branchCommitBusyRef.current || isLoadingRef.current || requestControllerRef.current) return;
     const candidateSlashText = (forcedPrompt ?? input).trim();
     const isOocTurn = forcedOoc ?? isOOCMode;
     if (!isOocTurn && isTavernSlashScript(candidateSlashText)) {
@@ -10395,19 +10408,17 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     const hadImmersiveOn = branchLibraryRef.current
       ? activeBranchSession(branchLibraryRef.current).immersiveStory === true
       : immersiveStory;
-    bumpMemoryEpoch();
-    if (!branchLibraryRef.current || !commitLibrary(startFreshBranchSession(branchLibraryRef.current), true, [])) {
-      showFeatureNotice('新对话的分支设置保存失败，未替换当前对话');
-      return;
-    }
-    store.clearSession(activeCard.id);
-    try { localStorage.setItem(`ycy_tavern_explicit_reset_${activeCard.id}`, '1'); } catch {}
+    const library = branchLibraryRef.current;
     const userName = store.getTavernModelConfig().userName || '旅人';
     const initialGreeting = buildInitialGreetingMessage(activeCard, userName);
     const initialMessages = [initialGreeting];
-    messagesRef.current = initialMessages;
-    setMessages(initialMessages);
-    void store.saveSessionAsync(activeCard.id, initialMessages);
+    if (!library || !await commitActiveConversation(startFreshBranchSession(library), initialMessages,
+      () => activeCardIdRef.current === activeCard.id && branchLibraryRef.current === library
+        && messagesRef.current === history && !requestControllerRef.current)) {
+      showFeatureNotice('新对话未能落盘，已保留原对话');
+      return;
+    }
+    try { localStorage.setItem(`ycy_tavern_explicit_reset_${activeCard.id}`, '1'); } catch {}
     const seededVars = resolveCardInitVariables(activeCard, initialGreeting.content);
     if (Object.keys(seededVars).length > 0) {
       updateChatVariables(seededVars, true);
@@ -10429,16 +10440,36 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     if (lastMessage) void forkBranchFromMessage(lastMessage);
   };
 
-  const restoreArchive = (archive: TavernChatArchive): boolean => {
-    if (!confirm(`恢复存档“${archive.title}”吗？当前未保存内容会被替换。`)) return false;
+  const commitActiveConversation = async (library: TavernBranchLibrary, next: ChatMsg[], stillCurrent: () => boolean) => {
+    if (branchCommitBusyRef.current || !stillCurrent()) return false;
+    branchCommitBusyRef.current = true;
+    try {
+      const reconciled = reconcileBranchLibrary(library, next);
+      const saved = await store.commitConversationSnapshot(activeCard.id, next, reconciled, stillCurrent);
+      if (!saved || !stillCurrent()) return false;
+      messagesRef.current = next;
+      applyBranchLibrary(reconciled);
+      bumpMemoryEpoch();
+      setMessages(next);
+      return true;
+    } finally {
+      branchCommitBusyRef.current = false;
+    }
+  };
+
+  const restoreArchive = async (archive: TavernChatArchive): Promise<boolean> => {
+    if (archive.cardId !== activeCard.id || !confirm(`恢复存档“${archive.title}”吗？当前内容会先自动备份。`)) return false;
     const library = branchLibraryRef.current;
-    if (!library || !commitLibrary(restoreBranchSnapshot(library, archive.branchMemory, archive.messages), true, archive.messages)) {
-      showFeatureNotice('存档的分支设置恢复失败，未替换当前对话');
+    const history = messagesRef.current;
+    if (!library || requestControllerRef.current || isLoadingRef.current) return false;
+    const stillCurrent = () => activeCardIdRef.current === activeCard.id
+      && branchLibraryRef.current === library && messagesRef.current === history && !requestControllerRef.current;
+    if ((history.length > 0 && !await recordAutoBackupBeforeMutation('恢复存档前自动备份', history))
+      || !await commitActiveConversation(restoreBranchSnapshot(library, archive.branchMemory, archive.messages), archive.messages, stillCurrent)) {
+      showFeatureNotice('未能保存当前对话备份或恢复存档，未替换当前对话');
       return false;
     }
     resetStreamingReply();
-    requestControllerRef.current?.abort();
-    requestControllerRef.current = null;
     isLoadingRef.current = false;
     setIsLoading(false);
     setRegeneratingMessageId(null);
@@ -10447,12 +10478,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     suggestionControllerRef.current?.abort();
     aiImageControllerRef.current?.abort();
     if (typeof abortAllAuxControllers === 'function') abortAllAuxControllers();
-    messagesRef.current = archive.messages;
-    bumpMemoryEpoch();
-    setMessages(archive.messages);
     setAttachedImages([]);
     try { localStorage.removeItem(`ycy_tavern_explicit_reset_${activeCard.id}`); } catch {}
-    void store.saveSessionAsync(activeCard.id, archive.messages);
     setActiveArchiveId(archive.id);
     setIsLoading(false);
     setShowArchives(false);
@@ -10533,7 +10560,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     const stillCurrent = () => activeCardIdRef.current === sourceCardId
       && branchLibraryRef.current?.activeSessionId === sourceSessionId
       && messagesRef.current === currentMsgs && !requestControllerRef.current;
-    saveTavernAutoBackup(activeCard.id, '分叉新分支前', currentMsgs);
+    if (!await recordAutoBackupBeforeMutation('分叉新分支前', currentMsgs) || !stillCurrent()) {
+      showFeatureNotice('无法保存原对话的恢复快照，未切换分支');
+      return;
+    }
     const sourceArchive = await store.saveChatArchiveAsync(
       activeCard.id,
       currentMsgs,
@@ -10564,14 +10594,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     );
     if (!stillCurrent()) return;
     if (!forkedArchive) { showFeatureNotice('新分支存档失败，已保留当前对话'); return; }
-    if (branchLibraryRef.current !== parentLibrary || !commitLibrary(forkedLibrary, true, sliced)) {
+    if (!await commitActiveConversation(forkedLibrary, sliced, () => stillCurrent() && branchLibraryRef.current === parentLibrary)) {
       showFeatureNotice('分支切换失败，当前对话未替换');
       return;
     }
     if (typeof abortAllAuxControllers === 'function') abortAllAuxControllers();
-    messagesRef.current = sliced;
-    setMessages(sliced);
-    void store.saveSessionAsync(activeCard.id, sliced);
     setActiveArchiveId(forkedArchive.id);
     await refreshArchives();
     setAssistantMessageMenu(null);
@@ -10862,24 +10889,20 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               showFeatureNotice('已导入档案，请在档案库打开；当前聊天未替换');
               return;
             }
-            if (messagesRef.current.length > 0 && !recordAutoBackupBeforeMutation('覆盖导入对话前备份', messagesRef.current)) {
+            if (messagesRef.current.length > 0 && !await recordAutoBackupBeforeMutation('覆盖导入对话前备份', messagesRef.current)) {
               showFeatureNotice('档案已导入，但当前对话备份失败，未替换聊天');
               return;
             }
             if (typeof abortAllAuxControllers === 'function') abortAllAuxControllers();
-            const freshLib = branchLibraryRef.current
-              ? startFreshBranchSession(branchLibraryRef.current)
-              : null;
-            if (freshLib) {
-              commitLibrary(freshLib, true, universal.messages);
-            } else {
-              noteMemorySourcesChanged(universal.messages);
+            const library = branchLibraryRef.current;
+            const history = messagesRef.current;
+            if (!library || !await commitActiveConversation(startFreshBranchSession(library), universal.messages,
+              () => sameSession() && branchLibraryRef.current === library && messagesRef.current === history && !requestControllerRef.current)) {
+              showFeatureNotice('档案已导入，但会话未能落盘，未替换聊天');
+              return;
             }
             try { localStorage.removeItem(`ycy_tavern_explicit_reset_${activeCard.id}`); } catch {}
             setActiveArchiveId(null);
-            messagesRef.current = universal.messages;
-            setMessages(universal.messages);
-            void store.saveSessionAsync(activeCard.id, universal.messages);
             setShowArchives(false);
             showFeatureNotice(`已加载 ${universal.messages.length} 条 ${formatLabel} 对话记录`);
           } else {
@@ -13278,7 +13301,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
                     setShowActionMenu(false);
                     const gen = store.getGenerationConfig();
                     const res = extractReasoningFromHistoryMessages(
@@ -13291,7 +13314,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                       showFeatureNotice('历史正文中未发现残留思维链标签');
                       return;
                     }
-                    recordAutoBackupBeforeMutation('批量整理历史思维链前备份', messagesRef.current);
+                    if (!await recordAutoBackupBeforeMutation('批量整理历史思维链前备份', messagesRef.current)) { showFeatureNotice('无法保存恢复快照，未整理'); return; }
                     messagesRef.current = res.messages;
                     setMessages(res.messages);
                     void store.saveSessionAsync(activeCard.id, res.messages);
@@ -13426,13 +13449,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               void exportTextFile(`bookmarks-${safeName}.md`, md, { dialogTitle: '导出剧情高光收藏集' });
               showFeatureNotice(`已导出 ${bookmarks.length} 条剧情高光收藏 (.md)`);
             }}
-            onReplaceAll={(findText, replaceText, options) => {
+            onReplaceAll={async (findText, replaceText, options) => {
               const currentList = messagesRef.current;
               const result = replaceTextInTavernMessages(currentList, findText, replaceText, options);
               if (result.totalReplacements === 0) {
                 return { matchedMessages: 0, totalReplacements: 0 };
               }
-              if (!recordAutoBackupBeforeMutation(`批量替换「${findText.slice(0, 18)}」前备份`, currentList)) {
+              if (!await recordAutoBackupBeforeMutation(`批量替换「${findText.slice(0, 18)}」前备份`, currentList)) {
                 showFeatureNotice('防误操作备份保存失败，未执行批量替换');
                 return null;
               }
@@ -14874,7 +14897,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       {showDataMaid && (
         <TavernDataMaidModal
           open={true}
-          validCardIds={store.getCards().map((c) => c.id)}
+          validCardIds={store.getCompleteCardIds()}
+          getValidCardIds={() => store.getCompleteCardIds()}
           onClose={() => setShowDataMaid(false)}
           onCleaned={(removed, freed) => {
             showFeatureNotice(`已清理 ${removed} 项冗余数据，释放 ${(freed / 1024).toFixed(1)} KB`);
@@ -15268,8 +15292,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             if (hit.source === 'archive' && hit.archiveId) {
               const arch = archives.find((a) => a.id === hit.archiveId);
               if (arch) {
-                restoreArchive(arch);
-                window.setTimeout(() => locateMessage(hit.messageId), 150);
+                void restoreArchive(arch).then((ok) => { if (ok) window.setTimeout(() => locateMessage(hit.messageId), 150); });
                 return;
               }
             }
@@ -15492,7 +15515,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 showFeatureNotice('AI 未返回有效章回摘要，请稍后重试');
                 return;
               }
-              recordAutoBackupBeforeMutation(`章回折叠 #${startFloor}-#${endFloor} 前备份`, messagesRef.current);
+              if (!await recordAutoBackupBeforeMutation(`章回折叠 #${startFloor}-#${endFloor} 前备份`, messagesRef.current)) { showFeatureNotice('无法保存恢复快照，未折叠章回'); return; }
               const collapsed = applyChapterCollapseToMessages(
                 messagesRef.current,
                 startFloor,

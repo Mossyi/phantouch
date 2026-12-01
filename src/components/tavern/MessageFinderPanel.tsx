@@ -30,7 +30,7 @@ export function MessageFinderPanel({
     findText: string,
     replaceText: string,
     options: { caseSensitive: boolean; scope: 'all' | 'user' | 'assistant' },
-  ) => { matchedMessages: number; totalReplacements: number } | null | void;
+  ) => { matchedMessages: number; totalReplacements: number } | null | void | Promise<{ matchedMessages: number; totalReplacements: number } | null>;
 }) {
   const [tab, setTab] = useState<'search' | 'bookmarks'>('search'), [cursor, setCursor] = useState(0);
   const [localInput, setLocalInput] = useState(query);
@@ -197,10 +197,10 @@ export function MessageFinderPanel({
                 <button
                   type="button"
                   disabled={!localInput.trim()}
-                  onClick={() => {
+                  onClick={async () => {
                     const findText = localInput.trim();
                     if (!findText) return;
-                    const res = onReplaceAll(findText, replaceInput, {
+                    const res = await onReplaceAll(findText, replaceInput, {
                       caseSensitive: replaceCaseSensitive,
                       scope: replaceScope,
                     });

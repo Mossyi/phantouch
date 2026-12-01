@@ -58,6 +58,7 @@ const NON_CARD_GLOBAL_KEYS = new Set([
   'ycy_tavern_hw_audit_v1',
   'ycy_tavern_pinned_chats_v1',
   'ycy_tavern_card_image_prompts_v1',
+  'ycy_tavern_auto_backups_v1',
 ]);
 
 const KNOWN_CARD_PREFIXES: Array<{ prefix: string; category: TavernDataMaidCategory; label: string; isSessionBody?: boolean }> = [
@@ -89,11 +90,34 @@ const KNOWN_CARD_PREFIXES: Array<{ prefix: string; category: TavernDataMaidCateg
   { prefix: 'ycy_tavern_auto_backups_', category: 'auto_backup', label: '防误删自动备份' },
 ];
 
-export const scanTavernStorageDataMaid = (validCardIds: readonly string[]): TavernDataMaidReport => {
+const IDB_TS_SUFFIX = '__idb_ts';
+const cardKeyCandidates = (key: string, value: string, live: ReadonlySet<string>) => {
+  const isTimestamp = /^\d+$/.test(value);
+  const get = (baseKey: string, metadata: boolean) => KNOWN_CARD_PREFIXES.flatMap((rule) => {
+    if (!baseKey.startsWith(rule.prefix)) return [];
+    const cardId = baseKey.slice(rule.prefix.length);
+    if (!/^[a-zA-Z0-9_-]{1,160}$/.test(cardId)) return [];
+    const prefix = rule.prefix;
+    const marker = prefix === 'ycy_tavern_session_idb_';
+    const time = prefix === 'ycy_tavern_session_deleted_' || prefix === 'ycy_tavern_session_updated_'
+      || prefix === 'ycy_tavern_archive_library_updated_';
+    if (live.has(cardId) || metadata || (marker ? value === '1' : time ? isTimestamp : !isTimestamp || prefix === 'ycy_tavern_draft_')) {
+      return [{ rule, cardId, baseKey, metadata }];
+    }
+    return [];
+  });
+  const direct = get(key, false);
+  if (!key.endsWith(IDB_TS_SUFFIX) || !isTimestamp) return direct;
+  const baseKey = key.slice(0, -IDB_TS_SUFFIX.length);
+  if (NON_CARD_GLOBAL_KEYS.has(baseKey)) return [];
+  return [...direct, ...get(baseKey, true)];
+};
+
+export const scanTavernStorageDataMaid = (validCardIds: readonly string[] | null): TavernDataMaidReport => {
   if (typeof localStorage === 'undefined') {
     return { totalLocalStorageBytes: 0, estimatedQuotaBytes: 5 * 1024 * 1024, items: [], reclaimableBytes: 0 };
   }
-  const validSet = new Set(validCardIds);
+  const validSet = new Set(validCardIds ?? []);
   let totalBytes = 0;
   const items: TavernDataMaidItem[] = [];
 
@@ -143,62 +167,24 @@ export const scanTavernStorageDataMaid = (validCardIds: readonly string[]): Tave
       continue;
     }
 
-    if (key === 'ycy_tavern_auto_backups_v1') {
+    if (validCardIds === null || NON_CARD_GLOBAL_KEYS.has(key)) continue;
+    const candidates = cardKeyCandidates(key, val, validSet);
+    const owners = candidates.filter(({ cardId }) => validSet.has(cardId));
+    // Multiple possible owners, including any live owner, make cleanup unsafe.
+    if (candidates.length !== 1) continue;
+    const { rule, cardId, metadata } = candidates[0];
+    if (!owners.length) {
       items.push({
-        id: `maid_${key}`,
-        storageKey: key,
-        category: 'auto_backup',
-        label: '防误删滚动自动备份栈',
-        detail: '保存删除/覆盖前的最近 5 份恢复点',
-        bytes,
-        safeToDelete: true,
+        id: `maid_${key}`, storageKey: key, category: rule.category,
+        label: `${rule.label}（已删角色）`, detail: `角色 ID：${cardId.slice(0, 32)} 已不在角色库中`,
+        bytes, safeToDelete: true, cardId,
       });
-      continue;
-    }
-
-    let matchedPrefix = false;
-    const baseKey = key.endsWith('__idb_ts') ? key.slice(0, -'__idb_ts'.length) : key;
-    if (NON_CARD_GLOBAL_KEYS.has(baseKey)) {
-      continue;
-    }
-    for (const rule of KNOWN_CARD_PREFIXES) {
-      if (!baseKey.startsWith(rule.prefix)) continue;
-      matchedPrefix = true;
-      const cardId = baseKey.slice(rule.prefix.length);
-      if (cardId && !validSet.has(cardId)) {
-        items.push({
-          id: `maid_${key}`,
-          storageKey: key,
-          category: rule.category,
-          label: `${rule.label}（已删角色）`,
-          detail: `角色 ID：${cardId.slice(0, 32)} 已不在角色库中`,
-          bytes,
-          safeToDelete: true,
-          cardId,
-        });
-      } else if (rule.isSessionBody && !key.endsWith('__idb_ts') && bytes >= 180 * 1024) {
-        items.push({
-          id: `maid_${key}`,
-          storageKey: key,
-          category: 'large_session',
-          label: `超大聊天记录（${cardId.slice(0, 20)}）`,
-          detail: '建议先导出 .jsonl 备份或开启新存档释放空间（默认不自动勾选）',
-          bytes,
-          safeToDelete: false,
-          cardId,
-        });
-      }
-      break;
-    }
-    if (!matchedPrefix && key.startsWith('ycy_tavern_draft_') && bytes > 0) {
+    } else if (rule.isSessionBody && !metadata && bytes >= 180 * 1024) {
       items.push({
-        id: `maid_${key}`,
-        storageKey: key,
-        category: 'draft',
-        label: '未发送输入草稿',
-        detail: key,
-        bytes,
-        safeToDelete: true,
+        id: `maid_${key}`, storageKey: key, category: 'large_session',
+        label: `超大聊天记录（${cardId.slice(0, 20)}）`,
+        detail: '建议先导出 .jsonl 备份或开启新存档释放空间（默认不自动勾选）',
+        bytes, safeToDelete: false, cardId,
       });
     }
   }
@@ -213,43 +199,40 @@ export const scanTavernStorageDataMaid = (validCardIds: readonly string[]): Tave
   };
 };
 
-export const cleanTavernStorageKeys = (storageKeys: readonly string[]): { removedCount: number; freedBytes: number } => {
+export const cleanTavernStorageKeys = (
+  storageKeys: readonly string[],
+  validCardIds: readonly string[] | null = null,
+  explicitlySelectedLargeSessions: ReadonlySet<string> = new Set(),
+): { removedCount: number; freedBytes: number } => {
   if (typeof localStorage === 'undefined') return { removedCount: 0, freedBytes: 0 };
+  const live = new Set(validCardIds ?? []);
+  const fresh = new Map(scanTavernStorageDataMaid(validCardIds).items.map((item) => [item.storageKey, item]));
   let removedCount = 0;
   let freedBytes = 0;
-  for (const key of storageKeys) {
-    if (!key || !key.startsWith('ycy_tavern_')) continue;
-    const baseKey = key.endsWith('__idb_ts') ? key.slice(0, -'__idb_ts'.length) : key;
-    if (NON_CARD_GLOBAL_KEYS.has(baseKey)) continue;
+  for (const key of new Set(storageKeys)) {
+    const item = fresh.get(key);
+    if (!item || (!item.safeToDelete && !(item.category === 'large_session' && explicitlySelectedLargeSessions.has(key)))) continue;
     const val = localStorage.getItem(key);
     if (val === null) continue;
-    freedBytes += utf16ByteLength(key) + utf16ByteLength(val);
+    const owner = item.cardId ? cardKeyCandidates(key, val, live)[0] : undefined;
     try {
-      if (baseKey.startsWith('ycy_tavern_auto_backups_') || baseKey.startsWith('ycy_tavern_immersive_group_')) {
-        removeLargeTavernValue(baseKey);
+      const prefix = owner?.rule.prefix;
+      if (owner && !owner.metadata && (prefix === 'ycy_tavern_auto_backups_' || prefix === 'ycy_tavern_immersive_group_')) {
+        removeLargeTavernValue(owner.baseKey);
       } else {
         localStorage.removeItem(key);
       }
-      if (baseKey === TAVERN_ITEMIZED_PROMPTS_STORAGE_KEY) {
-        clearItemizedPromptSnapshots();
+      if (key === TAVERN_ITEMIZED_PROMPTS_STORAGE_KEY) clearItemizedPromptSnapshots();
+      if (key === 'ycy_tavern_wi_timing_v1') resetWorldbookTimingState();
+      if (owner && !owner.metadata) {
+        if (prefix === 'ycy_tavern_chat_' || prefix === 'ycy_tavern_session_idb_') void deleteTavernSessionRecord(owner.cardId);
+        else if (prefix === 'ycy_tavern_archives_') void deleteTavernArchiveRecord(owner.cardId);
+        else if (prefix === 'ycy_tavern_branch_library_') void deleteTavernBranchRecord(owner.cardId);
       }
-      if (baseKey === 'ycy_tavern_wi_timing_v1') {
-        resetWorldbookTimingState();
+      if (localStorage.getItem(key) === null) {
+        freedBytes += utf16ByteLength(key) + utf16ByteLength(val);
+        removedCount += 1;
       }
-      if (baseKey.startsWith('ycy_tavern_chat_') && !baseKey.startsWith('ycy_tavern_chat_worldbooks_')) {
-        const cid = baseKey.slice('ycy_tavern_chat_'.length);
-        if (cid) void deleteTavernSessionRecord(cid).catch(() => undefined);
-      } else if (baseKey.startsWith('ycy_tavern_session_idb_')) {
-        const cid = baseKey.slice('ycy_tavern_session_idb_'.length);
-        if (cid) void deleteTavernSessionRecord(cid).catch(() => undefined);
-      } else if (baseKey.startsWith('ycy_tavern_archives_')) {
-        const cid = baseKey.slice('ycy_tavern_archives_'.length);
-        if (cid) void deleteTavernArchiveRecord(cid).catch(() => undefined);
-      } else if (baseKey.startsWith('ycy_tavern_branch_library_')) {
-        const cid = baseKey.slice('ycy_tavern_branch_library_'.length);
-        if (cid) void deleteTavernBranchRecord(cid).catch(() => undefined);
-      }
-      removedCount += 1;
     } catch {}
   }
   return { removedCount, freedBytes };

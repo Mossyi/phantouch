@@ -44,11 +44,12 @@ import {
   normalizeTavernPlayerProfile,
 } from './tavernPlayerPresets';
 import { normalizeTavernMemoryState, resolveCardGenerationConfig, TavernMemoryState } from './tavernMemory';
-import { clearBranchLibrary, normalizeArchiveBranchMemory, type ArchiveBranchMemory } from './tavernBranchMemory';
+import { clearBranchLibrary, normalizeArchiveBranchMemory, stampBranchLibrary, projectBranchMemory, type ArchiveBranchMemory, type TavernBranchLibrary } from './tavernBranchMemory';
 import { normalizeTavernAuthorNote, TavernAuthorNoteState } from './tavernAuthorNote';
 import { importStRegexScripts } from './tavernRegexScripts';
 import { normalizeTavernGenerationConfig, TavernGenerationConfig } from './tavernGeneration';
 import {
+  commitTavernRepositoryBatch,
   deleteTavernArchiveRecord,
   deleteTavernSessionRecord,
   loadTavernArchiveRecord,
@@ -64,7 +65,7 @@ import {
   writeLargeTavernValue,
   writeLargeTavernValueAsync,
 } from './tavernLargeStorage';
-import { emitTavernSyncMutation } from './tavernSyncEvents';
+import { emitTavernSyncMutation, type TavernSyncOrigin } from './tavernSyncEvents';
 
 /**
  * 单条聊天会话或存档列表超过 150K 字符（~300KB UTF-16）时，不再镜像写入 localStorage，
@@ -583,6 +584,12 @@ export const normalizeSceneWallpaper = (value: unknown): string | undefined => {
   return undefined;
 };
 
+export const normalizeSceneWallpaperFit = (value: unknown): 'cover' | 'contain' | undefined =>
+  value === 'cover' || value === 'contain' ? value : undefined;
+
+export const normalizeSceneWallpaperBlur = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) ? Math.min(16, Math.max(0, Math.round(value))) : undefined;
+
 export const normalizeSceneWallpaperOverlay = (value: unknown): number | undefined => {
   const num = Number(value);
   if (!Number.isFinite(num)) return undefined;
@@ -802,9 +809,8 @@ export const normalizeTavernCard = (value: unknown): TavernCharacterCard | null 
     voiceSettings: normalizeVoiceSettings(card.voiceSettings),
     sceneWallpaper: normalizeSceneWallpaper(card.sceneWallpaper),
     sceneWallpaperOverlay: normalizeSceneWallpaperOverlay(card.sceneWallpaperOverlay),
-    sceneWallpaperFit: card.sceneWallpaperFit === 'cover' || card.sceneWallpaperFit === 'contain' ? card.sceneWallpaperFit : undefined,
-    sceneWallpaperBlur: typeof card.sceneWallpaperBlur === 'number' && Number.isFinite(card.sceneWallpaperBlur)
-      ? Math.min(16, Math.max(0, Math.round(card.sceneWallpaperBlur))) : undefined,
+    sceneWallpaperFit: normalizeSceneWallpaperFit(card.sceneWallpaperFit),
+    sceneWallpaperBlur: normalizeSceneWallpaperBlur(card.sceneWallpaperBlur),
     expressions: normalizeExpressions(card.expressions),
     ...(v3Assets && Object.keys(v3Assets).length > 0 ? { v3Assets } : {}),
     dzmmPublishMeta: card.dzmmPublishMeta && typeof card.dzmmPublishMeta === 'object'
@@ -859,7 +865,7 @@ const normalizeFlashImage = (value: unknown): TavernStoredMessage['flashImage'] 
   };
 };
 
-const normalizeMessageUsage = (value: unknown): TavernMessageUsage | undefined => {
+export const normalizeMessageUsage = (value: unknown): TavernMessageUsage | undefined => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
   const nonNegInt = (v: unknown, max = 10_000_000): number | undefined => {
@@ -870,6 +876,7 @@ const normalizeMessageUsage = (value: unknown): TavernMessageUsage | undefined =
   const completionTokens = nonNegInt(raw.completionTokens);
   const totalTokens = nonNegInt(raw.totalTokens);
   const cachedTokens = nonNegInt(raw.cachedTokens);
+  const cacheCreationTokens = nonNegInt(raw.cacheCreationTokens);
   const latencyMs = nonNegInt(raw.latencyMs, 3_600_000);
   const rawTps = Number(raw.tokensPerSec);
   const tokensPerSec = Number.isFinite(rawTps) && rawTps > 0 ? Math.min(10_000, Math.round(rawTps * 10) / 10) : undefined;
@@ -885,6 +892,8 @@ const normalizeMessageUsage = (value: unknown): TavernMessageUsage | undefined =
     && completionTokens === undefined
     && totalTokens === undefined
     && cachedTokens === undefined
+    && cacheCreationTokens === undefined
+    && model === undefined
     && latencyMs === undefined
     && tokensPerSec === undefined
     && finishReason === undefined
@@ -895,6 +904,7 @@ const normalizeMessageUsage = (value: unknown): TavernMessageUsage | undefined =
     ...(promptTokens !== undefined ? { promptTokens } : {}),
     ...(completionTokens !== undefined ? { completionTokens } : {}),
     ...(totalTokens !== undefined ? { totalTokens } : {}),
+    ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
     ...(cachedTokens !== undefined ? { cachedTokens } : {}),
     ...(latencyMs !== undefined ? { latencyMs } : {}),
     ...(tokensPerSec !== undefined ? { tokensPerSec } : {}),
@@ -1018,9 +1028,11 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
         const metaModel = typeof m.model === 'string' && m.model.trim() ? m.model.trim().slice(0, 120) : undefined;
         const metaPinned = m.pinned === true;
         const metaImages = normalizeAttachedImages(m.images, 4, 3_000_000);
-        if (!metaThinking && !metaUsage && !metaEmotion && !Number.isFinite(metaTs) && !metaModel && !metaPinned && !metaImages) return undefined;
+        const metaSpeaker = safeTavernId(m.speakerCardId);
+        if (!metaThinking && !metaUsage && !metaEmotion && !Number.isFinite(metaTs) && !metaModel && !metaPinned && !metaImages && !metaSpeaker) return undefined;
         return {
           ...(metaThinking ? { thinking: metaThinking } : {}),
+          ...(metaSpeaker ? { speakerCardId: metaSpeaker } : {}),
           ...(metaUsage ? { usage: metaUsage } : {}),
           ...(metaEmotion ? { emotion: metaEmotion } : {}),
           ...(Number.isFinite(metaTs) && metaTs > 0 ? { timestamp: metaTs } : {}),
@@ -1138,6 +1150,8 @@ export class TavernStore {
   private targetedCardWrites: Promise<void> = Promise.resolve();
   private pendingCardPatches = new Map<string, Partial<TavernCharacterCard>>();
   private pendingCardDeletes = new Set<string>();
+  private archiveGeneration = new Map<string, number>();
+  private deletedArchiveOwners = new Set<string>();
   private archiveMutations = new Map<string, Promise<unknown>>();
   private sessionMirrorOwners = new Map<string, symbol>();
   private sessionMemoryCache = new Map<string, TavernStoredMessage[]>();
@@ -1149,6 +1163,12 @@ export class TavernStore {
     tailContentLen: number;
     promise: Promise<boolean>;
   }>();
+
+  private archiveWriteGuard(cardId: string): () => boolean {
+    const version = this.archiveGeneration.get(cardId) ?? 0;
+    return () => !this.deletedArchiveOwners.has(cardId)
+      && version === (this.archiveGeneration.get(cardId) ?? 0);
+  }
 
   // Queue the complete read/modify/write, not just the final IndexedDB put.
   private updateArchives<T>(cardId: string, operation: () => Promise<T>): Promise<T> {
@@ -1174,6 +1194,10 @@ export class TavernStore {
       TavernStore.instance = new TavernStore();
     }
     return TavernStore.instance;
+  }
+
+  getCompleteCardIds(): string[] | null {
+    return this.cardsHydrated ? [...this.cards, ...this.hiddenPresetCards].map((card) => card.id) : null;
   }
 
   private emitCardsChanged() {
@@ -1510,6 +1534,7 @@ export class TavernStore {
   addCard(card: TavernCharacterCard) {
     const normalized = normalizeTavernCard(card);
     if (!normalized || isHiddenTavernPreset(normalized)) return;
+    this.deletedArchiveOwners.delete(normalized.id);
     this.cards = [normalized, ...this.cards.filter((item) => item.id !== normalized.id)];
     this.activeCardId = normalized.id;
     if (!this.cardsHydrated) {
@@ -1535,6 +1560,7 @@ export class TavernStore {
     if (!this.cardsHydrated) return false;
     const prevCards = this.cards;
     const prevActiveId = this.activeCardId;
+    this.deletedArchiveOwners.delete(normalized.id);
     this.cards = [normalized, ...this.cards.filter((item) => item.id !== normalized.id)];
     this.activeCardId = normalized.id;
     const saved = await this.saveCardsAsync();
@@ -1573,6 +1599,7 @@ export class TavernStore {
       this.cards = prevCards;
       return false;
     }
+    this.deletedArchiveOwners.delete(normalized.id);
     this.emitCardsChanged();
     return true;
   }
@@ -1613,6 +1640,8 @@ export class TavernStore {
 
   deleteCard(id: string): boolean {
     if (this.cards.length <= 1 || !this.cards.some((card) => card.id === id)) return false;
+    this.deletedArchiveOwners.add(id);
+    this.archiveGeneration.set(id, (this.archiveGeneration.get(id) ?? 0) + 1);
     this.cards = this.cards.filter((c) => c.id !== id);
     if (this.activeCardId === id && this.cards.length > 0) {
       this.activeCardId = this.cards[0].id;
@@ -1626,8 +1655,6 @@ export class TavernStore {
     try {
       const safeCardId = safeTavernId(id);
       if (safeCardId) {
-        localStorage.removeItem(`ycy_tavern_archives_${safeCardId}`);
-        localStorage.removeItem(tavernArchiveLibraryUpdatedKey(safeCardId));
         localStorage.removeItem(`ycy_tavern_memory_${safeCardId}`);
         clearBranchLibrary(safeCardId);
         localStorage.removeItem(`ycy_tavern_author_note_${safeCardId}`);
@@ -1695,7 +1722,13 @@ export class TavernStore {
       }
     } catch {}
     const safeCardId = safeTavernId(id);
-    if (safeCardId) void deleteTavernArchiveRecord(safeCardId);
+    if (safeCardId) void this.updateArchives(safeCardId, async () => {
+      try {
+        localStorage.removeItem(`ycy_tavern_archives_${safeCardId}`);
+        localStorage.removeItem(tavernArchiveLibraryUpdatedKey(safeCardId));
+      } catch {}
+      return deleteTavernArchiveRecord(safeCardId);
+    });
     if (this.cardsHydrated) this.saveCards();
     this.saveMeta();
     this.emitCardsChanged();
@@ -2084,7 +2117,7 @@ export class TavernStore {
     return saved;
   }
 
-  async saveSessionAsync(cardId: string, messages: unknown): Promise<boolean> {
+  async saveSessionAsync(cardId: string, messages: unknown, origin: TavernSyncOrigin = 'local'): Promise<boolean> {
     const safeCardId = safeTavernId(cardId);
     if (!safeCardId) return false;
     const tailMsg = Array.isArray(messages) && messages.length > 0 ? messages[messages.length - 1] as any : null;
@@ -2124,7 +2157,7 @@ export class TavernStore {
           if (!isCurrent()) return repositorySaved;
           if (repositorySaved) {
             finishRepositorySave(true);
-            emitTavernSyncMutation('session', safeCardId, 'upsert');
+            emitTavernSyncMutation('session', safeCardId, 'upsert', origin);
             return true;
           }
         }
@@ -2139,7 +2172,7 @@ export class TavernStore {
           try { localStorage.setItem(`ycy_tavern_session_idb_${safeCardId}`, '1'); } catch {}
         }
         const ok = localSaved || repositorySaved;
-        if (ok) emitTavernSyncMutation('session', safeCardId, 'upsert');
+        if (ok) emitTavernSyncMutation('session', safeCardId, 'upsert', origin);
         return ok;
       } finally {
         if (isCurrent()) this.sessionMirrorOwners.delete(safeCardId);
@@ -2159,6 +2192,71 @@ export class TavernStore {
       });
     }
     return savePromise;
+  }
+
+  async commitConversationSnapshot(
+    cardId: string, messages: unknown, library: TavernBranchLibrary, isCurrent: () => boolean,
+  ): Promise<boolean> {
+    const id = safeTavernId(cardId);
+    if (!id || !isCurrent() || this.deletedArchiveOwners.has(id)) return false;
+    const normalized = normalizeTavernMessages(messages);
+    if (!Array.isArray(messages) || (messages.length > 0 && !normalized.length)) return false;
+    const owner = Symbol(id);
+    this.sessionMirrorOwners.set(id, owner);
+    this.lastSavedSessionRef.delete(id);
+    const current = () => this.sessionMirrorOwners.get(id) === owner && isCurrent();
+    const sessionKey = `ycy_tavern_chat_${id}`;
+    const branchKey = `ycy_tavern_branch_library_${id}`;
+    const memoryKey = `ycy_tavern_memory_${id}`;
+    const markerKey = `ycy_tavern_session_idb_${id}`;
+    const tsKey = tavernSessionUpdatedKey(id);
+    const deletedKey = tavernSessionDeletedKey(id);
+    const timestamp = Math.max(Date.now(), getLocalTavernSessionUpdatedAt(id) + 1, getLocalTavernSessionDeletedAt(id) + 1);
+    const stamped = stampBranchLibrary(id, library);
+    const text = JSON.stringify(normalized);
+    const branch = JSON.stringify(stamped);
+    const memory = JSON.stringify(projectBranchMemory(library));
+    try {
+      const databaseSaved = typeof indexedDB !== 'undefined' && await commitTavernRepositoryBatch([
+        { kind: 'session', record: { cardId: id, messages: normalized, version: 1, updatedAt: timestamp } },
+        { kind: 'branch', record: { cardId: id, library: stamped, revision: stamped._storageRevision } },
+      ], current);
+      if (!databaseSaved) {
+        if (!current()) return false;
+        // No await between writes or rollback: a failed fallback leaves the previous pair intact.
+        const updates: [string, string | null][] = [[branchKey, branch], [memoryKey, memory], [sessionKey, text],
+          [tsKey, String(timestamp)], [markerKey, null], [deletedKey, null]];
+        const applied: [string, string | null][] = [];
+        try {
+          for (const [key, value] of updates) {
+            const old = localStorage.getItem(key);
+            if (value === null) localStorage.removeItem(key);
+            else localStorage.setItem(key, value);
+            applied.push([key, old]);
+          }
+        } catch {
+          for (const [key, old] of applied.reverse()) {
+            try { if (old === null) localStorage.removeItem(key); else localStorage.setItem(key, old); } catch {}
+          }
+          return false;
+        }
+      } else if (this.sessionMirrorOwners.get(id) === owner) {
+        try {
+          localStorage.removeItem(sessionKey);
+          localStorage.removeItem(tsKey);
+          localStorage.setItem(markerKey, '1');
+          localStorage.removeItem(deletedKey);
+        } catch {}
+        // Keep the synchronous branch view current when a mirror fits; otherwise IDB is authoritative.
+        try { localStorage.setItem(branchKey, branch); } catch { try { localStorage.removeItem(branchKey); } catch {} }
+        try { localStorage.setItem(memoryKey, memory); } catch { try { localStorage.removeItem(memoryKey); } catch {} }
+      }
+      if (this.sessionMirrorOwners.get(id) === owner) this.sessionMemoryCache.set(id, normalized);
+      emitTavernSyncMutation('session', id, 'upsert');
+      return true;
+    } finally {
+      if (this.sessionMirrorOwners.get(id) === owner) this.sessionMirrorOwners.delete(id);
+    }
   }
 
   clearSession(cardId: string) {
@@ -2189,7 +2287,7 @@ export class TavernStore {
   getChatArchives(cardId: string): TavernChatArchive[] {
     try {
       const safeCardId = safeTavernId(cardId);
-      if (!safeCardId) return [];
+      if (!safeCardId || this.deletedArchiveOwners.has(safeCardId)) return [];
       const parsed: unknown = JSON.parse(localStorage.getItem(`ycy_tavern_archives_${safeCardId}`) || '[]');
       return normalizeTavernChatArchives(parsed, safeCardId);
     } catch {
@@ -2207,7 +2305,7 @@ export class TavernStore {
     }
   }
 
-  private async persistChatArchivesAsync(safeCardId: string, archives: TavernChatArchive[]): Promise<boolean> {
+  private async persistChatArchivesAsync(safeCardId: string, archives: TavernChatArchive[], origin: TavernSyncOrigin = 'local'): Promise<boolean> {
     const serialized = JSON.stringify(archives);
     if (typeof indexedDB !== 'undefined' && serialized.length > TAVERN_LOCAL_SESSION_MIRROR_MAX_CHARS) {
       const repositorySaved = await saveTavernArchiveRecord(safeCardId, archives);
@@ -2216,7 +2314,7 @@ export class TavernStore {
           localStorage.removeItem(`ycy_tavern_archives_${safeCardId}`);
           localStorage.removeItem(tavernArchiveLibraryUpdatedKey(safeCardId));
         } catch {}
-        emitTavernSyncMutation('archive', safeCardId, 'upsert');
+        emitTavernSyncMutation('archive', safeCardId, 'upsert', origin);
         return true;
       }
     }
@@ -2229,7 +2327,7 @@ export class TavernStore {
       } catch {}
     }
     const ok = localSaved || repositorySaved;
-    if (ok) emitTavernSyncMutation('archive', safeCardId, 'upsert');
+    if (ok) emitTavernSyncMutation('archive', safeCardId, 'upsert', origin);
     return ok;
   }
 
@@ -2240,13 +2338,41 @@ export class TavernStore {
     const safeCardId = safeTavernId(cardId);
     if (!safeCardId) return false;
     const normalized = normalizeTavernChatArchives(archives, safeCardId).slice(0, MAX_TAVERN_CHAT_ARCHIVES);
-    return this.updateArchives(safeCardId, async () => this.persistChatArchivesAsync(safeCardId, normalized));
+    const stillCurrent = this.archiveWriteGuard(safeCardId);
+    return this.updateArchives(safeCardId, async () => stillCurrent() && this.persistChatArchivesAsync(safeCardId, normalized, 'remote'));
+  }
+
+  async mergeChatArchivesFromSyncAsync(cardId: string, input: unknown[]): Promise<{ imported: number; skippedFull: number; matchesRemote: boolean }> {
+    const id = safeTavernId(cardId);
+    if (!id) throw new Error('存档所属角色 ID 无效');
+    const stillCurrent = this.archiveWriteGuard(id);
+    return this.updateArchives(id, async () => {
+      const current = await this.getChatArchivesAsync(id);
+      if (!stillCurrent()) throw new Error('角色或存档已变化，取消合并');
+      const seen = new Set(current.map((archive) => archive.id));
+      const incoming = input.flatMap((candidate) => {
+        if (!candidate || typeof candidate !== 'object') return [];
+        const rawId = safeTavernId((candidate as { id?: unknown }).id);
+        if (!rawId || seen.has(rawId)) return [];
+        const [archive] = normalizeTavernChatArchives([candidate], id);
+        if (!archive) return [];
+        seen.add(rawId);
+        return [archive];
+      });
+      const accepted = incoming.slice(0, Math.max(0, MAX_TAVERN_CHAT_ARCHIVES - current.length));
+      if (accepted.length && !await this.persistChatArchivesAsync(id, [...current, ...accepted], 'remote')) {
+        throw new Error('合并存档未能落盘');
+      }
+      return { imported: accepted.length, skippedFull: incoming.length - accepted.length,
+        matchesRemote: current.length === 0 && accepted.length === input.length };
+    });
   }
 
   async getChatArchivesAsync(cardId: string): Promise<TavernChatArchive[]> {
     const safeCardId = safeTavernId(cardId);
     if (!safeCardId) return [];
     const record = await loadTavernArchiveRecord(safeCardId);
+    if (this.deletedArchiveOwners.has(safeCardId)) return [];
     const localArchives = this.getChatArchives(safeCardId);
     const localUpdatedAt = getLocalTavernArchiveUpdatedAt(safeCardId);
     if (record) {
@@ -2311,8 +2437,12 @@ export class TavernStore {
     if (!safeCardId) return null;
     const archive = this.createChatArchive(safeCardId, messages, kind, title, metadata);
     if (!archive) return null;
+    const stillCurrent = this.archiveWriteGuard(safeCardId);
     return this.updateArchives(safeCardId, async () => {
-      const archives = [archive, ...await this.getChatArchivesAsync(safeCardId)].slice(0, MAX_TAVERN_CHAT_ARCHIVES);
+      if (!stillCurrent()) return null;
+      const existing = await this.getChatArchivesAsync(safeCardId);
+      if (!stillCurrent() || existing.length >= MAX_TAVERN_CHAT_ARCHIVES) return null;
+      const archives = [archive, ...existing];
       return await this.persistChatArchivesAsync(safeCardId, archives) ? archive : null;
     });
   }
@@ -2337,8 +2467,10 @@ export class TavernStore {
     const safeCardId = safeTavernId(cardId);
     const safeArchiveId = safeTavernId(archiveId);
     if (!safeCardId || !safeArchiveId) return false;
+    const stillCurrent = this.archiveWriteGuard(safeCardId);
     return this.updateArchives(safeCardId, async () => {
       const current = await this.getChatArchivesAsync(safeCardId);
+      if (!stillCurrent()) return false;
       const next = current.filter((archive) => archive.id !== safeArchiveId);
       if (next.length === current.length) return false;
       return await this.persistChatArchivesAsync(safeCardId, next);
@@ -2369,8 +2501,10 @@ export class TavernStore {
     const safeArchiveId = safeTavernId(archiveId);
     const safeTitle = String(title || '').trim().slice(0, 80);
     if (!safeCardId || !safeArchiveId || !safeTitle) return null;
+    const stillCurrent = this.archiveWriteGuard(safeCardId);
     return this.updateArchives(safeCardId, async () => {
       const current = await this.getChatArchivesAsync(safeCardId);
+      if (!stillCurrent()) return null;
       const target = current.find((archive) => archive.id === safeArchiveId);
       if (!target) return null;
       const renamed = { ...target, title: safeTitle, updatedAt: Date.now() };
@@ -2383,8 +2517,10 @@ export class TavernStore {
     const safeCardId = safeTavernId(cardId);
     const safeArchiveId = safeTavernId(archiveId);
     if (!safeCardId || !safeArchiveId) return null;
+    const stillCurrent = this.archiveWriteGuard(safeCardId);
     return this.updateArchives(safeCardId, async () => {
       const current = await this.getChatArchivesAsync(safeCardId);
+      if (!stillCurrent()) return null;
       const target = current.find((archive) => archive.id === safeArchiveId);
       if (!target) return null;
       const nextPinned = typeof pinned === 'boolean' ? pinned : !target.pinned;
@@ -2453,8 +2589,10 @@ export class TavernStore {
     const safeCardId = safeTavernId(cardId);
     const candidates = Array.isArray(value) ? value : [];
     if (!safeCardId) return { imported: 0, skipped: candidates.length, total: candidates.length };
+    const stillCurrent = this.archiveWriteGuard(safeCardId);
     return this.updateArchives(safeCardId, async () => {
       const current = await this.getChatArchivesAsync(safeCardId);
+      if (!stillCurrent()) return { imported: 0, skipped: candidates.length, total: candidates.length };
       const prepared = this.prepareChatArchiveImport(safeCardId, candidates, current);
       return await this.persistChatArchivesAsync(safeCardId, prepared.next)
         ? prepared.result

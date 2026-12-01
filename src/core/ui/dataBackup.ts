@@ -106,7 +106,8 @@ export async function restoreBackupPackage(bundle: BackupPackage, mode: 'merge' 
       restoredResult = restored;
     });
     if (restoredResult) {
-      await SignInCodeEngine.flushRestoredAsync(restoredResult);
+      const finished = await SignInCodeEngine.flushRestoredAsync(restoredResult);
+      if (!finished.success) throw new Error(finished.message);
     }
   } catch (error) {
     try {

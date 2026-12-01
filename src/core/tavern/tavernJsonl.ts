@@ -1,4 +1,4 @@
-import { normalizeCandidateReplies, type TavernStoredMessage } from './tavernData';
+import { normalizeCandidateReplies, normalizeMessageUsage, type TavernStoredMessage } from './tavernData';
 import { immersiveBodyText } from './immersiveEnvelope';
 import type { TavernCharacterCard } from './tavernTypes';
 
@@ -10,6 +10,17 @@ export interface ParsedSillyTavernJsonl {
     createDate?: string;
   };
 }
+
+const jsonlExtension = (extra?: Record<string, unknown>): Record<string, unknown> | undefined => {
+  const ext = extra?.ycy_v1;
+  return ext && typeof ext === 'object' && !Array.isArray(ext) ? ext as Record<string, unknown> : undefined;
+};
+
+const cleanJsonlId = (id: unknown, max: 160 | 200): string | undefined => {
+  if (typeof id !== 'string') return undefined;
+  const clean = id.trim();
+  return clean.length <= max && /^[a-zA-Z0-9_-]+$/.test(clean) ? clean : undefined;
+};
 
 const MAX_SAFE_DATE_MS = 8.64e15;
 
@@ -64,6 +75,11 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
   let headerMeta: ParsedSillyTavernJsonl['headerMeta'];
   const messages: TavernStoredMessage[] = [];
   const baseTs = Date.now() - lines.length * 1000;
+  const reservedIds = new Set<string>();
+  for (const line of lines) {
+    try { const id = cleanJsonlId(jsonlExtension(JSON.parse(line)?.extra)?.id, 200); if (id) reservedIds.add(id); } catch {}
+  }
+  const usedIds = new Set<string>();
 
   for (let i = 0; i < lines.length; i += 1) {
     let parsed: unknown;
@@ -92,6 +108,7 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
     const extra = obj.extra && typeof obj.extra === 'object' && !Array.isArray(obj.extra)
       ? obj.extra as Record<string, unknown>
       : undefined;
+    const ext = jsonlExtension(extra);
     const rawMes = typeof obj.mes === 'string'
       ? obj.mes
       : (typeof obj.content === 'string' ? obj.content : '');
@@ -138,6 +155,11 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
         const mExtra = m.extra && typeof m.extra === 'object' && !Array.isArray(m.extra)
           ? m.extra as Record<string, unknown>
           : undefined;
+        const slotExt = jsonlExtension(mExtra);
+        const slotUsage = normalizeMessageUsage(slotExt?.usage);
+        const speakerCardId = cleanJsonlId(slotExt?.speakerCardId, 160);
+        const images = Array.isArray(slotExt?.images) ? slotExt.images.filter((url): url is string =>
+          typeof url === 'string' && url.length <= 3_000_000 && /^(?:https?:\/\/|data:image\/(?:png|jpe?g|webp|gif|avif);base64,)/i.test(url)).slice(0, 4) : [];
         const mThinking = typeof mExtra?.reasoning === 'string' && mExtra.reasoning.trim()
           ? mExtra.reasoning.trim().slice(0, 40_000)
           : undefined;
@@ -156,7 +178,7 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
         const mThinkDur = typeof mExtra?.thinking_duration_ms === 'number' && Number.isFinite(mExtra.thinking_duration_ms) ? Math.round(mExtra.thinking_duration_ms) : undefined;
         const mTs = parseSendDate(m.send_date, 0);
         const hasUsage = validMTokens !== undefined || mPromptTok !== undefined || mCachedTok !== undefined || mLatency !== undefined || mTps !== undefined;
-        if (!mThinking && !mModel && !hasUsage && !mTs && !mPinned && !mEmotion && !mThinkDur) return undefined;
+        if (!mThinking && !mModel && !hasUsage && !mTs && !mPinned && !mEmotion && !mThinkDur && !slotUsage && !speakerCardId && !images.length) return undefined;
         return {
           ...(mThinking ? { thinking: mThinking } : {}),
           ...(mModel ? { model: mModel } : {}),
@@ -164,7 +186,9 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
           ...(mPinned ? { pinned: true } : {}),
           ...(mEmotion ? { emotion: mEmotion } : {}),
           ...(mThinkDur ? { thinkingDurationMs: mThinkDur } : {}),
-          ...(hasUsage ? {
+          ...(speakerCardId ? { speakerCardId } : {}),
+          ...(images.length ? { images } : {}),
+          ...(slotUsage ? { usage: slotUsage } : hasUsage ? {
             usage: {
               ...(validMTokens !== undefined ? { completionTokens: validMTokens } : {}),
               ...(mPromptTok !== undefined ? { promptTokens: mPromptTok } : {}),
@@ -192,7 +216,7 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
           ...(topModel ? { model: topModel } : {}),
         }
       : undefined;
-    const resolvedUsage = selectedMeta?.usage ?? topUsage;
+    const resolvedUsage = normalizeMessageUsage(ext?.usage) ?? selectedMeta?.usage ?? topUsage;
     const parsedImageCaptions = Array.isArray(extra?.image_captions)
       ? (extra!.image_captions as unknown[]).filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 4)
       : undefined;
@@ -202,8 +226,15 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
     const parsedEmotion = typeof extra?.emotion === 'string' && extra.emotion.trim()
       ? extra.emotion.trim() as TavernStoredMessage['emotion']
       : selectedMeta?.emotion;
+    const originalId = cleanJsonlId(ext?.id, 200);
+    let id = originalId && !usedIds.has(originalId) ? originalId : `st_jsonl_${i}_${baseTs.toString(36)}`;
+    while (id !== originalId && (usedIds.has(id) || reservedIds.has(id))) id += '_';
+    usedIds.add(id);
+    const speakerCardId = cleanJsonlId(ext?.speakerCardId, 160);
     messages.push({
-      id: `st_jsonl_${i}_${Date.now().toString(36)}`,
+      id,
+      ...(speakerCardId ? { speakerCardId } : {}),
+      ...(ext?.isOOC === true ? { isOOC: true } : {}),
       role,
       content: rawMes.slice(0, 200_000),
       timestamp: parseSendDate(obj.send_date ?? obj.timestamp, baseTs + i * 1000),
@@ -252,7 +283,7 @@ export const exportSillyTavernJsonl = (
     const swipeId = typeof msg.activeCandidateIndex === 'number' && msg.activeCandidateIndex >= 0 && msg.activeCandidateIndex < swipes.length
       ? msg.activeCandidateIndex
       : 0;
-    const extra: Record<string, unknown> = {};
+    const extra: Record<string, unknown> = { ycy_v1: { id: msg.id, speakerCardId: msg.speakerCardId, usage: msg.usage, isOOC: msg.isOOC } };
     if (msg.thinking) extra.reasoning = msg.thinking;
     if (msg.role === 'system') extra.ycy_role = 'system';
     if (msg.hiddenFromAi) extra.is_hidden = true;
@@ -272,7 +303,7 @@ export const exportSillyTavernJsonl = (
       ? swipes.map((_, idx) => {
           const meta = msg.swipeInfo?.[idx];
           if (!meta) return {};
-          const mExtra: Record<string, unknown> = {};
+          const mExtra: Record<string, unknown> = { ycy_v1: { speakerCardId: meta.speakerCardId, usage: meta.usage, images: meta.images } };
           if (meta.thinking) mExtra.reasoning = meta.thinking;
           if (meta.model || meta.usage?.model) mExtra.model = meta.model || meta.usage?.model;
           if (meta.usage?.completionTokens) mExtra.token_count = meta.usage.completionTokens;

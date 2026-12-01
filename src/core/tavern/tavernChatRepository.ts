@@ -371,8 +371,8 @@ const enqueueKvBlobWrite = (key: string, operation: () => Promise<boolean>): Pro
 };
 
 export const saveTavernKvBlob = (key: string, value: string, updatedAt = Date.now()): Promise<boolean> => {
-  const safeKey = String(key || '').trim().slice(0, 160);
-  if (!safeKey) return Promise.resolve(false);
+  const safeKey = String(key || '').trim();
+  if (!safeKey || safeKey.length > 256) return Promise.resolve(false);
   const byteSize = typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(value).byteLength : value.length * 2;
   return enqueueKvBlobWrite(safeKey, async () => {
     const database = await openTavernChatDatabase();
@@ -396,8 +396,8 @@ export const saveTavernKvBlob = (key: string, value: string, updatedAt = Date.no
 };
 
 export const loadTavernKvBlob = async (key: string): Promise<TavernKvBlobRecord | null> => {
-  const safeKey = String(key || '').trim().slice(0, 160);
-  if (!safeKey) return null;
+  const safeKey = String(key || '').trim();
+  if (!safeKey || safeKey.length > 256) return null;
   await kvBlobWriteQueues.get(safeKey)?.catch(() => false);
   const database = await openTavernChatDatabase();
   if (!database || !database.objectStoreNames.contains(TAVERN_KV_BLOB_STORE)) return null;
@@ -426,8 +426,8 @@ export const loadTavernKvBlob = async (key: string): Promise<TavernKvBlobRecord 
 };
 
 export const deleteTavernKvBlob = (key: string): Promise<boolean> => {
-  const safeKey = String(key || '').trim().slice(0, 160);
-  if (!safeKey) return Promise.resolve(false);
+  const safeKey = String(key || '').trim();
+  if (!safeKey || safeKey.length > 256) return Promise.resolve(false);
   return enqueueKvBlobWrite(safeKey, async () => {
     const database = await openTavernChatDatabase();
     if (!database || !database.objectStoreNames.contains(TAVERN_KV_BLOB_STORE)) return false;
@@ -442,6 +442,62 @@ export const deleteTavernKvBlob = (key: string): Promise<boolean> => {
       }
     });
   });
+};
+
+export type TavernRepositoryWrite =
+  | { kind: 'session'; record: TavernSessionRecord }
+  | { kind: 'archive'; record: TavernArchiveRecord }
+  | { kind: 'branch'; record: TavernBranchRecord }
+  | { kind: 'blob'; record: TavernKvBlobRecord };
+
+/** Atomically publish records and reserve their ordinary per-key write queues. */
+export const commitTavernRepositoryBatch = (
+  entries: readonly TavernRepositoryWrite[], stillCurrent: () => boolean = () => true,
+): Promise<boolean> => {
+  if (!entries.length) return Promise.resolve(true);
+  const targets = entries.map((entry) => entry.kind === 'blob'
+    ? { name: TAVERN_KV_BLOB_STORE, queue: kvBlobWriteQueues, key: entry.record.key }
+    : { name: entry.kind === 'session' ? TAVERN_SESSION_STORE : entry.kind === 'archive' ? TAVERN_ARCHIVE_STORE : TAVERN_BRANCH_STORE,
+        queue: entry.kind === 'session' ? sessionWriteQueues : entry.kind === 'archive' ? archiveWriteQueues : branchWriteQueues,
+        key: entry.record.cardId });
+  const previous = targets.map(({ queue, key }) => queue.get(key));
+  const task = Promise.allSettled(previous).then(async () => {
+    const db = await openTavernChatDatabase();
+    if (!db || !stillCurrent()) return false;
+    return new Promise<boolean>((resolve) => {
+      let tx: IDBTransaction | undefined;
+      try {
+        tx = db.transaction([...new Set(targets.map(({ name }) => name))], 'readwrite');
+        tx.oncomplete = () => resolve(true);
+        tx.onabort = () => resolve(false);
+        const transaction = tx;
+        for (const [i, entry] of entries.entries()) {
+          const { name, key } = targets[i];
+          const store = transaction.objectStore(name);
+          const previousRecord = store.get(key);
+          previousRecord.onsuccess = () => {
+            const prior = previousRecord.result;
+            if (!stillCurrent()
+              || (entry.kind === 'branch' && prior?.revision > entry.record.revision)
+              || (entry.kind !== 'branch' && prior?.updatedAt > entry.record.updatedAt)) {
+              transaction.abort();
+              return;
+            }
+            try { store.put(entry.record); }
+            catch { transaction.abort(); }
+          };
+        }
+      } catch {
+        try { tx?.abort(); } catch {}
+        resolve(false);
+      }
+    });
+  }).catch(() => false);
+  for (const { queue, key } of targets) queue.set(key, task);
+  void task.then(() => {
+    for (const { queue, key } of targets) if (queue.get(key) === task) queue.delete(key);
+  });
+  return task;
 };
 
 export const listTavernKvBlobs = async (): Promise<TavernKvBlobRecord[] | null> => {

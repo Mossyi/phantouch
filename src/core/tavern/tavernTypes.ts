@@ -208,6 +208,7 @@ export type TavernInstructTemplate = 'off' | 'chatml' | 'llama3' | 'alpaca' | 'v
 
 /** ST 1.19 `swipe_info`：按候选回复（Swipe）独立隔离思维链、耗时与表情，切 Swipe 不串台 */
 export interface TavernSwipeMeta {
+  speakerCardId?: string;
   thinking?: string;
   thinkingDurationMs?: number;
   usage?: TavernMessageUsage;

@@ -149,7 +149,7 @@ test('东京刚过午夜时，证书编号用当地日期，不用 UTC 的前一
 test('连点发送会在等待渲染前占住 isLoadingRef', () => {
   const source = readFileSync(new URL('../src/components/tavern/TavernChatTab.tsx', import.meta.url), 'utf8');
   const send = source.slice(source.indexOf('const handleSend = async'), source.indexOf('handleSendRef.current = handleSend'));
-  assert.ok(send.indexOf('if (isLoadingRef.current || requestControllerRef.current) return;') >= 0);
+  assert.match(send, /if \(branchCommitBusyRef\.current \|\| isLoadingRef\.current \|\| requestControllerRef\.current\) return;/);
   const lockAt = send.indexOf('isLoadingRef.current = true');
   assert.ok(lockAt > 0 && lockAt < send.indexOf('await generateTavernImageCaption'), '单聊必须在识图前占住锁');
   const groupStart = source.indexOf('const handleGroupSend = async');

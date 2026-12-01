@@ -60,6 +60,10 @@ export const useTavernMemoryBooks = ({
 
   const applyMemoryBookProposals = useCallback((selected: MemoryBookProposal[]) => {
     const res = applyMemoryBookProposalsToWorldbooks(activeCard, selected);
+    if (!res.saved) {
+      setMemoryBookError(res.error || '记忆书未能落盘，已保留待应用条目');
+      return;
+    }
     setShowMemoryBookModal(false);
     setMemoryBookProposals([]);
     onNotice(`📚 已写入「${res.bookName}」：新增 ${res.addedCount} 条，更新 ${res.updatedCount} 条`);
