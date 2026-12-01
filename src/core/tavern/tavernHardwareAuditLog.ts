@@ -37,6 +37,7 @@ export const TAVERN_HARDWARE_AUDIT_SOURCE_LABELS: Record<TavernHardwareAuditSour
 };
 
 const auditListeners = new Set<(logs: TavernHardwareAuditLogEntry[]) => void>();
+const actionToastListeners = new Set<(entry: TavernHardwareAuditLogEntry) => void>();
 let cachedLogs: TavernHardwareAuditLogEntry[] | null = null;
 let auditPersisted = true;
 export const isTavernHardwareAuditPersisted = () => auditPersisted;
@@ -127,7 +128,26 @@ export const recordTavernHardwareAuditLog = (input: {
   };
   const next = [entry, ...loadTavernHardwareAuditLogs()].slice(0, MAX_HARDWARE_AUDIT_LOGS);
   persistAuditLogs(next);
+  actionToastListeners.forEach((cb) => {
+    try {
+      cb(entry);
+    } catch {
+      // ignore toast listener errors
+    }
+  });
   return entry;
+};
+
+/**
+ * 订阅实时硬件执行回执事件（仅供 ShockActionToast 胶囊实时弹出，不重放历史日志）。
+ */
+export const subscribeTavernHardwareActionToast = (
+  cb: (entry: TavernHardwareAuditLogEntry) => void,
+): (() => void) => {
+  actionToastListeners.add(cb);
+  return () => {
+    actionToastListeners.delete(cb);
+  };
 };
 
 export const clearTavernHardwareAuditLogs = (): void => {

@@ -87,8 +87,10 @@ import {
 } from '../../core/tavern/tavernQuickReplies';
 import {
   TavernVectorConfig,
+  buildVectorSummaryPrompt,
   clearTavernVectorIndex,
   collectWorldbookVectorCandidates,
+  DEFAULT_VECTOR_SUMMARY_PROMPT,
   getTavernVectorIndexStats,
   loadTavernVectorConfig,
   saveTavernVectorConfig,
@@ -96,6 +98,8 @@ import {
   vectorizeWorldbookEntriesBatch,
   type TavernVectorIndexStats,
 } from '../../core/tavern/tavernVectorMemory';
+import { LLMClient } from '../../core/ai/llmClient';
+import { useAppStore } from '../../store/useAppStore';
 import { loadTavernWorldbooks } from '../../core/tavern/tavernWorldbooks';
 import { loadChatWorldbookIds } from '../../core/tavern/tavernData';
 import {
@@ -339,7 +343,13 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
   const [showVectorKey, setShowVectorKey] = useState(false);
   const [vectorStats, setVectorStats] = useState<TavernVectorIndexStats | null>(null);
   const [vectorizing, setVectorizing] = useState(false);
-  const [vectorProgress, setVectorProgress] = useState<{ done: number; total: number; newlyEmbedded: number } | null>(null);
+  const [vectorProgress, setVectorProgress] = useState<{
+    done: number;
+    total: number;
+    newlyEmbedded: number;
+    summarized?: number;
+    stage?: 'scanning' | 'summarizing' | 'embedding';
+  } | null>(null);
   const vectorizeControllerRef = useRef<AbortController | null>(null);
 
   const refreshVectorStats = async () => {
@@ -2307,6 +2317,49 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
               )}
             </div>
 
+            <div className="rounded-2xl border border-teal-200/80 bg-teal-50/50 p-3 space-y-2">
+              <label className="flex items-center justify-between gap-2 text-[10.5px] font-black text-[#145547]">
+                <span>🧠 入库前先提炼事实摘要（ST vectors.summarize）</span>
+                <input
+                  type="checkbox"
+                  checked={vectorConfig.summarizeBeforeEmbed === true}
+                  onChange={(e) => setVectorConfig((prev) => ({ ...prev, summarizeBeforeEmbed: e.target.checked }))}
+                  className="h-3.5 w-3.5 accent-teal-600"
+                />
+              </label>
+              <p className="text-[9px] text-teal-800/80">
+                超过阈值的长对话在批量向量化入库前，先由当前聊天模型浓缩为客观事实摘要再做 Embedding，可显著减少长篇修辞噪音、提升语义召回精准度。
+              </p>
+              {vectorConfig.summarizeBeforeEmbed && (
+                <div className="space-y-2 pt-1">
+                  <label className="block text-[9.5px] font-bold text-[#3f675b]">
+                    摘要触发字数阈值（80..2000 字）
+                    <input
+                      type="number"
+                      min={80}
+                      max={2000}
+                      step={20}
+                      value={vectorConfig.summarizeThreshold ?? 240}
+                      onChange={(e) => setVectorConfig((prev) => ({
+                        ...prev,
+                        summarizeThreshold: Math.min(2000, Math.max(80, Number(e.target.value) || 240)),
+                      }))}
+                      className="mt-1 w-full rounded-xl border border-teal-200 bg-white px-3 py-1.5 font-mono text-xs text-slate-800"
+                    />
+                  </label>
+                  <label className="block text-[9.5px] font-bold text-[#3f675b]">
+                    摘要提示词
+                    <textarea
+                      rows={2}
+                      value={vectorConfig.summarizePrompt ?? DEFAULT_VECTOR_SUMMARY_PROMPT}
+                      onChange={(e) => setVectorConfig((prev) => ({ ...prev, summarizePrompt: e.target.value }))}
+                      className="mt-1 w-full rounded-xl border border-teal-200 bg-white px-3 py-1.5 text-[10.5px] text-slate-800"
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={handleSaveVectorConfig}
@@ -2338,8 +2391,18 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
               {vectorProgress && vectorProgress.total > 0 && (
                 <div className="space-y-1">
                   <div className="flex justify-between text-[9.5px] font-bold text-emerald-800">
-                    <span>向量化进度：{vectorProgress.done} / {vectorProgress.total}</span>
-                    <span>本次新增 {vectorProgress.newlyEmbedded} 块</span>
+                    <span>
+                      {vectorProgress.stage === 'summarizing'
+                        ? '正在提炼摘要'
+                        : vectorProgress.stage === 'scanning'
+                          ? '正在校验缓存'
+                          : '向量化进度'}
+                      ：{vectorProgress.done} / {vectorProgress.total}
+                    </span>
+                    <span>
+                      新增 {vectorProgress.newlyEmbedded} 块
+                      {vectorProgress.summarized ? ` · 摘要 ${vectorProgress.summarized} 条` : ''}
+                    </span>
                   </div>
                   <div className="h-2 w-full overflow-hidden rounded-full bg-emerald-100">
                     <div
@@ -2377,15 +2440,55 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                         const history = (await store.getSessionAsync(activeCard.id)) || [];
                         if (!isMountedRef.current || controller.signal.aborted) return;
                         setVectorProgress({ done: 0, total: history.length, newlyEmbedded: 0 });
+                        const llmSysCfg = useAppStore.getState().llmConfig;
+                        const tavernModelCfg = store.getTavernModelConfig();
+                        const useCustomSum = tavernModelCfg.provider === 'custom';
+                        const summarizeFn = saved.summarizeBeforeEmbed
+                          ? async (rawText: string, sig?: AbortSignal) => {
+                              const promptPack = buildVectorSummaryPrompt(rawText, saved.summarizePrompt);
+                              const client = new LLMClient(
+                                {
+                                  ...llmSysCfg,
+                                  apiKey: useCustomSum ? tavernModelCfg.apiKey : llmSysCfg.apiKey,
+                                  baseUrl: useCustomSum ? tavernModelCfg.baseUrl : llmSysCfg.baseUrl,
+                                  model: useCustomSum ? tavernModelCfg.model : llmSysCfg.model,
+                                  temperature: 0.2,
+                                  selectedPersonaId: 'custom',
+                                },
+                                {
+                                  hardwareToolsEnabled: false,
+                                  generation: {
+                                    topP: 0.7,
+                                    maxTokens: 220,
+                                    historyMessages: 2,
+                                    protocol: useCustomSum ? tavernModelCfg.protocol : undefined,
+                                    customHeaders: useCustomSum ? tavernModelCfg.customHeaders : undefined,
+                                    excludeBodyParams: useCustomSum ? tavernModelCfg.excludeBodyParams : undefined,
+                                  },
+                                },
+                              );
+                              const reply = await client.sendMessage(
+                                [
+                                  { id: 'vec_sum_sys', role: 'system', content: promptPack.systemPrompt, timestamp: Date.now() },
+                                  { id: 'vec_sum_usr', role: 'user', content: promptPack.userPrompt, timestamp: Date.now() },
+                                ],
+                                undefined,
+                                undefined,
+                                sig,
+                              );
+                              return String(reply?.reply || '').trim();
+                            }
+                          : undefined;
                         const res = await vectorizeChatMessagesBatch(
                           activeCard.id,
                           history,
                           saved,
                           (p) => { if (isMountedRef.current) setVectorProgress(p); },
                           controller.signal,
+                          summarizeFn ? { summarizeFn } : undefined,
                         );
                         if (!isMountedRef.current) return;
-                        flashNotice(`🚀 向量化完成：共 ${res.totalChunks} 块（新增 ${res.newlyEmbedded}，命中缓存 ${res.alreadyCached}）`);
+                        flashNotice(`🚀 向量化完成：共 ${res.totalChunks} 块（新增 ${res.newlyEmbedded}，命中缓存 ${res.alreadyCached}${res.summarizedCount > 0 ? `，摘要提炼 ${res.summarizedCount} 条` : ''}）`);
                         await refreshVectorStats();
                       } catch (err) {
                         if (isMountedRef.current && !(err instanceof DOMException && err.name === 'AbortError')) {
@@ -2613,6 +2716,24 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                 placeholder="[{{user}} 给 {{char}} 发了一张图片：{{caption}}]"
                 className="mt-1 w-full rounded-xl border border-sky-100 bg-white px-3 py-2 font-mono text-[10.5px] text-slate-800"
               />
+            </label>
+            <label className="flex items-start gap-2 rounded-xl border border-sky-100 bg-sky-50/50 px-3 py-2 text-[10.5px] text-slate-700">
+              <input
+                type="checkbox"
+                checked={Boolean(captionConfig.refineMode)}
+                onChange={(e) => {
+                  const next = { ...captionConfig, refineMode: e.target.checked };
+                  setCaptionConfig(next);
+                  saveTavernImageCaptionConfig(next);
+                }}
+                className="mt-0.5 h-3.5 w-3.5 rounded accent-indigo-600"
+              />
+              <span>
+                <span className="font-black text-slate-800">开启识图精修模式（refine_mode）</span>
+                <span className="mt-0.5 block text-[9.5px] text-slate-500">
+                  发图或对历史旧图补配描述后，先弹出可编辑确认框微调画面细节，确认后再写入聊天与模型上下文。
+                </span>
+              </span>
             </label>
             <button
               type="button"

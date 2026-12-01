@@ -152,6 +152,8 @@ export interface TavernMessageItemProps {
   collapseLongOldMessages?: boolean;
   touchSwipeGestures?: boolean;
   isLastAssistantMessage?: boolean;
+  captioningImageKey?: string | null;
+  onCaptionMessageImage?: (msg: ChatMsg, imageIndex: number) => void;
 }
 
 export const areTavernMessageItemPropsEqual = (
@@ -197,6 +199,7 @@ export const areTavernMessageItemPropsEqual = (
     || prev.collapseLongOldMessages !== next.collapseLongOldMessages
     || prev.touchSwipeGestures !== next.touchSwipeGestures
     || prev.isLastAssistantMessage !== next.isLastAssistantMessage
+    || prev.captioningImageKey !== next.captioningImageKey
   ) {
     return false;
   }
@@ -316,6 +319,8 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   collapseLongOldMessages = true,
   touchSwipeGestures = true,
   isLastAssistantMessage = false,
+  captioningImageKey = null,
+  onCaptionMessageImage,
 }) => {
   const [thinkingOpen, setThinkingOpen] = React.useState(reasoningAutoExpand);
   React.useEffect(() => {
@@ -802,6 +807,22 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                     onClick={() => onPreviewImage(img)}
                     className={`${isUser ? 'max-h-36 max-w-48 border-white/20' : 'max-h-72 max-w-full border-pink-200/70 shadow-sm'} rounded-xl object-contain border cursor-pointer hover:opacity-90 transition-opacity`}
                   />
+                  {onCaptionMessageImage && (
+                    <button
+                      type="button"
+                      disabled={captioningImageKey === `${msg.id}::${i}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCaptionMessageImage(msg, i);
+                      }}
+                      title={msg.imageCaptions?.[i] ? '重新识图并更新此图记忆' : '为此历史图片补配 AI 画面描述'}
+                      className="absolute bottom-1.5 right-1.5 rounded-full border border-white/25 bg-slate-950/75 px-2 py-0.5 text-[9px] font-bold text-white shadow-sm backdrop-blur-md transition hover:bg-indigo-600 disabled:opacity-60"
+                    >
+                      {captioningImageKey === `${msg.id}::${i}`
+                        ? '识图中…'
+                        : (msg.imageCaptions?.[i] ? '🔍 重配识图' : '🔍 识图')}
+                    </button>
+                  )}
                   {isUser && (
                     <button
                       type="button"

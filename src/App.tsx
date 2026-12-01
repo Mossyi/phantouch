@@ -7,6 +7,7 @@ import { FloatingEmergencyStop } from './components/EmergencyStopBtn';
 import { PWAInstallBanner } from './components/PWAInstallBanner';
 import { ContractSurgeModal } from './components/ContractSurgeModal';
 import { OutputRefusalToast } from './components/OutputRefusalToast';
+import { ShockActionToast } from './components/tavern/ShockActionToast';
 import { FloatingPipWindow } from './components/FloatingPipWindow';
 import { GlobalUpdateChecker } from './components/GlobalUpdateChecker';
 import { ensureAppBackListener, handleEscape } from './core/platform/overlayBack';
@@ -367,6 +368,7 @@ export const App: React.FC = () => {
       {/* 电击被拒绝（急停锁 / 通道上限为 0 / 强度为 0）时的可见提示，
           避免"点了没反应"的静默失败 */}
       <OutputRefusalToast />
+      <ShockActionToast />
 
       {/* 主视图区域 (自适应填满剩余空间，杜绝双滚动条) */}
       <main className="flex-1 min-h-0 flex flex-col relative overflow-hidden">

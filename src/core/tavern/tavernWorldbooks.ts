@@ -3274,3 +3274,63 @@ export const exportWorldbookAsCsv = (book: Pick<TavernWorldbook, 'entries'>): st
   }
   return rows.join('\n') + '\n';
 };
+
+export interface TavernWorldbookBatchPropertyPatch {
+  position?: TavernWorldbookPosition;
+  depth?: number;
+  probability?: number;
+  sticky?: number;
+  cooldown?: number;
+  delay?: number;
+}
+
+/**
+ * 批量更新选中世界书条目的核心注入与时序属性（仅覆盖 patch 中显式指定的字段）。
+ */
+export const applyWorldbookBatchPropertyPatch = (
+  entries: readonly TavernWorldbookEntry[],
+  targetEntryIds: ReadonlySet<string>,
+  patch: TavernWorldbookBatchPropertyPatch,
+): { entries: TavernWorldbookEntry[]; updatedCount: number } => {
+  if (targetEntryIds.size === 0) return { entries: [...entries], updatedCount: 0 };
+  const hasAnyField =
+    patch.position !== undefined
+    || patch.depth !== undefined
+    || patch.probability !== undefined
+    || patch.sticky !== undefined
+    || patch.cooldown !== undefined
+    || patch.delay !== undefined;
+  if (!hasAnyField) return { entries: [...entries], updatedCount: 0 };
+
+  let updatedCount = 0;
+  const nextEntries = entries.map((entry) => {
+    if (!targetEntryIds.has(entry.id)) return entry;
+    updatedCount += 1;
+    const next: TavernWorldbookEntry = { ...entry };
+    if (patch.position !== undefined) {
+      next.position = patch.position === 'after_char' ? undefined : patch.position;
+    }
+    if (patch.depth !== undefined && Number.isFinite(patch.depth)) {
+      next.depth = Math.min(999, Math.max(0, Math.round(patch.depth)));
+    }
+    if (patch.probability !== undefined && Number.isFinite(patch.probability)) {
+      const clampedProb = Math.min(100, Math.max(0, Math.round(patch.probability)));
+      next.probability = clampedProb >= 100 ? undefined : clampedProb;
+    }
+    if (patch.sticky !== undefined && Number.isFinite(patch.sticky)) {
+      const val = Math.min(99, Math.max(0, Math.round(patch.sticky)));
+      next.sticky = val > 0 ? val : undefined;
+    }
+    if (patch.cooldown !== undefined && Number.isFinite(patch.cooldown)) {
+      const val = Math.min(99, Math.max(0, Math.round(patch.cooldown)));
+      next.cooldown = val > 0 ? val : undefined;
+    }
+    if (patch.delay !== undefined && Number.isFinite(patch.delay)) {
+      const val = Math.min(99, Math.max(0, Math.round(patch.delay)));
+      next.delay = val > 0 ? val : undefined;
+    }
+    return next;
+  });
+
+  return { entries: nextEntries, updatedCount };
+};

@@ -6,6 +6,7 @@ import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { BookOpen, Check, Copy, Database, Download, FileUp, FlaskConical, Globe, Pencil, Plus, RefreshCw, Save, Search, Trash2, X } from 'lucide-react';
 import { fetchWebPageForDataBank } from '../../core/tavern/tavernWebScraper';
+import { MAX_TAVERN_RICH_DOC_BYTES, TAVERN_ATTACHMENT_ACCEPT_ATTR } from '../../core/tavern/tavernTextAttachments';
 import {
   fetchMediaWikiArticlesBatch,
   TAVERN_WIKI_SITE_PRESETS,
@@ -38,6 +39,7 @@ import {
   WorldbookImportConflictStrategy,
   analyzeWorldbookImportConflicts,
   analyzeWorldbookRelationGraph,
+  applyWorldbookBatchPropertyPatch,
   applyWorldbookEntryOrderReindex,
   applyWorldbookImportWithStrategy,
   auditWorldbookHealth,
@@ -161,8 +163,17 @@ export const TavernWorldbookManager: React.FC = () => {
     wikiControllerRef.current?.abort();
   }, []);
   const selected = books.find((book) => book.id === selectedId) || books[0] || null;
+  const [showBatchProps, setShowBatchProps] = useState(false);
+  const [selectedEntryIds, setSelectedEntryIds] = useState<Set<string>>(new Set());
+  const [batchPropPosition, setBatchPropPosition] = useState<'' | TavernWorldbookPosition>('');
+  const [batchPropDepth, setBatchPropDepth] = useState('');
+  const [batchPropProb, setBatchPropProb] = useState('');
+  const [batchPropSticky, setBatchPropSticky] = useState('');
+  const [batchPropCooldown, setBatchPropCooldown] = useState('');
+  const [batchPropDelay, setBatchPropDelay] = useState('');
   useEffect(() => {
     setSelectedFolder('');
+    setSelectedEntryIds(new Set());
   }, [selected?.id]);
   const [bookMetaDraft, setBookMetaDraft] = useState<{
     id: string;
@@ -592,13 +603,17 @@ export const TavernWorldbookManager: React.FC = () => {
     const file = event.target.files?.[0];
     if (!file) return;
     try {
-      if (file.size > 4_000_000) throw new Error('知识库文档不能超过 4 MB');
-      const text = await file.text();
-      const { doc, error } = createTavernDataBankDocChecked(file.name.replace(/\.[a-z0-9]+$/i, ''), text, {
+      if (file.size > MAX_TAVERN_RICH_DOC_BYTES) throw new Error('知识库文档不能超过 12 MB');
+      const { extractRichDocumentText } = await import('../../core/tavern/tavernRichDocParser');
+      const extracted = await extractRichDocumentText(file);
+      const { doc, error } = createTavernDataBankDocChecked(file.name.replace(/\.[a-z0-9]+$/i, ''), extracted.text, {
         boundCardIds: dbBindCardId ? [dbBindCardId] : [],
       });
       if (!doc) throw new Error(error);
-      await addDataBankDoc(doc, `已分块导入「${doc.title}」（${doc.chunks.length} 个片段）`);
+      await addDataBankDoc(
+        doc,
+        `已分块导入「${doc.title}」${extracted.meta ? `（${extracted.meta} · ${doc.chunks.length} 段）` : `（${doc.chunks.length} 个片段）`}`,
+      );
     } catch (error) {
       setNotice(error instanceof Error ? error.message : '知识库导入失败');
     } finally {
@@ -761,7 +776,7 @@ export const TavernWorldbookManager: React.FC = () => {
 
       {subTab === 'databank' ? (
         <div className="space-y-3">
-          <input ref={dbFileRef} type="file" accept=".txt,.md,.json,text/plain,text/markdown,application/json" onChange={handleImportDataBankFile} className="hidden" />
+          <input ref={dbFileRef} type="file" accept={TAVERN_ATTACHMENT_ACCEPT_ATTR} onChange={handleImportDataBankFile} className="hidden" />
           <section className="rounded-[24px] border border-violet-100 bg-white/95 p-4 space-y-3 shadow-sm">
             <div className="flex items-start justify-between gap-2">
               <div>
@@ -1631,6 +1646,18 @@ export const TavernWorldbookManager: React.FC = () => {
                     </button>
                     <button
                       type="button"
+                      disabled={selected.entries.length === 0}
+                      onClick={() => setShowBatchProps((v) => !v)}
+                      className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition disabled:opacity-40 ${
+                        showBatchProps
+                          ? 'border-sky-500 bg-sky-600 text-white'
+                          : 'border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100'
+                      }`}
+                    >
+                      ⚙️ 批量属性{selectedEntryIds.size > 0 ? ` (${selectedEntryIds.size})` : ''}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setShowSimulator((v) => !v)}
                       className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
                         showSimulator
@@ -2105,6 +2132,168 @@ export const TavernWorldbookManager: React.FC = () => {
                     </div>
                   );
                 })()}
+                {showBatchProps && (() => {
+                  const targetIds = selectedEntryIds.size > 0
+                    ? selectedEntryIds
+                    : new Set(filteredSelectedEntries.map((e) => e.id));
+                  return (
+                    <div data-wi-batch-props="true" className="space-y-2 rounded-xl border border-sky-200 bg-sky-50/60 p-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="text-[10px] font-black text-sky-900">
+                          ⚙️ 多选批量属性修改（目标：{selectedEntryIds.size > 0 ? `已勾选 ${selectedEntryIds.size} 条` : `当前筛选全部 ${filteredSelectedEntries.length} 条`}）
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedEntryIds(new Set(filteredSelectedEntries.map((e) => e.id)))}
+                            className="rounded border border-sky-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-sky-700 hover:bg-sky-50"
+                          >
+                            全选当前
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedEntryIds((prev) => new Set(filteredSelectedEntries.filter((e) => !prev.has(e.id)).map((e) => e.id)))}
+                            className="rounded border border-sky-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-slate-600 hover:bg-slate-50"
+                          >
+                            反选
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedEntryIds(new Set())}
+                            className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-slate-500 hover:bg-slate-50"
+                          >
+                            清空勾选
+                          </button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                        <label className="text-[9px] font-bold text-slate-600">
+                          插入位置
+                          <select
+                            value={batchPropPosition}
+                            onChange={(e) => setBatchPropPosition(e.target.value as '' | TavernWorldbookPosition)}
+                            className="mt-0.5 w-full rounded-lg border border-sky-200 bg-white px-2 py-1 text-[10px] text-slate-800"
+                          >
+                            <option value="">（不修改）</option>
+                            <option value="before_char">角色卡前 (Before Char)</option>
+                            <option value="after_char">角色卡后 (After Char)</option>
+                            <option value="before_an">作者注释前 (Before AN)</option>
+                            <option value="after_an">作者注释后 (After AN)</option>
+                            <option value="before_em">对话范例前 (Before EM)</option>
+                            <option value="after_em">对话范例后 (After EM)</option>
+                            <option value="in_chat">聊天深度注入 (@D)</option>
+                            <option value="outlet">宏插槽输出 (Outlet)</option>
+                          </select>
+                        </label>
+                        <label className="text-[9px] font-bold text-slate-600">
+                          @D 深度（留空不改）
+                          <input
+                            type="number"
+                            min={0}
+                            max={999}
+                            value={batchPropDepth}
+                            onChange={(e) => setBatchPropDepth(e.target.value)}
+                            placeholder="例如 4"
+                            className="mt-0.5 w-full rounded-lg border border-sky-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-800"
+                          />
+                        </label>
+                        <label className="text-[9px] font-bold text-slate-600">
+                          触发概率 %（留空不改）
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            value={batchPropProb}
+                            onChange={(e) => setBatchPropProb(e.target.value)}
+                            placeholder="0..100"
+                            className="mt-0.5 w-full rounded-lg border border-sky-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-800"
+                          />
+                        </label>
+                        <label className="text-[9px] font-bold text-slate-600">
+                          黏性 Sticky（0清除）
+                          <input
+                            type="number"
+                            min={0}
+                            max={99}
+                            value={batchPropSticky}
+                            onChange={(e) => setBatchPropSticky(e.target.value)}
+                            placeholder="留空不改"
+                            className="mt-0.5 w-full rounded-lg border border-sky-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-800"
+                          />
+                        </label>
+                        <label className="text-[9px] font-bold text-slate-600">
+                          冷却 Cooldown（0清除）
+                          <input
+                            type="number"
+                            min={0}
+                            max={99}
+                            value={batchPropCooldown}
+                            onChange={(e) => setBatchPropCooldown(e.target.value)}
+                            placeholder="留空不改"
+                            className="mt-0.5 w-full rounded-lg border border-sky-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-800"
+                          />
+                        </label>
+                        <label className="text-[9px] font-bold text-slate-600">
+                          延迟 Delay（0清除）
+                          <input
+                            type="number"
+                            min={0}
+                            max={99}
+                            value={batchPropDelay}
+                            onChange={(e) => setBatchPropDelay(e.target.value)}
+                            placeholder="留空不改"
+                            className="mt-0.5 w-full rounded-lg border border-sky-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-800"
+                          />
+                        </label>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          disabled={targetIds.size === 0}
+                          onClick={() => {
+                            const json = exportFilteredWorldbookSubset(selected, Array.from(targetIds));
+                            const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement('a');
+                            a.href = url;
+                            a.download = `${selected.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32)}_selected_${targetIds.size}.json`;
+                            document.body.appendChild(a);
+                            a.click();
+                            a.remove();
+                            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                            setNotice(`已导出 ${targetIds.size} 条选中词条为独立世界书 JSON`);
+                          }}
+                          className="rounded-lg border border-sky-300 bg-white px-2.5 py-1 text-[9.5px] font-bold text-sky-700 hover:bg-sky-100 disabled:opacity-40"
+                        >
+                          📦 导出选中子集 JSON ({targetIds.size})
+                        </button>
+                        <button
+                          type="button"
+                          disabled={targetIds.size === 0}
+                          onClick={() => {
+                            const patch = {
+                              ...(batchPropPosition ? { position: batchPropPosition } : {}),
+                              ...(batchPropDepth.trim() !== '' ? { depth: Number(batchPropDepth) } : {}),
+                              ...(batchPropProb.trim() !== '' ? { probability: Number(batchPropProb) } : {}),
+                              ...(batchPropSticky.trim() !== '' ? { sticky: Number(batchPropSticky) } : {}),
+                              ...(batchPropCooldown.trim() !== '' ? { cooldown: Number(batchPropCooldown) } : {}),
+                              ...(batchPropDelay.trim() !== '' ? { delay: Number(batchPropDelay) } : {}),
+                            };
+                            const res = applyWorldbookBatchPropertyPatch(selected.entries, targetIds, patch);
+                            if (res.updatedCount === 0) {
+                              setNotice('请至少填写一项要批量修改的属性');
+                              return;
+                            }
+                            updateSelected({ entries: res.entries }, `⚙️ 已批量更新 ${res.updatedCount} 条词条属性`);
+                          }}
+                          className="rounded-lg bg-sky-600 px-3 py-1 text-[9.5px] font-black text-white shadow-xs hover:bg-sky-700 disabled:opacity-40"
+                        >
+                          应用属性到 {targetIds.size} 条
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             )}
             {entryDraft && (
@@ -2307,12 +2496,28 @@ export const TavernWorldbookManager: React.FC = () => {
               <article
                 key={entry.id}
                 className={`rounded-2xl border p-3.5 transition-all ${
-                  entry.enabled
-                    ? 'border-pink-100/80 bg-white/95 shadow-xs hover:border-pink-200'
-                    : 'border-slate-100 bg-slate-50/70 opacity-60'
+                  showBatchProps && selectedEntryIds.has(entry.id)
+                    ? 'border-sky-400 bg-sky-50/40 ring-1 ring-sky-300'
+                    : entry.enabled
+                      ? 'border-pink-100/80 bg-white/95 shadow-xs hover:border-pink-200'
+                      : 'border-slate-100 bg-slate-50/70 opacity-60'
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
+                  {showBatchProps && (
+                    <input
+                      type="checkbox"
+                      aria-label={`勾选词条 ${entry.name || entry.keywords[0] || '常驻设定'}`}
+                      checked={selectedEntryIds.has(entry.id)}
+                      onChange={() => setSelectedEntryIds((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(entry.id)) next.delete(entry.id);
+                        else next.add(entry.id);
+                        return next;
+                      })}
+                      className="mt-1 h-3.5 w-3.5 shrink-0 rounded accent-sky-600"
+                    />
+                  )}
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <h5 className="truncate text-[11px] font-black text-slate-800">{entry.name || entry.keywords[0] || '常驻设定'}</h5>

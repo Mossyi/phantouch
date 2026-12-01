@@ -42,7 +42,16 @@ export interface TavernVectorConfig {
   rerankModel?: string;
   rerankApiKey?: string;
   rerankRememberApiKey?: boolean;
+  /** ST 1.19 `extensions/vectors: summarize`：超长消息入库前先由 LLM 提炼紧凑事实摘要再做 Embedding */
+  summarizeBeforeEmbed?: boolean;
+  /** 触发入库前摘要的最小字符阈值（80..2000，默认 240） */
+  summarizeThreshold?: number;
+  /** 入库前摘要提示词 */
+  summarizePrompt?: string;
 }
+
+export const DEFAULT_VECTOR_SUMMARY_PROMPT =
+  '请将下面这段角色扮演对话提炼为 120 字以内的客观事实摘要，保留人物名、地点、约定、物品、情绪转折与关键事件，只输出摘要正文，不要添加前缀或评论。';
 
 export const DEFAULT_TAVERN_VECTOR_CONFIG: TavernVectorConfig = {
   enabled: false,
@@ -66,6 +75,9 @@ export const DEFAULT_TAVERN_VECTOR_CONFIG: TavernVectorConfig = {
   rerankModel: 'BAAI/bge-reranker-v2-m3',
   rerankApiKey: '',
   rerankRememberApiKey: false,
+  summarizeBeforeEmbed: false,
+  summarizeThreshold: 240,
+  summarizePrompt: DEFAULT_VECTOR_SUMMARY_PROMPT,
 };
 
 let transientVectorApiKey = '';
@@ -91,6 +103,7 @@ export const normalizeTavernVectorConfig = (value: unknown): TavernVectorConfig 
   const rerankRememberApiKey = raw.rerankRememberApiKey === true;
   const wiMaxRaw = Number(raw.worldInfoMaxEntries);
   const wiMinScoreRaw = Number(raw.worldInfoMinScore);
+  const summarizeThresholdRaw = Number(raw.summarizeThreshold);
   return {
     enabled: raw.enabled === true,
     baseUrl,
@@ -113,8 +126,23 @@ export const normalizeTavernVectorConfig = (value: unknown): TavernVectorConfig 
     rerankModel: typeof raw.rerankModel === 'string' && raw.rerankModel.trim() ? raw.rerankModel.trim().slice(0, 160) : DEFAULT_TAVERN_VECTOR_CONFIG.rerankModel,
     rerankApiKey: rerankRememberApiKey && typeof raw.rerankApiKey === 'string' ? raw.rerankApiKey.trim().slice(0, 1000) : '',
     rerankRememberApiKey,
+    summarizeBeforeEmbed: raw.summarizeBeforeEmbed === true,
+    summarizeThreshold: Number.isFinite(summarizeThresholdRaw)
+      ? Math.min(2_000, Math.max(80, Math.round(summarizeThresholdRaw)))
+      : 240,
+    summarizePrompt: typeof raw.summarizePrompt === 'string' && raw.summarizePrompt.trim()
+      ? raw.summarizePrompt.trim().slice(0, 600)
+      : DEFAULT_VECTOR_SUMMARY_PROMPT,
   };
 };
+
+export const buildVectorSummaryPrompt = (
+  text: string,
+  customPrompt?: string,
+): { systemPrompt: string; userPrompt: string } => ({
+  systemPrompt: String(customPrompt || '').trim() || DEFAULT_VECTOR_SUMMARY_PROMPT,
+  userPrompt: String(text || '').trim().slice(0, 4_000),
+});
 
 /**
  * ST 1.19 `extensions/vectors/index.js: splitRecursive`：
@@ -866,23 +894,44 @@ export const clearTavernVectorIndex = async (cardId?: string): Promise<number> =
 };
 
 /**
- * ST 1.19 `Vectorize All`：一键批量补全指定角色全部历史对话的语义向量索引（带进度回调与取消信号）。
+ * ST 1.19 `Vectorize All`：一键批量补全指定角色全部历史对话的语义向量索引（带进度回调、可选入库前摘要与取消信号）。
  */
 export const vectorizeChatMessagesBatch = async (
   cardId: string,
   messages: ReadonlyArray<{ id: string; role: 'user' | 'assistant' | 'system'; content: string; hiddenFromAi?: boolean }>,
   config: TavernVectorConfig,
-  onProgress?: (progress: { done: number; total: number; newlyEmbedded: number }) => void,
+  onProgress?: (progress: { done: number; total: number; newlyEmbedded: number; summarized?: number; stage?: 'scanning' | 'summarizing' | 'embedding' }) => void,
   signal?: AbortSignal,
-): Promise<{ totalChunks: number; newlyEmbedded: number; alreadyCached: number }> => {
+  options?: {
+    /** ST 1.19 `vectors.summarize`：当开启 summarizeBeforeEmbed 且正文超过阈值时调用 LLM 提炼事实摘要 */
+    summarizeFn?: (text: string, signal?: AbortSignal) => Promise<string>;
+    /** 可选测试注入嵌入器 */
+    embedFn?: (texts: string[], signal?: AbortSignal) => Promise<number[][]>;
+  },
+): Promise<{ totalChunks: number; newlyEmbedded: number; alreadyCached: number; summarizedCount: number }> => {
   if (!cardId) throw new Error('未选择角色卡');
-  if (!config.baseUrl) throw new Error('请先配置 Embedding API 地址');
+  if (!options?.embedFn && !config.baseUrl) throw new Error('请先配置 Embedding API 地址');
 
-  const chunkItems: Array<{ id: string; text: string; hash: string; key: string }> = [];
+  const summaryModeFlag = config.summarizeBeforeEmbed && options?.summarizeFn ? 'sum1' : 'raw';
+  const summaryThreshold = Math.min(2_000, Math.max(80, Math.round(config.summarizeThreshold ?? 240)));
+
+  const chunkItems: Array<{ id: string; text: string; hash: string; key: string; shouldSummarize: boolean }> = [];
   for (const msg of messages) {
     if (msg.hiddenFromAi || msg.role === 'system') continue;
     const raw = immersiveHistoryText(msg.content || '').trim();
     if (raw.length < 6) continue;
+    const shouldSummarize = Boolean(config.summarizeBeforeEmbed && options?.summarizeFn && raw.length >= summaryThreshold);
+    if (shouldSummarize) {
+      const hash = contentHash(`${summaryModeFlag}::${raw}`);
+      chunkItems.push({
+        id: msg.id,
+        text: raw,
+        hash,
+        key: `${cardId}::${vectorEndpointTag(config.baseUrl)}::${config.model}::${msg.id}`,
+        shouldSummarize: true,
+      });
+      continue;
+    }
     const chunks = splitTextIntoVectorChunks(raw, config.chunkSize, config.chunkOverlap);
     for (let i = 0; i < chunks.length; i += 1) {
       const piece = chunks[i];
@@ -893,16 +942,18 @@ export const vectorizeChatMessagesBatch = async (
         text: piece,
         hash,
         key: `${cardId}::${vectorEndpointTag(config.baseUrl)}::${config.model}::${itemId}`,
+        shouldSummarize: false,
       });
     }
   }
 
   const total = chunkItems.length;
   if (total === 0) {
-    onProgress?.({ done: 0, total: 0, newlyEmbedded: 0 });
-    return { totalChunks: 0, newlyEmbedded: 0, alreadyCached: 0 };
+    onProgress?.({ done: 0, total: 0, newlyEmbedded: 0, summarized: 0, stage: 'embedding' });
+    return { totalChunks: 0, newlyEmbedded: 0, alreadyCached: 0, summarizedCount: 0 };
   }
 
+  onProgress?.({ done: 0, total, newlyEmbedded: 0, summarized: 0, stage: 'scanning' });
   const missing: typeof chunkItems = [];
   let alreadyCached = 0;
   for (const item of chunkItems) {
@@ -917,12 +968,35 @@ export const vectorizeChatMessagesBatch = async (
 
   let done = alreadyCached;
   let newlyEmbedded = 0;
-  onProgress?.({ done, total, newlyEmbedded });
+  let summarizedCount = 0;
+  onProgress?.({ done, total, newlyEmbedded, summarized: summarizedCount, stage: 'embedding' });
 
   for (let offset = 0; offset < missing.length; offset += 16) {
     if (signal?.aborted) throw new DOMException('已取消向量化', 'AbortError');
     const batch = missing.slice(offset, offset + 16);
-    const vectors = await fetchOpenAIEmbeddings(batch.map((b) => b.text), config, signal);
+    const textsToEmbed: string[] = [];
+    for (const item of batch) {
+      if (signal?.aborted) throw new DOMException('已取消向量化', 'AbortError');
+      if (item.shouldSummarize && options?.summarizeFn) {
+        onProgress?.({ done, total, newlyEmbedded, summarized: summarizedCount, stage: 'summarizing' });
+        try {
+          const summary = (await options.summarizeFn(item.text, signal)).trim();
+          if (summary.length >= 6) {
+            textsToEmbed.push(summary.slice(0, 1_500));
+            summarizedCount += 1;
+            continue;
+          }
+        } catch (err) {
+          if (signal?.aborted) throw err;
+          // 单条摘要失败时安全回退原文切片，避免中断整批进度
+        }
+      }
+      textsToEmbed.push(item.text.slice(0, 1_500));
+    }
+    onProgress?.({ done, total, newlyEmbedded, summarized: summarizedCount, stage: 'embedding' });
+    const vectors = options?.embedFn
+      ? await options.embedFn(textsToEmbed, signal)
+      : await fetchOpenAIEmbeddings(textsToEmbed, config, signal);
     for (let i = 0; i < batch.length; i += 1) {
       const vec = vectors[i];
       if (!vec || vec.length === 0) continue;
@@ -939,10 +1013,10 @@ export const vectorizeChatMessagesBatch = async (
       newlyEmbedded += 1;
       done += 1;
     }
-    onProgress?.({ done, total, newlyEmbedded });
+    onProgress?.({ done, total, newlyEmbedded, summarized: summarizedCount, stage: 'embedding' });
   }
 
-  return { totalChunks: total, newlyEmbedded, alreadyCached };
+  return { totalChunks: total, newlyEmbedded, alreadyCached, summarizedCount };
 };
 
 export interface TavernVectorWorldbookCandidate {

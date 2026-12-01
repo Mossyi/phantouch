@@ -4,9 +4,13 @@ export const TAVERN_TAG_STYLES_KEY = 'ycy_tavern_tag_styles_v1';
 
 export type TavernTagColorKey = 'pink' | 'rose' | 'violet' | 'sky' | 'emerald' | 'amber' | 'slate';
 
+/** ST 1.19 `tags.js: folder_type`：none 普通标签 / open 默认展开的文件夹 / closed 默认折叠归档文件夹 */
+export type TavernTagFolderType = 'none' | 'open' | 'closed';
+
 export interface TavernTagStyle {
   color: TavernTagColorKey;
   icon?: string;
+  folderType?: TavernTagFolderType;
 }
 
 export type TavernTagStyleMap = Record<string, TavernTagStyle>;
@@ -37,7 +41,15 @@ export const loadTavernTagStyles = (): TavernTagStyleMap => {
         ? obj.color as TavernTagColorKey
         : 'pink';
       const icon = typeof obj.icon === 'string' && obj.icon.trim() ? obj.icon.trim().slice(0, 4) : undefined;
-      out[tag] = { color, ...(icon ? { icon } : {}) };
+      const folderType: TavernTagFolderType | undefined =
+        obj.folderType === 'open' || obj.folderType === 'closed' || obj.folderType === 'none'
+          ? obj.folderType
+          : undefined;
+      out[tag] = {
+        color,
+        ...(icon ? { icon } : {}),
+        ...(folderType && folderType !== 'none' ? { folderType } : {}),
+      };
     }
     return out;
   } catch {
@@ -52,9 +64,12 @@ export const saveTavernTagStyle = (tag: string, style: TavernTagStyle | null): T
   const next = { ...current };
   if (!style) delete next[cleanTag];
   else {
+    const folderType: TavernTagFolderType | undefined =
+      style.folderType === 'open' || style.folderType === 'closed' ? style.folderType : undefined;
     next[cleanTag] = {
       color: VALID_COLORS.has(style.color) ? style.color : 'pink',
       ...(style.icon?.trim() ? { icon: style.icon.trim().slice(0, 4) } : {}),
+      ...(folderType ? { folderType } : {}),
     };
   }
   if (typeof localStorage !== 'undefined') {
@@ -63,6 +78,66 @@ export const saveTavernTagStyle = (tag: string, style: TavernTagStyle | null): T
     } catch {}
   }
   return next;
+};
+
+export const setTavernTagFolderType = (
+  tag: string,
+  folderType: TavernTagFolderType,
+): TavernTagStyleMap => {
+  const cleanTag = tag.trim().slice(0, 40);
+  const current = loadTavernTagStyles();
+  if (!cleanTag) return current;
+  const existing = current[cleanTag];
+  return saveTavernTagStyle(cleanTag, {
+    color: existing?.color || 'pink',
+    ...(existing?.icon ? { icon: existing.icon } : {}),
+    folderType,
+  });
+};
+
+export interface TavernTagFolderGroup<T> {
+  tag: string;
+  folderType: Exclude<TavernTagFolderType, 'none'>;
+  style: TavernTagStyle;
+  cards: T[];
+}
+
+/**
+ * ST 1.19 `tags.js` 角色标签文件夹分组：
+ * 拥有 `folderType === 'open' | 'closed'` 的标签会自动将命中角色收纳到文件夹中，
+ * 每张角色卡优先归入第一个命中的文件夹标签，其余保留在 `ungroupedCards`。
+ */
+export const groupCardsIntoTagFolders = <T extends Pick<TavernCharacterCard, 'id' | 'tag' | 'tags'>>(
+  cards: readonly T[],
+  tagStyles: TavernTagStyleMap,
+): { folders: TavernTagFolderGroup<T>[]; ungroupedCards: T[] } => {
+  const folderEntries = Object.entries(tagStyles).filter(
+    ([, st]) => st.folderType === 'open' || st.folderType === 'closed',
+  );
+  if (folderEntries.length === 0) {
+    return { folders: [], ungroupedCards: [...cards] };
+  }
+  const bucketMap = new Map<string, TavernTagFolderGroup<T>>();
+  for (const [tag, style] of folderEntries) {
+    bucketMap.set(tag, {
+      tag,
+      folderType: style.folderType as 'open' | 'closed',
+      style,
+      cards: [],
+    });
+  }
+  const ungroupedCards: T[] = [];
+  for (const card of cards) {
+    const tags = extractCardNormalizedTags(card);
+    const matchedFolderTag = tags.find((t) => bucketMap.has(t));
+    if (matchedFolderTag) {
+      bucketMap.get(matchedFolderTag)!.cards.push(card);
+    } else {
+      ungroupedCards.push(card);
+    }
+  }
+  const folders = Array.from(bucketMap.values()).filter((g) => g.cards.length > 0);
+  return { folders, ungroupedCards };
 };
 
 export const extractCardNormalizedTags = (card: Pick<TavernCharacterCard, 'tag' | 'tags'>): string[] => {

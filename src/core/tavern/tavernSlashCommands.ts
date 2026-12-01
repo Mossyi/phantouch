@@ -168,6 +168,9 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'db-list', usage: '/db-list [all|global|character|chat]', description: '列出 Data Bank 知识库文档（可按作用域筛选）并写入 {{pipe}}', insertText: '/db-list', category: 'prompt' },
   { name: 'db-get', usage: '/db-get <标题或ID>', description: '读取指定 Data Bank 文档全文并写入 {{pipe}}', insertText: '/db-get ', category: 'prompt' },
   { name: 'db-add', usage: '/db-add [scope=chat|character|global] [name=标题] <内容>', description: '向 Data Bank 写入/更新一条知识库附件', insertText: '/db-add scope=chat name=剧情笔记 ', category: 'prompt' },
+  { name: 'db-update', usage: '/db-update [append=true] name=标题 <新内容>', description: '按标题原地更新或追加已有 Data Bank 文档', insertText: '/db-update name=剧情笔记 ', category: 'prompt' },
+  { name: 'db-enable', usage: '/db-enable <标题或ID>', description: '启用指定 Data Bank 文档参与检索', insertText: '/db-enable ', category: 'prompt' },
+  { name: 'db-disable', usage: '/db-disable <标题或ID>', description: '暂停指定 Data Bank 文档参与检索', insertText: '/db-disable ', category: 'prompt' },
   { name: 'db-del', usage: '/db-del <标题或ID>', description: '删除指定的 Data Bank 文档', insertText: '/db-del ', category: 'prompt' },
   { name: 'help', usage: '/help', description: '显示全部斜杠命令与 STscript 用法', insertText: '/help', category: 'script' },
 ];
@@ -314,7 +317,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
   'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'addswipe', 'getmessage', 'mes-edit', 'costume', 'expression-set', 'expression-list', 'sprite', 'show-gallery', 'translate', 'regex-state', 'expression-fallback', 'wordcount', 'macros', 'run', 'qr-create', 'findwi', 'getwi', 'setwi', 'createwi', 'wi-recommend', 'wi-active', 'save-as-lore', 'persona-overlay', 'annotate', 'autotitle', 'inrep', 'polish', 'upgrade-draft', 'novel', 'collapse-range', 'bio', 'merge-archive', 'dicetray', 'quote-card', 'stats', 'perf', 'extract-branch', 'cost', 'relations', 'snippet', 'palette', 'cmd', 'pin-context', 'extract-npc', 'choices', 'clock', 'compare-swipes', 'stage', 'ooc', 'oracle', 'twist', 'analytics', 'inv', 'bag', 'clues', 'foreshadow', 'banword', 'pov', 'style-lock', 'arc', 'beats', 'map', 'travel', 'outfit', 'wardrobe', 'voice-style', 'factions', 'effects', 'buff', 'sms', 'inbox', 'oaths', 'vow', 'psyche', 'milestone', 'blueprint', 'random', 'calc', 'char-info', 'single', 'timeline', 'tracker', 'context-cutoff', 'cutoff', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
   'ems', 'wave', 'toy', 'enema', 'shock-stop', 'shock-status', 'imagine',
-  'db-list', 'db-get', 'db-add', 'db-del',
+  'db-list', 'db-get', 'db-add', 'db-update', 'db-enable', 'db-disable', 'db-del',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -517,14 +520,15 @@ export interface TavernSlashScriptHost {
   ) => Promise<{ ok: boolean; summary: string }> | { ok: boolean; summary: string };
   /** ST 1.19 `/imagine [you|face|bg|me|last|自由词]` 多模式画图回调 */
   imagineScene?: (arg: string) => Promise<string> | string;
-  /** ST 1.19 `/db-list` / `/db-get` / `/db-add` / `/db-del` Data Bank 编程读写回调 */
+  /** ST 1.19 `/db-list` / `/db-get` / `/db-add` / `/db-update` / `/db-enable` / `/db-disable` / `/db-del` Data Bank 编程读写回调 */
   dataBankOp?: (
-    action: 'list' | 'get' | 'add' | 'del',
+    action: 'list' | 'get' | 'add' | 'del' | 'update' | 'enable' | 'disable',
     payload: {
       scope?: 'all' | 'global' | 'character' | 'chat';
       name?: string;
       query?: string;
       content?: string;
+      append?: boolean;
     },
     origin: { cardId?: string; sessionKey?: string },
   ) => Promise<{ ok: boolean; output: string }> | { ok: boolean; output: string };
@@ -1662,15 +1666,19 @@ const runPipelineSegments = async (
       case 'db-list':
       case 'db-get':
       case 'db-add':
+      case 'db-update':
+      case 'db-enable':
+      case 'db-disable':
       case 'db-del': {
         if (!host.dataBankOp) {
           host.notice('当前环境不支持 /db-* 知识库读写命令');
           break;
         }
-        const action = cmd.slice(3) as 'list' | 'get' | 'add' | 'del';
+        const action = cmd.slice(3) as 'list' | 'get' | 'add' | 'del' | 'update' | 'enable' | 'disable';
         const rawInput = arg.trim();
         let scopeOpt: 'all' | 'global' | 'character' | 'chat' | undefined;
         let nameOpt = '';
+        let appendOpt = false;
         let bodyText = rawInput;
         if (action === 'list') {
           const lower = rawInput.toLowerCase();
@@ -1679,11 +1687,16 @@ const runPipelineSegments = async (
           } else {
             scopeOpt = 'all';
           }
-        } else if (action === 'add') {
+        } else if (action === 'add' || action === 'update') {
           const scopeMatch = bodyText.match(/(?:^|\s)scope=(global|character|chat)(?=\s|$)/i);
           if (scopeMatch) {
             scopeOpt = scopeMatch[1].toLowerCase() as 'global' | 'character' | 'chat';
             bodyText = bodyText.replace(scopeMatch[0], ' ').trim();
+          }
+          const appendMatch = bodyText.match(/(?:^|\s)append=(true|false|1|0)(?=\s|$)/i);
+          if (appendMatch) {
+            appendOpt = appendMatch[1].toLowerCase() === 'true' || appendMatch[1] === '1';
+            bodyText = bodyText.replace(appendMatch[0], ' ').trim();
           }
           const nameMatch = bodyText.match(/(?:^|\s)name=(?:"([^"]+)"|'([^']+)'|(\S+))/i);
           if (nameMatch) {
@@ -1697,8 +1710,9 @@ const runPipelineSegments = async (
         const res = await host.dataBankOp(action, {
           scope: scopeOpt,
           name: nameOpt || undefined,
-          query: action === 'get' || action === 'del' ? bodyText : undefined,
-          content: action === 'add' ? bodyText : undefined,
+          query: action === 'get' || action === 'del' || action === 'enable' || action === 'disable' ? bodyText : undefined,
+          content: action === 'add' || action === 'update' ? bodyText : undefined,
+          append: action === 'update' ? appendOpt : undefined,
         }, { cardId: host.dataBankCardId, sessionKey: host.sessionKey });
         state.pipe = res.output;
         if ((isStandaloneSingle || !res.ok) && res.output) host.notice(res.output.slice(0, 140));

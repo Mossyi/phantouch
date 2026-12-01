@@ -11,6 +11,8 @@ export interface TavernImageCaptionConfig {
   prompt: string;
   /** ST 1.19 `extensions/caption: template`（支持 {{caption}}、{{user}}、{{char}}） */
   template: string;
+  /** ST 1.19 `extensions/caption: refine_mode`（发图或补配识图后弹出可编辑确认框，微调细节再写入上下文） */
+  refineMode?: boolean;
 }
 
 export const TAVERN_CAPTION_PRESETS: Record<Exclude<TavernCaptionPresetId, 'custom'>, { label: string; prompt: string }> = {
@@ -32,6 +34,7 @@ export const DEFAULT_TAVERN_CAPTION_CONFIG: TavernImageCaptionConfig = {
   preset: 'objective',
   prompt: TAVERN_CAPTION_PRESETS.objective.prompt,
   template: '[图片描述：{{caption}}]',
+  refineMode: false,
 };
 
 export const normalizeTavernImageCaptionConfig = (value: unknown): TavernImageCaptionConfig => {
@@ -50,7 +53,7 @@ export const normalizeTavernImageCaptionConfig = (value: unknown): TavernImageCa
   if (!/\{\{\s*caption\s*\}\}/i.test(template)) {
     template = `${template} {{caption}}`;
   }
-  return { preset, prompt: rawPrompt, template };
+  return { preset, prompt: rawPrompt, template, refineMode: raw.refineMode === true };
 };
 
 export const loadTavernImageCaptionConfig = (): TavernImageCaptionConfig => {

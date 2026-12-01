@@ -11,10 +11,13 @@ import { TavernCardParser, cloneTavernCharacterCard, parsePixelTavernPluginJson,
 import { TavernCharacterCard, TavernEmotionKey } from '../../core/tavern/tavernTypes';
 import {
   batchApplyTagToCards,
+  groupCardsIntoTagFolders,
   loadTavernTagStyles,
   saveTavernTagStyle,
+  setTavernTagFolderType,
   TAVERN_TAG_COLOR_CLASSES,
   type TavernTagColorKey,
+  type TavernTagFolderType,
   type TavernTagStyleMap,
 } from '../../core/tavern/tavernTagManager';
 import {
@@ -368,6 +371,7 @@ export const TavernCardsTab: React.FC<Props> = ({
   };
 
   const [tagStyles, setTagStyles] = useState<TavernTagStyleMap>(() => loadTavernTagStyles());
+  const [folderExpandOverrides, setFolderExpandOverrides] = useState<Record<string, boolean>>({});
 
   const handleBulkRemoveTag = () => withBulkCardWrite(async () => {
     const tag = bulkTagDraft.trim().slice(0, 24);
@@ -3876,10 +3880,38 @@ export const TavernCardsTab: React.FC<Props> = ({
                                   key={cKey}
                                   type="button"
                                   title={`设标签颜色：${TAVERN_TAG_COLOR_CLASSES[cKey].label}`}
-                                  onClick={() => setTagStyles(saveTavernTagStyle(tag, { color: cKey }))}
+                                  onClick={() => setTagStyles(saveTavernTagStyle(tag, { color: cKey, folderType: tagStyles[tag]?.folderType }))}
                                   className={`h-3 w-3 rounded-full ${TAVERN_TAG_COLOR_CLASSES[cKey].dot} ${(tagStyles[tag]?.color || 'pink') === cKey ? 'ring-2 ring-slate-700 ring-offset-1' : 'opacity-50 hover:opacity-100'}`}
                                 />
                               ))}
+                              {(() => {
+                                const fType: TavernTagFolderType = tagStyles[tag]?.folderType || 'none';
+                                const nextFType: TavernTagFolderType = fType === 'none' ? 'open' : (fType === 'open' ? 'closed' : 'none');
+                                const fLabel = fType === 'open' ? '📂 展开夹' : (fType === 'closed' ? '📁 折叠夹' : '🏷️ 标签');
+                                return (
+                                  <button
+                                    type="button"
+                                    title="ST 1.19 角色文件夹模式：普通标签 → 展开文件夹 → 折叠归档文件夹"
+                                    onClick={() => {
+                                      setTagStyles(setTavernTagFolderType(tag, nextFType));
+                                      showNotice(
+                                        nextFType === 'none'
+                                          ? `已将「${tag}」恢复为普通标签`
+                                          : `已将「${tag}」设为${nextFType === 'open' ? '默认展开' : '默认折叠归档'}角色文件夹`,
+                                      );
+                                    }}
+                                    className={`ml-0.5 rounded px-1.5 py-0.5 text-[9px] font-bold transition ${
+                                      fType === 'none'
+                                        ? 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                        : fType === 'open'
+                                          ? 'bg-amber-100 text-amber-800 hover:bg-amber-200'
+                                          : 'bg-indigo-100 text-indigo-800 hover:bg-indigo-200'
+                                    }`}
+                                  >
+                                    {fLabel}
+                                  </button>
+                                );
+                              })()}
                               <button
                                 type="button"
                                 onClick={() => { setEditingTagSource(tag); setEditingTagTarget(tag); }}
@@ -4052,8 +4084,9 @@ export const TavernCardsTab: React.FC<Props> = ({
           )}
         </div>
 
-        <div className="grid grid-cols-1 gap-3">
-          {filteredCards.map((card) => {
+        {(() => {
+          const { folders: tagFolders, ungroupedCards } = groupCardsIntoTagFolders(filteredCards, tagStyles);
+          const renderCardGridItem = (card: TavernCharacterCard) => {
             const isSelected = activeCardId === card.id;
             const isBulkChecked = bulkSelectedIds.has(card.id);
 
@@ -4348,8 +4381,75 @@ export const TavernCardsTab: React.FC<Props> = ({
                 </div>
               </div>
             );
-          })}
-        </div>
+          };
+
+          return (
+            <div className="grid grid-cols-1 gap-3" data-tag-folders-enabled={tagFolders.length > 0 ? 'true' : 'false'}>
+              {tagFolders.map((folder) => {
+                const isOpen = folderExpandOverrides[folder.tag] ?? (folder.folderType === 'open');
+                const colorCls = TAVERN_TAG_COLOR_CLASSES[folder.style.color || 'pink'] || TAVERN_TAG_COLOR_CLASSES.pink;
+                return (
+                  <div
+                    key={`folder_${folder.tag}`}
+                    data-card-tag-folder={folder.tag}
+                    className="rounded-3xl border border-pink-200/80 bg-white/85 p-3 shadow-sm backdrop-blur-sm space-y-2.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setFolderExpandOverrides((prev) => ({ ...prev, [folder.tag]: !isOpen }))}
+                      className="flex w-full items-center justify-between gap-2 text-left"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl text-sm ${colorCls.chip}`}>
+                          {isOpen ? '📂' : '📁'}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-xs font-black text-slate-800">{folder.tag}</span>
+                            <span className="rounded-full bg-slate-100 px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-slate-600">
+                              {folder.cards.length} 张
+                            </span>
+                            {folder.folderType === 'closed' && (
+                              <span className="rounded-full bg-indigo-50 px-1.5 py-0.5 text-[9px] font-bold text-indigo-700">
+                                归档夹
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 text-[9.5px] text-slate-500">
+                            {isOpen ? '点击收起文件夹' : '点击展开查看夹内角色卡'}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <div className="flex -space-x-2">
+                          {folder.cards.slice(0, 4).map((c) => (
+                            <span
+                              key={c.id}
+                              className="inline-flex h-6 w-6 items-center justify-center overflow-hidden rounded-full border-2 border-white bg-pink-50 text-[10px] shadow-xs"
+                            >
+                              {typeof c.avatar === 'string' && /^(?:data:image\/|https?:\/\/|\/)/i.test(c.avatar) ? (
+                                <img src={c.avatar} alt={c.name} className="h-full w-full object-cover" />
+                              ) : (
+                                c.avatar || '🎭'
+                              )}
+                            </span>
+                          ))}
+                        </div>
+                        <span className="text-[11px] font-black text-slate-400">{isOpen ? '▾' : '▸'}</span>
+                      </div>
+                    </button>
+                    {isOpen && (
+                      <div className="grid grid-cols-1 gap-2.5 border-t border-pink-100/80 pt-2.5">
+                        {folder.cards.map(renderCardGridItem)}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              {ungroupedCards.map(renderCardGridItem)}
+            </div>
+          );
+        })()}
       </section>
       <TavernCreatorNotesModal
         open={Boolean(viewingNotesCard)}
