@@ -269,6 +269,193 @@ export const resetWorldbookTimingState = (sessionKey?: string) => {
   persistTimingStore();
 };
 
+export type TavernWorldbookTimedEffectType = 'sticky' | 'cooldown' | 'delay';
+
+export interface TavernWorldbookTimedEffectStatus {
+  key: string;
+  bookId: string;
+  bookName: string;
+  entryId: string;
+  entryName: string;
+  effect: TavernWorldbookTimedEffectType;
+  remainingTurns: number;
+  untilTurn: number;
+}
+
+/**
+ * ST 1.19.1 `world-info.js: WorldInfoTimedEffects` 运行时时序状态检视器：
+ * 列出当前会话所有正处于粘性生效（sticky）、冷却锁定（cooldown）或楼层延迟未解锁（delay）的世界书词条。
+ */
+export const inspectWorldbookTimedEffects = (
+  sessionKey: string,
+  turnCount: number,
+  messageCount: number,
+  books: readonly TavernWorldbook[],
+): TavernWorldbookTimedEffectStatus[] => {
+  hydrateTimingStoreOnce();
+  const sessionStates = runtimeTimingStore.get(sessionKey);
+  const results: TavernWorldbookTimedEffectStatus[] = [];
+
+  for (const book of books) {
+    if (!book.enabled) continue;
+    for (const entry of book.entries) {
+      if (!entry.enabled) continue;
+      const key = `${book.id}::${entry.id}`;
+      const state = sessionStates?.get(key);
+      if (state) {
+        const isStale = state.activatedAtTurn !== undefined && state.activatedAtTurn > turnCount;
+        if (!isStale) {
+          if (state.stickyUntilTurn !== undefined && turnCount <= state.stickyUntilTurn) {
+            results.push({
+              key,
+              bookId: book.id,
+              bookName: book.name,
+              entryId: entry.id,
+              entryName: entry.name || entry.keywords[0] || entry.id,
+              effect: 'sticky',
+              remainingTurns: Math.max(1, state.stickyUntilTurn - turnCount + 1),
+              untilTurn: state.stickyUntilTurn,
+            });
+            continue;
+          }
+          if (state.cooldownUntilTurn !== undefined && turnCount <= state.cooldownUntilTurn) {
+            results.push({
+              key,
+              bookId: book.id,
+              bookName: book.name,
+              entryId: entry.id,
+              entryName: entry.name || entry.keywords[0] || entry.id,
+              effect: 'cooldown',
+              remainingTurns: Math.max(1, state.cooldownUntilTurn - turnCount + 1),
+              untilTurn: state.cooldownUntilTurn,
+            });
+            continue;
+          }
+        }
+      }
+      if (entry.delay && entry.delay > 0 && messageCount < entry.delay) {
+        results.push({
+          key,
+          bookId: book.id,
+          bookName: book.name,
+          entryId: entry.id,
+          entryName: entry.name || entry.keywords[0] || entry.id,
+          effect: 'delay',
+          remainingTurns: entry.delay - messageCount,
+          untilTurn: entry.delay,
+        });
+      }
+    }
+  }
+  return results;
+};
+
+export const clearSingleWorldbookTimedEffect = (
+  sessionKey: string,
+  bookId: string,
+  entryId: string,
+): boolean => {
+  hydrateTimingStoreOnce();
+  const sessionStates = runtimeTimingStore.get(sessionKey);
+  if (!sessionStates) return false;
+  const key = `${bookId}::${entryId}`;
+  const deleted = sessionStates.delete(key);
+  if (deleted) {
+    if (sessionStates.size === 0) runtimeTimingStore.delete(sessionKey);
+    persistTimingStore();
+  }
+  return deleted;
+};
+
+const findTimedWorldbookEntryByQuery = (
+  books: readonly TavernWorldbook[],
+  query: string,
+): { book: TavernWorldbook; entry: TavernWorldbookEntry } | null => {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return null;
+  for (const book of books) {
+    for (const entry of book.entries) {
+      if (
+        entry.id.toLowerCase() === q
+        || (entry.name && entry.name.toLowerCase().includes(q))
+        || entry.keywords.some((k) => k.toLowerCase() === q)
+      ) {
+        return { book, entry };
+      }
+    }
+  }
+  return null;
+};
+
+export const getWorldbookTimedEffectTurns = (
+  sessionKey: string,
+  entryQuery: string,
+  effect: TavernWorldbookTimedEffectType,
+  turnCount: number,
+  messageCount: number,
+  books: readonly TavernWorldbook[],
+): { found: boolean; entryName?: string; remainingTurns: number } => {
+  const hit = findTimedWorldbookEntryByQuery(books, entryQuery);
+  if (!hit) return { found: false, remainingTurns: 0 };
+  hydrateTimingStoreOnce();
+  const key = `${hit.book.id}::${hit.entry.id}`;
+  const state = runtimeTimingStore.get(sessionKey)?.get(key);
+  const name = hit.entry.name || hit.entry.keywords[0] || hit.entry.id;
+  if (effect === 'delay') {
+    const rem = hit.entry.delay && messageCount < hit.entry.delay ? hit.entry.delay - messageCount : 0;
+    return { found: true, entryName: name, remainingTurns: rem };
+  }
+  if (!state || (state.activatedAtTurn !== undefined && state.activatedAtTurn > turnCount)) {
+    return { found: true, entryName: name, remainingTurns: 0 };
+  }
+  if (effect === 'sticky') {
+    const rem = state.stickyUntilTurn !== undefined && turnCount <= state.stickyUntilTurn
+      ? state.stickyUntilTurn - turnCount + 1
+      : 0;
+    return { found: true, entryName: name, remainingTurns: rem };
+  }
+  const rem = state.cooldownUntilTurn !== undefined && turnCount <= state.cooldownUntilTurn
+    ? state.cooldownUntilTurn - turnCount + 1
+    : 0;
+  return { found: true, entryName: name, remainingTurns: rem };
+};
+
+export const setWorldbookTimedEffectTurns = (
+  sessionKey: string,
+  entryQuery: string,
+  effect: 'sticky' | 'cooldown',
+  turns: number,
+  turnCount: number,
+  books: readonly TavernWorldbook[],
+): { ok: boolean; entryName?: string; remainingTurns: number } => {
+  const hit = findTimedWorldbookEntryByQuery(books, entryQuery);
+  if (!hit) return { ok: false, remainingTurns: 0 };
+  hydrateTimingStoreOnce();
+  const key = `${hit.book.id}::${hit.entry.id}`;
+  const safeTurns = Math.max(0, Math.min(200, Math.round(Number(turns) || 0)));
+  let sessionStates = runtimeTimingStore.get(sessionKey);
+  if (!sessionStates) {
+    sessionStates = new Map<string, EntryTimingState>();
+    runtimeTimingStore.set(sessionKey, sessionStates);
+  }
+  const prev = sessionStates.get(key) || { activatedAtTurn: turnCount };
+  const next: EntryTimingState = { ...prev, activatedAtTurn: turnCount };
+  if (effect === 'sticky') {
+    if (safeTurns <= 0) delete next.stickyUntilTurn;
+    else next.stickyUntilTurn = turnCount + safeTurns - 1;
+  } else {
+    if (safeTurns <= 0) delete next.cooldownUntilTurn;
+    else next.cooldownUntilTurn = turnCount + safeTurns - 1;
+  }
+  if (next.stickyUntilTurn === undefined && next.cooldownUntilTurn === undefined) {
+    sessionStates.delete(key);
+  } else {
+    sessionStates.set(key, next);
+  }
+  persistTimingStore();
+  return { ok: true, entryName: hit.entry.name || hit.entry.keywords[0] || hit.entry.id, remainingTurns: safeTurns };
+};
+
 const cleanText = (value: unknown, maxLength: number): string => (
   typeof value === 'string' ? value.trim().slice(0, maxLength) : ''
 );

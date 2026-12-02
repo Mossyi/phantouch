@@ -6,6 +6,7 @@ export const TAVERN_AUTHOR_NOTE_MAX_FREQUENCY = 20;
 
 export type TavernAuthorNotePosition = 'in_chat' | 'before_scenario' | 'after_scenario';
 export type TavernAuthorNoteRole = 'system' | 'user' | 'assistant';
+export type TavernAuthorNoteCharPosition = 'replace' | 'before' | 'after';
 
 export interface TavernAuthorNoteState {
   enabled: boolean;
@@ -18,6 +19,8 @@ export interface TavernAuthorNoteState {
   role?: TavernAuthorNoteRole;
   /** ST 1.19 `scan`：是否将作者注释正文纳入世界书关键词扫描缓冲区 */
   scan?: boolean;
+  /** ST 1.19 `authors-note.js: chara_note_position`：会话作者注释与角色卡内置 depth_prompt 的组合方式 */
+  characterNotePosition?: TavernAuthorNoteCharPosition;
   updatedAt?: number;
 }
 
@@ -56,6 +59,11 @@ export const normalizeTavernAuthorNote = (value: unknown): TavernAuthorNoteState
     ? raw.position
     : 'in_chat';
   const role: TavernAuthorNoteRole = raw.role === 'user' || raw.role === 'assistant' ? raw.role : 'system';
+  const characterNotePosition: TavernAuthorNoteCharPosition = (
+    raw.characterNotePosition === 'replace' || raw.characterNotePosition === 'before' || raw.characterNotePosition === 'after'
+      ? raw.characterNotePosition
+      : 'after'
+  );
   return {
     enabled: raw.enabled !== false,
     note: typeof raw.note === 'string' ? raw.note.trim().slice(0, TAVERN_AUTHOR_NOTE_MAX_LENGTH) : '',
@@ -64,8 +72,31 @@ export const normalizeTavernAuthorNote = (value: unknown): TavernAuthorNoteState
     ...(position !== 'in_chat' ? { position } : {}),
     ...(role !== 'system' ? { role } : {}),
     ...(raw.scan === true ? { scan: true } : {}),
+    ...(characterNotePosition !== 'after' ? { characterNotePosition } : {}),
     updatedAt: Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : undefined,
   };
+};
+
+/**
+ * ST 1.19 `authors-note.js: chara_note_position`：
+ * 按 `replace`（覆写角色卡 depth_prompt）/ `before`（放在角色卡前）/ `after`（放在角色卡后）融合两段导演注释。
+ */
+export const composeAuthorNoteWithCardDepthPrompt = (
+  value: unknown,
+  cardDepthPrompt?: string,
+): { mergedNote: string; replaceCardDepthPrompt: boolean } => {
+  const state = normalizeTavernAuthorNote(value);
+  const chatNote = state.enabled ? state.note.trim() : '';
+  const cardNote = String(cardDepthPrompt || '').trim();
+  const mode: TavernAuthorNoteCharPosition = state.characterNotePosition || 'after';
+  if (!chatNote) return { mergedNote: cardNote, replaceCardDepthPrompt: false };
+  if (!cardNote || mode === 'replace') {
+    return { mergedNote: chatNote, replaceCardDepthPrompt: Boolean(cardNote && mode === 'replace') };
+  }
+  if (mode === 'before') {
+    return { mergedNote: `${chatNote}\n\n${cardNote}`.slice(0, TAVERN_AUTHOR_NOTE_MAX_LENGTH), replaceCardDepthPrompt: true };
+  }
+  return { mergedNote: `${cardNote}\n\n${chatNote}`.slice(0, TAVERN_AUTHOR_NOTE_MAX_LENGTH), replaceCardDepthPrompt: true };
 };
 
 export const buildTavernAuthorNoteContext = (

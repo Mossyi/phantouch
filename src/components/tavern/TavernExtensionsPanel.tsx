@@ -1800,7 +1800,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                 <div className="mt-2.5 flex flex-wrap gap-1.5">
                   {set.items.map((item) => {
                     const isEditing = editingQrDraft?.setId === set.id && editingQrDraft.item.id === item.id;
-                    const hasHooks = Boolean(item.executeOnStartup || item.executeOnUser || item.executeOnAi || item.executeOnChatChange || item.executeOnNewChat || item.automationId);
+                    const hasHooks = Boolean(item.executeOnStartup || item.executeOnUser || item.executeOnAi || item.executeBeforeGeneration || item.executeOnChatChange || item.executeOnNewChat || item.automationId);
                     return (
                       <span
                         key={item.id}

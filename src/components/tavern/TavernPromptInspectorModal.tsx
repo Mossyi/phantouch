@@ -4,6 +4,8 @@ import { Check, ChevronDown, ChevronRight, Copy, Eye, Search, X } from 'lucide-r
 import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
 import { expandTavernMacros, type TavernMacroContext } from '../../core/tavern/tavernMacros';
 import { loadGlobalTavernVariables } from '../../core/tavern/tavernVariables';
+import type { MacroDiagnosticReport } from '../../core/tavern/tavernMacroDiagnostics';
+import type { TavernWorldbookTimedEffectStatus } from '../../core/tavern/tavernWorldbooks';
 
 import type { TavernMessageUsage } from '../../core/tavern/tavernTypes';
 
@@ -46,6 +48,13 @@ export interface TavernPromptInspectorModalProps {
   /** 可选一键隐藏已总结旧楼层省流回调 */
   onHideSummarizedFloors?: () => void;
   summarizedHideableCount?: number;
+  /** Wave 39: 全域宏 & Prompt 语法体检报告 */
+  macroDiagnostics?: MacroDiagnosticReport | null;
+  /** Wave 39: 世界书运行时粘性/冷却/延迟状态列表 */
+  wiTimedEffects?: TavernWorldbookTimedEffectStatus[];
+  onClearWiTimedEffect?: (bookId: string, entryId: string) => void;
+  onResetAllWiTimedEffects?: () => void;
+  initialView?: 'wire' | 'dryrun' | 'macros' | 'diag' | 'wi_timed';
   onClose: () => void;
 }
 
@@ -63,12 +72,19 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
   onRefreshDryRun,
   onHideSummarizedFloors,
   summarizedHideableCount = 0,
+  macroDiagnostics,
+  wiTimedEffects = [],
+  onClearWiTimedEffect,
+  onResetAllWiTimedEffects,
+  initialView,
   onClose,
 }) => {
   const [query, setQuery] = useState('');
   const [collapsed, setCollapsed] = useState<Record<number, boolean>>({});
   const [copied, setCopied] = useState(false);
-  const [activeView, setActiveView] = useState<'wire' | 'dryrun' | 'macros'>(snapshot ? 'wire' : 'dryrun');
+  const [activeView, setActiveView] = useState<'wire' | 'dryrun' | 'macros' | 'diag' | 'wi_timed'>(
+    initialView || (snapshot ? 'wire' : 'dryrun'),
+  );
   const [macroDraft, setMacroDraft] = useState('你好 {{user}}，我是 {{char}}。现在是 {{date}} {{time}}（{{weekday}}），掷骰结果：{{roll::1d20}}。');
 
   const wireMessages = useMemo(() => {
@@ -211,6 +227,28 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
             >
               🧪 宏实验室
             </button>
+            {macroDiagnostics && (
+              <button
+                type="button"
+                onClick={() => setActiveView('diag')}
+                className={`rounded-full px-2.5 py-1 text-[10px] font-black transition ${
+                  activeView === 'diag' ? 'bg-rose-600 text-white' : 'border border-rose-200 bg-white text-slate-600 hover:bg-rose-50'
+                }`}
+              >
+                🩺 宏体检{macroDiagnostics.errorCount + macroDiagnostics.warningCount > 0
+                  ? ` (${macroDiagnostics.errorCount + macroDiagnostics.warningCount})`
+                  : ' ✓'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setActiveView('wi_timed')}
+              className={`rounded-full px-2.5 py-1 text-[10px] font-black transition ${
+                activeView === 'wi_timed' ? 'bg-amber-600 text-white' : 'border border-amber-200 bg-white text-slate-600 hover:bg-amber-50'
+              }`}
+            >
+              ⏳ 时序态{wiTimedEffects.length > 0 ? ` (${wiTimedEffects.length})` : ''}
+            </button>
           </div>
 
           {activeView === 'wire' && snapshot && (
@@ -306,7 +344,105 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
         </header>
 
         <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3.5" data-allow-scroll="true">
-          {activeView === 'macros' ? (() => {
+          {activeView === 'diag' && macroDiagnostics ? (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-200 bg-rose-50/50 px-3 py-2 text-[10px]">
+                <span className="font-black text-rose-900">
+                  🩺 ST MacroDiagnostics 全域体检（已扫 {macroDiagnostics.scannedSources} 处模板）
+                </span>
+                <span className="font-mono font-bold text-slate-600">
+                  错误 {macroDiagnostics.errorCount} · 警告 {macroDiagnostics.warningCount} · 建议 {macroDiagnostics.infoCount}
+                </span>
+              </div>
+              {macroDiagnostics.items.length === 0 ? (
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-6 text-center text-xs font-bold text-emerald-700">
+                  ✅ 全部角色卡、破甲预设、世界书与正则脚本均未发现宏语法错误或悬空槽位！
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {macroDiagnostics.items.map((item) => (
+                    <div
+                      key={item.id}
+                      className={`rounded-2xl border p-2.5 space-y-1 text-[10px] ${
+                        item.severity === 'error'
+                          ? 'border-rose-200 bg-rose-50/70'
+                          : item.severity === 'warning'
+                            ? 'border-amber-200 bg-amber-50/60'
+                            : 'border-sky-200 bg-sky-50/60'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="font-black text-slate-800">
+                          {item.severity === 'error' ? '❌' : item.severity === 'warning' ? '⚠️' : '💡'} {item.source}
+                        </span>
+                        <code className="rounded bg-white/90 px-1.5 py-0.5 font-mono text-[9.5px] text-rose-700">{item.token}</code>
+                      </div>
+                      <p className="text-slate-700">{item.message}</p>
+                      <p className="text-[9.5px] text-slate-500">建议：{item.suggestion}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : activeView === 'wi_timed' ? (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50/55 px-3 py-2 text-[10px]">
+                <span className="font-black text-amber-900">
+                  ⏳ 世界书运行时时序状态（ST WorldInfoTimedEffects）
+                </span>
+                {wiTimedEffects.length > 0 && onResetAllWiTimedEffects && (
+                  <button
+                    type="button"
+                    onClick={onResetAllWiTimedEffects}
+                    className="rounded-lg border border-amber-300 bg-white px-2 py-0.5 text-[9.5px] font-bold text-amber-800 hover:bg-amber-100"
+                  >
+                    全部重置
+                  </button>
+                )}
+              </div>
+              {wiTimedEffects.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-amber-200 p-6 text-center text-xs text-slate-500">
+                  当前会话暂无处于「粘性 Sticky / 冷却 Cooldown / 延迟 Delay」状态的世界书词条。
+                  <div className="mt-1 text-[10px] text-slate-400">
+                    也可用 <code>/wi-get-timed-effect</code> 与 <code>/wi-set-timed-effect</code> 脚本读写。
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {wiTimedEffects.map((item) => (
+                    <div key={`${item.key}_${item.effect}`} className="flex items-center justify-between gap-2 rounded-2xl border border-amber-200/80 bg-white px-3 py-2 text-[10px]">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 font-black text-slate-800">
+                          <span className={`rounded px-1.5 py-0.5 text-[9px] ${
+                            item.effect === 'sticky'
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : item.effect === 'cooldown'
+                                ? 'bg-sky-100 text-sky-700'
+                                : 'bg-slate-100 text-slate-600'
+                          }`}>
+                            {item.effect === 'sticky' ? '📌 粘性中' : item.effect === 'cooldown' ? '❄️ 冷却中' : '⏳ 未解锁'}
+                          </span>
+                          <span className="truncate">{item.entryName}</span>
+                        </div>
+                        <div className="mt-0.5 text-[9px] text-slate-500">
+                          所属：{item.bookName} · 剩余 <strong className="font-mono text-amber-700">{item.remainingTurns}</strong> {item.effect === 'delay' ? '楼' : '轮'}
+                        </div>
+                      </div>
+                      {item.effect !== 'delay' && onClearWiTimedEffect && (
+                        <button
+                          type="button"
+                          onClick={() => onClearWiTimedEffect(item.bookId, item.entryId)}
+                          className="shrink-0 rounded-xl border border-rose-200 bg-rose-50 px-2 py-1 text-[9.5px] font-bold text-rose-700 hover:bg-rose-100"
+                        >
+                          提前解除
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : activeView === 'macros' ? (() => {
             const sandboxMacroContext: TavernMacroContext = {
               ...(macroContext || { char: '角色', user: '旅人' }),
               variables: { ...(macroContext?.variables || {}) },

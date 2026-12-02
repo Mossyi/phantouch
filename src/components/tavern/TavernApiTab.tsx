@@ -3177,6 +3177,18 @@ export const TavernApiTab: React.FC = () => {
                     />
                     输入栏常驻一键「代写」按钮（quick_impersonate）
                   </label>
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.continueOnSend === true}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        continueOnSend: event.target.checked || undefined,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    空输入框发送/回车自动触发「继续续写」（ST continue_on_send，单手追更）
+                  </label>
                   <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
                     <input
                       type="checkbox"
@@ -3776,21 +3788,35 @@ export const TavernApiTab: React.FC = () => {
                   平滑打字机流式渲染（smooth_streaming：缓冲 SSE 块抖动，按帧平滑吐字）
                 </label>
                 {generationConfig.smoothStreaming && (
-                  <label className="flex items-center gap-2 pl-5 text-[10px] font-semibold text-slate-600">
-                    <span>吐字速度 ({generationConfig.smoothStreamingSpeed ?? 4}/10)</span>
-                    <input
-                      type="range"
-                      min={1}
-                      max={10}
-                      step={1}
-                      value={generationConfig.smoothStreamingSpeed ?? 4}
-                      onChange={(event) => setGenerationConfig((prev) => ({
-                        ...prev,
-                        smoothStreamingSpeed: Number(event.target.value),
-                      }))}
-                      className="w-32 accent-rose-500"
-                    />
-                  </label>
+                  <div className="space-y-1.5 pl-5">
+                    <label className="flex items-center gap-2 text-[10px] font-semibold text-slate-600">
+                      <span>吐字速度 ({generationConfig.smoothStreamingSpeed ?? 4}/10)</span>
+                      <input
+                        type="range"
+                        min={1}
+                        max={10}
+                        step={1}
+                        value={generationConfig.smoothStreamingSpeed ?? 4}
+                        onChange={(event) => setGenerationConfig((prev) => ({
+                          ...prev,
+                          smoothStreamingSpeed: Number(event.target.value),
+                        }))}
+                        className="w-32 accent-rose-500"
+                      />
+                    </label>
+                    <label className="flex items-center gap-2 text-[10px] font-semibold text-slate-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={generationConfig.smoothStreamingNoThink === true}
+                        onChange={(event) => setGenerationConfig((prev) => ({
+                          ...prev,
+                          smoothStreamingNoThink: event.target.checked || undefined,
+                        }))}
+                        className="h-3.5 w-3.5 rounded accent-rose-500"
+                      />
+                      思考过程零延迟直出，仅对正文启用平滑缓吐（smooth_streaming_no_think）
+                    </label>
+                  </div>
                 )}
                 <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
                   <input
@@ -4622,6 +4648,42 @@ export const TavernApiTab: React.FC = () => {
                 />
                 跳过括号心理/旁白
               </label>
+              <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={generationConfig.ttsNarrateByParagraphs === true}
+                  onChange={(event) => setGenerationConfig((prev) => ({
+                    ...prev,
+                    ttsNarrateByParagraphs: event.target.checked || undefined,
+                  }))}
+                  className="h-3.5 w-3.5 rounded accent-indigo-600"
+                />
+                逐段流式播报（首段秒出声）
+              </label>
+              <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={generationConfig.ttsApplyRegex === true}
+                  onChange={(event) => setGenerationConfig((prev) => ({
+                    ...prev,
+                    ttsApplyRegex: event.target.checked || undefined,
+                  }))}
+                  className="h-3.5 w-3.5 rounded accent-indigo-600"
+                />
+                朗读前正则净化
+              </label>
+              {generationConfig.ttsApplyRegex && (
+                <input
+                  type="text"
+                  value={generationConfig.ttsRegexPattern || ''}
+                  onChange={(event) => setGenerationConfig((prev) => ({
+                    ...prev,
+                    ttsRegexPattern: event.target.value.slice(0, 300) || undefined,
+                  }))}
+                  placeholder="剔除正则（如 /【[^】]+】|\\[[^\\]]+\\]/g，不改聊天正文）"
+                  className="w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 font-mono text-[10px] text-slate-700 outline-none focus:border-indigo-400"
+                />
+              )}
               <span className="inline-flex items-center gap-1.5">
                 <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
                   <input

@@ -127,10 +127,34 @@ const put = async (key, file) => {
   }
 };
 
+const fetchLiveR2Hashes = async () => {
+  if (dryRun || !wranglerEntry) return null;
+  try {
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [wranglerEntry, 'r2', 'object', 'get', `${bucket}/manifest.json`, '--pipe', '--remote'],
+      { maxBuffer: 20_000_000 },
+    );
+    const live = JSON.parse(stdout);
+    const set = new Set();
+    for (const p of Object.keys(live || {})) {
+      for (const f of live[p]?.files || []) {
+        if (f?.file_hash) set.add(f.file_hash);
+      }
+    }
+    return set;
+  } catch {
+    return null;
+  }
+};
+
 const objectExists = async (hash) => {
   if (!workerUrl) return false;
   try {
-    const response = await fetch(`${workerUrl}/files/${hash}`, { method: 'HEAD' });
+    const response = await fetch(`${workerUrl}/files/${hash}`, {
+      method: 'HEAD',
+      signal: AbortSignal.timeout(4000),
+    });
     return response.ok;
   } catch {
     return false;
@@ -199,10 +223,10 @@ for (const platform of platforms) {
   for (const file of files) {
     if (!uniqueHashes.has(file.file_hash)) uniqueHashes.set(file.file_hash, file.file_name);
   }
-  console.log(`  ↳ 差分文件 ${uniqueHashes.size} 个（去重后）`);
-
+  const liveHashes = await fetchLiveR2Hashes();
+  const toUpload = [];
   for (const [hash, fileName] of uniqueHashes) {
-    if (await objectExists(hash)) {
+    if (liveHashes ? liveHashes.has(hash) : await objectExists(hash)) {
       skippedFiles += 1;
       continue;
     }
@@ -211,9 +235,23 @@ for (const platform of platforms) {
       console.warn(`  ⚠️  找不到文件：${fileName}`);
       continue;
     }
-    await put(`files/${hash}`, filePath);
-    uploadedFiles += 1;
+    toUpload.push([hash, filePath]);
   }
+  console.log(`  ↳ 差分文件 ${uniqueHashes.size} 个（已命中 R2 缓存跳过 ${skippedFiles} 个，待上传 ${toUpload.length} 个，4 路并发）`);
+
+  let cursor = 0;
+  const concurrency = Math.min(4, Math.max(1, toUpload.length));
+  const worker = async () => {
+    while (cursor < toUpload.length) {
+      const [hash, filePath] = toUpload[cursor++];
+      await put(`files/${hash}`, filePath);
+      uploadedFiles += 1;
+      if (uploadedFiles % 15 === 0 || uploadedFiles === toUpload.length) {
+        console.log(`  ↳ 差分上传进度：${uploadedFiles}/${toUpload.length}`);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
 }
 
 console.log('\n[热更新清单]');

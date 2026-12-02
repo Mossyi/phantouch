@@ -90,11 +90,13 @@ import { DRILL_DIFFICULTIES, type DrillSummary } from '../../core/discipline/obe
 import { DeviceManager } from '../../core/deviceManager';
 import { resolveEnabledEmsCeiling } from '../../core/safetyLimits';
 import {
+  prepareTavernSpeechParagraphs,
   prepareTavernSpeechText,
   resolveTavernNarrationVoiceConfig,
   resolveTavernVoiceConfig,
   shouldAutoPlayTavernVoice,
 } from '../../core/tavern/tavernVoice';
+import { diagnoseTavernMacros } from '../../core/tavern/tavernMacroDiagnostics';
 import { useAppStore } from '../../store/useAppStore';
 import { BountyQuestEngine } from '../../core/tavern/bountyQuestEngine';
 import { DiaryCapsuleEngine } from '../../core/tavern/diaryCapsuleEngine';
@@ -203,6 +205,15 @@ const TavernWaifuPortraitBar = lazy(() =>
 );
 const TavernV3AssetsModal = lazy(() =>
   import('./TavernV3AssetsModal').then((m) => ({ default: m.TavernV3AssetsModal })),
+);
+const TavernAuthorNoteModal = lazy(() =>
+  import('./TavernAuthorNoteModal').then((m) => ({ default: m.TavernAuthorNoteModal })),
+);
+const TavernMemoryModal = lazy(() =>
+  import('./TavernMemoryModal').then((m) => ({ default: m.TavernMemoryModal })),
+);
+const TavernGroupChatModal = lazy(() =>
+  import('./TavernGroupChatModal').then((m) => ({ default: m.TavernGroupChatModal })),
 );
 import {
   buildChapterToc,
@@ -364,10 +375,12 @@ import {
 } from '../../core/tavern/immersiveStory';
 import {
   buildTavernAuthorNoteContext,
+  composeAuthorNoteWithCardDepthPrompt,
   deleteCustomAuthorNoteTemplate,
   getTavernAuthorNoteScanText,
   injectTavernAuthorNote,
   listAllAuthorNoteTemplates,
+  normalizeTavernAuthorNote,
   saveCustomAuthorNoteTemplate,
   TAVERN_AUTHOR_NOTE_MAX_DEPTH,
   TAVERN_AUTHOR_NOTE_MAX_FREQUENCY,
@@ -763,8 +776,13 @@ import {
   TAVERN_WORLDBOOKS_CHANGED_EVENT,
   appendQuickWorldbookEntry,
   findWorldbookEntryByQuery,
+  clearSingleWorldbookTimedEffect,
+  getWorldbookTimedEffectTurns,
+  inspectWorldbookTimedEffects,
   loadTavernWorldbooks,
+  resetWorldbookTimingState,
   saveTavernWorldbooks,
+  setWorldbookTimedEffectTurns,
   updateWorldbookEntryContent,
 } from '../../core/tavern/tavernWorldbooks';
 import { TAVERN_SYNC_MUTATION_EVENT } from '../../core/tavern/tavernSyncEvents';
@@ -1600,6 +1618,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [showBranchTree, setShowBranchTree] = useState(false);
   const [showVariablesModal, setShowVariablesModal] = useState(false);
   const [showPromptInspector, setShowPromptInspector] = useState(false);
+  const [promptInspectorInitialView, setPromptInspectorInitialView] = useState<'wire' | 'dryrun' | 'macros' | 'diag' | 'wi_timed' | undefined>(undefined);
+  const [wiTimedVersion, setWiTimedVersion] = useState(0);
   const [lastSentPromptSnapshot, setLastSentPromptSnapshot] = useState<TavernPromptInspectorSnapshot | null>(null);
   const [inspectedPromptSnapshot, setInspectedPromptSnapshot] = useState<TavernPromptInspectorSnapshot | null>(null);
   const [showTokenCounter, setShowTokenCounter] = useState(false);
@@ -2657,9 +2677,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const sessionSaveFailedRef = useRef(false);
   const sessionSaveSequenceRef = useRef(0);
 
-  const smoothStreamCfgRef = useRef<{ enabled: boolean; speed: number }>({
+  const smoothStreamCfgRef = useRef<{ enabled: boolean; speed: number; noThink: boolean }>({
     enabled: false,
     speed: 4,
+    noThink: false,
   });
   const throttledUpdateStreamingReply = useCallback((text: string) => {
     streamingReplyRef.current = text;
@@ -2668,6 +2689,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     smoothStreamCfgRef.current = {
       enabled: genSnap.smoothStreaming === true,
       speed: Math.min(10, Math.max(1, genSnap.smoothStreamingSpeed ?? 4)),
+      noThink: genSnap.smoothStreamingNoThink === true,
     };
     if (!smoothStreamCfgRef.current.enabled) {
       streamRafRef.current = requestAnimationFrame(() => {
@@ -2685,6 +2707,17 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       if (!target) {
         smoothShownLenRef.current = 0;
         emitStreamingReply('');
+        streamRafRef.current = null;
+        return;
+      }
+      // ST 1.19 `smooth_streaming_no_think`：思考过程零延迟直出，进入正文后启用平滑打字机
+      if (
+        smoothStreamCfgRef.current.noThink
+        && /^\s*<(?:think|thought|thinking|reasoning)\b/i.test(target)
+        && !/<\/(?:think|thought|thinking|reasoning)>/i.test(target)
+      ) {
+        smoothShownLenRef.current = target.length;
+        emitStreamingReply(target);
         streamRafRef.current = null;
         return;
       }
@@ -3974,9 +4007,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     macroContext?: TavernMacroContext,
   ): ChatMsg[] => {
     const visibleHistory = history.filter((message) => !message.hiddenFromAi);
+    const composedNote = typeof composeAuthorNoteWithCardDepthPrompt === 'function'
+      ? composeAuthorNoteWithCardDepthPrompt(authorNoteState, activeCard.depthPrompt?.prompt)
+      : { mergedNote: authorNoteState.note, replaceCardDepthPrompt: false };
+    const effectiveAuthorNote = composedNote.mergedNote && composedNote.mergedNote !== authorNoteState.note
+      ? { ...authorNoteState, note: composedNote.mergedNote }
+      : authorNoteState;
     const historyWithAuthorNote = injectTavernAuthorNote(
       visibleHistory.map(message => message.role === 'assistant' ? { ...message, content: immersiveHistoryText(message.content) } : message),
-      authorNoteState,
+      effectiveAuthorNote,
       currentGenerationConfig.historyMessages,
       macroContext,
     ) as ChatMsg[];
@@ -5191,6 +5230,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       narrateMode: gen.ttsNarrateMode,
       skipCodeblocks: gen.ttsSkipCodeblocks,
       ignoreBrackets: gen.ttsIgnoreBrackets === true,
+      applyRegex: gen.ttsApplyRegex === true,
+      regexPattern: gen.ttsRegexPattern,
     };
   };
 
@@ -7767,6 +7808,31 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           setChapterMarksVersion((v) => v + 1);
           return `📖 已在第 #${messagesRef.current.length} 楼标记章节「${title}」`;
         },
+        manageAuthorNoteInterval: (interval) => {
+          if (interval === undefined) {
+            return `当前作者注释注入频率：每 ${authorNoteState.frequency} 轮注入一次（深度 @D${authorNoteState.insertionDepth}）`;
+          }
+          const next = normalizeTavernAuthorNote({ ...authorNoteState, frequency: interval, updatedAt: Date.now() });
+          setAuthorNoteState(next);
+          setAuthorNoteDraft(next);
+          store.saveAuthorNote(activeCard.id, next);
+          return `📝 已将作者注释注入频率设为：每 ${next.frequency} 轮注入一次`;
+        },
+        getWorldbookTimedEffect: (entryQuery, effect) => {
+          const turnCount = messagesRef.current.filter((m) => m.role === 'user').length;
+          const res = getWorldbookTimedEffectTurns(activeCard.id, entryQuery, effect, turnCount, messagesRef.current.length, loadTavernWorldbooks());
+          if (!res.found) return `未找到匹配「${entryQuery}」的世界书词条`;
+          return `${res.entryName} [${effect}] 剩余 ${res.remainingTurns} ${effect === 'delay' ? '楼' : '轮'}`;
+        },
+        setWorldbookTimedEffect: (entryQuery, effect, turns) => {
+          const turnCount = messagesRef.current.filter((m) => m.role === 'user').length;
+          const res = setWorldbookTimedEffectTurns(activeCard.id, entryQuery, effect, turns, turnCount, loadTavernWorldbooks());
+          if (!res.ok) return `未找到匹配「${entryQuery}」的世界书词条`;
+          setWiTimedVersion((v) => v + 1);
+          return res.remainingTurns > 0
+            ? `⏳ 已将「${res.entryName}」的 ${effect} 设为剩余 ${res.remainingTurns} 轮`
+            : `✅ 已清零「${res.entryName}」的 ${effect} 状态`;
+        },
         openCharacterBio: () => {
           setShowCharacterBioModal(true);
           return `已打开「${activeCard.name}」角色设定速查卡`;
@@ -8626,7 +8692,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     const initialRawText = (forcedPrompt ?? input).trim();
     const hasAttachedAudios = typeof attachedAudios !== 'undefined' && Array.isArray(attachedAudios) && attachedAudios.length > 0;
     const isEmptyTrigger = !initialRawText && attachedImages.length === 0 && attachedTextFiles.length === 0 && !hasAttachedAudios;
-    const sendEmptyMode = preGenCfg.sendIfEmptyMode || 'off';
+    const sendEmptyMode = preGenCfg.sendIfEmptyMode && preGenCfg.sendIfEmptyMode !== 'off'
+      ? preGenCfg.sendIfEmptyMode
+      : (preGenCfg.continueOnSend ? 'continue' : 'off');
     if ((isEmptyTrigger && sendEmptyMode === 'off') || isLoading) return;
     if (isEmptyTrigger && sendEmptyMode === 'continue') {
       const lastAi = [...messagesRef.current].reverse().find((m) => m.role === 'assistant');
@@ -10784,11 +10852,21 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     TTSManager.getInstance().stop();
     TTSManager.getInstance().unlockAudioContext();
     unlockCustomTtsAudio();
-    const speechText = prepareTavernSpeechText(applyTavernTextRules(text, loadTavernTextRules(), 'tts').text, getTtsSpeechOptions());
-    if (!speechText) return;
+    const ruledText = applyTavernTextRules(text, loadTavernTextRules(), 'tts').text;
+    const speechOpts = getTtsSpeechOptions();
+    const byParagraphs = store.getGenerationConfig().ttsNarrateByParagraphs === true;
+    const segments = byParagraphs
+      ? prepareTavernSpeechParagraphs(ruledText, speechOpts)
+      : (() => {
+          const single = prepareTavernSpeechText(ruledText, speechOpts);
+          return single ? [single] : [];
+        })();
+    if (segments.length === 0) return;
     void (async () => {
-      if (ttsSequenceRef.current !== sequence) return;
-      await speakSingleTavernSegment(speechText, speakerCard);
+      for (const seg of segments) {
+        if (ttsSequenceRef.current !== sequence) return;
+        await speakSingleTavernSegment(seg, speakerCard);
+      }
     })();
   };
 
@@ -13497,6 +13575,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    setPromptInspectorInitialView('wi_timed');
+                    setWiTimedVersion((v) => v + 1);
+                    setShowPromptInspector(true);
+                  }}
+                  title="查看当前会话世界书的粘性 / 冷却 / 延迟时序状态"
+                  className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50/90 px-2 py-0.5 text-[9px] font-black text-amber-800 hover:bg-amber-100"
+                >
+                  ⏳ 时序态
+                </button>
+                <button
+                  type="button"
                   onClick={() => { setLastTriggeredWorldbookEntries([]); setWiHudExpanded(false); }}
                   aria-label="收起本轮世界书提示"
                   className="rounded-full p-0.5 text-slate-400 hover:text-slate-600"
@@ -13712,14 +13802,34 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 onActivatePersona={(preset) => {
                   store.togglePlayerPreset(preset.id);
                   const sessKey = branchLibraryRef.current?.activeSessionId || 'main';
-                  if (!preset.enabled) {
+                  const activating = !preset.enabled;
+                  let refreshedGreeting = false;
+                  if (activating) {
                     setChatLockedPersonaId(`${activeCard.id}::${sessKey}`, preset.id);
+                    // ST 1.19.1 `personas.js: retriggerFirstMessageOnEmptyChat`：仅停留在第 1 楼开场白时同步刷新 {{user}} 称呼
+                    if (messagesRef.current.length === 1 && messagesRef.current[0].role === 'assistant' && activeCard.firstMessage) {
+                      const nextName = (preset.name || '').trim() || store.getTavernModelConfig().userName || '旅人';
+                      const rawGreeting = activeCard.firstMessage;
+                      const expanded = expandTavernMacros(rawGreeting, {
+                        char: activeCard.nickname || activeCard.name,
+                        user: nextName,
+                        persona: preset.prompt || preset.description || '',
+                        variables: chatVariables,
+                      });
+                      if (expanded && expanded !== messagesRef.current[0].content) {
+                        const updated = [{ ...messagesRef.current[0], content: expanded }];
+                        messagesRef.current = updated;
+                        setMessages(updated);
+                        void store.saveSessionAsync(activeCard.id, updated);
+                        refreshedGreeting = true;
+                      }
+                    }
                   }
                   setPersonaSwitcherVersion((v) => v + 1);
                   showFeatureNotice(
-                    preset.enabled
+                    !activating
                       ? `已关闭玩家马甲「${preset.name || '未命名'}」`
-                      : `🎭 已切换玩家马甲「${preset.name || '未命名'}」${preset.boundWorldbookIds?.length ? `（已联动 ${preset.boundWorldbookIds.length} 本专属世界书）` : ''}`,
+                      : `🎭 已切换玩家马甲「${preset.name || '未命名'}」${refreshedGreeting ? '（已同步刷新首楼开场白称呼）' : ''}${preset.boundWorldbookIds?.length ? `（联动 ${preset.boundWorldbookIds.length} 本世界书）` : ''}`,
                   );
                 }}
                 onClosePersonaSwitcherBar={() => setShowPersonaSwitcherBar(false)}
@@ -13881,7 +13991,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                     : (event.key === 'Enter' && !event.shiftKey);
                 if (shouldSendOnEnter) {
                   event.preventDefault();
-                  if (input.trim() || attachedImages.length > 0 || attachedTextFiles.length > 0 || attachedAudios.length > 0 || (generationConfig.sendIfEmptyMode || 'off') !== 'off') {
+                  if (input.trim() || attachedImages.length > 0 || attachedTextFiles.length > 0 || attachedAudios.length > 0 || (generationConfig.sendIfEmptyMode || 'off') !== 'off' || generationConfig.continueOnSend === true) {
                     void handleSend();
                     // 发送后重置高度为两行默认高度
                     const el = event.currentTarget;
@@ -13925,7 +14035,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             ) : (
               <button
                 onClick={() => void handleSend()}
-                disabled={!input.trim() && attachedImages.length === 0 && attachedTextFiles.length === 0 && attachedAudios.length === 0 && (store.getGenerationConfig().sendIfEmptyMode || 'off') === 'off'}
+                disabled={!input.trim() && attachedImages.length === 0 && attachedTextFiles.length === 0 && attachedAudios.length === 0 && (store.getGenerationConfig().sendIfEmptyMode || 'off') === 'off' && store.getGenerationConfig().continueOnSend !== true}
                 className="liquid-btn bg-gradient-to-r from-pink-500 via-rose-500 to-purple-500 hover:from-pink-600 disabled:opacity-40 text-white p-2.5 rounded-2xl shadow-md shadow-pink-500/25 transition-all active:scale-95 shrink-0"
               >
                 <Send className="w-4 h-4" />
@@ -14816,753 +14926,124 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             }}
             summarizedHideableCount={summarizedHidePlan.eligibleIds.length}
             onHideSummarizedFloors={() => { void handleHideSummarizedFloors(); }}
-            onClose={() => { setShowPromptInspector(false); setInspectedPromptSnapshot(null); }}
+            initialView={promptInspectorInitialView}
+            macroDiagnostics={(() => {
+              const allBooks = loadTavernWorldbooks().filter((b) => b.enabled && (!b.boundCardIds?.length || b.boundCardIds.includes(activeCard.id)));
+              const activePreset = jailbreakConfig.presets.find((p) => p.id === jailbreakConfig.activePresetId);
+              const definedOutlets: string[] = [];
+              const sources = [
+                { label: '角色卡 · 描述', text: activeCard.description || '' },
+                { label: '角色卡 · 性格', text: activeCard.personality || '' },
+                { label: '角色卡 · 场景', text: activeCard.scenario || '' },
+                { label: '角色卡 · 开场白', text: activeCard.firstMessage || '' },
+                { label: '角色卡 · 深度提示', text: activeCard.depthPrompt?.prompt || '' },
+                { label: '作者注释', text: authorNoteState.note || '' },
+                ...(activePreset?.entries || []).filter((e) => e.enabled).map((e) => ({
+                  label: `破甲预设 · ${e.name || e.id}`,
+                  text: e.content || '',
+                })),
+              ];
+              for (const book of allBooks) {
+                for (const entry of book.entries) {
+                  if (!entry.enabled) continue;
+                  if (entry.position === 'outlet' && entry.outletName) definedOutlets.push(entry.outletName);
+                  sources.push({ label: `世界书 · ${book.name}/${entry.name || entry.id}`, text: entry.content || '' });
+                }
+              }
+              return diagnoseTavernMacros({
+                sources,
+                knownVariableKeys: Object.keys(chatVariables),
+                definedOutletNames: definedOutlets,
+              });
+            })()}
+            wiTimedEffects={(() => {
+              void wiTimedVersion;
+              const turnCount = messages.filter((m) => m.role === 'user').length;
+              return inspectWorldbookTimedEffects(activeCard.id, turnCount, messages.length, loadTavernWorldbooks());
+            })()}
+            onClearWiTimedEffect={(bookId, entryId) => {
+              if (clearSingleWorldbookTimedEffect(activeCard.id, bookId, entryId)) {
+                setWiTimedVersion((v) => v + 1);
+                showFeatureNotice('✅ 已提前解除该世界书词条的粘性/冷却状态');
+              }
+            }}
+            onResetAllWiTimedEffects={() => {
+              resetWorldbookTimingState(activeCard.id);
+              setWiTimedVersion((v) => v + 1);
+              showFeatureNotice('🧹 已重置当前角色全部世界书时序状态');
+            }}
+            onClose={() => { setShowPromptInspector(false); setInspectedPromptSnapshot(null); setPromptInspectorInitialView(undefined); }}
           />
         </LazyOverlayBoundary>
       )}
 
-      {showAuthorNoteModal && typeof document !== 'undefined' && createPortal(
-        <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm" onClick={() => setShowAuthorNoteModal(false)}>
-          <section className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-amber-300 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            <header className="flex items-start justify-between gap-3 border-b border-amber-100 bg-amber-50/40 px-4 py-3">
-              <div className="min-w-0 flex-1">
-                <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800"><Pencil className="h-4 w-4 shrink-0 text-amber-600" />作者注释 / 场景导演笔记</h3>
-                <p className="mt-1 text-[10px] leading-relaxed text-slate-600">控制下一幕方向与文风，按角色独立保存，不写入聊天记录。</p>
-              </div>
-              <button onClick={() => setShowAuthorNoteModal(false)} aria-label="关闭作者注释" className="shrink-0 rounded-xl border border-amber-200/80 bg-white p-2 text-slate-500 hover:bg-amber-50 hover:text-slate-800"><X className="h-4 w-4" /></button>
-            </header>
-
-            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-              <label className="flex items-center justify-between rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2.5">
-                <span><span className="block text-[11px] font-black text-[#4b2b12]">启用作者注释</span><span className="mt-0.5 block text-[9px] text-[#76502f]">关闭后保留内容，但不会发送给模型</span></span>
-                <input type="checkbox" checked={authorNoteDraft.enabled} onChange={(event) => setAuthorNoteDraft({ ...authorNoteDraft, enabled: event.target.checked })} className="h-4 w-4 accent-amber-600" />
-              </label>
-
-              <div>
-                <div className="mb-1 flex items-center justify-between"><label htmlFor="tavern-author-note" className="text-[10px] font-black text-slate-800">本轮导演要求</label><span className="text-[9px] text-slate-500">{authorNoteDraft.note.length}/{TAVERN_AUTHOR_NOTE_MAX_LENGTH}</span></div>
-                <textarea id="tavern-author-note" value={authorNoteDraft.note} onChange={(event) => setAuthorNoteDraft({ ...authorNoteDraft, note: event.target.value.slice(0, TAVERN_AUTHOR_NOTE_MAX_LENGTH) })} rows={7} placeholder="例如：下一幕转入雨夜车站；保持克制、悬疑的慢节奏；角色知道真相但暂时不说破；不要替玩家决定行动。" className="w-full resize-y rounded-2xl border border-amber-200 bg-white p-3 text-xs leading-relaxed text-slate-800 outline-none focus:border-amber-500" />
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 rounded-2xl border border-amber-200/80 bg-amber-50/40 p-3">
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="text-[10px] font-bold text-slate-800">注入位置（ST 1.19）
-                    <select
-                      value={authorNoteDraft.position || 'in_chat'}
-                      onChange={(event) => setAuthorNoteDraft({ ...authorNoteDraft, position: event.target.value as TavernAuthorNoteState['position'] })}
-                      className="mt-1 w-full rounded-xl border border-amber-200 bg-white px-2 py-1.5 text-[10px] text-slate-800"
-                    >
-                      <option value="in_chat">聊天深度 @D</option>
-                      <option value="before_scenario">场景设定之前</option>
-                      <option value="after_scenario">场景设定之后</option>
-                    </select>
-                  </label>
-                  <label className="text-[10px] font-bold text-slate-800">注入角色
-                    <select
-                      value={authorNoteDraft.role || 'system'}
-                      onChange={(event) => setAuthorNoteDraft({ ...authorNoteDraft, role: event.target.value as TavernAuthorNoteState['role'] })}
-                      className="mt-1 w-full rounded-xl border border-amber-200 bg-white px-2 py-1.5 text-[10px] text-slate-800"
-                    >
-                      <option value="system">System</option>
-                      <option value="user">User</option>
-                      <option value="assistant">Assistant</option>
-                    </select>
-                  </label>
-                </div>
-                <label className="flex items-start gap-2 text-[10px] font-bold text-amber-800 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={authorNoteDraft.scan === true}
-                    onChange={(event) => setAuthorNoteDraft({ ...authorNoteDraft, scan: event.target.checked })}
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-amber-500"
-                  />
-                  <span>纳入世界书关键词扫描（作者注释中的词也可触发世界书，支持 &#123;&#123;char&#125;&#125;/&#123;&#123;getvar&#125;&#125; 宏）</span>
-                </label>
-                <label className="text-[10px] font-bold text-slate-800">注入深度：距最新消息 {authorNoteDraft.insertionDepth} 条
-                  <input aria-label="作者注释注入深度" type="range" min="0" max={TAVERN_AUTHOR_NOTE_MAX_DEPTH} value={authorNoteDraft.insertionDepth} onChange={(event) => setAuthorNoteDraft({ ...authorNoteDraft, insertionDepth: Number(event.target.value) })} className="mt-2 w-full accent-amber-500" />
-                  <span className="mt-1 block text-[9px] font-normal text-slate-500">0 表示紧贴最新消息；数值越大，注释越靠近较早的剧情。</span>
-                </label>
-                <label className="text-[10px] font-bold text-slate-800">注入频率：每 {authorNoteDraft.frequency} 轮
-                  <input aria-label="作者注释注入频率" type="range" min="1" max={TAVERN_AUTHOR_NOTE_MAX_FREQUENCY} value={authorNoteDraft.frequency} onChange={(event) => setAuthorNoteDraft({ ...authorNoteDraft, frequency: Number(event.target.value) })} className="mt-2 w-full accent-amber-500" />
-                  <span className="mt-1 block text-[9px] font-normal text-slate-500">按玩家发言轮数计算；设为 1 时每轮生效。</span>
-                </label>
-              </div>
-
-              <div className={`rounded-xl border px-3 py-2 text-[10px] font-bold ${nextAuthorNoteWillInject ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-slate-50 text-slate-600'}`}>
-                {nextAuthorNoteWillInject ? '下一条消息：将注入作者注释' : authorNoteDraft.note ? '下一条消息：未到设定轮次，不注入' : '填写导演要求后才会注入'}
-              </div>
-
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-[10px] font-black text-slate-700">📚 导演模板库（内置 + 自定义）</p>
-                  {authorNoteDraft.note.trim() && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const title = window.prompt('给当前作者注释模板起个名字（如：慢热悬疑风）');
-                        if (!title || !title.trim()) return;
-                        saveCustomAuthorNoteTemplate(title.trim(), authorNoteDraft.note.trim());
-                        setAuthorNoteTemplatesVersion((v) => v + 1);
-                        showFeatureNotice(`已保存自定义作者注释模板「${title.trim()}」`);
-                      }}
-                      className="rounded-lg border border-amber-300 bg-amber-100/80 px-2 py-0.5 text-[9px] font-black text-amber-900 hover:bg-amber-200"
-                    >
-                      ⭐ 存为模板
-                    </button>
-                  )}
-                </div>
-                <div key={authorNoteTemplatesVersion} className="flex flex-wrap gap-1.5">
-                  {listAllAuthorNoteTemplates().map((tpl) => (
-                    <span key={tpl.id} className="inline-flex items-center overflow-hidden rounded-lg border border-amber-200 bg-amber-50">
-                      <button
-                        type="button"
-                        title={tpl.content}
-                        onClick={() => setAuthorNoteDraft({
-                          ...authorNoteDraft,
-                          note: [authorNoteDraft.note, tpl.content].filter(Boolean).join('\n').slice(0, TAVERN_AUTHOR_NOTE_MAX_LENGTH),
-                        })}
-                        className="px-2 py-1 text-left text-[9.5px] font-bold text-[#76502f] hover:bg-amber-100"
-                      >
-                        {tpl.builtIn ? '✦ ' : '★ '}{tpl.title}
-                      </button>
-                      {!tpl.builtIn && (
-                        <button
-                          type="button"
-                          aria-label={`删除模板 ${tpl.title}`}
-                          onClick={() => {
-                            deleteCustomAuthorNoteTemplate(tpl.id);
-                            setAuthorNoteTemplatesVersion((v) => v + 1);
-                          }}
-                          className="border-l border-amber-200 px-1.5 py-1 text-[9px] font-black text-rose-500 hover:bg-rose-50"
-                        >
-                          ×
-                        </button>
-                      )}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <footer className="grid grid-cols-[auto_1fr] gap-2 border-t border-amber-100 bg-white px-4 py-3">
-              <button onClick={() => setAuthorNoteDraft({ ...authorNoteDraft, note: '' })} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50">清空</button>
-              <button onClick={saveAuthorNote} className="rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 py-2.5 text-xs font-black text-white">保存作者注释</button>
-            </footer>
-          </section>
-        </div>,
-        document.body,
+      {showAuthorNoteModal && (
+        <React.Suspense fallback={null}>
+          <TavernAuthorNoteModal
+            open={showAuthorNoteModal}
+            onClose={() => setShowAuthorNoteModal(false)}
+            authorNoteDraft={authorNoteDraft}
+            setAuthorNoteDraft={setAuthorNoteDraft}
+            nextAuthorNoteWillInject={nextAuthorNoteWillInject}
+            authorNoteTemplatesVersion={authorNoteTemplatesVersion}
+            setAuthorNoteTemplatesVersion={setAuthorNoteTemplatesVersion}
+            onSave={saveAuthorNote}
+            onNotice={showFeatureNotice}
+          />
+        </React.Suspense>
       )}
 
       {showMemoryModal && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm">
-          <div className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/[0.98] backdrop-blur-xl shadow-2xl">
-            <div className="flex items-start justify-between border-b border-pink-100 px-4 py-3">
-              <div>
-                <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800"><Brain className="h-4 w-4 text-pink-500" />长期记忆与上下文</h3>
-                <p className="mt-1 text-[9px] text-slate-500">固定事实跨分支保留。剧情摘要和原文召回只属于当前这条对话。</p>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setShowVariablesModal(true)}
-                  className="flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2 py-1.5 text-[10px] font-black text-violet-700 hover:bg-violet-100"
-                >
-                  <Braces className="h-3 w-3 shrink-0" />
-                  变量 ({Object.keys(chatVariables).length})
-                </button>
-                <button onClick={() => setShowMemoryModal(false)} aria-label="关闭长期记忆" className="shrink-0 rounded-lg border border-pink-100 bg-white p-1.5 text-slate-400 hover:text-slate-600"><X className="h-4 w-4" /></button>
-              </div>
-            </div>
-
-            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4" data-allow-scroll="true">
-              {(() => {
-                const hasCardContextOverride = memoryDraft.contextWindowTokens !== undefined || memoryDraft.historyMessages !== undefined;
-                const globalTokensLabel = globalGenerationConfig.contextWindowTokens >= 1048576
-                  ? `${(globalGenerationConfig.contextWindowTokens / 1048576).toFixed(0)}M`
-                  : `${(globalGenerationConfig.contextWindowTokens / 1024).toFixed(0)}K`;
-                const effectiveTokensLabel = generationConfig.contextWindowTokens >= 1048576
-                  ? `${(generationConfig.contextWindowTokens / 1048576).toFixed(0)}M`
-                  : `${(generationConfig.contextWindowTokens / 1024).toFixed(0)}K`;
-                const commitCardContext = (
-                  patch: Pick<TavernMemoryState, 'contextWindowTokens' | 'historyMessages'>,
-                  notice?: string,
-                ) => {
-                  const nextDraft: TavernMemoryState = {
-                    ...memoryDraft,
-                    contextWindowTokens: patch.contextWindowTokens,
-                    historyMessages: patch.historyMessages,
-                  };
-                  const saved = persistMemory(nextDraft);
-                  if (!saved) {
-                    setMemoryDraft(nextDraft);
-                  }
-                  if (notice) showFeatureNotice(notice);
-                };
-                return (
-              <div className="rounded-2xl border border-pink-100 bg-white/90 p-3 shadow-xs space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[10px] font-black text-slate-800 flex items-center gap-1">
-                    <Sparkles className="w-3 h-3 text-pink-500" />
-                    实时上下文容量（按角色独立）
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <span className={`font-mono text-[9px] font-bold px-2 py-0.5 rounded-md border ${hasCardContextOverride ? 'text-pink-600 bg-pink-50 border-pink-200' : 'text-slate-600 bg-slate-50 border-slate-200'}`}>
-                      {hasCardContextOverride ? '本角色专属' : '跟随全局'} · {effectiveTokensLabel}
-                    </span>
-                    {hasCardContextOverride && (
-                      <button
-                        type="button"
-                        onClick={() => commitCardContext(
-                          { contextWindowTokens: undefined, historyMessages: undefined },
-                          `已恢复「${activeCard.name}」跟随全局上下文（${globalTokensLabel} / ${globalGenerationConfig.historyMessages} 条）`,
-                        )}
-                        className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[8.5px] font-bold text-slate-600 hover:border-pink-200 hover:text-pink-600 active:scale-95"
-                      >
-                        恢复跟随全局
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2">
-                  <div className="rounded-xl border border-pink-100 bg-pink-50/40 p-2 text-center">
-                    <span className="block text-sm font-black text-pink-600">{contextEstimateStats.includedMessages}</span>
-                    <span className="mt-0.5 block text-[8px] text-slate-500">纳入上下文</span>
-                  </div>
-                  <div className="rounded-xl border border-pink-100 bg-pink-50/40 p-2 text-center">
-                    <span className="block text-sm font-black text-amber-600">{contextEstimateStats.droppedMessages}</span>
-                    <span className="mt-0.5 block text-[8px] text-slate-500">超出窗口</span>
-                  </div>
-                  <div className="rounded-xl border border-pink-100 bg-pink-50/40 p-2 text-center">
-                    <span className="block text-sm font-black text-emerald-600">~{contextEstimateStats.estimatedInputTokens.toLocaleString()}</span>
-                    <span className="mt-0.5 block text-[8px] text-slate-500">预估已用 Token</span>
-                  </div>
-                </div>
-
-                {/* 可视化 Token 容量条 */}
-                <div className="space-y-1">
-                  <div className="flex justify-between text-[8px] text-slate-400">
-                    <span>已用 {((contextEstimateStats.estimatedInputTokens / Math.max(1, generationConfig.contextWindowTokens)) * 100).toFixed(1)}%</span>
-                    <span>设定/世界书: {contextEstimateStats.promptTokens} · 历史对话: {contextEstimateStats.historyTokens}</span>
-                  </div>
-                  <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-gradient-to-r from-pink-400 to-rose-500 transition-all duration-300"
-                      style={{ width: `${Math.min(100, Math.max(2, (contextEstimateStats.estimatedInputTokens / Math.max(1, generationConfig.contextWindowTokens)) * 100))}%` }}
-                    />
-                  </div>
-                </div>
-
-                {/* 本角色专属上下文上限快捷切换 */}
-                <div className="pt-1 border-t border-pink-50 space-y-2">
-                  <div className="text-[9px] font-bold text-slate-700 flex items-center justify-between gap-2">
-                    <span>仅对「{activeCard.name}」生效的上下文上限</span>
-                    <span className="text-[8px] text-slate-400 shrink-0">全局默认 {globalTokensLabel}</span>
-                  </div>
-                  <div className="grid grid-cols-6 gap-1">
-                    {[
-                      { label: '32K', value: 32768, messages: 200 },
-                      { label: '64K', value: 65536, messages: 300 },
-                      { label: '128K', value: 131072, messages: 400 },
-                      { label: '256K', value: 262144, messages: 600 },
-                      { label: '512K', value: 524288, messages: 800 },
-                      { label: '1M', value: 1048576, messages: 1200 },
-                    ].map((preset) => {
-                      const isCurrent = generationConfig.contextWindowTokens === preset.value;
-                      return (
-                        <button
-                          key={preset.value}
-                          type="button"
-                          onClick={() => commitCardContext(
-                            { contextWindowTokens: preset.value, historyMessages: preset.messages },
-                            `「${activeCard.name}」上下文已单独设为 ${preset.label} Tokens（${preset.messages} 条历史），不影响其他角色`,
-                          )}
-                          className={`py-1.5 text-[9px] font-black rounded-xl border transition active:scale-95 ${isCurrent ? 'bg-gradient-to-r from-pink-500 to-rose-500 text-white border-pink-500 shadow-xs' : 'bg-white text-slate-600 border-pink-100 hover:border-pink-300 hover:bg-pink-50/30'}`}
-                        >
-                          {preset.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <label className="block text-[9px] text-slate-600 pt-0.5">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-slate-700">本角色最大携带历史条数</span>
-                      <span className="font-mono text-[9px] font-bold text-pink-600">
-                        {generationConfig.historyMessages} 条{memoryDraft.historyMessages === undefined ? `（全局默认）` : '（本角色专属）'}
-                      </span>
-                    </div>
-                    <input
-                      aria-label="本角色最大携带历史消息条数"
-                      type="range"
-                      min={20}
-                      max={2000}
-                      step={20}
-                      value={generationConfig.historyMessages}
-                      onChange={(event) => setMemoryDraft({
-                        ...memoryDraft,
-                        historyMessages: Number(event.target.value),
-                      })}
-                      onPointerUp={(event) => commitCardContext({
-                        contextWindowTokens: memoryDraft.contextWindowTokens,
-                        historyMessages: Number((event.currentTarget as HTMLInputElement).value),
-                      })}
-                      onKeyUp={(event) => commitCardContext({
-                        contextWindowTokens: memoryDraft.contextWindowTokens,
-                        historyMessages: Number((event.currentTarget as HTMLInputElement).value),
-                      })}
-                      className="mt-1 w-full accent-pink-500"
-                    />
-                  </label>
-                  <p className="text-[8px] text-slate-400 leading-relaxed">当前上下文已容纳最近 {contextEstimateStats.includedMessages} 条消息。此处修改仅作用于当前角色，其他角色仍各自独立或跟随全局默认；超出窗口的更早剧情由下方长期记忆与剧情摘要自动承接。</p>
-                </div>
-              </div>
-                );
-              })()}
-
-              <label className="flex items-center justify-between rounded-2xl border border-pink-100 bg-white/90 p-3 text-[10px] font-bold text-slate-800">
-                向角色 Prompt 注入长期记忆
-                <input type="checkbox" checked={memoryDraft.enabled} onChange={(event) => setMemoryDraft({ ...memoryDraft, enabled: event.target.checked })} className="h-4 w-4 accent-pink-500" />
-              </label>
-
-              <div>
-                <div className="mb-1 flex items-center justify-between"><label htmlFor="tavern-pinned-memory" className="text-[10px] font-black text-slate-800">固定事实</label><span className="text-[8px] text-slate-400">{memoryDraft.pinnedMemory.length}/{TAVERN_MEMORY_PINNED_MAX_LENGTH}</span></div>
-                <textarea id="tavern-pinned-memory" aria-label="长期记忆固定事实" value={memoryDraft.pinnedMemory} onChange={(event) => setMemoryDraft({ ...memoryDraft, pinnedMemory: event.target.value.slice(0, TAVERN_MEMORY_PINNED_MAX_LENGTH) })} rows={4} placeholder="例如：玩家希望被怎样称呼、稳定关系、长期约定、不可遗忘的偏好……" className="w-full resize-y rounded-2xl border border-pink-100 bg-slate-50/60 p-3 text-[10px] leading-relaxed text-slate-800 outline-none focus:border-pink-300 focus:bg-white" />
-              </div>
-
-              <div>
-                <div className="mb-1 flex items-center justify-between"><label htmlFor="tavern-memory-summary" className="text-[10px] font-black text-slate-800">剧情摘要</label><span className="text-[8px] text-slate-400">{memoryDraft.summary.length}/{TAVERN_MEMORY_SUMMARY_MAX_LENGTH}</span></div>
-                <textarea id="tavern-memory-summary" aria-label="长期记忆剧情摘要" value={memoryDraft.summary} onChange={(event) => setMemoryDraft({ ...memoryDraft, summary: event.target.value.slice(0, TAVERN_MEMORY_SUMMARY_MAX_LENGTH), summaryValid: undefined, summaryFingerprint: undefined, summarizedThroughMessageId: undefined })} rows={7} placeholder="可手动填写，或使用下方当前模型总结新增剧情。只描述当前分支。" className="w-full resize-y rounded-2xl border border-pink-100 bg-slate-50/60 p-3 text-[10px] leading-relaxed text-slate-800 outline-none focus:border-pink-300 focus:bg-white" />
-                {memoryDraft.summaryValid === false && <p className="mt-1 text-[9px] leading-relaxed text-amber-700">这条摘要对应的原文已经改过或被回档拿掉，所以不会再注入。改完保存后，会当成你手写的当前分支摘要。</p>}
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {memorySummaryLoading ? <button type="button" onClick={() => memorySummaryControllerRef.current?.abort()} className="flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[9px] font-bold text-rose-700"><Square className="h-3 w-3 fill-current" />停止总结</button> : <button type="button" onClick={() => { const saved = persistMemory(memoryDraft); if (saved) void runMemorySummary(messages, saved); }} className="flex items-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 px-3 py-2 text-[9px] font-black text-white shadow-sm active:scale-95"><Sparkles className="h-3 w-3" />AI 更新摘要</button>}
-                  <button type="button" onClick={() => { const next = rollbackTavernMemorySummary(memoryDraft); if (next.summary === memoryDraft.summary) setMemorySummaryError('没有可回滚的上一版摘要。'); else persistMemory(next); }} className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-[9px] font-bold text-slate-600 hover:bg-slate-50"><RotateCcw className="h-3 w-3" />回滚上一版</button>
-                  <button type="button" onClick={() => setMemoryDraft({ ...memoryDraft, summary: '', previousSummary: '', summarizedThroughMessageId: undefined, updatedAt: undefined })} className="flex items-center gap-1 rounded-xl border border-rose-100 bg-rose-50/80 px-3 py-2 text-[9px] font-bold text-rose-600 hover:bg-rose-100"><Trash2 className="h-3 w-3" />清空摘要</button>
-                  <button
-                    type="button"
-                    disabled={!memoryDraft.summary.trim()}
-                    onClick={() => {
-                      const chunks = memoryDraft.episodicChunks || [];
-                      const chunk = createEpisodicChunk(memoryDraft.summary, `第 ${chunks.length + 1} 卷`, `${messages.length} 条记录`);
-                      if (!chunk) return;
-                      const next = { ...memoryDraft, episodicChunks: [...chunks, chunk] };
-                      persistMemory(next);
-                      showFeatureNotice(`已将当前摘要封存为「${chunk.chapterTitle}」`);
-                    }}
-                    className="flex items-center gap-1 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-[9px] font-bold text-violet-700 hover:bg-violet-100 disabled:opacity-40"
-                  >
-                    封存为章节分卷
-                  </button>
-                  {summarizedHidePlan.eligibleIds.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => { void handleHideSummarizedFloors(); }}
-                      className="flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[9px] font-bold text-emerald-700 hover:bg-emerald-100"
-                    >
-                      🧹 隐藏已总结旧楼（{summarizedHidePlan.eligibleIds.length} 楼 · 省~{summarizedHidePlan.estimatedSavedTokens} tok）
-                    </button>
-                  )}
-                  {hiddenFloorCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => { void handleRestoreHiddenFloors(); }}
-                      className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-[9px] font-bold text-slate-600 hover:bg-slate-50"
-                    >
-                      👁️ 恢复隐藏楼层 ({hiddenFloorCount})
-                    </button>
-                  )}
-                </div>
-                {memoryDraft.updatedAt && <p className="mt-1.5 text-[8px] text-slate-400">最近更新：{new Date(memoryDraft.updatedAt).toLocaleString('zh-CN')}</p>}
-                <div className="mt-3 rounded-2xl border border-pink-100 bg-pink-50/30 p-2.5 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[9.5px] font-black text-slate-700">自定义总结指令（ST 1.19 extensions/memory）</span>
-                    {memoryDraft.customSummaryPrompt && (
-                      <button
-                        type="button"
-                        onClick={() => setMemoryDraft({ ...memoryDraft, customSummaryPrompt: undefined })}
-                        className="text-[8.5px] font-bold text-rose-500 hover:underline"
-                      >
-                        恢复默认
-                      </button>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-1">
-                    {TAVERN_MEMORY_SUMMARY_PRESETS.map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => setMemoryDraft({ ...memoryDraft, customSummaryPrompt: preset.prompt })}
-                        className="rounded-full border border-pink-200 bg-white px-2 py-0.5 text-[8.5px] font-bold text-pink-700 hover:bg-pink-50"
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
-                  <textarea
-                    rows={3}
-                    value={memoryDraft.customSummaryPrompt || ''}
-                    onChange={(event) => setMemoryDraft({ ...memoryDraft, customSummaryPrompt: event.target.value.slice(0, 1_500) || undefined })}
-                    placeholder="留空则使用内置 5 维度剧情总结模板；也可点击上方预设或手写总结偏好..."
-                    className="w-full resize-y rounded-xl border border-pink-100 bg-white p-2 text-[9.5px] leading-relaxed text-slate-700 outline-none focus:border-pink-300"
-                  />
-                </div>
-              </div>
-
-              {(memoryDraft.episodicChunks?.length || 0) > 0 && (
-                <div className="rounded-2xl border border-violet-100 bg-violet-50/40 p-3 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-black text-violet-900">章节分卷记忆（HypaMemory · {memoryDraft.episodicChunks!.length} 卷）</span>
-                    <span className="text-[8px] text-violet-600">按话题动态召回，钉选卷常驻</span>
-                  </div>
-                  <div className="max-h-40 space-y-1.5 overflow-y-auto pr-1">
-                    {memoryDraft.episodicChunks!.map((ep) => (
-                      <div key={ep.id} className="rounded-xl border border-violet-100 bg-white p-2 text-[9px]">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold text-violet-800">{ep.chapterTitle}{ep.rangeLabel ? ` · ${ep.rangeLabel}` : ''}</span>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const next = {
-                                  ...memoryDraft,
-                                  episodicChunks: (memoryDraft.episodicChunks || []).map((c) => (c.id === ep.id ? { ...c, pinned: !c.pinned } : c)),
-                                };
-                                persistMemory(next);
-                              }}
-                              className={`rounded px-1.5 py-0.5 font-bold ${ep.pinned ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-500'}`}
-                            >
-                              {ep.pinned ? '已钉选' : '钉选'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const next = {
-                                  ...memoryDraft,
-                                  episodicChunks: (memoryDraft.episodicChunks || []).filter((c) => c.id !== ep.id),
-                                };
-                                persistMemory(next);
-                              }}
-                              className="text-rose-500 hover:underline"
-                            >
-                              删除
-                            </button>
-                          </div>
-                        </div>
-                        <p className="mt-1 text-slate-600 line-clamp-2">{ep.summary}</p>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div className="rounded-2xl border border-pink-100 bg-white/90 p-3 space-y-2">
-                <label className="flex items-center justify-between text-[10px] font-bold text-slate-800">自动更新摘要<input type="checkbox" checked={memoryDraft.autoSummarize} onChange={(event) => setMemoryDraft({ ...memoryDraft, autoSummarize: event.target.checked })} className="h-4 w-4 accent-pink-500" /></label>
-                <p className="text-[8px] leading-relaxed text-slate-500">开启后会产生额外模型请求；不会播放 TTS，也不会触发硬件。</p>
-                <label className="block text-[9px] text-slate-600">每 {memoryDraft.autoEveryMessages} 条新角色回复更新<input aria-label="自动总结消息间隔" type="range" min="6" max="40" step="2" value={memoryDraft.autoEveryMessages} onChange={(event) => setMemoryDraft({ ...memoryDraft, autoEveryMessages: Number(event.target.value) })} className="mt-1 w-full accent-pink-500" /></label>
-                <label className="block text-[9px] text-slate-600">
-                  按字数阈值强制总结（ST promptForceWords：{memoryDraft.promptForceWords ? `${memoryDraft.promptForceWords} 字` : '关闭'}）
-                  <input aria-label="按字数阈值自动总结" type="range" min="0" max="12000" step="500" value={memoryDraft.promptForceWords || 0} onChange={(event) => setMemoryDraft({ ...memoryDraft, promptForceWords: Number(event.target.value) || undefined })} className="mt-1 w-full accent-pink-500" />
-                </label>
-                <div className="grid grid-cols-1 gap-1.5 border-t border-pink-100/80 pt-2">
-                  <label className="flex items-center justify-between text-[9.5px] font-bold text-slate-700">
-                    <span>🔒 锁定摘要（防自动总结覆盖手写笔记）</span>
-                    <input type="checkbox" checked={memoryDraft.memoryFrozen === true} onChange={(event) => setMemoryDraft({ ...memoryDraft, memoryFrozen: event.target.checked })} className="h-3.5 w-3.5 accent-pink-500" />
-                  </label>
-                  <label className="flex items-center justify-between text-[9.5px] font-bold text-slate-700">
-                    <span>📚 允许摘要触发世界书关键词（ST scan）</span>
-                    <input type="checkbox" checked={memoryDraft.scanSummaryForWorldInfo === true} onChange={(event) => setMemoryDraft({ ...memoryDraft, scanSummaryForWorldInfo: event.target.checked })} className="h-3.5 w-3.5 accent-pink-500" />
-                  </label>
-                  <label className="flex items-center justify-between text-[9.5px] font-bold text-slate-700">
-                    <span>🧹 总结时跳过世界书/作者注释（ST SkipWIAN）</span>
-                    <input type="checkbox" checked={memoryDraft.skipWorldInfoAndNoteInSummary !== false} onChange={(event) => setMemoryDraft({ ...memoryDraft, skipWorldInfoAndNoteInSummary: event.target.checked })} className="h-3.5 w-3.5 accent-pink-500" />
-                  </label>
-                </div>
-              </div>
-
-              {memoryDraft.unplacedSummary && (
-                <div className="rounded-2xl border border-amber-200 bg-amber-50/80 p-3">
-                  <p className="text-[10px] font-black text-amber-900">未归属旧摘要</p>
-                  <p className="mt-1 text-[9px] leading-relaxed text-amber-800">这是升级前按角色保存的剧情摘要，来源对不上当前分支，所以不会自动混进来。</p>
-                  <p className="mt-1 max-h-24 overflow-y-auto whitespace-pre-wrap text-[9px] text-slate-700" data-allow-scroll="true">{memoryDraft.unplacedSummary}</p>
-                  <button type="button" onClick={() => { if (branchLibraryRef.current) commitLibrary(adoptUnplacedSummary(branchLibraryRef.current)); }} className="mt-2 rounded-xl bg-amber-500 px-3 py-1.5 text-[9px] font-black text-white">接到当前分支</button>
-                </div>
-              )}
-              <div className="rounded-2xl border border-pink-100 bg-white/90 p-3">
-                <label className="flex items-center justify-between text-[10px] font-bold text-slate-800">召回更早的原文<input type="checkbox" checked={memoryDraft.recallEnabled !== false} onChange={(event) => setMemoryDraft({ ...memoryDraft, recallEnabled: event.target.checked })} className="h-4 w-4 accent-pink-500" /></label>
-                <p className="mt-1 text-[8px] leading-relaxed text-slate-500">按字词和中文连续片段找当前分支里更早的原话，不是语义理解。没有重叠就不引用，也不会编造出处。最近几条已经在上下文里的消息不会重复引用。</p>
-                {(() => {
-                  const visibleMessages = messages.filter((message) => !message.hiddenFromAi);
-                  const latestUser = [...visibleMessages].reverse().find((message) => message.role === 'user')?.content || '';
-                  const preview = recallTavernHistory(visibleMessages, latestUser, {
-                    enabled: memoryDraft.recallEnabled !== false,
-                    blockedMessageIds: memoryDraft.blockedMessageIds,
-                    excludeMessageIds: visibleMessages.slice(-8).map((message) => message.id),
-                  });
-                  if (preview.hits.length === 0) return <p className="mt-2 text-[9px] text-slate-400">按当前最后一句，没有可引用的更早原文。</p>;
-                  return <div className="mt-2 space-y-1.5">{preview.hits.map((hit) => (
-                    <div key={hit.messageId} className="rounded-xl border border-pink-100 bg-pink-50/40 p-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[8px] font-bold text-slate-500">{hit.role === 'user' ? '玩家' : '角色'} · {hit.messageId}</span>
-                        <button type="button" onClick={() => setMemoryDraft({ ...memoryDraft, blockedMessageIds: [...new Set([...(memoryDraft.blockedMessageIds || []), hit.messageId])] })} className="text-[8px] font-bold text-rose-600">屏蔽</button>
-                      </div>
-                      <p className="mt-1 text-[9px] leading-relaxed text-slate-700">{hit.excerpt}</p>
-                    </div>
-                  ))}</div>;
-                })()}
-              </div>
-              <div className="rounded-2xl border border-pink-100 bg-white/90 p-3 space-y-2">
-                <label className="block text-[10px] font-bold text-slate-800">
-                  记忆注入位置（ST 1.19 extensions/memory）
-                  <select
-                    value={memoryDraft.injectionPosition || 'in_prompt'}
-                    onChange={(event) => setMemoryDraft({
-                      ...memoryDraft,
-                      injectionPosition: event.target.value as TavernMemoryState['injectionPosition'],
-                    })}
-                    className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/80 px-2.5 py-1.5 text-[10.5px] font-semibold text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
-                  >
-                    <option value="in_prompt">默认系统提示词槽位（in_prompt）</option>
-                    <option value="before_prompt">角色设定最前方（before_prompt）</option>
-                    <option value="in_chat">聊天历史内 @D 深度（in_chat）</option>
-                  </select>
-                </label>
-                {memoryDraft.injectionPosition === 'in_chat' && (
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="text-[9.5px] font-bold text-slate-600">
-                      注入深度 (@D，0=最末)
-                      <input
-                        type="number"
-                        min={0}
-                        max={20}
-                        value={memoryDraft.injectionDepth ?? 2}
-                        onChange={(event) => setMemoryDraft({
-                          ...memoryDraft,
-                          injectionDepth: Math.max(0, Math.min(20, Math.round(Number(event.target.value) || 0))),
-                        })}
-                        className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/80 px-2 py-1 text-[10.5px] font-mono text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
-                      />
-                    </label>
-                    <label className="text-[9.5px] font-bold text-slate-600">
-                      注入角色 (Role)
-                      <select
-                        value={memoryDraft.injectionRole || 'system'}
-                        onChange={(event) => setMemoryDraft({
-                          ...memoryDraft,
-                          injectionRole: event.target.value as TavernMemoryState['injectionRole'],
-                        })}
-                        className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/80 px-2 py-1 text-[10.5px] text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
-                      >
-                        <option value="system">System</option>
-                        <option value="user">User</option>
-                        <option value="assistant">Assistant</option>
-                      </select>
-                    </label>
-                  </div>
-                )}
-              </div>
-              {memorySummaryError && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50/80 p-2.5 text-[9px] leading-relaxed text-rose-700">{memorySummaryError}</div>}
-              <p className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[9px] leading-relaxed text-amber-800">摘要仅保存剧情事实。历史中的硬件描述不会被当作当前动作重放，急停与动作审核仍由 App 安全层决定。</p>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 border-t border-pink-100 p-3">
-              <button onClick={() => setShowMemoryModal(false)} className="rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50 transition active:scale-95">取消</button>
-              <button onClick={() => { const saved = persistMemory(memoryDraft); if (saved) { setShowMemoryModal(false); showFeatureNotice('长期记忆设置已保存'); } }} className="flex items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 py-2.5 text-xs font-black text-white shadow-sm shadow-pink-500/20 active:scale-95"><Save className="h-4 w-4" />保存记忆</button>
-            </div>
-          </div>
-        </div>
+        <React.Suspense fallback={null}>
+          <TavernMemoryModal
+            open={showMemoryModal}
+            onClose={() => setShowMemoryModal(false)}
+            activeCardName={activeCard.name}
+            messages={messages}
+            chatVariablesCount={Object.keys(chatVariables).length}
+            onOpenVariables={() => setShowVariablesModal(true)}
+            memoryDraft={memoryDraft}
+            setMemoryDraft={setMemoryDraft}
+            persistMemory={persistMemory}
+            generationConfig={generationConfig}
+            globalGenerationConfig={globalGenerationConfig}
+            contextEstimateStats={contextEstimateStats}
+            memorySummaryLoading={memorySummaryLoading}
+            onAbortSummary={() => memorySummaryControllerRef.current?.abort()}
+            onRunMemorySummary={(saved) => { void runMemorySummary(messages, saved); }}
+            memorySummaryError={memorySummaryError}
+            setMemorySummaryError={(err) => setMemorySummaryError(err || '')}
+            summarizedHidePlan={summarizedHidePlan}
+            hiddenFloorCount={hiddenFloorCount}
+            onHideSummarizedFloors={() => { void handleHideSummarizedFloors(); }}
+            onRestoreHiddenFloors={() => { void handleRestoreHiddenFloors(); }}
+            onAdoptUnplacedSummary={() => {
+              if (branchLibraryRef.current) commitLibrary(adoptUnplacedSummary(branchLibraryRef.current));
+            }}
+            onNotice={showFeatureNotice}
+          />
+        </React.Suspense>
       )}
 
-      {showGroupModal && typeof document !== 'undefined' && createPortal(
-        <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" onClick={() => setShowGroupModal(false)}>
-          <div className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-sm flex-col overflow-hidden rounded-3xl border border-pink-200 bg-white p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800"><Users className="h-4 w-4 shrink-0 text-pink-500" />群像场景 / 多人酒馆</h3>
-                <p className="mt-1 text-[10px] leading-relaxed text-slate-500">选择 2 到 4 位角色后，每次发送都会按成员顺序生成一轮发言。多人模式固定为纯文本，不会触发硬件世界书。</p>
-              </div>
-              <button onClick={() => setShowGroupModal(false)} aria-label="关闭多人酒馆设置" className="shrink-0 rounded-xl border border-pink-100 bg-pink-50/60 p-2 text-slate-500 hover:bg-pink-100 hover:text-slate-800"><X className="h-4 w-4" /></button>
-            </div>
-            <div className="mt-3 space-y-1.5">
-              <span className="text-[10px] font-bold text-slate-700">发言策略</span>
-              <div className="grid grid-cols-2 gap-1.5">
-                {([
-                  ['sequential', '全员轮流'],
-                  ['mention_or_natural', '@点名优先'],
-                  ['random_one', '随机一位'],
-                  ['manual', '手动点将'],
-                ] as const).map(([mode, label]) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => persistGroupOptions(mode, mutedGroupIds)}
-                    className={`rounded-xl border px-2 py-1.5 text-[10px] font-bold transition ${
-                      groupReplyStrategy === mode
-                        ? 'border-pink-500 bg-pink-500 text-white shadow-xs'
-                        : 'border-pink-100 bg-white text-slate-700 hover:border-pink-300 hover:bg-pink-50/50'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="mt-3 min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
-              {(() => {
-                const connectionProfiles = loadTavernConnectionProfiles();
-                const allGroupTags = [...new Set(
-                  availableCards.flatMap((c) => [
-                    ...(Array.isArray(c.tags) ? c.tags : []),
-                    ...(c.tag ? [c.tag] : []),
-                  ]).map((t) => String(t || '').trim()).filter(Boolean),
-                )].slice(0, 24);
-                const visibleCards = groupTagFilter
-                  ? availableCards.filter((card) => {
-                      if (groupParticipantIds.includes(card.id)) return true;
-                      const cardTags = [
-                        ...(Array.isArray(card.tags) ? card.tags : []),
-                        ...(card.tag ? [card.tag] : []),
-                      ];
-                      return cardTags.includes(groupTagFilter);
-                    })
-                  : availableCards;
-                return (
-                  <>
-                    {allGroupTags.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1 pb-1">
-                        <span className="text-[9px] font-bold text-slate-500">标签筛选:</span>
-                        <button
-                          type="button"
-                          onClick={() => setGroupTagFilter('')}
-                          className={`rounded-full px-2 py-0.5 text-[9px] font-bold transition ${
-                            !groupTagFilter ? 'bg-pink-500 text-white' : 'border border-pink-100 bg-white text-slate-600 hover:bg-pink-50'
-                          }`}
-                        >
-                          全部 ({availableCards.length})
-                        </button>
-                        {allGroupTags.map((tag) => (
-                          <button
-                            key={tag}
-                            type="button"
-                            onClick={() => setGroupTagFilter(groupTagFilter === tag ? '' : tag)}
-                            className={`rounded-full px-2 py-0.5 text-[9px] font-bold transition ${
-                              groupTagFilter === tag ? 'bg-pink-500 text-white' : 'border border-pink-100 bg-white text-slate-600 hover:bg-pink-50'
-                            }`}
-                          >
-                            #{tag}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {visibleCards.map((card) => {
-                const selected = groupParticipantIds.includes(card.id);
-                const muted = mutedGroupIds.includes(card.id);
-                const isHost = card.id === activeCard.id;
-                const atLimit = !selected && groupParticipantIds.length >= 4;
-                const boundProfileId = cardProfileBindings[card.id] || '';
-                const hasBoundProfile = boundProfileId && connectionProfiles.some((p) => p.id === boundProfileId);
-                return (
-                  <div key={card.id} className={`flex items-center gap-2 rounded-2xl border p-2 transition-colors ${selected ? 'border-pink-300 bg-pink-50/90 shadow-xs' : 'border-slate-200 bg-white hover:border-pink-200'}`}>
-                    <button
-                      type="button"
-                      onClick={() => updateGroupParticipants(selected ? groupParticipantIds.filter((id) => id !== card.id) : [...groupParticipantIds, card.id])}
-                      disabled={isHost || atLimit}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left disabled:cursor-not-allowed disabled:opacity-75"
-                    >
-                      <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-pink-100 bg-pink-50/50 text-lg"><TavernAvatar avatar={card.avatar} name={card.name} /></div>
-                      <div className="min-w-0 flex-1"><p className="truncate text-[11px] font-bold text-slate-800">{card.name}{isHost ? '（主角色）' : ''}</p><p className="truncate text-[9px] text-slate-500">{card.tag}</p></div>
-                      {selected && <Check className="h-4 w-4 shrink-0 text-pink-500" />}
-                    </button>
-                    {selected && groupParticipantIds.length > 1 && (
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {connectionProfiles.length > 0 && (
-                          <select
-                            value={hasBoundProfile ? boundProfileId : ''}
-                            onChange={(e) => {
-                              const nextBindings = { ...cardProfileBindings };
-                              if (e.target.value) nextBindings[card.id] = e.target.value;
-                              else delete nextBindings[card.id];
-                              persistGroupOptions(groupReplyStrategy, mutedGroupIds, nextBindings);
-                            }}
-                            title="为该角色绑定独立模型连接方案"
-                            className="max-w-[90px] rounded-lg border border-pink-200 bg-white px-1.5 py-1 text-[9px] text-slate-700 outline-none"
-                          >
-                            <option value="">全局通道</option>
-                            {connectionProfiles.map((p) => (
-                              <option key={p.id} value={p.id}>{p.name}</option>
-                            ))}
-                          </select>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => persistGroupOptions(groupReplyStrategy, muted ? mutedGroupIds.filter((id) => id !== card.id) : [...mutedGroupIds, card.id])}
-                          title={muted ? '取消静音' : '静音此成员'}
-                          aria-label={`${muted ? '取消静音' : '静音'} ${card.name}`}
-                          className={`rounded-lg border p-1.5 ${muted ? 'border-rose-200 bg-rose-50 text-rose-600' : 'border-slate-200 bg-white text-slate-500 hover:text-pink-600'}`}
-                        >
-                          {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-                  </>
-                );
-              })()}
-            </div>
-            <div className="mt-3 space-y-2">
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[9.5px] font-bold text-amber-800">
-                <span className="min-w-0 truncate">{groupParticipantIds.length > 1 ? `${groupParticipantIds.length} 位成员将在下一轮依次发言` : '当前为单人对谈'}</span>
-                <button onClick={() => updateGroupParticipants([activeCard.id])} className="shrink-0 whitespace-nowrap rounded-lg border border-amber-200 bg-white px-2.5 py-1 font-bold text-amber-700 hover:bg-amber-100">恢复单人</button>
-              </div>
-              <div className="flex items-center gap-1.5 text-[9.5px]">
-                <input
-                  ref={groupTemplateImportRef}
-                  type="file"
-                  accept="application/json,.json"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = '';
-                    if (!file) return;
-                    const text = await file.text();
-                    const parsed = parseGroupSceneTemplateJson(text, availableCards, activeCard.id);
-                    if (!parsed) {
-                      showFeatureNotice('群聊模板 JSON 格式无效');
-                      return;
-                    }
-                    updateGroupParticipants(parsed.participantIds);
-                    const saved = saveTavernGroupChatSettings(activeCard.id, parsed.settings);
-                    setGroupChatSettings(saved);
-                    showFeatureNotice(
-                      parsed.missingNames.length > 0
-                        ? `已导入群聊模板（匹配 ${parsed.matchedNames.length} 人，未找到：${parsed.missingNames.join('、')}）`
-                        : `已导入群聊模板（${parsed.participantIds.length} 位成员 + 发言策略）`,
-                    );
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const json = exportGroupSceneTemplateJson(activeCard, groupParticipants, groupChatSettings);
-                    const safeName = activeCard.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32) || 'group';
-                    await exportTextFile(`group-scene-${safeName}.json`, json, { dialogTitle: '导出群聊场景模板' });
-                    showFeatureNotice(`已导出「${activeCard.name}」群聊场景模板 JSON`);
-                  }}
-                  className="flex-1 rounded-xl border border-indigo-200 bg-indigo-50/70 py-1.5 font-bold text-indigo-700 hover:bg-indigo-100"
-                >
-                  📤 导出群聊模板
-                </button>
-                <button
-                  type="button"
-                  onClick={() => groupTemplateImportRef.current?.click()}
-                  className="flex-1 rounded-xl border border-pink-200 bg-pink-50/70 py-1.5 font-bold text-pink-700 hover:bg-pink-100"
-                >
-                  📥 导入群聊模板
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>,
-        document.body,
+      {showGroupModal && (
+        <React.Suspense fallback={null}>
+          <TavernGroupChatModal
+            open={showGroupModal}
+            onClose={() => setShowGroupModal(false)}
+            activeCard={activeCard}
+            availableCards={availableCards}
+            groupParticipants={groupParticipants}
+            groupParticipantIds={groupParticipantIds}
+            mutedGroupIds={mutedGroupIds}
+            groupReplyStrategy={groupReplyStrategy}
+            cardProfileBindings={cardProfileBindings}
+            groupChatSettings={groupChatSettings}
+            setGroupChatSettings={setGroupChatSettings}
+            updateGroupParticipants={updateGroupParticipants}
+            persistGroupOptions={persistGroupOptions}
+            onNotice={showFeatureNotice}
+          />
+        </React.Suspense>
       )}
 
       {showCardExtractionModal && typeof document !== 'undefined' && createPortal(

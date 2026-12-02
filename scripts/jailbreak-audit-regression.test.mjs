@@ -224,5 +224,6 @@ test('UI & Memory contracts: zero invalid bg-white/98 classes in src, before_pro
   assert.match(chatTabSrc, /\[memoryBeforePromptText,\s*memoryInPromptText\]\.filter\(Boolean\)\.join/);
   assert.match(chatTabSrc, /compiledMessagesWithBias/);
   assert.match(chatTabSrc, /'name' in message && message\.name \? \{ name: message\.name \}/);
-  assert.match(chatTabSrc, /shrink-0 whitespace-nowrap[\s\S]{0,260}变量 \(/);
+  const memModalSrc = await readSource('../src/components/tavern/TavernMemoryModal.tsx');
+  assert.match(chatTabSrc + '\n' + memModalSrc, /shrink-0 whitespace-nowrap[\s\S]{0,260}变量 \(/);
 });

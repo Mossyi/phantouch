@@ -142,6 +142,16 @@ export interface TavernGenerationConfig {
   quickContinue?: boolean;
   /** ST 1.19 `quick_impersonate`：在输入框旁常驻显示一键「代我回复」快捷按钮 */
   quickImpersonate?: boolean;
+  /** ST 1.19 `continue_on_send`：输入框为空时点击发送/回车自动触发续写（勾选 quickImpersonate 且未勾选 continueOnSend 时触发代写） */
+  continueOnSend?: boolean;
+  /** ST 1.19 `smooth_streaming_no_think`：思考过程直出零延迟，仅对正文启用平滑打字机缓冲 */
+  smoothStreamingNoThink?: boolean;
+  /** ST 1.19 `extensions/tts: narrate_by_paragraphs`：长回复按段落分段入队播报，首段秒出声 */
+  ttsNarrateByParagraphs?: boolean;
+  /** ST 1.19 `extensions/tts: apply_regex`：朗读前应用自定义正则过滤（不修改聊天正文） */
+  ttsApplyRegex?: boolean;
+  /** ST 1.19 `extensions/tts: regex_pattern`：朗读前剔除的正则表达式 */
+  ttsRegexPattern?: string;
   /** ST 1.19 `reasoning.auto_expand`：AI 思维链思考块默认自动展开（默认折叠） */
   reasoningAutoExpand?: boolean;
   /** ST 1.19 `message_token_count_enabled`：每条消息显示估算 Token 数与耗时信息（默认开启，设为 false 隐藏） */
@@ -430,6 +440,13 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(raw.enableMdHotkeys === false ? { enableMdHotkeys: false } : {}),
     ...(raw.quickContinue === true ? { quickContinue: true } : {}),
     ...(raw.quickImpersonate === true ? { quickImpersonate: true } : {}),
+    ...(raw.continueOnSend === true ? { continueOnSend: true } : {}),
+    ...(raw.smoothStreamingNoThink === true ? { smoothStreamingNoThink: true } : {}),
+    ...(raw.ttsNarrateByParagraphs === true ? { ttsNarrateByParagraphs: true } : {}),
+    ...(raw.ttsApplyRegex === true ? { ttsApplyRegex: true } : {}),
+    ...(typeof raw.ttsRegexPattern === 'string' && raw.ttsRegexPattern.trim()
+      ? { ttsRegexPattern: raw.ttsRegexPattern.trim().slice(0, 300) }
+      : {}),
     ...(raw.reasoningAutoExpand === true ? { reasoningAutoExpand: true } : {}),
     ...(raw.showMessageTokenCount === false ? { showMessageTokenCount: false } : {}),
     ...(raw.touchSwipeGestures === false ? { touchSwipeGestures: false } : {}),

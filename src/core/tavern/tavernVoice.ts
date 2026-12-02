@@ -85,6 +85,10 @@ export interface TavernSpeechPrepareOptions {
   skipCodeblocks?: boolean;
   /** ST 1.19 `ignore_brackets`：跳过全角/半角括号与方括号内的心理/旁白描写 */
   ignoreBrackets?: boolean;
+  /** ST 1.19 `extensions/tts: apply_regex`：朗读前应用自定义正则净化（绝不改动聊天正文） */
+  applyRegex?: boolean;
+  /** ST 1.19 `extensions/tts: regex_pattern`：朗读前剔除的正则表达式 */
+  regexPattern?: string;
 }
 
 export const extractPlainTextFromHtml = (input: string): string => {
@@ -168,9 +172,66 @@ export const prepareTavernSpeechText = (text: unknown, options?: TavernSpeechPre
     if (withoutActions) cleaned = withoutActions;
   }
 
+  if (options?.applyRegex && options?.regexPattern && options.regexPattern.trim().length > 0 && options.regexPattern.trim().length <= 300) {
+    try {
+      const rawPattern = options.regexPattern.trim();
+      const slashMatch = rawPattern.match(/^\/(.+)\/([gimsuy]*)$/);
+      const patternBody = slashMatch ? slashMatch[1] : rawPattern;
+      const flagsRaw = slashMatch ? slashMatch[2] : 'g';
+      const safeFlags = flagsRaw.includes('g') ? flagsRaw : `${flagsRaw}g`;
+      // 防御极简 ReDoS 嵌套量词
+      if (!/\([^)]*[+*][^)]*\)[+*{]/.test(patternBody)) {
+        const re = new RegExp(patternBody, safeFlags);
+        const filtered = cleaned.replace(re, ' ').replace(/[ \t]{2,}/g, ' ').trim();
+        if (filtered) cleaned = filtered;
+      }
+    } catch {
+      // 非法正则静默忽略，回退原朗读文本
+    }
+  }
+
   return cleaned
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+};
+
+/**
+ * ST 1.19 `extensions/tts: narrate_by_paragraphs`：
+ * 将长回复切分为适合逐段秒播的短段落队列（首段更快出声，同时保持每段自然句意完整）。
+ */
+export const prepareTavernSpeechParagraphs = (
+  text: unknown,
+  options?: TavernSpeechPrepareOptions,
+  maxParagraphChars = 220,
+): string[] => {
+  const full = prepareTavernSpeechText(text, options);
+  if (!full) return [];
+  const cap = Math.max(60, Math.min(800, Math.round(maxParagraphChars)));
+  const rawLines = full
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const chunks: string[] = [];
+  for (const line of rawLines) {
+    if (line.length <= cap) {
+      chunks.push(line);
+      continue;
+    }
+    const sentences = line.match(/[^。！？!?；;\n]+[。！？!?；;…]*/g) || [line];
+    let buf = '';
+    for (const s of sentences) {
+      const piece = s.trim();
+      if (!piece) continue;
+      if (buf && buf.length + piece.length > cap) {
+        chunks.push(buf);
+        buf = piece;
+      } else {
+        buf = buf ? `${buf}${piece}` : piece;
+      }
+    }
+    if (buf) chunks.push(buf);
+  }
+  return chunks.slice(0, 40);
 };
 
 export const resolveTavernNarrationVoiceConfig = (

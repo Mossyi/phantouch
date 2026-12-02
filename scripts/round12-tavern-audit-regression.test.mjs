@@ -222,8 +222,9 @@ test('Round12 #9 & #10: PhoneCallOverlay stops ringtone on cleanup & freezes tim
   assert.ok(stopToneMatches.length >= 5, `expected ringing cleanups to stop tone, got ${stopToneMatches.length}`);
 
   const chatSrc = fs.readFileSync(path.join(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8');
+  const memModalSrc = fs.readFileSync(path.join(ROOT, 'src/components/tavern/TavernMemoryModal.tsx'), 'utf8');
   assert.match(chatSrc, /const maybeAutoUpdateMemory = \(history: ChatMsg\[\]\) => \{[\s\S]*?const visibleHistory = history\.filter\(\(message\) => !message\.hiddenFromAi\);[\s\S]*?shouldAutoSummarizeTavernMemory\(visibleHistory, latest\)/);
-  assert.match(chatSrc, /const visibleMessages = messages\.filter\(\(message\) => !message\.hiddenFromAi\);[\s\S]*?recallTavernHistory\(visibleMessages, latestUser/);
+  assert.match(chatSrc + '\n' + memModalSrc, /const visibleMessages = messages\.filter\(\(message\) => !message\.hiddenFromAi\);[\s\S]*?recallTavernHistory\(visibleMessages, latestUser/);
 });
 
 test('Round12 #11: saveTavernCustomTtsConfig preserves transient key on quota error & DiaryCapsuleEngine isolates load errors and rolls back failed openCapsule', async () => {
