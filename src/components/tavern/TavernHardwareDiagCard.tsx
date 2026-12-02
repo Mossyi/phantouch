@@ -20,6 +20,12 @@ import {
   subscribeTavernAiIntensityScale,
   type TavernAiIntensityScale,
 } from '../../core/tavern/tavernHardwareDispatch';
+import {
+  loadTavernHardwareTriggerRules,
+  saveTavernHardwareTriggerRules,
+  type TavernHardwareTriggerRule,
+} from '../../core/tavern/tavernHardwareTriggerRules';
+import type { TavernEmotionKey } from '../../core/tavern/tavernTypes';
 
 export interface TavernHardwareDiagCardProps {
   compact?: boolean;
@@ -513,6 +519,9 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
         </p>
       )}
 
+      {/* 可视化「剧情关键词 / 情绪 → 硬件微反馈」自动化规则卡 */}
+      <HardwareTriggerRulesSection onStatusFeedback={onStatusFeedback} />
+
       {/* 酒馆硬件触发审计流水抽屉（源自 shock-tavern TavernHostView bridgeLogs） */}
       <div className="rounded-xl border border-pink-100 bg-white/85 px-2.5 py-2 space-y-1.5">
         <div className="flex items-center justify-between gap-2">
@@ -575,6 +584,175 @@ export const TavernHardwareDiagCard: React.FC<TavernHardwareDiagCardProps> = ({
           )
         )}
       </div>
+    </div>
+  );
+};
+
+const EMOTION_RULE_LABELS: Record<TavernEmotionKey, string> = {
+  neutral: '平静',
+  smile: '微笑',
+  blush: '害羞脸红',
+  aroused: '动情亲密',
+  angry: '薄怒严厉',
+  sad: '委屈难过',
+  shocked: '震惊错愕',
+  smug: '戏谑调侃',
+};
+
+const HardwareTriggerRulesSection: React.FC<{ onStatusFeedback?: (msg: string) => void }> = ({ onStatusFeedback }) => {
+  const [open, setOpen] = useState(false);
+  const [rules, setRules] = useState<TavernHardwareTriggerRule[]>(() => loadTavernHardwareTriggerRules());
+  const [newName, setNewName] = useState('');
+  const [newKeywords, setNewKeywords] = useState('');
+  const [newIntensity, setNewIntensity] = useState(8);
+
+  const commit = (next: TavernHardwareTriggerRule[], msg?: string) => {
+    const saved = saveTavernHardwareTriggerRules(next);
+    setRules(saved);
+    if (msg) onStatusFeedback?.(msg);
+  };
+
+  const enabledCount = rules.filter((r) => r.enabled).length;
+
+  return (
+    <div className="rounded-xl border border-rose-200/80 bg-rose-50/40 px-2.5 py-2 space-y-1.5">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center justify-between gap-2 text-[10px] font-black text-rose-800 hover:text-rose-950"
+      >
+        <span className="flex items-center gap-1.5">
+          <Zap className="h-3.5 w-3.5 text-rose-500" />
+          <span>剧情关键词 / 情绪 → 硬件微反馈规则 ({enabledCount}/{rules.length} 启用)</span>
+        </span>
+        <span className="text-[9px] font-bold text-rose-500">{open ? '收起' : '展开配置'}</span>
+      </button>
+      {open && (
+        <div className="space-y-2 pt-1">
+          <p className="text-[9.5px] leading-relaxed text-slate-500">
+            零脚本门槛：开启后当 AI 回复命中情绪或关键词时自动触发单次柔和反馈（单轮最多 1 条，受独立冷却、软衰减与急停硬锁保护）。
+          </p>
+          <div className="space-y-1.5">
+            {rules.map((rule) => (
+              <div
+                key={rule.id}
+                className={`rounded-lg border px-2 py-1.5 text-[10px] ${
+                  rule.enabled ? 'border-rose-300 bg-white' : 'border-slate-200/80 bg-white/60 opacity-80'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <label className="flex min-w-0 flex-1 items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rule.enabled}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        commit(
+                          rules.map((r) => (r.id === rule.id ? { ...r, enabled: checked } : r)),
+                          checked ? `⚡ 已启用硬件联动规则「${rule.name}」` : `已暂停规则「${rule.name}」`,
+                        );
+                      }}
+                      className="rounded accent-rose-500"
+                    />
+                    <span className="truncate font-bold text-slate-800">{rule.name}</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => commit(rules.filter((r) => r.id !== rule.id), `已删除规则「${rule.name}」`)}
+                    className="text-[9px] font-bold text-slate-400 hover:text-rose-600"
+                  >
+                    删
+                  </button>
+                </div>
+                <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5 text-[9px] text-slate-500">
+                  <span>
+                    {rule.matchType === 'emotion'
+                      ? `情绪：${EMOTION_RULE_LABELS[rule.emotion || 'blush']}`
+                      : `关键词：${rule.keywords.join(' / ') || '未填'}`}
+                    {' · '}
+                    {rule.action === 'ems_wave' ? `波形(${rule.waveName || 'breath'})` : rule.action === 'toy_motor' ? '跳蛋' : `电击(${rule.channel})`}
+                    {' · '}
+                    {rule.durationSec}s · 冷却 {rule.cooldownSec}s
+                  </span>
+                  <label className="flex items-center gap-1">
+                    <span>强度</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={40}
+                      value={rule.intensity}
+                      onChange={(e) => {
+                        const nextVal = Math.min(40, Math.max(1, Math.round(Number(e.target.value) || 1)));
+                        commit(rules.map((r) => (r.id === rule.id ? { ...r, intensity: nextVal } : r)));
+                      }}
+                      className="w-11 rounded border border-rose-200 bg-rose-50/40 px-1 py-0.5 text-center font-mono text-[9.5px] font-bold text-rose-700"
+                    />
+                  </label>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="rounded-lg border border-dashed border-rose-200 bg-white/80 p-2 space-y-1.5">
+            <div className="text-[9.5px] font-bold text-rose-700">+ 新增自定义关键词微反馈规则</div>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+              <input
+                type="text"
+                maxLength={32}
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder="规则名（如：摸头奖励）"
+                className="rounded border border-slate-200 bg-white px-2 py-1 text-[10px]"
+              />
+              <input
+                type="text"
+                maxLength={80}
+                value={newKeywords}
+                onChange={(e) => setNewKeywords(e.target.value)}
+                placeholder="关键词（逗号分隔）"
+                className="rounded border border-slate-200 bg-white px-2 py-1 text-[10px]"
+              />
+              <div className="flex items-center gap-1">
+                <input
+                  type="number"
+                  min={1}
+                  max={40}
+                  value={newIntensity}
+                  onChange={(e) => setNewIntensity(Math.min(40, Math.max(1, Math.round(Number(e.target.value) || 8))))}
+                  className="w-14 rounded border border-slate-200 bg-white px-1.5 py-1 text-center font-mono text-[10px]"
+                  title="安全强度 (1-40)"
+                />
+                <button
+                  type="button"
+                  disabled={!newKeywords.trim()}
+                  onClick={() => {
+                    const kws = newKeywords.split(/[,，、\s]+/).map((s) => s.trim()).filter(Boolean);
+                    if (kws.length === 0) return;
+                    const created: TavernHardwareTriggerRule = {
+                      id: `hw_rule_${Date.now().toString(36)}`,
+                      name: newName.trim() || `暗号 · ${kws[0]}`,
+                      enabled: true,
+                      matchType: 'keyword',
+                      keywords: kws,
+                      action: 'ems_pulse',
+                      channel: 'A',
+                      intensity: newIntensity,
+                      durationSec: 2,
+                      cooldownSec: 30,
+                    };
+                    commit([created, ...rules], `已新增并启用规则「${created.name}」`);
+                    setNewName('');
+                    setNewKeywords('');
+                  }}
+                  className="flex-1 rounded bg-rose-500 px-2 py-1 text-[10px] font-black text-white hover:bg-rose-600 disabled:opacity-40"
+                >
+                  添加
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

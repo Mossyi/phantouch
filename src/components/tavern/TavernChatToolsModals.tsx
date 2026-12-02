@@ -52,6 +52,12 @@ import {
   type TavernWallpaperFilterConfig,
 } from '../../core/tavern/tavernWallpaperFilters';
 import {
+  buildTransferredChatPayload,
+  type TavernChatTransferInputMessage,
+} from '../../core/tavern/tavernChatTransfer';
+import type { TavernStoredMessage } from '../../core/tavern/tavernData';
+import type { TavernVariableMap } from '../../core/tavern/tavernVariables';
+import {
   TAVERN_MACRO_CATALOG,
   TAVERN_MACRO_CATEGORY_LABELS,
   expandTavernMacros,
@@ -5578,6 +5584,192 @@ export const TavernSlashCommandBrowserModal: React.FC<TavernSlashCommandBrowserM
               <div className="py-8 text-center text-[11px] text-slate-400">未匹配到相关斜杠命令</div>
             )}
           </div>
+        </div>
+      </div>
+    </div>
+  );
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
+export interface TavernChatTransferModalProps {
+  open: boolean;
+  onClose: () => void;
+  sourceCard: TavernCharacterCard;
+  allCards: TavernCharacterCard[];
+  messages: TavernChatTransferInputMessage[];
+  memorySummary?: string;
+  variables?: TavernVariableMap;
+  onConfirmTransfer: (payload: {
+    targetCard: TavernCharacterCard;
+    messages: TavernStoredMessage[];
+    memorySummary?: string;
+    variables?: TavernVariableMap;
+    rewrittenMessages: number;
+  }) => Promise<void> | void;
+}
+
+export const TavernChatTransferModal: React.FC<TavernChatTransferModalProps> = ({
+  open,
+  onClose,
+  sourceCard,
+  allCards,
+  messages,
+  memorySummary,
+  variables,
+  onConfirmTransfer,
+}) => {
+  const targetOptions = useMemo(
+    () => allCards.filter((c) => c.id !== sourceCard.id),
+    [allCards, sourceCard.id],
+  );
+  const [targetCardId, setTargetCardId] = useState<string>(() => targetOptions[0]?.id || '');
+  const [startFloor, setStartFloor] = useState(1);
+  const [endFloor, setEndFloor] = useState(Math.max(1, messages.length));
+  const [rewriteCharName, setRewriteCharName] = useState(true);
+  const [preserveMemory, setPreserveMemory] = useState(true);
+  const [preserveVariables, setPreserveVariables] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setStartFloor(1);
+      setEndFloor(Math.max(1, messages.length));
+      if (!targetOptions.some((c) => c.id === targetCardId)) {
+        setTargetCardId(targetOptions[0]?.id || '');
+      }
+    }
+  }, [open, messages.length, targetOptions]);
+
+  if (!open) return null;
+
+  const targetCard = targetOptions.find((c) => c.id === targetCardId) || null;
+  const preview = targetCard
+    ? buildTransferredChatPayload({
+        sourceCard,
+        targetCard,
+        messages,
+        memorySummary,
+        variables,
+        options: { startFloor, endFloor, rewriteCharName, preserveMemory, preserveVariables },
+      })
+    : null;
+
+  const content = (
+    <div
+      className="fixed inset-0 z-[105] flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[86vh] supports-[height:100dvh]:max-h-[86dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex shrink-0 items-center justify-between border-b border-pink-100 bg-gradient-to-r from-pink-50 via-white to-indigo-50 px-4 py-3">
+          <div>
+            <h4 className="text-xs font-black text-slate-800">🔁 跨角色无损转档 / 换人续演（Chat Transfer）</h4>
+            <p className="text-[9.5px] text-slate-500">将当前剧情复制到另一张角色卡（原角色对话保持不动）</p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭跨角色转档" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div data-allow-scroll="true" className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4 text-xs">
+          {targetOptions.length === 0 ? (
+            <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-800">
+              当前角色库只有 1 张角色卡，请先导入或创建另一张角色卡后再使用跨角色转档。
+            </p>
+          ) : (
+            <>
+              <label className="block space-y-1">
+                <span className="font-bold text-slate-700">目标接收角色卡</span>
+                <select
+                  value={targetCardId}
+                  onChange={(e) => setTargetCardId(e.target.value)}
+                  className="w-full rounded-xl border border-pink-200 bg-white px-2.5 py-2 text-xs text-slate-800"
+                >
+                  {targetOptions.map((c) => (
+                    <option key={c.id} value={c.id}>{c.nickname || c.name}（{c.tag || '角色'}）</option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block space-y-1">
+                  <span className="text-[10.5px] font-bold text-slate-600">起始楼层 (1..{Math.max(1, messages.length)})</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={Math.max(1, messages.length)}
+                    value={startFloor}
+                    onChange={(e) => setStartFloor(Math.max(1, Math.min(messages.length, Number(e.target.value) || 1)))}
+                    className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 font-mono text-xs"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-[10.5px] font-bold text-slate-600">结束楼层</span>
+                  <input
+                    type="number"
+                    min={startFloor}
+                    max={Math.max(1, messages.length)}
+                    value={endFloor}
+                    onChange={(e) => setEndFloor(Math.max(startFloor, Math.min(messages.length, Number(e.target.value) || messages.length)))}
+                    className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 font-mono text-xs"
+                  />
+                </label>
+              </div>
+
+              <div className="space-y-1.5 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-2.5 text-[11px]">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={rewriteCharName} onChange={(e) => setRewriteCharName(e.target.checked)} className="rounded accent-pink-500" />
+                  <span>自动把正文中的「{sourceCard.nickname || sourceCard.name}」改写为「{targetCard?.nickname || targetCard?.name}」</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={preserveMemory} onChange={(e) => setPreserveMemory(e.target.checked)} className="rounded accent-pink-500" />
+                  <span>连带迁移长期记忆摘要</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={preserveVariables} onChange={(e) => setPreserveVariables(e.target.checked)} className="rounded accent-pink-500" />
+                  <span>连带迁移会话变量</span>
+                </label>
+              </div>
+
+              {preview && (
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 px-3 py-2 text-[10.5px] text-indigo-800">
+                  预计转档 <strong>{preview.stats.messageCount}</strong> 楼（约 {preview.stats.totalChars} 字），
+                  自动改写角色名 <strong>{preview.stats.rewrittenMessages}</strong> 条；目标角色原有对话会自动备份为存档。
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-pink-100 bg-slate-50/70 px-4 py-2.5">
+          <button type="button" onClick={onClose} className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-600">
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={busy || !targetCard || !preview || preview.messages.length === 0}
+            onClick={async () => {
+              if (!targetCard || !preview) return;
+              setBusy(true);
+              try {
+                await onConfirmTransfer({
+                  targetCard,
+                  messages: preview.messages,
+                  memorySummary: preview.memorySummary,
+                  variables: preview.variables,
+                  rewrittenMessages: preview.stats.rewrittenMessages,
+                });
+                onClose();
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className="rounded-xl bg-gradient-to-r from-pink-500 to-indigo-600 px-3.5 py-1.5 text-[11px] font-black text-white shadow-sm disabled:opacity-45"
+          >
+            {busy ? '正在转档…' : '确认无损转档'}
+          </button>
         </div>
       </div>
     </div>

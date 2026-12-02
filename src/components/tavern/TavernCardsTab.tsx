@@ -38,6 +38,16 @@ import {
   recordCardRevision,
   type TavernCardRevisionEntry,
 } from '../../core/tavern/tavernCardRevisions';
+import {
+  SUGGESTED_DESCRIPTION_STAGES,
+  buildCardPatchFromDescriptionVariant,
+  deleteCardDescriptionVariant,
+  diffCardAgainstVariant,
+  loadCardDescriptionVariants,
+  saveCardDescriptionVariant,
+  snapshotCardAsDescriptionVariant,
+  type TavernDescriptionVariant,
+} from '../../core/tavern/tavernAlternateDescriptions';
 const TavernCardRevisionsModal = lazy(() =>
   import('./TavernCardRevisionsModal').then((m) => ({ default: m.TavernCardRevisionsModal })),
 );
@@ -225,6 +235,8 @@ export const TavernCardsTab: React.FC<Props> = ({
   useOverlayBack(() => setShowLifetimeStatsModal(false), showLifetimeStatsModal);
   const [altGreetingHint, setAltGreetingHint] = useState('');
   const [generatingAltGreeting, setGeneratingAltGreeting] = useState(false);
+  const [altDescNameDraft, setAltDescNameDraft] = useState('');
+  const [altDescVersion, setAltDescVersion] = useState(0);
   const [revealedSpoilerIds, setRevealedSpoilerIds] = useState<Set<string>>(() => new Set());
   const spoilerFreeMode = store.getGenerationConfig().spoilerFreeMode === true;
   const [pendingDuplicateImport, setPendingDuplicateImport] = useState<{
@@ -2598,6 +2610,105 @@ export const TavernCardsTab: React.FC<Props> = ({
                             </li>
                           ))}
                         </ul>
+                      )}
+                    </div>
+                  </details>
+                );
+              })()}
+
+              {/* ST AlternateDescriptions：同角色多阶段备选人设快照 */}
+              {(() => {
+                const variants: TavernDescriptionVariant[] = loadCardDescriptionVariants(editingCard.id);
+                void altDescVersion;
+                return (
+                  <details className="rounded-2xl border border-violet-200/80 bg-violet-50/40 p-2.5">
+                    <summary className="cursor-pointer select-none text-[10.5px] font-black text-violet-800">
+                      🎭 多阶段备选人设（AlternateDescriptions · {variants.length} 套）
+                    </summary>
+                    <div className="mt-2 space-y-2 text-[10px]">
+                      <p className="text-[9.5px] text-slate-500">
+                        将当前「描述 / 性格 / 场景 / 附加指令」保存为阶段快照（如初遇 / 破防 / 热恋 / 黑化），支持 1 秒热切或在聊天中用 <code className="rounded bg-white px-1 font-mono">/desc-switch 阶段名</code> 推进角色演变。
+                      </p>
+                      <div className="flex flex-wrap gap-1">
+                        {SUGGESTED_DESCRIPTION_STAGES.map((stage) => (
+                          <button
+                            key={stage}
+                            type="button"
+                            onClick={() => setAltDescNameDraft(stage)}
+                            className="rounded-full border border-violet-200 bg-white px-2 py-0.5 text-[9px] font-bold text-violet-700 hover:bg-violet-100"
+                          >
+                            {stage}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          maxLength={40}
+                          value={altDescNameDraft}
+                          onChange={(e) => setAltDescNameDraft(e.target.value)}
+                          placeholder="输入阶段名称，将当前编辑设定另存为快照…"
+                          className="min-w-0 flex-1 rounded-lg border border-violet-200 bg-white px-2 py-1 text-[10.5px] text-slate-800 outline-none focus:border-violet-400"
+                        />
+                        <button
+                          type="button"
+                          disabled={!altDescNameDraft.trim()}
+                          onClick={() => {
+                            const snap = snapshotCardAsDescriptionVariant(editingCard, altDescNameDraft.trim(), altDescNameDraft.trim());
+                            saveCardDescriptionVariant(editingCard.id, snap);
+                            setAltDescVersion((v) => v + 1);
+                            showNotice(`🎭 已保存阶段人设快照「${snap.name}」`);
+                            setAltDescNameDraft('');
+                          }}
+                          className="shrink-0 rounded-lg bg-violet-600 px-2.5 py-1 text-[10px] font-black text-white hover:bg-violet-700 disabled:opacity-40"
+                        >
+                          保存快照
+                        </button>
+                      </div>
+                      {variants.length > 0 && (
+                        <div className="space-y-1.5">
+                          {variants.map((variant) => {
+                            const diffs = diffCardAgainstVariant(editingCard, variant).filter((d) => d.changed);
+                            return (
+                              <div key={variant.id} className="flex items-center justify-between gap-2 rounded-xl border border-violet-200/80 bg-white px-2.5 py-1.5">
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="truncate font-black text-slate-800">{variant.name}</span>
+                                    <span className="shrink-0 text-[8.5px] text-slate-400">
+                                      {diffs.length === 0 ? '与当前一致' : `差异: ${diffs.map((d) => d.field).join('、')}`}
+                                    </span>
+                                  </div>
+                                  <p className="truncate text-[9px] text-slate-500">
+                                    {variant.personality || variant.description || variant.scenario || '空设定'}
+                                  </p>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const patch = buildCardPatchFromDescriptionVariant(variant);
+                                      setEditingCard((prev) => (prev ? { ...prev, ...patch } : prev));
+                                      showNotice(`⚡ 已载入阶段人设「${variant.name}」（记得点击底部保存角色卡）`);
+                                    }}
+                                    className="rounded-lg border border-violet-300 bg-violet-50 px-2 py-0.5 text-[9.5px] font-bold text-violet-700 hover:bg-violet-100"
+                                  >
+                                    载入
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      deleteCardDescriptionVariant(editingCard.id, variant.id);
+                                      setAltDescVersion((v) => v + 1);
+                                    }}
+                                    className="rounded-lg border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[9.5px] font-bold text-rose-600"
+                                  >
+                                    删
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
                       )}
                     </div>
                   </details>

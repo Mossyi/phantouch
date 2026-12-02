@@ -193,6 +193,10 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'char-set', usage: '/char-set <notes|scenario|personality|description|system> <新内容>', description: 'ST 1.17 动态更新当前角色卡指定设定字段（自动留存版本快照）', insertText: '/char-set notes ', category: 'chat' },
   { name: 'bg-folder', usage: '/bg-folder <文件夹名>', description: 'ST 1.17 从指定壁纸虚拟文件夹随机切换一张场景背景', insertText: '/bg-folder ', category: 'chat' },
   { name: 'sysprompt-override', usage: '/sysprompt-override [mode=replace|append] <文本|clear>', description: 'ST 1.14 设置或清空当前会话独立的系统提示词覆盖', insertText: '/sysprompt-override ', category: 'prompt' },
+  { name: 'desc-switch', usage: '/desc-switch <阶段快照名或序号>', description: 'ST AlternateDescriptions：1 秒切换同角色多阶段备选人设快照', insertText: '/desc-switch ', category: 'chat' },
+  { name: 'bgm', usage: '/bgm <雨夜|雷暴|壁炉|海边|心跳|咖啡馆|夏夜虫鸣|地牢回响|off>', description: 'ST Dynamic Audio：切换内置 8 场景程序化氛围音景或关闭', insertText: '/bgm ', category: 'chat' },
+  { name: 'arena', usage: '/arena [测试台词]', description: '打开多模型双通道 A/B 擂台对比，并发测试两家模型文笔', insertText: '/arena ', category: 'chat' },
+  { name: 'transfer', usage: '/transfer', description: '打开跨角色无损转档弹窗，将当前剧情复制到另一张角色卡', insertText: '/transfer', category: 'chat' },
   { name: 'help', usage: '/help', description: '显示全部斜杠命令与 STscript 用法', insertText: '/help', category: 'script' },
 ];
 
@@ -341,6 +345,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'db-list', 'db-get', 'db-add', 'db-update', 'db-enable', 'db-disable', 'db-del',
   'delay', 'beep', 'abort', 'add', 'sub', 'mul', 'div', 'char-get', 'clipboard-set', 'branch-create', 'checkpoint-list',
   'checkpoint-create', 'checkpoint-go', 'guided', 'swipe-go', 'swipe-del', 'reasoning-get', 'reasoning-set', 'char-set', 'bg-folder', 'sysprompt-override',
+  'desc-switch', 'bgm', 'arena', 'transfer',
 ]);
 
 export const MAX_STSCRIPT_STEPS = 64;
@@ -573,6 +578,14 @@ export interface TavernSlashScriptHost {
   switchBackgroundFolder?: (folder: string) => string | null;
   /** ST 1.14 `/sysprompt-override` 读写当前会话独立系统提示词覆盖 */
   setChatSystemPromptOverride?: (text: string | null, mode?: 'replace' | 'append') => string;
+  /** ST AlternateDescriptions `/desc-switch` 切换同角色备选阶段人设 */
+  switchCharacterDescriptionVariant?: (query: string) => Promise<string | null> | string | null;
+  /** ST Dynamic Audio `/bgm` 切换内置 8 场景氛围音景或静音 */
+  switchSceneBgm?: (query: string) => Promise<string | null> | string | null;
+  /** 打开多模型双通道 A/B 擂台弹窗 */
+  openModelArena?: (initialPrompt?: string) => void;
+  /** 打开跨角色无损转档弹窗 */
+  openChatTransfer?: () => void;
   rng?: () => number;
 }
 
@@ -2019,6 +2032,58 @@ const runPipelineSegments = async (
           }
         } else {
           host.notice('当前环境不支持 /sysprompt-override');
+        }
+        break;
+      }
+
+      case 'desc-switch': {
+        const query = stripSurroundingQuotes(arg || state.pipe).trim();
+        if (!query) {
+          host.notice('用法：/desc-switch <阶段快照名或序号>');
+          break;
+        }
+        if (host.switchCharacterDescriptionVariant) {
+          const switched = await host.switchCharacterDescriptionVariant(query);
+          state.pipe = switched || '';
+          if (isStandaloneSingle) host.notice(switched ? `🎭 已切换至阶段人设「${switched}」` : `未找到匹配的备选人设：${query}`);
+        } else {
+          host.notice('当前环境不支持 /desc-switch');
+        }
+        break;
+      }
+
+      case 'bgm': {
+        const query = stripSurroundingQuotes(arg || state.pipe).trim();
+        if (!query) {
+          host.notice('用法：/bgm <雨夜|雷暴|壁炉|海边|心跳|咖啡馆|夏夜虫鸣|地牢回响|off>');
+          break;
+        }
+        if (host.switchSceneBgm) {
+          const result = await host.switchSceneBgm(query);
+          state.pipe = result || '';
+          if (isStandaloneSingle) host.notice(result || `未识别的氛围音景：${query}`);
+        } else {
+          host.notice('当前环境不支持 /bgm');
+        }
+        break;
+      }
+
+      case 'arena': {
+        const seedPrompt = stripSurroundingQuotes(arg || state.pipe).trim();
+        if (host.openModelArena) {
+          host.openModelArena(seedPrompt || undefined);
+          state.pipe = seedPrompt;
+        } else {
+          host.notice('当前环境不支持 /arena');
+        }
+        break;
+      }
+
+      case 'transfer': {
+        if (host.openChatTransfer) {
+          host.openChatTransfer();
+        } else {
+          host.notice('当前环境不支持 /transfer');
         }
         break;
       }

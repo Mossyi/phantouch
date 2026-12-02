@@ -43,6 +43,7 @@ import {
   type SillyTavernRegexScript,
 } from '../../core/tavern/tavernRegexScripts';
 import { parseImmersiveStory, type ImmersiveCastContext, type ImmersiveMemoryFacts } from '../../core/tavern/immersiveStory';
+import { analyzeLogprobsHeatmap } from '../../core/tavern/tavernLogprobsHeatmap';
 import type { ImmersiveTemplate } from '../../core/tavern/immersiveTemplates';
 import { TavernAvatar } from './TavernAvatar';
 import { TavernAudioPlayer } from './TavernAudioPlayer';
@@ -157,6 +158,8 @@ export interface TavernMessageItemProps {
   /** 该楼层绑定的静默存档点标题（存在时在气泡旁显示可点击的 🚩 存档点徽章） */
   checkpointLabel?: string;
   onOpenCheckpoint?: () => void;
+  /** 点击热力图词元时打开 Logprobs 分歧词重续弹窗 */
+  onOpenLogprobsModal?: (msg: ChatMsg) => void;
 }
 
 export const areTavernMessageItemPropsEqual = (
@@ -327,6 +330,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   onCaptionMessageImage,
   checkpointLabel,
   onOpenCheckpoint,
+  onOpenLogprobsModal,
 }) => {
   const [thinkingOpen, setThinkingOpen] = React.useState(reasoningAutoExpand);
   React.useEffect(() => {
@@ -337,6 +341,11 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   const [manualSandboxOpen, setManualSandboxOpen] = React.useState(false);
   const [showOriginalToggle, setShowOriginalToggle] = React.useState(false);
   const [showMoreActions, setShowMoreActions] = React.useState(false);
+  const [showLogprobHeatmap, setShowLogprobHeatmap] = React.useState(false);
+  const logprobHeatmap = React.useMemo(
+    () => (!isUser && Array.isArray(msg.logprobs) && msg.logprobs.length > 0 ? analyzeLogprobsHeatmap(msg.logprobs) : null),
+    [isUser, msg.logprobs],
+  );
   const [longExpanded, setLongExpanded] = React.useState(false);
   const [swipeOffsetX, setSwipeOffsetX] = React.useState(0);
   const localTouchOriginRef = React.useRef<{ x: number; y: number } | null>(null);
@@ -991,6 +1000,60 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                 <span>🚩</span>
                 <span className="max-w-[96px] truncate">{checkpointLabel}</span>
               </button>
+            )}
+            {logprobHeatmap && logprobHeatmap.tokenCount > 0 && (
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); setShowLogprobHeatmap((v) => !v); }}
+                title={`ST 词元置信度热力图 · 平均确信 ${logprobHeatmap.avgConfidencePct}% · 困惑度 PPL ${logprobHeatmap.perplexity}（${logprobHeatmap.qualityLabel}）`}
+                className={`ml-1 inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[9px] font-bold align-middle transition ${
+                  showLogprobHeatmap
+                    ? 'border-violet-400 bg-violet-100 text-violet-800'
+                    : 'border-slate-200 bg-white/85 text-slate-600 hover:border-violet-300 hover:text-violet-700'
+                }`}
+              >
+                <span>🌡️ {logprobHeatmap.avgConfidencePct}%</span>
+                <span className="font-mono text-[8px] opacity-80">PPL {logprobHeatmap.perplexity}</span>
+              </button>
+            )}
+            {showLogprobHeatmap && logprobHeatmap && logprobHeatmap.tokenCount > 0 && (
+              <div className="mt-1.5 rounded-xl border border-violet-200/80 bg-white/95 p-2 text-[10.5px] leading-relaxed shadow-xs">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1 text-[9px] text-slate-500">
+                  <span className="font-bold text-violet-700">
+                    🌡️ 词元概率热力图 · {logprobHeatmap.qualityLabel}（低确信 {logprobHeatmap.lowConfidenceCount} 词）
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="rounded bg-emerald-100 px-1 text-emerald-800">高</span>
+                    <span className="rounded bg-amber-100 px-1 text-amber-800">中</span>
+                    <span className="rounded bg-rose-200 px-1 text-rose-900">疑/幻觉</span>
+                    {onOpenLogprobsModal && (
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); onOpenLogprobsModal(msg); }}
+                        className="rounded border border-violet-300 bg-violet-50 px-1.5 py-0.5 font-bold text-violet-700 hover:bg-violet-100"
+                      >
+                        分歧词重续
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-0.5 font-sans">
+                  {logprobHeatmap.tokens.slice(0, 260).map((tk) => (
+                    <button
+                      key={tk.index}
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); onOpenLogprobsModal?.(msg); }}
+                      title={`#${tk.index + 1} "${tk.token}" · 概率 ${tk.pct}% (logprob ${tk.logprob.toFixed(2)})${tk.topAlternatives.length > 0 ? ` · Top: ${tk.topAlternatives.map((a) => `${a.token}(${a.pct}%)`).join(', ')}` : ''}`}
+                      className={`rounded border px-0.5 leading-snug transition hover:ring-1 hover:ring-violet-400 ${tk.chipClass}`}
+                    >
+                      {tk.token.replace(/\n/g, '↵')}
+                    </button>
+                  ))}
+                  {logprobHeatmap.tokens.length > 260 && (
+                    <span className="text-[9px] text-slate-400">…共 {logprobHeatmap.tokens.length} 词，点击「分歧词重续」查看全部</span>
+                  )}
+                </div>
+              </div>
             )}
             {msg.translatedContent && (
               <div data-tavern-translation className="tavern-translation rounded-xl border px-2.5 py-2">

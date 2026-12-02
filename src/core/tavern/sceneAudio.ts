@@ -1,9 +1,88 @@
 import { readPreference, writePreference } from '../ui/localPreferences';
 
-export type SceneSound = 'rain' | 'fireplace' | 'sea' | 'music';
+export type SceneSound =
+  | 'rain'
+  | 'thunder'
+  | 'fireplace'
+  | 'sea'
+  | 'heartbeat'
+  | 'cafe'
+  | 'night_forest'
+  | 'dungeon'
+  | 'music';
+export type BuiltinSceneSound = Exclude<SceneSound, 'music'>;
 export interface SceneAudioSettings { sound: SceneSound; volume: number }
-export const SCENE_SOUNDS: Record<SceneSound, string> = { rain: '雨夜', fireplace: '壁炉', sea: '海边', music: '本地音乐' };
+export const SCENE_SOUNDS: Record<SceneSound, string> = {
+  rain: '雨夜',
+  thunder: '雷暴',
+  fireplace: '壁炉',
+  sea: '海边',
+  heartbeat: '心跳',
+  cafe: '咖啡馆',
+  night_forest: '夏夜虫鸣',
+  dungeon: '地牢回响',
+  music: '本地音乐',
+};
 export const TAVERN_DYNAMIC_AUDIO_KEY = 'ycy_tavern_dynamic_audio_v1';
+export const TAVERN_CUSTOM_AUDIO_RULES_KEY = 'ycy_tavern_scene_audio_rules_v1';
+
+export interface SceneAudioKeywordRule {
+  id: string;
+  keyword: string;
+  sound: BuiltinSceneSound;
+  enabled: boolean;
+}
+
+const BUILTIN_SOUNDS = new Set<string>(['rain', 'thunder', 'fireplace', 'sea', 'heartbeat', 'cafe', 'night_forest', 'dungeon']);
+
+export const loadSceneAudioKeywordRules = (): SceneAudioKeywordRule[] => {
+  const raw = readPreference<unknown>(TAVERN_CUSTOM_AUDIO_RULES_KEY, []);
+  if (!Array.isArray(raw)) return [];
+  const out: SceneAudioKeywordRule[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<SceneAudioKeywordRule>;
+    const keyword = String(obj.keyword || '').trim().slice(0, 40);
+    const sound = String(obj.sound || '').trim();
+    if (!keyword || !BUILTIN_SOUNDS.has(sound)) continue;
+    out.push({
+      id: String(obj.id || `sar_${out.length}`).slice(0, 48),
+      keyword,
+      sound: sound as BuiltinSceneSound,
+      enabled: obj.enabled !== false,
+    });
+    if (out.length >= 30) break;
+  }
+  return out;
+};
+
+export const saveSceneAudioKeywordRules = (rules: SceneAudioKeywordRule[]): SceneAudioKeywordRule[] => {
+  const clean = rules
+    .map((r, idx) => ({
+      id: String(r.id || `sar_${Date.now().toString(36)}_${idx}`).slice(0, 48),
+      keyword: String(r.keyword || '').trim().slice(0, 40),
+      sound: (BUILTIN_SOUNDS.has(r.sound) ? r.sound : 'rain') as BuiltinSceneSound,
+      enabled: r.enabled !== false,
+    }))
+    .filter((r) => r.keyword.length > 0)
+    .slice(0, 30);
+  writePreference(TAVERN_CUSTOM_AUDIO_RULES_KEY, clean);
+  return clean;
+};
+
+export const resolveSceneSoundByName = (query: string): BuiltinSceneSound | 'off' | null => {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return null;
+  if (['off', 'stop', 'none', 'mute', '关闭', '停止', '静音'].includes(q)) return 'off';
+  if (BUILTIN_SOUNDS.has(q)) return q as BuiltinSceneSound;
+  for (const [key, label] of Object.entries(SCENE_SOUNDS)) {
+    if (key === 'music') continue;
+    if (label.toLowerCase() === q || label.toLowerCase().includes(q) || key.includes(q)) {
+      return key as BuiltinSceneSound;
+    }
+  }
+  return null;
+};
 
 export const isDynamicSceneAudioEnabled = (): boolean => (
   readPreference<boolean>(TAVERN_DYNAMIC_AUDIO_KEY, false) === true
@@ -16,20 +95,46 @@ export const setDynamicSceneAudioEnabled = (enabled: boolean): boolean => {
 };
 
 /**
- * ST `Dynamic Audio` 场景关键词/情绪驱动自动音轨推导：
- * 根据最新回复的场景氛围词自动匹配最贴合的内置环境音轨（雨夜 / 壁炉 / 海边），未明确命中返回 null（保持当前音轨不变）。
+ * ST `Dynamic Audio` 8 场景关键词/情绪驱动自动音轨推导：
+ * 优先匹配用户自定义关键词规则，再按 8 套内置场景词典匹配最贴合氛围音轨；未明确命中返回 null。
  */
-export const inferSceneSoundFromText = (text: string): Exclude<SceneSound, 'music'> | null => {
+export const inferSceneSoundFromText = (
+  text: string,
+  customRules?: readonly SceneAudioKeywordRule[],
+): BuiltinSceneSound | null => {
   const sample = String(text || '').slice(-1_200);
   if (!sample.trim()) return null;
-  if (/(?:大雨|暴雨|细雨|雨夜|雨滴|雨声|雷声|雷鸣|打雷|淅淅沥沥|雨幕|屋檐滴水|thunder|rainstorm|rainfall)/i.test(sample)) {
+  const rules = customRules ?? loadSceneAudioKeywordRules();
+  const lower = sample.toLowerCase();
+  for (const rule of rules) {
+    if (!rule.enabled || !rule.keyword.trim()) continue;
+    if (lower.includes(rule.keyword.trim().toLowerCase())) {
+      return rule.sound;
+    }
+  }
+  if (/(?:雷暴|惊雷|闪电|电闪雷鸣|thunderstorm|lightning|thunderclap)/i.test(sample)) {
+    return 'thunder';
+  }
+  if (/(?:大雨|暴雨|细雨|雨夜|雨滴|雨声|雷声|雷鸣|打雷|淅淅沥沥|雨幕|屋檐滴水|rainstorm|rainfall|drizzle)/i.test(sample)) {
     return 'rain';
+  }
+  if (/(?:心跳加速|剧烈心跳|怦怦直跳|胸口起伏|急促喘息|耳畔呼吸|脉搏跳动|heartbeat|pounding heart)/i.test(sample)) {
+    return 'heartbeat';
   }
   if (/(?:壁炉|篝火|柴火|炉火|火塘|噼啪作响|火星四溅|木炭|暖炉|fireplace|campfire|crackling fire)/i.test(sample)) {
     return 'fireplace';
   }
   if (/(?:海浪|海边|沙滩|海岸|潮汐|甲板|海风|礁石|拍打岸边|waves|ocean|seashore|beach)/i.test(sample)) {
     return 'sea';
+  }
+  if (/(?:咖啡馆|咖啡厅|茶室|甜品店|午后书店|杯碟轻碰|街角小店|cafe|coffee shop|bistro)/i.test(sample)) {
+    return 'cafe';
+  }
+  if (/(?:虫鸣|蝉鸣|萤火虫|夏夜|竹林|林间夜风|山谷夜色|树影婆娑|crickets|night forest|fireflies)/i.test(sample)) {
+    return 'night_forest';
+  }
+  if (/(?:地牢|地下室|石室|铁链|暗室|密室|冰冷石壁|回声|dungeon|cellar|chains|vault)/i.test(sample)) {
+    return 'dungeon';
   }
   return null;
 };
@@ -137,22 +242,53 @@ export class SceneAudioPlayer {
         if (context.state !== 'running') throw new Error('音频尚未解锁，请再次点击播放。');
         const gain = context.createGain(); this.gain = gain;
         gain.connect(context.destination);
-        const buffer = context.createBuffer(1, context.sampleRate * 3, context.sampleRate);
+        const buffer = context.createBuffer(1, context.sampleRate * 4, context.sampleRate);
         const data = buffer.getChannelData(0);
         let previous = 0;
         for (let index = 0; index < data.length; index++) {
           const white = Math.random() * 2 - 1;
           previous = (previous + white * 0.03) / 1.03;
-          data[index] = settings.sound === 'fireplace' ? previous * 2 + (Math.random() < 0.0008 ? white * 0.4 : 0) : white * 0.22;
+          if (settings.sound === 'fireplace') {
+            data[index] = previous * 2 + (Math.random() < 0.0008 ? white * 0.4 : 0);
+          } else if (settings.sound === 'thunder') {
+            const t = index / context.sampleRate;
+            const rumble = Math.sin(t * 2.1) > 0.72 ? previous * 3.2 : previous * 0.9;
+            data[index] = white * 0.2 + rumble * 0.35;
+          } else if (settings.sound === 'heartbeat') {
+            const beatPhase = (index / context.sampleRate) % 0.96;
+            const lub = beatPhase < 0.14 ? Math.sin((beatPhase / 0.14) * Math.PI) * Math.sin(2 * Math.PI * 58 * beatPhase) : 0;
+            const dub = beatPhase >= 0.24 && beatPhase < 0.36 ? Math.sin(((beatPhase - 0.24) / 0.12) * Math.PI) * Math.sin(2 * Math.PI * 48 * beatPhase) * 0.72 : 0;
+            data[index] = (lub + dub) * 0.65 + previous * 0.08;
+          } else if (settings.sound === 'cafe') {
+            const murmur = Math.sin(index / 900) * 0.3 + 0.7;
+            data[index] = previous * 1.45 * murmur + (Math.random() < 0.0002 ? white * 0.18 : 0);
+          } else if (settings.sound === 'night_forest') {
+            const t = index / context.sampleRate;
+            const chirp = Math.sin(t * 14) > 0.55 ? Math.sin(2 * Math.PI * 4150 * t) * 0.045 : 0;
+            data[index] = previous * 0.65 + chirp;
+          } else if (settings.sound === 'dungeon') {
+            const t = index / context.sampleRate;
+            const drone = Math.sin(2 * Math.PI * 74 * t) * 0.12 + Math.sin(2 * Math.PI * 111 * t) * 0.06;
+            data[index] = previous * 1.5 + drone;
+          } else {
+            data[index] = white * 0.22;
+          }
         }
         const source = context.createBufferSource(); source.buffer = buffer; source.loop = true;
-        const filter = context.createBiquadFilter(); filter.type = 'lowpass';
-        filter.frequency.value = settings.sound === 'rain' ? 1800 : settings.sound === 'fireplace' ? 800 : 600;
+        const filter = context.createBiquadFilter(); filter.type = settings.sound === 'cafe' ? 'bandpass' : 'lowpass';
+        filter.frequency.value = settings.sound === 'rain' ? 1800
+          : settings.sound === 'thunder' ? 1100
+            : settings.sound === 'fireplace' ? 800
+              : settings.sound === 'heartbeat' ? 240
+                : settings.sound === 'cafe' ? 950
+                  : settings.sound === 'night_forest' ? 5200
+                    : settings.sound === 'dungeon' ? 380
+                      : 600;
         source.connect(filter); filter.connect(gain);
         this.sources.push(source);
-        if (settings.sound === 'sea') {
-          const swell = context.createOscillator(); swell.frequency.value = 0.12;
-          const depth = context.createGain(); depth.gain.value = 220;
+        if (settings.sound === 'sea' || settings.sound === 'dungeon') {
+          const swell = context.createOscillator(); swell.frequency.value = settings.sound === 'dungeon' ? 0.08 : 0.12;
+          const depth = context.createGain(); depth.gain.value = settings.sound === 'dungeon' ? 140 : 220;
           swell.connect(depth); depth.connect(filter.frequency);
           this.sources.push(swell); swell.start();
         }

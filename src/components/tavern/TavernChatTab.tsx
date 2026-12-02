@@ -180,11 +180,24 @@ import {
   injectGuidedPromptIntoMessages,
   peekOneShotGuidedPrompt,
   setOneShotGuidedPrompt,
-  TAVERN_GUIDED_PRESETS,
   type TavernGuidedGenMode,
   type TavernGuidedGenPayload,
 } from '../../core/tavern/tavernGuidedGen';
 import { recordCardRevision } from '../../core/tavern/tavernCardRevisions';
+import {
+  buildCardPatchFromDescriptionVariant,
+  findDescriptionVariantByQuery,
+} from '../../core/tavern/tavernAlternateDescriptions';
+import { evaluateHardwareTriggerRules } from '../../core/tavern/tavernHardwareTriggerRules';
+const TavernComposerDrawerBars = lazy(() =>
+  import('./TavernComposerDrawerBars').then((m) => ({ default: m.TavernComposerDrawerBars })),
+);
+const TavernModelArenaModal = lazy(() =>
+  import('./TavernModelArenaModal').then((m) => ({ default: m.TavernModelArenaModal })),
+);
+const TavernChatTransferModal = lazy(() =>
+  import('./TavernChatToolsModals').then((m) => ({ default: m.TavernChatTransferModal })),
+);
 const TavernWaifuPortraitBar = lazy(() =>
   import('./TavernWaifuPortraitBar').then((m) => ({ default: m.TavernWaifuPortraitBar })),
 );
@@ -475,6 +488,7 @@ import {
 import {
   inferSceneSoundFromText,
   isDynamicSceneAudioEnabled,
+  resolveSceneSoundByName,
   SCENE_SOUNDS,
   setDynamicSceneAudioEnabled,
 } from '../../core/tavern/sceneAudio';
@@ -1863,6 +1877,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [showChatSysPromptBar, setShowChatSysPromptBar] = useState(false);
   const [chatSysPromptDraft, setChatSysPromptDraft] = useState('');
   const [chatSysPromptMode, setChatSysPromptMode] = useState<'replace' | 'append'>('append');
+  const [showPersonaSwitcherBar, setShowPersonaSwitcherBar] = useState(false);
+  const [personaSwitcherVersion, setPersonaSwitcherVersion] = useState(0);
+  const [showModelArenaModal, setShowModelArenaModal] = useState(false);
+  const [arenaSeedPrompt, setArenaSeedPrompt] = useState('');
+  const [showChatTransferModal, setShowChatTransferModal] = useState(false);
   useEffect(() => {
     const sessId = branchLibraryRef.current?.activeSessionId || 'main';
     const nextKey = `${activeCard.id}::${sessId}`;
@@ -7108,6 +7127,30 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             ? `已设置本会话系统提示词覆盖（${saved.mode === 'replace' ? '完整覆写' : '追加模式'}，${saved.text.length} 字）`
             : '已清除本会话独立系统提示词覆盖';
         },
+        switchCharacterDescriptionVariant: async (query) => {
+          const matched = findDescriptionVariantByQuery(activeCard.id, query);
+          if (!matched) return null;
+          recordCardRevision(activeCard, `/desc-switch ${matched.name}`);
+          const ok = await store.patchCardInPlaceAsync(activeCard.id, buildCardPatchFromDescriptionVariant(matched));
+          return ok ? matched.name : null;
+        },
+        switchSceneBgm: async (query) => {
+          const resolved = resolveSceneSoundByName(query);
+          if (!resolved) return null;
+          if (resolved === 'off') {
+            sceneAudio.stop();
+            return '🔇 已关闭场景氛围音景';
+          }
+          await sceneAudio.switchSound(resolved);
+          return `🎵 已切换场景氛围音景：${SCENE_SOUNDS[resolved]}`;
+        },
+        openModelArena: (seed) => {
+          setArenaSeedPrompt(seed || input.trim());
+          setShowModelArenaModal(true);
+        },
+        openChatTransfer: () => {
+          setShowChatTransferModal(true);
+        },
         triggerSummarize: async () => {
           await runMemorySummary(messagesRef.current, memoryState);
         },
@@ -10209,6 +10252,36 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           void sceneAudio.switchSound(inferredSound);
         }
       }
+      if (
+        typeof evaluateHardwareTriggerRules === 'function'
+        && typeof executeShockTagCommands === 'function'
+        && activeCard.hardwareEnchanted
+        && roundHardwareScope
+        && stillAuthorizedHardware(roundHardwareScope)
+        && requestAlive()
+      ) {
+        const replyPlain = immersiveBodyText(reply);
+        const inferredEmo = deduceTavernEmotion({ reply: replyPlain }).emotion;
+        const hwRuleHit = evaluateHardwareTriggerRules({ text: replyPlain, emotion: inferredEmo });
+        if (hwRuleHit && authorizeRoundHardware(hwRuleHit.tool)) {
+          void executeShockTagCommands(
+            [{ tool: hwRuleHit.tool, args: hwRuleHit.args, rawJson: JSON.stringify(hwRuleHit.args) }],
+            DeviceManager.getInstance(),
+            authorizeRoundHardware,
+          ).then((results) => {
+            const first = results[0];
+            if (!first) return;
+            recordTavernHardwareAuditLog({
+              source: 'hardware_lorebook',
+              tool: hwRuleHit.tool,
+              label: `${hwRuleHit.rule.name} (${hwRuleHit.matchedReason})`,
+              summary: first.summary,
+              ok: first.success,
+              cardName: activeCard.nickname || activeCard.name,
+            });
+          }).catch(() => {});
+        }
+      }
 
       if (!isOOC && !voiceTurnRef.current && requestAlive()) {
         const textBody = immersiveBodyText(reply);
@@ -12087,6 +12160,38 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   </button>
                   <button
                     type="button"
+                    onClick={() => {
+                      setShowHeaderMoreMenu(false);
+                      setPersonaSwitcherVersion((v) => v + 1);
+                      setShowPersonaSwitcherBar((v) => !v);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-amber-50 hover:text-amber-700"
+                  >
+                    <span className="flex items-center gap-2"><span className="text-xs">🎭</span>1秒切玩家马甲</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHeaderMoreMenu(false);
+                      setArenaSeedPrompt(input.trim());
+                      setShowModelArenaModal(true);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-rose-50 hover:text-rose-700"
+                  >
+                    <span className="flex items-center gap-2"><span className="text-xs">⚔️</span>双模型 A/B 擂台</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHeaderMoreMenu(false);
+                      setShowChatTransferModal(true);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
+                  >
+                    <span className="flex items-center gap-2"><span className="text-xs">🔁</span>跨角色无损转档</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => { setShowHeaderMoreMenu(false); setShowGroupModal(true); }}
                     className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-600"
                   >
@@ -12501,6 +12606,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   onSaveCheckpoint={stableMsgHandlers.onSaveCheckpoint}
                   checkpointLabel={checkpointByMessageId.get(msg.id)}
                   onOpenCheckpoint={() => setShowBranchTree(true)}
+                  onOpenLogprobsModal={(m) => {
+                    if (m.logprobs && m.logprobs.length > 0) {
+                      setLogprobsModalTokens(m.logprobs);
+                      setLogprobsModalMessageId(m.id);
+                    }
+                  }}
                   onGenerateAiImage={stableMsgHandlers.onGenerateAiImage}
                   onSwitchCandidate={stableMsgHandlers.onSwitchCandidate}
                   onDeleteCandidate={stableMsgHandlers.onDeleteCandidate}
@@ -13370,241 +13481,93 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             </div>
           )}
 
-          {guidedPrompt && !showGuidedBar && (
-            <div className="mb-1.5 flex items-center justify-between gap-2 rounded-2xl border border-violet-200 bg-violet-50/90 px-2.5 py-1 text-[10.5px] text-violet-800">
-              <button
-                type="button"
-                onClick={() => {
-                  setGuidedDraftText(guidedPrompt.text);
-                  setGuidedDraftMode(guidedPrompt.mode);
+          {(guidedPrompt || showGuidedBar || showInputHistoryBar || showChatSysPromptBar || showPersonaSwitcherBar) && (
+            <React.Suspense fallback={null}>
+              <TavernComposerDrawerBars
+                guidedPrompt={guidedPrompt}
+                showGuidedBar={showGuidedBar}
+                guidedDraftText={guidedDraftText}
+                guidedDraftMode={guidedDraftMode}
+                onChangeGuidedDraftText={setGuidedDraftText}
+                onChangeGuidedDraftMode={setGuidedDraftMode}
+                onOpenGuidedBar={() => {
+                  if (guidedPrompt) {
+                    setGuidedDraftText(guidedPrompt.text);
+                    setGuidedDraftMode(guidedPrompt.mode);
+                  }
                   setShowGuidedBar(true);
                 }}
-                className="min-w-0 flex-1 truncate text-left font-bold"
-                title="点击编辑单轮导演引导"
-              >
-                🎯 单轮引导（{guidedPrompt.mode} · 仅下轮生效）：{guidedPrompt.text}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
+                onCloseGuidedBar={() => setShowGuidedBar(false)}
+                onClearGuidedPrompt={() => {
                   clearOneShotGuidedPrompt(getGuidedSessionKey());
                   setGuidedPromptState(null);
+                  setGuidedDraftText('');
+                  setShowGuidedBar(false);
                 }}
-                className="shrink-0 rounded-lg border border-violet-200 bg-white px-1.5 py-0.5 text-[9.5px] font-bold text-violet-600 hover:bg-violet-100"
-              >
-                清空
-              </button>
-            </div>
-          )}
-
-          {showGuidedBar && (
-            <div className="mb-1.5 space-y-1.5 rounded-2xl border border-violet-200 bg-white/95 p-2.5 shadow-sm">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-black text-violet-700">🎯 单轮临时导演引导（消费一次后自动清除）</span>
-                <button type="button" onClick={() => setShowGuidedBar(false)} className="text-[10px] font-bold text-slate-400 hover:text-slate-600">收起</button>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {TAVERN_GUIDED_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => {
-                      setGuidedDraftText(preset.text);
-                      setGuidedDraftMode(preset.mode);
-                    }}
-                    className="rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-[9.5px] font-bold text-violet-700 hover:bg-violet-100"
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-              <textarea
-                rows={2}
-                maxLength={1500}
-                value={guidedDraftText}
-                onChange={(e) => setGuidedDraftText(e.target.value)}
-                placeholder="输入仅对下一次回复生效的临时导演指令（支持 {{char}} / {{user}}）…"
-                className="w-full resize-none rounded-xl border border-violet-200 bg-violet-50/30 px-2.5 py-1.5 text-[11px] text-slate-800 outline-none focus:border-violet-400 focus:bg-white"
+                onMountGuidedPrompt={() => {
+                  const saved = setOneShotGuidedPrompt(getGuidedSessionKey(), { text: guidedDraftText, mode: guidedDraftMode });
+                  setGuidedPromptState(saved);
+                  setShowGuidedBar(false);
+                  showFeatureNotice(saved ? '🎯 单轮导演引导已挂载，下一次生成自动生效并清空' : '已清除单轮导演引导');
+                }}
+                showInputHistoryBar={showInputHistoryBar}
+                inputHistoryFilter={inputHistoryFilter}
+                inputHistoryEntries={inputHistoryEntries}
+                onChangeInputHistoryFilter={setInputHistoryFilter}
+                onPickInputHistory={(text) => {
+                  setInput(text);
+                  setShowInputHistoryBar(false);
+                  inputRef.current?.focus();
+                }}
+                onDeleteInputHistoryItem={(text) => {
+                  deleteTavernInputHistoryItem(text);
+                  setInputHistoryVersion((v) => v + 1);
+                }}
+                onClearCardInputHistory={() => {
+                  clearTavernInputHistory(activeCard.id);
+                  setInputHistoryVersion((v) => v + 1);
+                }}
+                onCloseInputHistoryBar={() => setShowInputHistoryBar(false)}
+                showChatSysPromptBar={showChatSysPromptBar}
+                chatSysPromptDraft={chatSysPromptDraft}
+                chatSysPromptMode={chatSysPromptMode}
+                onChangeChatSysPromptDraft={setChatSysPromptDraft}
+                onChangeChatSysPromptMode={setChatSysPromptMode}
+                onClearChatSysPrompt={() => {
+                  const sessId = branchLibraryRef.current?.activeSessionId || 'main';
+                  saveChatSystemPromptOverride(activeCard.id, sessId, null);
+                  setChatSysPromptOverrideState(null);
+                  setChatSysPromptDraft('');
+                  setShowChatSysPromptBar(false);
+                  showFeatureNotice('已清除本会话系统指令覆盖');
+                }}
+                onSaveChatSysPrompt={() => {
+                  const sessId = branchLibraryRef.current?.activeSessionId || 'main';
+                  const saved = saveChatSystemPromptOverride(activeCard.id, sessId, { text: chatSysPromptDraft, mode: chatSysPromptMode });
+                  setChatSysPromptOverrideState(saved);
+                  setShowChatSysPromptBar(false);
+                  showFeatureNotice(saved ? `📝 已保存本会话系统指令（${saved.mode === 'replace' ? '覆写' : '追加'}）` : '已清除本会话系统指令覆盖');
+                }}
+                onCloseChatSysPromptBar={() => setShowChatSysPromptBar(false)}
+                showPersonaSwitcherBar={showPersonaSwitcherBar}
+                playerPresets={(void personaSwitcherVersion, store.getPlayerProfile().presets)}
+                activeCardId={activeCard.id}
+                onActivatePersona={(preset) => {
+                  store.togglePlayerPreset(preset.id);
+                  const sessKey = branchLibraryRef.current?.activeSessionId || 'main';
+                  if (!preset.enabled) {
+                    setChatLockedPersonaId(`${activeCard.id}::${sessKey}`, preset.id);
+                  }
+                  setPersonaSwitcherVersion((v) => v + 1);
+                  showFeatureNotice(
+                    preset.enabled
+                      ? `已关闭玩家马甲「${preset.name || '未命名'}」`
+                      : `🎭 已切换玩家马甲「${preset.name || '未命名'}」${preset.boundWorldbookIds?.length ? `（已联动 ${preset.boundWorldbookIds.length} 本专属世界书）` : ''}`,
+                  );
+                }}
+                onClosePersonaSwitcherBar={() => setShowPersonaSwitcherBar(false)}
               />
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1 text-[9.5px]">
-                  {(['send', 'swipe', 'continue', 'impersonate'] as const).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => setGuidedDraftMode(m)}
-                      className={`rounded-lg px-2 py-0.5 font-bold ${
-                        guidedDraftMode === m ? 'bg-violet-600 text-white' : 'border border-slate-200 bg-white text-slate-600'
-                      }`}
-                    >
-                      {m === 'send' ? '通用/发送' : m === 'swipe' ? '重摇' : m === 'continue' ? '续写' : '代写'}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clearOneShotGuidedPrompt(getGuidedSessionKey());
-                      setGuidedPromptState(null);
-                      setGuidedDraftText('');
-                      setShowGuidedBar(false);
-                    }}
-                    className="rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-bold text-slate-500"
-                  >
-                    清除
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const saved = setOneShotGuidedPrompt(getGuidedSessionKey(), { text: guidedDraftText, mode: guidedDraftMode });
-                      setGuidedPromptState(saved);
-                      setShowGuidedBar(false);
-                      showFeatureNotice(saved ? '🎯 单轮导演引导已挂载，下一次生成自动生效并清空' : '已清除单轮导演引导');
-                    }}
-                    className="rounded-lg bg-violet-600 px-2.5 py-1 text-[10px] font-black text-white hover:bg-violet-700"
-                  >
-                    挂载本轮
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {showInputHistoryBar && (
-            <div className="mb-1.5 space-y-1.5 rounded-2xl border border-sky-200 bg-white/95 p-2.5 shadow-sm">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-black text-sky-700">🕘 输入历史回溯（桌面亦可用 Alt+↑ / Alt+↓）</span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clearTavernInputHistory(activeCard.id);
-                      setInputHistoryVersion((v) => v + 1);
-                    }}
-                    className="text-[9.5px] font-bold text-rose-500 hover:text-rose-700"
-                  >
-                    清空本卡
-                  </button>
-                  <button type="button" onClick={() => setShowInputHistoryBar(false)} className="text-[10px] font-bold text-slate-400 hover:text-slate-600">收起</button>
-                </div>
-              </div>
-              <div className="flex items-center gap-1">
-                {([
-                  { id: 'all' as const, label: '全部' },
-                  { id: 'commands' as const, label: '/斜杠命令' },
-                  { id: 'messages' as const, label: '剧情消息' },
-                ]).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setInputHistoryFilter(tab.id)}
-                    className={`rounded-full px-2 py-0.5 text-[9.5px] font-bold ${
-                      inputHistoryFilter === tab.id ? 'bg-sky-600 text-white' : 'border border-sky-100 bg-sky-50/60 text-sky-700'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-              {inputHistoryEntries.length === 0 ? (
-                <p className="text-[10px] text-slate-400">暂无已发送历史记录。</p>
-              ) : (
-                <div data-allow-scroll="true" className="max-h-32 space-y-1 overflow-y-auto pr-0.5">
-                  {inputHistoryEntries.map((item) => (
-                    <div key={`${item.createdAt}_${item.text.slice(0, 20)}`} className="flex items-center gap-1.5 rounded-xl border border-slate-100 bg-slate-50/70 px-2 py-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setInput(item.text);
-                          setShowInputHistoryBar(false);
-                          inputRef.current?.focus();
-                        }}
-                        className="min-w-0 flex-1 truncate text-left text-[10.5px] text-slate-700 hover:text-sky-700"
-                      >
-                        {item.isCommand && <span className="mr-1 rounded bg-sky-100 px-1 font-mono text-[9px] font-bold text-sky-700">CMD</span>}
-                        {item.text}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          deleteTavernInputHistoryItem(item.text);
-                          setInputHistoryVersion((v) => v + 1);
-                        }}
-                        className="shrink-0 text-[9.5px] text-slate-400 hover:text-rose-500"
-                        title="删除该条历史"
-                      >
-                        ✕
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {showChatSysPromptBar && (
-            <div className="mb-1.5 space-y-1.5 rounded-2xl border border-emerald-200 bg-white/95 p-2.5 shadow-sm">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-black text-emerald-700">📝 本会话独立系统指令（ST 1.14 Per-Chat Override）</span>
-                <button type="button" onClick={() => setShowChatSysPromptBar(false)} className="text-[10px] font-bold text-slate-400 hover:text-slate-600">收起</button>
-              </div>
-              <textarea
-                rows={3}
-                maxLength={8000}
-                value={chatSysPromptDraft}
-                onChange={(e) => setChatSysPromptDraft(e.target.value)}
-                placeholder="只对当前角色当前剧情分支生效，不影响全局预设或其他分支（支持 {{char}} / {{user}}）…"
-                className="w-full resize-none rounded-xl border border-emerald-200 bg-emerald-50/20 px-2.5 py-1.5 text-[11px] text-slate-800 outline-none focus:border-emerald-400 focus:bg-white"
-              />
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1 text-[9.5px]">
-                  <button
-                    type="button"
-                    onClick={() => setChatSysPromptMode('append')}
-                    className={`rounded-lg px-2 py-0.5 font-bold ${chatSysPromptMode === 'append' ? 'bg-emerald-600 text-white' : 'border border-slate-200 text-slate-600'}`}
-                  >
-                    追加到系统指令末尾
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setChatSysPromptMode('replace')}
-                    className={`rounded-lg px-2 py-0.5 font-bold ${chatSysPromptMode === 'replace' ? 'bg-emerald-600 text-white' : 'border border-slate-200 text-slate-600'}`}
-                  >
-                    完整覆写主系统指令
-                  </button>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const sessId = branchLibraryRef.current?.activeSessionId || 'main';
-                      saveChatSystemPromptOverride(activeCard.id, sessId, null);
-                      setChatSysPromptOverrideState(null);
-                      setChatSysPromptDraft('');
-                      setShowChatSysPromptBar(false);
-                      showFeatureNotice('已清除本会话系统指令覆盖');
-                    }}
-                    className="rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-bold text-slate-500"
-                  >
-                    恢复默认
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const sessId = branchLibraryRef.current?.activeSessionId || 'main';
-                      const saved = saveChatSystemPromptOverride(activeCard.id, sessId, { text: chatSysPromptDraft, mode: chatSysPromptMode });
-                      setChatSysPromptOverrideState(saved);
-                      setShowChatSysPromptBar(false);
-                      showFeatureNotice(saved ? `📝 已保存本会话系统指令（${saved.mode === 'replace' ? '覆写' : '追加'}）` : '已清除本会话系统指令覆盖');
-                    }}
-                    className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[10px] font-black text-white hover:bg-emerald-700"
-                  >
-                    保存本会话
-                  </button>
-                </div>
-              </div>
-            </div>
+            </React.Suspense>
           )}
 
           <div className="flex min-w-0 items-center gap-2" data-composer-row="slim">
@@ -17129,6 +17092,143 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               const resolver = captionRefineModal.resolve;
               setCaptionRefineModal(null);
               resolver(null);
+            }}
+          />
+        </React.Suspense>
+      )}
+      {showModelArenaModal && (
+        <React.Suspense fallback={null}>
+          <TavernModelArenaModal
+            open={showModelArenaModal}
+            onClose={() => setShowModelArenaModal(false)}
+            currentModelLabel={store.getTavernModelConfig().model || useAppStore.getState().llmConfig.model || '当前模型'}
+            profiles={loadTavernConnectionProfiles()}
+            initialPrompt={arenaSeedPrompt}
+            onRunModel={async (profileId, testPrompt, signal) => {
+              const started = performance.now();
+              const globalCfg = store.getTavernModelConfig();
+              const sysCfg = { ...useAppStore.getState().llmConfig };
+              const profiles = loadTavernConnectionProfiles();
+              const matchedProfile = profileId === '__current__' ? null : profiles.find((p) => p.id === profileId) || null;
+              const chanCfg = matchedProfile
+                ? applyConnectionProfileToConfig(matchedProfile)
+                : resolveCardEffectiveModelConfig(activeCard.id, globalCfg).config;
+              const isCustom = chanCfg.provider === 'custom';
+              const modelName = isCustom ? chanCfg.model : (chanCfg.provider === 'dzmm' ? chanCfg.model : sysCfg.model);
+              const modelLabel = matchedProfile ? `${matchedProfile.name} (${modelName})` : modelName;
+              const recentHistory = messagesRef.current
+                .filter((m) => !m.hiddenFromAi)
+                .slice(-24)
+                .map((m) => ({
+                  id: m.id,
+                  role: m.role,
+                  content: immersiveHistoryText(m.content),
+                  timestamp: m.timestamp,
+                }));
+              recentHistory.push({ id: `arena_u_${Date.now()}`, role: 'user', content: testPrompt, timestamp: Date.now() });
+              const baseSys = [
+                `你是「${activeCard.nickname || activeCard.name}」。`,
+                activeCard.description ? `【角色设定】\n${activeCard.description}` : '',
+                activeCard.personality ? `【性格特征】\n${activeCard.personality}` : '',
+                activeCard.scenario ? `【当前场景】\n${activeCard.scenario}` : '',
+                activeCard.systemPromptAddon || '',
+              ].filter(Boolean).join('\n\n');
+              const client = new LLMClient({
+                ...sysCfg,
+                apiKey: isCustom ? chanCfg.apiKey : sysCfg.apiKey,
+                baseUrl: isCustom ? chanCfg.baseUrl : sysCfg.baseUrl,
+                model: isCustom ? chanCfg.model : sysCfg.model,
+                temperature: generationConfig.temperature,
+                selectedPersonaId: 'custom',
+              }, {
+                hardwareToolsEnabled: false,
+                generation: {
+                  topP: generationConfig.topP,
+                  maxTokens: generationConfig.maxTokens,
+                  historyMessages: recentHistory.length,
+                  ...(isCustom ? { protocol: chanCfg.protocol } : {}),
+                },
+              });
+              const res = await client.sendMessage(recentHistory as any, [], baseSys, signal);
+              return {
+                content: sanitizeTavernVisibleContent(res.reply || '', false),
+                thinking: res.thinking,
+                modelLabel,
+                latencyMs: Math.max(1, Math.round(performance.now() - started)),
+              };
+            }}
+            onAdoptResult={({ userPrompt, winner, runnerUp, keepBothAsSwipes }) => {
+              const now = Date.now();
+              const userMsg: ChatMsg = {
+                id: `arena_user_${now}`,
+                role: 'user',
+                content: userPrompt,
+                timestamp: now,
+              };
+              const candidates = keepBothAsSwipes && runnerUp?.content?.trim()
+                ? [winner.content, runnerUp.content]
+                : [winner.content];
+              const aiMsg: ChatMsg = {
+                id: `arena_ai_${now + 1}`,
+                role: 'assistant',
+                content: winner.content,
+                timestamp: now + 1,
+                candidateReplies: candidates,
+                activeCandidateIndex: 0,
+                ...(winner.thinking ? { thinking: winner.thinking } : {}),
+                usage: { model: winner.modelLabel, latencyMs: winner.latencyMs },
+              };
+              const nextMsgs = [...messagesRef.current, userMsg, aiMsg];
+              messagesRef.current = nextMsgs;
+              setMessages(nextMsgs);
+              void store.saveSessionAsync(activeCard.id, nextMsgs);
+              noteMemorySourcesChanged(nextMsgs);
+              showFeatureNotice(
+                keepBothAsSwipes
+                  ? `🔀 已采纳并保留双模型回复为 2 条 Swipe（首选：${winner.modelLabel}）`
+                  : `🏆 已采纳「${winner.modelLabel}」的回复写入当前对话`,
+              );
+            }}
+          />
+        </React.Suspense>
+      )}
+      {showChatTransferModal && (
+        <React.Suspense fallback={null}>
+          <TavernChatTransferModal
+            open={showChatTransferModal}
+            onClose={() => setShowChatTransferModal(false)}
+            sourceCard={activeCard}
+            allCards={store.getCards()}
+            messages={messages}
+            memorySummary={memoryState.summary}
+            variables={chatVariables}
+            onConfirmTransfer={async ({ targetCard, messages: transferredMsgs, memorySummary, variables, rewrittenMessages }) => {
+              const existingTargetMsgs = (await store.getSessionAsync(targetCard.id)) || [];
+              if (existingTargetMsgs.length > 0) {
+                await store.saveChatArchiveAsync(
+                  targetCard.id,
+                  existingTargetMsgs,
+                  'auto',
+                  `跨角色转档前自动备份 · ${existingTargetMsgs.length}楼`,
+                );
+              }
+              await store.saveSessionAsync(targetCard.id, transferredMsgs);
+              if (memorySummary || variables) {
+                const targetLib = await loadBranchLibraryAsync(targetCard.id, null, transferredMsgs);
+                const patchedSessions = targetLib.sessions.map((s) => (
+                  s.sessionId === targetLib.activeSessionId
+                    ? {
+                        ...s,
+                        ...(memorySummary ? { summary: memorySummary, summaryValid: true } : {}),
+                        ...(variables ? { variables: { ...(s.variables || {}), ...variables } } : {}),
+                      }
+                    : s
+                ));
+                await saveBranchLibraryAsync(targetCard.id, { ...targetLib, sessions: patchedSessions });
+              }
+              showFeatureNotice(
+                `🔁 已无损转档 ${transferredMsgs.length} 楼至「${targetCard.nickname || targetCard.name}」（改写角色名 ${rewrittenMessages} 条）`,
+              );
             }}
           />
         </React.Suspense>
