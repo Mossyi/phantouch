@@ -1,9 +1,10 @@
 {
   "version": "1.1.1",
-  "versionCode": 304,
-  "builtAt": "2026-12-02T07:16:45.664Z",
+  "versionCode": 305,
+  "builtAt": "2026-12-02T08:15:45.548Z",
   "notice": "幻触新版本发布，欢迎体验！",
   "changelog": [
+    "**酒馆 Wave 41 ST 1.19+ 缓存体检、Story String、内嵌场景插画与连发多气泡（8 项全量交付）**：上线 ST `world_info_overflow_alert` 世界书预算溢出告警条（明确列出被裁条目名与数量）；Prompt 透视镜新增「🛡️ 缓存体检」页签（自动扫描静态前缀区中的 `{{time}}`/`{{random}}`/`{{roll}}`/`{{lastMessage}}`、顶部动态世界书与顶部作者注释，输出 A–D 评级与修正建议）；新增玩家发言实时宏展开开关（关闭 / 仅模型展开 / 展示与发送同步展开）；新增 ST Story String / Context Template 角色设定拼装模板（5 套精选模板 + 自定义 `{{#if}}` 条件模板）；AI 正文内嵌 `[IMG: ...]` / `<scene_img>` 标签渲染为「🎨 场景插画指令卡」（支持一键生成与可选自动触发）；词元偏置升级多套自定义命名预设库与 JSON 导入/导出（新增第 4 套中文克制感叹号预设）；角色库批量管理补齐「🧹 批量解绑专属世界书」；新增「🚩 定时无感检查点（每 10/15/20/30 轮）」与「💬 即时聊天连发多气泡展示模式」。",
     "**酒馆 Wave 40 ST 1.19.x 深度补齐与移动端跑团效率套件（8 项全量交付）**：补齐 Quick Reply 群聊成员草拟触发（`group_member_draft`）、防重入循环锁与输入框 QR 快捷条 `contextList` 级联子菜单；新增 ST 1.19 三档工具安全 Prompt 后处理（`merge_tools` / `semi_tools` / `strict_tools`）并支持预设 JSON 无损往返；双语翻译新增「关闭 / 仅译 AI / 仅译我 / 双向互译」快捷四模式、韩语 (`ko`) 与同语种自动跳过防浪费 Token；TTS 上线「旁白/台词双音色分轨朗读」与群聊分角色声优映射（`ttsSpeakerVoiceMap`）；新增独立懒加载「🔀 全部候选回复总览（Swipe Gallery）」支持搜索/置顶筛选/直达 A/B 对比/单条删除与自动备份清理未置顶；升级独立懒加载「☑️ 批量楼层悬浮条」支持选段直接抽取新分支；世界书批量查找替换升级支持跨全书作用域、正则 `$1` 捕获组、逐条前后片段 Diff 预览与一键撤销；单楼气泡新增近 5 版「↩️ 编辑历史撤销栈」。",
     "**紧急启动修复（1.1.303）**：修复 1.1.301 / 1.1.302 热更新后首屏加载报错 `Cannot access 'M'/'I' before initialization`（根因为酒馆聊天页章节目录 `useMemo` 在 `branchLibraryRef` 声明前同步读取触发 TDZ）；将 `activeCardIdRef` / `branchLibraryRef` / `memoryEpochRef` / `messagesRef` 四个核心会话 ref 提前至组件顶部声明，并新增全仓 389 文件 TypeScript AST 同步 TDZ 自动防回归检测（959/959 测试与真实浏览器生产包首屏及全页签点击 0 报错验证通过）。",
     "**酒馆 Wave 39 ST 1.19.1 源码深化与架构大瘦身（8 项全量交付）**：将长期记忆、群像多人酒馆与作者注释三大内联弹窗拆分为按需 `React.lazy` 独立分包，`TavernView` 主包直降 31.16 kB 至 468.14 kB（全业务 JS 分包远低于 500 kB，0 循环分包）；新增 ST `authors-note.js` 与角色卡内置 `depth_prompt` 三模式融合（追加 / 前置 / 覆写）及 `/note-interval <N>` 命令；补齐 Quick Reply `executeBeforeGeneration` 生成前动态钩子状态徽章；TTS 新增「逐段流式播报队列（首段秒出声）」与「朗读前自定义正则净化（不改正文）」；世界书上线「⏳ 运行时时序态检视器」（实时监控粘性/冷却/延迟剩余轮数并支持单条提前解除）及 `/wi-get-timed-effect` / `/wi-set-timed-effect`；Prompt 透视镜新增「🩺 全域宏语法体检仪」（扫描未闭合宏、未知宏、悬空 outlet 与未初始化变量）；新增「空框发送自动续写（`continue_on_send`）」、「思考直出/正文平滑缓吐（`smooth_streaming_no_think`）」与「1 秒切马甲实时刷新首楼开场白称呼」。",
