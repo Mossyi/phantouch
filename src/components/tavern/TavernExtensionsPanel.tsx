@@ -1965,6 +1965,15 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                         />
                         生成前自动执行
                       </label>
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(editingQrDraft.item.executeOnGroupMemberDraft)}
+                          onChange={(e) => setEditingQrDraft((prev) => prev ? { ...prev, item: { ...prev.item, executeOnGroupMemberDraft: e.target.checked || undefined } } : null)}
+                          className="accent-emerald-600"
+                        />
+                        群聊成员草拟时执行
+                      </label>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 text-[9.5px] font-bold text-slate-600">
                       <span>按钮配色：</span>

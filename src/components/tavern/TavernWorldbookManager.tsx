@@ -114,7 +114,7 @@ export const TavernWorldbookManager: React.FC = () => {
   const [wiVectorEnabled, setWiVectorEnabled] = useState<boolean>(() => loadTavernVectorConfig().worldInfoEnabled === true);
   const [wiVectorForAll, setWiVectorForAll] = useState<boolean>(() => loadTavernVectorConfig().worldInfoForAll === true);
   const [entryFilter, setEntryFilter] = useState<'all' | 'enabled' | 'disabled' | 'constant' | 'keyword'>('all');
-  const [entrySort, setEntrySort] = useState<'order' | 'priority' | 'name'>('order');
+  const [entrySort, setEntrySort] = useState<'order' | 'priority' | 'priority_asc' | 'name' | 'tokens_desc' | 'trigger'>('order');
   const [pendingImport, setPendingImport] = useState<{
     incoming: TavernWorldbook[];
     conflicts: WorldbookImportConflictItem[];
@@ -546,8 +546,18 @@ export const TavernWorldbookManager: React.FC = () => {
         if (entrySort === 'priority') {
           return [...list].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
         }
+        if (entrySort === 'priority_asc') {
+          return [...list].sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0));
+        }
         if (entrySort === 'name') {
           return [...list].sort((a, b) => (a.name || a.keywords[0] || '').localeCompare(b.name || b.keywords[0] || '', 'zh-Hans-CN'));
+        }
+        if (entrySort === 'tokens_desc') {
+          return [...list].sort((a, b) => (b.content?.length || 0) - (a.content?.length || 0));
+        }
+        if (entrySort === 'trigger') {
+          const rank = (e: TavernWorldbookEntry) => (e.constant ? 0 : e.vectorized ? 1 : 2);
+          return [...list].sort((a, b) => rank(a) - rank(b) || (b.priority ?? 0) - (a.priority ?? 0));
         }
         return list;
       })()
@@ -1627,12 +1637,15 @@ export const TavernWorldbookManager: React.FC = () => {
                     <select
                       aria-label="条目排序"
                       value={entrySort}
-                      onChange={(event) => setEntrySort(event.target.value as 'order' | 'priority' | 'name')}
+                      onChange={(event) => setEntrySort(event.target.value as 'order' | 'priority' | 'priority_asc' | 'name' | 'tokens_desc' | 'trigger')}
                       className="rounded-lg border border-pink-100 bg-white px-1.5 py-0.5 text-[9px] font-bold text-slate-600 outline-none"
                     >
                       <option value="order">默认顺序</option>
                       <option value="priority">按优先级降序</option>
+                      <option value="priority_asc">按优先级升序</option>
                       <option value="name">按名称排序</option>
+                      <option value="tokens_desc">按字数/Token 降序</option>
+                      <option value="trigger">按触发策略（蓝灯→向量→绿灯）</option>
                     </select>
                     <button
                       type="button"
@@ -2706,6 +2719,190 @@ export const TavernWorldbookManager: React.FC = () => {
                     </label>
                   </div>
                 </div>
+                <details className="rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-2.5">
+                  <summary className="cursor-pointer select-none text-[10px] font-bold text-indigo-800">
+                    ⚙️ ST 1.19 高阶触发、递归、分组权重、角色过滤与扩展扫描源
+                  </summary>
+                  <div className="mt-2.5 space-y-2.5 text-[9.5px] text-slate-700">
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                      <label className="block font-bold text-slate-600">
+                        分组权重 (Group Weight)
+                        <input
+                          type="number"
+                          min="1"
+                          max="1000"
+                          value={entryDraft.groupWeight ?? 100}
+                          onChange={(e) => setEntryDraft({ ...entryDraft, groupWeight: Number(e.target.value) || 100 })}
+                          className="mt-0.5 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 font-mono text-[10px]"
+                        />
+                      </label>
+                      <label className="block font-bold text-slate-600">
+                        单条扫描深度 (Scan Depth)
+                        <input
+                          type="number"
+                          min="0"
+                          max="40"
+                          placeholder="0=跟随全局"
+                          value={entryDraft.scanDepth ?? 0}
+                          onChange={(e) => {
+                            const v = Number(e.target.value);
+                            setEntryDraft({ ...entryDraft, scanDepth: v > 0 ? Math.min(40, Math.round(v)) : undefined });
+                          }}
+                          className="mt-0.5 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 font-mono text-[10px]"
+                        />
+                      </label>
+                      <label className="block font-bold text-slate-600">
+                        延迟到递归层级 (0=不限)
+                        <input
+                          type="number"
+                          min="0"
+                          max="3"
+                          value={entryDraft.delayUntilRecursion === true ? 1 : typeof entryDraft.delayUntilRecursion === 'number' ? entryDraft.delayUntilRecursion : 0}
+                          onChange={(e) => {
+                            const v = Math.max(0, Math.min(3, Math.round(Number(e.target.value) || 0)));
+                            setEntryDraft({ ...entryDraft, delayUntilRecursion: v > 0 ? v : undefined });
+                          }}
+                          className="mt-0.5 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 font-mono text-[10px]"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap gap-3 font-semibold text-slate-600">
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(entryDraft.excludeRecursion)}
+                          onChange={(e) => setEntryDraft({ ...entryDraft, excludeRecursion: e.target.checked })}
+                          className="accent-indigo-600 rounded"
+                        />
+                        排除递归触发 (Exclude Recursion)
+                      </label>
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(entryDraft.preventRecursion)}
+                          onChange={(e) => setEntryDraft({ ...entryDraft, preventRecursion: e.target.checked })}
+                          className="accent-indigo-600 rounded"
+                        />
+                        阻止向后级联 (Prevent Recursion)
+                      </label>
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(entryDraft.useGroupScoring)}
+                          onChange={(e) => setEntryDraft({ ...entryDraft, useGroupScoring: e.target.checked })}
+                          className="accent-indigo-600 rounded"
+                        />
+                        按关键词命中分竞争 (Group Scoring)
+                      </label>
+                    </div>
+                    <label className="block font-bold text-slate-600">
+                      自动化触发 ID（Automation ID · 命中时自动执行同名 Quick Reply）
+                      <input
+                        type="text"
+                        maxLength={120}
+                        value={entryDraft.automationId || ''}
+                        onChange={(e) => setEntryDraft({ ...entryDraft, automationId: e.target.value })}
+                        placeholder="留空不触发；填写后与 QR 的 automationId 精确联动"
+                        className="mt-0.5 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10px]"
+                      />
+                    </label>
+                    <div>
+                      <div className="mb-1 font-bold text-slate-600">仅在指定生成场景触发（全不选 = 全部场景生效）</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(['normal', 'continue', 'regenerate', 'impersonate', 'quiet'] as const).map((trig) => {
+                          const active = (entryDraft.triggers || []).includes(trig);
+                          return (
+                            <button
+                              key={trig}
+                              type="button"
+                              onClick={() => {
+                                const cur = new Set(entryDraft.triggers || []);
+                                if (cur.has(trig)) cur.delete(trig);
+                                else cur.add(trig);
+                                setEntryDraft({ ...entryDraft, triggers: cur.size > 0 ? [...cur] : undefined });
+                              }}
+                              className={`rounded-md px-2 py-0.5 text-[9px] font-bold transition ${
+                                active ? 'bg-indigo-600 text-white' : 'border border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-50'
+                              }`}
+                            >
+                              {trig}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-indigo-100 bg-white/80 p-2 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-slate-600">角色过滤 (Character Filter)</span>
+                        <label className="flex items-center gap-1 text-[9px] font-semibold text-rose-600 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(entryDraft.characterFilter?.isExclude)}
+                            onChange={(e) => {
+                              const prev = entryDraft.characterFilter || {};
+                              const next = { ...prev, isExclude: e.target.checked };
+                              const empty = !next.isExclude && !(next.names?.length) && !(next.tags?.length);
+                              setEntryDraft({ ...entryDraft, characterFilter: empty ? undefined : next });
+                            }}
+                            className="accent-rose-500 rounded"
+                          />
+                          反选排除模式 (Exclude)
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                        <input
+                          type="text"
+                          value={(entryDraft.characterFilter?.names || []).join(', ')}
+                          onChange={(e) => {
+                            const names = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+                            const prev = entryDraft.characterFilter || {};
+                            const next = { ...prev, names: names.length > 0 ? names : undefined };
+                            const empty = !next.isExclude && !(next.names?.length) && !(next.tags?.length);
+                            setEntryDraft({ ...entryDraft, characterFilter: empty ? undefined : next });
+                          }}
+                          placeholder="限定角色名（逗号分隔，如：莲, Ren）"
+                          className="w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[9.5px]"
+                        />
+                        <input
+                          type="text"
+                          value={(entryDraft.characterFilter?.tags || []).join(', ')}
+                          onChange={(e) => {
+                            const tags = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+                            const prev = entryDraft.characterFilter || {};
+                            const next = { ...prev, tags: tags.length > 0 ? tags : undefined };
+                            const empty = !next.isExclude && !(next.names?.length) && !(next.tags?.length);
+                            setEntryDraft({ ...entryDraft, characterFilter: empty ? undefined : next });
+                          }}
+                          placeholder="限定角色标签（逗号分隔，如：幻想, RPG）"
+                          className="w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[9.5px]"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <div className="mb-1 font-bold text-slate-600">扩展扫描源（除聊天历史外额外扫描的字段）</div>
+                      <div className="grid grid-cols-2 gap-1 sm:grid-cols-3 text-[9px] font-semibold text-slate-600">
+                        {([
+                          ['matchPersonaDescription', '玩家人设简介'],
+                          ['matchCharacterDescription', '角色设定描述'],
+                          ['matchCharacterPersonality', '角色性格概要'],
+                          ['matchCharacterDepthPrompt', '角色内置深度提示'],
+                          ['matchScenario', '当前场景设定'],
+                          ['matchCreatorNotes', '创作者备注'],
+                        ] as const).map(([field, label]) => (
+                          <label key={field} className="flex items-center gap-1 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(entryDraft[field])}
+                              onChange={(e) => setEntryDraft({ ...entryDraft, [field]: e.target.checked })}
+                              className="accent-indigo-600 rounded"
+                            />
+                            {label}
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </details>
                 <button
                   type="button"
                   onClick={saveEntry}

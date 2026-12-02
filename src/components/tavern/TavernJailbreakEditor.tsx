@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { TavernStore } from '../../core/tavern/tavernData';
 import { TavernMacroAutocompletePopover } from './TavernMacroAutocomplete';
+import type { SillyTavernRegexScript } from '../../core/tavern/tavernRegexScripts';
 import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
 import { buildTavernAuxiliaryLlmGenerationOptions } from '../../core/tavern/tavernConnectionProfiles';
 import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
@@ -55,6 +56,7 @@ import {
   compileTavernJailbreakPayload,
   convertPresetToInterleavedMarkers,
   countActivePresetEntries,
+  expandPresetToGranularMarkers,
   createEmptyTavernJailbreakEntry,
   createEmptyTavernJailbreakPreset,
   estimatePresetTokens,
@@ -1381,6 +1383,175 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
             className="w-full resize-y rounded-lg border border-pink-200 bg-white px-2 py-1 font-mono text-[10.5px] text-slate-700 outline-none focus:border-rose-400"
           />
         </div>
+
+        {/* Wave 45: ST Prompt Manager 13 项隐藏配置 + 预设内置正则管理 */}
+        <details className="rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-2.5">
+          <summary className="cursor-pointer select-none text-[10.5px] font-bold text-indigo-800">
+            🧩 ST 预设模板、行为与内置正则（{activePreset.regexScripts?.length || 0} 条内置正则）
+          </summary>
+          <div className="mt-2.5 space-y-2.5 text-[10px] text-slate-700">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label className="block space-y-0.5">
+                <span className="font-bold text-slate-600">角色名行为 (names_behavior)</span>
+                <select
+                  value={activePreset.namesBehavior ?? 0}
+                  onChange={(e) => {
+                    const v = Number(e.target.value) as -1 | 0 | 1 | 2;
+                    updateActivePreset((p) => ({ ...p, namesBehavior: v === 0 ? undefined : v }));
+                  }}
+                  className="w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10px]"
+                >
+                  <option value={0}>0 · 默认（跟随全局）</option>
+                  <option value={-1}>-1 · 不附加角色名</option>
+                  <option value={1}>1 · 使用 API name 字段</option>
+                  <option value={2}>2 · 正文添加 "Name: " 前缀</option>
+                </select>
+              </label>
+              <label className="flex items-center gap-1.5 pt-4 font-bold text-slate-600 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={activePreset.squashSystemMessages === true}
+                  onChange={(e) => updateActivePreset((p) => ({ ...p, squashSystemMessages: e.target.checked || undefined }))}
+                  className="h-3.5 w-3.5 rounded accent-indigo-600"
+                />
+                压扁合并连续 System 消息 (squash_system_messages)
+              </label>
+            </div>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+              {([
+                ['wiFormat', '世界书包装模板 (wi_format)', '如 [Details: {0}]'],
+                ['scenarioFormat', '场景包装模板 (scenario_format)', '如 [Scenario: {{scenario}}]'],
+                ['personalityFormat', '性格包装模板 (personality_format)', '如 [Personality: {{personality}}]'],
+              ] as const).map(([field, label, placeholder]) => (
+                <label key={field} className="block space-y-0.5">
+                  <span className="font-bold text-slate-600">{label}</span>
+                  <input
+                    type="text"
+                    value={activePreset[field] || ''}
+                    onChange={(e) => updateActivePreset((p) => ({ ...p, [field]: e.target.value.trim() ? e.target.value : undefined }))}
+                    placeholder={placeholder}
+                    className="w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 font-mono text-[9.5px]"
+                  />
+                </label>
+              ))}
+            </div>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+              {([
+                ['continueNudgePrompt', '续写引导词 (continue_nudge_prompt)'],
+                ['impersonationPrompt', '代我回复引导词 (impersonation_prompt)'],
+                ['newChatPrompt', '新对话开篇提示 (new_chat_prompt)'],
+                ['newGroupChatPrompt', '新群聊开篇提示 (new_group_chat_prompt)'],
+                ['newExampleChatPrompt', '示例对话分隔提示 (new_example_chat_prompt)'],
+                ['groupNudgePrompt', '群聊催发言提示 (group_nudge_prompt)'],
+              ] as const).map(([field, label]) => (
+                <label key={field} className="block space-y-0.5">
+                  <span className="font-bold text-slate-600">{label}</span>
+                  <textarea
+                    rows={2}
+                    value={activePreset[field] || ''}
+                    onChange={(e) => updateActivePreset((p) => ({ ...p, [field]: e.target.value.trim() ? e.target.value : undefined }))}
+                    placeholder="留空则使用全局默认"
+                    className="w-full resize-y rounded-lg border border-indigo-200 bg-white px-2 py-1 font-mono text-[9.5px]"
+                  />
+                </label>
+              ))}
+            </div>
+            <div className="rounded-lg border border-indigo-200/80 bg-white/85 p-2 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-indigo-900">预设内置正则脚本 (Preset Regex Scripts · {activePreset.regexScripts?.length || 0})</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextScript: SillyTavernRegexScript = {
+                      id: `prx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+                      scriptName: `预设正则 ${(activePreset.regexScripts?.length || 0) + 1}`,
+                      findRegex: '',
+                      replaceString: '',
+                      trimStrings: [],
+                      placement: [2],
+                      disabled: false,
+                      markdownOnly: false,
+                      promptOnly: false,
+                      runOnEdit: false,
+                      substituteRegex: 0,
+                      minDepth: null,
+                      maxDepth: null,
+                    };
+                    updateActivePreset((p) => ({
+                      ...p,
+                      regexScripts: [...(p.regexScripts || []), nextScript],
+                    }));
+                  }}
+                  className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[9px] font-bold text-indigo-700 hover:bg-indigo-100"
+                >
+                  + 新增预设正则
+                </button>
+              </div>
+              {(!activePreset.regexScripts || activePreset.regexScripts.length === 0) ? (
+                <div className="text-[9px] text-slate-400">当前预设暂无内置正则；从 ST 预设导入或点击右上角新增后将随本预设自动生效与导出。</div>
+              ) : (
+                <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                  {activePreset.regexScripts.map((script) => (
+                    <div key={script.id} className="rounded-lg border border-slate-200 bg-slate-50/70 p-1.5 space-y-1">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={!script.disabled}
+                          onChange={(e) => updateActivePreset((p) => ({
+                            ...p,
+                            regexScripts: (p.regexScripts || []).map((s) => s.id === script.id ? { ...s, disabled: !e.target.checked } : s),
+                          }))}
+                          className="h-3.5 w-3.5 rounded accent-indigo-600"
+                        />
+                        <input
+                          type="text"
+                          value={script.scriptName}
+                          onChange={(e) => updateActivePreset((p) => ({
+                            ...p,
+                            regexScripts: (p.regexScripts || []).map((s) => s.id === script.id ? { ...s, scriptName: e.target.value } : s),
+                          }))}
+                          className="min-w-0 flex-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[9.5px] font-semibold"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => updateActivePreset((p) => ({
+                            ...p,
+                            regexScripts: (p.regexScripts || []).filter((s) => s.id !== script.id),
+                          }))}
+                          className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[9px] font-bold text-rose-600 hover:bg-rose-100"
+                        >
+                          删除
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                        <input
+                          type="text"
+                          value={script.findRegex}
+                          onChange={(e) => updateActivePreset((p) => ({
+                            ...p,
+                            regexScripts: (p.regexScripts || []).map((s) => s.id === script.id ? { ...s, findRegex: e.target.value } : s),
+                          }))}
+                          placeholder="查找正则（如 /<cot>[\\s\\S]*?<\\/cot>/g）"
+                          className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[9px]"
+                        />
+                        <input
+                          type="text"
+                          value={script.replaceString}
+                          onChange={(e) => updateActivePreset((p) => ({
+                            ...p,
+                            regexScripts: (p.regexScripts || []).map((s) => s.id === script.id ? { ...s, replaceString: e.target.value } : s),
+                          }))}
+                          placeholder="替换为（支持 $1 / {{match}}）"
+                          className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[9px]"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </details>
       </div>
 
       {/* 多条目有序积木列表 */}
@@ -1407,6 +1578,19 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
               >
                 <Layers className="h-3 w-3" />
                 {presentMarkerCount === 0 ? '开启全积木混排' : `补全缺失槽位 (${5 - presentMarkerCount})`}
+              </button>
+            )}
+            {activePreset.entries.some((e) => e.marker === 'worldbook' || e.marker === 'char_card') && (
+              <button
+                type="button"
+                onClick={() => {
+                  updateActivePreset((p) => expandPresetToGranularMarkers(p));
+                  flashNotice('已拆分为 ST 原生细粒度槽位（WI Before/After + 描述/性格/场景/范例），支持自由夹心混排。');
+                }}
+                title="将合并的世界书/角色卡槽位拆分为 ST 原生 6 个细粒度槽位，自由夹心插入指令"
+                className="inline-flex items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2 py-0.5 text-[10px] font-bold text-violet-700 hover:bg-violet-100 transition"
+              >
+                🔬 拆分细粒度槽位
               </button>
             )}
             <button
@@ -1759,6 +1943,15 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
                             );
                           })}
                         </div>
+                        <label className="flex items-center gap-1 text-[9.5px] font-semibold text-slate-600 cursor-pointer" title="ST 1.19 forbid_overrides：禁止角色卡 system_prompt / post_history_instructions 覆写此条目">
+                          <input
+                            type="checkbox"
+                            checked={entry.forbidOverrides === true}
+                            onChange={(event) => updateEntry(entry.id, { forbidOverrides: event.target.checked || undefined })}
+                            className="h-3 w-3 rounded accent-rose-500"
+                          />
+                          禁止卡覆写
+                        </label>
                         <span className="font-mono text-[9px] text-slate-400">
                           {entry.content.length}/{entry.position === 'prefill' ? TAVERN_JAILBREAK_MAX_PREFILL_LENGTH : TAVERN_JAILBREAK_MAX_FIELD_LENGTH}
                         </span>

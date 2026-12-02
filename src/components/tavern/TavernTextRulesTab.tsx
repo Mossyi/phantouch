@@ -1,11 +1,15 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { useScrollIntoView } from './useScrollIntoView';
 import { useOverlayBack } from './useOverlayBack';
 import { Capacitor } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { Braces, Brain, Check, Code2, Download, FileUp, FlaskConical, Languages, MessageSquarePlus, Pencil, Plus, Puzzle, Save, Trash2, Volume2, X } from 'lucide-react';
-import { TavernExtensionsPanel, TavernEcosystemSection } from './TavernExtensionsPanel';
+import type { TavernEcosystemSection } from './TavernExtensionsPanel';
+
+const LazyTavernExtensionsPanel = lazy(() =>
+  import('./TavernExtensionsPanel').then((m) => ({ default: m.TavernExtensionsPanel })),
+);
 import {
   MAX_TAVERN_TEXT_RULES,
   TavernTextRule,
@@ -170,7 +174,9 @@ export const TavernTextRulesTab: React.FC = () => {
       </div>
 
       {subTab !== 'rules' ? (
-        <TavernExtensionsPanel section={subTab} />
+        <Suspense fallback={<div className="rounded-2xl border border-slate-200 bg-white/80 py-10 text-center text-xs font-bold text-slate-400">正在加载扩展面板…</div>}>
+          <LazyTavernExtensionsPanel section={subTab} />
+        </Suspense>
       ) : (
         <>
           <input ref={fileRef} type="file" accept=".json,application/json" onChange={importRules} className="hidden" />

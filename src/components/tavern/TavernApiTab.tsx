@@ -2601,14 +2601,14 @@ export const TavernApiTab: React.FC = () => {
               <input
                 aria-label="酒馆频率惩罚"
                 type="range"
-                min="0"
+                min="-2"
                 max="2"
                 step="0.05"
                 value={generationConfig.frequencyPenalty ?? 0.35}
                 onChange={(event) => updateGenerationValue('frequencyPenalty', Number(event.target.value))}
                 className="mt-2 w-full accent-pink-500 cursor-pointer"
               />
-              <p className="mt-1 text-[10px] text-slate-500">惩罚模型频繁复读相同字词或短语，越高越能杜绝复读死循环。</p>
+              <p className="mt-1 text-[10px] text-slate-500">支持完整 `-2.0 ~ +2.0` 范围：正值抑制高频复读，负值鼓励复用特定术语/口癖。</p>
             </div>
 
             <div>
@@ -2621,14 +2621,14 @@ export const TavernApiTab: React.FC = () => {
               <input
                 aria-label="酒馆存在感惩罚"
                 type="range"
-                min="0"
+                min="-2"
                 max="2"
                 step="0.05"
                 value={generationConfig.presencePenalty ?? 0.25}
                 onChange={(event) => updateGenerationValue('presencePenalty', Number(event.target.value))}
                 className="mt-2 w-full accent-pink-500 cursor-pointer"
               />
-              <p className="mt-1 text-[10px] text-slate-500">促使模型引入新话题与剧情细节，防止在同一话题上原地打转。</p>
+              <p className="mt-1 text-[10px] text-slate-500">支持完整 `-2.0 ~ +2.0` 范围：正值促使模型引入新话题与细节，负值保持聚焦当前主题。</p>
             </div>
 
             <details className="rounded-xl border border-rose-200/80 bg-rose-50/40 p-2.5">
@@ -2900,12 +2900,28 @@ export const TavernApiTab: React.FC = () => {
                 aria-label="酒馆最大输出 Tokens"
                 type="range"
                 min="128"
-                max="8192"
-                step="1"
+                max="65536"
+                step="64"
                 value={generationConfig.maxTokens}
                 onChange={(event) => updateGenerationValue('maxTokens', Number(event.target.value))}
                 className="mt-2 w-full accent-pink-500 cursor-pointer"
               />
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {[2048, 4096, 8192, 16384, 32768, 65536].map((presetTok) => (
+                  <button
+                    key={presetTok}
+                    type="button"
+                    onClick={() => updateGenerationValue('maxTokens', presetTok)}
+                    className={`rounded-md px-1.5 py-0.5 font-mono text-[9.5px] font-bold transition ${
+                      generationConfig.maxTokens === presetTok
+                        ? 'bg-pink-500 text-white'
+                        : 'border border-pink-200 bg-white text-pink-700 hover:bg-pink-50'
+                    }`}
+                  >
+                    {presetTok >= 1024 ? `${Math.round(presetTok / 1024)}K` : presetTok}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div>
@@ -4223,6 +4239,38 @@ export const TavernApiTab: React.FC = () => {
                       />
                     </label>
                     <label className="block space-y-0.5 text-[9.5px] text-slate-600">
+                      <span className="font-semibold text-slate-700">兜底最大深度 (depth_max)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={200}
+                        value={generationConfig.worldbookMinActivationsDepthMax ?? 0}
+                        onChange={(e) => setGenerationConfig((prev) => ({
+                          ...prev,
+                          worldbookMinActivationsDepthMax: Number(e.target.value) > 0 ? Number(e.target.value) : undefined,
+                        }))}
+                        className="w-full rounded-lg border border-amber-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-700"
+                      />
+                    </label>
+                    <label className="block space-y-0.5 text-[9.5px] text-slate-600">
+                      <span className="font-semibold text-slate-700">上下文占比预算 (budget %)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={80}
+                        step={5}
+                        value={generationConfig.worldbookContextPercent ?? 0}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setGenerationConfig((prev) => ({
+                            ...prev,
+                            worldbookContextPercent: v >= 5 ? Math.min(80, Math.round(v)) : undefined,
+                          }));
+                        }}
+                        className="w-full rounded-lg border border-amber-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-700"
+                      />
+                    </label>
+                    <label className="block space-y-0.5 text-[9.5px] text-slate-600">
                       <span className="font-semibold text-slate-700">最大递归层数 (1..5)</span>
                       <input
                         type="number"
@@ -5274,6 +5322,20 @@ export const TavernApiTab: React.FC = () => {
                 >
                   试听
                 </button>
+                {generationConfig.playMessageSound === true && (
+                  <label className="flex items-center gap-1 text-[9.5px] font-semibold text-slate-600 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.playSoundUnfocused === true}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        playSoundUnfocused: event.target.checked || undefined,
+                      }))}
+                      className="h-3 w-3 rounded accent-indigo-600"
+                    />
+                    仅后台/失焦响铃
+                  </label>
+                )}
               </span>
             </div>
 

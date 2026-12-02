@@ -261,7 +261,7 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
   }
   return {
     topP: Number.isFinite(topP) ? Math.min(1, Math.max(0.05, topP)) : 0.9,
-    maxTokens: Number.isFinite(maxTokens) ? Math.min(8_192, Math.max(128, Math.round(maxTokens))) : 3_000,
+    maxTokens: Number.isFinite(maxTokens) ? Math.min(65_536, Math.max(128, Math.round(maxTokens))) : 3_000,
     historyMessages: Number.isFinite(historyMessages) ? Math.min(2_000, Math.max(1, Math.round(historyMessages))) : 200,
     ...(Object.prototype.hasOwnProperty.call(raw, 'frequencyPenalty') && Number.isFinite(freq)
       ? { frequencyPenalty: Math.min(2, Math.max(-2, freq)) }

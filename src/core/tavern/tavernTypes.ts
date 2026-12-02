@@ -11,6 +11,10 @@ export interface TavernCharacterCard {
   tags?: string[];
   /** 是否置顶收藏 */
   pinned?: boolean;
+  /** Wave 45: 角色卡 1–5 星个人评分 */
+  rating?: number;
+  /** Wave 45: 角色卡创建/导入时间戳 */
+  createdAt?: number;
   /** 最近聊天时间戳（用于按最近聊天排序） */
   lastChattedAt?: number;
   description: string;

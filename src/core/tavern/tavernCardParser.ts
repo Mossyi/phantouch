@@ -1360,9 +1360,13 @@ export class TavernCardParser {
   /**
    * 导出兼容 SillyTavern 的标准 PNG 角色卡（同时写入 V2 `chara` 与 V3 `ccv3` tEXt 块，支持直接拖入 ST）。
    */
-  static async exportCardToPng(card: TavernCharacterCard, basePngBytes?: Uint8Array): Promise<Blob> {
+  static async exportCardToPng(
+    card: TavernCharacterCard,
+    basePngBytes?: Uint8Array,
+    externalWorldbooks?: readonly TavernWorldbook[],
+  ): Promise<Blob> {
     const rawPng = basePngBytes || await this.renderCardCoverPngBytes(card);
-    const v2Obj = JSON.parse(this.exportJsonCard(card)) as Record<string, unknown>;
+    const v2Obj = JSON.parse(this.exportJsonCard(card, externalWorldbooks)) as Record<string, unknown>;
     const v3Obj: Record<string, unknown> = {
       ...v2Obj,
       spec: 'chara_card_v3',
@@ -1392,8 +1396,8 @@ export class TavernCardParser {
   /**
    * 导出 Character Card V3 `.charx` 容器（标准 ZIP：含 card.json、主头像、情绪立绘差分与 V3 额外背景/CG 资产）。
    */
-  static exportCharxCard(card: TavernCharacterCard): Uint8Array {
-    const v2Obj = JSON.parse(this.exportJsonCard(card)) as { data: Record<string, unknown> };
+  static exportCharxCard(card: TavernCharacterCard, externalWorldbooks?: readonly TavernWorldbook[]): Uint8Array {
+    const v2Obj = JSON.parse(this.exportJsonCard(card, externalWorldbooks)) as { data: Record<string, unknown> };
     const entries: Array<{ path: string; data: Uint8Array }> = [];
     const assetsManifest: Array<{ type: string; uri: string; name: string; ext: string }> = [];
 

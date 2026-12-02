@@ -27,7 +27,18 @@ export type TavernJailbreakPostProcessing =
   | 'strict'
   | 'strict_tools'
   | 'single_user';
-export type TavernJailbreakMarkerId = 'worldbook' | 'char_card' | 'player_profile' | 'memory' | 'chat_history';
+export type TavernJailbreakMarkerId =
+  | 'worldbook'
+  | 'worldbook_before'
+  | 'worldbook_after'
+  | 'char_card'
+  | 'char_description'
+  | 'char_personality'
+  | 'scenario'
+  | 'dialogue_examples'
+  | 'player_profile'
+  | 'memory'
+  | 'chat_history';
 export type TavernJailbreakTrigger = 'normal' | 'continue' | 'regenerate' | 'group' | 'impersonate' | 'quiet';
 
 export const TAVERN_JAILBREAK_POSITION_LABELS: Record<TavernJailbreakPosition, string> = {
@@ -39,7 +50,13 @@ export const TAVERN_JAILBREAK_POSITION_LABELS: Record<TavernJailbreakPosition, s
 
 export const TAVERN_JAILBREAK_MARKER_LABELS: Record<TavernJailbreakMarkerId, string> = {
   worldbook: '世界书（角色卡 + 共享）',
+  worldbook_before: '世界书 · 角色设定前 (WI Before)',
+  worldbook_after: '世界书 · 角色设定后 (WI After)',
   char_card: '角色卡主体设定',
+  char_description: '角色描述 (Char Description)',
+  char_personality: '角色性格 (Char Personality)',
+  scenario: '当前场景 (Scenario)',
+  dialogue_examples: '对话范例 (Dialogue Examples)',
   player_profile: '玩家身份设定',
   memory: '长期记忆 / 日记',
   chat_history: '聊天历史记录',
@@ -56,9 +73,17 @@ export const TAVERN_JAILBREAK_TRIGGER_LABELS: Record<TavernJailbreakTrigger, str
 
 export interface TavernJailbreakMarkerSlots {
   worldbook?: string;
+  /** Wave 45: ST 精细化世界书前/后槽位（与 worldbook 兼容并存） */
+  worldbook_before?: string;
+  worldbook_after?: string;
   /** 若调用方已在世界书组装阶段应用过 wiFormat，则置 true 防止编译阶段二次重复包裹 */
   worldbookFormatted?: boolean;
   char_card?: string;
+  /** Wave 45: ST 精细化角色卡四大槽位（与 char_card 兼容并存） */
+  char_description?: string;
+  char_personality?: string;
+  scenario?: string;
+  dialogue_examples?: string;
   player_profile?: string;
   memory?: string;
   extra_system?: string;
@@ -234,9 +259,23 @@ const sanitizePostProcessing = (value: unknown): TavernJailbreakPostProcessing =
   return 'merge';
 };
 
+const VALID_MARKER_SET = new Set<string>([
+  'worldbook',
+  'worldbook_before',
+  'worldbook_after',
+  'char_card',
+  'char_description',
+  'char_personality',
+  'scenario',
+  'dialogue_examples',
+  'player_profile',
+  'memory',
+  'chat_history',
+]);
+
 const sanitizeMarker = (value: unknown): TavernJailbreakMarkerId | undefined => (
-  value === 'worldbook' || value === 'char_card' || value === 'player_profile' || value === 'memory' || value === 'chat_history'
-    ? value
+  typeof value === 'string' && VALID_MARKER_SET.has(value)
+    ? value as TavernJailbreakMarkerId
     : undefined
 );
 
@@ -343,9 +382,9 @@ const sanitizeImportedSamplers = (value: unknown): TavernJailbreakImportedSample
   };
   const temperature = bound(raw.temperature, 0, 2);
   const topP = bound(raw.topP ?? raw.top_p, 0.05, 1);
-  const maxTokens = bound(raw.maxTokens ?? raw.openai_max_tokens ?? raw.max_tokens, 128, 8_192, 0);
-  const frequencyPenalty = bound(raw.frequencyPenalty ?? raw.frequency_penalty, 0, 2);
-  const presencePenalty = bound(raw.presencePenalty ?? raw.presence_penalty, 0, 2);
+  const maxTokens = bound(raw.maxTokens ?? raw.openai_max_tokens ?? raw.max_tokens, 128, 65_536, 0);
+  const frequencyPenalty = bound(raw.frequencyPenalty ?? raw.frequency_penalty, -2, 2);
+  const presencePenalty = bound(raw.presencePenalty ?? raw.presence_penalty, -2, 2);
   const topK = bound(raw.topK ?? raw.top_k, 1, 500, 0);
   const minP = bound(raw.minP ?? raw.min_p, 0, 1, 3);
   const repetitionPenalty = bound(raw.repetitionPenalty ?? raw.repetition_penalty, 0.5, 2, 3);
@@ -426,12 +465,19 @@ export const convertPresetToInterleavedMarkers = (preset: TavernJailbreakPreset)
   }
 
   // 已有部分槽位（如从 SillyTavern 导入或误删了某个槽位）：在合理位置补齐缺失槽位
+  const hasGranularWb = existingMarkers.has('worldbook_before') || existingMarkers.has('worldbook_after');
+  const hasGranularChar = existingMarkers.has('char_description') || existingMarkers.has('char_personality') || existingMarkers.has('scenario') || existingMarkers.has('dialogue_examples');
   const nextEntries = [...preset.entries];
   const missingSystemMarkers = (['worldbook', 'char_card', 'player_profile', 'memory'] as const)
-    .filter((m) => !existingMarkers.has(m))
+    .filter((m) => {
+      if (existingMarkers.has(m)) return false;
+      if (m === 'worldbook' && hasGranularWb) return false;
+      if (m === 'char_card' && hasGranularChar) return false;
+      return true;
+    })
     .map((m) => createMarkerTavernJailbreakEntry(m, true));
   if (missingSystemMarkers.length > 0) {
-    const anchorIdx = nextEntries.findIndex((e) => e.marker === 'char_card' || e.marker === 'chat_history');
+    const anchorIdx = nextEntries.findIndex((e) => e.marker === 'char_card' || e.marker === 'char_description' || e.marker === 'chat_history');
     if (anchorIdx >= 0) {
       nextEntries.splice(anchorIdx, 0, ...missingSystemMarkers);
     } else {
@@ -449,6 +495,56 @@ export const convertPresetToInterleavedMarkers = (preset: TavernJailbreakPreset)
   }
   return {
     ...preset,
+    entries: nextEntries.slice(0, TAVERN_JAILBREAK_MAX_ENTRIES),
+    updatedAt: Date.now(),
+  };
+};
+
+/**
+ * Wave 45: 将全积木预设中的合并槽位（worldbook / char_card）拆分为 ST 原生 6 个细粒度槽位
+ * （worldInfoBefore / charDescription / charPersonality / scenario / worldInfoAfter / dialogueExamples）。
+ */
+export const expandPresetToGranularMarkers = (preset: TavernJailbreakPreset): TavernJailbreakPreset => {
+  const basePreset = hasInterleavedMarkers(preset) ? preset : convertPresetToInterleavedMarkers(preset);
+  const nextEntries: TavernJailbreakEntry[] = [];
+  const seen = new Set<TavernJailbreakMarkerId>();
+  const pushMarker = (marker: TavernJailbreakMarkerId, enabled = true) => {
+    if (seen.has(marker)) return;
+    seen.add(marker);
+    nextEntries.push(createMarkerTavernJailbreakEntry(marker, enabled));
+  };
+  let needWorldbookAfter = false;
+  for (const entry of basePreset.entries) {
+    if (entry.marker === 'worldbook') {
+      pushMarker('worldbook_before', entry.enabled);
+      needWorldbookAfter = true;
+    } else if (entry.marker === 'char_card') {
+      pushMarker('char_description', entry.enabled);
+      pushMarker('char_personality', entry.enabled);
+      pushMarker('scenario', entry.enabled);
+      if (needWorldbookAfter) {
+        pushMarker('worldbook_after', true);
+        needWorldbookAfter = false;
+      }
+      pushMarker('dialogue_examples', entry.enabled);
+    } else if (entry.marker) {
+      if (entry.marker === 'chat_history' && needWorldbookAfter) {
+        pushMarker('worldbook_after', true);
+        needWorldbookAfter = false;
+      }
+      if (!seen.has(entry.marker)) {
+        seen.add(entry.marker);
+        nextEntries.push(entry);
+      }
+    } else {
+      nextEntries.push(entry);
+    }
+  }
+  if (needWorldbookAfter) {
+    pushMarker('worldbook_after', true);
+  }
+  return {
+    ...basePreset,
     entries: nextEntries.slice(0, TAVERN_JAILBREAK_MAX_ENTRIES),
     updatedAt: Date.now(),
   };
@@ -1382,24 +1478,65 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
     const presentMarkers = new Set<TavernJailbreakMarkerId>(
       preset.entries.map((e) => e.marker).filter((m): m is TavernJailbreakMarkerId => Boolean(m)),
     );
+    const hasGranularWb = presentMarkers.has('worldbook_before') || presentMarkers.has('worldbook_after');
+    const hasGranularChar = presentMarkers.has('char_description')
+      || presentMarkers.has('char_personality')
+      || presentMarkers.has('scenario')
+      || presentMarkers.has('dialogue_examples');
     const chatHistoryMarkerIdx = preset.entries.findIndex((e) => e.marker === 'chat_history');
+    const wrapWb = (rawText: string) => (
+      input.markerSlots?.worldbookFormatted
+        ? rawText.trim()
+        : applyStFormatWrapper(preset.wiFormat, rawText.trim(), macroContext)
+    );
+    const hasExplicitGranularCharSlots = Boolean(
+      input.markerSlots?.char_description?.trim()
+      || input.markerSlots?.char_personality?.trim()
+      || input.markerSlots?.scenario?.trim()
+      || input.markerSlots?.dialogue_examples?.trim(),
+    );
     const slotMap: Record<Exclude<TavernJailbreakMarkerId, 'chat_history'>, string> = input.markerSlots
       ? {
-          worldbook: input.markerSlots.worldbookFormatted
-            ? String(input.markerSlots.worldbook || '').trim()
-            : applyStFormatWrapper(preset.wiFormat, String(input.markerSlots.worldbook || '').trim(), macroContext),
+          worldbook: wrapWb(String(input.markerSlots.worldbook || '')),
+          worldbook_before: wrapWb(String(
+            input.markerSlots.worldbook_before !== undefined
+              ? input.markerSlots.worldbook_before
+              : (!presentMarkers.has('worldbook_after') ? (input.markerSlots.worldbook || '') : ''),
+          )),
+          worldbook_after: wrapWb(String(input.markerSlots.worldbook_after || '')),
           char_card: String(input.markerSlots.char_card || '').trim(),
+          char_description: hasExplicitGranularCharSlots
+            ? String(input.markerSlots.char_description || '').trim()
+            : String(input.markerSlots.char_card || '').trim(),
+          char_personality: applyStFormatWrapper(
+            preset.personalityFormat,
+            String(input.markerSlots.char_personality || '').trim(),
+            macroContext,
+          ),
+          scenario: applyStFormatWrapper(
+            preset.scenarioFormat,
+            String(input.markerSlots.scenario || '').trim(),
+            macroContext,
+          ),
+          dialogue_examples: String(input.markerSlots.dialogue_examples || '').trim(),
           player_profile: String(input.markerSlots.player_profile || '').trim(),
           memory: String(input.markerSlots.memory || '').trim(),
         }
       : {
           worldbook: '',
+          worldbook_before: '',
+          worldbook_after: '',
           char_card: baseSystem,
+          char_description: baseSystem,
+          char_personality: '',
+          scenario: '',
+          dialogue_examples: '',
           player_profile: '',
           memory: '',
         };
     const unassignedParts: string[] = [];
     for (const slotKey of ['worldbook', 'player_profile', 'memory'] as const) {
+      if (slotKey === 'worldbook' && hasGranularWb) continue;
       if (!presentMarkers.has(slotKey) && slotMap[slotKey]) {
         unassignedParts.push(slotMap[slotKey]);
       }
@@ -1481,7 +1618,11 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
 
     let charCardEmitted = false;
     let chatHistoryEmitted = false;
-    if (!presentMarkers.has('char_card')) {
+    let unassignedEmitted = false;
+    const granularCharAnchor = hasGranularChar
+      ? (['dialogue_examples', 'scenario', 'char_personality', 'char_description'] as const).find((m) => presentMarkers.has(m))
+      : undefined;
+    if (!presentMarkers.has('char_card') && !hasGranularChar) {
       const fallbackCard = [slotMap.char_card, ...unassignedParts].filter(Boolean).join('\n\n');
       if (fallbackCard) {
         orderedMessages.push({
@@ -1492,16 +1633,26 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
         });
       }
       charCardEmitted = true;
+      unassignedEmitted = true;
     }
 
     for (const item of sequence) {
       if (item.kind === 'msg') {
         orderedMessages.push(item.msg);
       } else if (item.marker === 'chat_history') {
+        if (!unassignedEmitted && unassignedParts.length > 0) {
+          orderedMessages.push({
+            id: `jb_mk_unassigned_${now}`,
+            role: 'system',
+            content: unassignedParts.join('\n\n'),
+            timestamp: now,
+          });
+          unassignedEmitted = true;
+        }
         emitChatHistory();
         chatHistoryEmitted = true;
       } else if (item.marker === 'char_card') {
-        const text = [slotMap.char_card, ...unassignedParts].filter(Boolean).join('\n\n');
+        const text = [slotMap.char_card, ...(!unassignedEmitted ? unassignedParts : [])].filter(Boolean).join('\n\n');
         if (text) {
           orderedMessages.push({
             id: `jb_mk_char_card_${item.index}_${now}`,
@@ -1511,8 +1662,14 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
           });
         }
         charCardEmitted = true;
+        unassignedEmitted = true;
       } else {
-        const text = slotMap[item.marker];
+        const appendUnassigned = !unassignedEmitted && granularCharAnchor === item.marker;
+        const text = [slotMap[item.marker], ...(appendUnassigned ? unassignedParts : [])].filter(Boolean).join('\n\n');
+        if (appendUnassigned) {
+          unassignedEmitted = true;
+          charCardEmitted = true;
+        }
         if (text) {
           orderedMessages.push({
             id: `jb_mk_${item.marker}_${item.index}_${now}`,
@@ -1900,11 +2057,47 @@ const parseSillyTavernPreset = (
 
   const explicitInChatIndices = new Set<number>();
 
+  const GRANULAR_CHAR_MAP: Record<string, TavernJailbreakMarkerId> = {
+    charDescription: 'char_description',
+    charPersonality: 'char_personality',
+    scenario: 'scenario',
+    dialogueExamples: 'dialogue_examples',
+  };
+  const enabledWbIds = new Set(
+    orderedRefs
+      .filter((r) => r.enabled && (r.identifier === 'worldInfoBefore' || r.identifier === 'worldInfoAfter') && promptMap.has(r.identifier))
+      .map((r) => r.identifier),
+  );
+  const preserveGranularWb = enabledWbIds.has('worldInfoBefore') && enabledWbIds.has('worldInfoAfter');
+
+  const enabledCharIndices: number[] = [];
+  orderedRefs.forEach((r, idx) => {
+    if (r.enabled && GRANULAR_CHAR_MAP[r.identifier] && promptMap.has(r.identifier)) {
+      enabledCharIndices.push(idx);
+    }
+  });
+  let preserveGranularChar = false;
+  if (enabledCharIndices.length >= 2) {
+    const firstIdx = enabledCharIndices[0];
+    const lastIdx = enabledCharIndices[enabledCharIndices.length - 1];
+    for (let k = firstIdx + 1; k < lastIdx; k += 1) {
+      const mid = orderedRefs[k];
+      const midRaw = promptMap.get(mid.identifier);
+      if (mid.enabled && midRaw && !SILLYTAVERN_MARKER_MAP[mid.identifier] && midRaw.marker !== true && typeof midRaw.content === 'string' && midRaw.content.trim()) {
+        preserveGranularChar = true;
+        break;
+      }
+    }
+  }
+
   for (const ref of orderedRefs) {
     const raw = promptMap.get(ref.identifier);
     if (!raw) continue;
 
-    const mappedMarker = SILLYTAVERN_MARKER_MAP[ref.identifier];
+    let mappedMarker: TavernJailbreakMarkerId | undefined = SILLYTAVERN_MARKER_MAP[ref.identifier];
+    if (preserveGranularWb && ref.identifier === 'worldInfoBefore') mappedMarker = 'worldbook_before';
+    else if (preserveGranularWb && ref.identifier === 'worldInfoAfter') mappedMarker = 'worldbook_after';
+    else if (preserveGranularChar && GRANULAR_CHAR_MAP[ref.identifier]) mappedMarker = GRANULAR_CHAR_MAP[ref.identifier];
     if (mappedMarker) {
       if (mappedMarker === 'chat_history') {
         phase = 'after_history';
@@ -2290,7 +2483,13 @@ export const importTavernJailbreakJson = (
 
 const EXPORT_MARKER_IDENTIFIER: Record<TavernJailbreakMarkerId, { identifier: string; name: string }> = {
   worldbook: { identifier: 'worldInfoBefore', name: 'World Info' },
+  worldbook_before: { identifier: 'worldInfoBefore', name: 'World Info (before)' },
+  worldbook_after: { identifier: 'worldInfoAfter', name: 'World Info (after)' },
   char_card: { identifier: 'charDescription', name: 'Char Description' },
+  char_description: { identifier: 'charDescription', name: 'Char Description' },
+  char_personality: { identifier: 'charPersonality', name: 'Char Personality' },
+  scenario: { identifier: 'scenario', name: 'Scenario' },
+  dialogue_examples: { identifier: 'dialogueExamples', name: 'Dialogue Examples' },
   player_profile: { identifier: 'personaDescription', name: 'Persona Description' },
   memory: { identifier: 'memory', name: 'Memory' },
   chat_history: { identifier: 'chatHistory', name: 'Chat History' },

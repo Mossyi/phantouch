@@ -81,7 +81,7 @@ export const TavernGroupChatModal: React.FC<TavernGroupChatModalProps> = ({
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
             <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800"><Users className="h-4 w-4 shrink-0 text-pink-500" />群像场景 / 多人酒馆</h3>
-            <p className="mt-1 text-[10px] leading-relaxed text-slate-500">选择 2 到 4 位角色后，每次发送都会按成员顺序生成一轮发言。多人模式固定为纯文本，不会触发硬件世界书。</p>
+            <p className="mt-1 text-[10px] leading-relaxed text-slate-500">选择 2 到 8 位角色后，每次发送都会按成员策略生成发言；支持单聊无损升级群聊与自动接龙演戏。多人模式固定为纯文本，不会触发硬件世界书。</p>
           </div>
           <button onClick={onClose} aria-label="关闭多人酒馆设置" className="shrink-0 rounded-xl border border-pink-100 bg-pink-50/60 p-2 text-slate-500 hover:bg-pink-100 hover:text-slate-800"><X className="h-4 w-4" /></button>
         </div>
@@ -146,7 +146,7 @@ export const TavernGroupChatModal: React.FC<TavernGroupChatModalProps> = ({
             const selected = groupParticipantIds.includes(card.id);
             const muted = mutedGroupIds.includes(card.id);
             const isHost = card.id === activeCard.id;
-            const atLimit = !selected && groupParticipantIds.length >= 4;
+            const atLimit = !selected && groupParticipantIds.length >= 8;
             const boundProfileId = cardProfileBindings[card.id] || '';
             const hasBoundProfile = boundProfileId && connectionProfiles.some((p) => p.id === boundProfileId);
             const talkVal = getEffectiveTalkativeness(card, groupChatSettings);
@@ -248,9 +248,55 @@ export const TavernGroupChatModal: React.FC<TavernGroupChatModalProps> = ({
         </div>
 
         <div className="mt-3 space-y-2">
+          <div className="rounded-xl border border-indigo-100 bg-indigo-50/50 px-3 py-2 space-y-1.5 text-[9.5px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-indigo-800">⏱️ 自动接龙间隔 (Auto-Mode Delay)</span>
+              <span className="font-mono font-black text-indigo-700">{groupChatSettings.autoModeDelaySec ?? 6}s</span>
+            </div>
+            <input
+              type="range"
+              min={3}
+              max={30}
+              step={1}
+              value={groupChatSettings.autoModeDelaySec ?? 6}
+              onChange={(e) => {
+                const delay = Math.min(30, Math.max(3, Number(e.target.value) || 6));
+                const saved = saveTavernGroupChatSettings(activeCard.id, { ...groupChatSettings, autoModeDelaySec: delay });
+                setGroupChatSettings(saved);
+              }}
+              className="w-full accent-indigo-600"
+            />
+            <label className="flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={groupChatSettings.allowSelfResponses === true}
+                onChange={(e) => {
+                  const saved = saveTavernGroupChatSettings(activeCard.id, { ...groupChatSettings, allowSelfResponses: e.target.checked });
+                  setGroupChatSettings(saved);
+                }}
+                className="h-3 w-3 rounded accent-indigo-600"
+              />
+              允许同一成员连续回应自己 (allow_self_responses)
+            </label>
+          </div>
           <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[9.5px] font-bold text-amber-800">
-            <span className="min-w-0 truncate">{groupParticipantIds.length > 1 ? `${groupParticipantIds.length} 位成员将在下一轮依次发言` : '当前为单人对谈'}</span>
-            <button onClick={() => updateGroupParticipants([activeCard.id])} className="shrink-0 whitespace-nowrap rounded-lg border border-amber-200 bg-white px-2.5 py-1 font-bold text-amber-700 hover:bg-amber-100">恢复单人</button>
+            <span className="min-w-0 truncate">{groupParticipantIds.length > 1 ? `${groupParticipantIds.length} 位成员将在下一轮按策略发言` : '当前为单人对谈'}</span>
+            {groupParticipantIds.length > 1 ? (
+              <button onClick={() => updateGroupParticipants([activeCard.id])} className="shrink-0 whitespace-nowrap rounded-lg border border-amber-200 bg-white px-2.5 py-1 font-bold text-amber-700 hover:bg-amber-100">恢复单人</button>
+            ) : availableCards.some((c) => c.id !== activeCard.id) ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const companion = availableCards.find((c) => c.id !== activeCard.id);
+                  if (!companion) return;
+                  updateGroupParticipants([activeCard.id, companion.id]);
+                  onNotice(`✨ 已将单聊无损升级为多人酒馆（${activeCard.name} + ${companion.name}），原有聊天记录已完整保留`);
+                }}
+                className="shrink-0 whitespace-nowrap rounded-lg border border-pink-300 bg-pink-500 px-2.5 py-1 font-bold text-white hover:bg-pink-600"
+              >
+                ✨ 一键升级群聊
+              </button>
+            ) : null}
           </div>
           <div className="flex items-center gap-1.5 text-[9.5px]">
             <input

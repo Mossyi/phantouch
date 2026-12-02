@@ -175,6 +175,7 @@ export const applyReasoningBackInjectionToMessages = <T extends { role: string; 
   messages: readonly T[],
   config: TavernReasoningTemplateConfig = loadTavernReasoningTemplateConfig(),
   modelId?: string,
+  transformReasoning?: (thought: string, depthFromLatest: number) => string,
 ): T[] => {
   if (!config.enabled || config.includeInContextDepth <= 0) return [...messages];
   const { prefix, suffix } = resolveReasoningDelimiters(config, modelId);
@@ -188,8 +189,11 @@ export const applyReasoningBackInjectionToMessages = <T extends { role: string; 
   const targetSet = new Set(assistantIndices);
   return messages.map((msg, idx) => {
     if (!targetSet.has(idx) || !msg.thinking?.trim()) return msg;
-    const thoughtSnippet = msg.thinking.trim().slice(0, 1_500);
-    if (msg.content.includes(prefix)) return msg;
+    const rawThought = msg.thinking.trim();
+    const depthFromLatest = Math.max(0, messages.length - 1 - idx);
+    const transformed = transformReasoning ? transformReasoning(rawThought, depthFromLatest) : rawThought;
+    const thoughtSnippet = transformed.trim().slice(0, 1_500);
+    if (!thoughtSnippet || msg.content.includes(prefix)) return msg;
     return {
       ...msg,
       content: `${prefix}\n${thoughtSnippet}\n${suffix}\n${msg.content}`,

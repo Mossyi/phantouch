@@ -195,6 +195,12 @@ export interface TavernGenerationConfig {
   memorySummaryStyle?: 'chronicle' | 'facts' | 'relations' | 'compact' | 'custom';
   /** Wave 44: 自定义长期记忆总结提示词（memorySummaryStyle === 'custom' 时生效） */
   customMemorySummaryPrompt?: string;
+  /** Wave 45: ST `play_sound_unfocused` 仅在切出标签页或应用后台时播放提示音 */
+  playSoundUnfocused?: boolean;
+  /** Wave 45: ST `world_info_budget` 按上下文窗口百分比动态计算世界书预算（0 = 关闭，5..80%） */
+  worldbookContextPercent?: number;
+  /** Wave 45: ST `world_info_min_activations_depth_max` 最少激活条数加深扫描最大深度（0 = 不限，1..200） */
+  worldbookMinActivationsDepthMax?: number;
   /** ST 1.19 `reasoning.auto_expand`：AI 思维链思考块默认自动展开（默认折叠） */
   reasoningAutoExpand?: boolean;
   /** ST 1.19 `message_token_count_enabled`：每条消息显示估算 Token 数与耗时信息（默认开启，设为 false 隐藏） */
@@ -342,13 +348,13 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     presetId,
     temperature: finiteNumber(raw.temperature, DEFAULT_TAVERN_GENERATION_CONFIG.temperature, 0, 2),
     topP: finiteNumber(raw.topP, DEFAULT_TAVERN_GENERATION_CONFIG.topP, 0.05, 1),
-    maxTokens: finiteNumber(effectiveMaxTokens, DEFAULT_TAVERN_GENERATION_CONFIG.maxTokens, 128, 8_192, 0),
+    maxTokens: finiteNumber(effectiveMaxTokens, DEFAULT_TAVERN_GENERATION_CONFIG.maxTokens, 128, 65_536, 0),
     historyMessages: isLegacyMessageWindow
       ? 200
       : finiteNumber(raw.historyMessages, DEFAULT_TAVERN_GENERATION_CONFIG.historyMessages, 20, 2_000, 0),
     contextWindowTokens: finiteNumber(raw.contextWindowTokens, DEFAULT_TAVERN_GENERATION_CONFIG.contextWindowTokens, 4_096, 1_048_576, 0),
-    frequencyPenalty: finiteNumber(raw.frequencyPenalty, DEFAULT_TAVERN_GENERATION_CONFIG.frequencyPenalty ?? 0.35, 0, 2),
-    presencePenalty: finiteNumber(raw.presencePenalty, DEFAULT_TAVERN_GENERATION_CONFIG.presencePenalty ?? 0.25, 0, 2),
+    frequencyPenalty: finiteNumber(raw.frequencyPenalty, DEFAULT_TAVERN_GENERATION_CONFIG.frequencyPenalty ?? 0.35, -2, 2),
+    presencePenalty: finiteNumber(raw.presencePenalty, DEFAULT_TAVERN_GENERATION_CONFIG.presencePenalty ?? 0.25, -2, 2),
     promptOrder: normalizeSections(raw.promptOrder, true),
     enabledPromptSections: raw.enabledPromptSections === undefined
       ? [...TAVERN_PROMPT_SECTION_IDS]
@@ -541,6 +547,13 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
       : {}),
     ...(typeof raw.customMemorySummaryPrompt === 'string' && raw.customMemorySummaryPrompt.trim()
       ? { customMemorySummaryPrompt: raw.customMemorySummaryPrompt.trim().slice(0, 1200) }
+      : {}),
+    ...(raw.playSoundUnfocused === true ? { playSoundUnfocused: true } : {}),
+    ...(raw.worldbookContextPercent !== undefined && Number(raw.worldbookContextPercent) >= 5
+      ? { worldbookContextPercent: finiteNumber(raw.worldbookContextPercent, 0, 5, 80, 0) }
+      : {}),
+    ...(raw.worldbookMinActivationsDepthMax !== undefined && Number(raw.worldbookMinActivationsDepthMax) > 0
+      ? { worldbookMinActivationsDepthMax: finiteNumber(raw.worldbookMinActivationsDepthMax, 0, 1, 200, 0) }
       : {}),
     ...(raw.reasoningAutoExpand === true ? { reasoningAutoExpand: true } : {}),
     ...(raw.showMessageTokenCount === false ? { showMessageTokenCount: false } : {}),
@@ -842,6 +855,8 @@ export const buildTavernVisualCustomCss = (config?: Partial<TavernGenerationConf
   if (config.chatDisplayMode === 'single') {
     rules.push(`.tavern-chat-root .tavern-msg-avatar { display: none !important; }`);
     rules.push(`.tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-user { border-radius: 12px !important; max-width: 100% !important; line-height: 1.85 !important; letter-spacing: 0.015em; }`);
+  } else if (config.hideChatAvatars === true) {
+    rules.push(`.tavern-chat-root .tavern-msg-avatar { display: none !important; }`);
   }
   if (config.fastUiMode === true || config.reduceBlurEffects === true) {
     rules.push(`.tavern-chat-root, .tavern-chat-root * { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: none !important; }`);
@@ -867,10 +882,15 @@ export const buildTavernVisualCustomCss = (config?: Partial<TavernGenerationConf
 };
 
 /**
- * ST 1.19 `play_message_sound`：纯 Web Audio API 合成的柔和双音轻提示音（零外部资源、无异常抛出）。
+ * ST 1.19 `play_message_sound` + `play_sound_unfocused`：纯 Web Audio API 合成的柔和双音轻提示音（零外部资源、无异常抛出）。
  */
-export const playTavernReplyChime = (): boolean => {
+export const playTavernReplyChime = (options?: { onlyWhenUnfocused?: boolean }): boolean => {
   if (typeof window === 'undefined') return false;
+  if (options?.onlyWhenUnfocused && typeof document !== 'undefined') {
+    const isHidden = document.hidden === true;
+    const isBlurred = typeof document.hasFocus === 'function' ? !document.hasFocus() : false;
+    if (!isHidden && !isBlurred) return false;
+  }
   try {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return false;

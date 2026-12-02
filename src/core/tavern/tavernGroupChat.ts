@@ -451,7 +451,7 @@ export const parseGroupSceneTemplateJson = (
       const lower = name.toLowerCase();
       const card = availableCards.find((c) => c.name.toLowerCase() === lower || c.nickname?.toLowerCase() === lower);
       if (card) {
-        if (!matchedIds.includes(card.id) && matchedIds.length < 4) {
+        if (!matchedIds.includes(card.id) && matchedIds.length < 8) {
           matchedIds.push(card.id);
         }
         matchedNames.push(card.name);

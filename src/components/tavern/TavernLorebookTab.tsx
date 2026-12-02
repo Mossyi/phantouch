@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   HardwareLorebookEngine,
@@ -10,7 +10,10 @@ import { LorebookEntry } from '../../core/tavern/tavernTypes';
 import { resolveEnabledEmsCeiling } from '../../core/safetyLimits';
 import { useAppStore } from '../../store/useAppStore';
 import { useOverlayBack } from './useOverlayBack';
-import { TavernWorldbookManager } from './TavernWorldbookManager';
+
+const LazyTavernWorldbookManager = lazy(() =>
+  import('./TavernWorldbookManager').then((m) => ({ default: m.TavernWorldbookManager })),
+);
 import {
   CheckCircle2,
   FlaskConical,
@@ -540,7 +543,11 @@ export const TavernLorebookTab: React.FC = () => {
           ⚡ 硬件触发规则
         </button>
       </div>
-      {panel === 'story' ? <TavernWorldbookManager /> : <TavernHardwareLorebookPanel />}
+      {panel === 'story' ? (
+        <Suspense fallback={<div className="rounded-2xl border border-pink-100 bg-white/80 py-10 text-center text-xs font-bold text-slate-400">正在加载剧情世界书…</div>}>
+          <LazyTavernWorldbookManager />
+        </Suspense>
+      ) : <TavernHardwareLorebookPanel />}
     </div>
   );
 };

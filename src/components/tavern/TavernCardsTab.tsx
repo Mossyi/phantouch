@@ -242,7 +242,7 @@ export const TavernCardsTab: React.FC<Props> = ({
   const [cardQuery, setCardQuery] = useState('');
   const [includedTags, setIncludedTags] = useState<string[]>([]);
   const [excludedTags, setExcludedTags] = useState<string[]>([]);
-  const [sortMode, setSortMode] = useState<'pinned_recent' | 'tokens_desc' | 'name' | 'default'>('pinned_recent');
+  const [sortMode, setSortMode] = useState<'pinned_recent' | 'rating_desc' | 'created_desc' | 'tokens_desc' | 'name' | 'default'>('pinned_recent');
   const [bulkMode, setBulkMode] = useState(false);
   const [showGlobalSearchModal, setShowGlobalSearchModal] = useState(false);
   const [showLifetimeStatsModal, setShowLifetimeStatsModal] = useState(false);
@@ -482,6 +482,14 @@ export const TavernCardsTab: React.FC<Props> = ({
     return [...matched].sort((a, b) => {
       const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
       if (pinDiff !== 0) return pinDiff;
+      if (sortMode === 'rating_desc') {
+        const rateDiff = (b.rating || 0) - (a.rating || 0);
+        if (rateDiff !== 0) return rateDiff;
+      }
+      if (sortMode === 'created_desc') {
+        const createdDiff = (b.createdAt || 0) - (a.createdAt || 0);
+        if (createdDiff !== 0) return createdDiff;
+      }
       if (sortMode === 'name') return a.name.localeCompare(b.name, 'zh-CN');
       if (sortMode === 'tokens_desc') return estimateCardTokenSize(b) - estimateCardTokenSize(a);
       return (b.lastChattedAt || 0) - (a.lastChattedAt || 0);
@@ -549,10 +557,11 @@ export const TavernCardsTab: React.FC<Props> = ({
   const handleBulkExportCards = async () => {
     const chosen = cards.filter((c) => bulkSelectedIds.has(c.id));
     if (chosen.length === 0) return;
+    const allBooks = loadTavernWorldbooks();
     const bundle = {
       format: 'yiciyuan_tavern_cards_bundle_v1',
       exportedAt: new Date().toISOString(),
-      cards: chosen.map((c) => JSON.parse(TavernCardParser.exportJsonCard(c))),
+      cards: chosen.map((c) => JSON.parse(TavernCardParser.exportJsonCard(c, allBooks))),
     };
     try {
       await exportTextFile(
@@ -876,10 +885,10 @@ export const TavernCardsTab: React.FC<Props> = ({
   const handleExportCardPng = async (event: React.MouseEvent, card: TavernCharacterCard) => {
     event.stopPropagation();
     try {
-      const pngBlob = await TavernCardParser.exportCardToPng(card);
+      const pngBlob = await TavernCardParser.exportCardToPng(card, undefined, loadTavernWorldbooks());
       const safeName = card.name.replace(/[\\/:*?"<>|\r\n\t]/g, '_').trim().replace(/\.+$/, '').slice(0, 60) || 'character-card';
       await shareOrDownloadBytes(new Uint8Array(await pngBlob.arrayBuffer()), `${safeName}.png`, 'image/png', `导出 PNG 角色卡【${card.name}】`);
-      showNotice(`PNG 角色卡【${card.name}】已导出（含 V2/V3 元数据）`);
+      showNotice(`PNG 角色卡【${card.name}】已导出（含 V2/V3 元数据与绑定世界书）`);
     } catch (error) {
       console.error('导出 PNG 角色卡失败:', error);
       const isCanceled = error instanceof Error && /cancel/i.test(error.message);
@@ -892,10 +901,10 @@ export const TavernCardsTab: React.FC<Props> = ({
   const handleExportCardCharx = async (event: React.MouseEvent, card: TavernCharacterCard) => {
     event.stopPropagation();
     try {
-      const bytes = TavernCardParser.exportCharxCard(card);
+      const bytes = TavernCardParser.exportCharxCard(card, loadTavernWorldbooks());
       const safeName = card.name.replace(/[\\/:*?"<>|\r\n\t]/g, '_').trim().replace(/\.+$/, '').slice(0, 60) || 'character-card';
       await shareOrDownloadBytes(bytes, `${safeName}.charx`, 'application/zip', `导出 V3 .charx 角色卡【${card.name}】`);
-      showNotice(`V3 .charx 容器【${card.name}】已导出（含立绘与 V3 资产）`);
+      showNotice(`V3 .charx 容器【${card.name}】已导出（含立绘、V3 资产与绑定世界书）`);
     } catch (error) {
       console.error('导出 .charx 失败:', error);
       const isCanceled = error instanceof Error && /cancel/i.test(error.message);
@@ -908,7 +917,7 @@ export const TavernCardsTab: React.FC<Props> = ({
   const handleExportCard = async (event: React.MouseEvent, card: TavernCharacterCard) => {
     event.stopPropagation();
     try {
-      const json = TavernCardParser.exportJsonCard(card);
+      const json = TavernCardParser.exportJsonCard(card, loadTavernWorldbooks());
       const safeName = card.name.replace(/[\\/:*?"<>|\r\n\t]/g, '_').trim().replace(/\.+$/, '').slice(0, 60) || 'character-card';
       const fileName = `${safeName}.json`;
       await exportTextFile(fileName, json, {
@@ -1431,6 +1440,8 @@ export const TavernCardsTab: React.FC<Props> = ({
       id: editingCard.id,
       avatar: editingCard.avatar,
       pinned: editingCard.pinned,
+      rating: editingCard.rating,
+      createdAt: editingCard.createdAt,
       lastChattedAt: editingCard.lastChattedAt,
       linkedWorldbookId: editingCard.linkedWorldbookId,
       worldBookName: editingCard.worldBookName ?? cleanCard.worldBookName,
@@ -4155,11 +4166,13 @@ export const TavernCardsTab: React.FC<Props> = ({
             <div className="flex w-full items-center gap-1.5 sm:w-auto sm:shrink-0">
               <select
                 value={sortMode}
-                onChange={(e) => setSortMode(e.target.value as 'pinned_recent' | 'tokens_desc' | 'name' | 'default')}
+                onChange={(e) => setSortMode(e.target.value as 'pinned_recent' | 'rating_desc' | 'created_desc' | 'tokens_desc' | 'name' | 'default')}
                 aria-label="角色卡排序方式"
                 className="min-w-0 flex-1 rounded-xl border border-pink-100 bg-white px-2.5 py-1.5 text-[10px] font-bold text-slate-700 outline-none focus:border-pink-300 sm:flex-initial"
               >
                 <option value="pinned_recent">置顶+最近聊天</option>
+                <option value="rating_desc">⭐ 按星级降序</option>
+                <option value="created_desc">📅 最新创建/导入</option>
                 <option value="tokens_desc">按体量 (Token↓)</option>
                 <option value="name">名称排序</option>
                 <option value="default">默认顺序</option>

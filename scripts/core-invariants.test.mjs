@@ -3475,7 +3475,7 @@ test('tavern generation presets bound parameters and assemble enabled prompt sec
   assert.equal(bounded.presetId, 'balanced');
   assert.equal(bounded.temperature, 2);
   assert.equal(bounded.topP, 0.05);
-  assert.equal(bounded.maxTokens, 8_192);
+  assert.equal(bounded.maxTokens, 65_536);
   assert.equal(bounded.historyMessages, 20);
   assert.equal(bounded.contextWindowTokens, 4_096);
   assert.equal(normalizeTavernGenerationConfig({ historyMessages: 4 }).historyMessages, 200);

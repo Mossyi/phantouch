@@ -368,6 +368,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'persona-create', 'persona-update', 'persona-delete', 'persona-lock', 'length',
   'example-override', 'qr-list', 'qr-update', 'qr-delete',
   'member-disable', 'member-enable', 'member-trigger', 'note-depth', 'note-pos', 'getchatname', 'renamechat',
+  'foreach', 'return', 'regex', 'qr-set-on', 'qr-set-off', 'newchat',
   'checkpoint-create', 'checkpoint-go', 'guided', 'swipe-go', 'swipe-del', 'reasoning-get', 'reasoning-set', 'char-set', 'bg-folder', 'sysprompt-override',
   'desc-switch', 'bgm', 'arena', 'transfer',
 ]);
@@ -533,6 +534,14 @@ export interface TavernSlashScriptHost {
   }) => string;
   /** Wave 44 `/getchatname` & `/renamechat`：查询或重命名当前会话/存档标题 */
   manageChatNameOp?: (op: { action: 'get' | 'rename'; title?: string }) => Promise<string> | string;
+  /** Wave 45 `/regex name="..." <text>`：按脚本名对管道文本执行单条 ST 正则变换 */
+  runNamedRegex?: (scriptName: string, inputText: string) => string;
+  /** Wave 45 `/qr-set-on` / `/qr-set-off`：按名称启停整套 Quick Reply 集合 */
+  toggleQuickReplySet?: (setName: string, enabled: boolean) => string;
+  /** Wave 45 `/newchat`：安全归档并开启新对话 */
+  startNewChat?: () => Promise<string> | string;
+  /** Wave 45 ST `placement: 'slash_command'` 正则管线变换 */
+  applySlashCommandRegex?: (text: string) => string;
   /** ST `/bio`：在聊天内打开角色档案速查卡（支持导出 Markdown 说明书） */
   openCharacterBio?: () => string;
   /** ST `/merge-archive [名称]`：打开档案库或按名称拼接合并一份存档到当前对话 */
@@ -950,8 +959,10 @@ interface ScriptRuntimeState {
   locals: Record<string, string>;
   steps: number;
   abortedReason?: string;
-  /** ST 1.18 `/break`：置为 true 时跳出当前最近一层 `/while` 或 `/times` 循环 */
+  /** ST 1.18 `/break`：置为 true 时跳出当前最近一层 `/while` 或 `/times` 或 `/foreach` 循环 */
   breakLoop?: boolean;
+  /** Wave 45 STscript `/return`：提前终止当前脚本/闭包并返回结果 */
+  returned?: boolean;
 }
 
 const evaluateConditionHeader = (headerInterpolated: string, state: ScriptRuntimeState): boolean => {
@@ -1044,7 +1055,7 @@ const runPipelineSegments = async (
   let anyHandled = false;
 
   for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
-    if (state.abortedReason || state.breakLoop) break;
+    if (state.abortedReason || state.breakLoop || state.returned) break;
     if (state.steps >= MAX_STSCRIPT_STEPS) {
       state.abortedReason = `脚本执行步数已达安全上限 (${MAX_STSCRIPT_STEPS})`;
       break;
@@ -1098,7 +1109,7 @@ const runPipelineSegments = async (
         continue;
       }
       for (let iter = 0; iter < MAX_WHILE_ITERATIONS; iter += 1) {
-        if (state.abortedReason || state.steps >= MAX_STSCRIPT_STEPS) break;
+        if (state.abortedReason || state.returned || state.steps >= MAX_STSCRIPT_STEPS) break;
         const headerInterpolated = interpolateStepText(parsedWhile.header, state, host);
         if (!evaluateConditionHeader(headerInterpolated, state)) break;
         state.locals.whileIndex = String(iter);
@@ -1107,6 +1118,64 @@ const runPipelineSegments = async (
           state.breakLoop = false;
           break;
         }
+      }
+      continue;
+    }
+
+    if (cmd === 'foreach') {
+      const openClosure = rawArg.indexOf('{:');
+      const closeClosure = openClosure >= 0 ? rawArg.lastIndexOf(':}') : -1;
+      let sourceRaw = '';
+      let body = '';
+      if (openClosure >= 0 && closeClosure > openClosure + 1) {
+        sourceRaw = rawArg.slice(0, openClosure).trim();
+        body = rawArg.slice(openClosure + 2, closeClosure).trim();
+      } else {
+        const qMatch = rawArg.match(/^([\s\S]*?)\s*"([\s\S]+)"$/);
+        if (qMatch) {
+          sourceRaw = qMatch[1].trim();
+          body = qMatch[2].trim();
+        }
+      }
+      if (!body) {
+        host.notice('用法错误：/foreach [JSON数组或对象] {: 循环脚本（可用 {{var::item}} 与 {{var::index}}） :}');
+        continue;
+      }
+      const listRaw = sourceRaw ? interpolateStepText(sourceRaw, state, host).trim() : state.pipe.trim();
+      const entries: Array<[string, string]> = [];
+      if (listRaw) {
+        try {
+          const parsed = JSON.parse(listRaw);
+          if (Array.isArray(parsed)) {
+            parsed.slice(0, MAX_WHILE_ITERATIONS).forEach((val, idx) => {
+              entries.push([String(idx), typeof val === 'string' ? val : JSON.stringify(val)]);
+            });
+          } else if (parsed && typeof parsed === 'object') {
+            Object.entries(parsed as Record<string, unknown>).slice(0, MAX_WHILE_ITERATIONS).forEach(([k, val]) => {
+              entries.push([k, typeof val === 'string' ? val : JSON.stringify(val)]);
+            });
+          }
+        } catch {
+          listRaw.split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean).slice(0, MAX_WHILE_ITERATIONS).forEach((val, idx) => {
+            entries.push([String(idx), val]);
+          });
+        }
+      }
+      const collected: string[] = [];
+      for (const [idxKey, itemVal] of entries) {
+        if (state.abortedReason || state.returned || state.steps >= MAX_STSCRIPT_STEPS) break;
+        state.locals.index = idxKey;
+        state.locals.item = itemVal;
+        state.pipe = itemVal;
+        await runPipelineSegments(body, state, host, depth + 1, false);
+        if (state.breakLoop) {
+          state.breakLoop = false;
+          break;
+        }
+        collected.push(state.pipe);
+      }
+      if (!state.returned) {
+        state.pipe = JSON.stringify(collected);
       }
       continue;
     }
@@ -1753,6 +1822,13 @@ const runPipelineSegments = async (
         const val = stripSurroundingQuotes(arg);
         if (val) state.pipe = val;
         state.breakLoop = true;
+        break;
+      }
+
+      case 'return': {
+        const val = stripSurroundingQuotes(arg);
+        if (val) state.pipe = val;
+        state.returned = true;
         break;
       }
 
@@ -2703,6 +2779,9 @@ const runPipelineSegments = async (
             host.notice(`未找到匹配「${target}」的快捷回复脚本`);
           } else if (isTavernSlashScript(scriptText)) {
             await runPipelineSegments(scriptText, state, host, depth + 1, false);
+            if (state.returned) {
+              state.returned = false;
+            }
           } else {
             state.pipe = scriptText;
             if (isStandaloneSingle) host.notice(scriptText.slice(0, 140));
@@ -2870,6 +2949,48 @@ const runPipelineSegments = async (
           if (isStandaloneSingle && res) host.notice(res);
         } else {
           host.notice('当前环境不支持 /renamechat');
+        }
+        break;
+      }
+
+      case 'regex': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['name']));
+        const scriptName = stripSurroundingQuotes((named.name || '').trim());
+        const inputText = stripSurroundingQuotes(positional) || state.pipe;
+        if (!scriptName) {
+          host.notice('用法：/regex name="脚本名" [待处理文本或上游管道]');
+        } else if (host.runNamedRegex) {
+          const transformed = host.runNamedRegex(scriptName, inputText);
+          state.pipe = transformed;
+          if (isStandaloneSingle && transformed) host.notice(transformed.slice(0, 140));
+        } else {
+          host.notice('当前环境不支持 /regex');
+        }
+        break;
+      }
+
+      case 'qr-set-on':
+      case 'qr-set-off': {
+        const setName = stripSurroundingQuotes(arg || state.pipe || '').trim();
+        if (!setName) {
+          host.notice(`用法：/${cmd} <快捷回复集合名>`);
+        } else if (host.toggleQuickReplySet) {
+          const res = host.toggleQuickReplySet(setName, cmd === 'qr-set-on');
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice(`当前环境不支持 /${cmd}`);
+        }
+        break;
+      }
+
+      case 'newchat': {
+        if (host.startNewChat) {
+          const res = await host.startNewChat();
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /newchat');
         }
         break;
       }
@@ -4034,6 +4155,9 @@ export const executeTavernSlashScript = async (
     steps: 0,
   };
   const handled = await runPipelineSegments(trimmed, state, host, 0, true);
+  if (handled && state.pipe && host.applySlashCommandRegex) {
+    state.pipe = host.applySlashCommandRegex(state.pipe);
+  }
   if (state.abortedReason) {
     host.notice(`脚本已安全中止：${state.abortedReason}`);
   }

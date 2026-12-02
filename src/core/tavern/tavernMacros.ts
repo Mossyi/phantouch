@@ -21,6 +21,9 @@ export interface TavernMacroContext {
   charVersion?: string;
   mesExamples?: string;
   systemPrompt?: string;
+  /** Wave 45: ST `{{authorsNote}}` 与 `{{chatName}}` 宏上下文 */
+  authorsNote?: string;
+  chatName?: string;
   input?: string;
   lastGenerationType?: string;
   maxPrompt?: number;
@@ -437,6 +440,7 @@ export const expandTavernMacros = (
 
   // 0. 注释与空操作宏直接剥离（平衡双花括号，支持注释内部包含嵌套 {{char}}/{{setvar::...}} 不泄露副作用）
   result = result.replace(/\{\{\/\/\}\}[\s\S]*?\{\{\/\/\/\}\}/gi, '');
+  result = result.replace(/\{\{comment(?:::|:)[\s\S]*?\}\}/gi, '');
   result = stripBalancedMacroComments(result);
   result = result.replace(/\{\{noop\}\}/gi, '');
 
@@ -484,6 +488,8 @@ export const expandTavernMacros = (
   if (context.charVersion !== undefined) result = result.replace(/\{\{(?:charVersion|char_version)\}\}/gi, () => context.charVersion || '');
   if (context.mesExamples !== undefined) result = result.replace(/\{\{(?:mesExamples|mesExamplesRaw)\}\}/gi, () => context.mesExamples || '');
   if (context.systemPrompt !== undefined) result = result.replace(/\{\{systemPrompt\}\}/gi, () => context.systemPrompt || '');
+  if (context.authorsNote !== undefined) result = result.replace(/\{\{(?:authorsNote|authors_note)\}\}/gi, () => context.authorsNote || '');
+  if (context.chatName !== undefined) result = result.replace(/\{\{chatName\}\}/gi, () => context.chatName || '');
   if (context.input !== undefined) result = result.replace(/\{\{input\}\}/gi, () => stashUntrustedChatText(context.input || ''));
   if (context.lastGenerationType !== undefined) result = result.replace(/\{\{lastGenerationType\}\}/gi, () => context.lastGenerationType || 'normal');
   if (context.maxPrompt !== undefined || context.maxContext !== undefined) {
@@ -590,7 +596,7 @@ export const expandTavernMacros = (
       : ''
   );
 
-  const VAR_OP_HEADER_RE = /^(setvar|addvar|incvar|decvar|deletevar|flushvar|hasvar|varexists|getvar|get_message_variable|get_var|getvarindex|setvarindex|getvarkey|setvarkey|setglobalvar|addglobalvar|incglobalvar|decglobalvar|deleteglobalvar|flushglobalvar|hasglobalvar|globalvarexists|getglobalvar|getglobalvarindex|setglobalvarindex|getglobalvarkey|setglobalvarkey)::([\s\S]*)$/i;
+  const VAR_OP_HEADER_RE = /^(setvar|addvar|incvar|decvar|deletevar|flushvar|hasvar|varexists|getvar|var|get_message_variable|get_var|getvarindex|setvarindex|getvarkey|setvarkey|setglobalvar|addglobalvar|incglobalvar|decglobalvar|deleteglobalvar|flushglobalvar|hasglobalvar|globalvarexists|getglobalvar|globalvar|getglobalvarindex|setglobalvarindex|getglobalvarkey|setglobalvarkey)::([\s\S]*)$/i;
   const SHORT_VAR_RE = /^([.$])([a-zA-Z0-9_.\u4e00-\u9fff-]{1,120})$/;
 
   const applyVarOps = (seg: string, vars: Record<string, string> | undefined, allowWrites: boolean, depth = 0): string => {
@@ -842,7 +848,7 @@ export const expandTavernMacros = (
             ? 'true'
             : 'false';
         }
-        if (op === 'getvar' || op === 'get_message_variable' || op === 'get_var') {
+        if (op === 'getvar' || op === 'var' || op === 'get_message_variable' || op === 'get_var') {
           return vars ? resolveNestedVariablePath(vars, argsStr.slice(0, 120), userName) : full;
         }
         if (op === 'getvarindex' || op === 'getvarkey') {
@@ -911,7 +917,7 @@ export const expandTavernMacros = (
           const key = argsStr.slice(0, 120).trim();
           return key && Object.prototype.hasOwnProperty.call(gvars, key) ? 'true' : 'false';
         }
-        if (op === 'getglobalvar') {
+        if (op === 'getglobalvar' || op === 'globalvar') {
           const gvars = ensureGlobalVars();
           const fromGlobal = resolveNestedVariablePath(gvars, argsStr.slice(0, 120), userName);
           if (fromGlobal) return fromGlobal;
