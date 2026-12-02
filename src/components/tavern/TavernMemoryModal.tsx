@@ -11,6 +11,7 @@ import {
 } from '../../core/tavern/tavernMemory';
 import { recallTavernHistory } from '../../core/tavern/tavernBranchMemory';
 import type { TavernGenerationConfig } from '../../core/tavern/tavernGeneration';
+import { TAVERN_MEMORY_SUMMARY_STYLES } from '../../core/tavern/tavernMemorySummaryStyles';
 
 export interface TavernMemoryModalProps {
   open: boolean;
@@ -299,6 +300,17 @@ export const TavernMemoryModal: React.FC<TavernMemoryModalProps> = ({
                 )}
               </div>
               <div className="flex flex-wrap gap-1">
+                {TAVERN_MEMORY_SUMMARY_STYLES.map((st) => (
+                  <button
+                    key={st.id}
+                    type="button"
+                    title={st.hint}
+                    onClick={() => setMemoryDraft({ ...memoryDraft, customSummaryPrompt: st.instruction })}
+                    className="rounded-full border border-violet-200 bg-violet-50/80 px-2 py-0.5 text-[8.5px] font-bold text-violet-800 hover:bg-violet-100"
+                  >
+                    {st.badge} {st.label}
+                  </button>
+                ))}
                 {TAVERN_MEMORY_SUMMARY_PRESETS.map((preset) => (
                   <button
                     key={preset.id}

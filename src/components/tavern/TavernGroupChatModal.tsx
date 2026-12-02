@@ -5,6 +5,7 @@ import { TavernAvatar } from './TavernAvatar';
 import { loadTavernConnectionProfiles } from '../../core/tavern/tavernConnectionProfiles';
 import {
   exportGroupSceneTemplateJson,
+  getEffectiveTalkativeness,
   parseGroupSceneTemplateJson,
   saveTavernGroupChatSettings,
   type TavernGroupChatSettings,
@@ -137,15 +138,22 @@ export const TavernGroupChatModal: React.FC<TavernGroupChatModalProps> = ({
               ))}
             </div>
           )}
-          {visibleCards.map((card) => {
+          {(() => {
+            const activeUnmutedTalkSum = groupParticipants
+              .filter((c) => !mutedGroupIds.includes(c.id))
+              .reduce((sum, c) => sum + getEffectiveTalkativeness(c, groupChatSettings), 0);
+            return visibleCards.map((card) => {
             const selected = groupParticipantIds.includes(card.id);
             const muted = mutedGroupIds.includes(card.id);
             const isHost = card.id === activeCard.id;
             const atLimit = !selected && groupParticipantIds.length >= 4;
             const boundProfileId = cardProfileBindings[card.id] || '';
             const hasBoundProfile = boundProfileId && connectionProfiles.some((p) => p.id === boundProfileId);
+            const talkVal = getEffectiveTalkativeness(card, groupChatSettings);
+            const weightPct = !muted && activeUnmutedTalkSum > 0 ? Math.round((talkVal / activeUnmutedTalkSum) * 100) : 0;
             return (
-              <div key={card.id} className={`flex items-center gap-2 rounded-2xl border p-2 transition-colors ${selected ? 'border-pink-300 bg-pink-50/90 shadow-xs' : 'border-slate-200 bg-white hover:border-pink-200'}`}>
+              <div key={card.id} className={`rounded-2xl border p-2 transition-colors ${selected ? 'border-pink-300 bg-pink-50/90 shadow-xs' : 'border-slate-200 bg-white hover:border-pink-200'}`}>
+                <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => updateGroupParticipants(selected ? groupParticipantIds.filter((id) => id !== card.id) : [...groupParticipantIds, card.id])}
@@ -187,9 +195,56 @@ export const TavernGroupChatModal: React.FC<TavernGroupChatModalProps> = ({
                     </button>
                   </div>
                 )}
+                </div>
+                {selected && groupParticipantIds.length > 1 && (
+                  <div className="mt-1.5 space-y-1 border-t border-pink-200/60 pt-1.5 text-[9px]">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <span className="font-bold text-slate-600">
+                        话痨度 {Math.round(talkVal * 100)}%{!muted ? ` · 权重 ${weightPct}%` : ' · 已静音'}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {([
+                          [0, '🔇0%'],
+                          [0.25, '💬25%'],
+                          [0.5, '⚖️50%'],
+                          [0.85, '🔥85%'],
+                        ] as const).map(([val, label]) => (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() => {
+                              const next = saveTavernGroupChatSettings(activeCard.id, {
+                                ...groupChatSettings,
+                                talkativenessByCard: {
+                                  ...groupChatSettings.talkativenessByCard,
+                                  [card.id]: val,
+                                },
+                              });
+                              setGroupChatSettings(next);
+                            }}
+                            className={`rounded px-1.5 py-0.5 text-[8.5px] font-bold transition ${
+                              Math.abs(talkVal - val) < 0.03
+                                ? 'bg-pink-500 text-white'
+                                : 'border border-pink-200 bg-white text-slate-600 hover:bg-pink-100'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-pink-100/80">
+                      <div
+                        className={`h-full rounded-full transition-all ${muted ? 'bg-slate-300' : 'bg-gradient-to-r from-pink-400 to-rose-500'}`}
+                        style={{ width: `${muted ? 0 : Math.max(4, weightPct)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
             );
-          })}
+            });
+          })()}
         </div>
 
         <div className="mt-3 space-y-2">

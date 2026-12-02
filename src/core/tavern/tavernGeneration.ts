@@ -185,6 +185,16 @@ export interface TavernGenerationConfig {
   expandMessageActions?: boolean;
   /** Wave 43: ST `world_info_recursive` 全局默认启用世界书递归扫描 */
   worldbookDefaultRecursiveScan?: boolean;
+  /** Wave 44: ST `No Blur Effect` 关闭全局毛玻璃与重阴影以提帧省电 */
+  reduceBlurEffects?: boolean;
+  /** Wave 44: ST `Chat Width` 聊天画布宽度百分比（60..100，默认 100） */
+  chatWidthPercent?: number;
+  /** Wave 44: 聊天正文排版字体族（system 无衬线 / serif 文学衬线 / mono 等宽） */
+  chatFontFamily?: 'system' | 'serif' | 'mono';
+  /** Wave 44: ST Summarize 长期记忆总结风格体裁模板 */
+  memorySummaryStyle?: 'chronicle' | 'facts' | 'relations' | 'compact' | 'custom';
+  /** Wave 44: 自定义长期记忆总结提示词（memorySummaryStyle === 'custom' 时生效） */
+  customMemorySummaryPrompt?: string;
   /** ST 1.19 `reasoning.auto_expand`：AI 思维链思考块默认自动展开（默认折叠） */
   reasoningAutoExpand?: boolean;
   /** ST 1.19 `message_token_count_enabled`：每条消息显示估算 Token 数与耗时信息（默认开启，设为 false 隐藏） */
@@ -519,6 +529,19 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(raw.collapseCodeBlocks === true ? { collapseCodeBlocks: true } : {}),
     ...(raw.expandMessageActions === true ? { expandMessageActions: true } : {}),
     ...(raw.worldbookDefaultRecursiveScan === true ? { worldbookDefaultRecursiveScan: true } : {}),
+    ...(raw.reduceBlurEffects === true ? { reduceBlurEffects: true } : {}),
+    ...(raw.chatWidthPercent !== undefined && Number(raw.chatWidthPercent) >= 60 && Number(raw.chatWidthPercent) < 100
+      ? { chatWidthPercent: finiteNumber(raw.chatWidthPercent, 100, 60, 100, 0) }
+      : {}),
+    ...(raw.chatFontFamily === 'serif' || raw.chatFontFamily === 'mono'
+      ? { chatFontFamily: raw.chatFontFamily }
+      : {}),
+    ...(raw.memorySummaryStyle === 'facts' || raw.memorySummaryStyle === 'relations' || raw.memorySummaryStyle === 'compact' || raw.memorySummaryStyle === 'custom'
+      ? { memorySummaryStyle: raw.memorySummaryStyle }
+      : {}),
+    ...(typeof raw.customMemorySummaryPrompt === 'string' && raw.customMemorySummaryPrompt.trim()
+      ? { customMemorySummaryPrompt: raw.customMemorySummaryPrompt.trim().slice(0, 1200) }
+      : {}),
     ...(raw.reasoningAutoExpand === true ? { reasoningAutoExpand: true } : {}),
     ...(raw.showMessageTokenCount === false ? { showMessageTokenCount: false } : {}),
     ...(raw.touchSwipeGestures === false ? { touchSwipeGestures: false } : {}),
@@ -820,8 +843,17 @@ export const buildTavernVisualCustomCss = (config?: Partial<TavernGenerationConf
     rules.push(`.tavern-chat-root .tavern-msg-avatar { display: none !important; }`);
     rules.push(`.tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-user { border-radius: 12px !important; max-width: 100% !important; line-height: 1.85 !important; letter-spacing: 0.015em; }`);
   }
-  if (config.fastUiMode === true) {
+  if (config.fastUiMode === true || config.reduceBlurEffects === true) {
     rules.push(`.tavern-chat-root, .tavern-chat-root * { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: none !important; }`);
+  }
+  if (typeof config.chatWidthPercent === 'number' && Number.isFinite(config.chatWidthPercent) && config.chatWidthPercent >= 60 && config.chatWidthPercent < 100) {
+    const pct = Math.min(100, Math.max(60, Math.round(config.chatWidthPercent)));
+    rules.push(`.tavern-chat-root .tavern-scroll-canvas > div { width: ${pct}% !important; margin-left: auto !important; margin-right: auto !important; }`);
+  }
+  if (config.chatFontFamily === 'serif') {
+    rules.push(`.tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-user { font-family: "Songti SC", "Noto Serif SC", "STSong", Georgia, serif !important; }`);
+  } else if (config.chatFontFamily === 'mono') {
+    rules.push(`.tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-user { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important; }`);
   }
   if (typeof config.dialogueColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(config.dialogueColor.trim())) {
     const c = config.dialogueColor.trim();

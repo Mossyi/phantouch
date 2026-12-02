@@ -159,6 +159,7 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
   const [pasteNameDraft, setPasteNameDraft] = useState('');
   const [entrySearch, setEntrySearch] = useState('');
   const [onlyEnabledEntries, setOnlyEnabledEntries] = useState(false);
+  const [entryFilterMode, setEntryFilterMode] = useState<'all' | 'enabled' | 'disabled' | 'in_chat'>('all');
   const [showDiffPanel, setShowDiffPanel] = useState(false);
   const [diffBaseKey, setDiffBaseKey] = useState('');
   const [snapshotTick, setSnapshotTick] = useState(0);
@@ -801,11 +802,15 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
   const filteredEntries = useMemo(() => {
     const query = entrySearch.trim().toLowerCase();
     return activePreset.entries.filter((entry) => {
-      if (onlyEnabledEntries && !entry.enabled) return false;
+      if ((onlyEnabledEntries || entryFilterMode === 'enabled') && !entry.enabled) return false;
+      if (entryFilterMode === 'disabled' && entry.enabled) return false;
+      if (entryFilterMode === 'in_chat' && entry.position !== 'in_chat') return false;
       if (!query) return true;
-      return entry.name.toLowerCase().includes(query) || entry.content.toLowerCase().includes(query);
+      return entry.name.toLowerCase().includes(query)
+        || entry.content.toLowerCase().includes(query)
+        || entry.role.toLowerCase().includes(query);
     });
-  }, [activePreset.entries, entrySearch, onlyEnabledEntries]);
+  }, [activePreset.entries, entrySearch, onlyEnabledEntries, entryFilterMode]);
 
   const previewItems = useMemo(
     () => (showPreview
@@ -1427,8 +1432,8 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
           </div>
         </div>
 
-        {/* 当导入大型 SillyTavern 预设（>5 条）或已有筛选条件时显示搜索与批量筛选栏 */}
-        {(activePreset.entries.length > 5 || Boolean(entrySearch.trim()) || onlyEnabledEntries) && (
+        {/* 搜索与状态筛选栏（支持全部 / 已启用 / 已停用 / @D 深度注入） */}
+        {(activePreset.entries.length > 2 || Boolean(entrySearch.trim()) || onlyEnabledEntries || entryFilterMode !== 'all') && (
           <div className="flex flex-wrap items-center gap-1.5">
             <div className="relative min-w-[9rem] flex-1">
               <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-400" />
@@ -1436,21 +1441,35 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
                 type="text"
                 value={entrySearch}
                 onChange={(e) => setEntrySearch(e.target.value)}
-                placeholder="筛选条目名或内容…"
+                placeholder="搜索条目名、角色或内容…"
                 className="w-full rounded-lg border border-pink-200 bg-white py-1 pl-6 pr-2 text-[10.5px] text-slate-700 outline-none focus:border-rose-400"
               />
             </div>
-            <button
-              type="button"
-              onClick={() => setOnlyEnabledEntries((v) => !v)}
-              className={`rounded-lg border px-2 py-1 text-[10px] font-semibold transition ${
-                onlyEnabledEntries
-                  ? 'border-rose-400 bg-rose-500 text-white'
-                  : 'border-pink-200 bg-white text-slate-600'
-              }`}
-            >
-              仅看已启用
-            </button>
+            {([
+              ['all', '全部'],
+              ['enabled', '已启用'],
+              ['disabled', '已停用'],
+              ['in_chat', '@D 深度'],
+            ] as const).map(([mode, label]) => {
+              const active = (mode === 'enabled' && onlyEnabledEntries) || entryFilterMode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => {
+                    setEntryFilterMode(mode);
+                    setOnlyEnabledEntries(mode === 'enabled');
+                  }}
+                  className={`rounded-lg border px-2 py-1 text-[10px] font-semibold transition ${
+                    active
+                      ? 'border-rose-400 bg-rose-500 text-white'
+                      : 'border-pink-200 bg-white text-slate-600 hover:bg-pink-50'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
             <button
               type="button"
               onClick={() => {

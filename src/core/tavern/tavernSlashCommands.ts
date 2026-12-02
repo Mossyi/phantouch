@@ -137,6 +137,13 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'qr-list', usage: '/qr-list [set=集合名]', description: 'STscript 列出当前可见的快捷回复按钮清单并输出到 {{pipe}}', insertText: '/qr-list', category: 'script' },
   { name: 'qr-update', usage: '/qr-update [set=集合名] label=<按钮名> <新脚本>', description: 'STscript 按名称更新已有快捷回复按钮的脚本正文', insertText: '/qr-update label= ', category: 'script' },
   { name: 'qr-delete', usage: '/qr-delete [set=集合名] <按钮名>', description: 'STscript 删除指定名称的快捷回复按钮', insertText: '/qr-delete ', category: 'script' },
+  { name: 'member-disable', usage: '/member-disable <角色名>', description: 'ST 群聊脚本：临时静音指定群成员使其本轮不参与自动发言', insertText: '/member-disable ', category: 'chat' },
+  { name: 'member-enable', usage: '/member-enable <角色名>', description: 'ST 群聊脚本：解除指定群成员的静音状态', insertText: '/member-enable ', category: 'chat' },
+  { name: 'member-trigger', usage: '/member-trigger <角色名>', description: 'ST 群聊脚本：点名指定群成员立即回复一轮', insertText: '/member-trigger ', category: 'chat' },
+  { name: 'note-depth', usage: '/note-depth <0..20>', description: 'ST 作者注释脚本：动态设置作者注释 @D 注入深度', insertText: '/note-depth 4', category: 'prompt' },
+  { name: 'note-pos', usage: '/note-pos <in_chat|before_scenario|after_scenario>', description: 'ST 作者注释脚本：切换作者注释注入位置', insertText: '/note-pos in_chat', category: 'prompt' },
+  { name: 'getchatname', usage: '/getchatname', description: 'ST 聊天脚本：读取当前活跃存档/分支标题到 {{pipe}}', insertText: '/getchatname', category: 'chat' },
+  { name: 'renamechat', usage: '/renamechat <新标题>', description: 'ST 聊天脚本：重命名当前活跃存档或新建命名存档', insertText: '/renamechat ', category: 'chat' },
   { name: 'branch', usage: '/branch [分支名]', description: '从当前进度一键分叉并切换至新故事分支', insertText: '/branch ', category: 'chat' },
   { name: 'chapter', usage: '/chapter [章节标题]', description: '在当前最新消息上标记剧情章节分割线（不填标题则列出章节目录）', insertText: '/chapter 第一章 ', category: 'chat' },
   { name: 'summarize', usage: '/summarize', description: '立即触发 AI 更新当前分支长期记忆摘要', insertText: '/summarize', category: 'prompt' },
@@ -360,6 +367,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'note-interval', 'wi-get-timed-effect', 'wi-set-timed-effect',
   'persona-create', 'persona-update', 'persona-delete', 'persona-lock', 'length',
   'example-override', 'qr-list', 'qr-update', 'qr-delete',
+  'member-disable', 'member-enable', 'member-trigger', 'note-depth', 'note-pos', 'getchatname', 'renamechat',
   'checkpoint-create', 'checkpoint-go', 'guided', 'swipe-go', 'swipe-del', 'reasoning-get', 'reasoning-set', 'char-set', 'bg-folder', 'sysprompt-override',
   'desc-switch', 'bgm', 'arena', 'transfer',
 ]);
@@ -513,6 +521,18 @@ export interface TavernSlashScriptHost {
     label?: string;
     message?: string;
   }) => string;
+  /** Wave 44 `/member-disable|enable|trigger`：ST 群聊成员动态启停与点名发言 */
+  manageGroupMemberOp?: (op: {
+    action: 'disable' | 'enable' | 'trigger';
+    memberQuery: string;
+  }) => Promise<string> | string;
+  /** Wave 44 `/note-depth` & `/note-pos`：作者注释深度与位置动态调节 */
+  setAuthorNotePlacement?: (patch: {
+    depth?: number;
+    position?: 'in_chat' | 'before_scenario' | 'after_scenario';
+  }) => string;
+  /** Wave 44 `/getchatname` & `/renamechat`：查询或重命名当前会话/存档标题 */
+  manageChatNameOp?: (op: { action: 'get' | 'rename'; title?: string }) => Promise<string> | string;
   /** ST `/bio`：在聊天内打开角色档案速查卡（支持导出 Markdown 说明书） */
   openCharacterBio?: () => string;
   /** ST `/merge-archive [名称]`：打开档案库或按名称拼接合并一份存档到当前对话 */
@@ -2776,6 +2796,84 @@ const runPipelineSegments = async (
         break;
       }
 
+      case 'member-disable':
+      case 'member-enable':
+      case 'member-trigger': {
+        const action = cmd === 'member-disable' ? 'disable' : cmd === 'member-enable' ? 'enable' : 'trigger';
+        const memberQuery = stripSurroundingQuotes(arg || state.pipe || '').trim();
+        if (!memberQuery) {
+          host.notice(`用法：/${cmd} <群成员名称>`);
+        } else if (host.manageGroupMemberOp) {
+          const res = await host.manageGroupMemberOp({ action, memberQuery });
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice(`当前环境不支持 /${cmd}`);
+        }
+        break;
+      }
+
+      case 'note-depth': {
+        const rawNum = Number(stripSurroundingQuotes(arg || state.pipe || '').trim());
+        if (!Number.isFinite(rawNum) || rawNum < 0 || rawNum > 20) {
+          host.notice('用法：/note-depth <0..20 的整数>');
+        } else if (host.setAuthorNotePlacement) {
+          const res = host.setAuthorNotePlacement({ depth: Math.round(rawNum) });
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /note-depth');
+        }
+        break;
+      }
+
+      case 'note-pos': {
+        const rawPos = stripSurroundingQuotes(arg || state.pipe || '').trim().toLowerCase();
+        const mapped: 'in_chat' | 'before_scenario' | 'after_scenario' | null =
+          rawPos === 'in_chat' || rawPos === 'chat' || rawPos === 'depth'
+            ? 'in_chat'
+            : rawPos === 'before_scenario' || rawPos === 'before'
+              ? 'before_scenario'
+              : rawPos === 'after_scenario' || rawPos === 'after'
+                ? 'after_scenario'
+                : null;
+        if (!mapped) {
+          host.notice('用法：/note-pos <in_chat|before_scenario|after_scenario>');
+        } else if (host.setAuthorNotePlacement) {
+          const res = host.setAuthorNotePlacement({ position: mapped });
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /note-pos');
+        }
+        break;
+      }
+
+      case 'getchatname': {
+        if (host.manageChatNameOp) {
+          const res = await host.manageChatNameOp({ action: 'get' });
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(`当前会话名称：${res}`);
+        } else {
+          host.notice('当前环境不支持 /getchatname');
+        }
+        break;
+      }
+
+      case 'renamechat': {
+        const title = stripSurroundingQuotes(arg || state.pipe || '').trim();
+        if (!title) {
+          host.notice('用法：/renamechat <新标题>');
+        } else if (host.manageChatNameOp) {
+          const res = await host.manageChatNameOp({ action: 'rename', title });
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /renamechat');
+        }
+        break;
+      }
+
       case 'findwi':
       case 'getwi': {
         const { named, positional } = parseNamedArgsAndRest(arg);
@@ -3673,6 +3771,13 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/qr-update', insertText: '/qr-update label= ', description: 'STscript 按名称更新已有快捷回复按钮内容' },
   { kind: 'command', token: '/qr-delete', insertText: '/qr-delete ', description: 'STscript 按名称删除快捷回复按钮' },
   { kind: 'command', token: '/example-override', insertText: '/example-override mode=append ', description: 'ST 1.14+ 设置或清除本会话专属示例对话覆写' },
+  { kind: 'command', token: '/member-disable', insertText: '/member-disable ', description: 'ST 群聊脚本：临时静音指定群成员' },
+  { kind: 'command', token: '/member-enable', insertText: '/member-enable ', description: 'ST 群聊脚本：解除指定群成员静音' },
+  { kind: 'command', token: '/member-trigger', insertText: '/member-trigger ', description: 'ST 群聊脚本：点名指定群成员立即发言' },
+  { kind: 'command', token: '/note-depth', insertText: '/note-depth 4', description: 'ST 作者注释：动态调整 @D 注入深度' },
+  { kind: 'command', token: '/note-pos', insertText: '/note-pos in_chat', description: 'ST 作者注释：切换注入位置（in_chat/before_scenario/after_scenario）' },
+  { kind: 'command', token: '/getchatname', insertText: '/getchatname', description: '读取当前活跃会话/存档名称到 {{pipe}}' },
+  { kind: 'command', token: '/renamechat', insertText: '/renamechat ', description: '重命名当前活跃会话存档标题' },
   { kind: 'command', token: '/findwi', insertText: '/findwi ', description: 'ST 1.19 按名称或关键词检索世界书词条' },
   { kind: 'command', token: '/getwi', insertText: '/getwi ', description: 'ST 1.19 读取指定世界书词条正文到 {{pipe}}' },
   { kind: 'command', token: '/setwi', insertText: '/setwi key= ', description: 'ST 1.19 动态修改世界书词条正文或启停状态' },

@@ -34,6 +34,10 @@ import {
   type TavernDuplicateCardMergeMode,
 } from '../../core/tavern/tavernCardMerge';
 import {
+  findDuplicateCharacterCards,
+  findOrphanTagFolders,
+} from '../../core/tavern/tavernCardCleanup';
+import {
   applyCardRevisionToCard,
   recordCardRevision,
   type TavernCardRevisionEntry,
@@ -494,6 +498,7 @@ export const TavernCardsTab: React.FC<Props> = ({
   };
 
   const [tagStyles, setTagStyles] = useState<TavernTagStyleMap>(() => loadTavernTagStyles());
+  const [showCardCleanupDrawer, setShowCardCleanupDrawer] = useState(false);
   const [folderExpandOverrides, setFolderExpandOverrides] = useState<Record<string, boolean>>({});
   const [revisionsCard, setRevisionsCard] = useState<TavernCharacterCard | null>(null);
 
@@ -2036,20 +2041,119 @@ export const TavernCardsTab: React.FC<Props> = ({
               <h3 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
                 <span>本地角色卡工坊</span>
               </h3>
-              <button
-                type="button"
-                data-open-lifetime-stats="true"
-                onClick={() => setShowLifetimeStatsModal(true)}
-                className="shrink-0 rounded-xl border border-pink-200 bg-pink-50/80 px-2 py-0.5 text-[9.5px] font-black text-pink-700 hover:bg-pink-100 active:scale-95 transition"
-              >
-                📊 生涯统计
-              </button>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  data-open-card-cleanup="true"
+                  onClick={() => setShowCardCleanupDrawer((v) => !v)}
+                  className={`shrink-0 rounded-xl border px-2 py-0.5 text-[9.5px] font-black active:scale-95 transition ${
+                    showCardCleanupDrawer
+                      ? 'border-teal-500 bg-teal-600 text-white'
+                      : 'border-teal-200 bg-teal-50/80 text-teal-700 hover:bg-teal-100'
+                  }`}
+                >
+                  🧹 大扫除
+                </button>
+                <button
+                  type="button"
+                  data-open-lifetime-stats="true"
+                  onClick={() => setShowLifetimeStatsModal(true)}
+                  className="shrink-0 rounded-xl border border-pink-200 bg-pink-50/80 px-2 py-0.5 text-[9.5px] font-black text-pink-700 hover:bg-pink-100 active:scale-95 transition"
+                >
+                  📊 生涯统计
+                </button>
+              </div>
             </div>
             <p className="mt-0.5 text-[10px] leading-relaxed text-slate-500">
               兼容 SillyTavern V2/V3 PNG / JSON / .charx / .zip 角色包；内置世界书自动同步，支持多选附带世界书一起导入
             </p>
           </div>
         </div>
+
+        {showCardCleanupDrawer && (() => {
+          const folderTags = Object.entries(tagStyles)
+            .filter(([, cfg]) => cfg?.folderType && cfg.folderType !== 'none')
+            .map(([tag]) => tag);
+          const orphanFolders = findOrphanTagFolders(cards, folderTags);
+          const dupPairs = findDuplicateCharacterCards(cards);
+          return (
+            <div className="space-y-2 rounded-2xl border border-teal-200 bg-teal-50/50 p-3 text-[10px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-black text-teal-900">🧹 角色库智能大扫除（孤立标签夹 &amp; 重复角色卡）</span>
+                <button
+                  type="button"
+                  onClick={() => setShowCardCleanupDrawer(false)}
+                  className="rounded-lg px-1.5 py-0.5 text-[9.5px] font-bold text-slate-500 hover:bg-white"
+                >
+                  收起
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal-200/80 bg-white px-2.5 py-1.5">
+                <span className="font-bold text-slate-700">
+                  {orphanFolders.length > 0
+                    ? `发现 ${orphanFolders.length} 个无角色卡引用的孤立标签文件夹：${orphanFolders.slice(0, 5).join('、')}`
+                    : '✅ 未检测到孤立标签文件夹'}
+                </span>
+                {orphanFolders.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      let nextStyles = tagStyles;
+                      for (const tag of orphanFolders) {
+                        nextStyles = setTavernTagFolderType(tag, 'none');
+                      }
+                      setTagStyles(nextStyles);
+                      showNotice(`🧹 已清理 ${orphanFolders.length} 个孤立标签文件夹`);
+                    }}
+                    className="shrink-0 rounded-lg bg-teal-600 px-2.5 py-1 text-[9.5px] font-black text-white hover:bg-teal-700"
+                  >
+                    一键清理 ({orphanFolders.length})
+                  </button>
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <div className="text-[9.5px] font-black text-teal-800">
+                  重复 / 高相似角色卡检测（{dupPairs.length} 对）
+                </div>
+                {dupPairs.length === 0 ? (
+                  <div className="rounded-xl border border-teal-200/70 bg-white px-2.5 py-1.5 font-bold text-teal-700">
+                    ✅ 当前角色库没有同名、同开场白或高相似重复卡片。
+                  </div>
+                ) : (
+                  <div className="max-h-40 space-y-1.5 overflow-y-auto">
+                    {dupPairs.map((pair) => {
+                      const reasonTxt = pair.reason === 'same_greeting' ? '同开场白' : pair.reason === 'same_name' ? '同名卡' : '描述高相似';
+                      const dupCard = cards.find((c) => c.id === pair.duplicateId);
+                      return (
+                        <div key={`${pair.primaryId}_${pair.duplicateId}`} className="flex items-center justify-between gap-2 rounded-xl border border-teal-200/80 bg-white px-2.5 py-1.5">
+                          <div className="min-w-0">
+                            <div className="truncate font-bold text-slate-800">保留「{pair.primaryName}」 / 疑似重复「{pair.duplicateName}」</div>
+                            <div className="text-[8.5px] text-slate-500">{reasonTxt} · 相似度 {Math.round(pair.similarity * 100)}%</div>
+                          </div>
+                          {dupCard && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!window.confirm(`确定删除疑似重复角色卡「${dupCard.name}」？`)) return;
+                                if (store.deleteCard(dupCard.id)) {
+                                  setCards([...store.getCards()]);
+                                  showNotice(`🗑️ 已清理重复角色卡「${dupCard.name}」`);
+                                }
+                              }}
+                              className="shrink-0 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[9px] font-black text-rose-600 hover:bg-rose-100"
+                            >
+                              删副本
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
         <input
           type="file"

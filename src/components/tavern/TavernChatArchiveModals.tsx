@@ -96,6 +96,7 @@ export interface TavernArchivesModalProps {
   onSaveCurrent: () => void;
   onExportLibrary: () => void;
   onExportJsonl: () => void;
+  onExportHtml?: () => void;
   onOpenBranchTree: () => void;
   onStartRename: (archive: TavernChatArchive) => void;
   onChangeRenameDraft: (val: string) => void;
@@ -124,6 +125,7 @@ export const TavernArchivesModal: React.FC<TavernArchivesModalProps> = ({
   onSaveCurrent,
   onExportLibrary,
   onExportJsonl,
+  onExportHtml,
   onOpenBranchTree,
   onStartRename,
   onChangeRenameDraft,
@@ -165,10 +167,13 @@ export const TavernArchivesModal: React.FC<TavernArchivesModalProps> = ({
             </label>
             <button onClick={onTriggerImport} className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-pink-200 bg-pink-50/80 px-2.5 py-2 text-[10px] font-bold text-pink-700 hover:bg-pink-100 shadow-xs"><Upload className="h-3.5 w-3.5 shrink-0" />导入</button>
           </div>
-          <div className="mt-2 grid grid-cols-3 gap-1.5">
+          <div className={`mt-2 grid gap-1.5 ${onExportHtml ? 'grid-cols-4' : 'grid-cols-3'}`}>
             <button onClick={onSaveCurrent} className="flex items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 px-1.5 py-2 text-[10px] font-black text-white shadow-sm shadow-pink-500/20 active:scale-95"><Save className="h-3.5 w-3.5 shrink-0" />保存当前</button>
             <button onClick={onExportLibrary} className="flex items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-white border border-pink-200 px-1.5 py-2 text-[10px] font-black text-pink-700 hover:bg-pink-50 shadow-xs active:scale-95"><Download className="h-3.5 w-3.5 shrink-0" />导出库</button>
-            <button onClick={onExportJsonl} className="flex items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-violet-50 border border-violet-200 px-1.5 py-2 text-[10px] font-black text-violet-700 hover:bg-violet-100 shadow-xs active:scale-95"><Download className="h-3.5 w-3.5 shrink-0" />导出 JSONL</button>
+            <button onClick={onExportJsonl} className="flex items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-violet-50 border border-violet-200 px-1.5 py-2 text-[10px] font-black text-violet-700 hover:bg-violet-100 shadow-xs active:scale-95"><Download className="h-3.5 w-3.5 shrink-0" />JSONL</button>
+            {onExportHtml && (
+              <button onClick={onExportHtml} title="导出单文件离线 HTML 电子书阅读器" className="flex items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-emerald-50 border border-emerald-200 px-1.5 py-2 text-[10px] font-black text-emerald-700 hover:bg-emerald-100 shadow-xs active:scale-95">📖 HTML</button>
+            )}
           </div>
         </header>
 

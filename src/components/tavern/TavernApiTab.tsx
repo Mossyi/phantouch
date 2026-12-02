@@ -4872,6 +4872,57 @@ export const TavernApiTab: React.FC = () => {
                   className="w-full accent-emerald-600"
                 />
               </label>
+              <label className="space-y-0.5">
+                <span className="flex justify-between font-bold text-slate-600">
+                  <span>画布宽度（平板/宽屏）</span>
+                  <span className="font-mono text-emerald-700">{generationConfig.chatWidthPercent ?? 100}%</span>
+                </span>
+                <input
+                  type="range"
+                  min={60}
+                  max={100}
+                  step={5}
+                  value={generationConfig.chatWidthPercent ?? 100}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setGenerationConfig((prev) => ({ ...prev, chatWidthPercent: v >= 100 ? undefined : v }));
+                  }}
+                  className="w-full accent-emerald-600"
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+              <div className="flex items-center gap-1.5">
+                <span className="font-bold text-slate-600">正文字体:</span>
+                {([
+                  ['system', '无衬线'],
+                  ['serif', '文学衬线'],
+                  ['mono', '等宽极客'],
+                ] as const).map(([fam, label]) => (
+                  <button
+                    key={fam}
+                    type="button"
+                    onClick={() => setGenerationConfig((prev) => ({ ...prev, chatFontFamily: fam === 'system' ? undefined : fam }))}
+                    className={`rounded-lg px-2 py-0.5 font-bold transition ${
+                      (generationConfig.chatFontFamily || 'system') === fam
+                        ? 'bg-emerald-600 text-white'
+                        : 'border border-emerald-200 bg-white text-slate-600 hover:bg-emerald-50'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <label className="flex items-center gap-1.5 font-bold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={generationConfig.reduceBlurEffects === true}
+                  onChange={(e) => setGenerationConfig((prev) => ({ ...prev, reduceBlurEffects: e.target.checked || undefined }))}
+                  className="h-3.5 w-3.5 rounded accent-emerald-600"
+                />
+                ⚡ 去毛玻璃提帧（No Blur）
+              </label>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
