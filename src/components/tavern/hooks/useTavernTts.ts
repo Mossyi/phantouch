@@ -42,6 +42,12 @@ export const resolveTavernBuiltInTtsKey = (
   return undefined;
 };
 
+export interface TavernTtsQueueProgress {
+  current: number;
+  total: number;
+  label?: string;
+}
+
 export interface UseTavernTtsParams {
   store: TavernStore;
   ttsSequenceRef: MutableRefObject<number>;
@@ -72,6 +78,7 @@ export const useTavernTts = ({
 }: UseTavernTtsParams) => {
   const activeSegmentsRef = useRef<Set<symbol>>(new Set());
   const [isTtsSpeaking, setIsTtsSpeaking] = useState(false);
+  const [ttsProgress, setTtsProgress] = useState<TavernTtsQueueProgress | null>(null);
 
   const speakSingleTavernSegment = useCallback(async (
     text: string,
@@ -133,8 +140,9 @@ export const useTavernTts = ({
     const useDualVoice = Boolean(gen.ttsDualVoiceEnabled && narratorVoice && ttsOpts.narrateMode !== 'quoted_only');
     const byParagraphs = gen.ttsNarrateByParagraphs === true;
 
-    const queue: Array<{ text: string; speaker: TavernCharacterCard; voiceOverride?: VoiceConfig }> = [];
+    const queue: Array<{ text: string; speaker: TavernCharacterCard; voiceOverride?: VoiceConfig; label?: string }> = [];
     for (const reply of replies) {
+      const spName = reply.speaker.nickname || reply.speaker.name;
       const ruled = applyTavernTextRules(immersiveBodyText(reply.text), textRules, 'tts').text;
       if (useDualVoice) {
         const dualSegs = splitTavernSpeechDualVoiceSegments(ruled, ttsOpts);
@@ -143,6 +151,7 @@ export const useTavernTts = ({
             queue.push({
               text: seg.text,
               speaker: reply.speaker,
+              label: seg.kind === 'narration' ? '旁白' : `${spName} 台词`,
               ...(seg.kind === 'narration' ? { voiceOverride: narratorVoice } : {}),
             });
           }
@@ -151,13 +160,13 @@ export const useTavernTts = ({
         const paraSegs = prepareTavernSpeechParagraphs(ruled, ttsOpts);
         for (const seg of paraSegs) {
           if (shouldAutoPlayTavernVoice(liveAutoPlay, seg)) {
-            queue.push({ text: seg, speaker: reply.speaker });
+            queue.push({ text: seg, speaker: reply.speaker, label: spName });
           }
         }
       } else {
         const cleaned = prepareTavernSpeechText(ruled, ttsOpts);
         if (shouldAutoPlayTavernVoice(liveAutoPlay, cleaned)) {
-          queue.push({ text: cleaned, speaker: reply.speaker });
+          queue.push({ text: cleaned, speaker: reply.speaker, label: spName });
         }
       }
     }
@@ -167,17 +176,31 @@ export const useTavernTts = ({
     stopCustomTtsPlayback();
     TTSManager.getInstance().stop();
     void (async () => {
-      for (const item of queue) {
-        if (ttsSequenceRef.current !== sequence) return;
-        await speakSingleTavernSegment(item.text, item.speaker, customTtsCfg, item.voiceOverride);
+      try {
+        for (let idx = 0; idx < queue.length; idx += 1) {
+          if (ttsSequenceRef.current !== sequence) return;
+          const item = queue[idx];
+          setTtsProgress({ current: idx + 1, total: queue.length, label: item.label });
+          await speakSingleTavernSegment(item.text, item.speaker, customTtsCfg, item.voiceOverride);
+        }
+      } finally {
+        if (ttsSequenceRef.current === sequence) {
+          setTtsProgress(null);
+        }
       }
     })();
   }, [getTtsSpeechOptions, speakSingleTavernSegment, store, ttsSequenceRef]);
+
+  const skipCurrentTtsSegment = useCallback(() => {
+    stopCustomTtsPlayback();
+    TTSManager.getInstance().stop();
+  }, []);
 
   const stopAllTavernTts = useCallback(() => {
     ttsSequenceRef.current += 1;
     activeSegmentsRef.current.clear();
     setIsTtsSpeaking(false);
+    setTtsProgress(null);
     stopCustomTtsPlayback();
     TTSManager.getInstance().stop();
   }, [ttsSequenceRef]);
@@ -189,6 +212,9 @@ export const useTavernTts = ({
 
   return {
     isTtsSpeaking,
+    ttsProgress,
+    setTtsProgress,
+    skipCurrentTtsSegment,
     speakSingleTavernSegment,
     autoSpeakTavernReplies,
     stopAllTavernTts,

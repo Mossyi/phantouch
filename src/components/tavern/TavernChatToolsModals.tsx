@@ -720,6 +720,16 @@ export const TavernGroupStrategyModal: React.FC<TavernGroupStrategyModalProps> =
             允许同一角色连续发言（allow_self_responses）
           </label>
 
+          <label className="flex items-center gap-2 text-[10.5px] font-bold text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.hideMutedSprites === true}
+              onChange={(e) => onChange({ ...settings, hideMutedSprites: e.target.checked })}
+              className="h-3.5 w-3.5 rounded accent-pink-500"
+            />
+            静音成员自动隐藏 VN 舞台立绘（hideMutedSprites）
+          </label>
+
           <div className="space-y-1 border-t border-pink-100 pt-3">
             <div className="flex items-center justify-between text-[10.5px] font-black text-slate-700">
               <span>连续自动演戏间隔（ST Auto-Mode Delay）</span>

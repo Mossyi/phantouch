@@ -55,6 +55,26 @@ import {
   type TavernJailbreakPreset,
 } from '../../core/tavern/tavernJailbreak';
 import {
+  loadTavernTranslationConfig,
+  saveTavernTranslationConfig,
+} from '../../core/tavern/tavernTranslator';
+import {
+  deleteTavernWorkspaceSnapshot,
+  exportWorkspaceSnapshotsJson,
+  importWorkspaceSnapshotsJson,
+  loadTavernWorkspaceSnapshots,
+  upsertTavernWorkspaceSnapshot,
+  type TavernWorkspaceSnapshot,
+} from '../../core/tavern/tavernWorkspaceSnapshots';
+import {
+  DEFAULT_TAVERN_QUALITY_GUARD,
+  normalizeTavernQualityGuard,
+} from '../../core/tavern/tavernQualityGuard';
+import {
+  TAVERN_REPLY_LENGTH_META,
+  type TavernReplyLengthTarget,
+} from '../../core/tavern/tavernReplyLength';
+import {
   loadTavernUtilityModelConfig,
   saveTavernUtilityModelConfig,
   type TavernUtilityModelConfig,
@@ -272,6 +292,12 @@ export const TavernApiTab: React.FC = () => {
   });
   const [masterBundleNotice, setMasterBundleNotice] = useState<string | null>(null);
   const [masterBundlePaste, setMasterBundlePaste] = useState('');
+  const [workspaceSnapshots, setWorkspaceSnapshots] = useState<TavernWorkspaceSnapshot[]>(() => loadTavernWorkspaceSnapshots());
+  const [wsNameDraft, setWsNameDraft] = useState('');
+  const [wsNoteDraft, setWsNoteDraft] = useState('');
+  const [wsNotice, setWsNotice] = useState<string | null>(null);
+  const [showWsImport, setShowWsImport] = useState(false);
+  const [wsImportDraft, setWsImportDraft] = useState('');
   const [officialModels, setOfficialModels] = useState<string[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelMessage, setModelMessage] = useState<string | null>(null);
@@ -3806,6 +3832,164 @@ export const TavernApiTab: React.FC = () => {
                       )}
                     </div>
                   </details>
+                  {/* Wave 42: ST User Settings Snapshots 全栈工作区快照 */}
+                  <details className="sm:col-span-2 rounded-2xl border border-teal-200/80 bg-teal-50/40 px-3 py-2.5">
+                    <summary className="cursor-pointer list-none flex items-center justify-between gap-2 text-[11px] font-black text-teal-900">
+                      <span>🎛️ 全栈工作区快照（ST Settings Snapshots · {workspaceSnapshots.length} 套）</span>
+                      <span className="text-[9.5px] font-semibold text-teal-600">破甲 + 采样 + 叙事格式 + 翻译 一键切换</span>
+                    </summary>
+                    <div className="mt-2.5 space-y-2.5 text-[10px]">
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-[1fr_1fr_auto]">
+                        <input
+                          type="text"
+                          value={wsNameDraft}
+                          onChange={(e) => setWsNameDraft(e.target.value)}
+                          placeholder="快照名（如 日系Gal / 暗黑长篇 / 英语润色）"
+                          className="rounded-xl border border-teal-200 bg-white px-2.5 py-1.5 text-[10px] text-slate-800 outline-none focus:border-teal-400"
+                        />
+                        <input
+                          type="text"
+                          value={wsNoteDraft}
+                          onChange={(e) => setWsNoteDraft(e.target.value)}
+                          placeholder="备注（可选）"
+                          className="rounded-xl border border-teal-200 bg-white px-2.5 py-1.5 text-[10px] text-slate-800 outline-none focus:border-teal-400"
+                        />
+                        <button
+                          type="button"
+                          disabled={!wsNameDraft.trim()}
+                          onClick={() => {
+                            const jb = loadTavernJailbreakConfig();
+                            const tr = loadTavernTranslationConfig();
+                            const next = upsertTavernWorkspaceSnapshot(workspaceSnapshots, {
+                              name: wsNameDraft.trim(),
+                              note: wsNoteDraft.trim() || undefined,
+                              jailbreakEnabled: jb.enabled,
+                              jailbreakActivePresetId: jb.activePresetId,
+                              generationConfig: { ...generationConfig },
+                              translationConfig: tr,
+                            });
+                            setWorkspaceSnapshots(next);
+                            setWsNotice(`✅ 已保存工作区快照「${wsNameDraft.trim()}」（含当前破甲、采样、Story String 与翻译配置）`);
+                            setWsNameDraft('');
+                            setWsNoteDraft('');
+                            HapticEngine.successTada();
+                          }}
+                          className="rounded-xl bg-teal-600 px-3 py-1.5 text-[10px] font-black text-white shadow-xs hover:bg-teal-700 disabled:opacity-40 active:scale-95"
+                        >
+                          保存当前状态
+                        </button>
+                      </div>
+                      {workspaceSnapshots.length > 0 && (
+                        <div className="space-y-1.5">
+                          {workspaceSnapshots.map((snap) => (
+                            <div
+                              key={snap.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal-200/80 bg-white px-2.5 py-1.5"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-black text-slate-800">{snap.name}</div>
+                                <div className="text-[9px] text-slate-500">
+                                  {snap.note ? `${snap.note} · ` : ''}
+                                  破甲:{snap.jailbreakEnabled ? '开' : '关'} · 翻译:{snap.translationConfig.enabled ? '开' : '关'} · {new Date(snap.savedAt).toLocaleDateString()}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextGen = store.saveGenerationConfig({ ...generationConfig, ...snap.generationConfig }) || { ...generationConfig, ...snap.generationConfig };
+                                    setGenerationConfig(nextGen);
+                                    const curJb = loadTavernJailbreakConfig();
+                                    saveTavernJailbreakConfig({
+                                      ...curJb,
+                                      enabled: snap.jailbreakEnabled,
+                                      ...(snap.jailbreakActivePresetId && curJb.presets.some((p) => p.id === snap.jailbreakActivePresetId)
+                                        ? { activePresetId: snap.jailbreakActivePresetId }
+                                        : {}),
+                                    });
+                                    saveTavernTranslationConfig(snap.translationConfig);
+                                    setWsNotice(`🎛️ 已切换至工作区快照「${snap.name}」`);
+                                    HapticEngine.successTada();
+                                  }}
+                                  className="rounded-lg bg-teal-600 px-2.5 py-1 text-[9.5px] font-black text-white hover:bg-teal-700"
+                                >
+                                  一键切换
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setWorkspaceSnapshots(deleteTavernWorkspaceSnapshot(workspaceSnapshots, snap.id));
+                                    setWsNotice(`已删除快照「${snap.name}」`);
+                                  }}
+                                  className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[9.5px] font-bold text-rose-600 hover:bg-rose-100"
+                                >
+                                  删除
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={workspaceSnapshots.length === 0}
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard?.writeText(exportWorkspaceSnapshotsJson(workspaceSnapshots));
+                              setWsNotice(`📋 已复制全部 ${workspaceSnapshots.length} 套工作区快照 JSON`);
+                            } catch {
+                              setWsNotice('复制失败，请检查剪贴板权限');
+                            }
+                          }}
+                          className="rounded-lg border border-teal-200 bg-white px-2.5 py-1 text-[9.5px] font-bold text-teal-700 hover:bg-teal-50 disabled:opacity-40"
+                        >
+                          📋 复制快照备份 JSON
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowWsImport((v) => !v)}
+                          className="rounded-lg border border-teal-200 bg-white px-2.5 py-1 text-[9.5px] font-bold text-teal-700 hover:bg-teal-50"
+                        >
+                          📥 粘贴导入 JSON
+                        </button>
+                      </div>
+                      {showWsImport && (
+                        <div className="space-y-1.5">
+                          <textarea
+                            rows={3}
+                            value={wsImportDraft}
+                            onChange={(e) => setWsImportDraft(e.target.value)}
+                            placeholder="粘贴工作区快照 JSON..."
+                            className="w-full rounded-xl border border-teal-200 bg-white p-2 font-mono text-[9.5px] text-slate-700 outline-none focus:border-teal-400"
+                          />
+                          <button
+                            type="button"
+                            disabled={!wsImportDraft.trim()}
+                            onClick={() => {
+                              const res = importWorkspaceSnapshotsJson(workspaceSnapshots, wsImportDraft);
+                              if (!res.ok) {
+                                setWsNotice(`❌ ${res.error}`);
+                                return;
+                              }
+                              setWorkspaceSnapshots(res.snapshots);
+                              setWsImportDraft('');
+                              setShowWsImport(false);
+                              setWsNotice(`✅ 已导入 ${res.importedCount} 套工作区快照`);
+                            }}
+                            className="rounded-lg bg-teal-600 px-3 py-1 text-[9.5px] font-black text-white disabled:opacity-40"
+                          >
+                            确认导入
+                          </button>
+                        </div>
+                      )}
+                      {wsNotice && (
+                        <div className="rounded-xl border border-teal-200 bg-white/90 px-2.5 py-1.5 text-[10px] font-bold text-teal-800">
+                          {wsNotice}
+                        </div>
+                      )}
+                    </div>
+                  </details>
                   <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
                     <input
                       type="checkbox"
@@ -3818,6 +4002,112 @@ export const TavernApiTab: React.FC = () => {
                     />
                     允许支持原生出图的模型返回内联插图（Gemini / OpenAI Image Modalities）
                   </label>
+                  {/* Wave 42: 动态回复篇幅与节奏目标 */}
+                  <div className="sm:col-span-2 space-y-1.5 rounded-2xl border border-sky-200/80 bg-sky-50/40 px-3 py-2.5 text-[10px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-black text-sky-900">📏 动态回复篇幅与节奏目标（/length · @D1 软引导）</span>
+                      <span className="text-[9px] text-sky-600">不破坏 Prefix 缓存</span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {(['off', 'short', 'medium', 'long'] as TavernReplyLengthTarget[]).map((target) => {
+                        const meta = TAVERN_REPLY_LENGTH_META[target];
+                        const active = (generationConfig.replyLengthTarget || 'off') === target;
+                        return (
+                          <button
+                            key={target}
+                            type="button"
+                            onClick={() => setGenerationConfig((prev) => ({
+                              ...prev,
+                              replyLengthTarget: target === 'off' ? undefined : target,
+                            }))}
+                            className={`rounded-xl border px-2 py-1.5 text-center transition ${
+                              active
+                                ? 'border-sky-500 bg-sky-600 font-black text-white shadow-xs'
+                                : 'border-sky-200 bg-white font-bold text-slate-700 hover:bg-sky-50'
+                            }`}
+                          >
+                            <div className="text-[10px]">{meta.label}</div>
+                            <div className={`text-[8.5px] ${active ? 'text-sky-100' : 'text-slate-400'}`}>{meta.hint}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  {/* Wave 42: 回复质检与拒答自动重摇护栏 */}
+                  {(() => {
+                    const qg = normalizeTavernQualityGuard(generationConfig.qualityGuard);
+                    const updateQg = (patch: Partial<typeof DEFAULT_TAVERN_QUALITY_GUARD>) => {
+                      setGenerationConfig((prev) => ({
+                        ...prev,
+                        qualityGuard: normalizeTavernQualityGuard({ ...qg, ...patch }),
+                      }));
+                    };
+                    return (
+                      <div className="sm:col-span-2 space-y-2 rounded-2xl border border-amber-200/80 bg-amber-50/40 px-3 py-2.5 text-[10px]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="flex items-center gap-1.5 text-[11px] font-black text-amber-900 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={qg.enabled}
+                              onChange={(e) => updateQg({ enabled: e.target.checked })}
+                              className="h-3.5 w-3.5 rounded accent-amber-600"
+                            />
+                            🛡️ 回复质检与拒答自动重摇护栏（Quality Guard）
+                          </label>
+                          <span className="text-[9px] text-amber-700">命中空回复/过短/拒答自动重摇并留档 Swipe</span>
+                        </div>
+                        {qg.enabled && (
+                          <div className="space-y-2">
+                            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                              <label className="block text-[9.5px] font-bold text-slate-600">
+                                最短正文字符数
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={400}
+                                  value={qg.minReplyChars}
+                                  onChange={(e) => updateQg({ minReplyChars: Math.max(0, Math.min(400, Number(e.target.value) || 0)) })}
+                                  className="mt-1 w-full rounded-lg border border-amber-200 bg-white px-2 py-1 text-[10px] text-slate-800"
+                                />
+                              </label>
+                              <label className="block text-[9.5px] font-bold text-slate-600">
+                                最多自动重摇次数
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={3}
+                                  value={qg.maxAutoRerolls}
+                                  onChange={(e) => updateQg({ maxAutoRerolls: Math.max(1, Math.min(3, Number(e.target.value) || 1)) })}
+                                  className="mt-1 w-full rounded-lg border border-amber-200 bg-white px-2 py-1 text-[10px] text-slate-800"
+                                />
+                              </label>
+                              <label className="flex items-center gap-1.5 self-end pb-1 text-[9.5px] font-bold text-slate-700 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={qg.detectRefusals}
+                                  onChange={(e) => updateQg({ detectRefusals: e.target.checked })}
+                                  className="h-3.5 w-3.5 rounded accent-amber-600"
+                                />
+                                识别常见中英拒答模板
+                              </label>
+                            </div>
+                            <label className="block text-[9.5px] font-bold text-slate-600">
+                              自定义拦截短语（每行一个，命中即触发重摇）
+                              <textarea
+                                rows={2}
+                                value={(qg.customBlockPhrases || []).join('\n')}
+                                onChange={(e) => updateQg({
+                                  customBlockPhrases: e.target.value.split('\n').map((s) => s.trim()).filter(Boolean).slice(0, 24),
+                                })}
+                                placeholder="例如：作为一个人工智能&#10;无法满足该请求"
+                                className="mt-1 w-full rounded-xl border border-amber-200 bg-white p-2 text-[10px] text-slate-700 outline-none focus:border-amber-400"
+                              />
+                            </label>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
                     <input
                       type="checkbox"

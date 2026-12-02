@@ -1,3 +1,6 @@
+import { normalizeTavernQualityGuard, type TavernQualityGuardConfig } from './tavernQualityGuard';
+import { normalizeReplyLengthTarget, type TavernReplyLengthTarget } from './tavernReplyLength';
+
 export type TavernGenerationPresetId = 'creative' | 'balanced' | 'precise' | 'longform' | 'custom';
 export type TavernPromptSectionId = 'player' | 'memory' | 'style' | 'worldbook' | 'diary';
 
@@ -172,6 +175,10 @@ export interface TavernGenerationConfig {
   autoCheckpointInterval?: number;
   /** 即时聊天连发多气泡展示模式（将 AI 多段普通文本按空行拆分为连续短气泡，不改动底层历史） */
   multiBubbleImMode?: boolean;
+  /** Wave 42: 回复质检与拒答自动重摇护栏 */
+  qualityGuard?: TavernQualityGuardConfig;
+  /** Wave 42: 快捷篇幅/节奏目标（off/short/medium/long，@D1 软引导不破坏前缀缓存） */
+  replyLengthTarget?: TavernReplyLengthTarget;
   /** ST 1.19 `reasoning.auto_expand`：AI 思维链思考块默认自动展开（默认折叠） */
   reasoningAutoExpand?: boolean;
   /** ST 1.19 `message_token_count_enabled`：每条消息显示估算 Token 数与耗时信息（默认开启，设为 false 隐藏） */
@@ -494,6 +501,15 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
       ? { autoCheckpointInterval: finiteNumber(raw.autoCheckpointInterval, 0, 5, 100, 0) }
       : {}),
     ...(raw.multiBubbleImMode === true ? { multiBubbleImMode: true } : {}),
+    ...(() => {
+      if (!raw.qualityGuard || typeof raw.qualityGuard !== 'object') return {};
+      const qg = normalizeTavernQualityGuard(raw.qualityGuard);
+      return qg.enabled ? { qualityGuard: qg } : {};
+    })(),
+    ...(() => {
+      const target = normalizeReplyLengthTarget(raw.replyLengthTarget);
+      return target !== 'off' ? { replyLengthTarget: target } : {};
+    })(),
     ...(raw.reasoningAutoExpand === true ? { reasoningAutoExpand: true } : {}),
     ...(raw.showMessageTokenCount === false ? { showMessageTokenCount: false } : {}),
     ...(raw.touchSwipeGestures === false ? { touchSwipeGestures: false } : {}),

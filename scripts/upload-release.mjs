@@ -92,7 +92,17 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * （连接抖动 / 限流），这类错误是可重试的：否则一次抖动就会让整次发布
  * 停在半成品状态（清单已换、差分包没传完）。只对瞬时错误重试。
  */
-const TRANSIENT_PATTERN = /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|socket hang up|network|429|500|502|503|504/i;
+const TRANSIENT_PATTERN = /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|socket hang up|network|401|Unauthorized|Authentication error|429|500|502|503|504/i;
+
+/** 并发上传前先串行执行一次轻量 whoami，提前刷新 Wrangler OAuth 令牌，避免多路并发刷新触发 401 竞态。 */
+const preflightWranglerAuth = async () => {
+  if (dryRun || !wranglerEntry) return;
+  try {
+    await execFileAsync(process.execPath, [wranglerEntry, 'whoami'], { cwd: ROOT, maxBuffer: 4 * 1024 * 1024 });
+  } catch {
+    // 非致命，后续 put 仍会带重试执行
+  }
+};
 
 /** 每个对象上传成功后的间隔，避免连续 PUT 触发 Cloudflare 侧瞬时拒绝。 */
 const PUT_PACING_MS = 200;
@@ -164,6 +174,7 @@ const objectExists = async (hash) => {
 const mb = (bytes) => `${(bytes / 1024 / 1024).toFixed(2)} MB`;
 
 console.log(`📤 上传目标：R2 存储桶 "${bucket}"${dryRun ? '（dry-run）' : ''}`);
+await preflightWranglerAuth();
 
 // ── 1. APK 全量更新：仅在显式传 --apk 或 --include-apk 时发布，纯热更新绝不覆盖远端 APK / app/version.json ──
 if (otaOnly) {

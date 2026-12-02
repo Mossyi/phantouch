@@ -74,6 +74,11 @@ import {
   applyWorldbookBulkReplace,
   previewWorldbookBulkReplace,
 } from '../../core/tavern/tavernWorldbookBulkReplace';
+import {
+  findWorldbookDuplicatePairs,
+  mergeWorldbookDuplicatePairs,
+  type WorldbookDuplicatePair,
+} from '../../core/tavern/tavernWorldbookDedupe';
 
 interface EntryDraft extends TavernWorldbookEntry {
   keywordText: string;
@@ -118,6 +123,8 @@ export const TavernWorldbookManager: React.FC = () => {
   const [showOrderReindex, setShowOrderReindex] = useState(false);
   const [showRelationGraph, setShowRelationGraph] = useState(false);
   const [showHealthAudit, setShowHealthAudit] = useState(false);
+  const [showDedupePanel, setShowDedupePanel] = useState(false);
+  const [dedupeUndoBook, setDedupeUndoBook] = useState<TavernWorldbook | null>(null);
   const [selectedFolder, setSelectedFolder] = useState<string>('');
   const mdCsvFileRef = useRef<HTMLInputElement>(null);
   const [reindexStart, setReindexStart] = useState(100);
@@ -1709,6 +1716,18 @@ export const TavernWorldbookManager: React.FC = () => {
                     >
                       🩺 体检 ({auditWorldbookHealth(selected).score}分)
                     </button>
+                    <button
+                      type="button"
+                      disabled={selected.entries.length < 2}
+                      onClick={() => setShowDedupePanel((v) => !v)}
+                      className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition disabled:opacity-40 ${
+                        showDedupePanel
+                          ? 'border-teal-500 bg-teal-600 text-white'
+                          : 'border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100'
+                      }`}
+                    >
+                      🧹 重复合并
+                    </button>
                     <input
                       ref={mdCsvFileRef}
                       type="file"
@@ -1827,6 +1846,88 @@ export const TavernWorldbookManager: React.FC = () => {
                     )}
                   </div>
                 </div>
+                {showDedupePanel && (() => {
+                  const pairs: WorldbookDuplicatePair[] = findWorldbookDuplicatePairs(selected);
+                  const reasonLabel = (r: WorldbookDuplicatePair['reason']) =>
+                    r === 'same_content' ? '正文重复' : r === 'same_name' ? '同名条目' : '关键词高重叠';
+                  const applyMerge = (targetPairs: readonly WorldbookDuplicatePair[]) => {
+                    const { nextBook, mergedCount, undoBook } = mergeWorldbookDuplicatePairs(selected, targetPairs);
+                    if (mergedCount <= 0) return;
+                    setDedupeUndoBook(undoBook);
+                    commit(
+                      books.map((b) => (b.id === selected.id ? nextBook : b)),
+                      `🧹 已无损合并 ${mergedCount} 对重复词条（已保留并集关键词与非重复正文，支持撤销）`,
+                    );
+                  };
+                  return (
+                    <div className="space-y-2 rounded-2xl border border-teal-200 bg-teal-50/50 p-3 text-[10px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-[11px] font-black text-teal-900">🧹 重复/相似词条自动合并器</div>
+                          <div className="text-[9px] text-teal-700/80">检测同名、同正文或关键词重叠度 ≥ 70% 的词条，合并时取触发词并集并保留不重复设定。</div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {dedupeUndoBook && dedupeUndoBook.id === selected.id && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                commit(
+                                  books.map((b) => (b.id === dedupeUndoBook.id ? dedupeUndoBook : b)),
+                                  '↩️ 已撤销上次世界书重复词条合并',
+                                );
+                                setDedupeUndoBook(null);
+                              }}
+                              className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[9.5px] font-bold text-amber-800 hover:bg-amber-100"
+                            >
+                              ↩️ 撤销上次合并
+                            </button>
+                          )}
+                          {pairs.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => applyMerge(pairs)}
+                              className="rounded-lg bg-teal-600 px-2.5 py-1 text-[9.5px] font-black text-white shadow-xs hover:bg-teal-700 active:scale-95"
+                            >
+                              一键合并全部 ({pairs.length} 对)
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {pairs.length === 0 ? (
+                        <div className="rounded-xl border border-teal-200/70 bg-white/90 px-3 py-2 text-[9.5px] font-bold text-teal-700">
+                          ✅ 当前世界书未检测到同名、同正文或高重叠重复词条！
+                        </div>
+                      ) : (
+                        <div className="max-h-48 space-y-1.5 overflow-y-auto pr-0.5">
+                          {pairs.map((p) => (
+                            <div
+                              key={`${p.primaryId}_${p.duplicateId}`}
+                              className="flex items-center justify-between gap-2 rounded-xl border border-teal-200/80 bg-white px-2.5 py-1.5"
+                            >
+                              <div className="min-w-0">
+                                <div className="truncate font-bold text-slate-800">
+                                  保留「{p.primaryLabel}」 ← 合并「{p.duplicateLabel}」
+                                </div>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[8.5px] text-slate-500">
+                                  <span className="rounded bg-teal-100 px-1.5 py-0.5 font-bold text-teal-800">{reasonLabel(p.reason)}</span>
+                                  <span>相似度 {Math.round(p.similarity * 100)}%</span>
+                                  <span>合并后触发词 {p.mergedKeywordCount} 个</span>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => applyMerge([p])}
+                                className="shrink-0 rounded-lg border border-teal-300 bg-teal-50 px-2 py-1 text-[9px] font-black text-teal-800 hover:bg-teal-100"
+                              >
+                                合并
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 {entryFolders.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1 pt-0.5">
                     <span className="text-[9px] font-bold text-slate-400">📁 分类：</span>

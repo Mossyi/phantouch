@@ -22,6 +22,8 @@ export interface TavernGroupChatSettings {
   joinSuffix?: string;
   /** ST 1.19 群聊独立公共场景/背景设定 */
   groupScenario?: string;
+  /** ST 1.19 `group-chats.js: hideMutedSprites`：群聊 VN 舞台自动隐藏已静音成员立绘 */
+  hideMutedSprites?: boolean;
 }
 
 export const DEFAULT_TAVERN_GROUP_CHAT_SETTINGS: TavernGroupChatSettings = {
@@ -96,6 +98,7 @@ export const normalizeTavernGroupChatSettings = (value: unknown): TavernGroupCha
     ...(joinPrefix ? { joinPrefix } : {}),
     ...(joinSuffix ? { joinSuffix } : {}),
     ...(groupScenario ? { groupScenario } : {}),
+    ...(raw.hideMutedSprites === true ? { hideMutedSprites: true } : {}),
   };
 };
 

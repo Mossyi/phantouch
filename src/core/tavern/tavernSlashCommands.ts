@@ -128,6 +128,11 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'note-interval', usage: '/note-interval <间隔轮数 1..20>', description: 'ST 1.19.1 设置作者注释的间隔注入频率（每 N 轮注入一次）', insertText: '/note-interval 3', category: 'prompt' },
   { name: 'wi-get-timed-effect', usage: '/wi-get-timed-effect effect=sticky|cooldown|delay <词条名或ID>', description: 'ST 1.19.1 查询世界书词条当前剩余的粘性/冷却/延迟回合数', insertText: '/wi-get-timed-effect effect=cooldown ', category: 'prompt' },
   { name: 'wi-set-timed-effect', usage: '/wi-set-timed-effect effect=sticky|cooldown turns=N <词条名或ID>', description: 'ST 1.19.1 手动设置或清零世界书词条的粘性/冷却回合数', insertText: '/wi-set-timed-effect effect=cooldown turns=0 ', category: 'prompt' },
+  { name: 'persona-create', usage: '/persona-create name=<名称> <人设描述>', description: 'ST 1.15+ 创建一条新的玩家马甲人设并立即可用', insertText: '/persona-create name= ', category: 'prompt' },
+  { name: 'persona-update', usage: '/persona-update name=<名称> <新描述>', description: 'ST 1.15+ 更新指定玩家马甲人设的描述', insertText: '/persona-update name= ', category: 'prompt' },
+  { name: 'persona-delete', usage: '/persona-delete <名称>', description: 'ST 1.15+ 删除指定名称的玩家马甲人设', insertText: '/persona-delete ', category: 'prompt' },
+  { name: 'persona-lock', usage: '/persona-lock [on|off|toggle]', description: 'ST 1.15+ 锁定或解除当前会话的专属玩家马甲绑定', insertText: '/persona-lock toggle', category: 'prompt' },
+  { name: 'length', usage: '/length [off|short|medium|long]', description: '切换 AI 回复篇幅目标（短句快聊 / 标准中篇 / 细腻长文）', insertText: '/length short', category: 'prompt' },
   { name: 'branch', usage: '/branch [分支名]', description: '从当前进度一键分叉并切换至新故事分支', insertText: '/branch ', category: 'chat' },
   { name: 'chapter', usage: '/chapter [章节标题]', description: '在当前最新消息上标记剧情章节分割线（不填标题则列出章节目录）', insertText: '/chapter 第一章 ', category: 'chat' },
   { name: 'summarize', usage: '/summarize', description: '立即触发 AI 更新当前分支长期记忆摘要', insertText: '/summarize', category: 'prompt' },
@@ -349,6 +354,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'db-list', 'db-get', 'db-add', 'db-update', 'db-enable', 'db-disable', 'db-del',
   'delay', 'beep', 'abort', 'add', 'sub', 'mul', 'div', 'char-get', 'clipboard-set', 'branch-create', 'checkpoint-list',
   'note-interval', 'wi-get-timed-effect', 'wi-set-timed-effect',
+  'persona-create', 'persona-update', 'persona-delete', 'persona-lock', 'length',
   'checkpoint-create', 'checkpoint-go', 'guided', 'swipe-go', 'swipe-del', 'reasoning-get', 'reasoning-set', 'char-set', 'bg-folder', 'sysprompt-override',
   'desc-switch', 'bgm', 'arena', 'transfer',
 ]);
@@ -484,6 +490,15 @@ export interface TavernSlashScriptHost {
   getWorldbookTimedEffect?: (entryQuery: string, effect: 'sticky' | 'cooldown' | 'delay') => string;
   /** Wave 39 `/wi-set-timed-effect`：手动设置或清零指定世界书词条的粘性/冷却回合 */
   setWorldbookTimedEffect?: (entryQuery: string, effect: 'sticky' | 'cooldown', turns: number) => string;
+  /** Wave 42 `/persona-create|update|delete|lock`：ST 1.15+ 玩家人设脚本管理 */
+  managePersonaOp?: (op: {
+    action: 'create' | 'update' | 'delete' | 'lock';
+    name?: string;
+    description?: string;
+    lockMode?: 'on' | 'off' | 'toggle';
+  }) => string;
+  /** Wave 42 `/length`：快速切换 AI 回复篇幅/节奏软引导 */
+  setReplyLengthTarget?: (target?: 'off' | 'short' | 'medium' | 'long') => string;
   /** ST `/bio`：在聊天内打开角色档案速查卡（支持导出 Markdown 说明书） */
   openCharacterBio?: () => string;
   /** ST `/merge-archive [名称]`：打开档案库或按名称拼接合并一份存档到当前对话 */
@@ -2998,6 +3013,82 @@ const runPipelineSegments = async (
         break;
       }
 
+      case 'persona-create':
+      case 'persona-update': {
+        const action = cmd === 'persona-create' ? 'create' : 'update';
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['name', 'title']));
+        const name = stripSurroundingQuotes(named.name || named.title || '').trim();
+        const description = stripSurroundingQuotes(positional || '').trim();
+        if (!name) {
+          host.notice(`用法：/${cmd} name=<人设名称> <人设描述>`);
+          break;
+        }
+        if (host.managePersonaOp) {
+          const res = host.managePersonaOp({ action, name, description });
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice(`当前环境不支持 /${cmd}`);
+        }
+        break;
+      }
+
+      case 'persona-delete': {
+        const name = stripSurroundingQuotes(arg || '').trim();
+        if (!name) {
+          host.notice('用法：/persona-delete <人设名称>');
+          break;
+        }
+        if (host.managePersonaOp) {
+          const res = host.managePersonaOp({ action: 'delete', name });
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /persona-delete');
+        }
+        break;
+      }
+
+      case 'persona-lock': {
+        const raw = stripSurroundingQuotes(arg || 'toggle').trim().toLowerCase();
+        const lockMode: 'on' | 'off' | 'toggle' = raw === 'on' || raw === 'true' || raw === '1'
+          ? 'on'
+          : (raw === 'off' || raw === 'false' || raw === '0' ? 'off' : 'toggle');
+        if (host.managePersonaOp) {
+          const res = host.managePersonaOp({ action: 'lock', lockMode });
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /persona-lock');
+        }
+        break;
+      }
+
+      case 'length': {
+        const raw = stripSurroundingQuotes(arg || '').trim().toLowerCase();
+        const mapped = raw === 'short' || raw === '短' || raw === '短句'
+          ? 'short'
+          : raw === 'medium' || raw === '中' || raw === '中篇'
+            ? 'medium'
+            : raw === 'long' || raw === '长' || raw === '长文'
+              ? 'long'
+              : raw === 'off' || raw === 'default' || raw === '默认' || raw === '关'
+                ? 'off'
+                : undefined;
+        if (raw && !mapped) {
+          host.notice('用法：/length [off|short|medium|long]（留空查看当前篇幅目标）');
+          break;
+        }
+        if (host.setReplyLengthTarget) {
+          const res = host.setReplyLengthTarget(mapped);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /length');
+        }
+        break;
+      }
+
       case 'bio': {
         if (host.openCharacterBio) {
           const res = host.openCharacterBio();
@@ -3539,6 +3630,11 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/note-interval', insertText: '/note-interval 3', description: 'ST 1.19.1 设置作者注释间隔注入频率（每 N 轮注入一次）' },
   { kind: 'command', token: '/wi-get-timed-effect', insertText: '/wi-get-timed-effect effect=cooldown ', description: 'ST 1.19.1 查询世界书词条的粘性/冷却/延迟剩余回合' },
   { kind: 'command', token: '/wi-set-timed-effect', insertText: '/wi-set-timed-effect effect=cooldown turns=0 ', description: 'ST 1.19.1 设置或清零世界书词条的粘性/冷却回合数' },
+  { kind: 'command', token: '/persona-create', insertText: '/persona-create name= ', description: 'ST 1.15+ 创建新玩家马甲人设' },
+  { kind: 'command', token: '/persona-update', insertText: '/persona-update name= ', description: 'ST 1.15+ 更新指定玩家马甲人设描述' },
+  { kind: 'command', token: '/persona-delete', insertText: '/persona-delete ', description: 'ST 1.15+ 删除指定玩家马甲人设' },
+  { kind: 'command', token: '/persona-lock', insertText: '/persona-lock toggle', description: 'ST 1.15+ 锁定或解除本会话玩家马甲绑定' },
+  { kind: 'command', token: '/length', insertText: '/length short', description: '切换 AI 回复篇幅目标（off/short/medium/long）' },
   { kind: 'command', token: '/bio', insertText: '/bio', description: '在聊天内打开当前角色完整档案速查卡与 Markdown 说明书导出' },
   { kind: 'command', token: '/merge-archive', insertText: '/merge-archive ', description: '将指定剧情存档拼接合并到当前对话（自动先备份）' },
   { kind: 'command', token: '/dicetray', insertText: '/dicetray', description: 'ST Extension-Dice 打开可视化 D&D 多面骰盘（支持优势/劣势与检定发送）' },

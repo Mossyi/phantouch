@@ -34,6 +34,8 @@ export interface TavernVnStageProps {
   activeCard: TavernCharacterCard;
   participants: TavernCharacterCard[];
   mutedIds?: string[];
+  initialHideMutedSprites?: boolean;
+  onToggleHideMutedSprites?: (next: boolean) => void;
   messages: VnStageMessage[];
   streamingReply: string;
   isLoading: boolean;
@@ -119,6 +121,8 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
   activeCard,
   participants,
   mutedIds = [],
+  initialHideMutedSprites = false,
+  onToggleHideMutedSprites,
   messages,
   streamingReply,
   isLoading,
@@ -126,7 +130,10 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
   onSend,
 }) => {
   const [hideHud, setHideHud] = useState(false);
-  const [hideMutedSprites, setHideMutedSprites] = useState(false);
+  const [hideMutedSprites, setHideMutedSprites] = useState(initialHideMutedSprites);
+  useEffect(() => {
+    setHideMutedSprites(initialHideMutedSprites);
+  }, [initialHideMutedSprites]);
   const [autoAdvance, setAutoAdvance] = useState(false);
   const [showBacklog, setShowBacklog] = useState(false);
   const [draft, setDraft] = useState('');
@@ -280,7 +287,11 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
             {participants.length > 1 && mutedIds.length > 0 && (
               <button
                 type="button"
-                onClick={() => setHideMutedSprites((v) => !v)}
+                onClick={() => {
+                  const next = !hideMutedSprites;
+                  setHideMutedSprites(next);
+                  onToggleHideMutedSprites?.(next);
+                }}
                 className={`flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-bold backdrop-blur-md transition ${
                   hideMutedSprites
                     ? 'border-rose-400/50 bg-rose-500/25 text-rose-100'
