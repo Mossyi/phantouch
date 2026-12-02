@@ -1165,6 +1165,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     }
     return [buildInitialGreetingMessage(activeCard, userName)];
   });
+  const activeCardIdRef = useRef(activeCard.id);
+  const branchLibraryRef = useRef<TavernBranchLibrary | null>(null);
+  const memoryEpochRef = useRef(0);
+  const messagesRef = useRef<ChatMsg[]>(messages);
+  messagesRef.current = messages;
   const [input, setInputState] = useState(() => loadTavernInputDraft(activeCard.id, 'main') || loadDraft(activeCard.id));
   const setInput = (value: string) => {
     setInputState(value);
@@ -2644,7 +2649,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const sessionHydratedCardIdRef = useRef<string | null>(null);
   const lastLoadedMessagesRef = useRef<ChatMsg[] | null>(messages);
   const lastLoadedCardIdRef = useRef<string>(activeCard.id);
-  const activeCardIdRef = useRef(activeCard.id);
   const requestControllerRef = useRef<AbortController | null>(null);
   const suggestionControllerRef = useRef<AbortController | null>(null);
   const aiImageControllerRef = useRef<AbortController | null>(null);
@@ -2661,14 +2665,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     });
     auxControllersRef.current.clear();
   };
-  const branchLibraryRef = useRef<TavernBranchLibrary | null>(null);
   const branchCommitBusyRef = useRef(false);
   const branchHydrationRef = useRef<Promise<void>>(Promise.resolve());
   const branchReadyRef = useRef(false);
   const storySettingsWriteRef = useRef<symbol | null>(null);
-  const memoryEpochRef = useRef(0);
-  const messagesRef = useRef<ChatMsg[]>([]);
-  messagesRef.current = messages;
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const archiveImportInputRef = useRef<HTMLInputElement | null>(null);
