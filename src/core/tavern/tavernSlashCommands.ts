@@ -126,6 +126,7 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'note', usage: '/note [便签文本]', description: '查看或写入当前角色的剧情便签本 (Notepad)', insertText: '/note ', category: 'prompt' },
   { name: 'an', usage: '/an [作者注释文本]', description: '查看或实时更新当前角色的作者注释 (Author Note)', insertText: '/an ', category: 'prompt' },
   { name: 'branch', usage: '/branch [分支名]', description: '从当前进度一键分叉并切换至新故事分支', insertText: '/branch ', category: 'chat' },
+  { name: 'chapter', usage: '/chapter [章节标题]', description: '在当前最新消息上标记剧情章节分割线（不填标题则列出章节目录）', insertText: '/chapter 第一章 ', category: 'chat' },
   { name: 'summarize', usage: '/summarize', description: '立即触发 AI 更新当前分支长期记忆摘要', insertText: '/summarize', category: 'prompt' },
   { name: 'preset', usage: '/preset [名称关键词]', description: '查看或按名称切换破甲/编排预设', insertText: '/preset ', category: 'prompt' },
   { name: 'profile', usage: '/profile [名称关键词]', description: '查看或一键切换 API 连接方案（自动联动预设）', insertText: '/profile ', category: 'prompt' },
@@ -340,7 +341,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'pass', 'echo', 'if', 'while', 'break', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup', 'buttons', 'input', 'fuzzy',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
-  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'addswipe', 'getmessage', 'mes-edit', 'costume', 'expression-set', 'expression-list', 'sprite', 'show-gallery', 'translate', 'regex-state', 'expression-fallback', 'wordcount', 'macros', 'run', 'qr-create', 'findwi', 'getwi', 'setwi', 'createwi', 'wi-recommend', 'wi-active', 'save-as-lore', 'persona-overlay', 'annotate', 'autotitle', 'inrep', 'polish', 'upgrade-draft', 'novel', 'collapse-range', 'bio', 'merge-archive', 'dicetray', 'quote-card', 'stats', 'perf', 'extract-branch', 'cost', 'relations', 'snippet', 'palette', 'cmd', 'pin-context', 'extract-npc', 'choices', 'clock', 'compare-swipes', 'stage', 'ooc', 'oracle', 'twist', 'analytics', 'inv', 'bag', 'clues', 'foreshadow', 'banword', 'pov', 'style-lock', 'arc', 'beats', 'map', 'travel', 'outfit', 'wardrobe', 'voice-style', 'factions', 'effects', 'buff', 'sms', 'inbox', 'oaths', 'vow', 'psyche', 'milestone', 'blueprint', 'random', 'calc', 'char-info', 'single', 'timeline', 'tracker', 'context-cutoff', 'cutoff', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
+  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'addswipe', 'getmessage', 'mes-edit', 'costume', 'expression-set', 'expression-list', 'sprite', 'show-gallery', 'translate', 'regex-state', 'expression-fallback', 'wordcount', 'macros', 'run', 'qr-create', 'findwi', 'getwi', 'setwi', 'createwi', 'wi-recommend', 'wi-active', 'save-as-lore', 'persona-overlay', 'annotate', 'autotitle', 'inrep', 'polish', 'upgrade-draft', 'novel', 'collapse-range', 'chapter', 'bio', 'merge-archive', 'dicetray', 'quote-card', 'stats', 'perf', 'extract-branch', 'cost', 'relations', 'snippet', 'palette', 'cmd', 'pin-context', 'extract-npc', 'choices', 'clock', 'compare-swipes', 'stage', 'ooc', 'oracle', 'twist', 'analytics', 'inv', 'bag', 'clues', 'foreshadow', 'banword', 'pov', 'style-lock', 'arc', 'beats', 'map', 'travel', 'outfit', 'wardrobe', 'voice-style', 'factions', 'effects', 'buff', 'sms', 'inbox', 'oaths', 'vow', 'psyche', 'milestone', 'blueprint', 'random', 'calc', 'char-info', 'single', 'timeline', 'tracker', 'context-cutoff', 'cutoff', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
   'ems', 'wave', 'toy', 'enema', 'shock-stop', 'shock-status', 'imagine',
   'db-list', 'db-get', 'db-add', 'db-update', 'db-enable', 'db-disable', 'db-del',
   'delay', 'beep', 'abort', 'add', 'sub', 'mul', 'div', 'char-get', 'clipboard-set', 'branch-create', 'checkpoint-list',
@@ -471,6 +472,8 @@ export interface TavernSlashScriptHost {
   listActiveWorldbookTriggers?: () => string;
   /** ST `Qvink MessageSummarize` `/collapse-range`：打开分段剧情章回折叠面板 */
   openChapterCollapse?: () => string;
+  /** Wave 38 `/chapter [标题]`：为最新消息标记剧情章节分割线，或无参打开章节目录 */
+  markChapter?: (title?: string) => string;
   /** ST `/bio`：在聊天内打开角色档案速查卡（支持导出 Markdown 说明书） */
   openCharacterBio?: () => string;
   /** ST `/merge-archive [名称]`：打开档案库或按名称拼接合并一份存档到当前对话 */
@@ -2917,6 +2920,18 @@ const runPipelineSegments = async (
         break;
       }
 
+      case 'chapter': {
+        const title = stripSurroundingQuotes(arg || '').trim() || undefined;
+        if (host.markChapter) {
+          const res = host.markChapter(title);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /chapter 剧情章节标记');
+        }
+        break;
+      }
+
       case 'bio': {
         if (host.openCharacterBio) {
           const res = host.openCharacterBio();
@@ -3454,6 +3469,7 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/novel', insertText: '/novel', description: 'ST NovelMode 打开全屏纯享小说阅读器视图' },
   { kind: 'command', token: '/wi-active', insertText: '/wi-active', description: 'ST WorldInfoInfo 查看最近一轮实际触发注入的世界书词条' },
   { kind: 'command', token: '/collapse-range', insertText: '/collapse-range', description: 'ST Qvink 分段剧情章回折叠压缩（范围总结并可选对 AI 隐藏原文）' },
+  { kind: 'command', token: '/chapter', insertText: '/chapter ', description: '在当前最新消息上添加剧情章节分割线，或打开章节目录跳读' },
   { kind: 'command', token: '/bio', insertText: '/bio', description: '在聊天内打开当前角色完整档案速查卡与 Markdown 说明书导出' },
   { kind: 'command', token: '/merge-archive', insertText: '/merge-archive ', description: '将指定剧情存档拼接合并到当前对话（自动先备份）' },
   { kind: 'command', token: '/dicetray', insertText: '/dicetray', description: 'ST Extension-Dice 打开可视化 D&D 多面骰盘（支持优势/劣势与检定发送）' },

@@ -6,6 +6,8 @@ import {
 } from '../../core/tavern/tavernGuidedGen';
 import type { TavernInputHistoryEntry } from '../../core/tavern/tavernInputDrafts';
 import type { TavernPlayerPreset } from '../../core/tavern/tavernTypes';
+import type { ResolvedTavernQuickReply } from '../../core/tavern/tavernQuickReplies';
+import type { TavernChapterTocItem } from '../../core/tavern/tavernChapters';
 
 export interface TavernComposerDrawerBarsProps {
   guidedPrompt: TavernGuidedGenPayload | null;
@@ -42,6 +44,20 @@ export interface TavernComposerDrawerBarsProps {
   activeCardId: string;
   onActivatePersona: (preset: TavernPlayerPreset) => void;
   onClosePersonaSwitcherBar: () => void;
+
+  /** ST 原生输入框上方 Quick Reply 快捷按钮条 */
+  showQrBar?: boolean;
+  quickReplies?: ResolvedTavernQuickReply[];
+  onTriggerQuickReply?: (item: ResolvedTavernQuickReply) => void;
+  onCloseQrBar?: () => void;
+
+  /** 长篇剧情章节目录抽屉 */
+  showChapterTocBar?: boolean;
+  chapterToc?: TavernChapterTocItem[];
+  onJumpToChapter?: (messageId: string) => void;
+  onAddChapterAtLatest?: (title: string) => void;
+  onRemoveChapter?: (messageId: string) => void;
+  onCloseChapterTocBar?: () => void;
 }
 
 /**
@@ -83,7 +99,19 @@ export const TavernComposerDrawerBars: React.FC<TavernComposerDrawerBarsProps> =
   activeCardId,
   onActivatePersona,
   onClosePersonaSwitcherBar,
-}) => (
+  showQrBar = false,
+  quickReplies = [],
+  onTriggerQuickReply,
+  onCloseQrBar,
+  showChapterTocBar = false,
+  chapterToc = [],
+  onJumpToChapter,
+  onAddChapterAtLatest,
+  onRemoveChapter,
+  onCloseChapterTocBar,
+}) => {
+  const [newChapterDraft, setNewChapterDraft] = React.useState('');
+  return (
   <>
     {guidedPrompt && !showGuidedBar && (
       <div className="mb-1.5 flex items-center justify-between gap-2 rounded-2xl border border-violet-200 bg-violet-50/90 px-2.5 py-1 text-[10.5px] text-violet-800">
@@ -324,5 +352,108 @@ export const TavernComposerDrawerBars: React.FC<TavernComposerDrawerBarsProps> =
         )}
       </div>
     )}
+
+    {showQrBar && (
+      <div className="mb-1.5 space-y-1 rounded-2xl border border-pink-200/90 bg-white/95 px-2.5 py-2 shadow-xs">
+        <div className="flex items-center justify-between gap-2 text-[10px]">
+          <span className="font-black text-pink-700">⚡ Quick Reply 快捷条（{quickReplies.length}）</span>
+          {onCloseQrBar && (
+            <button type="button" onClick={onCloseQrBar} className="font-bold text-slate-400 hover:text-slate-600">收起</button>
+          )}
+        </div>
+        {quickReplies.length === 0 ? (
+          <p className="text-[10px] text-slate-400">当前暂无已启用的快捷回复按钮，可在「扩展工坊 → 快捷回复」添加常用动作或 STscript。</p>
+        ) : (
+          <div data-allow-scroll="true" className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
+            {quickReplies.map((qr, idx) => {
+              const isHw = /\/(?:ems|wave|toy|enema|shock)/i.test(qr.message || '');
+              return (
+                <button
+                  key={`${qr.id}_${idx}`}
+                  type="button"
+                  title={qr.title || qr.message}
+                  onClick={() => onTriggerQuickReply?.(qr)}
+                  className={`min-h-[28px] shrink-0 touch-manipulation rounded-xl border px-2.5 py-1 text-[10.5px] font-bold transition active:scale-95 ${
+                    isHw
+                      ? 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                      : 'border-pink-200 bg-pink-50/70 text-pink-700 hover:bg-pink-100'
+                  }`}
+                >
+                  {isHw ? '⚡ ' : ''}{qr.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    )}
+
+    {showChapterTocBar && (
+      <div className="mb-1.5 space-y-1.5 rounded-2xl border border-indigo-200 bg-white/95 p-2.5 shadow-sm">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-black text-indigo-700">📖 剧情章节目录（{chapterToc.length} 章）</span>
+          {onCloseChapterTocBar && (
+            <button type="button" onClick={onCloseChapterTocBar} className="text-[10px] font-bold text-slate-400 hover:text-slate-600">收起</button>
+          )}
+        </div>
+        {onAddChapterAtLatest && (
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              maxLength={60}
+              value={newChapterDraft}
+              onChange={(e) => setNewChapterDraft(e.target.value)}
+              placeholder="在当前最新楼层打上章节标记（如：雨夜摊牌）…"
+              className="min-w-0 flex-1 rounded-xl border border-indigo-200 bg-indigo-50/30 px-2.5 py-1 text-[10.5px] text-slate-800 outline-none focus:border-indigo-400 focus:bg-white"
+            />
+            <button
+              type="button"
+              disabled={!newChapterDraft.trim()}
+              onClick={() => {
+                if (!newChapterDraft.trim()) return;
+                onAddChapterAtLatest(newChapterDraft.trim());
+                setNewChapterDraft('');
+              }}
+              className="shrink-0 rounded-xl bg-indigo-600 px-2.5 py-1 text-[10px] font-black text-white hover:bg-indigo-700 disabled:opacity-40"
+            >
+              + 打章
+            </button>
+          </div>
+        )}
+        {chapterToc.length === 0 ? (
+          <p className="text-[10px] text-slate-400">暂无章节标记。可在上方打章或聊天发送 <code className="rounded bg-slate-100 px-1 font-mono">/chapter 标题</code>。</p>
+        ) : (
+          <div data-allow-scroll="true" className="max-h-36 space-y-1 overflow-y-auto pr-0.5">
+            {chapterToc.map((ch) => (
+              <div key={ch.messageId} className="flex items-center gap-1.5 rounded-xl border border-indigo-100 bg-indigo-50/40 px-2 py-1">
+                <button
+                  type="button"
+                  onClick={() => onJumpToChapter?.(ch.messageId)}
+                  className="min-w-0 flex-1 text-left"
+                >
+                  <div className="flex items-center gap-1.5 text-[10.5px] font-black text-indigo-800">
+                    <span className="shrink-0 rounded bg-indigo-600 px-1.5 py-0.2 text-[8.5px] text-white">第 {ch.chapterNumber} 章</span>
+                    <span className="truncate">{ch.title}</span>
+                    <span className="shrink-0 font-mono text-[8.5px] text-slate-400">#{ch.floorNumber}</span>
+                  </div>
+                  {ch.excerpt && <p className="truncate text-[9px] text-slate-500">{ch.excerpt}</p>}
+                </button>
+                {onRemoveChapter && (
+                  <button
+                    type="button"
+                    onClick={() => onRemoveChapter(ch.messageId)}
+                    className="shrink-0 text-[9.5px] text-slate-400 hover:text-rose-500"
+                    title="移除章节标记"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    )}
   </>
-);
+  );
+};

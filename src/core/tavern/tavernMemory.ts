@@ -453,3 +453,74 @@ export const estimateTavernTokenCount = (value: unknown): number => {
 
   return Math.max(1, Math.ceil(tokens));
 };
+
+export interface SummarizedHidePlan {
+  eligibleIds: string[];
+  alreadyHiddenCount: number;
+  estimatedSavedTokens: number;
+  summarizedIndex: number;
+}
+
+/**
+ * 智能上下文省流：计算已纳入长期记忆摘要的旧楼层（排除钉选与最近 keepRecent 个楼层），
+ * 返回可安全标记为 `hiddenFromAi: true` 的楼层 ID 与预估每轮节省 Token 数。
+ */
+export const computeSummarizedHidePlan = (
+  messages: ReadonlyArray<{ id: string; role: string; content: string; hiddenFromAi?: boolean; pinnedInContext?: boolean; pinnedToContext?: boolean }>,
+  summarizedThroughMessageId?: string,
+  keepRecentFloors = 4,
+): SummarizedHidePlan => {
+  if (!summarizedThroughMessageId || messages.length === 0) {
+    return { eligibleIds: [], alreadyHiddenCount: 0, estimatedSavedTokens: 0, summarizedIndex: -1 };
+  }
+  const sumIdx = messages.findIndex((m) => m.id === summarizedThroughMessageId);
+  if (sumIdx < 0) {
+    return { eligibleIds: [], alreadyHiddenCount: 0, estimatedSavedTokens: 0, summarizedIndex: -1 };
+  }
+  const safeCutoff = Math.min(sumIdx, messages.length - 1 - Math.max(0, keepRecentFloors));
+  if (safeCutoff < 0) {
+    return { eligibleIds: [], alreadyHiddenCount: 0, estimatedSavedTokens: 0, summarizedIndex: sumIdx };
+  }
+  const eligibleIds: string[] = [];
+  let alreadyHiddenCount = 0;
+  let estimatedSavedTokens = 0;
+  for (let i = 0; i <= safeCutoff; i += 1) {
+    const m = messages[i];
+    if (m.role !== 'user' && m.role !== 'assistant') continue;
+    if (m.pinnedToContext || m.pinnedInContext) continue;
+    if (m.hiddenFromAi) {
+      alreadyHiddenCount += 1;
+      continue;
+    }
+    eligibleIds.push(m.id);
+    estimatedSavedTokens += estimateTavernTokenCount(m.content);
+  }
+  return { eligibleIds, alreadyHiddenCount, estimatedSavedTokens, summarizedIndex: sumIdx };
+};
+
+export const applyHideSummarizedMessages = <T extends { id: string; hiddenFromAi?: boolean }>(
+  messages: readonly T[],
+  eligibleIds: readonly string[],
+): { nextMessages: T[]; hiddenCount: number } => {
+  if (eligibleIds.length === 0) return { nextMessages: [...messages], hiddenCount: 0 };
+  const idSet = new Set(eligibleIds);
+  let hiddenCount = 0;
+  const nextMessages = messages.map((m) => {
+    if (!idSet.has(m.id) || m.hiddenFromAi) return m;
+    hiddenCount += 1;
+    return { ...m, hiddenFromAi: true };
+  });
+  return { nextMessages, hiddenCount };
+};
+
+export const restoreHiddenSummarizedMessages = <T extends { hiddenFromAi?: boolean }>(
+  messages: readonly T[],
+): { nextMessages: T[]; restoredCount: number } => {
+  let restoredCount = 0;
+  const nextMessages = messages.map((m) => {
+    if (!m.hiddenFromAi) return m;
+    restoredCount += 1;
+    return { ...m, hiddenFromAi: false };
+  });
+  return { nextMessages, restoredCount };
+};

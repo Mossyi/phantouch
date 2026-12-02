@@ -27,10 +27,26 @@ import {
 } from '../../core/tavern/tavernConnectionProfiles';
 import {
   applyTavernRegexPresetById,
+  loadGlobalStRegexScripts,
   loadTavernRegexPresets,
+  saveGlobalStRegexScripts,
   TAVERN_REGEX_PRESETS_EVENT,
   type TavernRegexPreset,
 } from '../../core/tavern/tavernRegexScripts';
+import {
+  loadTavernQuickReplySets,
+  saveTavernQuickReplySets,
+} from '../../core/tavern/tavernQuickReplies';
+import {
+  buildTavernMasterBundle,
+  mergeMasterBundleQuickReplySets,
+  mergeMasterBundleRegexScripts,
+  parseTavernMasterBundle,
+  serializeTavernMasterBundle,
+  type MasterBundleSectionKey,
+  type ParsedMasterBundlePreview,
+} from '../../core/tavern/tavernMasterBundle';
+import { exportTextFile } from '../../core/ui/exportFile';
 import {
   loadTavernJailbreakConfig,
   saveTavernJailbreakConfig,
@@ -233,6 +249,16 @@ export const TavernApiTab: React.FC = () => {
   const [savedToast, setSavedToast] = useState(false);
   const [imageSavedToast, setImageSavedToast] = useState(false);
   const [generationSavedToast, setGenerationSavedToast] = useState(false);
+  const [masterBundlePreview, setMasterBundlePreview] = useState<ParsedMasterBundlePreview | null>(null);
+  const [masterBundleSelection, setMasterBundleSelection] = useState<Record<MasterBundleSectionKey, boolean>>({
+    generation: true,
+    jailbreak: true,
+    reasoning: true,
+    regex: true,
+    quickReplies: true,
+  });
+  const [masterBundleNotice, setMasterBundleNotice] = useState<string | null>(null);
+  const [masterBundlePaste, setMasterBundlePaste] = useState('');
   const [officialModels, setOfficialModels] = useState<string[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelMessage, setModelMessage] = useState<string | null>(null);
@@ -3380,6 +3406,210 @@ export const TavernApiTab: React.FC = () => {
                       </div>
                     </div>
                   </div>
+                  {/* Wave 38: ST Master Import / Export 调教组合包 */}
+                  <details className="sm:col-span-2 rounded-2xl border border-violet-200/80 bg-violet-50/40 px-3 py-2.5">
+                    <summary className="cursor-pointer list-none flex items-center justify-between gap-2 text-[11px] font-black text-violet-900">
+                      <span>📦 ST Master 调教组合包（一键打包导出 / 勾选合并导入）</span>
+                      <span className="text-[9.5px] font-semibold text-violet-500">采样 + 破甲 + 思维链 + 全局正则 + QR</span>
+                    </summary>
+                    <div className="mt-2.5 space-y-2.5">
+                      <p className="text-[10px] text-slate-600">
+                        将当前酒馆全部核心调教配置打包为单份 <code>.json</code>，支持分享或跨设备迁移；导入前可逐项预览并只勾选需要合并的模块，未勾选项完全保留原状。
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const bundle = buildTavernMasterBundle({
+                                generation: generationConfig,
+                                jailbreak: loadTavernJailbreakConfig(),
+                                reasoning: loadTavernReasoningTemplateConfig(),
+                                regex: loadGlobalStRegexScripts(),
+                                quickReplies: loadTavernQuickReplySets(),
+                              });
+                              const json = serializeTavernMasterBundle(bundle);
+                              await exportTextFile(`phantouch-master-bundle-${new Date().toISOString().slice(0, 10)}.json`, json, {
+                                dialogTitle: '导出 ST Master 调教组合包',
+                              });
+                              setMasterBundleNotice('🎉 已导出 ST Master 调教组合包（含采样、破甲、思维链、全局正则与 Quick Replies）');
+                              HapticEngine.successTada();
+                            } catch (err) {
+                              setMasterBundleNotice(err instanceof Error ? err.message : '组合包导出失败');
+                            }
+                          }}
+                          className="rounded-xl bg-violet-600 px-3 py-1.5 text-[10px] font-black text-white shadow-xs hover:bg-violet-700 active:scale-95 transition"
+                        >
+                          ⬇️ 一键导出 Master 组合包 (.json)
+                        </button>
+                        <label className="cursor-pointer rounded-xl border border-violet-200 bg-white px-3 py-1.5 text-[10px] font-black text-violet-700 hover:bg-violet-50 transition">
+                          ⬆️ 选择组合包文件预览导入
+                          <input
+                            type="file"
+                            accept=".json,application/json"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              if (!file) return;
+                              try {
+                                const text = await file.text();
+                                const parsed = parseTavernMasterBundle(text);
+                                if (!parsed.ok) {
+                                  setMasterBundlePreview(null);
+                                  setMasterBundleNotice(`❌ ${parsed.error}`);
+                                  return;
+                                }
+                                setMasterBundlePreview(parsed);
+                                setMasterBundleSelection({
+                                  generation: parsed.availableSections.includes('generation'),
+                                  jailbreak: parsed.availableSections.includes('jailbreak'),
+                                  reasoning: parsed.availableSections.includes('reasoning'),
+                                  regex: parsed.availableSections.includes('regex'),
+                                  quickReplies: parsed.availableSections.includes('quickReplies'),
+                                });
+                                setMasterBundleNotice(`已解析组合包「${parsed.bundle.name}」，请勾选要合并的模块后点击确认`);
+                              } catch (err) {
+                                setMasterBundleNotice(err instanceof Error ? err.message : '读取组合包文件失败');
+                              } finally {
+                                e.target.value = '';
+                              }
+                            }}
+                          />
+                        </label>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={masterBundlePaste}
+                          onChange={(e) => setMasterBundlePaste(e.target.value)}
+                          placeholder="或直接粘贴 Master 组合包 JSON 文本后点击解析…"
+                          className="min-w-0 flex-1 rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 text-[10px] text-slate-700 outline-none focus:border-violet-400"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const parsed = parseTavernMasterBundle(masterBundlePaste);
+                            if (!parsed.ok) {
+                              setMasterBundlePreview(null);
+                              setMasterBundleNotice(`❌ ${parsed.error}`);
+                              return;
+                            }
+                            setMasterBundlePreview(parsed);
+                            setMasterBundleSelection({
+                              generation: parsed.availableSections.includes('generation'),
+                              jailbreak: parsed.availableSections.includes('jailbreak'),
+                              reasoning: parsed.availableSections.includes('reasoning'),
+                              regex: parsed.availableSections.includes('regex'),
+                              quickReplies: parsed.availableSections.includes('quickReplies'),
+                            });
+                            setMasterBundleNotice(`已解析组合包「${parsed.bundle.name}」，请勾选要合并的模块后点击确认`);
+                          }}
+                          disabled={!masterBundlePaste.trim()}
+                          className="shrink-0 rounded-xl border border-violet-200 bg-white px-2.5 py-1.5 text-[10px] font-bold text-violet-700 hover:bg-violet-50 disabled:opacity-40"
+                        >
+                          解析粘贴
+                        </button>
+                      </div>
+                      {masterBundlePreview && (
+                        <div className="rounded-xl border border-violet-200 bg-white p-2.5 space-y-2">
+                          <div className="text-[10.5px] font-black text-slate-800">
+                            待导入组合包：{masterBundlePreview.bundle.name}
+                          </div>
+                          <div className="flex flex-wrap gap-2 text-[10px]">
+                            {([
+                              ['generation', '🎛️ 采样与生成参数', masterBundlePreview.summary.hasGeneration],
+                              ['jailbreak', `🛡️ 破甲预设 (${masterBundlePreview.summary.jailbreakPresetCount})`, masterBundlePreview.availableSections.includes('jailbreak')],
+                              ['reasoning', '🧠 思维链模板', masterBundlePreview.summary.hasReasoning],
+                              ['regex', `🧩 全局正则 (${masterBundlePreview.summary.regexCount} 条)`, masterBundlePreview.availableSections.includes('regex')],
+                              ['quickReplies', `⚡ Quick Replies (${masterBundlePreview.summary.quickReplySetCount} 组)`, masterBundlePreview.availableSections.includes('quickReplies')],
+                            ] as const).map(([key, label, available]) => (
+                              <label
+                                key={key}
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 ${
+                                  available
+                                    ? 'cursor-pointer border-violet-200 bg-violet-50/50 text-slate-800'
+                                    : 'opacity-40 border-slate-200 bg-slate-50 text-slate-400'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  disabled={!available}
+                                  checked={available && masterBundleSelection[key]}
+                                  onChange={(e) => setMasterBundleSelection((prev) => ({ ...prev, [key]: e.target.checked }))}
+                                  className="h-3 w-3 accent-violet-600"
+                                />
+                                <span className="font-bold">{label}</span>
+                              </label>
+                            ))}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const b = masterBundlePreview.bundle;
+                                const applied: string[] = [];
+                                if (masterBundleSelection.generation && b.generation) {
+                                  const nextGen = { ...generationConfig, ...b.generation };
+                                  setGenerationConfig(nextGen);
+                                  store.saveGenerationConfig(nextGen);
+                                  applied.push('采样参数');
+                                }
+                                if (masterBundleSelection.jailbreak && b.jailbreak) {
+                                  const curJb = loadTavernJailbreakConfig();
+                                  const incomingIds = new Set((b.jailbreak.presets || []).map((p) => p.id));
+                                  const mergedPresets = [
+                                    ...(b.jailbreak.presets || []),
+                                    ...curJb.presets.filter((p) => !incomingIds.has(p.id)),
+                                  ];
+                                  saveTavernJailbreakConfig({
+                                    ...curJb,
+                                    ...b.jailbreak,
+                                    presets: mergedPresets,
+                                  });
+                                  applied.push(`破甲预设 ${b.jailbreak.presets?.length || 0} 套`);
+                                }
+                                if (masterBundleSelection.reasoning && b.reasoning) {
+                                  saveTavernReasoningTemplateConfig(b.reasoning);
+                                  applied.push('思维链模板');
+                                }
+                                if (masterBundleSelection.regex && Array.isArray(b.regex)) {
+                                  const merged = mergeMasterBundleRegexScripts(loadGlobalStRegexScripts(), b.regex);
+                                  saveGlobalStRegexScripts(merged);
+                                  applied.push(`全局正则 ${b.regex.length} 条`);
+                                }
+                                if (masterBundleSelection.quickReplies && Array.isArray(b.quickReplies)) {
+                                  const merged = mergeMasterBundleQuickReplySets(loadTavernQuickReplySets(), b.quickReplies);
+                                  saveTavernQuickReplySets(merged);
+                                  applied.push(`Quick Replies ${b.quickReplies.length} 组`);
+                                }
+                                setMasterBundlePreview(null);
+                                setMasterBundlePaste('');
+                                setMasterBundleNotice(applied.length > 0
+                                  ? `✅ 已按勾选合并导入：${applied.join('、')}`
+                                  : '未勾选任何模块，未做修改');
+                                HapticEngine.successTada();
+                              }}
+                              className="rounded-xl bg-emerald-600 px-3 py-1 text-[10px] font-black text-white hover:bg-emerald-700"
+                            >
+                              确认按勾选合并
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setMasterBundlePreview(null)}
+                              className="rounded-xl border border-slate-200 px-2.5 py-1 text-[10px] font-bold text-slate-500 hover:bg-slate-50"
+                            >
+                              取消
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      {masterBundleNotice && (
+                        <div className="rounded-xl border border-violet-200 bg-white/90 px-2.5 py-1.5 text-[10px] font-bold text-violet-800">
+                          {masterBundleNotice}
+                        </div>
+                      )}
+                    </div>
+                  </details>
                   <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
                     <input
                       type="checkbox"

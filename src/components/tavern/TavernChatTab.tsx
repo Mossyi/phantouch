@@ -201,14 +201,32 @@ const TavernChatTransferModal = lazy(() =>
 const TavernWaifuPortraitBar = lazy(() =>
   import('./TavernWaifuPortraitBar').then((m) => ({ default: m.TavernWaifuPortraitBar })),
 );
+const TavernV3AssetsModal = lazy(() =>
+  import('./TavernV3AssetsModal').then((m) => ({ default: m.TavernV3AssetsModal })),
+);
 import {
+  buildChapterToc,
+  loadChatChapterMarks,
+  removeChatChapterMark,
+  setChatChapterMark,
+} from '../../core/tavern/tavernChapters';
+import {
+  canMergeWithPrevious,
+  canSplitMessage,
+  mergeMessageWithPrevious,
+  splitMessageByParagraphs,
+} from '../../core/tavern/tavernMessageSplitMerge';
+import {
+  applyHideSummarizedMessages,
   applyTavernMemorySummary,
   buildTavernMemoryContext,
   buildTavernMemorySummaryRequest,
+  computeSummarizedHidePlan,
   createEpisodicChunk,
   estimateTavernTokenCount,
   normalizeTavernMemoryState,
   resolveCardGenerationConfig,
+  restoreHiddenSummarizedMessages,
   rollbackTavernMemorySummary,
   shouldAutoSummarizeTavernMemory,
   TAVERN_MEMORY_PINNED_MAX_LENGTH,
@@ -1882,6 +1900,107 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [showModelArenaModal, setShowModelArenaModal] = useState(false);
   const [arenaSeedPrompt, setArenaSeedPrompt] = useState('');
   const [showChatTransferModal, setShowChatTransferModal] = useState(false);
+  const [showQrBar, setShowQrBar] = useState(false);
+  const [showChapterTocBar, setShowChapterTocBar] = useState(false);
+  const [chapterMarksVersion, setChapterMarksVersion] = useState(0);
+  const [showV3AssetsModal, setShowV3AssetsModal] = useState(false);
+  const getActiveChapterSessionId = () => branchLibraryRef.current?.activeSessionId || 'main';
+  const chapterMarks = useMemo(
+    () => (void chapterMarksVersion, void activeArchiveId, loadChatChapterMarks(activeCard.id, getActiveChapterSessionId())),
+    [activeCard.id, activeArchiveId, chapterMarksVersion],
+  );
+  const chapterToc = useMemo(() => buildChapterToc(messages, chapterMarks), [messages, chapterMarks]);
+  const chapterTitleByMsgId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of chapterMarks) map.set(m.messageId, m.title);
+    return map;
+  }, [chapterMarks]);
+  const summarizedHidePlan = useMemo(
+    () => computeSummarizedHidePlan(messages, memoryState.summarizedThroughMessageId, 4),
+    [messages, memoryState.summarizedThroughMessageId],
+  );
+  const hiddenFloorCount = useMemo(() => messages.filter((m) => m.hiddenFromAi).length, [messages]);
+  const handleHideSummarizedFloors = async () => {
+    const plan = computeSummarizedHidePlan(messagesRef.current, memoryState.summarizedThroughMessageId, 4);
+    if (plan.eligibleIds.length === 0) {
+      showFeatureNotice('暂无可隐藏的已总结旧楼层（会保留最近 4 楼与钉选楼层）');
+      return;
+    }
+    if (!await recordAutoBackupBeforeMutation(`隐藏已总结 ${plan.eligibleIds.length} 楼前备份`, messagesRef.current)) {
+      showFeatureNotice('无法保存自动备份，未隐藏旧楼层');
+      return;
+    }
+    const { nextMessages, hiddenCount } = applyHideSummarizedMessages(messagesRef.current, plan.eligibleIds);
+    messagesRef.current = nextMessages;
+    setMessages(nextMessages);
+    await store.saveSessionAsync(activeCard.id, nextMessages);
+    showFeatureNotice(`🧹 已对 AI 隐藏 ${hiddenCount} 条已总结旧楼层（省约 ${plan.estimatedSavedTokens} tok，界面仍可读）`);
+  };
+  const handleRestoreHiddenFloors = async () => {
+    const { nextMessages, restoredCount } = restoreHiddenSummarizedMessages(messagesRef.current);
+    if (restoredCount === 0) {
+      showFeatureNotice('当前没有处于对 AI 隐藏状态的楼层');
+      return;
+    }
+    messagesRef.current = nextMessages;
+    setMessages(nextMessages);
+    await store.saveSessionAsync(activeCard.id, nextMessages);
+    showFeatureNotice(`👁️ 已恢复 ${restoredCount} 条楼层进入 AI 上下文`);
+  };
+  const handleSplitMessage = async (target: ChatMsg) => {
+    if (isLoading) return;
+    if (!canSplitMessage(target)) {
+      showFeatureNotice('本条消息只有一个段落，无需拆分');
+      return;
+    }
+    if (!await recordAutoBackupBeforeMutation('按段落拆分气泡前备份', messagesRef.current)) {
+      showFeatureNotice('无法保存自动备份，未拆分消息');
+      return;
+    }
+    const res = splitMessageByParagraphs(messagesRef.current, target.id);
+    if (!res || res.createdCount <= 1) return;
+    messagesRef.current = res.nextMessages;
+    setMessages(res.nextMessages);
+    await store.saveSessionAsync(activeCard.id, res.nextMessages);
+    showFeatureNotice(`✂️ 已将该消息拆分为 ${res.createdCount} 条连续气泡`);
+  };
+  const handleMergeWithPrevious = async (target: ChatMsg) => {
+    if (isLoading) return;
+    if (!canMergeWithPrevious(messagesRef.current, target.id)) {
+      showFeatureNotice('上一条不是同角色消息，无法合并');
+      return;
+    }
+    if (!await recordAutoBackupBeforeMutation('合并相邻同角色气泡前备份', messagesRef.current)) {
+      showFeatureNotice('无法保存自动备份，未合并消息');
+      return;
+    }
+    const res = mergeMessageWithPrevious(messagesRef.current, target.id);
+    if (!res) return;
+    messagesRef.current = res.nextMessages;
+    setMessages(res.nextMessages);
+    await store.saveSessionAsync(activeCard.id, res.nextMessages);
+    showFeatureNotice('🔗 已与上一条同角色气泡合并为单条消息');
+  };
+  const handleMarkChapter = (target: ChatMsg) => {
+    const sessId = branchLibraryRef.current?.activeSessionId || 'main';
+    const existing = chapterTitleByMsgId.get(target.id) || '';
+    const nextTitle = typeof window !== 'undefined'
+      ? window.prompt(
+          existing ? '修改章节标题（清空并确定可移除该章节分割线）：' : '输入章节标题（将显示在该楼层上方）：',
+          existing || `第 ${chapterToc.length + 1} 章`,
+        )
+      : null;
+    if (nextTitle === null) return;
+    if (!nextTitle.trim()) {
+      removeChatChapterMark(activeCard.id, sessId, target.id);
+      setChapterMarksVersion((v) => v + 1);
+      showFeatureNotice('已移除该楼层的章节分割线');
+      return;
+    }
+    setChatChapterMark(activeCard.id, sessId, target.id, nextTitle.trim());
+    setChapterMarksVersion((v) => v + 1);
+    showFeatureNotice(`📖 已标记章节「${nextTitle.trim()}」`);
+  };
   useEffect(() => {
     const sessId = branchLibraryRef.current?.activeSessionId || 'main';
     const nextKey = `${activeCard.id}::${sessId}`;
@@ -7633,6 +7752,21 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           setShowChapterCollapseModal(true);
           return '已打开分段剧情章回折叠面板（ST Qvink）';
         },
+        markChapter: (title) => {
+          const sessId = branchLibraryRef.current?.activeSessionId || 'main';
+          if (!title) {
+            setShowChapterTocBar(true);
+            const toc = buildChapterToc(messagesRef.current, loadChatChapterMarks(activeCard.id, sessId));
+            return toc.length > 0
+              ? `📖 当前共 ${toc.length} 个剧情章节：${toc.map((c) => `#${c.floorNumber} ${c.title}`).join(' / ')}`
+              : '📖 已打开剧情章节目录（当前尚未标记章节，可用 /chapter 标题 打章）';
+          }
+          const latest = messagesRef.current[messagesRef.current.length - 1];
+          if (!latest) return '当前没有消息可标记章节';
+          setChatChapterMark(activeCard.id, sessId, latest.id, title);
+          setChapterMarksVersion((v) => v + 1);
+          return `📖 已在第 #${messagesRef.current.length} 楼标记章节「${title}」`;
+        },
         openCharacterBio: () => {
           setShowCharacterBioModal(true);
           return `已打开「${activeCard.name}」角色设定速查卡`;
@@ -11716,6 +11850,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     onOpenGroupSettings: () => {},
     onDoubleClickEdit: (_m: ChatMsg) => {},
     onCaptionMessageImage: (_m: ChatMsg, _imageIndex: number) => {},
+    onSplitMessage: (_m: ChatMsg) => {},
+    onMergeWithPrevious: (_m: ChatMsg) => {},
+    onMarkChapter: (_m: ChatMsg) => {},
   });
   msgHandlersRef.current = {
     onNodeRef: (id, node) => {
@@ -11789,6 +11926,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       });
     },
     onCaptionMessageImage: (m, imageIndex) => { void handleCaptionExistingMessageImage(m, imageIndex); },
+    onSplitMessage: (m) => { void handleSplitMessage(m); },
+    onMergeWithPrevious: (m) => { void handleMergeWithPrevious(m); },
+    onMarkChapter: (m) => { handleMarkChapter(m); },
   };
   const stableMsgHandlers = useMemo(() => ({
     onNodeRef: (id: string, node: HTMLDivElement | null) => msgHandlersRef.current.onNodeRef(id, node),
@@ -11825,6 +11965,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     onOpenGroupSettings: () => msgHandlersRef.current.onOpenGroupSettings(),
     onDoubleClickEdit: (m: ChatMsg) => msgHandlersRef.current.onDoubleClickEdit(m),
     onCaptionMessageImage: (m: ChatMsg, imageIndex: number) => msgHandlersRef.current.onCaptionMessageImage(m, imageIndex),
+    onSplitMessage: (m: ChatMsg) => msgHandlersRef.current.onSplitMessage(m),
+    onMergeWithPrevious: (m: ChatMsg) => msgHandlersRef.current.onMergeWithPrevious(m),
+    onMarkChapter: (m: ChatMsg) => msgHandlersRef.current.onMarkChapter(m),
   }), []);
   const immersiveItemProp = useMemo(() => (immersiveStory ? {
     template: currentTemplate,
@@ -12162,6 +12305,42 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   >
                     <span className="flex items-center gap-2"><span className="text-xs">🔁</span>跨角色无损转档</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => { setShowHeaderMoreMenu(false); setShowQrBar((v) => !v); }}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-700"
+                  >
+                    <span className="flex items-center gap-2"><span className="text-xs">⚡</span>Quick Reply 快捷条</span>
+                    {showQrBar && <span className="rounded bg-pink-100 px-1 text-[8.5px] font-black text-pink-700">开启</span>}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setShowHeaderMoreMenu(false); setShowChapterTocBar((v) => !v); }}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-amber-50 hover:text-amber-700"
+                  >
+                    <span className="flex items-center gap-2"><span className="text-xs">📖</span>剧情章节目录</span>
+                    {chapterToc.length > 0 && <span className="rounded bg-amber-100 px-1 text-[8.5px] font-black text-amber-700">{chapterToc.length}</span>}
+                  </button>
+                  {summarizedHidePlan.eligibleIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => { setShowHeaderMoreMenu(false); void handleHideSummarizedFloors(); }}
+                      className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-emerald-700 hover:bg-emerald-50"
+                    >
+                      <span className="flex items-center gap-2"><span className="text-xs">🧹</span>隐藏已总结旧楼</span>
+                      <span className="rounded bg-emerald-100 px-1 text-[8.5px] font-black text-emerald-700">省~{summarizedHidePlan.estimatedSavedTokens}</span>
+                    </button>
+                  )}
+                  {activeCard.v3Assets && Object.keys(activeCard.v3Assets).length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => { setShowHeaderMoreMenu(false); setShowV3AssetsModal(true); }}
+                      className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
+                    >
+                      <span className="flex items-center gap-2"><span className="text-xs">📦</span>V3 内嵌资产库</span>
+                      <span className="rounded bg-indigo-100 px-1 text-[8.5px] font-black text-indigo-700">{Object.keys(activeCard.v3Assets).length}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => { setShowHeaderMoreMenu(false); setShowGroupModal(true); }}
@@ -12636,6 +12815,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   collapseLongOldMessages={generationConfig.collapseLongOldMessages !== false}
                   touchSwipeGestures={generationConfig.touchSwipeGestures !== false}
                   isLastAssistantMessage={!isUser && globalIdx === messages.length - 1}
+                  chapterTitle={chapterTitleByMsgId.get(msg.id)}
+                  canSplit={canSplitMessage(msg)}
+                  canMergePrev={canMergeWithPrevious(messages, msg.id)}
+                  onSplitMessage={stableMsgHandlers.onSplitMessage}
+                  onMergeWithPrevious={stableMsgHandlers.onMergeWithPrevious}
+                  onMarkChapter={stableMsgHandlers.onMarkChapter}
                   />
                 </React.Fragment>
               );
@@ -13453,7 +13638,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             </div>
           )}
 
-          {(guidedPrompt || showGuidedBar || showInputHistoryBar || showChatSysPromptBar || showPersonaSwitcherBar) && (
+          {(guidedPrompt || showGuidedBar || showInputHistoryBar || showChatSysPromptBar || showPersonaSwitcherBar || showQrBar || showChapterTocBar) && (
             <React.Suspense fallback={null}>
               <TavernComposerDrawerBars
                 guidedPrompt={guidedPrompt}
@@ -13538,6 +13723,28 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   );
                 }}
                 onClosePersonaSwitcherBar={() => setShowPersonaSwitcherBar(false)}
+                showQrBar={showQrBar}
+                quickReplies={activeQuickReplies}
+                onTriggerQuickReply={handleQuickReplyClick}
+                onCloseQrBar={() => setShowQrBar(false)}
+                showChapterTocBar={showChapterTocBar}
+                chapterToc={chapterToc}
+                onJumpToChapter={(messageId) => {
+                  locateMessage(messageId);
+                  setShowChapterTocBar(false);
+                }}
+                onAddChapterAtLatest={(title) => {
+                  const latest = messagesRef.current[messagesRef.current.length - 1];
+                  if (!latest) return;
+                  setChatChapterMark(activeCard.id, getActiveChapterSessionId(), latest.id, title);
+                  setChapterMarksVersion((v) => v + 1);
+                  showFeatureNotice(`📖 已在第 #${messagesRef.current.length} 楼标记章节「${title}」`);
+                }}
+                onRemoveChapter={(messageId) => {
+                  removeChatChapterMark(activeCard.id, getActiveChapterSessionId(), messageId);
+                  setChapterMarksVersion((v) => v + 1);
+                }}
+                onCloseChapterTocBar={() => setShowChapterTocBar(false)}
               />
             </React.Suspense>
           )}
@@ -14607,6 +14814,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 chatBoundWorldbookIds: loadChatWorldbookIds(activeCard.id),
               });
             }}
+            summarizedHideableCount={summarizedHidePlan.eligibleIds.length}
+            onHideSummarizedFloors={() => { void handleHideSummarizedFloors(); }}
             onClose={() => { setShowPromptInspector(false); setInspectedPromptSnapshot(null); }}
           />
         </LazyOverlayBoundary>
@@ -14942,6 +15151,24 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   >
                     封存为章节分卷
                   </button>
+                  {summarizedHidePlan.eligibleIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => { void handleHideSummarizedFloors(); }}
+                      className="flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[9px] font-bold text-emerald-700 hover:bg-emerald-100"
+                    >
+                      🧹 隐藏已总结旧楼（{summarizedHidePlan.eligibleIds.length} 楼 · 省~{summarizedHidePlan.estimatedSavedTokens} tok）
+                    </button>
+                  )}
+                  {hiddenFloorCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => { void handleRestoreHiddenFloors(); }}
+                      className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-[9px] font-bold text-slate-600 hover:bg-slate-50"
+                    >
+                      👁️ 恢复隐藏楼层 ({hiddenFloorCount})
+                    </button>
+                  )}
                 </div>
                 {memoryDraft.updatedAt && <p className="mt-1.5 text-[8px] text-slate-400">最近更新：{new Date(memoryDraft.updatedAt).toLocaleString('zh-CN')}</p>}
                 <div className="mt-3 rounded-2xl border border-pink-100 bg-pink-50/30 p-2.5 space-y-1.5">
@@ -17201,6 +17428,32 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               showFeatureNotice(
                 `🔁 已无损转档 ${transferredMsgs.length} 楼至「${targetCard.nickname || targetCard.name}」（改写角色名 ${rewrittenMessages} 条）`,
               );
+            }}
+          />
+        </React.Suspense>
+      )}
+      {showV3AssetsModal && activeCard.v3Assets && (
+        <React.Suspense fallback={null}>
+          <TavernV3AssetsModal
+            open={showV3AssetsModal}
+            onClose={() => setShowV3AssetsModal(false)}
+            cardName={activeCard.nickname || activeCard.name}
+            v3Assets={activeCard.v3Assets}
+            onSetWallpaper={async (url, assetName) => {
+              if (await store.patchCardInPlaceAsync(activeCard.id, { sceneWallpaper: url })) {
+                showFeatureNotice(`🖼️ 已将 V3 资产「${assetName}」设为当前角色场景壁纸`);
+              }
+            }}
+            onSetAvatar={async (url, assetName) => {
+              if (await store.patchCardInPlaceAsync(activeCard.id, { avatar: url })) {
+                showFeatureNotice(`👤 已将 V3 资产「${assetName}」设为当前角色头像`);
+              }
+            }}
+            onBindEmotion={async (emotion, url, assetName) => {
+              const nextExpr = { ...(activeCard.expressions || {}), [emotion]: url };
+              if (await store.patchCardInPlaceAsync(activeCard.id, { expressions: nextExpr })) {
+                showFeatureNotice(`✨ 已将 V3 资产「${assetName}」绑定到 [${emotion}] 表情槽`);
+              }
             }}
           />
         </React.Suspense>

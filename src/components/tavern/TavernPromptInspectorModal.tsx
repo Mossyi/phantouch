@@ -43,6 +43,9 @@ export interface TavernPromptInspectorModalProps {
   dryRunReport?: TavernDryRunReport | null;
   macroContext?: TavernMacroContext;
   onRefreshDryRun?: () => void;
+  /** 可选一键隐藏已总结旧楼层省流回调 */
+  onHideSummarizedFloors?: () => void;
+  summarizedHideableCount?: number;
   onClose: () => void;
 }
 
@@ -58,6 +61,8 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
   dryRunReport,
   macroContext,
   onRefreshDryRun,
+  onHideSummarizedFloors,
+  summarizedHideableCount = 0,
   onClose,
 }) => {
   const [query, setQuery] = useState('');
@@ -100,6 +105,30 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
     () => wireMessages.reduce((sum, item) => sum + item.tokens, 0),
     [wireMessages],
   );
+
+  const wireRoleBreakdown = useMemo(() => {
+    let systemTokens = 0;
+    let userTokens = 0;
+    let assistantTokens = 0;
+    for (const item of wireMessages) {
+      if (item.role === 'system') systemTokens += item.tokens;
+      else if (item.role === 'user') userTokens += item.tokens;
+      else assistantTokens += item.tokens;
+    }
+    const denom = Math.max(1, totalTokens);
+    const contextCap = dryRunReport?.contextWindowTokens || 32_768;
+    const usagePct = Math.min(100, Math.round((totalTokens / Math.max(1, contextCap)) * 100));
+    return {
+      segments: [
+        { label: '系统/设定/世界书', tokens: systemTokens, pct: Math.round((systemTokens / denom) * 100), color: 'bg-amber-400' },
+        { label: '玩家历史', tokens: userTokens, pct: Math.round((userTokens / denom) * 100), color: 'bg-sky-400' },
+        { label: 'AI 历史', tokens: assistantTokens, pct: Math.round((assistantTokens / denom) * 100), color: 'bg-pink-400' },
+      ],
+      contextCap,
+      usagePct,
+      highPressure: usagePct >= 85,
+    };
+  }, [wireMessages, totalTokens, dryRunReport?.contextWindowTokens]);
 
   if (!open) return null;
 
@@ -231,6 +260,47 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
                   {copied ? '已复制' : '复制 JSON'}
                 </button>
               </div>
+              {wireMessages.length > 0 && (
+                <div className="space-y-1.5 rounded-xl border border-cyan-100 bg-white/90 p-2">
+                  <div className="flex items-center justify-between gap-2 text-[9.5px]">
+                    <span className="font-bold text-slate-700">
+                      📊 实发 Token 构成 · ~{totalTokens.toLocaleString()} / {wireRoleBreakdown.contextCap.toLocaleString()} ({wireRoleBreakdown.usagePct}%)
+                    </span>
+                    {wireRoleBreakdown.highPressure && (
+                      <span className="rounded bg-rose-100 px-1.5 py-0.5 font-black text-rose-700">⚠️ 高压预警</span>
+                    )}
+                  </div>
+                  <div className="flex h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                    {wireRoleBreakdown.segments.map((seg) => seg.tokens > 0 ? (
+                      <div
+                        key={seg.label}
+                        className={`${seg.color} h-full transition-all`}
+                        style={{ width: `${Math.max(2, seg.pct)}%` }}
+                        title={`${seg.label}: ~${seg.tokens} tokens (${seg.pct}%)`}
+                      />
+                    ) : null)}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-[9px] text-slate-500">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {wireRoleBreakdown.segments.map((seg) => (
+                        <span key={seg.label} className="inline-flex items-center gap-1">
+                          <span className={`h-2 w-2 rounded-full ${seg.color}`} />
+                          {seg.label} {seg.pct}% ({seg.tokens})
+                        </span>
+                      ))}
+                    </div>
+                    {onHideSummarizedFloors && summarizedHideableCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={onHideSummarizedFloors}
+                        className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[9px] font-bold text-emerald-700 hover:bg-emerald-100"
+                      >
+                        🧹 隐藏 {summarizedHideableCount} 条已总结旧楼省流
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </header>

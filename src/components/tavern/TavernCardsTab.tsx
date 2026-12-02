@@ -51,6 +51,16 @@ import {
 const TavernCardRevisionsModal = lazy(() =>
   import('./TavernCardRevisionsModal').then((m) => ({ default: m.TavernCardRevisionsModal })),
 );
+const TavernV3AssetsModal = lazy(() =>
+  import('./TavernV3AssetsModal').then((m) => ({ default: m.TavernV3AssetsModal })),
+);
+import { generateTavernAiImage, resolveTavernImageApiKey } from '../../core/tavern/tavernImageGenerator';
+import { getCardImagePrompt } from '../../core/tavern/tavernImageModes';
+import {
+  buildExpressionSpritePrompt,
+  getMissingExpressionEmotions,
+  TAVERN_EXPRESSION_PACK_SPECS,
+} from '../../core/tavern/tavernExpressionPackGen';
 import { estimateTavernTokens } from '../../core/tavern/tavernContext';
 import {
   TAVERN_WORLDBOOKS_CHANGED_EVENT,
@@ -288,10 +298,103 @@ export const TavernCardsTab: React.FC<Props> = ({
   const [cardUrlError, setCardUrlError] = useState<string | null>(null);
   const urlImportControllerRef = useRef<AbortController | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
+  const [showV3AssetsModal, setShowV3AssetsModal] = useState(false);
+  const [exprPackProgress, setExprPackProgress] = useState<{
+    running: boolean;
+    current: number;
+    total: number;
+    label: string;
+  } | null>(null);
+  const exprPackAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => () => {
     urlImportControllerRef.current?.abort();
+    exprPackAbortRef.current?.abort();
   }, []);
+
+  const handleBatchGenerateMissingExpressions = async () => {
+    if (!editingCard || exprPackProgress?.running) return;
+    const missing = getMissingExpressionEmotions(editingCard);
+    if (missing.length === 0) {
+      showNotice('8 个标准表情差分槽已全部填满，无需补全');
+      return;
+    }
+    const imageConfig = store.getTavernImageModelConfig();
+    const useCustomImageApi = imageConfig.provider === 'custom';
+    const useVolcenginePlanImageApi = imageConfig.provider === 'volcengine_plan';
+    const useLocalSdImageApi = imageConfig.provider === 'local_sd';
+    const useDedicatedImageApi = useCustomImageApi || imageConfig.provider === 'siliconflow' || useLocalSdImageApi;
+    const cardPrompt = getCardImagePrompt(editingCard.id);
+    const controller = new AbortController();
+    exprPackAbortRef.current = controller;
+    setVisualUploadError('');
+    let generatedCount = 0;
+
+    try {
+      for (let idx = 0; idx < missing.length; idx += 1) {
+        if (controller.signal.aborted) break;
+        const emotion = missing[idx];
+        const spec = TAVERN_EXPRESSION_PACK_SPECS.find((s) => s.emotion === emotion);
+        setExprPackProgress({
+          running: true,
+          current: idx + 1,
+          total: missing.length,
+          label: `${spec?.emoji || '🎨'} ${spec?.label || emotion}`,
+        });
+        const prompt = buildExpressionSpritePrompt(editingCard, emotion, cardPrompt.positive);
+        const mergedNegative = [imageConfig.negativePrompt, cardPrompt.negative]
+          .filter((s) => Boolean(s && s.trim()))
+          .join(', ') || undefined;
+        const rawUrl = await generateTavernAiImage({
+          baseUrl: useDedicatedImageApi || useVolcenginePlanImageApi ? imageConfig.baseUrl : llmConfig.baseUrl,
+          apiKey: resolveTavernImageApiKey(imageConfig.provider, imageConfig.apiKey, llmConfig.baseUrl, llmConfig.apiKey),
+          model: imageConfig.model,
+          imageSize: imageConfig.imageSize,
+          numInferenceSteps: imageConfig.numInferenceSteps,
+          seed: imageConfig.seed,
+          negativePrompt: mergedNegative,
+          localSdBackend: imageConfig.localSdBackend,
+          sdSampler: imageConfig.sdSampler,
+          sdScheduler: imageConfig.sdScheduler,
+          sdCfgScale: imageConfig.sdCfgScale,
+          sdWidth: imageConfig.sdWidth,
+          sdHeight: imageConfig.sdHeight,
+          ...(useVolcenginePlanImageApi
+            ? { provider: 'volcengine_plan' as const }
+            : useLocalSdImageApi ? { provider: 'local_sd' as const } : {}),
+          sourceImage: editingCard.avatar.startsWith('data:image/') || editingCard.avatar.startsWith('https://')
+            ? editingCard.avatar
+            : undefined,
+          prompt,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) break;
+        setEditingCard((prev) => prev
+          ? {
+              ...prev,
+              expressions: {
+                ...(prev.expressions || {}),
+                [emotion]: rawUrl,
+              },
+            }
+          : prev);
+        generatedCount += 1;
+      }
+      if (controller.signal.aborted) {
+        showNotice(`已停止批量生成，本次共补全 ${generatedCount} 张表情差分（记得点击保存角色卡）`);
+      } else {
+        showNotice(`🎉 已批量补全 ${generatedCount}/${missing.length} 张表情差分立绘（记得点击保存角色卡）`);
+      }
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        const msg = err instanceof Error ? err.message : '批量表情生图失败';
+        setVisualUploadError(`生成中断（已完成 ${generatedCount}/${missing.length}）：${msg}`);
+      }
+    } finally {
+      if (exprPackAbortRef.current === controller) exprPackAbortRef.current = null;
+      setExprPackProgress(null);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -3473,6 +3576,27 @@ export const TavernCardsTab: React.FC<Props> = ({
                 )}
               </div>
 
+              {/* Wave 38: `.charx` V3 内嵌资产库入口 */}
+              {editingCard.v3Assets && Object.keys(editingCard.v3Assets).length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-3 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11px] font-black text-indigo-900">
+                      📦 V3 内嵌资产库（{Object.keys(editingCard.v3Assets).length} 项）
+                    </div>
+                    <p className="text-[9px] text-indigo-700/80">
+                      浏览 `.charx` 角色卡自带的隐藏 CG / 场景 / 表情，一键设为壁纸、头像或绑定表情槽。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowV3AssetsModal(true)}
+                    className="shrink-0 rounded-xl bg-indigo-600 px-3 py-1.5 text-[10px] font-black text-white shadow-xs hover:bg-indigo-700 active:scale-95 transition"
+                  >
+                    打开资产库
+                  </button>
+                </div>
+              )}
+
               {/* 角色专属表情差分立绘 */}
               <div className="rounded-2xl border border-pink-100 bg-white/90 p-3 space-y-3">
                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -3482,16 +3606,39 @@ export const TavernCardsTab: React.FC<Props> = ({
                       8 槽位表情差分立绘 & 多套换装 (Costumes)
                     </h5>
                     <p className="text-[9px] text-slate-500">
-                      支持一键导入扁平/分目录 .zip 立绘包（子目录自动拆分为多套换装），聊天中可用 <code>/costume 服装名</code> 即时换装。
+                      支持一键导入扁平/分目录 .zip 立绘包，或用生图通道批量补全缺失表情；聊天中可用 <code>/costume 服装名</code> 即时换装。
                     </p>
                   </div>
-                  <label className="shrink-0 cursor-pointer rounded-xl border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-[9.5px] font-black text-violet-700 hover:bg-violet-100 transition">
-                    📦 导入 .zip 立绘包
-                    <input
-                      type="file"
-                      accept=".zip,application/zip"
-                      className="hidden"
-                      onChange={async (e) => {
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {exprPackProgress?.running ? (
+                      <button
+                        type="button"
+                        onClick={() => exprPackAbortRef.current?.abort()}
+                        className="rounded-xl border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-[9.5px] font-black text-rose-700 hover:bg-rose-100 transition"
+                      >
+                        ⏹ 停止 ({exprPackProgress.current}/{exprPackProgress.total} {exprPackProgress.label})
+                      </button>
+                    ) : (() => {
+                      const missingCount = getMissingExpressionEmotions(editingCard).length;
+                      return (
+                        <button
+                          type="button"
+                          onClick={handleBatchGenerateMissingExpressions}
+                          disabled={missingCount === 0}
+                          className="rounded-xl border border-pink-200 bg-pink-50 px-2.5 py-1.5 text-[9.5px] font-black text-pink-700 hover:bg-pink-100 disabled:opacity-45 transition"
+                          title="结合角色外貌锁与设定，串行补全全部空缺表情槽"
+                        >
+                          🎨 AI 补全缺失表情 ({missingCount})
+                        </button>
+                      );
+                    })()}
+                    <label className="cursor-pointer rounded-xl border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-[9.5px] font-black text-violet-700 hover:bg-violet-100 transition">
+                      📦 导入 .zip 立绘包
+                      <input
+                        type="file"
+                        accept=".zip,application/zip"
+                        className="hidden"
+                        onChange={async (e) => {
                         const file = e.target.files?.[0];
                         if (!file || !editingCard) return;
                         try {
@@ -3522,6 +3669,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                       }}
                     />
                   </label>
+                  </div>
                 </div>
                 {(() => {
                   const costumeState = getCardCostumeState(editingCard.id);
@@ -4732,6 +4880,30 @@ export const TavernCardsTab: React.FC<Props> = ({
               showNotice(`⏪ 已回滚「${restored.name}」至历史快照（${rev.reason}）`);
             }}
             onClose={() => setRevisionsCard(null)}
+          />
+        </Suspense>
+      )}
+      {showV3AssetsModal && editingCard?.v3Assets && (
+        <Suspense fallback={null}>
+          <TavernV3AssetsModal
+            open={true}
+            onClose={() => setShowV3AssetsModal(false)}
+            cardName={editingCard.name}
+            v3Assets={editingCard.v3Assets}
+            onSetWallpaper={(url, assetName) => {
+              setEditingCard((prev) => (prev ? { ...prev, sceneWallpaper: url } : prev));
+              showNotice(`🖼️ 已将 V3 资产「${assetName}」设为场景壁纸（记得保存角色卡）`);
+            }}
+            onSetAvatar={(url, assetName) => {
+              setEditingCard((prev) => (prev ? { ...prev, avatar: url } : prev));
+              showNotice(`👤 已将 V3 资产「${assetName}」设为角色头像（记得保存角色卡）`);
+            }}
+            onBindEmotion={(emotion, url, assetName) => {
+              setEditingCard((prev) => (prev
+                ? { ...prev, expressions: { ...(prev.expressions || {}), [emotion]: url } }
+                : prev));
+              showNotice(`✨ 已将 V3 资产「${assetName}」绑定到 [${emotion}] 表情槽（记得保存角色卡）`);
+            }}
           />
         </Suspense>
       )}

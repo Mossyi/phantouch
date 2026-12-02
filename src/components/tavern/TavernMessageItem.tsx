@@ -160,6 +160,14 @@ export interface TavernMessageItemProps {
   onOpenCheckpoint?: () => void;
   /** 点击热力图词元时打开 Logprobs 分歧词重续弹窗 */
   onOpenLogprobsModal?: (msg: ChatMsg) => void;
+  /** Wave 38: 绑定在该消息上的剧情章节分割线标题 */
+  chapterTitle?: string;
+  /** Wave 38: 是否满足按段落拆分/与上一条同角色合并条件 */
+  canSplit?: boolean;
+  canMergePrev?: boolean;
+  onSplitMessage?: (msg: ChatMsg) => void;
+  onMergeWithPrevious?: (msg: ChatMsg) => void;
+  onMarkChapter?: (msg: ChatMsg) => void;
 }
 
 export const areTavernMessageItemPropsEqual = (
@@ -207,6 +215,9 @@ export const areTavernMessageItemPropsEqual = (
     || prev.touchSwipeGestures !== next.touchSwipeGestures
     || prev.isLastAssistantMessage !== next.isLastAssistantMessage
     || prev.captioningImageKey !== next.captioningImageKey
+    || prev.chapterTitle !== next.chapterTitle
+    || prev.canSplit !== next.canSplit
+    || prev.canMergePrev !== next.canMergePrev
   ) {
     return false;
   }
@@ -331,6 +342,12 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   checkpointLabel,
   onOpenCheckpoint,
   onOpenLogprobsModal,
+  chapterTitle,
+  canSplit = false,
+  canMergePrev = false,
+  onSplitMessage,
+  onMergeWithPrevious,
+  onMarkChapter,
 }) => {
   const [thinkingOpen, setThinkingOpen] = React.useState(reasoningAutoExpand);
   React.useEffect(() => {
@@ -444,9 +461,9 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
     );
   };
 
-  return (
+  const messageRow = (
     <div
-      ref={(node) => onNodeRef(msg.id, node)}
+      ref={chapterTitle ? undefined : ((node) => onNodeRef(msg.id, node))}
       style={{ contain: 'layout style' }}
       className={`flex ${isDocumentMode ? 'justify-stretch w-full' : (isUser ? 'justify-end' : 'justify-start')} ${showImmersive || isDocumentMode ? 'w-full' : 'gap-2'} ${isLocated ? 'ring-2 ring-amber-500 rounded-2xl' : ''} ${bulkSelectMode && isBulkSelected ? 'rounded-2xl bg-pink-50/70 ring-1 ring-pink-300 p-1' : ''}`}
     >
@@ -1424,6 +1441,41 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                     <span>裁剪</span>
                   </button>
                 )}
+                {canSplit && onSplitMessage && (
+                  <button
+                    type="button"
+                    onClick={() => { setShowMoreActions(false); onSplitMessage(msg); }}
+                    disabled={isLoading}
+                    title="按空行段落拆分为多条连续气泡（拆前自动备份）"
+                    className={`flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[9px] font-bold transition-colors disabled:opacity-50 ${showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'hover:bg-indigo-50 hover:text-indigo-700'}`}
+                  >
+                    <span>✂️</span>
+                    <span>分段拆分</span>
+                  </button>
+                )}
+                {canMergePrev && onMergeWithPrevious && (
+                  <button
+                    type="button"
+                    onClick={() => { setShowMoreActions(false); onMergeWithPrevious(msg); }}
+                    disabled={isLoading}
+                    title="与上一条同角色消息合并为单条气泡（合前自动备份）"
+                    className={`flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[9px] font-bold transition-colors disabled:opacity-50 ${showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'hover:bg-indigo-50 hover:text-indigo-700'}`}
+                  >
+                    <span>🔗</span>
+                    <span>合并上条</span>
+                  </button>
+                )}
+                {onMarkChapter && (
+                  <button
+                    type="button"
+                    onClick={() => { setShowMoreActions(false); onMarkChapter(msg); }}
+                    title={chapterTitle ? '修改或移除此处的章节分割线' : '在此条消息上方插入剧情章节分割线'}
+                    className={`flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[9px] font-bold transition-colors ${showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'hover:bg-amber-50 hover:text-amber-700'}`}
+                  >
+                    <span>📖</span>
+                    <span>{chapterTitle ? '改章名' : '设章节'}</span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -1507,6 +1559,31 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
           </div>
         )}
       </div>
+    </div>
+  );
+
+  if (!chapterTitle) return messageRow;
+
+  return (
+    <div ref={(node) => onNodeRef(msg.id, node)} className="w-full space-y-2">
+      <div className="my-1 flex items-center gap-2 px-1">
+        <div className={`h-px flex-1 ${showImmersive ? 'bg-gradient-to-r from-transparent via-amber-300/45 to-amber-300/45' : 'bg-gradient-to-r from-transparent via-amber-300/80 to-amber-300/80'}`} />
+        <button
+          type="button"
+          onClick={() => onMarkChapter?.(msg)}
+          title="点击修改或移除该剧情章节分割线"
+          className={`inline-flex max-w-[78%] items-center gap-1 rounded-full border px-3 py-0.5 text-[10px] font-black tracking-wide transition ${
+            showImmersive
+              ? 'border-amber-300/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+              : 'border-amber-200/90 bg-amber-50/95 text-amber-800 shadow-xs hover:bg-amber-100'
+          }`}
+        >
+          <span>📖</span>
+          <span className="truncate">{chapterTitle}</span>
+        </button>
+        <div className={`h-px flex-1 ${showImmersive ? 'bg-gradient-to-l from-transparent via-amber-300/45 to-amber-300/45' : 'bg-gradient-to-l from-transparent via-amber-300/80 to-amber-300/80'}`} />
+      </div>
+      {messageRow}
     </div>
   );
 }, areTavernMessageItemPropsEqual);
