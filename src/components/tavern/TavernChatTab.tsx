@@ -92,6 +92,8 @@ import { resolveEnabledEmsCeiling } from '../../core/safetyLimits';
 import {
   prepareTavernSpeechParagraphs,
   prepareTavernSpeechText,
+  resolveVoiceConfigByVoiceId,
+  splitTavernSpeechDualVoiceSegments,
   resolveTavernNarrationVoiceConfig,
   resolveTavernVoiceConfig,
   shouldAutoPlayTavernVoice,
@@ -354,7 +356,9 @@ import {
   setTavernPromptInjection,
   TAVERN_SLASH_COMMAND_CATALOG,
 } from '../../core/tavern/tavernSlashCommands';
-import { buildTavernThinkingTranslationPrompt, buildTavernTranslationPrompt, cleanTranslatedOutput, loadTavernTranslationConfig } from '../../core/tavern/tavernTranslator';
+import { buildTavernThinkingTranslationPrompt, buildTavernTranslationPrompt, cleanTranslatedOutput, loadTavernTranslationConfig, shouldSkipTranslationForTargetLang } from '../../core/tavern/tavernTranslator';
+import { deleteSingleSwipeAt, pruneUnpinnedSwipes } from '../../core/tavern/tavernSwipeGallery';
+import { recordMessageEditSnapshot, undoMessageEditSnapshot } from '../../core/tavern/tavernMessageEditHistory';
 import {
   StreamingSpeechSentenceBuffer,
   loadTavernCustomTtsConfig,
@@ -430,7 +434,8 @@ const TavernInsertMessageModal = lazy(() => import('./TavernChatToolsModals').th
 const TavernLogprobsModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernLogprobsModal })));
 const TavernNotepadModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernNotepadModal })));
 const TavernStatsAndBackupModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernStatsAndBackupModal })));
-const TavernSwipePickerModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernSwipePickerModal })));
+const TavernSwipeGalleryModal = lazy(() => import('./TavernSwipeGalleryModal'));
+const TavernBatchFloorBar = lazy(() => import('./TavernBatchFloorBar'));
 const TavernTokenCounterModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernTokenCounterModal })));
 const TavernCardThemeModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernCardThemeModal })));
 const TavernImagineModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernImagineModal })));
@@ -1168,6 +1173,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const activeCardIdRef = useRef(activeCard.id);
   const branchLibraryRef = useRef<TavernBranchLibrary | null>(null);
   const memoryEpochRef = useRef(0);
+  const autoQrRunningRef = useRef(false);
   const messagesRef = useRef<ChatMsg[]>(messages);
   messagesRef.current = messages;
   const [input, setInputState] = useState(() => loadTavernInputDraft(activeCard.id, 'main') || loadDraft(activeCard.id));
@@ -4950,6 +4956,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       const activeSession = branchLibraryRef.current ? activeBranchSession(branchLibraryRef.current) : null;
       const activeImmersiveEnabled = activeSession ? activeSession.immersiveStory === true : immersiveStory;
       for (const speaker of speakers) {
+        if (typeof runAutoQuickReplies === 'function' && groupParticipants.length > 1) {
+          await runAutoQuickReplies('group_member_draft');
+          if (!canAppend()) return;
+        }
         const eco = prepareSceneEcosystemContext(speaker, currentHistory);
         const recentQuery = currentHistory.slice(-3).map((m) => m.role === 'assistant' ? immersiveHistoryText(m.content) : m.content).join('\n');
         const dbSessionKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
@@ -5249,49 +5259,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       void store.saveSessionAsync(activeCard.id, next);
       return next;
     });
-  };
-
-  const pruneUnpinnedAssistantCandidates = (messageId: string) => {
-    const current = messagesRef.current;
-    const target = current.find((msg) => msg.id === messageId);
-    if (!target || !target.candidateReplies || target.candidateReplies.length < 2) {
-      showFeatureNotice('没有可清理的未标星候选');
-      return;
-    }
-    const rawIdx = Number.isInteger(target.activeCandidateIndex)
-      ? target.activeCandidateIndex!
-      : target.candidateReplies.indexOf(target.content);
-    const activeIdx = Math.max(0, Math.min(target.candidateReplies.length - 1, rawIdx));
-    const keptIndices: number[] = [];
-    for (let i = 0; i < target.candidateReplies.length; i += 1) {
-      if (i === activeIdx || target.swipeInfo?.[i]?.pinned) {
-        keptIndices.push(i);
-      }
-    }
-    const prunedCount = target.candidateReplies.length - keptIndices.length;
-    const remainingCount = keptIndices.length;
-    if (prunedCount <= 0) {
-      showFeatureNotice('没有可清理的未标星候选');
-      return;
-    }
-    const nextCandidates = keptIndices.map((i) => target.candidateReplies![i]);
-    const nextSwipeInfo = keptIndices.map((i) => target.swipeInfo?.[i]);
-    const nextActiveIndex = Math.max(0, keptIndices.indexOf(activeIdx));
-    const next = current.map((msg) => (
-      msg.id === messageId
-        ? {
-            ...msg,
-            candidateReplies: nextCandidates,
-            activeCandidateIndex: nextActiveIndex,
-            swipeInfo: nextSwipeInfo.some(Boolean) ? nextSwipeInfo : undefined,
-          }
-        : msg
-    ));
-    messagesRef.current = next;
-    setMessages(next);
-    void store.saveSessionAsync(activeCard.id, next);
-    showFeatureNotice(`已清理 ${prunedCount} 条未标星候选，保留 ${remainingCount} 条`);
-    if (remainingCount < 2) setSwipeGridMessageId(null);
   };
 
   const regenerateAssistantMessage = async (message: ChatMsg, directorGuidance?: string) => {
@@ -6186,50 +6153,56 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   }), [activeCard.id, store]);
 
   const runAutoQuickReplies = useCallback(async (trigger: TavernQuickReplyLifecycleTrigger) => {
+    if (autoQrRunningRef.current) return;
     const scripts = getAutoQuickRepliesForTrigger(loadTavernQuickReplySets(), activeCard.id, trigger);
     if (scripts.length === 0) return;
-    const activeSess = branchLibraryRef.current ? activeBranchSession(branchLibraryRef.current) : null;
-    let liveVars: TavernVariableMap = activeSess?.variables ? normalizeTavernVariables(activeSess.variables) : { ...chatVariables };
-    const sessionKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
-    for (const qr of scripts) {
-      if (!isTavernSlashScript(qr.message)) continue;
-      try {
-        await executeTavernSlashScript(qr.message, {
-          sessionKey,
-          charName: activeCard.nickname || activeCard.name,
-          userName: store.getTavernModelConfig().userName || '旅人',
-          getVariables: () => liveVars,
-          updateVariables: (patch) => {
-            liveVars = mergeTavernVariables(liveVars, patch);
-            updateChatVariables(patch);
-          },
-          flushVariables: () => {
-            liveVars = {};
-            updateChatVariables({}, true);
-          },
-          notice: (msg) => showFeatureNotice(msg),
-          sendMessage: async () => {},
-          insertSystemNote: (text) => {
-            const sysMsg: ChatMsg = {
-              id: createMessageId('qr_sys'),
-              role: 'assistant',
-              content: `【旁白】${text}`,
-              timestamp: Date.now(),
-            };
-            setMessages((curr) => {
-              const next = [...curr, sysMsg];
-              messagesRef.current = next;
-              void store.saveSessionAsync(activeCard.id, next);
-              return next;
-            });
-          },
-          impersonate: async () => {},
-          continueLast: async () => {},
-          setHideRecent: () => {},
-          // Lifecycle/history automation is text-only; never install a hardware dispatcher.
-          dataBankOp: handleSlashDataBankOp,
-        });
-      } catch {}
+    autoQrRunningRef.current = true;
+    try {
+      const activeSess = branchLibraryRef.current ? activeBranchSession(branchLibraryRef.current) : null;
+      let liveVars: TavernVariableMap = activeSess?.variables ? normalizeTavernVariables(activeSess.variables) : { ...chatVariables };
+      const sessionKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
+      for (const qr of scripts) {
+        if (!isTavernSlashScript(qr.message)) continue;
+        try {
+          await executeTavernSlashScript(qr.message, {
+            sessionKey,
+            charName: activeCard.nickname || activeCard.name,
+            userName: store.getTavernModelConfig().userName || '旅人',
+            getVariables: () => liveVars,
+            updateVariables: (patch) => {
+              liveVars = mergeTavernVariables(liveVars, patch);
+              updateChatVariables(patch);
+            },
+            flushVariables: () => {
+              liveVars = {};
+              updateChatVariables({}, true);
+            },
+            notice: (msg) => showFeatureNotice(msg),
+            sendMessage: async () => {},
+            insertSystemNote: (text) => {
+              const sysMsg: ChatMsg = {
+                id: createMessageId('qr_sys'),
+                role: 'assistant',
+                content: `【旁白】${text}`,
+                timestamp: Date.now(),
+              };
+              setMessages((curr) => {
+                const next = [...curr, sysMsg];
+                messagesRef.current = next;
+                void store.saveSessionAsync(activeCard.id, next);
+                return next;
+              });
+            },
+            impersonate: async () => {},
+            continueLast: async () => {},
+            setHideRecent: () => {},
+            // Lifecycle/history automation is text-only; never install a hardware dispatcher.
+            dataBankOp: handleSlashDataBankOp,
+          });
+        } catch {}
+      }
+    } finally {
+      autoQrRunningRef.current = false;
     }
   }, [activeCard.id, activeCard.name, activeCard.nickname, handleSlashDataBankOp, runTavernHardwareSlashCommand]);
 
@@ -6648,12 +6621,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           }
           const nextIndex = retained.findIndex(item => item.content === cleanEdited);
           const selected = retained[nextIndex].meta;
+          const nextEditHistory = typeof recordMessageEditSnapshot === 'function'
+            ? recordMessageEditSnapshot(candidate, cleanEdited)
+            : candidate.editHistory;
           return {
             ...candidate,
             content: cleanEdited,
             candidateReplies: retained.map(item => item.content),
             activeCandidateIndex: nextIndex,
             swipeInfo: retained.map(item => item.meta),
+            ...(nextEditHistory ? { editHistory: nextEditHistory } : {}),
             flashImage: undefined,
             thinking: selected?.thinking,
             usage: selected?.usage,
@@ -6690,7 +6667,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       macroContext: editMacroCtx,
       isEdit: true,
     });
-    const revisedUser = { ...source[messageIndex], content: source[messageIndex].isOOC ? `(OOC: ${unwrapTavernOocMessage(regexUserEdited, true)})` : regexUserEdited };
+    const revisedContent = source[messageIndex].isOOC ? `(OOC: ${unwrapTavernOocMessage(regexUserEdited, true)})` : regexUserEdited;
+    const nextUserEditHistory = typeof recordMessageEditSnapshot === 'function'
+      ? recordMessageEditSnapshot(source[messageIndex], revisedContent)
+      : source[messageIndex].editHistory;
+    const revisedUser = {
+      ...source[messageIndex],
+      content: revisedContent,
+      ...(nextUserEditHistory ? { editHistory: nextUserEditHistory } : {}),
+    };
     const baseHistory = [...source.slice(0, messageIndex), revisedUser];
     const library = branchLibraryRef.current;
     if (!library || !commitLibrary(forkBranchSession(library, baseHistory), true, baseHistory)) {
@@ -6716,6 +6701,26 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       : [activeCard];
     await appendSafeSceneReplies(baseHistory, oldSpeakers.length > 0 ? oldSpeakers : fallbackSpeakers);
     showFeatureNotice('已从编辑处建立文本分支；历史硬件动作不会重放');
+  };
+
+  const handleUndoMessageEdit = (messageId: string) => {
+    const current = messagesRef.current;
+    const target = current.find((m) => m.id === messageId);
+    if (!target) return;
+    const res = undoMessageEditSnapshot(target);
+    if (!res.restored) {
+      showFeatureNotice('该消息暂无可撤销的编辑历史');
+      return;
+    }
+    const next = current.map((m) => (m.id === messageId ? res.nextMsg : m));
+    messagesRef.current = next;
+    setMessages(next);
+    void store.saveSessionAsync(activeCard.id, next);
+    noteMemorySourcesChanged(next);
+    if (editingMessage?.id === messageId) {
+      setEditingMessage({ id: messageId, content: res.nextMsg.content });
+    }
+    showFeatureNotice(`↩️ 已撤销上次编辑${res.remainingCount > 0 ? `（还剩 ${res.remainingCount} 版历史）` : ''}`);
   };
 
   const clearAssistantLongPress = () => {
@@ -9151,7 +9156,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
 
       // 若开启自动输入翻译，则只翻译发给模型的文本副本，界面依然保留玩家的中文原文
       const translationConfig = loadTavernTranslationConfig();
-      if (!isOOC && translationConfig.enabled && translationConfig.translateInputTo !== 'off' && rawText) {
+      const skipInputTranslate = translationConfig.autoSkipSameLanguage !== false
+        && translationConfig.translateInputTo !== 'off'
+        && shouldSkipTranslationForTargetLang(rawText, translationConfig.translateInputTo);
+      if (!isOOC && translationConfig.enabled && translationConfig.translateInputTo !== 'off' && rawText && !skipInputTranslate) {
         try {
           const { systemPrompt: trSys, userPrompt: trUser } = buildTavernTranslationPrompt(rawText, translationConfig.translateInputTo);
           const translatedInputRaw = await runTavernTextModel(trSys, trUser, requestController.signal, 'translate_input');
@@ -10217,7 +10225,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       // 1.6 若启用自动译文输出，异步/内联生成中文译文（不影响原始上下文）
       let translatedReply: string | undefined;
       let translatedThinking: string | undefined;
-      if (!isOOC && !immersiveContext && translationConfig.enabled && translationConfig.translateOutputTo !== 'off' && reply.trim()) {
+      const skipOutputTranslate = translationConfig.autoSkipSameLanguage !== false
+        && translationConfig.translateOutputTo !== 'off'
+        && shouldSkipTranslationForTargetLang(reply, translationConfig.translateOutputTo);
+      if (!isOOC && !immersiveContext && translationConfig.enabled && translationConfig.translateOutputTo !== 'off' && reply.trim() && !skipOutputTranslate) {
         try {
           const { systemPrompt: trSys, userPrompt: trUser } = buildTavernTranslationPrompt(reply, translationConfig.translateOutputTo);
           const rawTranslated = await runTavernTextModel(trSys, trUser, requestController.signal, 'translate_output');
@@ -10854,7 +10865,30 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     unlockCustomTtsAudio();
     const ruledText = applyTavernTextRules(text, loadTavernTextRules(), 'tts').text;
     const speechOpts = getTtsSpeechOptions();
-    const byParagraphs = store.getGenerationConfig().ttsNarrateByParagraphs === true;
+    const gen = store.getGenerationConfig();
+    const liveEngine = useAppStore.getState().safetyConfig.ttsEngine;
+    const narratorVoice = gen.ttsDualVoiceEnabled
+      ? resolveVoiceConfigByVoiceId(gen.ttsNarratorVoiceId, liveEngine)
+      : undefined;
+
+    if (gen.ttsDualVoiceEnabled && narratorVoice && speechOpts.narrateMode !== 'quoted_only') {
+      const dualSegs = splitTavernSpeechDualVoiceSegments(ruledText, speechOpts);
+      if (dualSegs.length === 0) return;
+      void (async () => {
+        for (const seg of dualSegs) {
+          if (ttsSequenceRef.current !== sequence) return;
+          await speakSingleTavernSegment(
+            seg.text,
+            speakerCard,
+            undefined,
+            seg.kind === 'narration' ? narratorVoice : undefined,
+          );
+        }
+      })();
+      return;
+    }
+
+    const byParagraphs = gen.ttsNarrateByParagraphs === true;
     const segments = byParagraphs
       ? prepareTavernSpeechParagraphs(ruledText, speechOpts)
       : (() => {
@@ -15255,8 +15289,31 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             onClick={(e) => e.stopPropagation()}
             className="max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-sm overflow-y-auto rounded-3xl border border-pink-200/90 bg-white p-5 shadow-2xl backdrop-blur-xl"
           >
-            <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800"><Pencil className="h-4 w-4 text-pink-500" />{messages.find((message) => message.id === editingMessage.id)?.role === 'assistant' ? '编辑 AI 回复' : '编辑消息并重写后续'}</h3>
-            <p className="mt-1 text-[10px] leading-relaxed text-slate-500">{messages.find((message) => message.id === editingMessage.id)?.role === 'assistant' ? '保存后仅更新当前 AI 文本并保留为回复候选；不会执行任何硬件动作。' : '当前会话会先保存为分支，再从这条消息重新生成纯文本回复；不会重新执行历史硬件动作。'}</p>
+            {(() => {
+              const targetEditMsg = messages.find((message) => message.id === editingMessage.id);
+              const editUndoCount = targetEditMsg?.editHistory?.length ?? 0;
+              return (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800">
+                      <Pencil className="h-4 w-4 text-pink-500" />
+                      {targetEditMsg?.role === 'assistant' ? '编辑 AI 回复' : '编辑消息并重写后续'}
+                    </h3>
+                    {editUndoCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleUndoMessageEdit(editingMessage.id)}
+                        className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800 hover:bg-amber-100"
+                        title="撤销上次保存的修改，回退上一版文案"
+                      >
+                        ↩️ 撤销编辑 ({editUndoCount})
+                      </button>
+                    )}
+                  </div>
+                  <p className="mt-1 text-[10px] leading-relaxed text-slate-500">{targetEditMsg?.role === 'assistant' ? '保存后仅更新当前 AI 文本并保留为回复候选（自动记录近 5 版编辑历史可撤销）；不会执行任何硬件动作。' : '当前会话会先保存为分支，再从这条消息重新生成纯文本回复；不会重新执行历史硬件动作。'}</p>
+                </>
+              );
+            })()}
             <textarea value={editingMessage.content} onChange={(event) => setEditingMessage({ ...editingMessage, content: event.target.value })} rows={5} data-allow-scroll="true" className="mt-3 max-h-[40vh] w-full resize-none overflow-y-auto rounded-2xl border border-pink-100 bg-slate-50/60 p-3 text-xs leading-relaxed text-slate-800 outline-none focus:border-pink-300 focus:bg-white" />
             <div className="mt-3 flex gap-2"><button onClick={() => setEditingMessage(null)} className="flex-1 rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50 transition active:scale-95">取消</button><button onClick={() => void commitMessageEdit()} disabled={!editingMessage.content.trim()} className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 py-2.5 text-xs font-black text-white shadow-sm shadow-pink-500/20 disabled:opacity-40 transition active:scale-95"><Check className="h-4 w-4" />{messages.find((message) => message.id === editingMessage.id)?.role === 'assistant' ? '保存回复' : '保存并重写'}</button></div>
           </div>
@@ -15382,66 +15439,85 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       )}
 
       {bulkSelectMode && (
-        <div className="fixed bottom-20 left-1/2 z-[80] flex w-[94%] max-w-lg -translate-x-1/2 flex-wrap items-center justify-between gap-1.5 rounded-2xl border border-pink-300 bg-white/95 px-3 py-2 shadow-xl backdrop-blur-md">
-          <div className="flex items-center gap-1.5 text-[10px] font-black text-slate-700">
-            <span>已选 {bulkSelectedIds.length} 条</span>
-            <button
-              type="button"
-              onClick={() => toggleAllBulkSelect(messages)}
-              className="rounded-lg bg-pink-50 px-2 py-0.5 text-[9.5px] text-pink-600 hover:bg-pink-100"
-            >
-              {bulkSelectedIds.length === messages.length ? '全不选' : '全选'}
-            </button>
-            {bulkSelectedIds.length >= 2 && (
-              <button
-                type="button"
-                onClick={() => {
-                  const count = selectContiguousSpan(messages);
-                  if (count > 0) showFeatureNotice(`已连选区间内共 ${count} 层楼`);
-                }}
-                className="rounded-lg bg-indigo-50 px-2 py-0.5 text-[9.5px] text-indigo-600 hover:bg-indigo-100"
-              >
-                区间连选
-              </button>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-1">
-            <button type="button" disabled={bulkSelectedIds.length === 0} onClick={() => handleBulkHideSelected(true)} className="rounded-xl bg-slate-100 px-2 py-1 text-[9.5px] font-bold text-slate-700 disabled:opacity-40">隐藏</button>
-            <button type="button" disabled={bulkSelectedIds.length === 0} onClick={() => handleBulkHideSelected(false)} className="rounded-xl bg-sky-50 px-2 py-1 text-[9.5px] font-bold text-sky-700 disabled:opacity-40">取消隐藏</button>
-            <button type="button" disabled={bulkSelectedIds.length === 0} onClick={() => void handleBulkCopySelected()} className="rounded-xl bg-violet-50 px-2 py-1 text-[9.5px] font-bold text-violet-700 disabled:opacity-40">复制</button>
-            <button type="button" disabled={bulkSelectedIds.length === 0} onClick={() => void exportCleanNovel('txt', true)} className="rounded-xl bg-amber-50 px-2 py-1 text-[9.5px] font-bold text-amber-700 disabled:opacity-40">纯享TXT</button>
-            <button type="button" disabled={bulkSelectedIds.length === 0} onClick={() => void exportCleanNovel('md', true)} className="rounded-xl bg-emerald-50 px-2 py-1 text-[9.5px] font-bold text-emerald-700 disabled:opacity-40">纯享MD</button>
-            <button type="button" disabled={bulkSelectedIds.length === 0} onClick={handleBulkDeleteSelected} className="rounded-xl bg-rose-500 px-2 py-1 text-[9.5px] font-black text-white disabled:opacity-40">删除</button>
-            <button type="button" onClick={exitBulkSelect} className="rounded-xl px-2 py-1 text-[9.5px] font-bold text-slate-400 hover:text-slate-700">退出</button>
-          </div>
+        <div className="fixed bottom-20 left-1/2 z-[80] w-[94%] max-w-lg -translate-x-1/2">
+          <LazyOverlayBoundary>
+            <TavernBatchFloorBar
+              selectedCount={bulkSelectedIds.length}
+              totalCount={messages.length}
+              onExpandRange={() => {
+                const count = selectContiguousSpan(messages);
+                if (count > 0) showFeatureNotice(`已连选区间内共 ${count} 层楼`);
+              }}
+              onSelectAll={() => toggleAllBulkSelect(messages)}
+              onClearSelection={() => toggleAllBulkSelect(messages)}
+              onBatchHide={() => handleBulkHideSelected(true)}
+              onBatchUnhide={() => handleBulkHideSelected(false)}
+              onBatchCopy={() => void handleBulkCopySelected()}
+              onBatchExport={(fmt) => void exportCleanNovel(fmt, true)}
+              onBatchBranch={() => {
+                const selectedSet = new Set(bulkSelectedIds);
+                const picked = messagesRef.current.filter((m) => selectedSet.has(m.id));
+                const library = branchLibraryRef.current;
+                if (picked.length === 0 || !library) return;
+                if (!commitLibrary(forkBranchSession(library, picked), true, picked)) {
+                  showFeatureNotice('抽取分支失败，请检查存储空间');
+                  return;
+                }
+                messagesRef.current = picked;
+                setMessages(picked);
+                void store.saveSessionAsync(activeCard.id, picked);
+                exitBulkSelect();
+                showFeatureNotice(`🌿 已将所选 ${picked.length} 楼抽取为独立新分支`);
+              }}
+              onBatchDelete={handleBulkDeleteSelected}
+              onExit={exitBulkSelect}
+            />
+          </LazyOverlayBoundary>
         </div>
       )}
 
       <LazyOverlayBoundary>
       {(() => {
-        const swipeTarget = swipeGridMessageId ? messages.find((m) => m.id === swipeGridMessageId) : null;
+        const swipeTargetIdx = swipeGridMessageId ? messages.findIndex((m) => m.id === swipeGridMessageId) : -1;
+        const swipeTarget = swipeTargetIdx >= 0 ? messages[swipeTargetIdx] : null;
         if (!swipeTarget || !swipeTarget.candidateReplies || swipeTarget.candidateReplies.length < 2) return null;
         return (
-          <TavernSwipePickerModal
+          <TavernSwipeGalleryModal
             open={true}
+            message={swipeTarget}
+            floorNumber={swipeTargetIdx + 1}
+            charName={swipeTarget.speakerName || activeCard.nickname || activeCard.name}
             onClose={() => setSwipeGridMessageId(null)}
-            candidates={swipeTarget.candidateReplies}
-            activeIndex={swipeTarget.activeCandidateIndex ?? Math.max(0, swipeTarget.candidateReplies.indexOf(swipeTarget.content || ''))}
-            swipeInfo={swipeTarget.swipeInfo}
-            onSelect={(idx) => selectAssistantCandidate(swipeTarget.id, idx)}
-            onBranchFromSwipe={(idx) => {
-              selectAssistantCandidate(swipeTarget.id, idx);
-              createConversationBranch();
+            onSelectSwipe={(msgId, idx) => selectAssistantCandidate(msgId, idx)}
+            onTogglePinSwipe={(msgId, idx) => togglePinAssistantCandidate(msgId, idx)}
+            onDeleteSwipe={(msgId, idx) => {
+              const res = deleteSingleSwipeAt(messagesRef.current, msgId, idx);
+              if (!res.deleted) return;
+              messagesRef.current = res.nextMessages;
+              setMessages(res.nextMessages);
+              void store.saveSessionAsync(activeCard.id, res.nextMessages);
+              const updated = res.nextMessages.find((m) => m.id === msgId);
+              if (!updated?.candidateReplies || updated.candidateReplies.length < 2) {
+                setSwipeGridMessageId(null);
+              }
+              showFeatureNotice(`已删除第 #${idx + 1} 条候选回复`);
             }}
-            onDelete={(idx) => {
-              selectAssistantCandidate(swipeTarget.id, idx);
-              deleteAssistantCandidate(swipeTarget.id);
+            onPruneUnpinned={(msgId) => {
+              void (async () => {
+                await recordAutoBackupBeforeMutation('清理未置顶候选前备份', messagesRef.current);
+                const res = pruneUnpinnedSwipes(messagesRef.current, msgId);
+                if (res.removedCount === 0) {
+                  showFeatureNotice('没有可清理的未置顶候选');
+                  return;
+                }
+                messagesRef.current = res.nextMessages;
+                setMessages(res.nextMessages);
+                void store.saveSessionAsync(activeCard.id, res.nextMessages);
+                if (res.keptCount < 2) setSwipeGridMessageId(null);
+                showFeatureNotice(`已清理 ${res.removedCount} 条未置顶候选，保留 ${res.keptCount} 条`);
+              })();
             }}
-            onTogglePin={(idx) => togglePinAssistantCandidate(swipeTarget.id, idx)}
-            onCopyCandidate={(text) => {
-              void copyMessage(text);
-            }}
-            onPruneUnpinned={() => pruneUnpinnedAssistantCandidates(swipeTarget.id)}
+            onCompareSwipes={(msgId) => setSwipeCompareMessageId(msgId)}
           />
         );
       })()}

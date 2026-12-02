@@ -15,11 +15,16 @@ import { applyTavernTextRules, loadTavernTextRules } from '../../../core/tavern/
 import type { TavernCharacterCard } from '../../../core/tavern/tavernTypes';
 import { TavernStore } from '../../../core/tavern/tavernData';
 import {
+  prepareTavernSpeechParagraphs,
   prepareTavernSpeechText,
   resolveTavernNarrationVoiceConfig,
+  resolveTavernSpeakerVoiceConfig,
+  resolveVoiceConfigByVoiceId,
   shouldAutoPlayTavernVoice,
+  splitTavernSpeechDualVoiceSegments,
   type TavernSpeechPrepareOptions,
 } from '../../../core/tavern/tavernVoice';
+import type { VoiceConfig } from '../../../types';
 import { useAppStore } from '../../../store/useAppStore';
 
 export const resolveTavernBuiltInTtsKey = (
@@ -43,6 +48,23 @@ export interface UseTavernTtsParams {
   getTtsSpeechOptions: () => TavernSpeechPrepareOptions;
 }
 
+const resolveEffectiveTavernTtsVoice = (
+  speaker: TavernCharacterCard,
+  gen: ReturnType<TavernStore['getGenerationConfig']>,
+  engine: ReturnType<typeof useAppStore.getState>['safetyConfig']['ttsEngine'],
+  voiceOverride?: VoiceConfig,
+): VoiceConfig => {
+  const mapped = voiceOverride || resolveTavernSpeakerVoiceConfig({
+    speakerName: speaker.nickname || speaker.name,
+    speakerVoiceSettings: speaker.voiceSettings,
+    speakerVoiceMap: gen.ttsSpeakerVoiceMap,
+    currentEngine: engine,
+  });
+  return mapped
+    ? { ...mapped, preserveNarration: true }
+    : resolveTavernNarrationVoiceConfig(speaker.voiceSettings, engine);
+};
+
 export const useTavernTts = ({
   store,
   ttsSequenceRef,
@@ -55,34 +77,33 @@ export const useTavernTts = ({
     text: string,
     speaker: TavernCharacterCard,
     customTtsCfg: TavernCustomTtsConfig = loadTavernCustomTtsConfig(),
+    voiceOverride?: VoiceConfig,
   ) => {
     const seq = ttsSequenceRef.current;
-    const token = Symbol('tavern-tts-segment');
+    const token = Symbol('tts');
     activeSegmentsRef.current.add(token);
     setIsTtsSpeaking(true);
     try {
-      const rate = store.getGenerationConfig().ttsPlaybackRate ?? 1;
-      const effectiveCustomTts = resolveCardEffectiveCustomTtsConfig(
-        speaker.id,
-        resolveCustomTtsConfigForSpeaker(customTtsCfg, speaker.id, speaker.name),
-      );
-      if (effectiveCustomTts.provider !== 'off') {
-        try {
-          const played = await speakWithCustomTts(text, effectiveCustomTts, undefined, rate);
-          if (played || ttsSequenceRef.current !== seq) return;
-        } catch {
-          if (ttsSequenceRef.current !== seq) return;
-          // 自定义 TTS 故障时优雅回退至内置 TTS
+      const gen = store.getGenerationConfig();
+      const rate = gen.ttsPlaybackRate ?? 1;
+      if (!voiceOverride) {
+        const customCfg = resolveCardEffectiveCustomTtsConfig(speaker.id, resolveCustomTtsConfigForSpeaker(customTtsCfg, speaker.id, speaker.name));
+        if (customCfg.provider !== 'off') {
+          try {
+            const played = await speakWithCustomTts(text, customCfg, undefined, rate);
+            if (played || ttsSequenceRef.current !== seq) return;
+          } catch {
+            if (ttsSequenceRef.current !== seq) return;
+          }
         }
       }
       if (ttsSequenceRef.current !== seq) return;
       const liveSafety = useAppStore.getState().safetyConfig;
-      const baseVoice = resolveTavernNarrationVoiceConfig(speaker.voiceSettings, liveSafety.ttsEngine);
+      const baseVoice = resolveEffectiveTavernTtsVoice(speaker, gen, liveSafety.ttsEngine, voiceOverride);
+      const tuned = rate !== 1 ? { ...baseVoice, rate: Math.max(0.5, Math.min(2, (baseVoice.rate || 1) * rate)) } : baseVoice;
       await TTSManager.getInstance().speak(
         text,
-        rate !== 1
-          ? { ...baseVoice, rate: Math.max(0.5, Math.min(2, (baseVoice.rate || 1) * rate)) }
-          : baseVoice,
+        tuned,
         liveSafety.voiceRate,
         liveSafety.voicePitch,
         liveSafety.ttsEngine,
@@ -102,26 +123,56 @@ export const useTavernTts = ({
     const customTtsCfg = loadTavernCustomTtsConfig();
     const ttsOpts = getTtsSpeechOptions();
     const liveAutoPlay = useAppStore.getState().safetyConfig.autoPlayVoice;
-    const prepared = replies
-      .map((reply) => ({
-        ...reply,
-        text: prepareTavernSpeechText(
-          applyTavernTextRules(immersiveBodyText(reply.text), textRules, 'tts').text,
-          ttsOpts,
-        ),
-      }))
-      .filter((reply) => shouldAutoPlayTavernVoice(liveAutoPlay, reply.text));
-    if (prepared.length === 0) return;
+    if (!liveAutoPlay) return;
+    const gen = store.getGenerationConfig();
+    const liveEngine = useAppStore.getState().safetyConfig.ttsEngine;
+
+    const narratorVoice = gen.ttsDualVoiceEnabled
+      ? resolveVoiceConfigByVoiceId(gen.ttsNarratorVoiceId, liveEngine)
+      : undefined;
+    const useDualVoice = Boolean(gen.ttsDualVoiceEnabled && narratorVoice && ttsOpts.narrateMode !== 'quoted_only');
+    const byParagraphs = gen.ttsNarrateByParagraphs === true;
+
+    const queue: Array<{ text: string; speaker: TavernCharacterCard; voiceOverride?: VoiceConfig }> = [];
+    for (const reply of replies) {
+      const ruled = applyTavernTextRules(immersiveBodyText(reply.text), textRules, 'tts').text;
+      if (useDualVoice) {
+        const dualSegs = splitTavernSpeechDualVoiceSegments(ruled, ttsOpts);
+        for (const seg of dualSegs) {
+          if (shouldAutoPlayTavernVoice(liveAutoPlay, seg.text)) {
+            queue.push({
+              text: seg.text,
+              speaker: reply.speaker,
+              ...(seg.kind === 'narration' ? { voiceOverride: narratorVoice } : {}),
+            });
+          }
+        }
+      } else if (byParagraphs) {
+        const paraSegs = prepareTavernSpeechParagraphs(ruled, ttsOpts);
+        for (const seg of paraSegs) {
+          if (shouldAutoPlayTavernVoice(liveAutoPlay, seg)) {
+            queue.push({ text: seg, speaker: reply.speaker });
+          }
+        }
+      } else {
+        const cleaned = prepareTavernSpeechText(ruled, ttsOpts);
+        if (shouldAutoPlayTavernVoice(liveAutoPlay, cleaned)) {
+          queue.push({ text: cleaned, speaker: reply.speaker });
+        }
+      }
+    }
+
+    if (queue.length === 0) return;
     const sequence = ++ttsSequenceRef.current;
     stopCustomTtsPlayback();
     TTSManager.getInstance().stop();
     void (async () => {
-      for (const reply of prepared) {
+      for (const item of queue) {
         if (ttsSequenceRef.current !== sequence) return;
-        await speakSingleTavernSegment(reply.text, reply.speaker, customTtsCfg);
+        await speakSingleTavernSegment(item.text, item.speaker, customTtsCfg, item.voiceOverride);
       }
     })();
-  }, [getTtsSpeechOptions, speakSingleTavernSegment, ttsSequenceRef]);
+  }, [getTtsSpeechOptions, speakSingleTavernSegment, store, ttsSequenceRef]);
 
   const stopAllTavernTts = useCallback(() => {
     ttsSequenceRef.current += 1;

@@ -104,6 +104,9 @@ import { loadTavernWorldbooks } from '../../core/tavern/tavernWorldbooks';
 import { loadChatWorldbookIds } from '../../core/tavern/tavernData';
 import {
   TavernTranslationConfig,
+  TavernTranslationQuickMode,
+  applyTranslationQuickMode,
+  getTranslationQuickMode,
   loadTavernTranslationConfig,
   saveTavernTranslationConfig,
 } from '../../core/tavern/tavernTranslator';
@@ -2642,6 +2645,37 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
           </div>
 
           <div className="mt-3.5 space-y-3">
+            <div className="space-y-1">
+              <div className="text-[10px] font-bold text-[#355c74]">快捷方向预设</div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {(
+                  [
+                    { id: 'off', label: '关闭' },
+                    { id: 'incoming', label: '仅译 AI' },
+                    { id: 'outgoing', label: '仅译我' },
+                    { id: 'both', label: '双向互译' },
+                  ] as Array<{ id: TavernTranslationQuickMode; label: string }>
+                ).map((preset) => {
+                  const activeMode = getTranslationQuickMode(translationConfig);
+                  const active = activeMode === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => setTranslationConfig((prev) => applyTranslationQuickMode(prev, preset.id))}
+                      className={`rounded-xl border py-1.5 text-[10px] font-black transition ${
+                        active
+                          ? 'border-sky-500 bg-sky-600 text-white shadow-xs'
+                          : 'border-sky-100 bg-white text-[#355c74] hover:bg-sky-50'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <label className="block text-[10px] font-bold text-[#355c74]">
               自动翻译玩家输入（发给 AI 前）
               <select
@@ -2652,6 +2686,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                 <option value="off">关闭（原文发送）</option>
                 <option value="en">自动译为英文发送 (English)</option>
                 <option value="ja">自动译为日文发送 (日本語)</option>
+                <option value="ko">自动译为韩文发送 (한국어)</option>
               </select>
             </label>
 
@@ -2685,6 +2720,26 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                 type="checkbox"
                 checked={translationConfig.translateReasoning === true}
                 onChange={(e) => setTranslationConfig((prev) => ({ ...prev, translateReasoning: e.target.checked }))}
+                className="h-3.5 w-3.5 accent-sky-600"
+              />
+            </label>
+
+            <label className="flex items-center justify-between rounded-xl border border-sky-100 bg-sky-50/40 px-3 py-2 text-[10.5px] font-bold text-[#2b4d63] cursor-pointer">
+              <span>自动跳过同语种消息（防中文翻中文浪费 Token）</span>
+              <input
+                type="checkbox"
+                checked={translationConfig.autoSkipSameLanguage !== false}
+                onChange={(e) => setTranslationConfig((prev) => ({ ...prev, autoSkipSameLanguage: e.target.checked }))}
+                className="h-3.5 w-3.5 accent-sky-600"
+              />
+            </label>
+
+            <label className="flex items-center justify-between rounded-xl border border-sky-100 bg-sky-50/40 px-3 py-2 text-[10.5px] font-bold text-[#2b4d63] cursor-pointer">
+              <span>优先复用「辅助轻量模型」执行翻译</span>
+              <input
+                type="checkbox"
+                checked={translationConfig.useUtilityModel !== false}
+                onChange={(e) => setTranslationConfig((prev) => ({ ...prev, useUtilityModel: e.target.checked }))}
                 className="h-3.5 w-3.5 accent-sky-600"
               />
             </label>

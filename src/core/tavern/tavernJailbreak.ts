@@ -18,7 +18,15 @@ export const TAVERN_JAILBREAK_MAX_STOP_STRINGS = 4;
 export type TavernJailbreakRole = 'system' | 'user' | 'assistant';
 export type TavernJailbreakPostRole = 'system' | 'user';
 export type TavernJailbreakPosition = 'before_system' | 'after_system' | 'in_chat' | 'prefill';
-export type TavernJailbreakPostProcessing = 'none' | 'merge' | 'semi_strict' | 'strict' | 'single_user';
+export type TavernJailbreakPostProcessing =
+  | 'none'
+  | 'merge'
+  | 'merge_tools'
+  | 'semi_strict'
+  | 'semi_tools'
+  | 'strict'
+  | 'strict_tools'
+  | 'single_user';
 export type TavernJailbreakMarkerId = 'worldbook' | 'char_card' | 'player_profile' | 'memory' | 'chat_history';
 export type TavernJailbreakTrigger = 'normal' | 'continue' | 'regenerate' | 'group' | 'impersonate' | 'quiet';
 
@@ -62,8 +70,11 @@ export const TAVERN_JAILBREAK_POST_PROCESSING_META: Record<
 > = {
   none: { label: '原样发送', hint: '保留全部条目的原始角色与分段，不做合并' },
   merge: { label: '合并相邻同角色（推荐）', hint: '相邻同角色自动合并，兼容多数 OpenAI / 中转接口' },
+  merge_tools: { label: '合并相邻 + 保护工具边界 (merge_tools)', hint: 'ST 1.19 工具安全合并：合并相邻同角色，同时保持 tool_calls / tool 消息独立不被压扁' },
   semi_strict: { label: '半严格（Claude / Gemini / DeepSeek）', hint: '仅顶部保留 1 条 system，历史中/末尾的 system 转为 user 再合并' },
+  semi_tools: { label: '半严格 + 保护工具边界 (semi_tools)', hint: 'ST 1.19 Claude/Gemini/DeepSeek 工具调用推荐：中段 system 转 user，但完整保留工具调用序列' },
   strict: { label: '严格交替', hint: '半严格 + 确保首条对话为 user（开场白前自动补起始 user）' },
+  strict_tools: { label: '严格交替 + 保护工具边界 (strict_tools)', hint: 'ST 1.19 严格交替 + 工具边界隔离，适配强约束推理与工具模型' },
   single_user: { label: '单 User 压扁', hint: '将所有历史与指令合并为单条 user 消息（兼容特殊接口）' },
 };
 
@@ -209,11 +220,19 @@ const sanitizePosition = (value: unknown, fallback: TavernJailbreakPosition = 'i
     : fallback
 );
 
-const sanitizePostProcessing = (value: unknown): TavernJailbreakPostProcessing => (
-  value === 'none' || value === 'merge' || value === 'semi_strict' || value === 'strict' || value === 'single_user'
-    ? value
-    : 'merge'
-);
+const sanitizePostProcessing = (value: unknown): TavernJailbreakPostProcessing => {
+  if (typeof value !== 'string') return 'merge';
+  const lower = value.trim().toLowerCase();
+  if (lower === 'none') return 'none';
+  if (lower === 'merge') return 'merge';
+  if (lower === 'merge_tools') return 'merge_tools';
+  if (lower === 'semi' || lower === 'semi_strict') return 'semi_strict';
+  if (lower === 'semi_tools' || lower === 'semi_strict_tools') return 'semi_tools';
+  if (lower === 'strict') return 'strict';
+  if (lower === 'strict_tools') return 'strict_tools';
+  if (lower === 'single' || lower === 'single_user') return 'single_user';
+  return 'merge';
+};
 
 const sanitizeMarker = (value: unknown): TavernJailbreakMarkerId | undefined => (
   value === 'worldbook' || value === 'char_card' || value === 'player_profile' || value === 'memory' || value === 'chat_history'
@@ -868,13 +887,25 @@ const expandStopStrings = (
   return out;
 };
 
+const isToolBoundaryMessage = (msg: unknown): boolean => {
+  if (!msg || typeof msg !== 'object') return false;
+  const rec = msg as Record<string, unknown>;
+  if (rec.role === 'tool' || rec.role === 'function') return true;
+  if (Array.isArray(rec.toolCalls) && rec.toolCalls.length > 0) return true;
+  if (Array.isArray(rec.tool_calls) && rec.tool_calls.length > 0) return true;
+  if (typeof rec.tool_call_id === 'string' && rec.tool_call_id.trim().length > 0) return true;
+  return false;
+};
+
 const mergeAdjacentMessages = <T extends TavernJailbreakMessage>(
   list: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })>,
+  preserveToolBoundaries = false,
 ): Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })> => {
   const out: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })> = [];
   for (const item of list) {
     const prev = out[out.length - 1];
-    if (prev && prev.role === item.role) {
+    const blockedByToolBoundary = preserveToolBoundaries && (isToolBoundaryMessage(prev) || isToolBoundaryMessage(item));
+    if (prev && prev.role === item.role && !blockedByToolBoundary) {
       const mergedContent = [prev.content, item.content].filter((part) => part && part.trim()).join('\n\n');
       const prevImages = Array.isArray(prev.images) ? prev.images : [];
       const nextImages = Array.isArray(item.images) ? item.images : [];
@@ -924,16 +955,20 @@ const applyPromptPostProcessing = <T extends TavernJailbreakMessage>(
     nextSystem = [nextSystem, ...leadingSystemParts].filter(Boolean).join('\n\n');
   }
 
-  if (mode === 'merge') {
-    return { systemPrompt: nextSystem, messages: mergeAdjacentMessages(working) };
+  const preserveToolBoundaries = mode === 'merge_tools' || mode === 'semi_tools' || mode === 'strict_tools';
+
+  if (mode === 'merge' || mode === 'merge_tools') {
+    return { systemPrompt: nextSystem, messages: mergeAdjacentMessages(working, preserveToolBoundaries) };
   }
 
-  if (mode === 'semi_strict' || mode === 'strict') {
+  if (mode === 'semi_strict' || mode === 'semi_tools' || mode === 'strict' || mode === 'strict_tools') {
     const converted = working.map((msg) => (
-      msg.role === 'system' ? { ...msg, role: 'user' as const } : msg
+      msg.role === 'system' && !(preserveToolBoundaries && isToolBoundaryMessage(msg))
+        ? { ...msg, role: 'user' as const }
+        : msg
     ));
-    let merged = mergeAdjacentMessages(converted);
-    if (mode === 'strict' && (merged.length === 0 || merged[0].role !== 'user')) {
+    let merged = mergeAdjacentMessages(converted, preserveToolBoundaries);
+    if ((mode === 'strict' || mode === 'strict_tools') && (merged.length === 0 || merged[0].role !== 'user')) {
       merged = [
         {
           id: `jb_strict_start_${Date.now()}`,
@@ -1965,13 +2000,12 @@ const parseSillyTavernPreset = (
   }
 
   let postProcessing: TavernJailbreakPostProcessing = 'merge';
-  const rawPostProc = typeof obj.prompt_post_processing === 'string' ? obj.prompt_post_processing.toLowerCase() : '';
-  if (rawPostProc === 'none') postProcessing = 'none';
-  else if (rawPostProc === 'merge') postProcessing = 'merge';
-  else if (rawPostProc === 'semi' || rawPostProc === 'semi_strict') postProcessing = 'semi_strict';
-  else if (rawPostProc === 'strict') postProcessing = 'strict';
-  else if (rawPostProc === 'single' || rawPostProc === 'single_user') postProcessing = 'single_user';
-  else if (obj.squash_system_messages === true) postProcessing = 'merge';
+  const rawPostProc = typeof obj.prompt_post_processing === 'string' ? obj.prompt_post_processing.trim().toLowerCase() : '';
+  if (rawPostProc) {
+    postProcessing = sanitizePostProcessing(rawPostProc);
+  } else if (obj.squash_system_messages === true) {
+    postProcessing = 'merge';
+  }
 
   if (
     typeof obj.post_history_instructions === 'string'

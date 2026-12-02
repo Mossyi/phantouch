@@ -111,6 +111,11 @@ export const TavernComposerDrawerBars: React.FC<TavernComposerDrawerBarsProps> =
   onCloseChapterTocBar,
 }) => {
   const [newChapterDraft, setNewChapterDraft] = React.useState('');
+  const [openQrSubId, setOpenQrSubId] = React.useState<string | null>(null);
+  const openQrParent = React.useMemo(
+    () => (openQrSubId ? quickReplies.find((q) => q.id === openQrSubId && Array.isArray(q.children) && q.children.length > 0) || null : null),
+    [openQrSubId, quickReplies],
+  );
   return (
   <>
     {guidedPrompt && !showGuidedBar && (
@@ -364,25 +369,87 @@ export const TavernComposerDrawerBars: React.FC<TavernComposerDrawerBarsProps> =
         {quickReplies.length === 0 ? (
           <p className="text-[10px] text-slate-400">当前暂无已启用的快捷回复按钮，可在「扩展工坊 → 快捷回复」添加常用动作或 STscript。</p>
         ) : (
-          <div data-allow-scroll="true" className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
-            {quickReplies.map((qr, idx) => {
-              const isHw = /\/(?:ems|wave|toy|enema|shock)/i.test(qr.message || '');
-              return (
-                <button
-                  key={`${qr.id}_${idx}`}
-                  type="button"
-                  title={qr.title || qr.message}
-                  onClick={() => onTriggerQuickReply?.(qr)}
-                  className={`min-h-[28px] shrink-0 touch-manipulation rounded-xl border px-2.5 py-1 text-[10.5px] font-bold transition active:scale-95 ${
-                    isHw
-                      ? 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
-                      : 'border-pink-200 bg-pink-50/70 text-pink-700 hover:bg-pink-100'
-                  }`}
-                >
-                  {isHw ? '⚡ ' : ''}{qr.label}
-                </button>
-              );
-            })}
+          <div className="space-y-1.5">
+            {openQrParent && openQrParent.children && openQrParent.children.length > 0 && (
+              <div className="rounded-xl border border-violet-200 bg-violet-50/80 p-2">
+                <div className="mb-1 flex items-center justify-between gap-2 text-[10px]">
+                  <span className="font-black text-violet-800">📂 {openQrParent.label} · 子菜单（{openQrParent.children.length}）</span>
+                  <button
+                    type="button"
+                    onClick={() => setOpenQrSubId(null)}
+                    className="font-bold text-slate-400 hover:text-slate-600"
+                  >
+                    关闭
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {openQrParent.message.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenQrSubId(null);
+                        onTriggerQuickReply?.(openQrParent);
+                      }}
+                      className="rounded-lg border border-pink-200 bg-white px-2 py-0.5 text-[10px] font-bold text-pink-700 hover:bg-pink-50"
+                    >
+                      ▶ 执行主项
+                    </button>
+                  )}
+                  {openQrParent.children.map((sub) => (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      title={sub.title || sub.message}
+                      onClick={() => {
+                        setOpenQrSubId(null);
+                        onTriggerQuickReply?.({
+                          ...openQrParent,
+                          id: sub.id,
+                          label: sub.label,
+                          message: sub.message,
+                          title: sub.title,
+                          preventAutoExecute: sub.preventAutoExecute ?? openQrParent.preventAutoExecute,
+                          children: undefined,
+                        });
+                      }}
+                      className="rounded-lg border border-violet-200 bg-white px-2 py-0.5 text-[10px] font-bold text-violet-800 hover:bg-violet-100"
+                    >
+                      {sub.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div data-allow-scroll="true" className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
+              {quickReplies.map((qr, idx) => {
+                const isHw = /\/(?:ems|wave|toy|enema|shock)/i.test(qr.message || '');
+                const hasChildren = Array.isArray(qr.children) && qr.children.length > 0;
+                const isMenuOpen = hasChildren && openQrSubId === qr.id;
+                return (
+                  <button
+                    key={`${qr.id}_${idx}`}
+                    type="button"
+                    title={qr.title || qr.message || `展开子菜单 (${qr.children?.length || 0})`}
+                    onClick={() => {
+                      if (hasChildren) {
+                        setOpenQrSubId((prev) => (prev === qr.id ? null : qr.id));
+                      } else {
+                        onTriggerQuickReply?.(qr);
+                      }
+                    }}
+                    className={`min-h-[28px] shrink-0 touch-manipulation rounded-xl border px-2.5 py-1 text-[10.5px] font-bold transition active:scale-95 ${
+                      isMenuOpen
+                        ? 'border-violet-400 bg-violet-100 text-violet-900'
+                        : isHw
+                          ? 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                          : 'border-pink-200 bg-pink-50/70 text-pink-700 hover:bg-pink-100'
+                    }`}
+                  >
+                    {isHw ? '⚡ ' : ''}{qr.label}{hasChildren ? ` ▾${qr.children!.length}` : ''}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
       </div>

@@ -245,3 +245,114 @@ export const resolveTavernNarrationVoiceConfig = (
   }),
   preserveNarration: true,
 });
+
+export interface TavernDualVoiceSegment {
+  kind: 'narration' | 'dialogue';
+  text: string;
+}
+
+/**
+ * ST 1.19 `extensions/tts` 旁白/台词双轨切片：
+ * 将清洗后的正文按引号对白（“” / 「」 / 『』 / ""）拆分为有序的旁白段与台词段，
+ * 供播放器分别以「旁白声优」与「角色声优」接力播报，实现广播剧级听觉层次。
+ */
+export const splitTavernSpeechDualVoiceSegments = (
+  text: unknown,
+  options?: Omit<TavernSpeechPrepareOptions, 'narrateMode'>,
+  maxSegmentChars = 240,
+): TavernDualVoiceSegment[] => {
+  const full = prepareTavernSpeechText(text, { ...options, narrateMode: 'all' });
+  if (!full) return [];
+
+  const quoteRe = /“([^”]+)”|「([^」]+)」|『([^』]+)』|"([^"\n]+)"/g;
+  const rawSegments: TavernDualVoiceSegment[] = [];
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+
+  const pushClean = (kind: 'narration' | 'dialogue', raw: string) => {
+    const cleaned = raw
+      .replace(/^\s*[*_~·—\-]+\s*|\s*[*_~·—\-]+\s*$/g, '')
+      .replace(/[ \t]{2,}/g, ' ')
+      .trim();
+    if (!cleaned || !/[\u4e00-\u9fffA-Za-z0-9]/.test(cleaned)) return;
+    const prev = rawSegments[rawSegments.length - 1];
+    if (prev && prev.kind === kind && prev.text.length + cleaned.length + 1 <= maxSegmentChars) {
+      prev.text = /[。！？.!?…\n]$/.test(prev.text) ? `${prev.text}${cleaned}` : `${prev.text} ${cleaned}`;
+    } else {
+      rawSegments.push({ kind, text: cleaned });
+    }
+  };
+
+  while ((match = quoteRe.exec(full)) !== null) {
+    if (match.index > cursor) {
+      pushClean('narration', full.slice(cursor, match.index));
+    }
+    const dialogueText = (match[1] || match[2] || match[3] || match[4] || '').trim();
+    if (dialogueText) pushClean('dialogue', dialogueText);
+    cursor = match.index + match[0].length;
+  }
+  if (cursor < full.length) {
+    pushClean('narration', full.slice(cursor));
+  }
+
+  // 长段按句末标点再细拆，保证首段响应快
+  const cap = Math.max(60, Math.min(800, Math.round(maxSegmentChars)));
+  const out: TavernDualVoiceSegment[] = [];
+  for (const seg of rawSegments) {
+    if (seg.text.length <= cap) {
+      out.push(seg);
+      continue;
+    }
+    const sentences = seg.text.match(/[^。！？!?；;\n]+[。！？!?；;…]*/g) || [seg.text];
+    let buf = '';
+    for (const s of sentences) {
+      const piece = s.trim();
+      if (!piece) continue;
+      if (buf && buf.length + piece.length > cap) {
+        out.push({ kind: seg.kind, text: buf });
+        buf = piece;
+      } else {
+        buf = buf ? `${buf}${piece}` : piece;
+      }
+    }
+    if (buf) out.push({ kind: seg.kind, text: buf });
+  }
+  return out.slice(0, 48);
+};
+
+export const resolveVoiceConfigByVoiceId = (
+  voiceId: string | undefined,
+  currentEngine: TTSEngineType,
+): VoiceConfig | undefined => {
+  const id = typeof voiceId === 'string' ? voiceId.trim() : '';
+  if (!id) return undefined;
+  return resolveTavernVoiceConfig({ enabled: true, voiceId: id }, currentEngine);
+};
+
+/**
+ * ST 1.19 群聊分角色声优解析优先级：
+ * 1) 显式发言人映射 `speakerVoiceMap[speakerName]`（大小写不敏感匹配）
+ * 2) 发言人角色卡自身 `voiceSettings`
+ * 3) 当前主角色卡 `fallbackSettings`
+ */
+export const resolveTavernSpeakerVoiceConfig = (params: {
+  speakerName?: string;
+  speakerVoiceSettings?: TavernVoiceSettings;
+  fallbackSettings?: TavernVoiceSettings;
+  speakerVoiceMap?: Record<string, string>;
+  currentEngine: TTSEngineType;
+}): VoiceConfig | undefined => {
+  const { speakerName, speakerVoiceSettings, fallbackSettings, speakerVoiceMap, currentEngine } = params;
+  const cleanSpeaker = String(speakerName || '').trim();
+  if (cleanSpeaker && speakerVoiceMap) {
+    const direct = speakerVoiceMap[cleanSpeaker];
+    const mappedId = direct || Object.entries(speakerVoiceMap).find(
+      ([name]) => name.trim().toLowerCase() === cleanSpeaker.toLowerCase(),
+    )?.[1];
+    const mappedVoice = resolveVoiceConfigByVoiceId(mappedId, currentEngine);
+    if (mappedVoice) return mappedVoice;
+  }
+  const speakerCardVoice = resolveTavernVoiceConfig(speakerVoiceSettings, currentEngine);
+  if (speakerCardVoice) return speakerCardVoice;
+  return resolveTavernVoiceConfig(fallbackSettings, currentEngine);
+};

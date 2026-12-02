@@ -1482,7 +1482,14 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
             {msg.candidateReplies && msg.candidateReplies.length > 1 && (
               <div className={`mt-2 flex items-center gap-1 rounded-xl px-2 py-1 text-[9px] ${showImmersive ? 'border border-rose-300/25 bg-black/35 text-rose-100' : 'liquid-glass-subtle text-slate-700'}`}>
                 <button onClick={() => onSwitchCandidate(msg.id, -1)} aria-label="上一条回复候选" title="上一条候选 (支持触屏左右滑动)" className={`rounded-lg p-1 transition-colors ${showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'hover:bg-white/80 hover:text-pink-700'}`}><ChevronLeft className="h-3.5 w-3.5" /></button>
-                <span className="min-w-0 flex-1 text-center font-bold select-none">候选 {(msg.activeCandidateIndex ?? Math.max(0, msg.candidateReplies.indexOf(msg.content))) + 1}/{msg.candidateReplies.length}</span>
+                <button
+                  type="button"
+                  onClick={() => onOpenSwipeGrid?.(msg)}
+                  title="点击展开全部候选回复总览（Swipe Gallery）"
+                  className={`min-w-0 flex-1 rounded-lg py-0.5 text-center font-bold select-none transition-colors ${onOpenSwipeGrid ? (showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'hover:bg-white/80 hover:text-pink-700') : ''}`}
+                >
+                  候选 {(msg.activeCandidateIndex ?? Math.max(0, msg.candidateReplies.indexOf(msg.content))) + 1}/{msg.candidateReplies.length}
+                </button>
                 <button onClick={() => onSwitchCandidate(msg.id, 1)} aria-label="下一条回复候选" title="下一条候选 (支持触屏左右滑动)" className={`rounded-lg p-1 transition-colors ${showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'hover:bg-white/80 hover:text-pink-700'}`}><ChevronRight className="h-3.5 w-3.5" /></button>
                 {onOpenSwipeGrid && (
                   <button

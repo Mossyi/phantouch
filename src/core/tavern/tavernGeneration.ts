@@ -152,6 +152,12 @@ export interface TavernGenerationConfig {
   ttsApplyRegex?: boolean;
   /** ST 1.19 `extensions/tts: regex_pattern`：朗读前剔除的正则表达式 */
   ttsRegexPattern?: string;
+  /** ST 1.19 `extensions/tts`: 旁白与台词双音色分轨朗读（旁白用专属旁白声优，引号台词用角色声优） */
+  ttsDualVoiceEnabled?: boolean;
+  /** 旁白专属音色 ID（仅在开启 ttsDualVoiceEnabled 时生效） */
+  ttsNarratorVoiceId?: string;
+  /** ST 1.19 `extensions/tts: voiceMap`：群聊/多角色按发言人名称映射专属音色 ID */
+  ttsSpeakerVoiceMap?: Record<string, string>;
   /** ST 1.19 `reasoning.auto_expand`：AI 思维链思考块默认自动展开（默认折叠） */
   reasoningAutoExpand?: boolean;
   /** ST 1.19 `message_token_count_enabled`：每条消息显示估算 Token 数与耗时信息（默认开启，设为 false 隐藏） */
@@ -447,6 +453,18 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(typeof raw.ttsRegexPattern === 'string' && raw.ttsRegexPattern.trim()
       ? { ttsRegexPattern: raw.ttsRegexPattern.trim().slice(0, 300) }
       : {}),
+    ...(raw.ttsDualVoiceEnabled === true ? { ttsDualVoiceEnabled: true } : {}),
+    ...(typeof raw.ttsNarratorVoiceId === 'string' && raw.ttsNarratorVoiceId.trim()
+      ? { ttsNarratorVoiceId: raw.ttsNarratorVoiceId.trim().slice(0, 120) }
+      : {}),
+    ...(() => {
+      if (!raw.ttsSpeakerVoiceMap || typeof raw.ttsSpeakerVoiceMap !== 'object' || Array.isArray(raw.ttsSpeakerVoiceMap)) return {};
+      const entries = Object.entries(raw.ttsSpeakerVoiceMap as Record<string, unknown>)
+        .map(([k, v]) => [String(k || '').trim().slice(0, 60), String(v || '').trim().slice(0, 120)] as const)
+        .filter(([k, v]) => k.length > 0 && v.length > 0)
+        .slice(0, 40);
+      return entries.length > 0 ? { ttsSpeakerVoiceMap: Object.fromEntries(entries) } : {};
+    })(),
     ...(raw.reasoningAutoExpand === true ? { reasoningAutoExpand: true } : {}),
     ...(raw.showMessageTokenCount === false ? { showMessageTokenCount: false } : {}),
     ...(raw.touchSwipeGestures === false ? { touchSwipeGestures: false } : {}),

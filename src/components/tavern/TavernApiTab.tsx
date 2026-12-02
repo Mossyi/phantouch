@@ -10,6 +10,7 @@ import {
   VOLCENGINE_PLAN_IMAGE_MODEL,
 } from '../../core/tavern/tavernData';
 import { TavernApiProtocol, TavernImageModelConfig, TavernInstructTemplate, TavernModelConfig, TavernReasoningEffort } from '../../core/tavern/tavernTypes';
+import { getTavernTtsVoiceOptions } from '../../core/tavern/tavernVoice';
 import { INSTRUCT_TEMPLATE_META, type InstructTemplateId } from '../../core/ai/instructTemplates';
 import { getTavernStorageStats, type TavernStorageStats } from '../../core/tavern/tavernChatRepository';
 import { hydrateLargeTavernStorage, TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
@@ -178,6 +179,9 @@ type ActiveSection = 'model' | 'generation' | 'appearance' | 'image' | 'backup';
 export const TavernApiTab: React.FC = () => {
   const store = TavernStore.getInstance();
   const systemLlmConfig = useAppStore((state) => state.llmConfig);
+  const systemTtsEngine = useAppStore((state) => state.safetyConfig.ttsEngine);
+  const [speakerVoiceNameDraft, setSpeakerVoiceNameDraft] = useState('');
+  const [speakerVoiceIdDraft, setSpeakerVoiceIdDraft] = useState('');
   const systemModelId = systemLlmConfig.model;
   const [activeSection, setActiveSection] = useState<ActiveSection>('model');
   const [settingQuery, setSettingQuery] = useState('');
@@ -4684,6 +4688,18 @@ export const TavernApiTab: React.FC = () => {
                   className="w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 font-mono text-[10px] text-slate-700 outline-none focus:border-indigo-400"
                 />
               )}
+              <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={generationConfig.ttsDualVoiceEnabled === true}
+                  onChange={(event) => setGenerationConfig((prev) => ({
+                    ...prev,
+                    ttsDualVoiceEnabled: event.target.checked || undefined,
+                  }))}
+                  className="h-3.5 w-3.5 rounded accent-indigo-600"
+                />
+                旁白 / 台词双音色分轨朗读
+              </label>
               <span className="inline-flex items-center gap-1.5">
                 <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
                   <input
@@ -4706,6 +4722,125 @@ export const TavernApiTab: React.FC = () => {
                 </button>
               </span>
             </div>
+
+            {(() => {
+              const ttsVoiceOptions = getTavernTtsVoiceOptions(systemTtsEngine);
+              const speakerMapEntries = Object.entries(generationConfig.ttsSpeakerVoiceMap || {});
+              return (
+                <div className="space-y-2 rounded-xl border border-indigo-200/70 bg-white/85 p-2.5">
+                  {generationConfig.ttsDualVoiceEnabled && (
+                    <label className="block text-[10px] font-semibold text-slate-700">
+                      🎙️ 旁白专属音色（引号外旁白使用此音色，引号内台词使用角色音色）
+                      {ttsVoiceOptions.length > 0 ? (
+                        <select
+                          value={generationConfig.ttsNarratorVoiceId || ''}
+                          onChange={(e) => setGenerationConfig((prev) => ({
+                            ...prev,
+                            ttsNarratorVoiceId: e.target.value || undefined,
+                          }))}
+                          className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[10.5px] text-slate-800"
+                        >
+                          <option value="">默认系统音色（未指定旁白声优）</option>
+                          {ttsVoiceOptions.map((opt) => (
+                            <option key={opt.id} value={opt.id}>{opt.name} · {opt.gender}（{opt.detail}）</option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          value={generationConfig.ttsNarratorVoiceId || ''}
+                          onChange={(e) => setGenerationConfig((prev) => ({
+                            ...prev,
+                            ttsNarratorVoiceId: e.target.value.trim().slice(0, 120) || undefined,
+                          }))}
+                          placeholder="输入旁白音色 ID（切换硅基流动 / 火山 TTS 后可下拉选择）"
+                          className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[10.5px] text-slate-800"
+                        />
+                      )}
+                    </label>
+                  )}
+
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-bold text-indigo-800">
+                      🎭 群聊 / 多角色分声优映射（ST voiceMap，共 {speakerMapEntries.length} 条）
+                    </div>
+                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-[1fr_1fr_auto]">
+                      <input
+                        type="text"
+                        value={speakerVoiceNameDraft}
+                        onChange={(e) => setSpeakerVoiceNameDraft(e.target.value)}
+                        placeholder="发言角色名（如 莲 / 林汐）"
+                        className="rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10px] text-slate-800"
+                      />
+                      {ttsVoiceOptions.length > 0 ? (
+                        <select
+                          value={speakerVoiceIdDraft}
+                          onChange={(e) => setSpeakerVoiceIdDraft(e.target.value)}
+                          className="rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10px] text-slate-800"
+                        >
+                          <option value="">选择专属声优…</option>
+                          {ttsVoiceOptions.map((opt) => (
+                            <option key={opt.id} value={opt.id}>{opt.name} ({opt.gender})</option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          value={speakerVoiceIdDraft}
+                          onChange={(e) => setSpeakerVoiceIdDraft(e.target.value)}
+                          placeholder="音色 ID"
+                          className="rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10px] text-slate-800"
+                        />
+                      )}
+                      <button
+                        type="button"
+                        disabled={!speakerVoiceNameDraft.trim() || !speakerVoiceIdDraft.trim()}
+                        onClick={() => {
+                          const name = speakerVoiceNameDraft.trim().slice(0, 60);
+                          const voiceId = speakerVoiceIdDraft.trim().slice(0, 120);
+                          if (!name || !voiceId) return;
+                          setGenerationConfig((prev) => ({
+                            ...prev,
+                            ttsSpeakerVoiceMap: { ...(prev.ttsSpeakerVoiceMap || {}), [name]: voiceId },
+                          }));
+                          setSpeakerVoiceNameDraft('');
+                          setSpeakerVoiceIdDraft('');
+                        }}
+                        className="rounded-lg bg-indigo-600 px-2.5 py-1 text-[10px] font-bold text-white disabled:opacity-40"
+                      >
+                        绑定
+                      </button>
+                    </div>
+                    {speakerMapEntries.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {speakerMapEntries.map(([spName, vId]) => {
+                          const matchedOpt = ttsVoiceOptions.find((o) => o.id === vId);
+                          return (
+                            <span key={spName} className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2 py-0.5 text-[9.5px] font-semibold text-indigo-800">
+                              {spName} → {matchedOpt?.name || vId}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setGenerationConfig((prev) => {
+                                    const next = { ...(prev.ttsSpeakerVoiceMap || {}) };
+                                    delete next[spName];
+                                    return { ...prev, ttsSpeakerVoiceMap: Object.keys(next).length > 0 ? next : undefined };
+                                  });
+                                }}
+                                className="text-indigo-400 hover:text-rose-600"
+                                aria-label={`移除 ${spName} 声优绑定`}
+                              >
+                                ×
+                              </button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="rounded-xl border border-indigo-200/70 bg-white/80 p-2.5 flex items-center justify-between gap-2">
               <div className="min-w-0">

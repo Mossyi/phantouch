@@ -70,6 +70,10 @@ import {
 } from '../../core/tavern/tavernWorldbooks';
 import { TAVERN_CARDS_CHANGED_EVENT, TavernStore } from '../../core/tavern/tavernData';
 import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
+import {
+  applyWorldbookBulkReplace,
+  previewWorldbookBulkReplace,
+} from '../../core/tavern/tavernWorldbookBulkReplace';
 
 interface EntryDraft extends TavernWorldbookEntry {
   keywordText: string;
@@ -124,8 +128,10 @@ export const TavernWorldbookManager: React.FC = () => {
   const [batchFindText, setBatchFindText] = useState('');
   const [batchReplaceText, setBatchReplaceText] = useState('');
   const [batchReplaceScope, setBatchReplaceScope] = useState<'all' | 'content' | 'keywords' | 'name'>('all');
+  const [batchReplaceBookScope, setBatchReplaceBookScope] = useState<'current' | 'enabled' | 'all_books'>('current');
   const [batchReplaceRegex, setBatchReplaceRegex] = useState(false);
   const [batchReplaceCase, setBatchReplaceCase] = useState(false);
+  const [batchReplaceUndoBooks, setBatchReplaceUndoBooks] = useState<TavernWorldbook[] | null>(null);
   const dbFileRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const syncBooksFromStorage = () => {
@@ -2055,20 +2061,42 @@ export const TavernWorldbookManager: React.FC = () => {
                   );
                 })()}
                 {showBatchReplace && (() => {
-                  const preview = batchFindText
-                    ? batchReplaceWorldbookEntries(selected, {
-                        find: batchFindText,
-                        replace: batchReplaceText,
-                        useRegex: batchReplaceRegex,
-                        caseSensitive: batchReplaceCase,
-                        scope: batchReplaceScope,
-                      })
-                    : null;
+                  const replaceFields = {
+                    name: batchReplaceScope === 'all' || batchReplaceScope === 'name',
+                    keywords: batchReplaceScope === 'all' || batchReplaceScope === 'keywords',
+                    content: batchReplaceScope === 'all' || batchReplaceScope === 'content',
+                  };
+                  const replaceOpts = {
+                    find: batchFindText,
+                    replace: batchReplaceText,
+                    useRegex: batchReplaceRegex,
+                    caseSensitive: batchReplaceCase,
+                    fields: replaceFields,
+                    ...(batchReplaceBookScope === 'current' ? { bookIds: [selected.id] } : {}),
+                    ...(batchReplaceBookScope === 'enabled' ? { enabledBooksOnly: true } : {}),
+                  };
+                  const preview = batchFindText ? previewWorldbookBulkReplace(books, replaceOpts) : null;
                   return (
                     <div className="space-y-2 rounded-xl border border-violet-200 bg-violet-50/50 p-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[10px] font-black text-violet-900">词条批量查找替换（当前书共 {selected.entries.length} 条）</span>
-                        <button type="button" onClick={() => setShowBatchReplace(false)} className="text-slate-400 hover:text-slate-600" aria-label="关闭批量替换"><X className="h-3.5 w-3.5" /></button>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[10px] font-black text-violet-900">
+                          🔍 跨书批量查找替换（{batchReplaceBookScope === 'current' ? `当前书 ${selected.entries.length} 条` : batchReplaceBookScope === 'enabled' ? '全部已启用世界书' : `全部 ${books.length} 本世界书`}）
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {batchReplaceUndoBooks && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                commit(batchReplaceUndoBooks, '↩️ 已撤销上次世界书批量替换');
+                                setBatchReplaceUndoBooks(null);
+                              }}
+                              className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-[9.5px] font-bold text-amber-800 hover:bg-amber-100"
+                            >
+                              ↩️ 撤销上次替换
+                            </button>
+                          )}
+                          <button type="button" onClick={() => setShowBatchReplace(false)} className="text-slate-400 hover:text-slate-600" aria-label="关闭批量替换"><X className="h-3.5 w-3.5" /></button>
+                        </div>
                       </div>
                       <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                         <input
@@ -2080,12 +2108,22 @@ export const TavernWorldbookManager: React.FC = () => {
                         <input
                           value={batchReplaceText}
                           onChange={(e) => setBatchReplaceText(e.target.value)}
-                          placeholder="替换为（留空即删除）…"
+                          placeholder="替换为（支持正则 $1，留空即删除）…"
                           className="rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-[10px] text-slate-800 outline-none focus:border-violet-400"
                         />
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2 text-[9.5px] font-bold text-slate-600">
+                          <select
+                            aria-label="作用书目范围"
+                            value={batchReplaceBookScope}
+                            onChange={(e) => setBatchReplaceBookScope(e.target.value as 'current' | 'enabled' | 'all_books')}
+                            className="rounded-lg border border-violet-200 bg-white px-1.5 py-1 text-[9.5px] text-slate-700 outline-none"
+                          >
+                            <option value="current">仅当前世界书</option>
+                            <option value="enabled">全部已启用世界书</option>
+                            <option value="all_books">全部世界书</option>
+                          </select>
                           <select
                             aria-label="替换范围"
                             value={batchReplaceScope}
@@ -2108,25 +2146,44 @@ export const TavernWorldbookManager: React.FC = () => {
                         </div>
                         <button
                           type="button"
-                          disabled={!preview || Boolean(preview.error) || preview.replacementCount === 0}
+                          disabled={!preview || !preview.ok || preview.totalHits === 0}
                           onClick={() => {
-                            if (!preview || preview.error || preview.replacementCount === 0) return;
-                            const nextBooks = books.map((b) => (b.id === selected.id ? preview.book : b));
-                            commit(nextBooks, `已批量替换 ${preview.matchedEntries} 条设定中的 ${preview.replacementCount} 处匹配`);
+                            const applied = applyWorldbookBulkReplace(books, replaceOpts);
+                            if (!applied.ok || applied.totalReplacements === 0) return;
+                            setBatchReplaceUndoBooks(applied.undoSnapshot);
+                            commit(applied.nextBooks, `已批量替换 ${applied.changedEntries} 条设定中的 ${applied.totalReplacements} 处匹配（可点撤销还原）`);
                             setBatchFindText('');
                             setBatchReplaceText('');
                           }}
                           className="rounded-lg bg-violet-600 px-3 py-1 text-[9.5px] font-black text-white shadow-xs hover:bg-violet-700 disabled:opacity-40"
                         >
-                          执行替换{preview && !preview.error && preview.replacementCount > 0 ? ` (${preview.replacementCount} 处)` : ''}
+                          执行替换{preview && preview.ok && preview.totalHits > 0 ? ` (${preview.totalHits} 处)` : ''}
                         </button>
                       </div>
-                      {preview?.error && <div className="text-[9.5px] font-bold text-rose-600">{preview.error}</div>}
-                      {preview && !preview.error && batchFindText && (
-                        <div className="text-[9px] text-violet-700">
-                          {preview.replacementCount > 0
-                            ? `预览：将影响 ${preview.matchedEntries} 条设定，共替换 ${preview.replacementCount} 处。`
-                            : '未在当前世界书中找到匹配项。'}
+                      {preview && !preview.ok && preview.error && (
+                        <div className="text-[9.5px] font-bold text-rose-600">{preview.error}</div>
+                      )}
+                      {preview && preview.ok && batchFindText && (
+                        <div className="space-y-1.5">
+                          <div className="text-[9px] font-bold text-violet-700">
+                            {preview.totalHits > 0
+                              ? `预览：将影响 ${preview.matchedEntries} 条设定，共替换 ${preview.totalHits} 处。`
+                              : '未在目标范围中找到匹配项。'}
+                          </div>
+                          {preview.previews.length > 0 && (
+                            <div className="max-h-36 space-y-1 overflow-y-auto rounded-lg border border-violet-100 bg-white/90 p-1.5">
+                              {preview.previews.slice(0, 12).map((p) => (
+                                <div key={`${p.bookId}_${p.entryId}`} className="rounded border border-slate-100 bg-slate-50/70 px-2 py-1 text-[9px]">
+                                  <div className="flex items-center justify-between gap-2 font-bold text-slate-700">
+                                    <span className="truncate">{batchReplaceBookScope !== 'current' ? `[${p.bookName}] ` : ''}{p.entryLabel}</span>
+                                    <span className="shrink-0 text-violet-600">{p.hits} 处</span>
+                                  </div>
+                                  <div className="mt-0.5 truncate text-rose-600/80 line-through">{p.beforeSnippet}</div>
+                                  <div className="truncate text-emerald-700">{p.afterSnippet}</div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
