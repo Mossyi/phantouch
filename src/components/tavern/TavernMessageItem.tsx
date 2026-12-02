@@ -34,6 +34,8 @@ import { deduceTavernEmotion, resolveActiveCardSprite } from '../../core/tavern/
 import { applyCollapseNewlines, applyMarkdownEscapeStrings, fixGeneratedMarkdown, type TavernChatDisplayMode } from '../../core/tavern/tavernGeneration';
 import { extractScopedInlineStyles, isSentenceTruncated } from '../../core/tavern/tavernTextSanitizer';
 import { TavernMessageContent, cleanTavernDisplayMarkup } from './TavernMessageContent';
+import { extractInlineSceneImageDirectives } from '../../core/tavern/tavernInlineSceneImg';
+import { splitImMultiBubbleSegments } from '../../core/tavern/tavernMessageSplitMerge';
 import { ImmersiveStoryCard } from './ImmersiveStoryCard';
 import { TavernSandboxFrame, type TavernSandboxContextSnapshot } from './TavernSandboxFrame';
 import {
@@ -153,6 +155,8 @@ export interface TavernMessageItemProps {
   collapseLongOldMessages?: boolean;
   touchSwipeGestures?: boolean;
   isLastAssistantMessage?: boolean;
+  multiBubbleImMode?: boolean;
+  onTriggerInlineSceneImage?: (prompt: string, msgId: string) => void;
   captioningImageKey?: string | null;
   onCaptionMessageImage?: (msg: ChatMsg, imageIndex: number) => void;
   /** 该楼层绑定的静默存档点标题（存在时在气泡旁显示可点击的 🚩 存档点徽章） */
@@ -214,6 +218,7 @@ export const areTavernMessageItemPropsEqual = (
     || prev.collapseLongOldMessages !== next.collapseLongOldMessages
     || prev.touchSwipeGestures !== next.touchSwipeGestures
     || prev.isLastAssistantMessage !== next.isLastAssistantMessage
+    || prev.multiBubbleImMode !== next.multiBubbleImMode
     || prev.captioningImageKey !== next.captioningImageKey
     || prev.chapterTitle !== next.chapterTitle
     || prev.canSplit !== next.canSplit
@@ -337,6 +342,8 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   collapseLongOldMessages = true,
   touchSwipeGestures = true,
   isLastAssistantMessage = false,
+  multiBubbleImMode = false,
+  onTriggerInlineSceneImage,
   captioningImageKey = null,
   onCaptionMessageImage,
   checkpointLabel,
@@ -1094,30 +1101,93 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
         ) : msg.content ? (
           <div className="space-y-1.5" data-tavern-msg-scope={scopedInlineCss ? msgScopeId : undefined}>
             {scopedInlineCss && <style data-tavern-inline-style="">{scopedInlineCss}</style>}
-            {(!msg.translatedContent || translationDisplayMode === 'bilingual' || showOriginalToggle) && wrapOldProse(
-                  <div
-                    data-tavern-original-prose
-                    className="whitespace-pre-wrap font-sans [overflow-wrap:anywhere]"
-                    style={{ fontSize, lineHeight: 1.6 }}
-                  >
-                    <TavernMessageContent
-                      content={displayProseText}
-                      searchQuery={searchQuery}
-                      enabled={narrativeHighlight}
-                      isUser={isUser && !msg.isOOC}
-                      isDark={isImmersiveUserBubble}
-                      onSelectOption={!isUser ? onPickNativeOption : undefined}
-                      forbidExternalMedia={!isUser && forbidExternalMedia}
-                      onAllowExternalMedia={onAllowExternalMedia}
-                    />
-                    {isBookmarked && (
-                      <span className="ml-1.5 inline-flex items-center text-amber-400 align-middle" title="已收藏">
-                        <Bookmark className="h-3 w-3 fill-amber-400/80" />
-                      </span>
-                    )}
-                  </div>,
-              displayProseText.length,
-            )}
+            {(!msg.translatedContent || translationDisplayMode === 'bilingual' || showOriginalToggle) && (() => {
+              const sceneImgParsed = !isUser
+                ? extractInlineSceneImageDirectives(displayProseText)
+                : { cleanedText: displayProseText, directives: [] };
+              const proseBody = sceneImgParsed.cleanedText;
+              const imBubbles = multiBubbleImMode && !isUser && !isLoading
+                ? splitImMultiBubbleSegments(proseBody)
+                : [proseBody];
+              const proseNode = imBubbles.length >= 2 ? (
+                <div data-tavern-original-prose data-tavern-multi-bubble="true" className="space-y-1.5">
+                  {imBubbles.map((seg, segIdx) => (
+                    <div
+                      key={segIdx}
+                      className="rounded-2xl border border-pink-100/80 bg-white/85 px-3 py-2 whitespace-pre-wrap font-sans [overflow-wrap:anywhere] shadow-2xs"
+                      style={{ fontSize, lineHeight: 1.6 }}
+                    >
+                      <TavernMessageContent
+                        content={seg}
+                        searchQuery={searchQuery}
+                        enabled={narrativeHighlight}
+                        isUser={false}
+                        isDark={false}
+                        onSelectOption={segIdx === imBubbles.length - 1 ? onPickNativeOption : undefined}
+                        forbidExternalMedia={forbidExternalMedia}
+                        onAllowExternalMedia={onAllowExternalMedia}
+                      />
+                      {segIdx === imBubbles.length - 1 && isBookmarked && (
+                        <span className="ml-1.5 inline-flex items-center text-amber-400 align-middle" title="已收藏">
+                          <Bookmark className="h-3 w-3 fill-amber-400/80" />
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div
+                  data-tavern-original-prose
+                  className="whitespace-pre-wrap font-sans [overflow-wrap:anywhere]"
+                  style={{ fontSize, lineHeight: 1.6 }}
+                >
+                  <TavernMessageContent
+                    content={proseBody}
+                    searchQuery={searchQuery}
+                    enabled={narrativeHighlight}
+                    isUser={isUser && !msg.isOOC}
+                    isDark={isImmersiveUserBubble}
+                    onSelectOption={!isUser ? onPickNativeOption : undefined}
+                    forbidExternalMedia={!isUser && forbidExternalMedia}
+                    onAllowExternalMedia={onAllowExternalMedia}
+                  />
+                  {isBookmarked && (
+                    <span className="ml-1.5 inline-flex items-center text-amber-400 align-middle" title="已收藏">
+                      <Bookmark className="h-3 w-3 fill-amber-400/80" />
+                    </span>
+                  )}
+                </div>
+              );
+              return (
+                <>
+                  {Boolean(proseBody) && wrapOldProse(proseNode, proseBody.length)}
+                  {sceneImgParsed.directives.length > 0 && (
+                    <div data-tavern-inline-scene-imgs="true" className="mt-1.5 space-y-1.5">
+                      {sceneImgParsed.directives.map((dir) => (
+                        <div
+                          key={dir.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-pink-200/80 bg-gradient-to-r from-pink-50/80 to-violet-50/70 px-2.5 py-1.5 text-[10px]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="font-black text-pink-800">🎨 场景插画指令</div>
+                            <p className="mt-0.5 line-clamp-2 break-words text-[10px] text-slate-600">{dir.prompt}</p>
+                          </div>
+                          {onTriggerInlineSceneImage && (
+                            <button
+                              type="button"
+                              onClick={() => onTriggerInlineSceneImage(dir.prompt, msg.id)}
+                              className="shrink-0 rounded-lg bg-gradient-to-r from-pink-500 to-violet-500 px-2.5 py-1 text-[10px] font-black text-white shadow-xs hover:opacity-95 active:scale-95"
+                            >
+                              生成插画
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
             {msg.translatedContent && (
               <div data-tavern-translation className="tavern-translation rounded-xl border px-2.5 py-2">
                 <div className="mb-1 flex items-center justify-between gap-2 text-[9px] font-bold text-sky-700">

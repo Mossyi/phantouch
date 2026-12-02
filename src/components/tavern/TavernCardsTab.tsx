@@ -273,7 +273,7 @@ export const TavernCardsTab: React.FC<Props> = ({
     }
   };
   const runBulkCardPatch = (
-    patch: { pinned?: boolean; hardwareEnchanted?: boolean },
+    patch: { pinned?: boolean; hardwareEnchanted?: boolean; linkedWorldbookId?: string },
     label: string,
   ) => withBulkCardWrite(async () => {
     const ids = [...bulkSelectedIds];
@@ -4278,6 +4278,15 @@ export const TavernCardsTab: React.FC<Props> = ({
                     className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 font-bold text-amber-800 disabled:opacity-40"
                   >
                     ⭐ 批量星标
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkWriting || bulkSelectedIds.size === 0}
+                    onClick={() => void runBulkCardPatch({ linkedWorldbookId: undefined }, '批量解绑专属世界书')}
+                    className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-bold text-indigo-700 disabled:opacity-40"
+                    title="解除所选角色卡的专属世界书绑定（不会删除世界书）"
+                  >
+                    🧹 解绑世界书
                   </button>
                   <button
                     type="button"

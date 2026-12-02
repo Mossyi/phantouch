@@ -1,4 +1,5 @@
 export const TAVERN_LOGIT_BIAS_META_KEY = 'ycy_tavern_logit_bias_meta_v1';
+export const TAVERN_CUSTOM_LOGIT_BIAS_PRESETS_KEY = 'ycy_tavern_custom_logit_bias_presets_v1';
 
 export interface TavernLogitBiasEntry {
   id: string;
@@ -51,6 +52,16 @@ export const TAVERN_LOGIT_BIAS_PRESETS: readonly TavernLogitBiasPreset[] = [
     entries: [
       { token: '334', weight: -10, note: '**（粗体标记）' },
       { token: '12412', weight: -18, note: '---（横线分割）' },
+    ],
+  },
+  {
+    id: 'anti_cn_exclamation_cliche',
+    name: '克制感叹号与高亢 AI 腔',
+    description: '轻度抑制高频感叹号与模板化惊呼词，让中文叙事更沉稳克制',
+    entries: [
+      { token: '0', weight: -8, note: '!（英文感叹号）' },
+      { token: '6447', weight: -10, note: '！（中文全角感叹号）' },
+      { token: '5140', weight: -12, note: '!!（连续感叹号）' },
     ],
   },
 ];
@@ -180,12 +191,16 @@ export const compileLogitBiasEntries = (
 export const applyLogitBiasPreset = (
   current: readonly TavernLogitBiasEntry[],
   presetId: string,
+  extraPresets: readonly TavernLogitBiasPreset[] = [],
+  replaceAll = false,
 ): TavernLogitBiasEntry[] => {
-  const preset = TAVERN_LOGIT_BIAS_PRESETS.find((p) => p.id === presetId);
+  const preset = [...TAVERN_LOGIT_BIAS_PRESETS, ...extraPresets].find((p) => p.id === presetId);
   if (!preset) return [...current];
   const byToken = new Map<string, TavernLogitBiasEntry>();
-  for (const item of current) {
-    byToken.set(item.token, { ...item });
+  if (!replaceAll) {
+    for (const item of current) {
+      byToken.set(item.token, { ...item });
+    }
   }
   for (const item of preset.entries) {
     byToken.set(item.token, {
@@ -197,4 +212,126 @@ export const applyLogitBiasPreset = (
     });
   }
   return [...byToken.values()].slice(0, 64);
+};
+
+export const normalizeCustomLogitBiasPresets = (raw: unknown): TavernLogitBiasPreset[] => {
+  if (!Array.isArray(raw)) return [];
+  const out: TavernLogitBiasPreset[] = [];
+  const seen = new Set<string>();
+  for (const item of raw.slice(0, 24)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const name = typeof rec.name === 'string' ? rec.name.trim().slice(0, 48) : '';
+    const rawEntries = Array.isArray(rec.entries) ? rec.entries : [];
+    const entries = rawEntries
+      .slice(0, 64)
+      .map((e) => {
+        if (!e || typeof e !== 'object' || Array.isArray(e)) return null;
+        const eo = e as Record<string, unknown>;
+        const token = String(eo.token ?? eo.text ?? '').trim().slice(0, 80);
+        if (!token) return null;
+        return {
+          token,
+          weight: clampLogitBiasWeight(eo.weight ?? eo.value ?? -20),
+          note: typeof eo.note === 'string' ? eo.note.trim().slice(0, 60) : '',
+        };
+      })
+      .filter((e): e is { token: string; weight: number; note: string } => Boolean(e));
+    if (!name || entries.length === 0) continue;
+    const baseId = typeof rec.id === 'string' && /^[a-zA-Z0-9_-]{2,64}$/.test(rec.id.trim())
+      ? rec.id.trim()
+      : `lb_custom_${out.length + 1}`;
+    let id = baseId;
+    let n = 2;
+    while (seen.has(id)) id = `${baseId.slice(0, 56)}_${n++}`;
+    seen.add(id);
+    out.push({
+      id,
+      name,
+      description: typeof rec.description === 'string' ? rec.description.trim().slice(0, 120) : `自定义偏置方案（${entries.length} 条）`,
+      entries,
+    });
+  }
+  return out;
+};
+
+export const loadCustomLogitBiasPresets = (): TavernLogitBiasPreset[] => {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(TAVERN_CUSTOM_LOGIT_BIAS_PRESETS_KEY);
+    return raw ? normalizeCustomLogitBiasPresets(JSON.parse(raw)) : [];
+  } catch {
+    return [];
+  }
+};
+
+export const saveCustomLogitBiasPresets = (presets: readonly TavernLogitBiasPreset[]): TavernLogitBiasPreset[] => {
+  const normalized = normalizeCustomLogitBiasPresets(presets);
+  if (typeof localStorage !== 'undefined') {
+    try {
+      if (normalized.length === 0) localStorage.removeItem(TAVERN_CUSTOM_LOGIT_BIAS_PRESETS_KEY);
+      else localStorage.setItem(TAVERN_CUSTOM_LOGIT_BIAS_PRESETS_KEY, JSON.stringify(normalized));
+    } catch {}
+  }
+  return normalized;
+};
+
+export const upsertCustomLogitBiasPreset = (
+  presets: readonly TavernLogitBiasPreset[],
+  name: string,
+  entries: readonly TavernLogitBiasEntry[],
+  description = '',
+): TavernLogitBiasPreset[] => {
+  const cleanName = name.trim().slice(0, 48);
+  const enabledEntries = entries
+    .filter((e) => e.enabled && e.token.trim())
+    .map((e) => ({ token: e.token.trim().slice(0, 80), weight: clampLogitBiasWeight(e.weight), note: e.note.trim().slice(0, 60) }));
+  if (!cleanName || enabledEntries.length === 0) return [...presets];
+  const existingIdx = presets.findIndex((p) => p.name.trim().toLowerCase() === cleanName.toLowerCase());
+  const nextPreset: TavernLogitBiasPreset = {
+    id: existingIdx >= 0 ? presets[existingIdx].id : `lb_custom_${Date.now().toString(36)}`,
+    name: cleanName,
+    description: description.trim().slice(0, 120) || `自定义词元偏置（${enabledEntries.length} 条）`,
+    entries: enabledEntries,
+  };
+  const next = existingIdx >= 0
+    ? presets.map((p, i) => (i === existingIdx ? nextPreset : p))
+    : [...presets, nextPreset].slice(-24);
+  return saveCustomLogitBiasPresets(next);
+};
+
+export const deleteCustomLogitBiasPreset = (
+  presets: readonly TavernLogitBiasPreset[],
+  presetId: string,
+): TavernLogitBiasPreset[] => saveCustomLogitBiasPresets(presets.filter((p) => p.id !== presetId));
+
+export const exportLogitBiasPresetsJson = (presets: readonly TavernLogitBiasPreset[]): string =>
+  JSON.stringify({ version: 1, format: 'phantouch_logit_bias_presets', presets }, null, 2);
+
+export const importLogitBiasPresetsJson = (
+  current: readonly TavernLogitBiasPreset[],
+  rawJson: string,
+): { ok: boolean; presets: TavernLogitBiasPreset[]; addedCount: number; error?: string } => {
+  try {
+    const parsed = JSON.parse(rawJson);
+    const list = Array.isArray(parsed)
+      ? parsed
+      : (parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).presets)
+        ? (parsed as Record<string, unknown>).presets
+        : null);
+    if (!list) return { ok: false, presets: [...current], addedCount: 0, error: '未找到有效的 presets 数组' };
+    const incoming = normalizeCustomLogitBiasPresets(list);
+    if (incoming.length === 0) return { ok: false, presets: [...current], addedCount: 0, error: '没有可导入的有效偏置预设' };
+    const merged = [...current];
+    let addedCount = 0;
+    for (const item of incoming) {
+      const idx = merged.findIndex((p) => p.name.trim().toLowerCase() === item.name.trim().toLowerCase());
+      if (idx >= 0) merged[idx] = { ...item, id: merged[idx].id };
+      else merged.push(item);
+      addedCount += 1;
+    }
+    return { ok: true, presets: saveCustomLogitBiasPresets(merged), addedCount };
+  } catch (err) {
+    return { ok: false, presets: [...current], addedCount: 0, error: err instanceof Error ? err.message : 'JSON 解析失败' };
+  }
 };

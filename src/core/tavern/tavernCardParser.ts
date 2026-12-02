@@ -1,5 +1,6 @@
 import { TavernCharacterCard, TavernCharacterExpressions, TavernEmotionKey, type TavernPixelPreset } from './tavernTypes';
 import { expandTavernMacros } from './tavernMacros';
+import { renderTavernStoryString, type TavernStoryStringTemplateId } from './tavernStoryString';
 import {
   normalizeExpressions,
   normalizeSceneWallpaper,
@@ -1740,6 +1741,8 @@ export class TavernCardParser {
       stripExamples?: boolean;
       pinExamples?: boolean;
       preferCharacterPrompt?: boolean;
+      storyStringTemplateId?: TavernStoryStringTemplateId;
+      customStoryStringTemplate?: string;
     },
   ): string {
     const displayCharName = card.nickname || card.name;
@@ -1772,19 +1775,36 @@ export class TavernCardParser {
       ? expandTavernMacros(card.postHistoryInstructions, context).trim()
       : '';
 
-    const basePrompt = [
-      '【角色设定】',
-      '名字：' + displayCharName,
-      personality ? ('性格：' + personality) : '',
-      description ? ('背景与描述：' + description) : '',
-      detailed ? ('详细设定：' + detailed) : '',
-      options?.authorNoteBeforeScenario?.trim() || '',
-      scenario ? ('当前场景：' + scenario) : '',
-      options?.authorNoteAfterScenario?.trim() || '',
-      systemPromptAddon ? ('\n【附加设定】\n' + systemPromptAddon) : '',
-      mesExamples ? ('\n【对话范例】\n' + mesExamples) : '',
-      postHistoryInstructions ? ('\n【历史后置指令】\n' + postHistoryInstructions) : '',
-    ].filter(Boolean).join('\n').trim();
+    const useCustomStoryString = Boolean(
+      options?.storyStringTemplateId && options.storyStringTemplateId !== 'default',
+    );
+    const basePrompt = useCustomStoryString
+      ? [
+          renderTavernStoryString(options?.storyStringTemplateId, options?.customStoryStringTemplate, {
+            char: displayCharName,
+            user: context.user || '旅人',
+            description: [description, detailed].filter(Boolean).join('\n'),
+            personality,
+            scenario: [options?.authorNoteBeforeScenario?.trim(), scenario, options?.authorNoteAfterScenario?.trim()].filter(Boolean).join('\n'),
+            persona: context.persona,
+            mesExamples,
+          }),
+          systemPromptAddon ? ('\n【附加设定】\n' + systemPromptAddon) : '',
+          postHistoryInstructions ? ('\n【历史后置指令】\n' + postHistoryInstructions) : '',
+        ].filter(Boolean).join('\n').trim()
+      : [
+          '【角色设定】',
+          '名字：' + displayCharName,
+          personality ? ('性格：' + personality) : '',
+          description ? ('背景与描述：' + description) : '',
+          detailed ? ('详细设定：' + detailed) : '',
+          options?.authorNoteBeforeScenario?.trim() || '',
+          scenario ? ('当前场景：' + scenario) : '',
+          options?.authorNoteAfterScenario?.trim() || '',
+          systemPromptAddon ? ('\n【附加设定】\n' + systemPromptAddon) : '',
+          mesExamples ? ('\n【对话范例】\n' + mesExamples) : '',
+          postHistoryInstructions ? ('\n【历史后置指令】\n' + postHistoryInstructions) : '',
+        ].filter(Boolean).join('\n').trim();
 
     if (!card.hardwareEnchanted) {
       return basePrompt;

@@ -70,11 +70,18 @@ import {
   applyLogitBiasPreset,
   buildLogitBiasEntries,
   compileLogitBiasEntries,
+  deleteCustomLogitBiasPreset,
+  exportLogitBiasPresetsJson,
+  importLogitBiasPresetsJson,
+  loadCustomLogitBiasPresets,
   loadLogitBiasMetaMap,
   saveLogitBiasMetaMap,
   TAVERN_LOGIT_BIAS_PRESETS,
+  upsertCustomLogitBiasPreset,
   type TavernLogitBiasMetaRecord,
+  type TavernLogitBiasPreset,
 } from '../../core/tavern/tavernLogitBias';
+import { TAVERN_STORY_STRING_PRESETS, type TavernStoryStringTemplateId } from '../../core/tavern/tavernStoryString';
 import {
   detectTavernBalanceProvider,
   queryTavernApiBalance,
@@ -182,6 +189,8 @@ export const TavernApiTab: React.FC = () => {
   const systemTtsEngine = useAppStore((state) => state.safetyConfig.ttsEngine);
   const [speakerVoiceNameDraft, setSpeakerVoiceNameDraft] = useState('');
   const [speakerVoiceIdDraft, setSpeakerVoiceIdDraft] = useState('');
+  const [customBiasPresets, setCustomBiasPresets] = useState<TavernLogitBiasPreset[]>(() => loadCustomLogitBiasPresets());
+  const [customBiasPresetName, setCustomBiasPresetName] = useState('');
   const systemModelId = systemLlmConfig.model;
   const [activeSection, setActiveSection] = useState<ActiveSection>('model');
   const [settingQuery, setSettingQuery] = useState('');
@@ -1866,7 +1875,7 @@ export const TavernApiTab: React.FC = () => {
                             return (
                               <>
                                 <div className="flex flex-wrap items-center gap-1">
-                                  <span className="text-[9px] font-bold text-slate-500">一键预设：</span>
+                                  <span className="text-[9px] font-bold text-slate-500">内置预设：</span>
                                   {TAVERN_LOGIT_BIAS_PRESETS.map((preset) => (
                                     <button
                                       key={preset.id}
@@ -1878,6 +1887,78 @@ export const TavernApiTab: React.FC = () => {
                                       + {preset.name}
                                     </button>
                                   ))}
+                                </div>
+                                <div className="space-y-1 rounded-xl border border-violet-100 bg-violet-50/40 p-2">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <input
+                                      type="text"
+                                      value={customBiasPresetName}
+                                      onChange={(e) => setCustomBiasPresetName(e.target.value.slice(0, 40))}
+                                      placeholder="把当前偏置列表另存为命名方案…"
+                                      className="min-w-[140px] flex-1 rounded-lg border border-violet-200 bg-white px-2 py-1 text-[9.5px] text-slate-800 outline-none focus:border-violet-400"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={!customBiasPresetName.trim() || visualEntries.filter((e) => e.enabled).length === 0}
+                                      onClick={() => {
+                                        const next = upsertCustomLogitBiasPreset(customBiasPresets, customBiasPresetName, visualEntries);
+                                        setCustomBiasPresets(next);
+                                        setCustomBiasPresetName('');
+                                      }}
+                                      className="rounded-lg bg-violet-600 px-2.5 py-1 text-[9.5px] font-bold text-white disabled:opacity-40"
+                                    >
+                                      保存方案
+                                    </button>
+                                    {customBiasPresets.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                                            void navigator.clipboard.writeText(exportLogitBiasPresetsJson(customBiasPresets));
+                                          }
+                                        }}
+                                        className="rounded-lg border border-violet-200 bg-white px-2 py-1 text-[9.5px] font-bold text-violet-700 hover:bg-violet-50"
+                                      >
+                                        复制 JSON
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const raw = typeof window !== 'undefined' ? window.prompt('粘贴词元偏置方案 JSON：') : null;
+                                        if (!raw) return;
+                                        const res = importLogitBiasPresetsJson(customBiasPresets, raw);
+                                        if (res.ok) setCustomBiasPresets(res.presets);
+                                      }}
+                                      className="rounded-lg border border-violet-200 bg-white px-2 py-1 text-[9.5px] font-bold text-slate-600 hover:bg-violet-50"
+                                    >
+                                      导入
+                                    </button>
+                                  </div>
+                                  {customBiasPresets.length > 0 && (
+                                    <div className="flex flex-wrap gap-1 pt-0.5">
+                                      {customBiasPresets.map((preset) => (
+                                        <span key={preset.id} className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2 py-0.5 text-[9px] font-bold text-indigo-800">
+                                          <button
+                                            type="button"
+                                            title={`点击替换为方案「${preset.name}」（${preset.entries.length} 条）`}
+                                            onClick={() => commitVisualEntries(applyLogitBiasPreset(visualEntries, preset.id, customBiasPresets, true))}
+                                            className="hover:underline"
+                                          >
+                                            ★ {preset.name} ({preset.entries.length})
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setCustomBiasPresets(deleteCustomLogitBiasPreset(customBiasPresets, preset.id))}
+                                            className="text-slate-400 hover:text-rose-600"
+                                            aria-label={`删除偏置方案 ${preset.name}`}
+                                          >
+                                            ×
+                                          </button>
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
                                 </div>
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <input
@@ -3341,6 +3422,105 @@ export const TavernApiTab: React.FC = () => {
                     />
                     手机机身触觉震动反馈（滑动切 Swipe、急停重击、微脉冲同步震动）
                   </label>
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.worldInfoOverflowAlert !== false}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        worldInfoOverflowAlert: event.target.checked ? undefined : false,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    世界书预算溢出告警条（条目超出 Token 预算被裁切时弹出提醒，ST world_info_overflow_alert）
+                  </label>
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.multiBubbleImMode === true}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        multiBubbleImMode: event.target.checked || undefined,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    💬 即时聊天连发多气泡展示（按空行将 AI 普通多段回复拆为连续短气泡，不改动历史）
+                  </label>
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.autoGenerateInlineSceneImages === true}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        autoGenerateInlineSceneImages: event.target.checked || undefined,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    🎨 检测到 AI 正文内嵌 [IMG: ...] / &lt;scene_img&gt; 标签时自动调用生图（关闭时仍可手点卡片生图）
+                  </label>
+
+                  <div className="sm:col-span-2 grid grid-cols-1 gap-2 sm:grid-cols-2 rounded-2xl border border-pink-100 bg-pink-50/35 p-2.5">
+                    <label className="text-[10px] font-bold text-slate-700">
+                      玩家发言宏展开（ST replace_macro_in_input）
+                      <select
+                        value={generationConfig.expandUserInputMacros || 'off'}
+                        onChange={(e) => {
+                          const v = e.target.value as 'off' | 'prompt_only' | 'display_and_prompt';
+                          setGenerationConfig((prev) => ({ ...prev, expandUserInputMacros: v === 'off' ? undefined : v }));
+                        }}
+                        className="mt-1 w-full rounded-xl border border-pink-200 bg-white px-2.5 py-1.5 text-[10.5px] text-slate-800"
+                      >
+                        <option value="off">关闭（玩家消息保持原文）</option>
+                        <option value="prompt_only">仅发送给模型时展开（界面保留原宏）</option>
+                        <option value="display_and_prompt">展示与发送同步展开（如 {'{{roll::1d20}}'}）</option>
+                      </select>
+                    </label>
+                    <label className="text-[10px] font-bold text-slate-700">
+                      🚩 定时无感检查点间隔（Auto-Checkpoint）
+                      <select
+                        value={generationConfig.autoCheckpointInterval ?? 0}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setGenerationConfig((prev) => ({ ...prev, autoCheckpointInterval: v >= 5 ? v : undefined }));
+                        }}
+                        className="mt-1 w-full rounded-xl border border-pink-200 bg-white px-2.5 py-1.5 text-[10.5px] text-slate-800"
+                      >
+                        <option value={0}>关闭（仅手动打存档点）</option>
+                        <option value={10}>每 10 轮自动保存检查点</option>
+                        <option value={15}>每 15 轮自动保存检查点</option>
+                        <option value={20}>每 20 轮自动保存检查点</option>
+                        <option value={30}>每 30 轮自动保存检查点</option>
+                      </select>
+                    </label>
+                    <label className="text-[10px] font-bold text-slate-700 sm:col-span-2">
+                      📜 Story String / Context Template 角色设定拼装模板
+                      <select
+                        value={generationConfig.storyStringTemplateId || 'default'}
+                        onChange={(e) => {
+                          const v = e.target.value as TavernStoryStringTemplateId;
+                          setGenerationConfig((prev) => ({ ...prev, storyStringTemplateId: v === 'default' ? undefined : v }));
+                        }}
+                        className="mt-1 w-full rounded-xl border border-pink-200 bg-white px-2.5 py-1.5 text-[10.5px] text-slate-800"
+                      >
+                        {TAVERN_STORY_STRING_PRESETS.map((tpl) => (
+                          <option key={tpl.id} value={tpl.id}>{tpl.name} — {tpl.description}</option>
+                        ))}
+                        <option value="custom">自定义 Story String 模板…</option>
+                      </select>
+                    </label>
+                    {generationConfig.storyStringTemplateId === 'custom' && (
+                      <textarea
+                        rows={4}
+                        value={generationConfig.customStoryStringTemplate || TAVERN_STORY_STRING_PRESETS[0].template}
+                        onChange={(e) => setGenerationConfig((prev) => ({
+                          ...prev,
+                          customStoryStringTemplate: e.target.value.slice(0, 3000),
+                        }))}
+                        placeholder="支持 {{#if description}}...{{/if}}、{{char}}、{{user}}、{{personality}}、{{scenario}}、{{persona}}、{{mesExamples}}"
+                        className="sm:col-span-2 w-full rounded-xl border border-pink-200 bg-white p-2 font-mono text-[10px] text-slate-800 outline-none focus:border-pink-400"
+                      />
+                    )}
+                  </div>
                   {/* Wave 33: ST 1.19 官方系统提示词 & 采样器一键预设库 */}
                   <div className="sm:col-span-2 rounded-2xl border border-indigo-200/80 bg-indigo-50/40 p-3 space-y-2" data-st-official-presets-panel="true">
                     <div className="flex items-center justify-between gap-2">

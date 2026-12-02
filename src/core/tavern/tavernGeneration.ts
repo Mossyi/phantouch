@@ -158,6 +158,20 @@ export interface TavernGenerationConfig {
   ttsNarratorVoiceId?: string;
   /** ST 1.19 `extensions/tts: voiceMap`：群聊/多角色按发言人名称映射专属音色 ID */
   ttsSpeakerVoiceMap?: Record<string, string>;
+  /** ST 1.19 `world_info_overflow_alert`：世界书命中条目超预算被裁切时弹出轻量提醒（默认 true） */
+  worldInfoOverflowAlert?: boolean;
+  /** ST 1.19 `replace_macro_in_input`：玩家发言中的宏（{{roll}} / {{char}} / {{random}}）自动展开策略 */
+  expandUserInputMacros?: 'off' | 'prompt_only' | 'display_and_prompt';
+  /** ST 1.19 `context-template.js` Story String 设定包装模板 */
+  storyStringTemplateId?: 'default' | 'xml_structured' | 'literary_script' | 'compact_budget' | 'chatml_minimal' | 'custom';
+  /** 自定义 Story String 模板文本（仅 storyStringTemplateId === 'custom' 时生效） */
+  customStoryStringTemplate?: string;
+  /** 检测到 AI 正文内嵌 [IMG: ...] / <scene_img> 标签时自动触发配图（默认 false，手动一键点击生图始终可用） */
+  autoGenerateInlineSceneImages?: boolean;
+  /** 每隔 N 轮自动打一个轻量检查点（0 = 关闭；范围 5..100） */
+  autoCheckpointInterval?: number;
+  /** 即时聊天连发多气泡展示模式（将 AI 多段普通文本按空行拆分为连续短气泡，不改动底层历史） */
+  multiBubbleImMode?: boolean;
   /** ST 1.19 `reasoning.auto_expand`：AI 思维链思考块默认自动展开（默认折叠） */
   reasoningAutoExpand?: boolean;
   /** ST 1.19 `message_token_count_enabled`：每条消息显示估算 Token 数与耗时信息（默认开启，设为 false 隐藏） */
@@ -465,6 +479,21 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
         .slice(0, 40);
       return entries.length > 0 ? { ttsSpeakerVoiceMap: Object.fromEntries(entries) } : {};
     })(),
+    ...(raw.worldInfoOverflowAlert === false ? { worldInfoOverflowAlert: false } : {}),
+    ...(raw.expandUserInputMacros === 'prompt_only' || raw.expandUserInputMacros === 'display_and_prompt'
+      ? { expandUserInputMacros: raw.expandUserInputMacros }
+      : {}),
+    ...(typeof raw.storyStringTemplateId === 'string' && ['default', 'xml_structured', 'literary_script', 'compact_budget', 'chatml_minimal', 'custom'].includes(raw.storyStringTemplateId) && raw.storyStringTemplateId !== 'default'
+      ? { storyStringTemplateId: raw.storyStringTemplateId as TavernGenerationConfig['storyStringTemplateId'] }
+      : {}),
+    ...(typeof raw.customStoryStringTemplate === 'string' && raw.customStoryStringTemplate.trim()
+      ? { customStoryStringTemplate: raw.customStoryStringTemplate.slice(0, 3_000) }
+      : {}),
+    ...(raw.autoGenerateInlineSceneImages === true ? { autoGenerateInlineSceneImages: true } : {}),
+    ...(raw.autoCheckpointInterval !== undefined && Number(raw.autoCheckpointInterval) >= 5
+      ? { autoCheckpointInterval: finiteNumber(raw.autoCheckpointInterval, 0, 5, 100, 0) }
+      : {}),
+    ...(raw.multiBubbleImMode === true ? { multiBubbleImMode: true } : {}),
     ...(raw.reasoningAutoExpand === true ? { reasoningAutoExpand: true } : {}),
     ...(raw.showMessageTokenCount === false ? { showMessageTokenCount: false } : {}),
     ...(raw.touchSwipeGestures === false ? { touchSwipeGestures: false } : {}),

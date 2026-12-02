@@ -359,6 +359,8 @@ import {
 import { buildTavernThinkingTranslationPrompt, buildTavernTranslationPrompt, cleanTranslatedOutput, loadTavernTranslationConfig, shouldSkipTranslationForTargetLang } from '../../core/tavern/tavernTranslator';
 import { deleteSingleSwipeAt, pruneUnpinnedSwipes } from '../../core/tavern/tavernSwipeGallery';
 import { recordMessageEditSnapshot, undoMessageEditSnapshot } from '../../core/tavern/tavernMessageEditHistory';
+import { auditTavernPromptCache } from '../../core/tavern/tavernCacheAudit';
+import { extractInlineSceneImageDirectives } from '../../core/tavern/tavernInlineSceneImg';
 import {
   StreamingSpeechSentenceBuffer,
   loadTavernCustomTtsConfig,
@@ -8804,12 +8806,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         }
       }
 
+      const userDisplayContent = !isOOC
+        && preGenCfg.expandUserInputMacros === 'display_and_prompt'
+        && finalContent
+        ? expandTavernMacros(finalContent, buildRichMacroContext(messagesRef.current, userName, chatVariables))
+        : finalContent;
+
       userMsg = isSilentEmptyAdvance
         ? null
         : {
             id: createMessageId('msg'),
             role: 'user',
-            content: finalContent,
+            content: userDisplayContent,
             isOOC,
             images: uploadedImages.length > 0 ? uploadedImages : undefined,
             ...(uploadedAudios.length > 0 ? { audioLabels: uploadedAudios.map((a) => a.name) } : {}),
@@ -8833,7 +8841,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         const depth = nextMessages.length - 1 - idx;
         if (message.role === 'user') {
           const captionSuffix = formatImageCaptionsForContext(message.imageCaptions, { user: userName, char: activeCard.nickname || activeCard.name });
-          const withCaption = captionSuffix ? `${message.content}\n${captionSuffix}` : message.content;
+          const rawUserPromptContent = !message.isOOC && currentGenerationConfig.expandUserInputMacros === 'prompt_only'
+            ? expandTavernMacros(message.content, preSendMacroCtx)
+            : message.content;
+          const withCaption = captionSuffix ? `${rawUserPromptContent}\n${captionSuffix}` : rawUserPromptContent;
           const isCurrentAudioTurn = Boolean(userMsg && message.id === userMsg.id && uploadedAudios.length > 0);
           return {
             ...message,
@@ -9030,13 +9041,21 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       if (!requestAlive()) return;
       const allLorebookMatches = combinedWorldbookResult.matches.filter((match) => !match.entry.constant);
       const droppedCount = combinedWorldbookResult.droppedMatches.length;
-      if (allLorebookMatches.length > 0 || droppedCount > 0) {
+      const showOverflowAlert = droppedCount > 0 && currentGenerationConfig.worldInfoOverflowAlert !== false;
+      if (allLorebookMatches.length > 0 || showOverflowAlert) {
         const hitLabel = allLorebookMatches.length > 0
           ? `📚 剧情世界书：${allLorebookMatches.slice(0, 4).map((match) => `${match.triggerSource === 'vector' ? '🧠' : ''}${match.entry.name || match.entry.keywords[0] || '常驻设定'}`).join('、')}`
           : '📚 剧情世界书';
-        const overflowSuffix = droppedCount > 0 ? `（⚠️ ${droppedCount} 条超出预算未注入）` : '';
+        const droppedNames = combinedWorldbookResult.droppedMatches
+          .slice(0, 3)
+          .map((d) => d.entryName)
+          .filter(Boolean)
+          .join('、');
+        const overflowSuffix = showOverflowAlert
+          ? `（⚠️ 预算溢出裁切 ${droppedCount} 条${droppedNames ? `：${droppedNames}${droppedCount > 3 ? '…' : ''}` : ''}）`
+          : '';
         setLorebookToast(`${hitLabel}${overflowSuffix}`);
-        setTimeout(() => setLorebookToast(null), droppedCount > 0 ? 4500 : 3000);
+        setTimeout(() => setLorebookToast(null), showOverflowAlert ? 5500 : 3000);
       }
       const activeImmersiveStory = activeSession ? activeSession.immersiveStory === true : immersiveStory;
       const useImmersiveStory = activeImmersiveStory && !isOOC;
@@ -9369,6 +9388,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         stripExamples: stripExamplesNow,
         pinExamples: pinExamplesNow,
         preferCharacterPrompt: preferCharPromptNow,
+        storyStringTemplateId: currentGenerationConfig.storyStringTemplateId,
+        customStoryStringTemplate: currentGenerationConfig.customStoryStringTemplate,
       });
       const automaticBasePrompt = [
         memoryBeforePromptText,
@@ -10348,6 +10369,17 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       maybeAutoUpdateMemory(completedMessages);
       void runAutoQuickReplies('ai');
 
+      // Wave 41: 定时无感检查点（Auto-Checkpoint，每隔 N 轮自动保存一次轻量存档点）
+      const autoCpInterval = currentGenerationConfig.autoCheckpointInterval ?? 0;
+      if (!isOOC && autoCpInterval >= 5) {
+        const aiTurnCount = completedMessages.filter(
+          (m) => m.role === 'assistant' && !String(m.id || '').startsWith('msg_err'),
+        ).length;
+        if (aiTurnCount > 0 && aiTurnCount % autoCpInterval === 0) {
+          void saveArchive('checkpoint');
+        }
+      }
+
       // 动态场景背景库自动切图（Feature #7：命中剧情关键词或沉浸模式 place 字段时自动切换背景）
       if (
         !isOOC
@@ -10655,6 +10687,29 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             prompt: composedImg.prompt,
             negativePrompt: composedImg.negativePrompt,
             styleName: activeImgStyle?.name || '默认画风',
+            setAsWallpaper: false,
+            automatic: true,
+          });
+        }
+      }
+
+      // 7. Wave 41: AI 正文内嵌 [IMG: ...] / <scene_img> 自动配图（需显式开启 autoGenerateInlineSceneImages）
+      if (
+        !isOocTurn
+        && !voiceTurnRef.current
+        && requestAlive()
+        && currentGenerationConfig.autoGenerateInlineSceneImages === true
+      ) {
+        const inlineDirs = extractInlineSceneImageDirectives(finalSpeechBody).directives;
+        if (inlineDirs.length > 0) {
+          const activeImgStyle = typeof resolveActiveTavernImageStyle === 'function'
+            ? resolveActiveTavernImageStyle()
+            : null;
+          void handleRunImagine({
+            mode: 'free_extend',
+            prompt: activeImgStyle?.prefix ? `${activeImgStyle.prefix}, ${inlineDirs[0].prompt}` : inlineDirs[0].prompt,
+            negativePrompt: activeImgStyle?.negative || '',
+            styleName: activeImgStyle?.name || '场景插画',
             setAsWallpaper: false,
             automatic: true,
           });
@@ -12933,6 +12988,19 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                   onSplitMessage={stableMsgHandlers.onSplitMessage}
                   onMergeWithPrevious={stableMsgHandlers.onMergeWithPrevious}
                   onMarkChapter={stableMsgHandlers.onMarkChapter}
+                  multiBubbleImMode={generationConfig.multiBubbleImMode === true}
+                  onTriggerInlineSceneImage={(scenePrompt) => {
+                    const activeImgStyle = typeof resolveActiveTavernImageStyle === 'function'
+                      ? resolveActiveTavernImageStyle()
+                      : null;
+                    void handleRunImagine({
+                      mode: 'free_extend',
+                      prompt: activeImgStyle?.prefix ? `${activeImgStyle.prefix}, ${scenePrompt}` : scenePrompt,
+                      negativePrompt: activeImgStyle?.negative || '',
+                      styleName: activeImgStyle?.name || '场景插画',
+                      setAsWallpaper: false,
+                    });
+                  }}
                   />
                 </React.Fragment>
               );
@@ -14988,6 +15056,42 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                 sources,
                 knownVariableKeys: Object.keys(chatVariables),
                 definedOutletNames: definedOutlets,
+              });
+            })()}
+            cacheAudit={(() => {
+              const allBooks = loadTavernWorldbooks().filter((b) => b.enabled && (!b.boundCardIds?.length || b.boundCardIds.includes(activeCard.id)));
+              const activePreset = jailbreakConfig.presets.find((p) => p.id === jailbreakConfig.activePresetId);
+              const liveModel = store.getTavernModelConfig();
+              const modelId = liveModel.provider === 'system' ? llmConfig.model : liveModel.model;
+              const wbEntries: Array<{ bookName: string; entryName: string; constant?: boolean; position?: string; content: string }> = [];
+              for (const book of allBooks) {
+                for (const entry of book.entries) {
+                  if (!entry.enabled) continue;
+                  wbEntries.push({
+                    bookName: book.name,
+                    entryName: entry.name || entry.keywords[0] || entry.id,
+                    constant: entry.constant,
+                    position: entry.position,
+                    content: entry.content || '',
+                  });
+                }
+              }
+              return auditTavernPromptCache({
+                systemPrompt: [activeCard.description, activeCard.personality, activeCard.scenario, activeCard.systemPromptAddon].filter(Boolean).join('\n\n'),
+                presetEntries: (activePreset?.entries || []).map((e) => ({
+                  name: e.name || e.id,
+                  enabled: e.enabled,
+                  position: e.position,
+                  content: e.content || '',
+                })),
+                authorNote: {
+                  enabled: authorNoteState.enabled,
+                  text: authorNoteState.note,
+                  position: authorNoteState.position,
+                },
+                worldbookMatches: wbEntries,
+                enablePromptCache: liveModel.enablePromptCache !== false,
+                modelId,
               });
             })()}
             wiTimedEffects={(() => {

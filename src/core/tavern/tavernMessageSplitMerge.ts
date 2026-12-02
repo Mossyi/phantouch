@@ -136,3 +136,26 @@ export const mergeMessageWithPrevious = <T extends SplittableMessage>(
   ];
   return { nextMessages, mergedIntoId: prev.id };
 };
+
+/**
+ * 即时聊天「微信连发多气泡展示」纯视觉分段器：
+ * 仅对不含 HTML 沙盒/围栏代码/Markdown 表格/状态栏的普通多段文本按空行拆分为 2..8 条视觉气泡；
+ * 绝不修改底层聊天数组或发给模型的上下文。
+ */
+export const splitImMultiBubbleSegments = (raw: string, maxBubbles = 8): string[] => {
+  const clean = String(raw || '').trim();
+  if (!clean) return [];
+  if (
+    /```|~~~|<\/?(?:div|table|style|script|html|iframe|svg|StatusBlock|status_block|status[1-9]|details|form|section)\b/i.test(clean)
+    || /^\s*\|.*\|\s*$/m.test(clean)
+  ) {
+    return [clean];
+  }
+  const paragraphs = clean
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (paragraphs.length < 2) return [clean];
+  if (paragraphs.length <= maxBubbles) return paragraphs;
+  return [...paragraphs.slice(0, maxBubbles - 1), paragraphs.slice(maxBubbles - 1).join('\n\n')];
+};

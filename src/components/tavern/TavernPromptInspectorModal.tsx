@@ -5,6 +5,7 @@ import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
 import { expandTavernMacros, type TavernMacroContext } from '../../core/tavern/tavernMacros';
 import { loadGlobalTavernVariables } from '../../core/tavern/tavernVariables';
 import type { MacroDiagnosticReport } from '../../core/tavern/tavernMacroDiagnostics';
+import type { TavernCacheAuditReport } from '../../core/tavern/tavernCacheAudit';
 import type { TavernWorldbookTimedEffectStatus } from '../../core/tavern/tavernWorldbooks';
 
 import type { TavernMessageUsage } from '../../core/tavern/tavernTypes';
@@ -50,11 +51,13 @@ export interface TavernPromptInspectorModalProps {
   summarizedHideableCount?: number;
   /** Wave 39: 全域宏 & Prompt 语法体检报告 */
   macroDiagnostics?: MacroDiagnosticReport | null;
+  /** Wave 41: Prompt Cache 缓存杀手体检报告 */
+  cacheAudit?: TavernCacheAuditReport | null;
   /** Wave 39: 世界书运行时粘性/冷却/延迟状态列表 */
   wiTimedEffects?: TavernWorldbookTimedEffectStatus[];
   onClearWiTimedEffect?: (bookId: string, entryId: string) => void;
   onResetAllWiTimedEffects?: () => void;
-  initialView?: 'wire' | 'dryrun' | 'macros' | 'diag' | 'wi_timed';
+  initialView?: 'wire' | 'dryrun' | 'macros' | 'diag' | 'wi_timed' | 'cache';
   onClose: () => void;
 }
 
@@ -73,6 +76,7 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
   onHideSummarizedFloors,
   summarizedHideableCount = 0,
   macroDiagnostics,
+  cacheAudit,
   wiTimedEffects = [],
   onClearWiTimedEffect,
   onResetAllWiTimedEffects,
@@ -82,7 +86,7 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
   const [query, setQuery] = useState('');
   const [collapsed, setCollapsed] = useState<Record<number, boolean>>({});
   const [copied, setCopied] = useState(false);
-  const [activeView, setActiveView] = useState<'wire' | 'dryrun' | 'macros' | 'diag' | 'wi_timed'>(
+  const [activeView, setActiveView] = useState<'wire' | 'dryrun' | 'macros' | 'diag' | 'wi_timed' | 'cache'>(
     initialView || (snapshot ? 'wire' : 'dryrun'),
   );
   const [macroDraft, setMacroDraft] = useState('你好 {{user}}，我是 {{char}}。现在是 {{date}} {{time}}（{{weekday}}），掷骰结果：{{roll::1d20}}。');
@@ -249,6 +253,17 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
             >
               ⏳ 时序态{wiTimedEffects.length > 0 ? ` (${wiTimedEffects.length})` : ''}
             </button>
+            {cacheAudit && (
+              <button
+                type="button"
+                onClick={() => setActiveView('cache')}
+                className={`rounded-full px-2.5 py-1 text-[10px] font-black transition ${
+                  activeView === 'cache' ? 'bg-emerald-600 text-white' : 'border border-emerald-200 bg-white text-slate-600 hover:bg-emerald-50'
+                }`}
+              >
+                🛡️ 缓存体检 {cacheAudit.grade}({cacheAudit.score})
+              </button>
+            )}
           </div>
 
           {activeView === 'wire' && snapshot && (
@@ -437,6 +452,49 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
                           提前解除
                         </button>
                       )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : activeView === 'cache' && cacheAudit ? (
+            <div className="space-y-3">
+              <div className={`rounded-2xl border p-3.5 ${
+                cacheAudit.grade === 'A'
+                  ? 'border-emerald-200 bg-emerald-50/70'
+                  : cacheAudit.grade === 'B'
+                    ? 'border-sky-200 bg-sky-50/70'
+                    : 'border-rose-200 bg-rose-50/70'
+              }`}>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-black text-slate-900">
+                    🛡️ Prompt Cache 缓存健康评级：{cacheAudit.grade} 级（{cacheAudit.score} / 100）
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[10px] font-bold">
+                    {cacheAudit.highCount > 0 && <span className="rounded-lg bg-rose-600 px-1.5 py-0.5 text-white">高危 {cacheAudit.highCount}</span>}
+                    {cacheAudit.mediumCount > 0 && <span className="rounded-lg bg-amber-500 px-1.5 py-0.5 text-white">注意 {cacheAudit.mediumCount}</span>}
+                    {cacheAudit.highCount === 0 && cacheAudit.mediumCount === 0 && <span className="rounded-lg bg-emerald-600 px-1.5 py-0.5 text-white">稳如磐石</span>}
+                  </div>
+                </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-slate-600">{cacheAudit.estimatedWasteHint}</p>
+              </div>
+              {cacheAudit.findings.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-emerald-200 bg-white p-6 text-center text-xs text-emerald-700">
+                  未在静态前缀区发现时间/随机/末条消息等缓存杀手，Claude / Gemini / DeepSeek 缓存前缀非常稳定！
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {cacheAudit.findings.map((f) => (
+                    <div key={f.id} className="rounded-2xl border border-slate-200 bg-white p-3 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-black text-slate-800">
+                        <span className={`rounded-md px-1.5 py-0.5 text-[9.5px] font-black text-white ${
+                          f.severity === 'high' ? 'bg-rose-600' : f.severity === 'medium' ? 'bg-amber-500' : 'bg-sky-600'
+                        }`}>
+                          {f.severity === 'high' ? '高危杀手' : f.severity === 'medium' ? '中度抖动' : '优化建议'}
+                        </span>
+                        <span>{f.title}</span>
+                      </div>
+                      <p className="text-[10.5px] leading-relaxed text-slate-600">💡 {f.suggestion}</p>
                     </div>
                   ))}
                 </div>
