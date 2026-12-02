@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { TavernStore } from '../../core/tavern/tavernData';
+import { TavernMacroAutocompletePopover } from './TavernMacroAutocomplete';
 import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
 import { buildTavernAuxiliaryLlmGenerationOptions } from '../../core/tavern/tavernConnectionProfiles';
 import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
@@ -138,6 +139,7 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
   const [errorNotice, setErrorNotice] = useState<string>('');
   const [dirty, setDirty] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
+  const [macroFocus, setMacroFocus] = useState<{ entryId: string; cursor: number; forceOpen: boolean } | null>(null);
   const [showSandbox, setShowSandbox] = useState(false);
   const [sandboxTrigger, setSandboxTrigger] = useState<TavernJailbreakTrigger>('normal');
   const [sandboxInput, setSandboxInput] = useState('请用简短两句话按当前设定回应我。');
@@ -1780,16 +1782,42 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
                         rows={compact ? 3 : 4}
                         maxLength={entry.position === 'prefill' ? TAVERN_JAILBREAK_MAX_PREFILL_LENGTH : TAVERN_JAILBREAK_MAX_FIELD_LENGTH}
                         value={entry.content}
-                        onChange={(event) => updateEntry(entry.id, { content: event.target.value })}
+                        onChange={(event) => {
+                          setMacroFocus({ entryId: entry.id, cursor: event.target.selectionStart ?? event.target.value.length, forceOpen: false });
+                          updateEntry(entry.id, { content: event.target.value });
+                        }}
+                        onKeyUp={(e) => setMacroFocus((prev) => ({ entryId: entry.id, cursor: e.currentTarget.selectionStart ?? 0, forceOpen: prev?.entryId === entry.id ? prev.forceOpen : false }))}
+                        onClick={(e) => setMacroFocus({ entryId: entry.id, cursor: e.currentTarget.selectionStart ?? 0, forceOpen: false })}
+                        onKeyDown={(e) => {
+                          if (e.ctrlKey && e.code === 'Space') {
+                            e.preventDefault();
+                            setMacroFocus({ entryId: entry.id, cursor: e.currentTarget.selectionStart ?? entry.content.length, forceOpen: true });
+                          } else if (e.key === 'Escape' && macroFocus?.entryId === entry.id) {
+                            setMacroFocus(null);
+                          }
+                        }}
                         placeholder={
                           entry.position === 'prefill'
                             ? '留空则不追加。若填写 `<thinking>\\n` 等思考预填，流式与成文阶段都会自动剥离闭合前的思考内容；若接口不支持 assistant 结尾请留空。'
                             : entry.position === 'in_chat'
                               ? `留空则不注入。@D${entry.depth} 表示插在倒数第 ${entry.depth} 条消息处（@D0 = 紧跟你的最新发言之后）……`
-                              : '留空则不注入。请在这里编写你自己的提示词，支持 {{char}} / {{user}} / {{lastUserMessage}} / {{// 注释}}……'
+                              : '留空则不注入。请在这里编写你自己的提示词，输入 {{ 或 Ctrl+Space 联想宏……'
                         }
                         className="w-full resize-y rounded-xl border border-pink-200 bg-white px-2.5 py-2 text-xs leading-relaxed text-slate-800 outline-none focus:border-rose-400"
                       />
+                      {macroFocus?.entryId === entry.id && (
+                        <TavernMacroAutocompletePopover
+                          value={entry.content}
+                          cursorPos={macroFocus.cursor}
+                          forceOpen={macroFocus.forceOpen}
+                          onDismiss={() => setMacroFocus(null)}
+                          onSelect={(nextText, nextCursor) => {
+                            const maxLen = entry.position === 'prefill' ? TAVERN_JAILBREAK_MAX_PREFILL_LENGTH : TAVERN_JAILBREAK_MAX_FIELD_LENGTH;
+                            updateEntry(entry.id, { content: nextText.slice(0, maxLen) });
+                            setMacroFocus({ entryId: entry.id, cursor: Math.min(nextCursor, maxLen), forceOpen: false });
+                          }}
+                        />
+                      )}
                     </div>
                   )}
                 </div>

@@ -3427,6 +3427,30 @@ export const TavernApiTab: React.FC = () => {
                   <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
                     <input
                       type="checkbox"
+                      checked={generationConfig.collapseCodeBlocks === true}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        collapseCodeBlocks: event.target.checked || undefined,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    长代码块默认折叠（ST collapse_code_blocks：超过 6 行的代码/JSON 块自带展开与复制栏）
+                  </label>
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.expandMessageActions === true}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        expandMessageActions: event.target.checked || undefined,
+                      }))}
+                      className="h-3.5 w-3.5 rounded accent-rose-500"
+                    />
+                    常驻展开气泡扩展操作栏（ST expand_message_actions：免点 ⋯ 直达编辑/收藏/分支等）
+                  </label>
+                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
+                    <input
+                      type="checkbox"
                       checked={generationConfig.streamFadeIn === true}
                       onChange={(event) => setGenerationConfig((prev) => ({
                         ...prev,
@@ -4246,6 +4270,15 @@ export const TavernApiTab: React.FC = () => {
                         className="h-3.5 w-3.5 accent-amber-600"
                       />
                       全局默认整词匹配
+                    </label>
+                    <label className="flex items-center gap-1.5 text-[10px] font-bold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={generationConfig.worldbookDefaultRecursiveScan === true}
+                        onChange={(e) => setGenerationConfig((prev) => ({ ...prev, worldbookDefaultRecursiveScan: e.target.checked || undefined }))}
+                        className="h-3.5 w-3.5 accent-amber-600"
+                      />
+                      全局默认递归扫描
                     </label>
                   </div>
                 </div>

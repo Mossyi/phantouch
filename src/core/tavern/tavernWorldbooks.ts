@@ -175,6 +175,8 @@ export interface TavernWorldbookMatchOptions {
   defaultCaseSensitive?: boolean;
   /** ST 1.19 `world_info_match_whole_words`：全局默认整词匹配 */
   defaultMatchWholeWords?: boolean;
+  /** Wave 43: ST `world_info_recursive` 全局默认开启递归扫描 */
+  defaultRecursiveScan?: boolean;
   /** 外部真实向量检索命中的条目键（`${bookId}::${entryId}`） */
   vectorMatchedEntryKeys?: Set<string>;
   /** 向量语义激活阈值（默认 0.20） */
@@ -1331,7 +1333,7 @@ export const matchTavernWorldbooks = (
     ...activeBooks.map((b) => b.minActivationsDepthMax ?? 0),
   );
   const maxMinActDepth = Math.min(messages.length || 1, depthCap > 0 ? depthCap : 40);
-  const hasAnyRecursiveBook = activeBooks.some((b) => b.recursiveScan === true);
+  const hasAnyRecursiveBook = options.defaultRecursiveScan === true || activeBooks.some((b) => b.recursiveScan === true);
   const maxGlobalPasses = hasAnyRecursiveBook
     ? 1 + Math.min(5, Math.max(1, Math.round(options.maxRecursionSteps ?? 3)))
     : 1;
@@ -1359,7 +1361,7 @@ export const matchTavernWorldbooks = (
     for (let pass = 0; pass < maxGlobalPasses; pass += 1) {
       const passCandidates: ScanCandidate[] = [];
       for (const { book, isCharBound, rawBookDepth, effectiveBookDepth, baseScanText } of bookMetaList) {
-        if (pass > 0 && book.recursiveScan !== true) continue;
+        if (pass > 0 && options.defaultRecursiveScan !== true && book.recursiveScan !== true) continue;
         for (const entry of book.entries) {
           const key = `${book.id}::${entry.id}`;
           if (!entry.enabled || matchedIds.has(key) || failedProbIds.has(key)) continue;
@@ -2553,6 +2555,7 @@ export const simulateTavernWorldbooks = (
     maxRecursionSteps?: number;
     defaultCaseSensitive?: boolean;
     defaultMatchWholeWords?: boolean;
+    defaultRecursiveScan?: boolean;
     minActivations?: number;
     minActivationsDepthMax?: number;
     insertionStrategy?: TavernWorldbookInsertionStrategy;
@@ -2589,6 +2592,7 @@ export const simulateTavernWorldbooks = (
         maxRecursionSteps: options?.maxRecursionSteps,
         defaultCaseSensitive: options?.defaultCaseSensitive,
         defaultMatchWholeWords: options?.defaultMatchWholeWords,
+        defaultRecursiveScan: options?.defaultRecursiveScan,
         minActivations: options?.minActivations,
         minActivationsDepthMax: options?.minActivationsDepthMax,
         insertionStrategy: options?.insertionStrategy,

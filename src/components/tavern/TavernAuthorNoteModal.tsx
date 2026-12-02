@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Pencil, X } from 'lucide-react';
+import { TavernMacroAutocompletePopover } from './TavernMacroAutocomplete';
 import {
   deleteCustomAuthorNoteTemplate,
   listAllAuthorNoteTemplates,
@@ -35,6 +36,9 @@ export const TavernAuthorNoteModal: React.FC<TavernAuthorNoteModalProps> = ({
   onSave,
   onNotice,
 }) => {
+  const noteTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const [noteCursor, setNoteCursor] = useState(0);
+  const [macroForceOpen, setMacroForceOpen] = useState(false);
   if (!open || typeof document === 'undefined') return null;
 
   return createPortal(
@@ -55,8 +59,47 @@ export const TavernAuthorNoteModal: React.FC<TavernAuthorNoteModalProps> = ({
           </label>
 
           <div>
-            <div className="mb-1 flex items-center justify-between"><label htmlFor="tavern-author-note" className="text-[10px] font-black text-slate-800">本轮导演要求</label><span className="text-[9px] text-slate-500">{authorNoteDraft.note.length}/{TAVERN_AUTHOR_NOTE_MAX_LENGTH}</span></div>
-            <textarea id="tavern-author-note" value={authorNoteDraft.note} onChange={(event) => setAuthorNoteDraft({ ...authorNoteDraft, note: event.target.value.slice(0, TAVERN_AUTHOR_NOTE_MAX_LENGTH) })} rows={7} placeholder="例如：下一幕转入雨夜车站；保持克制、悬疑的慢节奏；角色知道真相但暂时不说破；不要替玩家决定行动。" className="w-full resize-y rounded-2xl border border-amber-200 bg-white p-3 text-xs leading-relaxed text-slate-800 outline-none focus:border-amber-500" />
+            <div className="mb-1 flex items-center justify-between"><label htmlFor="tavern-author-note" className="text-[10px] font-black text-slate-800">本轮导演要求（输入 &#123;&#123; 或 Ctrl+Space 联想宏）</label><span className="text-[9px] text-slate-500">{authorNoteDraft.note.length}/{TAVERN_AUTHOR_NOTE_MAX_LENGTH}</span></div>
+            <textarea
+              ref={noteTextareaRef}
+              id="tavern-author-note"
+              value={authorNoteDraft.note}
+              onChange={(event) => {
+                setNoteCursor(event.target.selectionStart ?? event.target.value.length);
+                setMacroForceOpen(false);
+                setAuthorNoteDraft({ ...authorNoteDraft, note: event.target.value.slice(0, TAVERN_AUTHOR_NOTE_MAX_LENGTH) });
+              }}
+              onKeyUp={(e) => setNoteCursor(e.currentTarget.selectionStart ?? 0)}
+              onClick={(e) => setNoteCursor(e.currentTarget.selectionStart ?? 0)}
+              onKeyDown={(e) => {
+                if (e.ctrlKey && e.code === 'Space') {
+                  e.preventDefault();
+                  setNoteCursor(e.currentTarget.selectionStart ?? authorNoteDraft.note.length);
+                  setMacroForceOpen(true);
+                } else if (e.key === 'Escape' && macroForceOpen) {
+                  setMacroForceOpen(false);
+                }
+              }}
+              rows={7}
+              placeholder="例如：下一幕转入雨夜车站；保持克制、悬疑的慢节奏；角色知道真相但暂时不说破；不要替玩家决定行动。"
+              className="w-full resize-y rounded-2xl border border-amber-200 bg-white p-3 text-xs leading-relaxed text-slate-800 outline-none focus:border-amber-500"
+            />
+            <TavernMacroAutocompletePopover
+              value={authorNoteDraft.note}
+              cursorPos={noteCursor}
+              forceOpen={macroForceOpen}
+              onDismiss={() => setMacroForceOpen(false)}
+              onSelect={(nextText, nextCursor) => {
+                const clipped = nextText.slice(0, TAVERN_AUTHOR_NOTE_MAX_LENGTH);
+                setAuthorNoteDraft({ ...authorNoteDraft, note: clipped });
+                setMacroForceOpen(false);
+                setNoteCursor(Math.min(nextCursor, clipped.length));
+                window.requestAnimationFrame(() => {
+                  noteTextareaRef.current?.focus();
+                  noteTextareaRef.current?.setSelectionRange(nextCursor, nextCursor);
+                });
+              }}
+            />
           </div>
 
           <div className="grid grid-cols-1 gap-3 rounded-2xl border border-amber-200/80 bg-amber-50/40 p-3">

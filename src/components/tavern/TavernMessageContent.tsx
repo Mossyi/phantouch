@@ -238,6 +238,8 @@ export interface TavernMessageContentProps {
   onSelectOption?: (text: string) => void;
   forbidExternalMedia?: boolean;
   onAllowExternalMedia?: () => void;
+  /** Wave 43: 超过 6 行的代码/JSON 块默认折叠并带展开/复制栏 */
+  collapseCodeBlocks?: boolean;
 }
 
 export interface StatusPanelSection {
@@ -595,6 +597,7 @@ export const TavernMessageContent: React.FC<TavernMessageContentProps> = React.m
   onSelectOption,
   forbidExternalMedia = false,
   onAllowExternalMedia,
+  collapseCodeBlocks = false,
 }) => {
   const sanitizedContent = useMemo(() => {
     const visible = sanitizeTavernVisibleContent(content, isStreaming);
@@ -666,6 +669,34 @@ export const TavernMessageContent: React.FC<TavernMessageContentProps> = React.m
           );
         }
         if (block.kind === 'code') {
+          const lineCount = block.value.split('\n').length;
+          if (collapseCodeBlocks && lineCount > 6) {
+            return (
+              <details
+                key={idx}
+                data-tavern-collapsed-code="true"
+                className="my-1.5 overflow-hidden rounded-xl border border-slate-700/70 bg-slate-900/95 text-slate-100"
+              >
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-1.5 font-mono text-[10px] font-bold text-slate-300 hover:bg-slate-800/80">
+                  <span>💻 {block.lang || 'code'} · {lineCount} 行（点击展开）</span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void navigator.clipboard?.writeText(block.value);
+                    }}
+                    className="rounded-md border border-slate-600 bg-slate-800 px-2 py-0.5 text-[9px] font-bold text-slate-200 hover:bg-slate-700"
+                  >
+                    复制
+                  </button>
+                </summary>
+                <pre className="overflow-x-auto border-t border-slate-800 p-2.5 font-mono text-[10.5px] leading-relaxed text-slate-100">
+                  <code>{block.value}</code>
+                </pre>
+              </details>
+            );
+          }
           return (
             <pre key={idx} className="overflow-x-auto rounded-xl bg-slate-900/90 p-2.5 font-mono text-[10.5px] leading-relaxed text-slate-100">
               <code>{block.value}</code>

@@ -308,3 +308,190 @@ export const applyChatSystemPromptOverride = (
   const base = String(baseSystemPrompt || '').trim();
   return base ? `${base}\n\n[会话独立系统指令]\n${expanded}` : expanded;
 };
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Wave 43: ST 1.14+ 单会话示例对话覆写（Per-Chat Example Dialogue Override）
+// ─────────────────────────────────────────────────────────────────────────────
+
+const TAVERN_CHAT_EXAMPLE_OVERRIDE_KEY = 'ycy_tavern_chat_example_overrides_v1';
+const MAX_CHAT_EXAMPLE_ENTRIES = 120;
+const MAX_CHAT_EXAMPLE_CHARS = 8_000;
+
+export type TavernChatExampleOverrideMode = 'append' | 'replace' | 'disable';
+
+export interface TavernChatExampleOverride {
+  mode: TavernChatExampleOverrideMode;
+  text: string;
+  updatedAt: number;
+}
+
+const readChatExampleMap = (): Record<string, TavernChatExampleOverride> => {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(TAVERN_CHAT_EXAMPLE_OVERRIDE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, TavernChatExampleOverride> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+      const obj = v as Record<string, unknown>;
+      const mode: TavernChatExampleOverrideMode =
+        obj.mode === 'replace' || obj.mode === 'disable' ? obj.mode : 'append';
+      const text = typeof obj.text === 'string' ? obj.text.trim().slice(0, MAX_CHAT_EXAMPLE_CHARS) : '';
+      if (mode !== 'disable' && !text) continue;
+      out[k] = {
+        mode,
+        text,
+        updatedAt: Number.isFinite(Number(obj.updatedAt)) ? Number(obj.updatedAt) : Date.now(),
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+};
+
+const writeChatExampleMap = (map: Record<string, TavernChatExampleOverride>): boolean => {
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    const kept = Object.fromEntries(
+      Object.entries(map)
+        .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+        .slice(0, MAX_CHAT_EXAMPLE_ENTRIES),
+    );
+    localStorage.setItem(TAVERN_CHAT_EXAMPLE_OVERRIDE_KEY, JSON.stringify(kept));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export const loadChatExampleOverride = (
+  cardId?: string | null,
+  sessionId?: string | null,
+): TavernChatExampleOverride | null => {
+  const key = makeChatSysPromptKey(cardId, sessionId);
+  if (!key) return null;
+  return readChatExampleMap()[key] || null;
+};
+
+export const saveChatExampleOverride = (
+  cardId?: string | null,
+  sessionId?: string | null,
+  override?: { mode: TavernChatExampleOverrideMode; text?: string } | null,
+): TavernChatExampleOverride | null => {
+  const key = makeChatSysPromptKey(cardId, sessionId);
+  if (!key) return null;
+  const map = readChatExampleMap();
+  if (!override) {
+    delete map[key];
+    writeChatExampleMap(map);
+    return null;
+  }
+  const mode: TavernChatExampleOverrideMode =
+    override.mode === 'replace' || override.mode === 'disable' ? override.mode : 'append';
+  const cleanText = (override.text || '').trim().slice(0, MAX_CHAT_EXAMPLE_CHARS);
+  if (mode !== 'disable' && !cleanText) {
+    delete map[key];
+    writeChatExampleMap(map);
+    return null;
+  }
+  const entry: TavernChatExampleOverride = {
+    mode,
+    text: mode === 'disable' ? '' : cleanText,
+    updatedAt: Date.now(),
+  };
+  map[key] = entry;
+  writeChatExampleMap(map);
+  return entry;
+};
+
+export const applyChatExampleOverride = (
+  baseExampleMessages: string | undefined,
+  override: TavernChatExampleOverride | null | undefined,
+): string => {
+  const base = String(baseExampleMessages || '').trim();
+  if (!override) return base;
+  if (override.mode === 'disable') return '';
+  const extra = override.text.trim();
+  if (!extra) return base;
+  if (override.mode === 'replace') return extra;
+  return base ? `${base}\n\n${extra}` : extra;
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Wave 43: 角色卡专属「模型连接方案 + 破甲预设」自动联动绑定 (Auto-Pinning)
+// ─────────────────────────────────────────────────────────────────────────────
+
+const TAVERN_CARD_AUTO_PIN_KEY = 'ycy_tavern_card_auto_pins_v1';
+
+export interface TavernCardAutoPinConfig {
+  connectionProfileId?: string;
+  jailbreakPresetId?: string;
+  updatedAt: number;
+}
+
+export const loadAllCardAutoPins = (): Record<string, TavernCardAutoPinConfig> => {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(TAVERN_CARD_AUTO_PIN_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, TavernCardAutoPinConfig> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+      const obj = v as Record<string, unknown>;
+      const connectionProfileId = typeof obj.connectionProfileId === 'string' && obj.connectionProfileId.trim()
+        ? obj.connectionProfileId.trim().slice(0, 80)
+        : undefined;
+      const jailbreakPresetId = typeof obj.jailbreakPresetId === 'string' && obj.jailbreakPresetId.trim()
+        ? obj.jailbreakPresetId.trim().slice(0, 80)
+        : undefined;
+      if (!connectionProfileId && !jailbreakPresetId) continue;
+      out[k] = {
+        ...(connectionProfileId ? { connectionProfileId } : {}),
+        ...(jailbreakPresetId ? { jailbreakPresetId } : {}),
+        updatedAt: Number.isFinite(Number(obj.updatedAt)) ? Number(obj.updatedAt) : Date.now(),
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+};
+
+export const loadCardAutoPin = (cardId?: string | null): TavernCardAutoPinConfig | null => {
+  const c = sanitizeId(cardId);
+  if (!c) return null;
+  return loadAllCardAutoPins()[c] || null;
+};
+
+export const saveCardAutoPin = (
+  cardId?: string | null,
+  patch?: { connectionProfileId?: string | null; jailbreakPresetId?: string | null } | null,
+): TavernCardAutoPinConfig | null => {
+  const c = sanitizeId(cardId);
+  if (!c || typeof localStorage === 'undefined') return null;
+  const map = loadAllCardAutoPins();
+  const connectionProfileId = typeof patch?.connectionProfileId === 'string' && patch.connectionProfileId.trim()
+    ? patch.connectionProfileId.trim().slice(0, 80)
+    : undefined;
+  const jailbreakPresetId = typeof patch?.jailbreakPresetId === 'string' && patch.jailbreakPresetId.trim()
+    ? patch.jailbreakPresetId.trim().slice(0, 80)
+    : undefined;
+  if (!connectionProfileId && !jailbreakPresetId) {
+    delete map[c];
+    try { localStorage.setItem(TAVERN_CARD_AUTO_PIN_KEY, JSON.stringify(map)); } catch {}
+    return null;
+  }
+  const next: TavernCardAutoPinConfig = {
+    ...(connectionProfileId ? { connectionProfileId } : {}),
+    ...(jailbreakPresetId ? { jailbreakPresetId } : {}),
+    updatedAt: Date.now(),
+  };
+  map[c] = next;
+  try { localStorage.setItem(TAVERN_CARD_AUTO_PIN_KEY, JSON.stringify(map)); } catch {}
+  return next;
+};

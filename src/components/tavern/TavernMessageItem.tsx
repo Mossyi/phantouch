@@ -35,6 +35,7 @@ import { applyCollapseNewlines, applyMarkdownEscapeStrings, fixGeneratedMarkdown
 import { extractScopedInlineStyles, isSentenceTruncated } from '../../core/tavern/tavernTextSanitizer';
 import { TavernMessageContent, cleanTavernDisplayMarkup } from './TavernMessageContent';
 import { extractInlineSceneImageDirectives } from '../../core/tavern/tavernInlineSceneImg';
+import { extractInlineQrButtons, stripInlineQrButtonTokens } from '../../core/tavern/tavernQrInlineButtons';
 import { splitImMultiBubbleSegments } from '../../core/tavern/tavernMessageSplitMerge';
 import { ImmersiveStoryCard } from './ImmersiveStoryCard';
 import { TavernSandboxFrame, type TavernSandboxContextSnapshot } from './TavernSandboxFrame';
@@ -172,6 +173,10 @@ export interface TavernMessageItemProps {
   onSplitMessage?: (msg: ChatMsg) => void;
   onMergeWithPrevious?: (msg: ChatMsg) => void;
   onMarkChapter?: (msg: ChatMsg) => void;
+  /** Wave 43: ST power-user 长代码块默认折叠与常驻操作栏 + 社区 [QR: ...] 交互胶囊 */
+  collapseCodeBlocks?: boolean;
+  expandMessageActions?: boolean;
+  onTriggerInlineQr?: (target: string, label: string) => void;
 }
 
 export const areTavernMessageItemPropsEqual = (
@@ -223,6 +228,8 @@ export const areTavernMessageItemPropsEqual = (
     || prev.chapterTitle !== next.chapterTitle
     || prev.canSplit !== next.canSplit
     || prev.canMergePrev !== next.canMergePrev
+    || prev.collapseCodeBlocks !== next.collapseCodeBlocks
+    || prev.expandMessageActions !== next.expandMessageActions
   ) {
     return false;
   }
@@ -355,6 +362,9 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   onSplitMessage,
   onMergeWithPrevious,
   onMarkChapter,
+  collapseCodeBlocks = false,
+  expandMessageActions = false,
+  onTriggerInlineQr,
 }) => {
   const [thinkingOpen, setThinkingOpen] = React.useState(reasoningAutoExpand);
   React.useEffect(() => {
@@ -1105,7 +1115,10 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
               const sceneImgParsed = !isUser
                 ? extractInlineSceneImageDirectives(displayProseText)
                 : { cleanedText: displayProseText, directives: [] };
-              const proseBody = sceneImgParsed.cleanedText;
+              const inlineQrButtons = !isUser ? extractInlineQrButtons(sceneImgParsed.cleanedText) : [];
+              const proseBody = inlineQrButtons.length > 0
+                ? stripInlineQrButtonTokens(sceneImgParsed.cleanedText)
+                : sceneImgParsed.cleanedText;
               const imBubbles = multiBubbleImMode && !isUser && !isLoading
                 ? splitImMultiBubbleSegments(proseBody)
                 : [proseBody];
@@ -1126,6 +1139,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                         onSelectOption={segIdx === imBubbles.length - 1 ? onPickNativeOption : undefined}
                         forbidExternalMedia={forbidExternalMedia}
                         onAllowExternalMedia={onAllowExternalMedia}
+                        collapseCodeBlocks={collapseCodeBlocks}
                       />
                       {segIdx === imBubbles.length - 1 && isBookmarked && (
                         <span className="ml-1.5 inline-flex items-center text-amber-400 align-middle" title="已收藏">
@@ -1150,6 +1164,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                     onSelectOption={!isUser ? onPickNativeOption : undefined}
                     forbidExternalMedia={!isUser && forbidExternalMedia}
                     onAllowExternalMedia={onAllowExternalMedia}
+                    collapseCodeBlocks={collapseCodeBlocks}
                   />
                   {isBookmarked && (
                     <span className="ml-1.5 inline-flex items-center text-amber-400 align-middle" title="已收藏">
@@ -1161,6 +1176,21 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
               return (
                 <>
                   {Boolean(proseBody) && wrapOldProse(proseNode, proseBody.length)}
+                  {inlineQrButtons.length > 0 && (
+                    <div data-tavern-inline-qr-btns="true" className="mt-1.5 flex flex-wrap gap-1.5">
+                      {inlineQrButtons.map((btn, bi) => (
+                        <button
+                          key={`${btn.target}_${bi}`}
+                          type="button"
+                          onClick={() => onTriggerInlineQr?.(btn.target, btn.label)}
+                          className="inline-flex items-center gap-1 rounded-full border border-violet-200/90 bg-gradient-to-r from-violet-50 to-pink-50 px-2.5 py-1 text-[10px] font-black text-violet-800 shadow-2xs transition hover:border-violet-300 hover:from-violet-100 hover:to-pink-100 active:scale-95"
+                        >
+                          <span>⚡</span>
+                          <span>{btn.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {sceneImgParsed.directives.length > 0 && (
                     <div data-tavern-inline-scene-imgs="true" className="mt-1.5 space-y-1.5">
                       {sceneImgParsed.directives.map((dir) => (
@@ -1444,7 +1474,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                 <MoreHorizontal className="h-3.5 w-3.5" />
               </button>
             </div>
-            {showMoreActions && (
+            {(expandMessageActions || showMoreActions) && (
               <div className={`mt-1 flex flex-wrap items-center gap-1 rounded-xl border px-2 py-1 ${showImmersive ? 'border-rose-300/25 bg-black/35 text-rose-200/85' : 'border-pink-100/90 bg-pink-50/40 text-slate-500'}`}>
                 <button onClick={() => { setShowMoreActions(false); onSaveCheckpoint(msg); }} aria-label="保存消息检查点" title="保存到这条回复并创建分支检查点" className={`flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[9px] font-bold transition-colors ${showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'hover:bg-white hover:text-pink-600'}`}><GitBranch className="h-3 w-3" /><span>分支</span></button>
                 {onRewriteMessage && (

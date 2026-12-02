@@ -179,6 +179,12 @@ export interface TavernGenerationConfig {
   qualityGuard?: TavernQualityGuardConfig;
   /** Wave 42: 快捷篇幅/节奏目标（off/short/medium/long，@D1 软引导不破坏前缀缓存） */
   replyLengthTarget?: TavernReplyLengthTarget;
+  /** Wave 43: ST `power-user.js` 超过 6 行的代码/JSON 块默认折叠并带展开/复制栏 */
+  collapseCodeBlocks?: boolean;
+  /** Wave 43: ST `power-user.js: expand_message_actions` 常驻展示每条气泡高频操作栏 */
+  expandMessageActions?: boolean;
+  /** Wave 43: ST `world_info_recursive` 全局默认启用世界书递归扫描 */
+  worldbookDefaultRecursiveScan?: boolean;
   /** ST 1.19 `reasoning.auto_expand`：AI 思维链思考块默认自动展开（默认折叠） */
   reasoningAutoExpand?: boolean;
   /** ST 1.19 `message_token_count_enabled`：每条消息显示估算 Token 数与耗时信息（默认开启，设为 false 隐藏） */
@@ -510,6 +516,9 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
       const target = normalizeReplyLengthTarget(raw.replyLengthTarget);
       return target !== 'off' ? { replyLengthTarget: target } : {};
     })(),
+    ...(raw.collapseCodeBlocks === true ? { collapseCodeBlocks: true } : {}),
+    ...(raw.expandMessageActions === true ? { expandMessageActions: true } : {}),
+    ...(raw.worldbookDefaultRecursiveScan === true ? { worldbookDefaultRecursiveScan: true } : {}),
     ...(raw.reasoningAutoExpand === true ? { reasoningAutoExpand: true } : {}),
     ...(raw.showMessageTokenCount === false ? { showMessageTokenCount: false } : {}),
     ...(raw.touchSwipeGestures === false ? { touchSwipeGestures: false } : {}),

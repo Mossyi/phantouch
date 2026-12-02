@@ -1851,6 +1851,7 @@ export class TavernCardParser {
       maxRecursionSteps?: number;
       defaultCaseSensitive?: boolean;
       defaultMatchWholeWords?: boolean;
+      defaultRecursiveScan?: boolean;
       vectorMatchedEntryKeys?: Set<string>;
       vectorThreshold?: number;
       includeNames?: boolean;
@@ -1961,6 +1962,7 @@ export class TavernCardParser {
         maxRecursionSteps: options?.maxRecursionSteps,
         defaultCaseSensitive: options?.defaultCaseSensitive,
         defaultMatchWholeWords: options?.defaultMatchWholeWords,
+        defaultRecursiveScan: options?.defaultRecursiveScan,
         vectorMatchedEntryKeys: options?.vectorMatchedEntryKeys,
         vectorThreshold: options?.vectorThreshold,
         includeNames: options?.includeNames,
@@ -1996,6 +1998,7 @@ export class TavernCardParser {
       maxRecursionSteps?: number;
       defaultCaseSensitive?: boolean;
       defaultMatchWholeWords?: boolean;
+      defaultRecursiveScan?: boolean;
       vectorMatchedEntryKeys?: Set<string>;
       vectorThreshold?: number;
       includeNames?: boolean;
@@ -2111,6 +2114,7 @@ export class TavernCardParser {
         maxRecursionSteps: options?.maxRecursionSteps,
         defaultCaseSensitive: options?.defaultCaseSensitive,
         defaultMatchWholeWords: options?.defaultMatchWholeWords,
+        defaultRecursiveScan: options?.defaultRecursiveScan,
         vectorMatchedEntryKeys: options?.vectorMatchedEntryKeys,
         vectorThreshold: options?.vectorThreshold,
         includeNames: options?.includeNames,

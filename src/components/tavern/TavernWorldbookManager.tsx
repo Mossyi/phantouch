@@ -79,6 +79,7 @@ import {
   mergeWorldbookDuplicatePairs,
   type WorldbookDuplicatePair,
 } from '../../core/tavern/tavernWorldbookDedupe';
+import { TavernMacroAutocompletePopover } from './TavernMacroAutocomplete';
 
 interface EntryDraft extends TavernWorldbookEntry {
   keywordText: string;
@@ -125,6 +126,9 @@ export const TavernWorldbookManager: React.FC = () => {
   const [showHealthAudit, setShowHealthAudit] = useState(false);
   const [showDedupePanel, setShowDedupePanel] = useState(false);
   const [dedupeUndoBook, setDedupeUndoBook] = useState<TavernWorldbook | null>(null);
+  const entryContentRef = useRef<HTMLTextAreaElement>(null);
+  const [entryMacroCursor, setEntryMacroCursor] = useState(0);
+  const [entryMacroForceOpen, setEntryMacroForceOpen] = useState(false);
   const [selectedFolder, setSelectedFolder] = useState<string>('');
   const mdCsvFileRef = useRef<HTMLInputElement>(null);
   const [reindexStart, setReindexStart] = useState(100);
@@ -1952,6 +1956,34 @@ export const TavernWorldbookManager: React.FC = () => {
                         {folder.name} ({folder.count})
                       </button>
                     ))}
+                    {selectedFolder && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updatedEntries = selected.entries.map((e) => (
+                              getWorldbookEntryFolderName(e) === selectedFolder ? { ...e, enabled: true } : e
+                            ));
+                            updateSelected({ entries: updatedEntries }, `✅ 已一键启用分类「${selectedFolder}」全部词条`);
+                          }}
+                          className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[8.5px] font-bold text-emerald-700 hover:bg-emerald-100"
+                        >
+                          ✓ 启用本夹
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updatedEntries = selected.entries.map((e) => (
+                              getWorldbookEntryFolderName(e) === selectedFolder ? { ...e, enabled: false } : e
+                            ));
+                            updateSelected({ entries: updatedEntries }, `⏸️ 已一键停用分类「${selectedFolder}」全部词条`);
+                          }}
+                          className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[8.5px] font-bold text-slate-600 hover:bg-slate-100"
+                        >
+                          ✕ 停用本夹
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
                 {showHealthAudit && (() => {
@@ -2482,12 +2514,45 @@ export const TavernWorldbookManager: React.FC = () => {
                   className="w-full rounded-xl border border-pink-100 bg-slate-50/50 p-2.5 text-xs text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
                 />
                 <textarea
+                  ref={entryContentRef}
                   value={entryDraft.content}
-                  onChange={(event) => setEntryDraft({ ...entryDraft, content: event.target.value })}
+                  onChange={(event) => {
+                    setEntryMacroCursor(event.target.selectionStart ?? event.target.value.length);
+                    setEntryMacroForceOpen(false);
+                    setEntryDraft({ ...entryDraft, content: event.target.value });
+                  }}
+                  onKeyUp={(e) => setEntryMacroCursor(e.currentTarget.selectionStart ?? 0)}
+                  onClick={(e) => setEntryMacroCursor(e.currentTarget.selectionStart ?? 0)}
+                  onKeyDown={(e) => {
+                    if (e.ctrlKey && e.code === 'Space') {
+                      e.preventDefault();
+                      setEntryMacroCursor(e.currentTarget.selectionStart ?? entryDraft.content.length);
+                      setEntryMacroForceOpen(true);
+                    } else if (e.key === 'Escape' && entryMacroForceOpen) {
+                      setEntryMacroForceOpen(false);
+                    }
+                  }}
                   rows={6}
                   maxLength={12000}
-                  placeholder="命中后注入给 AI 的背景、人物关系或世界规则"
+                  placeholder="命中后注入给 AI 的背景、人物关系或世界规则（输入 {{ 或 Ctrl+Space 联想宏）"
                   className="w-full resize-y rounded-xl border border-pink-100 bg-slate-50/50 p-2.5 text-xs leading-relaxed text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
+                />
+                <TavernMacroAutocompletePopover
+                  value={entryDraft.content}
+                  cursorPos={entryMacroCursor}
+                  forceOpen={entryMacroForceOpen}
+                  outletNames={selected?.entries.filter((e) => e.position === 'outlet' && e.outletName).map((e) => e.outletName as string) || []}
+                  onDismiss={() => setEntryMacroForceOpen(false)}
+                  onSelect={(nextText, nextCursor) => {
+                    const clipped = nextText.slice(0, 12000);
+                    setEntryDraft({ ...entryDraft, content: clipped });
+                    setEntryMacroForceOpen(false);
+                    setEntryMacroCursor(Math.min(nextCursor, clipped.length));
+                    window.requestAnimationFrame(() => {
+                      entryContentRef.current?.focus();
+                      entryContentRef.current?.setSelectionRange(nextCursor, nextCursor);
+                    });
+                  }}
                 />
                 <div className="grid grid-cols-2 gap-2">
                   <label className="text-[9px] font-bold text-slate-500">

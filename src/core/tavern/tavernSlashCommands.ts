@@ -133,6 +133,10 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'persona-delete', usage: '/persona-delete <名称>', description: 'ST 1.15+ 删除指定名称的玩家马甲人设', insertText: '/persona-delete ', category: 'prompt' },
   { name: 'persona-lock', usage: '/persona-lock [on|off|toggle]', description: 'ST 1.15+ 锁定或解除当前会话的专属玩家马甲绑定', insertText: '/persona-lock toggle', category: 'prompt' },
   { name: 'length', usage: '/length [off|short|medium|long]', description: '切换 AI 回复篇幅目标（短句快聊 / 标准中篇 / 细腻长文）', insertText: '/length short', category: 'prompt' },
+  { name: 'example-override', usage: '/example-override [mode=append|replace|disable|clear] [示例文本]', description: 'ST 1.14+ 设置或清除当前会话专属示例对话覆写（零污染全局角色卡）', insertText: '/example-override mode=append ', category: 'prompt' },
+  { name: 'qr-list', usage: '/qr-list [set=集合名]', description: 'STscript 列出当前可见的快捷回复按钮清单并输出到 {{pipe}}', insertText: '/qr-list', category: 'script' },
+  { name: 'qr-update', usage: '/qr-update [set=集合名] label=<按钮名> <新脚本>', description: 'STscript 按名称更新已有快捷回复按钮的脚本正文', insertText: '/qr-update label= ', category: 'script' },
+  { name: 'qr-delete', usage: '/qr-delete [set=集合名] <按钮名>', description: 'STscript 删除指定名称的快捷回复按钮', insertText: '/qr-delete ', category: 'script' },
   { name: 'branch', usage: '/branch [分支名]', description: '从当前进度一键分叉并切换至新故事分支', insertText: '/branch ', category: 'chat' },
   { name: 'chapter', usage: '/chapter [章节标题]', description: '在当前最新消息上标记剧情章节分割线（不填标题则列出章节目录）', insertText: '/chapter 第一章 ', category: 'chat' },
   { name: 'summarize', usage: '/summarize', description: '立即触发 AI 更新当前分支长期记忆摘要', insertText: '/summarize', category: 'prompt' },
@@ -355,6 +359,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'delay', 'beep', 'abort', 'add', 'sub', 'mul', 'div', 'char-get', 'clipboard-set', 'branch-create', 'checkpoint-list',
   'note-interval', 'wi-get-timed-effect', 'wi-set-timed-effect',
   'persona-create', 'persona-update', 'persona-delete', 'persona-lock', 'length',
+  'example-override', 'qr-list', 'qr-update', 'qr-delete',
   'checkpoint-create', 'checkpoint-go', 'guided', 'swipe-go', 'swipe-del', 'reasoning-get', 'reasoning-set', 'char-set', 'bg-folder', 'sysprompt-override',
   'desc-switch', 'bgm', 'arena', 'transfer',
 ]);
@@ -499,6 +504,15 @@ export interface TavernSlashScriptHost {
   }) => string;
   /** Wave 42 `/length`：快速切换 AI 回复篇幅/节奏软引导 */
   setReplyLengthTarget?: (target?: 'off' | 'short' | 'medium' | 'long') => string;
+  /** Wave 43 `/example-override`：ST 1.14+ 单会话示例对话覆写 */
+  setChatExampleOverride?: (mode: 'append' | 'replace' | 'disable' | 'clear', text?: string) => string;
+  /** Wave 43 `/qr-list|update|delete`：STscript 快捷回复查询与运维 */
+  manageQuickReplyOp?: (op: {
+    action: 'list' | 'update' | 'delete';
+    setName?: string;
+    label?: string;
+    message?: string;
+  }) => string;
   /** ST `/bio`：在聊天内打开角色档案速查卡（支持导出 Markdown 说明书） */
   openCharacterBio?: () => string;
   /** ST `/merge-archive [名称]`：打开档案库或按名称拼接合并一份存档到当前对话 */
@@ -831,12 +845,22 @@ const parseIfCommandBlocks = (argStr: string): { header: string; thenBlock: stri
     return null;
   };
 
-  const firstBlock = findBlock(argStr, 0);
-  if (!firstBlock) return null;
-  const header = argStr.slice(0, firstBlock.start).trim();
-  const afterFirst = argStr.slice(firstBlock.end).trim();
+  let working = argStr;
   let elseBlock = '';
-  if (/^else\b/i.test(afterFirst)) {
+  const elseNamedMatch = /\belse\s*=\s*\{:/i.exec(working);
+  if (elseNamedMatch) {
+    const foundElse = findBlock(working, elseNamedMatch.index + elseNamedMatch[0].length - 2);
+    if (foundElse) {
+      elseBlock = foundElse.content;
+      working = `${working.slice(0, elseNamedMatch.index)} ${working.slice(foundElse.end)}`.trim();
+    }
+  }
+
+  const firstBlock = findBlock(working, 0);
+  if (!firstBlock) return null;
+  const header = working.slice(0, firstBlock.start).trim();
+  const afterFirst = working.slice(firstBlock.end).trim();
+  if (!elseBlock && /^else\b/i.test(afterFirst)) {
     const secondBlock = findBlock(afterFirst, 4);
     if (secondBlock) elseBlock = secondBlock.content;
   }
@@ -2686,6 +2710,72 @@ const runPipelineSegments = async (
         break;
       }
 
+      case 'qr-list': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['set']));
+        const setName = stripSurroundingQuotes(named.set || positional || '').trim() || undefined;
+        if (host.manageQuickReplyOp) {
+          const res = host.manageQuickReplyOp({ action: 'list', setName });
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /qr-list');
+        }
+        break;
+      }
+
+      case 'qr-update': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['set', 'label']));
+        const setName = stripSurroundingQuotes(named.set || '').trim() || undefined;
+        const label = stripSurroundingQuotes(named.label || '').trim();
+        const message = stripSurroundingQuotes(positional || state.pipe || '').trim();
+        if (!label || !message) {
+          host.notice('用法：/qr-update [set=集合名] label=按钮名 <新脚本或文本>');
+        } else if (host.manageQuickReplyOp) {
+          const res = host.manageQuickReplyOp({ action: 'update', setName, label, message });
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /qr-update');
+        }
+        break;
+      }
+
+      case 'qr-delete': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['set', 'label']));
+        const setName = stripSurroundingQuotes(named.set || '').trim() || undefined;
+        const label = stripSurroundingQuotes(named.label || positional || state.pipe || '').trim();
+        if (!label) {
+          host.notice('用法：/qr-delete [set=集合名] <按钮名>');
+        } else if (host.manageQuickReplyOp) {
+          const res = host.manageQuickReplyOp({ action: 'delete', setName, label });
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /qr-delete');
+        }
+        break;
+      }
+
+      case 'example-override': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['mode']));
+        const rawMode = stripSurroundingQuotes(named.mode || '').trim().toLowerCase();
+        const text = stripSurroundingQuotes(positional || '').trim();
+        const mode: 'append' | 'replace' | 'disable' | 'clear' =
+          rawMode === 'replace' || rawMode === 'disable' || rawMode === 'clear' || rawMode === 'append'
+            ? rawMode
+            : (/^(?:clear|reset|off|清除)$/i.test(text)
+              ? 'clear'
+              : (/^(?:disable|none|禁用)$/i.test(text) ? 'disable' : (text ? 'append' : 'clear')));
+        if (host.setChatExampleOverride) {
+          const res = host.setChatExampleOverride(mode, mode === 'clear' || mode === 'disable' ? '' : text);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /example-override');
+        }
+        break;
+      }
+
       case 'findwi':
       case 'getwi': {
         const { named, positional } = parseNamedArgsAndRest(arg);
@@ -3579,6 +3669,10 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/macros', insertText: '/macros ', description: 'ST 1.19 速查全部可用内置宏（支持按关键词过滤）' },
   { kind: 'command', token: '/run', insertText: '/run ', description: 'STscript 调用另一条快捷回复按钮/隐藏子脚本（可简写为 /:标签）' },
   { kind: 'command', token: '/qr-create', insertText: '/qr-create label= ', description: 'STscript 动态创建或更新快捷回复按钮' },
+  { kind: 'command', token: '/qr-list', insertText: '/qr-list', description: 'STscript 列出快捷回复按钮清单到 {{pipe}}' },
+  { kind: 'command', token: '/qr-update', insertText: '/qr-update label= ', description: 'STscript 按名称更新已有快捷回复按钮内容' },
+  { kind: 'command', token: '/qr-delete', insertText: '/qr-delete ', description: 'STscript 按名称删除快捷回复按钮' },
+  { kind: 'command', token: '/example-override', insertText: '/example-override mode=append ', description: 'ST 1.14+ 设置或清除本会话专属示例对话覆写' },
   { kind: 'command', token: '/findwi', insertText: '/findwi ', description: 'ST 1.19 按名称或关键词检索世界书词条' },
   { kind: 'command', token: '/getwi', insertText: '/getwi ', description: 'ST 1.19 读取指定世界书词条正文到 {{pipe}}' },
   { kind: 'command', token: '/setwi', insertText: '/setwi key= ', description: 'ST 1.19 动态修改世界书词条正文或启停状态' },
