@@ -48,6 +48,8 @@ export interface TavernQuickReplySet {
   name: string;
   enabled: boolean;
   boundCardIds?: string[];
+  /** Wave 46: ST 会话分支级绑定（如 `${cardId}_${sessionId}`），仅在绑定分支生效 */
+  boundSessionKeys?: string[];
   /** ST 1.19 `QuickReplySet.js`: 整组仅填入输入框不自动发送 */
   disableSend?: boolean;
   /** ST 1.19 `QuickReplySet.js`: 点击时将当前输入框草稿合并进快捷回复文本 */
@@ -178,11 +180,15 @@ export const normalizeQuickReplySet = (value: unknown, index = 0): TavernQuickRe
   const boundCardIds = Array.isArray(raw.boundCardIds)
     ? [...new Set(raw.boundCardIds.filter((s): s is string => typeof s === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(s.trim())).map((s) => s.trim()))].slice(0, 50)
     : undefined;
+  const boundSessionKeys = Array.isArray(raw.boundSessionKeys)
+    ? [...new Set(raw.boundSessionKeys.filter((s): s is string => typeof s === 'string' && Boolean(s.trim())).map((s) => s.trim().slice(0, 160)))].slice(0, 24)
+    : undefined;
   return {
     id,
     name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 60) : `快捷回复集 ${index + 1}`,
     enabled: raw.enabled !== false,
     ...(boundCardIds && boundCardIds.length > 0 ? { boundCardIds } : {}),
+    ...(boundSessionKeys && boundSessionKeys.length > 0 ? { boundSessionKeys } : {}),
     ...(raw.disableSend === true || raw.nosend === true ? { disableSend: true } : {}),
     ...(raw.injectInput === true ? { injectInput: true } : {}),
     ...(raw.placeBeforeInput === true || raw.before === true ? { placeBeforeInput: true } : {}),
@@ -241,11 +247,63 @@ export const saveTavernQuickReplySets = (sets: TavernQuickReplySet[]): boolean =
   }
 };
 
-export const getActiveQuickRepliesForCard = (sets: TavernQuickReplySet[], cardId?: string): ResolvedTavernQuickReply[] => {
+export const isQuickReplySetActiveForContext = (
+  set: TavernQuickReplySet,
+  cardId?: string,
+  sessionKey?: string,
+): boolean => {
+  if (!set.enabled) return false;
+  if (set.boundSessionKeys && set.boundSessionKeys.length > 0) {
+    if (!sessionKey || !set.boundSessionKeys.includes(sessionKey)) return false;
+  }
+  if (set.boundCardIds && set.boundCardIds.length > 0) {
+    if (!cardId || !set.boundCardIds.includes(cardId)) return false;
+  }
+  return true;
+};
+
+/** Wave 46: ST `/qr-chat-set-on` & `/qr-chat-set-off` 绑定或解绑会话分支级 QR 集合 */
+export const toggleChatScopedQuickReplySet = (
+  sets: readonly TavernQuickReplySet[],
+  setNameQuery: string,
+  sessionKey: string,
+  enable: boolean,
+): { sets: TavernQuickReplySet[]; matchedName: string | null } => {
+  const q = String(setNameQuery || '').trim().toLowerCase();
+  const cleanSession = String(sessionKey || '').trim().slice(0, 160);
+  if (!q || !cleanSession) return { sets: [...sets], matchedName: null };
+  let matchedName: string | null = null;
+  const nextSets = sets.map((s) => {
+    if (matchedName) return s;
+    const lower = s.name.trim().toLowerCase();
+    if (lower !== q && !lower.includes(q)) return s;
+    matchedName = s.name;
+    const hadSessionBindings = Array.isArray(s.boundSessionKeys) && s.boundSessionKeys.length > 0;
+    const existing = new Set(s.boundSessionKeys || []);
+    if (enable) existing.add(cleanSession);
+    else existing.delete(cleanSession);
+    const nextKeys = [...existing].slice(0, 24);
+    const nextEnabled = enable
+      ? true
+      : (hadSessionBindings && nextKeys.length === 0 ? false : s.enabled);
+    return {
+      ...s,
+      enabled: nextEnabled,
+      boundSessionKeys: nextKeys.length > 0 ? nextKeys : undefined,
+      updatedAt: Date.now(),
+    };
+  });
+  return { sets: nextSets, matchedName };
+};
+
+export const getActiveQuickRepliesForCard = (
+  sets: TavernQuickReplySet[],
+  cardId?: string,
+  sessionKey?: string,
+): ResolvedTavernQuickReply[] => {
   const out: ResolvedTavernQuickReply[] = [];
   for (const set of sets) {
-    if (!set.enabled) continue;
-    if (set.boundCardIds && set.boundCardIds.length > 0 && (!cardId || !set.boundCardIds.includes(cardId))) continue;
+    if (!isQuickReplySetActiveForContext(set, cardId, sessionKey)) continue;
     for (const item of set.items) {
       if (!item.isHidden) {
         out.push({
@@ -265,12 +323,12 @@ export const getAutoQuickRepliesForTrigger = (
   sets: TavernQuickReplySet[],
   cardId: string | undefined,
   trigger: TavernQuickReplyLifecycleTrigger,
+  sessionKey?: string,
 ): TavernQuickReplyItem[] => {
   if (isTavernExtensionSubsystemPaused('quick_replies')) return [];
   const out: TavernQuickReplyItem[] = [];
   for (const set of sets) {
-    if (!set.enabled) continue;
-    if (set.boundCardIds && set.boundCardIds.length > 0 && (!cardId || !set.boundCardIds.includes(cardId))) continue;
+    if (!isQuickReplySetActiveForContext(set, cardId, sessionKey)) continue;
     for (const item of set.items) {
       const matched = (
         (trigger === 'startup' && item.executeOnStartup)

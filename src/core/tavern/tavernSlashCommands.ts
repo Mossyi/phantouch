@@ -368,7 +368,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'persona-create', 'persona-update', 'persona-delete', 'persona-lock', 'length',
   'example-override', 'qr-list', 'qr-update', 'qr-delete',
   'member-disable', 'member-enable', 'member-trigger', 'note-depth', 'note-pos', 'getchatname', 'renamechat',
-  'foreach', 'return', 'regex', 'qr-set-on', 'qr-set-off', 'newchat',
+  'foreach', 'return', 'regex', 'regex-preset', 'qr-set-on', 'qr-set-off', 'qr-chat-set-on', 'qr-chat-set-off', 'newchat',
   'checkpoint-create', 'checkpoint-go', 'guided', 'swipe-go', 'swipe-del', 'reasoning-get', 'reasoning-set', 'char-set', 'bg-folder', 'sysprompt-override',
   'desc-switch', 'bgm', 'arena', 'transfer',
 ]);
@@ -536,8 +536,12 @@ export interface TavernSlashScriptHost {
   manageChatNameOp?: (op: { action: 'get' | 'rename'; title?: string }) => Promise<string> | string;
   /** Wave 45 `/regex name="..." <text>`：按脚本名对管道文本执行单条 ST 正则变换 */
   runNamedRegex?: (scriptName: string, inputText: string) => string;
+  /** Wave 46 `/regex-preset [方案名]`：列出或一键切换命名 ST 正则方案 */
+  switchRegexPreset?: (query: string) => string;
   /** Wave 45 `/qr-set-on` / `/qr-set-off`：按名称启停整套 Quick Reply 集合 */
   toggleQuickReplySet?: (setName: string, enabled: boolean) => string;
+  /** Wave 46 `/qr-chat-set-on` / `/qr-chat-set-off`：按当前聊天分支独立绑定或解绑 QR 集合 */
+  toggleChatQuickReplySet?: (setName: string, enabled: boolean) => string;
   /** Wave 45 `/newchat`：安全归档并开启新对话 */
   startNewChat?: () => Promise<string> | string;
   /** Wave 45 ST `placement: 'slash_command'` 正则管线变换 */
@@ -2969,6 +2973,18 @@ const runPipelineSegments = async (
         break;
       }
 
+      case 'regex-preset': {
+        const query = stripSurroundingQuotes(arg || state.pipe || '').trim();
+        if (host.switchRegexPreset) {
+          const res = host.switchRegexPreset(query);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /regex-preset');
+        }
+        break;
+      }
+
       case 'qr-set-on':
       case 'qr-set-off': {
         const setName = stripSurroundingQuotes(arg || state.pipe || '').trim();
@@ -2976,6 +2992,21 @@ const runPipelineSegments = async (
           host.notice(`用法：/${cmd} <快捷回复集合名>`);
         } else if (host.toggleQuickReplySet) {
           const res = host.toggleQuickReplySet(setName, cmd === 'qr-set-on');
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice(`当前环境不支持 /${cmd}`);
+        }
+        break;
+      }
+
+      case 'qr-chat-set-on':
+      case 'qr-chat-set-off': {
+        const setName = stripSurroundingQuotes(arg || state.pipe || '').trim();
+        if (!setName) {
+          host.notice(`用法：/${cmd} <快捷回复集合名>`);
+        } else if (host.toggleChatQuickReplySet) {
+          const res = host.toggleChatQuickReplySet(setName, cmd === 'qr-chat-set-on');
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {

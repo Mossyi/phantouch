@@ -197,7 +197,7 @@ const TavernModelArenaModal = lazy(() =>
   import('./TavernModelArenaModal').then((m) => ({ default: m.TavernModelArenaModal })),
 );
 const TavernChatTransferModal = lazy(() =>
-  import('./TavernChatToolsModals').then((m) => ({ default: m.TavernChatTransferModal })),
+  import('./TavernChatAuxModals').then((m) => ({ default: m.TavernChatTransferModal })),
 );
 const TavernWaifuPortraitBar = lazy(() =>
   import('./TavernWaifuPortraitBar').then((m) => ({ default: m.TavernWaifuPortraitBar })),
@@ -279,10 +279,13 @@ import {
   type TavernVariableMap,
 } from '../../core/tavern/tavernVariables';
 import {
+  applyPersistentStRegexOnCommit,
   applyStRegexScripts,
+  applyTavernRegexPresetByQuery,
   detectRichHtmlCardMarkup,
   isCardScopedRegexMuted,
   loadGlobalStRegexScripts,
+  loadTavernRegexPresets,
   applyTavernRegexPresetById,
   saveGlobalStRegexScripts,
   setCardScopedRegexMuted,
@@ -304,6 +307,7 @@ import {
   loadTavernQuickReplySets,
   resolveQuickReplyClick,
   saveTavernQuickReplySets,
+  toggleChatScopedQuickReplySet,
   type ResolvedTavernQuickReply,
   type TavernQuickReplyLifecycleTrigger,
 } from '../../core/tavern/tavernQuickReplies';
@@ -419,16 +423,16 @@ import {
   type TavernAutoBackupSnapshot,
 } from '../../core/tavern/tavernChatBackups';
 import type { TavernGalleryMediaItem } from './TavernChatToolsModals';
-const TavernDataMaidModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernDataMaidModal })));
+const TavernDataMaidModal = lazy(() => import('./TavernChatAuxModals').then((m) => ({ default: m.TavernDataMaidModal })));
 const TavernGalleryModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernGalleryModal })));
 const TavernHardwareDiagCard = lazy(() => import('./TavernHardwareDiagCard').then((m) => ({ default: m.TavernHardwareDiagCard })));
 const TavernMacroBrowserModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernMacroBrowserModal })));
 const TavernRecentChatsModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernRecentChatsModal })));
 const TavernSlashCommandBrowserModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernSlashCommandBrowserModal })));
-const TavernCreatorNotesModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernCreatorNotesModal })));
-const TavernGroupStrategyModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernGroupStrategyModal })));
-const TavernGuidedRegenModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernGuidedRegenModal })));
-const TavernInjectionsModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernInjectionsModal })));
+const TavernCreatorNotesModal = lazy(() => import('./TavernChatAuxModals').then((m) => ({ default: m.TavernCreatorNotesModal })));
+const TavernGroupStrategyModal = lazy(() => import('./TavernChatAuxModals').then((m) => ({ default: m.TavernGroupStrategyModal })));
+const TavernGuidedRegenModal = lazy(() => import('./TavernChatAuxModals').then((m) => ({ default: m.TavernGuidedRegenModal })));
+const TavernInjectionsModal = lazy(() => import('./TavernChatAuxModals').then((m) => ({ default: m.TavernInjectionsModal })));
 const TavernInsertMessageModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernInsertMessageModal })));
 const TavernLogprobsModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernLogprobsModal })));
 const TavernNotepadModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernNotepadModal })));
@@ -439,14 +443,14 @@ const TavernTokenCounterModal = lazy(() => import('./TavernChatToolsModals').the
 const TavernCardThemeModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernCardThemeModal })));
 const TavernImagineModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernImagineModal })));
 const TavernWallpaperModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernWallpaperModal })));
-const TavernObjectivesModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernObjectivesModal })));
-const TavernMemoryBookModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernMemoryBookModal })));
+const TavernObjectivesModal = lazy(() => import('./TavernChatAuxModals').then((m) => ({ default: m.TavernObjectivesModal })));
+const TavernMemoryBookModal = lazy(() => import('./TavernChatAuxModals').then((m) => ({ default: m.TavernMemoryBookModal })));
 const TavernQuickSamplerDrawer = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernQuickSamplerDrawer })));
-const TavernGlobalSearchModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernGlobalSearchModal })));
+const TavernGlobalSearchModal = lazy(() => import('./TavernChatAuxModals').then((m) => ({ default: m.TavernGlobalSearchModal })));
 const TavernSceneTrackerModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernSceneTrackerModal })));
 const TavernTimelineModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernTimelineModal })));
-const TavernWorldbookRecommenderModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernWorldbookRecommenderModal })));
-const TavernQuickPersonaModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernQuickPersonaModal })));
+const TavernWorldbookRecommenderModal = lazy(() => import('./TavernChatAuxModals').then((m) => ({ default: m.TavernWorldbookRecommenderModal })));
+const TavernQuickPersonaModal = lazy(() => import('./TavernChatAuxModals').then((m) => ({ default: m.TavernQuickPersonaModal })));
 const TavernSlopInspectorModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernSlopInspectorModal })));
 const TavernRewriteMessageModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernRewriteMessageModal })));
 const TavernNovelReaderModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernNovelReaderModal })));
@@ -770,6 +774,7 @@ import {
   type TavernTextAttachment,
 } from '../../core/tavern/tavernTextAttachments';
 import {
+  applyClientStopStrings,
   applyCollapseNewlines,
   applyWrapInQuotes,
   assembleTavernPromptSections,
@@ -777,6 +782,7 @@ import {
   evaluateAutoSwipeTrigger,
   getContinuePostfixString,
   isTavernPromptSectionEnabled,
+  MAX_CLIENT_STOP_STRINGS,
   mergeCustomStoppingStrings,
   playTavernReplyChime,
   resolveEffectiveAdvancedSamplers,
@@ -1650,6 +1656,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   const [promptInspectorInitialView, setPromptInspectorInitialView] = useState<'wire' | 'dryrun' | 'macros' | 'diag' | 'wi_timed' | undefined>(undefined);
   const [wiTimedVersion, setWiTimedVersion] = useState(0);
   const [lastSentPromptSnapshot, setLastSentPromptSnapshot] = useState<TavernPromptInspectorSnapshot | null>(null);
+  const [prevSentPromptSnapshot, setPrevSentPromptSnapshot] = useState<TavernPromptInspectorSnapshot | null>(null);
+  const commitSentPromptSnapshot = useCallback((nextSnap: TavernPromptInspectorSnapshot) => {
+    setLastSentPromptSnapshot((prev) => {
+      if (prev) setPrevSentPromptSnapshot(prev);
+      return nextSnap;
+    });
+  }, []);
   const [inspectedPromptSnapshot, setInspectedPromptSnapshot] = useState<TavernPromptInspectorSnapshot | null>(null);
   const [showTokenCounter, setShowTokenCounter] = useState(false);
   const [showDataMaid, setShowDataMaid] = useState(false);
@@ -3648,9 +3661,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     [activeCard.id, activeCard.regexScripts, scopedRegexMuted, jailbreakConfig, jailbreakModelId, externalConfigVersion],
   );
 
+  const activeQuickReplySessionKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
   const activeQuickReplies = useMemo(
-    () => getActiveQuickRepliesForCard(loadTavernQuickReplySets(), activeCard.id),
-    [activeCard.id, externalConfigVersion],
+    () => getActiveQuickRepliesForCard(
+      loadTavernQuickReplySets(),
+      activeCard.id,
+      activeQuickReplySessionKey,
+    ),
+    [activeCard.id, externalConfigVersion, activeQuickReplySessionKey],
   );
 
   const sandboxLorebookEntries = useMemo(() => {
@@ -3979,7 +3997,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           selectedPersonaId: 'custom',
         }, {
           hardwareToolsEnabled: false,
-          generation: buildTavernAuxiliaryLlmGenerationOptions(tavernModelConfig),
+          generation: {
+            ...buildTavernAuxiliaryLlmGenerationOptions(tavernModelConfig),
+            ...(normalized.overrideResponseLength ? { maxTokens: normalized.overrideResponseLength } : {}),
+          },
         });
         const result = await client.sendMessage([{
           id: `memory_${Date.now()}`,
@@ -7604,6 +7625,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             macroContext: { char: activeCard.name, user: store.getTavernModelConfig().userName || '旅人' },
           });
         },
+        switchRegexPreset: (query) => {
+          if (!query) {
+            const list = loadTavernRegexPresets();
+            return list.length > 0
+              ? `已保存正则方案（${list.length}）：${list.map((p) => p.name).join('、')}`
+              : '暂无已保存的命名正则方案（可在「扩展→ST 正则」创建）';
+          }
+          const applied = applyTavernRegexPresetByQuery(query);
+          if (!applied) return `未找到名为「${query}」的正则方案`;
+          setExternalConfigVersion((v) => v + 1);
+          return `🧩 已切换正则方案「${applied.presetName}」（已启用 ${applied.enabledCount} 条脚本）`;
+        },
         toggleQuickReplySet: (setName, enabled) => {
           const q = setName.trim().toLowerCase();
           const sets = loadTavernQuickReplySets();
@@ -7619,6 +7652,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           saveTavernQuickReplySets(nextSets);
           setExternalConfigVersion((v) => v + 1);
           return `${enabled ? '✅ 已启用' : '⏸️ 已停用'}快捷回复集合「${matchedName}」`;
+        },
+        toggleChatQuickReplySet: (setName, enabled) => {
+          const sessKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
+          const res = toggleChatScopedQuickReplySet(loadTavernQuickReplySets(), setName, sessKey, enabled);
+          if (!res.matchedName) return `未找到名为「${setName}」的快捷回复集合`;
+          saveTavernQuickReplySets(res.sets);
+          setExternalConfigVersion((v) => v + 1);
+          return `${enabled ? '🔗 已将快捷回复集「' : '🔓 已解绑本分支快捷回复集「'}${res.matchedName}」${enabled ? '绑定到当前分支' : ''}`;
         },
         startNewChat: async () => {
           startNewConversation();
@@ -9964,7 +10005,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           systemPrompt: compiled.systemPrompt,
           messages: dzmmFit.messages.map((m) => ({ role: m.role, content: m.content })),
         };
-        setLastSentPromptSnapshot(dzmmSnapshot);
+        commitSentPromptSnapshot(dzmmSnapshot);
         latestCompiledSnapshot = dzmmSnapshot;
         const dzmmStopStrings = mergeCustomStoppingStrings(
           compiled.stopStrings,
@@ -10272,7 +10313,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             prefill: effectivePrefillText, stopStrings: effectiveStopStrings, systemPrompt: compiled.systemPrompt,
             messages: fit.messages.map((msg) => ({ role: msg.role, content: msg.content })),
           };
-          setLastSentPromptSnapshot(compiledSnapshot);
+          commitSentPromptSnapshot(compiledSnapshot);
           latestCompiledSnapshot = compiledSnapshot;
           if (channelCfg.protocol === 'text_completion' && channelCfg.enableToolCalling) showFeatureNotice('文本补全不支持工具调用，本次仅发送文本');
           const enableTavernTools = channelCfg.provider === 'custom' && channelCfg.protocol !== 'text_completion'
@@ -10515,6 +10556,20 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         }
       }
       const assistantMessageId = createMessageId('msg');
+      // Wave 46: 客户端停止词截停兜底（最多 12 条，自动跳过 <think> 块，防止推理模型无视 API stop 抢话）
+      const activePresetForStop = resolveActiveTavernJailbreakPreset(currentJailbreakConfig, activeModelId).preset;
+      const clientStopStrings = mergeCustomStoppingStrings(
+        activePresetForStop?.stopStrings,
+        currentGenerationConfig.customStoppingStrings,
+        (s) => expandTavernMacros(s, turnMacroCtxWithOutlets),
+        MAX_CLIENT_STOP_STRINGS,
+      );
+      if (clientStopStrings.length > 0 && rawModelReply) {
+        const stopRes = applyClientStopStrings(rawModelReply, clientStopStrings, { skipThinkBlocks: true });
+        if (stopRes.matchedStop !== null) {
+          rawModelReply = stopRes.text;
+        }
+      }
       reply = sanitizeTavernVisibleContent(rawModelReply, false, rawText);
       if (currentGenerationConfig.trimIncompleteSentences) {
         reply = trimToEndSentence(reply);
@@ -10540,7 +10595,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         }
       }
       reply = sanitizeTavernVisibleContent(
-        transformImmersiveBody(reply, body => applyTavernTextRules(body, currentTextRules, 'assistant_output').text) || '（角色暂时没有说话。）',
+        transformImmersiveBody(reply, (body) => {
+          const afterRules = applyTavernTextRules(body, currentTextRules, 'assistant_output').text;
+          return applyPersistentStRegexOnCommit(afterRules, currentStRegexScripts, 'ai_output', turnMacroCtxWithOutlets);
+        }) || '（角色暂时没有说话。）',
         false,
         rawText,
       );
@@ -14839,6 +14897,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           <TavernPromptInspectorModal
             open={showPromptInspector}
             snapshot={inspectedPromptSnapshot || lastSentPromptSnapshot}
+            previousSnapshot={inspectedPromptSnapshot ? null : prevSentPromptSnapshot}
             dryRunReport={dryRunReport}
             macroContext={{
               char: activeCard.nickname || activeCard.name,
@@ -15205,6 +15264,31 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             charName={swipeTarget.speakerName || activeCard.nickname || activeCard.name}
             onClose={() => setSwipeGridMessageId(null)}
             onSelectSwipe={(msgId, idx) => selectAssistantCandidate(msgId, idx)}
+            onBranchFromSwipe={(msgId, idx) => {
+              void (async () => {
+                const curList = messagesRef.current;
+                const msgPos = curList.findIndex((m) => m.id === msgId);
+                if (msgPos < 0) return;
+                const targetMsg = curList[msgPos];
+                const chosenContent = targetMsg.candidateReplies?.[idx];
+                if (typeof chosenContent !== 'string') return;
+                const chosenMeta = targetMsg.swipeInfo?.[idx];
+                const branchedMsgs = [
+                  ...curList.slice(0, msgPos),
+                  {
+                    ...targetMsg,
+                    content: chosenContent,
+                    activeCandidateIndex: idx,
+                    ...(chosenMeta?.thinking !== undefined ? { thinking: chosenMeta.thinking } : {}),
+                    ...(chosenMeta?.emotion !== undefined ? { emotion: chosenMeta.emotion } : {}),
+                  },
+                ];
+                const title = `分支 · #${msgPos + 1} 候选 #${idx + 1}`;
+                const savedArch = await store.saveChatArchiveAsync(activeCard.id, branchedMsgs, 'branch', title);
+                refreshArchives();
+                showFeatureNotice(savedArch ? `🌿 已从第 #${msgPos + 1} 楼候选 #${idx + 1} 创建新支线「${title}」（可在档案库随时切换）` : '创建候选支线失败');
+              })();
+            }}
             onTogglePinSwipe={(msgId, idx) => togglePinAssistantCandidate(msgId, idx)}
             onDeleteSwipe={(msgId, idx) => {
               const res = deleteSingleSwipeAt(messagesRef.current, msgId, idx);

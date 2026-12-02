@@ -14,6 +14,8 @@ interface Props {
   onDeleteSwipe: (msgId: string, swipeIndex: number) => void;
   onPruneUnpinned: (msgId: string) => void;
   onCompareSwipes?: (msgId: string) => void;
+  /** Wave 46: ST `bookmarks.js: createBranch(mesId, { swipeId })` 从指定候选直接开启新支线 */
+  onBranchFromSwipe?: (msgId: string, swipeIndex: number) => void;
 }
 
 export const TavernSwipeGalleryModal: React.FC<Props> = ({
@@ -27,6 +29,7 @@ export const TavernSwipeGalleryModal: React.FC<Props> = ({
   onDeleteSwipe,
   onPruneUnpinned,
   onCompareSwipes,
+  onBranchFromSwipe,
 }) => {
   useOverlayBack(onClose, open);
   const [query, setQuery] = useState('');
@@ -188,6 +191,19 @@ export const TavernSwipeGalleryModal: React.FC<Props> = ({
                     >
                       {item.isPinned ? '取消置顶' : '置顶'}
                     </button>
+                    {onBranchFromSwipe && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onBranchFromSwipe(message.id, item.index);
+                          onClose();
+                        }}
+                        className="rounded-lg border border-emerald-200 bg-emerald-50/80 px-2 py-1 text-[10.5px] font-bold text-emerald-700 hover:bg-emerald-100"
+                        title="以此条候选作为分叉点另开一条独立支线，不破坏当前主线"
+                      >
+                        🌿 开分支
+                      </button>
+                    )}
                     {allItems.length > 1 && (
                       <button
                         type="button"

@@ -417,7 +417,7 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
             raw.customStoppingStrings
               .filter((s): s is string => typeof s === 'string' && s.length > 0)
               .map((s) => s.slice(0, 80)),
-          )].slice(0, 8),
+          )].slice(0, 12),
         }
       : {}),
     ...(raw.exampleDialogueMode === 'normal' || raw.exampleDialogueMode === 'pin' || raw.exampleDialogueMode === 'strip'
@@ -983,14 +983,19 @@ export const fixGeneratedMarkdown = (text: string, forDisplay = true): string =>
   return lines.join('\n');
 };
 
+export const MAX_CLIENT_STOP_STRINGS = 12;
+
 /**
- * ST 1.19 `custom_stopping_strings`：合并预设停止词与全局自定义停止词，支持宏展开，去重并限制最多 4 条（兼容 OpenAI/Claude/Gemini 上限）。
+ * ST 1.19 `custom_stopping_strings`：合并预设停止词与全局自定义停止词，支持宏展开与去重。
+ * 默认 maxCount=4 兼容上游 OpenAI API 硬上限；传入 MAX_CLIENT_STOP_STRINGS (12) 用于客户端实时流式截停兜底。
  */
 export const mergeCustomStoppingStrings = (
   presetStops: readonly string[] | undefined,
   customStops: readonly string[] | undefined,
   expand?: (text: string) => string,
+  maxCount = 4,
 ): string[] => {
+  const limit = Math.max(1, Math.min(MAX_CLIENT_STOP_STRINGS, Math.round(maxCount)));
   const merged: string[] = [];
   const seen = new Set<string>();
   const pushAll = (list?: readonly string[]) => {
@@ -1003,12 +1008,75 @@ export const mergeCustomStoppingStrings = (
       if (!expanded || seen.has(expanded)) continue;
       seen.add(expanded);
       merged.push(expanded);
-      if (merged.length >= 4) return;
+      if (merged.length >= limit) return;
     }
   };
   pushAll(presetStops);
-  if (merged.length < 4) pushAll(customStops);
+  if (merged.length < limit) pushAll(customStops);
   return merged;
+};
+
+/**
+ * Wave 46: 客户端实时停止词截停兜底（兼容忽略 API stop 的推理模型与 >4 条停止词）。
+ * 自动跳过 `<think>...</think>` / `<thinking>...</thinking>` / `<thought>...</thought>` 区域，避免误截思考过程。
+ */
+export const applyClientStopStrings = (
+  text: string,
+  stops: readonly string[] | undefined,
+  options?: { skipThinkBlocks?: boolean },
+): { text: string; matchedStop: string | null } => {
+  if (typeof text !== 'string' || !text || !Array.isArray(stops) || stops.length === 0) {
+    return { text: typeof text === 'string' ? text : '', matchedStop: null };
+  }
+  const activeStops = stops.filter((s) => typeof s === 'string' && s.length > 0).slice(0, MAX_CLIENT_STOP_STRINGS);
+  if (activeStops.length === 0) return { text, matchedStop: null };
+
+  const skipThink = options?.skipThinkBlocks !== false;
+  const blockedRanges: Array<[number, number]> = [];
+  if (skipThink) {
+    const thinkOpenRe = /<(think|thinking|thought)\b[^>]*>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = thinkOpenRe.exec(text)) !== null) {
+      const tag = m[1].toLowerCase();
+      const closeRe = new RegExp(`</${tag}>`, 'i');
+      const rest = text.slice(m.index + m[0].length);
+      const closeMatch = closeRe.exec(rest);
+      if (closeMatch) {
+        const end = m.index + m[0].length + closeMatch.index + closeMatch[0].length;
+        blockedRanges.push([m.index, end]);
+        thinkOpenRe.lastIndex = end;
+      } else {
+        // 未闭合的思考流式块：整段至末尾都不做停止词截停
+        blockedRanges.push([m.index, text.length]);
+        break;
+      }
+    }
+  }
+
+  const isInsideBlocked = (pos: number): boolean => (
+    blockedRanges.some(([start, end]) => pos >= start && pos < end)
+  );
+
+  let earliestIdx = -1;
+  let matchedStop: string | null = null;
+  for (const stop of activeStops) {
+    let searchFrom = 0;
+    while (searchFrom < text.length) {
+      const idx = text.indexOf(stop, searchFrom);
+      if (idx < 0) break;
+      if (!isInsideBlocked(idx)) {
+        if (earliestIdx < 0 || idx < earliestIdx) {
+          earliestIdx = idx;
+          matchedStop = stop;
+        }
+        break;
+      }
+      searchFrom = idx + 1;
+    }
+  }
+
+  if (earliestIdx < 0) return { text, matchedStop: null };
+  return { text: text.slice(0, earliestIdx), matchedStop };
 };
 
 /**

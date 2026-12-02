@@ -40,9 +40,55 @@ export interface TavernDryRunReport {
   generatedAt: number;
 }
 
+export interface TavernPromptDiffSummary {
+  addedSystemLines: string[];
+  removedSystemLines: string[];
+  prevTokens: number;
+  currTokens: number;
+  tokenDelta: number;
+  prevMessageCount: number;
+  currMessageCount: number;
+  messageDelta: number;
+}
+
+/**
+ * Wave 46: 计算上一轮与本轮实发 Prompt 的增量差异（高亮新激活的世界书、变量或记忆变动）。
+ */
+export const computePromptSnapshotDiff = (
+  prev: TavernPromptInspectorSnapshot | null | undefined,
+  curr: TavernPromptInspectorSnapshot | null | undefined,
+): TavernPromptDiffSummary | null => {
+  if (!prev || !curr) return null;
+  const splitLines = (text: string) => text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const prevSysLines = splitLines(prev.systemPrompt);
+  const currSysLines = splitLines(curr.systemPrompt);
+  const prevSet = new Set(prevSysLines);
+  const currSet = new Set(currSysLines);
+  const addedSystemLines = currSysLines.filter((l) => !prevSet.has(l)).slice(0, 60);
+  const removedSystemLines = prevSysLines.filter((l) => !currSet.has(l)).slice(0, 60);
+  const countSnapTokens = (snap: TavernPromptInspectorSnapshot) => (
+    (snap.systemPrompt ? estimateTavernTokenCount(snap.systemPrompt) : 0)
+    + snap.messages.reduce((sum, m) => sum + estimateTavernTokenCount(m.content), 0)
+  );
+  const prevTokens = countSnapTokens(prev);
+  const currTokens = countSnapTokens(curr);
+  return {
+    addedSystemLines,
+    removedSystemLines,
+    prevTokens,
+    currTokens,
+    tokenDelta: currTokens - prevTokens,
+    prevMessageCount: prev.messages.length,
+    currMessageCount: curr.messages.length,
+    messageDelta: curr.messages.length - prev.messages.length,
+  };
+};
+
 export interface TavernPromptInspectorModalProps {
   open: boolean;
   snapshot: TavernPromptInspectorSnapshot | null;
+  /** Wave 46: 上一轮实发 Prompt 快照，用于跨轮增量 Diff 对比 */
+  previousSnapshot?: TavernPromptInspectorSnapshot | null;
   dryRunReport?: TavernDryRunReport | null;
   macroContext?: TavernMacroContext;
   onRefreshDryRun?: () => void;
@@ -57,7 +103,7 @@ export interface TavernPromptInspectorModalProps {
   wiTimedEffects?: TavernWorldbookTimedEffectStatus[];
   onClearWiTimedEffect?: (bookId: string, entryId: string) => void;
   onResetAllWiTimedEffects?: () => void;
-  initialView?: 'wire' | 'dryrun' | 'macros' | 'diag' | 'wi_timed' | 'cache';
+  initialView?: 'wire' | 'dryrun' | 'diff' | 'macros' | 'diag' | 'wi_timed' | 'cache';
   onClose: () => void;
 }
 
@@ -70,6 +116,7 @@ const ROLE_BADGE: Record<string, string> = {
 export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProps> = ({
   open,
   snapshot,
+  previousSnapshot,
   dryRunReport,
   macroContext,
   onRefreshDryRun,
@@ -86,9 +133,10 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
   const [query, setQuery] = useState('');
   const [collapsed, setCollapsed] = useState<Record<number, boolean>>({});
   const [copied, setCopied] = useState(false);
-  const [activeView, setActiveView] = useState<'wire' | 'dryrun' | 'macros' | 'diag' | 'wi_timed' | 'cache'>(
+  const [activeView, setActiveView] = useState<'wire' | 'dryrun' | 'diff' | 'macros' | 'diag' | 'wi_timed' | 'cache'>(
     initialView || (snapshot ? 'wire' : 'dryrun'),
   );
+  const promptDiff = useMemo(() => computePromptSnapshotDiff(previousSnapshot, snapshot), [previousSnapshot, snapshot]);
   const [macroDraft, setMacroDraft] = useState('你好 {{user}}，我是 {{char}}。现在是 {{date}} {{time}}（{{weekday}}），掷骰结果：{{roll::1d20}}。');
 
   const wireMessages = useMemo(() => {
@@ -221,6 +269,15 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
               }`}
             >
               发送前 Dry-Run 预演 & Token 分布
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('diff')}
+              className={`rounded-full px-2.5 py-1 text-[10px] font-black transition ${
+                activeView === 'diff' ? 'bg-teal-600 text-white' : 'border border-teal-200 bg-white text-slate-600 hover:bg-teal-50'
+              }`}
+            >
+              🔀 上下轮 Diff{promptDiff ? ` (${promptDiff.tokenDelta >= 0 ? '+' : ''}${promptDiff.tokenDelta} tok)` : ''}
             </button>
             <button
               type="button"
@@ -649,6 +706,66 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
                     立即开始 Dry-Run 预演
                   </button>
                 )}
+              </div>
+            )
+          ) : activeView === 'diff' ? (
+            promptDiff ? (
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-3 gap-2 rounded-2xl border border-teal-200 bg-teal-50/50 p-3 text-center">
+                  <div>
+                    <div className="text-[9.5px] font-bold text-slate-500">Token 变动</div>
+                    <div className={`font-mono text-sm font-black ${promptDiff.tokenDelta > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                      {promptDiff.tokenDelta >= 0 ? `+${promptDiff.tokenDelta}` : promptDiff.tokenDelta} tok
+                    </div>
+                    <div className="text-[9px] text-slate-400">{promptDiff.prevTokens} → {promptDiff.currTokens}</div>
+                  </div>
+                  <div>
+                    <div className="text-[9.5px] font-bold text-slate-500">消息条数</div>
+                    <div className="font-mono text-sm font-black text-teal-800">
+                      {promptDiff.messageDelta >= 0 ? `+${promptDiff.messageDelta}` : promptDiff.messageDelta} 条
+                    </div>
+                    <div className="text-[9px] text-slate-400">{promptDiff.prevMessageCount} → {promptDiff.currMessageCount}</div>
+                  </div>
+                  <div>
+                    <div className="text-[9.5px] font-bold text-slate-500">系统设定变动行</div>
+                    <div className="font-mono text-sm font-black text-indigo-800">
+                      +{promptDiff.addedSystemLines.length} / -{promptDiff.removedSystemLines.length}
+                    </div>
+                    <div className="text-[9px] text-slate-400">世界书 / 变量 / 记忆</div>
+                  </div>
+                </div>
+                {promptDiff.addedSystemLines.length === 0 && promptDiff.removedSystemLines.length === 0 ? (
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 text-center text-[11px] font-bold text-emerald-700">
+                    ✓ 系统提示词区域与上一轮完全一致（极佳：100% 利于 Prompt Cache 前缀命中！）
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {promptDiff.addedSystemLines.length > 0 && (
+                      <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-3 space-y-1">
+                        <div className="text-[10px] font-black text-emerald-800">+ 本轮新增系统设定行 ({promptDiff.addedSystemLines.length})</div>
+                        <div className="max-h-48 overflow-y-auto space-y-1 font-mono text-[10px] text-emerald-900">
+                          {promptDiff.addedSystemLines.map((line, i) => (
+                            <div key={i} className="rounded bg-white/80 px-2 py-0.5 break-words">+ {line}</div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {promptDiff.removedSystemLines.length > 0 && (
+                      <div className="rounded-2xl border border-rose-200 bg-rose-50/50 p-3 space-y-1">
+                        <div className="text-[10px] font-black text-rose-800">- 较上一轮移除的系统设定行 ({promptDiff.removedSystemLines.length})</div>
+                        <div className="max-h-48 overflow-y-auto space-y-1 font-mono text-[10px] text-rose-900">
+                          {promptDiff.removedSystemLines.map((line, i) => (
+                            <div key={i} className="rounded bg-white/80 px-2 py-0.5 break-words">- {line}</div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-dashed border-teal-200 p-8 text-center text-xs text-slate-500">
+                连续发送至少 2 轮对话后，这里会自动对比本轮与上一轮的实发 Prompt 增量变动（世界书触发、记忆变化、Token 增减一目了然）。
               </div>
             )
           ) : !snapshot ? (

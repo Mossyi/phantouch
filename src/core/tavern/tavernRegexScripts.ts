@@ -509,7 +509,7 @@ export const applyStRegexScripts = (
     try {
       const applyTrimStrings = (raw: string): string => {
         let out = raw;
-        for (const trimStr of script.trimStrings) {
+        for (const trimStr of (script.trimStrings || [])) {
           if (trimStr) out = out.split(trimStr).join('');
         }
         return out;
@@ -1149,4 +1149,41 @@ export const applyTavernRegexPresetById = (presetId: string): { presetName: stri
     enabledCount: next.filter((s) => !s.disabled).length,
     scripts: next,
   };
+};
+
+/**
+ * Wave 46: ST `extensions/regex` 破坏性持久化正则（!markdownOnly && !promptOnly）落盘管线。
+ * 仅作用于未勾选「仅前端显示」且未勾选「仅发给模型」的常规正则脚本，在发送用户消息与收到 AI 新回复时落盘生效。
+ */
+export const applyPersistentStRegexOnCommit = (
+  text: string,
+  scripts: readonly SillyTavernRegexScript[],
+  placement: 'user_input' | 'ai_output',
+  macroContext?: TavernMacroContext,
+): string => {
+  if (!text || !Array.isArray(scripts) || scripts.length === 0) return text;
+  const persistentScripts = scripts.filter((s) => !s.disabled && !s.markdownOnly && !s.promptOnly);
+  if (persistentScripts.length === 0) return text;
+  return applyStRegexScripts(text, persistentScripts, {
+    placement,
+    mode: 'prompt',
+    depth: 0,
+    macroContext,
+  });
+};
+
+/**
+ * Wave 46: 按名称或 ID 切换命名正则方案（供 STscript `/regex-preset` 使用）。
+ */
+export const applyTavernRegexPresetByQuery = (
+  query: string,
+): { presetName: string; enabledCount: number } | null => {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return null;
+  const presets = loadTavernRegexPresets();
+  const matched = presets.find((p) => p.id.toLowerCase() === q || p.name.trim().toLowerCase() === q)
+    || presets.find((p) => p.name.trim().toLowerCase().includes(q));
+  if (!matched) return null;
+  const applied = applyTavernRegexPresetById(matched.id);
+  return applied ? { presetName: applied.presetName, enabledCount: applied.enabledCount } : null;
 };

@@ -400,6 +400,45 @@ export const TavernMemoryModal: React.FC<TavernMemoryModalProps> = ({
                 <span>🧹 总结时跳过世界书/作者注释（ST SkipWIAN）</span>
                 <input type="checkbox" checked={memoryDraft.skipWorldInfoAndNoteInSummary !== false} onChange={(event) => setMemoryDraft({ ...memoryDraft, skipWorldInfoAndNoteInSummary: event.target.checked })} className="h-3.5 w-3.5 accent-pink-500" />
               </label>
+              <label className="block space-y-1 text-[9.5px] font-bold text-slate-700 pt-1">
+                <span>🏷️ 摘要包装模板（ST template，支持 {'{{summary}}'}）</span>
+                <input
+                  type="text"
+                  maxLength={300}
+                  value={memoryDraft.summaryTemplate || ''}
+                  onChange={(event) => setMemoryDraft({ ...memoryDraft, summaryTemplate: event.target.value })}
+                  placeholder="留空用默认；如 [Summary: {{summary}}] 或 <story_memory>{{summary}}</story_memory>"
+                  className="w-full rounded-lg border border-pink-200 bg-white px-2 py-1 font-mono text-[9.5px] font-normal text-slate-700 outline-none focus:border-pink-400"
+                />
+                <div className="flex flex-wrap gap-1">
+                  {(['[Summary: {{summary}}]', '<story_memory>\n{{summary}}\n</story_memory>'] as const).map((tpl) => (
+                    <button
+                      key={tpl}
+                      type="button"
+                      onClick={() => setMemoryDraft({ ...memoryDraft, summaryTemplate: tpl })}
+                      className="rounded-md border border-pink-200 bg-pink-50/70 px-1.5 py-0.5 font-mono text-[8.5px] font-semibold text-pink-700 hover:bg-pink-100"
+                    >
+                      {tpl.replace(/\n/g, ' ')}
+                    </button>
+                  ))}
+                </div>
+              </label>
+              <label className="block text-[9.5px] font-bold text-slate-700">
+                📏 摘要独立输出上限（ST overrideResponseLength：{memoryDraft.overrideResponseLength ? `${memoryDraft.overrideResponseLength} tok` : '跟随全局'}）
+                <input
+                  aria-label="摘要独立输出 Token 上限"
+                  type="range"
+                  min={0}
+                  max={4096}
+                  step={128}
+                  value={memoryDraft.overrideResponseLength || 0}
+                  onChange={(event) => {
+                    const v = Number(event.target.value);
+                    setMemoryDraft({ ...memoryDraft, overrideResponseLength: v >= 128 ? v : undefined });
+                  }}
+                  className="mt-1 w-full accent-pink-500"
+                />
+              </label>
             </div>
           </div>
 

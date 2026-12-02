@@ -13,7 +13,7 @@ export const TAVERN_JAILBREAK_MAX_NAME_LENGTH = 64;
 export const TAVERN_JAILBREAK_MAX_FIELD_LENGTH = 50_000;
 export const TAVERN_JAILBREAK_MAX_PREFILL_LENGTH = 4_000;
 export const TAVERN_JAILBREAK_MAX_DEPTH = 20;
-export const TAVERN_JAILBREAK_MAX_STOP_STRINGS = 4;
+export const TAVERN_JAILBREAK_MAX_STOP_STRINGS = 12;
 
 export type TavernJailbreakRole = 'system' | 'user' | 'assistant';
 export type TavernJailbreakPostRole = 'system' | 'user';

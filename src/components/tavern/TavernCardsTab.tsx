@@ -33,10 +33,9 @@ import {
   mergeDuplicateTavernCard,
   type TavernDuplicateCardMergeMode,
 } from '../../core/tavern/tavernCardMerge';
-import {
-  findDuplicateCharacterCards,
-  findOrphanTagFolders,
-} from '../../core/tavern/tavernCardCleanup';
+const TavernCardCleanupDrawer = lazy(() =>
+  import('./TavernCardCleanupDrawer').then((m) => ({ default: m.TavernCardCleanupDrawer })),
+);
 import {
   applyCardRevisionToCard,
   recordCardRevision,
@@ -122,7 +121,12 @@ import { deleteRpgDataForCard } from '../../core/tavern/tavernRpgSlots';
 import { exportTextFile } from '../../core/ui/exportFile';
 import { useAppStore } from '../../store/useAppStore';
 import { useOverlayBack } from './useOverlayBack';
-import { TavernCreatorNotesModal, TavernGlobalSearchModal } from './TavernChatToolsModals';
+const TavernCreatorNotesModal = lazy(() =>
+  import('./TavernChatAuxModals').then((m) => ({ default: m.TavernCreatorNotesModal })),
+);
+const TavernGlobalSearchModal = lazy(() =>
+  import('./TavernChatAuxModals').then((m) => ({ default: m.TavernGlobalSearchModal })),
+);
 import { Download, Upload, Zap, Trash2, WandSparkles, Sparkles, Save, X, RefreshCw, Pencil, Plus, Image as ImageIcon, BookOpen, Volume2, Eye, Check, Search, Star, FileImage, Code2, ClipboardPaste, Copy, UserRoundPlus, StickyNote, Tags, Link2, History } from 'lucide-react';
 import { fetchCharacterCardFromUrl } from '../../core/tavern/tavernCardUrlImport';
 import {
@@ -2081,90 +2085,24 @@ export const TavernCardsTab: React.FC<Props> = ({
           </div>
         </div>
 
-        {showCardCleanupDrawer && (() => {
-          const folderTags = Object.entries(tagStyles)
-            .filter(([, cfg]) => cfg?.folderType && cfg.folderType !== 'none')
-            .map(([tag]) => tag);
-          const orphanFolders = findOrphanTagFolders(cards, folderTags);
-          const dupPairs = findDuplicateCharacterCards(cards);
-          return (
-            <div className="space-y-2 rounded-2xl border border-teal-200 bg-teal-50/50 p-3 text-[10px]">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-black text-teal-900">🧹 角色库智能大扫除（孤立标签夹 &amp; 重复角色卡）</span>
-                <button
-                  type="button"
-                  onClick={() => setShowCardCleanupDrawer(false)}
-                  className="rounded-lg px-1.5 py-0.5 text-[9.5px] font-bold text-slate-500 hover:bg-white"
-                >
-                  收起
-                </button>
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal-200/80 bg-white px-2.5 py-1.5">
-                <span className="font-bold text-slate-700">
-                  {orphanFolders.length > 0
-                    ? `发现 ${orphanFolders.length} 个无角色卡引用的孤立标签文件夹：${orphanFolders.slice(0, 5).join('、')}`
-                    : '✅ 未检测到孤立标签文件夹'}
-                </span>
-                {orphanFolders.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      let nextStyles = tagStyles;
-                      for (const tag of orphanFolders) {
-                        nextStyles = setTavernTagFolderType(tag, 'none');
-                      }
-                      setTagStyles(nextStyles);
-                      showNotice(`🧹 已清理 ${orphanFolders.length} 个孤立标签文件夹`);
-                    }}
-                    className="shrink-0 rounded-lg bg-teal-600 px-2.5 py-1 text-[9.5px] font-black text-white hover:bg-teal-700"
-                  >
-                    一键清理 ({orphanFolders.length})
-                  </button>
-                )}
-              </div>
-              <div className="space-y-1.5">
-                <div className="text-[9.5px] font-black text-teal-800">
-                  重复 / 高相似角色卡检测（{dupPairs.length} 对）
-                </div>
-                {dupPairs.length === 0 ? (
-                  <div className="rounded-xl border border-teal-200/70 bg-white px-2.5 py-1.5 font-bold text-teal-700">
-                    ✅ 当前角色库没有同名、同开场白或高相似重复卡片。
-                  </div>
-                ) : (
-                  <div className="max-h-40 space-y-1.5 overflow-y-auto">
-                    {dupPairs.map((pair) => {
-                      const reasonTxt = pair.reason === 'same_greeting' ? '同开场白' : pair.reason === 'same_name' ? '同名卡' : '描述高相似';
-                      const dupCard = cards.find((c) => c.id === pair.duplicateId);
-                      return (
-                        <div key={`${pair.primaryId}_${pair.duplicateId}`} className="flex items-center justify-between gap-2 rounded-xl border border-teal-200/80 bg-white px-2.5 py-1.5">
-                          <div className="min-w-0">
-                            <div className="truncate font-bold text-slate-800">保留「{pair.primaryName}」 / 疑似重复「{pair.duplicateName}」</div>
-                            <div className="text-[8.5px] text-slate-500">{reasonTxt} · 相似度 {Math.round(pair.similarity * 100)}%</div>
-                          </div>
-                          {dupCard && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (!window.confirm(`确定删除疑似重复角色卡「${dupCard.name}」？`)) return;
-                                if (store.deleteCard(dupCard.id)) {
-                                  setCards([...store.getCards()]);
-                                  showNotice(`🗑️ 已清理重复角色卡「${dupCard.name}」`);
-                                }
-                              }}
-                              className="shrink-0 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[9px] font-black text-rose-600 hover:bg-rose-100"
-                            >
-                              删副本
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-          );
-        })()}
+        {showCardCleanupDrawer && (
+          <Suspense fallback={<div className="rounded-2xl border border-teal-200 bg-teal-50/40 p-3 text-center text-[10px] text-slate-400">正在加载角色库大扫除工具…</div>}>
+            <TavernCardCleanupDrawer
+              cards={cards}
+              tagStyles={tagStyles}
+              onTagStylesChange={setTagStyles}
+              onDeleteDuplicateCard={(dupCard) => {
+                if (!window.confirm(`确定删除疑似重复角色卡「${dupCard.name}」？`)) return;
+                if (store.deleteCard(dupCard.id)) {
+                  setCards([...store.getCards()]);
+                  showNotice(`🗑️ 已清理重复角色卡「${dupCard.name}」`);
+                }
+              }}
+              onClose={() => setShowCardCleanupDrawer(false)}
+              onNotice={showNotice}
+            />
+          </Suspense>
+        )}
 
         <input
           type="file"
@@ -4681,6 +4619,32 @@ export const TavernCardsTab: React.FC<Props> = ({
                         >
                           <Copy className="h-3.5 w-3.5" />
                         </button>
+                        <span
+                          className="inline-flex items-center gap-0.5 rounded-md border border-amber-100 bg-amber-50/50 px-1 py-0.5"
+                          onClick={(event) => event.stopPropagation()}
+                          title="点击为角色卡评定 1–5 星（支持按星级排序）"
+                        >
+                          {[1, 2, 3, 4, 5].map((star) => {
+                            const active = (card.rating || 0) >= star;
+                            return (
+                              <button
+                                key={star}
+                                type="button"
+                                aria-label={`给 ${card.name} 评 ${star} 星`}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  const nextRating = card.rating === star ? undefined : star;
+                                  void store.patchCardInPlaceAsync(card.id, (cur) => ({ ...cur, rating: nextRating })).then(() => {
+                                    setCards(store.getCards());
+                                  });
+                                }}
+                                className={`text-[10px] leading-none transition ${active ? 'text-amber-400 hover:text-amber-500' : 'text-slate-300 hover:text-amber-300'}`}
+                              >
+                                ★
+                              </button>
+                            );
+                          })}
+                        </span>
                         <button
                           onClick={(event) => openStudioEditor(event, card)}
                           type="button"
@@ -4890,26 +4854,34 @@ export const TavernCardsTab: React.FC<Props> = ({
           );
         })()}
       </section>
-      <TavernCreatorNotesModal
-        open={Boolean(viewingNotesCard)}
-        cardName={viewingNotesCard?.nickname || viewingNotesCard?.name || ''}
-        creator={viewingNotesCard?.creator}
-        version={viewingNotesCard?.characterVersion}
-        notes={viewingNotesCard?.creatorNotes || ''}
-        onClose={() => setViewingNotesCard(null)}
-      />
-      <TavernGlobalSearchModal
-        open={showGlobalSearchModal}
-        onSelectHit={(hit) => {
-          setShowGlobalSearchModal(false);
-          const target = cards.find((c) => c.id === hit.cardId);
-          if (target) {
-            onSelectCardAndChat(target);
-            showNotice(`已打开「${hit.cardName}」· 命中楼层 #${hit.floorIndex}`);
-          }
-        }}
-        onClose={() => setShowGlobalSearchModal(false)}
-      />
+      {Boolean(viewingNotesCard) && (
+        <Suspense fallback={null}>
+          <TavernCreatorNotesModal
+            open={Boolean(viewingNotesCard)}
+            cardName={viewingNotesCard?.nickname || viewingNotesCard?.name || ''}
+            creator={viewingNotesCard?.creator}
+            version={viewingNotesCard?.characterVersion}
+            notes={viewingNotesCard?.creatorNotes || ''}
+            onClose={() => setViewingNotesCard(null)}
+          />
+        </Suspense>
+      )}
+      {showGlobalSearchModal && (
+        <Suspense fallback={null}>
+          <TavernGlobalSearchModal
+            open={showGlobalSearchModal}
+            onSelectHit={(hit) => {
+              setShowGlobalSearchModal(false);
+              const target = cards.find((c) => c.id === hit.cardId);
+              if (target) {
+                onSelectCardAndChat(target);
+                showNotice(`已打开「${hit.cardName}」· 命中楼层 #${hit.floorIndex}`);
+              }
+            }}
+            onClose={() => setShowGlobalSearchModal(false)}
+          />
+        </Suspense>
+      )}
       {pendingDuplicateImport && typeof document !== 'undefined' && createPortal(
         <div
           className="fixed inset-0 z-[98] flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"

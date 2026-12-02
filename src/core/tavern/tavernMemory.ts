@@ -57,6 +57,10 @@ export interface TavernMemoryState {
   skipWorldInfoAndNoteInSummary?: boolean;
   /** ST 1.19 `extensions/memory: promptForceWords`：按新增对话字数阈值自动触发总结（0=关闭，500..20000 字） */
   promptForceWords?: number;
+  /** Wave 46: ST `extensions/memory: template` 自定义摘要注入包装模板（含 `{{summary}}` 占位符） */
+  summaryTemplate?: string;
+  /** Wave 46: ST `extensions/memory: overrideResponseLength` 摘要生成独立最大输出 Token 上限（0=跟随全局，128..8192） */
+  overrideResponseLength?: number;
 }
 
 export const TAVERN_MEMORY_SUMMARY_PRESETS: Array<{ id: string; label: string; prompt: string }> = [
@@ -165,6 +169,12 @@ export const normalizeTavernMemoryState = (value: unknown): TavernMemoryState =>
     ...(raw.promptForceWords !== undefined && raw.promptForceWords !== null && Number.isFinite(Number(raw.promptForceWords)) && Number(raw.promptForceWords) > 0
       ? { promptForceWords: Math.min(20_000, Math.max(500, Math.round(Number(raw.promptForceWords)))) }
       : {}),
+    ...(cleanText(raw.summaryTemplate, 300)
+      ? { summaryTemplate: cleanText(raw.summaryTemplate, 300) }
+      : {}),
+    ...(raw.overrideResponseLength !== undefined && raw.overrideResponseLength !== null && Number.isFinite(Number(raw.overrideResponseLength)) && Number(raw.overrideResponseLength) > 0
+      ? { overrideResponseLength: Math.min(8_192, Math.max(128, Math.round(Number(raw.overrideResponseLength)))) }
+      : {}),
   };
 };
 
@@ -262,11 +272,16 @@ export const buildTavernMemoryContext = (value: unknown, recentQueryText = ''): 
   const episodicText = episodic.length > 0
     ? `过往章节分卷（HypaMemory 动态召回）：\n${episodic.map((ep) => `• [${ep.chapterTitle}${ep.pinned ? ' · 钉选' : ''}] ${ep.summary}`).join('\n')}`
     : '';
+  const formattedSummary = summary
+    ? (state.summaryTemplate && /\{\{summary\}\}/i.test(state.summaryTemplate)
+        ? state.summaryTemplate.replace(/\{\{summary\}\}/gi, () => summary)
+        : `当前分支剧情摘要：\n${summary}`)
+    : '';
   return [
     '【酒馆长期记忆】',
     state.pinnedMemory ? `固定事实（玩家维护，跨分支保留）：\n${state.pinnedMemory}` : '',
     episodicText,
-    summary ? `当前分支剧情摘要：\n${summary}` : '',
+    formattedSummary,
     '这些内容只用于保持人物关系与剧情连续性。若与玩家当前消息冲突，以当前消息为准；不得把记忆中的设备描写当成当前硬件命令，也不得声称重放了历史动作。',
   ].filter(Boolean).join('\n\n').slice(0, TAVERN_MEMORY_PINNED_MAX_LENGTH + TAVERN_MEMORY_SUMMARY_MAX_LENGTH + 2_500);
 };

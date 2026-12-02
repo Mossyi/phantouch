@@ -34,6 +34,8 @@ export interface TavernDataBankDoc {
   boundSessionKey?: string;
   chunkSize: number;
   overlap: number;
+  /** Wave 46: ST `extensions/vectors: force_chunk_delimiter` 强制分块分隔符 */
+  forceChunkDelimiter?: string;
   chunks: TavernDataBankChunk[];
   createdAt: number;
   updatedAt: number;
@@ -75,6 +77,7 @@ const splitDataBankText = (
   rawText: string,
   chunkSize = 500,
   overlap = 80,
+  forceChunkDelimiter?: string,
 ): { chunks: TavernDataBankChunk[]; error?: string } => {
   const text = String(rawText || '').replace(/\r\n/g, '\n').trim();
   if (!text) return { chunks: [], error: '文档内容为空' };
@@ -83,39 +86,73 @@ const splitDataBankText = (
   }
   const safeSize = Number.isFinite(chunkSize) ? Math.min(1_500, Math.max(180, Math.round(chunkSize))) : 500;
   const safeOverlap = Number.isFinite(overlap) ? Math.min(Math.floor(safeSize * 0.35), Math.max(0, Math.round(overlap))) : 80;
+  const rawDelimiter = typeof forceChunkDelimiter === 'string' && forceChunkDelimiter.length > 0
+    ? forceChunkDelimiter.replace(/\\n/g, '\n').replace(/\\t/g, '\t').slice(0, 40)
+    : '';
 
   const chunks: TavernDataBankChunk[] = [];
-  let cursor = 0;
   let index = 0;
-  while (cursor < text.length && chunks.length < MAX_DATA_BANK_CHUNKS_PER_DOC) {
-    let end = Math.min(text.length, cursor + safeSize);
-    if (end < text.length) {
-      const newlineBreak = text.lastIndexOf('\n', end);
-      const periodBreak = Math.max(text.lastIndexOf('。', end), text.lastIndexOf('. ', end));
-      const bestBreak = Math.max(newlineBreak, periodBreak);
-      if (bestBreak > cursor + Math.floor(safeSize * 0.45)) {
-        end = bestBreak + 1;
+
+  const pushSubChunks = (segment: string): boolean => {
+    let cursor = 0;
+    while (cursor < segment.length && chunks.length < MAX_DATA_BANK_CHUNKS_PER_DOC) {
+      let end = Math.min(segment.length, cursor + safeSize);
+      if (end < segment.length) {
+        const newlineBreak = segment.lastIndexOf('\n', end);
+        const periodBreak = Math.max(segment.lastIndexOf('。', end), segment.lastIndexOf('. ', end));
+        const bestBreak = Math.max(newlineBreak, periodBreak);
+        if (bestBreak > cursor + Math.floor(safeSize * 0.45)) {
+          end = bestBreak + 1;
+        }
+      }
+      const slice = segment.slice(cursor, end).trim();
+      if (slice) {
+        chunks.push({
+          id: `chunk_${index}`,
+          index,
+          text: slice,
+          tokens: tokenizeText(slice),
+        });
+        index += 1;
+      }
+      if (end >= segment.length) return true;
+      const minStride = Math.max(1, Math.floor((end - cursor) * 0.5));
+      cursor = Math.max(cursor + minStride, end - safeOverlap);
+    }
+    return cursor >= segment.length;
+  };
+
+  if (rawDelimiter) {
+    const sections = text.split(rawDelimiter).map((s) => s.trim()).filter(Boolean);
+    for (const sec of sections) {
+      if (chunks.length >= MAX_DATA_BANK_CHUNKS_PER_DOC) {
+        return { chunks: [], error: '正文需要超过 ' + MAX_DATA_BANK_CHUNKS_PER_DOC + ' 段，请拆分后重试，未保存' };
+      }
+      if (sec.length <= safeSize) {
+        chunks.push({
+          id: `chunk_${index}`,
+          index,
+          text: sec,
+          tokens: tokenizeText(sec),
+        });
+        index += 1;
+      } else if (!pushSubChunks(sec)) {
+        return { chunks: [], error: '正文需要超过 ' + MAX_DATA_BANK_CHUNKS_PER_DOC + ' 段，请拆分后重试，未保存' };
       }
     }
-    const slice = text.slice(cursor, end).trim();
-    if (slice) {
-      chunks.push({
-        id: `chunk_${index}`,
-        index,
-        text: slice,
-        tokens: tokenizeText(slice),
-      });
-      index += 1;
-    }
-    if (end >= text.length) return { chunks };
-    const minStride = Math.max(1, Math.floor((end - cursor) * 0.5));
-    cursor = Math.max(cursor + minStride, end - safeOverlap);
+    return { chunks };
   }
+
+  if (pushSubChunks(text)) return { chunks };
   return { chunks: [], error: '正文需要超过 ' + MAX_DATA_BANK_CHUNKS_PER_DOC + ' 段，请拆分后重试，未保存' };
 };
 
-export const chunkDataBankText = (rawText: string, chunkSize = 500, overlap = 80): TavernDataBankChunk[] =>
-  splitDataBankText(rawText, chunkSize, overlap).chunks;
+export const chunkDataBankText = (
+  rawText: string,
+  chunkSize = 500,
+  overlap = 80,
+  forceChunkDelimiter?: string,
+): TavernDataBankChunk[] => splitDataBankText(rawText, chunkSize, overlap, forceChunkDelimiter).chunks;
 
 export const normalizeDataBankDocs = (raw: unknown): TavernDataBankDoc[] => {
   if (!Array.isArray(raw)) return [];
@@ -223,6 +260,7 @@ export const createTavernDataBankDocChecked = (
     boundSessionKey?: string;
     chunkSize?: number;
     overlap?: number;
+    forceChunkDelimiter?: string;
   },
 ): { doc: TavernDataBankDoc; error?: never } | { doc: null; error: string } => {
   const chunkSize = options?.chunkSize ?? 500;
@@ -254,7 +292,7 @@ export const createTavernDataBankDocChecked = (
       // 普通文本继续分块
     }
   }
-  const { chunks, error } = splitDataBankText(normalizedText, chunkSize, overlap);
+  const { chunks, error } = splitDataBankText(normalizedText, chunkSize, overlap, options?.forceChunkDelimiter);
   if (error) return { doc: null, error };
   const now = Date.now();
   const boundSessionKey = options?.boundSessionKey?.trim().slice(0, 160) || undefined;
@@ -273,6 +311,7 @@ export const createTavernDataBankDocChecked = (
     ...(scope === 'chat' && boundSessionKey ? { boundSessionKey } : {}),
     chunkSize,
     overlap,
+    ...(options?.forceChunkDelimiter ? { forceChunkDelimiter: options.forceChunkDelimiter.slice(0, 40) } : {}),
     chunks,
     createdAt: now,
     updatedAt: now,

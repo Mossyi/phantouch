@@ -1,6 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { DataManagementPanel } from '../DataManagementPanel';
-import { TavernJailbreakEditor } from './TavernJailbreakEditor';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+const DataManagementPanel = lazy(() =>
+  import('../DataManagementPanel').then((m) => ({ default: m.DataManagementPanel })),
+);
+const TavernJailbreakEditor = lazy(() =>
+  import('./TavernJailbreakEditor').then((m) => ({ default: m.TavernJailbreakEditor })),
+);
 import { useAppStore } from '../../store/useAppStore';
 import {
   getTavernCredentialScope,
@@ -136,7 +140,9 @@ import {
 import { LLMClient } from '../../core/ai/llmClient';
 import { isTavernHapticsEnabled, setTavernHapticsEnabled, HapticEngine } from '../../core/platform/hapticEngine';
 import { ST_OFFICIAL_SAMPLER_PRESETS, ST_OFFICIAL_SYSPROMPT_PRESETS } from '../../core/tavern/tavernOfficialPresets';
-import { TavernHardwareDiagCard } from './TavernHardwareDiagCard';
+const TavernHardwareDiagCard = lazy(() =>
+  import('./TavernHardwareDiagCard').then((m) => ({ default: m.TavernHardwareDiagCard })),
+);
 import {
   clearSettingDomHighlights,
   focusHighlightedSettingElement,
@@ -2487,6 +2493,7 @@ export const TavernApiTab: React.FC = () => {
       {/* 2. 生成预设与 Prompt 管理 */}
       {activeSection === 'generation' && (
         <div className="space-y-4">
+        <Suspense fallback={<div className="rounded-3xl border border-pink-100 bg-white/80 p-5 text-center text-xs text-slate-400">正在加载预设与破限词编辑器…</div>}>
         <TavernJailbreakEditor
           currentModelId={config.provider === 'system' ? systemModelId : config.model}
           onSamplersSynced={() => {
@@ -2504,6 +2511,7 @@ export const TavernApiTab: React.FC = () => {
             setExcludeBodyParamsText((nextCfg.excludeBodyParams || []).join(', '));
           }}
         />
+        </Suspense>
         <section className="rounded-3xl border border-pink-100/90 bg-white p-4 sm:p-5 shadow-[0_4px_20px_rgba(233,104,146,0.06)] text-slate-800 space-y-4">
           <div className="flex items-start gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 shadow-sm">
@@ -4217,7 +4225,9 @@ export const TavernApiTab: React.FC = () => {
                           </select>
                         </label>
                       </div>
-                      <TavernHardwareDiagCard compact />
+                      <Suspense fallback={null}>
+                        <TavernHardwareDiagCard compact />
+                      </Suspense>
                     </div>
                   )}
                 </div>
@@ -6145,7 +6155,9 @@ export const TavernApiTab: React.FC = () => {
           </div>
 
           <div className="rounded-2xl border border-pink-100 bg-pink-50/30 p-2 text-slate-800">
-            <DataManagementPanel compact />
+            <Suspense fallback={<div className="p-4 text-center text-xs text-slate-400">正在加载本地备份管理面板…</div>}>
+              <DataManagementPanel compact />
+            </Suspense>
           </div>
         </section>
       )}

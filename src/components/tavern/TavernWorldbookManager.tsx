@@ -16,6 +16,7 @@ import {
   MAX_DATA_BANK_DOCS,
   TavernDataBankDoc,
   TavernDataBankScope,
+  chunkDataBankText,
   createTavernDataBankDocChecked,
   loadTavernDataBankDocs,
   moveDataBankDocScope,
@@ -98,6 +99,7 @@ export const TavernWorldbookManager: React.FC = () => {
   const [dataBankDocs, setDataBankDocs] = useState<TavernDataBankDoc[]>(() => loadTavernDataBankDocs());
   const [dbTitle, setDbTitle] = useState('');
   const [dbContent, setDbContent] = useState('');
+  const [dbDelimiter, setDbDelimiter] = useState('');
   const [dbBindCardId, setDbBindCardId] = useState('');
   const [dbScopeFilter, setDbScopeFilter] = useState<'all' | TavernDataBankScope>('all');
   const [dbQuery, setDbQuery] = useState('');
@@ -234,6 +236,7 @@ export const TavernWorldbookManager: React.FC = () => {
       scanDepth: nextScan,
       tokenBudget: nextBudget,
     };
+    const prevBookName = selected.name;
     const nextList = normalizeTavernWorldbooks(
       latestBooks.map((book) => (book.id === selected.id ? { ...book, ...nextPatch, updatedAt: Date.now() } : book)),
     );
@@ -246,6 +249,19 @@ export const TavernWorldbookManager: React.FC = () => {
         scanDepth: String(normalizedBook.scanDepth),
         tokenBudget: String(normalizedBook.tokenBudget),
       });
+      // Wave 46: ST 1.19 世界书重命名自动同步更新关联角色卡的 worldBookName
+      if (normalizedBook.name && normalizedBook.name !== prevBookName) {
+        const store = TavernStore.getInstance();
+        const linkedCards = store.getCards().filter((card) => card.linkedWorldbookId === normalizedBook.id);
+        if (linkedCards.length > 0) {
+          void Promise.all(
+            linkedCards.map((card) => store.patchCardInPlaceAsync(card.id, (cur) => ({ ...cur, worldBookName: normalizedBook.name }))),
+          ).then(() => {
+            setAvailableCards(store.getCards());
+            setNotice(`已重命名世界书并同步更新 ${linkedCards.length} 张关联角色卡`);
+          });
+        }
+      }
     }
   };
 
@@ -653,6 +669,7 @@ export const TavernWorldbookManager: React.FC = () => {
     if (dataBankDocs.length >= MAX_DATA_BANK_DOCS) return setNotice(`最多保存 ${MAX_DATA_BANK_DOCS} 份知识库文档`);
     const { doc, error } = createTavernDataBankDocChecked(dbTitle.trim() || `设定文档 ${dataBankDocs.length + 1}`, dbContent, {
       boundCardIds: dbBindCardId ? [dbBindCardId] : [],
+      ...(dbDelimiter ? { forceChunkDelimiter: dbDelimiter } : {}),
     });
     if (!doc) return setNotice(error);
     if (!await addDataBankDoc(doc, `已切片存入「${doc.title}」（${doc.chunks.length} 段）`)) return;
@@ -873,6 +890,46 @@ export const TavernWorldbookManager: React.FC = () => {
               placeholder="也可以直接在这里粘贴大段设定文本、人物履历或小说正文，自动按段落边界切分…"
               className="w-full rounded-xl border border-pink-100 bg-slate-50/70 p-2.5 text-[11px] leading-relaxed outline-none focus:border-violet-400 focus:bg-white"
             />
+            <div className="flex flex-wrap items-center gap-1.5 text-[9.5px]">
+              <span className="font-bold text-slate-600">✂️ 强制分块分隔符 (ST force_chunk_delimiter)：</span>
+              <input
+                type="text"
+                maxLength={40}
+                value={dbDelimiter}
+                onChange={(e) => setDbDelimiter(e.target.value)}
+                placeholder="留空自动分段；如 --- 或 ### 或 \n\n"
+                className="min-w-[8rem] flex-1 rounded-lg border border-pink-100 bg-slate-50/70 px-2 py-1 font-mono text-[9.5px] outline-none focus:border-violet-400 focus:bg-white"
+              />
+              {(['---', '###', '\\n\\n', ''] as const).map((preset) => (
+                <button
+                  key={preset || 'auto'}
+                  type="button"
+                  onClick={() => setDbDelimiter(preset)}
+                  className={`rounded-md border px-1.5 py-0.5 font-mono text-[8.5px] font-bold ${
+                    dbDelimiter === preset
+                      ? 'border-violet-400 bg-violet-500 text-white'
+                      : 'border-pink-100 bg-white text-slate-600 hover:bg-violet-50'
+                  }`}
+                >
+                  {preset || '自动'}
+                </button>
+              ))}
+            </div>
+            {dbContent.trim().length > 0 && (() => {
+              const previewChunks = chunkDataBankText(dbContent, 500, 80, dbDelimiter || undefined);
+              return (
+                <div className="rounded-xl border border-violet-100 bg-violet-50/40 p-2 space-y-1 text-[9px] text-slate-600">
+                  <div className="font-bold text-violet-800">
+                    实时切片预览：预计切分为 <span className="font-mono">{previewChunks.length}</span> 块{dbDelimiter ? `（按「${dbDelimiter}」边界切分）` : ''}
+                  </div>
+                  {previewChunks.slice(0, 3).map((ch) => (
+                    <div key={ch.id} className="truncate rounded-md bg-white/90 px-2 py-1 font-mono text-[8.5px] text-slate-600">
+                      #{ch.index + 1} ({ch.text.length}字): {ch.text.slice(0, 80)}
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
             <div className="flex justify-end">
               <button
                 type="button"
