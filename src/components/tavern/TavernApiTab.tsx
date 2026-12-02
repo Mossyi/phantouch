@@ -3383,18 +3383,6 @@ export const TavernApiTab: React.FC = () => {
                   <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
                     <input
                       type="checkbox"
-                      checked={generationConfig.restoreUserInput !== false}
-                      onChange={(event) => setGenerationConfig((prev) => ({
-                        ...prev,
-                        restoreUserInput: event.target.checked ? undefined : false,
-                      }))}
-                      className="h-3.5 w-3.5 rounded accent-rose-500"
-                    />
-                    生成中断或请求报错时自动将上一条草稿还原回输入框（restore_user_input）
-                  </label>
-                  <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer sm:col-span-2">
-                    <input
-                      type="checkbox"
                       checked={generationConfig.requestInlineImages === true}
                       onChange={(event) => setGenerationConfig((prev) => ({
                         ...prev,

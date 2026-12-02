@@ -6513,10 +6513,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       return;
     }
     if (message.role !== 'user') return;
-    const archive = await saveArchive('branch');
-    if (activeCardIdRef.current !== activeCard.id || messagesRef.current !== source
-      || branchLibraryRef.current?.activeSessionId !== sourceSessionId || requestControllerRef.current) return;
-    if (!archive) { showFeatureNotice('原线存档失败，未应用编辑'); return; }
+    const trailingMessages = source.slice(messageIndex + 1);
+    const hasMeaningfulFollowup = trailingMessages.some(
+      (item) => !(item.role === 'assistant' && String(item.id || '').startsWith('msg_err')),
+    );
+    if (hasMeaningfulFollowup) {
+      const archive = await saveArchive('branch');
+      if (activeCardIdRef.current !== activeCard.id || messagesRef.current !== source
+        || branchLibraryRef.current?.activeSessionId !== sourceSessionId || requestControllerRef.current) return;
+      if (!archive) { showFeatureNotice('原线存档失败，未应用编辑'); return; }
+    }
     const regexUserEdited = applyStRegexScripts(edited, persistentEditRegexScripts, {
       placement: 'user_input',
       mode: 'display',
@@ -10458,25 +10464,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             messagesRef.current = next;
             setMessages(next);
           }
-        } else if (
-          !forcedPrompt
-          && !isEmptyTrigger
-          && (Boolean(initialRawText) || uploadedImages.length > 0 || prevAttachedTextFiles.length > 0 || prevAttachedAudios.length > 0)
-          && preGenCfg.restoreUserInput !== false
-          && activeCardIdRef.current === requestCardId
-          && !(inputRef.current?.value.trim())
-        ) {
-          if (userMsg && messagesRef.current.at(-1)?.id === userMsg.id) {
-            const rolledBack = messagesRef.current.slice(0, -1);
-            messagesRef.current = rolledBack;
-            setMessages(rolledBack);
-            void store.saveSessionAsync(requestCardId, rolledBack);
-          }
-          if (initialRawText) setInput(initialRawText);
-          if (uploadedImages.length > 0) setAttachedImages(uploadedImages);
-          if (prevAttachedTextFiles.length > 0 && typeof setAttachedTextFiles === 'function') setAttachedTextFiles(prevAttachedTextFiles);
-          if (prevAttachedAudios.length > 0 && typeof setAttachedAudios === 'function') setAttachedAudios(prevAttachedAudios);
-          showFeatureNotice('↩️ 已取消生成并恢复刚才的草稿');
         }
         return;
       }
@@ -10486,7 +10473,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       const errorDetail = isMultimodalIssue
         ? `（酒馆连接异常: ${e.message}。提示：若当前使用的不是多模态模型无法识别图片，已支持自动降级或点击该消息图片右上角红叉移除附件，即可顺畅文字聊天；若需图片识别请在【官网/迁移】切换为视觉模型）`
         : `（酒馆连接异常: ${e.message}。请检查【官网/迁移】中的模型通道与 Token，或【系统设置】中的通用模型配置）`;
-      // 保留已流式生成的部分回复，避免网络中断时丢失 AI 已输出的内容
+      // 保留已流式生成的部分回复，避免网络中断时丢失 AI 已输出的内容；用户已发消息留在聊天记录里供长按编辑，不再塞回输入框
       const interruptedText = typeof e?.partialReply === 'string' ? e.partialReply : streamingReplyRef.current;
       const partialStreamContent = sanitizeTavernVisibleContent(interruptedText, false).trim();
       const next = [...messagesRef.current];
@@ -10497,21 +10484,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           content: partialStreamContent + '\n\n（⚠️ 以上内容在生成中断前已接收）',
           isSeseBoosted,
         });
-      } else if (
-        !forcedPrompt
-        && !isEmptyTrigger
-        && (Boolean(initialRawText) || uploadedImages.length > 0 || prevAttachedTextFiles.length > 0 || prevAttachedAudios.length > 0)
-        && preGenCfg.restoreUserInput !== false
-        && activeCardIdRef.current === requestCardId
-        && !(inputRef.current?.value.trim())
-      ) {
-        if (userMsg && next.at(-1)?.id === userMsg.id) {
-          next.pop();
-        }
-        if (initialRawText) setInput(initialRawText);
-        if (uploadedImages.length > 0) setAttachedImages(uploadedImages);
-        if (prevAttachedTextFiles.length > 0 && typeof setAttachedTextFiles === 'function') setAttachedTextFiles(prevAttachedTextFiles);
-        if (prevAttachedAudios.length > 0 && typeof setAttachedAudios === 'function') setAttachedAudios(prevAttachedAudios);
       }
       next.push({
         id: createMessageId('msg_err'),

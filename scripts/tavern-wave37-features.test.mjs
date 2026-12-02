@@ -316,3 +316,47 @@ test('Wave 37 #2/#6/#8: Slash commands (/desc-switch, /bgm, /arena, /transfer), 
   assert.ok(maidSrc.includes('ycy_tavern_scene_audio_rules_v1'));
   assert.ok(maidSrc.includes('ycy_tavern_hw_trigger_rules_v1'));
 });
+
+test('Wave 37 Hotfix: Full archive auto-evicts oldest auto/branch instead of blocking edit, no AI-error input rollback & clear region-block probe hint', async () => {
+  const { MAX_TAVERN_CHAT_ARCHIVES, TavernStore } = await loadBundledModule('src/core/tavern/tavernData.ts');
+  const { probeModelCapability } = await loadBundledModule('src/core/ai/modelCapabilities.ts');
+
+  // 1. Archive full (40/40) should evict oldest auto/branch archive and succeed
+  globalThis.localStorage.clear();
+  const store = new TavernStore();
+  const cid = 'card_evict_test';
+  for (let i = 0; i < MAX_TAVERN_CHAT_ARCHIVES; i += 1) {
+    const kind = i === 0 ? 'auto' : 'save';
+    const saved = await store.saveChatArchiveAsync(cid, [{ id: `m_${i}`, role: 'user', content: `msg ${i}`, timestamp: 1000 + i }], kind, `存档 ${i}`);
+    assert.ok(saved, `archive #${i} should save`);
+  }
+  const extra = await store.saveChatArchiveAsync(cid, [{ id: 'm_extra', role: 'user', content: '新原线', timestamp: 9999 }], 'branch', '编辑前原线');
+  assert.ok(extra, 'saving 41st archive must evict oldest auto archive instead of returning null');
+  const after = await store.getChatArchivesAsync(cid);
+  assert.equal(after.length, MAX_TAVERN_CHAT_ARCHIVES);
+  assert.equal(after[0].id, extra.id);
+  assert.ok(!after.some((a) => a.title === '存档 0'), 'oldest auto archive should be evicted first');
+
+  // 2. AI error/abort no longer pushes sent user text back to composer; editing user msg with only msg_err doesn't require branch archive
+  const chatSrc = readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8');
+  assert.ok(!chatSrc.includes('restoreUserInput !== false'));
+  assert.ok(chatSrc.includes('hasMeaningfulFollowup'));
+
+  // 3. Stream HTTP 400 parses error.message and adds region-limit Chinese guidance (not HTTP block)
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(
+    JSON.stringify({ error: { message: 'User location is not supported for the API use.' } }),
+    { status: 400, headers: { 'Content-Type': 'application/json' } },
+  );
+  try {
+    const probe = await probeModelCapability(
+      { baseUrl: 'http://my-relay.example.com/v1', apiKey: 'sk-test', model: 'gemini-2.5-pro' },
+      'stream',
+    );
+    assert.equal(probe.status, 'failed');
+    assert.ok(probe.message.includes('User location is not supported'));
+    assert.ok(probe.message.includes('非 HTTP 拦截'));
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});

@@ -2426,6 +2426,16 @@ export class TavernStore {
     return archive;
   }
 
+  private pickEvictableArchiveIndex(existing: readonly TavernChatArchive[]): number {
+    // 优先淘汰最旧的自动存档，其次分支存档、检查点，最后才淘汰最旧的手动存档，避免满额锁死编辑/分叉
+    for (const kind of ['auto', 'branch', 'checkpoint', 'save'] as const) {
+      for (let i = existing.length - 1; i >= 0; i -= 1) {
+        if (existing[i].kind === kind) return i;
+      }
+    }
+    return existing.length - 1;
+  }
+
   async saveChatArchiveAsync(
     cardId: string,
     messages: unknown,
@@ -2440,10 +2450,23 @@ export class TavernStore {
     const stillCurrent = this.archiveWriteGuard(safeCardId);
     return this.updateArchives(safeCardId, async () => {
       if (!stillCurrent()) return null;
-      const existing = await this.getChatArchivesAsync(safeCardId);
-      if (!stillCurrent() || existing.length >= MAX_TAVERN_CHAT_ARCHIVES) return null;
-      const archives = [archive, ...existing];
-      return await this.persistChatArchivesAsync(safeCardId, archives) ? archive : null;
+      const existing = [...(await this.getChatArchivesAsync(safeCardId))];
+      if (!stillCurrent()) return null;
+      while (existing.length >= MAX_TAVERN_CHAT_ARCHIVES) {
+        const dropIdx = this.pickEvictableArchiveIndex(existing);
+        if (dropIdx < 0) break;
+        existing.splice(dropIdx, 1);
+      }
+      const candidateList = [archive, ...existing];
+      if (await this.persistChatArchivesAsync(safeCardId, candidateList)) return archive;
+      // 极端情况（如单卡存档含大量图片触顶配额）：再尝试最多淘汰 3 条最旧非手动存档以保障原线保存成功
+      for (let retry = 0; retry < 3 && existing.length > 0; retry += 1) {
+        const dropIdx = this.pickEvictableArchiveIndex(existing);
+        if (dropIdx < 0 || existing[dropIdx].kind === 'save') break;
+        existing.splice(dropIdx, 1);
+        if (await this.persistChatArchivesAsync(safeCardId, [archive, ...existing])) return archive;
+      }
+      return null;
     });
   }
 

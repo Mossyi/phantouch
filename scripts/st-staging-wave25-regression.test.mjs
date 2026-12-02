@@ -234,13 +234,12 @@ test('Wave 25 #8: Static wiring checks (BACKUP_KEYS, vite chunk splitting, sandb
 
   const chatSrc = fs.readFileSync(path.resolve('src/components/tavern/TavernChatTab.tsx'), 'utf8');
   assert.ok(chatSrc.includes('forbidExternalMedia={forbidExternalMediaForActiveCard}'));
-  assert.ok(chatSrc.includes('restoreUserInput !== false'));
+  assert.ok(!chatSrc.includes('restoreUserInput !== false'), 'AI 报错/中止时不应再把用户消息撤回并塞回输入框');
   assert.ok(chatSrc.includes('requestInlineImages'));
   assert.ok(chatSrc.includes('autoExpandSandbox={renderedIdx >= renderedMessages.length - 3}'));
 
   const apiSrc = fs.readFileSync(path.resolve('src/components/tavern/TavernApiTab.tsx'), 'utf8');
   assert.ok(apiSrc.includes('forbid_external_media'));
-  assert.ok(apiSrc.includes('restore_user_input'));
   assert.ok(apiSrc.includes('requestInlineImages'));
 
   const modalsSrc = fs.readFileSync(path.resolve('src/components/tavern/TavernChatToolsModals.tsx'), 'utf8');

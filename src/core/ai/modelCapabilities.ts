@@ -23,6 +23,21 @@ export const parseCapabilityStream = (text: string): string[] => text.split(/\r?
     return typeof delta === 'string' && delta.length ? [delta] : [];
 });
 
+const formatCapabilityError = (status: number, rawText: string, fallback: string): string => {
+  let detail = '';
+  try {
+    const parsed = JSON.parse(rawText);
+    detail = String(parsed?.error?.message || parsed?.message || '').trim();
+  } catch {
+    detail = rawText.trim().replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  }
+  const msg = (detail || fallback).slice(0, 180);
+  const locationHint = /user location is not supported/i.test(msg)
+    ? '（当前出口地区/代理节点不被该模型服务支持，非 HTTP 拦截，请切换美/日/新等支持地区节点或更换中转地址）'
+    : '';
+  return `HTTP ${status}：${msg}${locationHint}`;
+};
+
 export async function probeModelCapability(config: Config, capability: ModelCapability, signal?: AbortSignal): Promise<CapabilityResult> {
   const start = performance.now();
   const result = (status: CapabilityResult['status'], message: string): CapabilityResult => ({ capability, status, message, elapsedMs: Math.round(performance.now() - start), checkedAt: Date.now() });
@@ -38,15 +53,15 @@ export async function probeModelCapability(config: Config, capability: ModelCapa
   const payload = (messages: Array<{ role: string; content: string }>, extra = {}) => ({ model: config.model.trim(), ...(responses ? { input: messages, max_output_tokens: 1024 } : { messages, max_tokens: 1024 }), ...extra });
   const request = async (body: object) => {
     const { response, text } = await fetchTextWithTimeout(url, { method: 'POST', headers, body: JSON.stringify(body), signal }, options);
-    let data: any; try { data = JSON.parse(text); } catch { throw new Error(`HTTP ${response.status}：服务未返回有效 JSON`); }
-    if (!response.ok || data.error) throw new Error(`HTTP ${response.status}：${String(data.error?.message || data.message || '服务拒绝请求').slice(0, 180)}`);
+    let data: any; try { data = JSON.parse(text); } catch { throw new Error(formatCapabilityError(response.status, text, '服务未返回有效 JSON')); }
+    if (!response.ok || data.error) throw new Error(formatCapabilityError(response.status, text, '服务拒绝请求'));
     return data;
   };
   try {
     if (signal?.aborted) return result('cancelled', '检测已取消');
     if (capability === 'stream') {
       const { response, text } = await fetchTextStreamWithTimeout(url, { method: 'POST', headers, signal, body: JSON.stringify(payload([{ role: 'user', content: '请用一句话介绍春天。' }], { stream: true })) }, () => {}, options);
-      if (!response.ok) return result('failed', `HTTP ${response.status}：流式请求失败`);
+      if (!response.ok) return result('failed', formatCapabilityError(response.status, text, '流式请求失败'));
       const deltas = parseCapabilityStream(text);
       return deltas.length ? result('passed', `收到 ${deltas.length} 段文本增量；实际逐字速度取决于网络及客户端传输。`) : result('unverified', '未收到文本增量，暂不能确认流式能力。');
     }
