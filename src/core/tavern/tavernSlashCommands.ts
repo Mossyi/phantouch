@@ -217,6 +217,14 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'bgm', usage: '/bgm <雨夜|雷暴|壁炉|海边|心跳|咖啡馆|夏夜虫鸣|地牢回响|off>', description: 'ST Dynamic Audio：切换内置 8 场景程序化氛围音景或关闭', insertText: '/bgm ', category: 'chat' },
   { name: 'arena', usage: '/arena [测试台词]', description: '打开多模型双通道 A/B 擂台对比，并发测试两家模型文笔', insertText: '/arena ', category: 'chat' },
   { name: 'transfer', usage: '/transfer', description: '打开跨角色无损转档弹窗，将当前剧情复制到另一张角色卡', insertText: '/transfer', category: 'chat' },
+  { name: 'sort', usage: '/sort [order=asc|desc] [numeric=true] [列表]', description: 'STscript 数组/列表排序（支持 JSON 数组或逗号列表，输出 JSON 数组到 {{pipe}}）', insertText: '/sort order=asc ', category: 'script' },
+  { name: 'unique', usage: '/unique [列表]', description: 'STscript 数组/列表保序去重（输出 JSON 数组到 {{pipe}}）', insertText: '/unique ', category: 'script' },
+  { name: 'slice', usage: '/slice [start=0] [end=5] [列表]', description: 'STscript 截取列表子片段（输出 JSON 数组到 {{pipe}}）', insertText: '/slice start=0 end=3 ', category: 'script' },
+  { name: 'reverse', usage: '/reverse [列表]', description: 'STscript 倒序排列列表（输出 JSON 数组到 {{pipe}}）', insertText: '/reverse ', category: 'script' },
+  { name: 'preset-list', usage: '/preset-list [format=text|json]', description: '列出所有可用破甲预设名称并写入 {{pipe}}', insertText: '/preset-list', category: 'prompt' },
+  { name: 'world-list', usage: '/world-list [format=text|json]', description: '列出所有可用世界书名称与启停状态并写入 {{pipe}}', insertText: '/world-list', category: 'prompt' },
+  { name: 'profile-list', usage: '/profile-list [format=text|json]', description: '列出所有可用模型连接方案名称并写入 {{pipe}}', insertText: '/profile-list', category: 'prompt' },
+  { name: 'hotkeys', usage: '/hotkeys', description: '打开键盘快捷键速查表', insertText: '/hotkeys', category: 'chat' },
   { name: 'help', usage: '/help', description: '显示全部斜杠命令与 STscript 用法', insertText: '/help', category: 'script' },
 ];
 
@@ -358,7 +366,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'roll', 'setvar', 'getvar', 'delvar', 'addvar', 'incvar', 'decvar', 'flushvar',
   'setglobalvar', 'getglobalvar', 'addglobalvar', 'incglobalvar', 'decglobalvar', 'flushglobalvar', 'let', 'var',
   'pass', 'echo', 'if', 'while', 'break', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
-  'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup', 'buttons', 'input', 'fuzzy',
+  'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'sort', 'unique', 'slice', 'reverse', 'preset-list', 'world-list', 'profile-list', 'hotkeys', 'delay', 'setinput', 'speak', 'popup', 'buttons', 'input', 'fuzzy',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
   'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'addswipe', 'getmessage', 'mes-edit', 'mes-edit-reasoning', 'group-scenario', 'costume', 'expression-set', 'expression-list', 'sprite', 'show-gallery', 'translate', 'regex-state', 'expression-fallback', 'wordcount', 'macros', 'run', 'qr-create', 'findwi', 'getwi', 'setwi', 'createwi', 'wi-recommend', 'wi-active', 'save-as-lore', 'persona-overlay', 'annotate', 'autotitle', 'inrep', 'polish', 'upgrade-draft', 'novel', 'collapse-range', 'chapter', 'bio', 'merge-archive', 'dicetray', 'quote-card', 'stats', 'perf', 'extract-branch', 'cost', 'relations', 'snippet', 'palette', 'cmd', 'pin-context', 'extract-npc', 'choices', 'clock', 'compare-swipes', 'stage', 'ooc', 'oracle', 'twist', 'analytics', 'inv', 'bag', 'clues', 'foreshadow', 'banword', 'pov', 'style-lock', 'arc', 'beats', 'map', 'travel', 'outfit', 'wardrobe', 'voice-style', 'factions', 'effects', 'buff', 'sms', 'inbox', 'oaths', 'vow', 'psyche', 'milestone', 'blueprint', 'random', 'calc', 'char-info', 'single', 'timeline', 'tracker', 'context-cutoff', 'cutoff', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
   'ems', 'wave', 'toy', 'enema', 'shock-stop', 'shock-status', 'imagine',
@@ -452,6 +460,14 @@ export interface TavernSlashScriptHost {
   editMessageReasoning?: (index: number, nextThinking: string) => string;
   /** Wave 47 `/group-scenario [场景文本|clear]`：查看、设置或清除群聊全局场景覆写 */
   setGroupScenarioOverride?: (scenarioText: string) => string;
+  /** Wave 48 `/preset-list`：列出全部破甲方案名 */
+  listPresets?: (format?: 'text' | 'json') => string;
+  /** Wave 48 `/world-list`：列出全部世界书名 */
+  listWorldbooks?: (format?: 'text' | 'json') => string;
+  /** Wave 48 `/profile-list`：列出全部连接配置名 */
+  listConnectionProfiles?: (format?: 'text' | 'json') => string;
+  /** Wave 48 `/hotkeys`：打开键盘快捷键速查表 */
+  openHotkeysModal?: () => void;
   /** ST 1.19 `/costume`：切换当前角色立绘换装套系 */
   setCostume?: (costumeName: string) => string;
   /** ST 1.19 `/expression-set` / `/sprite`：手动切换当前角色立绘表情 */
@@ -1786,6 +1802,98 @@ const runPipelineSegments = async (
           state.pipe = Array.isArray(arr) ? arr.map(String).join(glue) : src;
         } catch {
           state.pipe = src;
+        }
+        break;
+      }
+
+      case 'sort': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['order', 'numeric']));
+        const src = stripSurroundingQuotes(positional) || state.pipe;
+        const list = parseSlashStringList(src);
+        const desc = String(named.order || '').toLowerCase() === 'desc';
+        const numeric = String(named.numeric || '').toLowerCase() === 'true' || named.numeric === '1';
+        const sorted = [...list].sort((a, b) => {
+          const cmp = numeric
+            ? (Number(a) || 0) - (Number(b) || 0)
+            : a.localeCompare(b, 'zh-CN');
+          return desc ? -cmp : cmp;
+        });
+        state.pipe = JSON.stringify(sorted);
+        break;
+      }
+
+      case 'unique': {
+        const src = stripSurroundingQuotes(arg) || state.pipe;
+        const list = parseSlashStringList(src);
+        state.pipe = JSON.stringify([...new Set(list)]);
+        break;
+      }
+
+      case 'reverse': {
+        const src = stripSurroundingQuotes(arg) || state.pipe;
+        const list = parseSlashStringList(src);
+        state.pipe = JSON.stringify([...list].reverse());
+        break;
+      }
+
+      case 'slice': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['start', 'end']));
+        const src = stripSurroundingQuotes(positional) || state.pipe;
+        const list = parseSlashStringList(src);
+        const start = named.start !== undefined && Number.isFinite(Number(named.start))
+          ? Math.trunc(Number(named.start))
+          : 0;
+        const end = named.end !== undefined && Number.isFinite(Number(named.end))
+          ? Math.trunc(Number(named.end))
+          : undefined;
+        state.pipe = JSON.stringify(list.slice(start, end));
+        break;
+      }
+
+      case 'preset-list': {
+        const { named } = parseNamedArgsAndRest(arg, new Set(['format']));
+        const format = String(named.format || '').toLowerCase() === 'json' ? 'json' : 'text';
+        if (host.listPresets) {
+          const res = host.listPresets(format);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /preset-list');
+        }
+        break;
+      }
+
+      case 'world-list': {
+        const { named } = parseNamedArgsAndRest(arg, new Set(['format']));
+        const format = String(named.format || '').toLowerCase() === 'json' ? 'json' : 'text';
+        if (host.listWorldbooks) {
+          const res = host.listWorldbooks(format);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /world-list');
+        }
+        break;
+      }
+
+      case 'profile-list': {
+        const { named } = parseNamedArgsAndRest(arg, new Set(['format']));
+        const format = String(named.format || '').toLowerCase() === 'json' ? 'json' : 'text';
+        if (host.listConnectionProfiles) {
+          const res = host.listConnectionProfiles(format);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /profile-list');
+        }
+        break;
+      }
+
+      case 'hotkeys': {
+        if (host.openHotkeysModal) {
+          host.openHotkeysModal();
+        } else {
+          host.notice('快捷键：Ctrl+Enter 发送 · Alt+←/→ 切候选 · Ctrl+Shift+R 重摇 · Ctrl+Shift+C 续写 · Ctrl+B/I/U/K 格式');
         }
         break;
       }

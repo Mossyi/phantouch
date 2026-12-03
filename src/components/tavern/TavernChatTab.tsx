@@ -7941,6 +7941,28 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           setGroupChatSettings(saved);
           return `已启用群聊全局场景覆写（${clean.length} 字）`;
         },
+        listPresets: (format) => {
+          const cfg = loadTavernJailbreakConfig();
+          const names = cfg.presets.map((p) => p.name);
+          if (format === 'json') return JSON.stringify(names);
+          return names.length > 0 ? `破甲方案 (${names.length})：${names.join('、')}` : '暂无破甲方案';
+        },
+        listWorldbooks: (format) => {
+          const books = loadTavernWorldbooks();
+          if (format === 'json') return JSON.stringify(books.map((b) => ({ id: b.id, name: b.name, enabled: b.enabled, entries: b.entries.length })));
+          return books.length > 0
+            ? `世界书 (${books.length})：${books.map((b) => `${b.enabled ? '✓' : '○'}${b.name}(${b.entries.length})`).join('、')}`
+            : '暂无世界书';
+        },
+        listConnectionProfiles: (format) => {
+          const profiles = loadTavernConnectionProfiles();
+          const names = profiles.map((p) => p.name);
+          if (format === 'json') return JSON.stringify(names);
+          return names.length > 0 ? `连接方案 (${names.length})：${names.join('、')}` : '暂无自定义连接方案';
+        },
+        openHotkeysModal: () => {
+          setShowHotkeyHelpModal(true);
+        },
         setCostume: (costumeName) => {
           const res = setCardActiveCostume(activeCard.id, costumeName);
           setGenerationConfigVersion((v) => v + 1);
@@ -9639,7 +9661,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         }
       }
 
-      const effectiveMemoryContext = [memoryContext, semanticRecallContext, variablesContext].filter(Boolean).join('\n\n');
+      const vectorUseDepthInjection = activeVectorConfig.insertPosition === 'in_chat' && Boolean(semanticRecallContext);
+      const effectiveMemoryContext = [
+        memoryContext,
+        vectorUseDepthInjection ? '' : semanticRecallContext,
+        variablesContext,
+      ].filter(Boolean).join('\n\n');
       const memoryInjectionPos = memoryState.injectionPosition || 'in_prompt';
       const memorySectionEnabled = isTavernPromptSectionEnabled(currentGenerationConfig, 'memory');
       const memoryInPromptText = memoryInjectionPos === 'in_prompt' ? effectiveMemoryContext : '';
@@ -9658,6 +9685,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           depth: memoryState.injectionDepth ?? 2,
           role: memoryState.injectionRole ?? 'system',
           order: 60,
+        });
+      }
+      if (vectorUseDepthInjection && memorySectionEnabled && semanticRecallContext) {
+        combinedDepthEntries.push({
+          id: 'vector_memory_in_chat',
+          content: semanticRecallContext,
+          depth: activeVectorConfig.insertDepth ?? 2,
+          role: 'system',
+          order: 65,
         });
       }
       const notepadDepthEntry = !isOOC ? buildTavernNotepadDepthEntry(notepadState, turnMacroCtxWithOutlets) : null;
@@ -16496,6 +16532,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             { id: 'cmd_branch', title: '🌿 故事分支树与差异对比', subtitle: '可视化切换故事分支、检查点与双分支 Diff', keywords: 'branch 分支树 检查点 diff 对比', badge: '/branch', run: () => setShowBranchTree(true) },
             { id: 'cmd_inspector', title: '🔬 提示词透视与宏实验室', subtitle: '检查真实发给模型的 Prompt 结构与实时宏求值', keywords: 'inspector 提示词 透视 宏 prompt debug', badge: '/macros', run: () => setShowPromptInspector(true) },
             { id: 'cmd_search', title: '🔎 跨角色全局聊天搜索', subtitle: '一键检索全部角色的历史剧情记录', keywords: 'search 全局 搜索 跨角色 查找', run: () => setShowGlobalSearchModal(true) },
+            { id: 'cmd_hotkeys', title: '⌨️ 键盘快捷键速查表', subtitle: '查看 Swipe 切换、重生成、续写与 Markdown 快捷键', keywords: 'hotkeys keyboard 快捷键 键盘 速查', badge: '/hotkeys', run: () => setShowHotkeyHelpModal(true) },
           ]}
           onClose={() => setShowCommandPalette(false)}
         />
@@ -16586,6 +16623,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             isLoading={isLoading}
             userName={store.getTavernModelConfig().userName || '旅人'}
             onSend={(text) => void (isGroupScene ? handleGroupSend(text, false) : handleSend(text, false))}
+            spriteScale={generationConfig.vnSpriteScale ?? 100}
+            spriteOpacity={generationConfig.vnSpriteOpacity ?? 100}
+            onChangeSpriteStyle={(patch) => {
+              const latest = store.getGenerationConfig();
+              store.saveGenerationConfig({ ...latest, ...patch });
+              setGenerationConfigVersion((v) => v + 1);
+            }}
           />
         </LazyOverlayBoundary>
       )}

@@ -231,6 +231,10 @@ export interface TavernGenerationConfig {
   emotionClassifierMode?: TavernEmotionClassifierMode;
   /** ST 1.19 `fallback_expression`：未识别出明确情绪时的默认兜底表情 */
   fallbackEmotion?: 'neutral' | 'smile' | 'blush' | 'aroused' | 'angry' | 'sad' | 'shocked' | 'smug';
+  /** Wave 48 (ST `extensions/expressions`): VN 舞台立绘缩放百分比（75..135，默认 100） */
+  vnSpriteScale?: number;
+  /** Wave 48 (ST `extensions/expressions`): VN 舞台立绘不透明度百分比（55..100，默认 100） */
+  vnSpriteOpacity?: number;
   /** ST 1.19 `hotswap_enabled`：在聊天顶部显示星标/置顶角色的 1 秒快切头像栏 */
   showHotswapBar?: boolean;
   /** ST 1.19 `extensions/vectors` Data Bank 混合语义向量检索开关 */
@@ -599,6 +603,12 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(raw.emotionClassifierMode === 'llm' ? { emotionClassifierMode: 'llm' } : {}),
     ...(typeof raw.fallbackEmotion === 'string' && ['neutral', 'smile', 'blush', 'aroused', 'angry', 'sad', 'shocked', 'smug'].includes(raw.fallbackEmotion) && raw.fallbackEmotion !== 'neutral'
       ? { fallbackEmotion: raw.fallbackEmotion as TavernGenerationConfig['fallbackEmotion'] }
+      : {}),
+    ...(raw.vnSpriteScale !== undefined && Number.isFinite(Number(raw.vnSpriteScale)) && Number(raw.vnSpriteScale) !== 100
+      ? { vnSpriteScale: finiteNumber(raw.vnSpriteScale, 100, 75, 135, 0) }
+      : {}),
+    ...(raw.vnSpriteOpacity !== undefined && Number.isFinite(Number(raw.vnSpriteOpacity)) && Number(raw.vnSpriteOpacity) !== 100
+      ? { vnSpriteOpacity: finiteNumber(raw.vnSpriteOpacity, 100, 55, 100, 0) }
       : {}),
     ...(raw.showHotswapBar === true ? { showHotswapBar: true } : {}),
     ...(raw.dataBankVectorRag === true ? { dataBankVectorRag: true } : {}),

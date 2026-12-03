@@ -56,6 +56,12 @@ import {
 } from '../../core/tavern/tavernMasterBundle';
 import { exportTextFile } from '../../core/ui/exportFile';
 import {
+  applyTavernUiThemeToGeneration,
+  parseTavernUiThemeJson,
+  serializeTavernUiThemeJson,
+  TAVERN_BUILT_IN_UI_THEMES,
+} from '../../core/tavern/tavernUiThemes';
+import {
   loadTavernJailbreakConfig,
   saveTavernJailbreakConfig,
   TAVERN_JAILBREAK_EVENT,
@@ -267,6 +273,7 @@ export const TavernApiTab: React.FC = () => {
     store.getTavernModelConfig().customBody ? JSON.stringify(store.getTavernModelConfig().customBody, null, 2) : ''
   ));
   const [customBodyError, setCustomBodyError] = useState<string | null>(null);
+  const [uiThemeNotice, setUiThemeNotice] = useState<{ ok: boolean; message: string } | null>(null);
   const [logitBiasText, setLogitBiasText] = useState(() => (
     store.getTavernModelConfig().logitBias ? JSON.stringify(store.getTavernModelConfig().logitBias, null, 2) : ''
   ));
@@ -4842,6 +4849,79 @@ export const TavernApiTab: React.FC = () => {
               <p className="mt-0.5 text-[10.5px] leading-relaxed text-slate-500">
                 集中管理聊天阅读布局、无代码视觉字号/气泡/头像样式、自定义 CSS、TTS 朗读过滤、动态场景音效与免提语音输入。
               </p>
+            </div>
+          </div>
+
+          {/* 卡片 0：ST themes.js UI 外观主题预设与 JSON 导入/导出 */}
+          <div data-ui-theme-presets="true" className="space-y-2 rounded-2xl border border-pink-200/80 bg-pink-50/35 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="text-[11px] font-black text-pink-900">🎭 外观主题方案（ST UI Themes）</span>
+                <p className="text-[9.5px] text-slate-500">一键切换视觉主题或导入/导出纯外观 JSON，绝不影响模型与 API Key</p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const json = serializeTavernUiThemeJson(generationConfig, '我的幻触主题');
+                    await exportTextFile('phantouch-ui-theme.json', json, { dialogTitle: '导出外观主题 JSON' });
+                    setUiThemeNotice({ ok: true, message: '已导出当前外观主题 JSON（不含 API Key 与采样器）' });
+                  }}
+                  className="rounded-lg border border-pink-200 bg-white px-2 py-1 text-[9.5px] font-bold text-pink-700 hover:bg-pink-100"
+                >
+                  📤 导出主题 JSON
+                </button>
+                <label className="cursor-pointer rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[9.5px] font-bold text-indigo-700 hover:bg-indigo-50">
+                  📥 导入主题
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      const text = await file.text();
+                      const parsed = parseTavernUiThemeJson(text);
+                      if (!parsed.theme) {
+                        setUiThemeNotice({ ok: false, message: parsed.error || '主题导入失败' });
+                        return;
+                      }
+                      const nextGen = applyTavernUiThemeToGeneration(generationConfig, parsed.theme);
+                      setGenerationConfig(nextGen);
+                      store.saveGenerationConfig(nextGen);
+                      setUiThemeNotice({ ok: true, message: `已应用导入主题「${parsed.theme.name}」` });
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
+            {uiThemeNotice && (
+              <p className={`rounded-xl px-2.5 py-1 text-[9.5px] font-bold ${uiThemeNotice.ok ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-600'}`}>
+                {uiThemeNotice.message}
+              </p>
+            )}
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+              {TAVERN_BUILT_IN_UI_THEMES.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  title={preset.description}
+                  onClick={() => {
+                    const nextGen = applyTavernUiThemeToGeneration(generationConfig, preset.theme);
+                    setGenerationConfig(nextGen);
+                    store.saveGenerationConfig(nextGen);
+                    setUiThemeNotice({ ok: true, message: `已切换外观主题「${preset.name}」` });
+                  }}
+                  className="flex flex-col items-start rounded-xl border border-pink-100 bg-white px-2.5 py-2 text-left hover:border-pink-300 hover:bg-pink-50/60 transition"
+                >
+                  <div className="flex w-full items-center justify-between gap-1">
+                    <span className="truncate text-[10px] font-black text-slate-800">{preset.name}</span>
+                    <span className="shrink-0 rounded bg-pink-100 px-1 py-0.5 text-[8px] font-bold text-pink-700">{preset.badge}</span>
+                  </div>
+                  <span className="mt-0.5 line-clamp-2 text-[8.5px] leading-snug text-slate-500">{preset.description}</span>
+                </button>
+              ))}
             </div>
           </div>
 

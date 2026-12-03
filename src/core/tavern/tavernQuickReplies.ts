@@ -562,3 +562,71 @@ export const installBuiltInQuickReplyPack = (
     packName: pack.name,
   };
 };
+
+/**
+ * Wave 48 (ST `extensions/quick-reply`): 在快捷回复集内前移/后移单个按钮顺序。
+ */
+export const moveQuickReplyItem = (
+  sets: readonly TavernQuickReplySet[],
+  setId: string,
+  itemId: string,
+  direction: 'up' | 'down',
+): { sets: TavernQuickReplySet[]; moved: boolean } => {
+  let moved = false;
+  const nextSets = sets.map((set) => {
+    if (set.id !== setId) return set;
+    const idx = set.items.findIndex((item) => item.id === itemId);
+    if (idx < 0) return set;
+    const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (targetIdx < 0 || targetIdx >= set.items.length) return set;
+    const nextItems = [...set.items];
+    const [picked] = nextItems.splice(idx, 1);
+    nextItems.splice(targetIdx, 0, picked);
+    moved = true;
+    return {
+      ...set,
+      items: nextItems,
+      updatedAt: Date.now(),
+    };
+  });
+  return { sets: nextSets, moved };
+};
+
+/**
+ * Wave 48 (ST `extensions/quick-reply`): 一键克隆整个快捷回复集（深拷贝按钮与二级子菜单，重新分配 ID）。
+ */
+export const duplicateQuickReplySet = (
+  sets: readonly TavernQuickReplySet[],
+  setId: string,
+): { sets: TavernQuickReplySet[]; duplicated: TavernQuickReplySet | null; reason?: 'not-found' | 'limit' } => {
+  const source = sets.find((s) => s.id === setId);
+  if (!source) return { sets: [...sets], duplicated: null, reason: 'not-found' };
+  if (sets.length >= MAX_QUICK_REPLY_SETS) {
+    return { sets: [...sets], duplicated: null, reason: 'limit' };
+  }
+  const baseName = source.name.replace(/\s*\(副本(?:\s*\d+)?\)\s*$/, '').trim() || '快捷回复集';
+  let candidateName = `${baseName} (副本)`;
+  let suffix = 2;
+  const existingNames = new Set(sets.map((s) => s.name.trim()));
+  while (existingNames.has(candidateName)) {
+    candidateName = `${baseName} (副本 ${suffix})`;
+    suffix += 1;
+  }
+  const cloned: TavernQuickReplySet = {
+    ...source,
+    id: createId('qrset'),
+    name: candidateName.slice(0, 40),
+    boundCardIds: source.boundCardIds ? [...source.boundCardIds] : undefined,
+    boundSessionKeys: source.boundSessionKeys ? [...source.boundSessionKeys] : undefined,
+    items: source.items.map((item) => ({
+      ...item,
+      id: createId('qr'),
+      children: item.children ? item.children.map((child) => ({ ...child })) : undefined,
+    })),
+    updatedAt: Date.now(),
+  };
+  const sourceIndex = sets.findIndex((s) => s.id === setId);
+  const nextSets = [...sets];
+  nextSets.splice(sourceIndex + 1, 0, cloned);
+  return { sets: nextSets, duplicated: cloned };
+};

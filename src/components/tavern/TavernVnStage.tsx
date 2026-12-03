@@ -9,6 +9,7 @@ import {
   Play,
   Send,
   SkipForward,
+  SlidersHorizontal,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -41,6 +42,10 @@ export interface TavernVnStageProps {
   isLoading: boolean;
   userName: string;
   onSend: (text: string) => void;
+  /** Wave 48 (ST `extensions/expressions`): 立绘缩放（75..135%）与不透明度（55..100%） */
+  spriteScale?: number;
+  spriteOpacity?: number;
+  onChangeSpriteStyle?: (patch: { vnSpriteScale?: number; vnSpriteOpacity?: number }) => void;
 }
 
 const EMOTION_ASSET_SYNONYMS: Record<string, string[]> = {
@@ -128,8 +133,20 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
   isLoading,
   userName,
   onSend,
+  spriteScale = 100,
+  spriteOpacity = 100,
+  onChangeSpriteStyle,
 }) => {
   const [hideHud, setHideHud] = useState(false);
+  const [showSpriteControls, setShowSpriteControls] = useState(false);
+  const [localSpriteScale, setLocalSpriteScale] = useState(() => Math.min(135, Math.max(75, Math.round(spriteScale || 100))));
+  const [localSpriteOpacity, setLocalSpriteOpacity] = useState(() => Math.min(100, Math.max(55, Math.round(spriteOpacity || 100))));
+  useEffect(() => {
+    setLocalSpriteScale(Math.min(135, Math.max(75, Math.round(spriteScale || 100))));
+  }, [spriteScale]);
+  useEffect(() => {
+    setLocalSpriteOpacity(Math.min(100, Math.max(55, Math.round(spriteOpacity || 100))));
+  }, [spriteOpacity]);
   const [hideMutedSprites, setHideMutedSprites] = useState(initialHideMutedSprites);
   useEffect(() => {
     setHideMutedSprites(initialHideMutedSprites);
@@ -328,6 +345,20 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
 
             <button
               type="button"
+              onClick={() => setShowSpriteControls((v) => !v)}
+              className={`flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-bold backdrop-blur-md transition ${
+                showSpriteControls || localSpriteScale !== 100 || localSpriteOpacity !== 100
+                  ? 'border-pink-400/50 bg-pink-500/25 text-pink-100'
+                  : 'border-white/15 bg-black/45 text-white/85 hover:bg-black/65'
+              }`}
+              title="调节立绘缩放比例与不透明度（ST Expressions）"
+            >
+              <SlidersHorizontal className="h-3 w-3" />
+              <span className="hidden sm:inline">立绘</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setHideHud(true)}
               className="flex items-center gap-1 rounded-full border border-white/15 bg-black/45 px-2.5 py-1.5 text-[11px] font-bold text-white/85 backdrop-blur-md hover:bg-black/65 transition"
               title="隐藏 UI 欣赏立绘"
@@ -345,6 +376,62 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
               <span>退出</span>
             </button>
           </div>
+          {showSpriteControls && (
+            <div className="absolute right-3 top-full z-40 mt-2 w-60 rounded-2xl border border-white/20 bg-neutral-950/90 p-3 text-[10px] text-white shadow-2xl backdrop-blur-xl sm:right-5">
+              <div className="flex items-center justify-between">
+                <span className="font-black text-pink-200">🎛️ 立绘缩放与透明度</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLocalSpriteScale(100);
+                    setLocalSpriteOpacity(100);
+                    onChangeSpriteStyle?.({ vnSpriteScale: 100, vnSpriteOpacity: 100 });
+                  }}
+                  className="rounded-md border border-white/15 bg-white/10 px-1.5 py-0.5 text-[9px] font-bold text-white/80 hover:bg-white/20"
+                >
+                  重置
+                </button>
+              </div>
+              <label className="mt-2.5 block">
+                <div className="flex items-center justify-between text-white/80">
+                  <span>缩放比例</span>
+                  <span className="font-mono font-bold text-pink-200">{localSpriteScale}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={75}
+                  max={135}
+                  step={5}
+                  value={localSpriteScale}
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    setLocalSpriteScale(next);
+                    onChangeSpriteStyle?.({ vnSpriteScale: next });
+                  }}
+                  className="mt-1 w-full accent-pink-400"
+                />
+              </label>
+              <label className="mt-2 block">
+                <div className="flex items-center justify-between text-white/80">
+                  <span>立绘不透明度</span>
+                  <span className="font-mono font-bold text-pink-200">{localSpriteOpacity}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={55}
+                  max={100}
+                  step={5}
+                  value={localSpriteOpacity}
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    setLocalSpriteOpacity(next);
+                    onChangeSpriteStyle?.({ vnSpriteOpacity: next });
+                  }}
+                  className="mt-1 w-full accent-pink-400"
+                />
+              </label>
+            </div>
+          )}
         </div>
       )}
 
@@ -370,7 +457,12 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
                 <img
                   src={portrait}
                   alt={card.name}
-                  className={`max-h-full w-auto ${stageCast.length > 2 ? 'max-w-[30vw]' : stageCast.length === 2 ? 'max-w-[44vw]' : 'max-w-[78vw]'} rounded-2xl object-contain ${
+                  style={{
+                    transform: localSpriteScale !== 100 ? `scale(${localSpriteScale / 100})` : undefined,
+                    transformOrigin: 'bottom center',
+                    opacity: localSpriteOpacity / 100,
+                  }}
+                  className={`max-h-full w-auto transition-transform duration-300 ${stageCast.length > 2 ? 'max-w-[30vw]' : stageCast.length === 2 ? 'max-w-[44vw]' : 'max-w-[78vw]'} rounded-2xl object-contain ${
                     isSpeaking
                       ? 'drop-shadow-[0_14px_38px_rgba(244,114,182,0.45)]'
                       : 'drop-shadow-[0_14px_35px_rgba(0,0,0,0.75)]'

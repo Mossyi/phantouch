@@ -48,6 +48,12 @@ export interface TavernVectorConfig {
   summarizeThreshold?: number;
   /** 入库前摘要提示词 */
   summarizePrompt?: string;
+  /** Wave 48: ST `extensions/vectors` 混合检索 BM25 词法权重（0.0..0.8，默认 0.20；越大越偏向精确词匹配） */
+  hybridBm25Weight?: number;
+  /** Wave 48: ST `extensions/vectors` 向量召回片段注入位置（system_top 归入顶部记忆区 / in_chat 对话流 @D 深度注入） */
+  insertPosition?: 'system_top' | 'in_chat';
+  /** Wave 48: 当 insertPosition === 'in_chat' 时的注入深度（0..20，默认 2） */
+  insertDepth?: number;
 }
 
 export const DEFAULT_VECTOR_SUMMARY_PROMPT =
@@ -78,6 +84,9 @@ export const DEFAULT_TAVERN_VECTOR_CONFIG: TavernVectorConfig = {
   summarizeBeforeEmbed: false,
   summarizeThreshold: 240,
   summarizePrompt: DEFAULT_VECTOR_SUMMARY_PROMPT,
+  hybridBm25Weight: 0.2,
+  insertPosition: 'system_top',
+  insertDepth: 2,
 };
 
 let transientVectorApiKey = '';
@@ -133,7 +142,70 @@ export const normalizeTavernVectorConfig = (value: unknown): TavernVectorConfig 
     summarizePrompt: typeof raw.summarizePrompt === 'string' && raw.summarizePrompt.trim()
       ? raw.summarizePrompt.trim().slice(0, 600)
       : DEFAULT_VECTOR_SUMMARY_PROMPT,
+    hybridBm25Weight: Number.isFinite(Number(raw.hybridBm25Weight))
+      ? Math.round(Math.min(0.8, Math.max(0, Number(raw.hybridBm25Weight))) * 100) / 100
+      : 0.2,
+    insertPosition: raw.insertPosition === 'in_chat' ? 'in_chat' : 'system_top',
+    insertDepth: Number.isFinite(Number(raw.insertDepth))
+      ? Math.min(20, Math.max(0, Math.round(Number(raw.insertDepth))))
+      : 2,
   };
+};
+
+/**
+ * Wave 48: 计算稠密向量余弦得分与 BM25 词法得分的加权混合分。
+ */
+export const computeHybridVectorScore = (
+  vecScore: number,
+  bm25Score: number,
+  bm25Weight = 0.2,
+): number => {
+  if (!Number.isFinite(vecScore)) return 0;
+  const w = Number.isFinite(bm25Weight) ? Math.min(0.8, Math.max(0, bm25Weight)) : 0.2;
+  const safeBm25 = Number.isFinite(bm25Score) ? Math.max(0, bm25Score) : 0;
+  return Math.max(0, vecScore) * (1 - w) + safeBm25 * w;
+};
+
+/**
+ * Wave 48: 读取向量缓存条目数统计（内存 LRU + IndexedDB 持久化条数）。
+ */
+export const getTavernVectorCacheStatsAsync = async (): Promise<{
+  memoryEntries: number;
+  indexedDbEntries: number;
+}> => {
+  const memoryEntries = memoryVectorCache.size;
+  const db = await openVectorDb();
+  if (!db) return { memoryEntries, indexedDbEntries: 0 };
+  const indexedDbEntries = await new Promise<number>((resolve) => {
+    try {
+      const tx = db.transaction(VECTOR_STORE_NAME, 'readonly');
+      const req = tx.objectStore(VECTOR_STORE_NAME).count();
+      tx.oncomplete = () => resolve(Number(req.result) || 0);
+      tx.onerror = tx.onabort = () => resolve(0);
+    } catch {
+      resolve(0);
+    }
+  });
+  return { memoryEntries, indexedDbEntries };
+};
+
+/**
+ * Wave 48: 一键清空全部向量嵌入缓存（内存 LRU + IndexedDB 仓库）。
+ */
+export const clearAllTavernVectorCacheAsync = async (): Promise<boolean> => {
+  memoryVectorCache.clear();
+  const db = await openVectorDb();
+  if (!db) return true;
+  return new Promise<boolean>((resolve) => {
+    try {
+      const tx = db.transaction(VECTOR_STORE_NAME, 'readwrite');
+      tx.objectStore(VECTOR_STORE_NAME).clear();
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = tx.onabort = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
 };
 
 export const buildVectorSummaryPrompt = (
@@ -525,10 +597,11 @@ export const recallSemanticTavernHistory = async (
 
   // 同消息多块命中时仅保留最高分片段，融合 Embedding 余弦 + BM25 词法得分初筛 Top-20
   const bestByMsg = new Map<string, { item: typeof cappedCorpus[number]; score: number; vecScore: number; bm25Score: number }>();
+  const hybridWeight = config.hybridBm25Weight ?? 0.2;
   for (let i = 0; i < cappedCorpus.length; i += 1) {
     const vecScore = vectors[i] ? Math.max(0, cosineSimilarity(queryVec, vectors[i]!)) : 0;
     const bm25Score = bm25Scores[i] ?? 0;
-    const hybridScore = Number.isFinite(vecScore) ? (vecScore * 0.8 + bm25Score * 0.2) : 0;
+    const hybridScore = computeHybridVectorScore(vecScore, bm25Score, hybridWeight);
     if (!Number.isFinite(hybridScore) || (vecScore < config.minScore && hybridScore < config.minScore)) continue;
     const item = cappedCorpus[i];
     const prev = bestByMsg.get(item.id);

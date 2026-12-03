@@ -2,7 +2,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Code, Copy, Download, Pencil, RefreshCw, RotateCcw, Sparkles, Square, X } from 'lucide-react';
 import type { TavernDiagnosticReport } from '../../core/tavern/tavernDiagnostics';
-import { TAVERN_HOTKEY_BINDINGS } from '../../core/tavern/tavernHotkeys';
+import { TAVERN_HOTKEY_BINDINGS, TAVERN_MARKDOWN_HOTKEY_BINDINGS } from '../../core/tavern/tavernHotkeys';
 
 export interface TavernEditMessageModalProps {
   open: boolean;
@@ -275,7 +275,8 @@ export const TavernHotkeyHelpModal: React.FC<TavernHotkeyHelpModalProps> = ({ op
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="space-y-1.5 max-h-[60vh] overflow-y-auto pr-1">
+        <div className="space-y-1.5 max-h-[65vh] overflow-y-auto pr-1">
+          <div className="text-[9.5px] font-black uppercase tracking-wide text-pink-600">对话与生成控制</div>
           {TAVERN_HOTKEY_BINDINGS.map((b) => (
             <div key={b.action} className="flex items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/80 px-2.5 py-1.5">
               <div className="min-w-0">
@@ -287,6 +288,21 @@ export const TavernHotkeyHelpModal: React.FC<TavernHotkeyHelpModalProps> = ({ op
               </kbd>
             </div>
           ))}
+          <div className="pt-2 text-[9.5px] font-black uppercase tracking-wide text-indigo-600">输入框 Markdown 快捷排版</div>
+          {TAVERN_MARKDOWN_HOTKEY_BINDINGS.map((b) => (
+            <div key={b.keys} className="flex items-center justify-between gap-2 rounded-xl border border-indigo-100/70 bg-indigo-50/40 px-2.5 py-1.5">
+              <div className="min-w-0">
+                <div className="text-[10.5px] font-black text-slate-800">{b.label}</div>
+                <div className="text-[9px] text-slate-500">{b.description}</div>
+              </div>
+              <kbd className="shrink-0 rounded-lg border border-indigo-200 bg-white px-2 py-0.5 font-mono text-[9.5px] font-black text-indigo-700 shadow-xs">
+                {b.keys}
+              </kbd>
+            </div>
+          ))}
+          <p className="pt-1 text-[9px] text-slate-400">
+            提示：在聊天框输入 <code className="rounded bg-slate-100 px-1 font-mono text-slate-600">/hotkeys</code> 或在非输入状态按 <kbd className="rounded border border-slate-200 bg-white px-1 font-mono text-slate-600">?</kbd> 均可随时唤出本速查表。
+          </p>
         </div>
       </div>
     </div>,

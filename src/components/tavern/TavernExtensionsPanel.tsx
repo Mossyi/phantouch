@@ -79,10 +79,12 @@ import {
   MAX_QUICK_REPLY_SETS,
   TavernQuickReplyItem,
   TavernQuickReplySet,
+  duplicateQuickReplySet,
   exportSillyTavernQuickReplyJson,
   importSillyTavernQuickReplyJson,
   installBuiltInQuickReplyPack,
   loadTavernQuickReplySets,
+  moveQuickReplyItem,
   saveTavernQuickReplySets,
 } from '../../core/tavern/tavernQuickReplies';
 import {
@@ -92,6 +94,8 @@ import {
   collectWorldbookVectorCandidates,
   DEFAULT_VECTOR_SUMMARY_PROMPT,
   getTavernVectorIndexStats,
+  clearAllTavernVectorCacheAsync,
+  getTavernVectorCacheStatsAsync,
   loadTavernVectorConfig,
   saveTavernVectorConfig,
   vectorizeChatMessagesBatch,
@@ -1699,6 +1703,22 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                     </button>
                     <button
                       type="button"
+                      onClick={() => {
+                        const res = duplicateQuickReplySet(qrSets, set.id);
+                        if (!res.duplicated) {
+                          setNotice(res.reason === 'limit' ? `最多保留 ${MAX_QUICK_REPLY_SETS} 个快捷回复集` : '未找到目标集合');
+                          return;
+                        }
+                        commitQrSets(res.sets, `已克隆快捷回复集「${res.duplicated.name}」`);
+                      }}
+                      title="克隆一份副本（方便按角色独立微调）"
+                      aria-label={`克隆 ${set.name}`}
+                      className="rounded-lg border border-amber-200 bg-white p-1.5 text-amber-700 hover:bg-amber-50"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => void handleExportQuickReplySet(set)}
                       title="导出为 SillyTavern Quick Replies JSON"
                       aria-label={`导出 ${set.name}`}
@@ -1801,7 +1821,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                   </div>
                 )}
                 <div className="mt-2.5 flex flex-wrap gap-1.5">
-                  {set.items.map((item) => {
+                  {set.items.map((item, itemIdx) => {
                     const isEditing = editingQrDraft?.setId === set.id && editingQrDraft.item.id === item.id;
                     const hasHooks = Boolean(item.executeOnStartup || item.executeOnUser || item.executeOnAi || item.executeBeforeGeneration || item.executeOnChatChange || item.executeOnNewChat || item.automationId);
                     return (
@@ -1827,6 +1847,36 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                           {item.isHidden && <span className="text-[8px] text-slate-400">（隐形）</span>}
                           {hasHooks && <span className="text-[8px] text-emerald-600">⚡</span>}
                         </button>
+                        {set.items.length > 1 && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={itemIdx === 0}
+                              onClick={() => {
+                                const res = moveQuickReplyItem(qrSets, set.id, item.id, 'up');
+                                if (res.moved) commitQrSets(res.sets);
+                              }}
+                              title="前移按钮顺序"
+                              aria-label={`前移快捷按钮 ${item.label}`}
+                              className="rounded-full px-1 text-[9px] font-black text-amber-600 hover:bg-amber-200/70 disabled:opacity-30"
+                            >
+                              ‹
+                            </button>
+                            <button
+                              type="button"
+                              disabled={itemIdx === set.items.length - 1}
+                              onClick={() => {
+                                const res = moveQuickReplyItem(qrSets, set.id, item.id, 'down');
+                                if (res.moved) commitQrSets(res.sets);
+                              }}
+                              title="后移按钮顺序"
+                              aria-label={`后移快捷按钮 ${item.label}`}
+                              className="rounded-full px-1 text-[9px] font-black text-amber-600 hover:bg-amber-200/70 disabled:opacity-30"
+                            >
+                              ›
+                            </button>
+                          </>
+                        )}
                         <button
                           type="button"
                           onClick={() => setEditingQrDraft(isEditing ? null : {
@@ -2236,6 +2286,72 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
               />
               召回的语义片段也参与世界书关键词触发（ST include_wi）
             </label>
+
+            {/* Wave 48: ST extensions/vectors 混合权重、注入位置与缓存管理 */}
+            <div className="space-y-2 rounded-2xl border border-teal-200/80 bg-teal-50/40 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[10px] font-black text-teal-900">🎛️ 混合检索权重、注入位置与向量缓存</span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const stats = await getTavernVectorCacheStatsAsync();
+                    if (!window.confirm(`当前向量缓存共 ${stats.indexedDbEntries} 条（内存热缓存 ${stats.memoryEntries} 条），确定一键清空？`)) return;
+                    const ok = await clearAllTavernVectorCacheAsync();
+                    flashNotice(ok ? '🧹 已清空全部向量缓存，下次对话将按最新配置重新计算嵌入' : '清空向量缓存失败');
+                  }}
+                  className="rounded-lg border border-rose-200 bg-white px-2 py-0.5 text-[9px] font-bold text-rose-600 hover:bg-rose-50"
+                >
+                  🧹 清空向量缓存
+                </button>
+              </div>
+              <label className="block text-[9.5px] font-bold text-teal-900">
+                <div className="flex items-center justify-between">
+                  <span>BM25 词法权重（专有名词精确度 vs 纯语义）</span>
+                  <span className="font-mono text-teal-700">{Math.round((vectorConfig.hybridBm25Weight ?? 0.2) * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={0.8}
+                  step={0.05}
+                  value={vectorConfig.hybridBm25Weight ?? 0.2}
+                  onChange={(e) => setVectorConfig((prev) => ({ ...prev, hybridBm25Weight: Number(e.target.value) }))}
+                  className="mt-1 w-full accent-teal-600"
+                />
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="text-[9.5px] font-bold text-teal-900">
+                  召回片段注入位置
+                  <select
+                    value={vectorConfig.insertPosition || 'system_top'}
+                    onChange={(e) => setVectorConfig((prev) => ({
+                      ...prev,
+                      insertPosition: e.target.value === 'in_chat' ? 'in_chat' : 'system_top',
+                    }))}
+                    className="mt-1 w-full rounded-xl border border-teal-200 bg-white px-2 py-1 text-[10px] text-slate-800"
+                  >
+                    <option value="system_top">顶部记忆区（默认）</option>
+                    <option value="in_chat">对话流内深度注入 (@D)</option>
+                  </select>
+                </label>
+                {vectorConfig.insertPosition === 'in_chat' && (
+                  <label className="text-[9.5px] font-bold text-teal-900">
+                    注入深度 (@D0–20)
+                    <input
+                      type="number"
+                      min={0}
+                      max={20}
+                      value={vectorConfig.insertDepth ?? 2}
+                      onChange={(e) => setVectorConfig((prev) => ({
+                        ...prev,
+                        insertDepth: Math.min(20, Math.max(0, Math.round(Number(e.target.value) || 0))),
+                      }))}
+                      className="mt-1 w-full rounded-xl border border-teal-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-800"
+                    />
+                  </label>
+                )}
+              </div>
+            </div>
 
             {/* ST 1.19 世界书向量语义触发（Vectorized World Info） */}
             <div className="space-y-2 rounded-2xl border border-violet-200/80 bg-violet-50/45 p-3">

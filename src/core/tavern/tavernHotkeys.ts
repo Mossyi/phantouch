@@ -20,14 +20,28 @@ export interface TavernHotkeyBinding {
 export const TAVERN_HOTKEY_BINDINGS: readonly TavernHotkeyBinding[] = [
   { action: 'abort_or_close', keys: 'Esc', label: '中止生成', description: '正在流式回复时立即中止生成' },
   { action: 'edit_last_user', keys: '↑', label: '编辑上条发言', description: '空输入框时快速编辑最后一条玩家消息' },
-  { action: 'swipe_prev', keys: '←', label: '上一条候选', description: '非输入焦点时切换到上一条 Swipe 候选' },
-  { action: 'swipe_next', keys: '→', label: '下一条候选', description: '非输入焦点时切换到下一条/生成新 Swipe 候选' },
-  { action: 'regenerate_last', keys: 'Alt + R', label: '重生成末条', description: '重新生成最后一条 AI 回复' },
-  { action: 'continue_last', keys: 'Alt + C', label: '无缝续写', description: '让角色紧接末尾继续续写' },
+  { action: 'swipe_prev', keys: '← / Alt + ←', label: '上一条候选', description: '切换到上一条 Swipe 候选（Alt+← 输入时亦可用）' },
+  { action: 'swipe_next', keys: '→ / Alt + →', label: '下一条候选', description: '切换到下一条或新抽 Swipe 候选（Alt+→ 输入时亦可用）' },
+  { action: 'regenerate_last', keys: 'Alt + R / Ctrl+Shift+R', label: '重生成末条', description: '重新生成最后一条 AI 回复' },
+  { action: 'continue_last', keys: 'Alt + C / Ctrl+Shift+C', label: '无缝续写', description: '让角色紧接末尾继续续写' },
   { action: 'impersonate', keys: 'Alt + I', label: 'AI 代我回复', description: '根据当前人设替玩家起草下一句台词' },
   { action: 'open_search', keys: 'Ctrl + F / Alt + F', label: '搜索对话', description: '打开站内消息搜词面板' },
   { action: 'quick_checkpoint', keys: 'Alt + B', label: '快捷检查点', description: '在当前最新楼层打下检查点快照' },
-  { action: 'toggle_hotkey_help', keys: 'Alt + K', label: '快捷键速查', description: '打开或关闭本快捷键速查弹窗' },
+  { action: 'toggle_hotkey_help', keys: 'Alt + K / ?', label: '快捷键速查', description: '打开或关闭本快捷键速查弹窗（亦支持 /hotkeys）' },
+];
+
+export interface TavernMarkdownHotkeyItem {
+  keys: string;
+  label: string;
+  description: string;
+}
+
+export const TAVERN_MARKDOWN_HOTKEY_BINDINGS: readonly TavernMarkdownHotkeyItem[] = [
+  { keys: 'Ctrl + B', label: '加粗', description: '为选中文本包裹或取消 **加粗**' },
+  { keys: 'Ctrl + I', label: '斜体 / 动作描写', description: '为选中文本包裹或取消 *斜体动作*' },
+  { keys: 'Ctrl + U', label: '下划线', description: '为选中文本包裹或取消 __下划线__' },
+  { keys: 'Ctrl + K', label: '行内代码', description: '为选中文本包裹或取消 `代码`' },
+  { keys: 'Ctrl + Shift + ~', label: '删除线', description: '为选中文本包裹或取消 ~~删除线~~' },
 ];
 
 export interface TavernHotkeyEventLike {
@@ -70,14 +84,28 @@ export const matchTavernHotkeyAction = (
     return 'open_search';
   }
 
-  // 以下 Alt 快捷键在弹窗打开时不触发
+  // 以下 Alt / Ctrl+Shift 快捷键在弹窗打开时不触发
   if (ctx.hasOverlayOpen) return null;
+
+  // Wave 48: 桌面/外接键盘非输入态按 ? 快速打开快捷键速查表
+  if (!hasCtrlOrMeta && !hasAlt && !ctx.isTypingInput && key === '?') {
+    return 'toggle_hotkey_help';
+  }
+
+  // Wave 48: Ctrl/Cmd + Shift + R/C 桌面端重生成与续写（非输入态触发，避免与系统刷新/复制冲突）
+  if (hasCtrlOrMeta && event.shiftKey && !hasAlt && !ctx.isTypingInput && !ctx.isLoading) {
+    if (lower === 'r') return 'regenerate_last';
+    if (lower === 'c') return 'continue_last';
+    return null;
+  }
 
   if (hasAlt && !hasCtrlOrMeta && !event.shiftKey) {
     if (lower === 'r') return 'regenerate_last';
     if (lower === 'c') return 'continue_last';
     if (lower === 'i') return 'impersonate';
     if (lower === 'b') return 'quick_checkpoint';
+    if (!ctx.isLoading && key === 'ArrowLeft') return 'swipe_prev';
+    if (!ctx.isLoading && key === 'ArrowRight') return 'swipe_next';
     return null;
   }
 

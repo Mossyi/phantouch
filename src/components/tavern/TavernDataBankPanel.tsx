@@ -1,0 +1,381 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Database, FileUp, Globe, Plus, Search, Trash2 } from 'lucide-react';
+import type { TavernCharacterCard } from '../../core/tavern/tavernTypes';
+import { TavernStore } from '../../core/tavern/tavernData';
+import { fetchWebPageForDataBank } from '../../core/tavern/tavernWebScraper';
+import { MAX_TAVERN_RICH_DOC_BYTES, TAVERN_ATTACHMENT_ACCEPT_ATTR } from '../../core/tavern/tavernTextAttachments';
+import { loadBranchLibrary } from '../../core/tavern/tavernBranchMemory';
+import {
+  MAX_DATA_BANK_DOCS,
+  type TavernDataBankDoc,
+  type TavernDataBankScope,
+  chunkDataBankText,
+  createTavernDataBankDocChecked,
+  loadTavernDataBankDocs,
+  moveDataBankDocScope,
+  queryTavernDataBank,
+  resolveDataBankDocScope,
+} from '../../core/tavern/tavernDataBank';
+
+export interface TavernDataBankPanelProps {
+  dataBankDocs: TavernDataBankDoc[];
+  availableCards: TavernCharacterCard[];
+  notice: string;
+  onNotify: (message: string) => void;
+  commitDataBank: (update: (docs: TavernDataBankDoc[]) => TavernDataBankDoc[], msg?: string) => Promise<boolean>;
+  addDataBankDoc: (doc: TavernDataBankDoc, msg: string) => Promise<boolean>;
+}
+
+/**
+ * Wave 48 (7th Lazy-Split Slimming):
+ * 从 TavernWorldbookManager 独立拆分的 Data Bank 知识库与网页抓取面板，仅在切换到「知识库 Data Bank」子标签时按需加载。
+ */
+export const TavernDataBankPanel: React.FC<TavernDataBankPanelProps> = ({
+  dataBankDocs,
+  availableCards,
+  notice,
+  onNotify,
+  commitDataBank,
+  addDataBankDoc,
+}) => {
+  const [dbTitle, setDbTitle] = useState('');
+  const [dbContent, setDbContent] = useState('');
+  const [dbDelimiter, setDbDelimiter] = useState('');
+  const [dbBindCardId, setDbBindCardId] = useState('');
+  const [dbScopeFilter, setDbScopeFilter] = useState<'all' | TavernDataBankScope>('all');
+  const [dbQuery, setDbQuery] = useState('');
+  const [dbUrlInput, setDbUrlInput] = useState('');
+  const [dbFetchingUrl, setDbFetchingUrl] = useState(false);
+  const dbUrlControllerRef = useRef<AbortController | null>(null);
+  const dbFileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => () => {
+    dbUrlControllerRef.current?.abort();
+  }, []);
+
+  const dbHits = dbQuery.trim() ? queryTavernDataBank(dbQuery, dbBindCardId || undefined, { topK: 4 }) : [];
+
+  const handleImportDataBankFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      if (file.size > MAX_TAVERN_RICH_DOC_BYTES) throw new Error('知识库文档不能超过 12 MB');
+      const { extractRichDocumentText } = await import('../../core/tavern/tavernRichDocParser');
+      const extracted = await extractRichDocumentText(file);
+      const { doc, error } = createTavernDataBankDocChecked(file.name.replace(/\.[a-z0-9]+$/i, ''), extracted.text, {
+        boundCardIds: dbBindCardId ? [dbBindCardId] : [],
+      });
+      if (!doc) throw new Error(error);
+      await addDataBankDoc(
+        doc,
+        `已分块导入「${doc.title}」${extracted.meta ? `（${extracted.meta} · ${doc.chunks.length} 段）` : `（${doc.chunks.length} 个片段）`}`,
+      );
+    } catch (error) {
+      onNotify(error instanceof Error ? error.message : '知识库导入失败');
+    } finally {
+      event.target.value = '';
+    }
+  };
+
+  const handleAddDataBankPaste = async () => {
+    if (!dbContent.trim()) return onNotify('请先粘贴设定集或小说正文');
+    if (dataBankDocs.length >= MAX_DATA_BANK_DOCS) return onNotify(`最多保存 ${MAX_DATA_BANK_DOCS} 份知识库文档`);
+    const { doc, error } = createTavernDataBankDocChecked(dbTitle.trim() || `设定文档 ${dataBankDocs.length + 1}`, dbContent, {
+      boundCardIds: dbBindCardId ? [dbBindCardId] : [],
+      ...(dbDelimiter ? { forceChunkDelimiter: dbDelimiter } : {}),
+    });
+    if (!doc) return onNotify(error);
+    if (!await addDataBankDoc(doc, `已切片存入「${doc.title}」（${doc.chunks.length} 段）`)) return;
+    setDbTitle('');
+    setDbContent('');
+  };
+
+  const handleFetchDataBankUrl = async () => {
+    const rawUrl = dbUrlInput.trim();
+    if (!rawUrl) return onNotify('请先填写以 https:// 开头的网页链接');
+    if (dataBankDocs.length >= MAX_DATA_BANK_DOCS) return onNotify(`最多保存 ${MAX_DATA_BANK_DOCS} 份知识库文档`);
+    dbUrlControllerRef.current?.abort();
+    const controller = new AbortController();
+    dbUrlControllerRef.current = controller;
+    setDbFetchingUrl(true);
+    try {
+      const scraped = await fetchWebPageForDataBank(rawUrl, controller.signal);
+      if (controller.signal.aborted) return;
+      const latestDocs = loadTavernDataBankDocs();
+      if (latestDocs.length >= MAX_DATA_BANK_DOCS) throw new Error(`最多保存 ${MAX_DATA_BANK_DOCS} 份知识库文档`);
+      const docTitle = dbTitle.trim() || scraped.title || `网页资料 ${dataBankDocs.length + 1}`;
+      const { doc, error } = createTavernDataBankDocChecked(docTitle, scraped.text, {
+        boundCardIds: dbBindCardId ? [dbBindCardId] : [],
+      });
+      if (!doc) throw new Error(error);
+      if (!await addDataBankDoc(doc, `🌐 已抓取「${doc.title}」（${scraped.charCount.toLocaleString()} 字 · ${doc.chunks.length} 段）`)) return;
+      setDbUrlInput('');
+      setDbTitle('');
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      onNotify(error instanceof Error ? error.message : '抓取网页正文失败');
+    } finally {
+      if (dbUrlControllerRef.current === controller) dbUrlControllerRef.current = null;
+      setDbFetchingUrl(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <input ref={dbFileRef} type="file" accept={TAVERN_ATTACHMENT_ACCEPT_ATTR} onChange={handleImportDataBankFile} className="hidden" />
+      <section className="rounded-[24px] border border-violet-100 bg-white/95 p-4 space-y-3 shadow-sm">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800">
+              <Database className="h-4 w-4 text-violet-500" />
+              长篇知识库附件 RAG（Data Bank）
+            </h3>
+            <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
+              直接上传 .txt / .md / .json 万字设定集或小说章节，自动智能分块并随对话按需召回 Top-3 相关片段，无需手动拆分世界书。
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => dbFileRef.current?.click()}
+            className="flex shrink-0 items-center gap-1 rounded-xl border border-violet-200 bg-violet-50 px-3 py-1.5 text-[10px] font-bold text-violet-700 hover:bg-violet-100"
+          >
+            <FileUp className="h-3.5 w-3.5" />上传文件
+          </button>
+        </div>
+        {notice && <p className="rounded-xl bg-violet-50 px-3 py-1.5 text-[10.5px] font-bold text-violet-700">{notice}</p>}
+        <div className="rounded-2xl border border-sky-100 bg-sky-50/55 p-2.5 space-y-1.5">
+          <div className="flex items-center justify-between text-[10px] font-black text-sky-800">
+            <span className="flex items-center gap-1"><Globe className="h-3.5 w-3.5 text-sky-600" />网页链接一键抓正文入库（HTTPS · 安卓原生免跨域）</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <input
+              type="url"
+              value={dbUrlInput}
+              onChange={(e) => setDbUrlInput(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !dbFetchingUrl) { e.preventDefault(); void handleFetchDataBankUrl(); } }}
+              placeholder="https://example.com/wiki/setting （自动提取正文并切片）"
+              className="min-w-0 flex-1 rounded-xl border border-sky-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-800 outline-none focus:border-sky-400"
+            />
+            <button
+              type="button"
+              disabled={dbFetchingUrl || !dbUrlInput.trim()}
+              onClick={() => void handleFetchDataBankUrl()}
+              className="shrink-0 rounded-xl bg-sky-600 px-3 py-1.5 text-[10.5px] font-black text-white shadow-xs hover:bg-sky-700 disabled:opacity-40 active:scale-95"
+            >
+              {dbFetchingUrl ? '抓取中…' : '抓取入库'}
+            </button>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <input
+            type="text"
+            value={dbTitle}
+            onChange={(e) => setDbTitle(e.target.value)}
+            placeholder="文档标题（例如：世界观大纲 / 第1-5章）"
+            className="rounded-xl border border-pink-100 bg-slate-50/70 px-3 py-1.5 text-[11px] outline-none focus:border-violet-400 focus:bg-white"
+          />
+          <select
+            value={dbBindCardId}
+            onChange={(e) => setDbBindCardId(e.target.value)}
+            className="rounded-xl border border-pink-100 bg-slate-50/70 px-3 py-1.5 text-[11px] outline-none focus:border-violet-400 focus:bg-white"
+          >
+            <option value="">作用域：全局生效（所有角色）</option>
+            {availableCards.map((c) => (
+              <option key={c.id} value={c.id}>仅绑定角色：{c.name}</option>
+            ))}
+          </select>
+        </div>
+        <textarea
+          rows={4}
+          value={dbContent}
+          onChange={(e) => setDbContent(e.target.value)}
+          placeholder="也可以直接在这里粘贴大段设定文本、人物履历或小说正文，自动按段落边界切分…"
+          className="w-full rounded-xl border border-pink-100 bg-slate-50/70 p-2.5 text-[11px] leading-relaxed outline-none focus:border-violet-400 focus:bg-white"
+        />
+        <div className="flex flex-wrap items-center gap-1.5 text-[9.5px]">
+          <span className="font-bold text-slate-600">✂️ 强制分块分隔符 (ST force_chunk_delimiter)：</span>
+          <input
+            type="text"
+            maxLength={40}
+            value={dbDelimiter}
+            onChange={(e) => setDbDelimiter(e.target.value)}
+            placeholder="留空自动分段；如 --- 或 ### 或 \n\n"
+            className="min-w-[8rem] flex-1 rounded-lg border border-pink-100 bg-slate-50/70 px-2 py-1 font-mono text-[9.5px] outline-none focus:border-violet-400 focus:bg-white"
+          />
+          {(['---', '###', '\\n\\n', ''] as const).map((preset) => (
+            <button
+              key={preset || 'auto'}
+              type="button"
+              onClick={() => setDbDelimiter(preset)}
+              className={`rounded-md border px-1.5 py-0.5 font-mono text-[8.5px] font-bold ${
+                dbDelimiter === preset
+                  ? 'border-violet-400 bg-violet-500 text-white'
+                  : 'border-pink-100 bg-white text-slate-600 hover:bg-violet-50'
+              }`}
+            >
+              {preset || '自动'}
+            </button>
+          ))}
+        </div>
+        {dbContent.trim().length > 0 && (() => {
+          const previewChunks = chunkDataBankText(dbContent, 500, 80, dbDelimiter || undefined);
+          return (
+            <div className="rounded-xl border border-violet-100 bg-violet-50/40 p-2 space-y-1 text-[9px] text-slate-600">
+              <div className="font-bold text-violet-800">
+                实时切片预览：预计切分为 <span className="font-mono">{previewChunks.length}</span> 块{dbDelimiter ? `（按「${dbDelimiter}」边界切分）` : ''}
+              </div>
+              {previewChunks.slice(0, 3).map((ch) => (
+                <div key={ch.id} className="truncate rounded-md bg-white/90 px-2 py-1 font-mono text-[8.5px] text-slate-600">
+                  #{ch.index + 1} ({ch.text.length}字): {ch.text.slice(0, 80)}
+                </div>
+              ))}
+            </div>
+          );
+        })()}
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={handleAddDataBankPaste}
+            className="flex items-center gap-1 rounded-xl bg-gradient-to-r from-violet-500 to-pink-500 px-3.5 py-1.5 text-[11px] font-bold text-white shadow-sm"
+          >
+            <Plus className="h-3.5 w-3.5" />切片存入知识库
+          </button>
+        </div>
+      </section>
+
+      <section className="rounded-[22px] border border-pink-100 bg-white/95 p-3.5 space-y-2.5">
+        <div className="flex items-center gap-2">
+          <Search className="h-3.5 w-3.5 text-violet-500" />
+          <input
+            type="text"
+            value={dbQuery}
+            onChange={(e) => setDbQuery(e.target.value)}
+            placeholder="输入台词或关键词，即时测试知识库片段命中效果…"
+            className="flex-1 rounded-xl border border-pink-100 bg-slate-50 px-3 py-1.5 text-[11px] outline-none focus:border-violet-400 focus:bg-white"
+          />
+        </div>
+        {dbHits.length > 0 && (
+          <div className="space-y-1.5">
+            {dbHits.map((hit) => (
+              <div key={`${hit.docId}_${hit.chunkId}`} className="rounded-xl border border-violet-100 bg-violet-50/50 p-2 text-[10.5px]">
+                <div className="flex items-center justify-between font-bold text-violet-700">
+                  <span>{hit.docTitle}</span>
+                  <span>匹配度 {hit.score}</span>
+                </div>
+                <p className="mt-1 text-slate-600 line-clamp-3">{hit.text}</p>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+          <div className="flex flex-wrap items-center gap-1">
+            {([
+              ['all', `全部 (${dataBankDocs.length})`],
+              ['global', `🌐 全局 (${dataBankDocs.filter((d) => resolveDataBankDocScope(d) === 'global').length})`],
+              ['character', `🎭 角色 (${dataBankDocs.filter((d) => resolveDataBankDocScope(d) === 'character').length})`],
+              ['chat', `🌿 分支 (${dataBankDocs.filter((d) => resolveDataBankDocScope(d) === 'chat').length})`],
+            ] as const).map(([sc, lbl]) => (
+              <button
+                key={sc}
+                type="button"
+                onClick={() => setDbScopeFilter(sc)}
+                className={`rounded-full px-2.5 py-0.5 text-[9.5px] font-bold transition ${
+                  dbScopeFilter === sc
+                    ? 'bg-violet-600 text-white shadow-xs'
+                    : 'border border-violet-200/80 bg-white text-slate-600 hover:bg-violet-50'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+          <span className="text-[9px] text-slate-400">支持斜杠命令 /db-list /db-get /db-add /db-del</span>
+        </div>
+        {dataBankDocs
+          .filter((doc) => dbScopeFilter === 'all' || resolveDataBankDocScope(doc) === dbScopeFilter)
+          .map((doc) => {
+            const scope = resolveDataBankDocScope(doc);
+            const activeCardForMove = TavernStore.getInstance().getActiveCard();
+            const resolveLiveSessionKey = (cid?: string) => {
+              if (!cid) return undefined;
+              try {
+                const lib = loadBranchLibrary(cid, null, []);
+                return `${cid}_${lib.activeSessionId || 'main'}`;
+              } catch {
+                return `${cid}_main`;
+              }
+            };
+            const activeSessionKeyForMove = resolveLiveSessionKey(activeCardForMove?.id);
+            const boundName = scope === 'global'
+              ? '🌐 全局生效'
+              : scope === 'chat'
+                ? `🌿 分支: ${doc.boundSessionKey || '当前会话'}`
+                : `🎭 ${doc.boundCardIds.map((id) => availableCards.find((c) => c.id === id)?.name || '已删角色').join('、')}`;
+            return (
+              <article key={doc.id} className="flex flex-col gap-2 rounded-2xl border border-pink-100 bg-white/95 px-3.5 py-2.5 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="truncate text-xs font-bold text-slate-800">{doc.title}</span>
+                    <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[9.5px] font-bold text-violet-600">
+                      {doc.chunks.length} 片段
+                    </span>
+                    <span className={`rounded-full px-2 py-0.5 text-[9.5px] font-bold ${
+                      scope === 'chat'
+                        ? 'bg-emerald-50 text-emerald-700'
+                        : scope === 'character'
+                          ? 'bg-pink-50 text-pink-700'
+                          : 'bg-slate-100 text-slate-500'
+                    }`}>
+                      {boundName}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 truncate text-[10px] text-slate-400">{doc.chunks[0]?.text}</p>
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <select
+                    aria-label={`迁移 ${doc.title} 作用域`}
+                    value={scope}
+                    onChange={(e) => {
+                      const targetScope = e.target.value as TavernDataBankScope;
+                      const targetCardId = dbBindCardId || doc.boundCardIds[0] || activeCardForMove?.id;
+                      void commitDataBank((docs) => moveDataBankDocScope(docs, doc.id, targetScope, {
+                        cardId: targetCardId,
+                        sessionKey: doc.boundSessionKey || resolveLiveSessionKey(targetCardId) || activeSessionKeyForMove,
+                      }),
+                        `已将「${doc.title}」迁移至${targetScope === 'global' ? '全局' : targetScope === 'chat' ? '当前分支' : '角色专属'}作用域`,
+                      );
+                    }}
+                    className="rounded-lg border border-violet-200 bg-violet-50/50 px-1.5 py-1 text-[9.5px] font-bold text-violet-700 outline-none"
+                    title="一键在全局 / 角色 / 当前分支三层作用域之间迁移"
+                  >
+                    <option value="global">迁移→全局</option>
+                    <option value="character">迁移→角色</option>
+                    <option value="chat">迁移→分支</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => void commitDataBank((docs) => docs.map((d) => (d.id === doc.id ? { ...d, enabled: !d.enabled } : d)))}
+                    className={`rounded-lg px-2 py-1 text-[10px] font-bold ${
+                      doc.enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-400'
+                    }`}
+                  >
+                    {doc.enabled ? '启用中' : '已禁用'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void commitDataBank((docs) => docs.filter((d) => d.id !== doc.id), '已删除知识库文档')}
+                    className="rounded-lg border border-pink-100 p-1 text-rose-500 hover:bg-rose-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+      </section>
+    </div>
+  );
+};
