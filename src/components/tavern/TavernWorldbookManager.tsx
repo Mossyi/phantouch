@@ -42,9 +42,11 @@ import {
   analyzeWorldbookRelationGraph,
   applyWorldbookBatchPropertyPatch,
   applyWorldbookEntryOrderReindex,
+  applyWorldbookDisplayOrderToEntries,
   applyWorldbookImportWithStrategy,
   auditWorldbookHealth,
   batchReplaceWorldbookEntries,
+  batchTransferWorldbookEntriesAcrossBooks,
   buildTavernWorldbookContext,
   buildTavernWorldbookInjection,
   collectWorldbookRenameImpact,
@@ -136,7 +138,7 @@ export const TavernWorldbookManager: React.FC = () => {
   const [reindexStart, setReindexStart] = useState(100);
   const [reindexStep, setReindexStep] = useState(10);
   const [reindexDirection, setReindexDirection] = useState<'asc' | 'desc'>('asc');
-  const [reindexSortBy, setReindexSortBy] = useState<'current' | 'name' | 'priority' | 'order'>('current');
+  const [reindexSortBy, setReindexSortBy] = useState<'current' | 'view' | 'name' | 'priority' | 'order'>('view');
   const [simSampleText, setSimSampleText] = useState('');
   const [batchFindText, setBatchFindText] = useState('');
   const [batchReplaceText, setBatchReplaceText] = useState('');
@@ -2150,10 +2152,11 @@ export const TavernWorldbookManager: React.FC = () => {
                         排序基准
                         <select
                           value={reindexSortBy}
-                          onChange={(e) => setReindexSortBy(e.target.value as 'current' | 'name' | 'priority' | 'order')}
+                          onChange={(e) => setReindexSortBy(e.target.value as 'current' | 'view' | 'name' | 'priority' | 'order')}
                           className="mt-0.5 w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10px] text-slate-800"
                         >
-                          <option value="current">保持当前顺序</option>
+                          <option value="view">按当前 6 维视图排序 (ST 1.19)</option>
+                          <option value="current">保持原始存储顺序</option>
                           <option value="name">按词条名</option>
                           <option value="priority">按优先级</option>
                           <option value="order">按旧 Order</option>
@@ -2193,30 +2196,65 @@ export const TavernWorldbookManager: React.FC = () => {
                         />
                       </label>
                     </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[9px] text-slate-500">
-                        预览范围：{reindexStart} → {reindexStart + Math.max(0, selected.entries.length - 1) * reindexStep}（{reindexDirection === 'asc' ? '升序' : '降序'}）
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const res = applyWorldbookEntryOrderReindex(selected.entries, {
-                            start: reindexStart,
-                            step: reindexStep,
-                            direction: reindexDirection,
-                            sortBy: reindexSortBy,
-                          });
-                          updateSelected(
-                            { entries: res.entries },
-                            `已按 ${res.start} 起步、步长 ${res.step}（${res.direction === 'asc' ? '递增' : '递减'}）重排 ${res.entries.length} 条 Order`,
-                          );
-                          setShowOrderReindex(false);
-                        }}
-                        className="rounded-lg bg-indigo-600 px-3 py-1 text-[10px] font-black text-white hover:bg-indigo-700"
-                      >
-                        立即重排应用
-                      </button>
-                    </div>
+                    {(() => {
+                      const previewRes = reindexSortBy === 'view'
+                        ? applyWorldbookDisplayOrderToEntries(
+                            selected.entries,
+                            filteredSelectedEntries.map((e) => e.id),
+                            { start: reindexStart, step: reindexStep, direction: reindexDirection },
+                          )
+                        : null;
+                      return (
+                        <>
+                          {previewRes && previewRes.preview.length > 0 && (
+                            <div className="rounded-lg border border-indigo-100 bg-white/80 px-2 py-1 text-[8.5px] font-mono text-slate-600 space-y-0.5">
+                              {previewRes.preview.slice(0, 3).map((p) => (
+                                <div key={p.id} className="flex items-center justify-between gap-2 truncate">
+                                  <span className="truncate">{p.name}</span>
+                                  <span className="shrink-0 text-indigo-700">{p.oldOrder} → {p.newOrder}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[9px] text-slate-500">
+                              预览范围：{reindexStart} → {reindexStart + Math.max(0, selected.entries.length - 1) * reindexStep}（{reindexDirection === 'asc' ? '升序' : '降序'}）
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (reindexSortBy === 'view') {
+                                  const res = applyWorldbookDisplayOrderToEntries(
+                                    selected.entries,
+                                    filteredSelectedEntries.map((e) => e.id),
+                                    { start: reindexStart, step: reindexStep, direction: reindexDirection },
+                                  );
+                                  updateSelected(
+                                    { entries: res.entries },
+                                    `已按当前视图排序（${res.start} 起步 / 步长 ${res.step} / ${res.direction === 'asc' ? '递增' : '递减'}）持久化写入 ${res.entries.length} 条 Order`,
+                                  );
+                                } else {
+                                  const res = applyWorldbookEntryOrderReindex(selected.entries, {
+                                    start: reindexStart,
+                                    step: reindexStep,
+                                    direction: reindexDirection,
+                                    sortBy: reindexSortBy,
+                                  });
+                                  updateSelected(
+                                    { entries: res.entries },
+                                    `已按 ${res.start} 起步、步长 ${res.step}（${res.direction === 'asc' ? '递增' : '递减'}）重排 ${res.entries.length} 条 Order`,
+                                  );
+                                }
+                                setShowOrderReindex(false);
+                              }}
+                              className="rounded-lg bg-indigo-600 px-3 py-1 text-[10px] font-black text-white hover:bg-indigo-700"
+                            >
+                              立即重排应用
+                            </button>
+                          </div>
+                        </>
+                      );
+                    })()}
                   </div>
                 )}
                 {showSimulator && (() => {
@@ -2507,26 +2545,65 @@ export const TavernWorldbookManager: React.FC = () => {
                         </label>
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                        <button
-                          type="button"
-                          disabled={targetIds.size === 0}
-                          onClick={() => {
-                            const json = exportFilteredWorldbookSubset(selected, Array.from(targetIds));
-                            const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-                            const url = URL.createObjectURL(blob);
-                            const a = document.createElement('a');
-                            a.href = url;
-                            a.download = `${selected.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32)}_selected_${targetIds.size}.json`;
-                            document.body.appendChild(a);
-                            a.click();
-                            a.remove();
-                            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-                            setNotice(`已导出 ${targetIds.size} 条选中词条为独立世界书 JSON`);
-                          }}
-                          className="rounded-lg border border-sky-300 bg-white px-2.5 py-1 text-[9.5px] font-bold text-sky-700 hover:bg-sky-100 disabled:opacity-40"
-                        >
-                          📦 导出选中子集 JSON ({targetIds.size})
-                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={targetIds.size === 0}
+                            onClick={() => {
+                              const json = exportFilteredWorldbookSubset(selected, Array.from(targetIds));
+                              const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+                              const url = URL.createObjectURL(blob);
+                              const a = document.createElement('a');
+                              a.href = url;
+                              a.download = `${selected.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32)}_selected_${targetIds.size}.json`;
+                              document.body.appendChild(a);
+                              a.click();
+                              a.remove();
+                              window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                              setNotice(`已导出 ${targetIds.size} 条选中词条为独立世界书 JSON`);
+                            }}
+                            className="rounded-lg border border-sky-300 bg-white px-2.5 py-1 text-[9.5px] font-bold text-sky-700 hover:bg-sky-100 disabled:opacity-40"
+                          >
+                            📦 导出选中子集 JSON ({targetIds.size})
+                          </button>
+                          {books.length >= 2 && targetIds.size > 0 && (
+                            <select
+                              aria-label="批量跨书复制或迁移选中词条"
+                              defaultValue=""
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                e.target.value = '';
+                                if (!val || !selected) return;
+                                const [mode, targetBookId] = val.split('::') as ['copy' | 'move', string];
+                                const res = batchTransferWorldbookEntriesAcrossBooks(
+                                  books,
+                                  selected.id,
+                                  Array.from(targetIds),
+                                  targetBookId,
+                                  mode,
+                                );
+                                if (res.transferredCount === 0) {
+                                  setNotice(res.reason || '批量跨书迁移失败');
+                                  return;
+                                }
+                                commit(
+                                  res.books,
+                                  `已批量${mode === 'move' ? '迁移' : '复制'} ${res.transferredCount} 条词条至「${res.targetBookName}」`,
+                                );
+                                setSelectedEntryIds(new Set());
+                              }}
+                              className="rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[9.5px] font-bold text-indigo-700 outline-none"
+                            >
+                              <option value="">↗ 批量跨书 ({targetIds.size})…</option>
+                              {books.filter((b) => b.id !== selected.id).map((b) => (
+                                <React.Fragment key={b.id}>
+                                  <option value={`copy::${b.id}`}>批量复制到 {b.name}</option>
+                                  <option value={`move::${b.id}`}>批量迁移到 {b.name}</option>
+                                </React.Fragment>
+                              ))}
+                            </select>
+                          )}
+                        </div>
                         <button
                           type="button"
                           disabled={targetIds.size === 0}

@@ -35,6 +35,14 @@ export interface TavernGenerationConfig {
   reasoningPrefix?: string;
   /** ST 1.19 自定义思考块结束标签（默认 `</think>`） */
   reasoningSuffix?: string;
+  /** Wave 47: ST `reasoning.prefill` 思考起手预填（如 `<think>\n`），在破甲预设无显式预填时作为助手起手引导 */
+  reasoningPrefill?: string;
+  /** Wave 47: ST `extensions/tts` 跳过指定 XML/HTML 标签及其内部正文（如 status, ooc, small, details） */
+  ttsSkipTags?: string[];
+  /** Wave 47: ST `extensions/tts` 朗读前跳过括号旁白/OOC（`(...)`、`（...）`、`[...]`） */
+  ttsSkipBrackets?: boolean;
+  /** Wave 47: ST `extensions/tts` 保留星号动作文本（true=朗读星号内动作；false=仅剔除星号符号，默认 false） */
+  ttsPassAsterisks?: boolean;
   /** ST 1.19 `auto_continue`：截断或未达目标字数时自动无缝续写 */
   autoContinueEnabled?: boolean;
   /** 自动续写目标最小字数（0 = 仅在半句截断时自动续写；200..4000 = 兼顾目标长度） */
@@ -370,6 +378,22 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(typeof raw.reasoningSuffix === 'string' && raw.reasoningSuffix.trim()
       ? { reasoningSuffix: raw.reasoningSuffix.trim().slice(0, 40) }
       : {}),
+    ...(typeof raw.reasoningPrefill === 'string' && raw.reasoningPrefill.trim()
+      ? { reasoningPrefill: raw.reasoningPrefill.slice(0, 500) }
+      : {}),
+    ...(Array.isArray(raw.ttsSkipTags)
+      ? (() => {
+          const cleaned = [...new Set(
+            raw.ttsSkipTags
+              .filter((t): t is string => typeof t === 'string')
+              .map((t) => t.trim().toLowerCase().replace(/^<|>$/g, '').replace(/[^a-z0-9_-]/g, ''))
+              .filter(Boolean),
+          )].slice(0, 20);
+          return cleaned.length > 0 ? { ttsSkipTags: cleaned } : {};
+        })()
+      : {}),
+    ...(raw.ttsSkipBrackets === true ? { ttsSkipBrackets: true } : {}),
+    ...(raw.ttsPassAsterisks === true ? { ttsPassAsterisks: true } : {}),
     ...(raw.autoContinueEnabled === true ? { autoContinueEnabled: true } : {}),
     ...(raw.autoContinueTargetChars !== undefined
       ? { autoContinueTargetChars: finiteNumber(raw.autoContinueTargetChars, 0, 0, 4_000, 0) }

@@ -2679,3 +2679,133 @@ export const installBuiltInJailbreakPreset = (
     presetName: preset.name,
   };
 };
+
+export interface TavernJailbreakPresetDiffItem {
+  key: string;
+  name: string;
+  kind: 'added' | 'removed' | 'modified' | 'toggled';
+  summary: string;
+}
+
+export interface TavernJailbreakPresetDiff {
+  baseName: string;
+  targetName: string;
+  entryDiffs: TavernJailbreakPresetDiffItem[];
+  samplerDiffs: Array<{ field: string; baseVal: string; targetVal: string }>;
+  metaDiffs: Array<{ field: string; baseVal: string; targetVal: string }>;
+  totalChanges: number;
+}
+
+/**
+ * Wave 47: ST PromptManager 双破甲预设对比 Diff 引擎。
+ * 对比两套方案的条目增删、启停变更、正文/角色/深度改动及采样与后处理参数差值。
+ */
+export const computeJailbreakPresetDiff = (
+  base: TavernJailbreakPreset,
+  target: TavernJailbreakPreset,
+): TavernJailbreakPresetDiff => {
+  const keyOf = (e: TavernJailbreakEntry) => (
+    e.marker ? `marker:${e.marker}` : `entry:${(e.name || e.id).trim().toLowerCase()}`
+  );
+  const baseMap = new Map<string, TavernJailbreakEntry>();
+  const targetMap = new Map<string, TavernJailbreakEntry>();
+  for (const e of base.entries || []) baseMap.set(keyOf(e), e);
+  for (const e of target.entries || []) targetMap.set(keyOf(e), e);
+
+  const entryDiffs: TavernJailbreakPresetDiffItem[] = [];
+  for (const [k, te] of targetMap.entries()) {
+    const be = baseMap.get(k);
+    if (!be) {
+      entryDiffs.push({
+        key: k,
+        name: te.name || te.id,
+        kind: 'added',
+        summary: `仅目标方案存在（${te.enabled ? '启用' : '停用'} · ${te.role}）`,
+      });
+      continue;
+    }
+    const changes: string[] = [];
+    if (be.enabled !== te.enabled) changes.push(`状态 ${be.enabled ? '启' : '停'}→${te.enabled ? '启' : '停'}`);
+    if (be.role !== te.role) changes.push(`角色 ${be.role}→${te.role}`);
+    if (be.position !== te.position || (be.depth ?? 0) !== (te.depth ?? 0)) {
+      changes.push(`位置 ${be.position}@D${be.depth ?? 0}→${te.position}@D${te.depth ?? 0}`);
+    }
+    if ((be.content || '').trim() !== (te.content || '').trim()) {
+      const delta = (te.content || '').length - (be.content || '').length;
+      changes.push(`正文改动（${delta >= 0 ? '+' : ''}${delta} 字）`);
+    }
+    if (changes.length > 0) {
+      const onlyToggle = changes.length === 1 && be.enabled !== te.enabled;
+      entryDiffs.push({
+        key: k,
+        name: te.name || be.name || te.id,
+        kind: onlyToggle ? 'toggled' : 'modified',
+        summary: changes.join(' · '),
+      });
+    }
+  }
+  for (const [k, be] of baseMap.entries()) {
+    if (!targetMap.has(k)) {
+      entryDiffs.push({
+        key: k,
+        name: be.name || be.id,
+        kind: 'removed',
+        summary: `仅基准方案存在（${be.enabled ? '启用' : '停用'} · ${be.role}）`,
+      });
+    }
+  }
+
+  const samplerFields: Array<[string, keyof TavernJailbreakImportedSamplers]> = [
+    ['Temperature', 'temperature'],
+    ['Top-P', 'topP'],
+    ['Top-K', 'topK'],
+    ['Min-P', 'minP'],
+    ['Max Tokens', 'maxTokens'],
+    ['Freq Penalty', 'frequencyPenalty'],
+    ['Pres Penalty', 'presencePenalty'],
+    ['Rep Penalty', 'repetitionPenalty'],
+  ];
+  const samplerDiffs: Array<{ field: string; baseVal: string; targetVal: string }> = [];
+  for (const [label, field] of samplerFields) {
+    const bv = base.importedSamplers?.[field];
+    const tv = target.importedSamplers?.[field];
+    if (bv !== tv) {
+      samplerDiffs.push({
+        field: label,
+        baseVal: bv === undefined ? '未设' : String(bv),
+        targetVal: tv === undefined ? '未设' : String(tv),
+      });
+    }
+  }
+
+  const metaDiffs: Array<{ field: string; baseVal: string; targetVal: string }> = [];
+  if (base.postProcessing !== target.postProcessing) {
+    metaDiffs.push({ field: '后处理策略', baseVal: base.postProcessing, targetVal: target.postProcessing });
+  }
+  if ((base.namesBehavior ?? 0) !== (target.namesBehavior ?? 0)) {
+    metaDiffs.push({ field: '角色名行为', baseVal: String(base.namesBehavior ?? 0), targetVal: String(target.namesBehavior ?? 0) });
+  }
+  if (Boolean(base.squashSystemMessages) !== Boolean(target.squashSystemMessages)) {
+    metaDiffs.push({
+      field: '合并系统消息',
+      baseVal: base.squashSystemMessages ? '开' : '关',
+      targetVal: target.squashSystemMessages ? '开' : '关',
+    });
+  }
+  if ((base.stopStrings || []).join('|') !== (target.stopStrings || []).join('|')) {
+    metaDiffs.push({
+      field: '停止词',
+      baseVal: `${(base.stopStrings || []).length} 条`,
+      targetVal: `${(target.stopStrings || []).length} 条`,
+    });
+  }
+
+  return {
+    baseName: base.name,
+    targetName: target.name,
+    entryDiffs,
+    samplerDiffs,
+    metaDiffs,
+    totalChanges: entryDiffs.length + samplerDiffs.length + metaDiffs.length,
+  };
+};

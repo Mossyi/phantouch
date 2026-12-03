@@ -388,6 +388,8 @@ export interface TavernPlayerPreset {
   enabled: boolean;
   /** 可选绑定角色卡 ID 列表（空数组或未设置表示对全部角色卡生效） */
   boundCardIds?: string[];
+  /** Wave 47: ST `personas.js` 按角色标签自动绑定人设（角色卡任一标签命中即自动激活该人设） */
+  boundTags?: string[];
   /** ST 1.19 人设绑定世界书（切换该玩家马甲时自动激活对应世界书） */
   boundWorldbookIds?: string[];
   /** ST 1.19 `persona_description_positions`：人设注入位置 */

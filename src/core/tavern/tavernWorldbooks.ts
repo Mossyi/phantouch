@@ -3525,3 +3525,137 @@ export const applyWorldbookBatchPropertyPatch = (
 
   return { entries: nextEntries, updatedCount };
 };
+
+/**
+ * Wave 47: ST 1.19.0「Apply Current Sorting」——按当前视图排序后的 ID 序列持久化重写每条词条的 order 数值。
+ * 未出现在 orderedIds 中的其余词条自动按原顺序排在尾部，确保零遗漏；带起止值与步长合法性校验。
+ */
+export const applyWorldbookDisplayOrderToEntries = (
+  allEntries: readonly TavernWorldbookEntry[],
+  orderedIds: readonly string[],
+  options?: {
+    start?: number;
+    step?: number;
+    direction?: 'asc' | 'desc';
+  },
+): {
+  entries: TavernWorldbookEntry[];
+  start: number;
+  step: number;
+  direction: 'asc' | 'desc';
+  preview: Array<{ id: string; name: string; oldOrder: number; newOrder: number }>;
+} => {
+  const start = Math.max(0, Math.min(99_999, Math.round(Number(options?.start ?? 100) || 0)));
+  const step = Math.max(1, Math.min(1_000, Math.round(Number(options?.step ?? 10) || 1)));
+  const direction: 'asc' | 'desc' = options?.direction === 'desc' ? 'desc' : 'asc';
+  const byId = new Map<string, TavernWorldbookEntry>();
+  for (const e of allEntries) byId.set(e.id, e);
+  const seen = new Set<string>();
+  const sequence: TavernWorldbookEntry[] = [];
+  for (const id of orderedIds) {
+    const found = byId.get(id);
+    if (found && !seen.has(id)) {
+      seen.add(id);
+      sequence.push(found);
+    }
+  }
+  for (const e of allEntries) {
+    if (!seen.has(e.id)) {
+      seen.add(e.id);
+      sequence.push(e);
+    }
+  }
+  const total = sequence.length;
+  const preview: Array<{ id: string; name: string; oldOrder: number; newOrder: number }> = [];
+  const nextEntries = sequence.map((entry, idx) => {
+    const rank = direction === 'asc' ? idx : Math.max(0, total - 1 - idx);
+    const newOrder = Math.min(999_999, start + rank * step);
+    const oldOrder = typeof entry.order === 'number' && Number.isFinite(entry.order) ? entry.order : 100;
+    if (preview.length < 5) {
+      preview.push({
+        id: entry.id,
+        name: entry.name || entry.keywords[0] || `条目 #${idx + 1}`,
+        oldOrder,
+        newOrder,
+      });
+    }
+    return {
+      ...entry,
+      order: newOrder,
+    };
+  });
+  return { entries: nextEntries, start, step, direction, preview };
+};
+
+/**
+ * Wave 47: 批量跨书复制或迁移多条世界书词条。
+ */
+export const batchTransferWorldbookEntriesAcrossBooks = (
+  books: readonly TavernWorldbook[],
+  sourceBookId: string,
+  entryIds: readonly string[],
+  targetBookId: string,
+  mode: 'copy' | 'move',
+): {
+  books: TavernWorldbook[];
+  transferredCount: number;
+  targetBookName?: string;
+  reason?: string;
+} => {
+  if (!sourceBookId || !targetBookId || sourceBookId === targetBookId) {
+    return { books: [...books], transferredCount: 0, reason: '源世界书与目标世界书不能相同' };
+  }
+  const idSet = new Set(entryIds.filter(Boolean));
+  if (idSet.size === 0) {
+    return { books: [...books], transferredCount: 0, reason: '请先选择要操作的词条' };
+  }
+  const srcBook = books.find((b) => b.id === sourceBookId);
+  const dstBook = books.find((b) => b.id === targetBookId);
+  if (!srcBook || !dstBook) {
+    return { books: [...books], transferredCount: 0, reason: '未找到对应的世界书' };
+  }
+  const matched = srcBook.entries.filter((e) => idSet.has(e.id));
+  if (matched.length === 0) {
+    return { books: [...books], transferredCount: 0, reason: '源世界书中未找到目标词条' };
+  }
+  const now = Date.now();
+  const clonedEntries: TavernWorldbookEntry[] = matched.map((entry, idx) => ({
+    ...entry,
+    id: `wb_e_${now.toString(36)}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+    keywords: [...entry.keywords],
+    secondaryKeywords: [...entry.secondaryKeywords],
+    ...(entry.triggers ? { triggers: [...entry.triggers] } : {}),
+    ...(entry.decorators ? { decorators: [...entry.decorators] } : {}),
+    ...(entry.characterFilter
+      ? {
+          characterFilter: {
+            ...entry.characterFilter,
+            ...(entry.characterFilter.names ? { names: [...entry.characterFilter.names] } : {}),
+            ...(entry.characterFilter.tags ? { tags: [...entry.characterFilter.tags] } : {}),
+          },
+        }
+      : {}),
+  }));
+  const nextBooks = books.map((book) => {
+    if (book.id === targetBookId) {
+      return {
+        ...book,
+        entries: [...book.entries, ...clonedEntries].slice(0, MAX_TAVERN_WORLDBOOK_ENTRIES),
+        updatedAt: now,
+      };
+    }
+    if (mode === 'move' && book.id === sourceBookId) {
+      return {
+        ...book,
+        entries: book.entries.filter((e) => !idSet.has(e.id)),
+        updatedAt: now,
+      };
+    }
+    return book;
+  });
+  return {
+    books: nextBooks,
+    transferredCount: clonedEntries.length,
+    targetBookName: dstBook.name,
+  };
+};

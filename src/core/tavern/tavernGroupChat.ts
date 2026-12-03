@@ -22,6 +22,8 @@ export interface TavernGroupChatSettings {
   joinSuffix?: string;
   /** ST 1.19 群聊独立公共场景/背景设定 */
   groupScenario?: string;
+  /** Wave 47: ST `group-chats.js: scenario_override`——用群聊公共场景覆写每位成员独立的单人场景，防止多卡场景打架 */
+  scenarioOverride?: boolean;
   /** ST 1.19 `group-chats.js: hideMutedSprites`：群聊 VN 舞台自动隐藏已静音成员立绘 */
   hideMutedSprites?: boolean;
 }
@@ -98,6 +100,7 @@ export const normalizeTavernGroupChatSettings = (value: unknown): TavernGroupCha
     ...(joinPrefix ? { joinPrefix } : {}),
     ...(joinSuffix ? { joinSuffix } : {}),
     ...(groupScenario ? { groupScenario } : {}),
+    ...(raw.scenarioOverride === true ? { scenarioOverride: true } : {}),
     ...(raw.hideMutedSprites === true ? { hideMutedSprites: true } : {}),
   };
 };
@@ -305,6 +308,7 @@ export const buildGroupAppendContext = (params: {
   joinPrefix?: string;
   joinSuffix?: string;
   groupScenario?: string;
+  scenarioOverride?: boolean;
 }): string => {
   const {
     speaker,
@@ -316,6 +320,7 @@ export const buildGroupAppendContext = (params: {
     joinPrefix,
     joinSuffix,
     groupScenario,
+    scenarioOverride,
   } = params;
   const mutedSet = new Set(mutedIds);
   const includeMuted = generationMode === 'append_disabled';
@@ -327,7 +332,8 @@ export const buildGroupAppendContext = (params: {
   };
   const parts: string[] = [];
 
-  if (groupScenario?.trim()) {
+  // 若启用了 scenarioOverride，则该公共场景已直接覆写进主发言人卡的 scenario 槽位，此处不再重复拼接
+  if (groupScenario?.trim() && !scenarioOverride) {
     const expandedScenario = expandTavernMacros(groupScenario.trim(), {
       ...baseGroupMacroCtx,
       char: speaker.nickname || speaker.name,
@@ -361,6 +367,24 @@ export const buildGroupAppendContext = (params: {
   if (expandedNudge) parts.push(expandedNudge);
 
   return parts.join('\n\n');
+};
+
+/**
+ * Wave 47: ST `group-chats.js: scenario_override` 生效器。
+ * 在多人模式下若开启 scenarioOverride 且填写了 groupScenario，则以群聊统一场景替换发言角色卡的单人 scenario，避免多卡背景设定冲突。
+ */
+export const applyGroupScenarioOverride = (
+  speaker: TavernCharacterCard,
+  settings: Pick<TavernGroupChatSettings, 'groupScenario' | 'scenarioOverride'>,
+  participantCount: number,
+): TavernCharacterCard => {
+  if (participantCount <= 1 || !settings.scenarioOverride || !settings.groupScenario?.trim()) {
+    return speaker;
+  }
+  return {
+    ...speaker,
+    scenario: settings.groupScenario.trim(),
+  };
 };
 
 /**

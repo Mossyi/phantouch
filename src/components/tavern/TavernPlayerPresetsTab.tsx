@@ -26,7 +26,7 @@ import { loadTavernWorldbooks, TAVERN_WORLDBOOKS_CHANGED_EVENT } from '../../cor
 import { TavernPersonaInjectionPosition, TavernPlayerPreset, TavernPlayerProfile } from '../../core/tavern/tavernTypes';
 
 type Panel = 'identity' | 'presets';
-type PresetDraft = Pick<TavernPlayerPreset, 'id' | 'name' | 'description' | 'prompt' | 'enabled' | 'boundCardIds' | 'boundWorldbookIds' | 'position' | 'depth' | 'role'>;
+type PresetDraft = Pick<TavernPlayerPreset, 'id' | 'name' | 'description' | 'prompt' | 'enabled' | 'boundCardIds' | 'boundTags' | 'boundWorldbookIds' | 'position' | 'depth' | 'role'>;
 
 const EMPTY_DRAFT: PresetDraft = {
   id: '',
@@ -35,6 +35,7 @@ const EMPTY_DRAFT: PresetDraft = {
   prompt: '',
   enabled: true,
   boundCardIds: undefined,
+  boundTags: undefined,
   boundWorldbookIds: undefined,
   position: 'in_prompt',
   depth: 2,
@@ -298,6 +299,43 @@ export const TavernPlayerPresetsTab: React.FC = () => {
                     })}
                   </div>
                 </div>
+                {(() => {
+                  const allCardTags = [...new Set(
+                    store.getCards().flatMap((c) => [
+                      ...(c.tags || []),
+                      ...(c.tag || '').split('/').map((t) => t.trim()),
+                    ]).filter(Boolean),
+                  )].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+                  if (allCardTags.length === 0) return null;
+                  return (
+                    <div className="space-y-1.5 rounded-xl border border-amber-100 bg-white/90 p-2.5">
+                      <span className="block text-[9.5px] font-black text-slate-700">🏷️ 按角色标签自动绑定（ST personas.js：命中任一标签自动启用此人设）</span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {allCardTags.map((tag) => {
+                          const selected = Boolean(draft.boundTags?.includes(tag));
+                          return (
+                            <button
+                              key={tag}
+                              type="button"
+                              onClick={() => {
+                                const current = draft.boundTags || [];
+                                const next = selected ? current.filter((t) => t !== tag) : [...current, tag];
+                                setDraft({ ...draft, boundTags: next.length > 0 ? next : undefined });
+                              }}
+                              className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
+                                selected
+                                  ? 'border-amber-500 bg-amber-500 text-white'
+                                  : 'border-amber-100 bg-amber-50/50 text-slate-600 hover:border-amber-300'
+                              }`}
+                            >
+                              #{tag}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
                 {loadTavernWorldbooks().length > 0 && (
                   <div className="space-y-1.5 rounded-xl border border-indigo-100 bg-white/90 p-2.5">
                     <span className="block text-[9.5px] font-black text-slate-700">绑定人设专属世界书（ST 1.19：启用此人设时自动激活）</span>
@@ -392,6 +430,11 @@ export const TavernPlayerPresetsTab: React.FC = () => {
                                 绑定 {preset.boundCardIds.length} 角色
                               </span>
                             )}
+                            {preset.boundTags && preset.boundTags.length > 0 && (
+                              <span className="shrink-0 rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[8px] font-bold text-amber-700">
+                                🏷️ {preset.boundTags.length} 标签
+                              </span>
+                            )}
                             {preset.boundWorldbookIds && preset.boundWorldbookIds.length > 0 && (
                               <span className="shrink-0 rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[8px] font-bold text-indigo-700">
                                 {preset.boundWorldbookIds.length} 世界书
@@ -403,7 +446,7 @@ export const TavernPlayerPresetsTab: React.FC = () => {
                         {preset.description && <p className="mt-1 text-[9px] font-medium leading-relaxed text-slate-500">{preset.description}</p>}
                         <p className="mt-2 line-clamp-3 whitespace-pre-wrap text-[10px] font-medium leading-relaxed text-slate-600">{preset.prompt}</p>
                         <div className="mt-2 flex justify-end gap-1">
-                          <button type="button" onClick={() => setDraft({ id: preset.id, name: preset.name, description: preset.description, prompt: preset.prompt, enabled: preset.enabled, boundCardIds: preset.boundCardIds, boundWorldbookIds: preset.boundWorldbookIds, position: preset.position || 'in_prompt', depth: preset.depth ?? 2, role: preset.role || 'system' })} className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-[9px] font-bold text-slate-600 hover:bg-pink-50 hover:text-pink-600"><Pencil className="h-3 w-3" />编辑</button>
+                          <button type="button" onClick={() => setDraft({ id: preset.id, name: preset.name, description: preset.description, prompt: preset.prompt, enabled: preset.enabled, boundCardIds: preset.boundCardIds, boundTags: preset.boundTags, boundWorldbookIds: preset.boundWorldbookIds, position: preset.position || 'in_prompt', depth: preset.depth ?? 2, role: preset.role || 'system' })} className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-[9px] font-bold text-slate-600 hover:bg-pink-50 hover:text-pink-600"><Pencil className="h-3 w-3" />编辑</button>
                           <button type="button" onClick={() => deletePreset(preset)} className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-[9px] font-bold text-rose-600 hover:bg-rose-50"><Trash2 className="h-3 w-3" />删除</button>
                         </div>
                       </div>

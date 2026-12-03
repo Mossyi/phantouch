@@ -633,7 +633,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
         {msg.isSeseBoosted && <span className="text-[9px] font-mono text-pink-600 font-bold block mb-0.5">🔥 [狂暴瑟瑟增强回复]</span>}
         {!isUser && isGroupScene && <span className="text-[9px] font-mono text-violet-700 block mb-0.5">{messageSpeaker.name} 发言</span>}
 
-        {!isUser && msg.thinking && (
+        {!isUser && (msg.thinking || editingThinking) && (
           <div className={`rounded-xl border text-[10px] overflow-hidden ${showImmersive ? 'border-rose-300/25 bg-black/25 text-rose-100/90' : 'border-purple-200/80 bg-purple-50/50 text-slate-600'}`}>
             <div className="flex items-center justify-between gap-1 px-2.5 py-1.5">
               <button
@@ -653,7 +653,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                       showImmersive ? 'bg-white/10 text-amber-200' : 'bg-purple-100/80 text-purple-700'
                     }`}
                   >
-                    {msg.thinking.length}字
+                    {(msg.thinking || '').length}字
                     {typeof msg.thinkingDurationMs === 'number' && msg.thinkingDurationMs > 0
                       ? ` · ${(msg.thinkingDurationMs / 1000).toFixed(1)}s`
                       : ''}
@@ -1502,6 +1502,26 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                     }`}
                   >
                     📌 {msg.pinnedToContext ? '已钉' : '钉记忆'}
+                  </button>
+                )}
+                {!isUser && onEditThinking && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMoreActions(false);
+                      setThinkingDraft(msg.thinking || '');
+                      setThinkingOpen(true);
+                      setEditingThinking(true);
+                    }}
+                    aria-label={msg.thinking ? '编辑思维链' : '补写思维链'}
+                    title="在线编辑、补写或清空本楼层的 <think> 思维链（配合思维链回传 Prompt 纠正推理方向）"
+                    className={`rounded-lg px-1.5 py-0.5 text-[9px] font-bold transition-colors ${
+                      msg.thinking
+                        ? (showImmersive ? 'bg-purple-400/20 text-purple-200' : 'bg-purple-50 text-purple-700')
+                        : (showImmersive ? 'hover:bg-white/10 hover:text-purple-200' : 'hover:bg-white hover:text-purple-700')
+                    }`}
+                  >
+                    🧠 {msg.thinking ? '改思考' : '补思考'}
                   </button>
                 )}
                 {onEditPrivateNote && (

@@ -54,6 +54,9 @@ export const normalizeTavernPlayerPreset = (
   const boundCardIds = Array.isArray(raw.boundCardIds)
     ? [...new Set(raw.boundCardIds.filter((s): s is string => typeof s === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(s.trim())).map((s) => s.trim()))].slice(0, 50)
     : undefined;
+  const boundTags = Array.isArray(raw.boundTags)
+    ? [...new Set(raw.boundTags.filter((s): s is string => typeof s === 'string').map((s) => s.trim().slice(0, 40)).filter(Boolean))].slice(0, 30)
+    : undefined;
   const boundWorldbookIds = Array.isArray(raw.boundWorldbookIds)
     ? [...new Set(raw.boundWorldbookIds.filter((s): s is string => typeof s === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(s.trim())).map((s) => s.trim()))].slice(0, 12)
     : undefined;
@@ -78,6 +81,7 @@ export const normalizeTavernPlayerPreset = (
     prompt,
     enabled: raw.enabled === true,
     ...(boundCardIds && boundCardIds.length > 0 ? { boundCardIds } : {}),
+    ...(boundTags && boundTags.length > 0 ? { boundTags } : {}),
     ...(boundWorldbookIds && boundWorldbookIds.length > 0 ? { boundWorldbookIds } : {}),
     ...(position && position !== 'in_prompt' ? { position } : {}),
     ...(position === 'at_depth' && depth !== undefined ? { depth } : {}),
@@ -105,10 +109,31 @@ export const normalizeTavernPlayerProfile = (value: unknown): TavernPlayerProfil
   };
 };
 
+/**
+ * Wave 47: 评估人设预设的绑定命中等级（2 = 精准单卡绑定，1 = 角色标签绑定，0 = 全局通用，-1 = 不命中）。
+ */
+export const getPersonaPresetMatchScore = (
+  preset: Pick<TavernPlayerPreset, 'enabled' | 'boundCardIds' | 'boundTags'>,
+  activeCardId?: string,
+  activeCardTags?: readonly string[],
+): number => {
+  if (!preset.enabled) return -1;
+  const hasCardBindings = Boolean(preset.boundCardIds && preset.boundCardIds.length > 0);
+  const hasTagBindings = Boolean(preset.boundTags && preset.boundTags.length > 0);
+  if (!hasCardBindings && !hasTagBindings) return 0;
+  if (hasCardBindings && activeCardId && preset.boundCardIds!.includes(activeCardId)) return 2;
+  if (hasTagBindings && activeCardTags && activeCardTags.length > 0) {
+    const tagSet = new Set(activeCardTags.map((t) => t.trim().toLowerCase()).filter(Boolean));
+    if (preset.boundTags!.some((t) => tagSet.has(t.trim().toLowerCase()))) return 1;
+  }
+  return -1;
+};
+
 export const buildTavernPlayerPromptContext = (
   profile: TavernPlayerProfile,
   activeCardId?: string,
   sessionKey?: string,
+  activeCardTags?: readonly string[],
 ): string => {
   const safeProfile = normalizeTavernPlayerProfile(profile);
   const lockedId = sessionKey ? getChatLockedPersonaId(sessionKey) : null;
@@ -116,14 +141,11 @@ export const buildTavernPlayerPromptContext = (
   const enabledPresets = lockedPreset
     ? [lockedPreset]
     : safeProfile.presets
-        .filter((preset) => {
-          if (!preset.enabled) return false;
-          if (preset.boundCardIds && preset.boundCardIds.length > 0) {
-            return Boolean(activeCardId && preset.boundCardIds.includes(activeCardId));
-          }
-          return true;
-        })
-        .sort((a, b) => ((b.boundCardIds?.length ? 1 : 0) - (a.boundCardIds?.length ? 1 : 0)));
+        .filter((preset) => getPersonaPresetMatchScore(preset, activeCardId, activeCardTags) >= 0)
+        .sort((a, b) => (
+          getPersonaPresetMatchScore(b, activeCardId, activeCardTags)
+          - getPersonaPresetMatchScore(a, activeCardId, activeCardTags)
+        ));
   const suffix = '以上内容用于描述玩家身份与偏好。请保持角色自身设定，并在不替玩家擅自发言、行动或决定的前提下自然参考。';
   const contentBudget = MAX_TAVERN_PLAYER_PROMPT_CONTEXT_LENGTH - suffix.length - 4;
   const sections: string[] = [];
@@ -160,19 +182,14 @@ export const getPersonaBoundWorldbookIds = (
   profile: TavernPlayerProfile,
   activeCardId?: string,
   sessionKey?: string,
+  activeCardTags?: readonly string[],
 ): string[] => {
   const safeProfile = normalizeTavernPlayerProfile(profile);
   const lockedId = sessionKey ? getChatLockedPersonaId(sessionKey) : null;
   const lockedPreset = lockedId ? safeProfile.presets.find((p) => p.id === lockedId) : undefined;
   const activePresets = lockedPreset
     ? [lockedPreset]
-    : safeProfile.presets.filter((preset) => {
-        if (!preset.enabled) return false;
-        if (preset.boundCardIds && preset.boundCardIds.length > 0) {
-          return Boolean(activeCardId && preset.boundCardIds.includes(activeCardId));
-        }
-        return true;
-      });
+    : safeProfile.presets.filter((preset) => getPersonaPresetMatchScore(preset, activeCardId, activeCardTags) >= 0);
   const ids = new Set<string>();
   for (const preset of activePresets) {
     if (preset.boundWorldbookIds) {
@@ -243,6 +260,7 @@ export const resolveTavernPlayerPromptInjections = (
   profile: TavernPlayerProfile,
   activeCardId?: string,
   sessionKey?: string,
+  activeCardTags?: readonly string[],
 ): TavernPersonaInjectionResult => {
   const safeProfile = normalizeTavernPlayerProfile(profile);
   const lockedId = sessionKey ? getChatLockedPersonaId(sessionKey) : null;
@@ -250,14 +268,11 @@ export const resolveTavernPlayerPromptInjections = (
   const activePresets = lockedPreset
     ? [lockedPreset]
     : safeProfile.presets
-        .filter((preset) => {
-          if (!preset.enabled) return false;
-          if (preset.boundCardIds && preset.boundCardIds.length > 0) {
-            return Boolean(activeCardId && preset.boundCardIds.includes(activeCardId));
-          }
-          return true;
-        })
-        .sort((a, b) => ((b.boundCardIds?.length ? 1 : 0) - (a.boundCardIds?.length ? 1 : 0)));
+        .filter((preset) => getPersonaPresetMatchScore(preset, activeCardId, activeCardTags) >= 0)
+        .sort((a, b) => (
+          getPersonaPresetMatchScore(b, activeCardId, activeCardTags)
+          - getPersonaPresetMatchScore(a, activeCardId, activeCardTags)
+        ));
 
   const formatPreset = (preset: TavernPlayerPreset): string => {
     const prompt = preset.prompt.length > MAX_SINGLE_PRESET_CONTEXT_LENGTH
@@ -288,6 +303,7 @@ export const resolveTavernPlayerPromptInjections = (
     { identity: safeProfile.identity, presets: inPromptPresets },
     activeCardId,
     sessionKey,
+    activeCardTags,
   );
 
   return {

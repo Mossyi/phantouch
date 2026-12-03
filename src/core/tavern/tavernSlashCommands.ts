@@ -360,7 +360,7 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'pass', 'echo', 'if', 'while', 'break', 'times', 'add', 'sub', 'mul', 'div', 'max', 'min', 'rand',
   'len', 'trim', 'lower', 'upper', 'replace', 'split', 'join', 'delay', 'setinput', 'speak', 'popup', 'buttons', 'input', 'fuzzy',
   'sys', 'narrate', 'send', 'trigger', 'impersonate', 'imp', 'continue', 'cont', 'gen', 'genraw',
-  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'addswipe', 'getmessage', 'mes-edit', 'costume', 'expression-set', 'expression-list', 'sprite', 'show-gallery', 'translate', 'regex-state', 'expression-fallback', 'wordcount', 'macros', 'run', 'qr-create', 'findwi', 'getwi', 'setwi', 'createwi', 'wi-recommend', 'wi-active', 'save-as-lore', 'persona-overlay', 'annotate', 'autotitle', 'inrep', 'polish', 'upgrade-draft', 'novel', 'collapse-range', 'chapter', 'bio', 'merge-archive', 'dicetray', 'quote-card', 'stats', 'perf', 'extract-branch', 'cost', 'relations', 'snippet', 'palette', 'cmd', 'pin-context', 'extract-npc', 'choices', 'clock', 'compare-swipes', 'stage', 'ooc', 'oracle', 'twist', 'analytics', 'inv', 'bag', 'clues', 'foreshadow', 'banword', 'pov', 'style-lock', 'arc', 'beats', 'map', 'travel', 'outfit', 'wardrobe', 'voice-style', 'factions', 'effects', 'buff', 'sms', 'inbox', 'oaths', 'vow', 'psyche', 'milestone', 'blueprint', 'random', 'calc', 'char-info', 'single', 'timeline', 'tracker', 'context-cutoff', 'cutoff', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
+  'hide', 'unhide', 'cut', 'del', 'delname', 'delswipe', 'addswipe', 'getmessage', 'mes-edit', 'mes-edit-reasoning', 'group-scenario', 'costume', 'expression-set', 'expression-list', 'sprite', 'show-gallery', 'translate', 'regex-state', 'expression-fallback', 'wordcount', 'macros', 'run', 'qr-create', 'findwi', 'getwi', 'setwi', 'createwi', 'wi-recommend', 'wi-active', 'save-as-lore', 'persona-overlay', 'annotate', 'autotitle', 'inrep', 'polish', 'upgrade-draft', 'novel', 'collapse-range', 'chapter', 'bio', 'merge-archive', 'dicetray', 'quote-card', 'stats', 'perf', 'extract-branch', 'cost', 'relations', 'snippet', 'palette', 'cmd', 'pin-context', 'extract-npc', 'choices', 'clock', 'compare-swipes', 'stage', 'ooc', 'oracle', 'twist', 'analytics', 'inv', 'bag', 'clues', 'foreshadow', 'banword', 'pov', 'style-lock', 'arc', 'beats', 'map', 'travel', 'outfit', 'wardrobe', 'voice-style', 'factions', 'effects', 'buff', 'sms', 'inbox', 'oaths', 'vow', 'psyche', 'milestone', 'blueprint', 'random', 'calc', 'char-info', 'single', 'timeline', 'tracker', 'context-cutoff', 'cutoff', 'message-role', 'message-name', 'checkpoint', 'backtomain', 'bg', 'jump', 'inject', 'flushinject', 'flushinjects', 'listinjects', 'bias', 'note', 'an', 'authornote', 'branch', 'renamebranch', 'summarize', 'preset', 'profile', 'context', 'persona', 'world', 'togroup', 'ask', 'sendas', 'comment', 'go', 'regen', 'regenerate', 'bubble', 'flat', 'temp', 'maxtokens', 'topp', 'count', 'copy', 'swipe', 'trimtokens', 'listvar', 'help',
   'ems', 'wave', 'toy', 'enema', 'shock-stop', 'shock-status', 'imagine',
   'db-list', 'db-get', 'db-add', 'db-update', 'db-enable', 'db-disable', 'db-del',
   'delay', 'beep', 'abort', 'add', 'sub', 'mul', 'div', 'char-get', 'clipboard-set', 'branch-create', 'checkpoint-list',
@@ -448,6 +448,10 @@ export interface TavernSlashScriptHost {
   getMessageContent?: (index: number) => string;
   /** ST 1.19 `/mes-edit`：原地改写指定楼层正文 */
   editMessageContent?: (index: number, nextContent: string) => string;
+  /** Wave 47 `/mes-edit-reasoning`：原地修改、补写或清空指定楼层思维链（`<think>`） */
+  editMessageReasoning?: (index: number, nextThinking: string) => string;
+  /** Wave 47 `/group-scenario [场景文本|clear]`：查看、设置或清除群聊全局场景覆写 */
+  setGroupScenarioOverride?: (scenarioText: string) => string;
   /** ST 1.19 `/costume`：切换当前角色立绘换装套系 */
   setCostume?: (costumeName: string) => string;
   /** ST 1.19 `/expression-set` / `/sprite`：手动切换当前角色立绘表情 */
@@ -2656,6 +2660,34 @@ const runPipelineSegments = async (
           if (isStandaloneSingle && res) host.notice(res);
         } else {
           host.notice('当前环境不支持 /mes-edit 修改楼层正文');
+        }
+        break;
+      }
+
+      case 'mes-edit-reasoning': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['id']));
+        const rawIdx = named.id !== undefined ? Number(named.id) : -1;
+        const idx = Number.isInteger(rawIdx) ? rawIdx : -1;
+        const rawNext = stripSurroundingQuotes(positional || state.pipe || '');
+        const nextThinking = rawNext.trim().toLowerCase() === 'clear' ? '' : rawNext;
+        if (host.editMessageReasoning) {
+          const res = host.editMessageReasoning(idx, nextThinking);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /mes-edit-reasoning 修改思维链');
+        }
+        break;
+      }
+
+      case 'group-scenario': {
+        const text = stripSurroundingQuotes(arg || state.pipe || '').trim();
+        if (host.setGroupScenarioOverride) {
+          const res = host.setGroupScenarioOverride(text);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /group-scenario');
         }
         break;
       }

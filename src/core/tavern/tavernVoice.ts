@@ -85,6 +85,10 @@ export interface TavernSpeechPrepareOptions {
   skipCodeblocks?: boolean;
   /** ST 1.19 `ignore_brackets`：跳过全角/半角括号与方括号内的心理/旁白描写 */
   ignoreBrackets?: boolean;
+  /** Wave 47: ST `extensions/tts: skip_tags`：跳过指定自定义 XML/HTML 标签及其内部全部文本（如 status, ooc, small） */
+  skipTags?: string[];
+  /** Wave 47: ST `extensions/tts: pass_asterisks`：true 保留星号 `*` 传给 TTS；false 剥离星号符号但保留动作正文（默认 false） */
+  passAsterisks?: boolean;
   /** ST 1.19 `extensions/tts: apply_regex`：朗读前应用自定义正则净化（绝不改动聊天正文） */
   applyRegex?: boolean;
   /** ST 1.19 `extensions/tts: regex_pattern`：朗读前剔除的正则表达式 */
@@ -129,6 +133,20 @@ export const prepareTavernSpeechText = (text: unknown, options?: TavernSpeechPre
     .replace(/<\s*(?:StatusPlaceHolderImpl|Map)\s*\/?>/gi, '')
     .replace(/<\s*\/?\s*(?:content|StatusBlock|status_block|status_panel|char_status|status[1-9]|UpdateVariable|JSONPatch|options|choices|option|choice|details|summary)\b[^>]*>/gi, '');
 
+  // Wave 47: ST `extensions/tts: skip_tags` 自定义标签块剥离（在提取纯文本前优先移除）
+  if (Array.isArray(options?.skipTags) && options.skipTags.length > 0) {
+    const safeTags = options.skipTags
+      .map((t) => String(t || '').trim().replace(/^<|>$/g, '').replace(/[^a-zA-Z0-9_-]/g, ''))
+      .filter(Boolean)
+      .slice(0, 20);
+    for (const tag of safeTags) {
+      const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      cleaned = cleaned
+        .replace(new RegExp(`<\\s*${escaped}\\b[^>]*>[\\s\\S]*?<\\s*\\/\\s*${escaped}\\s*>`, 'gi'), ' ')
+        .replace(new RegExp(`<\\s*\\/?\\s*${escaped}\\b[^>]*>`, 'gi'), ' ');
+    }
+  }
+
   cleaned = extractPlainTextFromHtml(cleaned);
 
   if (options?.skipCodeblocks !== false) {
@@ -170,6 +188,11 @@ export const prepareTavernSpeechText = (text: unknown, options?: TavernSpeechPre
       .replace(/[ \t]{2,}/g, ' ')
       .trim();
     if (withoutActions) cleaned = withoutActions;
+  }
+
+  // Wave 47: ST `extensions/tts: pass_asterisks`（默认剔除裸星号符号，防止 TTS 读出「星号」）
+  if (options?.passAsterisks !== true && options?.narrateMode !== 'dialogues_only') {
+    cleaned = cleaned.replace(/\*+/g, '');
   }
 
   if (options?.applyRegex && options?.regexPattern && options.regexPattern.trim().length > 0 && options.regexPattern.trim().length <= 300) {

@@ -138,6 +138,37 @@ export const TavernGroupChatModal: React.FC<TavernGroupChatModalProps> = ({
               ))}
             </div>
           )}
+          {groupParticipantIds.length > 1 && (
+            <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl border border-pink-100 bg-pink-50/40 px-2.5 py-1.5 text-[9.5px]">
+              <span className="font-bold text-slate-600">
+                成员静音管理（已静音 {mutedGroupIds.filter((id) => groupParticipantIds.includes(id)).length}/{groupParticipantIds.length}）
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextMuted = groupParticipantIds.filter((id) => id !== activeCard.id);
+                    persistGroupOptions(groupReplyStrategy, nextMuted);
+                    onNotice(`🔇 已静音除主角色外的 ${nextMuted.length} 位群成员`);
+                  }}
+                  className="rounded-lg border border-rose-200 bg-white px-2 py-0.5 font-bold text-rose-600 hover:bg-rose-50"
+                >
+                  🔇 静音其余
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    persistGroupOptions(groupReplyStrategy, []);
+                    onNotice('🔊 已恢复全部群成员发言');
+                  }}
+                  disabled={mutedGroupIds.length === 0}
+                  className="rounded-lg border border-emerald-200 bg-white px-2 py-0.5 font-bold text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"
+                >
+                  🔊 全部恢复
+                </button>
+              </div>
+            </div>
+          )}
           {(() => {
             const activeUnmutedTalkSum = groupParticipants
               .filter((c) => !mutedGroupIds.includes(c.id))
@@ -278,6 +309,39 @@ export const TavernGroupChatModal: React.FC<TavernGroupChatModalProps> = ({
               />
               允许同一成员连续回应自己 (allow_self_responses)
             </label>
+            <div className="space-y-1 border-t border-indigo-200/60 pt-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-indigo-800">🏛️ 群聊公共场景（Group Scenario）</span>
+                <label className="flex items-center gap-1 text-[9px] font-bold text-indigo-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={groupChatSettings.scenarioOverride === true}
+                    onChange={(e) => {
+                      const saved = saveTavernGroupChatSettings(activeCard.id, {
+                        ...groupChatSettings,
+                        scenarioOverride: e.target.checked || undefined,
+                      });
+                      setGroupChatSettings(saved);
+                    }}
+                    className="h-3 w-3 rounded accent-indigo-600"
+                  />
+                  覆写成员独立场景 (scenario_override)
+                </label>
+              </div>
+              <textarea
+                rows={2}
+                value={groupChatSettings.groupScenario || ''}
+                onChange={(e) => {
+                  const saved = saveTavernGroupChatSettings(activeCard.id, {
+                    ...groupChatSettings,
+                    groupScenario: e.target.value ? e.target.value.slice(0, 2_000) : undefined,
+                  });
+                  setGroupChatSettings(saved);
+                }}
+                placeholder="如：暴风雪夜，众人受困于古堡壁炉厅……勾选「覆写成员独立场景」可取代每张单人卡自带场景，防止设定打架"
+                className="w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[9.5px] text-slate-800 outline-none focus:border-indigo-400"
+              />
+            </div>
           </div>
           <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[9.5px] font-bold text-amber-800">
             <span className="min-w-0 truncate">{groupParticipantIds.length > 1 ? `${groupParticipantIds.length} 位成员将在下一轮按策略发言` : '当前为单人对谈'}</span>
