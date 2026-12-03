@@ -601,3 +601,32 @@ export const applyConnectionProfileFullSnapshot = (
   }
   return result;
 };
+
+/**
+ * Wave 50 (ST `CharacterLocks` / Connection Manager):
+ * 切换角色卡进入聊天时，解析该卡是否绑定了专属连接方案 (`preferredProfileId`) 或专属破甲预设 (`preferredPresetId`)，
+ * 仅在目标存在且与当前激活配置不同时返回需执行的切换计划（幂等不重复触发）。
+ */
+export const resolveCardAutoBindPlan = (
+  card: { preferredProfileId?: string; preferredPresetId?: string } | null | undefined,
+  profiles: readonly TavernConnectionProfile[],
+  jailbreakConfig: { enabled: boolean; activePresetId?: string; presets: ReadonlyArray<{ id: string; name: string }> },
+  currentModelConfig: Pick<TavernModelConfig, 'activeProfileId'>,
+): {
+  profileToApply: TavernConnectionProfile | null;
+  presetToApply: { id: string; name: string } | null;
+} => {
+  if (!card) return { profileToApply: null, presetToApply: null };
+  let profileToApply: TavernConnectionProfile | null = null;
+  if (card.preferredProfileId && currentModelConfig.activeProfileId !== card.preferredProfileId) {
+    profileToApply = profiles.find((p) => p.id === card.preferredProfileId) || null;
+  }
+  let presetToApply: { id: string; name: string } | null = null;
+  if (card.preferredPresetId) {
+    const matched = jailbreakConfig.presets.find((p) => p.id === card.preferredPresetId) || null;
+    if (matched && (!jailbreakConfig.enabled || jailbreakConfig.activePresetId !== matched.id)) {
+      presetToApply = { id: matched.id, name: matched.name };
+    }
+  }
+  return { profileToApply, presetToApply };
+};

@@ -265,6 +265,8 @@ export interface TavernGenerationConfig {
   pasteLongTextAsFile?: boolean;
   /** Wave 49: 长粘贴转附件触发字数阈值（1000..20000，默认 3000） */
   pasteLongTextThreshold?: number;
+  /** Wave 50: 隐私与缓存保护开关——默认关闭（false），仅显式开启时才允许 AI 读取手机真实时间与全部时间宏 */
+  allowAiReadDeviceTime?: boolean;
   /** ST 1.19 `restore_user_input`：请求中止或报错且未生成有效回复时，自动把用户输入还原回输入框（默认 true） */
   restoreUserInput?: boolean;
   /** ST 1.19 `openai.js: request_images`：请求原生多模态生图返回（Gemini responseModalities / OpenRouter modalities） */
@@ -643,6 +645,7 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(raw.pasteLongTextThreshold !== undefined && Number.isFinite(Number(raw.pasteLongTextThreshold)) && Number(raw.pasteLongTextThreshold) !== 3000
       ? { pasteLongTextThreshold: finiteNumber(raw.pasteLongTextThreshold, 3000, 1000, 20_000, 0) }
       : {}),
+    ...(raw.allowAiReadDeviceTime === true ? { allowAiReadDeviceTime: true } : {}),
     ...(raw.restoreUserInput === false ? { restoreUserInput: false } : {}),
     ...(raw.requestInlineImages === true ? { requestInlineImages: true } : {}),
     ...(raw.shockTagFallbackEnabled === false ? { shockTagFallbackEnabled: false } : {}),
@@ -1268,6 +1271,28 @@ export const getContinuePostfixString = (postfix?: TavernContinuePostfix): strin
   if (postfix === 'newline') return '\n';
   if (postfix === 'double_newline') return '\n\n';
   return '';
+};
+
+/**
+ * Wave 50: 生成发给 AI 的手机现实时间上下文块（仅当用户显式开启 `allowAiReadDeviceTime` 时调用）。
+ */
+export const buildDeviceTimePromptBlock = (now: Date = new Date()): string => {
+  const safe = now instanceof Date && !isNaN(now.getTime()) ? now : new Date();
+  const pad2 = (n: number) => (n < 10 ? `0${n}` : `${n}`);
+  const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+  const y = safe.getFullYear();
+  const m = pad2(safe.getMonth() + 1);
+  const d = pad2(safe.getDate());
+  const hh = pad2(safe.getHours());
+  const mm = pad2(safe.getMinutes());
+  const wk = weekdays[safe.getDay()] || '星期日';
+  const offsetMinutes = -safe.getTimezoneOffset();
+  const sign = offsetMinutes >= 0 ? '+' : '-';
+  const absMins = Math.abs(offsetMinutes);
+  const offH = Math.floor(absMins / 60);
+  const offM = absMins % 60;
+  const tz = offM > 0 ? `UTC${sign}${offH}:${pad2(offM)}` : `UTC${sign}${offH}`;
+  return `[现实设备时间] 当前手机本地时间：${y}-${m}-${d} ${wk} ${hh}:${mm}（${tz}）`;
 };
 
 export const applyTavernGenerationPreset = (

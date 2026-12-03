@@ -2809,3 +2809,36 @@ export const computeJailbreakPresetDiff = (
     totalChanges: entryDiffs.length + samplerDiffs.length + metaDiffs.length,
   };
 };
+
+/**
+ * Wave 50 (ST `PromptManager.js`): 一键深拷贝单条破甲提示词条目（保留角色/深度/顺位/触发场景并分配新 ID），插入原条目之后。
+ */
+export const duplicateJailbreakPromptEntry = (
+  entries: readonly TavernJailbreakEntry[],
+  entryId: string,
+): { entries: TavernJailbreakEntry[]; duplicated: TavernJailbreakEntry | null; reason?: 'not-found' | 'marker' | 'limit' } => {
+  const idx = entries.findIndex((e) => e.id === entryId);
+  if (idx < 0) return { entries: [...entries], duplicated: null, reason: 'not-found' };
+  const src = entries[idx];
+  if (src.marker) return { entries: [...entries], duplicated: null, reason: 'marker' };
+  if (entries.length >= TAVERN_JAILBREAK_MAX_ENTRIES) {
+    return { entries: [...entries], duplicated: null, reason: 'limit' };
+  }
+  const baseName = (src.name || '提示词条目').replace(/\s*\(副本(?:\s*\d+)?\)\s*$/, '').trim() || '提示词条目';
+  const existing = new Set(entries.map((e) => (e.name || '').trim()));
+  let name = `${baseName} (副本)`;
+  let n = 2;
+  while (existing.has(name)) {
+    name = `${baseName} (副本 ${n})`;
+    n += 1;
+  }
+  const cloned: TavernJailbreakEntry = {
+    ...src,
+    id: `jbe_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    name: name.slice(0, 80),
+    ...(src.triggers ? { triggers: [...src.triggers] } : {}),
+  };
+  const next = [...entries];
+  next.splice(idx + 1, 0, cloned);
+  return { entries: next, duplicated: cloned };
+};

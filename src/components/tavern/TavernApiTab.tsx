@@ -4475,6 +4475,29 @@ export const TavernApiTab: React.FC = () => {
                   />
                   折叠多余空行（collapse_newlines：将连续 3 个以上换行压成标准分段空行）
                 </label>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/80 bg-amber-50/55 px-2.5 py-2">
+                  <label className="flex items-start gap-2 text-[10.5px] font-bold text-amber-950 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={generationConfig.allowAiReadDeviceTime === true}
+                      onChange={(event) => {
+                        const nextVal = event.target.checked || undefined;
+                        setGenerationConfig((prev) => {
+                          const updated = { ...prev, allowAiReadDeviceTime: nextVal };
+                          store.saveGenerationConfig(updated);
+                          return updated;
+                        });
+                      }}
+                      className="mt-0.5 h-3.5 w-3.5 rounded accent-amber-600"
+                    />
+                    <span>
+                      🕒 允许 AI 读取手机真实时间（默认关闭）
+                      <span className="mt-0.5 block text-[9px] font-normal text-amber-900/80">
+                        关闭时 AI 完全读不到手机当前时间/日期/星期/空闲间隔（同步屏蔽 &#123;&#123;time&#125;&#125;/&#123;&#123;date&#125;&#125;/&#123;&#123;weekday&#125;&#125;/&#123;&#123;time_UTC&#125;&#125;/&#123;&#123;idle_duration&#125;&#125; 等时间宏）；仅开启后才向 AI 注入当前手机本地时间。
+                      </span>
+                    </span>
+                  </label>
+                </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/70 px-2.5 py-2">
                   <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
                     <input

@@ -47,6 +47,7 @@ import {
   createTavernWorldbook,
   createTavernWorldbookEntry,
   detectWorldbookConflicts,
+  duplicateWorldbook,
   exportAllTavernWorldbooksBundle,
   exportFilteredWorldbookSubset,
   exportTavernWorldbook,
@@ -1288,7 +1289,7 @@ export const TavernWorldbookManager: React.FC = () => {
                 </div>
               )}
             </div>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               <button
                 type="button"
                 onClick={() => void exportBook()}
@@ -1302,6 +1303,23 @@ export const TavernWorldbookManager: React.FC = () => {
                 className="flex items-center justify-center gap-1 rounded-xl border border-sky-100 bg-sky-50/70 py-2 text-[9px] font-bold text-sky-700 transition hover:bg-sky-100 active:scale-95"
               >
                 <Download className="h-3.5 w-3.5" />导出全部
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const res = duplicateWorldbook(booksRef.current, selected.id);
+                  if (!res.duplicated) {
+                    setNotice(res.reason === 'limit' ? `最多保存 ${MAX_TAVERN_WORLDBOOKS} 本世界书` : '克隆世界书失败');
+                    return;
+                  }
+                  if (commit(res.books, `已克隆世界书「${res.duplicated.name}」（${res.duplicated.entries.length} 条）`)) {
+                    setSelectedId(res.duplicated.id);
+                  }
+                }}
+                title="深拷贝当前世界书及全部条目，大改前一键备份副本"
+                className="flex items-center justify-center gap-1 rounded-xl border border-amber-200 bg-amber-50/70 py-2 text-[9px] font-bold text-amber-800 transition hover:bg-amber-100 active:scale-95"
+              >
+                <Copy className="h-3.5 w-3.5" />克隆本书
               </button>
               <button
                 type="button"

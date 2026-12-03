@@ -9,6 +9,8 @@ export interface TavernMacroContext {
   char?: string;
   user?: string;
   date?: Date;
+  /** Wave 50: 是否允许展开手机真实时间相关宏（`false` 时 `{{time}}`/`{{date}}`/`{{weekday}}`/`{{time_UTC}}`/`{{datetimeformat}}`/`{{idle_duration}}` 全部返回空串） */
+  allowDeviceTime?: boolean;
   persona?: string;
   description?: string;
   personality?: string;
@@ -465,25 +467,28 @@ export const expandTavernMacros = (
   result = result.replace(/<(?:char|bot)>/gi, () => charName);
   result = result.replace(/\{\{user\}\}/gi, () => userName);
   result = result.replace(/<user>/gi, () => userName);
+  const allowDeviceTime = context.allowDeviceTime !== false;
   result = result.replace(/\{\{time::UTC([+-]\d{1,2})\}\}/gi, (_m, rawOffset: string) => {
+    if (!allowDeviceTime) return '';
     const offset = Number.parseInt(rawOffset, 10);
     if (!Number.isFinite(offset) || offset < -12 || offset > 14) return timeStr;
     const shifted = new Date(now.getTime() + offset * 3_600_000);
     return `${pad2(shifted.getUTCHours())}:${pad2(shifted.getUTCMinutes())}`;
   });
   result = result.replace(/\{\{time_UTC(?:::([+-]?\d{1,2}))?\}\}/gi, (_m, rawOffset?: string) => {
+    if (!allowDeviceTime) return '';
     const offset = rawOffset ? Number.parseInt(rawOffset, 10) : 0;
     const safeOffset = Number.isFinite(offset) && offset >= -12 && offset <= 14 ? offset : 0;
     const shifted = new Date(now.getTime() + safeOffset * 3_600_000);
     return `${pad2(shifted.getUTCHours())}:${pad2(shifted.getUTCMinutes())}`;
   });
-  result = result.replace(/\{\{time\}\}/gi, timeStr);
-  result = result.replace(/\{\{isotime\}\}/gi, isoTimeStr);
-  result = result.replace(/\{\{(?:date|isodate)\}\}/gi, dateStr);
-  result = result.replace(/\{\{weekday\}\}/gi, weekdayStr);
-  result = result.replace(/\{\{datetimeformat::([^}]{1,120})\}\}/gi, (_m, fmt: string) => formatDateTimeSt(now, fmt));
+  result = result.replace(/\{\{time\}\}/gi, () => (allowDeviceTime ? timeStr : ''));
+  result = result.replace(/\{\{isotime\}\}/gi, () => (allowDeviceTime ? isoTimeStr : ''));
+  result = result.replace(/\{\{(?:date|isodate)\}\}/gi, () => (allowDeviceTime ? dateStr : ''));
+  result = result.replace(/\{\{weekday\}\}/gi, () => (allowDeviceTime ? weekdayStr : ''));
+  result = result.replace(/\{\{datetimeformat::([^}]{1,120})\}\}/gi, (_m, fmt: string) => (allowDeviceTime ? formatDateTimeSt(now, fmt) : ''));
   result = result.replace(/\{\{timeDiff::((?:(?!::)[^{}]){1,80})::([^{}]{1,80})\}\}/gi, (_m, a: string, b: string) => formatTimeDiffSt(a, b));
-  result = result.replace(/\{\{(?:idle_duration|idleDuration)\}\}/gi, () => formatIdleDuration(now, context.lastMessageTimestamp));
+  result = result.replace(/\{\{(?:idle_duration|idleDuration)\}\}/gi, () => (allowDeviceTime ? formatIdleDuration(now, context.lastMessageTimestamp) : ''));
 
   if (context.persona !== undefined) result = result.replace(/\{\{persona\}\}/gi, () => context.persona || '');
   if (context.description !== undefined) result = result.replace(/\{\{(?:description|charDescription)\}\}/gi, () => context.description || '');

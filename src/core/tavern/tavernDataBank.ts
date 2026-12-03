@@ -369,6 +369,59 @@ export const getDataBankDocFullText = (doc: TavernDataBankDoc): string => (
   doc.chunks.map((c) => c.text).join('\n\n')
 );
 
+export const exportTavernDataBankBackupJson = (docs: readonly TavernDataBankDoc[]): string => JSON.stringify({
+  format: 'ycy_tavern_data_bank_v1',
+  exportedAt: new Date().toISOString(),
+  count: docs.length,
+  docs: normalizeDataBankDocs(docs),
+}, null, 2);
+
+export const parseTavernDataBankBackupJson = (
+  rawText: string,
+): { docs: TavernDataBankDoc[]; error?: string } => {
+  try {
+    const parsed = JSON.parse(String(rawText || '')) as unknown;
+    const list = Array.isArray(parsed)
+      ? parsed
+      : (parsed && typeof parsed === 'object' && Array.isArray((parsed as { docs?: unknown }).docs))
+        ? (parsed as { docs: unknown[] }).docs
+        : null;
+    if (!list) return { docs: [], error: '不是有效的 Data Bank 备份 JSON（缺少 docs 数组）' };
+    const docs = normalizeDataBankDocs(list);
+    if (docs.length === 0) return { docs: [], error: '备份文件中未找到有效知识库文档片段' };
+    return { docs };
+  } catch {
+    return { docs: [], error: 'JSON 格式解析失败，请确认选择了正确的知识库备份文件' };
+  }
+};
+
+export const mergeTavernDataBankDocs = (
+  existing: readonly TavernDataBankDoc[],
+  incoming: readonly TavernDataBankDoc[],
+): { docs: TavernDataBankDoc[]; added: number; skipped: number } => {
+  const next = [...existing];
+  const existingIds = new Set(existing.map((d) => d.id));
+  const existingSigs = new Set(existing.map((d) => `${d.title.trim().toLowerCase()}::${d.chunks.length}`));
+  let added = 0;
+  let skipped = 0;
+  for (const doc of incoming) {
+    if (next.length >= MAX_DATA_BANK_DOCS) {
+      skipped += 1;
+      continue;
+    }
+    const sig = `${doc.title.trim().toLowerCase()}::${doc.chunks.length}`;
+    if (existingIds.has(doc.id) || existingSigs.has(sig)) {
+      skipped += 1;
+      continue;
+    }
+    existingIds.add(doc.id);
+    existingSigs.add(sig);
+    next.unshift(doc);
+    added += 1;
+  }
+  return { docs: next.slice(0, MAX_DATA_BANK_DOCS), added, skipped };
+};
+
 export const findDataBankDocByQuery = (
   docs: readonly TavernDataBankDoc[],
   query: string,

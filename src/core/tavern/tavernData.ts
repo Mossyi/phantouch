@@ -215,6 +215,8 @@ export interface TavernChatArchive {
   updatedAt: number;
   /** ST 1.16 置顶常用会话存档/分支，在列表顶部优先展示 */
   pinned?: boolean;
+  /** Wave 50: 剧情存档自定义标签（如 主线 / 糖 / 刀 / 待续，最多 8 个） */
+  tags?: string[];
   parentArchiveId?: string;
   sourceMessageId?: string;
   messages: TavernStoredMessage[];
@@ -1100,6 +1102,23 @@ const normalizeArchiveMessages = (value: unknown): TavernStoredMessage[] => {
   return result.reverse();
 };
 
+export const normalizeTavernChatArchiveTags = (value: unknown): string[] => {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const cleaned = item.trim().replace(/^#+/, '').trim().slice(0, 16);
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= 8) break;
+  }
+  return out;
+};
+
 export const normalizeTavernChatArchives = (value: unknown, cardId: string): TavernChatArchive[] => {
   const safeCardId = safeTavernId(cardId);
   if (!safeCardId || !Array.isArray(value)) return [];
@@ -1116,6 +1135,7 @@ export const normalizeTavernChatArchives = (value: unknown, cardId: string): Tav
     const createdAt = Number(raw.createdAt);
     const safeCreatedAt = Number.isFinite(createdAt) && createdAt >= 0 ? createdAt : Date.now();
     const updatedAt = Number(raw.updatedAt);
+    const tags = normalizeTavernChatArchiveTags(raw.tags);
     return [{
       id,
       cardId: safeCardId,
@@ -1126,6 +1146,7 @@ export const normalizeTavernChatArchives = (value: unknown, cardId: string): Tav
       createdAt: safeCreatedAt,
       updatedAt: Number.isFinite(updatedAt) && updatedAt >= 0 ? updatedAt : safeCreatedAt,
       ...(raw.pinned === true ? { pinned: true } : {}),
+      ...(tags.length > 0 ? { tags } : {}),
       parentArchiveId: safeTavernId(raw.parentArchiveId) || undefined,
       sourceMessageId: safeTavernId(raw.sourceMessageId) || undefined,
       branchMemory: normalizeArchiveBranchMemory(raw.branchMemory),
@@ -2556,6 +2577,28 @@ export class TavernStore {
       const next = current
         .map((archive) => (archive.id === safeArchiveId ? updated : archive))
         .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+      return await this.persistChatArchivesAsync(safeCardId, next) ? updated : null;
+    });
+  }
+
+  async updateChatArchiveTagsAsync(cardId: string, archiveId: string, tags: string[]): Promise<TavernChatArchive | null> {
+    const safeCardId = safeTavernId(cardId);
+    const safeArchiveId = safeTavernId(archiveId);
+    if (!safeCardId || !safeArchiveId) return null;
+    const safeTags = normalizeTavernChatArchiveTags(tags);
+    const stillCurrent = this.archiveWriteGuard(safeCardId);
+    return this.updateArchives(safeCardId, async () => {
+      const current = await this.getChatArchivesAsync(safeCardId);
+      if (!stillCurrent()) return null;
+      const target = current.find((archive) => archive.id === safeArchiveId);
+      if (!target) return null;
+      const updated: TavernChatArchive = safeTags.length > 0
+        ? { ...target, tags: safeTags, updatedAt: Date.now() }
+        : (() => {
+            const { tags: _removed, ...rest } = target;
+            return { ...rest, updatedAt: Date.now() };
+          })();
+      const next = current.map((archive) => (archive.id === safeArchiveId ? updated : archive));
       return await this.persistChatArchivesAsync(safeCardId, next) ? updated : null;
     });
   }

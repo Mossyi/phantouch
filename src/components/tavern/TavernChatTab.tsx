@@ -324,6 +324,7 @@ import {
   applyConnectionProfileToConfig,
   buildTavernAuxiliaryLlmGenerationOptions,
   loadTavernConnectionProfiles,
+  resolveCardAutoBindPlan,
 } from '../../core/tavern/tavernConnectionProfiles';
 import {
   buildTavernDataBankContext,
@@ -779,6 +780,7 @@ import {
   applyCollapseNewlines,
   applyWrapInQuotes,
   assembleTavernPromptSections,
+  buildDeviceTimePromptBlock,
   buildTavernVisualCustomCss,
   evaluateAutoSwipeTrigger,
   getContinuePostfixString,
@@ -1096,8 +1098,9 @@ const buildInitialGreetingMessage = (
     card.firstMessage,
     ...(card.alternateGreetings || []),
   ].filter(Boolean);
+  const allowDeviceTime = TavernStore.getInstance().getGenerationConfig().allowAiReadDeviceTime === true;
   const expandedGreetings = rawGreetings.map((greeting) =>
-    expandTavernMacros(greeting, { char: charLabel, user: userName })
+    expandTavernMacros(greeting, { char: charLabel, user: userName, allowDeviceTime })
   );
   const shouldRandomize = typeof randomGreeting === 'boolean'
     ? randomGreeting
@@ -1131,7 +1134,8 @@ const enrichInitialGreetingCandidates = (
     (!saved[0].candidateReplies || saved[0].candidateReplies.length <= 1 || (saved[0].id === 'init_first_mes' && saved[0].candidateReplies.length < expectedGreetingCount))
   ) {
     const rawGreetings = [card.firstMessage, ...(card.alternateGreetings || [])].filter(Boolean);
-    const expandedGreetings = rawGreetings.map((g) => expandTavernMacros(g, { char: charLabel, user: userName }));
+    const allowDeviceTime = TavernStore.getInstance().getGenerationConfig().allowAiReadDeviceTime === true;
+    const expandedGreetings = rawGreetings.map((g) => expandTavernMacros(g, { char: charLabel, user: userName, allowDeviceTime }));
     return [{
       ...saved[0],
       candidateReplies: expandedGreetings,
@@ -2381,9 +2385,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     const groupNotMutedNames = isGroupScene
       ? groupParticipants.filter((c) => !mutedGroupIds.includes(c.id)).map((c) => c.nickname || c.name)
       : undefined;
+    const currentGenForMacro = store.getGenerationConfig();
+    const allowDeviceTime = currentGenForMacro.allowAiReadDeviceTime === true;
     return {
       char: charLabel,
       user: userName,
+      allowDeviceTime,
       persona: buildTavernPlayerPromptContext(
         store.getPlayerProfile(),
         activeCard.id,
@@ -2407,7 +2414,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       lastMessage: lastMsg ? immersiveHistoryText(lastMsg.content).slice(0, 2000) : '',
       lastUserMessage: lastUser ? lastUser.content.slice(0, 2000) : '',
       lastCharMessage: lastChar ? immersiveHistoryText(lastChar.content).slice(0, 2000) : '',
-      lastMessageTimestamp: lastMsg?.timestamp,
+      ...(allowDeviceTime && lastMsg?.timestamp ? { lastMessageTimestamp: lastMsg.timestamp } : {}),
       lastMessageId: Math.max(0, visible.length - 1),
       chatLength: visible.length,
       activeWorldbooks: loadTavernWorldbooks()
@@ -2443,6 +2450,36 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
   useEffect(() => {
     setVisibleHistoryCount(store.getGenerationConfig().chatDisplayTruncation ?? 50);
   }, [activeCard.id, generationConfigVersion]);
+
+  // Wave 50 (ST CharacterLocks): 切入绑定了专属连接方案或破甲预设的角色卡时自动联动切换
+  const lastAutoBoundCardIdRef = useRef<string>('');
+  useEffect(() => {
+    if (!activeCard.id || lastAutoBoundCardIdRef.current === activeCard.id) return;
+    lastAutoBoundCardIdRef.current = activeCard.id;
+    if (!activeCard.preferredProfileId && !activeCard.preferredPresetId) return;
+    const profiles = loadTavernConnectionProfiles();
+    const curJb = loadTavernJailbreakConfig();
+    const curModel = store.getTavernModelConfig();
+    const plan = resolveCardAutoBindPlan(activeCard, profiles, curJb, curModel);
+    const notices: string[] = [];
+    if (plan.profileToApply) {
+      const nextCfg = applyConnectionProfileToConfig(plan.profileToApply);
+      store.setTavernModelConfig(nextCfg);
+      applyConnectionProfileFullSnapshot(plan.profileToApply);
+      setExternalConfigVersion((v) => v + 1);
+      notices.push(`通道「${plan.profileToApply.name}」`);
+    }
+    if (plan.presetToApply) {
+      const latestJb = loadTavernJailbreakConfig();
+      const updatedJb = { ...latestJb, enabled: true, activePresetId: plan.presetToApply.id };
+      saveTavernJailbreakConfig(updatedJb);
+      setJailbreakConfig(updatedJb);
+      notices.push(`预设「${plan.presetToApply.name}」`);
+    }
+    if (notices.length > 0) {
+      showFeatureNotice(`🔒 已按角色专属绑定自动切换：${notices.join(' + ')}`);
+    }
+  }, [activeCard.id, activeCard.preferredProfileId, activeCard.preferredPresetId]);
   const messageNodes = useRef<Map<string, HTMLElement>>(new Map());
   const bookmarkedIdSet = useMemo(() => new Set(bookmarks.map((b) => b.id)), [bookmarks]);
 
@@ -5010,6 +5047,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         ...(notepadEcoEntry ? [notepadEcoEntry] : []),
         ...workshopEco.entries,
         ...(lengthNudgeEco ? [{ id: 'reply_length_nudge', content: lengthNudgeEco, depth: 1, role: 'system' as const, order: 195 }] : []),
+        ...(store.getGenerationConfig().allowAiReadDeviceTime === true ? [{ id: 'device_realtime_clock', content: buildDeviceTimePromptBlock(), depth: 1, role: 'system' as const, order: 901 }] : []),
       ],
       currentVariables,
       automationIds: combinedWb.automationIds,
@@ -8139,6 +8177,63 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           saveTavernWorldbooks(res.books);
           return `已向世界书「${res.bookName}」写入新词条「${res.entry.name}」`;
         },
+        deleteWorldbookEntry: (query, bookName) => {
+          const books = loadTavernWorldbooks();
+          const hit = findWorldbookEntryByQuery(books, query, { cardId: activeCard.id, bookName });
+          if (!hit) return `未在世界书中找到「${query}」`;
+          const updated = books.map((b) => (
+            b.id !== hit.book.id
+              ? b
+              : { ...b, updatedAt: Date.now(), entries: b.entries.filter((e) => e.id !== hit.entry.id) }
+          ));
+          saveTavernWorldbooks(updated);
+          return `已从世界书「${hit.book.name}」删除词条「${hit.entry.name || query}」`;
+        },
+        listPersonas: (format) => {
+          const profile = store.getPlayerProfile();
+          const presets = profile.presets || [];
+          if (format === 'json') {
+            return JSON.stringify(presets.map((p) => ({ id: p.id, name: p.name, active: Boolean(p.enabled) })));
+          }
+          return presets.length > 0
+            ? `玩家人设 (${presets.length})：${presets.map((p) => `${p.enabled ? '★' : '○'}${p.name}`).join('、')}`
+            : '暂无命名玩家人设';
+        },
+        findCharacters: (query, format) => {
+          const all = store.getCards();
+          const q = query.trim().toLowerCase();
+          const matched = q
+            ? all.filter((c) => (
+                c.name.toLowerCase().includes(q)
+                || (c.nickname || '').toLowerCase().includes(q)
+                || (c.tag || '').toLowerCase().includes(q)
+                || (c.tags || []).some((t) => t.toLowerCase().includes(q))
+              ))
+            : all;
+          if (format === 'json') {
+            return JSON.stringify(matched.map((c) => ({ id: c.id, name: c.name, nickname: c.nickname, tags: c.tags || [] })));
+          }
+          return matched.length > 0
+            ? `命中角色 (${matched.length})：${matched.slice(0, 20).map((c) => c.nickname ? `${c.name}(${c.nickname})` : c.name).join('、')}${matched.length > 20 ? '…' : ''}`
+            : `未找到匹配「${query}」的角色卡`;
+        },
+        listBackgrounds: (format) => {
+          const items = loadTavernBackgrounds();
+          const folders = wallpaperFilters.bgFolders || {};
+          if (format === 'json') {
+            return JSON.stringify(items.map((w) => ({ id: w.id, name: w.name, folder: folders[w.id] || '', keywords: w.keywords })));
+          }
+          return items.length > 0
+            ? `场景壁纸 (${items.length})：${items.slice(0, 20).map((w) => `${w.name}${folders[w.id] ? `[${folders[w.id]}]` : ''}`).join('、')}`
+            : '壁纸库暂无场景壁纸';
+        },
+        setBackgroundLock: (locked) => {
+          void store.patchCardInPlaceAsync(activeCard.id, (cur) => ({
+            ...cur,
+            sceneWallpaperLocked: locked || undefined,
+          }));
+          return locked ? `🔒 已锁定「${activeCard.name}」的当前聊天背景图` : `🔓 已解除「${activeCard.name}」的背景图锁定`;
+        },
         getCharacterInfo: (field) => {
           switch (field) {
             case 'name': return activeCard.nickname || activeCard.name;
@@ -9078,6 +9173,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           return ok ? `已返回主线存档「${parent.title}」` : '已取消返回主线存档';
         },
         setCardBackground: (urlOrClear) => {
+          if (activeCard.sceneWallpaperLocked) {
+            return '🔒 当前角色背景已锁定（请先输入 /bg-unlock 解锁后再切换）';
+          }
           const v = urlOrClear.trim();
           if (!v || v.toLowerCase() === 'clear' || v.toLowerCase() === 'off' || v === '清除') {
             setCardWallpaperOverride({ wallpaper: undefined, overlay: effectiveSceneWallpaperOverlay });
@@ -9764,6 +9862,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
           depth: activeVectorConfig.insertDepth ?? 2,
           role: 'system',
           order: 65,
+        });
+      }
+      if (currentGenerationConfig.allowAiReadDeviceTime === true) {
+        combinedDepthEntries.push({
+          id: 'device_realtime_clock',
+          content: buildDeviceTimePromptBlock(),
+          depth: 1,
+          role: 'system',
+          order: 901,
         });
       }
       const notepadDepthEntry = !isOOC ? buildTavernNotepadDepthEntry(notepadState, turnMacroCtxWithOutlets) : null;
@@ -12027,6 +12134,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     if (updated) {
       await refreshArchives();
       showFeatureNotice(updated.pinned ? `已置顶存档「${updated.title}」` : `已取消置顶「${updated.title}」`);
+    }
+  };
+
+  const updateArchiveTags = async (archive: TavernChatArchive, nextTags: string[]) => {
+    const updated = await store.updateChatArchiveTagsAsync(activeCard.id, archive.id, nextTags);
+    if (updated) {
+      await refreshArchives();
+      showFeatureNotice(updated.tags?.length ? `已更新存档标签：${updated.tags.map((t) => `#${t}`).join(' ')}` : `已清空存档「${updated.title}」的标签`);
     }
   };
 
@@ -14372,6 +14487,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
                       const expanded = expandTavernMacros(rawGreeting, {
                         char: activeCard.nickname || activeCard.name,
                         user: nextName,
+                        allowDeviceTime: store.getGenerationConfig().allowAiReadDeviceTime === true,
                         persona: preset.prompt || preset.description || '',
                         variables: chatVariables,
                       });
@@ -14989,6 +15105,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             onChangeRenameDraft={setArchiveRenameDraft}
             onCommitRename={renameArchive}
             onTogglePin={(archive) => void toggleArchivePin(archive)}
+            onUpdateTags={(archive, nextTags) => void updateArchiveTags(archive, nextTags)}
             onDuplicate={(archive) => void duplicateArchive(archive)}
             onDelete={deleteArchive}
             onRestore={restoreArchive}
@@ -16603,6 +16720,51 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             { id: 'cmd_inspector', title: '🔬 提示词透视与宏实验室', subtitle: '检查真实发给模型的 Prompt 结构与实时宏求值', keywords: 'inspector 提示词 透视 宏 prompt debug', badge: '/macros', run: () => setShowPromptInspector(true) },
             { id: 'cmd_search', title: '🔎 跨角色全局聊天搜索', subtitle: '一键检索全部角色的历史剧情记录', keywords: 'search 全局 搜索 跨角色 查找', run: () => setShowGlobalSearchModal(true) },
             { id: 'cmd_hotkeys', title: '⌨️ 键盘快捷键速查表', subtitle: '查看 Swipe 切换、重生成、续写与 Markdown 快捷键', keywords: 'hotkeys keyboard 快捷键 键盘 速查', badge: '/hotkeys', run: () => setShowHotkeyHelpModal(true) },
+            {
+              id: 'cmd_device_time',
+              title: generationConfig.allowAiReadDeviceTime === true ? '🕒 关闭 AI 读取手机时间（当前：已允许）' : '🕒 开启 AI 读取手机时间（当前：已屏蔽）',
+              subtitle: '控制是否向 AI 注入手机本地时间及展开 {{time}}/{{date}}/{{weekday}}/{{idle_duration}} 宏',
+              keywords: 'time clock 手机时间 真实时间 时钟 隐私 开关',
+              run: () => {
+                const cur = store.getGenerationConfig();
+                const nextEnabled = cur.allowAiReadDeviceTime !== true;
+                store.saveGenerationConfig({ ...cur, allowAiReadDeviceTime: nextEnabled ? true : undefined });
+                setGenerationConfigVersion((v) => v + 1);
+                showFeatureNotice(nextEnabled ? '🕒 已开启：AI 现在可以读取手机本地时间与时间宏' : '🔒 已关闭：AI 将无法读取手机真实时间与时间宏');
+              },
+            },
+            {
+              id: 'cmd_lock_card_env',
+              title: (activeCard.preferredProfileId || activeCard.preferredPresetId) ? '🔓 解除本角色专属通道/预设绑定' : '🔒 将当前通道与破甲预设绑定到此角色',
+              subtitle: 'ST CharacterLocks：切入此角色时自动恢复绑定的 API 方案与破甲预设',
+              keywords: 'lock character profile preset 角色 绑定 连接方案 破甲 预设',
+              run: () => {
+                const hasLock = Boolean(activeCard.preferredProfileId || activeCard.preferredPresetId);
+                if (hasLock) {
+                  void store.patchCardInPlaceAsync(activeCard.id, (cur) => ({
+                    ...cur,
+                    preferredProfileId: undefined,
+                    preferredPresetId: undefined,
+                  })).then(() => {
+                    showFeatureNotice(`🔓 已解除「${activeCard.name}」的专属通道与预设绑定`);
+                  });
+                } else {
+                  const curProfileId = store.getTavernModelConfig().activeProfileId;
+                  const curPresetId = jailbreakConfig.enabled ? jailbreakConfig.activePresetId : undefined;
+                  if (!curProfileId && !curPresetId) {
+                    showFeatureNotice('当前未激活命名连接方案或破甲预设，无法绑定');
+                    return;
+                  }
+                  void store.patchCardInPlaceAsync(activeCard.id, (cur) => ({
+                    ...cur,
+                    preferredProfileId: curProfileId || undefined,
+                    preferredPresetId: curPresetId || undefined,
+                  })).then(() => {
+                    showFeatureNotice(`🔒 已将当前通道/预设绑定到「${activeCard.name}」，下次切入自动恢复`);
+                  });
+                }
+              },
+            },
           ]}
           onClose={() => setShowCommandPalette(false)}
         />

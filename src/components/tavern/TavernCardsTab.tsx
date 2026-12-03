@@ -48,6 +48,13 @@ import {
   type TavernCardRevisionEntry,
 } from '../../core/tavern/tavernCardRevisions';
 import {
+  clearTavernCardTrash,
+  loadTavernCardTrash,
+  pushCardToTavernTrash,
+  removeCardFromTavernTrash,
+  type TavernTrashedCardEntry,
+} from '../../core/tavern/tavernCardTrash';
+import {
   SUGGESTED_DESCRIPTION_STAGES,
   buildCardPatchFromDescriptionVariant,
   deleteCardDescriptionVariant,
@@ -303,6 +310,8 @@ export const TavernCardsTab: React.FC<Props> = ({
   const [pinVersion, setPinVersion] = useState(0);
   const [recentChatsExpanded, setRecentChatsExpanded] = useState(false);
   const [showTagManager, setShowTagManager] = useState(false);
+  const [showCardTrash, setShowCardTrash] = useState(false);
+  const [trashedCards, setTrashedCards] = useState<TavernTrashedCardEntry[]>(() => loadTavernCardTrash());
   const [editingTagSource, setEditingTagSource] = useState<string | null>(null);
   const [editingTagTarget, setEditingTagTarget] = useState('');
   const [viewingNotesCard, setViewingNotesCard] = useState<TavernCharacterCard | null>(null);
@@ -630,6 +639,7 @@ export const TavernCardsTab: React.FC<Props> = ({
     let deletedCount = 0;
     for (const card of targets) {
       if (store.deleteCard(card.id)) {
+        setTrashedCards(pushCardToTavernTrash(card));
         deleteRpgDataForCard(card.id);
         deletedCount += 1;
       }
@@ -735,13 +745,15 @@ export const TavernCardsTab: React.FC<Props> = ({
       alert('酒馆至少需要保留一张角色卡。请先创建或导入另一张角色卡。');
       return;
     }
-    if (confirm(`确定删除角色卡【${card.name}】吗？\n\n该角色的本地聊天记录也会一并删除，此操作无法撤销。`)) {
+    if (confirm(`确定删除角色卡【${card.name}】吗？\n\n角色卡设定将暂存至「🗑️ 回收站」（最多保留 15 张）方便随时恢复。`)) {
       if (!store.deleteCard(card.id)) return;
+      setTrashedCards(pushCardToTavernTrash(card));
       deleteRpgDataForCard(card.id);
       const nextActiveCard = store.getActiveCard();
       setCards(store.getCards());
       setActiveCardId(nextActiveCard.id);
       onSelectCard(nextActiveCard);
+      showNotice(`已将「${card.name}」移入角色卡回收站，可在回收站一键恢复`);
     }
   };
 
@@ -2968,6 +2980,46 @@ export const TavernCardsTab: React.FC<Props> = ({
                   className="w-full resize-y rounded-xl border border-pink-100 bg-slate-50/60 p-2.5 text-xs leading-relaxed text-slate-800 outline-none focus:border-pink-300 focus:bg-white placeholder:text-slate-400/80"
                 />
               </div>
+              {(() => {
+                const connProfiles = loadTavernConnectionProfiles();
+                const jbPresets = loadTavernJailbreakConfig().presets;
+                return (
+                  <div className="space-y-2 rounded-2xl border border-indigo-100 bg-indigo-50/35 p-3">
+                    <div>
+                      <span className="text-[10px] font-black text-indigo-900">🔒 角色专属连接方案与破甲预设自动绑定（ST CharacterLocks）</span>
+                      <p className="mt-0.5 text-[9px] text-slate-500">进入该角色对话时自动切换至下方指定的模型通道与破甲预设；留空则沿用全局配置。</p>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <label className="text-[9.5px] font-bold text-slate-600">
+                        专属 API 连接方案
+                        <select
+                          value={editingCard.preferredProfileId || ''}
+                          onChange={(event) => updateEditingCard('preferredProfileId', event.target.value || undefined)}
+                          className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[10.5px] text-slate-800 outline-none focus:border-indigo-400"
+                        >
+                          <option value="">不绑定（跟随全局通道）</option>
+                          {connProfiles.map((p) => (
+                            <option key={p.id} value={p.id}>{p.name} ({p.model || p.protocol})</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="text-[9.5px] font-bold text-slate-600">
+                        专属破甲 / 编排预设
+                        <select
+                          value={editingCard.preferredPresetId || ''}
+                          onChange={(event) => updateEditingCard('preferredPresetId', event.target.value || undefined)}
+                          className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[10.5px] text-slate-800 outline-none focus:border-indigo-400"
+                        >
+                          <option value="">不绑定（跟随全局预设）</option>
+                          {jbPresets.map((p) => (
+                            <option key={p.id} value={p.id}>{p.name}</option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -4039,21 +4091,95 @@ export const TavernCardsTab: React.FC<Props> = ({
                   );
                 })}
               </div>
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-[8.5px] text-slate-400">多标签组合：点1次包含(+)、点2次排除(-)、点3次清除</p>
-                <button
-                  type="button"
-                  onClick={() => setShowTagManager((v) => !v)}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
-                    showTagManager
-                      ? 'border-violet-400 bg-violet-500 text-white'
-                      : 'border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100'
-                  }`}
-                >
-                  <Tags className="h-3 w-3" />
-                  {showTagManager ? '收起标签管理' : '管理标签'}
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {trashedCards.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowCardTrash((v) => !v)}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
+                        showCardTrash
+                          ? 'border-rose-400 bg-rose-500 text-white'
+                          : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                      }`}
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      回收站 ({trashedCards.length})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowTagManager((v) => !v)}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
+                      showTagManager
+                        ? 'border-violet-400 bg-violet-500 text-white'
+                        : 'border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100'
+                    }`}
+                  >
+                    <Tags className="h-3 w-3" />
+                    {showTagManager ? '收起标签管理' : '管理标签'}
+                  </button>
+                </div>
               </div>
+              {showCardTrash && trashedCards.length > 0 && (
+                <div data-card-trash-drawer="true" className="space-y-2 rounded-2xl border border-rose-200 bg-rose-50/45 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-black text-rose-900">🗑️ 角色卡回收站（近 {trashedCards.length} 张 · 误删可一键无损恢复）</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!window.confirm('确定彻底清空角色卡回收站吗？清空后无法再恢复。')) return;
+                        setTrashedCards(clearTavernCardTrash());
+                        setShowCardTrash(false);
+                        showNotice('已清空角色卡回收站');
+                      }}
+                      className="rounded-lg border border-rose-200 bg-white px-2 py-0.5 text-[9px] font-bold text-rose-600 hover:bg-rose-100"
+                    >
+                      清空回收站
+                    </button>
+                  </div>
+                  <div className="max-h-48 space-y-1.5 overflow-y-auto">
+                    {trashedCards.map((entry) => (
+                      <div key={entry.trashId} className="flex items-center justify-between gap-2 rounded-xl border border-rose-100 bg-white px-2.5 py-1.5 text-[10px]">
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-black text-slate-800">{entry.card.name}</div>
+                          <div className="text-[8.5px] text-slate-400">
+                            删除于 {new Date(entry.deletedAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await store.addCardAsync(entry.card);
+                              setCards(store.getCards());
+                              const nextTrash = removeCardFromTavernTrash(entry.trashId);
+                              setTrashedCards(nextTrash);
+                              if (nextTrash.length === 0) setShowCardTrash(false);
+                              showNotice(`♻️ 已从回收站恢复角色卡「${entry.card.name}」`);
+                            }}
+                            className="rounded-lg bg-emerald-600 px-2 py-0.5 text-[9px] font-black text-white hover:bg-emerald-700"
+                          >
+                            ♻️ 恢复
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextTrash = removeCardFromTavernTrash(entry.trashId);
+                              setTrashedCards(nextTrash);
+                              if (nextTrash.length === 0) setShowCardTrash(false);
+                            }}
+                            className="rounded-lg border border-slate-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-slate-500 hover:text-rose-600"
+                          >
+                            彻底删除
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               {showTagManager && (
                 <Suspense fallback={<div className="rounded-xl border border-violet-200 bg-violet-50/40 p-2.5 text-center text-[10px] text-slate-400">正在加载标签管理器…</div>}>
                   <TavernCardTagManagerPanel

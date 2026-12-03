@@ -1,7 +1,9 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Archive, Check, Copy, Download, GitBranch, IdCard, Pencil, Save, Search, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { Archive, Check, Copy, Download, GitBranch, IdCard, Pencil, Save, Search, Sparkles, Tag, Trash2, Upload, X } from 'lucide-react';
 import { MAX_TAVERN_CHAT_ARCHIVES, type TavernChatArchive } from '../../core/tavern/tavernData';
+
+const ARCHIVE_QUICK_TAGS = ['主线', '糖', '刀', '待续', '高光'] as const;
 
 const ArchiveMessageMatches = React.lazy(() =>
   import('./MessageFinderPanel').then((m) => ({ default: m.ArchiveMessageMatches })),
@@ -102,6 +104,7 @@ export interface TavernArchivesModalProps {
   onChangeRenameDraft: (val: string) => void;
   onCommitRename: (archive: TavernChatArchive) => void;
   onTogglePin: (archive: TavernChatArchive) => void;
+  onUpdateTags?: (archive: TavernChatArchive, nextTags: string[]) => void;
   onDuplicate: (archive: TavernChatArchive) => void;
   onDelete: (archive: TavernChatArchive) => void;
   onRestore: (archive: TavernChatArchive) => void;
@@ -131,6 +134,7 @@ export const TavernArchivesModal: React.FC<TavernArchivesModalProps> = ({
   onChangeRenameDraft,
   onCommitRename,
   onTogglePin,
+  onUpdateTags,
   onDuplicate,
   onDelete,
   onRestore,
@@ -138,7 +142,45 @@ export const TavernArchivesModal: React.FC<TavernArchivesModalProps> = ({
   onExportSingle,
   onClose,
 }) => {
+  const [selectedArchiveTag, setSelectedArchiveTag] = useState<string>('');
+  const [editingTagsArchiveId, setEditingTagsArchiveId] = useState<string | null>(null);
+  const [tagDraft, setTagDraft] = useState('');
+
+  const allArchiveTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const a of archives) {
+      for (const t of a.tags || []) {
+        counts.set(t, (counts.get(t) || 0) + 1);
+      }
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  }, [archives]);
+
+  const visibleArchives = useMemo(() => {
+    if (!selectedArchiveTag) return filteredArchives;
+    return filteredArchives.filter((a) => (a.tags || []).includes(selectedArchiveTag));
+  }, [filteredArchives, selectedArchiveTag]);
+
   if (!open || typeof document === 'undefined') return null;
+
+  const addTagToArchive = (archive: TavernChatArchive, rawTag: string) => {
+    if (!onUpdateTags) return;
+    const clean = rawTag.trim().replace(/^#+/, '').trim().slice(0, 16);
+    if (!clean) return;
+    const existing = archive.tags || [];
+    if (existing.some((t) => t.toLowerCase() === clean.toLowerCase()) || existing.length >= 8) return;
+    onUpdateTags(archive, [...existing, clean]);
+    setTagDraft('');
+  };
+
+  const removeTagFromArchive = (archive: TavernChatArchive, tagToRemove: string) => {
+    if (!onUpdateTags) return;
+    const next = (archive.tags || []).filter((t) => t !== tagToRemove);
+    onUpdateTags(archive, next);
+    if (selectedArchiveTag === tagToRemove && !archives.some((a) => a.id !== archive.id && (a.tags || []).includes(tagToRemove))) {
+      setSelectedArchiveTag('');
+    }
+  };
   return createPortal(
     <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/60 p-3 backdrop-blur-md" onClick={onClose}>
       <div className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/[0.98] backdrop-blur-2xl shadow-2xl" onClick={(e) => e.stopPropagation()}>
@@ -175,14 +217,43 @@ export const TavernArchivesModal: React.FC<TavernArchivesModalProps> = ({
               <button onClick={onExportHtml} title="导出单文件离线 HTML 电子书阅读器" className="flex items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-emerald-50 border border-emerald-200 px-1.5 py-2 text-[10px] font-black text-emerald-700 hover:bg-emerald-100 shadow-xs active:scale-95">📖 HTML</button>
             )}
           </div>
+          {allArchiveTags.length > 0 && (
+            <div data-archive-tag-filter className="mt-2 flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setSelectedArchiveTag('')}
+                className={`rounded-full px-2 py-0.5 text-[9px] font-bold transition ${
+                  !selectedArchiveTag
+                    ? 'bg-pink-600 text-white shadow-xs'
+                    : 'border border-pink-200 bg-white text-slate-600 hover:bg-pink-50'
+                }`}
+              >
+                全部标签 ({archives.length})
+              </button>
+              {allArchiveTags.map(([tag, count]) => (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => setSelectedArchiveTag(selectedArchiveTag === tag ? '' : tag)}
+                  className={`rounded-full px-2 py-0.5 text-[9px] font-bold transition ${
+                    selectedArchiveTag === tag
+                      ? 'bg-violet-600 text-white shadow-xs'
+                      : 'border border-violet-200 bg-violet-50/70 text-violet-700 hover:bg-violet-100'
+                  }`}
+                >
+                  #{tag} ({count})
+                </button>
+              ))}
+            </div>
+          )}
         </header>
 
         <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
-          {filteredArchives.length === 0 ? (
+          {visibleArchives.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-pink-200 p-7 text-center text-[11px] text-slate-500">
-              {archives.length === 0 ? '还没有存档，可先保存当前会话。' : '没有找到匹配的标题或消息。'}
+              {archives.length === 0 ? '还没有存档，可先保存当前会话。' : selectedArchiveTag ? `没有带 #${selectedArchiveTag} 标签的存档。` : '没有找到匹配的标题或消息。'}
             </div>
-          ) : filteredArchives.map((archive) => {
+          ) : visibleArchives.map((archive) => {
             const parent = archive.parentArchiveId ? archiveById.get(archive.parentArchiveId) : undefined;
             const kindLabel = archive.kind === 'branch' ? '分支' : archive.kind === 'auto' ? '自动' : archive.kind === 'checkpoint' ? '检查点' : '存档';
             const kindClass = archive.kind === 'branch'
@@ -211,6 +282,94 @@ export const TavernArchivesModal: React.FC<TavernArchivesModalProps> = ({
                       <button onClick={() => onStartRename(archive)} className="mt-1.5 flex max-w-full items-center gap-1 text-left text-[11px] font-black text-slate-800 hover:text-pink-600" title="点击重命名"><span className="truncate">{archive.title}</span><Pencil className="h-3 w-3 shrink-0 text-slate-400" /></button>
                     )}
                     <p className="mt-1 text-[9px] text-slate-500">{archive.messages.length} 条消息{parent ? ` · 来自「${parent.title}」` : archive.parentArchiveId ? ' · 来源存档已删除' : ' · 根节点'}</p>
+                    {((archive.tags && archive.tags.length > 0) || onUpdateTags) && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                        {(archive.tags || []).map((tag) => (
+                          <span
+                            key={tag}
+                            className="inline-flex items-center gap-0.5 rounded-full border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[8.5px] font-bold text-violet-700"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setSelectedArchiveTag(selectedArchiveTag === tag ? '' : tag)}
+                              className="hover:underline"
+                            >
+                              #{tag}
+                            </button>
+                            {onUpdateTags && (
+                              <button
+                                type="button"
+                                aria-label={`移除标签 ${tag}`}
+                                onClick={() => removeTagFromArchive(archive, tag)}
+                                className="ml-0.5 text-violet-400 hover:text-rose-500"
+                              >
+                                ×
+                              </button>
+                            )}
+                          </span>
+                        ))}
+                        {onUpdateTags && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingTagsArchiveId(editingTagsArchiveId === archive.id ? null : archive.id);
+                              setTagDraft('');
+                            }}
+                            className="inline-flex items-center gap-0.5 rounded-full border border-dashed border-pink-200 bg-white px-1.5 py-0.5 text-[8.5px] font-bold text-slate-500 hover:border-violet-300 hover:text-violet-600"
+                          >
+                            <Tag className="h-2.5 w-2.5" />
+                            {editingTagsArchiveId === archive.id ? '收起' : '+ 标签'}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {onUpdateTags && editingTagsArchiveId === archive.id && (
+                      <div className="mt-1.5 space-y-1.5 rounded-xl border border-violet-100 bg-violet-50/40 p-2">
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="text"
+                            value={tagDraft}
+                            maxLength={16}
+                            onChange={(e) => setTagDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                addTagToArchive(archive, tagDraft);
+                              }
+                            }}
+                            placeholder="输入标签名回车（如 主线/甜/刀）"
+                            className="min-w-0 flex-1 rounded-lg border border-violet-200 bg-white px-2 py-1 text-[10px] text-slate-800 outline-none focus:border-violet-400"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => addTagToArchive(archive, tagDraft)}
+                            className="shrink-0 rounded-lg bg-violet-600 px-2 py-1 text-[9.5px] font-bold text-white"
+                          >
+                            添加
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {ARCHIVE_QUICK_TAGS.map((preset) => {
+                            const exists = (archive.tags || []).some((t) => t.toLowerCase() === preset.toLowerCase());
+                            return (
+                              <button
+                                key={preset}
+                                type="button"
+                                disabled={exists}
+                                onClick={() => addTagToArchive(archive, preset)}
+                                className={`rounded-full px-2 py-0.5 text-[8.5px] font-bold ${
+                                  exists
+                                    ? 'bg-slate-100 text-slate-400'
+                                    : 'border border-violet-200 bg-white text-violet-700 hover:bg-violet-100'
+                                }`}
+                              >
+                                +{preset}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     <button

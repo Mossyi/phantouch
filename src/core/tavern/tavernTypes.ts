@@ -60,6 +60,12 @@ export interface TavernCharacterCard {
   sceneWallpaperOverlay?: number;
   sceneWallpaperFit?: 'cover' | 'contain';
   sceneWallpaperBlur?: number;
+  /** Wave 50 (ST `/bg-lock`): 锁定角色场景壁纸，防误切换或随机轮换 */
+  sceneWallpaperLocked?: boolean;
+  /** Wave 50 (ST `CharacterLocks` / Connection Manager): 进入该角色聊天时自动切换的专属 API 连接方案 ID */
+  preferredProfileId?: string;
+  /** Wave 50 (ST `CharacterLocks`): 进入该角色聊天时自动切换的专属破甲/编排预设 ID */
+  preferredPresetId?: string;
   // 角色表情立绘差分集合（8套标准情绪立绘）
   expressions?: TavernCharacterExpressions;
   /** .charx V3 内嵌额外图片资产（背景、CG 等，键名为资产名称或路径） */

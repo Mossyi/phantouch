@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Database, FileUp, Globe, Plus, Search, Trash2 } from 'lucide-react';
+import { Database, Download, FileUp, Globe, Plus, Search, Trash2, Upload } from 'lucide-react';
 import type { TavernCharacterCard } from '../../core/tavern/tavernTypes';
 import { TavernStore } from '../../core/tavern/tavernData';
+import { exportTextFile } from '../../core/ui/exportFile';
 import { fetchWebPageForDataBank } from '../../core/tavern/tavernWebScraper';
 import { MAX_TAVERN_RICH_DOC_BYTES, TAVERN_ATTACHMENT_ACCEPT_ATTR } from '../../core/tavern/tavernTextAttachments';
 import { loadBranchLibrary } from '../../core/tavern/tavernBranchMemory';
@@ -11,8 +12,12 @@ import {
   type TavernDataBankScope,
   chunkDataBankText,
   createTavernDataBankDocChecked,
+  exportTavernDataBankBackupJson,
+  getDataBankDocFullText,
   loadTavernDataBankDocs,
+  mergeTavernDataBankDocs,
   moveDataBankDocScope,
+  parseTavernDataBankBackupJson,
   queryTavernDataBank,
   resolveDataBankDocScope,
 } from '../../core/tavern/tavernDataBank';
@@ -48,10 +53,50 @@ export const TavernDataBankPanel: React.FC<TavernDataBankPanelProps> = ({
   const [dbFetchingUrl, setDbFetchingUrl] = useState(false);
   const dbUrlControllerRef = useRef<AbortController | null>(null);
   const dbFileRef = useRef<HTMLInputElement>(null);
+  const dbBackupFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => () => {
     dbUrlControllerRef.current?.abort();
   }, []);
+
+  const handleExportSingleDataBankDoc = async (doc: TavernDataBankDoc) => {
+    const safeTitle = doc.title.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40) || 'databank-doc';
+    const content = `# ${doc.title}\n\n${getDataBankDocFullText(doc)}\n`;
+    await exportTextFile(`${safeTitle}.md`, content, { dialogTitle: '导出知识库单篇文档' });
+    onNotify(`已导出「${safeTitle}.md」（${doc.chunks.length} 个片段）`);
+  };
+
+  const handleExportAllDataBankBackup = async () => {
+    if (dataBankDocs.length === 0) return onNotify('当前知识库为空，无需导出');
+    const json = exportTavernDataBankBackupJson(dataBankDocs);
+    const stamp = new Date().toISOString().slice(0, 10);
+    await exportTextFile(`tavern-databank-backup-${stamp}.json`, json, { dialogTitle: '导出 Data Bank 整库备份' });
+    onNotify(`已导出整库备份（共 ${dataBankDocs.length} 份文档）`);
+  };
+
+  const handleImportDataBankBackup = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      if (file.size > MAX_TAVERN_RICH_DOC_BYTES) throw new Error('备份文件不能超过 12 MB');
+      const raw = await file.text();
+      const { docs: parsedDocs, error } = parseTavernDataBankBackupJson(raw);
+      if (error || parsedDocs.length === 0) throw new Error(error || '备份文件无有效文档');
+      let summary = { added: 0, skipped: 0 };
+      const ok = await commitDataBank((current) => {
+        const merged = mergeTavernDataBankDocs(current, parsedDocs);
+        summary = { added: merged.added, skipped: merged.skipped };
+        return merged.docs;
+      });
+      if (ok) {
+        onNotify(`已恢复知识库备份：新增 ${summary.added} 份${summary.skipped > 0 ? `，跳过重复/超限 ${summary.skipped} 份` : ''}`);
+      }
+    } catch (error) {
+      onNotify(error instanceof Error ? error.message : '恢复知识库备份失败');
+    } finally {
+      event.target.value = '';
+    }
+  };
 
   const dbHits = dbQuery.trim() ? queryTavernDataBank(dbQuery, dbBindCardId || undefined, { topK: 4 }) : [];
 
@@ -123,9 +168,10 @@ export const TavernDataBankPanel: React.FC<TavernDataBankPanelProps> = ({
   return (
     <div className="space-y-3">
       <input ref={dbFileRef} type="file" accept={TAVERN_ATTACHMENT_ACCEPT_ATTR} onChange={handleImportDataBankFile} className="hidden" />
+      <input ref={dbBackupFileRef} type="file" accept=".json,application/json" onChange={handleImportDataBankBackup} className="hidden" />
       <section className="rounded-[24px] border border-violet-100 bg-white/95 p-4 space-y-3 shadow-sm">
-        <div className="flex items-start justify-between gap-2">
-          <div>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
             <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800">
               <Database className="h-4 w-4 text-violet-500" />
               长篇知识库附件 RAG（Data Bank）
@@ -134,13 +180,34 @@ export const TavernDataBankPanel: React.FC<TavernDataBankPanelProps> = ({
               直接上传 .txt / .md / .json 万字设定集或小说章节，自动智能分块并随对话按需召回 Top-3 相关片段，无需手动拆分世界书。
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => dbFileRef.current?.click()}
-            className="flex shrink-0 items-center gap-1 rounded-xl border border-violet-200 bg-violet-50 px-3 py-1.5 text-[10px] font-bold text-violet-700 hover:bg-violet-100"
-          >
-            <FileUp className="h-3.5 w-3.5" />上传文件
-          </button>
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => dbFileRef.current?.click()}
+              className="flex shrink-0 items-center gap-1 rounded-xl border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-[10px] font-bold text-violet-700 hover:bg-violet-100"
+            >
+              <FileUp className="h-3.5 w-3.5" />上传文件
+            </button>
+            <button
+              type="button"
+              data-databank-export-all
+              disabled={dataBankDocs.length === 0}
+              onClick={() => void handleExportAllDataBankBackup()}
+              title="将全部知识库文档打包导出为 JSON 备份"
+              className="flex shrink-0 items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[10px] font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-40"
+            >
+              <Download className="h-3.5 w-3.5" />导出整库
+            </button>
+            <button
+              type="button"
+              data-databank-import-backup
+              onClick={() => dbBackupFileRef.current?.click()}
+              title="从 Data Bank JSON 备份文件恢复合并知识库"
+              className="flex shrink-0 items-center gap-1 rounded-xl border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[10px] font-bold text-sky-700 hover:bg-sky-100"
+            >
+              <Upload className="h-3.5 w-3.5" />恢复备份
+            </button>
+          </div>
         </div>
         {notice && <p className="rounded-xl bg-violet-50 px-3 py-1.5 text-[10.5px] font-bold text-violet-700">{notice}</p>}
         <div className="rounded-2xl border border-sky-100 bg-sky-50/55 p-2.5 space-y-1.5">
@@ -363,6 +430,16 @@ export const TavernDataBankPanel: React.FC<TavernDataBankPanelProps> = ({
                     }`}
                   >
                     {doc.enabled ? '启用中' : '已禁用'}
+                  </button>
+                  <button
+                    type="button"
+                    data-databank-export-doc
+                    onClick={() => void handleExportSingleDataBankDoc(doc)}
+                    title={`导出「${doc.title}」为 Markdown 文档`}
+                    aria-label={`导出知识库文档 ${doc.title}`}
+                    className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-1 text-emerald-700 hover:bg-emerald-100"
+                  >
+                    <Download className="h-3.5 w-3.5" />
                   </button>
                   <button
                     type="button"

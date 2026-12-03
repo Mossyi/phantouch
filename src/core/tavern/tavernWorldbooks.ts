@@ -3710,3 +3710,54 @@ export const migrateWorldbookCardBindings = (
     targetBookName: dstBook.name,
   };
 };
+
+/**
+ * Wave 50 (ST `world-info.js`): 深拷贝克隆整本世界书（含全部条目重新分配 ID，解除原书角色卡独占绑定避免误冲突）。
+ */
+export const duplicateWorldbook = (
+  books: readonly TavernWorldbook[],
+  bookId: string,
+): { books: TavernWorldbook[]; duplicated: TavernWorldbook | null; reason?: 'not-found' | 'limit' } => {
+  const idx = books.findIndex((b) => b.id === bookId);
+  if (idx < 0) return { books: [...books], duplicated: null, reason: 'not-found' };
+  if (books.length >= MAX_TAVERN_WORLDBOOKS) {
+    return { books: [...books], duplicated: null, reason: 'limit' };
+  }
+  const src = books[idx];
+  const now = Date.now();
+  const baseName = (src.name || '世界书').replace(/\s*\(副本(?:\s*\d+)?\)\s*$/, '').trim() || '世界书';
+  const existing = new Set(books.map((b) => b.name.trim()));
+  let name = `${baseName} (副本)`;
+  let n = 2;
+  while (existing.has(name)) {
+    name = `${baseName} (副本 ${n})`;
+    n += 1;
+  }
+  const cloned: TavernWorldbook = {
+    ...src,
+    id: `wb_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    name: name.slice(0, 60),
+    boundCardIds: src.boundCardIds ? [...src.boundCardIds] : undefined,
+    updatedAt: now,
+    entries: src.entries.map((entry, i) => ({
+      ...entry,
+      id: `wb_e_${now.toString(36)}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+      keywords: [...entry.keywords],
+      secondaryKeywords: [...entry.secondaryKeywords],
+      ...(entry.triggers ? { triggers: [...entry.triggers] } : {}),
+      ...(entry.decorators ? { decorators: [...entry.decorators] } : {}),
+      ...(entry.characterFilter
+        ? {
+            characterFilter: {
+              ...entry.characterFilter,
+              ...(entry.characterFilter.names ? { names: [...entry.characterFilter.names] } : {}),
+              ...(entry.characterFilter.tags ? { tags: [...entry.characterFilter.tags] } : {}),
+            },
+          }
+        : {}),
+    })),
+  };
+  const next = [...books];
+  next.splice(idx + 1, 0, cloned);
+  return { books: next, duplicated: cloned };
+};

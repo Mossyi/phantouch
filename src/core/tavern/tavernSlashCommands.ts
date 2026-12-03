@@ -132,6 +132,13 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'wi-get-entry', usage: '/wi-get-entry [book=世界书名] <词条名或关键词>', description: 'ST 1.17+ 读取世界书词条正文并送入 {{pipe}}', insertText: '/wi-get-entry ', category: 'prompt' },
   { name: 'wi-set-entry', usage: '/wi-set-entry [book=世界书名] [field=content|enabled|constant|key|order] key=<词条名> <新值>', description: 'ST 1.17+ 动态改写世界书词条内容、开关、常驻、关键词或顺序', insertText: '/wi-set-entry field=content key= ', category: 'prompt' },
   { name: 'wi-create-entry', usage: '/wi-create-entry [book=世界书名] key=<关键词> [name=标题] <正文>', description: 'ST 1.17+ 剧情中途即时向世界书写入新词条', insertText: '/wi-create-entry key= ', category: 'prompt' },
+  { name: 'wi-delete-entry', usage: '/wi-delete-entry [book=世界书名] <词条名或ID>', description: 'ST 1.17+ 按名称或 ID 删除世界书中的指定词条', insertText: '/wi-delete-entry ', category: 'prompt' },
+  { name: 'persona-list', usage: '/persona-list [format=text|json]', description: 'ST 1.17+ 列出全部玩家马甲人设清单并送入 {{pipe}}', insertText: '/persona-list', category: 'prompt' },
+  { name: 'char-find', usage: '/char-find [format=text|json] <名称或标签关键词>', description: 'ST 1.17+ 模糊检索角色库中的角色卡并送入 {{pipe}}', insertText: '/char-find ', category: 'chat' },
+  { name: 'bg-list', usage: '/bg-list [format=text|json]', description: 'ST 1.17+ 列出已收藏的场景壁纸与虚拟文件夹清单', insertText: '/bg-list', category: 'chat' },
+  { name: 'bg-lock', usage: '/bg-lock', description: 'ST 背景锁：锁定当前角色的专属聊天背景图，防止误换或随机轮换', insertText: '/bg-lock', category: 'chat' },
+  { name: 'bg-unlock', usage: '/bg-unlock', description: 'ST 背景锁：解除当前角色的聊天背景锁定', insertText: '/bg-unlock', category: 'chat' },
+  { name: 'sd', usage: '/sd [you|face|me|scene|last|raw] [额外画面提示]', description: 'ST extensions/sd 快捷语境生图（自动按主语/场景补全画面提示）', insertText: '/sd scene ', category: 'chat' },
   { name: 'reasoning-collapse', usage: '/reasoning-collapse', description: 'ST 1.17+ 一键折叠当前聊天中全部 AI 思维链块', insertText: '/reasoning-collapse', category: 'chat' },
   { name: 'reasoning-expand', usage: '/reasoning-expand', description: 'ST 1.17+ 一键展开当前聊天中全部 AI 思维链块', insertText: '/reasoning-expand', category: 'chat' },
   { name: 'hide-all', usage: '/hide-all', description: 'ST 聊天控制：一键将当前历史全部消息标记为隐藏（不发送给 AI）', insertText: '/hide-all', category: 'chat' },
@@ -381,7 +388,8 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'db-list', 'db-get', 'db-add', 'db-update', 'db-enable', 'db-disable', 'db-del',
   'delay', 'beep', 'abort', 'add', 'sub', 'mul', 'div', 'char-get', 'clipboard-set', 'branch-create', 'checkpoint-list',
   'note-interval', 'wi-get-timed-effect', 'wi-set-timed-effect',
-  'wi-list-entries', 'wi-get-entry', 'wi-set-entry', 'wi-create-entry',
+  'wi-list-entries', 'wi-get-entry', 'wi-set-entry', 'wi-create-entry', 'wi-delete-entry',
+  'persona-list', 'char-find', 'bg-list', 'bg-lock', 'bg-unlock', 'sd',
   'reasoning-collapse', 'reasoning-expand', 'hide-all', 'unhide-all',
   'persona-create', 'persona-update', 'persona-delete', 'persona-lock', 'length',
   'example-override', 'qr-list', 'qr-update', 'qr-delete',
@@ -510,6 +518,16 @@ export interface TavernSlashScriptHost {
   }) => string;
   /** ST 1.19 `/createwi` & Wave 49 `/wi-create-entry`：快速写入一条新世界书词条 */
   createWorldbookEntry?: (params: { bookName?: string; name: string; keywords: string[]; content: string }) => string;
+  /** Wave 50 `/wi-delete-entry`：按名称或 ID 删除世界书条目 */
+  deleteWorldbookEntry?: (query: string, bookName?: string) => string;
+  /** Wave 50 `/persona-list`：列出全部玩家人设名称 */
+  listPersonas?: (format?: 'text' | 'json') => string;
+  /** Wave 50 `/char-find`：模糊检索角色卡 */
+  findCharacters?: (query: string, format?: 'text' | 'json') => string;
+  /** Wave 50 `/bg-list`：列出已保存壁纸库 */
+  listBackgrounds?: (format?: 'text' | 'json') => string;
+  /** Wave 50 `/bg-lock` & `/bg-unlock`：锁定或解锁当前角色壁纸 */
+  setBackgroundLock?: (locked: boolean) => string;
   /** Wave 49 `/reasoning-collapse` & `/reasoning-expand`：一键折叠或展开当前聊天全部思考块 */
   setAllReasoningCollapsed?: (collapsed: boolean) => string;
   /** Wave 49 `/hide-all` & `/unhide-all`：一键隐藏或恢复全部消息可见性 */
@@ -2002,6 +2020,31 @@ const runPipelineSegments = async (
         }
         const imgMsg = await host.imagineScene(stripSurroundingQuotes(arg) || state.pipe);
         state.pipe = typeof imgMsg === 'string' ? imgMsg : 'OK';
+        if (isStandaloneSingle && state.pipe) host.notice(state.pipe);
+        break;
+      }
+
+      case 'sd': {
+        if (!host.imagineScene) {
+          host.notice('当前环境不支持 /sd 语境生图');
+          break;
+        }
+        const trimmed = stripSurroundingQuotes(arg || state.pipe || '').trim();
+        const firstToken = trimmed.split(/\s+/)[0]?.toLowerCase() || '';
+        const rest = trimmed.slice(firstToken.length).trim();
+        const SD_MODE_PREFIX: Record<string, string> = {
+          you: 'character portrait of {{char}}',
+          face: 'close-up portrait of {{char}} face and expression',
+          me: 'portrait of {{user}}',
+          scene: 'cinematic environmental scene of current story setting',
+          last: 'illustration depicting the latest story moment',
+          raw: '',
+        };
+        const framedPrompt = Object.prototype.hasOwnProperty.call(SD_MODE_PREFIX, firstToken)
+          ? [SD_MODE_PREFIX[firstToken], rest].filter(Boolean).join(', ')
+          : (trimmed || 'cinematic illustration of the current scene');
+        const imgMsg = await host.imagineScene(framedPrompt);
+        state.pipe = typeof imgMsg === 'string' ? imgMsg : framedPrompt;
         if (isStandaloneSingle && state.pipe) host.notice(state.pipe);
         break;
       }
@@ -3615,6 +3658,77 @@ const runPipelineSegments = async (
           if (isStandaloneSingle && res) host.notice(res);
         } else {
           host.notice('当前环境不支持 /wi-create-entry');
+        }
+        break;
+      }
+
+      case 'wi-delete-entry': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['book', 'file', 'uid', 'entry', 'key']));
+        const bookName = stripSurroundingQuotes(named.book || named.file || '').trim() || undefined;
+        const query = stripSurroundingQuotes(named.uid || named.entry || named.key || positional || state.pipe || '').trim();
+        if (!query) {
+          host.notice('用法：/wi-delete-entry [book=世界书名] <词条名或ID>');
+          break;
+        }
+        if (host.deleteWorldbookEntry) {
+          const res = host.deleteWorldbookEntry(query, bookName);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /wi-delete-entry');
+        }
+        break;
+      }
+
+      case 'persona-list': {
+        const { named } = parseNamedArgsAndRest(arg, new Set(['format']));
+        const format: 'text' | 'json' = String(named.format || '').toLowerCase() === 'json' ? 'json' : 'text';
+        if (host.listPersonas) {
+          const res = host.listPersonas(format);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /persona-list');
+        }
+        break;
+      }
+
+      case 'char-find': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['format']));
+        const format: 'text' | 'json' = String(named.format || '').toLowerCase() === 'json' ? 'json' : 'text';
+        const query = stripSurroundingQuotes(positional || state.pipe || '').trim();
+        if (host.findCharacters) {
+          const res = host.findCharacters(query, format);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /char-find');
+        }
+        break;
+      }
+
+      case 'bg-list': {
+        const { named } = parseNamedArgsAndRest(arg, new Set(['format']));
+        const format: 'text' | 'json' = String(named.format || '').toLowerCase() === 'json' ? 'json' : 'text';
+        if (host.listBackgrounds) {
+          const res = host.listBackgrounds(format);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /bg-list');
+        }
+        break;
+      }
+
+      case 'bg-lock':
+      case 'bg-unlock': {
+        const locked = cmd === 'bg-lock';
+        if (host.setBackgroundLock) {
+          const res = host.setBackgroundLock(locked);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice(`当前环境不支持 /${cmd}`);
         }
         break;
       }
