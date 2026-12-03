@@ -3659,3 +3659,54 @@ export const batchTransferWorldbookEntriesAcrossBooks = (
     targetBookName: dstBook.name,
   };
 };
+
+/**
+ * Wave 49 (ST 1.17.0 `relink lorebooks across all characters`):
+ * 将源世界书的所有角色绑定（`boundCardIds` 与角色卡 `linkedWorldbookId`）一键迁移/重绑到目标世界书。
+ */
+export const migrateWorldbookCardBindings = (
+  books: readonly TavernWorldbook[],
+  sourceBookId: string,
+  targetBookId: string,
+  allCards: ReadonlyArray<{ id: string; linkedWorldbookId?: string }>,
+): {
+  books: TavernWorldbook[];
+  relinkedCardIds: string[];
+  migratedBoundIds: string[];
+  targetBookName?: string;
+  reason?: string;
+} => {
+  if (!sourceBookId || !targetBookId || sourceBookId === targetBookId) {
+    return { books: [...books], relinkedCardIds: [], migratedBoundIds: [], reason: '源世界书与目标世界书不能相同' };
+  }
+  const srcBook = books.find((b) => b.id === sourceBookId);
+  const dstBook = books.find((b) => b.id === targetBookId);
+  if (!srcBook || !dstBook) {
+    return { books: [...books], relinkedCardIds: [], migratedBoundIds: [], reason: '未找到对应的世界书' };
+  }
+  const relinkedCardIds = allCards
+    .filter((c) => c.linkedWorldbookId === sourceBookId)
+    .map((c) => c.id);
+  const srcBound = Array.isArray(srcBook.boundCardIds) ? srcBook.boundCardIds : [];
+  const migratedBoundIds = [...new Set([...srcBound, ...relinkedCardIds])];
+  if (migratedBoundIds.length === 0) {
+    return { books: [...books], relinkedCardIds: [], migratedBoundIds: [], targetBookName: dstBook.name, reason: `《${srcBook.name}》尚未绑定任何角色卡` };
+  }
+  const now = Date.now();
+  const nextBooks = books.map((book) => {
+    if (book.id === targetBookId) {
+      const merged = [...new Set([...(book.boundCardIds || []), ...migratedBoundIds])];
+      return { ...book, boundCardIds: merged.length > 0 ? merged : undefined, updatedAt: now };
+    }
+    if (book.id === sourceBookId && srcBound.length > 0) {
+      return { ...book, boundCardIds: undefined, updatedAt: now };
+    }
+    return book;
+  });
+  return {
+    books: nextBooks,
+    relinkedCardIds,
+    migratedBoundIds,
+    targetBookName: dstBook.name,
+  };
+};

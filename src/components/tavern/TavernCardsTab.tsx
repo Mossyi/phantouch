@@ -603,14 +603,14 @@ export const TavernCardsTab: React.FC<Props> = ({
     const chosen = cards.filter((c) => bulkSelectedIds.has(c.id));
     if (chosen.length === 0) return;
     try {
-      const zipBytes = buildTavernCardsZipBundle(chosen);
+      const zipBytes = buildTavernCardsZipBundle(chosen, loadTavernWorldbooks());
       await shareOrDownloadBytes(
         zipBytes,
         `yiciyuan-cards-bundle-${chosen.length}.zip`,
         'application/zip',
         `打包导出 ${chosen.length} 张角色卡 (.zip)`,
       );
-      showNotice(`已将 ${chosen.length} 张角色卡打包为 .zip 压缩包（含目录清单）`);
+      showNotice(`已将 ${chosen.length} 张选中角色卡（含绑定世界书）打包为 .zip 压缩包`);
     } catch (error) {
       const isCanceled = error instanceof Error && /cancel/i.test(error.message);
       if (!isCanceled) {
@@ -4149,7 +4149,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                     onClick={() => { void handleBulkExportZip(); }}
                     className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-bold text-indigo-700 disabled:opacity-40"
                   >
-                    📦 打包 .zip
+                    📦 导出选中 ZIP ({bulkSelectedIds.size})
                   </button>
                   <button
                     type="button"

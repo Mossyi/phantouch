@@ -1,4 +1,5 @@
 import type { TavernCharacterCard } from './tavernTypes';
+import type { TavernWorldbook } from './tavernWorldbooks';
 import { TavernCardParser } from './tavernCardParser';
 
 export type TavernDuplicateCardMergeMode = 'overwrite_keep_chat' | 'merge_assets_only' | 'save_as_copy';
@@ -91,12 +92,16 @@ export const mergeDuplicateTavernCard = (
 };
 
 /**
- * 零依赖标准 STORE ZIP 打包器：将多张选中的角色卡打包导出为单个 `.zip` 合集包（每张卡保存为独立 `.character.json` + 清单）。
+ * 零依赖标准 STORE ZIP 打包器：将多张选中的角色卡（自动同步最新关联外挂世界书）打包导出为单个 `.zip` 合集包。
  */
-export const buildTavernCardsZipBundle = (cards: readonly TavernCharacterCard[]): Uint8Array => {
+export const buildTavernCardsZipBundle = (
+  cards: readonly TavernCharacterCard[],
+  worldbooks?: readonly TavernWorldbook[],
+): Uint8Array => {
   const enc = new TextEncoder();
   const usedNames = new Set<string>();
   const entries: Array<{ name: string; bytes: Uint8Array }> = [];
+  const bookIdSet = new Set((worldbooks || []).map((b) => b.id));
 
   for (const card of cards) {
     const base = (card.name || card.id || 'character')
@@ -110,7 +115,7 @@ export const buildTavernCardsZipBundle = (cards: readonly TavernCharacterCard[])
     usedNames.add(filename.toLowerCase());
     entries.push({
       name: filename,
-      bytes: enc.encode(TavernCardParser.exportJsonCard(card)),
+      bytes: enc.encode(TavernCardParser.exportJsonCard(card, worldbooks)),
     });
   }
 
@@ -120,7 +125,13 @@ export const buildTavernCardsZipBundle = (cards: readonly TavernCharacterCard[])
       format: 'ycy_tavern_card_bundle_v1',
       exportedAt: new Date().toISOString(),
       count: cards.length,
-      cards: cards.map((c) => ({ id: c.id, name: c.name, tags: c.tags || [] })),
+      includesLinkedWorldbooks: Boolean(worldbooks && worldbooks.length > 0),
+      cards: cards.map((c) => ({
+        id: c.id,
+        name: c.name,
+        tags: c.tags || [],
+        hasWorldbook: Boolean((c.worldBookEntries && c.worldBookEntries.length > 0) || (c.linkedWorldbookId && bookIdSet.has(c.linkedWorldbookId))),
+      })),
     }, null, 2)),
   });
 

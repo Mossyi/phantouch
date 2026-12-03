@@ -37,6 +37,9 @@ export interface TavernMacroContext {
   lastCharMessage?: string;
   lastMessageTimestamp?: number;
   lastMessageId?: number;
+  /** Wave 49: ST 1.17–1.19 `{{chatLength}}` / `{{messageCount}}` 有效楼层总数与 `{{activeWorldbooks}}` 激活世界书名列表 */
+  chatLength?: number;
+  activeWorldbooks?: string[];
   currentSwipeId?: number;
   lastSwipeId?: number;
   /** ST 1.19 `{{banned}}`：预设/会话禁词列表 */
@@ -468,6 +471,12 @@ export const expandTavernMacros = (
     const shifted = new Date(now.getTime() + offset * 3_600_000);
     return `${pad2(shifted.getUTCHours())}:${pad2(shifted.getUTCMinutes())}`;
   });
+  result = result.replace(/\{\{time_UTC(?:::([+-]?\d{1,2}))?\}\}/gi, (_m, rawOffset?: string) => {
+    const offset = rawOffset ? Number.parseInt(rawOffset, 10) : 0;
+    const safeOffset = Number.isFinite(offset) && offset >= -12 && offset <= 14 ? offset : 0;
+    const shifted = new Date(now.getTime() + safeOffset * 3_600_000);
+    return `${pad2(shifted.getUTCHours())}:${pad2(shifted.getUTCMinutes())}`;
+  });
   result = result.replace(/\{\{time\}\}/gi, timeStr);
   result = result.replace(/\{\{isotime\}\}/gi, isoTimeStr);
   result = result.replace(/\{\{(?:date|isodate)\}\}/gi, dateStr);
@@ -512,6 +521,16 @@ export const expandTavernMacros = (
   if (context.lastMessageId !== undefined) {
     result = result.replace(/\{\{lastMessageId\}\}/gi, () => String(context.lastMessageId));
     result = result.replace(/\{\{allChatRange\}\}/gi, () => `0-${context.lastMessageId}`);
+  }
+  if (context.chatLength !== undefined || context.lastMessageId !== undefined) {
+    const msgTotal = context.chatLength !== undefined
+      ? Math.max(0, Math.round(context.chatLength))
+      : Math.max(0, Math.round((context.lastMessageId ?? 0) + 1));
+    result = result.replace(/\{\{(?:chatLength|messageCount)\}\}/gi, () => String(msgTotal));
+  }
+  if (context.activeWorldbooks !== undefined) {
+    const wbList = context.activeWorldbooks.filter(Boolean).join(', ');
+    result = result.replace(/\{\{activeWorldbooks\}\}/gi, () => wbList);
   }
   if (context.currentSwipeId !== undefined) result = result.replace(/\{\{currentSwipeId\}\}/gi, () => String(context.currentSwipeId));
   if (context.lastSwipeId !== undefined) {

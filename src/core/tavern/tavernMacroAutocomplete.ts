@@ -25,6 +25,9 @@ export const BUILTIN_MACRO_SUGGESTIONS: readonly TavernMacroSuggestion[] = [
   { token: '{{lastMessage}}', insertText: '{{lastMessage}}', category: 'role', description: '最近一条消息正文' },
   { token: '{{lastUserMessage}}', insertText: '{{lastUserMessage}}', category: 'role', description: '玩家最后一条消息' },
   { token: '{{lastCharMessage}}', insertText: '{{lastCharMessage}}', category: 'role', description: '角色最后一条回复' },
+  { token: '{{chatLength}}', insertText: '{{chatLength}}', category: 'role', description: '当前对话可见消息总楼层数' },
+  { token: '{{messageCount}}', insertText: '{{messageCount}}', category: 'role', description: '当前对话可见消息总楼层数（chatLength 别名）' },
+  { token: '{{activeWorldbooks}}', insertText: '{{activeWorldbooks}}', category: 'outlet', description: '当前生效的世界书名称列表' },
   { token: '{{defaultExpression}}', insertText: '{{defaultExpression}}', category: 'role', description: '角色默认表情名' },
   { token: '{{lastExpression}}', insertText: '{{lastExpression}}', category: 'role', description: '角色最近一次触发表情' },
   { token: '{{availableExpressions}}', insertText: '{{availableExpressions}}', category: 'role', description: '角色可用表情列表' },
@@ -48,6 +51,7 @@ export const BUILTIN_MACRO_SUGGESTIONS: readonly TavernMacroSuggestion[] = [
   { token: '{{roll::1d20}}', insertText: '{{roll::1d20}}', category: 'logic', description: '掷骰子（支持 2d6+3）', cursorOffset: -2 },
   // 时间与格式
   { token: '{{time}}', insertText: '{{time}}', category: 'time', description: '当前时钟（注意可能影响 Prefix 缓存）' },
+  { token: '{{time_UTC}}', insertText: '{{time_UTC}}', category: 'time', description: '当前 UTC 标准时间（支持 {{time_UTC::+8}} 偏移）' },
   { token: '{{date}}', insertText: '{{date}}', category: 'time', description: '当前日期' },
   { token: '{{weekday}}', insertText: '{{weekday}}', category: 'time', description: '当前星期几' },
   { token: '{{idle_duration}}', insertText: '{{idle_duration}}', category: 'time', description: '距上条消息的间隔时长' },

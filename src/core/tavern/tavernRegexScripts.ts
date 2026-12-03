@@ -1187,3 +1187,75 @@ export const applyTavernRegexPresetByQuery = (
   const applied = applyTavernRegexPresetById(matched.id);
   return applied ? { presetName: applied.presetName, enabledCount: applied.enabledCount } : null;
 };
+
+/**
+ * Wave 49 (ST `extensions/regex`): 上移/下移单条 ST 正则脚本的执行顺序（正则链严格自上而下串行执行）。
+ */
+export const moveStRegexScript = (
+  scripts: readonly SillyTavernRegexScript[],
+  scriptId: string,
+  direction: 'up' | 'down',
+): { scripts: SillyTavernRegexScript[]; moved: boolean } => {
+  const idx = scripts.findIndex((s) => s.id === scriptId);
+  if (idx < 0) return { scripts: [...scripts], moved: false };
+  const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+  if (targetIdx < 0 || targetIdx >= scripts.length) {
+    return { scripts: [...scripts], moved: false };
+  }
+  const next = [...scripts];
+  const [picked] = next.splice(idx, 1);
+  next.splice(targetIdx, 0, picked);
+  return { scripts: next, moved: true };
+};
+
+/**
+ * Wave 49 (ST `extensions/regex`): 深拷贝克隆单条 ST 正则脚本（自动分配新 ID 并追加副本名，受上限保护）。
+ */
+export const duplicateStRegexScript = (
+  scripts: readonly SillyTavernRegexScript[],
+  scriptId: string,
+): { scripts: SillyTavernRegexScript[]; duplicated: SillyTavernRegexScript | null; reason?: 'not-found' | 'limit' } => {
+  const idx = scripts.findIndex((s) => s.id === scriptId);
+  if (idx < 0) return { scripts: [...scripts], duplicated: null, reason: 'not-found' };
+  if (scripts.length >= MAX_ST_REGEX_SCRIPTS) {
+    return { scripts: [...scripts], duplicated: null, reason: 'limit' };
+  }
+  const src = scripts[idx];
+  const baseName = src.scriptName.replace(/\s*\(副本(?:\s*\d+)?\)\s*$/, '').trim() || 'ST 正则脚本';
+  const existing = new Set(scripts.map((s) => s.scriptName.trim()));
+  let name = `${baseName} (副本)`;
+  let n = 2;
+  while (existing.has(name)) {
+    name = `${baseName} (副本 ${n})`;
+    n += 1;
+  }
+  const cloned: SillyTavernRegexScript = {
+    ...src,
+    id: `strx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    scriptName: name.slice(0, 80),
+    placement: [...src.placement],
+    trimStrings: [...(src.trimStrings || [])],
+  };
+  const next = [...scripts];
+  next.splice(idx + 1, 0, cloned);
+  return { scripts: next, duplicated: cloned };
+};
+
+/**
+ * Wave 49 (ST `extensions/regex`): 导出单条 SillyTavern 兼容正则脚本 JSON 对象。
+ */
+export const exportSingleStRegexScriptJson = (script: SillyTavernRegexScript): string => JSON.stringify({
+  id: script.id,
+  scriptName: script.scriptName,
+  findRegex: script.findRegex,
+  replaceString: script.replaceString,
+  trimStrings: [...(script.trimStrings || [])],
+  placement: [...script.placement],
+  disabled: Boolean(script.disabled),
+  markdownOnly: Boolean(script.markdownOnly),
+  promptOnly: Boolean(script.promptOnly),
+  runOnEdit: Boolean(script.runOnEdit),
+  substituteRegex: script.substituteRegex ?? 0,
+  minDepth: script.minDepth ?? null,
+  maxDepth: script.maxDepth ?? null,
+}, null, 2);

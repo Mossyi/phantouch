@@ -32,7 +32,7 @@ import { extractPlainTextFromHtml } from '../../core/tavern/tavernVoice';
 import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
 import { deduceTavernEmotion, resolveActiveCardSprite } from '../../core/tavern/tavernEmotions';
 import { applyCollapseNewlines, applyMarkdownEscapeStrings, fixGeneratedMarkdown, type TavernChatDisplayMode } from '../../core/tavern/tavernGeneration';
-import { extractScopedInlineStyles, isSentenceTruncated } from '../../core/tavern/tavernTextSanitizer';
+import { extractCleanStoryCopy, extractScopedInlineStyles, isSentenceTruncated } from '../../core/tavern/tavernTextSanitizer';
 import { TavernMessageContent, cleanTavernDisplayMarkup } from './TavernMessageContent';
 import { extractInlineSceneImageDirectives } from '../../core/tavern/tavernInlineSceneImg';
 import { extractInlineQrButtons, stripInlineQrButtonTokens } from '../../core/tavern/tavernQrInlineButtons';
@@ -370,6 +370,14 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   React.useEffect(() => {
     setThinkingOpen(reasoningAutoExpand);
   }, [reasoningAutoExpand]);
+  React.useEffect(() => {
+    const onFoldEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ open?: boolean }>).detail;
+      if (typeof detail?.open === 'boolean') setThinkingOpen(detail.open);
+    };
+    window.addEventListener('ycy:tavern-reasoning-fold', onFoldEvent);
+    return () => window.removeEventListener('ycy:tavern-reasoning-fold', onFoldEvent);
+  }, []);
   const [editingThinking, setEditingThinking] = React.useState(false);
   const [thinkingDraft, setThinkingDraft] = React.useState('');
   const [manualSandboxOpen, setManualSandboxOpen] = React.useState(false);
@@ -1476,6 +1484,19 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
             </div>
             {(expandMessageActions || showMoreActions) && (
               <div className={`mt-1 flex flex-wrap items-center gap-1 rounded-xl border px-2 py-1 ${showImmersive ? 'border-rose-300/25 bg-black/35 text-rose-200/85' : 'border-pink-100/90 bg-pink-50/40 text-slate-500'}`}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMoreActions(false);
+                    const clean = extractCleanStoryCopy(displayProseText || msg.content) || copyPlainText;
+                    void onCopyMessage(clean);
+                  }}
+                  aria-label="纯净小说复制"
+                  title="自动剥离思考块、状态栏、变量与 HTML 脏标签后复制纯净正文"
+                  className={`rounded-lg px-1.5 py-0.5 text-[9px] font-bold transition-colors ${showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'hover:bg-white hover:text-pink-600'}`}
+                >
+                  📋 纯净复制
+                </button>
                 <button onClick={() => { setShowMoreActions(false); onSaveCheckpoint(msg); }} aria-label="保存消息检查点" title="保存到这条回复并创建分支检查点" className={`flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[9px] font-bold transition-colors ${showImmersive ? 'hover:bg-white/10 hover:text-amber-200' : 'hover:bg-white hover:text-pink-600'}`}><GitBranch className="h-3 w-3" /><span>分支</span></button>
                 {onRewriteMessage && (
                   <button

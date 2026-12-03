@@ -128,6 +128,14 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'note-interval', usage: '/note-interval <间隔轮数 1..20>', description: 'ST 1.19.1 设置作者注释的间隔注入频率（每 N 轮注入一次）', insertText: '/note-interval 3', category: 'prompt' },
   { name: 'wi-get-timed-effect', usage: '/wi-get-timed-effect effect=sticky|cooldown|delay <词条名或ID>', description: 'ST 1.19.1 查询世界书词条当前剩余的粘性/冷却/延迟回合数', insertText: '/wi-get-timed-effect effect=cooldown ', category: 'prompt' },
   { name: 'wi-set-timed-effect', usage: '/wi-set-timed-effect effect=sticky|cooldown turns=N <词条名或ID>', description: 'ST 1.19.1 手动设置或清零世界书词条的粘性/冷却回合数', insertText: '/wi-set-timed-effect effect=cooldown turns=0 ', category: 'prompt' },
+  { name: 'wi-list-entries', usage: '/wi-list-entries [book=世界书名] [format=text|json]', description: 'ST 1.17+ 列出指定或当前世界书全部词条并输出到 {{pipe}}', insertText: '/wi-list-entries ', category: 'prompt' },
+  { name: 'wi-get-entry', usage: '/wi-get-entry [book=世界书名] <词条名或关键词>', description: 'ST 1.17+ 读取世界书词条正文并送入 {{pipe}}', insertText: '/wi-get-entry ', category: 'prompt' },
+  { name: 'wi-set-entry', usage: '/wi-set-entry [book=世界书名] [field=content|enabled|constant|key|order] key=<词条名> <新值>', description: 'ST 1.17+ 动态改写世界书词条内容、开关、常驻、关键词或顺序', insertText: '/wi-set-entry field=content key= ', category: 'prompt' },
+  { name: 'wi-create-entry', usage: '/wi-create-entry [book=世界书名] key=<关键词> [name=标题] <正文>', description: 'ST 1.17+ 剧情中途即时向世界书写入新词条', insertText: '/wi-create-entry key= ', category: 'prompt' },
+  { name: 'reasoning-collapse', usage: '/reasoning-collapse', description: 'ST 1.17+ 一键折叠当前聊天中全部 AI 思维链块', insertText: '/reasoning-collapse', category: 'chat' },
+  { name: 'reasoning-expand', usage: '/reasoning-expand', description: 'ST 1.17+ 一键展开当前聊天中全部 AI 思维链块', insertText: '/reasoning-expand', category: 'chat' },
+  { name: 'hide-all', usage: '/hide-all', description: 'ST 聊天控制：一键将当前历史全部消息标记为隐藏（不发送给 AI）', insertText: '/hide-all', category: 'chat' },
+  { name: 'unhide-all', usage: '/unhide-all', description: 'ST 聊天控制：一键取消当前历史全部消息的隐藏状态', insertText: '/unhide-all', category: 'chat' },
   { name: 'persona-create', usage: '/persona-create name=<名称> <人设描述>', description: 'ST 1.15+ 创建一条新的玩家马甲人设并立即可用', insertText: '/persona-create name= ', category: 'prompt' },
   { name: 'persona-update', usage: '/persona-update name=<名称> <新描述>', description: 'ST 1.15+ 更新指定玩家马甲人设的描述', insertText: '/persona-update name= ', category: 'prompt' },
   { name: 'persona-delete', usage: '/persona-delete <名称>', description: 'ST 1.15+ 删除指定名称的玩家马甲人设', insertText: '/persona-delete ', category: 'prompt' },
@@ -373,6 +381,8 @@ const KNOWN_STSCRIPT_COMMANDS = new Set([
   'db-list', 'db-get', 'db-add', 'db-update', 'db-enable', 'db-disable', 'db-del',
   'delay', 'beep', 'abort', 'add', 'sub', 'mul', 'div', 'char-get', 'clipboard-set', 'branch-create', 'checkpoint-list',
   'note-interval', 'wi-get-timed-effect', 'wi-set-timed-effect',
+  'wi-list-entries', 'wi-get-entry', 'wi-set-entry', 'wi-create-entry',
+  'reasoning-collapse', 'reasoning-expand', 'hide-all', 'unhide-all',
   'persona-create', 'persona-update', 'persona-delete', 'persona-lock', 'length',
   'example-override', 'qr-list', 'qr-update', 'qr-delete',
   'member-disable', 'member-enable', 'member-trigger', 'note-depth', 'note-pos', 'getchatname', 'renamechat',
@@ -484,12 +494,26 @@ export interface TavernSlashScriptHost {
   resolveQuickReplyScript?: (target: string) => string | null;
   /** STscript `/qr-create`：动态创建/更新快捷回复按钮 */
   createQuickReply?: (params: { setName?: string; label: string; message: string }) => string;
-  /** ST 1.19 `/findwi` & `/getwi`：检索并读取世界书词条正文 */
+  /** ST 1.19 `/findwi` & `/getwi` & Wave 49 `/wi-get-entry`：检索并读取世界书词条正文 */
   queryWorldbookEntry?: (query: string, bookName?: string) => { found: boolean; bookName?: string; entryName?: string; content: string; enabled?: boolean };
-  /** ST 1.19 `/setwi`：动态修改世界书词条正文或启停状态 */
-  mutateWorldbookEntry?: (params: { query: string; bookName?: string; content?: string; enabled?: boolean }) => string;
-  /** ST 1.19 `/createwi`：快速写入一条新世界书词条 */
+  /** Wave 49 `/wi-list-entries`：列出指定或当前世界书的全部条目清单 */
+  listWorldbookEntries?: (bookName?: string, format?: 'text' | 'json') => string;
+  /** ST 1.19 `/setwi` & Wave 49 `/wi-set-entry`：动态修改世界书词条正文、开关、常驻、关键词或顺序 */
+  mutateWorldbookEntry?: (params: {
+    query: string;
+    bookName?: string;
+    content?: string;
+    enabled?: boolean;
+    constant?: boolean;
+    keywords?: string[];
+    order?: number;
+  }) => string;
+  /** ST 1.19 `/createwi` & Wave 49 `/wi-create-entry`：快速写入一条新世界书词条 */
   createWorldbookEntry?: (params: { bookName?: string; name: string; keywords: string[]; content: string }) => string;
+  /** Wave 49 `/reasoning-collapse` & `/reasoning-expand`：一键折叠或展开当前聊天全部思考块 */
+  setAllReasoningCollapsed?: (collapsed: boolean) => string;
+  /** Wave 49 `/hide-all` & `/unhide-all`：一键隐藏或恢复全部消息可见性 */
+  setHideAllMessages?: (hide: boolean) => string;
   /** STscript `/char-info [field]`：读取当前角色卡字段到管道 */
   getCharacterInfo?: (field?: string) => string;
   /** ST 1.19 `/expression-list [filter] [format=text|json|csv]`：列出当前角色已配置表情列表 */
@@ -3489,6 +3513,137 @@ const runPipelineSegments = async (
           if (isStandaloneSingle && res) host.notice(res);
         } else {
           host.notice('当前环境不支持 /wi-set-timed-effect');
+        }
+        break;
+      }
+
+      case 'wi-list-entries': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['book', 'file', 'format']));
+        const bookName = stripSurroundingQuotes(named.book || named.file || positional || '').trim() || undefined;
+        const format: 'text' | 'json' = String(named.format || '').toLowerCase() === 'json' ? 'json' : 'text';
+        if (host.listWorldbookEntries) {
+          const res = host.listWorldbookEntries(bookName, format);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /wi-list-entries');
+        }
+        break;
+      }
+
+      case 'wi-get-entry': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['book', 'file', 'uid', 'entry', 'key']));
+        const bookName = stripSurroundingQuotes(named.book || named.file || '').trim() || undefined;
+        const query = stripSurroundingQuotes(named.uid || named.entry || named.key || positional || state.pipe || '').trim();
+        if (!query) {
+          host.notice('用法：/wi-get-entry [book=世界书名] <词条名或关键词>');
+          break;
+        }
+        if (host.queryWorldbookEntry) {
+          const hit = host.queryWorldbookEntry(query, bookName);
+          state.pipe = hit.found ? hit.content : '';
+          if (isStandaloneSingle) {
+            host.notice(hit.found ? `📖 ${hit.bookName || '世界书'} · ${hit.entryName || query}：${hit.content.slice(0, 120)}` : `未找到世界书词条「${query}」`);
+          }
+        } else {
+          host.notice('当前环境不支持 /wi-get-entry');
+        }
+        break;
+      }
+
+      case 'wi-set-entry': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['book', 'file', 'field', 'key', 'uid', 'entry', 'enabled', 'constant', 'order']));
+        const bookName = stripSurroundingQuotes(named.book || named.file || '').trim() || undefined;
+        const query = stripSurroundingQuotes(named.uid || named.entry || named.key || '').trim();
+        const field = String(named.field || 'content').toLowerCase();
+        const rawVal = stripSurroundingQuotes(positional || state.pipe || '').trim();
+        if (!query) {
+          host.notice('用法：/wi-set-entry [book=世界书名] [field=content|enabled|constant|key|order] key=<词条名> <新值>');
+          break;
+        }
+        if (host.mutateWorldbookEntry) {
+          const params: Parameters<NonNullable<TavernSlashScriptHost['mutateWorldbookEntry']>>[0] = { query, bookName };
+          if (named.enabled !== undefined) {
+            params.enabled = !['off', 'false', '0'].includes(String(named.enabled).toLowerCase());
+          }
+          if (named.constant !== undefined) {
+            params.constant = ['on', 'true', '1'].includes(String(named.constant).toLowerCase());
+          }
+          if (named.order !== undefined && Number.isFinite(Number(named.order))) {
+            params.order = Math.round(Number(named.order));
+          }
+          if (rawVal) {
+            if (field === 'enabled') {
+              params.enabled = !['off', 'false', '0'].includes(rawVal.toLowerCase());
+            } else if (field === 'constant') {
+              params.constant = ['on', 'true', '1'].includes(rawVal.toLowerCase());
+            } else if (field === 'key' || field === 'keys' || field === 'keywords') {
+              params.keywords = parseSlashStringList(rawVal);
+            } else if (field === 'order' && Number.isFinite(Number(rawVal))) {
+              params.order = Math.round(Number(rawVal));
+            } else {
+              params.content = rawVal;
+            }
+          }
+          const res = host.mutateWorldbookEntry(params);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /wi-set-entry');
+        }
+        break;
+      }
+
+      case 'wi-create-entry': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['book', 'file', 'key', 'keys', 'name', 'comment']));
+        const bookName = stripSurroundingQuotes(named.book || named.file || '').trim() || undefined;
+        const name = stripSurroundingQuotes(named.name || named.comment || named.key || '').trim();
+        const keywords = parseSlashStringList(named.key || named.keys || name);
+        const content = stripSurroundingQuotes(positional || state.pipe || '').trim();
+        if (!content || (!name && keywords.length === 0)) {
+          host.notice('用法：/wi-create-entry [book=世界书名] key=<关键词> [name=标题] <正文>');
+          break;
+        }
+        if (host.createWorldbookEntry) {
+          const res = host.createWorldbookEntry({
+            bookName,
+            name: name || keywords[0] || '动态设定',
+            keywords,
+            content,
+          });
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /wi-create-entry');
+        }
+        break;
+      }
+
+      case 'reasoning-collapse':
+      case 'reasoning-expand': {
+        const collapsed = cmd === 'reasoning-collapse';
+        if (host.setAllReasoningCollapsed) {
+          const res = host.setAllReasoningCollapsed(collapsed);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice(`当前环境不支持 /${cmd}`);
+        }
+        break;
+      }
+
+      case 'hide-all':
+      case 'unhide-all': {
+        const hide = cmd === 'hide-all';
+        if (host.setHideAllMessages) {
+          const res = host.setHideAllMessages(hide);
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else if (host.setHideRange) {
+          host.setHideRange(0, 999999, hide);
+          state.pipe = hide ? 'hidden' : 'visible';
+        } else {
+          host.notice(`当前环境不支持 /${cmd}`);
         }
         break;
       }

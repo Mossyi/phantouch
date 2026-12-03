@@ -2203,6 +2203,19 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
     }
     if (imageFiles.length > 0) {
       processImageFiles(imageFiles);
+      return;
+    }
+    const genCfg = store.getGenerationConfig();
+    if (genCfg.pasteLongTextAsFile === true && typeof File !== 'undefined') {
+      const pastedText = e.clipboardData?.getData('text/plain') || '';
+      const threshold = genCfg.pasteLongTextThreshold ?? 3000;
+      if (pastedText.length >= threshold) {
+        e.preventDefault();
+        const stamp = new Date().toISOString().slice(11, 19).replace(/:/g, '');
+        const txtFile = new File([pastedText], `pasted_${stamp}.txt`, { type: 'text/plain' });
+        void processTextAttachmentFiles([txtFile]);
+        showFeatureNotice(`📎 检测到 ${pastedText.length.toLocaleString()} 字长文本，已自动转为 .txt 附件`);
+      }
     }
   };
 
@@ -2396,6 +2409,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
       lastCharMessage: lastChar ? immersiveHistoryText(lastChar.content).slice(0, 2000) : '',
       lastMessageTimestamp: lastMsg?.timestamp,
       lastMessageId: Math.max(0, visible.length - 1),
+      chatLength: visible.length,
+      activeWorldbooks: loadTavernWorldbooks()
+        .filter((b) => b.enabled && (!b.boundCardIds?.length || b.boundCardIds.includes(activeCard.id)))
+        .map((b) => b.name),
       currentSwipeId: lastChar?.activeCandidateIndex ?? 0,
       lastSwipeId: Math.max(0, (lastChar?.candidateReplies?.length || 1) - 1),
       defaultExpression: store.getGenerationConfig().fallbackEmotion || 'neutral',
@@ -4940,7 +4957,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
         commitTimingState: false,
         chatBoundWorldbookIds,
         personaBoundWorldbookIds,
-        includeNames: true,
+        includeNames: generationConfig.worldbookIncludeNames !== false,
         wiFormat: ecoPresetFormats.wiFormat,
         scanData: { trigger: generationTrigger },
       },
@@ -8050,13 +8067,66 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
             enabled: hit.entry.enabled,
           };
         },
-        mutateWorldbookEntry: ({ query, bookName, content, enabled }) => {
+        listWorldbookEntries: (bookName, format) => {
+          const books = loadTavernWorldbooks();
+          const target = bookName
+            ? books.find((b) => b.name.toLowerCase().includes(bookName.toLowerCase()))
+            : (books.find((b) => b.id === activeCard.linkedWorldbookId) || books.find((b) => b.enabled) || books[0]);
+          if (!target) return bookName ? `未找到匹配「${bookName}」的世界书` : '当前暂无可用世界书';
+          if (format === 'json') {
+            return JSON.stringify(target.entries.map((e) => ({
+              id: e.id,
+              name: e.name || e.keywords[0] || '',
+              enabled: e.enabled,
+              constant: e.constant,
+              order: e.order ?? e.priority ?? 100,
+              keywords: e.keywords,
+            })));
+          }
+          if (target.entries.length === 0) return `世界书《${target.name}》暂无词条`;
+          return `《${target.name}》(${target.entries.length}条)：${target.entries.slice(0, 25).map((e) => `${e.enabled ? (e.constant ? '🔵' : '🟢') : '⚪'}${e.name || e.keywords[0] || e.id}`).join('、')}${target.entries.length > 25 ? '…' : ''}`;
+        },
+        mutateWorldbookEntry: ({ query, bookName, content, enabled, constant, keywords, order }) => {
           const books = loadTavernWorldbooks();
           const hit = findWorldbookEntryByQuery(books, query, { cardId: activeCard.id, bookName });
           if (!hit) return `未在世界书中找到「${query}」`;
-          const updated = updateWorldbookEntryContent(books, hit.book.id, hit.entry.id, { content, enabled });
+          let updated = updateWorldbookEntryContent(books, hit.book.id, hit.entry.id, { content, enabled });
+          if (constant !== undefined || keywords !== undefined || order !== undefined) {
+            updated = updated.map((b) => (
+              b.id !== hit.book.id
+                ? b
+                : {
+                    ...b,
+                    updatedAt: Date.now(),
+                    entries: b.entries.map((e) => (
+                      e.id !== hit.entry.id
+                        ? e
+                        : {
+                            ...e,
+                            ...(constant !== undefined ? { constant } : {}),
+                            ...(keywords !== undefined ? { keywords } : {}),
+                            ...(order !== undefined ? { order, priority: order } : {}),
+                          }
+                    )),
+                  }
+            ));
+          }
           saveTavernWorldbooks(updated);
           return `已更新世界书「${hit.book.name}」条目「${hit.entry.name || query}」`;
+        },
+        setAllReasoningCollapsed: (collapsed) => {
+          window.dispatchEvent(new CustomEvent('ycy:tavern-reasoning-fold', { detail: { open: !collapsed } }));
+          return collapsed ? '🧠 已一键折叠当前对话全部 AI 思维链块' : '🧠 已一键展开当前对话全部 AI 思维链块';
+        },
+        setHideAllMessages: (hide) => {
+          const cur = messagesRef.current;
+          if (cur.length === 0) return '当前对话暂无消息';
+          const next = cur.map((m) => ({ ...m, hiddenFromAi: hide ? true : undefined }));
+          messagesRef.current = next;
+          setMessages(next);
+          void store.saveSessionAsync(activeCard.id, next);
+          noteMemorySourcesChanged(next);
+          return hide ? `👁️ 已隐藏全部 ${next.length} 条消息（不计入上下文）` : `👁️ 已恢复全部 ${next.length} 条消息参与上下文`;
         },
         createWorldbookEntry: ({ bookName, name, keywords, content }) => {
           const res = appendQuickWorldbookEntry(loadTavernWorldbooks(), {
@@ -9370,7 +9440,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, onOpenCardWriter, o
               commitTimingState: true,
               chatBoundWorldbookIds,
               personaBoundWorldbookIds,
-              includeNames: true,
+              includeNames: currentGenerationConfig.worldbookIncludeNames !== false,
               wiFormat: presetFormats.wiFormat,
               extraScanTexts: [authorNoteScanText, summaryScanText, ...slashScanTexts].filter(Boolean),
               contextWindowTokens: currentGenerationConfig.contextWindowTokens,

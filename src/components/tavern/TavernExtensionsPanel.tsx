@@ -45,11 +45,14 @@ import {
   applyTavernRegexPresetById,
   captureTavernRegexPreset,
   debugStRegexScripts,
+  duplicateStRegexScript,
+  exportSingleStRegexScriptJson,
   exportStRegexScriptsJson,
   importStRegexScripts,
   installBuiltInStRegexPack,
   loadGlobalStRegexScripts,
   loadTavernRegexPresets,
+  moveStRegexScript,
   saveGlobalStRegexScripts,
   saveTavernRegexPresets,
   testStRegexScriptLive,
@@ -465,25 +468,6 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
       || s.replaceString.toLowerCase().includes(q)
     ));
   }, [stRegexScripts, regexQuery]);
-
-  const handleCloneRegexScript = (script: SillyTavernRegexScript) => {
-    if (stRegexScripts.length >= MAX_ST_REGEX_SCRIPTS) {
-      flashNotice(`最多保存 ${MAX_ST_REGEX_SCRIPTS} 条 ST 正则脚本`);
-      return;
-    }
-    const cloned: SillyTavernRegexScript = {
-      ...script,
-      id: `strx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-      scriptName: `${script.scriptName} (副本)`.slice(0, 100),
-      placement: [...script.placement],
-      trimStrings: [...script.trimStrings],
-    };
-    const idx = stRegexScripts.findIndex((item) => item.id === script.id);
-    const next = [...stRegexScripts];
-    if (idx >= 0) next.splice(idx + 1, 0, cloned);
-    else next.push(cloned);
-    commitStRegex(next, `已复制正则脚本「${script.scriptName}」`);
-  };
 
   const handleBulkToggleFilteredRegex = (nextDisabled: boolean) => {
     if (filteredStRegexScripts.length === 0) return;
@@ -1514,11 +1498,64 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                     </div>
                     <p className="mt-1.5 truncate font-mono text-[9px] text-slate-500">{script.findRegex}</p>
                   </div>
-                  <div className="flex shrink-0 gap-1">
+                  <div className="flex shrink-0 flex-wrap items-center gap-1">
+                    {stRegexScripts.length > 1 && (() => {
+                      const rawIdx = stRegexScripts.findIndex((item) => item.id === script.id);
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            disabled={rawIdx <= 0}
+                            onClick={() => {
+                              const res = moveStRegexScript(stRegexScripts, script.id, 'up');
+                              if (res.moved) commitStRegex(res.scripts, `已上移「${script.scriptName}」执行顺位`);
+                            }}
+                            title="上移执行顺位（正则链自上而下依次执行）"
+                            aria-label={`上移 ${script.scriptName}`}
+                            className="rounded-lg border border-violet-100 bg-white px-1.5 py-1 text-[10px] font-black text-violet-600 hover:bg-violet-50 disabled:opacity-30"
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            disabled={rawIdx < 0 || rawIdx >= stRegexScripts.length - 1}
+                            onClick={() => {
+                              const res = moveStRegexScript(stRegexScripts, script.id, 'down');
+                              if (res.moved) commitStRegex(res.scripts, `已下移「${script.scriptName}」执行顺位`);
+                            }}
+                            title="下移执行顺位"
+                            aria-label={`下移 ${script.scriptName}`}
+                            className="rounded-lg border border-violet-100 bg-white px-1.5 py-1 text-[10px] font-black text-violet-600 hover:bg-violet-50 disabled:opacity-30"
+                          >
+                            ↓
+                          </button>
+                        </>
+                      );
+                    })()}
                     <button
                       type="button"
-                      onClick={() => handleCloneRegexScript(script)}
-                      title="复制此正则脚本"
+                      onClick={() => {
+                        const safeName = (script.scriptName || 'regex_script').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 36);
+                        void exportTextFile(`${safeName}.json`, exportSingleStRegexScriptJson(script), { dialogTitle: '导出单条 ST 正则 JSON' });
+                        setNotice(`已导出单条正则「${script.scriptName}」`);
+                      }}
+                      title="导出单条 SillyTavern 正则 JSON"
+                      aria-label={`导出 ${script.scriptName}`}
+                      className="rounded-lg border border-violet-100 bg-white p-1.5 text-sky-600 hover:bg-sky-50"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const res = duplicateStRegexScript(stRegexScripts, script.id);
+                        if (!res.duplicated) {
+                          setNotice(res.reason === 'limit' ? `最多保存 ${MAX_ST_REGEX_SCRIPTS} 条全局正则脚本` : '克隆失败');
+                          return;
+                        }
+                        commitStRegex(res.scripts, `已克隆正则脚本「${res.duplicated.scriptName}」`);
+                      }}
+                      title="克隆此正则脚本副本"
                       aria-label={`复制 ${script.scriptName}`}
                       className="rounded-lg border border-violet-100 bg-white p-1.5 text-slate-500 hover:bg-amber-50 hover:text-amber-600"
                     >

@@ -1127,3 +1127,29 @@ export function extractScopedInlineStyles(
     scopedCss: cssBlocks.join('\n').slice(0, 12_000),
   };
 }
+
+/**
+ * Wave 49 (ST `power-user.js` Clean Copy):
+ * 剥离思考块、社区状态栏/MVU/变量/样式/脚本/折叠面板等非叙事脏标签，输出适合存档或转写的纯净小说正文。
+ */
+export function extractCleanStoryCopy(raw: string): string {
+  const src = String(raw || '');
+  if (!src.trim()) return '';
+  let text = stripThinkingArtifacts(src, false);
+  // 移除思考块后，剥离社区状态栏、变量补丁、样式、脚本与折叠块
+  text = text
+    .replace(/<(custom-style|style|script|UpdateVariable|variable_update|mvu_update|JSONPatch|status_block|StatusBlock|status_panel|char_status|status[1-9]|status|options|choices|details|shock)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<(?:custom-style|style|script|UpdateVariable|variable_update|mvu_update|JSONPatch|status_block|StatusBlock|status_panel|char_status|status[1-9]|status|options|choices|details|shock)\b[^>]*>[\s\S]*$/gi, '')
+    .replace(/<\s*(?:StatusPlaceHolderImpl|Map)\b[^>]*\/?\s*>/gi, '')
+    .replace(/<\s*\/?\s*(?:content|summary)\b[^>]*>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/\[(?:IMG|QR)\s*:[^\]]*\]/gi, '')
+    .replace(/<qr-btn\b[^>]*>[\s\S]*?<\/qr-btn>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|section|article|blockquote|li|tr|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return text;
+}

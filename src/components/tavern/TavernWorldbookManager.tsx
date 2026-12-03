@@ -57,6 +57,7 @@ import {
   importTavernWorldbooks,
   loadTavernWorldbooks,
   matchTavernWorldbooks,
+  migrateWorldbookCardBindings,
   normalizeTavernWorldbooks,
   parseMarkdownOrCsvToWorldbook,
   saveTavernWorldbooks,
@@ -120,6 +121,7 @@ export const TavernWorldbookManager: React.FC = () => {
   const [entryMacroCursor, setEntryMacroCursor] = useState(0);
   const [entryMacroForceOpen, setEntryMacroForceOpen] = useState(false);
   const [selectedFolder, setSelectedFolder] = useState<string>('');
+  const [relinkSourceBookId, setRelinkSourceBookId] = useState<string>('');
   const mdCsvFileRef = useRef<HTMLInputElement>(null);
   const [reindexStart, setReindexStart] = useState(100);
   const [reindexStep, setReindexStep] = useState(10);
@@ -1231,6 +1233,60 @@ export const TavernWorldbookManager: React.FC = () => {
                   );
                 })}
               </div>
+              {books.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5 border-t border-pink-100/80 pt-2 text-[9px]">
+                  <span className="font-bold text-slate-500">🔗 跨角色批量迁入绑定（ST 1.17）：</span>
+                  <select
+                    aria-label="选择要迁移绑定的源世界书"
+                    value={relinkSourceBookId}
+                    onChange={(e) => setRelinkSourceBookId(e.target.value)}
+                    className="min-w-[8rem] flex-1 rounded-lg border border-pink-200 bg-white px-2 py-1 text-[9px] font-bold text-slate-700 outline-none"
+                  >
+                    <option value="">选择旧世界书，把其关联角色批量改绑到本书…</option>
+                    {books
+                      .filter((b) => b.id !== selected.id)
+                      .map((b) => {
+                        const linkedCnt = availableCards.filter((c) => c.linkedWorldbookId === b.id).length;
+                        const boundCnt = b.boundCardIds?.length || 0;
+                        return (
+                          <option key={b.id} value={b.id}>
+                            《{b.name}》（绑定 {Math.max(boundCnt, linkedCnt)} 张卡）
+                          </option>
+                        );
+                      })}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!relinkSourceBookId}
+                    onClick={async () => {
+                      if (!relinkSourceBookId) return;
+                      const res = migrateWorldbookCardBindings(booksRef.current, relinkSourceBookId, selected.id, availableCards);
+                      if (res.reason) {
+                        setNotice(res.reason);
+                        return;
+                      }
+                      if (!commit(res.books, `已将 ${res.migratedBoundIds.length} 张角色的绑定迁移至《${selected.name}》`)) return;
+                      if (res.relinkedCardIds.length > 0) {
+                        const store = TavernStore.getInstance();
+                        await Promise.all(
+                          res.relinkedCardIds.map((cardId) =>
+                            store.patchCardInPlaceAsync(cardId, (cur) => ({
+                              ...cur,
+                              linkedWorldbookId: selected.id,
+                              worldBookName: selected.name,
+                            })),
+                          ),
+                        );
+                        setAvailableCards(store.getCards());
+                      }
+                      setRelinkSourceBookId('');
+                    }}
+                    className="shrink-0 rounded-lg bg-indigo-600 px-2.5 py-1 text-[9px] font-black text-white shadow-xs hover:bg-indigo-700 disabled:opacity-40"
+                  >
+                    批量改绑
+                  </button>
+                </div>
+              )}
             </div>
             <div className="grid grid-cols-3 gap-2">
               <button

@@ -249,6 +249,8 @@ export interface TavernGenerationConfig {
   worldbookDefaultCaseSensitive?: boolean;
   /** ST 1.19 `world_info_match_whole_words`：世界书全局默认整词匹配 */
   worldbookDefaultMatchWholeWords?: boolean;
+  /** Wave 49 (ST `world_info_include_names`): 世界书关键词扫描时是否把发言人/角色姓名纳入扫描文本（默认 true；设为 false 避免角色名误触） */
+  worldbookIncludeNames?: boolean;
   /** ST 1.19 右滑/右箭头越过最后一条候选时自动生成新候选回复（默认开启） */
   swipeRightToGenerate?: boolean;
   /** ST 1.19 `extensions/tts: narrate_translated_only`：存在双语译文时优先朗读中文译文 */
@@ -259,6 +261,10 @@ export interface TavernGenerationConfig {
   ttsPlaybackRate?: number;
   /** ST 1.19 `reasoning.js`：思维链解析模板预设（auto / think_xml / thinking_xml / thought_xml / bracket_thought / thinking_process / custom） */
   reasoningTemplateId?: 'auto' | 'think_xml' | 'thinking_xml' | 'thought_xml' | 'bracket_thought' | 'thinking_process' | 'custom';
+  /** Wave 49 (ST `power-user.js: paste_long_text_as_file`): 粘贴超长文本时自动转为轻量 .txt 聊天附件 */
+  pasteLongTextAsFile?: boolean;
+  /** Wave 49: 长粘贴转附件触发字数阈值（1000..20000，默认 3000） */
+  pasteLongTextThreshold?: number;
   /** ST 1.19 `restore_user_input`：请求中止或报错且未生成有效回复时，自动把用户输入还原回输入框（默认 true） */
   restoreUserInput?: boolean;
   /** ST 1.19 `openai.js: request_images`：请求原生多模态生图返回（Gemini responseModalities / OpenRouter modalities） */
@@ -623,6 +629,7 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
       : {}),
     ...(raw.worldbookDefaultCaseSensitive === true ? { worldbookDefaultCaseSensitive: true } : {}),
     ...(raw.worldbookDefaultMatchWholeWords === true ? { worldbookDefaultMatchWholeWords: true } : {}),
+    ...(raw.worldbookIncludeNames === false ? { worldbookIncludeNames: false } : {}),
     ...(raw.swipeRightToGenerate === false ? { swipeRightToGenerate: false } : {}),
     ...(raw.ttsNarrateTranslatedOnly === true ? { ttsNarrateTranslatedOnly: true } : {}),
     ...(raw.ttsIgnoreBrackets === true ? { ttsIgnoreBrackets: true } : {}),
@@ -631,6 +638,10 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
       : {}),
     ...(typeof raw.reasoningTemplateId === 'string' && ['think_xml', 'thinking_xml', 'thought_xml', 'bracket_thought', 'thinking_process', 'custom'].includes(raw.reasoningTemplateId)
       ? { reasoningTemplateId: raw.reasoningTemplateId as TavernGenerationConfig['reasoningTemplateId'] }
+      : {}),
+    ...(raw.pasteLongTextAsFile === true ? { pasteLongTextAsFile: true } : {}),
+    ...(raw.pasteLongTextThreshold !== undefined && Number.isFinite(Number(raw.pasteLongTextThreshold)) && Number(raw.pasteLongTextThreshold) !== 3000
+      ? { pasteLongTextThreshold: finiteNumber(raw.pasteLongTextThreshold, 3000, 1000, 20_000, 0) }
       : {}),
     ...(raw.restoreUserInput === false ? { restoreUserInput: false } : {}),
     ...(raw.requestInlineImages === true ? { requestInlineImages: true } : {}),
