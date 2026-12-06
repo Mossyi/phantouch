@@ -12,6 +12,7 @@ export const TAVERN_DATA_BANK_KEY = 'ycy_tavern_data_bank_v1';
 export const MAX_DATA_BANK_DOCS = 24;
 export const MAX_DATA_BANK_CHUNKS_PER_DOC = 160;
 export const MAX_DATA_BANK_DOC_CHARS = 120_000;
+const MAX_DATA_BANK_BACKUP_CHUNK_CHARS = 2_000;
 
 export interface TavernDataBankChunk {
   id: string;
@@ -41,26 +42,37 @@ export interface TavernDataBankDoc {
   updatedAt: number;
 }
 
+// Stored keys join the persisted card ID (160) and branch ID (80) with one separator.
+const MAX_DATA_BANK_SESSION_KEY_CHARS = 241;
+const normalizeDataBankSessionKey = (value: unknown): string | undefined => {
+  const clean = typeof value === 'string' ? value.trim() : '';
+  return clean && clean.length <= MAX_DATA_BANK_SESSION_KEY_CHARS ? clean : undefined;
+};
+
 export const resolveDataBankDocScope = (doc: Pick<TavernDataBankDoc, 'scope' | 'boundCardIds' | 'boundSessionKey'>): TavernDataBankScope => {
-  if (doc.scope === 'chat' && doc.boundSessionKey?.trim()) return 'chat';
+  if (doc.scope === 'chat') return 'chat';
   if (doc.boundSessionKey?.trim() && doc.scope !== 'global' && doc.scope !== 'character') return 'chat';
   if (doc.scope === 'character' || (doc.boundCardIds && doc.boundCardIds.length > 0)) return 'character';
   return 'global';
 };
 
-export const isDataBankDocActiveForContext = (
-  doc: TavernDataBankDoc,
-  cardId?: string,
-  sessionKey?: string,
+export const matchesDataBankDocContext = (
+  doc: Pick<TavernDataBankDoc, 'scope' | 'boundCardIds' | 'boundSessionKey'>,
+  cardId?: string, sessionKey?: string,
 ): boolean => {
-  if (!doc.enabled) return false;
   const scope = resolveDataBankDocScope(doc);
   if (scope === 'global') return true;
+  const cardMatches = Boolean(cardId && doc.boundCardIds?.includes(cardId));
   if (scope === 'chat') {
-    return Boolean(sessionKey && doc.boundSessionKey === sessionKey);
+    return Boolean(sessionKey && normalizeDataBankSessionKey(doc.boundSessionKey) === sessionKey
+      && (!doc.boundCardIds?.length || cardMatches));
   }
-  return Boolean(cardId && doc.boundCardIds.includes(cardId));
+  return cardMatches;
 };
+
+export const isDataBankDocActiveForContext = (doc: TavernDataBankDoc, cardId?: string, sessionKey?: string): boolean => (
+  doc.enabled && matchesDataBankDocContext(doc, cardId, sessionKey)
+);
 
 const tokenizeText = (input: string): string[] => {
   const lower = String(input || '').toLowerCase();
@@ -172,7 +184,7 @@ export const normalizeDataBankDocs = (raw: unknown): TavernDataBankDoc[] => {
           .filter((c): c is Record<string, unknown> => Boolean(c) && typeof c === 'object')
           .slice(0, MAX_DATA_BANK_CHUNKS_PER_DOC)
           .map((c, idx) => {
-            const text = typeof c.text === 'string' ? c.text.trim().slice(0, 2_000) : '';
+            const text = typeof c.text === 'string' ? c.text.trim().slice(0, MAX_DATA_BANK_BACKUP_CHUNK_CHARS) : '';
             if (!text) return null;
             return {
               id: typeof c.id === 'string' && c.id.trim() ? c.id.trim().slice(0, 40) : `chunk_${idx}`,
@@ -189,11 +201,9 @@ export const normalizeDataBankDocs = (raw: unknown): TavernDataBankDoc[] => {
     const boundCardIds = Array.isArray(obj.boundCardIds)
       ? [...new Set(obj.boundCardIds.filter((cid): cid is string => typeof cid === 'string').map((cid) => cid.trim()).filter(Boolean))].slice(0, 50)
       : [];
-    const boundSessionKey = typeof obj.boundSessionKey === 'string' && obj.boundSessionKey.trim()
-      ? obj.boundSessionKey.trim().slice(0, 160)
-      : undefined;
+    const boundSessionKey = normalizeDataBankSessionKey(obj.boundSessionKey);
     const rawScope = obj.scope === 'global' || obj.scope === 'character' || obj.scope === 'chat' ? obj.scope : undefined;
-    const scope: TavernDataBankScope = rawScope === 'chat' && boundSessionKey
+    const scope: TavernDataBankScope = rawScope === 'chat'
       ? 'chat'
       : rawScope === 'character' || boundCardIds.length > 0
         ? 'character'
@@ -207,6 +217,7 @@ export const normalizeDataBankDocs = (raw: unknown): TavernDataBankDoc[] => {
       ...(scope === 'chat' && boundSessionKey ? { boundSessionKey } : {}),
       chunkSize: Number.isFinite(Number(obj.chunkSize)) ? Math.min(1_500, Math.max(180, Math.round(Number(obj.chunkSize)))) : 500,
       overlap: Number.isFinite(Number(obj.overlap)) ? Math.min(400, Math.max(0, Math.round(Number(obj.overlap)))) : 80,
+      ...(typeof obj.forceChunkDelimiter === 'string' && obj.forceChunkDelimiter.length > 0 ? { forceChunkDelimiter: obj.forceChunkDelimiter.slice(0, 40) } : {}),
       chunks,
       createdAt: Number.isFinite(Number(obj.createdAt)) && Number(obj.createdAt) > 0 ? Math.round(Number(obj.createdAt)) : Date.now(),
       updatedAt: Number.isFinite(Number(obj.updatedAt)) && Number(obj.updatedAt) > 0 ? Math.round(Number(obj.updatedAt)) : Date.now(),
@@ -295,7 +306,10 @@ export const createTavernDataBankDocChecked = (
   const { chunks, error } = splitDataBankText(normalizedText, chunkSize, overlap, options?.forceChunkDelimiter);
   if (error) return { doc: null, error };
   const now = Date.now();
-  const boundSessionKey = options?.boundSessionKey?.trim().slice(0, 160) || undefined;
+  const boundSessionKey = normalizeDataBankSessionKey(options?.boundSessionKey);
+  if ((options?.scope === 'chat' || options?.boundSessionKey) && !boundSessionKey) {
+    return { doc: null, error: '缺少有效的聊天分支绑定，未保存文档' };
+  }
   const boundCardIds = options?.boundCardIds || [];
   const scope: TavernDataBankScope = options?.scope === 'chat' && boundSessionKey
     ? 'chat'
@@ -345,19 +359,22 @@ export const moveDataBankDocScope = (
     if (targetScope === 'global') {
       return { ...doc, scope: 'global', boundCardIds: [], boundSessionKey: undefined, updatedAt: now };
     }
-    if (targetScope === 'chat' && target.sessionKey?.trim()) {
+    if (targetScope === 'chat') {
+      const key = normalizeDataBankSessionKey(target.sessionKey);
+      if (!key) return doc;
       return {
         ...doc,
         scope: 'chat',
         boundCardIds: target.cardId ? [target.cardId] : doc.boundCardIds,
-        boundSessionKey: target.sessionKey.trim().slice(0, 160),
+        boundSessionKey: key,
         updatedAt: now,
       };
     }
     const nextCards = target.cardId ? [target.cardId] : doc.boundCardIds;
+    if (!nextCards.length) return doc;
     return {
       ...doc,
-      scope: nextCards.length > 0 ? 'character' : 'global',
+      scope: 'character',
       boundCardIds: nextCards,
       boundSessionKey: undefined,
       updatedAt: now,
@@ -387,7 +404,27 @@ export const parseTavernDataBankBackupJson = (
         ? (parsed as { docs: unknown[] }).docs
         : null;
     if (!list) return { docs: [], error: '不是有效的 Data Bank 备份 JSON（缺少 docs 数组）' };
+    if (list.length > MAX_DATA_BANK_DOCS) {
+      return { docs: [], error: '备份文档数超过 ' + MAX_DATA_BANK_DOCS + '，请拆分后导入' };
+    }
+    for (const [index, item] of list.entries()) {
+      const doc = item && typeof item === 'object' && !Array.isArray(item) ? item as Record<string, unknown> : null;
+      const label = doc && typeof doc.title === 'string' && doc.title.trim() ? '「' + doc.title.trim().slice(0, 80) + '」' : '第 ' + (index + 1) + ' 份文档';
+      if (!doc || !Array.isArray(doc.chunks) || !doc.chunks.length) return { docs: [], error: label + '缺少有效分段，未导入' };
+      if (doc.chunks.length > MAX_DATA_BANK_CHUNKS_PER_DOC) {
+        return { docs: [], error: label + '超过 ' + MAX_DATA_BANK_CHUNKS_PER_DOC + ' 段，请拆分后导入' };
+      }
+      for (const [position, chunk] of doc.chunks.entries()) {
+        const text = chunk && typeof chunk === 'object' && !Array.isArray(chunk) && typeof chunk.text === 'string' ? chunk.text.trim() : '';
+        const prefix = label + '第 ' + (position + 1) + ' 段';
+        if (!text) return { docs: [], error: prefix + '没有有效正文，未导入' };
+        if (text.length > MAX_DATA_BANK_BACKUP_CHUNK_CHARS) {
+          return { docs: [], error: prefix + '超过 ' + MAX_DATA_BANK_BACKUP_CHUNK_CHARS + ' 字符，请拆分后导入' };
+        }
+      }
+    }
     const docs = normalizeDataBankDocs(list);
+    if (docs.length !== list.length) return { docs: [], error: '备份包含重复文档 ID，未导入' };
     if (docs.length === 0) return { docs: [], error: '备份文件中未找到有效知识库文档片段' };
     return { docs };
   } catch {
@@ -401,7 +438,11 @@ export const mergeTavernDataBankDocs = (
 ): { docs: TavernDataBankDoc[]; added: number; skipped: number } => {
   const next = [...existing];
   const existingIds = new Set(existing.map((d) => d.id));
-  const existingSigs = new Set(existing.map((d) => `${d.title.trim().toLowerCase()}::${d.chunks.length}`));
+  const signature = (d: TavernDataBankDoc) => JSON.stringify([
+    d.title.trim().toLowerCase(), d.scope ?? 'global', [...(d.boundCardIds ?? [])].sort(), d.boundSessionKey ?? '',
+    d.enabled, d.chunks.map((c) => c.text),
+  ]);
+  const existingSigs = new Set(existing.map(signature));
   let added = 0;
   let skipped = 0;
   for (const doc of incoming) {
@@ -409,14 +450,16 @@ export const mergeTavernDataBankDocs = (
       skipped += 1;
       continue;
     }
-    const sig = `${doc.title.trim().toLowerCase()}::${doc.chunks.length}`;
-    if (existingIds.has(doc.id) || existingSigs.has(sig)) {
+    const sig = signature(doc);
+    if (existingSigs.has(sig)) {
       skipped += 1;
       continue;
     }
-    existingIds.add(doc.id);
+    let id = doc.id;
+    for (let i = 2; existingIds.has(id); i += 1) id = doc.id.slice(0, 68) + '_import_' + i;
+    existingIds.add(id);
     existingSigs.add(sig);
-    next.unshift(doc);
+    next.unshift(id === doc.id ? doc : { ...doc, id });
     added += 1;
   }
   return { docs: next.slice(0, MAX_DATA_BANK_DOCS), added, skipped };

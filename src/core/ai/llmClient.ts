@@ -278,7 +278,9 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
     ...(raw.requestImageResolution === 'low' || raw.requestImageResolution === 'high' || raw.requestImageResolution === 'auto'
       ? { requestImageResolution: raw.requestImageResolution }
       : {}),
-    ...(Number.isFinite(thinkingBudget) && thinkingBudget > 0 ? { thinkingBudget: Math.min(32_768, Math.max(128, Math.round(thinkingBudget))) } : {}),
+    ...(Number.isFinite(thinkingBudget) && thinkingBudget >= 0
+      ? { thinkingBudget: thinkingBudget === 0 ? 0 : Math.min(32_768, Math.max(128, Math.round(thinkingBudget))) }
+      : {}),
     ...(raw.enablePromptCache === true ? { enablePromptCache: true } : {}),
     ...(raw.promptCacheTtl === '1h' || raw.promptCacheTtl === '5m' ? { promptCacheTtl: raw.promptCacheTtl } : {}),
     ...(raw.enableWebSearch === true ? { enableWebSearch: true } : {}),
@@ -2016,6 +2018,7 @@ export class LLMClient {
         consumeChunk,
         { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: '流式 API 请求超过 90 秒' },
       );
+      sse.flush();
       resp = result.response;
       responseText = result.text;
       if (resp.ok || reply) break;
@@ -2264,6 +2267,7 @@ export class LLMClient {
       consumeChunk,
       { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: '火山方舟流式请求超过 90 秒' },
     );
+    sse.flush();
     if (!resp.ok) {
       let errMsg = responseText.slice(0, 2000);
       try {

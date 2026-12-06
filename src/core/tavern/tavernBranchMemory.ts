@@ -700,13 +700,24 @@ export const loadBranchLibrary = (cardId: string, legacy: unknown, messages: Tav
   return migrateLegacyBranchMemory(legacy, messages);
 };
 
-export const loadBranchLibraryAsync = async (cardId: string, legacy: unknown, messages: TavernMemoryMessage[]): Promise<TavernBranchLibrary> => {
+const readStoredBranchLibraryAsync = async (cardId: string) => {
   const record = await loadTavernBranchRecord(cardId);
   const local = readStoredLibrary(cardId);
   const storedLibrary = normalizeBranchLibrary(record?.library);
   storageRevision = Math.max(storageRevision, record?.revision || 0, branchStorageRevision(local));
   const library = storedLibrary && (!normalizeBranchLibrary(local) || record!.revision > branchStorageRevision(local))
     ? storedLibrary : normalizeBranchLibrary(local);
+  return { library, selectedRaw: library ? (library === storedLibrary ? record?.library : local) : null };
+};
+
+/** Read a branch identity without fabricating one from a missing or unhydrated library. */
+export const readPersistedTavernActiveBranchId = async (cardId: string): Promise<string | undefined> => {
+  const { selectedRaw } = await readStoredBranchLibraryAsync(cardId);
+  return cleanId((selectedRaw as { activeSessionId?: unknown } | null)?.activeSessionId) || undefined;
+};
+
+export const loadBranchLibraryAsync = async (cardId: string, legacy: unknown, messages: TavernMemoryMessage[]): Promise<TavernBranchLibrary> => {
+  const { library } = await readStoredBranchLibraryAsync(cardId);
   return library ? reconcileBranchLibrary(library, messages) : migrateLegacyBranchMemory(legacy, messages);
 };
 

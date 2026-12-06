@@ -104,7 +104,7 @@ export interface TavernArchivesModalProps {
   onChangeRenameDraft: (val: string) => void;
   onCommitRename: (archive: TavernChatArchive) => void;
   onTogglePin: (archive: TavernChatArchive) => void;
-  onUpdateTags?: (archive: TavernChatArchive, nextTags: string[]) => void;
+  onUpdateTags?: (archive: TavernChatArchive, operation: { tag: string; action: 'add' | 'remove' }) => void;
   onDuplicate: (archive: TavernChatArchive) => void;
   onDelete: (archive: TavernChatArchive) => void;
   onRestore: (archive: TavernChatArchive) => void;
@@ -169,14 +169,13 @@ export const TavernArchivesModal: React.FC<TavernArchivesModalProps> = ({
     if (!clean) return;
     const existing = archive.tags || [];
     if (existing.some((t) => t.toLowerCase() === clean.toLowerCase()) || existing.length >= 8) return;
-    onUpdateTags(archive, [...existing, clean]);
+    onUpdateTags(archive, { tag: clean, action: 'add' });
     setTagDraft('');
   };
 
   const removeTagFromArchive = (archive: TavernChatArchive, tagToRemove: string) => {
     if (!onUpdateTags) return;
-    const next = (archive.tags || []).filter((t) => t !== tagToRemove);
-    onUpdateTags(archive, next);
+    onUpdateTags(archive, { tag: tagToRemove, action: 'remove' });
     if (selectedArchiveTag === tagToRemove && !archives.some((a) => a.id !== archive.id && (a.tags || []).includes(tagToRemove))) {
       setSelectedArchiveTag('');
     }

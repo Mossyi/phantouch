@@ -294,6 +294,7 @@ export class DZMMApiClient {
         sse.push(decoder.decode(value, { stream: true }));
       }
       sse.push(decoder.decode());
+      sse.flush();
     } catch (error) {
       reader.cancel().catch(() => {});
       if (timedOut) throw new Error('DZMM 请求超过 90 秒');

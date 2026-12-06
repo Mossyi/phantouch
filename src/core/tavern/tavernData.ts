@@ -1,3 +1,5 @@
+import { normalizeMessageEditHistory } from './tavernMessageEditHistory';
+import { maxTavernMessageImages, MAX_TAVERN_MESSAGE_AUDIO_LABELS, MAX_TAVERN_MESSAGE_CONTENT_CHARS, MAX_TAVERN_MESSAGE_ID_CHARS, MAX_TAVERN_SESSION_CONTENT_CHARS } from './tavernMessageAttachmentLimits';
 import { TavernCharacterCard, TavernCharacterExpressions, TavernEmotionKey, TavernGroupScene, TavernImageModelConfig, TavernMessageUsage, TavernModelConfig, TavernPlayerPreset, TavernPlayerProfile, TavernSession, TavernVoiceSettings } from './tavernTypes';
 import { unbindOrRemoveWorldbooksForCard } from './tavernWorldbooks';
 import {
@@ -46,7 +48,7 @@ import {
 import { normalizeTavernMemoryState, resolveCardGenerationConfig, TavernMemoryState } from './tavernMemory';
 import { clearBranchLibrary, normalizeArchiveBranchMemory, stampBranchLibrary, projectBranchMemory, type ArchiveBranchMemory, type TavernBranchLibrary } from './tavernBranchMemory';
 import { normalizeTavernAuthorNote, TavernAuthorNoteState } from './tavernAuthorNote';
-import { importStRegexScripts } from './tavernRegexScripts';
+import { importStRegexScripts, normalizePersistentRegexRuleKeys } from './tavernRegexScripts';
 import { normalizeTavernGenerationConfig, TavernGenerationConfig } from './tavernGeneration';
 import {
   commitTavernRepositoryBatch,
@@ -150,6 +152,8 @@ export const getTavernCredentialScope = (
 
 export type TavernStoredMessage = TavernSession['messages'][number] & {
   isSeseBoosted?: boolean;
+  persistentRegexContentKey?: string;
+  persistentRegexRuleKeys?: string[];
   flashImage?: {
     url: string;
     // Original data is kept in memory for saving, but intentionally omitted from localStorage.
@@ -206,6 +210,8 @@ export const normalizeTavernGroupScene = (value: unknown, hostCardId: string, av
   };
 };
 
+export type TavernChatArchiveWriteFailure = 'archive_full' | 'invalid_original' | 'write_failed' | 'scope_changed';
+
 export interface TavernChatArchive {
   id: string;
   cardId: string;
@@ -220,6 +226,8 @@ export interface TavernChatArchive {
   parentArchiveId?: string;
   sourceMessageId?: string;
   messages: TavernStoredMessage[];
+  /** Full-fidelity branch and recovery copy; still bounded by the live session limits. */
+  messageStorage?: 'full';
   /** 保存当时的分支剧情摘要。不含硬件状态，回档不得据此重放设备动作。 */
   branchMemory?: ArchiveBranchMemory;
 }
@@ -229,7 +237,7 @@ export const MAX_TAVERN_CHAT_ARCHIVES = 40;
 // Content budgets protect localStorage without discarding a conversation merely
 // because it crossed an arbitrary message count.
 const MAX_TAVERN_MESSAGE_SCAN_COUNT = 20_000;
-const MAX_TAVERN_SESSION_CONTENT_CHARS = 1_500_000;
+const MAX_TAVERN_SESSION_EDIT_HISTORY_CHARS = 1_500_000;
 const MAX_TAVERN_SESSION_LOCAL_IMAGE_CHARS = 1_500_000;
 const MAX_TAVERN_ARCHIVE_CONTENT_CHARS = 750_000;
 
@@ -772,6 +780,8 @@ export const normalizeTavernCard = (value: unknown): TavernCharacterCard | null 
         }))
     : undefined;
   const tags = normalizeTextList(card.tags, 30, 40);
+  const preferredProfileId = safeTavernId(card.preferredProfileId);
+  const preferredPresetId = safeTavernId(card.preferredPresetId);
   const lastChattedAt = Number(card.lastChattedAt);
   const v3Assets = card.v3Assets && typeof card.v3Assets === 'object' && !Array.isArray(card.v3Assets)
     ? Object.fromEntries(
@@ -810,6 +820,9 @@ export const normalizeTavernCard = (value: unknown): TavernCharacterCard | null 
     galleryImages: normalizeImageList(card.galleryImages),
     voiceSettings: normalizeVoiceSettings(card.voiceSettings),
     sceneWallpaper: normalizeSceneWallpaper(card.sceneWallpaper),
+    ...(card.sceneWallpaperLocked === true ? { sceneWallpaperLocked: true } : {}),
+    ...(preferredProfileId ? { preferredProfileId } : {}),
+    ...(preferredPresetId ? { preferredPresetId } : {}),
     sceneWallpaperOverlay: normalizeSceneWallpaperOverlay(card.sceneWallpaperOverlay),
     sceneWallpaperFit: normalizeSceneWallpaperFit(card.sceneWallpaperFit),
     sceneWallpaperBlur: normalizeSceneWallpaperBlur(card.sceneWallpaperBlur),
@@ -845,7 +858,7 @@ export const normalizeTavernCard = (value: unknown): TavernCharacterCard | null 
   };
 };
 
-const normalizeFlashImage = (value: unknown): TavernStoredMessage['flashImage'] => {
+export const normalizeFlashImage = (value: unknown): TavernStoredMessage['flashImage'] => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const flash = value as Record<string, unknown>;
   if (typeof flash.url !== 'string' || typeof flash.caption !== 'string') return undefined;
@@ -866,6 +879,11 @@ const normalizeFlashImage = (value: unknown): TavernStoredMessage['flashImage'] 
     kind: flash.kind === 'generated' ? 'generated' : flash.kind === 'ai' ? 'ai' : 'flash',
   };
 };
+
+export const normalizeTavernThinkingDurationMs = (value: unknown): number | undefined => (
+  typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.max(1, Math.min(3_600_000, Math.round(value))) : undefined
+);
 
 export const normalizeMessageUsage = (value: unknown): TavernMessageUsage | undefined => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
@@ -915,11 +933,28 @@ export const normalizeMessageUsage = (value: unknown): TavernMessageUsage | unde
   };
 };
 
+export const normalizeTavernAudioLabels = (value: unknown): string[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  // A merged message can contain more labels than the live composer permits at once.
+  const labels = value.slice(0, MAX_TAVERN_MESSAGE_AUDIO_LABELS).filter((label): label is string => typeof label === 'string')
+    .map((label) => label.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 200))
+    .filter(Boolean);
+  return labels.length > 0 ? labels : undefined;
+};
+
+/** A caption belongs to the image at the same index; an uncaptioned image still has a slot. */
+export const normalizeTavernImageCaptions = (value: unknown, max = 8): string[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const captions = Array.from(value.slice(0, max), (item) => typeof item === 'string' ? item.trim().slice(0, 1200) : '');
+  return captions.some(Boolean) ? captions : undefined;
+};
+
 export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] => {
   if (!Array.isArray(value)) return [];
   const messages: TavernStoredMessage[] = [];
   const usedIds = new Set<string>();
   let remainingContent = MAX_TAVERN_SESSION_CONTENT_CHARS;
+  let remainingEditHistory = MAX_TAVERN_SESSION_EDIT_HISTORY_CHARS;
   let remainingLocalImageBytes = MAX_TAVERN_SESSION_LOCAL_IMAGE_CHARS;
   const firstScannedIndex = Math.max(0, value.length - MAX_TAVERN_MESSAGE_SCAN_COUNT);
 
@@ -929,13 +964,15 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
     const message = item as Record<string, unknown>;
     if (!['user', 'assistant', 'system'].includes(String(message.role))) continue;
     const isAssistantRole = message.role === 'assistant';
-    const attachedImages = normalizeAttachedImages(message.images, isAssistantRole ? 4 : 3, isAssistantRole ? 3_000_000 : 800_000);
+    const attachedImages = normalizeAttachedImages(message.images, maxTavernMessageImages(message.role), isAssistantRole ? 3_000_000 : 800_000);
     const hasImages = Boolean(attachedImages && attachedImages.length > 0);
+    const audioLabels = normalizeTavernAudioLabels(message.audioLabels);
+    const persistentRegexRuleKeys = normalizePersistentRegexRuleKeys(message.persistentRegexRuleKeys);
     const rawContent = typeof message.content === 'string' ? message.content : '';
-    const content = rawContent.slice(0, Math.min(200_000, remainingContent)) || (hasImages ? '（发送了图片）' : '');
+    const content = rawContent.slice(0, Math.min(MAX_TAVERN_MESSAGE_CONTENT_CHARS, remainingContent)) || (hasImages ? '（发送了图片）' : audioLabels ? '（发送了音频）' : '');
     if (!content && !hasImages) continue;
     remainingContent -= content.length;
-    const rawId = typeof message.id === 'string' ? message.id.trim().slice(0, 200) : '';
+    const rawId = typeof message.id === 'string' ? message.id.trim().slice(0, MAX_TAVERN_MESSAGE_ID_CHARS) : '';
     let id = rawId || `msg-recovered-${index}`;
     while (usedIds.has(id)) id = `msg-recovered-${index}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     usedIds.add(id);
@@ -1006,12 +1043,7 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
               : {}),
           }))
       : undefined;
-    const imageCaptions = Array.isArray(message.imageCaptions)
-      ? message.imageCaptions
-          .filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
-          .slice(0, 8)
-          .map((s: string) => s.trim().slice(0, 1200))
-      : undefined;
+    const imageCaptions = normalizeTavernImageCaptions(message.imageCaptions);
     const usage = normalizeMessageUsage(message.usage);
     const candidates = normalizeCandidateReplies(message.candidateReplies, content, message.activeCandidateIndex);
     const candidateReplies = candidates?.texts;
@@ -1025,15 +1057,17 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
         const m = rawMeta as Record<string, unknown>;
         const metaThinking = typeof m.thinking === 'string' && m.thinking.trim() ? m.thinking.trim().slice(0, 40_000) : undefined;
         const metaUsage = normalizeMessageUsage(m.usage);
+        const metaThinkingDuration = normalizeTavernThinkingDurationMs(m.thinkingDurationMs);
         const metaEmotion = TAVERN_EMOTION_KEYS.includes(m.emotion as TavernEmotionKey) ? (m.emotion as TavernEmotionKey) : undefined;
         const metaTs = Number(m.timestamp);
         const metaModel = typeof m.model === 'string' && m.model.trim() ? m.model.trim().slice(0, 120) : undefined;
         const metaPinned = m.pinned === true;
         const metaImages = normalizeAttachedImages(m.images, 4, 3_000_000);
         const metaSpeaker = safeTavernId(m.speakerCardId);
-        if (!metaThinking && !metaUsage && !metaEmotion && !Number.isFinite(metaTs) && !metaModel && !metaPinned && !metaImages && !metaSpeaker) return undefined;
+        if (!metaThinking && !metaThinkingDuration && !metaUsage && !metaEmotion && !Number.isFinite(metaTs) && !metaModel && !metaPinned && !metaImages && !metaSpeaker) return undefined;
         return {
           ...(metaThinking ? { thinking: metaThinking } : {}),
+          ...(metaThinkingDuration !== undefined ? { thinkingDurationMs: metaThinkingDuration } : {}),
           ...(metaSpeaker ? { speakerCardId: metaSpeaker } : {}),
           ...(metaUsage ? { usage: metaUsage } : {}),
           ...(metaEmotion ? { emotion: metaEmotion } : {}),
@@ -1045,6 +1079,10 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
       });
       if (normalizedSwipes.some(Boolean)) swipeInfo = normalizedSwipes;
     }
+    const editHistory = normalizeMessageEditHistory(message.editHistory, remainingEditHistory);
+    if (editHistory) remainingEditHistory -= editHistory.reduce((total, item) => total + item.content.length, 0);
+    const thinkingDurationMs = normalizeTavernThinkingDurationMs(message.thinkingDurationMs)
+      ?? (activeCandidateIndex === undefined ? undefined : swipeInfo?.[activeCandidateIndex]?.thinkingDurationMs);
     messages.push({
       id,
       role: message.role as TavernStoredMessage['role'],
@@ -1052,8 +1090,10 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
       timestamp: Number.isFinite(timestamp) && timestamp >= 0 ? timestamp : Date.now(),
       isOOC: message.isOOC === true || undefined,
       hiddenFromAi: message.hiddenFromAi === true || undefined,
+      ...(typeof message.persistentRegexContentKey === 'string' && /^\d+:[a-z0-9]{1,7}$/.test(message.persistentRegexContentKey) ? { persistentRegexContentKey: message.persistentRegexContentKey } : {}),
       thinking,
       usage,
+      ...(editHistory ? { editHistory } : {}),
       ...(translatedContent ? { translatedContent } : {}),
       ...(translatedThinking ? { translatedThinking } : {}),
       ...(citations && citations.length > 0 ? { citations } : {}),
@@ -1066,13 +1106,13 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
       ...(typeof message.speakerName === 'string' && message.speakerName.trim() ? { speakerName: message.speakerName.trim().slice(0, 60) } : {}),
       ...(typeof message.privateNote === 'string' && message.privateNote.trim() ? { privateNote: message.privateNote.trim().slice(0, 500) } : {}),
       ...(message.pinnedToContext === true ? { pinnedToContext: true } : {}),
-      ...(typeof message.thinkingDurationMs === 'number' && Number.isFinite(message.thinkingDurationMs) && message.thinkingDurationMs > 0
-        ? { thinkingDurationMs: Math.min(3_600_000, Math.round(message.thinkingDurationMs)) }
-        : {}),
+      ...(thinkingDurationMs !== undefined ? { thinkingDurationMs } : {}),
       candidateReplies,
       activeCandidateIndex,
       ...(swipeInfo ? { swipeInfo } : {}),
       images: safeImages,
+      ...(audioLabels ? { audioLabels } : {}),
+      ...(persistentRegexRuleKeys ? { persistentRegexRuleKeys } : {}),
       emotion: TAVERN_EMOTION_KEYS.includes(message.emotion as TavernEmotionKey)
         ? (message.emotion as TavernEmotionKey)
         : undefined,
@@ -1080,6 +1120,40 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
   }
 
   return messages.reverse();
+};
+
+/** Compare user-visible data against what the normalizer can really store, before a destructive edit. */
+export const tavernMessagesFitStorage = (
+  messages: readonly (Omit<TavernStoredMessage, 'timestamp'> & { timestamp?: number })[],
+  normalized = normalizeTavernMessages(messages),
+): boolean => {
+  const sameList = (a?: readonly string[], b?: readonly string[]) => (a?.length ?? 0) === (b?.length ?? 0)
+    && (!a?.length || a.every((value, i) => value === b?.[i]));
+  return normalized.length === messages.length && messages.every((source, index) => {
+    const saved = normalized[index];
+    if (source.id !== saved.id || source.role !== saved.role || (source.content && source.content !== saved.content)) return false;
+    if (!sameList(source.images, saved.images) || !sameList(source.audioLabels, saved.audioLabels)
+      || !sameList(source.imageCaptions, saved.imageCaptions)) return false;
+    const isSingleSelfSwipe = Array.isArray(source.candidateReplies)
+      && source.candidateReplies.length === 1
+      && source.candidateReplies[0] === source.content
+      && saved.candidateReplies === undefined;
+    if (!isSingleSelfSwipe && !sameList(source.candidateReplies, saved.candidateReplies)) return false;
+    if (source.editHistory?.length && (source.editHistory.length !== saved.editHistory?.length
+      || source.editHistory.some((entry, index) => entry.content !== saved.editHistory?.[index]?.content
+        || entry.editedAt !== saved.editHistory?.[index]?.editedAt))) return false;
+    if (source.thinking?.trim() && source.thinking.trim() !== saved.thinking) return false;
+    if (source.translatedContent?.trim() && source.translatedContent.trim() !== saved.translatedContent) return false;
+    if (source.translatedThinking?.trim() && source.translatedThinking.trim() !== saved.translatedThinking) return false;
+    if (source.flashImage && (!saved.flashImage || saved.flashImage.url !== source.flashImage.url
+      || saved.flashImage.caption !== source.flashImage.caption || Boolean(saved.flashImage.isBurned) !== Boolean(source.flashImage.isBurned))) return false;
+    if (isSingleSelfSwipe) return true;
+    return !source.swipeInfo?.some((slot, i) => slot && (
+      !sameList(slot.images, saved.swipeInfo?.[i]?.images)
+      || (slot.thinking?.trim() && slot.thinking.trim() !== saved.swipeInfo?.[i]?.thinking)
+      || (slot.pinned && !saved.swipeInfo?.[i]?.pinned)
+    ));
+  });
 };
 
 const normalizeArchiveMessages = (value: unknown): TavernStoredMessage[] => {
@@ -1130,7 +1204,8 @@ export const normalizeTavernChatArchives = (value: unknown, cardId: string): Tav
     const id = rawId && !usedIds.has(rawId) ? rawId : `archive_recovered_${index}`;
     if (usedIds.has(id)) return [];
     usedIds.add(id);
-    const messages = normalizeArchiveMessages(raw.messages);
+    const messageStorage = raw.messageStorage === 'full' ? 'full' : undefined;
+    const messages = messageStorage ? normalizeTavernMessages(raw.messages) : normalizeArchiveMessages(raw.messages);
     if (messages.length === 0) return [];
     const createdAt = Number(raw.createdAt);
     const safeCreatedAt = Number.isFinite(createdAt) && createdAt >= 0 ? createdAt : Date.now();
@@ -1150,6 +1225,7 @@ export const normalizeTavernChatArchives = (value: unknown, cardId: string): Tav
       parentArchiveId: safeTavernId(raw.parentArchiveId) || undefined,
       sourceMessageId: safeTavernId(raw.sourceMessageId) || undefined,
       branchMemory: normalizeArchiveBranchMemory(raw.branchMemory),
+      ...(messageStorage ? { messageStorage } : {}),
       messages,
     }];
   });
@@ -1169,6 +1245,7 @@ export class TavernStore {
   private cardsHydrated = typeof indexedDB === 'undefined';
   private pendingCardUpserts = new Map<string, TavernCharacterCard>();
   private targetedCardWrites: Promise<void> = Promise.resolve();
+  private cardLibraryWriteEpoch = 0;
   private pendingCardPatches = new Map<string, Partial<TavernCharacterCard>>();
   private pendingCardDeletes = new Set<string>();
   private archiveGeneration = new Map<string, number>();
@@ -1398,25 +1475,27 @@ export class TavernStore {
     } catch {}
   }
 
-  private saveCards(): boolean {
+  private saveCards(requireLocalCommit = false): boolean {
     if (!this.cardsHydrated) {
       // 未完成 IndexedDB 回填前绝不能把未完整的内存卡片覆盖写入 IndexedDB
       return true;
     }
     try {
-      return writeLargeTavernValue('ycy_tavern_cards', JSON.stringify([...this.cards, ...this.hiddenPresetCards])).persisted;
+      this.cardLibraryWriteEpoch += 1;
+      return writeLargeTavernValue('ycy_tavern_cards', JSON.stringify([...this.cards, ...this.hiddenPresetCards]), { requireLocalCommit }).persisted;
     } catch {
       return false;
     }
   }
 
-  async saveCardsAsync(): Promise<boolean> {
+  async saveCardsAsync(visibleCards?: readonly TavernCharacterCard[]): Promise<boolean> {
     if (!this.cardsHydrated) {
       await this.hydrateLargeData();
     }
     if (!this.cardsHydrated) return false;
     try {
-      const res = await writeLargeTavernValueAsync('ycy_tavern_cards', JSON.stringify([...this.cards, ...this.hiddenPresetCards]));
+      this.cardLibraryWriteEpoch += 1;
+      const res = await writeLargeTavernValueAsync('ycy_tavern_cards', JSON.stringify([...(visibleCards ?? this.cards), ...this.hiddenPresetCards]));
       return res.persisted;
     } catch {
       return false;
@@ -1660,18 +1739,47 @@ export class TavernStore {
   }
 
   deleteCard(id: string): boolean {
-    if (this.cards.length <= 1 || !this.cards.some((card) => card.id === id)) return false;
+    if (!this.cardsHydrated || this.cards.length <= 1 || !this.cards.some((card) => card.id === id)) return false;
+    const previous = this.cards;
+    this.cards = previous.filter((card) => card.id !== id);
+    if (!this.saveCards(true)) {
+      this.cards = previous;
+      return false;
+    }
+    return this.finalizeCardDeletion(id);
+  }
+
+  /** Allow IDB-only card libraries, without purging any related data on an unconfirmed write. */
+  deleteCardAsync(id: string): Promise<boolean> {
+    const write = this.targetedCardWrites.then(async () => {
+      if (!this.cardsHydrated) await this.hydrateLargeData();
+      if (!this.cardsHydrated) return false;
+      let stagedWriteSucceeded = false;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (this.cards.length <= 1 || !this.cards.some((card) => card.id === id)) break;
+        const before = JSON.stringify(this.cards);
+        const expectedEpoch = this.cardLibraryWriteEpoch + 1;
+        const remaining = this.cards.filter((card) => card.id !== id);
+        const saved = await this.saveCardsAsync(remaining).catch(() => false);
+        if (!saved) break;
+        stagedWriteSucceeded = true;
+        // Another edit may have written a newer library while this transaction awaited IDB.
+        if (expectedEpoch !== this.cardLibraryWriteEpoch || before !== JSON.stringify(this.cards)) continue;
+        this.cards = remaining;
+        return this.finalizeCardDeletion(id);
+      }
+      // Only the staged copy changed. On contention, restore the latest live library, including this card.
+      if (stagedWriteSucceeded) await this.saveCardsAsync().catch(() => false);
+      return false;
+    });
+    this.targetedCardWrites = write.then(() => undefined, () => undefined);
+    return write;
+  }
+
+  private finalizeCardDeletion(id: string): boolean {
     this.deletedArchiveOwners.add(id);
     this.archiveGeneration.set(id, (this.archiveGeneration.get(id) ?? 0) + 1);
-    this.cards = this.cards.filter((c) => c.id !== id);
-    if (this.activeCardId === id && this.cards.length > 0) {
-      this.activeCardId = this.cards[0].id;
-    }
-    if (!this.cardsHydrated) {
-      this.pendingCardUpserts.delete(id);
-      this.pendingCardPatches.delete(id);
-      this.pendingCardDeletes.add(id);
-    }
+    if (this.activeCardId === id && this.cards.length > 0) this.activeCardId = this.cards[0].id;
     this.clearSession(id);
     try {
       const safeCardId = safeTavernId(id);
@@ -1750,7 +1858,6 @@ export class TavernStore {
       } catch {}
       return deleteTavernArchiveRecord(safeCardId);
     });
-    if (this.cardsHydrated) this.saveCards();
     this.saveMeta();
     this.emitCardsChanged();
     if (safeCardId) {
@@ -2114,14 +2221,28 @@ export class TavernStore {
   }
 
   private writeSessionMirror(cardId: string, serialized: string): boolean {
+    const key = tavernSessionUpdatedKey(cardId);
+    let previousTime: string | null = null;
+    let wroteTime = false;
     try {
+      // Reserve the small metadata entry before overwriting the previous conversation.
+      previousTime = localStorage.getItem(key);
+      localStorage.setItem(key, String(Date.now()));
+      wroteTime = true;
       localStorage.setItem(`ycy_tavern_chat_${cardId}`, serialized);
-      localStorage.setItem(tavernSessionUpdatedKey(cardId), String(Date.now()));
-      clearLocalTavernSessionDeleted(cardId);
-      return true;
     } catch {
+      if (wroteTime) {
+        try {
+          if (previousTime === null) localStorage.removeItem(key);
+          else localStorage.setItem(key, previousTime);
+        } catch {}
+      }
       return false;
     }
+    // The previous IDB marker is stale only once the newer local mirror exists.
+    try { localStorage.removeItem(`ycy_tavern_session_idb_${cardId}`); } catch {}
+    clearLocalTavernSessionDeleted(cardId);
+    return true;
   }
 
   saveSession(cardId: string, messages: unknown): boolean {
@@ -2130,11 +2251,11 @@ export class TavernStore {
     this.sessionMirrorOwners.delete(safeCardId);
     this.lastSavedSessionRef.delete(safeCardId);
     const normalized = normalizeTavernMessages(messages);
-    this.sessionMemoryCache.set(safeCardId, normalized);
-    // 先撤销旧的 IDB 已落盘标记，防止 reclaimLocalStorageMirrors 误把更新的同步会话当作旧镜像回收
-    try { localStorage.removeItem(`ycy_tavern_session_idb_${safeCardId}`); } catch {}
     const saved = this.writeSessionMirror(safeCardId, JSON.stringify(normalized));
-    if (saved) emitTavernSyncMutation('session', safeCardId, 'upsert');
+    if (saved) {
+      this.sessionMemoryCache.set(safeCardId, normalized);
+      emitTavernSyncMutation('session', safeCardId, 'upsert');
+    }
     return saved;
   }
 
@@ -2153,7 +2274,6 @@ export class TavernStore {
     const normalized = normalizeTavernMessages(messages);
     // [] is an explicit empty chat (for example after /del), not an invalid payload.
     if (normalized.length === 0 && !(Array.isArray(messages) && messages.length === 0)) return false;
-    this.sessionMemoryCache.set(safeCardId, normalized);
     const serialized = JSON.stringify(normalized);
     const owner = Symbol(safeCardId);
     this.sessionMirrorOwners.set(safeCardId, owner);
@@ -2177,17 +2297,18 @@ export class TavernStore {
           const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized);
           if (!isCurrent()) return repositorySaved;
           if (repositorySaved) {
+            this.sessionMemoryCache.set(safeCardId, normalized);
             finishRepositorySave(true);
             emitTavernSyncMutation('session', safeCardId, 'upsert', origin);
             return true;
           }
         }
-        // 写入新镜像前先清掉旧 idb 标记，避免 IDB 尚未落盘完成时被误回收
-        try { localStorage.removeItem(`ycy_tavern_session_idb_${safeCardId}`); } catch {}
         const localSaved = this.writeSessionMirror(safeCardId, serialized);
+        if (localSaved) this.sessionMemoryCache.set(safeCardId, normalized);
         const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized);
         if (!isCurrent()) return localSaved || repositorySaved;
         if (repositorySaved && !localSaved) {
+          this.sessionMemoryCache.set(safeCardId, normalized);
           finishRepositorySave(true);
         } else if (repositorySaved) {
           try { localStorage.setItem(`ycy_tavern_session_idb_${safeCardId}`, '1'); } catch {}
@@ -2215,13 +2336,17 @@ export class TavernStore {
     return savePromise;
   }
 
+  hasPendingSessionWrite(cardId: string): boolean {
+    return this.sessionMirrorOwners.has(cardId);
+  }
+
   async commitConversationSnapshot(
     cardId: string, messages: unknown, library: TavernBranchLibrary, isCurrent: () => boolean,
   ): Promise<boolean> {
     const id = safeTavernId(cardId);
     if (!id || !isCurrent() || this.deletedArchiveOwners.has(id)) return false;
     const normalized = normalizeTavernMessages(messages);
-    if (!Array.isArray(messages) || (messages.length > 0 && !normalized.length)) return false;
+    if (!Array.isArray(messages) || !tavernMessagesFitStorage(messages, normalized)) return false;
     const owner = Symbol(id);
     this.sessionMirrorOwners.set(id, owner);
     this.lastSavedSessionRef.delete(id);
@@ -2408,14 +2533,17 @@ export class TavernStore {
     messages: unknown,
     kind: TavernChatArchive['kind'],
     title?: string,
-    metadata?: Pick<TavernChatArchive, 'parentArchiveId' | 'sourceMessageId' | 'branchMemory'>,
+    metadata?: Pick<TavernChatArchive, 'parentArchiveId' | 'sourceMessageId' | 'branchMemory' | 'tags'>,
+    preserveFullMessages = false,
   ): TavernChatArchive | null {
-    const safeMessages = normalizeArchiveMessages(messages);
+    const safeMessages = preserveFullMessages ? normalizeTavernMessages(messages) : normalizeArchiveMessages(messages);
+    if (preserveFullMessages && (!Array.isArray(messages) || !tavernMessagesFitStorage(messages, safeMessages))) return null;
     if (safeMessages.length === 0) return null;
     const idSuffix = typeof crypto !== 'undefined' && crypto.randomUUID
       ? crypto.randomUUID().replace(/-/g, '')
       : `${Date.now()}${Math.random().toString(36).slice(2, 8)}`;
     const now = Date.now();
+    const tags = normalizeTavernChatArchiveTags(metadata?.tags);
     return {
       id: `archive_${idSuffix}`.slice(0, 160),
       cardId,
@@ -2426,6 +2554,8 @@ export class TavernStore {
       parentArchiveId: safeTavernId(metadata?.parentArchiveId) || undefined,
       sourceMessageId: safeTavernId(metadata?.sourceMessageId) || undefined,
       branchMemory: normalizeArchiveBranchMemory(metadata?.branchMemory),
+      ...(tags.length > 0 ? { tags } : {}),
+      ...(preserveFullMessages ? { messageStorage: 'full' as const } : {}),
       messages: safeMessages,
     };
   }
@@ -2435,7 +2565,7 @@ export class TavernStore {
     messages: unknown,
     kind: TavernChatArchive['kind'] = 'save',
     title?: string,
-    metadata?: Pick<TavernChatArchive, 'parentArchiveId' | 'sourceMessageId' | 'branchMemory'>,
+    metadata?: Pick<TavernChatArchive, 'parentArchiveId' | 'sourceMessageId' | 'branchMemory' | 'tags'>,
   ): TavernChatArchive | null {
     const safeCardId = safeTavernId(cardId);
     if (!safeCardId) return null;
@@ -2462,17 +2592,20 @@ export class TavernStore {
     messages: unknown,
     kind: TavernChatArchive['kind'] = 'save',
     title?: string,
-    metadata?: Pick<TavernChatArchive, 'parentArchiveId' | 'sourceMessageId' | 'branchMemory'>,
+    metadata?: Pick<TavernChatArchive, 'parentArchiveId' | 'sourceMessageId' | 'branchMemory' | 'tags'>,
+    options?: { preserveExisting?: boolean; preserveFullMessages?: boolean; onFailure?: (reason: TavernChatArchiveWriteFailure) => void },
   ): Promise<TavernChatArchive | null> {
+    const fail = (reason: TavernChatArchiveWriteFailure) => { options?.onFailure?.(reason); return null; };
     const safeCardId = safeTavernId(cardId);
-    if (!safeCardId) return null;
-    const archive = this.createChatArchive(safeCardId, messages, kind, title, metadata);
-    if (!archive) return null;
+    if (!safeCardId) return fail('scope_changed');
+    const archive = this.createChatArchive(safeCardId, messages, kind, title, metadata, options?.preserveFullMessages);
+    if (!archive) return fail('invalid_original');
     const stillCurrent = this.archiveWriteGuard(safeCardId);
     return this.updateArchives(safeCardId, async () => {
-      if (!stillCurrent()) return null;
+      if (!stillCurrent()) return fail('scope_changed');
       const existing = [...(await this.getChatArchivesAsync(safeCardId))];
-      if (!stillCurrent()) return null;
+      if (!stillCurrent()) return fail('scope_changed');
+      if (options?.preserveExisting && existing.length >= MAX_TAVERN_CHAT_ARCHIVES) return fail('archive_full');
       while (existing.length >= MAX_TAVERN_CHAT_ARCHIVES) {
         const dropIdx = this.pickEvictableArchiveIndex(existing);
         if (dropIdx < 0) break;
@@ -2480,6 +2613,7 @@ export class TavernStore {
       }
       const candidateList = [archive, ...existing];
       if (await this.persistChatArchivesAsync(safeCardId, candidateList)) return archive;
+      if (options?.preserveExisting) return fail('write_failed');
       // 极端情况（如单卡存档含大量图片触顶配额）：再尝试最多淘汰 3 条最旧非手动存档以保障原线保存成功
       for (let retry = 0; retry < 3 && existing.length > 0; retry += 1) {
         const dropIdx = this.pickEvictableArchiveIndex(existing);
@@ -2487,7 +2621,7 @@ export class TavernStore {
         existing.splice(dropIdx, 1);
         if (await this.persistChatArchivesAsync(safeCardId, [archive, ...existing])) return archive;
       }
-      return null;
+      return fail('write_failed');
     });
   }
 
@@ -2581,17 +2715,24 @@ export class TavernStore {
     });
   }
 
-  async updateChatArchiveTagsAsync(cardId: string, archiveId: string, tags: string[]): Promise<TavernChatArchive | null> {
+  async updateChatArchiveTagsAsync(cardId: string, archiveId: string, tags: string[] | { tag: string; action: 'add' | 'remove' }): Promise<TavernChatArchive | null> {
     const safeCardId = safeTavernId(cardId);
     const safeArchiveId = safeTavernId(archiveId);
     if (!safeCardId || !safeArchiveId) return null;
-    const safeTags = normalizeTavernChatArchiveTags(tags);
     const stillCurrent = this.archiveWriteGuard(safeCardId);
     return this.updateArchives(safeCardId, async () => {
       const current = await this.getChatArchivesAsync(safeCardId);
       if (!stillCurrent()) return null;
       const target = current.find((archive) => archive.id === safeArchiveId);
       if (!target) return null;
+      // UI sends a delta; compute it against the latest saved tags inside the queue.
+      const currentTags = normalizeTavernChatArchiveTags(target.tags);
+      const tag = Array.isArray(tags) ? undefined : normalizeTavernChatArchiveTags([tags.tag])[0];
+      if (!Array.isArray(tags) && !tag) return null;
+      const same = (item: string) => item.toLowerCase() === tag?.toLowerCase();
+      if (!Array.isArray(tags) && tags.action === 'add' && currentTags.length >= 8 && !currentTags.some(same)) return null;
+      const safeTags = Array.isArray(tags) ? normalizeTavernChatArchiveTags(tags) :
+        tags.action === 'add' ? normalizeTavernChatArchiveTags([...currentTags, tag]) : currentTags.filter((item) => !same(item));
       const updated: TavernChatArchive = safeTags.length > 0
         ? { ...target, tags: safeTags, updatedAt: Date.now() }
         : (() => {

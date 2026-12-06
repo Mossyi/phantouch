@@ -23,64 +23,69 @@ const AUDIO_EXT_TO_META: Record<string, { mimeType: string; format: TavernAudioF
   flac: { mimeType: 'audio/flac', format: 'flac' },
 };
 
-export const isSupportedTavernAudioFile = (file: { name?: string; type?: string }): boolean => {
-  const mime = String(file.type || '').toLowerCase();
-  if (mime.startsWith('audio/')) return true;
-  const ext = String(file.name || '').split('.').pop()?.toLowerCase() || '';
-  return Object.prototype.hasOwnProperty.call(AUDIO_EXT_TO_META, ext);
+
+type AudioMeta = { mimeType: string; format: TavernAudioFormat };
+const AUDIO_MIME_TO_EXT = new Map<string, string>([
+  ['audio/mpeg', 'mp3'], ['audio/mp3', 'mp3'], ['audio/x-mp3', 'mp3'],
+  ['audio/wav', 'wav'], ['audio/wave', 'wav'], ['audio/x-wav', 'wav'], ['audio/vnd.wave', 'wav'],
+  ['audio/ogg', 'ogg'], ['audio/opus', 'ogg'], ['application/ogg', 'ogg'],
+  ['audio/mp4', 'm4a'], ['audio/m4a', 'm4a'], ['audio/x-m4a', 'm4a'],
+  ['audio/aac', 'aac'], ['audio/x-aac', 'aac'],
+  ['audio/webm', 'webm'], ['audio/flac', 'flac'], ['audio/x-flac', 'flac'],
+]);
+
+export const resolveAudioFormatAndMime = (name: string, rawMime?: string): AudioMeta | null => {
+  const mime = String(rawMime || '').split(';', 1)[0].trim().toLowerCase();
+  const known = AUDIO_MIME_TO_EXT.get(mime);
+  const ext = known ?? (!mime || mime === 'application/octet-stream'
+    ? /\.([a-z0-9]+)$/i.exec(name.trim())?.[1].toLowerCase() : undefined);
+  return ext && Object.prototype.hasOwnProperty.call(AUDIO_EXT_TO_META, ext) ? AUDIO_EXT_TO_META[ext] : null;
 };
 
-export const resolveAudioFormatAndMime = (
-  name: string,
-  rawMime?: string,
-): { mimeType: string; format: TavernAudioFormat } => {
-  const ext = String(name || '').split('.').pop()?.toLowerCase() || '';
-  const fromExt = AUDIO_EXT_TO_META[ext];
-  const mime = String(rawMime || '').toLowerCase();
-  if (mime.startsWith('audio/')) {
-    if (mime.includes('wav')) return { mimeType: 'audio/wav', format: 'wav' };
-    if (mime.includes('mpeg') || mime.includes('mp3')) return { mimeType: 'audio/mpeg', format: 'mp3' };
-    if (mime.includes('ogg')) return { mimeType: 'audio/ogg', format: 'ogg' };
-    if (mime.includes('webm')) return { mimeType: 'audio/webm', format: 'webm' };
-    if (mime.includes('flac')) return { mimeType: 'audio/flac', format: 'flac' };
-    if (mime.includes('mp4') || mime.includes('m4a') || mime.includes('aac')) return { mimeType: 'audio/mp4', format: 'm4a' };
-  }
-  return fromExt || { mimeType: 'audio/mpeg', format: 'mp3' };
-};
+export const isSupportedTavernAudioFile = (file: { name?: string; type?: string }): boolean =>
+  resolveAudioFormatAndMime(file.name || '', file.type) !== null;
 
-export const parseDataUrlAudio = (
-  dataUrl: string,
-): { mimeType: string; format: TavernAudioFormat; data: string } | null => {
+const parseAudioData = (dataUrl: string, fallbackName = ''): (AudioMeta & { data: string; sizeBytes: number }) | null => {
   if (typeof dataUrl !== 'string') return null;
-  const match = dataUrl.trim().match(/^data:(audio\/[a-z0-9.+-]+);base64,([a-z0-9+/=\s]+)$/i);
-  if (!match) return null;
-  const mimeType = match[1].toLowerCase();
-  const data = match[2].replace(/\s+/g, '');
-  if (!data) return null;
-  const { format } = resolveAudioFormatAndMime('', mimeType);
+  const header = /^data:([a-z0-9.+/-]*)(?:;[^,;]*)*;base64,/i.exec(dataUrl.trimStart());
+  if (!header) return null;
+  const meta = resolveAudioFormatAndMime(fallbackName, header[1]);
+  if (!meta) return null;
+  const raw = dataUrl.trimStart().slice(header[0].length).replace(/[\t\n\f\r ]/g, '');
+  if (!raw || raw.length > Math.ceil(MAX_TAVERN_AUDIO_BYTES / 3) * 4) return null;
+  const pad = raw.endsWith('==') ? 2 : raw.endsWith('=') ? 1 : 0;
+  const digits = raw.length - pad;
+  const needPad = (4 - digits % 4) % 4;
+  if (!digits || needPad === 3 || (pad && pad !== needPad) || /[^a-z0-9+/]/i.test(raw.slice(0, digits))) return null;
+  const sizeBytes = Math.floor(digits * 3 / 4);
+  if (sizeBytes > MAX_TAVERN_AUDIO_BYTES) return null;
+  return { ...meta, data: raw + '='.repeat(needPad - pad), sizeBytes };
+};
+
+export const parseDataUrlAudio = (dataUrl: string): (AudioMeta & { data: string }) | null => {
+  const parsed = parseAudioData(dataUrl);
+  if (!parsed) return null;
+  const { mimeType, format, data } = parsed;
   return { mimeType, format, data };
 };
 
 export const createTavernAudioAttachmentFromDataUrl = (
   rawName: string,
   dataUrl: string,
-  sizeBytes?: number,
+  _fileSizeBytes?: number,
 ): TavernAudioAttachment | null => {
-  const parsed = parseDataUrlAudio(dataUrl);
+  const parsed = parseAudioData(dataUrl, rawName);
   if (!parsed) return null;
-  const estimatedBytes = sizeBytes ?? Math.floor((parsed.data.length * 3) / 4);
-  if (estimatedBytes <= 0 || estimatedBytes > MAX_TAVERN_AUDIO_BYTES) return null;
   const name = String(rawName || `audio.${parsed.format}`)
     .replace(/[\\/:*?"<>|\r\n]+/g, '_')
     .trim()
     .slice(0, 80) || `audio.${parsed.format}`;
-  const meta = resolveAudioFormatAndMime(name, parsed.mimeType);
   return {
     id: `aud_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     name,
-    mimeType: meta.mimeType,
-    format: meta.format,
-    dataUrl: `data:${meta.mimeType};base64,${parsed.data}`,
-    sizeBytes: estimatedBytes,
+    mimeType: parsed.mimeType,
+    format: parsed.format,
+    dataUrl: `data:${parsed.mimeType};base64,${parsed.data}`,
+    sizeBytes: parsed.sizeBytes,
   };
 };

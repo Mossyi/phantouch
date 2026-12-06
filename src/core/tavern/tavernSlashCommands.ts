@@ -412,7 +412,7 @@ export interface TavernSlashScriptHost {
   flushVariables?: () => void;
   notice: (message: string) => void;
   sendMessage: (text: string) => void | Promise<void>;
-  insertSystemNote: (text: string) => void;
+  insertSystemNote: (text: string) => void | string | Promise<void | string>;
   impersonate: (guidance: string) => void | Promise<void>;
   continueLast: () => void | Promise<void>;
   setHideRecent: (count: number, hide: boolean) => void;
@@ -439,7 +439,7 @@ export interface TavernSlashScriptHost {
   convertToGroup?: (query: string) => string;
   askGuestCharacter?: (targetName: string, prompt: string) => Promise<string> | string;
   sendAsCharacter?: (speakerName: string, text: string) => string;
-  insertComment?: (text: string) => void;
+  insertComment?: (text: string) => void | string | Promise<void | string>;
   switchToCharacter?: (query: string) => string;
   regenerateLast?: () => Promise<void> | void;
   setChatDisplayMode?: (mode: 'bubbles' | 'document' | 'single') => string;
@@ -448,8 +448,8 @@ export interface TavernSlashScriptHost {
   /** ST `Tracker` `/tracker`：打开场景状态追踪面板或触发 AI 同步 */
   manageSceneTracker?: (arg: string) => Promise<string> | string;
   deleteMessagesByName?: (name: string) => string | Promise<string>;
-  deleteCurrentSwipe?: () => string;
-  createCheckpoint?: (title?: string) => string;
+  deleteCurrentSwipe?: () => Promise<string> | string;
+  createCheckpoint?: (title?: string) => Promise<string> | string;
   backToMainChat?: () => string | Promise<string>;
   setCardBackground?: (urlOrClear: string) => string;
   jumpToFloor?: (target: string) => string;
@@ -475,7 +475,7 @@ export interface TavernSlashScriptHost {
   /** ST 1.19 `/mes-edit`：原地改写指定楼层正文 */
   editMessageContent?: (index: number, nextContent: string) => string;
   /** Wave 47 `/mes-edit-reasoning`：原地修改、补写或清空指定楼层思维链（`<think>`） */
-  editMessageReasoning?: (index: number, nextThinking: string) => string;
+  editMessageReasoning?: (index: number, nextThinking: string) => Promise<string> | string;
   /** Wave 47 `/group-scenario [场景文本|clear]`：查看、设置或清除群聊全局场景覆写 */
   setGroupScenarioOverride?: (scenarioText: string) => string;
   /** Wave 48 `/preset-list`：列出全部破甲方案名 */
@@ -527,7 +527,7 @@ export interface TavernSlashScriptHost {
   /** Wave 50 `/bg-list`：列出已保存壁纸库 */
   listBackgrounds?: (format?: 'text' | 'json') => string;
   /** Wave 50 `/bg-lock` & `/bg-unlock`：锁定或解锁当前角色壁纸 */
-  setBackgroundLock?: (locked: boolean) => string;
+  setBackgroundLock?: (locked: boolean) => string | Promise<string>;
   /** Wave 49 `/reasoning-collapse` & `/reasoning-expand`：一键折叠或展开当前聊天全部思考块 */
   setAllReasoningCollapsed?: (collapsed: boolean) => string;
   /** Wave 49 `/hide-all` & `/unhide-all`：一键隐藏或恢复全部消息可见性 */
@@ -543,7 +543,7 @@ export interface TavernSlashScriptHost {
   /** ST `Persona Management Extended` `/persona-overlay [文本 | clear]`：设置或清空临时场景人设补丁 */
   managePersonaOverlay?: (text?: string) => string;
   /** ST 单条消息私人批注 `/annotate [id=-1] <批注 | clear>`：仅本地可见、绝不发给 AI */
-  annotateMessage?: (index: number, note: string) => string;
+  annotateMessage?: (index: number, note: string) => string | { error: string } | Promise<string | { error: string }>;
   /** ST `Auto-Title` `/autotitle`：AI 自动拟定当前分支文学章节标题 */
   autoGenerateBranchTitle?: () => Promise<string> | string;
   /** ST `Repetition-Inspector` `/inrep`：打开防套话与跨回合复读体检面板 */
@@ -632,8 +632,8 @@ export interface TavernSlashScriptHost {
   applyPhraseSnippet?: (query?: string) => string;
   /** ST `/palette`（别名 `/cmd` / Ctrl+K）：打开全局快捷工具与指令搜索面板 */
   openCommandPalette?: () => string;
-  /** ST `/pin-context [id=-1]`：切换指定楼层“常驻上下文不截断”钉选状态 */
-  toggleMessageContextPin?: (index: number) => string;
+  /** ST `/pin-context [id=-1]`：切换指定楼层在上下文预算内的优先钉选状态 */
+  toggleMessageContextPin?: (index: number) => string | { error: string } | Promise<string | { error: string }>;
   /** ST `/extract-npc <NPC名称>`：从当前剧情提炼 NPC 并一键创建独立角色卡 */
   extractNpcToCard?: (npcName: string) => Promise<string> | string;
   /** ST `/choices`：打开互动剧情分支选项生成器 (CYOA) */
@@ -710,7 +710,7 @@ export interface TavernSlashScriptHost {
   /** ST 1.17 `/reasoning-get` 读取最新 AI 消息思维链 */
   getLastReasoning?: () => string;
   /** ST 1.17 `/reasoning-set` 修改最新 AI 消息思维链 */
-  setLastReasoning?: (text: string) => boolean | void;
+  setLastReasoning?: (text: string) => Promise<boolean | void> | boolean | void;
   /** ST 1.17 `/bg-folder` 从指定虚拟文件夹随机换壁纸 */
   switchBackgroundFolder?: (folder: string) => string | null;
   /** ST 1.14 `/sysprompt-override` 读写当前会话独立系统提示词覆盖 */
@@ -1445,8 +1445,13 @@ const runPipelineSegments = async (
       case 'narrate': {
         const text = stripSurroundingQuotes(arg) || state.pipe;
         if (text) {
-          host.insertSystemNote(text);
-          state.pipe = text;
+          const error = await host.insertSystemNote(text);
+          if (typeof error === 'string' && error) {
+            state.abortedReason = error;
+            state.pipe = '';
+          } else {
+            state.pipe = text;
+          }
         }
         break;
       }
@@ -2277,7 +2282,7 @@ const runPipelineSegments = async (
 
       case 'swipe-del': {
         if (host.deleteCurrentSwipe) {
-          const msg = host.deleteCurrentSwipe();
+          const msg = await host.deleteCurrentSwipe();
           if (typeof msg === 'string') {
             state.pipe = msg;
             if (isStandaloneSingle) host.notice(msg);
@@ -2303,9 +2308,9 @@ const runPipelineSegments = async (
       case 'reasoning-set': {
         const nextText = stripSurroundingQuotes(arg || state.pipe);
         if (host.setLastReasoning) {
-          const ok = host.setLastReasoning(nextText);
-          state.pipe = nextText;
-          if (isStandaloneSingle) host.notice(ok === false ? '未找到可更新思维链的 AI 回复' : '已更新最新回复思维链');
+          const ok = await host.setLastReasoning(nextText);
+          state.pipe = ok === false ? '' : nextText;
+          if (isStandaloneSingle) host.notice(ok === false ? '未能保存最新回复思维链' : '已更新最新回复思维链');
         } else {
           host.notice('当前环境不支持 /reasoning-set');
         }
@@ -2567,16 +2572,16 @@ const runPipelineSegments = async (
       }
 
       case 'comment': {
-        const noteText = stripSurroundingQuotes(arg).trim() || state.pipe;
+        const noteText = (stripSurroundingQuotes(arg) || state.pipe).trim();
+        state.pipe = ''; // Private text must not become the input of a following command.
         if (!noteText) {
           host.notice('用法：/comment 戏外批注内容（仅本地显示，对 AI 隐藏）');
-        } else if (host.insertComment) {
-          host.insertComment(noteText);
-          state.pipe = noteText;
-          if (isStandaloneSingle) host.notice('已插入本地戏外批注（对 AI 隐藏）');
+        } else if (!host.insertComment) {
+          state.abortedReason = '当前环境不支持私人批注；内容未写入对话';
         } else {
-          host.insertSystemNote(`💬 [批注] ${noteText}`);
-          state.pipe = noteText;
+          const error = await host.insertComment(noteText);
+          if (typeof error === 'string' && error) state.abortedReason = error;
+          else if (isStandaloneSingle) host.notice('已插入本地戏外批注（对 AI 隐藏）');
         }
         break;
       }
@@ -2649,7 +2654,7 @@ const runPipelineSegments = async (
 
       case 'delswipe': {
         if (host.deleteCurrentSwipe) {
-          const res = host.deleteCurrentSwipe();
+          const res = await host.deleteCurrentSwipe();
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -2661,7 +2666,7 @@ const runPipelineSegments = async (
       case 'checkpoint': {
         const title = stripSurroundingQuotes(arg).trim() || undefined;
         if (host.createCheckpoint) {
-          const res = host.createCheckpoint(title);
+          const res = await host.createCheckpoint(title);
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -2846,7 +2851,7 @@ const runPipelineSegments = async (
         const rawNext = stripSurroundingQuotes(positional || state.pipe || '');
         const nextThinking = rawNext.trim().toLowerCase() === 'clear' ? '' : rawNext;
         if (host.editMessageReasoning) {
-          const res = host.editMessageReasoning(idx, nextThinking);
+          const res = await host.editMessageReasoning(idx, nextThinking);
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -3397,12 +3402,22 @@ const runPipelineSegments = async (
       case 'annotate': {
         const { named, positional } = parseNamedArgsAndRest(arg);
         const idxRaw = named.id !== undefined ? Number(named.id) : -1;
-        const targetIndex = Number.isInteger(idxRaw) ? idxRaw : -1;
+        if ((named.id !== undefined && !/^[+-]?\d+$/.test(named.id)) || !Number.isSafeInteger(idxRaw)) {
+          state.pipe = '';
+          state.abortedReason = '私人批注的楼层 id 必须为整数，未修改消息';
+          break;
+        }
+        const targetIndex = idxRaw;
         const noteText = stripSurroundingQuotes(positional || state.pipe || '').trim();
         if (!noteText) {
           host.notice('用法：/annotate [id=-1] <私人批注内容 | clear>（仅本地可见，不发给 AI）');
         } else if (host.annotateMessage) {
-          const res = host.annotateMessage(targetIndex, noteText);
+          const res = await host.annotateMessage(targetIndex, noteText);
+          if (typeof res !== 'string') {
+            state.pipe = '';
+            state.abortedReason = res.error;
+            break;
+          }
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -3724,7 +3739,7 @@ const runPipelineSegments = async (
       case 'bg-unlock': {
         const locked = cmd === 'bg-lock';
         if (host.setBackgroundLock) {
-          const res = host.setBackgroundLock(locked);
+          const res = await host.setBackgroundLock(locked);
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -3990,10 +4005,20 @@ const runPipelineSegments = async (
 
       case 'pin-context': {
         const { named, positional } = parseNamedArgsAndRest(arg);
-        const rawIdx = named.id !== undefined ? Number(named.id) : (positional ? Number(positional) : -1);
-        const targetIndex = Number.isInteger(rawIdx) ? rawIdx : -1;
+        const rawIdx = named.id ?? (positional || '-1');
+        const targetIndex = Number(rawIdx);
+        if (!/^[+-]?\d+$/.test(rawIdx) || !Number.isSafeInteger(targetIndex)) {
+          state.pipe = '';
+          state.abortedReason = '上下文钉选的楼层 id 必须为整数，未修改消息';
+          break;
+        }
         if (host.toggleMessageContextPin) {
-          const res = host.toggleMessageContextPin(targetIndex);
+          const res = await host.toggleMessageContextPin(targetIndex);
+          if (typeof res !== 'string') {
+            state.pipe = '';
+            state.abortedReason = res.error;
+            break;
+          }
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -4407,7 +4432,7 @@ const SLASH_AUTOCOMPLETE_CATALOG: TavernAutocompleteSuggestion[] = [
   { kind: 'command', token: '/relations', insertText: '/relations', description: '打开多角色/群聊人物关系网约束面板' },
   { kind: 'command', token: '/snippet', insertText: '/snippet ', description: '打开高频 RP 动作短语收藏夹或按关键词插入输入框' },
   { kind: 'command', token: '/palette', insertText: '/palette', description: '打开 Ctrl+K 全局快捷工具与指令模糊搜索面板' },
-  { kind: 'command', token: '/pin-context', insertText: '/pin-context -1', description: '将指定楼层钉入上下文（滚出历史滑窗后仍永不截断）' },
+  { kind: 'command', token: '/pin-context', insertText: '/pin-context -1', description: '将指定楼层优先纳入上下文（仍受容量和历史钉选数量限制）' },
   { kind: 'command', token: '/extract-npc', insertText: '/extract-npc ', description: '从当前剧情将新出场 NPC 一键提炼为独立可游玩角色卡' },
   { kind: 'command', token: '/choices', insertText: '/choices', description: '生成 4 条风格迥异的互动小说分支行动选项 (CYOA)' },
   { kind: 'command', token: '/clock', insertText: '/clock +1h', description: '打开世界时钟日历或快速推进时间（支持 +30m / +2h / +1d / 21:30 / morning）' },

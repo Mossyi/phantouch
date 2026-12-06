@@ -1,3 +1,5 @@
+import { MAX_TAVERN_MESSAGE_ID_CHARS } from './tavernMessageAttachmentLimits';
+
 /**
  * 长篇剧情「📖 章节分隔横幅 + 可跳转章节目录」（Chat Chapter Dividers & TOC）
  *
@@ -25,56 +27,45 @@ export interface TavernChapterTocItem {
 }
 
 type ChapterStore = Record<string, TavernChapterMark[]>;
+type ChapterWriteResult = { ok: true; mark: TavernChapterMark | null } | { ok: false; error: string };
 
+const SESSION_KEY_PATTERN = /^[a-zA-Z0-9_-]{1,160}::[a-zA-Z0-9_-]{1,80}$/;
 const makeSessionKey = (cardId?: string | null, sessionId?: string | null): string => {
-  const c = String(cardId || '').trim();
-  if (!c || !/^[a-zA-Z0-9_-]{1,120}$/.test(c)) return '';
-  const s = String(sessionId || 'main').trim() || 'main';
-  return /^[a-zA-Z0-9_-]{1,120}$/.test(s) ? `${c}::${s}` : `${c}::main`;
+  const card = String(cardId || '').trim();
+  const branch = String(sessionId || 'main').trim() || 'main';
+  const key = card + '::' + branch;
+  return SESSION_KEY_PATTERN.test(key) ? key : '';
 };
 
-const readStore = (): ChapterStore => {
-  if (typeof localStorage === 'undefined') return {};
+const normalizeMessageId = (value: unknown): string => {
+  const id = typeof value === 'string' ? value.trim() : '';
+  return id.length <= MAX_TAVERN_MESSAGE_ID_CHARS ? id : '';
+};
+
+const readStore = (): ChapterStore | null => {
   try {
-    const parsed = JSON.parse(localStorage.getItem(TAVERN_CHAPTERS_STORAGE_KEY) || '{}');
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out: ChapterStore = {};
-    let count = 0;
-    for (const [k, list] of Object.entries(parsed as Record<string, unknown>)) {
-      if (count >= MAX_SESSIONS_STORED) break;
-      if (!Array.isArray(list)) continue;
-      const clean: TavernChapterMark[] = [];
+    const parsed: unknown = JSON.parse(localStorage.getItem(TAVERN_CHAPTERS_STORAGE_KEY) ?? '{}');
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const out: ChapterStore = Object.create(null);
+    for (const [key, list] of Object.entries(parsed)) {
+      if (!SESSION_KEY_PATTERN.test(key) || !Array.isArray(list)) continue;
+      const clean = new Map<string, TavernChapterMark>();
       for (const item of list) {
         if (!item || typeof item !== 'object') continue;
         const obj = item as Partial<TavernChapterMark>;
-        const messageId = String(obj.messageId || '').trim().slice(0, 120);
-        const title = String(obj.title || '').trim().slice(0, 60);
+        const messageId = normalizeMessageId(obj.messageId);
+        const title = typeof obj.title === 'string' ? obj.title.trim().slice(0, 60) : '';
         if (!messageId || !title) continue;
-        clean.push({
-          messageId,
-          title,
+        clean.set(messageId, {
+          messageId, title,
           createdAt: Number.isFinite(Number(obj.createdAt)) ? Number(obj.createdAt) : Date.now(),
         });
-        if (clean.length >= MAX_CHAPTERS_PER_SESSION) break;
       }
-      if (clean.length > 0) {
-        out[k] = clean;
-        count += 1;
-      }
+      if (clean.size) out[key] = [...clean.values()];
     }
     return out;
   } catch {
-    return {};
-  }
-};
-
-const writeStore = (store: ChapterStore): boolean => {
-  if (typeof localStorage === 'undefined') return false;
-  try {
-    localStorage.setItem(TAVERN_CHAPTERS_STORAGE_KEY, JSON.stringify(store));
-    return true;
-  } catch {
-    return false;
+    return null;
   }
 };
 
@@ -83,8 +74,7 @@ export const loadChatChapterMarks = (
   sessionId?: string | null,
 ): TavernChapterMark[] => {
   const key = makeSessionKey(cardId, sessionId);
-  if (!key) return [];
-  return readStore()[key] || [];
+  return key ? readStore()?.[key] ?? [] : [];
 };
 
 export const setChatChapterMark = (
@@ -92,28 +82,42 @@ export const setChatChapterMark = (
   sessionId: string | null | undefined,
   messageId: string,
   title: string,
-): TavernChapterMark[] => {
+): ChapterWriteResult => {
   const key = makeSessionKey(cardId, sessionId);
-  const safeMsgId = String(messageId || '').trim().slice(0, 120);
-  if (!key || !safeMsgId) return [];
+  const safeMsgId = normalizeMessageId(messageId);
+  if (!key || !safeMsgId) return { ok: false, error: '会话或消息编号无效，未保存章节' };
   const store = readStore();
-  const current = store[key] || [];
+  if (!store) return { ok: false, error: '无法读取原有章节，未保存修改' };
+  const current = store[key] ?? [];
   const cleanTitle = String(title || '').trim().slice(0, 60);
-  const filtered = current.filter((m) => m.messageId !== safeMsgId);
-  const next = cleanTitle
-    ? [...filtered, { messageId: safeMsgId, title: cleanTitle, createdAt: Date.now() }].slice(-MAX_CHAPTERS_PER_SESSION)
-    : filtered;
+  const existing = current.find((mark) => mark.messageId === safeMsgId);
+  if (cleanTitle && !existing) {
+    if (current.length >= MAX_CHAPTERS_PER_SESSION) {
+      return { ok: false, error: '该分支已达到章节上限（' + MAX_CHAPTERS_PER_SESSION + '），未新增章节' };
+    }
+    if (current.length === 0 && Object.keys(store).length >= MAX_SESSIONS_STORED) {
+      return { ok: false, error: '已达到章节分支存储上限（' + MAX_SESSIONS_STORED + '），未新增章节' };
+    }
+  }
+  const mark = cleanTitle ? { messageId: safeMsgId, title: cleanTitle, createdAt: existing?.createdAt ?? Date.now() } : null;
+  if (!mark && !existing) return { ok: true, mark: null };
+  const next = current.filter((item) => item !== existing);
+  if (mark) next.push(mark);
   if (next.length > 0) store[key] = next;
   else delete store[key];
-  writeStore(store);
-  return next;
+  try {
+    localStorage.setItem(TAVERN_CHAPTERS_STORAGE_KEY, JSON.stringify(store));
+    return { ok: true, mark };
+  } catch {
+    return { ok: false, error: '章节保存失败，请检查本地存储空间' };
+  }
 };
 
 export const removeChatChapterMark = (
   cardId: string,
   sessionId: string | null | undefined,
   messageId: string,
-): TavernChapterMark[] => setChatChapterMark(cardId, sessionId, messageId, '');
+): ChapterWriteResult => setChatChapterMark(cardId, sessionId, messageId, '');
 
 export const buildChapterToc = (
   messages: ReadonlyArray<{ id: string; content: string }>,

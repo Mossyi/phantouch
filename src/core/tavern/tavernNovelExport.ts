@@ -1,4 +1,5 @@
 import { immersiveBodyText } from './immersiveEnvelope';
+import { shieldNonThinkingCode } from './tavernCodeShield';
 import { sanitizeTavernVisibleContent, stripThinkingArtifacts } from './tavernTextSanitizer';
 import type { TavernCharacterCard } from './tavernTypes';
 
@@ -24,8 +25,9 @@ export interface NovelExportOptions {
  * 剥离剧情消息中的状态栏、MVU 变量更新块、思考链、选项块、沉浸 JSON 包裹与情绪标记，只留干净小说正文。
  */
 export const cleanMessageForNovelExport = (rawContent: string): string => {
-  const base = immersiveBodyText(sanitizeTavernVisibleContent(stripThinkingArtifacts(rawContent, false), false));
-  return base
+  const { shielded, restore } = shieldNonThinkingCode(rawContent);
+  const base = immersiveBodyText(sanitizeTavernVisibleContent(stripThinkingArtifacts(shielded, false), false));
+  const body = base
     .replace(/\[emotion\s*[:：]\s*[a-zA-Z\u4e00-\u9fff_-]{1,24}\]/gi, '')
     .replace(/<\s*(?:StatusBlock|status_block|status_panel|char_status)\b[^>]*>[\s\S]*?<\s*\/\s*(?:StatusBlock|status_block|status_panel|char_status)\s*>/gi, '')
     .replace(/<\s*status[1-9]\b[^>]*>[\s\S]*?<\s*\/\s*status[1-9]\s*>/gi, '')
@@ -34,6 +36,7 @@ export const cleanMessageForNovelExport = (rawContent: string): string => {
     .replace(/<\s*\/?\s*(?:content|StatusBlock|status_block|status_panel|char_status|status[1-9]|UpdateVariable|JSONPatch|options|choices|option|choice|details|summary)\b[^>]*>/gi, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+  return restore(body);
 };
 
 const formatExportTime = (ts?: number): string => {
@@ -56,7 +59,7 @@ export const exportTavernChatAsNovel = (
   const filtered = messages.filter((m) => {
     if (m.role === 'system') return false;
     if (!options.includeHidden && m.hiddenFromAi) return false;
-    if (options.selectedMessageIds && options.selectedMessageIds.size > 0 && !options.selectedMessageIds.has(m.id)) {
+    if (options.selectedMessageIds && !options.selectedMessageIds.has(m.id)) {
       return false;
     }
     return true;

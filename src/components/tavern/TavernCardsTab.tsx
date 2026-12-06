@@ -50,7 +50,8 @@ import {
 import {
   clearTavernCardTrash,
   loadTavernCardTrash,
-  pushCardToTavernTrash,
+  moveCardToTavernTrashAsync,
+  restoreCardFromTavernTrash,
   removeCardFromTavernTrash,
   type TavernTrashedCardEntry,
 } from '../../core/tavern/tavernCardTrash';
@@ -311,6 +312,7 @@ export const TavernCardsTab: React.FC<Props> = ({
   const [recentChatsExpanded, setRecentChatsExpanded] = useState(false);
   const [showTagManager, setShowTagManager] = useState(false);
   const [showCardTrash, setShowCardTrash] = useState(false);
+  const restoringTrashRef = useRef(false);
   const [trashedCards, setTrashedCards] = useState<TavernTrashedCardEntry[]>(() => loadTavernCardTrash());
   const [editingTagSource, setEditingTagSource] = useState<string | null>(null);
   const [editingTagTarget, setEditingTagTarget] = useState('');
@@ -635,28 +637,27 @@ export const TavernCardsTab: React.FC<Props> = ({
       showNotice('未选中可删除的角色卡');
       return;
     }
-    if (!window.confirm(`确定批量删除已选中的 ${targets.length} 张角色卡吗？（系统至少会保留 1 张可用角色卡）`)) return;
-    let deletedCount = 0;
-    for (const card of targets) {
-      if (store.deleteCard(card.id)) {
-        setTrashedCards(pushCardToTavernTrash(card));
+    if (!window.confirm(`确定批量删除已选中的 ${targets.length} 张角色卡吗？（回收站只备份卡片设定，不会恢复聊天、存档或长期记忆；请先备份所需记录。系统至少保留 1 张可用卡。）`)) return;
+    void withBulkCardWrite(async () => {
+      let deletedCount = 0;
+      let stopped: 'full' | 'write' | 'delete' | undefined;
+      for (const card of targets) {
+        if (store.getCards().length <= 1) { stopped = 'delete'; break; }
+        const result = await moveCardToTavernTrashAsync(card, () => store.deleteCardAsync(card.id));
+        setTrashedCards(result.entries);
+        if (!result.ok) { stopped = result.reason; break; }
         deleteRpgDataForCard(card.id);
         deletedCount += 1;
       }
-    }
-    const remaining = store.getCards();
-    const nextActive = store.getActiveCard();
-    setCards(remaining);
-    setActiveCardId(nextActive.id);
-    onSelectCard(nextActive);
-    setBulkSelectedIds(new Set());
-    if (deletedCount === 0) {
-      showNotice('至少需保留 1 张角色卡，未执行删除');
-    } else if (deletedCount < targets.length) {
-      showNotice(`已批量删除 ${deletedCount} 张角色卡（保留最后 1 张不可删）`);
-    } else {
-      showNotice(`已批量删除 ${deletedCount} 张角色卡`);
-    }
+      const remaining = store.getCards();
+      const nextActive = store.getActiveCard();
+      setCards(remaining);
+      setActiveCardId(nextActive.id);
+      onSelectCard(nextActive);
+      setBulkSelectedIds(new Set());
+      const reason = stopped === 'full' ? '回收站已满' : stopped === 'write' ? '卡片备份未能落盘' : stopped ? '卡库未能确认删除，或已只剩一张角色卡' : '';
+      showNotice('已移入回收站 ' + deletedCount + ' 张' + (reason ? '；' + reason + '，其余未删除' : ''));
+    });
   };
   const singleFieldRequestRef = useRef<AbortController | null>(null);
 
@@ -741,19 +742,26 @@ export const TavernCardsTab: React.FC<Props> = ({
 
   const handleDeleteCard = (e: React.MouseEvent, card: TavernCharacterCard) => {
     e.stopPropagation();
+    if (bulkWriteRef.current) return;
     if (cards.length <= 1) {
       alert('酒馆至少需要保留一张角色卡。请先创建或导入另一张角色卡。');
       return;
     }
-    if (confirm(`确定删除角色卡【${card.name}】吗？\n\n角色卡设定将暂存至「🗑️ 回收站」（最多保留 15 张）方便随时恢复。`)) {
-      if (!store.deleteCard(card.id)) return;
-      setTrashedCards(pushCardToTavernTrash(card));
-      deleteRpgDataForCard(card.id);
-      const nextActiveCard = store.getActiveCard();
-      setCards(store.getCards());
-      setActiveCardId(nextActiveCard.id);
-      onSelectCard(nextActiveCard);
-      showNotice(`已将「${card.name}」移入角色卡回收站，可在回收站一键恢复`);
+    if (confirm(`确定删除角色卡【${card.name}】吗？\n\n角色卡设定将暂存至「🗑️ 回收站」，聊天、存档和长期记忆不会随卡恢复。建议先备份。`)) {
+      void withBulkCardWrite(async () => {
+        const result = await moveCardToTavernTrashAsync(card, () => store.deleteCardAsync(card.id));
+        setTrashedCards(result.entries);
+        if (!result.ok) {
+          showNotice(result.reason === 'full' ? '回收站已满，未删除角色卡' : '无法安全移入回收站，未删除角色卡');
+          return;
+        }
+        deleteRpgDataForCard(card.id);
+        const nextActiveCard = store.getActiveCard();
+        setCards(store.getCards());
+        setActiveCardId(nextActiveCard.id);
+        onSelectCard(nextActiveCard);
+        showNotice(`已将「${card.name}」移入角色卡回收站，可在回收站一键恢复`);
+      });
     }
   };
 
@@ -2121,11 +2129,15 @@ export const TavernCardsTab: React.FC<Props> = ({
               tagStyles={tagStyles}
               onTagStylesChange={setTagStyles}
               onDeleteDuplicateCard={(dupCard) => {
-                if (!window.confirm(`确定删除疑似重复角色卡「${dupCard.name}」？`)) return;
-                if (store.deleteCard(dupCard.id)) {
+                if (bulkWriteRef.current || !window.confirm('确定删除疑似重复角色卡「' + dupCard.name + '」？')) return;
+                void withBulkCardWrite(async () => {
+                  if (!await store.deleteCardAsync(dupCard.id)) { showNotice('未能确认删卡，保留原聊天与存档'); return; }
+                  const nextActive = store.getActiveCard();
                   setCards([...store.getCards()]);
-                  showNotice(`🗑️ 已清理重复角色卡「${dupCard.name}」`);
-                }
+                  setActiveCardId(nextActive.id);
+                  onSelectCard(nextActive);
+                  showNotice('🗑️ 已清理重复角色卡「' + dupCard.name + '」');
+                });
               }}
               onClose={() => setShowCardCleanupDrawer(false)}
               onNotice={showNotice}
@@ -4125,12 +4137,14 @@ export const TavernCardsTab: React.FC<Props> = ({
               {showCardTrash && trashedCards.length > 0 && (
                 <div data-card-trash-drawer="true" className="space-y-2 rounded-2xl border border-rose-200 bg-rose-50/45 p-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-black text-rose-900">🗑️ 角色卡回收站（近 {trashedCards.length} 张 · 误删可一键无损恢复）</span>
+                    <span className="text-[10px] font-black text-rose-900">🗑️ 角色卡回收站（近 {trashedCards.length} 张 · 只恢复卡片设定）</span>
                     <button
                       type="button"
                       onClick={() => {
                         if (!window.confirm('确定彻底清空角色卡回收站吗？清空后无法再恢复。')) return;
-                        setTrashedCards(clearTavernCardTrash());
+                        const remaining = clearTavernCardTrash();
+                        setTrashedCards(remaining);
+                        if (remaining.length) { showNotice('回收站清空失败，已保留条目'); return; }
                         setShowCardTrash(false);
                         showNotice('已清空角色卡回收站');
                       }}
@@ -4152,12 +4166,20 @@ export const TavernCardsTab: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={async () => {
-                              await store.addCardAsync(entry.card);
-                              setCards(store.getCards());
-                              const nextTrash = removeCardFromTavernTrash(entry.trashId);
-                              setTrashedCards(nextTrash);
-                              if (nextTrash.length === 0) setShowCardTrash(false);
-                              showNotice(`♻️ 已从回收站恢复角色卡「${entry.card.name}」`);
+                              if (restoringTrashRef.current) return;
+                              if (store.getCards().some((card) => card.id === entry.card.id)) {
+                                showNotice('已有相同 ID 的角色卡，未覆盖，也未移除回收站条目');
+                                return;
+                              }
+                              restoringTrashRef.current = true;
+                              try {
+                                const result = await restoreCardFromTavernTrash(entry.trashId, (card) => store.addCardAsync(card));
+                                setTrashedCards(result.entries);
+                                if (!result.ok) { showNotice('恢复未落盘，回收站条目已保留'); return; }
+                                setCards(store.getCards());
+                                if (!result.entries.length) setShowCardTrash(false);
+                                showNotice(result.removed ? '已恢复角色卡设定' : '角色卡已恢复，但回收站条目未能清理');
+                              } finally { restoringTrashRef.current = false; }
                             }}
                             className="rounded-lg bg-emerald-600 px-2 py-0.5 text-[9px] font-black text-white hover:bg-emerald-700"
                           >

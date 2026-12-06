@@ -6,6 +6,10 @@ export interface SwipeGalleryMessageLike {
   thinking?: string;
   emotion?: TavernEmotionKey;
   usage?: TavernMessageUsage;
+  images?: string[];
+  speakerCardId?: string;
+  thinkingDurationMs?: number;
+  timestamp?: number;
   candidateReplies?: string[];
   activeCandidateIndex?: number;
   swipeInfo?: Array<TavernSwipeMeta | undefined>;
@@ -123,6 +127,22 @@ export const pruneUnpinnedSwipes = <T extends SwipeGalleryMessageLike>(
     keptCount = nextReplies.length;
     if (removedCount === 0) return msg;
 
+    if (nextReplies.length < 2) {
+      const survivingMeta = nextInfos[0];
+      return {
+        ...msg,
+        content: nextReplies[0] ?? msg.content,
+        candidateReplies: undefined,
+        activeCandidateIndex: undefined,
+        swipeInfo: undefined,
+        ...(survivingMeta?.thinking !== undefined ? { thinking: survivingMeta.thinking } : {}),
+        ...(survivingMeta?.thinkingDurationMs !== undefined ? { thinkingDurationMs: survivingMeta.thinkingDurationMs } : {}),
+        ...(survivingMeta?.usage !== undefined ? { usage: survivingMeta.usage } : {}),
+        ...(survivingMeta?.emotion !== undefined ? { emotion: survivingMeta.emotion } : {}),
+        ...(survivingMeta?.images !== undefined ? { images: survivingMeta.images } : {}),
+      };
+    }
+
     return {
       ...msg,
       content: nextReplies[nextActiveIdx] ?? msg.content,
@@ -133,6 +153,36 @@ export const pruneUnpinnedSwipes = <T extends SwipeGalleryMessageLike>(
   });
 
   return { nextMessages, removedCount, keptCount };
+};
+
+export const getActiveTavernSwipeIndex = (msg: Pick<SwipeGalleryMessageLike, 'candidateReplies' | 'content' | 'activeCandidateIndex'>): number => {
+  const replies = msg.candidateReplies ?? [];
+  if (replies.length === 0) return 0;
+  const index = Number.isInteger(msg.activeCandidateIndex) ? msg.activeCandidateIndex! : replies.indexOf(msg.content);
+  return Math.min(replies.length - 1, Math.max(0, index));
+};
+
+/** Project one candidate's text and metadata together. Never inherit another candidate's display artifacts. */
+export const activateTavernSwipe = <T extends Omit<SwipeGalleryMessageLike, 'id'>>(msg: T, index: number): T => {
+  const replies = msg.candidateReplies;
+  if (!replies || !Number.isInteger(index) || index < 0 || index >= replies.length) return msg;
+  const active = getActiveTavernSwipeIndex(msg);
+  if (index === active) return msg;
+  const swipeInfo = Array.from({ length: replies.length }, (_, i) => i === active ? {
+    ...msg.swipeInfo?.[i],
+    thinking: msg.thinking, thinkingDurationMs: msg.thinkingDurationMs, usage: msg.usage,
+    emotion: msg.emotion, images: msg.images, speakerCardId: msg.speakerCardId,
+    timestamp: msg.swipeInfo?.[i]?.timestamp ?? msg.timestamp,
+  } : msg.swipeInfo?.[i]);
+  const target = swipeInfo[index];
+  return {
+    ...msg,
+    content: replies[index], activeCandidateIndex: index, swipeInfo,
+    thinking: target?.thinking, thinkingDurationMs: target?.thinkingDurationMs, usage: target?.usage,
+    emotion: target?.emotion, images: target?.images, speakerCardId: target?.speakerCardId ?? msg.speakerCardId,
+    translatedContent: undefined, translatedThinking: undefined, imageCaptions: undefined,
+    citations: undefined, logprobs: undefined, flashImage: undefined, toolCalls: undefined,
+  };
 };
 
 /**
@@ -148,30 +198,18 @@ export const deleteSingleSwipeAt = <T extends SwipeGalleryMessageLike>(
   const nextMessages = messages.map((msg) => {
     if (msg.id !== msgId) return msg;
     const replies = Array.isArray(msg.candidateReplies) ? msg.candidateReplies : [];
-    if (replies.length <= 1 || swipeIndex < 0 || swipeIndex >= replies.length) return msg;
-    const infos = Array.isArray(msg.swipeInfo) ? [...msg.swipeInfo] : replies.map(() => undefined);
-    const prevActive = Math.max(0, Math.min(replies.length - 1, msg.activeCandidateIndex ?? 0));
-
-    const nextReplies = replies.filter((_, idx) => idx !== swipeIndex);
-    const nextInfos = infos.filter((_, idx) => idx !== swipeIndex);
-    const newActive = swipeIndex < prevActive
-      ? prevActive - 1
-      : Math.min(prevActive, nextReplies.length - 1);
-    const activeMeta = nextInfos[newActive];
-
+    if (replies.length <= 1 || !Number.isInteger(swipeIndex) || swipeIndex < 0 || swipeIndex >= replies.length) return msg;
+    const prevActive = getActiveTavernSwipeIndex(msg);
+    const targetIndex = swipeIndex === prevActive
+      ? (prevActive + 1 < replies.length ? prevActive + 1 : prevActive - 1)
+      : prevActive;
+    const projected = activateTavernSwipe(msg, targetIndex);
+    const remaining = replies.filter((_, idx) => idx !== swipeIndex);
+    const remainingInfo = replies.map((_, idx) => projected.swipeInfo?.[idx]).filter((_, idx) => idx !== swipeIndex);
+    const newActive = targetIndex - (swipeIndex < targetIndex ? 1 : 0);
     deleted = true;
     nextActiveIndex = newActive;
-
-    return {
-      ...msg,
-      content: nextReplies[newActive] ?? msg.content,
-      candidateReplies: nextReplies,
-      activeCandidateIndex: newActive,
-      swipeInfo: nextInfos,
-      ...(activeMeta?.thinking !== undefined ? { thinking: activeMeta.thinking } : {}),
-      ...(activeMeta?.emotion !== undefined ? { emotion: activeMeta.emotion } : {}),
-      ...(activeMeta?.usage !== undefined ? { usage: activeMeta.usage } : {}),
-    };
+    return { ...projected, candidateReplies: remaining, activeCandidateIndex: newActive, swipeInfo: remainingInfo };
   });
 
   return { nextMessages, deleted, nextActiveIndex };

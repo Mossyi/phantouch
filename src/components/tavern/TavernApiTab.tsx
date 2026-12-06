@@ -64,19 +64,20 @@ const TavernApiAppearanceSection = lazy(() =>
 import {
   loadTavernJailbreakConfig,
   saveTavernJailbreakConfig,
+  trySaveTavernJailbreakConfig,
   TAVERN_JAILBREAK_EVENT,
   type TavernJailbreakPreset,
 } from '../../core/tavern/tavernJailbreak';
 import {
   loadTavernTranslationConfig,
-  saveTavernTranslationConfig,
+  tryReplaceTavernTranslationConfig,
 } from '../../core/tavern/tavernTranslator';
 import {
-  deleteTavernWorkspaceSnapshot,
+  tryDeleteTavernWorkspaceSnapshot,
   exportWorkspaceSnapshotsJson,
   importWorkspaceSnapshotsJson,
   loadTavernWorkspaceSnapshots,
-  upsertTavernWorkspaceSnapshot,
+  tryUpsertTavernWorkspaceSnapshot,
   type TavernWorkspaceSnapshot,
 } from '../../core/tavern/tavernWorkspaceSnapshots';
 import {
@@ -3928,7 +3929,7 @@ export const TavernApiTab: React.FC = () => {
                           onClick={() => {
                             const jb = loadTavernJailbreakConfig();
                             const tr = loadTavernTranslationConfig();
-                            const next = upsertTavernWorkspaceSnapshot(workspaceSnapshots, {
+                            const result = tryUpsertTavernWorkspaceSnapshot(workspaceSnapshots, {
                               name: wsNameDraft.trim(),
                               note: wsNoteDraft.trim() || undefined,
                               jailbreakEnabled: jb.enabled,
@@ -3936,7 +3937,8 @@ export const TavernApiTab: React.FC = () => {
                               generationConfig: { ...generationConfig },
                               translationConfig: tr,
                             });
-                            setWorkspaceSnapshots(next);
+                            if (!result.ok) { setWsNotice('快照未能落盘，已保留名称和备注，请重试'); return; }
+                            setWorkspaceSnapshots(result.snapshots);
                             setWsNotice(`✅ 已保存工作区快照「${wsNameDraft.trim()}」（含当前破甲、采样、Story String 与翻译配置）`);
                             setWsNameDraft('');
                             setWsNoteDraft('');
@@ -3965,18 +3967,26 @@ export const TavernApiTab: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    const nextGen = store.saveGenerationConfig({ ...generationConfig, ...snap.generationConfig }) || { ...generationConfig, ...snap.generationConfig };
-                                    setGenerationConfig(nextGen);
                                     const curJb = loadTavernJailbreakConfig();
-                                    saveTavernJailbreakConfig({
-                                      ...curJb,
-                                      enabled: snap.jailbreakEnabled,
-                                      ...(snap.jailbreakActivePresetId && curJb.presets.some((p) => p.id === snap.jailbreakActivePresetId)
-                                        ? { activePresetId: snap.jailbreakActivePresetId }
-                                        : {}),
-                                    });
-                                    saveTavernTranslationConfig(snap.translationConfig);
-                                    setWsNotice(`🎛️ 已切换至工作区快照「${snap.name}」`);
+                                    const presetId = snap.jailbreakActivePresetId;
+                                    if (snap.jailbreakEnabled && presetId && !curJb.presets.some((p) => p.id === presetId)) {
+                                      setWsNotice('快照引用的预设已不存在，未切换');
+                                      return;
+                                    }
+                                    // The snapshot owns these generation fields. Omitted optional values must be cleared.
+                                    const nextGen = store.saveGenerationConfig(snap.generationConfig);
+                                    if (!nextGen) { setWsNotice('生成设置未能落盘，未切换快照'); return; }
+                                    setGenerationConfig(nextGen);
+                                    setCustomStoppingStringsText((nextGen.customStoppingStrings || []).join('\n'));
+                                    const presetSaved = trySaveTavernJailbreakConfig({
+                                      ...curJb, enabled: snap.jailbreakEnabled, activePresetId: presetId,
+                                    }).persisted;
+                                    const translationSaved = tryReplaceTavernTranslationConfig(snap.translationConfig);
+                                    if (!presetSaved || !translationSaved) {
+                                      setWsNotice('只恢复了部分设置：' + [!presetSaved ? '预设' : '', !translationSaved ? '翻译' : ''].filter(Boolean).join('、') + '未能落盘');
+                                      return;
+                                    }
+                                    setWsNotice('🎛️ 已切换至工作区快照「' + snap.name + '」');
                                     HapticEngine.successTada();
                                   }}
                                   className="rounded-lg bg-teal-600 px-2.5 py-1 text-[9.5px] font-black text-white hover:bg-teal-700"
@@ -3986,7 +3996,9 @@ export const TavernApiTab: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    setWorkspaceSnapshots(deleteTavernWorkspaceSnapshot(workspaceSnapshots, snap.id));
+                                    const result = tryDeleteTavernWorkspaceSnapshot(workspaceSnapshots, snap.id);
+                                    if (!result.ok) { setWsNotice('删除未能落盘，已保留快照'); return; }
+                                    setWorkspaceSnapshots(result.snapshots);
                                     setWsNotice(`已删除快照「${snap.name}」`);
                                   }}
                                   className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[9.5px] font-bold text-rose-600 hover:bg-rose-100"

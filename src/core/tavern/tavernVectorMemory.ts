@@ -550,9 +550,10 @@ export const recallSemanticTavernHistory = async (
   for (let i = 0; i < cappedCorpus.length; i += 1) {
     const item = cappedCorpus[i];
     const hash = contentHash(item.text);
+    const summaryHash = config.summarizeBeforeEmbed && item.chunkIdx === 0 ? contentHash(`sum1::${item.text}`) : '';
     const key = `${cardId}::${endpointTag}::${config.model}::${item.id}#${item.chunkIdx}`;
     const cached = await getCachedVector(key);
-    if (cached && cached.hash === hash && cached.vector.length > 0) {
+    if (cached && (cached.hash === hash || (summaryHash && cached.hash === summaryHash)) && cached.vector.length > 0) {
       vectors[i] = cached.vector;
     } else {
       missing.push({ idx: i, item, key, hash });
@@ -1000,7 +1001,7 @@ export const vectorizeChatMessagesBatch = async (
         id: msg.id,
         text: raw,
         hash,
-        key: `${cardId}::${vectorEndpointTag(config.baseUrl)}::${config.model}::${msg.id}`,
+        key: `${cardId}::${vectorEndpointTag(config.baseUrl)}::${config.model}::${msg.id}#0`,
         shouldSummarize: true,
       });
       continue;
@@ -1008,13 +1009,12 @@ export const vectorizeChatMessagesBatch = async (
     const chunks = splitTextIntoVectorChunks(raw, config.chunkSize, config.chunkOverlap);
     for (let i = 0; i < chunks.length; i += 1) {
       const piece = chunks[i];
-      const itemId = chunks.length > 1 ? `${msg.id}::c${i}` : msg.id;
       const hash = contentHash(piece);
       chunkItems.push({
-        id: itemId,
+        id: msg.id,
         text: piece,
         hash,
-        key: `${cardId}::${vectorEndpointTag(config.baseUrl)}::${config.model}::${itemId}`,
+        key: `${cardId}::${vectorEndpointTag(config.baseUrl)}::${config.model}::${msg.id}#${i}`,
         shouldSummarize: false,
       });
     }
@@ -1291,26 +1291,38 @@ export const matchWorldbookEntriesByVectorAsync = async (
     .sort((a, b) => b.score - a.score);
 
   if (config.rerankEnabled && !options.embedFn && scored.length > 1) {
-    try {
-      const topPool = scored.slice(0, Math.min(20, Math.max(maxEntries * 2, 10)));
-      const reranked = await fetchRerankScores(
-        cleanQuery.slice(0, 1_500),
-        topPool.map((p) => p.doc),
-        config,
-        options.signal,
-      );
-      if (reranked.length > 0) {
-        const rrMap = new Map(reranked.map((r) => [r.index, r.relevanceScore]));
-        scored = topPool
-          .map((item, i) => {
-            const rr = rrMap.get(i);
-            const nextScore = rr !== undefined ? Math.round((rr * 0.7 + item.score * 0.3) * 1000) / 1000 : item.score;
-            return { ...item, score: nextScore };
-          })
-          .sort((a, b) => b.score - a.score);
+    const rerankBaseUrl = config.rerankBaseUrl || config.baseUrl;
+    const rerankKey = sanitizeApiKeyForHeader(config.rerankApiKey || '')
+      || (getVectorEndpointOrigin(rerankBaseUrl) === getVectorEndpointOrigin(config.baseUrl)
+        ? sanitizeApiKeyForHeader(config.apiKey)
+        : '');
+    if (rerankKey || parseLocalNetworkApiBaseUrl(rerankBaseUrl)) {
+      try {
+        const topPool = scored.slice(0, Math.min(20, Math.max(maxEntries * 2, 10)));
+        const reranked = await fetchRerankScores(
+          cleanQuery.slice(0, 1_500),
+          topPool.map((p) => p.doc),
+          {
+            baseUrl: rerankBaseUrl,
+            apiKey: rerankKey,
+            model: config.rerankModel || DEFAULT_TAVERN_VECTOR_CONFIG.rerankModel!,
+            topN: maxEntries,
+          },
+          options.signal,
+        );
+        if (reranked.length > 0) {
+          const rrMap = new Map(reranked.map((r) => [r.index, r.relevanceScore]));
+          scored = topPool
+            .map((item, i) => {
+              const rr = rrMap.get(i);
+              const nextScore = rr !== undefined ? Math.round((rr * 0.7 + item.score * 0.3) * 1000) / 1000 : item.score;
+              return { ...item, score: nextScore };
+            })
+            .sort((a, b) => b.score - a.score);
+        }
+      } catch {
+        // Rerank 失败时自动回退至余弦 + BM25 混合得分
       }
-    } catch {
-      // Rerank 失败时自动回退至余弦 + BM25 混合得分
     }
   }
 

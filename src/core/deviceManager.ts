@@ -401,9 +401,12 @@ export class DeviceManager {
         this.handleBleNotify(bytes, category);
       });
       manager.onDisconnect(() => {
+        // 先标记本设备已物理断开，再执行 emergencyStop，避免已断连设备被误判为「待确认停止」导致永久急停死锁
+        this.currentState.devices[category].isConnected = false;
+        this.currentState.devices[category].name = null;
+        if (category === 'sensor') this.currentState.sensor = { pressureKpa: 0, isReporting: false, battery: 0 };
+        if (category === 'toy') this.currentState.toy.protocol = undefined;
         // H1 修复：意外断连时清除所有后台定时器并重置硬件输出状态，并通知上层引擎中止
-        // emergencyStop 会清除全部 EMS/Toy/Enema 定时器、取消排队写操作、
-        // 并将所有输出通道置零，避免定时器继续向断连设备发送指令
         void this.emergencyStop().catch(() => {});
         if (!this.suppressReentrantEmergencyStop) {
           this.suppressReentrantEmergencyStop = true;
@@ -413,10 +416,6 @@ export class DeviceManager {
             this.suppressReentrantEmergencyStop = false;
           }
         }
-        this.currentState.devices[category].isConnected = false;
-        this.currentState.devices[category].name = null;
-        if (category === 'sensor') this.currentState.sensor = { pressureKpa: 0, isReporting: false, battery: 0 };
-        if (category === 'toy') this.currentState.toy.protocol = undefined;
         this.updateGlobalConnectionStatus();
         this.notifyState();
       });
@@ -561,8 +560,16 @@ export class DeviceManager {
     const prevMaxB = this.safetyConfig.maxEmsStrengthB;
     this.safetyConfig = next;
     if (!wasEmergencyLocked && this.safetyConfig.emergencyLock) {
-      this.notifyEmergencyStop();
-      void this.emergencyStop();
+      const stopPromise = this.emergencyStop();
+      if (!this.suppressReentrantEmergencyStop) {
+        this.suppressReentrantEmergencyStop = true;
+        try {
+          this.notifyEmergencyStop();
+        } finally {
+          this.suppressReentrantEmergencyStop = false;
+        }
+      }
+      void stopPromise;
       return;
     }
 
@@ -591,10 +598,18 @@ export class DeviceManager {
     if (outputExceedsNewLimit) {
       // A lowered safety ceiling takes effect immediately. Stopping is safer
       // than briefly resending another channel's stale, now-over-limit value.
-      // 先登记旧授权值，再发停止指令：设备送达前仍会按旧上限回报。
+      // 先登记旧授权值并同步归零本地输出状态，再通知上层子系统，避免 stopActiveSubsystems 重入 updateSafetyConfig 引发同步死循环栈溢出。
       this.markEmsStaleReportGrace();
-      this.notifyEmergencyStop();
-      void this.emergencyStop().then(syncLimits);
+      const stopPromise = this.emergencyStop();
+      if (!this.suppressReentrantEmergencyStop) {
+        this.suppressReentrantEmergencyStop = true;
+        try {
+          this.notifyEmergencyStop();
+        } finally {
+          this.suppressReentrantEmergencyStop = false;
+        }
+      }
+      void stopPromise.then(syncLimits);
     } else syncLimits();
   }
 
@@ -1449,7 +1464,10 @@ export class DeviceManager {
         await this.enqueueHardwareWrite('sensor', () => this.bleManagers.sensor.sendPacket(CivetProtocol.buildReportingPacket(true)));
         this.currentState.sensor = { ...this.currentState.sensor, pressureKpa: 0, isReporting: true };
       }
-      if (modeGen !== this.modeGeneration || this.currentMode !== 'ble') return;
+      if (modeGen !== this.modeGeneration || this.currentMode !== 'ble') {
+        await this.bleManagers[category].disconnect().catch(() => {});
+        return;
+      }
       this.currentMode = 'ble';
       this.currentState.connectionMode = 'ble';
       
@@ -1460,6 +1478,9 @@ export class DeviceManager {
       this.currentState.deviceId = info.id;
       this.notifyState();
     } catch (e: any) {
+      if (this.bleManagers[category].isConnected()) {
+        await this.bleManagers[category].disconnect().catch(() => {});
+      }
       if (modeGen === this.modeGeneration && this.currentMode === 'ble') {
         const hasOtherConnected = Object.values(this.currentState.devices).some((d) => d.isConnected);
         if (hasOtherConnected) {
@@ -1860,7 +1881,7 @@ export class DeviceManager {
               if (eligible() && (channel === 'A' || channel === 'AB')) await this.bleManagers.ems.sendPacket(YCYEMSProtocol.buildV1ChannelPacket(1, strengthA, this.getWaveModeIndex(this.currentState.ems.activeWaveA)), undefined, undefined, eligible);
               if (eligible() && (channel === 'B' || channel === 'AB')) await this.bleManagers.ems.sendPacket(YCYEMSProtocol.buildV1ChannelPacket(2, strengthB, this.getWaveModeIndex(this.currentState.ems.activeWaveB)), undefined, undefined, eligible);
             }
-          }, true, strengthA <= 0 && strengthB <= 0);
+          }, channel === 'AB', strengthA <= 0 && strengthB <= 0);
         } else {
           const packet = YCYEMSProtocol.buildFixedModePacket(
             strengthA,
@@ -2160,7 +2181,7 @@ export class DeviceManager {
     }
     this.toyOutputEpoch++;
     this.invalidateScheduledOutputStop('toy');
-    if (isStopping && !options?.preservePattern) {
+    if (!options?.preservePattern) {
       this.clearToyOperations();
       this.currentState.toy.activePattern = null;
       this.currentState.toy.patternRemainingSec = 0;
@@ -2362,7 +2383,7 @@ export class DeviceManager {
       c: this.safetyConfig.maxToyMotorCRate,
     });
     try {
-      await this.setToyMotor(20, 20, 20);
+      await this.setToyMotor(20, 20, 20, { preservePattern: true });
     } catch (error) {
       if (generation === this.toyOperationGeneration) {
         this.currentState.toy.isTurbo = false;
@@ -2381,7 +2402,7 @@ export class DeviceManager {
         if (generation !== this.toyOperationGeneration || this.safetyConfig.emergencyLock) return;
         this.currentState.toy.isTurbo = false;
         this.simulator.setTurbo(false);
-        await this.setToyMotor(4, 2, 2);
+        await this.setToyMotor(4, 2, 2, { preservePattern: true });
         if (generation !== this.toyOperationGeneration) return;
         this.turboTimer = null;
         this.notifyState();

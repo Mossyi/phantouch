@@ -70,23 +70,27 @@ export const loadTavernWorkspaceSnapshots = (): TavernWorkspaceSnapshot[] => {
   }
 };
 
-export const saveTavernWorkspaceSnapshots = (list: readonly TavernWorkspaceSnapshot[]): TavernWorkspaceSnapshot[] => {
+const persistWorkspaceSnapshots = (list: readonly TavernWorkspaceSnapshot[]): TavernWorkspaceSnapshot[] | null => {
   const normalized = normalizeWorkspaceSnapshots(list);
-  if (typeof localStorage !== 'undefined') {
-    try {
-      if (normalized.length === 0) localStorage.removeItem(TAVERN_WORKSPACE_SNAPSHOTS_KEY);
-      else localStorage.setItem(TAVERN_WORKSPACE_SNAPSHOTS_KEY, JSON.stringify(normalized));
-    } catch {}
-  }
-  return normalized;
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    if (!normalized.length) localStorage.removeItem(TAVERN_WORKSPACE_SNAPSHOTS_KEY);
+    else localStorage.setItem(TAVERN_WORKSPACE_SNAPSHOTS_KEY, JSON.stringify(normalized));
+    return normalized;
+  } catch { return null; }
 };
 
-export const upsertTavernWorkspaceSnapshot = (
+export const saveTavernWorkspaceSnapshots = (list: readonly TavernWorkspaceSnapshot[]): TavernWorkspaceSnapshot[] =>
+  persistWorkspaceSnapshots(list) ?? loadTavernWorkspaceSnapshots();
+
+type WorkspaceSnapshotMutation = { ok: boolean; snapshots: TavernWorkspaceSnapshot[] };
+
+export const tryUpsertTavernWorkspaceSnapshot = (
   list: readonly TavernWorkspaceSnapshot[],
   input: Omit<TavernWorkspaceSnapshot, 'id' | 'savedAt'>,
-): TavernWorkspaceSnapshot[] => {
+): WorkspaceSnapshotMutation => {
   const name = input.name.trim().slice(0, 48);
-  if (!name) return [...list];
+  if (!name) return { ok: false, snapshots: [...list] };
   const existingIdx = list.findIndex((s) => s.name.trim().toLowerCase() === name.toLowerCase());
   const nextItem: TavernWorkspaceSnapshot = {
     ...input,
@@ -97,13 +101,23 @@ export const upsertTavernWorkspaceSnapshot = (
   const next = existingIdx >= 0
     ? list.map((s, idx) => (idx === existingIdx ? nextItem : s))
     : [nextItem, ...list].slice(0, MAX_WORKSPACE_SNAPSHOTS);
-  return saveTavernWorkspaceSnapshots(next);
+  const saved = persistWorkspaceSnapshots(next);
+  return saved ? { ok: true, snapshots: saved } : { ok: false, snapshots: [...list] };
 };
 
-export const deleteTavernWorkspaceSnapshot = (
-  list: readonly TavernWorkspaceSnapshot[],
-  id: string,
-): TavernWorkspaceSnapshot[] => saveTavernWorkspaceSnapshots(list.filter((s) => s.id !== id));
+export const upsertTavernWorkspaceSnapshot = (...args: Parameters<typeof tryUpsertTavernWorkspaceSnapshot>): TavernWorkspaceSnapshot[] =>
+  tryUpsertTavernWorkspaceSnapshot(...args).snapshots;
+
+export const tryDeleteTavernWorkspaceSnapshot = (
+  list: readonly TavernWorkspaceSnapshot[], id: string,
+): WorkspaceSnapshotMutation => {
+  const next = list.filter((snapshot) => snapshot.id !== id);
+  const saved = next.length < list.length ? persistWorkspaceSnapshots(next) : null;
+  return saved ? { ok: true, snapshots: saved } : { ok: false, snapshots: [...list] };
+};
+
+export const deleteTavernWorkspaceSnapshot = (...args: Parameters<typeof tryDeleteTavernWorkspaceSnapshot>): TavernWorkspaceSnapshot[] =>
+  tryDeleteTavernWorkspaceSnapshot(...args).snapshots;
 
 export const exportWorkspaceSnapshotsJson = (list: readonly TavernWorkspaceSnapshot[]): string =>
   JSON.stringify({ version: 1, format: 'phantouch_workspace_snapshots', snapshots: list }, null, 2);
@@ -127,10 +141,14 @@ export const importWorkspaceSnapshotsJson = (
     for (const item of incoming) {
       const idx = merged.findIndex((s) => s.name.trim().toLowerCase() === item.name.trim().toLowerCase());
       if (idx >= 0) merged[idx] = { ...item, id: merged[idx].id };
-      else merged.push(item);
+      else if (merged.length < MAX_WORKSPACE_SNAPSHOTS) merged.push(item);
+      else continue;
       importedCount += 1;
     }
-    return { ok: true, snapshots: saveTavernWorkspaceSnapshots(merged), importedCount };
+    if (importedCount === 0) return { ok: false, snapshots: [...current], importedCount: 0, error: '工作区快照容量已满，未导入新快照' };
+    const saved = persistWorkspaceSnapshots(merged);
+    if (!saved) return { ok: false, snapshots: [...current], importedCount: 0, error: '无法保存工作区快照，未导入' };
+    return { ok: true, snapshots: saved, importedCount };
   } catch (err) {
     return { ok: false, snapshots: [...current], importedCount: 0, error: err instanceof Error ? err.message : 'JSON 解析失败' };
   }

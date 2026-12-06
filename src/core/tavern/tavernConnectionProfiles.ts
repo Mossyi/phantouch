@@ -624,7 +624,7 @@ export const resolveCardAutoBindPlan = (
   let presetToApply: { id: string; name: string } | null = null;
   if (card.preferredPresetId) {
     const matched = jailbreakConfig.presets.find((p) => p.id === card.preferredPresetId) || null;
-    if (matched && (!jailbreakConfig.enabled || jailbreakConfig.activePresetId !== matched.id)) {
+    if (matched && (profileToApply || !jailbreakConfig.enabled || jailbreakConfig.activePresetId !== matched.id)) {
       presetToApply = { id: matched.id, name: matched.name };
     }
   }

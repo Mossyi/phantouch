@@ -45,8 +45,8 @@ export const exportTavernChatAsHtml = (opts: TavernHtmlExportOptions): string =>
 
   opts.messages.forEach((msg, idx) => {
     const floor = idx + 1;
-    const chTitle = chapters[msg.id];
-    if (chTitle) {
+    const chTitle = Object.prototype.hasOwnProperty.call(chapters, msg.id) ? chapters[msg.id] : undefined;
+    if (typeof chTitle === 'string' && chTitle.trim()) {
       const anchor = `chapter-${floor}`;
       const safeCh = escapeHtml(chTitle);
       tocItems.push(`<li><a href="#${anchor}">#${floor} ${safeCh}</a></li>`);

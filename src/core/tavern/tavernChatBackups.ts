@@ -1,3 +1,5 @@
+import { immersiveHistoryText } from './immersiveEnvelope';
+import { normalizeArchiveBranchMemory, type ArchiveBranchMemory } from './tavernBranchMemory';
 import { estimateTavernTokenCount } from './tavernMemory';
 import {
   hasUnhydratedIdbRecord,
@@ -12,6 +14,9 @@ import type { TavernCharacterCard } from './tavernTypes';
 export interface TavernAutoBackupSnapshot {
   id: string;
   cardId: string;
+  /** Absent on legacy backups: safe to recover as a separate archive only. */
+  sessionId?: string;
+  branchMemory?: ArchiveBranchMemory;
   reason: string;
   createdAt: number;
   messageCount: number;
@@ -61,6 +66,14 @@ const sanitizeBackupMessage = (raw: unknown): TavernStoredMessage | null => {
   };
 };
 
+const normalizeBackupSessionId = (value: unknown): string | undefined => (
+  typeof value === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(value) ? value : undefined
+);
+
+export const canRestoreTavernAutoBackupInPlace = (
+  backup: Pick<TavernAutoBackupSnapshot, 'cardId' | 'sessionId'>, cardId: string, sessionId?: string,
+): boolean => backup.cardId === cardId && Boolean(sessionId) && backup.sessionId === sessionId;
+
 const parseBackupSnapshots = (raw: string | null, expectedCardId: string): TavernAutoBackupSnapshot[] => {
   if (!raw) return [];
   try {
@@ -74,9 +87,13 @@ const parseBackupSnapshots = (raw: string | null, expectedCardId: string): Taver
       if (typeof rec.cardId === 'string' && rec.cardId && rec.cardId !== expectedCardId) continue;
       const messages = rec.messages.map(sanitizeBackupMessage).filter((m): m is TavernStoredMessage => Boolean(m));
       if (messages.length === 0) continue;
+      const sessionId = normalizeBackupSessionId(rec.sessionId);
+      const branchMemory = normalizeArchiveBranchMemory(rec.branchMemory);
       valid.push({
         id: rec.id.trim(),
         cardId: expectedCardId,
+        sessionId,
+        ...(sessionId && branchMemory?.sessionId === sessionId ? { branchMemory } : {}),
         reason: typeof rec.reason === 'string' && rec.reason.trim() ? rec.reason.slice(0, 60) : '自动备份',
         createdAt: typeof rec.createdAt === 'number' && Number.isFinite(rec.createdAt) ? rec.createdAt : Date.now(),
         messageCount: messages.length,
@@ -178,6 +195,15 @@ const compactMessagesForBackup = (messages: TavernBackupMessageInput[]): TavernS
   return kept.reverse();
 };
 
+export const loadTavernAutoBackupsAsync = async (cardId: string): Promise<TavernAutoBackupSnapshot[]> => {
+  const key = safeKey(cardId);
+  if (!key) return [];
+  const wasCold = hasUnhydratedIdbRecord(key);
+  const raw = await readLargeTavernValueAsync(key);
+  if (raw === null && wasCold) throw new Error('Backup storage unavailable');
+  return parseBackupSnapshots(raw, cardId);
+};
+
 export const loadTavernAutoBackups = (cardId: string): TavernAutoBackupSnapshot[] => {
   const key = safeKey(cardId);
   if (!key) return [];
@@ -193,6 +219,7 @@ const createBackupSnapshot = (
   reason: string,
   messages: TavernBackupMessageInput[],
   preserveFull = false,
+  sessionId?: string,
 ): TavernAutoBackupSnapshot | null => {
   if (!safeKey(cardId) || !Array.isArray(messages) || messages.length === 0) return null;
   const compact = preserveFull
@@ -203,6 +230,7 @@ const createBackupSnapshot = (
   return {
     id: `autobak_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     cardId,
+    sessionId: normalizeBackupSessionId(sessionId),
     reason: String(reason || '自动备份').slice(0, 60),
     createdAt: Date.now(),
     messageCount: compact.length,
@@ -232,16 +260,27 @@ export const saveTavernAutoBackup = (cardId: string, reason: string, messages: T
 };
 
 export const saveTavernAutoBackupAsync = (
-  cardId: string, reason: string, messages: TavernBackupMessageInput[],
+  cardId: string, reason: string, messages: TavernBackupMessageInput[], sessionId?: string, branchMemory?: ArchiveBranchMemory,
+  protectBackupId?: string,
 ): Promise<TavernAutoBackupSnapshot | null> => {
   const key = safeKey(cardId);
-  const snapshot = createBackupSnapshot(cardId, reason, messages, true);
+  const snapshot = createBackupSnapshot(cardId, reason, messages, true, sessionId);
   if (!key || !snapshot) return Promise.resolve(null);
+  if (branchMemory) {
+    const memory = normalizeArchiveBranchMemory(branchMemory);
+    if (!memory || memory.sessionId !== snapshot.sessionId) return Promise.resolve(null);
+    snapshot.branchMemory = memory;
+  }
   return enqueueBackupMutation(key, async () => {
     const wasCold = hasUnhydratedIdbRecord(key);
     const raw = await readLargeTavernValueAsync(key);
     if (wasCold && raw === null) return null;
-    const next = [snapshot, ...parseBackupSnapshots(raw, cardId)].slice(0, MAX_TAVERN_AUTO_BACKUPS);
+    const existing = parseBackupSnapshots(raw, cardId);
+    const protectedBackup = protectBackupId ? existing.find((item) => item.id === protectBackupId) : undefined;
+    if (protectBackupId && !protectedBackup) return null;
+    const next = [snapshot, ...existing].slice(0, MAX_TAVERN_AUTO_BACKUPS);
+    // Creating the undo snapshot must not evict the one this restore operation depends on.
+    if (protectedBackup && !next.includes(protectedBackup)) next[next.length - 1] = protectedBackup;
     const saved = await writeLargeTavernValueAsync(key, JSON.stringify(next));
     return saved.persisted ? snapshot : null;
   }).catch(() => null);
@@ -541,22 +580,27 @@ export const parseAutoChatTitleReply = (rawText: string): string => {
 // ST `Qvink MessageSummarize` 分段剧情章回折叠压缩（范围摘要 + 可选对 AI 隐藏原文）
 // ============================================================
 
+const getVisibleChapterProse = (message: { role: string; content: string; hiddenFromAi?: boolean }): string => (
+  !message.hiddenFromAi && (message.role === 'user' || message.role === 'assistant')
+    ? immersiveHistoryText(message.content).trim() : ''
+);
+
 export const buildChapterCollapsePrompt = (
   messages: ReadonlyArray<{ role: string; content: string; hiddenFromAi?: boolean }>,
   startFloor: number,
   endFloor: number,
   charName: string,
   userName: string,
-): { systemPrompt: string; userPrompt: string } => {
+): { systemPrompt: string; userPrompt: string; sourceCount: number } => {
   const safeStart = Math.max(1, Math.min(messages.length, Math.round(startFloor)));
   const safeEnd = Math.max(safeStart, Math.min(messages.length, Math.round(endFloor)));
-  const slice = messages
-    .slice(safeStart - 1, safeEnd)
-    .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim());
-  const transcript = slice
-    .map((m, i) => `#${safeStart + i} ${m.role === 'user' ? userName : charName}：${m.content.trim().slice(0, 500)}`)
-    .join('\n\n');
+  const lines = messages.slice(safeStart - 1, safeEnd).flatMap((message, index) => {
+    const prose = getVisibleChapterProse(message);
+    return prose ? ['#' + (safeStart + index) + ' ' + (message.role === 'user' ? userName : charName) + '：' + prose.slice(0, 500)] : [];
+  });
+  const transcript = lines.join('\n\n');
   return {
+    sourceCount: lines.length,
     systemPrompt: [
       '你是严谨的剧情档案员。请将指定楼层区间的剧情浓缩为一段客观、紧凑的第三人称章回摘要（120～280字）。',
       '必须保留：关键地点变化、人物关系转折、重要约定/道具交接与未解伏笔；删除寒暄与重复描写。只输出摘要正文。',
@@ -565,25 +609,26 @@ export const buildChapterCollapsePrompt = (
   };
 };
 
-export const applyChapterCollapseToMessages = <T extends { id: string; role: 'user' | 'assistant' | 'system'; content: string; timestamp?: number; hiddenFromAi?: boolean }>(
+export const applyChapterCollapseToMessages = <T extends { id: string; role: 'user' | 'assistant' | 'system'; content: string; timestamp?: number; hiddenFromAi?: boolean; pinnedToContext?: boolean }>(
   messages: readonly T[],
   startFloor: number,
   endFloor: number,
   summaryText: string,
   hideOriginals: boolean,
-): { messages: Array<T | { id: string; role: 'system'; content: string; timestamp: number }>; hiddenCount: number } => {
+): { messages: Array<T | { id: string; role: 'system'; content: string; timestamp: number; pinnedToContext: true }>; hiddenCount: number } => {
   const cleanSummary = String(summaryText || '').trim();
   if (!cleanSummary || messages.length === 0) {
     return { messages: [...messages], hiddenCount: 0 };
   }
   const safeStart = Math.max(1, Math.min(messages.length, Math.round(startFloor)));
   const safeEnd = Math.max(safeStart, Math.min(messages.length, Math.round(endFloor)));
+  if (!messages.slice(safeStart - 1, safeEnd).some(getVisibleChapterProse)) return { messages: [...messages], hiddenCount: 0 };
   let hiddenCount = 0;
-  const next: Array<T | { id: string; role: 'system'; content: string; timestamp: number }> = [];
+  const next: Array<T | { id: string; role: 'system'; content: string; timestamp: number; pinnedToContext: true }> = [];
   for (let i = 0; i < messages.length; i += 1) {
     const floor = i + 1;
     const msg = messages[i];
-    if (hideOriginals && floor >= safeStart && floor <= safeEnd && msg.role !== 'system' && !msg.hiddenFromAi) {
+    if (hideOriginals && floor >= safeStart && floor <= safeEnd && !msg.pinnedToContext && getVisibleChapterProse(msg)) {
       next.push({ ...msg, hiddenFromAi: true });
       hiddenCount += 1;
     } else {
@@ -595,6 +640,7 @@ export const applyChapterCollapseToMessages = <T extends { id: string; role: 'us
         role: 'system',
         content: `【第 #${safeStart}–#${safeEnd} 幕章回摘要】\n${cleanSummary}`,
         timestamp: Date.now(),
+        pinnedToContext: true,
       });
     }
   }
@@ -605,6 +651,15 @@ export const applyChapterCollapseToMessages = <T extends { id: string; role: 'us
 // ST 剧情存档拼接合并（安全重编 ID + 自动去重首条重复开场白）
 // ============================================================
 
+const isDuplicateArchiveGreeting = <T extends { id: string; role: string; content: string; timestamp?: number }>(a: T, b: T): boolean => {
+  if (a.role !== 'assistant' || b.role !== 'assistant' || a.id !== b.id || a.content.trim() !== b.content.trim()) return false;
+  // Only suppress the exact same opening turn. A matching caption can still carry different media or other message data.
+  const metadata = (msg: T) => Object.entries(msg)
+    .filter(([key, value]) => key !== 'id' && key !== 'content' && key !== 'timestamp' && value !== undefined)
+    .sort(([left], [right]) => left.localeCompare(right));
+  return JSON.stringify(metadata(a)) === JSON.stringify(metadata(b));
+};
+
 export const spliceTavernChatMessages = <T extends { id: string; role: string; content: string; timestamp?: number }>(
   baseMessages: readonly T[],
   incomingMessages: readonly T[],
@@ -614,14 +669,7 @@ export const spliceTavernChatMessages = <T extends { id: string; role: string; c
     return { messages: [...baseMessages], addedCount: 0 };
   }
   let toMerge = [...incomingMessages];
-  // 若追加拼接且对方第 1 条与本会话第 1 条完全一致（常见于同一张角色卡的默认开场白），自动跳过重复开场白
-  if (
-    mode === 'append'
-    && baseMessages.length > 0
-    && toMerge.length > 0
-    && baseMessages[0].role === toMerge[0].role
-    && baseMessages[0].content.trim() === toMerge[0].content.trim()
-  ) {
+  if (mode === 'append' && baseMessages.length > 0 && isDuplicateArchiveGreeting(baseMessages[0], toMerge[0])) {
     toMerge = toMerge.slice(1);
   }
   const stamp = Date.now().toString(36);

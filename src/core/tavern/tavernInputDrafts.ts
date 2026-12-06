@@ -1,3 +1,5 @@
+import { draftKey, loadDraft } from '../ui/localPreferences';
+import { MAX_TAVERN_MESSAGE_CONTENT_CHARS } from './tavernMessageAttachmentLimits';
 import { TAVERN_SYNC_MUTATION_EVENT, type TavernSyncMutationDetail } from './tavernSyncEvents';
 
 /**
@@ -8,7 +10,7 @@ import { TAVERN_SYNC_MUTATION_EVENT, type TavernSyncMutationDetail } from './tav
 
 const TAVERN_INPUT_DRAFTS_KEY = 'ycy_tavern_input_drafts_v1';
 const MAX_SAVED_DRAFTS = 80;
-const MAX_DRAFT_CHARS = 12_000;
+const MAX_DRAFT_CHARS = MAX_TAVERN_MESSAGE_CONTENT_CHARS;
 
 const DRAFT_KEY = /^[a-zA-Z0-9_-]{1,160}::[a-zA-Z0-9_-]{1,80}$/;
 const pendingDrafts = new Map<string, string>();
@@ -35,13 +37,13 @@ const makeDraftKey = (cardId?: string | null, sessionId?: string | null): string
   return DRAFT_KEY.test(key) ? key : '';
 };
 
-const readDraftMap = (): Record<string, DraftEntry> => {
-  if (typeof localStorage === 'undefined') return {};
+const readDraftMap = (): Record<string, DraftEntry> | null => {
   try {
+    if (typeof localStorage === 'undefined') return null;
     const raw = localStorage.getItem(TAVERN_INPUT_DRAFTS_KEY);
-    if (!raw) return {};
+    if (raw === null) return {};
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const out: Record<string, DraftEntry> = {};
     for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
       if (!DRAFT_KEY.test(k)) continue;
@@ -57,16 +59,13 @@ const readDraftMap = (): Record<string, DraftEntry> => {
     }
     return out;
   } catch {
-    return {};
+    return null;
   }
 };
 
-const writeDraftMap = (map: Record<string, DraftEntry>, key?: string): boolean => {
+const writeDraftMap = (map: Record<string, DraftEntry>): boolean => {
   try {
-    const entries = Object.entries(map).sort((a, b) => b[1].updatedAt - a[1].updatedAt);
-    const kept = Object.fromEntries(entries.slice(0, MAX_SAVED_DRAFTS));
-    if (key && map[key] && !kept[key]) return false;
-    localStorage.setItem(TAVERN_INPUT_DRAFTS_KEY, JSON.stringify(kept));
+    localStorage.setItem(TAVERN_INPUT_DRAFTS_KEY, JSON.stringify(map));
     return true;
   } catch { return false; }
 };
@@ -74,7 +73,8 @@ const writeDraftMap = (map: Record<string, DraftEntry>, key?: string): boolean =
 export const loadTavernInputDraft = (cardId?: string | null, sessionId?: string | null): string => {
   const key = makeDraftKey(cardId, sessionId);
   if (!key) return '';
-  return pendingDrafts.get(key) ?? readDraftMap()[key]?.text ?? '';
+  return pendingDrafts.get(key) ?? readDraftMap()?.[key]?.text
+    ?? (key.endsWith('::main') ? loadDraft(String(cardId).trim()) : '');
 };
 
 export const saveTavernInputDraft = (
@@ -84,14 +84,34 @@ export const saveTavernInputDraft = (
 ): boolean => {
   const key = makeDraftKey(cardId, sessionId);
   if (!key) return false;
-  const map = readDraftMap();
-  const value = typeof text === 'string' ? text.slice(0, MAX_DRAFT_CHARS) : '';
+  const value = typeof text === 'string' ? text : '';
   const clean = value.trim() ? value : '';
+  if (clean.length > MAX_DRAFT_CHARS) {
+    pendingDrafts.set(key, clean);
+    return false;
+  }
+  const map = readDraftMap();
+  // Unsent text is not a cache. A full map may accept edits or deletions, never silently evict another draft.
+  if (!map || (clean && !map[key] && Object.keys(map).length >= MAX_SAVED_DRAFTS)) {
+    pendingDrafts.set(key, clean);
+    return false;
+  }
+  const legacyKey = key.endsWith('::main') ? draftKey(String(cardId).trim()) : null;
+  // The old main key is fallback only. Remove it before clearing the modern key so it cannot resurrect a draft.
+  if (!clean && legacyKey) {
+    try { localStorage.removeItem(legacyKey); }
+    catch { pendingDrafts.set(key, ''); return false; }
+  }
+  const hadEntry = Boolean(map[key]);
   if (clean) map[key] = { text: clean, updatedAt: Date.now() };
   else delete map[key];
-  const ok = writeDraftMap(map, key);
-  if (ok) pendingDrafts.delete(key);
-  else pendingDrafts.set(key, clean);
+  const ok = !clean && !hadEntry ? true : writeDraftMap(map);
+  if (ok) {
+    pendingDrafts.delete(key);
+    if (clean && legacyKey) {
+      try { localStorage.removeItem(legacyKey); } catch { /* Durable modern value takes precedence. */ }
+    }
+  } else pendingDrafts.set(key, clean);
   return ok;
 };
 
@@ -101,6 +121,7 @@ export const clearCardInputDrafts = (cardId?: string | null): void => {
   const map = readDraftMap();
   const prefix = `${c}::`;
   discardPendingCardDrafts(c);
+  if (!map) return;
   let changed = false;
   for (const k of Object.keys(map)) {
     if (k.startsWith(prefix)) {
@@ -123,6 +144,10 @@ export const clearTavernInputDraft = (cardId?: string | null, sessionId?: string
 export const TAVERN_INPUT_HISTORY_KEY = 'ycy_tavern_input_history_v1';
 const MAX_INPUT_HISTORY_ITEMS = 80;
 const MAX_INPUT_HISTORY_CHARS = 4_000;
+const normalizeHistoryCardId = (id?: string | null): string | undefined => {
+  const clean = String(id || '').trim();
+  return /^[a-zA-Z0-9_-]{1,160}$/.test(clean) ? clean : undefined;
+};
 
 export interface TavernInputHistoryEntry {
   text: string;
@@ -143,9 +168,8 @@ const readInputHistoryRaw = (): TavernInputHistoryEntry[] => {
         ? (item as TavernInputHistoryEntry).text.slice(0, MAX_INPUT_HISTORY_CHARS)
         : '';
       if (!text.trim()) continue;
-      const cardId = typeof (item as TavernInputHistoryEntry).cardId === 'string' && (item as TavernInputHistoryEntry).cardId?.trim()
-        ? (item as TavernInputHistoryEntry).cardId!.trim().slice(0, 120)
-        : undefined;
+      const rawCardId = (item as TavernInputHistoryEntry).cardId;
+      const cardId = typeof rawCardId === 'string' ? normalizeHistoryCardId(rawCardId) : undefined;
       out.push({
         text,
         isCommand: text.trim().startsWith('/'),
@@ -177,7 +201,7 @@ export const recordTavernInputHistory = (
 ): TavernInputHistoryEntry[] => {
   const clean = String(text || '').trim().slice(0, MAX_INPUT_HISTORY_CHARS);
   if (!clean) return readInputHistoryRaw();
-  const safeCardId = String(cardId || '').trim().slice(0, 120) || undefined;
+  const safeCardId = normalizeHistoryCardId(cardId);
   const existing = readInputHistoryRaw().filter((item) => item.text !== clean);
   const next: TavernInputHistoryEntry[] = [
     {

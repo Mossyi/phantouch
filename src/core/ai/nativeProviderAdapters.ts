@@ -861,6 +861,7 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
     consumeChunk,
     { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'Claude 原生流式请求超过 90 秒' },
   );
+  sse.flush();
   if (!response.ok && !reply) {
     let detail = responseText.slice(0, 1000);
     try { detail = JSON.parse(responseText)?.error?.message || detail; } catch {}
@@ -1069,6 +1070,7 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
     consumeChunk,
     { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'Gemini 原生流式请求超过 90 秒' },
   );
+  sse.flush();
   if (!response.ok && !reply && collectedImages.length === 0 && shouldRetryGeminiWithoutInlineImages(response.status, responseText)) {
     sse = createSseParser(consumeEvent);
     streamError = '';
@@ -1079,6 +1081,7 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
       consumeChunk,
       { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'Gemini 原生流式请求超过 90 秒' },
     ));
+    sse.flush();
   }
   if (!response.ok && !reply && collectedImages.length === 0) {
     let detail = responseText.slice(0, 1000);
@@ -1258,6 +1261,7 @@ export const callOrStreamKoboldAPI = async (
     consumeChunk,
     { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'KoboldCPP 流式请求超时' },
   );
+  sse.flush();
   if (!response.ok && !reply) {
     throw new Error(`KoboldCPP 流式请求失败 (${response.status}): ${responseText.slice(0, 600)}`);
   }

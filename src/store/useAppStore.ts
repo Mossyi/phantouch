@@ -22,6 +22,7 @@ import {
 } from '../core/tavern/tavernJailbreak';
 import { TTSManager } from '../core/voice/ttsManager';
 import { stopCustomTtsPlayback } from '../core/tavern/tavernCustomTts';
+import { isAiDeviceTimeAllowed } from '../core/tavern/tavernGeneration';
 import { buildSttOptions, STTManager } from '../core/voice/sttManager';
 import { ContractEngine } from '../core/discipline/contractEngine';
 import { EdgingEngine } from '../core/discipline/edgingEngine';
@@ -935,6 +936,7 @@ export const useAppStore = create<AppStore>((set, get) => {
             macroContext: {
               char: activePersona?.name || 'AI 伴侣',
               user: '你',
+              allowDeviceTime: isAiDeviceTimeAllowed(),
               description: activePersona?.description || '',
               lastMessage: visibleHistory.at(-1)?.content || content.trim(),
               lastUserMessage: lastUserMsg,

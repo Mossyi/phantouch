@@ -340,7 +340,7 @@ test('Wave 37 Hotfix: Full archive auto-evicts oldest auto/branch instead of blo
   // 2. AI error/abort no longer pushes sent user text back to composer; editing user msg with only msg_err doesn't require branch archive
   const chatSrc = readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8');
   assert.ok(!chatSrc.includes('restoreUserInput !== false'));
-  assert.ok(chatSrc.includes('hasMeaningfulFollowup'));
+  assert.match(chatSrc, /const editRoute = resolveTavernUserMessageEdit\(source, messageIndex\);/);
 
   // 3. Stream HTTP 400 parses error.message and adds region-limit Chinese guidance (not HTTP block)
   const prevFetch = globalThis.fetch;

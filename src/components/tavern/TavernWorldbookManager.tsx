@@ -123,6 +123,7 @@ export const TavernWorldbookManager: React.FC = () => {
   const [entryMacroForceOpen, setEntryMacroForceOpen] = useState(false);
   const [selectedFolder, setSelectedFolder] = useState<string>('');
   const [relinkSourceBookId, setRelinkSourceBookId] = useState<string>('');
+  const relinkingRef = useRef(false);
   const mdCsvFileRef = useRef<HTMLInputElement>(null);
   const [reindexStart, setReindexStart] = useState(100);
   const [reindexStep, setReindexStep] = useState(10);
@@ -472,14 +473,17 @@ export const TavernWorldbookManager: React.FC = () => {
         allImported.push(...imported);
       }
       if (allImported.length === 0) throw new Error('没有找到有效的 SillyTavern 世界书或角色卡内置世界书条目');
-      const analysis = analyzeWorldbookImportConflicts(books, allImported);
+      const liveBooks = booksRef.current;
+      const analysis = analyzeWorldbookImportConflicts(liveBooks, allImported);
       if (analysis.conflicts.length > 0) {
         setPendingImport({ incoming: allImported, conflicts: analysis.conflicts });
         return;
       }
-      const res = applyWorldbookImportWithStrategy(books, allImported, 'keep_both');
+      const res = applyWorldbookImportWithStrategy(liveBooks, allImported, 'keep_both');
       if (res.importedBookCount === 0) throw new Error(`最多保存 ${MAX_TAVERN_WORLDBOOKS} 本世界书`);
-      if (commit(res.books, `已导入 ${res.importedBookCount} 本世界书（共 ${res.totalIncomingEntries} 条）`)) {
+      const skipped = res.skippedBookCount || res.skippedEntryCount
+        ? '；因容量上限跳过 ' + res.skippedBookCount + ' 本、共 ' + res.skippedEntryCount + ' 条' : '';
+      if (commit(res.books, '已导入 ' + res.importedBookCount + ' 本世界书（共 ' + res.totalIncomingEntries + ' 条）' + skipped)) {
         setSelectedId(res.primarySelectedId);
       }
     } catch (error) {
@@ -491,12 +495,18 @@ export const TavernWorldbookManager: React.FC = () => {
 
   const resolvePendingImport = (strategy: WorldbookImportConflictStrategy) => {
     if (!pendingImport) return;
-    const res = applyWorldbookImportWithStrategy(books, pendingImport.incoming, strategy);
-    const label = strategy === 'merge_entries' ? '已合并导入' : strategy === 'overwrite' ? '已覆盖导入' : '已保留两份并导入';
-    if (commit(res.books, `${label} ${res.importedBookCount} 本世界书（共 ${res.totalIncomingEntries} 条）`)) {
-      if (res.primarySelectedId) setSelectedId(res.primarySelectedId);
+    const res = applyWorldbookImportWithStrategy(booksRef.current, pendingImport.incoming, strategy);
+    if (!res.importedBookCount) {
+      setNotice('没有可导入的内容，请检查世界书与词条上限，或选择其他导入方式');
+      return;
     }
-    setPendingImport(null);
+    const label = strategy === 'merge_entries' ? '已合并导入' : strategy === 'overwrite' ? '已覆盖导入' : '已保留两份并导入';
+    const skipped = res.skippedBookCount || res.skippedEntryCount
+      ? '；跳过 ' + res.skippedBookCount + ' 本、共 ' + res.skippedEntryCount + ' 条' : '';
+    if (commit(res.books, label + ' ' + res.importedBookCount + ' 本世界书（共 ' + res.totalIncomingEntries + ' 条）' + skipped)) {
+      if (res.primarySelectedId) setSelectedId(res.primarySelectedId);
+      setPendingImport(null);
+    }
   };
 
   const unsyncedCards = availableCards.filter((card) =>
@@ -1260,27 +1270,31 @@ export const TavernWorldbookManager: React.FC = () => {
                     type="button"
                     disabled={!relinkSourceBookId}
                     onClick={async () => {
-                      if (!relinkSourceBookId) return;
-                      const res = migrateWorldbookCardBindings(booksRef.current, relinkSourceBookId, selected.id, availableCards);
-                      if (res.reason) {
-                        setNotice(res.reason);
-                        return;
-                      }
-                      if (!commit(res.books, `已将 ${res.migratedBoundIds.length} 张角色的绑定迁移至《${selected.name}》`)) return;
-                      if (res.relinkedCardIds.length > 0) {
-                        const store = TavernStore.getInstance();
-                        await Promise.all(
-                          res.relinkedCardIds.map((cardId) =>
-                            store.patchCardInPlaceAsync(cardId, (cur) => ({
-                              ...cur,
-                              linkedWorldbookId: selected.id,
-                              worldBookName: selected.name,
-                            })),
-                          ),
-                        );
+                      if (!relinkSourceBookId || relinkingRef.current) return;
+                      const store = TavernStore.getInstance();
+                      const previousBooks = booksRef.current;
+                      const previousCards = store.getCards();
+                      const res = migrateWorldbookCardBindings(previousBooks, relinkSourceBookId, selected.id, previousCards);
+                      if (res.reason) { setNotice(res.reason); return; }
+                      relinkingRef.current = true;
+                      try {
+                        const done: typeof previousCards = [];
+                        let failed = false;
+                        for (const id of res.relinkedCardIds) {
+                          const before = previousCards.find((card) => card.id === id);
+                          if (!before || !await store.patchCardInPlaceAsync(id, { linkedWorldbookId: selected.id, worldBookName: selected.name })) {
+                            failed = true; break;
+                          }
+                          done.push(before);
+                        }
+                        if (failed || booksRef.current !== previousBooks || !commit(res.books, '已迁移 ' + res.migratedBoundIds.length + ' 张角色的世界书绑定')) {
+                          const reverted = await Promise.all(done.map((card) => store.patchCardInPlaceAsync(card.id, (current) =>
+                            current.linkedWorldbookId === selected.id ? { linkedWorldbookId: card.linkedWorldbookId, worldBookName: card.worldBookName } : {},
+                          )));
+                          setNotice(reverted.every(Boolean) ? '迁移未完成，已取消改动' : '迁移未完成，部分角色绑定回滚失败，请检查');
+                        } else setRelinkSourceBookId('');
                         setAvailableCards(store.getCards());
-                      }
-                      setRelinkSourceBookId('');
+                      } finally { relinkingRef.current = false; }
                     }}
                     className="shrink-0 rounded-lg bg-indigo-600 px-2.5 py-1 text-[9px] font-black text-white shadow-xs hover:bg-indigo-700 disabled:opacity-40"
                   >

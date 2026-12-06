@@ -967,7 +967,10 @@ export class TavernCardParser {
     for (const [entryPath, bytes] of entries.entries()) {
       const mime = this.guessImageMime(entryPath);
       if (!mime || bytes.byteLength === 0) continue;
+      if (rootPrefix && !entryPath.toLowerCase().startsWith(rootPrefix)) continue;
       const lower = normalizeRelLower(entryPath);
+      const declaredType = assetUriTypeMap.get(lower);
+      if (declaredType && declaredType !== 'icon') continue;
       if (!fallbackImagePath) fallbackImagePath = entryPath;
       if (declaredIconUris.has(lower)) {
         iconPath = entryPath;
@@ -977,7 +980,7 @@ export class TavernCardParser {
         iconPath = entryPath;
       }
     }
-    const chosenAvatarPath = iconPath || fallbackImagePath;
+    const chosenAvatarPath = iconPath || (card.avatar === '🎴' ? fallbackImagePath : '');
 
     const CHARX_EMOTION_SYNONYMS: Record<string, TavernEmotionKey> = {
       happy: 'smile',
@@ -993,6 +996,7 @@ export class TavernCardParser {
     for (const [entryPath, bytes] of entries.entries()) {
       const mime = this.guessImageMime(entryPath);
       if (!mime || bytes.byteLength === 0) continue;
+      if (rootPrefix && !entryPath.toLowerCase().startsWith(rootPrefix)) continue;
       const lower = normalizeRelLower(entryPath);
       const declaredEmotionName = declaredEmotionUris.get(lower);
       const declaredType = assetUriTypeMap.get(lower);
@@ -1537,7 +1541,7 @@ export class TavernCardParser {
         });
       const isSingleCharx = charxJsonPaths.length === 1;
 
-      const parsedCardEntries: Array<{ card: TavernCharacterCard; dir: string; fromJson: boolean }> = [];
+      const parsedCardEntries: Array<{ card: TavernCharacterCard; dir: string; fromJson: boolean; charx?: boolean }> = [];
       const extraWorldbooks: TavernWorldbook[] = [];
       const extraRegexScripts: SillyTavernRegexScript[] = [];
       const extraPresetJsons: Array<{ name: string; jsonText: string }> = [];
@@ -1550,7 +1554,7 @@ export class TavernCardParser {
         const charxCard = await this.parseCharxFromEntries(entries);
         if (charxCard) {
           charxParsedPath = charxJsonPaths[0];
-          parsedCardEntries.push({ card: charxCard, dir: dirOf(charxJsonPaths[0]), fromJson: true });
+          parsedCardEntries.push({ card: charxCard, dir: dirOf(charxJsonPaths[0]), fromJson: true, charx: true });
         }
       }
 
@@ -1634,7 +1638,7 @@ export class TavernCardParser {
         return candidates.find((p) => /(?:^|\/)(?:cover|avatar|icon|main)\.[a-z0-9]+$/i.test(p)) || candidates[0];
       };
       for (const item of parsedCardEntries) {
-        if (item.card.avatar && item.card.avatar !== '🎴') continue;
+        if (item.charx || (item.card.avatar && item.card.avatar !== '🎴')) continue;
         const sameDirCover = pickBestCover(imagesByDir.get(item.dir) || []);
         const fallbackCover = parsedCardEntries.length === 1 ? pickBestCover(allImagePaths) : undefined;
         const chosenCover = sameDirCover || fallbackCover;

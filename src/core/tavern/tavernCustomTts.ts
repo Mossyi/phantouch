@@ -369,10 +369,18 @@ export const buildCustomTtsRequest = (
   }
 
   if (config.provider === 'gemini_tts') {
-    const modelId = encodeURIComponent(config.model || 'gemini-2.5-flash-preview-tts');
-    const url = /:generateContent$/i.test(cleanBase)
-      ? cleanBase
-      : `${cleanBase}/models/${modelId}:generateContent`;
+    const rawModel = String(config.model || 'gemini-2.5-flash-preview-tts').trim().replace(/^models\//i, '') || 'gemini-2.5-flash-preview-tts';
+    const modelId = encodeURIComponent(rawModel);
+    let url: string;
+    if (/:generateContent$/i.test(cleanBase)) {
+      url = cleanBase;
+    } else if (/\/models$/i.test(cleanBase)) {
+      url = `${cleanBase}/${modelId}:generateContent`;
+    } else if (/\/v1(?:beta|alpha)?$/i.test(cleanBase)) {
+      url = `${cleanBase}/models/${modelId}:generateContent`;
+    } else {
+      url = `${cleanBase}/v1beta/models/${modelId}:generateContent`;
+    }
     return {
       url,
       method: 'POST',

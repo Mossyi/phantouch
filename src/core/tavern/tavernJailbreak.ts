@@ -1476,7 +1476,9 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
 
   if (useInterleaved) {
     const presentMarkers = new Set<TavernJailbreakMarkerId>(
-      preset.entries.map((e) => e.marker).filter((m): m is TavernJailbreakMarkerId => Boolean(m)),
+      preset.entries
+        .filter((e) => e.enabled && e.marker)
+        .map((e) => e.marker as TavernJailbreakMarkerId),
     );
     const hasGranularWb = presentMarkers.has('worldbook_before') || presentMarkers.has('worldbook_after');
     const hasGranularChar = presentMarkers.has('char_description')
@@ -1495,15 +1497,21 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
       || input.markerSlots?.scenario?.trim()
       || input.markerSlots?.dialogue_examples?.trim(),
     );
+    const hasExplicitGranularWbSlots = input.markerSlots?.worldbook_before !== undefined
+      || input.markerSlots?.worldbook_after !== undefined;
     const slotMap: Record<Exclude<TavernJailbreakMarkerId, 'chat_history'>, string> = input.markerSlots
       ? {
           worldbook: wrapWb(String(input.markerSlots.worldbook || '')),
           worldbook_before: wrapWb(String(
             input.markerSlots.worldbook_before !== undefined
               ? input.markerSlots.worldbook_before
-              : (!presentMarkers.has('worldbook_after') ? (input.markerSlots.worldbook || '') : ''),
+              : ((!hasExplicitGranularWbSlots || !presentMarkers.has('worldbook_after')) ? (input.markerSlots.worldbook || '') : ''),
           )),
-          worldbook_after: wrapWb(String(input.markerSlots.worldbook_after || '')),
+          worldbook_after: wrapWb(String(
+            input.markerSlots.worldbook_after !== undefined
+              ? input.markerSlots.worldbook_after
+              : (!hasExplicitGranularWbSlots && !presentMarkers.has('worldbook_before') ? (input.markerSlots.worldbook || '') : ''),
+          )),
           char_card: String(input.markerSlots.char_card || '').trim(),
           char_description: hasExplicitGranularCharSlots
             ? String(input.markerSlots.char_description || '').trim()
@@ -1919,6 +1927,7 @@ export const buildTavernJailbreakPreview = (
     macroContext,
     currentModelId,
     trigger,
+    pure: true,
     markerSlots: {
       worldbook: '（示例：已触发的角色卡 / 共享世界书条目）',
       char_card: '（示例：角色卡人设、性格与场景设定）',

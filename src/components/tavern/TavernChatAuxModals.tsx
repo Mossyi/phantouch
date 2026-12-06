@@ -1750,7 +1750,7 @@ export interface TavernChatTransferModalProps {
     memorySummary?: string;
     variables?: TavernVariableMap;
     rewrittenMessages: number;
-  }) => Promise<void> | void;
+  }) => Promise<string | null>;
 }
 
 export const TavernChatTransferModal: React.FC<TavernChatTransferModalProps> = ({
@@ -1774,20 +1774,20 @@ export const TavernChatTransferModal: React.FC<TavernChatTransferModalProps> = (
   const [preserveMemory, setPreserveMemory] = useState(true);
   const [preserveVariables, setPreserveVariables] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [transferError, setTransferError] = useState<string | null>(null);
+  const busyRef = React.useRef(false);
+  const targetCard = targetOptions.find((c) => c.id === targetCardId) || null;
+  const firstTargetId = targetOptions[0]?.id || '';
+  const targetExists = Boolean(targetCard);
+  const closeTransfer = () => { if (!busyRef.current) onClose(); };
 
+  // Parent rerenders create a fresh card array. Only adjust a vanished target, not the floor selection.
   useEffect(() => {
-    if (open) {
-      setStartFloor(1);
-      setEndFloor(Math.max(1, messages.length));
-      if (!targetOptions.some((c) => c.id === targetCardId)) {
-        setTargetCardId(targetOptions[0]?.id || '');
-      }
-    }
-  }, [open, messages.length, targetOptions]);
+    if (open && !targetExists) setTargetCardId(firstTargetId);
+  }, [open, targetExists, firstTargetId]);
 
   if (!open) return null;
 
-  const targetCard = targetOptions.find((c) => c.id === targetCardId) || null;
   const preview = targetCard
     ? buildTransferredChatPayload({
         sourceCard,
@@ -1802,7 +1802,7 @@ export const TavernChatTransferModal: React.FC<TavernChatTransferModalProps> = (
   const content = (
     <div
       className="fixed inset-0 z-[105] flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm"
-      onClick={onClose}
+      onClick={closeTransfer}
     >
       <div
         className="flex max-h-[86vh] supports-[height:100dvh]:max-h-[86dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-200 bg-white shadow-2xl"
@@ -1813,12 +1813,13 @@ export const TavernChatTransferModal: React.FC<TavernChatTransferModalProps> = (
             <h4 className="text-xs font-black text-slate-800">🔁 跨角色无损转档 / 换人续演（Chat Transfer）</h4>
             <p className="text-[9.5px] text-slate-500">将当前剧情复制到另一张角色卡（原角色对话保持不动）</p>
           </div>
-          <button type="button" onClick={onClose} aria-label="关闭跨角色转档" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+          <button type="button" onClick={closeTransfer} aria-label="关闭跨角色转档" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
             <X className="h-4 w-4" />
           </button>
         </div>
 
         <div data-allow-scroll="true" className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4 text-xs">
+          {transferError && <p role="alert" className="rounded-xl bg-red-50 p-2 text-red-800">{transferError}</p>}
           {targetOptions.length === 0 ? (
             <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-800">
               当前角色库只有 1 张角色卡，请先导入或创建另一张角色卡后再使用跨角色转档。
@@ -1881,7 +1882,7 @@ export const TavernChatTransferModal: React.FC<TavernChatTransferModalProps> = (
               {preview && (
                 <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 px-3 py-2 text-[10.5px] text-indigo-800">
                   预计转档 <strong>{preview.stats.messageCount}</strong> 楼（约 {preview.stats.totalChars} 字），
-                  自动改写角色名 <strong>{preview.stats.rewrittenMessages}</strong> 条；目标角色原有对话会自动备份为存档。
+                  自动改写角色名 <strong>{preview.stats.rewrittenMessages}</strong> 条；转入目标角色的新分支，原有对话完整保存为存档。
                 </div>
               )}
             </>
@@ -1889,25 +1890,31 @@ export const TavernChatTransferModal: React.FC<TavernChatTransferModalProps> = (
         </div>
 
         <div className="flex shrink-0 items-center justify-end gap-2 border-t border-pink-100 bg-slate-50/70 px-4 py-2.5">
-          <button type="button" onClick={onClose} className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-600">
+          <button type="button" onClick={closeTransfer} className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-600">
             取消
           </button>
           <button
             type="button"
             disabled={busy || !targetCard || !preview || preview.messages.length === 0}
             onClick={async () => {
-              if (!targetCard || !preview) return;
+              if (!targetCard || !preview?.messages.length || busyRef.current) return;
+              busyRef.current = true;
               setBusy(true);
+              setTransferError(null);
               try {
-                await onConfirmTransfer({
+                const error = await onConfirmTransfer({
                   targetCard,
                   messages: preview.messages,
                   memorySummary: preview.memorySummary,
                   variables: preview.variables,
                   rewrittenMessages: preview.stats.rewrittenMessages,
                 });
-                onClose();
+                if (error) setTransferError(error);
+                else onClose();
+              } catch {
+                setTransferError('转档失败，请稍后重试');
               } finally {
+                busyRef.current = false;
                 setBusy(false);
               }
             }}

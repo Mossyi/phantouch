@@ -83,6 +83,19 @@ export async function restoreBackupPackage(bundle: BackupPackage, mode: 'merge' 
   }
   const json = JSON.stringify(payload);
   const previous = new Map<string, string | null>();
+  const touchesAsmr = mode === 'overwrite' || bundle.categories.length > 0 || bundle.tracks.length > 0;
+  let previousAsmr: { categories: LocalAsmrCategory[]; tracks: Array<{ metadata: LocalAsmrTrack; blob: Blob }> } | null = null;
+  if (touchesAsmr) {
+    const prevCategories = await listLocalAsmrCategories();
+    const prevTracksRaw = await listLocalAsmrTracks(true);
+    const prevTracks: Array<{ metadata: LocalAsmrTrack; blob: Blob }> = [];
+    for (const metadata of prevTracksRaw) {
+      const blob = await getLocalAsmrBlob(metadata.id);
+      if (blob) prevTracks.push({ metadata, blob });
+    }
+    previousAsmr = { categories: prevCategories, tracks: prevTracks };
+  }
+  let asmrCommitted = false;
   let restoredResult: ReturnType<typeof SignInCodeEngine.restoreFromCode> | null = null;
   try {
     await restoreLocalAsmrLibrary(bundle.categories, bundle.tracks, mode, () => {
@@ -105,6 +118,7 @@ export async function restoreBackupPackage(bundle: BackupPackage, mode: 'merge' 
       if (!restored.success) throw new Error(restored.message);
       restoredResult = restored;
     });
+    asmrCommitted = true;
     if (restoredResult) {
       const finished = await SignInCodeEngine.flushRestoredAsync(restoredResult);
       if (!finished.success) throw new Error(finished.message);
@@ -116,6 +130,9 @@ export async function restoreBackupPackage(bundle: BackupPackage, mode: 'merge' 
           if (value === null) localStorage.removeItem(key);
           else localStorage.setItem(key, value);
         }
+      }
+      if (asmrCommitted && previousAsmr) {
+        await restoreLocalAsmrLibrary(previousAsmr.categories, previousAsmr.tracks, 'overwrite', () => {});
       }
       resetLargeTavernStorageCache();
     } catch {

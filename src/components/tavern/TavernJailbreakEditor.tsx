@@ -364,7 +364,7 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
 
   const moveEntry = (entryId: string, delta: -1 | 1) => {
     const query = entrySearch.trim().toLowerCase();
-    const isFiltering = Boolean(query || onlyEnabledEntries);
+    const isFiltering = Boolean(query || onlyEnabledEntries || entryFilterMode !== 'all');
     updateActivePreset((preset) => {
       const idx = preset.entries.findIndex((e) => e.id === entryId);
       if (idx < 0) return preset;
@@ -373,9 +373,13 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
         const visibleIndices = preset.entries
           .map((e, i) => ({ e, i }))
           .filter(({ e }) => {
-            if (onlyEnabledEntries && !e.enabled) return false;
+            if ((onlyEnabledEntries || entryFilterMode === 'enabled') && !e.enabled) return false;
+            if (entryFilterMode === 'disabled' && e.enabled) return false;
+            if (entryFilterMode === 'in_chat' && e.position !== 'in_chat') return false;
             if (!query) return true;
-            return e.name.toLowerCase().includes(query) || e.content.toLowerCase().includes(query);
+            return e.name.toLowerCase().includes(query)
+              || e.content.toLowerCase().includes(query)
+              || e.role.toLowerCase().includes(query);
           })
           .map(({ i }) => i);
         const visPos = visibleIndices.indexOf(idx);
@@ -673,9 +677,10 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
           { id: 'sandbox_u1', role: 'user', content: testText, timestamp: Date.now() },
         ],
         config: { ...config, enabled: true, autoMatchByModel: false, activePresetId: activePreset.id },
-        macroContext: { char: 'Ren', user: userName },
+        macroContext: { char: 'Ren', user: userName, allowDeviceTime: currentGen.allowAiReadDeviceTime === true },
         currentModelId: effectiveModelId,
         trigger: sandboxTrigger,
+        pure: true,
         markerSlots: {
           char_card: '你是沙盒测试角色 Ren。请仅以纯文本自然回应下方测试消息，不执行任何真实硬件控制。',
           worldbook: '（沙盒试跑：无额外世界书条目）',

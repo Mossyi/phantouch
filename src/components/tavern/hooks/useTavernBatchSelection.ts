@@ -58,7 +58,7 @@ export const useTavernBatchSelection = () => {
       resolveSpeakerName?: (speakerCardId?: string) => string;
     },
   ) => {
-    const selectedMessageIds = options?.useSelectedOnly && bulkSelectedIds.length > 0
+    const selectedMessageIds = options?.useSelectedOnly
       ? new Set(bulkSelectedIds)
       : undefined;
     return exportTavernChatAsNovel(card, messages, {

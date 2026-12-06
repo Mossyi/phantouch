@@ -10,8 +10,8 @@ const root = resolve(process.env.TAVERN_AUDIT_ROOT || process.cwd());
 const bundle = await build({
   stdin: {
     contents: [
-      'tavernGeneration', 'tavernBranchMemory', 'signInCodeEngine', 'tavernData',
-      'tavernChatBackups', 'tavernChatRepository', 'tavernJsonl',
+      'tavernGeneration', 'tavernBranchMemory', 'signInCodeEngine', 'tavernData', 'tavernMemory',
+      'tavernChatBackups', 'tavernChatRepository', 'tavernJsonl', 'tavernSwipeGallery', 'tavernMessageEditHistory',
     ].map(name => "export * from './src/core/tavern/" + name + "';").join('\n'),
     resolveDir: root,
   },
@@ -43,9 +43,11 @@ function setupStorage() {
   };
 }
 const baseBindings = () => ({
-  memoryEpochRef: {current:0}, input: '你好', isLoading: false, isLoadingRef: { current: false },
+  resolveTavernUserMessageEdit: api.resolveTavernUserMessageEdit, MAX_TAVERN_CHAT_ARCHIVES: api.MAX_TAVERN_CHAT_ARCHIVES,
+  isTavernModelHistoryMessage: api.isTavernModelHistoryMessage, tavernMessagesFitStorage: api.tavernMessagesFitStorage,
+  memoryEpochRef: {current:0}, composerTextEpochRef:{current:0}, input: '你好', isLoading: false, isLoadingRef: { current: false },
   branchCommitBusyRef: { current: false }, requestControllerRef: { current: null }, isTavernSlashScript: () => false,
-  attachedImages: [], attachedTextFiles: [], isOOCMode: false, userScrolledUpRef: {current:true},
+  attachedImages: [], attachedTextFiles: [], attachedAudios: [], isOOCMode: false, userScrolledUpRef: {current:true},
   branchReadyRef: {current: true}, branchHydrationRef: { current: Promise.resolve() },
   activeCard: {id:'first'}, activeCardIdRef: {current:'first'}, messages: [], messagesRef: {current: []},
   store: { getGenerationConfig: () => ({ autoCaptionEnabled: true }), getTavernModelConfig: () => ({}), saveSessionAsync: noop },
@@ -54,6 +56,7 @@ const baseBindings = () => ({
   resolveCardEffectiveJailbreakConfig: (_id, config) => ({config}),
   loadTavernJailbreakConfig: () => ({}), loadGlobalStRegexScripts: () => [],
   loadTavernReasoningTemplateConfig: () => ({}),
+  getTavernProfileRegexScripts: () => [], withTavernProfileGeneration: cfg => cfg,
   useAppStore: { getState: () => ({llmConfig: {}}) },
   buildRichMacroContext: noop, chatVariables: {}, expandTavernMacros: text => text, llmConfig: {},
   formatMessageWithTextAttachments: text => text,
@@ -312,11 +315,16 @@ test('二轮：防误删快照写满时不返回假成功', () => {
 
 test('二轮：覆盖误删快照前若无法再备份当前聊天，保留当前正文', async () => {
   const messages = [{id:'now',role:'user',content:'当前聊天'}];
-  const backup = {cardId:'first',reason:'已有快照',messageCount:1,messages:[{id:'old',role:'user',content:'旧聊天'}]};
-  const bindings = {...baseBindings(),messagesRef:{current:messages},window:{confirm:()=>true},recordAutoBackupBeforeMutation:()=>null,noteMemorySourcesChanged:noop};
+  const backup = {cardId:'first',sessionId:'main',reason:'已有快照',messageCount:1,messages:[{id:'old',role:'user',content:'旧聊天'}]};
+  let commits=0;
+  const bindings = {...baseBindings(),messagesRef:{current:messages},window:{confirm:()=>true},recordAutoBackupBeforeMutation:()=>null,
+    branchLibraryRef:{current:{activeSessionId:'main'}},canRestoreTavernAutoBackupInPlace:api.canRestoreTavernAutoBackupInPlace,
+    commitActiveConversation:()=>{commits++;return true;}};
   const shown=[];
   bindings.setMessages = value => shown.push(value);
-  await handler('handleRestoreAutoBackup',bindings)(backup);
+  assert.equal(await handler('handleRestoreAutoBackup',bindings)(backup),false);
+  assert.equal(commits,0);
+  assert.equal(bindings.messagesRef.current,messages);
   assert.deepEqual(shown,[]);
 });
 
@@ -325,8 +333,10 @@ test('二轮：编辑玩家消息前原线存档失败时，不截掉现有对�
   const bindings = {...baseBindings(),messages:history,messagesRef:{current:history},branchLibraryRef:{current:{activeSessionId:'original'}}};
   const writes=[];
   Object.assign(bindings,{
-    editingMessage:{id:'u1',content:'编辑后的首句'}, saveArchive:async()=>null,
-    commitLibrary:()=>true, forkBranchSession:()=>({}), setMessages:value=>writes.push(value),
+    editingMessage:{id:'u1',content:'编辑后的首句'}, isGroupScene:false, applyStRegexScripts:text=>text, saveArchive:async()=>null, window:{confirm:()=>false},
+    captureHistoryWrite:()=>({history,library:bindings.branchLibraryRef.current,stillCurrent:()=>true}),
+    commitActiveConversation:()=>{throw new Error('archiving failed; cannot commit');},
+    forkBranchSession:()=>({}), setMessages:value=>writes.push(value),
     setEditingMessage:noop, getMessageSpeaker:()=>({id:'actor'}), appendSafeSceneReplies:noop,
   });
   await handler('commitMessageEdit',bindings)();
@@ -344,7 +354,7 @@ test('二轮：单聊等待期间裁剪消息，不再用原上下文继续请�
     loadTavernTextRules:()=>[], loadGlobalStRegexScripts:()=>[], getActivePresetRegexScripts:()=>[],
     loadTavernJailbreakConfig:()=>({}), jailbreakModelId:'example',
     formatImageCaptionsForContext:()=>'', applyTavernTextRules:text=>({text}),
-    applyStRegexScripts:text=>text, setMessages:noop,
+    applyStRegexScripts:text=>text, getStRegexScriptsForStoredMessage:scripts=>scripts, setMessages:noop,
     runAutoQuickReplies:()=>{entered(); return waitForReply;},
     loadTavernWorldbooks:()=>{reachedWorldbook=true; throw Error('end fixture');},
   });
@@ -426,7 +436,10 @@ test('三轮：编辑超出上限的候选后旧候选和新候选的思维链�
     applyStRegexScripts:text=>text, activeStRegexScripts:[], loadGlobalStRegexScripts:()=>[], getActivePresetRegexScripts:()=>[],
     loadTavernJailbreakConfig:()=>({}), jailbreakModelId:'fake',
     getMessageSpeaker:()=>({id:'actor'}), deduceTavernEmotion:()=>({emotion:'neutral'}), setEditingMessage:noop,
-    noteMemorySourcesChanged:noop, setMessages:update=>{actual=typeof update==='function'?update(history):update;},
+    captureHistoryWrite:()=>({history,library:{},stillCurrent:()=>true}),
+    commitActiveConversation:async(_library,rows)=>{actual=rows;return true;},
+    activateTavernSwipe:api.activateTavernSwipe,getActiveTavernSwipeIndex:api.getActiveTavernSwipeIndex,
+    tavernMessagesFitStorage:api.tavernMessagesFitStorage,recordMessageEditSnapshot:api.recordMessageEditSnapshot,
   });
   await handler('commitMessageEdit',bindings)();
   assert.deepEqual(actual[0].candidateReplies,[...candidates.slice(1),'手改回复']);

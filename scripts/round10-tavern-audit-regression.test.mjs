@@ -249,7 +249,7 @@ test('Round10 #9: TavernChatTab, TavernCardsTab & TavernStore structural regress
 
   assert.match(chatSrc, /personaInjection\.beforeCharContext[\s\S]{0,600}authorNoteBeforeScenario:[\s\S]{0,800}personaInjection\.afterCharContext/);
   assert.match(chatSrc, /extra_system:\s*\[\s*slashInjectBeforeText,/);
-  assert.match(chatSrc, /useContinuePrefill\s*=\s*continueGenCfg\.continuePrefill\s*===\s*true\s*&&\s*!continueWithStory\s*&&\s*contProvider\s*!==\s*'dzmm'/);
+  assert.match(chatSrc, /useContinuePrefill\s*=\s*continueGenCfg\.continuePrefill\s*===\s*true\s*&&\s*!continueWithStory\s*&&\s*connection\.config\.provider\s*!==\s*'dzmm'/);
   assert.match(chatSrc, /const stitchedReply = extras\?\.assistantPrefillOverride\s*\?\s*result\.reply\s*:\s*stitchTavernJailbreakPrefill/);
   assert.match(chatSrc, /nextSettings\.listCursor !== groupChatSettings\.listCursor[\s\S]{0,200}listCursor: nextSettings\.listCursor/);
   assert.match(chatSrc, /alreadyMatchedKeys\.has\(`cardbook_\$\{activeCard\.id\}::\$\{e\.id\}`\)/);

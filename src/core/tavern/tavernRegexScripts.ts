@@ -481,6 +481,7 @@ export const applyStRegexScripts = (
     isEdit?: boolean;
     /** 调试沙盒专用：忽略扩展总开关暂停状态 */
     ignoreMasterPause?: boolean;
+    onScriptChanged?: (script: SillyTavernRegexScript) => void;
   },
 ): string => {
   if (typeof input !== 'string' || !input || !Array.isArray(scripts) || scripts.length === 0) {
@@ -544,6 +545,7 @@ export const applyStRegexScripts = (
           .join('{{match}}');
       };
 
+      const before = text;
       text = text.replace(regex, (...args) => {
         prepareReplacement();
         const fullMatch = String(args[0] ?? '');
@@ -586,6 +588,7 @@ export const applyStRegexScripts = (
           : replaced;
       });
       if (text.length > MAX_ST_REGEX_INPUT) text = text.slice(0, MAX_ST_REGEX_INPUT);
+      if (text !== before) options.onScriptChanged?.(script);
     } catch {
       // 单条正则异常不得中断整条消息渲染
     }
@@ -1155,11 +1158,44 @@ export const applyTavernRegexPresetById = (presetId: string): { presetName: stri
  * Wave 46: ST `extensions/regex` 破坏性持久化正则（!markdownOnly && !promptOnly）落盘管线。
  * 仅作用于未勾选「仅前端显示」且未勾选「仅发给模型」的常规正则脚本，在发送用户消息与收到 AI 新回复时落盘生效。
  */
+export const getTavernPersistentRegexContentKey = (text: string): string => {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i += 1) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+  return text.length + ':' + (hash >>> 0).toString(36);
+};
+
+const MAX_PERSISTENT_REGEX_RULE_KEYS = 256;
+export const getTavernPersistentRegexRuleKey = (script: SillyTavernRegexScript): string => (
+  getTavernPersistentRegexContentKey(JSON.stringify([
+    script.id, script.cardId, script.findRegex, script.replaceString, script.trimStrings,
+    script.placement, script.substituteRegex, script.runOnEdit, script.minDepth, script.maxDepth,
+  ]))
+);
+
+export const normalizePersistentRegexRuleKeys = (value: unknown): string[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  return [...new Set(value.slice(0, MAX_PERSISTENT_REGEX_RULE_KEYS).filter(
+    (key): key is string => typeof key === 'string' && /^\d{1,8}:[a-z0-9]{1,7}$/.test(key),
+  ))];
+};
+
+export const getStRegexScriptsForStoredMessage = (
+  scripts: SillyTavernRegexScript[],
+  message: { content: string; persistentRegexContentKey?: string; persistentRegexRuleKeys?: readonly string[] },
+): SillyTavernRegexScript[] => {
+  if (message.persistentRegexContentKey !== getTavernPersistentRegexContentKey(message.content)) return scripts;
+  const applied = message.persistentRegexRuleKeys && new Set(message.persistentRegexRuleKeys);
+  return scripts.filter((script) => script.markdownOnly || script.promptOnly || (applied
+    ? !applied.has(getTavernPersistentRegexRuleKey(script))
+    // Older records only know that a depth-0 rule ran; later-depth rules could not have run.
+    : (script.minDepth ?? 0) > 0));
+};
 export const applyPersistentStRegexOnCommit = (
   text: string,
   scripts: readonly SillyTavernRegexScript[],
   placement: 'user_input' | 'ai_output',
   macroContext?: TavernMacroContext,
+  onScriptChanged?: (script: SillyTavernRegexScript) => void,
 ): string => {
   if (!text || !Array.isArray(scripts) || scripts.length === 0) return text;
   const persistentScripts = scripts.filter((s) => !s.disabled && !s.markdownOnly && !s.promptOnly);
@@ -1169,6 +1205,7 @@ export const applyPersistentStRegexOnCommit = (
     mode: 'prompt',
     depth: 0,
     macroContext,
+    onScriptChanged,
   });
 };
 

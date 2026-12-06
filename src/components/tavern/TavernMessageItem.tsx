@@ -41,6 +41,7 @@ import { ImmersiveStoryCard } from './ImmersiveStoryCard';
 import { TavernSandboxFrame, type TavernSandboxContextSnapshot } from './TavernSandboxFrame';
 import {
   applyStRegexScripts,
+  getStRegexScriptsForStoredMessage,
   detectRichHtmlCardMarkup,
   splitMixedProseAndHtmlSandboxes,
   type SillyTavernRegexScript,
@@ -127,7 +128,7 @@ export interface TavernMessageItemProps {
     ephemeral?: boolean;
     scan?: boolean;
   }) => void;
-  onEditThinking?: (msgId: string, nextThinking: string) => void;
+  onEditThinking?: (msgId: string, nextThinking: string) => Promise<boolean>;
   onCutFromMessage?: (msg: ChatMsg) => void;
   bulkSelectMode?: boolean;
   isBulkSelected?: boolean;
@@ -380,6 +381,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   }, []);
   const [editingThinking, setEditingThinking] = React.useState(false);
   const [thinkingDraft, setThinkingDraft] = React.useState('');
+  const [savingThinking, setSavingThinking] = React.useState(false);
   const [manualSandboxOpen, setManualSandboxOpen] = React.useState(false);
   const [showOriginalToggle, setShowOriginalToggle] = React.useState(false);
   const [showMoreActions, setShowMoreActions] = React.useState(false);
@@ -412,7 +414,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   const visibleText = React.useMemo(() => {
     let next = !stRegexScripts || stRegexScripts.length === 0
       ? baseVisibleText
-      : applyStRegexScripts(baseVisibleText, stRegexScripts, {
+      : applyStRegexScripts(baseVisibleText, getStRegexScriptsForStoredMessage(stRegexScripts, msg), {
           placement: isUser ? 'user_input' : 'ai_output',
           mode: 'display',
           depth: messageDepth,
@@ -435,7 +437,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
       next = applyCollapseNewlines(next);
     }
     return next;
-  }, [baseVisibleText, stRegexScripts, isUser, messageDepth, sandboxContext, collapseNewlines, autoFixMarkdown, markdownEscapeStrings]);
+  }, [baseVisibleText, stRegexScripts, msg.content, msg.persistentRegexContentKey, msg.persistentRegexRuleKeys, isUser, messageDepth, sandboxContext, collapseNewlines, autoFixMarkdown, markdownEscapeStrings]);
   const showSandboxHtml = !isUser && !showImmersive && Boolean(sandboxContext) && detectRichHtmlCardMarkup(visibleText);
   const msgScopeId = React.useMemo(() => msg.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'msg', [msg.id]);
   const scopedStyleResult = React.useMemo(
@@ -703,9 +705,15 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        onEditThinking(msg.id, thinkingDraft.trim());
-                        setEditingThinking(false);
+                      disabled={savingThinking}
+                      onClick={async () => {
+                        if (savingThinking) return;
+                        setSavingThinking(true);
+                        try {
+                          if (await onEditThinking(msg.id, thinkingDraft.trim())) setEditingThinking(false);
+                        } finally {
+                          setSavingThinking(false);
+                        }
                       }}
                       className="inline-flex items-center gap-1 rounded-lg bg-purple-600 px-2 py-0.5 text-[9px] font-bold text-white hover:bg-purple-700"
                     >
@@ -1514,8 +1522,8 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                   <button
                     type="button"
                     onClick={() => { setShowMoreActions(false); onToggleContextPin(msg); }}
-                    aria-label={msg.pinnedToContext ? '取消钉入上下文' : '钉入上下文永不截断'}
-                    title={msg.pinnedToContext ? '已钉入上下文（点击取消）' : '钉入上下文：即使滚出历史滑窗也永不截断'}
+                    aria-label={msg.pinnedToContext ? '取消钉入上下文' : '优先钉入上下文'}
+                    title={msg.pinnedToContext ? '已钉入上下文（点击取消）' : '钉选楼层优先进入上下文，仍受容量与钉选数量限制'}
                     className={`rounded-lg px-1.5 py-0.5 text-[9px] font-bold transition-colors ${
                       msg.pinnedToContext
                         ? (showImmersive ? 'bg-emerald-400/25 text-emerald-200' : 'bg-emerald-50 text-emerald-700')
@@ -1687,7 +1695,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                   ? 'border-emerald-300/35 bg-emerald-950/50 text-emerald-200'
                   : 'border-emerald-200 bg-emerald-50 text-emerald-700'
               }`}>
-                <span>📌 已钉入上下文（滑窗永不截断）</span>
+                <span>📌 已钉入上下文（容量内优先保留）</span>
               </div>
             )}
             {msg.privateNote && (

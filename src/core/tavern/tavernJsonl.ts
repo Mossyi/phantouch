@@ -1,4 +1,6 @@
-import { normalizeCandidateReplies, normalizeMessageUsage, type TavernStoredMessage } from './tavernData';
+import { normalizeCandidateReplies, normalizeFlashImage, normalizeMessageUsage, normalizeTavernAudioLabels, normalizeTavernImageCaptions, normalizeTavernThinkingDurationMs, type TavernStoredMessage } from './tavernData';
+import { normalizeMessageEditHistory } from './tavernMessageEditHistory';
+import { normalizePersistentRegexRuleKeys } from './tavernRegexScripts';
 import { immersiveBodyText } from './immersiveEnvelope';
 import type { TavernCharacterCard } from './tavernTypes';
 
@@ -38,7 +40,8 @@ const safeLocaleDate = (ts: unknown): string => {
 
 const parseSendDate = (value: unknown, fallback: number): number => {
   if (typeof value === 'number' && Number.isFinite(value) && value > 0 && Math.abs(value) <= MAX_SAFE_DATE_MS) {
-    return Math.round(value);
+    // Legacy JSONL uses 10-digit epoch seconds in both numeric and string forms.
+    return Math.round(value >= 1_000_000_000 && value < 10_000_000_000 ? value * 1000 : value);
   }
   if (typeof value === 'string' && value.trim()) {
     const trimmed = value.trim();
@@ -125,7 +128,12 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
     if (Array.isArray(extra?.media)) {
       for (const m of extra!.media as any[]) pushImg(typeof m === 'string' ? m : m?.url);
     }
-    if (!rawMes.trim() && parsedImages.length === 0) continue;
+    const audioLabels = normalizeTavernAudioLabels(ext?.audioLabels);
+    const flashImage = normalizeFlashImage(ext?.flashImage);
+    const editHistory = normalizeMessageEditHistory(ext?.editHistory);
+    const translatedContent = typeof ext?.translatedContent === 'string' ? ext.translatedContent.trim().slice(0, 200_000) : '';
+    const translatedThinking = typeof ext?.translatedThinking === 'string' ? ext.translatedThinking.trim().slice(0, 40_000) : '';
+    if (!rawMes.trim() && parsedImages.length === 0 && !audioLabels && !flashImage) continue;
 
     const isUser = obj.is_user === true || obj.role === 'user';
     const isSystem = obj.is_system === true || obj.role === 'system';
@@ -135,9 +143,10 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
       || obj.role === 'system'
       || (isSystem && (!rawNameLower || rawNameLower === 'system') && extra?.is_hidden !== true);
     const role: TavernStoredMessage['role'] = isUser ? 'user' : (isSystemRole ? 'system' : 'assistant');
+    const identifiableSystemRole = role === 'system' && (explicitSystemRole || obj.role === 'system' || rawNameLower === 'system');
     const hiddenFromAi = extra?.is_hidden === true
       || obj.hiddenFromAi === true
-      || (isSystem && !explicitSystemRole && extra?.is_hidden !== false);
+      || (isSystem && !identifiableSystemRole && extra?.is_hidden !== false);
     const thinking = typeof extra?.reasoning === 'string' && extra.reasoning.trim()
       ? extra.reasoning.trim().slice(0, 40_000)
       : (typeof obj.thinking === 'string' && obj.thinking.trim() ? obj.thinking.trim().slice(0, 40_000) : undefined);
@@ -175,7 +184,7 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
         const mTps = typeof mExtra?.tokens_per_sec === 'number' && Number.isFinite(mExtra.tokens_per_sec) ? mExtra.tokens_per_sec : undefined;
         const mPinned = mExtra?.pinned === true ? true : undefined;
         const mEmotion = typeof mExtra?.emotion === 'string' && mExtra.emotion.trim() ? mExtra.emotion.trim() as TavernStoredMessage['emotion'] : undefined;
-        const mThinkDur = typeof mExtra?.thinking_duration_ms === 'number' && Number.isFinite(mExtra.thinking_duration_ms) ? Math.round(mExtra.thinking_duration_ms) : undefined;
+        const mThinkDur = normalizeTavernThinkingDurationMs(mExtra?.thinking_duration_ms);
         const mTs = parseSendDate(m.send_date, 0);
         const hasUsage = validMTokens !== undefined || mPromptTok !== undefined || mCachedTok !== undefined || mLatency !== undefined || mTps !== undefined;
         if (!mThinking && !mModel && !hasUsage && !mTs && !mPinned && !mEmotion && !mThinkDur && !slotUsage && !speakerCardId && !images.length) return undefined;
@@ -205,6 +214,7 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
 
     const selectedMeta = activeCandidateIndex === undefined ? undefined : swipeInfo?.[activeCandidateIndex];
     const displayedThinking = thinking ?? selectedMeta?.thinking;
+    const thinkingDurationMs = normalizeTavernThinkingDurationMs(extra?.thinking_duration_ms) ?? selectedMeta?.thinkingDurationMs;
     const topModel = typeof extra?.model === 'string' && extra.model.trim()
       ? extra.model.trim().slice(0, 120)
       : undefined;
@@ -217,9 +227,7 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
         }
       : undefined;
     const resolvedUsage = normalizeMessageUsage(ext?.usage) ?? selectedMeta?.usage ?? topUsage;
-    const parsedImageCaptions = Array.isArray(extra?.image_captions)
-      ? (extra!.image_captions as unknown[]).filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 4)
-      : undefined;
+    const parsedImageCaptions = normalizeTavernImageCaptions(extra?.image_captions, 4);
     const parsedSpeakerName = typeof extra?.speaker_name === 'string' && extra.speaker_name.trim()
       ? extra.speaker_name.trim().slice(0, 60)
       : undefined;
@@ -231,14 +239,22 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
     while (id !== originalId && (usedIds.has(id) || reservedIds.has(id))) id += '_';
     usedIds.add(id);
     const speakerCardId = cleanJsonlId(ext?.speakerCardId, 160);
+    const persistentRegexRuleKeys = normalizePersistentRegexRuleKeys(ext?.persistentRegexRuleKeys);
     messages.push({
       id,
       ...(speakerCardId ? { speakerCardId } : {}),
+      ...(audioLabels ? { audioLabels } : {}),
+      ...(persistentRegexRuleKeys ? { persistentRegexRuleKeys } : {}),
       ...(ext?.isOOC === true ? { isOOC: true } : {}),
       role,
-      content: rawMes.slice(0, 200_000),
+      content: rawMes.slice(0, 200_000) || (audioLabels ? '（发送了音频）' : flashImage ? '（发送了场景图）' : ''),
+      ...(flashImage ? { flashImage } : {}),
+      ...(editHistory ? { editHistory } : {}),
+      ...(translatedContent ? { translatedContent } : {}),
+      ...(translatedThinking ? { translatedThinking } : {}),
       timestamp: parseSendDate(obj.send_date ?? obj.timestamp, baseTs + i * 1000),
       ...(hiddenFromAi ? { hiddenFromAi: true } : {}),
+      ...(typeof extra?.ycy_persistent_regex_key === 'string' && /^\d+:[a-z0-9]{1,7}$/.test(extra.ycy_persistent_regex_key) ? { persistentRegexContentKey: extra.ycy_persistent_regex_key } : {}),
       ...(typeof extra?.private_note === 'string' && extra.private_note.trim() ? { privateNote: extra.private_note.trim().slice(0, 500) } : {}),
       ...(extra?.pinned_to_context === true ? { pinnedToContext: true } : {}),
       ...(parsedImages.length > 0 ? { images: parsedImages } : {}),
@@ -246,6 +262,7 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
       ...(parsedSpeakerName ? { speakerName: parsedSpeakerName } : {}),
       ...(parsedEmotion ? { emotion: parsedEmotion } : {}),
       ...(displayedThinking ? { thinking: displayedThinking } : {}),
+      ...(thinkingDurationMs !== undefined ? { thinkingDurationMs } : {}),
       ...(resolvedUsage ? { usage: resolvedUsage } : {}),
       ...(candidateReplies ? { candidateReplies } : {}),
       ...(typeof activeCandidateIndex === 'number' && activeCandidateIndex >= 0 ? { activeCandidateIndex } : {}),
@@ -283,11 +300,21 @@ export const exportSillyTavernJsonl = (
     const swipeId = typeof msg.activeCandidateIndex === 'number' && msg.activeCandidateIndex >= 0 && msg.activeCandidateIndex < swipes.length
       ? msg.activeCandidateIndex
       : 0;
-    const extra: Record<string, unknown> = { ycy_v1: { id: msg.id, speakerCardId: msg.speakerCardId, usage: msg.usage, isOOC: msg.isOOC } };
+    const extra: Record<string, unknown> = { ycy_v1: { id: msg.id, speakerCardId: msg.speakerCardId, usage: msg.usage, isOOC: msg.isOOC,
+      audioLabels: normalizeTavernAudioLabels(msg.audioLabels),
+      flashImage: normalizeFlashImage(msg.flashImage),
+      editHistory: normalizeMessageEditHistory(msg.editHistory),
+      translatedContent: msg.translatedContent?.slice(0, 200_000),
+      translatedThinking: msg.translatedThinking?.slice(0, 40_000),
+      persistentRegexRuleKeys: normalizePersistentRegexRuleKeys(msg.persistentRegexRuleKeys),
+    } };
     if (msg.thinking) extra.reasoning = msg.thinking;
+    const thinkingDurationMs = normalizeTavernThinkingDurationMs(msg.thinkingDurationMs);
+    if (thinkingDurationMs !== undefined) extra.thinking_duration_ms = thinkingDurationMs;
     if (msg.role === 'system') extra.ycy_role = 'system';
     if (msg.hiddenFromAi) extra.is_hidden = true;
     else if (msg.role === 'system') extra.is_hidden = false;
+    if (msg.persistentRegexContentKey) extra.ycy_persistent_regex_key = msg.persistentRegexContentKey;
     if (msg.privateNote) extra.private_note = msg.privateNote;
     if (msg.pinnedToContext) extra.pinned_to_context = true;
     if (msg.images && msg.images.length > 0) {
@@ -313,7 +340,8 @@ export const exportSillyTavernJsonl = (
           if (meta.usage?.tokensPerSec) mExtra.tokens_per_sec = meta.usage.tokensPerSec;
           if (meta.pinned) mExtra.pinned = true;
           if (meta.emotion) mExtra.emotion = meta.emotion;
-          if (meta.thinkingDurationMs) mExtra.thinking_duration_ms = meta.thinkingDurationMs;
+          const slotDuration = normalizeTavernThinkingDurationMs(meta.thinkingDurationMs);
+          if (slotDuration !== undefined) mExtra.thinking_duration_ms = slotDuration;
           return {
             ...(meta.timestamp !== undefined ? { send_date: safeIsoDate(meta.timestamp) } : {}),
             ...(Object.keys(mExtra).length > 0 ? { extra: mExtra } : {}),

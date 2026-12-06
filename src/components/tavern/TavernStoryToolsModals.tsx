@@ -405,7 +405,7 @@ export const TavernChapterCollapseModal: React.FC<TavernChapterCollapseModalProp
 
   if (!open) return null;
 
-  const validRange = totalMessages > 0 && startFloor >= 1 && endFloor >= startFloor && endFloor <= totalMessages;
+  const validRange = totalMessages > 0 && Number.isSafeInteger(startFloor) && Number.isSafeInteger(endFloor) && startFloor >= 1 && endFloor >= startFloor && endFloor <= totalMessages;
 
   const content = (
     <div
@@ -461,7 +461,7 @@ export const TavernChapterCollapseModal: React.FC<TavernChapterCollapseModalProp
               onChange={(e) => setHideOriginals(e.target.checked)}
               className="mt-0.5 accent-indigo-600"
             />
-            <span>折叠后对 AI 隐藏 #{startFloor}–#{endFloor} 原文（界面仍可完整回看，随时可用 /unhide 恢复）</span>
+            <span>折叠后对 AI 隐藏参与摘要的 #{startFloor}–#{endFloor} 普通原文，保留已钉选与未参与摘要的楼层。界面仍可完整回看。</span>
           </label>
         </div>
 

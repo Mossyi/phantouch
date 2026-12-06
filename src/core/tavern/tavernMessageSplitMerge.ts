@@ -6,12 +6,15 @@
  */
 
 import type { TavernStoredMessage } from './tavernData';
+import { maxTavernMessageImages, MAX_TAVERN_MESSAGE_AUDIO_LABELS, MAX_TAVERN_MESSAGE_CONTENT_CHARS, MAX_TAVERN_MESSAGE_THINKING_CHARS } from './tavernMessageAttachmentLimits';
+import { composeImmersiveEnvelope, splitImmersiveReply } from './immersiveEnvelope';
 
-export type SplittableMessage = Omit<TavernStoredMessage, 'timestamp'> & { timestamp?: number };
+export type SplittableMessage = Omit<TavernStoredMessage, 'timestamp'> & { timestamp?: number; audios?: unknown[] };
 
 export const canSplitMessage = (msg?: Pick<SplittableMessage, 'content'> | null): boolean => {
   if (!msg?.content) return false;
-  return splitTextIntoParagraphChunks(msg.content).length >= 2;
+  const envelope = splitImmersiveReply(msg.content);
+  return (!envelope.hasMarkup || Boolean(envelope.record)) && splitTextIntoParagraphChunks(envelope.body).length >= 2;
 };
 
 export const splitTextIntoParagraphChunks = (raw: string, maxChunks = 6): string[] => {
@@ -41,16 +44,21 @@ export const splitMessageByParagraphs = <T extends SplittableMessage>(
   const idx = messages.findIndex((m) => m.id === targetMsgId);
   if (idx < 0) return null;
   const target = messages[idx];
-  const chunks = splitTextIntoParagraphChunks(target.content);
+  const envelope = splitImmersiveReply(target.content);
+  if (envelope.hasMarkup && !envelope.record) return null;
+  const chunks = splitTextIntoParagraphChunks(envelope.body);
   if (chunks.length < 2) return null;
 
   const baseTs = typeof target.timestamp === 'number' && Number.isFinite(target.timestamp) ? target.timestamp : Date.now();
   const stamp = Date.now().toString(36);
   const replacements: T[] = chunks.map((chunk, i) => {
+    const content = i === chunks.length - 1 && envelope.record ? composeImmersiveEnvelope(chunk, envelope.record) : chunk;
     if (i === 0) {
       return {
         ...target,
-        content: chunk,
+        content,
+        translatedContent: undefined,
+        translatedThinking: undefined,
         candidateReplies: undefined,
         activeCandidateIndex: undefined,
         swipeInfo: undefined,
@@ -59,11 +67,15 @@ export const splitMessageByParagraphs = <T extends SplittableMessage>(
     return {
       ...target,
       id: `split_${stamp}_${i}_${Math.random().toString(36).slice(2, 6)}`,
-      content: chunk,
+      content,
       timestamp: baseTs + i,
       images: undefined,
+      flashImage: undefined,
+      imageCaptions: undefined,
       audios: undefined,
+      audioLabels: undefined,
       thinking: undefined,
+      thinkingDurationMs: undefined,
       usage: undefined,
       logprobs: undefined,
       translatedContent: undefined,
@@ -71,6 +83,7 @@ export const splitMessageByParagraphs = <T extends SplittableMessage>(
       candidateReplies: undefined,
       activeCandidateIndex: undefined,
       swipeInfo: undefined,
+      editHistory: undefined,
     };
   });
 
@@ -90,37 +103,69 @@ export const canMergeWithPrevious = <T extends SplittableMessage>(
   if (idx <= 0) return false;
   const prev = messages[idx - 1];
   const curr = messages[idx];
-  if (prev.role !== curr.role) return false;
+  if (prev.role !== curr.role || Boolean(prev.hiddenFromAi) !== Boolean(curr.hiddenFromAi)) return false;
   if (curr.role === 'assistant' && prev.speakerCardId && curr.speakerCardId && prev.speakerCardId !== curr.speakerCardId) {
     return false;
   }
   return true;
 };
 
+export const getMergeAttachmentLimitViolation = <T extends SplittableMessage>(
+  messages: readonly T[],
+  targetMsgId: string,
+): string | null => {
+  const index = messages.findIndex((message) => message.id === targetMsgId);
+  if (index <= 0) return null;
+  const previous = messages[index - 1];
+  const current = messages[index];
+  const count = (value: unknown) => Array.isArray(value) ? value.length : 0;
+  if (previous.flashImage && current.flashImage) return '最多 1 张场景图或闪图';
+  const maxImages = maxTavernMessageImages(current.role);
+  if (count(previous.images) + count(current.images) > maxImages) return '最多 ' + maxImages + ' 张图片';
+  if (count(previous.audioLabels) + count(current.audioLabels) > MAX_TAVERN_MESSAGE_AUDIO_LABELS) return '最多 ' + MAX_TAVERN_MESSAGE_AUDIO_LABELS + ' 个音频标签';
+  return null;
+};
+
+const joinMessageParts = (a?: string, b?: string) => [a?.trim() || '', b?.trim() || ''].filter(Boolean).join('\n\n');
+
+export const getMergeTextLimitViolation = <T extends SplittableMessage>(messages: readonly T[], targetMsgId: string): string | null => {
+  const index = messages.findIndex((message) => message.id === targetMsgId);
+  if (index <= 0) return null;
+  const previous = messages[index - 1];
+  const current = messages[index];
+  if (joinMessageParts(previous.content, current.content).length > MAX_TAVERN_MESSAGE_CONTENT_CHARS) return '正文';
+  if (joinMessageParts(previous.thinking, current.thinking).length > MAX_TAVERN_MESSAGE_THINKING_CHARS) return '思考内容';
+  return null;
+};
+
 export const mergeMessageWithPrevious = <T extends SplittableMessage>(
   messages: readonly T[],
   targetMsgId: string,
 ): { nextMessages: T[]; mergedIntoId: string } | null => {
-  if (!canMergeWithPrevious(messages, targetMsgId)) return null;
+  if (!canMergeWithPrevious(messages, targetMsgId) || getMergeAttachmentLimitViolation(messages, targetMsgId) || getMergeTextLimitViolation(messages, targetMsgId)) return null;
   const idx = messages.findIndex((m) => m.id === targetMsgId);
   const prev = messages[idx - 1];
   const curr = messages[idx];
 
-  const mergedContent = [prev.content?.trim() || '', curr.content?.trim() || '']
-    .filter(Boolean)
-    .join('\n\n');
-  const mergedImages = [
-    ...(Array.isArray(prev.images) ? prev.images : []),
-    ...(Array.isArray(curr.images) ? curr.images : []),
-  ];
-  const mergedThinking = [prev.thinking?.trim() || '', curr.thinking?.trim() || '']
-    .filter(Boolean)
-    .join('\n\n');
+  const mergedContent = joinMessageParts(prev.content, curr.content);
+  const prevImages = Array.isArray(prev.images) ? prev.images : [];
+  const currImages = Array.isArray(curr.images) ? curr.images : [];
+  const mergedImages = [...prevImages, ...currImages];
+  const prevCaptions = prevImages.map((_, i) => (Array.isArray(prev.imageCaptions) ? prev.imageCaptions[i] : '') || '');
+  const currCaptions = currImages.map((_, i) => (Array.isArray(curr.imageCaptions) ? curr.imageCaptions[i] : '') || '');
+  const mergedImageCaptions = [...prevCaptions, ...currCaptions];
+  const hasAnyCaption = mergedImageCaptions.some((c) => Boolean(c.trim()));
+  const mergedAudios = [...(prev.audios || []), ...(curr.audios || [])];
+  const mergedThinking = joinMessageParts(prev.thinking, curr.thinking);
 
   const merged: T = {
     ...prev,
     content: mergedContent,
     ...(mergedImages.length > 0 ? { images: mergedImages } : {}),
+    ...(mergedImages.length > 0 && hasAnyCaption ? { imageCaptions: mergedImageCaptions } : { imageCaptions: undefined }),
+    ...(curr.flashImage && !prev.flashImage ? { flashImage: curr.flashImage } : {}),
+    ...(mergedAudios.length > 0 ? { audios: mergedAudios } : {}),
+    ...(prev.audioLabels?.length || curr.audioLabels?.length ? { audioLabels: [...(prev.audioLabels || []), ...(curr.audioLabels || [])] } : {}),
     ...(mergedThinking ? { thinking: mergedThinking } : {}),
     candidateReplies: undefined,
     activeCandidateIndex: undefined,

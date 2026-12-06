@@ -31,6 +31,15 @@ export function createSseParser(onData: (data: string) => void, maxLineLength = 
         }
       }
     },
+    flush() {
+      skipLf = false;
+      if (line) finishLine();
+      if (data.length) {
+        const event = data;
+        data = [];
+        onData(event.join('\n'));
+      }
+    },
   };
 }
 

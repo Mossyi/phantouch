@@ -135,6 +135,6 @@ test('Wave 4 #4 & #5: Quick Sampler Drawer & Group Chat per-member Card Override
   const chatSrc = fs.readFileSync(path.join(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8');
   assert.match(chatSrc, /<TavernQuickSamplerDrawer/);
   assert.match(chatSrc, /runAutoQuickReplies\('before_gen'\)/);
-  assert.match(chatSrc, /resolveCardEffectiveModelConfig\(speaker\.id/);
-  assert.match(chatSrc, /resolveCardEffectiveJailbreakConfig\(speaker\.id/);
+  assert.match(chatSrc, /resolveCardEffectiveModelConfig\(speaker,/);
+  assert.match(chatSrc, /resolveCardEffectiveJailbreakConfig\(speaker,/);
 });

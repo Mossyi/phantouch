@@ -7,6 +7,9 @@ import { TAVERN_HOTKEY_BINDINGS, TAVERN_MARKDOWN_HOTKEY_BINDINGS } from '../../c
 export interface TavernEditMessageModalProps {
   open: boolean;
   isAssistant: boolean;
+  retryLatest?: boolean;
+  pending?: boolean;
+  saveError?: string;
   content: string;
   editUndoCount: number;
   onChangeContent: (next: string) => void;
@@ -18,6 +21,9 @@ export interface TavernEditMessageModalProps {
 export const TavernEditMessageModal: React.FC<TavernEditMessageModalProps> = ({
   open,
   isAssistant,
+  retryLatest = false,
+  pending = false,
+  saveError,
   content,
   editUndoCount,
   onChangeContent,
@@ -25,10 +31,22 @@ export const TavernEditMessageModal: React.FC<TavernEditMessageModalProps> = ({
   onCommit,
   onClose,
 }) => {
+  const textareaRef = React.useRef<HTMLTextAreaElement>(null);
+  const [copyNotice, setCopyNotice] = React.useState('');
   if (!open || typeof document === 'undefined') return null;
+  const copyEdit = async () => {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopyNotice('已复制修改文字');
+    } catch {
+      textareaRef.current?.focus();
+      textareaRef.current?.select();
+      setCopyNotice('已选中修改文字，可手动复制');
+    }
+  };
   return createPortal(
     <div
-      onClick={onClose}
+      onClick={pending ? undefined : onClose}
       className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm pointer-events-auto"
     >
       <div
@@ -38,12 +56,13 @@ export const TavernEditMessageModal: React.FC<TavernEditMessageModalProps> = ({
         <div className="flex items-center justify-between gap-2">
           <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800">
             <Pencil className="h-4 w-4 text-pink-500" />
-            {isAssistant ? '编辑 AI 回复' : '编辑消息并重写后续'}
+            {isAssistant ? '编辑 AI 回复' : retryLatest ? '编辑并重发' : '编辑消息并重写后续'}
           </h3>
           {editUndoCount > 0 && (
             <button
               type="button"
               onClick={onUndoEdit}
+              disabled={pending}
               className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800 hover:bg-amber-100"
               title="撤销上次保存的修改，回退上一版文案"
             >
@@ -54,29 +73,44 @@ export const TavernEditMessageModal: React.FC<TavernEditMessageModalProps> = ({
         <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
           {isAssistant
             ? '保存后仅更新当前 AI 文本并保留为回复候选（自动记录近 5 版编辑历史可撤销）；不会执行任何硬件动作。'
-            : '当前会话会先保存为分支，再从这条消息重新生成纯文本回复；不会重新执行历史硬件动作。'}
+            : retryLatest
+              ? '在当前分支重发，不占用普通存档。如有已收到的回复，会先自动备份。'
+              : '重写前会保存原对话。编辑最后一轮时，普通存档不可用可改存「误删恢复」后在原分支重发。不会重放历史硬件动作。'}
         </p>
         <textarea
+          ref={textareaRef}
+          readOnly={pending}
           value={content}
-          onChange={(event) => onChangeContent(event.target.value)}
+          onChange={(event) => { setCopyNotice(''); onChangeContent(event.target.value); }}
           rows={5}
           data-allow-scroll="true"
           className="mt-3 max-h-[40vh] w-full resize-none overflow-y-auto rounded-2xl border border-pink-100 bg-slate-50/60 p-3 text-xs leading-relaxed text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
         />
+        {saveError && (
+          <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+            <p role="alert">{saveError}</p>
+            <button type="button" onClick={() => void copyEdit()} disabled={pending || !content.trim()}
+              className="mt-2 inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 font-bold disabled:opacity-40">
+              <Copy className="h-3.5 w-3.5" />复制修改
+            </button>
+            {copyNotice && <p role="status" className="mt-1">{copyNotice}</p>}
+          </div>
+        )}
         <div className="mt-3 flex gap-2">
           <button
             onClick={onClose}
+            disabled={pending}
             className="flex-1 rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50 transition active:scale-95"
           >
             取消
           </button>
           <button
             onClick={onCommit}
-            disabled={!content.trim()}
+            disabled={pending || !content.trim()}
             className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 py-2.5 text-xs font-black text-white shadow-sm shadow-pink-500/20 disabled:opacity-40 transition active:scale-95"
           >
             <Check className="h-4 w-4" />
-            {isAssistant ? '保存回复' : '保存并重写'}
+            {pending ? '保存中…' : isAssistant ? '保存回复' : retryLatest ? '保存并重发' : '保存并重写'}
           </button>
         </div>
       </div>

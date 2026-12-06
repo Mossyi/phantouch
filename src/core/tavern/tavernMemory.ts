@@ -89,6 +89,24 @@ export interface TavernMemoryMessage {
   hiddenFromAi?: boolean;
 }
 
+/** Error notices are local UI rows, not character replies. A successful swipe can reuse the same ID. */
+export const isTavernGenerationNotice = (message: { id?: string; role: string; content: string }): boolean =>
+  message.role === 'assistant' && /^(?:msg_err|scene_error)_/.test(message.id || '')
+  && /^（(?:多人)?酒馆连接异常\s*[:：]/.test(message.content);
+
+export const isTavernModelHistoryMessage = (message: { id?: string; role: string; content: string; hiddenFromAi?: boolean }): boolean =>
+  !message.hiddenFromAi && !isTavernGenerationNotice(message);
+
+/** For implicit continuation, never jump back across a more recent user turn. */
+export const getLatestTavernContinuableAssistant = <T extends TavernMemoryMessage>(messages: readonly T[]): T | undefined => {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role === 'user') break;
+    if (message.role === 'assistant' && isTavernModelHistoryMessage(message) && message.content.trim()) return message;
+  }
+  return undefined;
+};
+
 export const DEFAULT_TAVERN_MEMORY_STATE: TavernMemoryState = {
   enabled: true,
   autoSummarize: false,
@@ -300,7 +318,7 @@ export const getTavernMemoryPendingMessages = (
   const state = normalizeTavernMemoryState(value);
   return messages
     .slice(findSummaryStart(messages, state, 200))
-    .filter((message) => !message.hiddenFromAi && (message.role === 'user' || message.role === 'assistant') && cleanText(message.content, 1).length > 0)
+    .filter((message) => isTavernModelHistoryMessage(message) && (message.role === 'user' || message.role === 'assistant') && cleanText(message.content, 1).length > 0)
     .slice(0, Math.max(1, Math.min(200, Math.round(maxMessages))));
 };
 

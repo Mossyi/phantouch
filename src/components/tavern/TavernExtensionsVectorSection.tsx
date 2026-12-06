@@ -570,11 +570,10 @@ export const TavernExtensionsVectorSection: React.FC<TavernExtensionsVectorSecti
                           );
                           const reply = await client.sendMessage(
                             [
-                              { id: 'vec_sum_sys', role: 'system', content: promptPack.systemPrompt, timestamp: Date.now() },
                               { id: 'vec_sum_usr', role: 'user', content: promptPack.userPrompt, timestamp: Date.now() },
                             ],
                             undefined,
-                            undefined,
+                            promptPack.systemPrompt,
                             sig,
                           );
                           return String(reply?.reply || '').trim();

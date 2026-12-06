@@ -138,6 +138,21 @@ export const saveTavernTranslationConfig = (value: Partial<TavernTranslationConf
   return normalized;
 };
 
+export const tryReplaceTavernTranslationConfig = (value: unknown): boolean => {
+  try {
+    localStorage.setItem(TAVERN_TRANSLATION_CONFIG_KEY, JSON.stringify(normalizeTavernTranslationConfig(value)));
+    return true;
+  } catch { return false; }
+};
+
+type TranslationSource = { id: string; content: string; activeCandidateIndex?: number; thinking?: string };
+
+export const isTavernTranslationSourceCurrent = (current: TranslationSource, requested: TranslationSource): boolean => (
+  current.id === requested.id && current.content === requested.content
+  && (current.activeCandidateIndex ?? 0) === (requested.activeCandidateIndex ?? 0)
+  && current.thinking === requested.thinking
+);
+
 export const buildTavernTranslationPrompt = (
   text: string,
   targetLang: 'en' | 'ja' | 'ko' | 'zh-CN',

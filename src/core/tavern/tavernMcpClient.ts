@@ -192,7 +192,11 @@ const readMcpReply = async (response: Response, id: string): Promise<McpRpcReply
         else text += chunk;
       }
     }
-    if (!isSse) {
+    if (isSse) {
+      const tail = decoder.decode();
+      if (tail) parser.push(tail);
+      parser.flush();
+    } else {
       let parsed: unknown;
       try { parsed = JSON.parse(text + decoder.decode()); } catch { throw new Error('MCP 返回内容不是有效 JSON-RPC'); }
       reply = matchMcpReply(parsed, id);

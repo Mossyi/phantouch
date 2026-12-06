@@ -6,6 +6,7 @@ export const estimateTavernTokens = estimateTavernTokenCount;
 export interface TavernContextMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
+  pinnedToContext?: boolean;
 }
 
 export interface TavernContextWindowResult<T extends TavernContextMessage> {
@@ -28,6 +29,7 @@ export interface TavernContextWindowResult<T extends TavernContextMessage> {
 export interface TavernContextWindowInput<T extends TavernContextMessage> {
   messages: T[];
   systemPrompt: string;
+  estimatedSystemPromptTokens?: number;
   generation: unknown;
   runtimeReserveTokens?: number;
 }
@@ -88,6 +90,12 @@ const truncateTextToTokenBudget = (value: string, tokenBudget: number): string =
   return best;
 };
 
+const isContextMessageEligible = (message: TavernContextMessage | null | undefined): boolean => {
+  const extra = message as (TavernContextMessage & { hiddenFromAi?: boolean; images?: unknown[]; audios?: unknown[] }) | null | undefined;
+  return Boolean(extra && !extra.hiddenFromAi && ['user', 'assistant', 'system'].includes(extra.role)
+    && typeof extra.content === 'string' && (extra.content.trim() || extra.images?.length || extra.audios?.length));
+};
+
 export const buildTavernContextWindow = <T extends TavernContextMessage>(
   input: TavernContextWindowInput<T>,
 ): TavernContextWindowResult<T> => {
@@ -100,16 +108,9 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
     0,
     contextWindowTokens - reservedOutputTokens - runtimeReserveTokens - CONTEXT_SAFETY_RESERVE_TOKENS,
   );
-  const promptTokens = estimateTavernTokenCount(input.systemPrompt);
-  const validMessages = Array.isArray(input.messages)
-    ? input.messages.filter((message) => (
-        message
-        && !(message as any).hiddenFromAi
-        && ['user', 'assistant', 'system'].includes(message.role)
-        && typeof message.content === 'string'
-        && (message.content.trim() || Boolean((message as any).images?.length) || Boolean((message as any).audios?.length))
-      ))
-    : [];
+  const promptTokens = Number.isFinite(input.estimatedSystemPromptTokens)
+    ? Math.max(0, Math.round(input.estimatedSystemPromptTokens!)) : estimateTavernTokenCount(input.systemPrompt);
+  const validMessages = Array.isArray(input.messages) ? input.messages.filter(isContextMessageEligible) : [];
   // 按非 system 对话消息计 historyMessages，同时收集超出滑窗但被用户“钉入上下文 (pinnedToContext)”的关键旧楼层
   const source: T[] = [];
   const olderPinned: T[] = [];
@@ -118,10 +119,11 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
     const msg = validMessages[i];
     if (msg.role === 'system') {
       if (convCount < generation.historyMessages) source.push(msg);
+      else if (msg.pinnedToContext && olderPinned.length < 12) olderPinned.push(msg);
       continue;
     }
     if (convCount >= generation.historyMessages) {
-      if ((msg as any).pinnedToContext === true && olderPinned.length < 12) {
+      if (msg.pinnedToContext === true && olderPinned.length < 12) {
         olderPinned.push(msg);
       }
       continue;
@@ -167,7 +169,7 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
     if (!allowTruncation) return;
     const availableTextTokens = remainingHistoryTokens - MESSAGE_OVERHEAD_TOKENS - imageTokens;
     if (availableTextTokens <= 0) {
-      if (index === latestConversationIndex && imageTokens > 0) {
+      if (index === latestConversationIndex && imageTokens > 0 && imageTokens + MESSAGE_OVERHEAD_TOKENS <= remainingHistoryTokens) {
         selected.set(index, { ...message, content: '' });
         remainingHistoryTokens = Math.max(0, remainingHistoryTokens - imageTokens - MESSAGE_OVERHEAD_TOKENS);
         if (message.content.trim()) truncatedMessages += 1;
@@ -196,10 +198,10 @@ export const buildTavernContextWindow = <T extends TavernContextMessage>(
   }
   remainingHistoryTokens += latestMessageReserve;
   if (latestConversationIndex >= 0) includeMessage(latestConversationIndex, true);
-  // 优先保底用户显式“钉入上下文 (pinnedToContext)”的关键楼层，确保核心伏笔永不被滑窗截断
+  // 在最新消息之后，优先选择预算内的显式钉选楼层。
   for (let index = 0; index < source.length; index += 1) {
     if (index === latestConversationIndex || source[index].role === 'system') continue;
-    if ((source[index] as any).pinnedToContext === true) {
+    if (source[index].pinnedToContext === true) {
       includeMessage(index, false);
     }
   }
@@ -263,62 +265,22 @@ export const computeTavernContextCutoffMessageId = <T extends TavernContextMessa
   estimatedSystemPromptTokens = 1_200,
   runtimeReserveTokens = 256,
 ): TavernContextCutoffInfo => {
-  const safeMessages = Array.isArray(messages) ? messages : [];
-  const visible = safeMessages.filter((msg) => (
-    msg
-    && !(msg as any).hiddenFromAi
-    && (msg.role === 'user' || msg.role === 'assistant')
-    && typeof msg.content === 'string'
-    && (msg.content.trim().length > 0 || Boolean((msg as any).images?.length) || Boolean((msg as any).audios?.length))
-  ));
-  const norm = normalizeTavernGenerationConfig(generation);
-  const inputBudget = Math.max(
-    256,
-    norm.contextWindowTokens - norm.maxTokens - Math.max(0, Math.round(runtimeReserveTokens)) - CONTEXT_SAFETY_RESERVE_TOKENS,
-  );
-  const historyBudgetTokens = Math.max(256, inputBudget - Math.max(0, Math.round(estimatedSystemPromptTokens)));
-  if (visible.length === 0) {
-    return {
-      firstIncludedMessageId: null,
-      droppedCount: 0,
-      includedCount: 0,
-      historyTokens: 0,
-      historyBudgetTokens,
-    };
-  }
-
-  let remaining = historyBudgetTokens;
-  let includedCount = 0;
-  let firstIncludedIdx = visible.length - 1;
-  let historyTokens = 0;
-
-  for (let i = visible.length - 1; i >= 0; i -= 1) {
-    if (includedCount >= norm.historyMessages) break;
-    const msg = visible[i];
-    const imgTokens = Array.isArray((msg as any).images) ? ((msg as any).images.length * 128) : 0;
-    const fullTokens = estimateTavernTokenCount(msg.content) + imgTokens + MESSAGE_OVERHEAD_TOKENS;
-    if (includedCount === 0) {
-      // 最新一条消息必定保留（超长时会截断）
-      includedCount = 1;
-      firstIncludedIdx = i;
-      historyTokens += Math.min(fullTokens, remaining);
-      remaining = Math.max(0, remaining - fullTokens);
-      continue;
-    }
-    if (fullTokens > remaining) break;
-    includedCount += 1;
-    firstIncludedIdx = i;
-    historyTokens += fullTokens;
-    remaining -= fullTokens;
-  }
-
-  const droppedCount = Math.max(0, visible.length - includedCount);
+  const safeMessages = Array.isArray(messages) ? [...messages] : [];
+  const visible = safeMessages.filter((msg) => isContextMessageEligible(msg) && msg.role !== 'system');
+  const result = buildTavernContextWindow({
+    messages: safeMessages, generation, systemPrompt: '', estimatedSystemPromptTokens, runtimeReserveTokens,
+  });
+  const included = new Set(result.messages.filter((msg) => msg.role !== 'system').map((msg) => msg.id));
+  const droppedCount = visible.length - included.size;
+  // A separately pinned old floor is not the start of the continuous recent tail.
+  let tailStart = visible.length;
+  while (tailStart > 0 && included.has(visible[tailStart - 1].id)) tailStart -= 1;
   return {
-    firstIncludedMessageId: droppedCount > 0 ? visible[firstIncludedIdx].id : null,
+    firstIncludedMessageId: droppedCount > 0 && tailStart < visible.length ? visible[tailStart].id : null,
     droppedCount,
-    includedCount,
-    historyTokens,
-    historyBudgetTokens,
+    includedCount: included.size,
+    historyTokens: result.historyTokens,
+    historyBudgetTokens: Math.max(0, result.inputBudgetTokens - result.promptTokens),
   };
 };
 

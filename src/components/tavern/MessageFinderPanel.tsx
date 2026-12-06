@@ -32,7 +32,7 @@ export function MessageFinderPanel({
     findText: string,
     replaceText: string,
     options: { caseSensitive: boolean; scope: 'all' | 'user' | 'assistant' },
-  ) => { matchedMessages: number; totalReplacements: number } | null | void | Promise<{ matchedMessages: number; totalReplacements: number } | null>;
+  ) => Promise<{ matchedMessages: number; totalReplacements: number; error?: string }>;
 }) {
   const [tab, setTab] = useState<'search' | 'bookmarks'>('search'), [cursor, setCursor] = useState(0);
   const [localInput, setLocalInput] = useState(query);
@@ -41,6 +41,8 @@ export function MessageFinderPanel({
   const [replaceScope, setReplaceScope] = useState<'all' | 'user' | 'assistant'>('all');
   const [replaceCaseSensitive, setReplaceCaseSensitive] = useState(false);
   const [replaceResult, setReplaceResult] = useState<string | null>(null);
+  const [replacing, setReplacing] = useState(false);
+  const replacingRef = React.useRef(false);
   const debounceTimerRef = React.useRef<any>(null);
 
   React.useEffect(() => {
@@ -210,25 +212,31 @@ export function MessageFinderPanel({
                 </div>
                 <button
                   type="button"
-                  disabled={!localInput.trim()}
+                  disabled={replacing || !localInput.trim()}
                   onClick={async () => {
                     const findText = localInput.trim();
-                    if (!findText) return;
-                    const res = await onReplaceAll(findText, replaceInput, {
-                      caseSensitive: replaceCaseSensitive,
-                      scope: replaceScope,
-                    });
-                    if (res && typeof res === 'object') {
-                      setReplaceResult(
-                        res.totalReplacements > 0
-                          ? `已替换 ${res.matchedMessages} 条消息中共 ${res.totalReplacements} 处`
-                          : '当前范围内未命中可替换文本',
-                      );
+                    if (!findText || replacingRef.current) return;
+                    replacingRef.current = true;
+                    setReplacing(true);
+                    setReplaceResult(null);
+                    try {
+                      const res = await onReplaceAll(findText, replaceInput, {
+                        caseSensitive: replaceCaseSensitive,
+                        scope: replaceScope,
+                      });
+                      setReplaceResult(res.error ?? (res.totalReplacements > 0
+                        ? '已替换 ' + res.matchedMessages + ' 条消息中共 ' + res.totalReplacements + ' 处（可在误删恢复中撤销）'
+                        : '当前范围内未命中可替换文本'));
+                    } catch {
+                      setReplaceResult('批量替换失败，请重试');
+                    } finally {
+                      replacingRef.current = false;
+                      setReplacing(false);
                     }
                   }}
                   className="rounded-xl bg-amber-500 px-3 py-1 text-[10.5px] font-black text-white shadow-xs hover:bg-amber-600 disabled:opacity-40"
                 >
-                  全部替换
+                  {replacing ? '正在保存…' : '全部替换'}
                 </button>
               </div>
               {replaceResult && (

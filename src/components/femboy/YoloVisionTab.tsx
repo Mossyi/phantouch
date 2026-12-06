@@ -387,6 +387,9 @@ export const YoloVisionTab: React.FC = () => {
   };
 
   const disconnect = () => {
+    const hadActiveSession = runtimeRef.current.status !== 'disconnected'
+      || Boolean(wsRef.current)
+      || Boolean(emsTimeoutRef.current);
     clearConnectionTimeout();
     if (wsRef.current) {
       wsRef.current.onmessage = null;
@@ -408,7 +411,9 @@ export const YoloVisionTab: React.FC = () => {
     if (cmdTimeoutRef.current) clearTimeout(cmdTimeoutRef.current);
     emsTimeoutRef.current = null;
     cmdTimeoutRef.current = null;
-    void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined); // 安全兜底：断开连接时立刻停止电击
+    if (hadActiveSession) {
+      void DeviceManager.getInstance().setEmsStrength('AB', 0).catch(() => undefined); // 安全兜底：断开活跃视觉会话时立刻停止电击
+    }
   };
 
   const toggleVideoPreview = () => {

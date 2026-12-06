@@ -294,7 +294,8 @@ test('Wave 50.8: UI wiring, 9th lazy-split (TavernExtensionsVectorSection & Medi
   assert.ok(apiSrc.includes('allowAiReadDeviceTime'));
   assert.ok(chatSrc.includes('buildDeviceTimePromptBlock'));
   assert.ok(chatSrc.includes('cmd_device_time'));
-  assert.ok(chatSrc.includes('resolveCardAutoBindPlan'));
+  assert.ok(chatSrc.includes('resolveCardEffectiveModelConfig(activeCard,'));
+  assert.ok(chatSrc.includes('resolveCardEffectiveJailbreakConfig(activeCard,'));
   assert.ok(chatSrc.includes('deleteWorldbookEntry'));
   assert.ok(chatSrc.includes('onUpdateTags'));
   assert.ok(!chatSrc.includes('\u597d\u611f'), 'TavernChatTab must never contain forbidden 2-char string');

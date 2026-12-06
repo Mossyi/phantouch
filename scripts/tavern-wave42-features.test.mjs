@@ -76,7 +76,11 @@ test('Wave 42-1: Response Quality Guard detects empty, too-short, CN/EN refusals
   assert.equal(ok.passed, true);
 });
 
-test('Wave 42-2: Workspace Snapshots upsert, switch, delete and export/import JSON cleanly', async () => {
+test('Wave 42-2: Workspace Snapshots upsert, switch, delete and export/import JSON cleanly', async (t) => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const values = new Map();
+  Object.defineProperty(globalThis, 'localStorage', {configurable:true,value:{getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)}});
+  t.after(() => original ? Object.defineProperty(globalThis, 'localStorage', original) : delete globalThis.localStorage);
   const {
     upsertTavernWorkspaceSnapshot,
     deleteTavernWorkspaceSnapshot,

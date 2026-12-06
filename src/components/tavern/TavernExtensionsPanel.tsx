@@ -227,15 +227,19 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
     setMcpDiscoveringId(srv.id);
     try {
       const tools = await discoverTavernMcpTools(srv);
-      const updated = saveTavernMcpServers(mcpServers.map((s) => (
+      if (!isMountedRef.current) return;
+      const latest = loadTavernMcpServers();
+      const updated = saveTavernMcpServers(latest.map((s) => (
         s.id === srv.id ? { ...s, discoveredTools: tools, lastSyncedAt: Date.now() } : s
       )));
       setMcpServers(updated);
       flashNotice(`已从「${srv.name}」发现 ${tools.length} 个远程 MCP 工具（开启工具调用后可用）`);
     } catch (err) {
-      flashNotice(`探测「${srv.name}」失败：${err instanceof Error ? err.message : '连接异常'}`);
+      if (isMountedRef.current) {
+        flashNotice(`探测「${srv.name}」失败：${err instanceof Error ? err.message : '连接异常'}`);
+      }
     } finally {
-      setMcpDiscoveringId(null);
+      if (isMountedRef.current) setMcpDiscoveringId(null);
     }
   };
 
@@ -512,6 +516,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
       ...(editingQrDraft.item.color ? { color: editingQrDraft.item.color } : {}),
       ...(editingQrDraft.item.executeOnChatChange ? { executeOnChatChange: true } : {}),
       ...(editingQrDraft.item.executeOnNewChat ? { executeOnNewChat: true } : {}),
+      ...(editingQrDraft.item.executeOnGroupMemberDraft ? { executeOnGroupMemberDraft: true } : {}),
       ...(editingQrDraft.item.automationId?.trim() ? { automationId: editingQrDraft.item.automationId.trim().slice(0, 80) } : {}),
     };
     if (commitQrSets(
@@ -1763,7 +1768,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                 <div className="mt-2.5 flex flex-wrap gap-1.5">
                   {set.items.map((item, itemIdx) => {
                     const isEditing = editingQrDraft?.setId === set.id && editingQrDraft.item.id === item.id;
-                    const hasHooks = Boolean(item.executeOnStartup || item.executeOnUser || item.executeOnAi || item.executeBeforeGeneration || item.executeOnChatChange || item.executeOnNewChat || item.automationId);
+                    const hasHooks = Boolean(item.executeOnStartup || item.executeOnUser || item.executeOnAi || item.executeBeforeGeneration || item.executeOnChatChange || item.executeOnNewChat || item.executeOnGroupMemberDraft || item.automationId);
                     return (
                       <span
                         key={item.id}

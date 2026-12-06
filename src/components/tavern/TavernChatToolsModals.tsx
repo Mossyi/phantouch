@@ -350,7 +350,9 @@ export interface TavernStatsAndBackupModalProps {
   globalStats?: TavernGlobalStatsSummary;
   globalStatsFailed?: boolean;
   backups: TavernAutoBackupSnapshot[];
-  onRestoreBackup: (backup: TavernAutoBackupSnapshot) => void;
+  backupsLoadState?: 'loading' | 'ready' | 'failed';
+  activeSessionId?: string;
+  onRestoreBackup: (backup: TavernAutoBackupSnapshot) => Promise<boolean>;
   onDeleteBackup: (backupId: string) => void;
 }
 
@@ -362,10 +364,14 @@ export const TavernStatsAndBackupModal: React.FC<TavernStatsAndBackupModalProps>
   globalStats,
   globalStatsFailed,
   backups,
+  backupsLoadState = 'ready',
+  activeSessionId,
   onRestoreBackup,
   onDeleteBackup,
 }) => {
   const [tab, setTab] = useState<'stats' | 'global' | 'backups'>(initialTab);
+  const restoreBusyRef = React.useRef(false);
+  const [backupRestoring, setBackupRestoring] = useState(false);
   useEffect(() => { if (open) setTab(initialTab); }, [open, initialTab]);
   if (!open) return null;
 
@@ -524,6 +530,10 @@ export const TavernStatsAndBackupModal: React.FC<TavernStatsAndBackupModalProps>
                 </div>
               )}
             </>
+          ) : backups.length === 0 && backupsLoadState !== 'ready' ? (
+            <div role="status" className="p-6 text-center text-xs text-slate-500">
+              {backupsLoadState === 'loading' ? '正在读取本机备份…' : '无法读取本机备份，请关闭后重试。'}
+            </div>
           ) : backups.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-pink-200 p-6 text-center text-xs text-slate-400">
               暂无自动防误删快照。在执行清空对话、裁剪楼层、批量删除或覆盖导入前，系统会自动保留最近 5 份快照。
@@ -540,11 +550,13 @@ export const TavernStatsAndBackupModal: React.FC<TavernStatsAndBackupModalProps>
                     </span>
                   </div>
                   <div className="mt-1 text-[10px] text-slate-500">
-                    共 {bak.messageCount} 条消息 · 末尾预览：{bak.preview || '（空）'}
+                    {bak.sessionId ? (bak.sessionId === activeSessionId ? '当前分支' : '其他分支') : '旧快照 · 来源分支未知'}
+                    {' · '}共 {bak.messageCount} 条消息 · 末尾预览：{bak.preview || '（空）'}
                   </div>
                   <div className="mt-2 flex items-center justify-end gap-1.5">
                     <button
                       type="button"
+                      disabled={backupRestoring}
                       onClick={() => onDeleteBackup(bak.id)}
                       className="rounded-xl border border-rose-100 px-2.5 py-1 text-[10px] font-bold text-rose-500 hover:bg-rose-50"
                     >
@@ -552,13 +564,17 @@ export const TavernStatsAndBackupModal: React.FC<TavernStatsAndBackupModalProps>
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        onRestoreBackup(bak);
-                        onClose();
+                      disabled={backupRestoring}
+                      onClick={async () => {
+                        if (restoreBusyRef.current) return;
+                        restoreBusyRef.current = true;
+                        setBackupRestoring(true);
+                        try { if (await onRestoreBackup(bak)) onClose(); }
+                        finally { restoreBusyRef.current = false; setBackupRestoring(false); }
                       }}
                       className="inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 px-3 py-1 text-[10px] font-black text-white shadow-xs"
                     >
-                      <RotateCcw className="h-3 w-3" />恢复此快照
+                      <RotateCcw className="h-3 w-3" />{bak.sessionId && bak.sessionId === activeSessionId ? '恢复本分支' : '另存为恢复档案'}
                     </button>
                   </div>
                 </div>
@@ -1278,7 +1294,7 @@ export interface TavernInsertMessageModalProps {
   charName: string;
   userName: string;
   onClose: () => void;
-  onConfirm: (payload: { role: 'user' | 'assistant' | 'system'; content: string }) => void;
+  onConfirm: (payload: { role: 'user' | 'assistant' | 'system'; content: string }) => Promise<boolean>;
 }
 
 export const TavernInsertMessageModal: React.FC<TavernInsertMessageModalProps> = ({
@@ -1292,6 +1308,7 @@ export const TavernInsertMessageModal: React.FC<TavernInsertMessageModalProps> =
 }) => {
   const [role, setRole] = useState<'user' | 'assistant' | 'system'>('assistant');
   const [text, setText] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -1307,7 +1324,7 @@ export const TavernInsertMessageModal: React.FC<TavernInsertMessageModalProps> =
   const content = (
     <div
       className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
-      onClick={onClose}
+      onClick={submitting ? undefined : onClose}
     >
       <div
         className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-100 bg-white shadow-2xl"
@@ -1367,11 +1384,15 @@ export const TavernInsertMessageModal: React.FC<TavernInsertMessageModalProps> =
             </button>
             <button
               type="button"
-              disabled={!text.trim()}
-              onClick={() => {
-                if (!text.trim()) return;
-                onConfirm({ role, content: text.trim() });
-                onClose();
+              disabled={!text.trim() || submitting}
+              onClick={async () => {
+                if (!text.trim() || submitting) return;
+                setSubmitting(true);
+                try {
+                  if (await onConfirm({ role, content: text.trim() })) onClose();
+                } finally {
+                  setSubmitting(false);
+                }
               }}
               className="rounded-xl bg-pink-500 px-4 py-2 text-[11px] font-black text-white shadow-sm hover:bg-pink-600 disabled:opacity-40 transition"
             >

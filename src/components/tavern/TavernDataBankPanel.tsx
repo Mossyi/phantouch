@@ -2,10 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Database, Download, FileUp, Globe, Plus, Search, Trash2, Upload } from 'lucide-react';
 import type { TavernCharacterCard } from '../../core/tavern/tavernTypes';
 import { TavernStore } from '../../core/tavern/tavernData';
-import { exportTextFile } from '../../core/ui/exportFile';
+import { exportTextFileWithResult } from '../../core/ui/exportFile';
 import { fetchWebPageForDataBank } from '../../core/tavern/tavernWebScraper';
 import { MAX_TAVERN_RICH_DOC_BYTES, TAVERN_ATTACHMENT_ACCEPT_ATTR } from '../../core/tavern/tavernTextAttachments';
-import { loadBranchLibrary } from '../../core/tavern/tavernBranchMemory';
+import { readPersistedTavernActiveBranchId } from '../../core/tavern/tavernBranchMemory';
 import {
   MAX_DATA_BANK_DOCS,
   type TavernDataBankDoc,
@@ -49,6 +49,27 @@ export const TavernDataBankPanel: React.FC<TavernDataBankPanelProps> = ({
   const [dbBindCardId, setDbBindCardId] = useState('');
   const [dbScopeFilter, setDbScopeFilter] = useState<'all' | TavernDataBankScope>('all');
   const [dbQuery, setDbQuery] = useState('');
+  const moveDocToScope = async (doc: TavernDataBankDoc, targetScope: TavernDataBankScope) => {
+    const store = TavernStore.getInstance();
+    const targetCardId = dbBindCardId || doc.boundCardIds[0] || store.getActiveCard()?.id;
+    let sessionKey: string | undefined;
+    if (targetScope !== 'global' && !targetCardId) {
+      onNotify('未找到目标角色，未迁移知识库文档');
+      return;
+    }
+    if (targetScope === 'chat') {
+      const branch = await readPersistedTavernActiveBranchId(targetCardId).catch(() => undefined);
+      if (!branch) {
+        onNotify('目标角色没有已保存的分支，请先打开并保存目标对话，再迁移文档');
+        return;
+      }
+      sessionKey = targetCardId + '_' + branch;
+    }
+    await commitDataBank((docs) => {
+      if (!docs.some((entry) => entry.id === doc.id)) throw new Error('该文档已不存在，未迁移');
+      return moveDataBankDocScope(docs, doc.id, targetScope, { cardId: targetCardId, sessionKey });
+    }, '已将「' + doc.title + '」迁移至' + (targetScope === 'global' ? '全局' : targetScope === 'chat' ? '目标分支' : '角色专属') + '作用域');
+  };
   const [dbUrlInput, setDbUrlInput] = useState('');
   const [dbFetchingUrl, setDbFetchingUrl] = useState(false);
   const dbUrlControllerRef = useRef<AbortController | null>(null);
@@ -62,7 +83,8 @@ export const TavernDataBankPanel: React.FC<TavernDataBankPanelProps> = ({
   const handleExportSingleDataBankDoc = async (doc: TavernDataBankDoc) => {
     const safeTitle = doc.title.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40) || 'databank-doc';
     const content = `# ${doc.title}\n\n${getDataBankDocFullText(doc)}\n`;
-    await exportTextFile(`${safeTitle}.md`, content, { dialogTitle: '导出知识库单篇文档' });
+    const res = await exportTextFileWithResult(`${safeTitle}.md`, content, { dialogTitle: '导出知识库单篇文档' });
+    if (res === 'cancelled') return;
     onNotify(`已导出「${safeTitle}.md」（${doc.chunks.length} 个片段）`);
   };
 
@@ -70,7 +92,8 @@ export const TavernDataBankPanel: React.FC<TavernDataBankPanelProps> = ({
     if (dataBankDocs.length === 0) return onNotify('当前知识库为空，无需导出');
     const json = exportTavernDataBankBackupJson(dataBankDocs);
     const stamp = new Date().toISOString().slice(0, 10);
-    await exportTextFile(`tavern-databank-backup-${stamp}.json`, json, { dialogTitle: '导出 Data Bank 整库备份' });
+    const res = await exportTextFileWithResult(`tavern-databank-backup-${stamp}.json`, json, { dialogTitle: '导出 Data Bank 整库备份' });
+    if (res === 'cancelled') return;
     onNotify(`已导出整库备份（共 ${dataBankDocs.length} 份文档）`);
   };
 
@@ -365,21 +388,10 @@ export const TavernDataBankPanel: React.FC<TavernDataBankPanelProps> = ({
           .filter((doc) => dbScopeFilter === 'all' || resolveDataBankDocScope(doc) === dbScopeFilter)
           .map((doc) => {
             const scope = resolveDataBankDocScope(doc);
-            const activeCardForMove = TavernStore.getInstance().getActiveCard();
-            const resolveLiveSessionKey = (cid?: string) => {
-              if (!cid) return undefined;
-              try {
-                const lib = loadBranchLibrary(cid, null, []);
-                return `${cid}_${lib.activeSessionId || 'main'}`;
-              } catch {
-                return `${cid}_main`;
-              }
-            };
-            const activeSessionKeyForMove = resolveLiveSessionKey(activeCardForMove?.id);
             const boundName = scope === 'global'
               ? '🌐 全局生效'
               : scope === 'chat'
-                ? `🌿 分支: ${doc.boundSessionKey || '当前会话'}`
+                ? `🌿 分支: ${doc.boundSessionKey || '未绑定，不参与检索'}`
                 : `🎭 ${doc.boundCardIds.map((id) => availableCards.find((c) => c.id === id)?.name || '已删角色').join('、')}`;
             return (
               <article key={doc.id} className="flex flex-col gap-2 rounded-2xl border border-pink-100 bg-white/95 px-3.5 py-2.5 shadow-sm sm:flex-row sm:items-center sm:justify-between">
@@ -405,16 +417,7 @@ export const TavernDataBankPanel: React.FC<TavernDataBankPanelProps> = ({
                   <select
                     aria-label={`迁移 ${doc.title} 作用域`}
                     value={scope}
-                    onChange={(e) => {
-                      const targetScope = e.target.value as TavernDataBankScope;
-                      const targetCardId = dbBindCardId || doc.boundCardIds[0] || activeCardForMove?.id;
-                      void commitDataBank((docs) => moveDataBankDocScope(docs, doc.id, targetScope, {
-                        cardId: targetCardId,
-                        sessionKey: doc.boundSessionKey || resolveLiveSessionKey(targetCardId) || activeSessionKeyForMove,
-                      }),
-                        `已将「${doc.title}」迁移至${targetScope === 'global' ? '全局' : targetScope === 'chat' ? '当前分支' : '角色专属'}作用域`,
-                      );
-                    }}
+                    onChange={(e) => moveDocToScope(doc, e.target.value as TavernDataBankScope)}
                     className="rounded-lg border border-violet-200 bg-violet-50/50 px-1.5 py-1 text-[9.5px] font-bold text-violet-700 outline-none"
                     title="一键在全局 / 角色 / 当前分支三层作用域之间迁移"
                   >

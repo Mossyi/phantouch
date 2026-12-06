@@ -2,57 +2,102 @@ import { Capacitor } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 
+let binaryExportSequence = 0;
+
+const isShareCancelledError = (error: unknown): boolean => {
+  const detail = error && typeof error === 'object' && 'message' in error
+    ? String((error as { message?: unknown }).message)
+    : String(error);
+  return /^(?:share |sharing )?cancel(?:ed|led)$/i.test(detail.trim());
+};
+
 export async function exportBinaryFile(name: string, blob: Blob, status: (message: string) => void = () => {}): Promise<void> {
   if (Capacitor.isNativePlatform()) {
+    const directory = 'binary-export-' + Date.now() + '-' + ++binaryExportSequence + '-' + Math.random().toString(36).slice(2, 10);
+    const path = directory + '/' + name;
     try {
-      await Filesystem.writeFile({ path: name, data: '', directory: Directory.Cache });
+      await Filesystem.writeFile({ path, data: '', directory: Directory.Cache, recursive: true });
       const chunkSize = 3 * 1024 * 1024;
       for (let offset = 0; offset < blob.size; offset += chunkSize) {
         const chunk = new Uint8Array(await blob.slice(offset, offset + chunkSize).arrayBuffer());
         let binary = ''; for (let i = 0; i < chunk.length; i += 8192) binary += String.fromCharCode(...chunk.subarray(i, i + 8192));
-        await Filesystem.appendFile({ path: name, data: btoa(binary), directory: Directory.Cache });
+        await Filesystem.appendFile({ path, data: btoa(binary), directory: Directory.Cache });
         status(`正在写入备份 ${Math.min(100, Math.round((offset + chunk.length) / blob.size * 100))}%`);
       }
-      const file = await Filesystem.getUri({ path: name, directory: Directory.Cache });
+      const file = await Filesystem.getUri({ path, directory: Directory.Cache });
       try {
         await Share.share({ title: name, files: [file.uri] });
       } catch (shareErr) {
-        if (shareErr instanceof Error && /cancel/i.test(shareErr.message)) {
-          await Filesystem.deleteFile({ path: name, directory: Directory.Cache }).catch(() => {});
+        if (isShareCancelledError(shareErr) || (shareErr instanceof Error && /cancel/i.test(shareErr.message))) {
+          await Filesystem.rmdir({ path: directory, directory: Directory.Cache, recursive: true }).catch(() => {});
           return;
         }
         throw shareErr;
       }
-    } catch (error) { await Filesystem.deleteFile({ path: name, directory: Directory.Cache }).catch(() => {}); throw error; }
-    return;
-  }
-  const url = URL.createObjectURL(blob), link = document.createElement('a'); link.href = url; link.download = name; document.body.appendChild(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 3000);
-}
-
-export async function exportTextFile(
-  name: string,
-  text: string,
-  options?: { dialogTitle?: string; text?: string }
-): Promise<void> {
-  if (Capacitor.isNativePlatform()) {
-    const file = await Filesystem.writeFile({ path: name, data: text, directory: Directory.Cache, encoding: Encoding.UTF8 });
-    try {
-      await Share.share({
-        title: name,
-        text: options?.text || name,
-        dialogTitle: options?.dialogTitle || `导出 ${name}`,
-        files: [file.uri],
-      });
-    } catch (shareErr) {
-      if (shareErr instanceof Error && /cancel/i.test(shareErr.message)) {
-        return;
-      }
-      throw shareErr;
+    } catch (error) {
+      await Filesystem.rmdir({ path: directory, directory: Directory.Cache, recursive: true }).catch(() => {});
+      throw error;
     }
     return;
   }
-  const url = URL.createObjectURL(new Blob([text], { type: 'application/json;charset=utf-8' }));
-  const link = document.createElement('a'); link.href = url; link.download = name;
-  document.body.appendChild(link); link.click(); link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  startBrowserDownload(name, blob, 3000);
+}
+
+function startBrowserDownload(name: string, blob: Blob, revokeDelay: number): void {
+  const link = document.createElement('a');
+  const url = URL.createObjectURL(blob);
+  let dispatched = false;
+  try {
+    link.href = url;
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    dispatched = true;
+  } finally {
+    if (dispatched) setTimeout(() => URL.revokeObjectURL(url), revokeDelay);
+    else URL.revokeObjectURL(url);
+    link.remove();
+  }
+}
+
+type TextExportOptions = { dialogTitle?: string; text?: string };
+export type TextFileExportResult = 'shared' | 'download_started' | 'cancelled';
+let textExportSequence = 0;
+
+export async function exportTextFileWithResult(
+  name: string,
+  text: string,
+  options?: TextExportOptions,
+): Promise<TextFileExportResult> {
+  if (Capacitor.isNativePlatform()) {
+    // Keep the suggested filename without reusing the actual URI of a prior share.
+    const directory = 'text-export-' + Date.now() + '-' + ++textExportSequence + '-' + Math.random().toString(36).slice(2, 10);
+    const path = directory + '/' + name;
+    try {
+      const file = await Filesystem.writeFile({ path, data: text, directory: Directory.Cache, encoding: Encoding.UTF8, recursive: true });
+      await Share.share({
+        title: name,
+        text: options?.text || name,
+        dialogTitle: options?.dialogTitle || '导出 ' + name,
+        files: [file.uri],
+      });
+      return 'shared';
+    } catch (error) {
+      await Filesystem.rmdir({ path: directory, directory: Directory.Cache, recursive: true }).catch(() => {});
+      const detail = error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error);
+      if (/^(?:share |sharing )?cancel(?:ed|led)$/i.test(detail.trim())) return 'cancelled';
+      throw error;
+    }
+  }
+  const lowerName = name.toLowerCase();
+  const contentType = lowerName.endsWith('.html') || lowerName.endsWith('.htm') ? 'text/html'
+    : lowerName.endsWith('.md') ? 'text/markdown' : lowerName.endsWith('.txt') ? 'text/plain'
+    : lowerName.endsWith('.jsonl') ? 'application/x-ndjson' : 'application/json';
+  startBrowserDownload(name, new Blob([text], { type: contentType + ';charset=utf-8' }), 1000);
+  return 'download_started';
+}
+
+// Keep the existing API for other callers; callers that display a result can use the detailed form.
+export async function exportTextFile(name: string, text: string, options?: TextExportOptions): Promise<void> {
+  await exportTextFileWithResult(name, text, options);
 }

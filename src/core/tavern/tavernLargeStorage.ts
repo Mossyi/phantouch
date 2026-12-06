@@ -226,16 +226,22 @@ const reconcileLocalMirrorFromIdb = (key: string, value: string, updatedAt: numb
   } catch {}
 };
 
-export const writeLargeTavernValue = (key: string, serialized: string): {
+export const writeLargeTavernValue = (
+  key: string, serialized: string, options?: { requireLocalCommit?: boolean },
+): {
   persisted: boolean;
   offloadedToIdb: boolean;
   completion: Promise<{ persisted: boolean; offloadedToIdb: boolean }>;
 } => {
   const now = Math.max(Date.now(), getLargeTavernUpdatedAt(key) + 1);
-  const epoch = bumpMutationEpoch(key);
   const hasIdb = typeof indexedDB !== 'undefined';
   // A synchronous caller may only acknowledge a confirmed local write.
   const { localSaved } = mirrorToLocalStorageSafely(key, serialized, now, false);
+  // A rejected destructive transaction must not write its rejected snapshot to IDB later.
+  if (options?.requireLocalCommit && !localSaved) {
+    return { persisted: false, offloadedToIdb: false, completion: Promise.resolve({ persisted: false, offloadedToIdb: false }) };
+  }
+  const epoch = bumpMutationEpoch(key);
   if (localSaved) {
     hydratedCache.set(key, serialized);
     blobUpdatedAtCache.set(key, now);

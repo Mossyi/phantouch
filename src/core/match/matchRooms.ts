@@ -15,6 +15,7 @@ import {
   type TavernJailbreakTrigger,
 } from '../tavern/tavernJailbreak';
 import { buildTavernPlayerPromptContext } from '../tavern/tavernPlayerPresets';
+import { isAiDeviceTimeAllowed } from '../tavern/tavernGeneration';
 import { parseTavernReplySuggestions } from '../tavern/tavernReplySuggestions';
 import { stripThinkingArtifacts } from '../tavern/tavernTextSanitizer';
 import { readLargeTavernValueAsync, writeLargeTavernValueAsync } from '../tavern/tavernLargeStorage';
@@ -1215,6 +1216,7 @@ export const generateMatchReplyRich = async (
       macroContext: {
         char: profile.name,
         user: parts.userName,
+        allowDeviceTime: isAiDeviceTimeAllowed(),
         description: `${profile.age}岁 · ${profile.presentation ?? profile.gender} · ${profile.style} · ${profile.voice}`,
         personality: profile.voice,
         scenario: profile.scene,

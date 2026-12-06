@@ -5,7 +5,7 @@ import {
 } from './tavernConnectionProfiles';
 import type { TavernCustomTtsConfig } from './tavernCustomTts';
 import type { TavernJailbreakConfig } from './tavernJailbreak';
-import type { TavernModelConfig } from './tavernTypes';
+import type { TavernCharacterCard, TavernModelConfig } from './tavernTypes';
 
 export const TAVERN_CARD_OVERRIDES_KEY = 'ycy_tavern_card_overrides_v1';
 
@@ -119,46 +119,37 @@ export const saveTavernCardOverride = (
 /**
  * 解析单聊角色卡实际生效的模型方案（不污染全局配置）。
  */
+type CardChatBinding = Pick<TavernCharacterCard, 'id' | 'preferredProfileId' | 'preferredPresetId'>;
+type CardChatTarget = string | CardChatBinding;
+
 export const resolveCardEffectiveModelConfig = (
-  cardId: string,
+  card: CardChatTarget,
   globalModelConfig: TavernModelConfig,
-  options?: {
-    override?: TavernCardOverride | null;
-    profiles?: readonly TavernConnectionProfile[];
-  },
-): { config: TavernModelConfig; overriddenProfileName?: string } => {
-  const override = options?.override !== undefined ? options.override : getTavernCardOverride(cardId);
-  if (!override?.profileId) return { config: globalModelConfig };
+  options?: { override?: TavernCardOverride | null; profiles?: readonly TavernConnectionProfile[] },
+): { config: TavernModelConfig; overriddenProfileName?: string; profile?: TavernConnectionProfile } => {
+  const override = options?.override !== undefined ? options.override : getTavernCardOverride(typeof card === 'string' ? card : card.id);
+  const preferredId = typeof card === 'string' ? undefined : card.preferredProfileId;
+  if (!preferredId && !override?.profileId) return { config: globalModelConfig };
   const profiles = options?.profiles ?? loadTavernConnectionProfiles();
-  const matched = profiles.find((p) => p.id === override.profileId);
+  const matched = profiles.find((p) => p.id === preferredId) ?? profiles.find((p) => p.id === override?.profileId);
   if (!matched) return { config: globalModelConfig };
-  return {
-    config: applyConnectionProfileToConfig(matched),
-    overriddenProfileName: matched.name,
-  };
+  return { config: applyConnectionProfileToConfig(matched), overriddenProfileName: matched.name, profile: matched };
 };
 
-/**
- * 解析单聊角色卡实际生效的破甲/编排预设配置（不污染全局配置）。
- */
+/** Effective preset selection never changes the user's global auto-match preference. */
 export const resolveCardEffectiveJailbreakConfig = (
-  cardId: string,
+  card: CardChatTarget,
   globalJailbreakConfig: TavernJailbreakConfig,
   overrideArg?: TavernCardOverride | null,
+  profile?: Pick<TavernConnectionProfile, 'boundPresetId'>,
 ): { config: TavernJailbreakConfig; overriddenPresetName?: string } => {
-  const override = overrideArg !== undefined ? overrideArg : getTavernCardOverride(cardId);
-  if (!override?.presetId) return { config: globalJailbreakConfig };
-  const matched = globalJailbreakConfig.presets.find((p) => p.id === override.presetId);
+  const override = overrideArg !== undefined ? overrideArg : getTavernCardOverride(typeof card === 'string' ? card : card.id);
+  const preferredId = typeof card === 'string' ? undefined : card.preferredPresetId;
+  const presets = globalJailbreakConfig.presets;
+  const matched = [preferredId, override?.presetId, profile?.boundPresetId]
+    .map((id) => id ? presets.find((p) => p.id === id) : undefined).find(Boolean);
   if (!matched) return { config: globalJailbreakConfig };
-  return {
-    config: {
-      ...globalJailbreakConfig,
-      enabled: true,
-      autoMatchByModel: false,
-      activePresetId: matched.id,
-    },
-    overriddenPresetName: matched.name,
-  };
+  return { config: { ...globalJailbreakConfig, enabled: true, autoMatchByModel: false, activePresetId: matched.id }, overriddenPresetName: matched.name };
 };
 
 /**

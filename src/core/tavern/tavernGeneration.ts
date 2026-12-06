@@ -1127,6 +1127,21 @@ export const applyClientStopStrings = (
   return { text: text.slice(0, earliestIdx), matchedStop };
 };
 
+
+/** Filter a cumulative stream before consumers that cannot undo output (speech, in particular). */
+export const applyStreamingClientStopStrings = (text: string, stops: readonly string[]): string => {
+  const result = applyClientStopStrings(text, stops);
+  if (result.matchedStop !== null) return result.text;
+  let pending = 0;
+  // Do not release the tail of a marker that spans two incoming chunks.
+  for (const stop of stops.slice(0, MAX_CLIENT_STOP_STRINGS)) {
+    for (let n = Math.min(stop.length - 1, text.length); n > pending; n--) {
+      if (text.endsWith(stop.slice(0, n))) { pending = n; break; }
+    }
+  }
+  return pending ? text.slice(0, -pending) : text;
+};
+
 /**
  * ST 1.19 `user_prompt_bias` + `show_user_prompt_bias`：将回复开头引导无缝拼接到模型输出首部（防重复叠加）。
  */
@@ -1276,6 +1291,18 @@ export const getContinuePostfixString = (postfix?: TavernContinuePostfix): strin
 /**
  * Wave 50: 生成发给 AI 的手机现实时间上下文块（仅当用户显式开启 `allowAiReadDeviceTime` 时调用）。
  */
+export const isAiDeviceTimeAllowed = (): boolean => {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    const raw = localStorage.getItem('ycy_tavern_generation_config');
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as { allowAiReadDeviceTime?: unknown } | null;
+    return parsed?.allowAiReadDeviceTime === true;
+  } catch {
+    return false;
+  }
+};
+
 export const buildDeviceTimePromptBlock = (now: Date = new Date()): string => {
   const safe = now instanceof Date && !isNaN(now.getTime()) ? now : new Date();
   const pad2 = (n: number) => (n < 10 ? `0${n}` : `${n}`);

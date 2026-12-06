@@ -1,14 +1,18 @@
 import { readPreference, writePreference } from '../ui/localPreferences';
 import { immersiveBodyText, transformImmersiveBody } from './immersiveEnvelope';
+import { MAX_TAVERN_MESSAGE_CONTENT_CHARS, MAX_TAVERN_MESSAGE_ID_CHARS, MAX_TAVERN_SESSION_CONTENT_CHARS } from './tavernMessageAttachmentLimits';
+
+const validBookmarkId = (id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= MAX_TAVERN_MESSAGE_ID_CHARS;
 export interface MessageBookmark { id: string; content: string; role: string; savedAt: number }
 export const bookmarkKey = (cardId: string) => `ycy_tavern_bookmarks_${cardId}`;
 export function loadMessageBookmarks(cardId: string): MessageBookmark[] {
   const value = readPreference<unknown>(bookmarkKey(cardId), []);
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
-  return value.filter(item => item && typeof item.id === 'string' && item.id.length <= 160 && typeof item.content === 'string' && !seen.has(item.id) && (seen.add(item.id), true)).slice(0, 200).map(item => ({ id: item.id, content: item.content.slice(0, 12000), role: item.role === 'user' ? 'user' : 'assistant', savedAt: Number.isFinite(item.savedAt) ? item.savedAt : 0 }));
+  return value.filter(item => item && validBookmarkId(item.id) && typeof item.content === 'string' && !seen.has(item.id) && (seen.add(item.id), true)).slice(0, 200).map(item => ({ id: item.id, content: item.content.slice(0, 12000), role: item.role === 'user' ? 'user' : 'assistant', savedAt: Number.isFinite(item.savedAt) ? item.savedAt : 0 }));
 }
 export function toggleMessageBookmark(cardId: string, message: { id: string; content: string; role: string }) {
+  if (!validBookmarkId(message.id)) throw new Error('消息编号无效，无法收藏');
   const current = loadMessageBookmarks(cardId);
   const exists = current.some(item => item.id === message.id);
   if (!exists && current.length >= 200) throw new Error('每个角色最多收藏 200 条消息，请先整理收藏');
@@ -17,16 +21,27 @@ export function toggleMessageBookmark(cardId: string, message: { id: string; con
   if (!writePreference(bookmarkKey(cardId), next)) throw new Error('收藏保存失败，请检查本地空间');
   return next;
 }
+const literalPattern = (needle: string, flags: string) => new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
+
 export function findMessageIds(messages: Array<{ id: string; content: string }>, query: string): string[] {
-  const needle = query.trim().slice(0, 100).toLowerCase();
-  return needle ? messages.filter(m => immersiveBodyText(m.content || '').toLowerCase().includes(needle)).map(m => m.id) : [];
+  const needle = query.trim().slice(0, 100);
+  if (!needle) return [];
+  const pattern = literalPattern(needle, 'iu');
+  return messages.filter(m => pattern.test(immersiveBodyText(m.content || ''))).map(m => m.id);
 }
+
 export function highlightMessage(text: string, query: string): Array<{ text: string; hit: boolean }> {
-  const needle = query.trim().slice(0, 100).toLowerCase();
-  if (!needle) return [{ text, hit: false }];
-  const lower = text.toLowerCase(), parts: Array<{ text: string; hit: boolean }> = [];
-  let start = 0, index = lower.indexOf(needle);
-  while (index >= 0 && parts.length < 400) { if (index > start) parts.push({ text: text.slice(start, index), hit: false }); parts.push({ text: text.slice(index, index + needle.length), hit: true }); start = index + needle.length; index = lower.indexOf(needle, start); }
+  const needle = query.trim().slice(0, 100);
+  if (!needle || !text) return [{ text, hit: false }];
+  const parts: Array<{ text: string; hit: boolean }> = [];
+  let start = 0;
+  for (const match of text.matchAll(literalPattern(needle, 'giu'))) {
+    if (parts.length >= 400) break;
+    const index = match.index;
+    if (index > start) parts.push({ text: text.slice(start, index), hit: false });
+    parts.push({ text: match[0], hit: true });
+    start = index + match[0].length;
+  }
   if (start < text.length) parts.push({ text: text.slice(start), hit: false });
   return parts;
 }
@@ -47,47 +62,65 @@ export function replaceTextInTavernMessages<
   findText: string,
   replaceText: string,
   options: ReplaceInMessagesOptions = {},
-): { nextMessages: T[]; matchedMessages: number; totalReplacements: number } {
+): { nextMessages: T[]; matchedMessages: number; totalReplacements: number; error?: string } {
+  const unchanged = (error?: string) => ({ nextMessages: [...messages], matchedMessages: 0, totalReplacements: 0, error });
   const needle = findText.slice(0, 120);
-  if (!needle) {
-    return { nextMessages: [...messages], matchedMessages: 0, totalReplacements: 0 };
-  }
+  if (!needle) return unchanged();
   const replacement = replaceText.slice(0, 500);
   const scope = options.scope || 'all';
-  const flags = options.caseSensitive ? 'g' : 'gi';
-  const re = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
-
+  const re = literalPattern(needle, options.caseSensitive ? 'gu' : 'giu');
+  const tooLarge = '替换结果超过单条消息或会话的存储上限，原对话未改动';
+  let sessionChars = messages.reduce((sum, msg) => sum + (msg.content?.length ?? 0), 0);
   let matchedMessages = 0;
   let totalReplacements = 0;
-  const nextMessages = messages.map((msg) => {
-    if (scope === 'user' && msg.role !== 'user') return msg;
-    if (scope === 'assistant' && msg.role !== 'assistant') return msg;
+  const nextMessages: T[] = [];
+  for (const msg of messages) {
+    if (scope !== 'all' && msg.role !== scope) {
+      nextMessages.push(msg);
+      continue;
+    }
     const raw = msg.content || '';
     let count = 0;
-    const updatedContent = transformImmersiveBody(raw, (body) => body.replace(re, () => {
-      count += 1;
-      return replacement;
-    }));
-    if (count === 0) return msg;
+    let exceedsLimit = false;
+    const updatedContent = transformImmersiveBody(raw, (body) => {
+      let bodyLength = body.length;
+      for (const match of body.matchAll(re)) {
+        if (match[0] === replacement) continue;
+        count += 1;
+        bodyLength += replacement.length - match[0].length;
+      }
+      exceedsLimit = bodyLength > MAX_TAVERN_MESSAGE_CONTENT_CHARS
+        || sessionChars - raw.length + bodyLength > MAX_TAVERN_SESSION_CONTENT_CHARS;
+      return count && !exceedsLimit ? body.replace(re, () => replacement) : body;
+    });
+    if (!count || (updatedContent === raw && !exceedsLimit)) {
+      nextMessages.push(msg);
+      continue;
+    }
+    sessionChars += updatedContent.length - raw.length;
+    if (exceedsLimit || updatedContent.length > MAX_TAVERN_MESSAGE_CONTENT_CHARS || sessionChars > MAX_TAVERN_SESSION_CONTENT_CHARS) {
+      return unchanged(tooLarge);
+    }
+    let nextCandidates = msg.candidateReplies;
+    if (Array.isArray(nextCandidates) && nextCandidates.length > 0) {
+      const fallback = nextCandidates.indexOf(raw);
+      const activeIdx = Number.isInteger(msg.activeCandidateIndex)
+        ? Math.min(nextCandidates.length - 1, Math.max(0, msg.activeCandidateIndex!))
+        : Math.max(0, fallback);
+      if (nextCandidates.some((candidate, index) => index !== activeIdx && candidate === updatedContent)) {
+        return unchanged('替换会使当前回复与另一条候选重复，原对话未改动');
+      }
+      nextCandidates = nextCandidates.map((candidate, index) => index === activeIdx ? updatedContent : candidate);
+    }
     matchedMessages += 1;
     totalReplacements += count;
-    let nextCandidates = msg.candidateReplies;
-    if (Array.isArray(msg.candidateReplies) && msg.candidateReplies.length > 0) {
-      const activeIdx = typeof msg.activeCandidateIndex === 'number'
-        ? msg.activeCandidateIndex
-        : msg.candidateReplies.indexOf(raw);
-      if (activeIdx >= 0 && activeIdx < msg.candidateReplies.length) {
-        nextCandidates = msg.candidateReplies.map((cand, i) => (i === activeIdx ? updatedContent : cand));
-      }
-    }
-    return {
+    nextMessages.push({
       ...msg,
       content: updatedContent,
       translatedContent: undefined,
       ...(nextCandidates ? { candidateReplies: nextCandidates } : {}),
-    };
-  });
-
+    });
+  }
   return { nextMessages, matchedMessages, totalReplacements };
 }
 
@@ -107,7 +140,7 @@ export function exportBookmarksAsMarkdown(
     '',
   ];
   const floorById = new Map<string, number>();
-  messages.forEach((m, idx) => floorById.set(m.id, idx));
+  messages.forEach((m, idx) => floorById.set(m.id, idx + 1));
 
   bookmarks.forEach((b, idx) => {
     const floor = floorById.has(b.id) ? `#${floorById.get(b.id)}` : '历史快照';

@@ -16,6 +16,7 @@ const branch = await load('src/core/tavern/tavernBranchMemory.ts');
 const voice = await load('src/core/tavern/tavernVoice.ts');
 const settings = await load('src/core/tavern/immersiveGroupSettings.ts');
 const jailbreak = await load('src/core/tavern/tavernJailbreak.ts');
+const { applyClientStopStrings, mergeCustomStoppingStrings, MAX_CLIENT_STOP_STRINGS } = await load('src/core/tavern/tavernGeneration.ts');
 const { fitCompiledTavernRequest } = await load('src/core/tavern/tavernContext.ts');
 const worldbooks = await load('src/core/tavern/tavernWorldbooks.ts');
 const { IMMERSIVE_TEMPLATES } = await load('src/core/tavern/immersiveTemplates.ts');
@@ -163,7 +164,7 @@ test('真实请求入口投影历史、注入群聊设定并关闭硬件工具',
     const code = ts.transpileModule(`const handler = ${declarations.get(name)};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
     return new Function(...Object.keys(scope), `${code}; return handler;`)(...Object.values(scope));
   };
-  const budget = instantiate('buildBudgetedHistory', { store: { getGenerationConfig: () => ({}) }, authorNoteState: {}, immersiveHistoryText: envelope.immersiveHistoryText, injectTavernAuthorNote: history => history, buildTavernContextWindow: args => ({ messages: args.messages }) });
+  const budget = instantiate('buildBudgetedHistory', { isTavernModelHistoryMessage: memory.isTavernModelHistoryMessage, store: { getGenerationConfig: () => ({}) }, authorNoteState: {}, immersiveHistoryText: envelope.immersiveHistoryText, injectTavernAuthorNote: history => history, buildTavernContextWindow: args => ({ messages: args.messages }) });
   const requests = [];
   const config = { ...settings.defaultImmersiveGroupSettings('阿宁'), name: '书店夜话' };
   let hardware;
@@ -176,7 +177,7 @@ test('真实请求入口投影历史、注入群聊设定并关闭硬件工具',
     loadTavernTextRules: () => [], applyTavernTextRules: text => ({ text }), buildSafeScenePrompt: () => '场景', buildSafeSceneMarkerSlots: () => undefined, resolveTavernDebugSystemPrompt: () => ({ prompt: '场景' }),
     loadTavernJailbreakConfig: jailbreak.loadTavernJailbreakConfig,
     getActivePresetNudgePrompts: jailbreak.getActivePresetNudgePrompts,
-    expandTavernMacros: (text) => text,
+    expandTavernMacros: (text) => text, applyClientStopStrings, mergeCustomStoppingStrings, MAX_CLIENT_STOP_STRINGS,
     estimateTavernJailbreakReserveTokens: jailbreak.estimateTavernJailbreakReserveTokens,
     compileTavernJailbreakPayload: jailbreak.compileTavernJailbreakPayload,
     fitCompiledTavernRequest,

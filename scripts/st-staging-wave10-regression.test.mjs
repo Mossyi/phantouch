@@ -66,7 +66,7 @@ test('Wave 10 #4: Bookmarks Highlights Markdown export includes floor numbers an
     '雪乃',
   );
   assert.match(md, /# ⭐ 雪乃 · 剧情高光收藏集/);
-  assert.match(md, /#2/);
+  assert.match(md, /#3/);
   assert.match(md, /今夜星光很美。/);
   assert.match(md, /历史快照/);
 });

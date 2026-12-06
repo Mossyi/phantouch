@@ -110,9 +110,12 @@ export const buildRecentTavernChatsAsync = async (
       ? (lastMsg.role === 'assistant' ? immersiveHistoryText(lastMsg.content) : lastMsg.content)
       : (card.firstMessage || '');
     const cleanPreview = rawPreview.replace(/\s+/g, ' ').trim().slice(0, 90) || '点击继续对话…';
-    const lastTimestamp = Number.isFinite(Number(lastMsg?.timestamp)) && Number(lastMsg?.timestamp) > 0
-      ? Number(lastMsg!.timestamp)
-      : (card.lastChattedAt || 0);
+    // Pasting or merging archived messages can put an older timestamp at the visible tail.
+    let lastTimestamp = Number.isFinite(card.lastChattedAt) ? Math.max(0, card.lastChattedAt!) : 0;
+    for (const message of msgs) {
+      const timestamp = Number(message?.timestamp);
+      if (Number.isFinite(timestamp) && timestamp > lastTimestamp) lastTimestamp = timestamp;
+    }
     const lastRole: 'user' | 'assistant' | 'system' =
       lastMsg?.role === 'user' || lastMsg?.role === 'system' ? lastMsg.role : 'assistant';
 

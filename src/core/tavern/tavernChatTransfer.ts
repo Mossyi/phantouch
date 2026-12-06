@@ -8,6 +8,8 @@
 import type { TavernCharacterCard } from './tavernTypes';
 import type { TavernStoredMessage } from './tavernData';
 import type { TavernVariableMap } from './tavernVariables';
+import { transformImmersiveBody } from './immersiveEnvelope';
+import { getActiveTavernSwipeIndex } from './tavernSwipeGallery';
 
 export interface TavernChatTransferOptions {
   /** 1-based 起始楼层（缺省从第 1 楼开始） */
@@ -37,21 +39,11 @@ export interface TavernChatTransferResult {
 
 const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-const rewriteNameInText = (text: string, fromNames: readonly string[], toName: string): { text: string; changed: boolean } => {
-  if (!text || !toName) return { text, changed: false };
-  let out = text;
-  let changed = false;
-  for (const raw of fromNames) {
-    const clean = raw.trim();
-    if (!clean || clean === toName || clean.length < 1) continue;
-    const re = new RegExp(escapeRegex(clean), 'g');
-    const replaced = out.replace(re, toName);
-    if (replaced !== out) {
-      out = replaced;
-      changed = true;
-    }
-  }
-  return { text: out, changed };
+const rewriteNameInText = (text: string, pattern: RegExp | undefined, toName: string): { text: string; changed: boolean } => {
+  if (!text || !pattern || !toName) return { text, changed: false };
+  // A single pass prevents newly inserted names from being matched again. The callback is literal.
+  const out = text.replace(pattern, () => toName);
+  return { text: out, changed: out !== text };
 };
 
 export const buildTransferredChatPayload = (params: {
@@ -75,31 +67,76 @@ export const buildTransferredChatPayload = (params: {
   const sliced = messages.slice(startIdx, endIdx + 1);
 
   const shouldRewrite = options?.rewriteCharName !== false;
-  const sourceNames = Array.from(new Set([sourceCard.nickname || '', sourceCard.name || ''].filter((s) => s.trim().length > 0)))
+  const sourceNames = [...new Set([sourceCard.nickname, sourceCard.name].map((name) => name?.trim() || '').filter(Boolean))]
     .sort((a, b) => b.length - a.length);
+  const namePattern = shouldRewrite && sourceNames.length ? new RegExp(sourceNames.map(escapeRegex).join('|'), 'g') : undefined;
   const targetDisplayName = (targetCard.nickname || targetCard.name || '').trim();
 
   const stamp = Date.now().toString(36);
   let rewrittenMessages = 0;
   let totalChars = 0;
 
+  const rewriteSafeContent = (raw: string): { text: string; changed: boolean } => {
+    if (!namePattern || !targetDisplayName || !raw) return { text: raw, changed: false };
+    let didChange = false;
+    const text = transformImmersiveBody(raw, (body) => {
+      const r = rewriteNameInText(body, namePattern, targetDisplayName);
+      if (r.changed) didChange = true;
+      return r.text;
+    });
+    return { text, changed: didChange };
+  };
+
   const nextMessages: TavernStoredMessage[] = sliced.map((msg, idx) => {
     let changed = false;
     let content = msg.content || '';
-    if (shouldRewrite && sourceNames.length > 0 && targetDisplayName) {
-      const r = rewriteNameInText(content, sourceNames, targetDisplayName);
+    if (namePattern && targetDisplayName) {
+      const r = rewriteSafeContent(content);
       content = r.text;
       if (r.changed) changed = true;
     }
 
-    const candidateReplies = Array.isArray(msg.candidateReplies)
-      ? msg.candidateReplies.map((cand: string) => {
-          if (!shouldRewrite || sourceNames.length === 0 || !targetDisplayName) return cand;
-          const r = rewriteNameInText(cand, sourceNames, targetDisplayName);
-          if (r.changed) changed = true;
-          return r.text;
-        })
+    let candidateReplies: string[] | undefined;
+    let nextActiveCandidateIndex: number | undefined = msg.activeCandidateIndex;
+    let nextSwipeInfo = msg.swipeInfo
+      ? msg.swipeInfo.map((slot) => slot?.speakerCardId === sourceCard.id
+          ? { ...slot, speakerCardId: targetCard.id } : slot)
       : undefined;
+
+    if (Array.isArray(msg.candidateReplies) && msg.candidateReplies.length > 0) {
+      const prevActive = getActiveTavernSwipeIndex(msg);
+      const dedupedReplies: string[] = [];
+      const dedupedInfos: Array<NonNullable<typeof nextSwipeInfo>[number]> = [];
+      const seen = new Map<string, number>();
+      let mappedActive = 0;
+      msg.candidateReplies.forEach((cand: string, i: number) => {
+        const r = rewriteSafeContent(cand);
+        if (r.changed) changed = true;
+        const info = nextSwipeInfo?.[i];
+        const existingPos = seen.get(r.text);
+        if (existingPos === undefined) {
+          const pos = dedupedReplies.length;
+          seen.set(r.text, pos);
+          dedupedReplies.push(r.text);
+          dedupedInfos.push(info);
+          if (i === prevActive) mappedActive = pos;
+        } else {
+          if (info?.pinned && dedupedInfos[existingPos] && !dedupedInfos[existingPos]?.pinned) {
+            dedupedInfos[existingPos] = { ...dedupedInfos[existingPos], pinned: true };
+          }
+          if (i === prevActive) mappedActive = existingPos;
+        }
+      });
+      if (dedupedReplies.length >= 2) {
+        candidateReplies = dedupedReplies;
+        nextActiveCandidateIndex = mappedActive;
+        nextSwipeInfo = dedupedInfos.some(Boolean) ? dedupedInfos : undefined;
+      } else {
+        candidateReplies = undefined;
+        nextActiveCandidateIndex = undefined;
+        nextSwipeInfo = undefined;
+      }
+    }
 
     const isSourceSpeaker = msg.role === 'assistant'
       && (!msg.speakerCardId || msg.speakerCardId === sourceCard.id);
@@ -112,7 +149,10 @@ export const buildTransferredChatPayload = (params: {
       id: `xfer_${stamp}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
       content,
       timestamp: typeof msg.timestamp === 'number' && Number.isFinite(msg.timestamp) ? msg.timestamp : Date.now(),
-      ...(candidateReplies ? { candidateReplies } : {}),
+      candidateReplies,
+      activeCandidateIndex: nextActiveCandidateIndex,
+      swipeInfo: nextSwipeInfo,
+      ...(content !== msg.content ? { translatedContent: undefined } : {}),
       ...(isSourceSpeaker
         ? {
             speakerCardId: targetCard.id,
@@ -124,9 +164,7 @@ export const buildTransferredChatPayload = (params: {
 
   let nextMemory: string | undefined;
   if (options?.preserveMemory !== false && memorySummary?.trim()) {
-    nextMemory = shouldRewrite && sourceNames.length > 0 && targetDisplayName
-      ? rewriteNameInText(memorySummary, sourceNames, targetDisplayName).text
-      : memorySummary;
+    nextMemory = rewriteNameInText(memorySummary, namePattern, targetDisplayName).text;
   }
 
   return {

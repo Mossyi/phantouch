@@ -223,14 +223,16 @@ test('No synchronous TDZ reads before lexical declaration across src/**/*.{ts,ts
 
 test('TavernChatTab declares core session refs before chapterMarks useMemo and early helpers', () => {
   const src = fs.readFileSync(path.resolve('src/components/tavern/TavernChatTab.tsx'), 'utf8');
-  const chapterHelperIdx = src.indexOf('const getActiveChapterSessionId');
-  assert.ok(chapterHelperIdx > 0, 'getActiveChapterSessionId should exist');
+  const chapterHelperIdx = src.indexOf('const chapterMarks = useMemo');
+  assert.ok(chapterHelperIdx > 0, 'chapterMarks memo should exist');
+  const branchKeyIdx = src.indexOf('const toolBranchId = memoryState.sessionId');
+  assert.ok(branchKeyIdx > 0 && branchKeyIdx < chapterHelperIdx, 'The chapter memo must use a previously declared reactive branch key');
   for (const refName of ['activeCardIdRef', 'branchLibraryRef', 'memoryEpochRef', 'messagesRef']) {
     const declIdx = src.indexOf(`const ${refName} = useRef`);
     assert.ok(declIdx > 0, `${refName} should be declared with useRef`);
     assert.ok(
       declIdx < chapterHelperIdx,
-      `${refName} (pos ${declIdx}) must be declared before getActiveChapterSessionId (pos ${chapterHelperIdx}) to prevent render-time TDZ`,
+      `${refName} (pos ${declIdx}) must be declared before the chapter memo (pos ${chapterHelperIdx}) to prevent render-time TDZ`,
     );
   }
 });

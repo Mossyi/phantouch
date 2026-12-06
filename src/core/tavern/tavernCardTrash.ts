@@ -43,13 +43,14 @@ export const loadTavernCardTrash = (): TavernTrashedCardEntry[] => {
   }
 };
 
-const persistTrash = (entries: TavernTrashedCardEntry[]): boolean => {
+const persistTrash = (entries: TavernTrashedCardEntry[], allowCompaction = false): boolean => {
   if (typeof localStorage === 'undefined') return false;
   try {
     localStorage.setItem(TAVERN_CARD_TRASH_STORAGE_KEY, JSON.stringify(entries.slice(0, MAX_TAVERN_TRASH_CARDS)));
     return true;
   } catch {
-    // 尝试裁剪媒体字段再降级写入
+    if (!allowCompaction) return false;
+    // Legacy helper may compact; the UI transaction never silently drops media.
     try {
       const compact = entries.slice(0, MAX_TAVERN_TRASH_CARDS).map((e) => ({
         ...e,
@@ -71,14 +72,67 @@ export const pushCardToTavernTrash = (card: TavernCharacterCard): TavernTrashedC
     card: cloneCardForTrash(card, false),
   };
   const next = [entry, ...existing].slice(0, MAX_TAVERN_TRASH_CARDS);
-  persistTrash(next);
-  return next;
+  return persistTrash(next, true) ? next : loadTavernCardTrash();
+};
+
+// Reserve a complete copy before running the destructive operation. A full
+// trash bin must not silently evict an older recovery copy to make space.
+type CardTrashMoveResult = { ok: boolean; entries: TavernTrashedCardEntry[]; reason?: 'full' | 'write' | 'delete' };
+
+const reserveCardInTrash = (card: TavernCharacterCard): CardTrashMoveResult => {
+  const previous = loadTavernCardTrash();
+  const existing = previous.filter((item) => item.card.id !== card.id);
+  if (existing.length >= MAX_TAVERN_TRASH_CARDS) return { ok: false, entries: previous, reason: 'full' };
+  const entry = { trashId: 'trash_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+    deletedAt: Date.now(), card: cloneCardForTrash(card) };
+  const next = [entry, ...existing];
+  if (!persistTrash(next)) return { ok: false, entries: previous, reason: 'write' };
+  return { ok: true, entries: next };
+};
+
+const cancelTrashReservation = (trashId: string, previousEntry?: TavernTrashedCardEntry): CardTrashMoveResult => {
+  const entries = loadTavernCardTrash();
+  const index = entries.findIndex((entry) => entry.trashId === trashId);
+  if (index >= 0) {
+    entries.splice(index, 1, ...(previousEntry ? [previousEntry] : []));
+    persistTrash(entries);
+  }
+  return { ok: false, entries: loadTavernCardTrash(), reason: 'delete' };
+};
+
+export const moveCardToTavernTrash = (card: TavernCharacterCard, removeOriginal: () => boolean): CardTrashMoveResult => {
+  const previousEntry = loadTavernCardTrash().find((item) => item.card.id === card.id);
+  const reserved = reserveCardInTrash(card);
+  if (!reserved.ok) return reserved;
+  return removeOriginal() ? reserved : cancelTrashReservation(reserved.entries[0].trashId, previousEntry);
+};
+
+export const moveCardToTavernTrashAsync = async (
+  card: TavernCharacterCard, removeOriginal: () => Promise<boolean>,
+): Promise<CardTrashMoveResult> => {
+  const previousEntry = loadTavernCardTrash().find((item) => item.card.id === card.id);
+  const reserved = reserveCardInTrash(card);
+  if (!reserved.ok) return reserved;
+  const deleted = await Promise.resolve().then(removeOriginal).catch(() => false);
+  return deleted
+    ? { ok: true, entries: loadTavernCardTrash() }
+    : cancelTrashReservation(reserved.entries[0].trashId, previousEntry);
+};
+
+export const restoreCardFromTavernTrash = async (
+  trashId: string, restore: (card: TavernCharacterCard) => Promise<boolean>,
+): Promise<{ ok: boolean; removed: boolean; entries: TavernTrashedCardEntry[] }> => {
+  const entry = loadTavernCardTrash().find((item) => item.trashId === trashId);
+  if (!entry || !await restore(entry.card).catch(() => false)) {
+    return { ok: false, removed: false, entries: loadTavernCardTrash() };
+  }
+  const remaining = removeCardFromTavernTrash(trashId);
+  return { ok: true, removed: !remaining.some((item) => item.trashId === trashId), entries: remaining };
 };
 
 export const removeCardFromTavernTrash = (trashId: string): TavernTrashedCardEntry[] => {
   const next = loadTavernCardTrash().filter((item) => item.trashId !== trashId);
-  persistTrash(next);
-  return next;
+  return persistTrash(next) ? next : loadTavernCardTrash();
 };
 
 export const clearTavernCardTrash = (): TavernTrashedCardEntry[] => {
@@ -86,7 +140,7 @@ export const clearTavernCardTrash = (): TavernTrashedCardEntry[] => {
     try {
       localStorage.removeItem(TAVERN_CARD_TRASH_STORAGE_KEY);
     } catch {
-      // ignore
+      return loadTavernCardTrash();
     }
   }
   return [];

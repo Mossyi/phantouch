@@ -1491,10 +1491,10 @@ export const pullTavernDataFromNas = async (
                 runWithoutSyncEcho(() => saveTavernJailbreakConfig(remotePresets.jailbreakConfig));
               }
               if (Array.isArray(remotePresets.quickReplySets)) {
-                saveTavernQuickReplySets(remotePresets.quickReplySets);
+                runWithoutSyncEcho(() => saveTavernQuickReplySets(remotePresets.quickReplySets));
               }
               if (Array.isArray(remotePresets.globalRegexScripts)) {
-                saveGlobalStRegexScripts(remotePresets.globalRegexScripts);
+                runWithoutSyncEcho(() => saveGlobalStRegexScripts(remotePresets.globalRegexScripts));
               }
               if (remotePresets.playerProfile) {
                 runWithoutSyncEcho(() => store.importPlayerProfile(remotePresets.playerProfile));
@@ -1537,7 +1537,7 @@ export const pullTavernDataFromNas = async (
                   (s) => s && typeof s.id === 'string' && !existingIds.has(s.id),
                 );
                 if (missingQr.length > 0) {
-                  saveTavernQuickReplySets([...localQr, ...missingQr]);
+                  runWithoutSyncEcho(() => saveTavernQuickReplySets([...localQr, ...missingQr]));
                 }
               }
               if (Array.isArray(remotePresets.globalRegexScripts)) {
@@ -1547,7 +1547,7 @@ export const pullTavernDataFromNas = async (
                   (s) => s && typeof s.id === 'string' && !existingIds.has(s.id),
                 );
                 if (missingRx.length > 0) {
-                  saveGlobalStRegexScripts([...localRx, ...missingRx]);
+                  runWithoutSyncEcho(() => saveGlobalStRegexScripts([...localRx, ...missingRx]));
                 }
               }
               if (remotePresets.playerProfile) {

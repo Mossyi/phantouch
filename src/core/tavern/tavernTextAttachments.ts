@@ -58,7 +58,8 @@ export const createTavernTextAttachment = (
   const cleaned = String(rawContent || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').trim();
   if (!cleaned) return null;
   const truncated = cleaned.length > MAX_TAVERN_TEXT_ATTACHMENT_CHARS;
-  const content = truncated ? cleaned.slice(0, MAX_TAVERN_TEXT_ATTACHMENT_CHARS) : cleaned;
+  let content = truncated ? cleaned.slice(0, MAX_TAVERN_TEXT_ATTACHMENT_CHARS) : cleaned;
+  if (truncated && /[\uD800-\uDBFF]$/.test(content)) content = content.slice(0, -1);
   return {
     id: `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     name,
@@ -78,8 +79,10 @@ export const parseTavernAttachmentFile = async (file: File): Promise<TavernTextA
     throw new Error(`文件「${file.name}」超过 ${mb} MB 上限`);
   }
   if (!rich) {
-    const raw = await file.text();
-    return createTavernTextAttachment(file.name, raw);
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le'
+      : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
+    return createTavernTextAttachment(file.name, new TextDecoder(encoding).decode(bytes));
   }
   const { extractRichDocumentText } = await import('./tavernRichDocParser');
   const extracted = await extractRichDocumentText(file);

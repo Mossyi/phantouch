@@ -2290,7 +2290,10 @@ export const applyWorldbookImportWithStrategy = (
   existing: readonly TavernWorldbook[],
   incoming: readonly TavernWorldbook[],
   strategy: WorldbookImportConflictStrategy,
-): { books: TavernWorldbook[]; primarySelectedId: string; importedBookCount: number; totalIncomingEntries: number } => {
+): {
+  books: TavernWorldbook[]; primarySelectedId: string; importedBookCount: number;
+  totalIncomingEntries: number; skippedBookCount: number; skippedEntryCount: number;
+} => {
   const now = Date.now();
   const nextBooks = existing.map((b) => ({ ...b, entries: [...b.entries] }));
   const byNameIdx = new Map<string, number>();
@@ -2299,15 +2302,33 @@ export const applyWorldbookImportWithStrategy = (
     if (key && !byNameIdx.has(key)) byNameIdx.set(key, idx);
   });
 
+
+  const usedBookIds = new Set(nextBooks.map((book) => book.id));
+  const uniqueImportId = (base: string, ids: Set<string>, ordinal: number): string => {
+    for (let attempt = 0; ; attempt += 1) {
+      const suffix = '_import_' + now.toString(36) + '_' + ordinal + '_' + attempt;
+      const id = base.slice(0, 160 - suffix.length) + suffix;
+      if (ids.has(id)) continue;
+      ids.add(id);
+      return id;
+    }
+  };
+
   const addedBooks: TavernWorldbook[] = [];
   let primarySelectedId = '';
   let importedBookCount = 0;
   let totalIncomingEntries = 0;
+  let skippedBookCount = 0;
+  let skippedEntryCount = 0;
 
   incoming.forEach((rawInc, idx) => {
     const key = rawInc.name.trim().toLowerCase();
     const matchIdx = key ? byNameIdx.get(key) : undefined;
-    totalIncomingEntries += rawInc.entries.length;
+    const rejectBook = () => { skippedBookCount += 1; skippedEntryCount += rawInc.entries.length; };
+    if (rawInc.entries.length > MAX_TAVERN_WORLDBOOK_ENTRIES && (matchIdx === undefined || strategy !== 'merge_entries')) {
+      rejectBook();
+      return;
+    }
 
     if (matchIdx !== undefined && strategy === 'overwrite') {
       const target = nextBooks[matchIdx];
@@ -2320,6 +2341,7 @@ export const applyWorldbookImportWithStrategy = (
       };
       if (!primarySelectedId) primarySelectedId = target.id;
       importedBookCount += 1;
+      totalIncomingEntries += rawInc.entries.length;
       return;
     }
 
@@ -2330,6 +2352,8 @@ export const applyWorldbookImportWithStrategy = (
         e.name.trim().toLowerCase() || e.keywords.map((k) => k.trim().toLowerCase()).sort().join('|')
       );
       const idxByEntryKey = new Map<string, number>();
+      const usedEntryIds = new Set(mergedEntries.map((entry) => entry.id));
+      let accepted = 0;
       mergedEntries.forEach((e, eIdx) => {
         const ek = entryKeyOf(e);
         if (ek && !idxByEntryKey.has(ek)) idxByEntryKey.set(ek, eIdx);
@@ -2339,10 +2363,18 @@ export const applyWorldbookImportWithStrategy = (
         const existingEntryIdx = ek ? idxByEntryKey.get(ek) : undefined;
         if (existingEntryIdx !== undefined) {
           mergedEntries[existingEntryIdx] = { ...incEntry, id: mergedEntries[existingEntryIdx].id };
+          accepted += 1;
         } else if (mergedEntries.length < MAX_TAVERN_WORLDBOOK_ENTRIES) {
-          mergedEntries.push({ ...incEntry, id: `${incEntry.id}_m${now.toString(36)}`.slice(0, 160) });
+          const id = uniqueImportId(incEntry.id, usedEntryIds, mergedEntries.length);
+          if (ek) idxByEntryKey.set(ek, mergedEntries.length);
+          mergedEntries.push({ ...incEntry, id });
+          accepted += 1;
+        } else {
+          skippedEntryCount += 1;
         }
       }
+      if (!accepted) { skippedBookCount += 1; return; }
+      totalIncomingEntries += accepted;
       nextBooks[matchIdx] = {
         ...target,
         entries: mergedEntries.slice(0, MAX_TAVERN_WORLDBOOK_ENTRIES),
@@ -2354,9 +2386,10 @@ export const applyWorldbookImportWithStrategy = (
     }
 
     // keep_both 或全新书
-    if (nextBooks.length + addedBooks.length >= MAX_TAVERN_WORLDBOOKS) return;
+    if (nextBooks.length + addedBooks.length >= MAX_TAVERN_WORLDBOOKS) { rejectBook(); return; }
     const renamed = matchIdx !== undefined ? `${rawInc.name.slice(0, 50)} (导入)` : rawInc.name;
-    const newId = `${rawInc.id}_${now.toString(36)}_${idx}`.slice(0, 160);
+    const newId = uniqueImportId(rawInc.id, usedBookIds, idx);
+    totalIncomingEntries += rawInc.entries.length;
     addedBooks.push({
       ...rawInc,
       id: newId,
@@ -2373,6 +2406,8 @@ export const applyWorldbookImportWithStrategy = (
     primarySelectedId: primarySelectedId || combined[0]?.id || '',
     importedBookCount,
     totalIncomingEntries,
+    skippedBookCount,
+    skippedEntryCount,
   };
 };
 
@@ -2806,6 +2841,24 @@ export const findWorldbookEntryByQuery = (
     if (partial) return { book, entry: partial };
   }
   return null;
+};
+
+// Destructive operations must not reuse the fuzzy lookup or its global fallback.
+export const findWorldbookEntryForDeletion = (
+  books: readonly TavernWorldbook[], query: string,
+  options: { cardId: string; bookName?: string },
+): { book: TavernWorldbook; entry: TavernWorldbookEntry } | null => {
+  const key = query.trim().toLowerCase();
+  const bookKey = options.bookName?.trim().toLowerCase();
+  if (!key) return null;
+  const matches = books.filter((book) =>
+    (!book.boundCardIds?.length || book.boundCardIds.includes(options.cardId))
+      && (bookKey ? book.id.toLowerCase() === bookKey || book.name.trim().toLowerCase() === bookKey : book.enabled),
+  ).flatMap((book) => book.entries.map((entry) => ({ book, entry })));
+  const ids = matches.filter(({ entry }) => entry.id.toLowerCase() === key);
+  if (ids.length) return ids.length === 1 ? ids[0] : null;
+  const names = matches.filter(({ entry }) => entry.name.trim().toLowerCase() === key);
+  return names.length === 1 ? names[0] : null;
 };
 
 /**
@@ -3618,6 +3671,9 @@ export const batchTransferWorldbookEntriesAcrossBooks = (
   if (matched.length === 0) {
     return { books: [...books], transferredCount: 0, reason: '源世界书中未找到目标词条' };
   }
+  if (dstBook.entries.length + matched.length > MAX_TAVERN_WORLDBOOK_ENTRIES) {
+    return { books: [...books], transferredCount: 0, targetBookName: dstBook.name, reason: '目标世界书容量不足，未移动或复制任何词条' };
+  }
   const now = Date.now();
   const clonedEntries: TavernWorldbookEntry[] = matched.map((entry, idx) => ({
     ...entry,
@@ -3640,7 +3696,7 @@ export const batchTransferWorldbookEntriesAcrossBooks = (
     if (book.id === targetBookId) {
       return {
         ...book,
-        entries: [...book.entries, ...clonedEntries].slice(0, MAX_TAVERN_WORLDBOOK_ENTRIES),
+        entries: [...book.entries, ...clonedEntries],
         updatedAt: now,
       };
     }
@@ -3692,14 +3748,18 @@ export const migrateWorldbookCardBindings = (
   if (migratedBoundIds.length === 0) {
     return { books: [...books], relinkedCardIds: [], migratedBoundIds: [], targetBookName: dstBook.name, reason: `《${srcBook.name}》尚未绑定任何角色卡` };
   }
+  // An unbound destination is global already. Do not turn it into an exclusive book.
+  const merged = dstBook.boundCardIds?.length ? [...new Set([...dstBook.boundCardIds, ...migratedBoundIds])] : undefined;
+  if (merged && merged.length > 50) {
+    return { books: [...books], relinkedCardIds: [], migratedBoundIds: [], reason: '目标世界书绑定已超 50 张上限，未迁移' };
+  }
   const now = Date.now();
   const nextBooks = books.map((book) => {
     if (book.id === targetBookId) {
-      const merged = [...new Set([...(book.boundCardIds || []), ...migratedBoundIds])];
-      return { ...book, boundCardIds: merged.length > 0 ? merged : undefined, updatedAt: now };
+      return { ...book, boundCardIds: merged, updatedAt: now };
     }
     if (book.id === sourceBookId && srcBound.length > 0) {
-      return { ...book, boundCardIds: undefined, updatedAt: now };
+      return { ...book, boundCardIds: undefined, enabled: false, updatedAt: now };
     }
     return book;
   });

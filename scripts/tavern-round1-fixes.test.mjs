@@ -135,8 +135,8 @@ test('#6 full profile can clear settings and normal send snapshots once', () => 
   assert.deepEqual(patch, { reasoningTemplateId: 'gemma4', customStoppingStrings: [], userPromptBias: '' });
   const turn = section(chat, 'const handleSend = async', 'handleSendRef.current');
   assert.equal((turn.match(/store\.getTavernModelConfig\(/g) || []).length, 1);
-  assert.match(turn, /const turnRegex = loadGlobalStRegexScripts\(\)/);
-  assert.match(turn, /const turnReasoningConfig = loadTavernReasoningTemplateConfig\(\)/);
+  assert.match(turn, /const turnRegex = getTavernProfileRegexScripts\(turnProfile\?\.boundRegexPresetId\)/);
+  assert.match(turn, /const turnReasoningConfig = \{ \.\.\.loadTavernReasoningTemplateConfig\(\), .*turnProfile\?\.boundReasoningTemplateId/);
   assert.match(chat, /resolveActiveTavernJailbreakPreset\(jb, effectiveModel\)/);
 }));
 
