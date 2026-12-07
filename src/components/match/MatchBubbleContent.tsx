@@ -1,4 +1,4 @@
-import {MATCH_GIFTS} from '../../core/match/matchSocial';
+import {MATCH_GIFTS,MATCH_FATE_NAMES} from '../../core/match/matchSocial';
 import {formatMatchCallDuration} from '../../core/match/matchRooms';
 import {MATCH_REACTIONS,type MatchReaction} from '../../core/match/matchRooms';
 import React, { useMemo, useState } from 'react';
@@ -93,6 +93,7 @@ export interface MatchBubbleContentProps {
   onGenerateFromAttachment: (description: string) => void;
   onQuote: () => void;
   onRemember: () => void;
+  onPromise:()=>void;
   onStar:()=>void; onPoster:()=>void; onReact:(reaction:MatchReaction)=>void;
   immersiveActions: boolean;
   renderStoredImage?: React.ReactNode;
@@ -118,7 +119,7 @@ export const MatchBubbleContent = React.memo(function MatchBubbleContent({
   onDelete,
   onGenerateFromAttachment,
   renderStoredImage,
-  onFork, onQuote, onRemember, onStar, onPoster, onReact, immersiveActions,
+  onFork, onQuote, onRemember,onPromise, onStar, onPoster, onReact, immersiveActions,
 }: MatchBubbleContentProps) {
   const [editing, setEditing] = useState(false);
   const [editText, setEditText] = useState(message.content);
@@ -180,7 +181,8 @@ export const MatchBubbleContent = React.memo(function MatchBubbleContent({
         </div>
       ) : gift ? <article className="match-gift-card"><span aria-hidden="true">{gift.emoji}</span><div><small>送份心意</small><strong>{gift.name}</strong>{message.gift?.note&&<p>{message.gift.note}</p>}</div></article>
         : call ? <article className="match-call-card"><span aria-hidden="true">☎</span><div><strong>{call.direction==="incoming"?"来电":"去电"} · {call.status==="connected"?"已接通":call.status==="missed"?"未接":"已拒接"}</strong>{call.status==="connected"&&<small>{formatMatchCallDuration(call.durationSec)}</small>}</div></article>
-        : message.voiceMode&&message.content ? <React.Suspense fallback={<p>{message.content}</p>}><MatchVoiceBubble text={message.content} playing={speakingThis} onPlay={onSpeak} disabled={busy}/></React.Suspense>
+        : message.fateMeta ? <article className="match-fate-result"><small>{MATCH_FATE_NAMES[message.fateMeta.kind]}</small><strong>{message.fateMeta.result}</strong>{message.fateMeta.prompt&&<p>{message.fateMeta.prompt}</p>}</article>
+        : message.voiceMode&&message.content ? <React.Suspense fallback={<p>{message.content}</p>}><MatchVoiceBubble immersive={immersiveActions} text={message.content} playing={speakingThis} onPlay={onSpeak} disabled={busy}/></React.Suspense>
       : (
         message.content && (
           <div className="match-bubble-body">
@@ -274,6 +276,7 @@ export const MatchBubbleContent = React.memo(function MatchBubbleContent({
               )}
               {message.content && <button type="button" onClick={onQuote}>引用回复</button>}
               {message.content && <button type="button" onClick={onRemember}>记入记忆</button>}
+              {!!message.content.trim()&&!message.imageKind&&!message.callMeta&&!message.fateMeta&&<button type="button" disabled={busy} onClick={onPromise}>📌 设为约定</button>}
               <button type="button" disabled={busy} onClick={startEdit} aria-label="编辑消息">
                 <Pencil size={12} />
                 <span>编辑</span>

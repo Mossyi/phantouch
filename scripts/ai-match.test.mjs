@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { existsSync,readFileSync } from 'node:fs';
-const round3Modules=['src/core/tavern/signInCodeEngine','src/core/match/matchProfileTransfer','src/core/match/matchBranches','src/core/match/matchMoments','src/core/match/matchAuxiliary','src/core/match/matchSocial','src/core/match/matchGroupRooms'];
+const round3Modules=['src/core/tavern/signInCodeEngine','src/core/match/matchProfileTransfer','src/core/match/matchBranches','src/core/match/matchMoments','src/core/match/matchAuxiliary','src/core/match/matchSocial','src/core/match/matchGroupRooms','src/core/match/matchLetters','src/core/match/matchRoomAssociations'];
 const round3Exports=round3Modules.filter(f=>existsSync(f+'.ts')).map(f=>'export * from '+JSON.stringify('./'+f)+';').join('\n');
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
@@ -1228,4 +1228,150 @@ test('match-round4: remark, tags, call metadata normalize and moods ignore utili
  assert.equal(api.inferMatchMood(saved.messages).label,'害羞');
  assert.equal(api.inferMatchMood([]).label,'平静');
  assert.equal(api.normalizeRoomSettings({tag:'constructor',moodOverride:'假'})?.tag,undefined);
+});
+
+
+test('match-round5: promises are bounded and normalize invalid rows plus Unicode duplicate titles',()=>{
+ const rows=Array.from({length:22},(_,i)=>({id:'good_'+i,title:'约定 '+i,createdAt:i,done:false}));
+ const out=api.normalizeMatchPromises([{id:'x',title:' Ａ '},{id:'y',title:'a'},{id:'bad/id',title:'无效'},...rows]);
+ assert.equal(out.length,20);assert.equal(out[0].title,'Ａ');
+ assert.ok(!out.some(p=>p.id==='y'||p.id==='bad/id'));
+});
+test('match-round5: promise switching gives reward once, creates milestone and full reset clears promises',()=>{
+ const p=api.MATCH_PROFILES[0];
+ const initial={...api.createMatchRoom(p),affinity:17};
+ const planned=api.applyMatchPromiseAction(initial,{kind:'add',titles:['下次聊这本书']},42);
+ const id=planned.promises[0].id;
+ const done=api.applyMatchPromiseAction(planned,{kind:'toggle',id},43);
+ assert.equal(done.affinity,19);assert.equal(done.promises[0].doneAt,43);assert.ok(done.milestones.some(m=>m.kind==='promise'));
+ const again=api.applyMatchPromiseAction(api.applyMatchPromiseAction(done,{kind:'toggle',id},44),{kind:'toggle',id},45);
+ assert.equal(again.affinity,19);
+ const saved=api.parseMatchRooms(JSON.stringify({[p.id]:done}))[p.id];
+ assert.equal(saved.promises[0].title,'下次聊这本书');
+ assert.deepEqual(api.resetMatchRoom(saved,p,false).room.promises,[]);
+ assert.equal(api.resetMatchRoom(saved,p,true).room.promises.length,1);
+});
+test('match-round5: only three open promises enter memory slot and timestamps never do',()=>{
+ const p=api.MATCH_PROFILES[0],room=api.createMatchRoom(p);
+ room.promises=[0,1,2,3,4].map(i=>({id:'px'+i,title:'小约定'+i,done:i===4,createdAt:2537441744910+i}));
+ const {memorySlot}=api.buildMatchSystemParts(p,room,api.DEFAULT_MATCH_GLOBAL_SETTINGS,'',false,'normal');
+ assert.match(memorySlot,/尚未兑现的小约定/);
+ assert.match(memorySlot,/小约定3[\s\S]*小约定2[\s\S]*小约定1/);
+ assert.doesNotMatch(memorySlot,/小约定0|小约定4|25374417449/);
+});
+test('match-round5: fate accepts only canonical coin/dice results, validates draw count and persists metadata',()=>{
+ assert.equal(api.rollMatchFate('coin','谁开口',[],()=>0).result,'正面');
+ assert.equal(api.rollMatchFate('dice','奇偶',[],()=>.999).result,'6');
+ assert.equal(api.rollMatchFate('draw','选一个',['看书','咖啡','散步'],()=>.5).result,'咖啡');
+ assert.throws(()=>api.rollMatchFate('draw','',['a','a']),/2–6/);
+ assert.equal(api.normalizeMatchFate({kind:'dice',result:'7'}),undefined);
+ const p=api.MATCH_PROFILES[0],m=api.makeMatchFateMessage({kind:'coin',result:'反面',prompt:'你先说'});
+ const r=api.appendMatchMessage(api.createMatchRoom(p),m);
+ assert.deepEqual(api.parseMatchRooms(JSON.stringify({[p.id]:r}))[p.id].messages.at(-1).fateMeta,m.fateMeta);
+ assert.match(api.formatMatchPromptMessage(m,true),/请尊重结果接戏.*反面.*你先说/);
+});
+test('match-round5: actual private-chat payload includes fate outcome but no generated-photo metadata',async t=>{
+ useMatchMediaStorage(t);
+ const p=api.MATCH_PROFILES[0], m=api.makeMatchFateMessage({kind:'draw',result:'海边散步'});
+ const room=api.appendMatchMessage(api.appendMatchMessage(api.createMatchRoom(p),api.makeMatchMessage('assistant','ROUND5_PRIVATE_IMAGE','generated')),m);
+ const requests=mockMatchRound3Model(t,()=> '就去海边吧。');
+ await api.generateMatchReplyRich(p,room,matchRound3Config,new AbortController().signal,{globalSettings:{...api.DEFAULT_MATCH_GLOBAL_SETTINGS,jailbreakMode:'off'},emergencyLocked:true});
+ const payload=JSON.stringify(requests[0].messages);
+ assert.match(payload,/请尊重结果接戏.*海边散步/);assert.doesNotMatch(payload,/ROUND5_PRIVATE_IMAGE/);
+ assert.ok(!requests[0].tools?.length);
+});
+test('match-round5: letter storage enforces both caps, favorite and deletion',async t=>{
+ const disk=useMatchMediaStorage(t);disk.set('ycy_match_letters_v1','[]');
+ const all=Array.from({length:144},(_,i)=>({id:'letter_'+i,profileId:'profile_'+(i%11),title:'信 '+i,body:'正文',sign:'TA',createdAt:i+1,favorite:false}));
+ const normalized=api.normalizeMatchLetters(all);
+ assert.equal(normalized.length,120);
+ for(const id of new Set(all.map(l=>l.profileId)))assert.ok(normalized.filter(l=>l.profileId===id).length<=12);
+ const seed=all[0];await api.saveMatchLetter(seed);
+ assert.equal((await api.toggleMatchLetterFavorite(seed.profileId,seed.id))[0].favorite,true);
+ assert.deepEqual(await api.deleteMatchLetter(seed.profileId,seed.id),[]);
+});
+test('match-round5: room association cleanup removes letters, moments and groups only for the chosen character',async t=>{
+ const disk=useMatchMediaStorage(t);disk.set('ycy_match_letters_v1','[]');disk.set('ycy_match_groups_v1','[]');disk.set('ycy_match_moments_v1','[]');
+ const [p,q,r]=api.MATCH_PROFILES;
+ const create=(x,n)=>({id:'test_letter_'+n,profileId:x.id,title:'信',body:'内容',sign:'落款',createdAt:n,favorite:false});
+ await api.saveMatchLetter(create(p,1));await api.saveMatchLetter(create(q,2));
+ await api.updateMatchMoments(()=>[p,q].map(x=>({id:x.id,profileId:x.id,text:'动态',at:10})));
+ await api.createMatchGroup([p.id,q.id],'移除','');await api.createMatchGroup([q.id,r.id],'保留','');
+ await api.pruneMatchRoomSocialData(p.id);
+ assert.equal((await api.loadMatchLetters(p.id)).length,0);assert.equal((await api.loadMatchLetters(q.id)).length,1);
+ assert.deepEqual((await api.loadMatchMoments()).map(m=>m.profileId),[q.id]);
+ assert.deepEqual((await api.loadMatchGroups()).map(g=>g.name),['保留']);
+});
+test('match-round5: migration includes a restorable letters list and rejects malformed blobs',t=>{
+ const disk=useMatchMediaStorage(t);disk.set('ycy_match_letters_v1','[]');
+ const data=api.SignInCodeEngine.generateSignInCode(),out=JSON.parse(data.jsonStr);
+ assert.deepEqual(out.snapshot.ycy_match_letters_v1.value,[]);
+ assert.ok(api.SignInCodeEngine.restoreFromCode(data.jsonStr,{dryRun:true,mode:'overwrite'}).success);
+ out.snapshot.ycy_match_letters_v1.value={};
+ assert.equal(api.SignInCodeEngine.restoreFromCode(JSON.stringify(out),{dryRun:true,mode:'overwrite'}).success,false);
+});
+test('match-round5: online letter request has character context without wall-clock or utility metadata',async t=>{
+ useMatchMediaStorage(t);
+ const p=api.MATCH_PROFILES[1],now=2537441744999,room=api.createMatchRoom(p);
+ room.messages.push({...api.makeMatchMessage('user','我很喜欢海边'),timestamp:now});
+ room.messages.push(api.makeMatchMessage('assistant','通话记录 fixture',undefined,{callMeta:{direction:'incoming',status:'connected',durationSec:30}}));
+ const requests=mockMatchRound3Model(t,()=>JSON.stringify({title:'海风',body:'我会记得你喜欢海边。',sign:'TA'}));
+ const letter=await api.generateMatchLetter(p,room,matchRound3Config,new AbortController().signal,now);
+ assert.equal(letter.createdAt,now);assert.equal(letter.title,'海风');
+ const prompt=JSON.stringify(requests[0].messages);
+ assert.match(prompt,/我很喜欢海边/);assert.doesNotMatch(prompt,/2537441744999|通话记录 fixture/);
+ assert.ok(!requests[0].tools?.length);
+});
+test('match-round5: group drafts, scene and operations persist without deleting other groups',async t=>{
+ const disk=useMatchMediaStorage(t);disk.set('ycy_match_groups_v1','[]');
+ const [a,b,c]=api.MATCH_PROFILES;
+ const g=await api.createMatchGroup([a.id,b.id],'主群','');
+ const untouched=await api.createMatchGroup([a.id,c.id],'另一个群','另一个场景');
+ const u=api.makeMatchMessage('user','你好');
+ const m={...api.makeMatchMessage('assistant','旧回复'),speakerId:a.id};
+ const n={...api.makeMatchMessage('assistant','后发言'),speakerId:b.id};
+ let r=await api.appendMatchGroupMessage(g.id,u,undefined);r=await api.appendMatchGroupMessage(g.id,m,u.id);r=await api.appendMatchGroupMessage(g.id,n,m.id);
+ assert.deepEqual(api.orderMatchGroupMembers(r),[b.id,a.id]);
+ assert.deepEqual(api.orderMatchGroupMembers(r,a.id),[a.id,b.id]);
+ assert.deepEqual(api.orderMatchGroupMembers(r,undefined,true),[a.id]);
+ await api.saveMatchGroupDraft(g.id,'保留原草稿');r=await api.setMatchGroupScene(g.id,'下雨','新开场');
+ assert.equal(r.scene,'下雨');assert.match(r.draft,/保留原草稿.*新开场/s);
+ r=await api.replaceMatchGroupReply(g.id,n.id,n.id,{...n,content:'新回复'});assert.equal(r.messages.at(-1).content,'新回复');
+ r=await api.deleteMatchGroupMessage(g.id,m.id);assert.equal(r.messages.length,2);
+ r=await api.clearMatchGroupMessages(g.id);assert.equal(r.messages.length,0);assert.match(r.draft,/保留原草稿/);
+ assert.deepEqual((await api.loadMatchGroups()).find(x=>x.id===untouched.id),untouched);
+});
+test('match-round5: group suggestions send a bounded text transcript and return three distinct ideas',async t=>{
+ useMatchMediaStorage(t);
+ const [a,b]=api.MATCH_PROFILES;
+ const requests=mockMatchRound3Model(t,()=>JSON.stringify({lines:['好呀','好呀','继续说']}));
+ const g={id:'group_5',name:'散步',scene:'公园',memberIds:[a.id,b.id],messages:[{...api.makeMatchMessage('user','我想听看法'),timestamp:2537441744999}]};
+ const lines=await api.suggestMatchGroupReplies(g,[a,b],matchRound3Config,new AbortController().signal);
+ assert.equal(new Set(lines).size,3);
+ const payload=JSON.stringify(requests[0].messages);
+ assert.match(payload,/我想听看法/);assert.doesNotMatch(payload,/2537441744999/);assert.ok(!requests[0].tools?.length);
+});
+test('match-round5: cross-room search supports case, width and multi-word queries with precise IDs',()=>{
+ const [p,q]=api.MATCH_PROFILES;
+ const m=api.makeMatchMessage('user','ＡＢＣ 周末咖啡'),n=api.makeMatchMessage('assistant','abc 周末散步'),other=api.makeMatchMessage('assistant','abc 缺少匹配词');
+ const rooms={[p.id]:{...api.createMatchRoom(p),messages:[m,other],settings:{remarkName:'咖啡友'}},[q.id]:{...api.createMatchRoom(q),messages:[n]}};
+ assert.deepEqual(api.searchAllMatchRooms(rooms,[p,q],'   '),[]);
+ const hits=api.searchAllMatchRooms(rooms,[p,q],'Ａbc 周末');
+ assert.equal(hits.length,2);assert.ok(hits.some(h=>h.profileId===p.id&&h.messageId===m.id&&h.displayName==='咖啡友'));
+ assert.ok(hits.some(h=>h.profileId===q.id&&h.messageId===n.id));
+});
+test('match-round5: the local overview aggregates eligible friends without exporting date or texts',()=>{
+ const [p,q]=api.MATCH_PROFILES;
+ const rooms={[p.id]:{...api.createMatchRoom(p),textMessageCount:30,callTotalSec:70,affinity:40,promises:[{id:'p0',title:'仅本地',done:true,createdAt:2537441744999}]},[q.id]:{...api.createMatchRoom(q),textMessageCount:20,callTotalSec:5,affinity:30}};
+ const value=api.summarizeMatchOverview(rooms,[p,q]);
+ assert.deepEqual([value.friends,value.messageCount,value.callTotalSec,value.fulfilled],[2,50,75,1]);
+ assert.equal(value.top.profileId,p.id);assert.doesNotMatch(JSON.stringify(value),/2537441744999|仅本地/);
+});
+test('match-round5: default voice preference normalizes false distinctly and shortcuts cover favorite and undo',()=>{
+ assert.equal(api.normalizeRoomSettings({defaultVoiceReply:true}).defaultVoiceReply,true);
+ assert.equal(api.normalizeRoomSettings({defaultVoiceReply:false}).defaultVoiceReply,false);
+ assert.equal(api.normalizeRoomSettings({defaultVoiceReply:'true'})?.defaultVoiceReply,undefined);
+ assert.deepEqual(['ArrowLeft','ArrowRight','ArrowUp','Backspace','z','Z','Enter'].map(api.matchSwipeShortcut),['skip','chat','favorite','undo','undo','undo',null]);
+ assert.equal(Array.from(api.normalizeMatchRemark('甲'.repeat(30))).length,20);
+ const ui=readFileSync('src/components/match/MatchRoomExtras.tsx','utf8');assert.match(ui,/value=\{remark\}/);assert.match(ui,/setTimeout\(flushRemark,200\)/);
 });

@@ -40,6 +40,8 @@ import {
 } from '../../core/match/matchRooms';
 import type { TavernConnectionProfile } from '../../core/tavern/tavernConnectionProfiles';
 import { getTavernTtsVoiceOptions } from '../../core/tavern/tavernVoice';
+import type {MatchPromiseAction} from '../../core/match/matchSocial';
+import type {LLMConfig} from '../../types';
 import {MatchRoomExtras,type MatchAmbientControls} from './MatchRoomExtras';
 import type {MatchBranchAction} from './MatchBranchesPanel';
 import { MatchAvatar } from './MatchAvatar';
@@ -73,6 +75,7 @@ export interface MatchProfileDrawerProps {
   ambient:MatchAmbientControls;
   onBranch:(action:MatchBranchAction)=>Promise<void>;
   branchBusy:boolean;
+  config:LLMConfig;onPromise(action:MatchPromiseAction):Promise<void>;openLetters():void;
   wallpaperPreview?:string;
   onWallpaper:(file:File)=>Promise<void>;
   onPreviewAvatar: () => void;
@@ -108,7 +111,7 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
   onAddMemory,
   onRemoveMemory,
   onEditMemory,
-  onPreviewAvatar, onQuotes, onWallpaper, wallpaperPreview, ambient,onBranch,branchBusy,
+  onPreviewAvatar, onQuotes, onWallpaper, wallpaperPreview, ambient,onBranch,branchBusy,config,onPromise,openLetters,
   runtimeLabel,
   onSummarizeMemory,
   onOpenJailbreakModal,
@@ -287,7 +290,7 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
               <label className="match-field">暗度 {Math.round((dim)*100)}%<input type="range" min=".15" max=".75" step=".01" value={dim} onPointerUp={flushDim} onBlur={flushDim} onChange={e=>{const next=e.target.valueAsNumber;setDim(next);pendingDim.current=next;window.clearTimeout(dimTask.current);dimTask.current=window.setTimeout(flushDim,200);}}/></label>
               <label className="match-field">上传本地壁纸<input type="file" accept={MATCH_IMAGE_ACCEPT} onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)void onWallpaper(file).catch(()=>setExportNotice('壁纸无法保存，原设置未改变。'));}}/></label></section>
               <button type="button" className="match-btn-ghost" onClick={()=>onUpdateGlobalSettings({theme:globalSettings.theme==="dark"?"light":"dark"})}>{globalSettings.theme==="dark"?"切换日间模式":"切换护眼夜间模式"}</button>
-              <MatchRoomExtras profile={profile} room={room} globalSettings={globalSettings} update={onUpdateRoomSettings} updateGlobal={onUpdateGlobalSettings} ambient={ambient} onBranch={onBranch} branchBusy={branchBusy}/>
+              <MatchRoomExtras config={config} onPromise={onPromise} openLetters={openLetters} profile={profile} room={room} globalSettings={globalSettings} update={onUpdateRoomSettings} updateGlobal={onUpdateGlobalSettings} ambient={ambient} onBranch={onBranch} branchBusy={branchBusy}/>
               {exportNotice && <p className="match-inline-status" role="status">{exportNotice}</p>}
             </div>
 

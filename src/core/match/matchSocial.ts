@@ -56,3 +56,53 @@ export function markMatchRoomsRead(rooms:MatchRooms):MatchRooms {
 }
 export const matchSwipeDirection=(dx:number,dy:number):'skip'|'chat'|null=>Math.abs(dx)>=72&&Math.abs(dx)>Math.abs(dy)*1.35?(dx>0?'chat':'skip'):null;
 export const shouldMatchQuoteSwipe=(dx:number,dy:number)=>dx>56&&dx>Math.abs(dy)*1.6;
+
+
+export function matchSwipeShortcut(key:string):'skip'|'chat'|'favorite'|'undo'|null {
+  switch(key.toLowerCase()){case 'arrowleft':return 'skip';case 'arrowright':return 'chat';case 'arrowup':return 'favorite';case 'backspace':case 'z':return 'undo';default:return null;}
+}
+
+
+export interface MatchPromise {id:string;title:string;done:boolean;createdAt:number;doneAt?:number}
+export const MAX_MATCH_PROMISES=20;
+const socialClean=(value:unknown,max:number)=>typeof value==='string'?Array.from(value.trim()).slice(0,max).join(''):'';
+const localStamp=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=8.64e15?value:undefined;
+export function normalizeMatchPromises(value:unknown):MatchPromise[] {
+ if(!Array.isArray(value))return [];
+ const seen=new Set<string>(),titles=new Set<string>(),result:MatchPromise[]=[];
+ for(const entry of value){
+   if(!entry||typeof entry.id!=='string'||!/^[a-z0-9_-]{1,80}$/i.test(entry.id)||seen.has(entry.id))continue;
+   const title=socialClean(entry.title,120),key=title.normalize('NFKC').toLowerCase();
+   if(!title||titles.has(key))continue;
+   seen.add(entry.id);titles.add(key);
+   const createdAt=localStamp(entry.createdAt)??0,doneAt=localStamp(entry.doneAt)??(entry.done===true?createdAt:undefined);
+   result.push({id:entry.id,title,done:entry.done===true,createdAt,...(doneAt!==undefined?{doneAt}:{})});
+   if(result.length===MAX_MATCH_PROMISES)break;
+ }
+ return result;
+}
+export type MatchPromiseAction={kind:'add';titles:readonly string[]}|{kind:'toggle';id:string}|{kind:'remove';id:string};
+export interface MatchFate {kind:'coin'|'dice'|'draw';result:string;prompt?:string}
+export const MATCH_FATE_NAMES={coin:'抛硬币',dice:'命运骰子',draw:'心动抽签'} as const;
+export const MATCH_DRAW_PRESETS=[
+ ['交换一句夸奖','分享一首歌','讲件好笑的事'],
+ ['说说理想约会','给对方起个绰号','用三个词形容现在'],
+ ['海边散步','深夜咖啡馆','一起看场电影'],
+] as const;
+export function normalizeMatchFate(value:unknown):MatchFate|undefined {
+ if(!value||typeof value!=='object')return;
+ const raw=value as Partial<MatchFate>;
+ if(raw.kind!=='coin'&&raw.kind!=='dice'&&raw.kind!=='draw')return;
+ const result=socialClean(raw.result,80),prompt=socialClean(raw.prompt,160);
+ if(!result||raw.kind==='coin'&&!['正面','反面'].includes(result)||raw.kind==='dice'&&!/^[1-6]$/.test(result))return;
+ return {kind:raw.kind,result,...(prompt?{prompt}:{})};
+}
+export function rollMatchFate(kind:MatchFate['kind'],prompt='',options:readonly string[]=[],random=Math.random):MatchFate {
+ const choices=kind==='coin'?['正面','反面']:kind==='dice'?['1','2','3','4','5','6']:[...new Set(options.map(v=>socialClean(v,80)).filter(Boolean))];
+ if(choices.length<2||choices.length>6)throw new Error('请输入 2–6 个不同选项。');
+ const r=random();
+ const index=Number.isFinite(r)?Math.max(0,Math.min(choices.length-1,Math.floor(r*choices.length))):0;
+ const result=normalizeMatchFate({kind,result:choices[index],prompt});
+ if(!result)throw new Error('道具结果不合法。');
+ return result;
+}

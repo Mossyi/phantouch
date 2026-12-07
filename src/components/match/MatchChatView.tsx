@@ -7,7 +7,7 @@ import { MatchBubbleContent } from './MatchBubbleContent';
 import { MatchStoredImage } from './MatchMessageMedia';
 
 export type MatchMessageAction =
-  | { kind: 'select' | 'speak' | 'regenerate' | 'copy' | 'rewind' | 'delete' | 'quote' | 'remember' | 'star' | 'poster' | 'fork' }
+  | { kind: 'select' | 'speak' | 'regenerate' | 'copy' | 'rewind' | 'delete' | 'quote' | 'remember' | 'star' | 'poster' | 'fork' | 'promise' }
   | { kind: 'react'; reaction: MatchReaction }
   | { kind: 'swipe'; delta: number }
   | { kind: 'edit'; content: string; resend?: boolean }
@@ -56,6 +56,7 @@ const MatchMessageRow = React.memo(function MatchMessageRow({
         onQuote={() => onAction(message, {kind:'quote'})}
         onStar={()=>onAction(message,{kind:'star'})} onPoster={()=>onAction(message,{kind:'poster'})}
         onReact={reaction=>onAction(message,{kind:'react',reaction})}
+        onPromise={()=>onAction(message,{kind:'promise'})}
         onRemember={() => onAction(message, {kind:'remember'})}
         onGenerateFromAttachment={description => onAction(message, {kind:'image', description})}
         renderStoredImage={message.imageKind ? <MatchStoredImage message={message} onOpen={onPreview} /> : undefined} />

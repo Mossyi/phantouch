@@ -46,7 +46,7 @@ const restoreKind = (key: string): Pick<RestoreEntry, 'kind' | 'cardId'> => {
   if (archive) return { kind: 'archive', cardId: archive };
   const branch = key.match(/^ycy_tavern_branch_library_([a-zA-Z0-9_-]{1,160})$/)?.[1];
   if (branch) return { kind: 'branch', cardId: branch };
-  if ((LARGE_TAVERN_STORAGE_KEYS as readonly string[]).includes(key) || /^ycy_match_(?:custom_profiles|branches|moments|groups)_v1$/.test(key) || key.startsWith('ycy_tavern_immersive_group_')) return { kind: 'blob' };
+  if ((LARGE_TAVERN_STORAGE_KEYS as readonly string[]).includes(key) || /^ycy_match_(?:custom_profiles|branches|moments|groups|letters)_v1$/.test(key) || key.startsWith('ycy_tavern_immersive_group_')) return { kind: 'blob' };
   return {};
 };
 
@@ -58,7 +58,7 @@ const ARRAY_BLOBS = new Set([
   'ycy_tavern_cards', 'ycy_tavern_st_extensions_v1', 'ycy_tavern_worldbooks',
   'ycy_tavern_data_bank_v1', 'ycy_tavern_st_regex_scripts_v1',
   'ycy_tavern_quick_replies_v1', 'ycy_tavern_bg_library_v1',
-  'ycy_match_favorites_v1', 'ycy_match_custom_profiles_v1', 'ycy_match_moments_v1', 'ycy_match_groups_v1',
+  'ycy_match_favorites_v1', 'ycy_match_custom_profiles_v1', 'ycy_match_moments_v1', 'ycy_match_groups_v1', 'ycy_match_letters_v1',
 ]);
 
 const validRestoreValue = (key: string, kind: RestoreEntry['kind'], value: unknown): boolean => {
@@ -187,6 +187,7 @@ export class SignInCodeEngine {
     'ycy_match_branches_v1',
     'ycy_match_moments_v1',
     'ycy_match_groups_v1',
+    'ycy_match_letters_v1',
     'ycy_usury_debt',
     'ycy_usury_interest_at',
     'ycy_wardrobe_state',

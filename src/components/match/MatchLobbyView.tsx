@@ -4,12 +4,14 @@ import { MatchAvatar } from './MatchAvatar';
 import { matchMessageSummary, matchPreviewText, timeLabel } from './MatchMessageMedia';
 import { MATCH_AGE_BANDS, getMatchAffinityStage, matchTextIncludes, type MatchAgeFilter, type MatchGlobalSettings, type MatchMessage, type MatchRoom, type MatchRooms } from '../../core/match/matchRooms';
 import {MATCH_ROOM_TAGS,normalizeMatchRoomTag,type MatchRoomTag} from '../../core/match/matchSocial';
-import { MATCH_STYLES, findMatchProfile, type MatchGroupFilter, type MatchProfile, type MatchStyle } from '../../core/match/matchProfiles';
+import { MATCH_STYLES, getCombinedMatchProfiles, findMatchProfile, type MatchGroupFilter, type MatchProfile, type MatchStyle } from '../../core/match/matchProfiles';
 
 type MatchMode = 'blind' | 'choose' | 'scene' | 'swipe';
+const MatchGlobalHistory=lazy(()=>import('./MatchGlobalHistory').then(m=>({default:m.MatchGlobalHistory})));
 const MatchSwipeDeck=lazy(()=>import('./MatchSwipeDeck').then(m=>({default:m.MatchSwipeDeck})));
 export type MatchFriendFilter = 'all' | 'favorites' | 'affinity' | 'unread';
 interface Props {
+  onLocateHistory(profile:MatchProfile,id:string):void;
   onMoments():void;onGroups():void;onGlobalSettings():void;onMarkRead():void;
   swipeProfiles:readonly MatchProfile[];swipeReset():void;onSwipeChat(profile:MatchProfile):void;
   customProfiles:readonly MatchProfile[]; onlyNew:boolean; toggleOnlyNew():void; openCustom():void;
@@ -53,9 +55,11 @@ const MODES = [
 ] as const;
 
 export const MatchLobbyView = React.memo(function MatchLobbyView({
-  onMoments,onGroups,onGlobalSettings,onMarkRead,swipeProfiles,swipeReset,onSwipeChat,customProfiles,onlyNew,toggleOnlyNew,openCustom,daily,rotateDaily,returnProfile,onReturn,onSnooze,
+  onLocateHistory,onMoments,onGroups,onGlobalSettings,onMarkRead,swipeProfiles,swipeReset,onSwipeChat,customProfiles,onlyNew,toggleOnlyNew,openCustom,daily,rotateDaily,returnProfile,onReturn,onSnooze,
   globalSettings, lobbyJbEnabled, openPreset, toggleTheme, mode, setMode, group, setGroup, style, setStyle, age, setAge, onlyFavorites, toggleOnlyFavorites, favoriteSet, favoritesReady, favoritesNotice, toggleFavorite, ready, rooms, drafts, pending, eligible, visibleBatch, roundFinished, roundRemaining, candidateSearch, setCandidateSearch, search, setSearch, friendFilter, setFriendFilter, resetRound, resetFilters, canBackBatch, previousBatch, togglePreference, match, openMatch, confirmLobbyDeleteId, setConfirmLobbyDeleteId, handleDeleteRoom, toggleRoomPin, cleanUntouchedRooms, toast, notice
 }: Props) {
+  const [searchAll,setSearchAll]=useState(false),[overview,setOverview]=useState(false);
+  const allProfiles=useMemo(()=>getCombinedMatchProfiles(customProfiles),[customProfiles]);
   const [tag,setTag]=useState<MatchRoomTag>();
   const friends = useMemo(() => Object.values(rooms)
     .map(room => ({
@@ -207,29 +211,32 @@ export const MatchLobbyView = React.memo(function MatchLobbyView({
         <section className="match-friends" aria-labelledby="match-friends-title">
           <div className="match-section-head">
             <h2 id="match-friends-title">AI 好友</h2>
+            <button type="button" className="match-btn-ghost" aria-expanded={overview} onClick={()=>setOverview(v=>!v)}>我的匹配总览</button>
             <span>{Object.keys(rooms).length} 位</span>
           </div>
-          {Object.keys(rooms).length > 0 && (
+          {Object.keys(rooms).length > 0 && (<>
+            <div className="match-discovery-actions" aria-label="搜索范围"><button type="button" aria-pressed={!searchAll} onClick={()=>setSearchAll(false)}>搜好友</button><button type="button" aria-pressed={searchAll} onClick={()=>setSearchAll(true)}>搜全部聊天</button></div>
             <div className="match-friend-search">
               <Search size={17} aria-hidden="true" />
               <input
                 type="search"
-                aria-label="搜索好友会话"
-                placeholder="搜索名字或最后一句"
+                aria-label={searchAll?"搜全部聊天":"搜索好友会话"}
+                placeholder={searchAll?"搜正文，可输入多个词":"搜索名字或最后一句"}
                 value={search}
                 onChange={event => setSearch(event.target.value)}
               />
               {search && <button type="button" aria-label="清空搜索" onClick={() => setSearch('')}><X size={16} /></button>}
             </div>
-          )}
-          {Object.keys(rooms).length > 0 && <div className="match-discovery-actions">
+          </>)}
+          {(overview||searchAll)&&<Suspense fallback={null}><MatchGlobalHistory rooms={rooms} profiles={allProfiles} query={search} showSearch={searchAll} overview={overview} onLocate={onLocateHistory}/></Suspense>}
+          {!searchAll && Object.keys(rooms).length > 0 && <div className="match-discovery-actions">
             {([['all','全部'],['favorites','收藏'],['unread','未读'],['affinity','按亲密度']] as const).map(([key,label]) =>
               <button type="button" key={key} aria-pressed={friendFilter === key} onClick={() => setFriendFilter(key)}>{label}</button>)}
             {Object.values(rooms).some(r=>r.unread)&&<button type="button" onClick={onMarkRead}>全部标为已读</button>}
             <label className="match-tag-filter">标签<select value={tag??""} onChange={e=>setTag(normalizeMatchRoomTag(e.target.value))}><option value="">全部标签</option>{Object.entries(MATCH_ROOM_TAGS).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>
             {Object.keys(rooms).length > 0 && <button type="button" onClick={cleanUntouchedRooms}>清理未聊会话</button>}
           </div>}
-          {friends.length ? (
+          {searchAll ? null : friends.length ? (
             <div className="match-friend-list">
               {friends.map(({ room, profile, last }) => (
                 <div className="match-friend-row-wrap" key={profile.id}>

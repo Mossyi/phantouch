@@ -1,3 +1,5 @@
+import type {MatchLetter} from '../../core/match/matchLetters';
+import type {MatchGroupRoom} from '../../core/match/matchGroupRooms';
 import {buildTavernQuoteCardSvg} from '../../core/tavern/tavernQuoteCard';
 import {exportBinaryFile,exportTextFileWithResult} from '../../core/ui/exportFile';
 import {exportTavernChatAsHtml} from '../../core/tavern/tavernHtmlExporter';
@@ -47,11 +49,65 @@ export async function exportMatchBondCard(profile:MatchProfile,room:MatchRoom,gl
   ctx.fillStyle='#f9d6e1';ctx.font='26px sans-serif';
   const badges=room.milestones?.map(m=>MATCH_MILESTONE_NAMES[m.kind])??[];
   for(let i=0;i<Math.min(9,badges.length);i+=3)ctx.fillText(badges.slice(i,i+3).join('  ·  '),480,610+i*17,810);
+  if(badges.length>9)ctx.fillText('等共 '+badges.length+' 项里程碑',480,760,810);
   const content=[...room.messages].reverse().find(m=>m.starred&&m.content.trim())?.content??[...room.messages].reverse().find(m=>m.role==='assistant'&&!m.imageKind&&!m.callMeta)?.content??'每一条消息，都是相遇的纪念。';
   const chars=Array.from(content.trim().replace(/\s+/g,' ')).slice(0,100);
   ctx.fillStyle='#fff4f7';ctx.font='34px sans-serif';
   for(let i=0;i<chars.length;i+=19)ctx.fillText(chars.slice(i,i+19).join(''),480,855+Math.floor(i/19)*53,800);
   const png=await new Promise<Blob>((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error('纪念卡无法生成')),'image/png'));
-  await exportBinaryFile('match-bond.png',png);
+  await exportBinaryFile('羁绊纪念卡_'+matchExportSafeName(profile.name)+'_'+Date.now()+'.png',png);
+ }finally{canvas.width=1;}
+}
+
+
+export const matchExportSafeName=(name:string)=>Array.from(name.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g,'_').trim().replace(/\.+$/,'')).slice(0,40).join('')||'未命名';
+
+
+export function exportMatchGroupScript(room:MatchGroupRoom,profiles:readonly MatchProfile[],username:string,format:'txt'|'html') {
+ const names=new Map(profiles.map(p=>[p.id,p.name]));
+ const user=username||'你';
+ const messages=room.messages.map(m=>({...m,speakerName:m.role==='user'?user:names.get(m.speakerId??'')??'已移除角色'}));
+ const output=format==='html'?exportTavernChatAsHtml({title:room.name+' · 群聊剧本',charName:'三人小群',userName:user,messages,
+  ...(messages[0]&&room.scene?{chapters:{[messages[0].id]:room.scene}}:{})}):
+   [room.name,room.scene,...messages.map(m=>m.speakerName+'：'+m.content)].filter(Boolean).join('\n\n');
+ return exportTextFileWithResult('群聊剧本_'+matchExportSafeName(room.name)+'.'+format,output);
+}
+export async function exportMatchLetterPoster(name:string,letter:MatchLetter,vertical=false) {
+ const canvas=document.createElement('canvas');canvas.width=1200;canvas.height=1660;
+ try{
+  const context=canvas.getContext('2d');if(!context)throw new Error('无法生成信纸。');
+  const ctx=context;
+  const g=ctx.createLinearGradient(0,0,1200,1660);g.addColorStop(0,'#fffbeb');g.addColorStop(1,'#f6e3d1');ctx.fillStyle=g;ctx.fillRect(0,0,1200,1660);
+  ctx.fillStyle='rgba(126,63,49,.08)';for(let y=50;y<1620;y+=13)for(let x=50;x<1150;x+=17)ctx.fillRect(x+(y%7),y,1.6,1.5);
+  ctx.strokeStyle='#aa7469';ctx.lineWidth=3;ctx.strokeRect(38,40,1124,1580);ctx.lineWidth=1;ctx.strokeRect(54,56,1092,1548);
+  ctx.fillStyle='#452823';ctx.textAlign='center';ctx.font='bold 56px serif';ctx.fillText(letter.title,600,155,1000);
+  ctx.font='28px serif';
+  const paragraphs=letter.body.trim().split(/\n+/).map(s=>s.trim()).filter(Boolean);
+  const characters=Array.from(paragraphs.join('　'));
+  if(vertical){
+    const rows=Math.min(42,Math.max(18,Math.ceil(Math.sqrt(characters.length*1.35))));
+    const cols=Math.max(1,Math.ceil(characters.length/rows));
+    const stepX=Math.min(42,965/cols),stepY=Math.min(42,1200/rows);
+    ctx.font=Math.floor(Math.min(stepX,stepY)*.83)+'px serif';
+    characters.forEach((char,i)=>ctx.fillText(char,1087-Math.floor(i/rows)*stepX,245+(i%rows)*stepY));
+  }else{
+    ctx.textAlign='left';
+    function wrap(size:number) {
+      ctx.font=size+'px serif';
+      const out:string[]=[];
+      for(const paragraph of paragraphs.length>45?[paragraphs.join('　')]:paragraphs){
+        let line='';
+        for(const ch of paragraph){if(line&&ctx.measureText(line+ch).width>970){out.push(line);line='';}line+=ch;}
+        if(line)out.push(line);
+      }
+      return out;
+    }
+    let size=29,lines=wrap(size);
+    while(lines.length*size*1.28>1210&&size>13)lines=wrap(--size);
+    lines.forEach((line,i)=>ctx.fillText(line,112,244+i*size*1.28,980));
+  }
+  ctx.textAlign='right';ctx.font='bold 36px serif';ctx.fillText('—— '+letter.sign,1080,1522,970);
+  const png=await new Promise<Blob>((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error('信纸无法导出')),'image/png'));
+  await exportBinaryFile('手写信_'+matchExportSafeName(name)+'_'+Date.now()+'.png',png);
  }finally{canvas.width=1;}
 }

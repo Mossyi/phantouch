@@ -47,7 +47,7 @@ import {
   MATCH_AGE_BANDS,
   MATCH_IMAGE_ACCEPT,
   MAX_MATCH_USER_INPUT_LENGTH,
-  appendMatchMessage,
+  appendMatchMessage, applyMatchPromiseAction,makeMatchFateMessage,
   applyMatchGift,
   bumpMatchAffinity,
   createMatchRoom,
@@ -109,11 +109,12 @@ import {useMatchSpeech} from '../components/match/useMatchSpeech';
 import { STTManager, buildSttOptions } from '../core/voice/sttManager';
 import type {MatchBranchAction} from '../components/match/MatchBranchesPanel';
 import {useMatchAmbient} from '../components/match/useMatchAmbient';
-import {inferMatchMood,markMatchRoomsRead,type MatchGift} from '../core/match/matchSocial';
+import {inferMatchMood,markMatchRoomsRead,type MatchGift,type MatchFate,type MatchPromiseAction} from '../core/match/matchSocial';
 import './matchView.css';
 
 const MatchGroupView=lazy(()=>import('../components/match/MatchGroupView').then(m=>({default:m.MatchGroupView})));
 const MatchGlobalSettingsPanel=lazy(()=>import('../components/match/MatchGlobalSettings').then(m=>({default:m.MatchGlobalSettings})));
+const MatchLettersModal=lazy(()=>import("../components/match/MatchLettersModal").then(m=>({default:m.MatchLettersModal})));
 const MatchGiftDrawer=lazy(()=>import('../components/match/MatchGiftDrawer').then(m=>({default:m.MatchGiftDrawer})));
 const MatchComposer=lazy(()=>import('../components/match/MatchComposer').then(m=>({default:m.MatchComposer})));
 const MatchChatHeader=lazy(()=>import('../components/match/MatchChatHeader').then(m=>({default:m.MatchChatHeader})));
@@ -129,7 +130,7 @@ const MatchRoomLibrary = lazy(() => import('../components/match/MatchRoomLibrary
 const MatchImageViewer = lazy(() => import('../components/match/MatchImageViewer').then(m => ({default: m.MatchImageViewer})));
 const TavernJailbreakModal = lazy(() => import('../components/tavern/TavernJailbreakEditor').then(m => ({default: m.TavernJailbreakModal})));
 
-type MatchFailure = { kind: 'send' | 'continue' | 'regenerate'; targetId?: string; draft?: string; voice?:true; gift?:MatchGift };
+type MatchFailure = { kind: 'send' | 'continue' | 'regenerate'; targetId?: string; draft?: string; voice?:true; gift?:MatchGift;fate?:MatchFate };
 type MatchMode = 'blind' | 'choose' | 'scene' | 'swipe';
 type ReplyState = 'pending' | 'failed' | 'stopped';
 type MatchLibraryTab = 'history' | 'gallery' | 'quotes';
@@ -316,8 +317,10 @@ export const MatchView: React.FC = () => {
   const [rotation,setRotation] = useState(0);
   const [reengageId,setReengageId] = useState<string|null>(null);
   const [snooze,setSnooze] = useState(() => {try{return localStorage.getItem('ycy_match_snooze_day');}catch{return null;}});
+  const deletingRoomIds=useRef(new Set<string>());
   const [groupsOpen,setGroupsOpen]=useState(false);
   const [globalPanel,setGlobalPanel]=useState(false);
+  const [letterRoom,setLetterRoom]=useState<string|null>(null);
   const [giftRoom,setGiftRoom]=useState<string|null>(null);
   const [deckSeed,setDeckSeed]=useState(0);
   const [momentsOpen,setMomentsOpen]=useState(false);
@@ -449,18 +452,23 @@ export const MatchView: React.FC = () => {
     setRooms(next);
     return saveMatchRooms(next).then(saved => {
       if (mounted.current) setNotice(saved ? '' : '会话暂时无法保存，当前内容仍可查看。');
+      const visibleId=activeIdRef.current;
+      if(saved&&visibleId&&previous[visibleId]&&next[visibleId]?.milestones?.some(item=>item.kind.startsWith('stage')&&!previous[visibleId].milestones?.some(old=>old.kind===item.kind)))showToast('关系升温了 · 互动档案可领取心动来信');
       if (saved && !deferImageCleanup) {
         for (const id of Object.keys(previous)) {
           const prior = previous[id];
           const wallpaperId=prior.settings?.wallpaperImageId;
+          if(!next[id]&&!roomsRef.current[id]){
+            void import('../core/match/matchRoomAssociations').then(m=>m.cleanupMatchDeletedRoom(id,prior)).then(ok=>{if(!ok&&mounted.current)setNotice('部分关联记录未能清理。');}).catch(()=>{if(mounted.current)setNotice('部分关联记录未能清理。');});
+            continue;
+          }
           if(wallpaperId && next[id]?.settings?.wallpaperImageId!==wallpaperId && roomsRef.current[id]?.settings?.wallpaperImageId!==wallpaperId) void removeMatchImage(wallpaperId).catch(()=>undefined);
           if (prior === next[id]) continue;
           const kept = new Set(next[id]?.messages.map(message => message.id));
           const removed=prior.messages.filter(message=>message.imageKind&&!kept.has(message.id)).map(message=>message.id);
-          if(removed.length||!next[id])void import('../core/match/matchBranches').then(async b=>{
-            const extra=!next[id]&&!roomsRef.current[id]?await b.deleteMatchBranches(id):[];
+          if(removed.length)void import('../core/match/matchBranches').then(async b=>{
             const live=new Set(roomsRef.current[id]?.messages.map(m=>m.id));
-            const safe=await b.unreferencedMatchBranchImages(id,[...new Set([...removed,...extra])].filter(key=>!live.has(key)));
+            const safe=await b.unreferencedMatchBranchImages(id,removed.filter(key=>!live.has(key)));
             for(const key of safe)if(!roomsRef.current[id]?.messages.some(m=>m.id===key))await removeMatchImage(key);
           }).catch(()=>{if(mounted.current)setNotice('部分图片或分支未能清理，原素材已保留。');});
         }
@@ -612,6 +620,7 @@ export const MatchView: React.FC = () => {
     ambient.stop();
     setDirectorOpen(false);
     setGiftRoom(null);
+    setLetterRoom(null);
     activeIdRef.current=null;
     setActiveId(null);
   }, [activeId, persistDraftForRoom, stopSpeech, ambient.stop]);
@@ -664,16 +673,25 @@ export const MatchView: React.FC = () => {
 
   useLayoutEffect(() => {
     if (!locatedId || libraryTab) return;
-    const log = transcript.current;
-    const item = document.getElementById('match-message-' + locatedId);
-    if (!log || !item || !log.contains(item)) return;
-    const bounds = item.getBoundingClientRect();
-    log.scrollTop += bounds.top - log.getBoundingClientRect().top - Math.max(0, (log.clientHeight - bounds.height) / 2);
-    syncLatestPosition(log);
+    const log=transcript.current;
+    if(!log)return;
+    const jump=()=>{
+      const item=document.getElementById('match-message-'+locatedId);
+      if(!item||!log.contains(item))return false;
+      const bounds=item.getBoundingClientRect();
+      log.scrollTop+=bounds.top-log.getBoundingClientRect().top-Math.max(0,(log.clientHeight-bounds.height)/2);
+      syncLatestPosition(log);
+      return true;
+    };
+    if(!jump()){
+      const observer=new MutationObserver(()=>{if(jump())observer.disconnect();});
+      observer.observe(log,{childList:true,subtree:true});
+      return ()=>observer.disconnect();
+    }
   }, [locatedId, visibleMessageLimit, activeId, libraryTab]);
 
-  const locateMessage = (id: string) => {
-    const rows = activeRoom?.messages ?? [];
+  const locateMessage = (id: string, owner=activeRoom) => {
+    const rows = owner?.messages ?? [];
     const index = rows.findIndex(m => m.id === id);
     if (index < 0) return;
     followsLatest.current = false;
@@ -693,6 +711,7 @@ export const MatchView: React.FC = () => {
   const roundRemaining = remainingMatchCandidates(eligible, seenIds).length;
   const roundFinished = eligible.length > 0 && roundRemaining === 0;
   const openMatch = (profile: MatchProfile, starter = false) => {
+    if(deletingRoomIds.current.has(profile.id)){showToast("正在清理这个会话，请稍后再试。");return;}
     if (!ready || (profile.isCustom && !customProfiles.some(p=>p.id===profile.id))) return;
     const current = roomsRef.current;
     if (!current[profile.id]) {commitRooms({ ...current, [profile.id]: createMatchRoom(profile) });showToast("✨ 匹配成功");}
@@ -898,13 +917,13 @@ export const MatchView: React.FC = () => {
     return globalSettingsRef.current.splitMultiBubbles;
   };
 
-  const send = async (profile: MatchProfile, input?: string, modeTrigger: 'normal' | 'continue' = 'normal', gameBonus = false, special?:{voice?:true;gift?:MatchGift}) => {
+  const send = async (profile: MatchProfile, input?: string, modeTrigger: 'normal' | 'continue' = 'normal', gameBonus = false, special?:{voice?:true;gift?:MatchGift;fate?:MatchFate}) => {
     const id = profile.id;
     if (call?.id===id || branchLock.current===id || !roomsRef.current[id] || requests.current.has(id) || mediaRequests.current.has(id)) return;
     const expectedLastId = roomsRef.current[id].messages.at(-1)?.id;
     const text = input?.trim().slice(0, MAX_MATCH_USER_INPUT_LENGTH) ?? '';
-    const image = !special?.gift&&input !== undefined ? imageDrafts[id] : undefined;
-    if (modeTrigger === 'normal' && !special?.gift) {
+    const image = !special?.gift&&!special?.fate&&input !== undefined ? imageDrafts[id] : undefined;
+    if (modeTrigger === 'normal' && !special?.gift&&!special?.fate) {
       if (input !== undefined && !text && !image) return;
       if (input === undefined && roomsRef.current[id].messages.at(-1)?.role !== 'user') return;
     }
@@ -919,7 +938,7 @@ export const MatchView: React.FC = () => {
     const quotedText = selectedQuote && (selectedQuote.imageKind !== 'generated' || selectedQuote.aiImageContext)
       && roomsRef.current[id].messages.some(m => m.id === selectedQuote.id)
       ? matchPreviewText(selectedQuote.content).slice(0, 200) : undefined;
-    const message = input !== undefined && !special?.gift ? makeMatchMessage('user', text, image ? 'upload' : undefined, { quotedText }) : undefined;
+    const message = special?.fate?makeMatchFateMessage(special.fate):input !== undefined && !special?.gift ? makeMatchMessage('user', text, image ? 'upload' : undefined, { quotedText }) : undefined;
     let committed = false;
     let stored = false;
     requests.current.set(id, controller);
@@ -948,20 +967,17 @@ export const MatchView: React.FC = () => {
             affinity:Math.min(100,bumpMatchAffinity(liveRoom.affinity,text,profile.style)+(gameBonus?1:0)),
           },message.timestamp)
         : liveRoom;
-      if(special?.gift){
+      if(special?.gift||special?.fate){
         if(!await commitRooms({...roomsRef.current,[id]:nextRoom})){
           if(roomsRef.current[id]===nextRoom)await commitRooms({...roomsRef.current,[id]:liveRoom},true);
-          throw new Error("礼物未能保存，未发送。");
+          throw new Error("道具或礼物未能保存，未发送。");
         }
         committed=true;
         if(controller.signal.aborted)return;
       }
-      if (message) {
+      if (message&&!special?.fate) {
         commitRooms({ ...roomsRef.current, [id]: nextRoom });
         committed = true;
-        const previousStage = getMatchAffinityStage(liveRoom.affinity).label;
-        const stage = getMatchAffinityStage(nextRoom.affinity).label;
-        if (stage !== previousStage && activeIdRef.current === id) showToast('与 ' + profile.name + ' 的关系升温至「' + stage + '」');
         if ((draftsRef.current[id] ?? '').trim() === text) updateDraft(id, '');
         updateAttached(id);
         setQuoteByRoom(prev => omitMatchRoom(prev, id));
@@ -973,8 +989,8 @@ export const MatchView: React.FC = () => {
         trigger: modeTrigger,
         directorNote,
         jailbreakConfig: loadTavernJailbreakConfig(),
-        emergencyLocked: !!special || !!nextRoom.messages.at(-1)?.gift || safetyConfig.emergencyLock,
-        getEmergencyLocked: () => !!special || !!nextRoom.messages.at(-1)?.gift || useAppStore.getState().safetyConfig.emergencyLock,
+        emergencyLocked: !!special || !!nextRoom.messages.at(-1)?.gift || !!nextRoom.messages.at(-1)?.fateMeta || safetyConfig.emergencyLock,
+        getEmergencyLocked: () => !!special || !!nextRoom.messages.at(-1)?.gift || !!nextRoom.messages.at(-1)?.fateMeta || useAppStore.getState().safetyConfig.emergencyLock,
         connectionProfiles,
         onStream: (partial) => {
           if (!mounted.current || controller.signal.aborted || requests.current.get(id) !== controller) return;
@@ -986,7 +1002,8 @@ export const MatchView: React.FC = () => {
       const live = roomsRef.current[id];
       if (!live) return;
 
-      const bubbleTexts = !special?.voice && shouldSplitBubblesForRoom(live)
+      const voiceReply=special?.voice===true||(modeTrigger==="normal"&&nextRoom.settings?.defaultVoiceReply===true);
+      const bubbleTexts = !voiceReply && shouldSplitBubblesForRoom(live)
         ? splitMatchReplyBubbles(result.reply)
         : [result.reply];
       const replyGroupId = bubbleTexts.length > 1 ? (globalThis.crypto?.randomUUID?.() || 'match_group_' + Date.now()) : undefined;
@@ -998,7 +1015,7 @@ export const MatchView: React.FC = () => {
           'assistant',
           chunk,
           undefined,
-          { replyGroupId, voiceMode:special?.voice, toolCalls: isLastChunk ? result.toolCalls : undefined },
+          { replyGroupId, voiceMode:voiceReply?true:undefined, toolCalls: isLastChunk ? result.toolCalls : undefined },
         );
         lastCreated = msg;
         updatedRoom = appendMatchMessage(updatedRoom, msg);
@@ -1024,7 +1041,7 @@ export const MatchView: React.FC = () => {
         setReplyStates(states => ({ ...states, [id]: 'failed' }));
         setReplyErrors(errs => ({ ...errs, [id]: describeMatchError(error, [llmConfig.apiKey, ...connectionProfiles.map(cp => cp.apiKey)]) }));
         const failure: MatchFailure = modeTrigger === 'continue' ? { kind: 'continue', targetId: expectedLastId,voice:special?.voice }
-          : { kind: 'send', targetId: committed ? roomsRef.current[id]?.messages.at(-1)?.id : input === undefined ? roomsRef.current[id]?.messages.at(-1)?.id : undefined, draft: committed ? undefined : input,gift:!committed?special?.gift:undefined };
+          : { kind: 'send', targetId: committed ? roomsRef.current[id]?.messages.at(-1)?.id : input === undefined ? roomsRef.current[id]?.messages.at(-1)?.id : undefined, draft: committed ? undefined : input,gift:!committed?special?.gift:undefined,fate:!committed?special?.fate:undefined };
         setFailedActionByRoom(prev => ({ ...prev, [id]: failure }));
       }
     } finally {
@@ -1200,7 +1217,9 @@ export const MatchView: React.FC = () => {
   };
 
   const handleDeleteRoom = (id: string, deferImageCleanup = false) => {
-    if(branchLock.current===id)return Promise.resolve(false);
+    if(branchLock.current===id||deletingRoomIds.current.has(id))return Promise.resolve(false);
+    const prior=roomsRef.current[id];
+    if(!deferImageCleanup)deletingRoomIds.current.add(id);
     setDirectors(prev=>omitMatchRoom(prev,id));
     roomResetEpoch.current[id] = (roomResetEpoch.current[id] || 0) + 1;
     summaryControllers.current.get(id)?.abort();
@@ -1219,7 +1238,7 @@ export const MatchView: React.FC = () => {
     }
     const next = { ...roomsRef.current };
     delete next[id];
-    const saved = commitRooms(next,deferImageCleanup);
+    const saved = commitRooms(next,true);
     const nextDrafts = { ...draftsRef.current }; delete nextDrafts[id];
     draftsRef.current = nextDrafts; setDrafts(nextDrafts);
     setImagePrompts(prev => omitMatchRoom(prev, id));
@@ -1238,8 +1257,15 @@ export const MatchView: React.FC = () => {
     setStreamingReplies(prev => omitMatchRoom(prev, id));
     setSuggestionsByRoom(prev => omitMatchRoom(prev, id));
     setConfirmLobbyDeleteId(null);
-    if(!deferImageCleanup)void saved.then(ok=>{ if(ok)showToast('已删除该好友与会话。'); });
-    return saved;
+    if(deferImageCleanup)return saved;
+    return saved.then(async ok=>{
+      if(!ok){
+        if(prior&&!roomsRef.current[id])await commitRooms({...roomsRef.current,[id]:prior},true);
+        showToast('删除未能落盘，原会话已保留。');return false;
+      }
+      const done=await import('../core/match/matchRoomAssociations').then(m=>m.cleanupMatchDeletedRoom(id,prior)).catch(()=>false);
+      showToast(done?'已删除该会话及关联记录。':'会话已删除，部分关联记录仍未清理。');return true;
+    }).finally(()=>deletingRoomIds.current.delete(id));
   };
 
   const toggleRoomPin = (id: string) => {
@@ -1293,6 +1319,16 @@ export const MatchView: React.FC = () => {
     showToast(keepMemories ? '已清空聊天记录，保留了长期记忆。' : '已重置会话，回到开场白。');
   };
 
+  const handlePromiseAction=async (id:string,action:MatchPromiseAction)=>{
+    const live=roomsRef.current[id];
+    if(!live||activeIdRef.current!==id||branchLock.current===id)throw new Error('当前会话已变化。');
+    const next=applyMatchPromiseAction(live,action);
+    if(action.kind==='add'&&next.promises?.length=== (live.promises?.length??0))throw new Error('没有新增约定，可能已经记过。');
+    if(!await commitRooms({...roomsRef.current,[id]:next})){
+      if(roomsRef.current[id]===next)await commitRooms({...roomsRef.current,[id]:live},true);
+      throw new Error('约定未能落盘。');
+    }
+  };
   const handleBranchAction = async (id:string, action:MatchBranchAction|{kind:'fork';messageId:string}) => {
     const room=roomsRef.current[id];
     if(!room||activeIdRef.current!==id||branchLock.current||call||requests.current.has(id)||mediaRequests.current.has(id))throw new Error('请先结束当前操作。');
@@ -1369,6 +1405,7 @@ export const MatchView: React.FC = () => {
         commitRooms({...roomsRef.current,[id]:{...live,messages}}); break;
       }
       case 'poster': void import('../components/match/matchExports').then(m=>m.exportMatchPoster(activeProfile.name,target.content)).then(()=>showToast("已生成海报。")).catch(()=>showToast('海报生成失败。'));break;
+      case 'promise': if(!busy&&!target.imageKind&&!target.callMeta&&!target.fateMeta)void handlePromiseAction(id,{kind:'add',titles:[target.content]}).then(()=>{setSelectedMessageId(null);showToast('已加入我们的约定。');}).catch(e=>showToast(e instanceof Error?e.message:'无法保存约定'));break;
       case 'remember': addMatchMemory(id, target.content.replace(/\[附件\s*[:：][^\]\n]*\]/g, '').trim()); setSelectedMessageId(null); break;
       case 'quote':
         if (target.imageKind === 'generated' && !target.aiImageContext) return;
@@ -1437,7 +1474,7 @@ export const MatchView: React.FC = () => {
       }
       else if (failure?.targetId && live.messages.at(-1)?.id !== failure.targetId) {
         clearFailure(); showToast('会话已变化，请从最新消息重试。');
-      } else void send(activeProfile, failure?.draft === undefined ? undefined : draftsRef.current[activeProfile.id] ?? failure.draft,'normal',false,failure?.gift?{gift:failure.gift}:undefined);
+      } else void send(activeProfile, failure?.draft === undefined ? undefined : draftsRef.current[activeProfile.id] ?? failure.draft,'normal',false,failure?.gift?{gift:failure.gift}:failure?.fate?{fate:failure.fate}:undefined);
     };
     const basketOpen = basketRoomId === activeProfile.id;
     const latestAssistantId = (() => {
@@ -1575,6 +1612,7 @@ export const MatchView: React.FC = () => {
             key={activeProfile.id + ':' + drawerTab}
             initialTab={drawerTab}
             runtimeLabel={resolvedModels?.chat.label || '正在检查通道'}
+            config={llmConfig} onPromise={action=>handlePromiseAction(activeProfile.id,action)} openLetters={()=>{setDrawerTab(null);setLetterRoom(activeProfile.id);}}
             ambient={ambient} branchBusy={branchBusy||!!call||replyPending||!!mediaWork} onBranch={action=>handleBranchAction(activeProfile.id,action)}
             wallpaperPreview={wallpaper?.key===activeWallpaperKey?wallpaper?.data:undefined}
             onWallpaper={async file=>{
@@ -1769,7 +1807,7 @@ export const MatchView: React.FC = () => {
             </div>
           )}
 
-          {showStarters && <Suspense fallback={null}><MatchPlayPanel theme={globalSettings.theme} profile={activeProfile} room={activeRoom} config={llmConfig} onClose={()=>setShowStarters(false)} onPlay={(line,sendNow,note,bonus,sound)=>{
+          {showStarters && <Suspense fallback={null}><MatchPlayPanel theme={globalSettings.theme} profile={activeProfile} room={activeRoom} config={llmConfig} onClose={()=>setShowStarters(false)} onFate={fate=>{if(activeIdRef.current!==activeProfile.id||replyPending||mediaWork||call||branchBusy){showToast("请先结束当前操作。");return;}setShowStarters(false);void send(activeProfile,undefined,"normal",false,{fate});}} onPlay={(line,sendNow,note,bonus,sound)=>{
             if(activeIdRef.current!==activeProfile.id)return;
             if(sendNow&&(replyPending||mediaWork||attached||call)){showToast("请结束当前操作后再发送。");return;}
             if(note||sound)updateRoomSettings(activeProfile.id,{...(note?{customSceneNote:note}:{}),...(sound?{ambientSound:sound}:{})});
@@ -1816,6 +1854,7 @@ export const MatchView: React.FC = () => {
           )}
         </div>
 
+        {letterRoom===activeProfile.id&&<Suspense fallback={null}><MatchLettersModal key={activeProfile.id} profile={activeProfile} room={activeRoom} theme={globalSettings.theme} config={llmConfig} onClose={()=>setLetterRoom(null)}/></Suspense>}
         {giftRoom===activeProfile.id&&<Suspense fallback={null}><MatchGiftDrawer theme={globalSettings.theme} busy={!!call||branchBusy||replyPending||!!mediaWork} onClose={()=>setGiftRoom(null)} onSend={gift=>{setGiftRoom(null);void send(activeProfile,undefined,"normal",false,{gift});}}/></Suspense>}
         {jbModalOpen && <Suspense fallback={null}><TavernJailbreakModal
           open={jbModalOpen}
@@ -1852,14 +1891,13 @@ export const MatchView: React.FC = () => {
       if(prior && !await handleDeleteRoom(id,true)){await commitRooms({...roomsRef.current,[id]:prior});return false;}
       try {setCustomProfiles(await changeMatchCustomProfile(id));}
       catch {if(prior)await commitRooms({...roomsRef.current,[id]:prior});return false;}
-      void Promise.all([import('../core/match/matchBranches').then(async b=>{for(const key of await b.deleteMatchBranches(id))await removeMatchImage(key);}),import('../core/match/matchMoments').then(m=>m.removeMatchMomentsForProfile(id)),import('../core/match/matchGroupRooms').then(m=>m.pruneMatchGroupsForProfile(id))]).catch(()=>setNotice('部分关联内容未能清理。'));
-      if(prior?.settings?.wallpaperImageId)void removeMatchImage(prior.settings.wallpaperImageId).catch(()=>{});
-      for(const msg of prior?.messages??[])if(msg.imageKind)void removeMatchImage(msg.id).catch(()=>{});
+      const clean=await import('../core/match/matchRoomAssociations').then(m=>m.cleanupMatchDeletedRoom(id,prior)).catch(()=>false);
+      if(!clean)setNotice('角色已删除，部分关联记录未能清理。');
       if(favoritesRef.current.includes(id))toggleFavorite(id);resetRound();showToast('已删除自定义角色与会话。');return true;
     }}/></Suspense>}
     <Suspense fallback={<p role="status" className="match-system">正在打开匹配大厅…</p>}><MatchLobbyView
       globalSettings={globalSettings} lobbyJbEnabled={lobbyJbInfo.enabled} openPreset={() => setJbModalOpen(true)}
-      onMoments={()=>setMomentsOpen(true)} onGroups={()=>setGroupsOpen(true)} onGlobalSettings={()=>{setConnectionProfiles(loadTavernConnectionProfiles());setGlobalPanel(true);}}
+      onLocateHistory={(profile,messageId)=>{const owner=roomsRef.current[profile.id];if(!owner||!ready)return;openMatch(profile);locateMessage(messageId,owner);}} onMoments={()=>setMomentsOpen(true)} onGroups={()=>setGroupsOpen(true)} onGlobalSettings={()=>{setConnectionProfiles(loadTavernConnectionProfiles());setGlobalPanel(true);}}
       onMarkRead={()=>void commitRooms(markMatchRoomsRead(roomsRef.current)).then(ok=>{if(ok)showToast("全部标为已读。");})} swipeProfiles={swipeProfiles} swipeReset={()=>setDeckSeed(n=>n+1)} onSwipeChat={p=>openMatch(p)} customProfiles={customProfiles} onlyNew={onlyNew} toggleOnlyNew={()=>{setOnlyNew(x=>!x);resetRound();}} openCustom={()=>setCustomEditor(null)}
       daily={daily} rotateDaily={()=>setRotation(x=>x+1)} returnProfile={returnProfile}
       onReturn={()=>{if(returnProfile){setReengageId(returnProfile.id);openMatch(returnProfile);}}}
