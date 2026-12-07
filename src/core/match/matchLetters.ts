@@ -13,16 +13,16 @@ const validId=(value:unknown):value is string=>typeof value==='string'&&/^[a-z0-
 export function normalizeMatchLetters(value:unknown):MatchLetter[]{
  if(!Array.isArray(value))return [];
  const counts=new Map<string,number>(),seen=new Set<string>(),out:MatchLetter[]=[];
- const sorted=value.filter(item=>item&&typeof item==='object').sort((a,b)=>(Number.isFinite(b.createdAt)?b.createdAt:0)-(Number.isFinite(a.createdAt)?a.createdAt:0));
+ const sorted=value.filter(item=>item&&typeof item==='object').sort((a,b)=>Number(b.favorite===true)-Number(a.favorite===true)||(Number.isFinite(b.createdAt)?b.createdAt:0)-(Number.isFinite(a.createdAt)?a.createdAt:0));
  for(const item of sorted){
-   if(!validId(item.id)||!validId(item.profileId)||seen.has(item.id)||(counts.get(item.profileId)??0)>=MATCH_LETTERS_PER_ROOM)continue;
+   if(!validId(item.id)||!validId(item.profileId)||seen.has(item.id)||item.favorite!==true&&((counts.get(item.profileId)??0)>=MATCH_LETTERS_PER_ROOM||out.length>=MAX_MATCH_LETTERS))continue;
    const title=plain(item.title,48),body=plain(item.body,1100),sign=plain(item.sign,32);
    if(!body)continue;
    seen.add(item.id);counts.set(item.profileId,(counts.get(item.profileId)??0)+1);
    out.push({id:item.id,profileId:item.profileId,title:title||'写给你的一封信',body,sign:sign||'TA',createdAt:Number.isFinite(item.createdAt)&&item.createdAt>=0&&item.createdAt<=8.64e15?item.createdAt:0,favorite:item.favorite===true});
-   if(out.length===MAX_MATCH_LETTERS)break;
+   // Legacy over-cap favorites remain recoverable; no fresh write can displace them.
  }
- return out;
+ return out.sort((a,b)=>b.createdAt-a.createdAt);
 }
 let writes:Promise<unknown>=Promise.resolve();
 async function readLetters(){const raw:unknown=JSON.parse(await readLargeTavernValueAsync(MATCH_LETTERS_KEY)??'[]');if(!Array.isArray(raw))throw new Error('信件存档格式异常');return normalizeMatchLetters(raw);}
@@ -40,7 +40,14 @@ export function saveMatchLetter(letter:MatchLetter,signal?:AbortSignal){
  return updateLetters(all=>{
   if(signal?.aborted)throw new Error('已取消写信');
   if(!normalizeMatchLetters([letter]).length)throw new Error('信件内容无效');
-  return [letter,...all.filter(item=>item.id!==letter.id)];
+  const existing=all.find(item=>item.id===letter.id);
+  if(existing&&existing.profileId!==letter.profileId)throw new Error('信件标识冲突，未覆盖原信。');
+  const remaining=all.filter(item=>item.id!==letter.id),saved={...letter,favorite:letter.favorite||existing?.favorite===true};
+  if(remaining.filter(item=>item.profileId===letter.profileId&&item.favorite).length>=MATCH_LETTERS_PER_ROOM)
+    throw new Error('本房 12 封来信均已收藏，请先取消收藏或删除一封。');
+  if(remaining.filter(item=>item.favorite).length>=MAX_MATCH_LETTERS)
+    throw new Error('全站 120 封来信均已收藏，请先取消收藏或删除一封。');
+  return [saved,...remaining];
  });
 }
 export const toggleMatchLetterFavorite=(profileId:string,id:string)=>updateLetters(all=>all.map(item=>item.profileId===profileId&&item.id===id?{...item,favorite:!item.favorite}:item));

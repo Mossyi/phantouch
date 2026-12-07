@@ -253,15 +253,15 @@ export class SignInCodeEngine {
       || /^ycy_tavern_scene_tracker_v1_[a-zA-Z0-9_-]{1,160}$/.test(key);
   }
 
-  private static redactSecrets(value: unknown, depth = 0): unknown {
+  private static redactSecrets(value: unknown, depth = 0, matchPresentation = false): unknown {
     if (depth > 30) return null;
-    if (Array.isArray(value)) return value.map((item) => this.redactSecrets(item, depth + 1));
+    if (Array.isArray(value)) return value.map((item) => this.redactSecrets(item, depth + 1, matchPresentation));
     if (!value || typeof value !== 'object') return value;
     const clean: Record<string, unknown> = Object.create(null);
     const obj = value as Record<string, unknown>;
     const isLogprobEntry = typeof obj.logprob === 'number';
     for (const [field, item] of Object.entries(obj)) {
-      if (['__proto__', 'prototype', 'constructor'].includes(field)) continue;
+      if (['__proto__', 'prototype', 'constructor'].includes(field) || (matchPresentation && field==='innerThought')) continue;
       const normalizedField = field.replace(/[-_\s]/g, '').toLowerCase();
       const isNonSecretTokenField = typeof item === 'boolean'
         || typeof item === 'number'
@@ -272,7 +272,7 @@ export class SignInCodeEngine {
         || normalizedField.endsWith('tokenlimit')
         || normalizedField === 'tokenspersec'
         || (isLogprobEntry && normalizedField === 'token');
-      const isSecretField = !isNonSecretTokenField && (
+      const isSecretField = !(matchPresentation&&field==='secrets'&&Array.isArray(item)) && !isNonSecretTokenField && (
         this.SECRET_FIELD_NAMES.has(normalizedField)
         || normalizedField.includes('apikey')
         || normalizedField.includes('token')
@@ -282,13 +282,13 @@ export class SignInCodeEngine {
       );
       clean[field] = isSecretField
         ? ''
-        : this.redactSecrets(item, depth + 1);
+        : this.redactSecrets(item, depth + 1, matchPresentation);
     }
     return clean;
   }
 
   private static sanitizeValue(key: string, value: unknown): unknown {
-    const sanitized = this.redactSecrets(value);
+    const sanitized = this.redactSecrets(value,0,key==='ycy_tavern_ai_matches'||key==='ycy_match_branches_v1');
     if (this.isNotepadKey(key)) return normalizeTavernNotepadState(sanitized);
     if (
       (key === 'ycy_llm_config' || key === 'ycy_dzmm_config' || key === 'ycy_tavern_image_config' || key === 'ycy_tavern_vector_config_v1')

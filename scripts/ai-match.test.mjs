@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { existsSync,readFileSync } from 'node:fs';
-const round3Modules=['src/core/tavern/signInCodeEngine','src/core/match/matchProfileTransfer','src/core/match/matchBranches','src/core/match/matchMoments','src/core/match/matchAuxiliary','src/core/match/matchSocial','src/core/match/matchGroupRooms','src/core/match/matchLetters','src/core/match/matchRoomAssociations'];
+const round3Modules=['src/core/tavern/signInCodeEngine','src/core/match/matchProfileTransfer','src/core/match/matchBranches','src/core/match/matchMoments','src/core/match/matchAuxiliary','src/core/match/matchSocial','src/core/match/matchGroupRooms','src/core/match/matchLetters','src/core/match/matchRoomAssociations','src/core/match/matchSecrets','src/core/match/matchDates','src/core/match/matchRoomTransfer','src/core/match/matchSpeechQueue'];
 const round3Exports=round3Modules.filter(f=>existsSync(f+'.ts')).map(f=>'export * from '+JSON.stringify('./'+f)+';').join('\n');
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
@@ -1374,4 +1374,171 @@ test('match-round5: default voice preference normalizes false distinctly and sho
  assert.deepEqual(['ArrowLeft','ArrowRight','ArrowUp','Backspace','z','Z','Enter'].map(api.matchSwipeShortcut),['skip','chat','favorite','undo','undo','undo',null]);
  assert.equal(Array.from(api.normalizeMatchRemark('甲'.repeat(30))).length,20);
  const ui=readFileSync('src/components/match/MatchRoomExtras.tsx','utf8');assert.match(ui,/value=\{remark\}/);assert.match(ui,/setTimeout\(flushRemark,200\)/);
+});
+
+
+const match6Letter=(profileId,i,favorite=false)=>({profileId,id:profileId+'_r6_'+i,title:'来信',body:'正文',sign:'TA',createdAt:i+1,favorite});
+test('match-round6: room evicts oldest non-favorite rather than old favorite',async t=>{
+ const disk=useMatchMediaStorage(t),id=api.MATCH_PROFILES[0].id;
+ disk.set(api.MATCH_LETTERS_KEY,JSON.stringify(Array.from({length:12},(_,i)=>match6Letter(id,i,i===0))));
+ const next=await api.saveMatchLetter(match6Letter(id,12));
+ assert.equal(next.length,12);assert.ok(next.some(m=>m.id===match6Letter(id,0).id&&m.favorite));
+ assert.ok(!next.some(m=>m.id===match6Letter(id,1).id));assert.equal(next[0].id,match6Letter(id,12).id);
+});
+test('match-round6: all-favorite room refuses another letter and leaves bytes unchanged',async t=>{
+ const disk=useMatchMediaStorage(t),id=api.MATCH_PROFILES[0].id;
+ const original=JSON.stringify(Array.from({length:12},(_,i)=>match6Letter(id,i,true)));disk.set(api.MATCH_LETTERS_KEY,original);
+ await assert.rejects(api.saveMatchLetter(match6Letter(id,12)),/取消收藏或删除/);
+ assert.equal(disk.get(api.MATCH_LETTERS_KEY),original);
+});
+test('match-round6: global cap protects favorites and refuses when all 120 are protected',async t=>{
+ const disk=useMatchMediaStorage(t);
+ const full=Array.from({length:120},(_,i)=>match6Letter('room'+i%12,i,true));
+ disk.set(api.MATCH_LETTERS_KEY,JSON.stringify(full));
+ assert.ok(api.normalizeMatchLetters([...full,match6Letter('new_room',999)]).every(x=>x.favorite));
+ await assert.rejects(api.saveMatchLetter(match6Letter('new_room',999)),/120/);
+});
+test('match-round6: promise edit preserves identity, trims characters and rejects equivalent titles',()=>{
+ const p=api.MATCH_PROFILES[0],r=api.applyMatchPromiseAction(api.createMatchRoom(p),{kind:'add',titles:['ABC','待改']},1);
+ const target=r.promises.find(x=>x.title==='待改');
+ assert.throws(()=>api.applyMatchPromiseAction(r,{kind:'edit',id:target.id,title:' ＡＢＣ '}),/同名/);
+ const edited=api.applyMatchPromiseAction(r,{kind:'edit',id:target.id,title:' '+ '🍀'.repeat(122)+' '});
+ const found=edited.promises.find(x=>x.id===target.id);assert.equal(Array.from(found.title).length,120);assert.equal(found.createdAt,target.createdAt);
+});
+test('match-round6: draw presets have three unique names and valid choices',()=>{
+ assert.equal(api.MATCH_DRAW_PRESETS.length,3);assert.equal(new Set(api.MATCH_DRAW_PRESETS.map(p=>p.name)).size,3);
+ for(const p of api.MATCH_DRAW_PRESETS)assert.ok(p.options.length>=2&&p.options.every(s=>s.trim()));
+});
+test('match-round6: group Enter respects composition and private chat reuses room navigation',()=>{
+ const group=readFileSync('src/components/match/MatchGroupView.tsx','utf8'),v=readFileSync('src/views/MatchView.tsx','utf8');
+ assert.match(group,/onKeyDown=.*shiftKey.*isComposing.*pointer:fine/);
+ assert.match(group,/match-member-chip.*onPrivateChat\(profile\)/);assert.match(group,/onPrivateChat\(speaker\)/);
+ assert.match(v,/onPrivateChat=\{p=>\{setGroupsOpen\(false\);openMatch\(p\)/);
+});
+test('match-round6: secrets normalize, unlock exactly at four thresholds, inject only text and reset',()=>{
+ const p=api.MATCH_PROFILES[0],now=2537441744999;
+ let room=api.createMatchRoom(p);
+ for(const threshold of [18,35,60,85]){
+  assert.equal(api.canUnlockMatchSecret({...room,affinity:threshold-1},threshold),false);
+  room=api.addMatchSecret({...room,affinity:threshold},{threshold,text:'  秘闻 '+threshold+'  ',unlockedAt:now});
+  assert.equal(api.canUnlockMatchSecret(room,threshold),false);
+ }
+ room.secrets.push({threshold:18,text:'重复',unlockedAt:1},{threshold:99,text:'非法',unlockedAt:1});
+ const restored=api.parseMatchRooms(JSON.stringify({[p.id]:room}))[p.id];
+ assert.equal(restored.secrets.length,4);
+ const prompt=api.buildMatchSystemParts(p,restored,api.DEFAULT_MATCH_GLOBAL_SETTINGS,'',false,'normal').memorySlot;
+ assert.match(prompt,/TA 曾向你敞开的秘密/);assert.match(prompt,/秘闻 85/);assert.doesNotMatch(prompt,/2537441744999|重复|非法/);
+ assert.deepEqual(api.resetMatchRoom(restored,p,false).room.secrets,[]);
+});
+test('match-round6: secret auxiliary has no phone timestamp or tools; offline fallback is deterministic',async t=>{
+ useMatchMediaStorage(t);
+ const p=api.MATCH_PROFILES[0],now=2537441744999,r={...api.createMatchRoom(p),affinity:18};
+ r.messages.push({...api.makeMatchMessage('user','测试用短句'),timestamp:now});
+ const requests=mockMatchRound3Model(t,()=>JSON.stringify({text:'我有一个小秘密：每次路过街角的小书店，我都会挑一张没有写字的书签。盼着下次见面时，可以和你交换各自写在背面的那一句话。'}));
+ const unlocked=await api.generateMatchSecret(p,r,18,matchRound3Config,new AbortController().signal,now);
+ assert.equal(unlocked.unlockedAt,now);assert.match(unlocked.text,/小秘密/);
+ const body=JSON.stringify(requests[0]);assert.match(body,/测试用短句/);assert.doesNotMatch(body,/2537441744999/);assert.ok(!requests[0].tools?.length);
+ assert.equal(api.offlineMatchSecret(p,18),api.offlineMatchSecret(p,18));
+});
+test('match-round6: every date script completes three acts once and preserves handwritten memories',()=>{
+ const p=api.MATCH_PROFILES[0],memo={id:'memo',text:'手写记忆不可覆盖',source:'manual',createdAt:1};
+ assert.equal(api.MATCH_DATE_SCRIPTS.length,5);
+ for(const script of api.MATCH_DATE_SCRIPTS){
+  let room={...api.createMatchRoom(p),affinity:18,memories:[memo],settings:{customSceneNote:'原始场景'}};
+  room=api.applyMatchDateAction(room,{kind:'start',scriptId:script.id}).room;
+  for(const act of [1,2,3]){
+   assert.equal(room.activeDate.act,act);
+   const res=api.applyMatchDateAction(room,{kind:'choose',id:'1',expected:room.activeDate},2+act);
+   room=res.room; assert.ok(res.actionText.includes(script.acts[act-1].choices[0].text));assert.equal(res.complete,act===3);
+  }
+  assert.equal(room.activeDate,undefined);assert.equal(room.affinity,22);assert.deepEqual(room.memories.find(m=>m.id==='memo'),memo);
+  assert.ok(room.memories.some(m=>m.text.includes(script.title)));assert.ok(room.milestones.some(m=>m.kind==='date'));assert.equal(room.settings.customSceneNote,'原始场景');
+ }
+});
+test('match-round6: date round-trips progress, rejects stale clicks and cancel removes temporary scene',()=>{
+ const p=api.MATCH_PROFILES[0],r=api.createMatchRoom(p),script=api.MATCH_DATE_SCRIPTS[0];
+ const start=api.applyMatchDateAction(r,{kind:'start',scriptId:script.id}).room;
+ const act2=api.applyMatchDateAction(start,{kind:'choose',id:'2',expected:start.activeDate}).room;
+ const saved=api.parseMatchRooms(JSON.stringify({[p.id]:act2}))[p.id];
+ assert.deepEqual(saved.activeDate,act2.activeDate);
+ assert.throws(()=>api.applyMatchDateAction(saved,{kind:'choose',id:'2',expected:start.activeDate}),/进度已变化/);
+ const stopped=api.applyMatchDateAction(saved,{kind:'cancel'}).room;assert.equal(stopped.activeDate,undefined);assert.equal(stopped.affinity,r.affinity);
+ const prompt=api.buildMatchSystemParts(p,saved,api.DEFAULT_MATCH_GLOBAL_SETTINGS,'',false,'normal');
+ assert.ok(JSON.stringify(prompt).includes(script.acts[1].scene));
+ assert.ok(!JSON.stringify(api.buildMatchSystemParts(p,stopped,api.DEFAULT_MATCH_GLOBAL_SETTINGS,'',false,'normal')).includes(script.acts[1].scene));
+});
+test('match-round6: inner thought clamps persisted text and ignores non-text, users and call cards',()=>{
+ const p=api.MATCH_PROFILES[0],r=api.createMatchRoom(p);
+ r.messages=[api.makeMatchMessage('assistant','普通文字'),api.makeMatchMessage('user','用户文字'),api.makeMatchMessage('assistant','图片','generated'),api.makeMatchMessage('assistant','通话',undefined,{callMeta:{direction:'incoming',status:'connected',durationSec:20}})].map(m=>({...m,innerThought:' \n'+'🪶'.repeat(161)}));
+ const restored=api.parseMatchRooms(JSON.stringify({[p.id]:r}))[p.id];
+ assert.equal(Array.from(restored.messages[0].innerThought??'').length,160);assert.ok(restored.messages.slice(1).every(m=>m.innerThought===undefined));
+});
+test('match-round6: actual rich chat and thought auxiliary payload omit private thought, manual image and clock',async t=>{
+ useMatchMediaStorage(t);
+ const profile=api.MATCH_PROFILES[0],r=api.createMatchRoom(profile),now=2537441744999;
+ const a={...api.makeMatchMessage('assistant','正常回复'),timestamp:now-1,innerThought:'PRIVATE_THOUGHT_R6'};
+ r.messages.push(a,{...api.makeMatchMessage('assistant','MANUAL_IMAGE_R6','generated'),timestamp:now},{...api.makeMatchMessage('user','继续说'),timestamp:now+1});
+ const requests=mockMatchRound3Model(t,(_,n)=>n===1?'收到。':JSON.stringify({thought:'这句话在心里转了好几圈，我很想知道你是不是也听出了我藏起来的那一半。'}));
+ await api.generateMatchReplyRich(profile,r,matchRound3Config,new AbortController().signal,{globalSettings:{...api.DEFAULT_MATCH_GLOBAL_SETTINGS,jailbreakMode:'off'},emergencyLocked:true});
+ const thought=await api.generateMatchInnerThought(profile,r,a,matchRound3Config,new AbortController().signal);
+ assert.ok(thought.length>=20&&thought.length<=60);assert.equal(requests.length,2);
+ for(const body of requests){const payload=JSON.stringify(body.messages);assert.match(payload,/正常回复/);assert.doesNotMatch(payload,/PRIVATE_THOUGHT_R6|MANUAL_IMAGE_R6|253744174499/);assert.ok(!body.tools?.length);}
+ assert.doesNotMatch(api.buildMatchAuxiliaryContext(profile,r,10),/PRIVATE_THOUGHT_R6/);
+});
+test('match-round6: migration does not export thought but retains fictional unlocked secrets',t=>{
+ const disk=useMatchMediaStorage(t),p=api.MATCH_PROFILES[0],r=api.createMatchRoom(p);
+ r.messages[0].innerThought='MIGRATION_THOUGHT_R6';r.secrets=[{threshold:18,text:'备份小说秘闻',unlockedAt:99}];
+ disk.set('ycy_tavern_ai_matches',JSON.stringify({[p.id]:r}));
+ const data=api.SignInCodeEngine.generateSignInCode().jsonStr;
+ assert.doesNotMatch(data,/MIGRATION_THOUGHT_R6|innerThought/);assert.match(data,/备份小说秘闻/);
+});
+test('match-round6: speech queue advances in order and skips user, call, tools and pure image',()=>{
+ const make=(id,extra={})=>({id,role:'assistant',content:'候选 '+id,timestamp:1,...extra});
+ const rows=[make('user',{role:'user'}),make('empty',{content:' '}),make('first'),make('call',{callMeta:{}}),make('tool',{toolCalls:[{}]}),make('pic',{imageKind:'generated'}),make('last')];
+ assert.deepEqual(api.selectMatchSpeechQueue(rows,'user').map(m=>m.id),['first','last']);
+ assert.deepEqual(api.selectMatchSpeechQueue(rows,'last').map(m=>m.id),['last']);
+ assert.deepEqual(api.selectMatchSpeechQueue(rows,'absent'),[]);
+ assert.deepEqual(api.selectMatchSpeechQueue(rows.slice(0,2)),[]);
+});
+test('match-round6: single room export strips device pointers, manual images, consent and thoughts and remaps IDs',()=>{
+ const p=api.MATCH_PROFILES[0],r=api.createMatchRoom(p);
+ r.settings={wallpaperPreset:'custom',wallpaperImageId:'match_bg_fixture',hardwareEnabled:true,connectionProfileId:'device_pointer'};
+ r.messages=[{...api.makeMatchMessage('assistant','普通消息 data:image/png;base64,aGk='),id:'match_device_image_key',innerThought:'隐私片段'},{...api.makeMatchMessage('assistant','manual image fixture','generated'),id:'device_photo'}];
+ const raw=api.serializeMatchRoom(p,r);
+ assert.doesNotMatch(raw,/innerThought|隐私片段|wallpaperImageId|match_bg_fixture|device_pointer|match_device_image_key|device_photo|data:image|manual image fixture/);
+ assert.equal(JSON.parse(raw).format,'ycy-match-room');
+ const restored=api.parseMatchRoomTransfer(raw,p);assert.equal(restored.messages.length,1);assert.notEqual(restored.messages[0].id,r.messages[0].id);
+ assert.equal(restored.settings?.hardwareEnabled??false,false);
+});
+test('match-round6: transfer rejects other profiles, malformed JSON and >2MB UTF-8',()=>{
+ const [p,q]=api.MATCH_PROFILES,raw=api.serializeMatchRoom(p,api.createMatchRoom(p));
+ assert.throws(()=>api.parseMatchRoomTransfer(raw,q),/不属于当前角色/);
+ assert.throws(()=>api.parseMatchRoomTransfer('oops',p),/有效/);assert.throws(()=>api.parseMatchRoomTransfer(raw.replace('"version":1','"version":2'),p),/格式/);
+ assert.throws(()=>api.parseMatchRoomTransfer('汉'.repeat(700000),p),/2 MB/);
+ const value=JSON.parse(raw);value.exportedRoom.messages[0].timestamp=9e20;
+ assert.throws(()=>api.parseMatchRoomTransfer(JSON.stringify(value),p),/格式/);
+});
+test('match-round6: theme and interaction controls are present and new panels are lazy',()=>{
+ const css=readFileSync('src/views/matchView.css','utf8'),drawer=readFileSync('src/components/match/MatchProfileDrawer.tsx','utf8');
+ const play=readFileSync('src/components/match/MatchPlayPanel.tsx','utf8'),extras=readFileSync('src/components/match/MatchRoomExtras.tsx','utf8');
+ const view=readFileSync('src/views/MatchView.tsx','utf8'),promises=readFileSync('src/components/match/MatchPromisesSection.tsx','utf8');
+ assert.match(css,/\[data-theme=["']?dark["']?\] \.match-letter-paper/);assert.match(css,/data-clean-view.+match-director/);
+ assert.match(drawer,/React\.lazy\(.+MatchRoomTransferSection/);assert.match(play,/lazy\(.+MatchDatePanel/);assert.match(extras,/lazy\(.+MatchSecretsSection/);
+ const src=readFileSync('src/core/match/matchRoomTransfer.ts','utf8');assert.match(src,/addMatchBranch\(original,'导入前主线'\)/);assert.match(view,/prepareMatchRoomImport\(room,action\.room,alive,\(\)=>window\.confirm/);
+ assert.match(promises,/待兑现.*已兑现/);
+});
+
+test('match-round6: import preparation protects prior mainline and never erases full branches',async t=>{
+ const disk=useMatchMediaStorage(t);disk.set(api.MATCH_BRANCH_KEY,'{}');
+ const p=api.MATCH_PROFILES[0],original=api.createMatchRoom(p);
+ const next={...original,messages:[api.makeMatchMessage('assistant','还原测试')],settings:{hardwareEnabled:true}};
+ const restored=await api.prepareMatchRoomImport(original,next,()=>true,()=>assert.fail('unexpected confirmation'));
+ assert.equal(restored.settings.hardwareEnabled,false);assert.equal(restored.messages[0].content,'还原测试');
+ assert.equal((await api.loadMatchBranches(p.id))[0].room.messages[0].content,original.messages[0].content);
+ for(let i=1;i<5;i++)await api.addMatchBranch(original,'测试 '+i);
+ const old=disk.get(api.MATCH_BRANCH_KEY);
+ await assert.rejects(api.prepareMatchRoomImport(original,next,()=>true,()=>false),/取消/);
+ await api.prepareMatchRoomImport(original,next,()=>true,()=>true);
+ assert.equal(disk.get(api.MATCH_BRANCH_KEY),old);
+ await assert.rejects(api.prepareMatchRoomImport(original,next,()=>false,()=>true),/已变化/);
 });

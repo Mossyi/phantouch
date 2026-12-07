@@ -1,4 +1,5 @@
 import {MATCH_GIFTS,MATCH_FATE_NAMES} from '../../core/match/matchSocial';
+import {canMatchInnerThought} from '../../core/match/matchRooms';
 import {formatMatchCallDuration} from '../../core/match/matchRooms';
 import {MATCH_REACTIONS,type MatchReaction} from '../../core/match/matchRooms';
 import React, { useMemo, useState } from 'react';
@@ -83,6 +84,8 @@ export interface MatchBubbleContentProps {
   speakingThis: boolean;
   onToggleSelect: () => void;
   onSpeak: () => void;
+  onThought:()=>void;
+  thinking:boolean;
   onRegenerate: () => void;
   onSwipe: (delta: number) => void;
   onEditSave: (nextContent: string, resendAfter?: boolean) => void;
@@ -110,7 +113,7 @@ export const MatchBubbleContent = React.memo(function MatchBubbleContent({
   busy,
   speakingThis,
   onToggleSelect,
-  onSpeak,
+  onSpeak,onThought,thinking,
   onRegenerate,
   onSwipe,
   onEditSave,
@@ -121,6 +124,7 @@ export const MatchBubbleContent = React.memo(function MatchBubbleContent({
   renderStoredImage,
   onFork, onQuote, onRemember,onPromise, onStar, onPoster, onReact, immersiveActions,
 }: MatchBubbleContentProps) {
+  const [thoughtOpen,setThoughtOpen]=React.useState(false);
   const [editing, setEditing] = useState(false);
   const [editText, setEditText] = useState(message.content);
   const [expandedAttach, setExpandedAttach] = useState<Record<number, boolean>>({});
@@ -241,6 +245,7 @@ export const MatchBubbleContent = React.memo(function MatchBubbleContent({
         </div>
       )}
 
+      {!editing&&selected&&thoughtOpen&&message.innerThought&&canMatchInnerThought(message)&&<p className="match-inner-thought">💭 {message.innerThought}</p>}
       {!editing && (message.starred || message.reaction) && <div className="match-bubble-badges">{message.starred && <span aria-label="已收藏金句">★</span>}{message.reaction && <button type="button" aria-label={"取消回应 "+message.reaction} onClick={()=>message.reaction&&onReact(message.reaction)}>{message.reaction}</button>}</div>}
       {!editing && (selected || isLatestAssistant) && (
         <div className={`match-msg-actions${selected ? ' match-msg-actions-full' : ''}`}>
@@ -265,6 +270,7 @@ export const MatchBubbleContent = React.memo(function MatchBubbleContent({
           )}
           {selected && (
             <>
+              {canMatchInnerThought(message)&&<button type="button" disabled={thinking||(!message.innerThought&&busy)} aria-expanded={thoughtOpen&&!!message.innerThought} onClick={()=>{if(message.innerThought){setThoughtOpen(x=>!x);return;}setThoughtOpen(true);onThought();}}>{thinking?'正在读取心声…':message.innerThought&&thoughtOpen?'收起心声':'💭 偷看心声'}</button>}
               <div className="match-reactions" aria-label="快捷回应">{MATCH_REACTIONS.map(reaction=><button type="button" key={reaction} aria-pressed={message.reaction===reaction} onClick={()=>onReact(reaction)}>{reaction}</button>)}</div>
               {message.content && <><button type="button" aria-pressed={!!message.starred} onClick={onStar}>{message.starred?'取消金句':'⭐ 收藏金句'}</button><button type="button" disabled={!message.content.trim()} onClick={onPoster}>🖼️ 生成海报</button></>}
 

@@ -6,8 +6,8 @@ import {appendMatchGroupMessage,createMatchGroup,deleteMatchGroup,editMatchGroup
 import {MatchModal} from './MatchModal';
 import {MatchAvatar} from './MatchAvatar';
 
-export function MatchGroupView({profiles,candidateIds,settings,config,onClose}:{
- profiles:readonly MatchProfile[];candidateIds:ReadonlySet<string>;settings:MatchGlobalSettings;config:LLMConfig;onClose():void;
+export function MatchGroupView({profiles,candidateIds,settings,config,onClose,onPrivateChat}:{
+ profiles:readonly MatchProfile[];candidateIds:ReadonlySet<string>;settings:MatchGlobalSettings;config:LLMConfig;onClose():void;onPrivateChat(profile:MatchProfile):void;
 }){
  const [groups,setGroups]=useState<MatchGroupRoom[]>([]),[ready,setReady]=useState(false),[current,setCurrent]=useState<string|null>(null);
  const [chosen,setChosen]=useState<string[]>([]),[name,setName]=useState(''),[scene,setScene]=useState(''),[editing,setEditing]=useState(false);
@@ -83,13 +83,14 @@ export function MatchGroupView({profiles,candidateIds,settings,config,onClose}:{
  }
  const showMessage=(m:MatchGroupMessage)=>{
    const speaker=byId.get(m.speakerId??'');
-   return <article key={m.id} className="match-group-message">{speaker&&<MatchAvatar profile={speaker} size="sm"/>}<div><strong>{m.role==='user'?'你':speaker?.name??'已移除角色'}</strong><p>{m.content}</p></div>
+   return <article key={m.id} className="match-group-message">{speaker&&<button type="button" aria-label={"私聊 "+speaker.name} onClick={()=>onPrivateChat(speaker)}><MatchAvatar profile={speaker} size="sm"/></button>}<div><strong>{m.role==='user'?'你':speaker?.name??'已移除角色'}</strong><p>{m.content}</p></div>
    <button type="button" className="match-btn-ghost" disabled={busy} onClick={()=>room&&window.confirm('删除这条消息？')&&void work(async()=>setRoom(await deleteMatchGroupMessage(room.id,m.id)))}>删除</button></article>;
  };
  return <MatchModal theme={settings.theme} label="三人小群" className="match-library" onClose={onClose}><div className="match-round2-panel match-group-panel" data-allow-scroll="true">
   <header className="match-library-head"><h2>{room?.name??'3 人小群'}</h2><div className="match-discovery-actions">{room&&<button type="button" onClick={closeRoom}>返回列表</button>}<button type="button" onClick={onClose}>关闭</button></div></header>
   {note&&<p role="status">{note}</p>}
   {room?<>
+    <div className="match-discovery-actions" aria-label="群成员">{room.memberIds.map(id=>{const profile=byId.get(id);return profile?<button key={id} type="button" className="match-member-chip" onClick={()=>onPrivateChat(profile)}><MatchAvatar profile={profile} size="sm"/>{profile.name}</button>:null;})}</div>
     <p>{room.scene||'轻松聊聊'}{gone?' · 有成员已删除，群聊仅供查看。':' · 仅文本，不控制硬件'}</p>
     <div className="match-discovery-actions"><button type="button" disabled={busy} onClick={()=>{setEditing(!editing);setName(room.name);setScene(room.scene);}}>群设置</button><button type="button" disabled={busy} onClick={()=>{if(window.confirm('删除这个小群与群记录？'))void work(async()=>{await deleteMatchGroup(room.id);setGroups(old=>old.filter(g=>g.id!==room.id));closeRoom();});}}>删除小群</button></div>
     {editing&&<section className="match-group-settings">
@@ -103,7 +104,7 @@ export function MatchGroupView({profiles,candidateIds,settings,config,onClose}:{
     <div className="match-group-log" role="log" aria-live="polite">{room.messages.map(showMessage)}{typing&&<article className="match-group-message"><div><strong>{typing.speaker} 正在输入…</strong>{typing.text&&<p>{typing.text}</p>}</div></article>}<div ref={end}/></div>
     {busy&&<button type="button" className="match-btn-ghost" onClick={()=>lock.current?.abort()}>停止当前操作</button>}
     {!!suggestions.length&&<div className="match-discovery-actions">{suggestions.map(line=><button type="button" key={line} disabled={busy} onClick={()=>changeDraft(room.id,draft.trim()?draft+'\n'+line:line)}>{line}</button>)}</div>}
-    <form onSubmit={e=>{e.preventDefault();send();}}><label className="match-field">群消息<textarea value={draft} disabled={busy||gone} maxLength={2000} onChange={e=>changeDraft(room.id,e.target.value)} onBlur={()=>void persistDraft()}/></label>
+    <form onSubmit={e=>{e.preventDefault();send();}}><label className="match-field">群消息<textarea value={draft} disabled={busy||gone} maxLength={2000} onChange={e=>changeDraft(room.id,e.target.value)} onBlur={()=>void persistDraft()} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing&&e.keyCode!==229&&window.matchMedia?.("(hover:hover) and (pointer:fine)").matches){e.preventDefault();send();}}}/></label>
       <div className="match-discovery-actions">{room.memberIds.map(id=><button type="button" key={id} disabled={busy||gone} aria-pressed={first===id} onClick={()=>setFirst(first===id?undefined:id)}>＠{byId.get(id)?.name??'已移除'}</button>)}
       <button type="submit" disabled={busy||gone||!draft.trim()}>发送</button><button type="button" disabled={busy||gone||!room.messages.length} onClick={()=>send(true)}>让另一位插嘴</button>
       <button type="button" disabled={busy||gone||!recentAssistant} onClick={reroll}>重生成上一条</button>

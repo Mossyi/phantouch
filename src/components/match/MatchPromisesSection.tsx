@@ -5,6 +5,8 @@ import {buildMatchAuxiliaryContext,type MatchRoom} from '../../core/match/matchR
 import {MAX_MATCH_PROMISES,normalizeMatchPromises,type MatchPromiseAction} from '../../core/match/matchSocial';
 export function MatchPromisesSection({profile,room,config,onAction}:{profile:MatchProfile;room:MatchRoom;config:LLMConfig;onAction(action:MatchPromiseAction):Promise<void>}){
  const [title,setTitle]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
+ const [filter,setFilter]=useState<'all'|'open'|'done'>('all');
+ const [editing,setEditing]=useState<{id:string;title:string}|null>(null);
  const current=normalizeMatchPromises(room.promises),task=useRef<AbortController|null>(null),alive=useRef(false);
  useEffect(()=>{alive.current=true;return()=>{alive.current=false;task.current?.abort();};},[]);
  async function work(fn:(signal:AbortSignal)=>Promise<void>){
@@ -15,7 +17,8 @@ export function MatchPromisesSection({profile,room,config,onAction}:{profile:Mat
  }
  const max=current.length>=MAX_MATCH_PROMISES;
  return <section className="match-milestones match-promises" aria-label="我们的约定">
-  <h3>我们的约定 · {current.length}/20</h3>
+  <h3>我们的约定 · {current.length}/20</h3><p>已兑现 {current.filter(p=>p.done).length} / {current.length}</p>
+  <div className="match-discovery-actions">{([["all","全部"],["open","待兑现"],["done","已兑现"]] as const).map(([key,label])=><button type="button" key={key} aria-pressed={filter===key} onClick={()=>{setFilter(key);setEditing(null);}}>{label}</button>)}</div>
   <form onSubmit={e=>{e.preventDefault();if(!title.trim())return;void work(async()=>{await onAction({kind:'add',titles:[title]});if(alive.current)setTitle('');});}}>
    <label className="match-field">写下一个约定<input maxLength={120} value={title} onChange={e=>setTitle(e.target.value)} placeholder="下次一起聊那本书"/></label>
    <div className="match-discovery-actions">
@@ -31,9 +34,9 @@ export function MatchPromisesSection({profile,room,config,onAction}:{profile:Mat
    </div>
   </form>
   {notice&&<p role="status">{notice}</p>}
-  <ul>{current.map(item=><li key={item.id}>
-   <label><input type="checkbox" disabled={busy} checked={item.done} onChange={()=>void work(()=>onAction({kind:'toggle',id:item.id}))}/> {item.title}</label>
-   <button type="button" disabled={busy} onClick={()=>void work(()=>onAction({kind:'remove',id:item.id}))}>删除</button>
+  <ul>{current.filter(item=>filter==="all"||item.done===(filter==="done")).map(item=><li key={item.id}>
+   {editing?.id===item.id?<form onSubmit={e=>{e.preventDefault();void work(async()=>{await onAction({kind:'edit',id:item.id,title:editing.title});if(alive.current)setEditing(null);});}}><input aria-label="编辑约定" value={editing.title} maxLength={240} onChange={e=>setEditing({...editing,title:e.target.value})}/><button type="submit" disabled={busy||!editing.title.trim()}>保存</button><button type="button" onClick={()=>setEditing(null)}>取消</button></form>:<><label><input type="checkbox" disabled={busy} checked={item.done} onChange={()=>void work(()=>onAction({kind:'toggle',id:item.id}))}/> {item.title}</label>
+   <button type="button" disabled={busy} onClick={()=>setEditing({id:item.id,title:item.title})}>编辑</button><button type="button" disabled={busy} onClick={()=>void work(()=>onAction({kind:'remove',id:item.id}))}>删除</button></>}
   </li>)}</ul>
  </section>;
 }

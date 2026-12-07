@@ -7,11 +7,13 @@ import type {MatchProfile} from "../../core/match/matchProfiles";
 import {MatchBranchesPanel,type MatchBranchAction} from './MatchBranchesPanel';
 
 const MatchPromisesSection=lazy(()=>import('./MatchPromisesSection').then(m=>({default:m.MatchPromisesSection})));
+import type {MatchSecretEntry} from '../../core/match/matchSecrets';
+const MatchSecretsSection=lazy(()=>import('./MatchSecretsSection').then(m=>({default:m.MatchSecretsSection})));
 const labels={rain:'细雨',sea:'海浪',cafe:'咖啡馆',fireplace:'壁炉',night_forest:'夏夜虫鸣',heartbeat:'心跳'} as const;
 export interface MatchAmbientControls {playing:boolean;error:string;play(sound?:MatchRoomSettings['ambientSound'],gain?:number):Promise<void>;stop():void;setVolume(value:number):void}
-export function MatchRoomExtras({profile,room,globalSettings,update,updateGlobal,ambient,onBranch,branchBusy,config,onPromise,openLetters}:{
+export function MatchRoomExtras({profile,room,globalSettings,update,updateGlobal,ambient,onBranch,branchBusy,config,onPromise,openLetters,onSecret}:{
   profile:MatchProfile;room:MatchRoom;globalSettings:MatchGlobalSettings;update(patch:Partial<MatchRoomSettings>):void;updateGlobal(patch:Partial<MatchGlobalSettings>):void;
-  config:LLMConfig;onPromise(action:MatchPromiseAction):Promise<void>;openLetters():void;
+  config:LLMConfig;onPromise(action:MatchPromiseAction):Promise<void>;openLetters():void;onSecret(entry:MatchSecretEntry,signal:AbortSignal,original:MatchRoom):Promise<void>;
   ambient:MatchAmbientControls;onBranch(action:MatchBranchAction):Promise<void>;branchBusy:boolean;
 }) {
   const [bondBusy,setBondBusy]=useState(false),[bondNotice,setBondNotice]=useState("");
@@ -51,6 +53,7 @@ export function MatchRoomExtras({profile,room,globalSettings,update,updateGlobal
       {!!room.milestones?.length&&<ol>{room.milestones.map(m=><li key={m.kind}>{MATCH_MILESTONE_NAMES[m.kind]} <time>{new Date(m.at).toLocaleDateString('zh-CN')}</time></li>)}</ol>}
     </section>
     <Suspense fallback={null}><MatchPromisesSection key={room.profileId} profile={profile} room={room} config={config} onAction={onPromise}/></Suspense>
+    <Suspense fallback={null}><MatchSecretsSection key={room.profileId} room={room} profile={profile} config={config} onSecret={onSecret}/></Suspense>
     <MatchBranchesPanel profileId={room.profileId} busy={branchBusy} onAction={onBranch}/>
   </>;
 }

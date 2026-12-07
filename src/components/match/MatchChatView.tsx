@@ -7,7 +7,7 @@ import { MatchBubbleContent } from './MatchBubbleContent';
 import { MatchStoredImage } from './MatchMessageMedia';
 
 export type MatchMessageAction =
-  | { kind: 'select' | 'speak' | 'regenerate' | 'copy' | 'rewind' | 'delete' | 'quote' | 'remember' | 'star' | 'poster' | 'fork' | 'promise' }
+  | { kind: 'select' | 'speak' | 'regenerate' | 'copy' | 'rewind' | 'delete' | 'quote' | 'remember' | 'star' | 'poster' | 'fork' | 'promise' | 'thought' }
   | { kind: 'react'; reaction: MatchReaction }
   | { kind: 'swipe'; delta: number }
   | { kind: 'edit'; content: string; resend?: boolean }
@@ -16,12 +16,12 @@ export type MatchMessageAction =
 type RowProps = {
   message: MatchMessage; profile: MatchProfile; timeDivider: boolean; located: boolean;
   selected: boolean; latest: boolean; lastAssistant: boolean; lastUser: boolean;
-  busy: boolean; speaking: boolean; immersive: boolean;
+  busy: boolean; speaking: boolean; immersive: boolean; thinking:boolean;
   onAction: (message: MatchMessage, action: MatchMessageAction) => void;
   onPreview: (image: string) => void;
 };
 const MatchMessageRow = React.memo(function MatchMessageRow({
-  message, profile, timeDivider, located, selected, latest, lastAssistant, lastUser, busy, speaking, immersive, onAction, onPreview,
+  message, profile, timeDivider, located, selected, latest, lastAssistant, lastUser, busy, speaking, immersive, thinking, onAction, onPreview,
 }: RowProps) {
   const touch=useRef<{x:number;y:number}|null>(null);
   const at = new Date(message.timestamp);
@@ -45,6 +45,7 @@ const MatchMessageRow = React.memo(function MatchMessageRow({
       <MatchBubbleContent message={message} isLatest={latest} isLatestAssistant={lastAssistant} isLatestUser={lastUser}
         selected={selected} busy={busy} speakingThis={speaking} immersiveActions={immersive}
         onToggleSelect={() => onAction(message, {kind:'select'})}
+        thinking={thinking} onThought={()=>onAction(message,{kind:'thought'})}
         onSpeak={() => onAction(message, {kind:'speak'})}
         onRegenerate={() => onAction(message, {kind:'regenerate'})}
         onSwipe={delta => onAction(message, {kind:'swipe', delta})}
@@ -67,12 +68,12 @@ const MatchMessageRow = React.memo(function MatchMessageRow({
 interface MatchChatViewProps {
   messages: readonly MatchMessage[]; start: number; profile: MatchProfile;
   located: string | null; selected: string | null; lastAssistant?: string; lastUser?: string;
-  busy: boolean; speaking: string | null; immersive: boolean;
+  busy: boolean; speaking: string | null; immersive: boolean; thinking:string|null;
   onAction: RowProps['onAction']; onPreview: RowProps['onPreview'];
 }
 
 export const MatchChatView = React.memo(function MatchChatView({
-  messages, start, profile, located, selected, lastAssistant, lastUser, busy, speaking, immersive, onAction, onPreview,
+  messages, start, profile, located, selected, lastAssistant, lastUser, busy, speaking, immersive, thinking, onAction, onPreview,
 }: MatchChatViewProps) {
   return <>{messages.slice(start).map((message, offset) => {
     const index = start + offset;
@@ -81,6 +82,6 @@ export const MatchChatView = React.memo(function MatchChatView({
       timeDivider={!prev || offset === 0 || message.timestamp - prev.timestamp >= 300_000}
       located={located === message.id} selected={selected === message.id} busy={busy}
       latest={index === messages.length - 1} lastAssistant={lastAssistant === message.id} lastUser={lastUser === message.id}
-      speaking={speaking === message.id} immersive={immersive} onAction={onAction} onPreview={onPreview} />;
+      speaking={speaking === message.id} thinking={thinking===message.id} immersive={immersive} onAction={onAction} onPreview={onPreview} />;
   })}</>;
 });

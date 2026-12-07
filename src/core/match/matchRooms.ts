@@ -1,3 +1,5 @@
+import {normalizeMatchSecrets,type MatchSecretEntry} from './matchSecrets';
+import {getMatchDateScript,normalizeMatchDate,stepMatchDate,type MatchDateState,type MatchDateAction} from './matchDates';
 import {MATCH_GIFTS,MATCH_FATE_NAMES,normalizeMatchFate,normalizeMatchPromises,MAX_MATCH_PROMISES,type MatchPromise,type MatchPromiseAction,type MatchFate,normalizeMatchGift,normalizeMatchCallMeta,normalizeMatchMood,normalizeMatchRemark,normalizeMatchRoomTag,type MatchGift,type MatchCallMeta,type MatchRoomTag,type MatchMood} from './matchSocial';
 export {inferMatchMood,estimateMatchVoiceSeconds} from './matchSocial';
 import {buildReplyLengthNudge,normalizeReplyLengthTarget,type TavernReplyLengthTarget} from '../tavern/tavernReplyLength';
@@ -355,6 +357,7 @@ export interface MatchMessage {
   voiceMode?:true;
   gift?:MatchGift;
   fateMeta?:MatchFate;
+  innerThought?:string;
   callMeta?:MatchCallMeta;
   reaction?: MatchReaction;
   replyGroupId?: string;
@@ -409,6 +412,9 @@ export interface MatchRoom {
   callCount?: number;
   callTotalSec?: number;
   promises?:MatchPromise[];
+  secrets?:MatchSecretEntry[];
+  activeDate?:MatchDateState;
+  dateRecap?:string;
 }
 
 export type MatchRooms = Record<string, MatchRoom>;
@@ -590,9 +596,9 @@ export const editMatchMessage = (
       if (message.role === 'assistant' && Array.isArray(message.swipes) && message.swipes.length > 0) {
         const idx = Math.min(message.swipes.length - 1, Math.max(0, message.swipeIndex ?? message.swipes.length - 1));
         const nextSwipes = message.swipes.map((item, i) => (i === idx ? bounded : item));
-        return { ...message, content: bounded, swipes: nextSwipes, swipeIndex: idx };
+        return { ...message, content: bounded, innerThought:undefined, swipes: nextSwipes, swipeIndex: idx };
       }
-      return { ...message, content: bounded };
+      return { ...message, content: bounded, innerThought:undefined };
     }),
   };
 };
@@ -671,6 +677,9 @@ export const resetMatchRoom = (
       callCount: keepMemories ? room.callCount : undefined,
       callTotalSec: keepMemories ? room.callTotalSec : undefined,
       promises: keepMemories ? room.promises : [],
+      secrets: keepMemories ? room.secrets : [],
+      dateRecap: keepMemories ? room.dateRecap : undefined,
+      activeDate:undefined,
       milestones: keepMemories ? room.milestones : [{kind:'first',at:Date.now()}],
       settings: keepMemories ? room.settings : normalizeRoomSettings({...room.settings,wallpaperImageId:undefined,wallpaperPreset:room.settings?.wallpaperPreset==='custom'?'default':room.settings?.wallpaperPreset}),
     },
@@ -702,6 +711,7 @@ export const recordMatchMessageSwipe = (
       return {
         ...message,
         content: bounded,
+        innerThought:undefined,
         swipes: nextSwipes,
         swipeIndex: nextSwipes.length - 1,
         timestamp: Date.now(),
@@ -726,6 +736,7 @@ export const switchMatchMessageSwipe = (
     return {
       ...message,
       swipeIndex: nextIdx,
+      innerThought:nextIdx===current?message.innerThought:undefined,
       content: message.swipes[nextIdx],
       swipeToolCalls: message.swipes.map((_, index) => message.swipeToolCalls?.[index]
         ?? (!message.swipeToolCalls && index === current ? normalizeToolLogs(message.toolCalls) : undefined) ?? null),
@@ -897,6 +908,7 @@ export const parseMatchRooms = (raw: string | null, custom: readonly MatchProfil
           content: truncateMatchText(message.content, message.role === 'assistant' ? MAX_STORED_REPLY_LENGTH : MAX_MATCH_USER_INPUT_LENGTH),
           timestamp: message.timestamp,
           ...normalizeMatchMessageMeta({...message,imageKind:validKind}),
+          ...(canMatchInnerThought({...message,imageKind:validKind,toolCalls})&&normalizeMatchInnerThought(message.innerThought)?{innerThought:normalizeMatchInnerThought(message.innerThought)}:{}),
           ...(message.starred === true ? {starred:true} : {}),
           ...(MATCH_REACTIONS.includes(message.reaction as MatchReaction) ? {reaction:message.reaction} : {}),
           ...(validKind ? { imageKind: validKind } : {}),
@@ -923,6 +935,9 @@ export const parseMatchRooms = (raw: string | null, custom: readonly MatchProfil
         pinned: room.pinned === true,
         milestones: normalizeMatchMilestones(room.milestones),
         ...(Array.isArray(room.promises)?{promises:normalizeMatchPromises(room.promises)}:{}),
+        ...(Array.isArray(room.secrets)?{secrets:normalizeMatchSecrets(room.secrets)}:{}),
+        ...(room.activeDate?{activeDate:normalizeMatchDate(room.activeDate)}:{}),
+        ...(typeof room.dateRecap==="string"&&room.dateRecap.trim()?{dateRecap:room.dateRecap.trim().slice(0,300)}:{}),
         ...(Number.isSafeInteger(room.callCount)&&room.callCount!>=0?{callCount:room.callCount}:{}),
         ...(Number.isSafeInteger(room.callTotalSec)&&room.callTotalSec!>=0?{callTotalSec:room.callTotalSec}:{}),
         ...(memories ? { memories } : {}),
@@ -1031,7 +1046,7 @@ export const buildMatchPreference = (favorites: readonly string[], rooms: MatchR
 };
 
 export const isUntouchedMatchRoom = (room: MatchRoom, profile: MatchProfile, isFavorite: boolean): boolean =>
-  !room.pinned && !isFavorite && !room.draft?.trim() && !room.memories?.length && !room.promises?.length
+  !room.pinned && !isFavorite && !room.draft?.trim() && !room.memories?.length && !room.promises?.length && !room.secrets?.length && !room.activeDate && !room.dateRecap
     && room.messages.length === 1 && room.messages[0].role === 'assistant'
     && !room.messages[0].imageKind && room.messages[0].content === profile.opener;
 
@@ -1322,6 +1337,11 @@ export const buildMatchSystemParts = (
   const playerProfileSlot = playerParts.join('\n');
 
   const memoryParts: string[] = [buildMatchRelationshipContext(thread)];
+  const unlocked=normalizeMatchSecrets(thread.secrets);
+  if(unlocked.length)memoryParts.push("【TA 曾向你敞开的秘密】\n"+unlocked.map(item=>"- "+item.text).join("\n"));
+  const date=normalizeMatchDate(thread.activeDate),scene=date&&getMatchDateScript(date.scriptId)?.acts[date.act-1].scene;
+  if(scene)memoryParts.push("【互动约会临时场景】"+scene);
+  if(thread.dateRecap)memoryParts.push("【近期约会回忆】"+thread.dateRecap);
   const activePromises=normalizeMatchPromises(thread.promises).filter(item=>!item.done).sort((a,b)=>b.createdAt-a.createdAt).slice(0,3);
   if(activePromises.length)memoryParts.push("【你们尚未兑现的小约定】\n"+activePromises.map(item=>"- "+item.title.replace(/[\r\n]+/g," ")).join("\n"));
   const tempo=buildReplyLengthNudge(roomSettings?.replyLength??globalSettings.replyLength);
@@ -1458,7 +1478,7 @@ export const MATCH_WALLPAPERS = ['default','rose','midnight','rainy','sunset','c
 export type MatchWallpaper = typeof MATCH_WALLPAPERS[number];
 export const MATCH_MILESTONE_NAMES = {
   first:'初次相遇', stage18:'渐入佳境', stage35:'升温暧昧', stage60:'心意相通', stage85:'深度羁绊',
-  selfie:'收到第一张照片', gift:'第一次互赠心意', call:'首次语音连麦', promise:'兑现第一个约定', text50:'聊满 50 句', text100:'聊满 100 句',
+  selfie:'收到第一张照片', gift:'第一次互赠心意', call:'首次语音连麦', promise:'兑现第一个约定', date:'完成第一次互动约会', text50:'聊满 50 句', text100:'聊满 100 句',
 } as const;
 type MilestoneKind = keyof typeof MATCH_MILESTONE_NAMES;
 export interface MatchMilestone {kind: MilestoneKind; at:number}
@@ -1474,7 +1494,7 @@ export function normalizeMatchMilestones(value: unknown): MatchMilestone[] {
   }
   return items;
 }
-export function trackMatchMilestones(previous: MatchRoom, next: MatchRoom, at = Date.now(), event?: 'call'|'gift'|'promise'): MatchRoom {
+export function trackMatchMilestones(previous: MatchRoom, next: MatchRoom, at = Date.now(), event?: 'call'|'gift'|'promise'|'date'): MatchRoom {
   const items = normalizeMatchMilestones(next.milestones);
   const add = (kind: MilestoneKind, date = at) => { if (items.length < 24 && !items.some(item => item.kind === kind)) items.push({kind, at:date}); };
   add('first',next.messages[0]?.timestamp ?? at);
@@ -1626,6 +1646,13 @@ export function applyMatchGift(room:MatchRoom, giftValue:MatchGift) {
 
 export function applyMatchPromiseAction(room:MatchRoom, action:MatchPromiseAction, at=Date.now()):MatchRoom {
  const current=normalizeMatchPromises(room.promises);
+ if(action.kind==='edit'){
+  const title=typeof action.title==='string'?Array.from(action.title.trim()).slice(0,120).join(''):'';
+  if(!title)throw new Error('约定不能为空。');
+  if(!current.some(item=>item.id===action.id))throw new Error('这条约定已不存在。');
+  if(current.some(item=>item.id!==action.id&&item.title.normalize('NFKC').toLowerCase()===title.normalize('NFKC').toLowerCase()))throw new Error('已有同名约定。');
+  return {...room,promises:current.map(item=>item.id===action.id?{...item,title}:item)};
+ }
  if(action.kind==='remove')return {...room,promises:current.filter(item=>item.id!==action.id)};
  if(action.kind==='toggle'){
   const prior=current.find(item=>item.id===action.id);
@@ -1674,4 +1701,29 @@ export function summarizeMatchOverview(rooms:MatchRooms,profiles:readonly MatchP
    if(!top||affinity>top.affinity)top={profileId:profile.id,name:room.settings?.remarkName||profile.name,affinity};
  }
  return {friends,messageCount,callTotalSec,fulfilled,top};
+}
+
+
+export function canMatchInnerThought(message:MatchMessage) {
+ return message.role==='assistant'&&!message.imageKind&&!message.callMeta&&!message.toolCalls?.length&&!!message.content.trim();
+}
+export function normalizeMatchInnerThought(value:unknown):string|undefined{
+ if(typeof value!=='string')return;
+ const text=Array.from(value.replace(/[\u0000-\u001f\u007f]+/g,' ').trim()).slice(0,160).join('');
+ return text||undefined;
+}
+export function applyMatchDateAction(room:MatchRoom,action:MatchDateAction,now=Date.now()){
+ const transition=stepMatchDate(room.activeDate,action);
+ let next:MatchRoom={...room,activeDate:transition.state};
+ if(transition.complete&&transition.memory){
+  const merged=mergeMatchMemories(room.memories??[],[transition.memory],now);
+  next=trackMatchMilestones(room,{...next,memories:merged.memories,
+    dateRecap:merged.memories.some(item=>item.text===transition.memory)?undefined:transition.memory,
+    affinity:Math.min(100,(room.affinity??10)+4)},now,'date');
+ }
+ const before=normalizeMatchDate(room.activeDate);
+ const actionText=transition.choice&&before&&transition.script
+  ? '【互动约会：'+transition.script.title+'】'+transition.script.acts[before.act-1].scene+' 我选择：'+transition.choice
+  :undefined;
+ return {room:next,complete:transition.complete,actionText,ambient:transition.script?.ambient};
 }

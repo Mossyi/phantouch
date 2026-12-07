@@ -25,7 +25,7 @@ export async function exportMatchPoster(name:string,text:string) {
   } finally {URL.revokeObjectURL(url);if(canvas)canvas.width=1;}
 }
 export function exportMatchBook(name:string,room:MatchRoom,globalName = '') {
-  const html=exportTavernChatAsHtml({title:'与 '+name+' 的故事',charName:name,userName:room.settings?.userCallName||globalName||'你',messages:room.messages.map(m=>({...m,content:m.content|| (m.imageKind?'[图片]':'')}))});
+  const html=exportTavernChatAsHtml({title:'与 '+name+' 的故事',charName:name,userName:room.settings?.userCallName||globalName||'你',messages:room.messages.map(m=>({id:m.id,role:m.role,timestamp:m.timestamp,content:m.content|| (m.imageKind?'[图片]':'')}))});
   return exportTextFileWithResult('match-story-'+Date.now()+'.html',html);
 }
 

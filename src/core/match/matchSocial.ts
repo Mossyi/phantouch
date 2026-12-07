@@ -81,13 +81,13 @@ export function normalizeMatchPromises(value:unknown):MatchPromise[] {
  }
  return result;
 }
-export type MatchPromiseAction={kind:'add';titles:readonly string[]}|{kind:'toggle';id:string}|{kind:'remove';id:string};
+export type MatchPromiseAction={kind:'add';titles:readonly string[]}|{kind:'toggle';id:string}|{kind:'remove';id:string}|{kind:'edit';id:string;title:string};
 export interface MatchFate {kind:'coin'|'dice'|'draw';result:string;prompt?:string}
 export const MATCH_FATE_NAMES={coin:'抛硬币',dice:'命运骰子',draw:'心动抽签'} as const;
 export const MATCH_DRAW_PRESETS=[
- ['交换一句夸奖','分享一首歌','讲件好笑的事'],
- ['说说理想约会','给对方起个绰号','用三个词形容现在'],
- ['海边散步','深夜咖啡馆','一起看场电影'],
+ {name:'破冰互动',options:['交换一句夸奖','分享一首歌','讲件好笑的事']},
+ {name:'心动话题',options:['说说理想约会','给对方起个绰号','用三个词形容现在']},
+ {name:'约会去哪',options:['海边散步','深夜咖啡馆','一起看场电影']},
 ] as const;
 export function normalizeMatchFate(value:unknown):MatchFate|undefined {
  if(!value||typeof value!=='object')return;

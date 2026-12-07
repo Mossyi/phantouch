@@ -4,11 +4,13 @@ import type {MatchProfile} from '../../core/match/matchProfiles';
 import {MATCH_MOODS,normalizeMatchMood,type MatchMood} from '../../core/match/matchSocial';
 import {getMatchAffinityStage} from '../../core/match/matchRooms';
 import {MatchAvatar} from './MatchAvatar';
-export function MatchChatHeader({profile,remarkName,mood,moodOverride,onMood,affinity,hardware,jb,favorite,favoritesReady,callDisabled,onBack,onDetails,onPreset,onFavorite,onCall}:{
+export function MatchChatHeader({profile,remarkName,mood,moodOverride,onMood,affinity,hardware,jb,favorite,favoritesReady,callDisabled,onBack,onDetails,onPreset,onFavorite,onCall,cleanView,onCleanExit,queuePlaying,onSpeechNext,onSpeechStop}:{
  profile:MatchProfile;remarkName?:string;mood:MatchMood;moodOverride?:MatchMood;onMood(value:MatchMood|undefined):void;affinity?:number;hardware:boolean;jb:{enabled:boolean;presetName?:string};favorite:boolean;favoritesReady:boolean;callDisabled:boolean;
+ cleanView:boolean;onCleanExit():void;queuePlaying:boolean;onSpeechNext():void;onSpeechStop():void;
  onBack():void;onDetails():void;onPreset():void;onFavorite():void;onCall():void;
 }){
- return <header className="match-chat-head">
+ return <>{cleanView&&<div className="match-clean-bar"><button type="button" className="match-btn-ghost" onClick={onBack}>← 返回</button><button type="button" className="match-btn-ghost" onClick={onCleanExit}>退出纯净模式</button></div>}
+        {queuePlaying&&<div className="match-speech-bar" role="region" aria-label="正在连播">正在连播 <button type="button" onClick={onSpeechNext}>下一条</button><button type="button" onClick={onSpeechStop}>停止</button></div>}{!cleanView&&<header className="match-chat-head">
   <button type="button" className="match-icon" aria-label="返回匹配" onClick={onBack}><ArrowLeft size={21}/></button>
   <button type="button" className="match-chat-identity-btn" aria-label={'查看 '+profile.name+' 资料与设定'} onClick={onDetails}>
     <MatchAvatar profile={profile}/><div className="match-chat-identity"><strong>{remarkName||profile.name}<span>AI</span>{profile.presentation&&<span>{profile.presentation}</span>}{hardware&&<span className="match-badge-hw"><Zap size={9}/>联动</span>}</strong>
@@ -19,5 +21,5 @@ export function MatchChatHeader({profile,remarkName,mood,moodOverride,onMood,aff
   <button type="button" className="match-icon" aria-label="收藏角色" aria-pressed={favorite} disabled={!favoritesReady} onClick={onFavorite}><Heart size={17} fill={favorite?'currentColor':'none'}/></button>
   <button type="button" className="match-icon" aria-label="角色档案与聊天设定" onClick={onDetails}><SlidersHorizontal size={17}/></button>
   <button type="button" className="match-icon" aria-label="语音连麦" disabled={callDisabled} onClick={onCall}><Phone size={17}/></button>
- </header>;
+ </header>}</>;
 }

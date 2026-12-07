@@ -1,7 +1,8 @@
+import {canUnlockMatchSecret,MATCH_SECRET_LEVELS,offlineMatchSecret,type MatchSecretEntry,type MatchSecretLevel} from './matchSecrets';
 import type {LLMConfig} from '../../types';
 import {LLMClient} from '../ai/llmClient';
 import {parseMatchModelObject} from './matchGeneration';
-import {buildMatchAuxiliaryContext,loadMatchSettings,resolveMatchLlmRuntime,type MatchRoom} from './matchRooms';
+import {buildMatchAuxiliaryContext,canMatchInnerThought,normalizeMatchInnerThought,loadMatchSettings,resolveMatchLlmRuntime,type MatchRoom,type MatchMessage} from './matchRooms';
 import type {MatchProfile} from './matchProfiles';
 
 export function matchCharacterBrief(profile:MatchProfile) {
@@ -24,4 +25,24 @@ export async function generateMatchGameQuestions(config:LLMConfig,signal:AbortSi
     if(!value||used.has(key))return [];
     used.add(key);return [value];
   }).slice(0,3);
+}
+
+
+export async function generateMatchInnerThought(profile:MatchProfile,room:MatchRoom,target:MatchMessage,config:LLMConfig,signal:AbortSignal){
+ if(!canMatchInnerThought(target))throw new Error('只有普通的 AI 文字消息可以偷看心声。');
+ const index=room.messages.findIndex(m=>m.id===target.id);
+ if(index<0)throw new Error('原消息已不存在。');
+ const result=await requestMatchAuxiliary(config,signal,'为这个成年虚构角色写一句虚构的内心独白，20–60 字。与指定回复里的表情或措辞形成自然反差，不写真实手机时间，不引用任何实际模型思维链。只返回 {"thought":"一句独白"}。',{profile:matchCharacterBrief(profile),reply:target.content.slice(0,450),context:buildMatchAuxiliaryContext(profile,{...room,messages:room.messages.slice(0,index+1)},6)}).catch(()=>null);
+ if(signal.aborted)throw new Error('已取消生成心声。');
+ const text=Array.from(normalizeMatchInnerThought(result?.thought)??'').slice(0,60).join('');
+ if(Array.from(text).length>=20)return text;
+ const fallback:Record<MatchProfile['style'],string>={'慢热':'其实这句话在心里绕了好几圈，只是还没想好要不要把更认真那半句也说出来。','直球':'嘴上说得很顺，真说完才发现，原来我这么在意你会怎么接下一句。','试探':'故意把话说轻一点，却忍不住想知道，你有没有看出我真正介意的是哪一句。','强势':'这句话听上去笃定，其实我也在等你点头，想知道你是不是和我想到了一处。','有点坏':'本来只想逗你一下，结果先笑的是我，也比我想的更想听见你的回应。','想被调教':'希望你听得出我正在慢慢放松，也希望这份信任不会被当成理所当然。'};
+ return fallback[profile.style];
+}
+export async function generateMatchSecret(profile:MatchProfile,room:MatchRoom,threshold:MatchSecretLevel,config:LLMConfig,signal:AbortSignal,at=Date.now()){
+ if(!canUnlockMatchSecret(room,threshold))throw new Error('尚未达到这一层秘密的好感要求。');
+ const result=await requestMatchAuxiliary(config,signal,'以成年虚构角色的口吻，结合两人的关系写一条温情、自愿透露的个人秘密。40–100 字，不写真实设备日期、钟点或星期，不编造现实个人信息。返回 {"text":"秘闻"}。',{profile:matchCharacterBrief(profile),theme:MATCH_SECRET_LEVELS.find(t=>t.threshold===threshold)?.label,context:buildMatchAuxiliaryContext(profile,room,10)}).catch(()=>null);
+ if(signal.aborted)throw new Error('已取消解锁。');
+ const text=Array.from(typeof result?.text==='string'?result.text.trim().replace(/\s+/g,' '):'').slice(0,100).join('');
+ return {threshold,text:Array.from(text).length>=40?text:offlineMatchSecret(profile,threshold),unlockedAt:at} satisfies MatchSecretEntry;
 }
