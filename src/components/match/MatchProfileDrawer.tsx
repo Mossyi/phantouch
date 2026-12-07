@@ -1,3 +1,5 @@
+import type {MatchRecap} from '../../core/match/matchRecapModel';
+const MatchVoiceTuning=React.lazy(()=>import('./MatchVoiceTuning').then(m=>({default:m.MatchVoiceTuning})));
 import { exportTextFileWithResult } from '../../core/ui/exportFile';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -78,6 +80,7 @@ export interface MatchProfileDrawerProps {
   onBranch:(action:MatchBranchAction)=>Promise<void>;
   branchBusy:boolean;
   config:LLMConfig;onPromise(action:MatchPromiseAction):Promise<void>;openLetters():void;onSecret(entry:MatchSecretEntry,signal:AbortSignal,original:MatchRoom):Promise<void>;onImportRoom(room:MatchRoom,original:MatchRoom):Promise<void>;
+  onRecap(recap:MatchRecap,original:MatchRoom,signal:AbortSignal):Promise<void>;
   wallpaperPreview?:string;
   onWallpaper:(file:File)=>Promise<void>;
   onPreviewAvatar: () => void;
@@ -113,7 +116,7 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
   onAddMemory,
   onRemoveMemory,
   onEditMemory,
-  onPreviewAvatar, onQuotes, onWallpaper, wallpaperPreview, ambient,onBranch,branchBusy,config,onPromise,openLetters,onSecret,onImportRoom,
+  onPreviewAvatar, onQuotes, onWallpaper, wallpaperPreview, ambient,onBranch,branchBusy,config,onPromise,openLetters,onSecret,onImportRoom,onRecap,
   runtimeLabel,
   onSummarizeMemory,
   onOpenJailbreakModal,
@@ -293,7 +296,7 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
               <label className="match-field">暗度 {Math.round((dim)*100)}%<input type="range" min=".15" max=".75" step=".01" value={dim} onPointerUp={flushDim} onBlur={flushDim} onChange={e=>{const next=e.target.valueAsNumber;setDim(next);pendingDim.current=next;window.clearTimeout(dimTask.current);dimTask.current=window.setTimeout(flushDim,200);}}/></label>
               <label className="match-field">上传本地壁纸<input type="file" accept={MATCH_IMAGE_ACCEPT} onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)void onWallpaper(file).catch(()=>setExportNotice('壁纸无法保存，原设置未改变。'));}}/></label></section>
               <button type="button" className="match-btn-ghost" onClick={()=>onUpdateGlobalSettings({theme:globalSettings.theme==="dark"?"light":"dark"})}>{globalSettings.theme==="dark"?"切换日间模式":"切换护眼夜间模式"}</button>
-              <MatchRoomExtras onSecret={onSecret} config={config} onPromise={onPromise} openLetters={openLetters} profile={profile} room={room} globalSettings={globalSettings} update={onUpdateRoomSettings} updateGlobal={onUpdateGlobalSettings} ambient={ambient} onBranch={onBranch} branchBusy={branchBusy}/>
+              <MatchRoomExtras onRecap={onRecap} onSecret={onSecret} config={config} onPromise={onPromise} openLetters={openLetters} profile={profile} room={room} globalSettings={globalSettings} update={onUpdateRoomSettings} updateGlobal={onUpdateGlobalSettings} ambient={ambient} onBranch={onBranch} branchBusy={branchBusy}/>
               {exportNotice && <p className="match-inline-status" role="status">{exportNotice}</p>}
             </div>
 
@@ -620,6 +623,7 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
                 />
               </label>
 
+              <React.Suspense fallback={null}><MatchVoiceTuning settings={roomSettings} update={onUpdateRoomSettings}/></React.Suspense>
               {voiceOptions.length > 0 && (
                 <label className="match-field">
                   <span>{profile.name} 专属音色（{ttsEngine === 'siliconflow' ? '硅基流动' : '火山引擎'}）</span>

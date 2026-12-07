@@ -1,3 +1,5 @@
+import type {MatchRecap} from '../../core/match/matchRecapModel';
+const MatchRecapSection=lazy(()=>import('./MatchRecapSection').then(m=>({default:m.MatchRecapSection})));
 import React,{lazy,Suspense,useEffect,useRef,useState} from 'react';
 import {formatMatchCallDuration,matchKnownLocalDays,getMatchInteractionStats,MATCH_AMBIENT_SOUNDS,MATCH_BUBBLE_THEMES,MATCH_MILESTONE_NAMES,type MatchRoom,type MatchRoomSettings,type MatchGlobalSettings} from '../../core/match/matchRooms';
 import {TAVERN_REPLY_LENGTH_META} from '../../core/tavern/tavernReplyLength';
@@ -11,9 +13,10 @@ import type {MatchSecretEntry} from '../../core/match/matchSecrets';
 const MatchSecretsSection=lazy(()=>import('./MatchSecretsSection').then(m=>({default:m.MatchSecretsSection})));
 const labels={rain:'细雨',sea:'海浪',cafe:'咖啡馆',fireplace:'壁炉',night_forest:'夏夜虫鸣',heartbeat:'心跳'} as const;
 export interface MatchAmbientControls {playing:boolean;error:string;play(sound?:MatchRoomSettings['ambientSound'],gain?:number):Promise<void>;stop():void;setVolume(value:number):void}
-export function MatchRoomExtras({profile,room,globalSettings,update,updateGlobal,ambient,onBranch,branchBusy,config,onPromise,openLetters,onSecret}:{
+export function MatchRoomExtras({profile,room,globalSettings,update,updateGlobal,ambient,onBranch,branchBusy,config,onPromise,openLetters,onSecret,onRecap}:{
   profile:MatchProfile;room:MatchRoom;globalSettings:MatchGlobalSettings;update(patch:Partial<MatchRoomSettings>):void;updateGlobal(patch:Partial<MatchGlobalSettings>):void;
   config:LLMConfig;onPromise(action:MatchPromiseAction):Promise<void>;openLetters():void;onSecret(entry:MatchSecretEntry,signal:AbortSignal,original:MatchRoom):Promise<void>;
+  onRecap(recap:MatchRecap,original:MatchRoom,signal:AbortSignal):Promise<void>;
   ambient:MatchAmbientControls;onBranch(action:MatchBranchAction):Promise<void>;branchBusy:boolean;
 }) {
   const [bondBusy,setBondBusy]=useState(false),[bondNotice,setBondNotice]=useState("");
@@ -52,6 +55,7 @@ export function MatchRoomExtras({profile,room,globalSettings,update,updateGlobal
       <button type="button" className="match-btn-ghost" disabled={bondBusy} onClick={async()=>{setBondBusy(true);setBondNotice("");try{const {exportMatchBondCard}=await import("./matchExports");await exportMatchBondCard(profile,room,globalSettings.userCallName);setBondNotice("羁绊纪念卡已生成。");}catch{setBondNotice("生成纪念卡失败。");}finally{setBondBusy(false);}}}>生成羁绊纪念卡 PNG</button>{bondNotice&&<p role="status">{bondNotice}</p>}
       {!!room.milestones?.length&&<ol>{room.milestones.map(m=><li key={m.kind}>{MATCH_MILESTONE_NAMES[m.kind]} <time>{new Date(m.at).toLocaleDateString('zh-CN')}</time></li>)}</ol>}
     </section>
+    <Suspense fallback={null}><MatchRecapSection key={room.profileId} profile={profile} room={room} config={config} onRecap={onRecap}/></Suspense>
     <Suspense fallback={null}><MatchPromisesSection key={room.profileId} profile={profile} room={room} config={config} onAction={onPromise}/></Suspense>
     <Suspense fallback={null}><MatchSecretsSection key={room.profileId} room={room} profile={profile} config={config} onSecret={onSecret}/></Suspense>
     <MatchBranchesPanel profileId={room.profileId} busy={branchBusy} onAction={onBranch}/>

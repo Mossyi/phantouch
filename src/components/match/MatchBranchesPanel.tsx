@@ -1,7 +1,8 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {loadMatchBranches,type MatchBranch} from '../../core/match/matchBranches';
 
-export type MatchBranchAction = {kind:'save';title:string}|{kind:'rename';id:string;title:string}|{kind:'switch'|'delete';id:string};
+import type {MatchBranchAction} from '../../core/match/matchBranchActions';
+export type {MatchBranchAction};
 export function MatchBranchesPanel({profileId,busy,onAction}:{profileId:string;busy:boolean;onAction(action:MatchBranchAction):Promise<void>}){
   const [rows,setRows]=useState<MatchBranch[]>([]);
   const [draft,setDraft]=useState('');

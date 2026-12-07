@@ -1,3 +1,5 @@
+import {matchExportSafeName} from '../../core/match/matchPresentation';
+export {matchExportSafeName};
 import type {MatchLetter} from '../../core/match/matchLetters';
 import type {MatchGroupRoom} from '../../core/match/matchGroupRooms';
 import {buildTavernQuoteCardSvg} from '../../core/tavern/tavernQuoteCard';
@@ -60,7 +62,7 @@ export async function exportMatchBondCard(profile:MatchProfile,room:MatchRoom,gl
 }
 
 
-export const matchExportSafeName=(name:string)=>Array.from(name.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g,'_').trim().replace(/\.+$/,'')).slice(0,40).join('')||'未命名';
+
 
 
 export function exportMatchGroupScript(room:MatchGroupRoom,profiles:readonly MatchProfile[],username:string,format:'txt'|'html') {
@@ -109,5 +111,42 @@ export async function exportMatchLetterPoster(name:string,letter:MatchLetter,ver
   ctx.textAlign='right';ctx.font='bold 36px serif';ctx.fillText('—— '+letter.sign,1080,1522,970);
   const png=await new Promise<Blob>((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error('信纸无法导出')),'image/png'));
   await exportBinaryFile('手写信_'+matchExportSafeName(name)+'_'+Date.now()+'.png',png);
+ }finally{canvas.width=1;}
+}
+
+
+export async function exportMatchRecapPoster(profile:MatchProfile,room:MatchRoom){
+ if(!room.recap)throw new Error('请先生成关系回顾。');
+ const {title,summary}=room.recap;
+ const canvas=document.createElement('canvas');canvas.width=960;canvas.height=1320;
+ try{
+  const ctx=canvas.getContext('2d');if(!ctx)throw new Error('Canvas 不可用。');
+  const bg=ctx.createLinearGradient(0,0,960,1320);bg.addColorStop(0,'#fff3e7');bg.addColorStop(1,'#f5d7db');
+  ctx.fillStyle=bg;ctx.fillRect(0,0,960,1320);ctx.strokeStyle='#8c5267';ctx.lineWidth=3;ctx.strokeRect(44,44,872,1232);
+  const name=room.settings?.remarkName||profile.name;
+  ctx.fillStyle='#602c46';ctx.font='bold 33px serif';ctx.textAlign='center';
+  ctx.fillText('关系演进 · '+getMatchAffinityStage(room.affinity).label,480,110,810);
+  const avatar=await extractMatchAvatarDataUrl(profile).catch(()=>undefined);
+  const img=new Image();
+  if(avatar)await new Promise<void>(resolve=>{img.onload=img.onerror=()=>resolve();img.src=avatar;});
+  ctx.save();ctx.beginPath();ctx.arc(480,227,68,0,2*Math.PI);ctx.clip();
+  ctx.fillStyle='#b78598';ctx.fillRect(412,159,136,136);
+  if(img.naturalWidth)ctx.drawImage(img,412,159,136,136);
+  else{ctx.fillStyle='white';ctx.font='bold 44px serif';ctx.fillText(Array.from(name)[0]??'AI',480,243);}
+  ctx.restore();
+  ctx.fillStyle='#4c283d';ctx.font='bold 46px serif';ctx.fillText(title,480,372,800);
+  ctx.textAlign='left';ctx.font='31px serif';
+  let line='',y=452;
+  for(const ch of Array.from(summary)){
+   if(ctx.measureText(line+ch).width>740){ctx.fillText(line,110,y);line='';y+=49;}
+   line+=ch;
+  }
+  if(line)ctx.fillText(line,110,y);
+  const stats=getMatchInteractionStats(room);
+  ctx.strokeStyle='#ae8093';ctx.beginPath();ctx.moveTo(120,1140);ctx.lineTo(840,1140);ctx.stroke();
+  ctx.textAlign='center';ctx.fillStyle='#653f54';ctx.font='27px sans-serif';
+  ctx.fillText(name+' · '+stats.messages+' 条消息 · '+stats.callCount+' 次连麦 · '+(room.promises?.filter(p=>p.done).length??0)+' 个兑现的约定',480,1201,800);
+  const png=await new Promise<Blob>((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error('海报无法生成。')),'image/png'));
+  await exportBinaryFile('关系回顾_'+matchExportSafeName(name)+'_'+Date.now()+'.png',png);
  }finally{canvas.width=1;}
 }

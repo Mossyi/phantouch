@@ -7,10 +7,12 @@ import {MATCH_ROOM_TAGS,normalizeMatchRoomTag,type MatchRoomTag} from '../../cor
 import { MATCH_STYLES, getCombinedMatchProfiles, findMatchProfile, type MatchGroupFilter, type MatchProfile, type MatchStyle } from '../../core/match/matchProfiles';
 
 type MatchMode = 'blind' | 'choose' | 'scene' | 'swipe';
+const MatchBondWallModal=lazy(()=>import('./MatchBondWallModal').then(m=>({default:m.MatchBondWallModal})));
 const MatchGlobalHistory=lazy(()=>import('./MatchGlobalHistory').then(m=>({default:m.MatchGlobalHistory})));
 const MatchSwipeDeck=lazy(()=>import('./MatchSwipeDeck').then(m=>({default:m.MatchSwipeDeck})));
 export type MatchFriendFilter = 'all' | 'favorites' | 'affinity' | 'unread';
 interface Props {
+  onBondChat(profile:MatchProfile):void;
   onLocateHistory(profile:MatchProfile,id:string):void;
   onMoments():void;onGroups():void;onGlobalSettings():void;onMarkRead():void;
   swipeProfiles:readonly MatchProfile[];swipeReset():void;onSwipeChat(profile:MatchProfile):void;
@@ -55,9 +57,10 @@ const MODES = [
 ] as const;
 
 export const MatchLobbyView = React.memo(function MatchLobbyView({
-  onLocateHistory,onMoments,onGroups,onGlobalSettings,onMarkRead,swipeProfiles,swipeReset,onSwipeChat,customProfiles,onlyNew,toggleOnlyNew,openCustom,daily,rotateDaily,returnProfile,onReturn,onSnooze,
+  onBondChat,onLocateHistory,onMoments,onGroups,onGlobalSettings,onMarkRead,swipeProfiles,swipeReset,onSwipeChat,customProfiles,onlyNew,toggleOnlyNew,openCustom,daily,rotateDaily,returnProfile,onReturn,onSnooze,
   globalSettings, lobbyJbEnabled, openPreset, toggleTheme, mode, setMode, group, setGroup, style, setStyle, age, setAge, onlyFavorites, toggleOnlyFavorites, favoriteSet, favoritesReady, favoritesNotice, toggleFavorite, ready, rooms, drafts, pending, eligible, visibleBatch, roundFinished, roundRemaining, candidateSearch, setCandidateSearch, search, setSearch, friendFilter, setFriendFilter, resetRound, resetFilters, canBackBatch, previousBatch, togglePreference, match, openMatch, confirmLobbyDeleteId, setConfirmLobbyDeleteId, handleDeleteRoom, toggleRoomPin, cleanUntouchedRooms, toast, notice
 }: Props) {
+  const [bondWall,setBondWall]=useState(false);
   const [searchAll,setSearchAll]=useState(false),[overview,setOverview]=useState(false);
   const allProfiles=useMemo(()=>getCombinedMatchProfiles(customProfiles),[customProfiles]);
   const [tag,setTag]=useState<MatchRoomTag>();
@@ -78,6 +81,7 @@ export const MatchLobbyView = React.memo(function MatchLobbyView({
       || b.last.timestamp - a.last.timestamp), [rooms, search, friendFilter, favoriteSet,customProfiles,tag]);
   return (
     <section className="match-view match-lobby" data-theme={globalSettings.theme} aria-label="AI 匹配" data-allow-scroll="true">
+      {bondWall&&<Suspense fallback={null}><MatchBondWallModal profiles={allProfiles} rooms={rooms} favorites={favoriteSet} theme={globalSettings.theme} onClose={()=>setBondWall(false)} onOpen={p=>{setBondWall(false);onBondChat(p);}}/></Suspense>}
       <div className="match-inner">
         {daily && <section className="match-round2-feature"><MatchAvatar profile={daily} /><div><strong>今日缘分 · {daily.name}</strong><small>{daily.scene}</small></div><div className="match-discovery-actions"><button type="button" onClick={()=>openMatch(daily)}>查看资料 / 打招呼</button><button type="button" onClick={rotateDaily}>换一位</button></div></section>}
         {returnProfile && <section className="match-round2-feature"><MatchAvatar profile={returnProfile}/><div><strong>💌 TA 好像有话想对你说</strong><small>{returnProfile.name}</small></div><div className="match-discovery-actions"><button type="button" onClick={onReturn}>回访</button><button type="button" onClick={onSnooze}>今日忽略</button></div></section>}
@@ -85,6 +89,7 @@ export const MatchLobbyView = React.memo(function MatchLobbyView({
           <header>
             <div><p>仅匹配成人 AI 角色</p><h1 id="match-title">想和谁聊？</h1></div>
             <div className="match-hero-actions">
+              <button type="button" className="match-hero-pill" onClick={()=>setBondWall(true)}>缘分墙</button>
               <button type="button" className="match-hero-pill" onClick={onMoments}>动态</button>
               <button type="button" className="match-hero-pill" onClick={onGroups}>3 人小群</button>
               <button type="button" className="match-hero-icon-btn" aria-label="全局匹配设置" onClick={onGlobalSettings}><Settings size={17}/></button>

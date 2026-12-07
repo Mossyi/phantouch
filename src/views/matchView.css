@@ -542,3 +542,21 @@
 .match-speech-bar button {border:1px solid var(--match-line);border-radius:.5rem;padding:.25rem .5rem;background:var(--match-card);color:var(--match-ink);}
 .match-inner-thought {font-style:italic;opacity:.82;font-size:.88em;margin:.45rem 0;padding:.35rem .6rem;border-radius:.7rem;background:var(--match-accent-soft);color:var(--match-ink);overflow-wrap:anywhere;}
 .match-chat[data-clean-view="true"] :is(.match-chat-head,.match-director,.match-msg-actions,.match-bubble-badges,.match-inner-thought,.match-config-banner,.match-retry,.match-latest-bar,.match-toast-bar,.match-reengage,.match-suggestions,.match-quote-draft,.match-attachment-draft,.match-tools-trigger,.match-voice-btn,.match-image-generator) {display:none;}
+
+.match-tools-group h3 {margin:.38rem 0;color:var(--match-ink-secondary,var(--match-ink));font-size:.8rem;}
+.match-tools-group + .match-tools-group {margin-top:.66rem;}
+.match-tools-group .match-tools-grid button {min-height:52px;}
+.match-message-more {flex-basis:100%;min-width:0;}
+.match-message-more summary {font-size:.76rem;cursor:pointer;color:var(--match-ink);list-style:none;}
+.match-msg-actions .match-msg-actions-secondary {display:flex;flex-wrap:wrap;margin-top:.4rem;}
+.match-translation,.match-recap p {overflow-wrap:anywhere;white-space:pre-wrap;}
+.match-translation {margin:.4rem 0;padding:.38rem .55rem;border-inline-start:2px solid var(--match-accent);background:var(--match-card);color:var(--match-ink);}
+.match-chat[data-clean-view="true"] .match-translation {display:none;}
+.match-date-progress {display:flex;align-items:center;justify-content:space-between;gap:.45rem;padding:.35rem .6rem;font-size:.79rem;background:var(--match-paper);color:var(--match-ink);}
+.match-date-progress button {flex:none;color:var(--match-accent);}
+.match-bond-group {margin:.7rem 0;}
+.match-bond-entry {display:flex;align-items:center;gap:.55rem;width:100%;padding:.58rem;margin:.25rem 0;background:var(--match-card);color:var(--match-ink);border:1px solid var(--match-line);border-radius:.7rem;text-align:start;}
+.match-bond-entry div {display:grid;gap:.2rem;min-width:0;overflow-wrap:anywhere;}
+.match-composer-quick,.match-template-row {display:flex;align-items:center;gap:.4rem;min-width:0;}
+.match-composer-quick button {min-height:27px;line-height:1.15;padding:.2rem .5rem;font-size:.77rem;}
+.match-template-row button:first-child {max-width:calc(100% - 3.2em);overflow-wrap:anywhere;text-align:start;}

@@ -14,7 +14,7 @@ function snapshot(room:MatchRoom):MatchRoom {
   // Only timeline data belongs to the snapshot; the current room's consent/settings never roll back.
   return {profileId:room.profileId,messages:room.messages,pinned:false,memories:room.memories,milestones:room.milestones,affinity:room.affinity,
     textMessageCount:room.textMessageCount,lastSummarizedCount:room.lastSummarizedCount,summarizeRetryAt:room.summarizeRetryAt,callCount:room.callCount,callTotalSec:room.callTotalSec,
-    promises:room.promises,secrets:room.secrets,activeDate:room.activeDate,dateRecap:room.dateRecap};
+    promises:room.promises,secrets:room.secrets,activeDate:room.activeDate,dateRecap:room.dateRecap,recap:room.recap};
 }
 function tidy(value:unknown,customProfiles:readonly MatchProfile[]):Branches {
   if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('分支存档格式异常');

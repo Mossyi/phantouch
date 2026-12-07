@@ -7,7 +7,7 @@ import { MatchBubbleContent } from './MatchBubbleContent';
 import { MatchStoredImage } from './MatchMessageMedia';
 
 export type MatchMessageAction =
-  | { kind: 'select' | 'speak' | 'regenerate' | 'copy' | 'rewind' | 'delete' | 'quote' | 'remember' | 'star' | 'poster' | 'fork' | 'promise' | 'thought' }
+  | { kind: 'select' | 'speak' | 'regenerate' | 'copy' | 'rewind' | 'delete' | 'quote' | 'remember' | 'star' | 'poster' | 'fork' | 'promise' | 'thought' | 'translation' }
   | { kind: 'react'; reaction: MatchReaction }
   | { kind: 'swipe'; delta: number }
   | { kind: 'edit'; content: string; resend?: boolean }
@@ -16,12 +16,12 @@ export type MatchMessageAction =
 type RowProps = {
   message: MatchMessage; profile: MatchProfile; timeDivider: boolean; located: boolean;
   selected: boolean; latest: boolean; lastAssistant: boolean; lastUser: boolean;
-  busy: boolean; speaking: boolean; immersive: boolean; thinking:boolean;
+  busy: boolean; speaking: boolean; immersive: boolean; thinking:boolean; translating:boolean;
   onAction: (message: MatchMessage, action: MatchMessageAction) => void;
   onPreview: (image: string) => void;
 };
 const MatchMessageRow = React.memo(function MatchMessageRow({
-  message, profile, timeDivider, located, selected, latest, lastAssistant, lastUser, busy, speaking, immersive, thinking, onAction, onPreview,
+  message, profile, timeDivider, located, selected, latest, lastAssistant, lastUser, busy, speaking, immersive, thinking, translating, onAction, onPreview,
 }: RowProps) {
   const touch=useRef<{x:number;y:number}|null>(null);
   const at = new Date(message.timestamp);
@@ -45,6 +45,7 @@ const MatchMessageRow = React.memo(function MatchMessageRow({
       <MatchBubbleContent message={message} isLatest={latest} isLatestAssistant={lastAssistant} isLatestUser={lastUser}
         selected={selected} busy={busy} speakingThis={speaking} immersiveActions={immersive}
         onToggleSelect={() => onAction(message, {kind:'select'})}
+        translating={translating} onTranslate={()=>onAction(message,{kind:'translation'})}
         thinking={thinking} onThought={()=>onAction(message,{kind:'thought'})}
         onSpeak={() => onAction(message, {kind:'speak'})}
         onRegenerate={() => onAction(message, {kind:'regenerate'})}
@@ -82,6 +83,6 @@ export const MatchChatView = React.memo(function MatchChatView({
       timeDivider={!prev || offset === 0 || message.timestamp - prev.timestamp >= 300_000}
       located={located === message.id} selected={selected === message.id} busy={busy}
       latest={index === messages.length - 1} lastAssistant={lastAssistant === message.id} lastUser={lastUser === message.id}
-      speaking={speaking === message.id} thinking={thinking===message.id} immersive={immersive} onAction={onAction} onPreview={onPreview} />;
+      speaking={speaking === message.id} thinking={thinking===message.id} translating={thinking===message.id+'-translation'} immersive={immersive} onAction={onAction} onPreview={onPreview} />;
   })}</>;
 });

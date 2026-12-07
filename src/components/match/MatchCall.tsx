@@ -1,3 +1,4 @@
+import {applyMatchVoiceTuning} from '../../core/match/matchPresentation';
 import React,{lazy,Suspense,useEffect,useRef,useState} from 'react';
 import type { LLMConfig, SafetyConfig } from '../../types';
 import { STTManager,buildSttOptions } from '../../core/voice/sttManager';
@@ -41,9 +42,10 @@ export function MatchCall({profile,direction,llm,safety,getRoom,onEnd,onMessage,
         },
         interruptTurn:()=>turn.current?.abort(),
         prepareSpeech:text=>{
-          const voice=live.current.getRoom()?.settings?.voiceId;
+          const settings=live.current.getRoom()?.settings;
+          const voice=settings?.voiceId;
           const preset=resolveTavernVoiceConfig(voice?{enabled:true,voiceId:voice}:undefined,safety.ttsEngine)??{gender:profile.gender==='男'?'male':'female',rate:1,pitch:1};
-          return TTSManager.getInstance().prepare(prepareTavernSpeechText(text),preset);
+          return TTSManager.getInstance().prepare(prepareTavernSpeechText(text),applyMatchVoiceTuning(preset,settings));
         },
         stopSpeech:()=>TTSManager.getInstance().stop(),
         sttOptions:buildSttOptions(safety,[llm]),

@@ -9,6 +9,7 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (id.endsWith('/src/core/match/matchProfiles.ts')) return 'match-profiles';
+          if (/\/src\/components\/match\/(useMatchMedia|useMatchAmbient)\.ts$/.test(id)) return 'match-runtime';
           if (id.endsWith('/src/core/match/matchRooms.ts')) return 'match-room-data';
           if (id.includes('node_modules')) {
             if (id.includes('react-dom') || id.includes('/react/') || id.includes('scheduler')) return 'react-vendor';

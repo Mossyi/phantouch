@@ -1,7 +1,7 @@
 import React,{useRef,useState} from 'react';
 import type {MatchRoom} from '../../core/match/matchRooms';
 import type {MatchProfile} from '../../core/match/matchProfiles';
-import {MAX_MATCH_ROOM_FILE_BYTES,parseMatchRoomTransfer,serializeMatchRoom} from '../../core/match/matchRoomTransfer';
+import {MAX_MATCH_ROOM_FILE_BYTES,matchRoomExportFileName,parseMatchRoomTransfer,serializeMatchRoom} from '../../core/match/matchRoomTransfer';
 import {exportTextFileWithResult} from '../../core/ui/exportFile';
 
 export function MatchRoomTransferSection({profile,room,onImport,busy}:{profile:MatchProfile;room:MatchRoom;onImport(room:MatchRoom,original:MatchRoom):Promise<void>;busy:boolean}){
@@ -15,7 +15,7 @@ export function MatchRoomTransferSection({profile,room,onImport,busy}:{profile:M
  return <section className="match-round2-feature"><h3>单房存档</h3>
  <p>上限 2 MB；不包含图片、壁纸、私人心声或硬件授权。导入仅影响当前角色。</p>
  <button type="button" className="match-btn-ghost" disabled={working||busy} onClick={()=>void run(async()=>{
-  const result=await exportTextFileWithResult('匹配单房_'+profile.id+'.json',serializeMatchRoom(profile,room));
+  const result=await exportTextFileWithResult(matchRoomExportFileName(profile.name),serializeMatchRoom(profile,room));
   if(result!=='cancelled')setNotice(result==='shared'?'单房存档已分享。':'已开始下载存档。');
  })}>导出本房存档 JSON</button>
  <button type="button" className="match-btn-ghost" disabled={working||busy} onClick={()=>pick.current?.click()}>导入单房存档 JSON</button>

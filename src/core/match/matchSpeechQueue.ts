@@ -1,7 +1,7 @@
 import type {MatchMessage} from './matchRooms';
 export function selectMatchSpeechQueue(messages:readonly MatchMessage[],fromId?:string){
- let at=fromId?messages.findIndex(m=>m.id===fromId):messages.length-1;
- if(!fromId)while(at>=0&&!isMatchSpeechCandidate(messages[at]))at--;
+ if(!fromId)return messages.filter(isMatchSpeechCandidate).slice(-6);
+ const at=messages.findIndex(m=>m.id===fromId);
  return at<0?[]:messages.slice(at).filter(isMatchSpeechCandidate);
 }
 export function isMatchSpeechCandidate(m:MatchMessage){

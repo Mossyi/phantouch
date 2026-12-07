@@ -1,3 +1,4 @@
+export {matchRoomExportFileName} from './matchPresentation';
 import type {MatchProfile} from './matchProfiles';
 import {parseMatchRooms,type MatchRoom} from './matchRooms';
 
@@ -5,7 +6,7 @@ export const MAX_MATCH_ROOM_FILE_BYTES=2*1024*1024;
 const FORMAT='ycy-match-room';
 const plain=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const assertSize=(s:string)=>{if(s.length>MAX_MATCH_ROOM_FILE_BYTES||new TextEncoder().encode(s).byteLength>MAX_MATCH_ROOM_FILE_BYTES)throw new Error('房间 JSON 不能超过 2 MB。');};
-const localKeys=new Set(['innerThought','wallpaperImageId','imageKind','aiImageContext','toolCalls','swipeToolCalls','connectionProfileId','voiceId']);
+const localKeys=new Set(['innerThought','translation','wallpaperImageId','imageKind','aiImageContext','toolCalls','swipeToolCalls','connectionProfileId','voiceId']);
 const scrub=(value:unknown,depth=0):unknown=>depth>12?undefined:typeof value==='string'?value.replace(/\bdata:[^;\s,]{1,128};base64,[\w+/=%-]*/gi,'[附件未包含在备份中]'):Array.isArray(value)?value.map(v=>scrub(v,depth+1)):plain(value)?Object.fromEntries(Object.entries(value).filter(([k])=>!localKeys.has(k)).map(([k,v])=>[k,scrub(v,depth+1)])):value;
 
 function project(room:MatchRoom,importing=false){

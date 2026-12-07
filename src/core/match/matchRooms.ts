@@ -1,3 +1,5 @@
+import {normalizeMatchRecap,type MatchRecap} from './matchRecapModel';
+import {canTranslateMatchMessage,normalizeMatchTranslation,normalizeMatchVoiceRate,normalizeMatchVoicePitch} from './matchPresentation';
 import {normalizeMatchSecrets,type MatchSecretEntry} from './matchSecrets';
 import {getMatchDateScript,normalizeMatchDate,stepMatchDate,type MatchDateState,type MatchDateAction} from './matchDates';
 import {MATCH_GIFTS,MATCH_FATE_NAMES,normalizeMatchFate,normalizeMatchPromises,MAX_MATCH_PROMISES,type MatchPromise,type MatchPromiseAction,type MatchFate,normalizeMatchGift,normalizeMatchCallMeta,normalizeMatchMood,normalizeMatchRemark,normalizeMatchRoomTag,type MatchGift,type MatchCallMeta,type MatchRoomTag,type MatchMood} from './matchSocial';
@@ -358,6 +360,7 @@ export interface MatchMessage {
   gift?:MatchGift;
   fateMeta?:MatchFate;
   innerThought?:string;
+  translation?:string;
   callMeta?:MatchCallMeta;
   reaction?: MatchReaction;
   replyGroupId?: string;
@@ -385,6 +388,8 @@ export interface MatchRoomSettings {
   hardwareEnabled?: boolean;
   connectionProfileId?: string;
   voiceId?: string;
+  voiceRate?:number;
+  voicePitch?:number;
   defaultVoiceReply?:boolean;
   splitMultiBubbles?: MatchRoomBubbleSplitOverride;
   wallpaperPreset?: MatchWallpaper;
@@ -415,6 +420,7 @@ export interface MatchRoom {
   secrets?:MatchSecretEntry[];
   activeDate?:MatchDateState;
   dateRecap?:string;
+  recap?:MatchRecap;
 }
 
 export type MatchRooms = Record<string, MatchRoom>;
@@ -596,9 +602,9 @@ export const editMatchMessage = (
       if (message.role === 'assistant' && Array.isArray(message.swipes) && message.swipes.length > 0) {
         const idx = Math.min(message.swipes.length - 1, Math.max(0, message.swipeIndex ?? message.swipes.length - 1));
         const nextSwipes = message.swipes.map((item, i) => (i === idx ? bounded : item));
-        return { ...message, content: bounded, innerThought:undefined, swipes: nextSwipes, swipeIndex: idx };
+        return { ...message, content: bounded, innerThought:undefined, translation:undefined, swipes: nextSwipes, swipeIndex: idx };
       }
-      return { ...message, content: bounded, innerThought:undefined };
+      return { ...message, content: bounded, innerThought:undefined, translation:undefined };
     }),
   };
 };
@@ -679,6 +685,7 @@ export const resetMatchRoom = (
       promises: keepMemories ? room.promises : [],
       secrets: keepMemories ? room.secrets : [],
       dateRecap: keepMemories ? room.dateRecap : undefined,
+      recap:keepMemories?room.recap:undefined,
       activeDate:undefined,
       milestones: keepMemories ? room.milestones : [{kind:'first',at:Date.now()}],
       settings: keepMemories ? room.settings : normalizeRoomSettings({...room.settings,wallpaperImageId:undefined,wallpaperPreset:room.settings?.wallpaperPreset==='custom'?'default':room.settings?.wallpaperPreset}),
@@ -711,7 +718,7 @@ export const recordMatchMessageSwipe = (
       return {
         ...message,
         content: bounded,
-        innerThought:undefined,
+        innerThought:undefined, translation:undefined,
         swipes: nextSwipes,
         swipeIndex: nextSwipes.length - 1,
         timestamp: Date.now(),
@@ -737,6 +744,7 @@ export const switchMatchMessageSwipe = (
       ...message,
       swipeIndex: nextIdx,
       innerThought:nextIdx===current?message.innerThought:undefined,
+      translation:nextIdx===current?message.translation:undefined,
       content: message.swipes[nextIdx],
       swipeToolCalls: message.swipes.map((_, index) => message.swipeToolCalls?.[index]
         ?? (!message.swipeToolCalls && index === current ? normalizeToolLogs(message.toolCalls) : undefined) ?? null),
@@ -847,6 +855,9 @@ export const normalizeRoomSettings = (value: unknown): MatchRoomSettings | undef
   if (typeof raw.connectionProfileId === 'string' && raw.connectionProfileId.trim()) {
     settings.connectionProfileId = raw.connectionProfileId.trim().slice(0, 80);
   }
+  const voiceRate=normalizeMatchVoiceRate(raw.voiceRate),voicePitch=normalizeMatchVoicePitch(raw.voicePitch);
+  if(voiceRate!==undefined)settings.voiceRate=voiceRate;
+  if(voicePitch!==undefined)settings.voicePitch=voicePitch;
   if (typeof raw.voiceId === 'string' && raw.voiceId.trim()) {
     settings.voiceId = raw.voiceId.trim().slice(0, 160);
   }
@@ -902,8 +913,10 @@ export const parseMatchRooms = (raw: string | null, custom: readonly MatchProfil
           ? slots.map(({index}) => normalizeToolLogs(message.swipeToolCalls?.[index]) ?? null) : undefined;
         const toolCalls = message.role === 'assistant'
           ? (swipeToolCalls && swipeIndex !== undefined ? swipeToolCalls[swipeIndex] ?? undefined : normalizeToolLogs(message.toolCalls)) : undefined;
+        const translation=canTranslateMatchMessage({...message,imageKind:validKind,toolCalls})?normalizeMatchTranslation(message.translation):undefined;
         return {
           id: message.id,
+          ...(translation?{translation}:{}),
           role: message.role,
           content: truncateMatchText(message.content, message.role === 'assistant' ? MAX_STORED_REPLY_LENGTH : MAX_MATCH_USER_INPUT_LENGTH),
           timestamp: message.timestamp,
@@ -936,6 +949,7 @@ export const parseMatchRooms = (raw: string | null, custom: readonly MatchProfil
         milestones: normalizeMatchMilestones(room.milestones),
         ...(Array.isArray(room.promises)?{promises:normalizeMatchPromises(room.promises)}:{}),
         ...(Array.isArray(room.secrets)?{secrets:normalizeMatchSecrets(room.secrets)}:{}),
+        ...(room.recap?{recap:normalizeMatchRecap(room.recap)}:{}),
         ...(room.activeDate?{activeDate:normalizeMatchDate(room.activeDate)}:{}),
         ...(typeof room.dateRecap==="string"&&room.dateRecap.trim()?{dateRecap:room.dateRecap.trim().slice(0,300)}:{}),
         ...(Number.isSafeInteger(room.callCount)&&room.callCount!>=0?{callCount:room.callCount}:{}),

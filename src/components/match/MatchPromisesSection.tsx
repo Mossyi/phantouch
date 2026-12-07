@@ -25,7 +25,7 @@ export function MatchPromisesSection({profile,room,config,onAction}:{profile:Mat
     <button type="submit" disabled={busy||max||!title.trim()}>添加约定</button>
     <button type="button" disabled={busy||max} onClick={()=>void work(async signal=>{
       const {requestMatchAuxiliary}=await import('../../core/match/matchAuxiliary');
-      const result=await requestMatchAuxiliary(config,signal,'从近期对话提炼双方已经明确约好的、尚未完成的小约定。只返回 {"titles":["具体约定"]}，最多 3 条。不替双方编造承诺，不增加日期或时间。',{context:buildMatchAuxiliaryContext(profile,room,12),already:current.map(item=>item.title)});
+      const result=await requestMatchAuxiliary(config,signal,'从近期对话提炼双方已经明确约好的、尚未完成的小约定。只返回 {"titles":["具体约定"]}，最多 3 条。不替双方编造承诺，不增加日期或时间。',{context:buildMatchAuxiliaryContext(profile,room,12),already:current.map(item=>item.title)},room.settings?.connectionProfileId);
       if(signal.aborted)return;
       const titles=Array.isArray(result?.titles)?result.titles.filter((v):v is string=>typeof v==='string'&&!!v.trim()).slice(0,3):[];
       if(!titles.length){setNotice(result?'没找到新的明确约定。':'未配置模型，可以手动添加。');return;}
