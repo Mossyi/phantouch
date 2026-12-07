@@ -1,4 +1,7 @@
-import React, { useState } from 'react';
+import {MATCH_GIFTS} from '../../core/match/matchSocial';
+import {formatMatchCallDuration} from '../../core/match/matchRooms';
+import {MATCH_REACTIONS,type MatchReaction} from '../../core/match/matchRooms';
+import React, { useMemo, useState } from 'react';
 import {
   Check,
   ChevronLeft,
@@ -85,12 +88,19 @@ export interface MatchBubbleContentProps {
   onEditSave: (nextContent: string, resendAfter?: boolean) => void;
   onCopy: () => void;
   onRewind: () => void;
+  onFork: () => void;
   onDelete: () => void;
   onGenerateFromAttachment: (description: string) => void;
+  onQuote: () => void;
+  onRemember: () => void;
+  onStar:()=>void; onPoster:()=>void; onReact:(reaction:MatchReaction)=>void;
+  immersiveActions: boolean;
   renderStoredImage?: React.ReactNode;
 }
 
-export const MatchBubbleContent: React.FC<MatchBubbleContentProps> = ({
+const MatchVoiceBubble=React.lazy(()=>import("./MatchVoiceBubble").then(m=>({default:m.MatchVoiceBubble})));
+
+export const MatchBubbleContent = React.memo(function MatchBubbleContent({
   message,
   isLatest,
   isLatestAssistant,
@@ -108,12 +118,13 @@ export const MatchBubbleContent: React.FC<MatchBubbleContentProps> = ({
   onDelete,
   onGenerateFromAttachment,
   renderStoredImage,
-}) => {
+  onFork, onQuote, onRemember, onStar, onPoster, onReact, immersiveActions,
+}: MatchBubbleContentProps) {
   const [editing, setEditing] = useState(false);
   const [editText, setEditText] = useState(message.content);
   const [expandedAttach, setExpandedAttach] = useState<Record<number, boolean>>({});
 
-  const segments = parseMatchMessageSegments(message.content);
+  const segments = useMemo(() => parseMatchMessageSegments(message.content), [message.content]);
   const swipeCount = message.swipes?.length ?? 0;
   const swipeIndex = swipeCount > 0 ? Math.min(swipeCount - 1, Math.max(0, message.swipeIndex ?? swipeCount - 1)) : 0;
 
@@ -137,9 +148,12 @@ export const MatchBubbleContent: React.FC<MatchBubbleContentProps> = ({
     onToggleSelect();
   };
 
+  const gift=message.gift&&MATCH_GIFTS.find(g=>g.id===message.gift?.id);
+  const call=message.callMeta;
   return (
     <div className={`match-bubble${selected ? ' match-bubble-selected' : ''}`} onClick={handleBubbleClick}>
       {renderStoredImage}
+      {message.quotedText && <blockquote className="match-message-quote">{message.quotedText}</blockquote>}
 
       {editing ? (
         <div className="match-inline-editor">
@@ -164,7 +178,10 @@ export const MatchBubbleContent: React.FC<MatchBubbleContentProps> = ({
             </button>
           </div>
         </div>
-      ) : (
+      ) : gift ? <article className="match-gift-card"><span aria-hidden="true">{gift.emoji}</span><div><small>送份心意</small><strong>{gift.name}</strong>{message.gift?.note&&<p>{message.gift.note}</p>}</div></article>
+        : call ? <article className="match-call-card"><span aria-hidden="true">☎</span><div><strong>{call.direction==="incoming"?"来电":"去电"} · {call.status==="connected"?"已接通":call.status==="missed"?"未接":"已拒接"}</strong>{call.status==="connected"&&<small>{formatMatchCallDuration(call.durationSec)}</small>}</div></article>
+        : message.voiceMode&&message.content ? <React.Suspense fallback={<p>{message.content}</p>}><MatchVoiceBubble text={message.content} playing={speakingThis} onPlay={onSpeak} disabled={busy}/></React.Suspense>
+      : (
         message.content && (
           <div className="match-bubble-body">
             {segments.map((seg, idx) =>
@@ -190,7 +207,9 @@ export const MatchBubbleContent: React.FC<MatchBubbleContentProps> = ({
                   </button>
                 </div>
               ) : (
-                <p key={idx}>{seg.content}</p>
+                <p key={idx}>{immersiveActions && message.role === 'assistant'
+                  ? seg.content.split(/(（[^（）\n]+）|\*[^*\n]+\*)/g).map((part, i) => i % 2 ? <em className="match-narrative-action" key={i}>{part}</em> : part)
+                  : seg.content}</p>
               ),
             )}
           </div>
@@ -220,6 +239,7 @@ export const MatchBubbleContent: React.FC<MatchBubbleContentProps> = ({
         </div>
       )}
 
+      {!editing && (message.starred || message.reaction) && <div className="match-bubble-badges">{message.starred && <span aria-label="已收藏金句">★</span>}{message.reaction && <button type="button" aria-label={"取消回应 "+message.reaction} onClick={()=>message.reaction&&onReact(message.reaction)}>{message.reaction}</button>}</div>}
       {!editing && (selected || isLatestAssistant) && (
         <div className={`match-msg-actions${selected ? ' match-msg-actions-full' : ''}`}>
           {message.role === 'assistant' && message.content && (
@@ -233,6 +253,8 @@ export const MatchBubbleContent: React.FC<MatchBubbleContentProps> = ({
               <span>{speakingThis ? '停止' : '朗读'}</span>
             </button>
           )}
+
+
           {isLatestAssistant && message.imageKind !== 'generated' && (
             <button type="button" disabled={busy} onClick={onRegenerate} aria-label="换一条回复">
               <RefreshCw size={12} />
@@ -241,16 +263,22 @@ export const MatchBubbleContent: React.FC<MatchBubbleContentProps> = ({
           )}
           {selected && (
             <>
+              <div className="match-reactions" aria-label="快捷回应">{MATCH_REACTIONS.map(reaction=><button type="button" key={reaction} aria-pressed={message.reaction===reaction} onClick={()=>onReact(reaction)}>{reaction}</button>)}</div>
+              {message.content && <><button type="button" aria-pressed={!!message.starred} onClick={onStar}>{message.starred?'取消金句':'⭐ 收藏金句'}</button><button type="button" disabled={!message.content.trim()} onClick={onPoster}>🖼️ 生成海报</button></>}
+
               {message.content && (
                 <button type="button" onClick={onCopy} aria-label="复制文字">
                   <Copy size={12} />
                   <span>复制</span>
                 </button>
               )}
+              {message.content && <button type="button" onClick={onQuote}>引用回复</button>}
+              {message.content && <button type="button" onClick={onRemember}>记入记忆</button>}
               <button type="button" disabled={busy} onClick={startEdit} aria-label="编辑消息">
                 <Pencil size={12} />
                 <span>编辑</span>
               </button>
+              {!isLatest && <button type="button" disabled={busy} onClick={onFork}>从此分叉</button>}
               {!isLatest && (
                 <button type="button" disabled={busy} onClick={onRewind} aria-label="回溯到此条">
                   <RotateCcw size={12} />
@@ -267,4 +295,4 @@ export const MatchBubbleContent: React.FC<MatchBubbleContentProps> = ({
       )}
     </div>
   );
-};
+});

@@ -6,6 +6,8 @@ export type MatchGroupFilter = MatchGender | '不限' | '伪娘';
 
 export interface MatchProfile {
   id: string;
+  isCustom?: true;
+  avatarImageId?: string;
   name: string;
   gender: MatchGender;
   presentation?: '伪娘';
@@ -224,7 +226,13 @@ export const MATCH_PROFILES: readonly MatchProfile[] = [
   { id: 'match-f-100', name: '打包一份晚风', gender: '女', age: 22, style: '有点坏', color: 'hsl(239.3 46% 36%)', avatar: ['chat-roster', 101], scene: '捧着刚买的饮料', opener: '店员问我要不要打包。我跟他说要，转头想问你，要不要调教我？', sampleReplies: ['这不是菜单选项。', '我发的时候还笑了一下，但笑不是我在假装。你愿意认真聊，我就认真回，不愿意我们聊杯子也行。'], voice: '能把玩笑和真话并列，不用同一句钩子' },
 ];
 
-export const findMatchProfile = (id: string) => MATCH_PROFILES.find(profile => profile.id === id);
+const MATCH_PROFILE_BY_ID = new Map(MATCH_PROFILES.map(profile => [profile.id, profile] as const));
+export const findMatchProfile = (id: string, custom: readonly MatchProfile[] = []) => MATCH_PROFILE_BY_ID.get(id) ?? custom.find(p => p.id === id);
+export const getCombinedMatchProfiles = (custom: readonly MatchProfile[] = []) => [...MATCH_PROFILES, ...custom];
+export const matchesMatchDiscoveryQuery = (profile: MatchProfile, value: string) => {
+  const query = value.trim().toLowerCase();
+  return !query || [profile.name, profile.scene, profile.voice, profile.style].some(field => field.toLowerCase().includes(query));
+};
 
 export const matchesMatchGroup = (profile: MatchProfile, group: MatchGroupFilter): boolean =>
   group === '不限' || (group === '伪娘' ? profile.presentation === '伪娘' : profile.gender === group);

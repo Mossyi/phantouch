@@ -1,11 +1,12 @@
-import React from 'react';
+import React, {useEffect,useState} from 'react';
+import {loadMatchImage} from '../../core/match/matchRooms';
 import { MATCH_CHAT_AVATAR_GRID, type MatchProfile } from '../../core/match/matchProfiles';
 import menIllustrated from '../../assets/match/match-avatars-men-illustrated.jpg';
 import menPhoto from '../../assets/match/match-avatars-men-photo.jpg';
 import menRoster from '../../assets/match/match-avatars-men-roster.jpg';
 import womenIllustrated from '../../assets/match/match-avatars-women-illustrated.jpg';
 import womenPhoto from '../../assets/match/match-avatars-women-photo.jpg';
-import womenReference from '../../assets/match/match-avatars-women-reference.png';
+import womenReference from '../../assets/match/match-avatars-women-reference.jpg';
 import chatRoster from '../../assets/match/match-avatars-chat-roster.jpg';
 
 const AVATAR_ATLASES = {
@@ -29,11 +30,14 @@ export const resolveMatchAvatarAtlas = (profile: MatchProfile): {
   return { atlas, cols, rows, cell };
 };
 
-export const MatchAvatar: React.FC<{ profile: MatchProfile; size?: 'sm' | 'md' | 'lg' }> = ({
+export const MatchAvatar = React.memo(function MatchAvatar({
   profile,
   size = 'md',
-}) => {
+}: { profile: MatchProfile; size?: 'sm' | 'md' | 'lg' }) {
   const { atlas, cols, rows, cell } = resolveMatchAvatarAtlas(profile);
+  const [stored,setStored]=useState<{id:string;data:string}|null>(null);
+  useEffect(()=>{let alive=true;const id=profile.avatarImageId;if(id) void loadMatchImage(id).then(data=>{if(alive&&data)setStored({id,data});}).catch(()=>{});return()=>{alive=false;};},[profile.avatarImageId]);
+  const portrait = stored?.id === profile.avatarImageId ? stored?.data : undefined;
   const x = (cell % cols) * 100 / Math.max(1, cols - 1);
   const y = Math.floor(cell / cols) * 100 / Math.max(1, rows - 1);
   return (
@@ -43,22 +47,23 @@ export const MatchAvatar: React.FC<{ profile: MatchProfile; size?: 'sm' | 'md' |
       style={{ backgroundColor: profile.color }}
     >
       {profile.name.slice(-1)}
-      <span
+      {portrait ? <img className="match-avatar-portrait match-custom-avatar" src={portrait} alt="" /> : !profile.isCustom && <span
         className="match-avatar-portrait"
         style={{
           backgroundImage: `url("${atlas}")`,
           backgroundSize: `${cols * 100}% ${rows * 100}%`,
           backgroundPosition: `${x}% ${y}%`,
         }}
-      />
+      />}
     </span>
   );
-};
+});
 
 /**
  * 将图集中的单个匹配角色头像裁剪为 256x256 JPEG Data URL，用于「一键转为酒馆角色卡」保留原立绘头像。
  */
-export const extractMatchAvatarDataUrl = async (profile: MatchProfile): Promise<string | undefined> => {
+export const extractMatchAvatarDataUrl = async (profile: MatchProfile, size = 256): Promise<string | undefined> => {
+  if (profile.isCustom) return profile.avatarImageId ? (await loadMatchImage(profile.avatarImageId)) ?? undefined : undefined;
   if (typeof document === 'undefined' || typeof Image === 'undefined') return undefined;
   const { atlas, cols, rows, cell } = resolveMatchAvatarAtlas(profile);
   const col = cell % cols;
@@ -71,20 +76,20 @@ export const extractMatchAvatarDataUrl = async (profile: MatchProfile): Promise<
         const cellW = img.naturalWidth / cols;
         const cellH = img.naturalHeight / rows;
         const canvas = document.createElement('canvas');
-        canvas.width = 256;
-        canvas.height = 256;
+        canvas.width = size;
+        canvas.height = size;
         const ctx = canvas.getContext('2d', { alpha: false });
         if (!ctx) {
           resolve(undefined);
           return;
         }
         ctx.fillStyle = profile.color;
-        ctx.fillRect(0, 0, 256, 256);
-        ctx.drawImage(img, col * cellW, row * cellH, cellW, cellH, 0, 0, 256, 256);
+        ctx.fillRect(0, 0, size, size);
+        ctx.drawImage(img, col * cellW, row * cellH, cellW, cellH, 0, 0, size, size);
         const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
         canvas.width = 1;
         canvas.height = 1;
-        resolve(dataUrl.length <= 280_000 ? dataUrl : undefined);
+        resolve(dataUrl.length <= (size > 256 ? 800_000 : 280_000) ? dataUrl : undefined);
       } catch {
         resolve(undefined);
       }

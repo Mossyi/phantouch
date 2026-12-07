@@ -1,5 +1,8 @@
+import {MATCH_GIFTS,normalizeMatchGift,normalizeMatchCallMeta,normalizeMatchMood,normalizeMatchRemark,normalizeMatchRoomTag,type MatchGift,type MatchCallMeta,type MatchRoomTag,type MatchMood} from './matchSocial';
+export {inferMatchMood,estimateMatchVoiceSeconds} from './matchSocial';
+import {buildReplyLengthNudge,normalizeReplyLengthTarget,type TavernReplyLengthTarget} from '../tavern/tavernReplyLength';
 import type { ChatMessage, LLMConfig, ToolActionLog } from '../../types';
-import { LLMClient, type LlmGenerationOptions, type LlmSendRuntimeOptions } from '../ai/llmClient';
+import type { LlmGenerationOptions } from '../ai/llmClient';
 import { isLocalApiBaseUrl, isPrivateNetworkHost, parseLocalNetworkApiBaseUrl } from '../apiBaseUrl';
 import { deleteTavernKvBlob, loadTavernKvBlob, saveTavernKvBlob } from '../tavern/tavernChatRepository';
 import {
@@ -7,24 +10,19 @@ import {
   type TavernConnectionProfile,
 } from '../tavern/tavernConnectionProfiles';
 import {
-  compileTavernJailbreakPayload,
-  loadTavernJailbreakConfig,
-  processReplyWithJailbreakPreset,
   resolveActiveTavernJailbreakPreset,
   type TavernJailbreakConfig,
   type TavernJailbreakTrigger,
 } from '../tavern/tavernJailbreak';
-import { buildTavernPlayerPromptContext } from '../tavern/tavernPlayerPresets';
-import { isAiDeviceTimeAllowed } from '../tavern/tavernGeneration';
-import { parseTavernReplySuggestions } from '../tavern/tavernReplySuggestions';
 import { stripThinkingArtifacts } from '../tavern/tavernTextSanitizer';
+import { isAiDeviceTimeAllowed } from '../tavern/tavernGeneration';
 import { readLargeTavernValueAsync, writeLargeTavernValueAsync } from '../tavern/tavernLargeStorage';
 import type { TavernCharacterCard } from '../tavern/tavernTypes';
 import {
-  MATCH_SCENE_STARTERS,
   findMatchProfile,
+  MATCH_STYLES,
   matchesMatchGroup,
-  matchesMatchNickname,
+  matchesMatchDiscoveryQuery,
   type MatchGroupFilter,
   type MatchProfile,
   type MatchStyle,
@@ -61,14 +59,15 @@ export const filterMatchDiscovery = (
     && (filters.style === '不限' || filters.style === profile.style)
     && (!band || (profile.age >= band.min && profile.age <= band.max))
     && (!filters.onlyFavorites || favorites.has(profile.id))
-    && matchesMatchNickname(profile, filters.nickname));
+    && matchesMatchDiscoveryQuery(profile, filters.nickname));
 };
 
 export const MAX_MATCH_MESSAGES = 600;
 export const MAX_MATCH_USER_INPUT_LENGTH = 2000;
-const MAX_HISTORY_MESSAGES = 24;
+export const MATCH_HISTORY_LIMITS = [16, 24, 40, 60] as const;
+export type MatchHistoryLimit = typeof MATCH_HISTORY_LIMITS[number];
 const MAX_STORED_REPLY_LENGTH = 6000;
-const MAX_ROOM_MEMORIES = 30;
+export const MAX_ROOM_MEMORIES = 30;
 const MAX_SWIPES_PER_MESSAGE = 12;
 const MATCH_IMAGE_PREFIX = 'ycy_match_image_v1:';
 const MAX_IMAGE_SOURCE_BYTES = 12 * 1024 * 1024;
@@ -94,6 +93,10 @@ export interface MatchGlobalSettings {
   narrativeStyle: MatchNarrativeStyle;
   splitMultiBubbles: boolean;
   autoPlayVoice: boolean;
+  historyMessages: MatchHistoryLimit;
+  fontSize: 'small' | 'normal' | 'large';
+  preferFavorites: boolean;
+  replyLength?: TavernReplyLengthTarget;
 }
 
 export const DEFAULT_MATCH_GLOBAL_SETTINGS: MatchGlobalSettings = {
@@ -106,6 +109,9 @@ export const DEFAULT_MATCH_GLOBAL_SETTINGS: MatchGlobalSettings = {
   narrativeStyle: 'chat',
   splitMultiBubbles: false,
   autoPlayVoice: false,
+  historyMessages: 24,
+  fontSize: 'normal',
+  preferFavorites: false,
 };
 
 export const normalizeMatchGlobalSettings = (value: unknown): MatchGlobalSettings => {
@@ -124,6 +130,10 @@ export const normalizeMatchGlobalSettings = (value: unknown): MatchGlobalSetting
     narrativeStyle: raw.narrativeStyle === 'immersive' ? 'immersive' : 'chat',
     splitMultiBubbles: raw.splitMultiBubbles === true,
     autoPlayVoice: raw.autoPlayVoice === true,
+    historyMessages: MATCH_HISTORY_LIMITS.find(n => n === raw.historyMessages) ?? 24,
+    fontSize: raw.fontSize === 'small' || raw.fontSize === 'large' ? raw.fontSize : 'normal',
+    preferFavorites: raw.preferFavorites === true,
+    ...(raw.replyLength !== undefined ? {replyLength:normalizeReplyLengthTarget(raw.replyLength)} : {}),
   };
 };
 
@@ -156,28 +166,61 @@ const validImageMessageId = (id: string) => /^[A-Za-z0-9_-]{1,80}$/.test(id);
 const matchImageKind = (role: MatchMessage['role'], value: unknown): MatchImageKind | undefined =>
   (role === 'user' && value === 'upload') || (role === 'assistant' && value === 'generated') ? value : undefined;
 
-// Keep bulk image data out of the text transcript, which is rewritten after every turn.
+
+const matchImageCache = new Map<string, string>();
+const pendingMatchImages = new Map<string, Promise<string | null>>();
+const deletingMatchImages = new Set<string>();
+const cacheMatchImage = (id: string, value: string) => {
+  matchImageCache.delete(id);
+  matchImageCache.set(id, value);
+  if (matchImageCache.size > 30) matchImageCache.delete(matchImageCache.keys().next().value!);
+};
+
+// Keep bulk image data out of the transcript.
 export const saveMatchImage = async (id: string, data: string): Promise<boolean> => {
   if (!validImageMessageId(id) || !normalizeMatchImage(data)) return false;
   const key = MATCH_IMAGE_PREFIX + id;
-  if (typeof indexedDB !== 'undefined') return await saveTavernKvBlob(key, data);
-  try { localStorage.setItem(key, data); return true; } catch { return false; }
+  // Browser/Android clients must not consume localStorage quota for image bytes.
+  if(typeof indexedDB==='undefined'&&typeof window!=='undefined')return false;
+  const saved = typeof indexedDB !== 'undefined' ? await saveTavernKvBlob(key, data) : (() => {
+    try { localStorage.setItem(key, data); return true; } catch { return false; }
+  })();
+  if (saved && !deletingMatchImages.has(id)) { pendingMatchImages.delete(id); cacheMatchImage(id, data); }
+  return saved;
 };
 
 export const loadMatchImage = async (id: string): Promise<string | null> => {
-  if (!validImageMessageId(id)) return null;
+  if (!validImageMessageId(id) || deletingMatchImages.has(id)) return null;
+  const cached = matchImageCache.get(id);
+  if (cached) { cacheMatchImage(id, cached); return cached; }
+  const pending = pendingMatchImages.get(id);
+  if (pending) return pending;
   const key = MATCH_IMAGE_PREFIX + id;
-  try {
-    const record = typeof indexedDB !== 'undefined' ? await loadTavernKvBlob(key) : null;
-    return normalizeMatchImage(record?.value ?? localStorage.getItem(key));
-  } catch { return null; }
+  const task = Promise.resolve().then(async () => {
+    try {
+      const record = typeof indexedDB !== 'undefined' ? await loadTavernKvBlob(key) : null;
+      const value = normalizeMatchImage(record?.value ?? localStorage.getItem(key));
+      if (pendingMatchImages.get(id) !== task) return null;
+      if (value) cacheMatchImage(id, value);
+      return value;
+    } catch { return null; }
+    finally { if (pendingMatchImages.get(id) === task) pendingMatchImages.delete(id); }
+  });
+  pendingMatchImages.set(id, task);
+  return task;
 };
 
 export const removeMatchImage = async (id: string): Promise<void> => {
   if (!validImageMessageId(id)) return;
+  if (deletingMatchImages.has(id)) return;
+  deletingMatchImages.add(id);
+  matchImageCache.delete(id);
+  pendingMatchImages.delete(id);
   const key = MATCH_IMAGE_PREFIX + id;
-  if (typeof indexedDB !== 'undefined') await deleteTavernKvBlob(key);
-  try { localStorage.removeItem(key); } catch {}
+  try {
+    try { localStorage.removeItem(key); } catch {}
+    if (typeof indexedDB !== 'undefined') await deleteTavernKvBlob(key);
+  } finally { deletingMatchImages.delete(id); }
 };
 
 export const prepareMatchImage = async (file: Blob): Promise<string> => {
@@ -282,10 +325,16 @@ export const generateMatchImage = async (description: string, config: LLMConfig,
       ...image, provider: image.provider === 'local_sd' || image.provider === 'volcengine_plan' ? image.provider : undefined,
       baseUrl: image.provider === 'system' ? config.baseUrl : image.baseUrl, apiKey, prompt, signal,
     });
-  } catch { throw new Error('图片未生成。请检查已配置的生图通道、模型和额度。'); }
+  } catch (error) {
+    if (signal.aborted) throw new DOMException('已取消生图', 'AbortError');
+    throw new Error('图片未生成：' + describeMatchError(error, [image.apiKey || '', config.apiKey || '']));
+  }
   let blob: Blob;
   try { blob = await fetchMatchGeneratedImage(result, signal); }
-  catch { throw new Error('图片已生成，但服务返回的图片无法保存。可换用支持 Base64 的生图通道。'); }
+  catch (error) {
+    if (signal.aborted) throw new DOMException('已取消生图', 'AbortError');
+    throw new Error('图片已生成，但无法保存：' + describeMatchError(error, [image.apiKey || '', config.apiKey || '']));
+  }
   if (signal.aborted) throw new Error('已取消生图。');
   return prepareMatchImage(blob);
 };
@@ -301,6 +350,14 @@ export interface MatchMessage {
   /** AI 回复的多个重生成版本 */
   swipes?: string[];
   swipeIndex?: number;
+  quotedText?: string;
+  starred?: boolean;
+  voiceMode?:true;
+  gift?:MatchGift;
+  callMeta?:MatchCallMeta;
+  reaction?: MatchReaction;
+  replyGroupId?: string;
+  swipeToolCalls?: (ToolActionLog[] | null)[];
   /** 本条回复触发的硬件动作日志 */
   toolCalls?: ToolActionLog[];
 }
@@ -314,6 +371,9 @@ export interface MatchRoomMemoryItem {
 
 export interface MatchRoomSettings {
   userCallName?: string;
+  remarkName?:string;
+  tag?:MatchRoomTag;
+  moodOverride?:MatchMood;
   userProfile?: string;
   customSceneNote?: string;
   narrativeStyle?: MatchRoomNarrativeOverride;
@@ -322,6 +382,13 @@ export interface MatchRoomSettings {
   connectionProfileId?: string;
   voiceId?: string;
   splitMultiBubbles?: MatchRoomBubbleSplitOverride;
+  wallpaperPreset?: MatchWallpaper;
+  wallpaperDim?: number;
+  wallpaperImageId?: string;
+  ambientSound?: MatchAmbientSound;
+  ambientVolume?: number;
+  replyLength?: TavernReplyLengthTarget;
+  bubbleTheme?: MatchBubbleTheme;
 }
 
 export interface MatchRoom {
@@ -330,9 +397,15 @@ export interface MatchRoom {
   pinned: boolean;
   memories?: MatchRoomMemoryItem[];
   lastSummarizedCount?: number;
+  textMessageCount?: number;
+  summarizeRetryAt?: number;
+  unread?: boolean;
   settings?: MatchRoomSettings;
   draft?: string;
   affinity?: number;
+  milestones?: MatchMilestone[];
+  callCount?: number;
+  callTotalSec?: number;
 }
 
 export type MatchRooms = Record<string, MatchRoom>;
@@ -393,7 +466,7 @@ export const makeMatchMessage = (
   role: MatchMessage['role'],
   content: string,
   imageKind?: MatchImageKind,
-  extra?: Partial<Pick<MatchMessage, 'aiImageContext' | 'toolCalls' | 'swipes' | 'swipeIndex'>>,
+  extra?: Partial<Pick<MatchMessage, 'aiImageContext' | 'toolCalls' | 'swipes' | 'swipeIndex' | 'quotedText' | 'replyGroupId' | 'voiceMode' | 'gift' | 'callMeta'>>,
 ): MatchMessage => {
   const validKind = matchImageKind(role, imageKind);
   const aiImageContext = role === 'assistant' && validKind === 'generated' && typeof extra?.aiImageContext === 'string'
@@ -407,18 +480,87 @@ export const makeMatchMessage = (
     role,
     content,
     timestamp: Date.now(),
+    ...normalizeMatchMessageMeta({role,imageKind:validKind,voiceMode:extra?.voiceMode,gift:extra?.gift,callMeta:extra?.callMeta}),
     ...(validKind ? { imageKind: validKind } : {}),
     ...(aiImageContext ? { aiImageContext } : {}),
     ...(toolCalls ? { toolCalls } : {}),
+    ...(role === 'assistant' && extra?.replyGroupId ? { replyGroupId: extra.replyGroupId } : {}),
+    ...(role === 'user' && extra?.quotedText ? { quotedText: extra.quotedText.slice(0, 240) } : {}),
   };
 };
 
-export const appendMatchMessage = (room: MatchRoom, message: MatchMessage): MatchRoom => ({
+
+export const matchTextIncludes = (value: string, query: string): boolean =>
+  value.toLowerCase().includes(query.trim().toLowerCase());
+
+const isMatchSummaryText = (m: MatchMessage): boolean => m.imageKind !== 'generated' && Boolean(m.content.trim());
+export const formatMatchPromptMessage = (message: MatchMessage, isLatest: boolean): string => {
+  const body = message.content || (message.imageKind === 'upload' ? (isLatest ? '看看这张图。' : '（之前发过一张图片）') : '');
+  return message.quotedText ? '【引用】' + message.quotedText + '\n' + body : body;
+};
+
+export const matchTextCount = (room: MatchRoom): number =>
+  room.textMessageCount ?? room.messages.filter(isMatchSummaryText).length;
+
+export const matchSummaryDueAt = (room: MatchRoom): number =>
+  Math.max(22, room.summarizeRetryAt ?? ((room.lastSummarizedCount ?? 0) + 20));
+
+export const mergeMatchMemories = (
+  memories: readonly MatchRoomMemoryItem[], facts: readonly string[], now = Date.now(),
+): { memories: MatchRoomMemoryItem[]; added: number } => {
+  const seen = new Set(memories.map(item => item.text));
+  const added = facts.flatMap((fact, index): MatchRoomMemoryItem[] => {
+    const text = fact.trim().slice(0, 300);
+    if (!text || seen.has(text)) return [];
+    seen.add(text);
+    return [{ id: 'mem_auto_' + now + '_' + index, text, source: 'auto', createdAt: now }];
+  });
+  const manual = memories.filter(item => item.source === 'manual');
+  const spare = Math.max(0, MAX_ROOM_MEMORIES - manual.length);
+  const auto = [...memories.filter(item => item.source === 'auto'), ...added].sort((a, b) => a.createdAt - b.createdAt);
+  const selected = spare ? auto.slice(-spare) : [];
+  return { memories: [...manual, ...selected], added: selected.filter(item => added.includes(item)).length };
+};
+
+export const applyMatchMemorySummary = (room: MatchRoom, count: number, facts: readonly string[] | null) => {
+  if (facts === null) return { room: { ...room, summarizeRetryAt: count + 6 }, added: 0 };
+  const result = mergeMatchMemories(room.memories ?? [], facts);
+  return { room: { ...room, memories: result.memories, lastSummarizedCount: count, summarizeRetryAt: undefined }, added: result.added };
+};
+
+export const mergeMatchAssistantBubbles = (messages: readonly ChatMessage[]): ChatMessage[] => {
+  const out: ChatMessage[] = [];
+  for (const message of messages) {
+    const previous = out.at(-1);
+    if (previous?.role === 'assistant' && message.role === 'assistant' && !previous.images?.length && !message.images?.length) {
+      out[out.length - 1] = { ...message, content: [previous.content, message.content].filter(Boolean).join('\n\n') };
+    } else out.push(message);
+  }
+  return out;
+};
+
+export const buildMatchRelationshipContext = (room: MatchRoom): string =>
+  '【相处阶段：' + getMatchAffinityStage(room.affinity).label + '】按已有经历和对方反馈自然推进，不因阶段跳过相互了解；具体场景以剧情备注为准。';
+
+export const buildMatchAuxiliaryContext = (profile: MatchProfile, room: MatchRoom, limit: number): string => {
+  const recent = room.messages.filter(m => m.imageKind === 'generated' ? Boolean(m.aiImageContext) : Boolean(m.content.trim()))
+    .slice(-limit).map(m => (m.role === 'user' ? '对方' : profile.name) + '：' + m.content.slice(0, 180)
+      + (m.imageKind === 'generated' && m.aiImageContext ? '（自己发过的照片：' + m.aiImageContext.slice(0, 160) + '）' : ''));
+  return [buildMatchRelationshipContext(room),
+    room.settings?.customSceneNote && '【剧情备注】' + room.settings.customSceneNote,
+    room.memories?.length ? '【长期记忆】\n' + room.memories.slice(-8).map(m => '- ' + m.text).join('\n') : '',
+    ...recent,
+  ].filter(Boolean).join('\n');
+};
+
+export const appendMatchMessage = (room: MatchRoom, message: MatchMessage): MatchRoom => trackMatchMilestones(room, {
   ...room,
   messages: [...room.messages, message].slice(-MAX_MATCH_MESSAGES),
-});
+  textMessageCount: matchTextCount(room) + Number(isMatchSummaryText(message)),
+}, message.timestamp);
 
 export const createMatchRoom = (profile: MatchProfile): MatchRoom => ({
+  milestones: [{kind:"first", at:Date.now()}],
   profileId: profile.id,
   pinned: false,
   messages: [makeMatchMessage('assistant', profile.opener)],
@@ -462,9 +604,19 @@ export const deleteMatchMessage = (
     if (message.imageKind) removedImageIds.push(message.id);
     return false;
   });
+  if (remaining.length === room.messages.length) return { room, removedImageIds };
   const nextMessages = remaining.length > 0 ? remaining : [makeMatchMessage('assistant', profile.opener)];
+  const removedText = room.messages.filter(item => item.id === messageId && isMatchSummaryText(item)).length;
+  const count = remaining.length ? Math.max(remaining.filter(isMatchSummaryText).length, matchTextCount(room) - removedText) : nextMessages.length;
+  const lastSummarized = room.lastSummarizedCount ?? 0;
+  const resetSummary = count < lastSummarized || removedText > 0;
   return {
-    room: { ...room, messages: nextMessages },
+    room: {
+      ...room, messages: nextMessages,
+      textMessageCount: count,
+      lastSummarizedCount: Math.min(lastSummarized, count),
+      summarizeRetryAt: resetSummary ? undefined : room.summarizeRetryAt,
+    },
     removedImageIds,
   };
 };
@@ -481,12 +633,14 @@ export const rewindMatchRoomTo = (
   const dropped = room.messages.slice(index + 1);
   const removedImageIds = dropped.filter(m => Boolean(m.imageKind)).map(m => m.id);
   const nextSummarized = typeof room.lastSummarizedCount === 'number'
-    ? Math.min(room.lastSummarizedCount, kept.length)
+    ? Math.min(room.lastSummarizedCount, kept.filter(isMatchSummaryText).length)
     : undefined;
   return {
     room: {
       ...room,
       messages: kept,
+      textMessageCount: kept.filter(isMatchSummaryText).length,
+      summarizeRetryAt: undefined,
       ...(nextSummarized !== undefined ? { lastSummarizedCount: nextSummarized } : {}),
     },
     removedImageIds,
@@ -505,8 +659,15 @@ export const resetMatchRoom = (
       messages: [makeMatchMessage('assistant', profile.opener)],
       memories: keepMemories ? room.memories : [],
       lastSummarizedCount: 0,
+      textMessageCount: undefined,
+      summarizeRetryAt: undefined,
+      unread: false,
       draft: '',
       affinity: 10,
+      callCount: keepMemories ? room.callCount : undefined,
+      callTotalSec: keepMemories ? room.callTotalSec : undefined,
+      milestones: keepMemories ? room.milestones : [{kind:'first',at:Date.now()}],
+      settings: keepMemories ? room.settings : normalizeRoomSettings({...room.settings,wallpaperImageId:undefined,wallpaperPreset:room.settings?.wallpaperPreset==='custom'?'default':room.settings?.wallpaperPreset}),
     },
     removedImageIds,
   };
@@ -527,14 +688,20 @@ export const recordMatchMessageSwipe = (
       const existing = Array.isArray(message.swipes) && message.swipes.length > 0
         ? [...message.swipes]
         : (message.content ? [message.content] : []);
+      const priorIndex = Math.min(existing.length - 1, Math.max(0, message.swipeIndex ?? existing.length - 1));
+      const priorLogs = existing.map((_, index) => message.swipeToolCalls?.[index]
+        ?? (!message.swipeToolCalls && index === priorIndex ? normalizeToolLogs(message.toolCalls) : undefined) ?? null);
+      const nextLogs = normalizeToolLogs(toolCalls);
       const nextSwipes = [...existing, bounded].slice(-MAX_SWIPES_PER_MESSAGE);
+      const swipeToolCalls = [...priorLogs, nextLogs ?? null].slice(-MAX_SWIPES_PER_MESSAGE);
       return {
         ...message,
         content: bounded,
         swipes: nextSwipes,
         swipeIndex: nextSwipes.length - 1,
         timestamp: Date.now(),
-        ...(toolCalls && toolCalls.length > 0 ? { toolCalls: toolCalls.slice(0, 12) } : {}),
+        swipeToolCalls,
+        toolCalls: nextLogs,
       };
     }),
   };
@@ -555,6 +722,9 @@ export const switchMatchMessageSwipe = (
       ...message,
       swipeIndex: nextIdx,
       content: message.swipes[nextIdx],
+      swipeToolCalls: message.swipes.map((_, index) => message.swipeToolCalls?.[index]
+        ?? (!message.swipeToolCalls && index === current ? normalizeToolLogs(message.toolCalls) : undefined) ?? null),
+      toolCalls: message.swipeToolCalls?.[nextIdx] ?? (nextIdx === current ? message.toolCalls : undefined),
     };
   }),
 });
@@ -600,7 +770,8 @@ const normalizeRoomMemories = (value: unknown): MatchRoomMemoryItem[] | undefine
   if (!Array.isArray(value)) return undefined;
   const out: MatchRoomMemoryItem[] = [];
   const seen = new Set<string>();
-  for (const item of value) {
+  const ordered = value.filter(v => v?.source === 'manual').concat(value.filter(v => v?.source !== 'manual'));
+  for (const item of ordered) {
     if (out.length >= MAX_ROOM_MEMORIES) break;
     if (!item || typeof item !== 'object') continue;
     const raw = item as Partial<MatchRoomMemoryItem>;
@@ -622,10 +793,22 @@ const normalizeRoomMemories = (value: unknown): MatchRoomMemoryItem[] | undefine
   return out.length > 0 ? out : undefined;
 };
 
-const normalizeRoomSettings = (value: unknown): MatchRoomSettings | undefined => {
+export const normalizeRoomSettings = (value: unknown): MatchRoomSettings | undefined => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const raw = value as Partial<MatchRoomSettings>;
   const settings: MatchRoomSettings = {};
+  const remark=normalizeMatchRemark(raw.remarkName);if(remark)settings.remarkName=remark;
+  const tag=normalizeMatchRoomTag(raw.tag);if(tag)settings.tag=tag;
+  const mood=normalizeMatchMood(raw.moodOverride);if(mood)settings.moodOverride=mood;
+  if(raw.ambientSound && MATCH_AMBIENT_SOUNDS.includes(raw.ambientSound))settings.ambientSound=raw.ambientSound;
+  if(typeof raw.ambientVolume==="number"&&Number.isFinite(raw.ambientVolume))settings.ambientVolume=Math.max(0,Math.min(1,raw.ambientVolume));
+  if(raw.replyLength!==undefined)settings.replyLength=normalizeReplyLengthTarget(raw.replyLength);
+  if(raw.bubbleTheme && MATCH_BUBBLE_THEMES.includes(raw.bubbleTheme))settings.bubbleTheme=raw.bubbleTheme;
+  const preset = MATCH_WALLPAPERS.find(item => item === raw.wallpaperPreset);
+  if (preset === "custom" && typeof raw.wallpaperImageId === "string" && raw.wallpaperImageId.startsWith('match_bg_') && validImageMessageId(raw.wallpaperImageId)) {
+    settings.wallpaperPreset = preset; settings.wallpaperImageId = raw.wallpaperImageId;
+  } else if (preset) settings.wallpaperPreset = preset === "custom" ? "default" : preset;
+  if (typeof raw.wallpaperDim === "number" && Number.isFinite(raw.wallpaperDim)) settings.wallpaperDim = Math.max(.15, Math.min(.75, raw.wallpaperDim));
   if (typeof raw.userCallName === 'string' && raw.userCallName.trim()) {
     settings.userCallName = raw.userCallName.trim().slice(0, 40);
   }
@@ -674,42 +857,48 @@ const normalizeToolLogs = (value: unknown): ToolActionLog[] | undefined => {
   return logs.length > 0 ? logs : undefined;
 };
 
-const parseMatchRooms = (raw: string | null): MatchRooms => {
+export const parseMatchRooms = (raw: string | null, custom: readonly MatchProfile[] = []): MatchRooms => {
   const rooms: MatchRooms = {};
   try {
     const value = JSON.parse(raw || '{}');
     if (!value || typeof value !== 'object' || Array.isArray(value)) return rooms;
     for (const [id, data] of Object.entries(value)) {
-      const profile = findMatchProfile(id);
+      const profile = findMatchProfile(id, custom);
       const room = data as Partial<MatchRoom> | null;
-      if (!profile || !room || !Array.isArray(room.messages)) continue;
+      if ((!profile && !/^custom_[a-z0-9_-]{1,64}$/i.test(id)) || !room || !Array.isArray(room.messages)) continue;
       const messages = room.messages.slice(-MAX_MATCH_MESSAGES).filter(message =>
         message && (message.role === 'assistant' || message.role === 'user') && typeof message.id === 'string'
         && typeof message.content === 'string' && typeof message.timestamp === 'number' && Number.isFinite(message.timestamp),
       ).map(message => {
         const validKind = validImageMessageId(message.id) ? matchImageKind(message.role, message.imageKind) : undefined;
-        const swipes = message.role === 'assistant' && Array.isArray(message.swipes)
-          ? message.swipes
-              .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-              .slice(-MAX_SWIPES_PER_MESSAGE)
-              .map(s => truncateMatchText(s, MAX_STORED_REPLY_LENGTH))
-          : undefined;
-        const swipeIndex = swipes && swipes.length > 0
-          ? Math.min(swipes.length - 1, Math.max(0, Number.isInteger(message.swipeIndex) ? Number(message.swipeIndex) : swipes.length - 1))
-          : undefined;
+        const slots = message.role === 'assistant' && Array.isArray(message.swipes)
+          ? message.swipes.map((text, index) => ({ text, index })).filter(({text}) => typeof text === 'string' && Boolean(text.trim())).slice(-MAX_SWIPES_PER_MESSAGE)
+          : [];
+        const swipes = slots.map(({text}) => truncateMatchText(text, MAX_STORED_REPLY_LENGTH));
+        const sourceIndex = Number.isInteger(message.swipeIndex) ? message.swipeIndex : (message.swipes?.length ?? 0) - 1;
+        const slotIndex = slots.findIndex(slot => slot.index === sourceIndex);
+        const swipeIndex = slots.length ? (slotIndex < 0 ? slots.length - 1 : slotIndex) : undefined;
         const aiImageContext = message.role === 'assistant' && validKind === 'generated' && typeof message.aiImageContext === 'string' && message.aiImageContext.trim()
           ? message.aiImageContext.trim().slice(0, 300)
           : undefined;
-        const toolCalls = message.role === 'assistant' ? normalizeToolLogs(message.toolCalls) : undefined;
+        const swipeToolCalls = slots.length && Array.isArray(message.swipeToolCalls)
+          ? slots.map(({index}) => normalizeToolLogs(message.swipeToolCalls?.[index]) ?? null) : undefined;
+        const toolCalls = message.role === 'assistant'
+          ? (swipeToolCalls && swipeIndex !== undefined ? swipeToolCalls[swipeIndex] ?? undefined : normalizeToolLogs(message.toolCalls)) : undefined;
         return {
           id: message.id,
           role: message.role,
           content: truncateMatchText(message.content, message.role === 'assistant' ? MAX_STORED_REPLY_LENGTH : MAX_MATCH_USER_INPUT_LENGTH),
           timestamp: message.timestamp,
+          ...normalizeMatchMessageMeta({...message,imageKind:validKind}),
+          ...(message.starred === true ? {starred:true} : {}),
+          ...(MATCH_REACTIONS.includes(message.reaction as MatchReaction) ? {reaction:message.reaction} : {}),
           ...(validKind ? { imageKind: validKind } : {}),
           ...(aiImageContext ? { aiImageContext } : {}),
-          ...(swipes && swipes.length > 0 ? { swipes, swipeIndex } : {}),
+          ...(swipes.length > 0 ? { swipes, swipeIndex, ...(swipeToolCalls ? { swipeToolCalls } : {}) } : {}),
           ...(toolCalls ? { toolCalls } : {}),
+          ...(message.role === 'assistant' && typeof message.replyGroupId === 'string' && validImageMessageId(message.replyGroupId) ? { replyGroupId: message.replyGroupId } : {}),
+          ...(message.role === 'user' && typeof message.quotedText === 'string' ? { quotedText: message.quotedText.slice(0, 240) } : {}),
         };
       });
       if (!messages.length) continue;
@@ -726,10 +915,16 @@ const parseMatchRooms = (raw: string | null): MatchRooms => {
         profileId: id,
         messages,
         pinned: room.pinned === true,
+        milestones: normalizeMatchMilestones(room.milestones),
+        ...(Number.isSafeInteger(room.callCount)&&room.callCount!>=0?{callCount:room.callCount}:{}),
+        ...(Number.isSafeInteger(room.callTotalSec)&&room.callTotalSec!>=0?{callTotalSec:room.callTotalSec}:{}),
         ...(memories ? { memories } : {}),
         ...(lastSummarizedCount !== undefined ? { lastSummarizedCount } : {}),
         ...(settings ? { settings } : {}),
         ...(draft ? { draft } : {}),
+        ...(room.unread === true ? { unread: true } : {}),
+        ...(Number.isSafeInteger(room.textMessageCount) && room.textMessageCount! >= 0 ? { textMessageCount: room.textMessageCount } : {}),
+        ...(Number.isSafeInteger(room.summarizeRetryAt) && room.summarizeRetryAt! > 0 ? { summarizeRetryAt: room.summarizeRetryAt } : {}),
         ...(affinity !== undefined ? { affinity } : {}),
       };
     }
@@ -741,7 +936,8 @@ let writes: Promise<unknown> = Promise.resolve();
 
 export const loadMatchRooms = async (): Promise<MatchRooms> => {
   await writes;
-  return parseMatchRooms(await readLargeTavernValueAsync(MATCH_ROOMS_KEY));
+  const [raw,custom] = await Promise.all([readLargeTavernValueAsync(MATCH_ROOMS_KEY),loadMatchCustomProfilesForLookup()]);
+  return parseMatchRooms(raw,custom);
 };
 
 export const saveMatchRooms = (rooms: MatchRooms): Promise<boolean> => {
@@ -751,8 +947,8 @@ export const saveMatchRooms = (rooms: MatchRooms): Promise<boolean> => {
   return saved;
 };
 
-const validMatchFavoriteIds = (value: unknown): string[] => Array.isArray(value)
-  ? [...new Set(value.filter((id): id is string => typeof id === 'string' && Boolean(findMatchProfile(id))))]
+const validMatchFavoriteIds = (value: unknown, custom: readonly MatchProfile[]): string[] => Array.isArray(value)
+  ? [...new Set(value.filter((id): id is string => typeof id === 'string' && (Boolean(findMatchProfile(id, custom)) || /^custom_[a-z0-9_-]{1,64}$/i.test(id))))]
   : [];
 
 let favoriteWrites: Promise<unknown> = Promise.resolve();
@@ -761,12 +957,13 @@ export const loadMatchFavorites = async (): Promise<string[]> => {
   await favoriteWrites;
   const raw = await readLargeTavernValueAsync(MATCH_FAVORITES_KEY);
   if (!raw) return [];
-  try { return validMatchFavoriteIds(JSON.parse(raw)); } catch { return []; }
+  const custom = await loadMatchCustomProfilesForLookup();
+  try { return validMatchFavoriteIds(JSON.parse(raw), custom); } catch { return []; }
 };
 
 export const saveMatchFavorites = (ids: readonly string[]): Promise<boolean> => {
-  const serialized = JSON.stringify(validMatchFavoriteIds(ids));
-  const saved = favoriteWrites.then(async () => (await writeLargeTavernValueAsync(MATCH_FAVORITES_KEY, serialized)).persisted);
+  const snapshot = [...ids];
+  const saved = favoriteWrites.then(async () => (await writeLargeTavernValueAsync(MATCH_FAVORITES_KEY, JSON.stringify(validMatchFavoriteIds(snapshot, await loadMatchCustomProfilesForLookup())))).persisted);
   favoriteWrites = saved.catch(() => false);
   return saved;
 };
@@ -795,15 +992,41 @@ export const remainingMatchCandidates = (
 // but after every unviewed profile without an existing chat.
 export const pickMatchRound = (
   profiles: readonly MatchProfile[], seenIds: readonly string[], knownIds: readonly string[], size = 3,
+  weight?: (profile: MatchProfile) => number,
 ): MatchProfile[] => {
   const remaining = remainingMatchCandidates(profiles, seenIds);
   const known = new Set(knownIds);
-  const fresh = pickMatchBatch(remaining.filter(profile => !known.has(profile.id)), [], size);
+  const pick = (pool: MatchProfile[], n: number) => weight
+    ? pool.map(profile => ({ profile, order: -Math.log(Math.max(Number.MIN_VALUE, Math.random())) / Math.max(1, weight(profile)) }))
+      .sort((a,b) => a.order - b.order).slice(0, n).map(item => item.profile)
+    : pickMatchBatch(pool, [], n);
+  const fresh = pick(remaining.filter(profile => !known.has(profile.id)), size);
   const deficit = size - fresh.length;
   return deficit > 0
-    ? [...fresh, ...pickMatchBatch(remaining.filter(profile => known.has(profile.id)), [], deficit)]
+    ? [...fresh, ...pick(remaining.filter(profile => known.has(profile.id)), deficit)]
     : fresh;
 };
+
+export const buildMatchPreference = (favorites: readonly string[], rooms: MatchRooms, customProfiles: readonly MatchProfile[] = []): ((profile: MatchProfile) => number) => {
+  const styles = new Map<MatchStyle, number>();
+  const groups = new Map<string, number>();
+  const ids = new Set(favorites);
+  for (const id of Object.keys(rooms)) if ((rooms[id].affinity ?? 0) >= 35) ids.add(id);
+  for (const id of ids) {
+    const profile = findMatchProfile(id, customProfiles);
+    if (!profile) continue;
+    const amount = (favorites.includes(id) ? 2 : 0) + (rooms[id]?.affinity ?? 0) / 40;
+    const group = profile.presentation ?? profile.gender;
+    styles.set(profile.style, (styles.get(profile.style) ?? 0) + amount);
+    groups.set(group, (groups.get(group) ?? 0) + amount);
+  }
+  return profile => 1 + Math.min(8, (styles.get(profile.style) ?? 0) / 2 + (groups.get(profile.presentation ?? profile.gender) ?? 0) / 3);
+};
+
+export const isUntouchedMatchRoom = (room: MatchRoom, profile: MatchProfile, isFavorite: boolean): boolean =>
+  !room.pinned && !isFavorite && !room.draft?.trim() && !room.memories?.length
+    && room.messages.length === 1 && room.messages[0].role === 'assistant'
+    && !room.messages[0].imageKind && room.messages[0].content === profile.opener;
 
 const truncateMatchText = (text: string, limit: number): string => {
   const chars = Array.from(text);
@@ -835,11 +1058,15 @@ export const formatMatchReply = (
 };
 
 export const hasMatchModel = (config: LLMConfig): boolean =>
-  Boolean(config.model?.trim() && (config.apiKey?.trim() || isLocalApiBaseUrl(config.baseUrl) || parseLocalNetworkApiBaseUrl(config.baseUrl)));
+  Boolean(config.model?.trim() && config.baseUrl?.trim() && (config.apiKey?.trim() || isLocalApiBaseUrl(config.baseUrl) || parseLocalNetworkApiBaseUrl(config.baseUrl)));
 
-export const describeMatchError = (error: unknown): string => {
-  const raw = error instanceof Error ? error.message : String(error || '');
-  const trimmed = raw.trim();
+export const describeMatchError = (error: unknown, secrets: readonly string[] = []): string => {
+  let raw = error instanceof Error ? error.message : String(error || '');
+  for (const secret of secrets) if (secret.trim()) raw = raw.split(secret.trim()).join('[已隐藏]');
+  const trimmed = raw.replace(/https?:\/\/[^\s"'<>()]+/gi, '[地址已隐藏]')
+    .replace(/\bbearer\s+[^\s"'&,}]+/gi, 'Bearer [已隐藏]')
+    .replace(/((?:api[-_ ]?key|token|authorization)["']?\s*[=:]\s*["']?)[^\s"'&,}]+/gi, '$1[已隐藏]')
+    .replace(/\b(?:sk|rk|pk)-[\w-]{8,}\b/gi, '[已隐藏]').trim();
   if (!trimmed) return '这条回复没送达，请稍后重试。';
   if (/原图片已不可读取/.test(trimmed)) return trimmed;
   if (/401|403|unauthorized|invalid.*api.?key|incorrect api key/i.test(trimmed)) {
@@ -852,7 +1079,7 @@ export const describeMatchError = (error: unknown): string => {
     return '当前接口不支持末尾预填（Prefill），请在破甲面板关闭 Prefill 或切换「半严格」后处理。';
   }
   if (/content_filter|safety|policy|blocked|refus|harmful|违禁|敏感/i.test(trimmed)) {
-    return '模型安全策略拦截了本次回复，建议开启「破甲」预设或微调措辞后重试。';
+    return '模型安全策略拦截了本次回复，请调整内容或检查通道设置。';
   }
   if (/image|vision|multimodal|unsupported.*content/i.test(trimmed)) {
     return '当前模型可能不支持看图，请换用支持视觉的模型或移除图片后重试。';
@@ -915,9 +1142,10 @@ export const resolveMatchLlmRuntime = async (
         llmConfig,
         generationOptions,
         modelLabel: `${matched.name} (${matched.model})`,
-        isConfigured: hasMatchModel(llmConfig),
+        isConfigured: matched.provider !== 'dzmm' && hasMatchModel(llmConfig),
       };
     }
+    return { llmConfig: { ...baseConfig, model: '', apiKey: '' }, generationOptions: {}, modelLabel: '连接方案不存在', isConfigured: false };
   }
 
   if (selectedId === 'tavern') {
@@ -960,10 +1188,12 @@ export const resolveMatchLlmRuntime = async (
           llmConfig,
           generationOptions,
           modelLabel: `酒馆通道 (${tavernModel.model})`,
-          isConfigured: hasMatchModel(llmConfig),
+          isConfigured: tavernModel.provider !== 'dzmm' && hasMatchModel(llmConfig),
         };
       }
-    } catch {}
+    } catch {
+      return { llmConfig: { ...baseConfig, model: '', apiKey: '' }, generationOptions: {}, modelLabel: '酒馆通道暂不可读', isConfigured: false };
+    }
   }
 
   const fallbackConfig: LLMConfig = { ...baseConfig, selectedPersonaId: 'custom' };
@@ -1005,15 +1235,20 @@ export const resolveEffectiveMatchJailbreak = (
   };
 };
 
+export const buildMatchMacroPrivacy = () => ({ allowDeviceTime: isAiDeviceTimeAllowed() });
+
 export interface MatchReplyOptions {
   globalSettings?: MatchGlobalSettings;
   trigger?: Exclude<TavernJailbreakTrigger, 'group'>;
   onStream?: (partialText: string) => void;
   jailbreakConfig?: TavernJailbreakConfig;
   emergencyLocked?: boolean;
+  getEmergencyLocked?: () => boolean;
   tavernPlayerContext?: string;
   connectionProfiles?: readonly TavernConnectionProfile[];
   overrideMessages?: readonly MatchMessage[];
+  directorNote?: string;
+  requireConfiguredModel?: boolean;
 }
 
 export interface MatchReplyResult {
@@ -1023,13 +1258,14 @@ export interface MatchReplyResult {
   usedModel?: string;
 }
 
-const buildMatchSystemParts = (
+export const buildMatchSystemParts = (
   profile: MatchProfile,
   thread: MatchRoom,
   globalSettings: MatchGlobalSettings,
   tavernPlayerContext: string,
   hasLatestUpload: boolean,
   trigger: Exclude<TavernJailbreakTrigger, 'group'>,
+  directorNote?: string,
 ): {
   systemPrompt: string;
   charCardSlot: string;
@@ -1069,9 +1305,7 @@ const buildMatchSystemParts = (
   if (userName !== '你') {
     playerParts.push(`对方希望你称呼 TA 为「${userName}」。`);
   }
-  const mergedUserProfile = [roomSettings?.userProfile?.trim(), globalSettings.userProfile.trim()]
-    .filter(Boolean)
-    .join('\n');
+  const mergedUserProfile = roomSettings?.userProfile?.trim() || globalSettings.userProfile.trim();
   if (mergedUserProfile) {
     playerParts.push(`关于对方：${mergedUserProfile}`);
   }
@@ -1080,7 +1314,12 @@ const buildMatchSystemParts = (
   }
   const playerProfileSlot = playerParts.join('\n');
 
-  const memoryParts: string[] = [];
+  const memoryParts: string[] = [buildMatchRelationshipContext(thread)];
+  const tempo=buildReplyLengthNudge(roomSettings?.replyLength??globalSettings.replyLength);
+  if(tempo)memoryParts.push(tempo);
+  const direction=normalizeMatchDirector(directorNote);
+  if(direction)memoryParts.push('【仅本轮表演指导；不复述，不改变安全边界】'+direction);
+
   if (roomSettings?.customSceneNote?.trim()) {
     memoryParts.push(`【当前关系/剧情备注】\n${roomSettings.customSceneNote.trim()}`);
   }
@@ -1101,428 +1340,26 @@ const buildMatchSystemParts = (
   };
 };
 
-export const generateMatchReplyRich = async (
-  profile: MatchProfile,
-  thread: MatchRoom,
-  config: LLMConfig,
-  signal: AbortSignal,
-  options?: MatchReplyOptions,
-): Promise<MatchReplyResult> => {
-  const globalSettings = options?.globalSettings ?? loadMatchSettings();
-  const trigger = options?.trigger ?? 'normal';
-  const effectiveProfileId = thread.settings?.connectionProfileId || globalSettings.connectionProfileId;
-  const runtime = await resolveMatchLlmRuntime(config, effectiveProfileId, options?.connectionProfiles);
-  const sourceMessages = options?.overrideMessages ?? thread.messages;
-
-  // 严格保留手动生图消息（无 aiImageContext）不传给聊天模型的隐私契约
-  const history = sourceMessages
-    .filter(message => message.imageKind !== 'generated' || Boolean(message.aiImageContext))
-    .slice(-MAX_HISTORY_MESSAGES);
-  const last = history.at(-1);
-
-  if (!runtime.isConfigured) {
-    if (last?.imageKind === 'upload') {
-      return {
-        reply: '当前是示例模式，我还看不了图片。连接支持看图的聊天模型后就可以发图给我。',
-        toolCalls: [],
-      };
-    }
-    const index = Math.max(
-      0,
-      sourceMessages.filter(message => message.role === 'assistant' && message.imageKind !== 'generated').length - 1,
-    );
-    const sample = profile.sampleReplies[index % profile.sampleReplies.length];
-    return { reply: sample, toolCalls: [] };
-  }
-
-  let tavernPlayerContext = options?.tavernPlayerContext ?? '';
-  if (!tavernPlayerContext && globalSettings.useTavernPersona) {
-    try {
-      const { TavernStore } = await import('../tavern/tavernData');
-      const playerProfile = TavernStore.getInstance().getPlayerProfile();
-      tavernPlayerContext = buildTavernPlayerPromptContext(playerProfile);
-    } catch {}
-  }
-
-  const parts = buildMatchSystemParts(
-    profile,
-    thread,
-    globalSettings,
-    tavernPlayerContext,
-    last?.imageKind === 'upload',
-    trigger,
-  );
-
-  const image = last?.imageKind === 'upload' ? await loadMatchImage(last.id) : null;
-  if (last?.imageKind === 'upload' && !image) throw new Error('原图片已不可读取，请重新发送。');
-
-  const outgoingBase: ChatMessage[] = history.map(message => {
-    if (message.imageKind === 'generated' && message.aiImageContext) {
-      return {
-        id: message.id,
-        role: 'assistant',
-        content: message.content
-          ? `${message.content}\n（你随手发给对方一张照片：${message.aiImageContext}）`
-          : `（你发给对方一张照片：${message.aiImageContext}）`,
-        timestamp: message.timestamp,
-      };
-    }
-    return {
-      id: message.id,
-      role: message.role,
-      content: message.imageKind === 'upload'
-        ? (message.content || (message.id === last?.id ? '看看这张图。' : '（之前发过一张图片）'))
-        : message.content,
-      timestamp: message.timestamp,
-      // The LLM client only includes images on the last user turn as well.
-      ...(image && message.id === last?.id ? { images: [image] } : {}),
-    };
-  });
-
-  if (trigger === 'continue' && outgoingBase.at(-1)?.role === 'assistant') {
-    outgoingBase.push({
-      id: `match_continue_${Date.now()}`,
-      role: 'user',
-      content: '（继续往下说，再给我发一条）',
-      timestamp: Date.now(),
-    });
-  }
-
-  const jbConfig = options?.jailbreakConfig ?? loadTavernJailbreakConfig();
-  const effectiveJb = resolveEffectiveMatchJailbreak(
-    jbConfig,
-    thread.settings,
-    globalSettings,
-    runtime.llmConfig.model,
-  );
-
-  // 硬件工具默认严格关闭；只有房间显式开启且未触发急停锁时才授予限时硬件控制能力
-  const hardwareEnabled = Boolean(thread.settings?.hardwareEnabled && !options?.emergencyLocked);
-  const preserveActions = parts.narrativeStyle === 'immersive';
-
-  if (effectiveJb.enabled) {
-    const lastUserMsg = [...outgoingBase].reverse().find(m => m.role === 'user')?.content || '';
-    const lastCharMsg = [...outgoingBase].reverse().find(m => m.role === 'assistant')?.content || '';
-    const compiled = compileTavernJailbreakPayload({
-      systemPrompt: parts.systemPrompt,
-      messages: outgoingBase.map(m => ({
-        id: m.id,
-        role: m.role,
-        content: m.content,
-        images: m.images,
-        timestamp: m.timestamp,
-      })),
-      config: effectiveJb.effectiveConfig,
-      macroContext: {
-        char: profile.name,
-        user: parts.userName,
-        allowDeviceTime: isAiDeviceTimeAllowed(),
-        description: `${profile.age}岁 · ${profile.presentation ?? profile.gender} · ${profile.style} · ${profile.voice}`,
-        personality: profile.voice,
-        scenario: profile.scene,
-        lastMessage: outgoingBase.at(-1)?.content || '',
-        lastUserMessage: lastUserMsg,
-        lastCharMessage: lastCharMsg,
-      },
-      currentModelId: runtime.llmConfig.model,
-      trigger,
-      markerSlots: {
-        char_card: parts.charCardSlot,
-        player_profile: parts.playerProfileSlot || undefined,
-        memory: parts.memorySlot || undefined,
-      },
-    });
-
-    const activePreset = resolveActiveTavernJailbreakPreset(
-      effectiveJb.effectiveConfig,
-      runtime.llmConfig.model,
-    ).preset;
-    const samplers = activePreset?.importedSamplers;
-
-    const effectiveMaxTokens = samplers?.maxTokens
-      ? Math.min(4096, Math.max(256, Math.round(samplers.maxTokens)))
-      : (preserveActions ? 1200 : 900);
-
-    const effectiveConfig: LLMConfig = {
-      ...runtime.llmConfig,
-      ...(samplers?.temperature !== undefined ? { temperature: samplers.temperature } : {}),
-    };
-
-    const client = new LLMClient(effectiveConfig, {
-      hardwareToolsEnabled: hardwareEnabled,
-      generation: {
-        ...runtime.generationOptions,
-        maxTokens: effectiveMaxTokens,
-        historyMessages: Math.max(MAX_HISTORY_MESSAGES, compiled.messages.length),
-        ...(samplers?.topP !== undefined ? { topP: samplers.topP } : {}),
-        ...(samplers?.frequencyPenalty !== undefined ? { frequencyPenalty: samplers.frequencyPenalty } : {}),
-        ...(samplers?.presencePenalty !== undefined ? { presencePenalty: samplers.presencePenalty } : {}),
-        ...(samplers?.topK !== undefined ? { topK: samplers.topK } : {}),
-        ...(samplers?.minP !== undefined ? { minP: samplers.minP } : {}),
-        ...(samplers?.repetitionPenalty !== undefined ? { repetitionPenalty: samplers.repetitionPenalty } : {}),
-        ...(samplers?.seed !== undefined ? { seed: samplers.seed } : {}),
-      },
-    });
-
-    const runtimeOptions: LlmSendRuntimeOptions = {
-      forceCustomSystemPrompt: true,
-      assistantPrefill: compiled.activePrefillText,
-      hiddenOutputTags: compiled.stripTags,
-      stop: compiled.stopStrings,
-      historyMessages: Math.max(1, compiled.messages.length),
-      singleUserMode: compiled.postProcessing === 'single_user',
-    };
-
-    const compiledMessages: ChatMessage[] = compiled.messages.map((m, idx) => ({
-      id: m.id || `jb_m_${Date.now()}_${idx}`,
-      role: m.role,
-      content: m.content,
-      images: m.images,
-      timestamp: m.timestamp || Date.now(),
-    }));
-
-    const { reply, toolLogs } = await client.sendMessage(
-      compiledMessages,
-      [],
-      compiled.systemPrompt,
-      signal,
-      options?.onStream
-        ? (partialText) => {
-            const processed = processReplyWithJailbreakPreset(partialText, compiled, true);
-            const cleaned = formatMatchReply(processed, profile.name, { preserveActions });
-            if (cleaned) options.onStream?.(cleaned);
-          }
-        : undefined,
-      runtimeOptions,
-    );
-
-    const processedFinal = processReplyWithJailbreakPreset(reply, compiled, false);
-    const message = formatMatchReply(processedFinal, profile.name, { preserveActions })
-      || formatMatchReply(reply, profile.name, { preserveActions });
-    if (!message) throw new Error('AI 没有返回可用的消息');
-    return {
-      reply: message,
-      toolCalls: toolLogs,
-      usedJailbreakPreset: compiled.activePresetName,
-      usedModel: runtime.llmConfig.model,
-    };
-  }
-
-  const client = new LLMClient(runtime.llmConfig, {
-    hardwareToolsEnabled: hardwareEnabled,
-    generation: {
-      ...runtime.generationOptions,
-      maxTokens: preserveActions ? 1000 : 720,
-      historyMessages: MAX_HISTORY_MESSAGES,
-    },
-  });
-
-  const { reply, toolLogs } = await client.sendMessage(
-    outgoingBase,
-    [],
-    parts.systemPrompt,
-    signal,
-    options?.onStream
-      ? (partialText) => {
-          const cleaned = formatMatchReply(partialText, profile.name, { preserveActions });
-          if (cleaned) options.onStream?.(cleaned);
-        }
-      : undefined,
-  );
-  const message = formatMatchReply(reply, profile.name, { preserveActions });
-  if (!message) throw new Error('AI 没有返回可用的消息');
-  return {
-    reply: message,
-    toolCalls: toolLogs,
-    usedModel: runtime.llmConfig.model,
-  };
-};
-
-export const generateMatchReply = async (
-  profile: MatchProfile,
-  thread: MatchRoom,
-  config: LLMConfig,
-  signal: AbortSignal,
-  options?: MatchReplyOptions,
-): Promise<string> => {
-  const result = await generateMatchReplyRich(profile, thread, config, signal, options);
-  return result.reply;
-};
-
-export const generateMatchReplySuggestions = async (
-  profile: MatchProfile,
-  thread: MatchRoom,
-  config: LLMConfig,
-  signal: AbortSignal,
-  options?: Pick<MatchReplyOptions, 'globalSettings' | 'connectionProfiles'>,
-): Promise<string[]> => {
-  const globalSettings = options?.globalSettings ?? loadMatchSettings();
-  const effectiveProfileId = thread.settings?.connectionProfileId || globalSettings.connectionProfileId;
-  const runtime = await resolveMatchLlmRuntime(config, effectiveProfileId, options?.connectionProfiles);
-  const starters = MATCH_SCENE_STARTERS[profile.style];
-  if (!runtime.isConfigured) {
-    return [...starters];
-  }
-  const recent = thread.messages
-    .filter(m => m.imageKind !== 'generated' && m.content.trim())
-    .slice(-8)
-    .map(m => `${m.role === 'user' ? '我' : profile.name}：${m.content.slice(0, 180)}`)
-    .join('\n');
-
-  const prompt = [
-    `你在帮用户构思与匹配对象「${profile.name}」（风格：${profile.style}，场景：${profile.scene}）的下一句私聊回复。`,
-    '请根据最近对话，给出 3 条自然、口语化、可直接发出去的下一句回复（10–45 字，分别偏向：1.直球回应 2.暧昧拉扯 3.轻松调侃）。',
-    '不要替对方说话，不要解释，不要生成设备指令。只输出 JSON 字符串数组，例如：["第一句","第二句","第三句"]。',
-  ].join('\n');
-
-  const client = new LLMClient(runtime.llmConfig, {
-    hardwareToolsEnabled: false,
-    generation: { ...runtime.generationOptions, maxTokens: 280, historyMessages: 4 },
-  });
-  try {
-    const { reply } = await client.sendMessage(
-      [{ id: `suggest_${Date.now()}`, role: 'user', content: recent || `开场：${profile.opener}`, timestamp: Date.now() }],
-      [],
-      prompt,
-      signal,
-    );
-    const parsed = parseTavernReplySuggestions(reply).slice(0, 3);
-    return parsed.length > 0 ? parsed : [...starters];
-  } catch {
-    if (signal.aborted) throw new Error('已取消生成建议');
-    return [...starters];
-  }
-};
-
-export const summarizeMatchRoomMemory = async (
-  profile: MatchProfile,
-  thread: MatchRoom,
-  config: LLMConfig,
-  signal: AbortSignal,
-  options?: Pick<MatchReplyOptions, 'globalSettings' | 'connectionProfiles'>,
-): Promise<string[]> => {
-  const globalSettings = options?.globalSettings ?? loadMatchSettings();
-  const effectiveProfileId = thread.settings?.connectionProfileId || globalSettings.connectionProfileId;
-  const runtime = await resolveMatchLlmRuntime(config, effectiveProfileId, options?.connectionProfiles);
-
-  const textMessages = thread.messages
-    .filter(m => (m.imageKind !== 'generated' || Boolean(m.aiImageContext)) && m.content.trim())
-    .slice(-36);
-  if (textMessages.length < 3) return [];
-
-  if (!runtime.isConfigured) {
-    const userLines = textMessages.filter(m => m.role === 'user').slice(-3).map(m => m.content.slice(0, 40));
-    return userLines.length > 0
-      ? [`最近聊到：${userLines.join(' / ')}`]
-      : [];
-  }
-
-  const transcript = textMessages
-    .map(m => `${m.role === 'user' ? '用户' : profile.name}：${m.content.slice(0, 220)}`)
-    .join('\n');
-
-  const existingManual = (thread.memories || []).map(item => `- ${item.text}`).join('\n');
-  const systemPrompt = [
-    `请提炼用户与「${profile.name}」这段私聊中值得长期记住的关键事实（如称呼、喜好、约定、关系进展、禁忌或重要事件）。`,
-    '输出 2 到 4 条极简要点（每条不超过 50 字），不要重复已有记忆，不要编造对话里没出现的内容。',
-    '只输出 JSON 字符串数组，例如：["要点1","要点2"]。',
-  ].join('\n');
-
-  const client = new LLMClient(runtime.llmConfig, {
-    hardwareToolsEnabled: false,
-    generation: { ...runtime.generationOptions, maxTokens: 320, historyMessages: 4 },
-  });
-  const userContent = existingManual
-    ? `【已有记忆】\n${existingManual}\n\n【近期对话】\n${transcript}`
-    : `【近期对话】\n${transcript}`;
-
-  const { reply } = await client.sendMessage(
-    [{ id: `mem_sum_${Date.now()}`, role: 'user', content: userContent, timestamp: Date.now() }],
-    [],
-    systemPrompt,
-    signal,
-  );
-  return parseTavernReplySuggestions(reply).slice(0, 4);
-};
-
 export interface MatchSelfieSpec {
   imagePrompt: string;
   caption: string;
   aiImageContext: string;
 }
 
-export const generateMatchSelfieSpec = async (
-  profile: MatchProfile,
-  thread: MatchRoom,
-  config: LLMConfig,
-  signal: AbortSignal,
-  options?: Pick<MatchReplyOptions, 'globalSettings' | 'connectionProfiles'>,
-): Promise<MatchSelfieSpec> => {
-  const globalSettings = options?.globalSettings ?? loadMatchSettings();
-  const effectiveProfileId = thread.settings?.connectionProfileId || globalSettings.connectionProfileId;
-  const runtime = await resolveMatchLlmRuntime(config, effectiveProfileId, options?.connectionProfiles);
+export const generateMatchReplyRich: typeof import('./matchGeneration').generateMatchReplyRich = (...args) =>
+  import('./matchGeneration').then(runtime => runtime.generateMatchReplyRich(...args));
 
-  const appearanceHint = profile.presentation === '伪娘'
-    ? `东亚成年清秀女装男生（伪娘），${profile.age}岁，精致柔美妆容与日常穿搭`
-    : profile.gender === '男'
-      ? `东亚成年男性，${profile.age}岁，氛围感生活照`
-      : `东亚成年女性，${profile.age}岁，氛围感生活照`;
+export const generateMatchReply: typeof import('./matchGeneration').generateMatchReply = (...args) =>
+  import('./matchGeneration').then(runtime => runtime.generateMatchReply(...args));
 
-  const fallbackPrompt = `${appearanceHint}，场景：${profile.scene}，手机自然随拍质感，柔和室内暖光，电影感构图，高清写实人像`;
-  const fallback: MatchSelfieSpec = {
-    imagePrompt: fallbackPrompt,
-    caption: '刚随手拍了一张，给你看。',
-    aiImageContext: `${profile.scene}里的随手自拍`,
-  };
+export const generateMatchReplySuggestions: typeof import('./matchGeneration').generateMatchReplySuggestions = (...args) =>
+  import('./matchGeneration').then(runtime => runtime.generateMatchReplySuggestions(...args));
 
-  if (!runtime.isConfigured) return fallback;
+export const summarizeMatchRoomMemory: typeof import('./matchGeneration').summarizeMatchRoomMemory = (...args) =>
+  import('./matchGeneration').then(runtime => runtime.summarizeMatchRoomMemory(...args));
 
-  const recent = thread.messages
-    .filter(m => m.imageKind !== 'generated' && m.content.trim())
-    .slice(-6)
-    .map(m => `${m.role === 'user' ? '对方' : profile.name}：${m.content.slice(0, 140)}`)
-    .join('\n');
-
-  const systemPrompt = [
-    `角色「${profile.name}」（${appearanceHint}，风格：${profile.style}，场景：${profile.scene}）准备给聊天对象随手发一张符合当前氛围的生活照/自拍。`,
-    '请返回一个 JSON 对象，包含三个字段：',
-    '- imagePrompt：60-140 字的中文生图画面描述（构图、光线、神态、环境细节，不含违禁词与水印文字）',
-    '- caption：角色发图时顺口配的一句短消息（8-28字，符合其说话习惯）',
-    '- aiImageContext：20 字以内的画面概括，用于后续聊天记忆',
-    '只返回合法 JSON，不要解释。',
-  ].join('\n');
-
-  const client = new LLMClient(runtime.llmConfig, {
-    hardwareToolsEnabled: false,
-    generation: { ...runtime.generationOptions, maxTokens: 320, historyMessages: 4 },
-  });
-  try {
-    const { reply } = await client.sendMessage(
-      [{ id: `selfie_${Date.now()}`, role: 'user', content: recent || `场景：${profile.scene}`, timestamp: Date.now() }],
-      [],
-      systemPrompt,
-      signal,
-    );
-    const cleaned = stripThinkingArtifacts(reply, false).trim();
-    const jsonText = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1]?.trim()
-      || cleaned.match(/\{[\s\S]*\}/)?.[0]
-      || cleaned;
-    const parsed = JSON.parse(jsonText) as Partial<MatchSelfieSpec>;
-    const imagePrompt = typeof parsed.imagePrompt === 'string' && parsed.imagePrompt.trim().length >= 8
-      ? parsed.imagePrompt.trim().slice(0, 560)
-      : fallback.imagePrompt;
-    const caption = typeof parsed.caption === 'string' && parsed.caption.trim()
-      ? formatMatchReply(parsed.caption, profile.name).slice(0, 120) || fallback.caption
-      : fallback.caption;
-    const aiImageContext = typeof parsed.aiImageContext === 'string' && parsed.aiImageContext.trim()
-      ? parsed.aiImageContext.trim().slice(0, 160)
-      : imagePrompt.slice(0, 80);
-    return { imagePrompt, caption, aiImageContext };
-  } catch {
-    if (signal.aborted) throw new Error('已取消生图。');
-    return fallback;
-  }
-};
+export const generateMatchSelfieSpec: typeof import('./matchGeneration').generateMatchSelfieSpec = (...args) =>
+  import('./matchGeneration').then(runtime => runtime.generateMatchSelfieSpec(...args));
 
 export const buildTavernCardFromMatchProfile = (
   profile: MatchProfile,
@@ -1604,3 +1441,175 @@ export const formatMatchTranscriptExport = (profile: MatchProfile, room: MatchRo
   });
   return [...header, ...body].join('\n');
 };
+
+
+export const MATCH_REACTIONS = ['❤️','😂','😳','🔥','🥺','👍'] as const;
+export type MatchReaction = typeof MATCH_REACTIONS[number];
+export const MATCH_WALLPAPERS = ['default','rose','midnight','rainy','sunset','custom'] as const;
+export type MatchWallpaper = typeof MATCH_WALLPAPERS[number];
+export const MATCH_MILESTONE_NAMES = {
+  first:'初次相遇', stage18:'渐入佳境', stage35:'升温暧昧', stage60:'心意相通', stage85:'深度羁绊',
+  selfie:'收到第一张照片', gift:'第一次互赠心意', call:'首次语音连麦', text50:'聊满 50 句', text100:'聊满 100 句',
+} as const;
+type MilestoneKind = keyof typeof MATCH_MILESTONE_NAMES;
+export interface MatchMilestone {kind: MilestoneKind; at:number}
+export function normalizeMatchMilestones(value: unknown): MatchMilestone[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>(), items: MatchMilestone[] = [];
+  for (const item of value) {
+    if (!item || !Object.prototype.hasOwnProperty.call(MATCH_MILESTONE_NAMES, item.kind) || seen.has(item.kind) ||
+        !Number.isFinite(item.at) || item.at < 0 || item.at > 8.64e15) continue;
+    seen.add(item.kind);
+    items.push({kind:item.kind,at:item.at});
+    if (items.length === 24) break;
+  }
+  return items;
+}
+export function trackMatchMilestones(previous: MatchRoom, next: MatchRoom, at = Date.now(), event?: 'call'|'gift'): MatchRoom {
+  const items = normalizeMatchMilestones(next.milestones);
+  const add = (kind: MilestoneKind, date = at) => { if (items.length < 24 && !items.some(item => item.kind === kind)) items.push({kind, at:date}); };
+  add('first',next.messages[0]?.timestamp ?? at);
+  for (const [n, kind] of [[18,'stage18'],[35,'stage35'],[60,'stage60'],[85,'stage85']] as const) {
+    if ((previous.affinity ?? 10) < n && (next.affinity ?? 10) >= n) add(kind);
+  }
+  if (next.messages.at(-1)?.aiImageContext) add('selfie');
+  if(next.messages.at(-1)?.gift)add('gift');
+  if (matchTextCount(next) >= 50) add('text50');
+  if (matchTextCount(next) >= 100) add('text100');
+  if (event) add(event);
+  return {...next,milestones:items};
+}
+export function matchReactionContext(messages: readonly MatchMessage[]): string {
+  const reply = [...messages].reverse().find(message => message.role === 'assistant' && (!message.imageKind || !!message.aiImageContext));
+  return reply?.reaction && MATCH_REACTIONS.includes(reply.reaction) ? '[用户刚对你的上一条消息点了 ' + reply.reaction + ' 回应]' : '';
+}
+export const MATCH_CUSTOM_PROFILES_KEY = 'ycy_match_custom_profiles_v1';
+export const MAX_MATCH_CUSTOM_PROFILES = 30;
+export const MATCH_CUSTOM_COLORS = ['#8b5874','#52689c','#207969','#975c37','#644ba0','#ad4656'] as const;
+export const newMatchCustomId = () => 'custom_' + (globalThis.crypto?.randomUUID?.() ?? (Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,10)));
+const matchStyleSamples: Record<MatchProfile['style'], MatchProfile['sampleReplies']> = {
+  '强势':['直接说吧。','我先说我的想法，也想听听你怎么选。'],
+  '试探':['你猜呢？','我本来想绕个弯，不过你好像一眼就看穿了。'],
+  '有点坏':['你先别笑。','这话我可记下了，改天也拿来逗你一下。'],
+  '直球':['我想听。','我不想猜来猜去，你愿意的话就告诉我。'],
+  '慢热':['嗯，我在。','我打了又删，还是想慢慢听你说完。'],
+  '想被调教':['可以慢一点吗？','我有点紧张，但还是想听听你怎么想。'],
+};
+export const normalizeMatchSampleReplies = (value:unknown, style:MatchProfile['style']):MatchProfile['sampleReplies']=>{
+  const fallback=matchStyleSamples[MATCH_STYLES.find(item=>item===style)??'慢热'];
+  const entries=Array.isArray(value)?value.slice(0,2):[];
+  const clean=(i:number)=>typeof entries[i]==='string'&&entries[i].trim()?entries[i].trim().slice(0,240):fallback[i];
+  return [clean(0),clean(1)];
+};
+const safeMatchColor=(value:unknown)=>typeof value==='string' && (/^#[\da-f]{6}$/i.test(value) || /^hsl\(\s*\d{1,3}(?:\.\d+)?(?:\s*,\s*|\s+)\d{1,3}(?:\.\d+)?%(?:\s*,\s*|\s+)\d{1,3}(?:\.\d+)?%\s*\)$/i.test(value))?value:MATCH_CUSTOM_COLORS[0];
+
+export function normalizeMatchCustomProfile(value: unknown): MatchProfile | null {
+  if (!value || typeof value !== 'object') return null;
+  const item = value as Partial<MatchProfile>;
+  if (typeof item.id !== 'string' || !/^custom_[a-z0-9_-]{1,64}$/i.test(item.id) || findMatchProfile(item.id)) return null;
+  const clean = (v: unknown, n: number) => typeof v === 'string' ? v.trim().slice(0,n) : '';
+  const name = clean(item.name,24), opener = clean(item.opener,300);
+  if (!name || !opener || (item.gender !== '男' && item.gender !== '女') || !Number.isInteger(item.age) || item.age! < 18 || item.age! > 120) return null;
+  const avatar = item.avatarImageId;
+  return {id:item.id,isCustom:true,name,opener,gender:item.presentation==='伪娘'?'女':item.gender,age:item.age!,
+    ...(item.presentation === '伪娘' ? {presentation:'伪娘'} : {}),
+    ...(typeof avatar === 'string' && avatar.startsWith('match_avatar_' + item.id + '_') && validImageMessageId(avatar) ? {avatarImageId:avatar} : {}),
+    style:MATCH_STYLES.find(s => s === item.style) ?? '慢热', color:safeMatchColor(item.color), avatar:['illustrated',0],
+    scene:clean(item.scene,150) || '初次见面', voice:clean(item.voice,400) || '自然地用口语交流',
+    sampleReplies:normalizeMatchSampleReplies(item.sampleReplies,item.style??'慢热')};
+}
+async function readMatchCustomProfiles(): Promise<MatchProfile[]> {
+  const raw = await readLargeTavernValueAsync(MATCH_CUSTOM_PROFILES_KEY);
+  if (!raw) return [];
+  const data: unknown = JSON.parse(raw);
+  if (!Array.isArray(data)) throw new Error('自定义角色库格式异常');
+  const result = new Map<string,MatchProfile>();
+  for (const value of data) {
+    const p = normalizeMatchCustomProfile(value);
+    if (p && !result.has(p.id)) result.set(p.id,p);
+    if (result.size === MAX_MATCH_CUSTOM_PROFILES) break;
+  }
+  return [...result.values()];
+}
+let customWrites: Promise<unknown> = Promise.resolve();
+async function loadMatchCustomProfilesForLookup(): Promise<MatchProfile[]> {
+  try {return await loadMatchCustomProfiles();} catch {return [];}
+}
+export async function loadMatchCustomProfiles(): Promise<MatchProfile[]> { await customWrites; return readMatchCustomProfiles(); }
+export function changeMatchCustomProfile(id: string, value?: MatchProfile): Promise<MatchProfile[]> {
+  const op = customWrites.then(async () => {
+    const profiles = await readMatchCustomProfiles();
+    const prior = profiles.find(p => p.id === id);
+    const profile = value ? normalizeMatchCustomProfile(value) : null;
+    if (value && (!profile || profile.id !== id)) throw new Error('请填写有效的角色资料');
+    if (profile && !prior && profiles.length >= MAX_MATCH_CUSTOM_PROFILES) throw new Error('最多可保存 30 个自定义角色');
+    const next = profile ? (prior ? profiles.map(p => p.id === id ? profile : p) : [...profiles,profile]) : profiles.filter(p => p.id !== id);
+    if (!(await writeLargeTavernValueAsync(MATCH_CUSTOM_PROFILES_KEY, JSON.stringify(next))).persisted) throw new Error('自定义角色未能落盘');
+    if (prior?.avatarImageId && prior.avatarImageId !== profile?.avatarImageId) await removeMatchImage(prior.avatarImageId).catch(() => undefined);
+    return next;
+  });
+  customWrites = op.catch(() => undefined);
+  return op;
+}
+export function matchLocalDay(now = new Date()): string { return [now.getFullYear(),now.getMonth()+1,now.getDate()].join('-'); }
+export function pickMatchDaily(profiles: readonly MatchProfile[], day: string, rotation = 0): MatchProfile | undefined {
+  if (!profiles.length) return undefined;
+  let seed = 2166136261;
+  for (const char of day) seed = Math.imul(seed ^ char.charCodeAt(0),16777619);
+  const sorted = [...profiles].sort((a,b) => a.id.localeCompare(b.id,'en'));
+  return sorted[((seed >>> 0) + Math.max(0, Math.floor(rotation))) % sorted.length];
+}
+export const MATCH_REENGAGEMENT_TEXT = '（我们隔了一段时间再次联系，像平常聊天那样重新打个招呼。）';
+export function pickMatchReengagement(rooms: MatchRooms, now = Date.now()): MatchRoom | undefined {
+  return Object.values(rooms).filter(room => {
+    const last = room.messages.at(-1);
+    return !!last && now - last.timestamp >= 8*60*60*1000 && (room.pinned || (room.affinity ?? 10) >= 35);
+  }).sort((a,b) => Number(b.pinned)-Number(a.pinned) || (b.affinity ?? 10)-(a.affinity ?? 10))[0];
+}
+
+
+export const MATCH_AMBIENT_SOUNDS = ['rain','sea','cafe','fireplace','night_forest','heartbeat'] as const;
+export type MatchAmbientSound = typeof MATCH_AMBIENT_SOUNDS[number];
+export const MATCH_BUBBLE_THEMES = ['default','rose','midnight','caramel','mist'] as const;
+export type MatchBubbleTheme = typeof MATCH_BUBBLE_THEMES[number];
+
+export function normalizeMatchDirector(note:unknown): string {
+  return typeof note==='string'?Array.from(note.replace(/[\u0000-\u001f\u007f]+/g,' ').trim()).slice(0,160).join(''):'';
+}
+export function getMatchInteractionStats(room: MatchRoom) {
+  const counts=new Map<MatchReaction,number>();
+  let userChars=0,aiChars=0;
+  for(const m of room.messages){
+    const n=Array.from(m.content.trim()).length;
+    if(m.role==='user')userChars+=n;else aiChars+=n;
+    if(m.reaction)counts.set(m.reaction,(counts.get(m.reaction)??0)+1);
+  }
+  const favoriteReaction=[...counts].sort((a,b)=>b[1]-a[1])[0]?.[0];
+  return {messages:room.messages.length,userChars,aiChars,favoriteReaction,callCount:room.callCount??0,callTotalSec:room.callTotalSec??0};
+}
+
+
+export function formatMatchCallDuration(seconds:number) {
+  const value=Number.isFinite(seconds)?Math.max(0,Math.floor(seconds)):0;
+  return value>=60?Math.floor(value/60)+' 分 '+(value%60)+' 秒':value+' 秒';
+}
+export function matchKnownLocalDays(first:number|undefined, now = new Date()) {
+  if(typeof first!=='number'||!Number.isFinite(first)||Math.abs(first)>8.64e15)return 1;
+  const day=(d:Date)=>{const utc=new Date(0);utc.setUTCFullYear(d.getFullYear(),d.getMonth(),d.getDate());return utc.getTime()/86400000;};
+  return Math.max(1,day(now)-day(new Date(first))+1)||1;
+}
+
+
+function normalizeMatchMessageMeta(message:Pick<MatchMessage,'role'|'imageKind'|'voiceMode'|'gift'|'callMeta'>):Partial<MatchMessage> {
+ if(message.imageKind)return {};
+ if(message.role==='user'){const gift=normalizeMatchGift(message.gift);return gift?{gift}:{};}
+ const meta=normalizeMatchCallMeta(message.callMeta);
+ return meta?{callMeta:meta}:message.voiceMode===true?{voiceMode:true}:{};
+}
+export function applyMatchGift(room:MatchRoom, giftValue:MatchGift) {
+ const gift=normalizeMatchGift(giftValue);
+ if(!gift)throw new Error('未知礼物');
+ const info=MATCH_GIFTS.find(item=>item.id===gift.id)!;
+ const message=makeMatchMessage('user', '送给你一份'+info.name+(gift.note?'。赠言：'+gift.note:''),undefined,{gift});
+ return trackMatchMilestones(room,{...appendMatchMessage(room,message),affinity:Math.min(100,(room.affinity??10)+3),draft:room.draft},message.timestamp,'gift');
+}

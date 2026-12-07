@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import { exportTextFileWithResult } from '../../core/ui/exportFile';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BookMarked,
   Brain,
@@ -26,6 +27,11 @@ import { MatchModal } from './MatchModal';
 import type { MatchProfile } from '../../core/match/matchProfiles';
 import {
   formatMatchTranscriptExport,
+  MAX_ROOM_MEMORIES,
+  MATCH_HISTORY_LIMITS,
+  matchTextCount,
+  matchSummaryDueAt, MATCH_MILESTONE_NAMES, MATCH_WALLPAPERS, MATCH_IMAGE_ACCEPT,
+  type MatchHistoryLimit,
   getMatchAffinityStage,
   type MatchGlobalSettings,
   type MatchRoom,
@@ -34,6 +40,8 @@ import {
 } from '../../core/match/matchRooms';
 import type { TavernConnectionProfile } from '../../core/tavern/tavernConnectionProfiles';
 import { getTavernTtsVoiceOptions } from '../../core/tavern/tavernVoice';
+import {MatchRoomExtras,type MatchAmbientControls} from './MatchRoomExtras';
+import type {MatchBranchAction} from './MatchBranchesPanel';
 import { MatchAvatar } from './MatchAvatar';
 
 export type MatchDrawerTab = 'profile' | 'memory' | 'model';
@@ -60,6 +68,15 @@ export interface MatchProfileDrawerProps {
   onUpdateGlobalSettings: (patch: Partial<MatchGlobalSettings>) => void;
   onAddMemory: (text: string) => void;
   onRemoveMemory: (memoryId: string) => void;
+  onEditMemory: (memoryId: string, text: string) => void;
+  onQuotes:()=>void;
+  ambient:MatchAmbientControls;
+  onBranch:(action:MatchBranchAction)=>Promise<void>;
+  branchBusy:boolean;
+  wallpaperPreview?:string;
+  onWallpaper:(file:File)=>Promise<void>;
+  onPreviewAvatar: () => void;
+  runtimeLabel: string;
   onSummarizeMemory: () => void;
   onOpenJailbreakModal: () => void;
   onResetRoom: (keepMemories: boolean) => void;
@@ -90,6 +107,9 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
   onUpdateGlobalSettings,
   onAddMemory,
   onRemoveMemory,
+  onEditMemory,
+  onPreviewAvatar, onQuotes, onWallpaper, wallpaperPreview, ambient,onBranch,branchBusy,
+  runtimeLabel,
   onSummarizeMemory,
   onOpenJailbreakModal,
   onResetRoom,
@@ -101,33 +121,61 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
   const [newMemoryText, setNewMemoryText] = useState('');
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [dim,setDim]=useState(room.settings?.wallpaperDim??.35);
+  const dimTask=useRef<number|undefined>(undefined);
+  const dimPatch=useRef(onUpdateRoomSettings); dimPatch.current=onUpdateRoomSettings;
+  const pendingDim=useRef<number|undefined>(undefined);
+  const flushDim=()=>{window.clearTimeout(dimTask.current);dimTask.current=undefined;const value=pendingDim.current;pendingDim.current=undefined;if(value!==undefined)dimPatch.current({wallpaperDim:value});};
+  useEffect(()=>()=>flushDim(),[room.profileId]);
   const [exportNotice, setExportNotice] = useState('');
   const roomSettings = room.settings || {};
+  const sourceFields = {
+    userCallName: roomSettings.userCallName ?? '',
+    userProfile: roomSettings.userProfile ?? '',
+    customSceneNote: roomSettings.customSceneNote ?? '',
+    globalCallName: globalSettings.userCallName,
+    globalUserProfile: globalSettings.userProfile,
+  };
+  type Field = keyof typeof sourceFields;
+  const [fields, setFields] = useState(sourceFields);
+  const [editingMemory, setEditingMemory] = useState<{id: string; text: string} | null>(null);
+  const pending = useRef<Partial<Record<Field, string>>>({});
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const commitRef = useRef({ onUpdateRoomSettings, onUpdateGlobalSettings });
+  commitRef.current = { onUpdateRoomSettings, onUpdateGlobalSettings };
+  const flush = () => {
+    clearTimeout(timer.current);
+    const { globalCallName, globalUserProfile, ...roomPatch } = pending.current;
+    pending.current = {};
+    if (Object.keys(roomPatch).length) commitRef.current.onUpdateRoomSettings(roomPatch);
+    if (globalCallName !== undefined || globalUserProfile !== undefined) commitRef.current.onUpdateGlobalSettings({
+      ...(globalCallName !== undefined ? { userCallName: globalCallName } : {}),
+      ...(globalUserProfile !== undefined ? { userProfile: globalUserProfile } : {}),
+    });
+  };
+  const changeField = (key: Field, text: string) => {
+    pending.current[key] = text;
+    setFields(previous => ({ ...previous, [key]: text }));
+    clearTimeout(timer.current);
+    timer.current = setTimeout(flush, 300);
+  };
+  const blurField = (key: Field) => {
+    flush();
+    setFields(previous => ({ ...previous, [key]: previous[key].trim() }));
+  };
+  useEffect(() => () => flush(), []);
+  const close = () => { flush(); onClose(); };
   const affinity = getMatchAffinityStage(room.affinity);
   const memories: readonly MatchRoomMemoryItem[] = room.memories || [];
   const voiceOptions = getTavernTtsVoiceOptions(ttsEngine);
 
   const handleExportTxt = async () => {
-    const content = formatMatchTranscriptExport(profile, room);
+    setExportNotice('');
     try {
-      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `匹配聊天_${profile.name}_${new Date().toISOString().slice(0, 10)}.txt`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
-      setExportNotice('已导出聊天记录文件。');
-    } catch {
-      try {
-        await navigator.clipboard.writeText(content);
-        setExportNotice('已复制全部聊天记录到剪贴板。');
-      } catch {
-        setExportNotice('导出失败，请稍后重试。');
-      }
-    }
+      const name = profile.name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_');
+      const result = await exportTextFileWithResult('匹配聊天_' + name + '.txt', formatMatchTranscriptExport(profile, room));
+      if (result !== 'cancelled') setExportNotice(result === 'shared' ? '已分享聊天记录。' : '已开始下载聊天记录。');
+    } catch { setExportNotice('导出失败，请稍后重试。'); }
   };
 
   const handleAddMemorySubmit = (event: React.FormEvent) => {
@@ -139,13 +187,13 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
   };
 
   return (
-    <MatchModal className="match-drawer" labelledBy="match-drawer-title" theme={globalSettings.theme} onClose={onClose}>
+    <MatchModal className="match-drawer" labelledBy="match-drawer-title" theme={globalSettings.theme} onClose={close}>
       <header className="match-drawer-head">
         <div>
           <h2 id="match-drawer-title">角色与聊天设定</h2>
           <span>{profile.name} · {profile.presentation ?? profile.gender} · {profile.age} 岁</span>
         </div>
-        <button type="button" className="match-icon" aria-label="关闭设定面板" onClick={onClose}>
+        <button type="button" className="match-icon" aria-label="关闭设定面板" onClick={close}>
           <X size={20} />
         </button>
       </header>
@@ -166,7 +214,7 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
         {tab === 'profile' && (
           <div className="match-drawer-section">
             <div className="match-profile-card">
-              <MatchAvatar profile={profile} size="lg" />
+              <button type="button" className="match-avatar-preview" aria-label="查看高清头像" onClick={onPreviewAvatar}><MatchAvatar profile={profile} size="lg" /></button>
               <div className="match-profile-card-info">
                 <strong>
                   {profile.name}
@@ -234,6 +282,12 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
                   <Download size={15} /> 导出聊天记录 (.txt)
                 </button>
               </div>
+              <div className="match-discovery-actions"><button type="button" onClick={onQuotes}>⭐ 心动金句</button><button type="button" onClick={async()=>{setExportNotice('');try{const r=await (await import('./matchExports')).exportMatchBook(profile.name,room,globalSettings.userCallName);if(r!=='cancelled')setExportNotice(r==='shared'?'已分享故事书。':'已开始下载故事书。');}catch{setExportNotice('故事书导出失败。');}}}>📖 导出离线 HTML 故事书</button></div>
+              <section className="match-round2-feature match-wallpaper-options"><div className="match-wallpaper-preview" aria-label="壁纸预览" data-wallpaper={room.settings?.wallpaperPreset??"default"} style={{"--match-bg-dim":dim,"--match-wallpaper":room.settings?.wallpaperPreset==="custom"&&wallpaperPreview?"url("+wallpaperPreview+")":undefined} as React.CSSProperties}/><label className="match-field">房间壁纸<select value={room.settings?.wallpaperPreset??'default'} onChange={e=>{const w=MATCH_WALLPAPERS.find(p=>p===e.target.value);if(w&&w!=='custom')onUpdateRoomSettings({wallpaperPreset:w,wallpaperImageId:undefined});}}>{MATCH_WALLPAPERS.filter(p=>p!=='custom'||room.settings?.wallpaperPreset==='custom').map((p,i)=><option value={p} key={p}>{['默认','玫瑰','午夜','雨天','落日','本地图'][i]}</option>)}</select></label>
+              <label className="match-field">暗度 {Math.round((dim)*100)}%<input type="range" min=".15" max=".75" step=".01" value={dim} onPointerUp={flushDim} onBlur={flushDim} onChange={e=>{const next=e.target.valueAsNumber;setDim(next);pendingDim.current=next;window.clearTimeout(dimTask.current);dimTask.current=window.setTimeout(flushDim,200);}}/></label>
+              <label className="match-field">上传本地壁纸<input type="file" accept={MATCH_IMAGE_ACCEPT} onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)void onWallpaper(file).catch(()=>setExportNotice('壁纸无法保存，原设置未改变。'));}}/></label></section>
+              <button type="button" className="match-btn-ghost" onClick={()=>onUpdateGlobalSettings({theme:globalSettings.theme==="dark"?"light":"dark"})}>{globalSettings.theme==="dark"?"切换日间模式":"切换护眼夜间模式"}</button>
+              <MatchRoomExtras profile={profile} room={room} globalSettings={globalSettings} update={onUpdateRoomSettings} updateGlobal={onUpdateGlobalSettings} ambient={ambient} onBranch={onBranch} branchBusy={branchBusy}/>
               {exportNotice && <p className="match-inline-status" role="status">{exportNotice}</p>}
             </div>
 
@@ -294,9 +348,9 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
                 <input
                   type="text"
                   maxLength={40}
-                  value={roomSettings.userCallName ?? ''}
+                  value={fields.userCallName}
                   placeholder={globalSettings.userCallName ? `留空则沿用全局「${globalSettings.userCallName}」` : '例如：阿杰 / 宝宝 / 老板'}
-                  onChange={(event) => onUpdateRoomSettings({ userCallName: event.target.value })}
+                  onChange={(event) => changeField('userCallName', event.target.value)} onBlur={() => blurField('userCallName')}
                 />
               </label>
               <label className="match-field">
@@ -304,9 +358,9 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
                 <input
                   type="text"
                   maxLength={40}
-                  value={globalSettings.userCallName}
+                  value={fields.globalCallName}
                   placeholder="例如：你的昵称"
-                  onChange={(event) => onUpdateGlobalSettings({ userCallName: event.target.value })}
+                  onChange={(event) => changeField('globalCallName', event.target.value)} onBlur={() => blurField('globalCallName')}
                 />
               </label>
               <label className="match-field">
@@ -314,10 +368,15 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
                 <textarea
                   rows={2}
                   maxLength={600}
-                  value={roomSettings.userProfile ?? ''}
+                  value={fields.userProfile}
                   placeholder="例如：我是个夜猫子设计师，喜欢直来直去的沟通风格。"
-                  onChange={(event) => onUpdateRoomSettings({ userProfile: event.target.value })}
+                  onChange={(event) => changeField('userProfile', event.target.value)} onBlur={() => blurField('userProfile')}
                 />
+              </label>
+              <label className="match-field">
+                <span>全局默认：我的身份简介（本会话留空时使用）</span>
+                <textarea rows={2} maxLength={600} value={fields.globalUserProfile}
+                  onChange={event => changeField('globalUserProfile', event.target.value)} onBlur={() => blurField('globalUserProfile')} />
               </label>
               <label className="match-toggle-row">
                 <div>
@@ -339,16 +398,16 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
                 <textarea
                   rows={3}
                   maxLength={600}
-                  value={roomSettings.customSceneNote ?? ''}
+                  value={fields.customSceneNote}
                   placeholder="例如：我们已经网聊了一周，今晚都在失眠，彼此都很坦诚。"
-                  onChange={(event) => onUpdateRoomSettings({ customSceneNote: event.target.value })}
+                  onChange={(event) => changeField('customSceneNote', event.target.value)} onBlur={() => blurField('customSceneNote')}
                 />
               </label>
             </div>
 
             <div className="match-setting-card">
               <div className="match-card-head-row">
-                <h3>长期记忆本 ({memories.length}/30)</h3>
+                <h3>长期记忆本 ({memories.length}/{MAX_ROOM_MEMORIES})</h3>
                 <button
                   type="button"
                   className="match-mini-btn"
@@ -360,7 +419,7 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
                 </button>
               </div>
               <p className="match-setting-hint">
-                聊超过 24 条也不失忆：这里记下的内容每轮都会注入给 {profile.name}。
+                记忆会随对话带给 {profile.name}。距下次自动总结还需 {Math.max(0, matchSummaryDueAt(room) - matchTextCount(room))} 条文字消息。
               </p>
 
               <form className="match-memory-add" onSubmit={handleAddMemorySubmit}>
@@ -385,7 +444,18 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
                       <span className={`match-mem-tag match-mem-tag-${item.source}`}>
                         {item.source === 'manual' ? '手动' : '自动'}
                       </span>
-                      <p>{item.text}</p>
+                      {editingMemory?.id === item.id ? (
+                        <form className="match-memory-edit" onSubmit={event => {
+                          event.preventDefault();
+                          if (!editingMemory.text.trim()) return;
+                          onEditMemory(item.id, editingMemory.text);
+                          setEditingMemory(null);
+                        }}>
+                          <input maxLength={300} value={editingMemory.text} aria-label="编辑记忆" onChange={event => setEditingMemory({ id: item.id, text: event.target.value })} />
+                          <button type="submit" disabled={!editingMemory.text.trim()}>保存</button>
+                          <button type="button" onClick={() => setEditingMemory(null)}>取消</button>
+                        </form>
+                      ) : <button type="button" className="match-memory-text" onClick={() => setEditingMemory({ id: item.id, text: item.text })} title="点击编辑">{item.text}</button>}
                       <button
                         type="button"
                         aria-label="删除这条记忆"
@@ -451,6 +521,7 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
 
             <div className="match-setting-card">
               <h3>独立模型连接通道</h3>
+              <p className="match-setting-hint">当前：{runtimeLabel}</p>
               <p className="match-setting-hint">
                 可直接复用你在酒馆里配置好的任意 API 连接方案（支持 Claude / Gemini / OpenAI 原生协议与抗复读采样参数）。
               </p>
@@ -484,6 +555,18 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
 
             <div className="match-setting-card">
               <h3>对话风格、语音与界面</h3>
+              <div className="match-grid-2">
+                <label className="match-field"><span>上下文消息数</span>
+                  <select value={globalSettings.historyMessages} onChange={event => onUpdateGlobalSettings({ historyMessages: Number(event.target.value) as MatchHistoryLimit })}>
+                    {MATCH_HISTORY_LIMITS.map(n => <option key={n} value={n}>{n} 条</option>)}
+                  </select>
+                </label>
+                <label className="match-field"><span>聊天字号</span>
+                  <select value={globalSettings.fontSize} onChange={event => onUpdateGlobalSettings({ fontSize: event.target.value as MatchGlobalSettings['fontSize'] })}>
+                    <option value="small">小</option><option value="normal">标准</option><option value="large">大</option>
+                  </select>
+                </label>
+              </div>
               <div className="match-grid-2">
                 <label className="match-field">
                   <span>本会话文风</span>
