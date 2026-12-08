@@ -1,3 +1,4 @@
+import type {MatchQuizMeta} from '../../core/match/matchQuizData';
 import React,{lazy,Suspense,useEffect,useRef,useState} from 'react';
 import type {LLMConfig} from '../../types';
 import type {MatchProfile} from '../../core/match/matchProfiles';
@@ -8,6 +9,7 @@ import type {MatchDateOptions} from './MatchDatePanel';
 import {MatchModal} from './MatchModal';
 
 const MatchSceneTemplatesSection=lazy(()=>import('./MatchSceneTemplatesSection').then(m=>({default:m.MatchSceneTemplatesSection})));
+const MatchQuizPanel=lazy(()=>import('./MatchQuizPanel').then(m=>({default:m.MatchQuizPanel})));
 const MatchFatePanel=lazy(()=>import('./MatchFatePanel').then(m=>({default:m.MatchFatePanel})));
 const MatchDatePanel=lazy(()=>import('./MatchDatePanel').then(m=>({default:m.MatchDatePanel})));
 const scenes:readonly [string,string,string,MatchAmbientSound?][]=[
@@ -27,12 +29,13 @@ const dare=['用三个词描述我。','编一句适合我们的电影台词。'
 const quick=['最想去哪里散心？','最喜欢哪种天气？','如果只能留一本书，会留什么？','猫还是狗？','清晨的海还是夜里的山？','最常循环的歌是什么？','想学哪样乐器？','走路还是骑车？','最常点的甜点？','最喜欢哪种颜色？','你更愿意收到哪种礼物？','最想重看哪部电影？'];
 type Game='truth'|'dare'|'quick'|'mood';
 function takeQuick(){const i=Math.floor(Math.random()*quick.length);return [...quick.slice(i),...quick.slice(0,i)].slice(0,3);}
-export function MatchPlayPanel({theme,profile,room,config,onClose,onPlay,onFate,onDate,initialTab}:{
+export function MatchPlayPanel({theme,profile,room,config,onClose,onPlay,onFate,onDate,onQuiz,initialTab}:{
  initialTab?:'scene'|'date';theme:'light'|'dark';profile:MatchProfile;room:MatchRoom;config:LLMConfig;onClose():void;
+ onQuiz(result:MatchQuizMeta):boolean;
  onFate(value:MatchFate):void;onDate(action:MatchDateAction,options:MatchDateOptions):Promise<void>;
  onPlay(text:string,send:boolean,note?:string,bonus?:boolean,ambient?:MatchAmbientSound,keepOpen?:boolean):void;
 }) {
- const [tab,setTab]=useState<'scene'|'games'|'fate'|'date'>(initialTab??'scene');
+ const [tab,setTab]=useState<'scene'|'games'|'fate'|'date'|'quiz'>(initialTab??'scene');
  const [game,setGame]=useState<Game>('truth');
  const [step,setStep]=useState(0);
  const [choices,setChoices]=useState<string[]>([]);
@@ -62,8 +65,8 @@ export function MatchPlayPanel({theme,profile,room,config,onClose,onPlay,onFate,
  }
  return <MatchModal theme={theme} label="情景与玩法" className="match-library" onClose={onClose}><div className="match-round2-panel" data-allow-scroll="true">
   <header className="match-library-head"><h2>情景 &amp; 玩法</h2><button type="button" onClick={onClose}>关闭</button></header>
-  <div className="match-discovery-actions"><button type="button" aria-pressed={tab==='scene'} onClick={()=>setTab('scene')}>情景切场</button><button type="button" aria-pressed={tab==='games'} onClick={()=>setTab('games')} >破冰小游戏</button><button type="button" aria-pressed={tab==='fate'} onClick={()=>setTab('fate')}>命运道具</button><button type="button" aria-pressed={tab==='date'} onClick={()=>setTab('date')}>互动约会</button></div>
-  {tab==='date'?<Suspense fallback={null}><MatchDatePanel state={room.activeDate} onDate={onDate}/></Suspense>:tab==='fate'?<Suspense fallback={null}><MatchFatePanel onSend={onFate}/></Suspense>:tab==='scene'?<>
+  <div className="match-discovery-actions"><button type="button" aria-pressed={tab==='scene'} onClick={()=>setTab('scene')}>情景切场</button><button type="button" aria-pressed={tab==='games'} onClick={()=>setTab('games')} >破冰小游戏</button><button type="button" aria-pressed={tab==='fate'} onClick={()=>setTab('fate')}>命运道具</button><button type="button" aria-pressed={tab==='date'} onClick={()=>setTab('date')}>互动约会</button><button type="button" aria-pressed={tab==='quiz'} onClick={()=>setTab('quiz')}>🧪 默契测试</button></div>
+  {tab==='quiz'?<Suspense fallback={null}><MatchQuizPanel profile={profile} room={room} config={config} onSend={onQuiz}/></Suspense>:tab==='date'?<Suspense fallback={null}><MatchDatePanel state={room.activeDate} onDate={onDate}/></Suspense>:tab==='fate'?<Suspense fallback={null}><MatchFatePanel onSend={onFate}/></Suspense>:tab==='scene'?<>
     <Suspense fallback={null}><MatchSceneTemplatesSection scene={custom} opening={opening} onApply={item=>{setCustom(item.scene);setOpening(item.opening);onPlay(item.opening,false,item.scene,false,undefined,true);}}/></Suspense>
     <label><input type="checkbox" checked={ambient} onChange={e=>setAmbient(e.target.checked)}/> 同步开启场景氛围音</label>
     {scenes.map(([name,note,line,sound])=><article className="match-round2-feature" key={name}><div><strong>{name}</strong><small>{note}</small></div><div className="match-discovery-actions"><button type="button" onClick={()=>onPlay(line,false,note,false,ambient?sound:undefined)}>用情景并填草稿</button><button type="button" onClick={()=>onPlay(line,true,note,false,ambient?sound:undefined)}>切场并发送</button></div></article>)}

@@ -1,9 +1,16 @@
-import {deleteMatchLettersForProfile} from './matchLetters';
-import {removeMatchMomentsForProfile} from './matchMoments';
-import {pruneMatchGroupsForProfile} from './matchGroupRooms';
+import {deleteMatchLettersForProfile,loadMatchLetters} from './matchLetters';
+import {filterMatchMoments,loadMatchMoments,removeMatchMomentsForProfile} from './matchMoments';
+import {loadMatchGroups,pruneMatchGroupsForProfile} from './matchGroupRooms';
+export async function filterMatchCleanupCandidates(ids:readonly string[]){
+ if(!ids.length)return [];
+ const [groups,letters,moments,branches,quests]=await Promise.all([loadMatchGroups(),loadMatchLetters(),loadMatchMoments(),import('./matchBranches'),import('./matchDailyQuests').then(q=>q.loadMatchDailyQuests()).catch(()=>undefined)]);
+ const reserved=quests?Object.values(quests.pending).filter((v):v is string=>Boolean(v)):[];
+ const associated=new Set([...groups.flatMap(g=>g.memberIds),...letters.map(l=>l.profileId),...reserved]);
+ return (await Promise.all(ids.map(async id=>associated.has(id)||filterMatchMoments(moments,{profileId:id}).length||(await branches.loadMatchBranches(id).catch(()=>[true])).length?null:id))).filter((id):id is string=>id!==null);
+}
 export async function pruneMatchRoomSocialData(id:string){
- const outcome=await Promise.allSettled([deleteMatchLettersForProfile(id),removeMatchMomentsForProfile(id),pruneMatchGroupsForProfile(id)]);
- if(outcome.some(item=>item.status==='rejected'))throw new Error('部分来信、动态或小群未能清理。');
+ const outcome=await Promise.allSettled([deleteMatchLettersForProfile(id),removeMatchMomentsForProfile(id),pruneMatchGroupsForProfile(id),import('./matchDailyQuests').then(q=>q.clearMatchQuestReservations(id))]);
+ if(outcome.some(item=>item.status==='rejected'))throw new Error('部分来信、动态、小群或每日清单预留未能清理。');
 }
 
 

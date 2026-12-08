@@ -1,4 +1,4 @@
-import type {MatchRoom} from './matchRooms';
+import type {MatchMilestone,MatchRoom} from './matchRooms';
 
 export const MATCH_QUESTS=[
  {id:'chat_3',event:'chat',goal:3,label:'完成 3 轮私聊'},
@@ -78,7 +78,24 @@ export function claimMatchQuestReward(state:MatchDailyQuestsState,questId:MatchQ
  if(state.pending[questId]&&state.pending[questId]!==targetProfileId)throw new Error('这项奖励正在入账，请选择原来的房间重试。');
  const receipt=matchQuestReceipt(day,questId),seen=normalizeMatchQuestReceipts(room.dailyQuestRewards);
  const affinity=Math.max(0,Math.min(100,Number.isFinite(room.affinity)?room.affinity!:10));
- const next=seen.includes(receipt)?room:{...room,affinity:Math.min(100,affinity+2),dailyQuestRewards:[...seen,receipt].slice(-16)};
+ const nextAffinity=Math.min(100,affinity+2);
+ const applyMilestones=(base:MatchRoom):MatchRoom=>{
+  const at=Date.now();
+  const items:MatchMilestone[]=Array.isArray(base.milestones)?[...base.milestones]:[];
+  const add=(kind:MatchMilestone['kind'],date=at)=>{if(items.length<24&&!items.some(m=>m.kind===kind))items.push({kind,at:date});};
+  add('first',base.messages[0]?.timestamp??at);
+  for(const [n,kind] of [[18,'stage18'],[35,'stage35'],[60,'stage60'],[85,'stage85']] as const){
+   if(affinity<n&&nextAffinity>=n)add(kind);
+  }
+  return {...base,milestones:items};
+ };
+ const next=seen.includes(receipt)?room:applyMilestones({...room,affinity:nextAffinity,dailyQuestRewards:[...seen,receipt].slice(-16)});
  const pending={...state.pending};delete pending[questId];
  return {room:next,state:{...state,pending,claimed:{...state.claimed,[questId]:targetProfileId}}};
+}
+
+
+export function sameMatchQuestState(a:MatchDailyQuestsState|undefined,b:MatchDailyQuestsState){
+ return !!a&&a.day===b.day&&a.streak===b.streak&&a.collapsed===b.collapsed&&MATCH_QUESTS.every(({id})=>
+  (a.progress[id]??0)===(b.progress[id]??0)&&a.claimed[id]===b.claimed[id]&&a.pending[id]===b.pending[id]);
 }

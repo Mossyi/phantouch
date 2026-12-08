@@ -11,7 +11,7 @@ const isShareCancelledError = (error: unknown): boolean => {
   return /^(?:share |sharing )?cancel(?:ed|led)$/i.test(detail.trim());
 };
 
-export async function exportBinaryFile(name: string, blob: Blob, status: (message: string) => void = () => {}): Promise<void> {
+export async function exportBinaryFileWithResult(name: string, blob: Blob, status: (message: string) => void = () => {}): Promise<TextFileExportResult> {
   if (Capacitor.isNativePlatform()) {
     const directory = 'binary-export-' + Date.now() + '-' + ++binaryExportSequence + '-' + Math.random().toString(36).slice(2, 10);
     const path = directory + '/' + name;
@@ -30,7 +30,7 @@ export async function exportBinaryFile(name: string, blob: Blob, status: (messag
       } catch (shareErr) {
         if (isShareCancelledError(shareErr) || (shareErr instanceof Error && /cancel/i.test(shareErr.message))) {
           await Filesystem.rmdir({ path: directory, directory: Directory.Cache, recursive: true }).catch(() => {});
-          return;
+          return 'cancelled';
         }
         throw shareErr;
       }
@@ -38,9 +38,14 @@ export async function exportBinaryFile(name: string, blob: Blob, status: (messag
       await Filesystem.rmdir({ path: directory, directory: Directory.Cache, recursive: true }).catch(() => {});
       throw error;
     }
-    return;
+    return 'shared';
   }
   startBrowserDownload(name, blob, 3000);
+  return 'download_started';
+}
+
+export async function exportBinaryFile(name:string,blob:Blob,status?:(message:string)=>void):Promise<void>{
+  await exportBinaryFileWithResult(name,blob,status);
 }
 
 function startBrowserDownload(name: string, blob: Blob, revokeDelay: number): void {

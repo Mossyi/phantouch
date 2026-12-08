@@ -30,8 +30,10 @@ export function useMatchSpeech(safetyConfig:Pick<SafetyConfig,'ttsEngine'>,mount
    let job:ReturnType<TTSManager['prepare']>|undefined;
    try{
      const custom=loadTavernCustomTtsConfig();
-     if(custom.provider!=='off'&&await speakWithCustomTts(text,custom,undefined,room.settings?.voiceRate))return;
-     if(token!==seq.current)return;
+     if(custom.provider!=='off'){
+       const played=await speakWithCustomTts(text,custom,undefined,room.settings?.voiceRate);
+       if(played||token!==seq.current)return;
+     }
      const voice=resolveTavernVoiceConfig(room.settings?.voiceId?{enabled:true,voiceId:room.settings.voiceId}:undefined,safetyConfig.ttsEngine)
        || {gender:profile.gender==='男'?'male' as const:'female' as const,rate:1,pitch:1};
      job=TTSManager.getInstance().prepare(text,applyMatchVoiceTuning(voice,room.settings));

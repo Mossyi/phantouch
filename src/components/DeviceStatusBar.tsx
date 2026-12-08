@@ -113,7 +113,7 @@ export const DeviceStatusBar: React.FC = () => {
           </button>
 
           {/* 顶部极速急停 */}
-          <button type="button" onClick={() => triggerEmergencyStop()} className="estop-button" aria-label="紧急停止全部输出">
+          <button type="button" data-global-emergency-stop="true" onClick={() => triggerEmergencyStop()} className="estop-button" aria-label="紧急停止全部输出">
             <OctagonX className="h-3.5 w-3.5" strokeWidth={2.4} />
             急停
           </button>

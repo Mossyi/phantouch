@@ -22,7 +22,7 @@ function tidy(value:unknown,customProfiles:readonly MatchProfile[]):Branches {
   for(const [id,branches] of Object.entries(value)){
     if(!idOk(id)||!Array.isArray(branches))continue;
     const seen=new Set<string>();
-    all[id]=branches.slice(0,MAX_MATCH_BRANCHES).flatMap(b=>{
+    all[id]=branches.slice(0,MAX_MATCH_BRANCHES+1).flatMap(b=>{
       if(!b||!idOk(b.id)||typeof b.title!=='string'||seen.has(b.id))return [];
       const room=parseMatchRooms(JSON.stringify({[id]:b.room}),customProfiles)[id];
       if(!room)return [];
@@ -40,15 +40,20 @@ async function read(){
   const pending=raw[JOURNAL] as BranchJournal|undefined;
   if(!pending)return all;
   const {profileId,targetId}=pending;
-  if(!idOk(profileId)||!idOk(targetId))throw new Error('分支切换恢复记录无效。');
-  const old=all[profileId]??[];
-  const target=old.find(item=>item.id===targetId);
-  const previous=tidy({[profileId]:[pending.previous]},customProfiles)[profileId]?.[0];
-  if(!target||!previous)throw new Error('分支切换恢复记录不完整。');
-  const live=(await loadMatchRooms())[profileId];
-  const same=(a:MatchRoom|undefined,b:MatchRoom)=>a?.messages.length===b.messages.length&&a.messages.every((m,i)=>m.id===b.messages[i]?.id&&m.content===b.messages[i]?.content);
-  if(same(live,target.room))all[profileId]=[previous,...old.filter(b=>b.id!==targetId)];
-  else if(!same(live,previous.room))throw new Error('发现未完成的分支切换；为保护两条路线，暂不清理，请先导出备份。');
+  if(idOk(profileId)){
+    const old=all[profileId]??[];
+    const target=idOk(targetId)?old.find(item=>item.id===targetId):undefined;
+    const previous=tidy({[profileId]:[pending.previous]},customProfiles)[profileId]?.[0];
+    if(previous){
+      const live=(await loadMatchRooms())[profileId];
+      const startsWith=(a:MatchRoom|undefined,b:MatchRoom)=>!!a&&a.messages.length>=b.messages.length&&b.messages.every((m,i)=>m.id===a.messages[i]?.id&&m.content===a.messages[i]?.content);
+      const same=(a:MatchRoom|undefined,b:MatchRoom)=>a?.messages.length===b.messages.length&&startsWith(a,b);
+      const switched=target&&(same(live,target.room)||(!same(live,previous.room)&&startsWith(live,target.room)));
+      // If the live room was deleted, keep the checkpoint only until the normal room cleanup collects its image IDs.
+      // On ambiguous recovery, keep both branches (one temporary overflow slot) instead of blocking the shared library.
+      if(switched||!same(live,previous.room))all[profileId]=[previous,...old.filter(b=>b.id!==previous.id&&(!switched||b.id!==targetId))];
+    }
+  }
   await persist(all);
   return all;
 }
@@ -85,6 +90,7 @@ export function switchMatchBranch(room:MatchRoom,branchId:string,commit:(next:Ma
   return queued(async()=>{
     const all=await read(),old=all[room.profileId]??[],target=old.find(b=>b.id===branchId);
     if(!target||!alive())throw new Error('分支或会话已变化。');
+    if(old.length>MAX_MATCH_BRANCHES)throw new Error('此房间有恢复分支，请备份并移除多余分支后再切换。');
     const previous=branch(room,'切换前主线',at);
     await persist(all,{profileId:room.profileId,targetId:target.id,previous});
     if(!alive()){await persist(all);throw new Error('会话已变化，未切换。');}

@@ -23,16 +23,29 @@ export function setMatchQuestsCollapsed(collapsed:boolean){return serialized(asy
 export function recordMatchQuestEvent(event:MatchQuestEvent,day=getMatchQuestDay()){
  return serialized(async()=>{const state=await read(day),next=recordMatchQuestProgress(state,event,day);return next===state?state:write(next);});
 }
-export function redeemMatchDailyQuest(id:MatchQuestId,target:string,getRoom:()=>MatchRoom|undefined,persistRoom:(old:MatchRoom,next:MatchRoom)=>Promise<void>){
+function removePendingForRoom(state:MatchDailyQuestsState,target:string){
+ const pending={...state.pending};
+ for(const key of Object.keys(pending) as MatchQuestId[])if(pending[key]===target)delete pending[key];
+ return Object.keys(pending).length===Object.keys(state.pending).length?state:{...state,pending};
+}
+export function clearMatchQuestReservations(profileId:string){
+ return serialized(async()=>{const state=await read(),next=removePendingForRoom(state,profileId);if(next!==state)await write(next);});
+}
+export function redeemMatchDailyQuest(id:MatchQuestId,target:string,getRoom:(profileId:string)=>MatchRoom|undefined,persistRoom:(old:MatchRoom,next:MatchRoom)=>Promise<void>){
  const day=getMatchQuestDay();
  return serialized(async()=>{
   let state=await read(day);
-  let live=getRoom();if(!live)throw new Error('请选择已结识的房间。');
+  const clearMissingTarget=async(roomId:string)=>{const next=removePendingForRoom(state,roomId);if(next!==state)state=await write(next);};
+  const reserved=state.pending[id];
+  if(reserved&&reserved!==target&&!getRoom(reserved))await clearMissingTarget(reserved);
+  let live=getRoom(target);if(!live){await clearMissingTarget(target);throw new Error('请选择已结识的房间。');}
   claimMatchQuestReward(state,id,target,live,day); // validate eligibility before reserving anything
   if(!state.pending[id])state=await write({...state,pending:{...state.pending,[id]:target}});
-  live=getRoom();if(!live)throw new Error('房间已变化。原预留目标未更改。');
+  live=getRoom(target);if(!live){await clearMissingTarget(target);throw new Error('房间已删除，请重新选择。');}
   const next=claimMatchQuestReward(state,id,target,live,day);
-  if(next.room!==live)await persistRoom(live,next.room);
+  if(next.room!==live){
+   try{await persistRoom(live,next.room);}catch(error){if(!getRoom(target))await clearMissingTarget(target);throw error;}
+  }
   // If this final write fails, retry is restricted to the reserved room and the room receipt prevents a second reward.
   return write(next.state);
  });

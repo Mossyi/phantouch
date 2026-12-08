@@ -340,7 +340,7 @@ export class SignInCodeEngine {
    */
   static moduleForKey(key: string): string {
     if (/^ycy_asmr_/.test(key)) return 'asmr';
-    if (/tavern|chat_history|dzmm|bounty|hardware_lorebook/.test(key)) return 'tavern';
+    if (key.startsWith('ycy_match_') || /tavern|chat_history|dzmm|bounty|hardware_lorebook/.test(key)) return 'tavern';
     if (/barbie|femboy|pavlov|director|training_weekly/.test(key)) return 'training';
     if (/wardrobe/.test(key)) return 'wardrobe';
     if (/dungeon/.test(key)) return 'dungeon';
@@ -440,7 +440,7 @@ export class SignInCodeEngine {
     }
     for (const blob of repository.kvBlobs || []) {
       const key = blob.key;
-      if (!this.isBackupKey(key)) continue;
+      if (!this.isBackupKey(key) || (module !== 'all' && this.moduleForKey(key) !== module)) continue;
       if (!payload.snapshot[key] || blob.updatedAt >= getLargeTavernUpdatedAt(key)) {
         try {
           const parsedBlob = JSON.parse(blob.value);

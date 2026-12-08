@@ -41,7 +41,8 @@ export function MatchCustomEditor({profiles,initial,theme,config,onSaved,onDelet
   const lock = useRef(false);
   const task = useRef<AbortController|null>(null);
   useEffect(() => () => task.current?.abort(), []);
-  const close = () => { if (!lock.current) onClose(); };
+  const stopDraft=()=>{if(!task.current)return;task.current.abort();task.current=null;lock.current=false;setBusy(false);};
+  const close = () => { if (task.current) stopDraft(); if (!lock.current) onClose(); };
   const change = (patch:Partial<MatchProfile>) => setForm(p => ({...p,...patch}));
   async function submit() {
     if (lock.current) return;
@@ -73,19 +74,19 @@ export function MatchCustomEditor({profiles,initial,theme,config,onSaved,onDelet
     try {
       const {draftMatchCustomProfile} = await import('../../core/match/matchGeneration');
       const result = await draftMatchCustomProfile(form,config,abort.signal);
-      if (!abort.signal.aborted) change(result);
+      if (task.current===abort&&!abort.signal.aborted) change(result);
     } catch { if (!abort.signal.aborted) setNotice('生成失败，请检查当前模型配置后重试。'); }
-    finally { lock.current=false; setBusy(false); }
+    finally { if(task.current===abort){task.current=null;lock.current=false;setBusy(false);} }
   }
   return <MatchModal theme={theme} label="自定义匹配角色" className="match-library" onClose={close}>
     <div className="match-round2-panel" data-allow-scroll="true">
-      <header className="match-library-head"><h2>捏一个匹配对象 · {profiles.length}/{MAX_MATCH_CUSTOM_PROFILES}</h2><button type="button" onClick={close} disabled={busy}>关闭</button></header>
+      <header className="match-library-head"><h2>捏一个匹配对象 · {profiles.length}/{MAX_MATCH_CUSTOM_PROFILES}</h2><button type="button" onClick={close} disabled={busy&&!task.current}>关闭</button></header>
       <div className="match-discovery-actions">
         <button type="button" disabled={busy} onClick={async()=>{try{const {TavernStore}=await import("../../core/tavern/tavernData");const store=TavernStore.getInstance();await store.hydrateLargeData();setTavernCards(store.getCards().map(c=>({...c,avatar:typeof c.avatar==="string"?c.avatar:undefined})));}catch{setNotice("酒馆角色库无法读取。");}}}>从酒馆角色库引入</button>
         <label className="match-file-button">导入角色 JSON<input type="file" accept=".json,application/json" disabled={busy} onChange={async e=>{const input=e.currentTarget;const f=input.files?.[0];input.value="";if(!f)return;try{if(f.size>MATCH_PROFILE_FILE_LIMIT)throw new Error("角色文件过大");if(profiles.length>=MAX_MATCH_CUSTOM_PROFILES)throw new Error("已达 30 张上限，请先删除一张");const mapped=parseMatchProfileFile(await f.text());setForm(mapped.profile);setFile(null);setConfirm(false);setImportedAvatar(mapped.avatar);setNotice("已加载角色文件，请确认后保存。");}catch(error){setNotice(error instanceof Error?error.message:"无法导入");}}}/></label>
         <button type="button" disabled={busy} onClick={async()=>{try{const raw=await serializeMatchProfileFile(form);const result=await exportTextFileWithResult(matchProfileExportName(form.name),raw);if(result!=="cancelled")setNotice(result==="shared"?"已分享角色 JSON。":"已开始下载角色 JSON。");}catch{setNotice("请先填写有效资料，再导出。");}}}>导出角色 JSON</button>
       </div>
-      {tavernCards&&<label className="match-field">从酒馆选择成年 AI 角色<select defaultValue="" onChange={e=>{const card=tavernCards.find(c=>c.id===e.target.value);if(!card)return;try{if(profiles.length>=MAX_MATCH_CUSTOM_PROFILES)throw new Error("已达 30 张上限，请先删除一张");const mapped=mapTavernToMatch(card);setForm(mapped.profile);setFile(null);setConfirm(false);setImportedAvatar(mapped.avatar);setTavernCards(null);setNotice("已加载酒馆角色，请核对年龄、性别与开场白后保存。");}catch(error){setNotice(error instanceof Error?error.message:"无法引入");}}}><option value="">选择一位角色</option>{tavernCards.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>}
+      {tavernCards&&<label className="match-field">从酒馆选择成年 AI 角色<select disabled={busy} defaultValue="" onChange={e=>{const card=tavernCards.find(c=>c.id===e.target.value);if(!card)return;try{if(profiles.length>=MAX_MATCH_CUSTOM_PROFILES)throw new Error("已达 30 张上限，请先删除一张");const mapped=mapTavernToMatch(card);setForm(mapped.profile);setFile(null);setConfirm(false);setImportedAvatar(mapped.avatar);setTavernCards(null);setNotice("已加载酒馆角色，请核对年龄、性别与开场白后保存。");}catch(error){setNotice(error instanceof Error?error.message:"无法引入");}}}><option value="">选择一位角色</option>{tavernCards.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>}
       <label className="match-field">编辑已有角色<select disabled={busy} value={profiles.some(p=>p.id===form.id)?form.id:''} onChange={e=>{setForm(profiles.find(p=>p.id===e.target.value) ?? blank());setFile(null);setImportedAvatar(undefined);setConfirm(false);setNotice('');}}><option value="">创建新角色</option>{profiles.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
       <fieldset disabled={busy}>
         <label className="match-field">昵称<input maxLength={24} value={form.name} onChange={e=>change({name:e.target.value})}/></label>
@@ -93,7 +94,7 @@ export function MatchCustomEditor({profiles,initial,theme,config,onSaved,onDelet
         <label className="match-field">年龄<input type="number" min={18} max={120} value={Number.isNaN(form.age)?'':form.age} onChange={e=>change({age:e.target.valueAsNumber})}/></label>
         <label className="match-field">风格<select value={form.style} onChange={e=>change({style:MATCH_STYLES.find(s=>s===e.target.value)??'慢热'})}>{MATCH_STYLES.map(s=><option key={s}>{s}</option>)}</select></label>
         {([['scene','场景',150],['voice','语气 / 人设',400],['opener','开场白',300]] as const).map(([key,label,max])=><label className="match-field" key={key}>{label}<textarea maxLength={max} value={form[key]} onChange={e=>change({[key]:e.target.value})}/></label>)}
-        <details><summary>备选开场白（最多 4 条）</summary>
+        <details><summary>备选开场白（{form.altOpeners?.length ?? 0}/4）</summary>
           {(form.altOpeners??[]).map((line,i)=><label className="match-field" key={i}>备选 {i+1}<textarea maxLength={300} value={line}
           onChange={e=>change({altOpeners:(form.altOpeners??[]).map((item,j)=>j===i?e.target.value:item)})}/>
           <button type="button" onClick={()=>change({altOpeners:(form.altOpeners??[]).filter((_,j)=>j!==i)})}>移除备选 {i+1}</button></label>)}
@@ -105,6 +106,7 @@ export function MatchCustomEditor({profiles,initial,theme,config,onSaved,onDelet
         <button type="button" onClick={()=>void submit()}>保存角色</button>
         {profiles.some(p=>p.id===form.id) && <button type="button" onClick={async()=>{if(!confirm){setConfirm(true);return;} if(lock.current)return; lock.current=true;setBusy(true);try{if(await onDelete(form.id))onClose();else setNotice('未能删除，保留原角色或会话。');} finally{lock.current=false;setBusy(false);}}}>{confirm?'确认删除角色和聊天':'删除角色'}</button>}</div>
       </fieldset>
+      {busy&&task.current&&<button type="button" onClick={stopDraft}>停止生成</button>}
       {notice && <p role="status">{notice}</p>}
     </div>
   </MatchModal>;

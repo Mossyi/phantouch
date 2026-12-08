@@ -1,3 +1,4 @@
+import {normalizeMatchCompletedQuizzes,normalizeMatchQuizMeta,type MatchQuizMeta,type MatchQuizThemeId} from './matchQuizData';
 import {normalizeMatchQuestReceipts} from './matchQuestState';
 import {normalizeMatchAltOpeners} from './matchOpeners';
 import {normalizeMatchBookmark} from './matchBookmarks';
@@ -366,6 +367,7 @@ export interface MatchMessage {
   translation?:string;
   bookmark?:string;
   bookmarkOnly?:true;
+  quizMeta?:MatchQuizMeta;
   callMeta?:MatchCallMeta;
   reaction?: MatchReaction;
   replyGroupId?: string;
@@ -411,6 +413,7 @@ export interface MatchRoom {
   messages: MatchMessage[];
   hasStarted?:true;
   dailyQuestRewards?:string[];
+  completedQuizIds?:readonly MatchQuizThemeId[];
   pinned: boolean;
   memories?: MatchRoomMemoryItem[];
   lastSummarizedCount?: number;
@@ -515,7 +518,7 @@ export const makeMatchMessage = (
 export const matchTextIncludes = (value: string, query: string): boolean =>
   value.toLowerCase().includes(query.trim().toLowerCase());
 
-const isMatchSummaryText = (m: MatchMessage): boolean => m.imageKind !== 'generated' && Boolean(m.content.trim());
+const isMatchSummaryText = (m: MatchMessage): boolean => !m.callMeta && !m.bookmarkOnly && m.imageKind !== 'generated' && Boolean(m.content.trim());
 export const formatMatchPromptMessage = (message: MatchMessage, isLatest: boolean): string => {
   const fate=normalizeMatchFate(message.fateMeta);
   const body = fate ? "【已确定的本轮道具结果，请尊重结果接戏】"+MATCH_FATE_NAMES[fate.kind]+"："+fate.result+(fate.prompt?"；规则或赌注："+fate.prompt:"") : message.content || (message.imageKind === 'upload' ? (isLatest ? '看看这张图。' : '（之前发过一张图片）') : '');
@@ -596,6 +599,8 @@ export const editMatchMessage = (
   messageId: string,
   nextContent: string,
 ): MatchRoom => {
+  const target = room.messages.find(message => message.id === messageId);
+  if (!target || target.bookmarkOnly || target.quizMeta || target.gift || target.fateMeta || target.callMeta) return room;
   const limit = MAX_STORED_REPLY_LENGTH;
   const trimmed = nextContent.trim();
   return {
@@ -677,6 +682,8 @@ export const resetMatchRoom = (
   keepMemories = false,
 ): { room: MatchRoom; removedImageIds: string[] } => {
   const removedImageIds = room.messages.filter(m => Boolean(m.imageKind)).map(m => m.id);
+  const wallpaper=room.settings?.wallpaperImageId;
+  if(!keepMemories&&wallpaper&&!removedImageIds.includes(wallpaper))removedImageIds.push(wallpaper);
   return {
     room: {
       ...room,
@@ -905,7 +912,8 @@ export const parseMatchRooms = (raw: string | null, custom: readonly MatchProfil
       if ((!profile && !/^custom_[a-z0-9_-]{1,64}$/i.test(id)) || !room || !Array.isArray(room.messages)) continue;
       const messages = room.messages.slice(-MAX_MATCH_MESSAGES).filter(message =>
         message && (message.role === 'assistant' || message.role === 'user') && typeof message.id === 'string'
-        && typeof message.content === 'string' && typeof message.timestamp === 'number' && Number.isFinite(message.timestamp),
+        && typeof message.content === 'string' && typeof message.timestamp === 'number' && Number.isFinite(message.timestamp)
+        && (message.bookmarkOnly!==true||Boolean(normalizeMatchBookmark(message.bookmark))),
       ).map(message => {
         if(message.bookmarkOnly===true){
           return {id:message.id,role:'assistant' as const,content:'',timestamp:message.timestamp,bookmark:normalizeMatchBookmark(message.bookmark),bookmarkOnly:true as const};
@@ -929,6 +937,7 @@ export const parseMatchRooms = (raw: string | null, custom: readonly MatchProfil
         return {
           id: message.id,
           ...(translation?{translation}:{}),
+          ...(message.role==='user'&&!validKind&&message.quizMeta?{quizMeta:normalizeMatchQuizMeta(message.quizMeta)}:{}),
           ...(normalizeMatchBookmark(message.bookmark)?{bookmark:normalizeMatchBookmark(message.bookmark)}:{}),
           role: message.role,
           content: truncateMatchText(message.content, message.role === 'assistant' ? MAX_STORED_REPLY_LENGTH : MAX_MATCH_USER_INPUT_LENGTH),
@@ -958,6 +967,7 @@ export const parseMatchRooms = (raw: string | null, custom: readonly MatchProfil
       rooms[id] = {
         profileId: id,
         messages,
+        ...(room.completedQuizIds?{completedQuizIds:normalizeMatchCompletedQuizzes(room.completedQuizIds)}:{}),
         ...(Array.isArray(room.dailyQuestRewards)?{dailyQuestRewards:normalizeMatchQuestReceipts(room.dailyQuestRewards)}:{}),
         ...(room.hasStarted===true||messages.some(m=>m.role==='user')?{hasStarted:true as const}:{}),
         pinned: room.pinned === true,
@@ -1077,7 +1087,10 @@ export const buildMatchPreference = (favorites: readonly string[], rooms: MatchR
 export const isUntouchedMatchRoom = (room: MatchRoom, profile: MatchProfile, isFavorite: boolean): boolean =>
   !room.pinned && !isFavorite && !room.draft?.trim() && !room.memories?.length && !room.promises?.length && !room.secrets?.length && !room.activeDate && !room.dateRecap
     && room.messages.length === 1 && room.messages[0].role === 'assistant'
-    && !room.messages[0].imageKind && room.messages[0].content === profile.opener;
+    && !room.settings && !room.recap && !room.callCount && !room.completedQuizIds?.length
+    && !room.dailyQuestRewards?.length && (room.affinity ?? 10) === 10 && !room.hasStarted
+    && !room.messages[0].imageKind && !room.messages[0].starred && !room.messages[0].bookmark && !room.messages[0].reaction
+    && room.messages[0].content === profile.opener;
 
 const truncateMatchText = (text: string, limit: number): string => {
   const chars = Array.from(text);
@@ -1464,7 +1477,7 @@ export const exportMatchRoomToTavern = async (
     throw new Error('角色卡保存失败，可能是本地存储空间不足');
   }
   const tavernMessages = room.messages
-    .filter(m => m.content.trim() || m.imageKind)
+    .filter(m => !m.bookmarkOnly && !m.callMeta && (m.imageKind !== 'generated' || !!m.aiImageContext) && (m.content.trim() || m.imageKind))
     .map(m => ({
       id: `match_mig_${m.id}`,
       role: m.role,
@@ -1506,6 +1519,7 @@ export type MatchReaction = typeof MATCH_REACTIONS[number];
 export const MATCH_WALLPAPERS = ['default','rose','midnight','rainy','sunset','custom'] as const;
 export type MatchWallpaper = typeof MATCH_WALLPAPERS[number];
 export const MATCH_MILESTONE_NAMES = {
+  quiz:'完成默契测试',
   first:'初次相遇', stage18:'渐入佳境', stage35:'升温暧昧', stage60:'心意相通', stage85:'深度羁绊',
   selfie:'收到第一张照片', gift:'第一次互赠心意', call:'首次语音连麦', promise:'兑现第一个约定', date:'完成第一次互动约会', text50:'聊满 50 句', text100:'聊满 100 句',
 } as const;
@@ -1523,7 +1537,7 @@ export function normalizeMatchMilestones(value: unknown): MatchMilestone[] {
   }
   return items;
 }
-export function trackMatchMilestones(previous: MatchRoom, next: MatchRoom, at = Date.now(), event?: 'call'|'gift'|'promise'|'date'): MatchRoom {
+export function trackMatchMilestones(previous: MatchRoom, next: MatchRoom, at = Date.now(), event?: 'call'|'gift'|'promise'|'date'|'quiz'): MatchRoom {
   const items = normalizeMatchMilestones(next.milestones);
   const add = (kind: MilestoneKind, date = at) => { if (items.length < 24 && !items.some(item => item.kind === kind)) items.push({kind, at:date}); };
   add('first',next.messages[0]?.timestamp ?? at);

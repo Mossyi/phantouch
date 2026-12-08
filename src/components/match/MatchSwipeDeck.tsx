@@ -1,4 +1,4 @@
-import React,{useEffect,useRef,useState} from 'react';
+import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {Heart,RotateCcw,SkipForward,MessageCircle} from 'lucide-react';
 import type { MatchProfile } from '../../core/match/matchProfiles';
 import {matchSwipeDirection,matchSwipeShortcut} from '../../core/match/matchSocial';
@@ -11,6 +11,7 @@ export function MatchSwipeDeck({profiles,favorites,onFavorite,onChat,onReset}:{p
  const poolKey=profiles.map(p=>p.id).sort().join(",");
  useEffect(()=>{setSkipped([]);setDrag({x:0,y:0});gesture.current=null;},[poolKey]);
  const skipSet=new Set(skipped),profile=profiles.find(p=>!skipSet.has(p.id));
+ useLayoutEffect(()=>{setDrag({x:0,y:0});gesture.current=null;},[profile?.id]);
  const skip=()=>{if(profile)setSkipped(old=>old.includes(profile.id)?old:[...old,profile.id]);};
  const undo=()=>{setSkipped(old=>old.slice(0,-1));};
  const favor=()=>{if(profile)onFavorite(profile.id);};

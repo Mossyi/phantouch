@@ -62,7 +62,7 @@ export async function generateMatchLetter(profile:MatchProfile,room:MatchRoom,co
  const stage=getMatchAffinityStage(room.affinity).label;
  const {requestMatchAuxiliary,matchCharacterBrief}=await import('./matchAuxiliary');
  const payload={profile:matchCharacterBrief(profile),stage,context:buildMatchAuxiliaryContext(profile,room,10)};
- const generated=await requestMatchAuxiliary(config,signal,'以该成年虚构角色的自然口吻给对方写封信，结合两人的关系、记忆和近期交流，不编造真实日期、钟点、星期或时间间隔。正文最多 450 个汉字。返回 {"title":"标题","body":"正文","sign":"落款"}。',payload,room.settings?.connectionProfileId);
+ const generated=await requestMatchAuxiliary(config,signal,'以该成年虚构角色的自然口吻给对方写封信，结合两人的关系、记忆和近期交流，不编造真实日期、钟点、星期或时间间隔。正文最多 450 个汉字。返回 {"title":"标题","body":"正文","sign":"落款"}。',payload,room.settings?.connectionProfileId).catch(()=>null);
  if(signal.aborted)throw new Error('已取消写信');
  const body=plain(generated?.body,1100)||offlineOpeners[profile.style]+'\n\n谢谢你愿意和我聊天。不用急着回信，等你想说的时候，我会认真听。';
  const id=globalThis.crypto?.randomUUID?.()??('letter_'+at.toString(36)+'_'+Math.random().toString(36).slice(2,10));

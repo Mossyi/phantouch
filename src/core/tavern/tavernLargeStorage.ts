@@ -19,6 +19,13 @@ export const LARGE_TAVERN_STORAGE_KEYS = [
   'ycy_tavern_custom_expressions_v1',
   'ycy_tavern_ai_matches',
   'ycy_match_favorites_v1',
+  'ycy_match_custom_profiles_v1',
+  'ycy_match_branches_v1',
+  'ycy_match_moments_v1',
+  'ycy_match_groups_v1',
+  'ycy_match_letters_v1',
+  'ycy_match_templates_v1',
+  'ycy_match_daily_quests_v1',
 ] as const;
 
 export type LargeTavernStorageKey = (typeof LARGE_TAVERN_STORAGE_KEYS)[number];

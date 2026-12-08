@@ -1,3 +1,4 @@
+import {readMatchDrawerFields} from '../../core/match/matchPresentation';
 import type {MatchRecap} from '../../core/match/matchRecapModel';
 const MatchDrawerModelTab=React.lazy(()=>import('./MatchDrawerModelTab').then(m=>({default:m.MatchDrawerModelTab})));
 import { exportTextFileWithResult } from '../../core/ui/exportFile';
@@ -62,6 +63,7 @@ export interface MatchProfileDrawerProps {
   jailbreakEnabled: boolean;
   jailbreakPresetName: string;
   ttsEngine: TTSEngineType;
+  stopSpeech():void;
   emergencyLocked: boolean;
   summarizingMemory: boolean;
   exportingToTavern: boolean;
@@ -103,7 +105,7 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
   connectionProfiles,
   jailbreakEnabled,
   jailbreakPresetName,
-  ttsEngine,
+  ttsEngine,stopSpeech,
   emergencyLocked,
   summarizingMemory,
   exportingToTavern,
@@ -137,13 +139,7 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
   useEffect(()=>()=>flushDim(),[room.profileId]);
   const [exportNotice, setExportNotice] = useState('');
   const roomSettings = room.settings || {};
-  const sourceFields = {
-    userCallName: roomSettings.userCallName ?? '',
-    userProfile: roomSettings.userProfile ?? '',
-    customSceneNote: roomSettings.customSceneNote ?? '',
-    globalCallName: globalSettings.userCallName,
-    globalUserProfile: globalSettings.userProfile,
-  };
+  const sourceFields = readMatchDrawerFields(roomSettings,globalSettings);
   type Field = keyof typeof sourceFields;
   const [fields, setFields] = useState(sourceFields);
   const [editingMemory, setEditingMemory] = useState<{id: string; text: string} | null>(null);
@@ -171,6 +167,20 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
     flush();
     setFields(previous => ({ ...previous, [key]: previous[key].trim() }));
   };
+  useEffect(()=>{
+    if(pendingDim.current===undefined)setDim(room.settings?.wallpaperDim??.35);
+    setFields(prev=>{
+      let changed=false;
+      const next={...prev};
+      for(const key of Object.keys(sourceFields) as Field[]){
+        if(key in pending.current)continue;
+        if(prev[key].trim()===sourceFields[key])continue;
+        next[key]=sourceFields[key];
+        changed=true;
+      }
+      return changed?next:prev;
+    });
+  },[room.settings,globalSettings]);
   useEffect(() => () => flush(), []);
   const close = () => { flush(); onClose(); };
   const affinity = getMatchAffinityStage(room.affinity);
@@ -480,7 +490,7 @@ export const MatchProfileDrawer: React.FC<MatchProfileDrawerProps> = ({
           </div>
         )}
 
-        {tab === 'model' && <React.Suspense fallback={<p role="status">正在打开模型设置…</p>}><MatchDrawerModelTab profile={profile} room={room} ttsEngine={ttsEngine} globalSettings={globalSettings} jailbreakEnabled={jailbreakEnabled} jailbreakPresetName={jailbreakPresetName} onOpenJailbreakModal={onOpenJailbreakModal} runtimeLabel={runtimeLabel} connectionProfiles={connectionProfiles} onUpdateRoomSettings={onUpdateRoomSettings} onUpdateGlobalSettings={onUpdateGlobalSettings} emergencyLocked={emergencyLocked} /></React.Suspense>}
+        {tab === 'model' && <React.Suspense fallback={<p role="status">正在打开模型设置…</p>}><MatchDrawerModelTab stopSpeech={stopSpeech} profile={profile} room={room} ttsEngine={ttsEngine} globalSettings={globalSettings} jailbreakEnabled={jailbreakEnabled} jailbreakPresetName={jailbreakPresetName} onOpenJailbreakModal={onOpenJailbreakModal} runtimeLabel={runtimeLabel} connectionProfiles={connectionProfiles} onUpdateRoomSettings={onUpdateRoomSettings} onUpdateGlobalSettings={onUpdateGlobalSettings} emergencyLocked={emergencyLocked} /></React.Suspense>}
       </div>
     </MatchModal>
   );

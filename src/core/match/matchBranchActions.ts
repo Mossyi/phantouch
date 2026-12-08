@@ -20,15 +20,27 @@ export async function runMatchBranchAction({room,action,readLive,replaceTimeline
       if(action.kind==='switch'){const r=await b.switchMatchBranch(room,action.id,next=>replaceTimeline(next),alive);showToast(r.keptTarget?'已切换；原目标快照仍保留。':'已切换分支，原主线已保护。');}
       if(action.kind==='import'){
         const {prepareMatchRoomImport}=await import('./matchRoomTransfer');
-        const next=await prepareMatchRoomImport(room,action.room,alive,confirmFull);
-        if(!await replaceTimeline(next,false))throw new Error('导入未能保存，原房间未覆盖。');
+        let checkpoint:string|undefined;
+        const next=await prepareMatchRoomImport(room,action.room,alive,confirmFull,id=>{checkpoint=id;}).catch(async error=>{
+          if(checkpoint)await b.deleteMatchBranches(id,checkpoint);
+          throw error;
+        });
+        if(!await replaceTimeline(next,false)){
+          if(checkpoint)await b.deleteMatchBranches(id,checkpoint);
+          throw new Error('导入未能保存，原房间未覆盖。');
+        }
         onImported();showToast('已导入本房存档。');
       }
       if(action.kind==='fork'){
-        if(!room.messages.some(m=>m.id===action.messageId))throw new Error('消息已不存在。');
+        const position=room.messages.findIndex(m=>m.id===action.messageId);
+        if(position<0)throw new Error('消息已不存在。');
+        if(position===room.messages.length-1)throw new Error('请从较早的消息分叉。');
         const fork=rewindMatchRoomTo(room,action.messageId).room;
-        await b.addMatchBranch(room,'分叉前主线');
-        if(!await replaceTimeline(fork))throw new Error('未能分叉；原主线仍保留。');
+        const checkpoint=await b.addMatchBranch(room,'分叉前主线');
+        if(!await replaceTimeline(fork)){
+          await b.deleteMatchBranches(id,checkpoint.id);
+          throw new Error('未能分叉；原主线仍保留。');
+        }
         showToast('已从此条分叉，原主线已保存。');
       }
 }

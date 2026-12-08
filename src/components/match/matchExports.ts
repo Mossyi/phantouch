@@ -1,10 +1,11 @@
+import {wrapMatchStripText} from '../../core/match/matchStrip';
 import {buildMatchBookHtml} from '../../core/match/matchBook';
 import {matchExportSafeName} from '../../core/match/matchPresentation';
 export {matchExportSafeName};
 import type {MatchLetter} from '../../core/match/matchLetters';
 import type {MatchGroupRoom} from '../../core/match/matchGroupRooms';
 import {buildTavernQuoteCardSvg} from '../../core/tavern/tavernQuoteCard';
-import {exportBinaryFile,exportTextFileWithResult} from '../../core/ui/exportFile';
+import {exportBinaryFile,exportBinaryFileWithResult,exportTextFileWithResult} from '../../core/ui/exportFile';
 import {exportTavernChatAsHtml} from '../../core/tavern/tavernHtmlExporter';
 import {getMatchAffinityStage,getMatchInteractionStats,MATCH_MILESTONE_NAMES} from '../../core/match/matchRooms';
 import type {MatchProfile} from '../../core/match/matchProfiles';
@@ -40,11 +41,16 @@ export async function exportMatchBondCard(profile:MatchProfile,room:MatchRoom,gl
   ctx.strokeStyle='#f1c7d5';ctx.lineWidth=4;ctx.strokeRect(42,42,876,1196);ctx.textAlign='center';ctx.fillStyle='#fff1f6';
   ctx.font='bold 56px sans-serif';ctx.fillText('羁绊纪念卡',480,148,840);
   const avatar=await extractMatchAvatarDataUrl(profile).catch(()=>undefined);
-  if(avatar){
-    const img=new Image();await new Promise<void>(resolve=>{img.onload=()=>resolve();img.onerror=()=>resolve();img.src=avatar;});
-    if(img.naturalWidth){ctx.save();ctx.beginPath();ctx.arc(480,285,90,0,2*Math.PI);ctx.clip();ctx.drawImage(img,390,195,180,180);ctx.restore();}
-  }
+  const img=new Image();
+  if(avatar)await new Promise<void>(resolve=>{img.onload=()=>resolve();img.onerror=()=>resolve();img.src=avatar;});
   const name=room.settings?.remarkName||profile.name, you=room.settings?.userCallName||globalName||'你';
+  ctx.save();ctx.beginPath();ctx.arc(480,285,90,0,2*Math.PI);ctx.clip();
+  if(img.naturalWidth)ctx.drawImage(img,390,195,180,180);
+  else{
+    ctx.fillStyle=profile.color;ctx.fillRect(390,195,180,180);
+    ctx.fillStyle='#fff';ctx.font='bold 58px sans-serif';ctx.fillText(Array.from(name)[0]??'AI',480,306);
+  }
+  ctx.restore();
   const stats=getMatchInteractionStats(room);
   ctx.font='bold 42px sans-serif';ctx.fillText(you+' × '+name,480,454,820);
   ctx.font='30px sans-serif';ctx.fillText(getMatchAffinityStage(room.affinity).label+'  ·  '+stats.messages+' 条互动  ·  '+stats.callCount+' 次连麦',480,525,820);
@@ -136,12 +142,9 @@ export async function exportMatchRecapPoster(profile:MatchProfile,room:MatchRoom
   ctx.restore();
   ctx.fillStyle='#4c283d';ctx.font='bold 46px serif';ctx.fillText(title,480,372,800);
   ctx.textAlign='left';ctx.font='31px serif';
-  let line='',y=452;
-  for(const ch of Array.from(summary)){
-   if(ctx.measureText(line+ch).width>740){ctx.fillText(line,110,y);line='';y+=49;}
-   line+=ch;
-  }
-  if(line)ctx.fillText(line,110,y);
+  const startY=452,step=49,bottom=1140-38;
+  const lines=wrapMatchStripText(summary,740,line=>ctx.measureText(line).width,Math.floor((bottom-startY)/step)+1);
+  lines.forEach((line,i)=>ctx.fillText(line,110,startY+i*step,740));
   const stats=getMatchInteractionStats(room);
   ctx.strokeStyle='#ae8093';ctx.beginPath();ctx.moveTo(120,1140);ctx.lineTo(840,1140);ctx.stroke();
   ctx.textAlign='center';ctx.fillStyle='#653f54';ctx.font='27px sans-serif';
@@ -182,6 +185,6 @@ export async function exportMatchGroupPoster(room:MatchGroupRoom,profiles:readon
     y+=190;
   }
   const png=await new Promise<Blob>((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error('纪念海报无法生成。')),'image/png'));
-  await exportBinaryFile('三人纪念_'+matchExportSafeName(room.name)+'_'+Date.now()+'.png',png);
+  return await exportBinaryFileWithResult('三人纪念_'+matchExportSafeName(room.name)+'_'+Date.now()+'.png',png);
  }finally{canvas.width=1;}
 }

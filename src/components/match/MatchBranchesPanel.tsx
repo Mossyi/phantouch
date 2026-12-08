@@ -11,8 +11,12 @@ export function MatchBranchesPanel({profileId,busy,onAction}:{profileId:string;b
   const [waiting,setWaiting]=useState(false);
   const [rename,setRename]=useState<string|null>(null);
   const [remove,setRemove]=useState<string|null>(null);
-  const alive=useRef(false),lock=useRef(false);
+  const alive=useRef(false),lock=useRef(false),prevBusy=useRef(busy);
   useEffect(()=>{alive.current=true;void loadMatchBranches(profileId).then(r=>{if(alive.current){setRows(r);setReady(true);}}).catch(()=>{if(alive.current)setNotice('分支读取失败。');});return()=>{alive.current=false;};},[profileId]);
+  useEffect(()=>{
+    const wasBusy=prevBusy.current;prevBusy.current=busy;
+    if(wasBusy&&!busy&&!lock.current){void loadMatchBranches(profileId).then(r=>{if(alive.current)setRows(r);}).catch(()=>{});}
+  },[busy,profileId]);
   async function run(action:MatchBranchAction){
     if(!ready||lock.current||busy)return;
     lock.current=true;setWaiting(true);setNotice('');

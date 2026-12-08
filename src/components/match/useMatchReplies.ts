@@ -1,3 +1,4 @@
+import type {MatchQuizMeta} from '../../core/match/matchQuizData';
 import {signalMatchQuest} from '../../core/match/matchQuestEvents';
 import type {RefObject,Dispatch,SetStateAction} from 'react';
 import {STTManager} from '../../core/voice/sttManager';
@@ -10,7 +11,7 @@ import type {MatchGift,MatchFate} from '../../core/match/matchSocial';
 import {matchPreviewText} from './MatchMessageMedia';
 import type {LLMConfig,SafetyConfig} from '../../types';
 
-export type MatchFailure={kind:'send'|'continue'|'regenerate';targetId?:string;draft?:string;voice?:true;gift?:MatchGift;fate?:MatchFate;date?:true};
+export type MatchFailure={kind:'send'|'continue'|'regenerate';targetId?:string;draft?:string;voice?:true;gift?:MatchGift;fate?:MatchFate;date?:true;quiz?:MatchQuizMeta};
 export type ReplyState='pending'|'failed'|'stopped';
 type RoomMap<T>=Partial<Record<string,T>>;
 type Setter<T>=Dispatch<SetStateAction<T>>;
@@ -40,13 +41,13 @@ export function createMatchReplies({call,branchLock,roomsRef,requests,mediaReque
     return globalSettingsRef.current.splitMultiBubbles;
   };
 
-  const send = async (profile: MatchProfile, input?: string, modeTrigger: 'normal' | 'continue' = 'normal', gameBonus = false, special?:{voice?:true;gift?:MatchGift;fate?:MatchFate;date?:true}) => {
+  const send = async (profile: MatchProfile, input?: string, modeTrigger: 'normal' | 'continue' = 'normal', gameBonus = false, special?:{voice?:true;gift?:MatchGift;fate?:MatchFate;date?:true;quiz?:MatchQuizMeta}) => {
     const id = profile.id;
     if (activeIdRef.current!==id || call?.id===id || branchLock.current===id || !roomsRef.current[id] || requests.current.has(id) || mediaRequests.current.has(id)) return;
     const expectedLastId = roomsRef.current[id].messages.at(-1)?.id;
     const text = input?.trim().slice(0, MAX_MATCH_USER_INPUT_LENGTH) ?? '';
-    const image = !special?.gift&&!special?.fate&&!special?.date&&input !== undefined ? imageDrafts[id] : undefined;
-    if (modeTrigger === 'normal' && !special?.gift&&!special?.fate) {
+    const image = !special?.gift&&!special?.fate&&!special?.quiz&&!special?.date&&input !== undefined ? imageDrafts[id] : undefined;
+    if (modeTrigger === 'normal' && !special?.gift&&!special?.fate&&!special?.quiz) {
       if (input !== undefined && !text && !image) return;
       if (input === undefined && roomsRef.current[id].messages.at(-1)?.role !== 'user') return;
     }
@@ -57,12 +58,12 @@ export function createMatchReplies({call,branchLock,roomsRef,requests,mediaReque
     unlockCustomTtsAudio();
     const controller = new AbortController();
     setStaged(null);
-    const directorNote=normalizeMatchDirector(directors[id]);
+    const directorNote=special?.quiz?undefined:normalizeMatchDirector(directors[id]);
     const selectedQuote = quoteByRoom[id];
-    const quotedText = !special?.date && selectedQuote && (selectedQuote.imageKind !== 'generated' || selectedQuote.aiImageContext)
+    const quotedText = !special?.quiz && !special?.date && selectedQuote && (selectedQuote.imageKind !== 'generated' || selectedQuote.aiImageContext)
       && roomsRef.current[id].messages.some(m => m.id === selectedQuote.id)
       ? matchPreviewText(selectedQuote.content).slice(0, 200) : undefined;
-    const message = special?.fate?makeMatchFateMessage(special.fate):input !== undefined && !special?.gift ? makeMatchMessage('user', text, image ? 'upload' : undefined, { quotedText }) : undefined;
+    const message = special?.fate?makeMatchFateMessage(special.fate):input !== undefined && !special?.gift && !special?.quiz ? makeMatchMessage('user', text, image ? 'upload' : undefined, { quotedText }) : undefined;
     let committed = false;
     let stored = false;
     requests.current.set(id, controller);
@@ -85,23 +86,29 @@ export function createMatchReplies({call,branchLock,roomsRef,requests,mediaReque
       }
       const liveRoom = roomsRef.current[id];
       if (!liveRoom || controller.signal.aborted) return;
-      const nextRoom: MatchRoom = special?.gift ? applyMatchGift(liveRoom,special.gift) : message
+      let quizRoom:MatchRoom|undefined;
+      if(special?.quiz){
+        const {applyMatchQuizResult}=await import('../../core/match/matchQuiz');
+        if(!mounted.current||controller.signal.aborted||roomsRef.current[id]!==liveRoom||activeIdRef.current!==id)throw new Error('会话已切换或更新，请重新发送结果。');
+        quizRoom=applyMatchQuizResult(liveRoom,special.quiz).room;
+      }
+      const nextRoom: MatchRoom = quizRoom ?? (special?.gift ? applyMatchGift(liveRoom,special.gift) : message
         ? trackMatchMilestones(liveRoom,{
             ...appendMatchMessage(liveRoom, message), draft:special?.date?liveRoom.draft:undefined,
             affinity:special?.date?liveRoom.affinity:Math.min(100,bumpMatchAffinity(liveRoom.affinity,text,profile.style)+(gameBonus?1:0)),
           },message.timestamp)
-        : liveRoom;
-      if(special?.gift||special?.fate||special?.date){
+        : liveRoom);
+      if(special?.gift||special?.fate||special?.date||special?.quiz){
         if(!await commitRooms({...roomsRef.current,[id]:nextRoom})){
           if(roomsRef.current[id]===nextRoom)await commitRooms({...roomsRef.current,[id]:liveRoom},true);
           throw new Error("互动消息未能保存，未发送。");
         }
         committed=true;
         if(special?.gift)signalMatchQuest('gift');
-        if(special?.fate)signalMatchQuest('play');
+        if(special?.fate||special?.quiz)signalMatchQuest('play');
         if(controller.signal.aborted)return;
       }
-      if (message&&!special?.fate&&!special?.date) {
+      if (message&&!special?.fate&&!special?.date&&!special?.quiz) {
         commitRooms({ ...roomsRef.current, [id]: nextRoom });
         committed = true;
         if ((draftsRef.current[id] ?? '').trim() === text) updateDraft(id, '');
@@ -115,8 +122,8 @@ export function createMatchReplies({call,branchLock,roomsRef,requests,mediaReque
         trigger: modeTrigger,
         directorNote,
         jailbreakConfig: loadTavernJailbreakConfig(),
-        emergencyLocked: !!special || !!nextRoom.messages.at(-1)?.gift || !!nextRoom.messages.at(-1)?.fateMeta || safetyConfig.emergencyLock,
-        getEmergencyLocked: () => !!special || !!nextRoom.messages.at(-1)?.gift || !!nextRoom.messages.at(-1)?.fateMeta || readEmergencyLock(),
+        emergencyLocked: !!special || !!nextRoom.messages.at(-1)?.gift || !!nextRoom.messages.at(-1)?.fateMeta || !!nextRoom.messages.at(-1)?.quizMeta || safetyConfig.emergencyLock,
+        getEmergencyLocked: () => !!special || !!nextRoom.messages.at(-1)?.gift || !!nextRoom.messages.at(-1)?.fateMeta || !!nextRoom.messages.at(-1)?.quizMeta || !roomsRef.current[id]?.settings?.hardwareEnabled || readEmergencyLock(),
         connectionProfiles,
         onStream: (partial) => {
           if (!mounted.current || controller.signal.aborted || requests.current.get(id) !== controller) return;
@@ -154,7 +161,7 @@ export function createMatchReplies({call,branchLock,roomsRef,requests,mediaReque
       if(rhythm)setStaged(rhythm);
       const persisted=commitRooms({ ...roomsRef.current, [id]: updatedRoom });
       if(rhythm)void persisted.then(saved=>setStaged(current=>current===rhythm?(saved?{...current,saved:true}:null):current));
-      if(modeTrigger==='normal'&&!special?.gift&&!special?.fate&&!special?.date&&nextRoom.messages.at(-1)?.role==='user'){
+      if(modeTrigger==='normal'&&!special?.gift&&!special?.fate&&!special?.quiz&&!special?.date&&nextRoom.messages.at(-1)?.role==='user'&&!nextRoom.messages.at(-1)?.quizMeta&&!nextRoom.messages.at(-1)?.gift&&!nextRoom.messages.at(-1)?.fateMeta){
         void persisted.then(saved=>{if(saved){signalMatchQuest('chat');if(gameBonus)signalMatchQuest('play');}});
       }
       maybeAutoSummarizeMemory(profile, updatedRoom);
@@ -170,7 +177,7 @@ export function createMatchReplies({call,branchLock,roomsRef,requests,mediaReque
         setReplyStates(states => ({ ...states, [id]: 'failed' }));
         setReplyErrors(errs => ({ ...errs, [id]: describeMatchError(error, [llmConfig.apiKey, ...connectionProfiles.map(cp => cp.apiKey)]) }));
         const failure: MatchFailure = modeTrigger === 'continue' ? { kind: 'continue', targetId: expectedLastId,voice:special?.voice }
-          : { kind: 'send', targetId: committed ? roomsRef.current[id]?.messages.at(-1)?.id : input === undefined ? roomsRef.current[id]?.messages.at(-1)?.id : undefined, draft: committed ? undefined : input,gift:!committed?special?.gift:undefined,fate:!committed?special?.fate:undefined,date:special?.date };
+          : { kind: 'send', targetId: committed ? roomsRef.current[id]?.messages.at(-1)?.id : input === undefined ? roomsRef.current[id]?.messages.at(-1)?.id : undefined, draft: committed ? undefined : input,gift:!committed?special?.gift:undefined,fate:!committed?special?.fate:undefined,date:special?.date,quiz:!committed?special?.quiz:undefined };
         setFailedActionByRoom(prev => ({ ...prev, [id]: failure }));
       }
     } finally {
@@ -190,7 +197,8 @@ export function createMatchReplies({call,branchLock,roomsRef,requests,mediaReque
     const liveRoom = roomsRef.current[id];
     if (!liveRoom || requests.current.has(id) || mediaRequests.current.has(id)) return;
     const targetIdx = liveRoom.messages.findIndex(m => m.id === targetMessage.id);
-    if (targetIdx < 0) return;
+    if (targetIdx < 0 || liveRoom.messages[targetIdx].callMeta) return;
+    stopSpeech();
 
     let sliceEnd = targetIdx;
     while (
@@ -215,7 +223,7 @@ export function createMatchReplies({call,branchLock,roomsRef,requests,mediaReque
         trigger: 'regenerate',
         jailbreakConfig: loadTavernJailbreakConfig(),
         emergencyLocked: safetyConfig.emergencyLock,
-        getEmergencyLocked: readEmergencyLock,
+        getEmergencyLocked: () => !roomsRef.current[id]?.settings?.hardwareEnabled || readEmergencyLock(),
         connectionProfiles,
         overrideMessages: historyBefore.length > 0 ? historyBefore : liveRoom.messages.slice(0, 1),
         onStream: (partial) => {
@@ -225,9 +233,13 @@ export function createMatchReplies({call,branchLock,roomsRef,requests,mediaReque
       });
       if (!mounted.current || controller.signal.aborted || requests.current.get(id) !== controller) return;
       const live = roomsRef.current[id];
-      if (!live || !live.messages.some(message => message === liveRoom.messages[targetIdx])) return;
+      if (!live) return;
+      const currentIndex=live.messages.findIndex(m=>m.id===targetMessage.id&&m.content===targetMessage.content);
       const siblingMessages = liveRoom.messages.slice(sliceEnd, targetIdx);
-      if (siblingMessages.some(message => !live.messages.includes(message))) return;
+      if(currentIndex<siblingMessages.length||siblingMessages.some((m,i)=>{
+        const current=live.messages[currentIndex-siblingMessages.length+i];
+        return current?.id!==m.id||current.content!==m.content;
+      }))return;
       const orphanedSiblingIds = new Set(siblingMessages.map((m) => m.id));
       const combinedOriginal = siblingMessages.length > 0
         ? [...siblingMessages.map((m) => m.content), targetMessage.content].filter(Boolean).join('\n\n')

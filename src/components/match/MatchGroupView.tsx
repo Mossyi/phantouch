@@ -24,6 +24,7 @@ export function MatchGroupView({profiles,candidateIds,settings,config,rooms,ttsE
  const lock=useRef<AbortController|null>(null),alive=useRef(false),end=useRef<HTMLDivElement>(null);
  const draftTask=useRef<number|undefined>(undefined),pendingDraft=useRef<{id:string;text:string}|null>(null);
  const byId=new Map(profiles.map(p=>[p.id,p]));
+ const candidates=profiles.filter(p=>candidateIds.has(p.id));
  const room=groups.find(g=>g.id===current),gone=room?.memberIds.some(id=>!byId.has(id));
  const found=searchOpen?searchMatchGroupMessages(room?.messages??[],search):[];
  const index=Math.min(hit,Math.max(0,found.length-1));
@@ -98,7 +99,7 @@ export function MatchGroupView({profiles,candidateIds,settings,config,rooms,ttsE
    const speaker=byId.get(m.speakerId??'');
    return <article key={m.id} ref={node=>{if(node)messageNodes.current.set(m.id,node);else messageNodes.current.delete(m.id);}} data-located={focused===m.id||undefined} className="match-group-message">{speaker&&<button type="button" aria-label={"私聊 "+speaker.name} onClick={()=>onPrivateChat(speaker)}><MatchAvatar profile={speaker} size="sm"/></button>}<div><strong>{m.role==='user'?'你':speaker?.name??'已移除角色'}</strong><p>{searchOpen?highlightMatchSearch(m.content,search):m.content}</p></div>
    {speaker&&m.role==='assistant'&&m.content.trim()&&<button type="button" className="match-btn-ghost" onClick={()=>void speech.speak(m.id,m.content,speaker,rooms[speaker.id]?.settings)}>{speech.playing===m.id?"⏹️ 停止":"🔊 朗读"}</button>}
-   <button type="button" className="match-btn-ghost" disabled={busy} onClick={()=>room&&window.confirm('删除这条消息？')&&void work(async()=>setRoom(await deleteMatchGroupMessage(room.id,m.id)))}>删除</button></article>;
+   <button type="button" className="match-btn-ghost" disabled={busy} onClick={()=>{if(!room||!window.confirm('删除这条消息？'))return;if(speech.playing===m.id)speech.stop();void work(async()=>setRoom(await deleteMatchGroupMessage(room.id,m.id)));}}>删除</button></article>;
  };
  return <MatchModal theme={settings.theme} label="三人小群" className="match-library" onClose={onClose}><div className="match-round2-panel match-group-panel" data-allow-scroll="true">
   <header className="match-library-head"><h2>{room?.name??'3 人小群'}</h2><div className="match-discovery-actions">{room&&<button type="button" onClick={closeRoom}>返回列表</button>}<button type="button" onClick={onClose}>关闭</button></div></header>
@@ -119,9 +120,9 @@ export function MatchGroupView({profiles,candidateIds,settings,config,rooms,ttsE
       <label><input type="checkbox" checked={autoOpening} onChange={e=>setAutoOpening(e.target.checked)}/> 切场后把破冰句填入草稿</label>
       <div className="match-discovery-actions">{MATCH_GROUP_SCENES.map(s=><button key={s.name} type="button" disabled={busy||gone} onClick={()=>void work(async()=>{const next=await setMatchGroupScene(room.id,s.scene,autoOpening?s.opening:undefined);setRoom(next);setDraft(next.draft??'');setScene(next.scene);setSuggestions([]);})}>{s.name}</button>)}</div>
       <div className="match-discovery-actions"><button type="button" onClick={()=>void exportLog('txt')}>导出 TXT</button><button type="button" onClick={()=>void exportLog('html')}>导出离线 HTML</button><button type="button" disabled={poster} onClick={async()=>{
-        setPoster(true);try{const {exportMatchGroupPoster}=await import('./matchExports');await exportMatchGroupPoster(room,profiles,settings.userCallName);}
+        setPoster(true);try{const {exportMatchGroupPoster}=await import('./matchExports');const result=await exportMatchGroupPoster(room,profiles,settings.userCallName);if(alive.current&&result!=='cancelled')setNote('三人纪念海报已生成。');}
         catch{if(alive.current)setNote('纪念海报导出失败。');}finally{if(alive.current)setPoster(false);}
-      }}>{poster?'正在绘制…':'🖼️ 导出三人纪念海报 PNG'}</button><button type="button" disabled={busy||!room.messages.length} onClick={()=>{if(window.confirm('清空此群聊的消息？群聊与草稿仍会保留。'))void work(async()=>{setRoom(await clearMatchGroupMessages(room.id));setSuggestions([]);});}}>清空群聊记录</button></div>
+      }}>{poster?'正在绘制…':'🖼️ 导出三人纪念海报 PNG'}</button><button type="button" disabled={busy||!room.messages.length} onClick={()=>{if(window.confirm('清空此群聊的消息？群聊与草稿仍会保留。')){speech.stop();void work(async()=>{setRoom(await clearMatchGroupMessages(room.id));setSuggestions([]);});}}}>清空群聊记录</button></div>
     </section>}
     <div className="match-group-log" role="log" aria-live="polite">{room.messages.map(showMessage)}{typing&&<article className="match-group-message"><div><strong>{typing.speaker} 正在输入…</strong>{typing.text&&<p>{typing.text}</p>}</div></article>}<div ref={end}/></div>
     {busy&&<button type="button" className="match-btn-ghost" onClick={()=>lock.current?.abort()}>停止当前操作</button>}
@@ -138,8 +139,8 @@ export function MatchGroupView({profiles,candidateIds,settings,config,rooms,ttsE
     <form onSubmit={e=>{e.preventDefault();void work(async()=>{const next=await createMatchGroup(chosen,name,scene);setGroups(old=>[next,...old]);selectRoom(next);});}}>
       <label className="match-field">群名称<input value={name} onChange={e=>setName(e.target.value)} maxLength={30} placeholder="三人小群"/></label>
       <label className="match-field">场景备注<textarea value={scene} onChange={e=>setScene(e.target.value)} maxLength={300}/></label>
-      <div className="match-group-picker">{profiles.filter(p=>candidateIds.has(p.id)).map(p=><button key={p.id} type="button" className="match-btn-ghost" disabled={busy||(!chosen.includes(p.id)&&chosen.length===2)} aria-pressed={chosen.includes(p.id)} onClick={()=>pick(p.id)}><MatchAvatar profile={p} size="sm"/>{p.name}</button>)}</div>
-      {!candidateIds.size&&<p>先匹配或收藏两位角色。</p>}
+      <div className="match-group-picker">{candidates.map(p=><button key={p.id} type="button" className="match-btn-ghost" disabled={busy||(!chosen.includes(p.id)&&chosen.length===2)} aria-pressed={chosen.includes(p.id)} onClick={()=>pick(p.id)}><MatchAvatar profile={p} size="sm"/>{p.name}</button>)}</div>
+      {candidates.length<2&&<p>先匹配或收藏两位角色。</p>}
       <button className="match-primary" type="submit" disabled={!ready||busy||chosen.length!==2||groups.length>=8}>创建小群</button>
     </form>
   </>}

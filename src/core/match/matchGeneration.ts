@@ -110,7 +110,7 @@ export const generateMatchReplyRich = async (
   );
 
   // 硬件工具默认严格关闭；只有房间显式开启且未触发急停锁时才授予限时硬件控制能力
-  const hardwareEnabled = Boolean(thread.settings?.hardwareEnabled && !options?.emergencyLocked && !options?.getEmergencyLocked?.());
+  const hardwareEnabled = Boolean(!last?.quizMeta && !last?.gift && !last?.fateMeta && thread.settings?.hardwareEnabled && !options?.emergencyLocked && !options?.getEmergencyLocked?.());
   const preserveActions = parts.narrativeStyle === 'immersive';
 
   if (effectiveJb.enabled) {
@@ -163,6 +163,7 @@ export const generateMatchReplyRich = async (
 
     const client = new LLMClient(effectiveConfig, {
       hardwareToolsEnabled: hardwareEnabled,
+      authorizeHardwareTool: () => Boolean(hardwareEnabled && !options?.getEmergencyLocked?.()),
       generation: {
         ...runtime.generationOptions,
         maxTokens: effectiveMaxTokens,
@@ -223,6 +224,7 @@ export const generateMatchReplyRich = async (
 
   const client = new LLMClient(runtime.llmConfig, {
     hardwareToolsEnabled: hardwareEnabled,
+    authorizeHardwareTool: () => Boolean(hardwareEnabled && !options?.getEmergencyLocked?.()),
     generation: {
       ...runtime.generationOptions,
       maxTokens: preserveActions ? 1000 : 720,
@@ -315,7 +317,7 @@ export const summarizeMatchRoomMemory = async (
   const runtime = await resolveMatchLlmRuntime(config, effectiveProfileId, options?.connectionProfiles);
 
   const textMessages = thread.messages
-    .filter(m => (m.imageKind !== 'generated' || Boolean(m.aiImageContext)) && m.content.trim())
+    .filter(m => !m.callMeta && !m.bookmarkOnly && (m.imageKind !== 'generated' || Boolean(m.aiImageContext)) && m.content.trim())
     .slice(-36);
   if (textMessages.length < 3) return [];
 

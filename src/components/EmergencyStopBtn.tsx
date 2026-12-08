@@ -33,7 +33,7 @@ export const FloatingEmergencyStop: React.FC<{ compact?: boolean; onExitFullscre
     (deviceState?.enema?.peristalticState ?? 0) > 0
   );
 
-  const shouldShowButton = compact || (activeTab !== 'chat' && activeTab !== 'tavern' && (isHardwareActive || isStopping));
+  const shouldShowButton = compact || (activeTab !== 'tavern' && (isHardwareActive || isStopping));
 
   if (!shouldShowButton && !toast) {
     return null;

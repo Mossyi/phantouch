@@ -5,8 +5,8 @@ import {getTavernTtsVoiceOptions} from '../../core/tavern/tavernVoice';
 import {MATCH_HISTORY_LIMITS,type MatchHistoryLimit,type MatchGlobalSettings} from '../../core/match/matchRooms';
 import type {MatchProfileDrawerProps} from './MatchProfileDrawer';
 const MatchVoiceTuning=lazy(()=>import('./MatchVoiceTuning').then(m=>({default:m.MatchVoiceTuning})));
-type Props=Pick<MatchProfileDrawerProps,'profile'|'room'|'ttsEngine'|'globalSettings'|'jailbreakEnabled'|'jailbreakPresetName'|'onOpenJailbreakModal'|'runtimeLabel'|'connectionProfiles'|'onUpdateRoomSettings'|'onUpdateGlobalSettings'|'emergencyLocked'>;
-export function MatchDrawerModelTab({profile,room,ttsEngine,globalSettings,jailbreakEnabled,jailbreakPresetName,onOpenJailbreakModal,runtimeLabel,connectionProfiles,onUpdateRoomSettings,onUpdateGlobalSettings,emergencyLocked}:Props){
+type Props=Pick<MatchProfileDrawerProps,'profile'|'room'|'ttsEngine'|'globalSettings'|'jailbreakEnabled'|'jailbreakPresetName'|'onOpenJailbreakModal'|'runtimeLabel'|'connectionProfiles'|'onUpdateRoomSettings'|'onUpdateGlobalSettings'|'emergencyLocked'|'stopSpeech'>;
+export function MatchDrawerModelTab({profile,room,ttsEngine,globalSettings,jailbreakEnabled,jailbreakPresetName,onOpenJailbreakModal,runtimeLabel,connectionProfiles,onUpdateRoomSettings,onUpdateGlobalSettings,emergencyLocked,stopSpeech}:Props){
  const roomSettings=room.settings??{},voiceOptions=getTavernTtsVoiceOptions(ttsEngine);
  const [notice,setNotice]=React.useState('');
  const preview=useMatchScopedSpeech(room.profileId+':'+(roomSettings.voiceId??''),ttsEngine,setNotice);
@@ -155,7 +155,7 @@ export function MatchDrawerModelTab({profile,room,ttsEngine,globalSettings,jailb
 
               <React.Suspense fallback={null}><MatchVoiceTuning key={room.profileId} settings={roomSettings} update={onUpdateRoomSettings}
                 previewPlaying={!!preview.playing} onStop={preview.stop} notice={notice} onPreview={(rate,pitch)=>{
-                  setNotice('');void preview.speak('sample','这样听起来还顺耳吗？',profile,{...roomSettings,voiceRate:rate,voicePitch:pitch});
+                  stopSpeech();setNotice('');void preview.speak('sample','这样听起来还顺耳吗？',profile,{...roomSettings,voiceRate:rate,voicePitch:pitch});
                 }}/></React.Suspense>
               {voiceOptions.length > 0 && (
                 <label className="match-field">

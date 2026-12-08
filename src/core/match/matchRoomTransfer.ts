@@ -1,3 +1,4 @@
+import {normalizeMatchCompletedQuizzes} from './matchQuizData';
 import {normalizeMatchBookmark} from './matchBookmarks';
 export {matchRoomExportFileName} from './matchPresentation';
 import type {MatchProfile} from './matchProfiles';
@@ -14,7 +15,7 @@ function project(room:MatchRoom,importing=false){
  const groupKeys=new Map<string,string>();
  const projected={
   ...room,profileId:room.profileId,settings:{...room.settings,hardwareEnabled:false},
-  messages:room.messages.filter(m=>m.imageKind!=='generated'||!!m.aiImageContext||!!normalizeMatchBookmark(m.bookmark)).map((m,i)=>{
+  messages:room.messages.filter(m=>m.bookmarkOnly?!!normalizeMatchBookmark(m.bookmark):m.imageKind!=='generated'||!!m.aiImageContext||!!normalizeMatchBookmark(m.bookmark)).map((m,i)=>{
    const id=importing?(globalThis.crypto?.randomUUID?.()??'import_'+i+'_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,12)):'backup_'+i;
    const bookmark=normalizeMatchBookmark(m.bookmark);
    if(m.bookmarkOnly||(m.imageKind==='generated'&&!m.aiImageContext)){
@@ -47,15 +48,18 @@ export function parseMatchRoomTransfer(raw:string,profile:MatchProfile):MatchRoo
 
 
 /** Protect the current timeline before permitting a destructive room replacement. */
-export async function prepareMatchRoomImport(original:MatchRoom,incoming:MatchRoom,alive:()=>boolean,confirmFull:()=>boolean):Promise<MatchRoom>{
+export async function prepareMatchRoomImport(original:MatchRoom,incoming:MatchRoom,alive:()=>boolean,confirmFull:()=>boolean,onCheckpoint?:(id:string)=>void):Promise<MatchRoom>{
  if(original.profileId!==incoming.profileId)throw new Error('存档不属于当前角色。');
  if(original.messages.length){
   const branches=await import('./matchBranches'),existing=await branches.loadMatchBranches(original.profileId);
   if(!alive())throw new Error('当前会话已变化，未导入。');
   if(existing.length>=branches.MAX_MATCH_BRANCHES){
    if(!confirmFull())throw new Error('已取消导入。');
-  }else await branches.addMatchBranch(original,'导入前主线');
+  }else{
+   const checkpoint=await branches.addMatchBranch(original,'导入前主线');
+   onCheckpoint?.(checkpoint.id);
+  }
  }
  if(!alive())throw new Error('当前会话已变化，未导入。');
- return {...incoming,dailyQuestRewards:original.dailyQuestRewards,pinned:original.pinned,draft:original.draft,unread:false,settings:{...incoming.settings,hardwareEnabled:false}};
+ return {...incoming,completedQuizIds:normalizeMatchCompletedQuizzes([...(original.completedQuizIds??[]),...(incoming.completedQuizIds??[])]),dailyQuestRewards:original.dailyQuestRewards,pinned:original.pinned,draft:original.draft,unread:false,settings:{...incoming.settings,hardwareEnabled:false}};
 }

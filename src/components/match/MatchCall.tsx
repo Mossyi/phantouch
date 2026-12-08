@@ -20,7 +20,7 @@ export function MatchCall({profile,direction,llm,safety,getRoom,onEnd,onMessage,
   const live=useRef({getRoom,onMessage});live.current={getRoom,onMessage};
   useEffect(()=>{let valid=true;void extractMatchAvatarDataUrl(profile).then(data=>{if(valid&&data)setAvatar(data);}).catch(()=>{});return()=>{valid=false;turn.current?.abort();};},[profile]);
   return <Suspense fallback={<div className="match-call-loading" role="status">正在打开语音连麦… <button type="button" onClick={()=>onEnd({direction,connected:false,durationSec:0,missed:false,declined:false})}>取消</button></div>}>
-    <PhoneCallOverlay name={profile.name} avatar={avatar} direction={direction} openingLine={MATCH_CALL_OPENING} onEnd={onEnd} onEmergencyStop={()=>{turn.current?.abort();onStop();}}
+    <PhoneCallOverlay name={getRoom()?.settings?.remarkName || profile.name} avatar={avatar} direction={direction} openingLine={MATCH_CALL_OPENING} onEnd={onEnd} onEmergencyStop={()=>{turn.current?.abort();onStop();}}
       createDeps={()=>({
         sendTurn: async (text,hooks)=>{
           turn.current?.abort();

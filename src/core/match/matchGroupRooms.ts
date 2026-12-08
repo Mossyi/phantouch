@@ -122,7 +122,8 @@ export async function suggestMatchGroupReplies(g:MatchGroupRoom,profiles:readonl
  const roster=profiles.filter(p=>g.memberIds.includes(p.id)).map(matchCharacterBrief);
  const result=await requestMatchAuxiliary(config,signal,'为用户拟 3 条适合当前三人群聊的口语接话建议，只返回 {"lines":["建议1","建议2","建议3"]}。不要补充真实时间。',{
    scene:g.scene,roster,dialogue:g.messages.slice(-14).map(m=>({speaker:m.role==='user'?'用户':roster.find(p=>p.id===m.speakerId)?.name??'AI',text:m.content.slice(0,280)}))
- });
+ }).catch(()=>null);
+ if(signal.aborted)throw new Error('已取消小群建议');
  const ai=Array.isArray(result?.lines)?result.lines.filter((line):line is string=>typeof line==='string'&&!!line.trim()).map(line=>line.trim().slice(0,120)):[];
  return [...new Set([...ai,...offlineSuggestions])].slice(0,3);
 }

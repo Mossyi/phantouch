@@ -1,3 +1,6 @@
+import type {MatchProfile} from '../../core/match/matchProfiles';
+import type {MatchRoom} from '../../core/match/matchRooms';
+import {MAX_MATCH_STRIP_MESSAGES,selectMatchStripMessages} from '../../core/match/matchStrip';
 import {listMatchBookmarks} from '../../core/match/matchBookmarks';
 import {MatchBookmarkEditor} from './MatchBookmarkEditor';
 import React, { useMemo, useRef, useState } from 'react';
@@ -9,14 +12,16 @@ type MatchLibraryTab = 'history' | 'gallery' | 'quotes' | 'bookmarks';
 
 export const MatchRoomLibrary: React.FC<{
   initialTab: MatchLibraryTab;
-  profileName: string;
-  messages: readonly MatchMessage[];
+  profile:MatchProfile;
+  room:MatchRoom;
+  globalUserName:string;
   onClose: () => void;
   onLocate: (id: string) => void;
   onBookmark: (id:string,label:string)=>Promise<void>;
   onPreview: (image: string) => void;
   onBatch:(kind:"copy"|"star"|"delete",ids:readonly string[])=>Promise<void>;
-}> = ({ initialTab, profileName, messages, onClose, onLocate, onPreview,onBatch,onBookmark }) => {
+}> = ({ initialTab, profile, room, globalUserName, onClose, onLocate, onPreview,onBatch,onBookmark }) => {
+  const {messages}=room,profileName=profile.name;
   const [tab, setTab] = useState(initialTab);
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(12);
@@ -35,12 +40,25 @@ export const MatchRoomLibrary: React.FC<{
     catch(error){setCopyNotice(error instanceof Error?error.message:"批量操作失败。");}
     finally{working.current=false;setWaiting(false);}
   }
+  async function strip(){
+    if(working.current||!picked.size)return;
+    if(picked.size>MAX_MATCH_STRIP_MESSAGES){setCopyNotice('一次最多选 8 条生成长图。');return;}
+    const selected=selectMatchStripMessages(messages,[...picked]);
+    if(!selected.length){setCopyNotice('选中的消息没有可导出的内容。');return;}
+    working.current=true;setWaiting(true);setCopyNotice('');
+    try{
+      const {exportMatchConversationStrip}=await import('./matchStripExport');
+      const result=await exportMatchConversationStrip(profile,room,selected,globalUserName);
+      if(result!=='cancelled')setCopyNotice('对话长图已生成。');
+    }catch(e){setCopyNotice(e instanceof Error?e.message:'未能生成对话长图。');}
+    finally{working.current=false;setWaiting(false);}
+  }
   const list = useRef<HTMLDivElement>(null);
   const matches = useMemo(
     () => (tab==='bookmarks'?listMatchBookmarks(messages,query):tab === 'gallery' ? listMatchGallery(messages) : findMatchHistory(tab==='quotes'?messages.filter(message=>message.starred):messages, query)),
     [messages, query, tab],
   );
-  const resetList = () => { setLimit(12); list.current?.scrollTo({ top: 0 }); };
+  const resetList = () => { setPicked(new Set()); setLimit(12); list.current?.scrollTo({ top: 0 }); };
   const copy = async (value: string) => {
     try {
       await navigator.clipboard.writeText(value);
@@ -59,7 +77,7 @@ export const MatchRoomLibrary: React.FC<{
         <button type="button" aria-pressed={tab === 'history'} onClick={() => { setTab('history'); setCopyNotice(''); resetList(); }}>聊天记录</button>
         <button type="button" aria-pressed={tab === 'gallery'} onClick={() => { setTab('gallery'); setCopyNotice(''); resetList(); }}>聊天相册</button>
         <button type="button" aria-pressed={tab==='quotes'} onClick={()=>{setTab('quotes');setCopyNotice('');resetList();}}>心动金句</button>
-        <button type="button" aria-pressed={tab==='bookmarks'} onClick={()=>{setTab('bookmarks');setMulti(false);setPicked(new Set());setCopyNotice('');resetList();}}>章节书签</button>
+        <button type="button" aria-pressed={tab==='bookmarks'} onClick={()=>{setTab('bookmarks');setMulti(false);setCopyNotice('');resetList();}}>章节书签</button>
       </nav>
       {tab !== 'gallery' && (
         <label className="match-library-search">
@@ -73,7 +91,10 @@ export const MatchRoomLibrary: React.FC<{
           />
         </label>
       )}
-      {tab!=='bookmarks'&&<div className="match-discovery-actions match-library-batch"><button type="button" aria-pressed={multi} onClick={()=>{setMulti(v=>!v);setPicked(new Set());}}>{multi?"取消多选":"多选整理"}</button>{multi&&<><span>已选 {picked.size}</span>{([["copy","复制"],["star","收藏"],["delete","删除"]] as const).map(([k,label])=><button key={k} type="button" disabled={!picked.size||waiting} onClick={()=>void batch(k)}>{label}</button>)}</>}</div>}
+      {tab!=='bookmarks'&&<div className="match-discovery-actions match-library-batch"><button type="button" aria-pressed={multi} onClick={()=>{setMulti(v=>!v);setPicked(new Set());}}>{multi?"取消多选":"多选整理"}</button>{multi&&<><span>已选 {picked.size}</span>{([["copy","复制"],["star","收藏"],["delete","删除"]] as const).map(([k,label])=><button key={k} type="button" disabled={!picked.size||waiting} onClick={()=>void batch(k)}>{label}</button>)}
+      <button type="button" disabled={!picked.size||picked.size>MAX_MATCH_STRIP_MESSAGES||waiting} onClick={()=>void strip()}>🖼️ 生成长图</button>
+      {picked.size>MAX_MATCH_STRIP_MESSAGES&&<small role="status">一次最多选 8 条生成长图。</small>}
+      </>}</div>}
       <p className="match-library-status" role="status">
         {copyNotice || (tab === 'gallery'
           ? `${matches.length} 张图片`
@@ -105,7 +126,7 @@ export const MatchRoomLibrary: React.FC<{
                 <p>{highlightMatchSearch(message.content || matchMessageSummary(message), query)}</p>
                 <div className="match-library-actions">
                   {tab==='bookmarks'&&<button type="button" onClick={()=>setEditBookmark(message.id)}>修改 / 移除</button>}
-                  {tab==='quotes' && <button disabled={!message.content.trim()} type="button" onClick={()=>void import('./matchExports').then(m=>m.exportMatchPoster(profileName,message.content)).then(()=>setCopyNotice('已生成海报。')).catch(()=>setCopyNotice('生成海报失败。'))}>生成海报</button>}
+                  {tab==='quotes' && <button disabled={!message.content.trim()} type="button" onClick={()=>void import('./matchExports').then(m=>m.exportMatchPoster(message.role==='user'?(room.settings?.userCallName||globalUserName||'你'):profileName,message.content)).then(()=>setCopyNotice('已生成海报。')).catch(()=>setCopyNotice('生成海报失败。'))}>生成海报</button>}
                   {message.content && <button type="button" onClick={() => void copy(message.content)}><Copy size={13} aria-hidden="true" />复制文字</button>}
                   <button type="button" className="match-library-locate" onClick={() => onLocate(message.id)}>定位到原消息</button>
                 </div>

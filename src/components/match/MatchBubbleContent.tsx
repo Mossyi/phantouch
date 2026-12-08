@@ -108,6 +108,7 @@ export interface MatchBubbleContentProps {
   renderStoredImage?: React.ReactNode;
 }
 
+const MatchQuizCard=React.lazy(()=>import('./MatchQuizCard').then(m=>({default:m.MatchQuizCard})));
 const MatchVoiceBubble=React.lazy(()=>import("./MatchVoiceBubble").then(m=>({default:m.MatchVoiceBubble})));
 
 export const MatchBubbleContent = React.memo(function MatchBubbleContent({
@@ -158,7 +159,7 @@ export const MatchBubbleContent = React.memo(function MatchBubbleContent({
 
   const handleBubbleClick = (event: React.MouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement | null;
-    if (target?.closest('button, textarea, input, a, summary, .match-inner-thought, .match-translation, .match-bookmark-editor')) return;
+    if (target?.closest('button, textarea, input, a, summary, .match-quiz-card details, .match-inner-thought, .match-translation, .match-bookmark-editor')) return;
     const selection = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
     if (selection && selection.trim().length > 0) return;
     onToggleSelect();
@@ -195,7 +196,7 @@ export const MatchBubbleContent = React.memo(function MatchBubbleContent({
             </button>
           </div>
         </div>
-      ) : gift ? <article className="match-gift-card"><span aria-hidden="true">{gift.emoji}</span><div><small>送份心意</small><strong>{gift.name}</strong>{message.gift?.note&&<p>{message.gift.note}</p>}</div></article>
+      ) : message.quizMeta ? <React.Suspense fallback={<p>{message.content}</p>}><MatchQuizCard quiz={message.quizMeta}/></React.Suspense> : gift ? <article className="match-gift-card"><span aria-hidden="true">{gift.emoji}</span><div><small>送份心意</small><strong>{gift.name}</strong>{message.gift?.note&&<p>{message.gift.note}</p>}</div></article>
         : call ? <article className="match-call-card"><span aria-hidden="true">☎</span><div><strong>{call.direction==="incoming"?"来电":"去电"} · {call.status==="connected"?"已接通":call.status==="missed"?"未接":"已拒接"}</strong>{call.status==="connected"&&<small>{formatMatchCallDuration(call.durationSec)}</small>}</div></article>
         : message.fateMeta ? <article className="match-fate-result"><small>{MATCH_FATE_NAMES[message.fateMeta.kind]}</small><strong>{message.fateMeta.result}</strong>{message.fateMeta.prompt&&<p>{message.fateMeta.prompt}</p>}</article>
         : message.voiceMode&&message.content ? <React.Suspense fallback={<p>{message.content}</p>}><MatchVoiceBubble immersive={immersiveActions} text={message.content} playing={speakingThis} onPlay={onSpeak} disabled={busy}/></React.Suspense>
@@ -269,7 +270,7 @@ export const MatchBubbleContent = React.memo(function MatchBubbleContent({
       {!editing&&bookmarkEditor&&<MatchBookmarkEditor message={message} onSave={onBookmark} onClose={()=>setBookmarkEditor(false)}/>}
       {!editing && (selected || isLatestAssistant) && (
         <div className={`match-msg-actions${selected ? ' match-msg-actions-full' : ''}`}>
-          {message.role === 'assistant' && message.content && (
+          {message.role === 'assistant' && message.content && !message.callMeta && (
             <button
               type="button"
               className={speakingThis ? 'match-msg-action-active' : undefined}
@@ -282,7 +283,7 @@ export const MatchBubbleContent = React.memo(function MatchBubbleContent({
           )}
 
 
-          {isLatestAssistant && message.imageKind !== 'generated' && (
+          {isLatestAssistant && message.imageKind !== 'generated' && !message.callMeta && (
             <button type="button" disabled={busy} onClick={onRegenerate} aria-label="换一条回复">
               <RefreshCw size={12} />
               <span>换一条</span>
@@ -308,8 +309,8 @@ export const MatchBubbleContent = React.memo(function MatchBubbleContent({
               {canTranslateMatchMessage(message)&&<button type="button" disabled={translating||(!message.translation&&busy)} aria-expanded={translationOpen&&!!message.translation} onClick={()=>{if(message.translation){setTranslationOpen(x=>!x);return;}setTranslationOpen(true);onTranslate();}}>{translating?'翻译中…':message.translation?(translationOpen?'收起译文':'展开译文'):'🌐 翻译此条'}</button>}
               {message.content.trim()&&<button type="button" onClick={onPoster}>🖼️ 生成海报</button>}
               {message.content && <button type="button" onClick={onRemember}>记入记忆</button>}
-              {!!message.content.trim()&&!message.imageKind&&!message.callMeta&&!message.fateMeta&&<button type="button" disabled={busy} onClick={onPromise}>📌 设为约定</button>}
-              {!message.bookmarkOnly&&<button type="button" disabled={busy} onClick={startEdit} aria-label="编辑消息">
+              {!!message.content.trim()&&!message.imageKind&&!message.callMeta&&!message.fateMeta&&!message.quizMeta&&!message.gift&&<button type="button" disabled={busy} onClick={onPromise}>📌 设为约定</button>}
+              {!message.bookmarkOnly&&!message.quizMeta&&!message.gift&&!message.fateMeta&&!message.callMeta&&<button type="button" disabled={busy} onClick={startEdit} aria-label="编辑消息">
                 <Pencil size={12} />
                 <span>编辑</span>
               </button>}

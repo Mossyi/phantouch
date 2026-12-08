@@ -35,7 +35,7 @@ export function MatchPromisesSection({profile,room,config,onAction}:{profile:Mat
   </form>
   {notice&&<p role="status">{notice}</p>}
   <ul>{current.filter(item=>filter==="all"||item.done===(filter==="done")).map(item=><li key={item.id}>
-   {editing?.id===item.id?<form onSubmit={e=>{e.preventDefault();void work(async()=>{await onAction({kind:'edit',id:item.id,title:editing.title});if(alive.current)setEditing(null);});}}><input aria-label="编辑约定" value={editing.title} maxLength={240} onChange={e=>setEditing({...editing,title:e.target.value})}/><button type="submit" disabled={busy||!editing.title.trim()}>保存</button><button type="button" onClick={()=>setEditing(null)}>取消</button></form>:<><label><input type="checkbox" disabled={busy} checked={item.done} onChange={()=>void work(()=>onAction({kind:'toggle',id:item.id}))}/> {item.title}</label>
+   {editing?.id===item.id?<form onSubmit={e=>{e.preventDefault();void work(async()=>{await onAction({kind:'edit',id:item.id,title:editing.title});if(alive.current)setEditing(null);});}}><input aria-label="编辑约定" value={editing.title} maxLength={120} onChange={e=>setEditing({...editing,title:e.target.value})}/><button type="submit" disabled={busy||!editing.title.trim()}>保存</button><button type="button" onClick={()=>setEditing(null)}>取消</button></form>:<><label><input type="checkbox" disabled={busy} checked={item.done} onChange={()=>void work(()=>onAction({kind:'toggle',id:item.id}))}/> {item.title}</label>
    <button type="button" disabled={busy} onClick={()=>setEditing({id:item.id,title:item.title})}>编辑</button><button type="button" disabled={busy} onClick={()=>void work(()=>onAction({kind:'remove',id:item.id}))}>删除</button></>}
   </li>)}</ul>
  </section>;

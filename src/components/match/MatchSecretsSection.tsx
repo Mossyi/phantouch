@@ -1,4 +1,4 @@
-import React,{useEffect,useRef,useState} from 'react';
+import React,{useLayoutEffect,useRef,useState} from 'react';
 import {MATCH_SECRET_LEVELS,canUnlockMatchSecret,type MatchSecretEntry,type MatchSecretLevel} from '../../core/match/matchSecrets';
 import type {MatchRoom} from '../../core/match/matchRooms';
 import type {MatchProfile} from '../../core/match/matchProfiles';
@@ -6,7 +6,7 @@ import type {LLMConfig} from '../../types';
 
 export function MatchSecretsSection({profile,room,config,onSecret}:{profile:MatchProfile;room:MatchRoom;config:LLMConfig;onSecret(entry:MatchSecretEntry,signal:AbortSignal,original:MatchRoom):Promise<void>}){
  const task=useRef<AbortController|null>(null),[busy,setBusy]=useState<MatchSecretLevel|null>(null),[notice,setNotice]=useState('');
- useEffect(()=>()=>task.current?.abort(),[profile.id]);
+ useLayoutEffect(()=>{setBusy(null);setNotice('');return()=>{task.current?.abort();task.current=null;};},[profile.id]);
  const unlock=async(level:MatchSecretLevel)=>{
   if(task.current||!canUnlockMatchSecret(room,level))return;
   const c=new AbortController();task.current=c;setBusy(level);setNotice('');

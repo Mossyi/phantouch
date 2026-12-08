@@ -9,7 +9,10 @@ export function canBookmarkMatchMessage(m:MatchMessage){
 export function setMatchMessageBookmark(room:MatchRoom,messageId:string,label:unknown):MatchRoom{
  const bookmark=normalizeMatchBookmark(label),message=room.messages.find(m=>m.id===messageId);
  if(!message||(!canBookmarkMatchMessage(message)&&bookmark)||bookmark===message.bookmark)return room;
- if(message.bookmarkOnly&&!bookmark)return {...room,messages:room.messages.filter(m=>m!==message)};
+ if(message.bookmarkOnly&&!bookmark){
+  const messages=room.messages.filter(m=>m!==message);
+  return messages.length?{...room,messages}:room;
+ }
  return {...room,messages:room.messages.map(m=>m===message?{...m,bookmark}:m)};
 }
 export function listMatchBookmarks(messages:readonly MatchMessage[],query=''){

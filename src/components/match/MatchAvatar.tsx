@@ -46,7 +46,7 @@ export const MatchAvatar = React.memo(function MatchAvatar({
       aria-hidden="true"
       style={{ backgroundColor: profile.color }}
     >
-      {profile.name.slice(-1)}
+      {Array.from(profile.name).at(-1) ?? ''}
       {portrait ? <img className="match-avatar-portrait match-custom-avatar" src={portrait} alt="" /> : (!profile.isCustom||profile.avatarAtlas) && <span
         className="match-avatar-portrait"
         style={{
