@@ -86,6 +86,7 @@ const lastMirroredLocalValue = new Map<string, string>();
 const blobUpdatedAtCache = new Map<string, number>();
 const confirmedIdbValues = new Map<string, string>();
 const keyMutationEpoch = new Map<string, number>();
+const parsedSnapshotCache = new Map<string, { raw: string | null; value: unknown }>();
 let hydratedCompleted = false;
 let storageGeneration = 0;
 let mutationSerial = 0;
@@ -105,6 +106,7 @@ export const resetLargeTavernStorageCache = () => {
   blobUpdatedAtCache.clear();
   confirmedIdbValues.clear();
   keyMutationEpoch.clear();
+  parsedSnapshotCache.clear();
   hydratedCompleted = false;
   activeHydrationPromise = null;
 };
@@ -153,6 +155,38 @@ export const readLargeTavernValue = (key: string): string | null => {
   }
 
   return localRaw;
+};
+
+const cloneParsedSnapshot = <T>(value: T): T => {
+  if (value === null || typeof value !== 'object') return value;
+  try {
+    if (typeof structuredClone === 'function') {
+      return structuredClone(value);
+    }
+  } catch {}
+  try {
+    return JSON.parse(JSON.stringify(value)) as T;
+  } catch {
+    return value;
+  }
+};
+
+/**
+ * 基于原始序列化字符串引用一致性的热解析缓存：
+ * 当大仓库原文未变时跳过重复 JSON.parse 与递归 schema 归一化，并返回防污染快照副本。
+ */
+export const readParsedLargeTavernValue = <T>(
+  key: string,
+  parser: (raw: string | null) => T,
+): T => {
+  const raw = readLargeTavernValue(key);
+  const hit = parsedSnapshotCache.get(key);
+  if (hit && hit.raw === raw) {
+    return cloneParsedSnapshot(hit.value as T);
+  }
+  const parsed = parser(raw);
+  parsedSnapshotCache.set(key, { raw, value: parsed });
+  return cloneParsedSnapshot(parsed);
 };
 
 const mirrorToLocalStorageSafely = (

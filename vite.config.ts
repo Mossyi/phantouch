@@ -19,6 +19,7 @@ export default defineConfig({
             if (id.includes('@capacitor') || id.includes('@capgo/')) return 'capacitor-vendor';
             return undefined;
           }
+          if (id.endsWith('/src/core/tavern/tavernFullscreenBridge.ts')) return undefined;
           if (id.includes('/src/components/tavern/TavernMessageItem.tsx') || id.includes('/src/components/tavern/ImmersiveStoryCard.tsx')) {
             return 'tavern-message-item';
           }

@@ -150,6 +150,7 @@ export interface TavernMessageItemProps {
   showMessageTokenCount?: boolean;
   ttsNarrateTranslatedOnly?: boolean;
   sandboxWritesAllowed?: boolean;
+  onRequestAllowSandboxWrites?: () => void;
   forbidExternalMedia?: boolean;
   onAllowExternalMedia?: () => void;
   onDoubleClickEdit?: (msg: ChatMsg) => void;
@@ -343,6 +344,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   showMessageTokenCount = true,
   ttsNarrateTranslatedOnly = false,
   sandboxWritesAllowed = false,
+  onRequestAllowSandboxWrites,
   forbidExternalMedia = false,
   onAllowExternalMedia,
   onDoubleClickEdit,
@@ -950,8 +952,12 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                   <div
                     key={`prose_${segIdx}`}
                     data-tavern-original-prose
-                    className="whitespace-pre-wrap font-sans [overflow-wrap:anywhere]"
-                    style={{ fontSize, lineHeight: 1.6 }}
+                    className="whitespace-pre-wrap [overflow-wrap:anywhere]"
+                    style={{
+                      fontSize: `var(--tavern-prose-size, ${fontSize}px)`,
+                      lineHeight: 'var(--tavern-prose-lh, 1.65)',
+                      fontFamily: 'var(--tavern-prose-font, inherit)',
+                    }}
                   >
                     <TavernMessageContent
                       content={seg.content}
@@ -1005,6 +1011,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                   html={safeSandboxHtml}
                   context={sandboxContext}
                   allowWrites={sandboxWritesAllowed}
+                  onRequestAllowWrites={onRequestAllowSandboxWrites}
                   forbidExternalMedia={forbidExternalMedia}
                   onTriggerSlash={onSandboxTriggerSlash}
                   onUpdateVariables={onSandboxUpdateVariables}
@@ -1110,7 +1117,14 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                 <div className="mb-1 flex items-center gap-1 text-[9px] font-bold text-sky-700">
                   <Languages className="h-3 w-3" />译文
                 </div>
-                <div className="whitespace-pre-wrap font-sans leading-relaxed" style={{ fontSize, lineHeight: 1.6 }}>
+                <div
+                  className="whitespace-pre-wrap"
+                  style={{
+                    fontSize: `var(--tavern-prose-size, ${fontSize}px)`,
+                    lineHeight: 'var(--tavern-prose-lh, 1.65)',
+                    fontFamily: 'var(--tavern-prose-font, inherit)',
+                  }}
+                >
                   <TavernMessageContent
                     content={msg.translatedContent}
                     searchQuery={searchQuery}
@@ -1143,8 +1157,12 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                   {imBubbles.map((seg, segIdx) => (
                     <div
                       key={segIdx}
-                      className="rounded-2xl border border-pink-100/80 bg-white/85 px-3 py-2 whitespace-pre-wrap font-sans [overflow-wrap:anywhere] shadow-2xs"
-                      style={{ fontSize, lineHeight: 1.6 }}
+                      className="rounded-2xl border border-pink-100/80 bg-white/85 px-3 py-2 whitespace-pre-wrap [overflow-wrap:anywhere] shadow-2xs"
+                      style={{
+                        fontSize: `var(--tavern-prose-size, ${fontSize}px)`,
+                        lineHeight: 'var(--tavern-prose-lh, 1.65)',
+                        fontFamily: 'var(--tavern-prose-font, inherit)',
+                      }}
                     >
                       <TavernMessageContent
                         content={seg}
@@ -1168,8 +1186,12 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
               ) : (
                 <div
                   data-tavern-original-prose
-                  className="whitespace-pre-wrap font-sans [overflow-wrap:anywhere]"
-                  style={{ fontSize, lineHeight: 1.6 }}
+                  className="whitespace-pre-wrap [overflow-wrap:anywhere]"
+                  style={{
+                    fontSize: `var(--tavern-prose-size, ${fontSize}px)`,
+                    lineHeight: 'var(--tavern-prose-lh, 1.65)',
+                    fontFamily: 'var(--tavern-prose-font, inherit)',
+                  }}
                 >
                   <TavernMessageContent
                     content={proseBody}
@@ -1248,7 +1270,14 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                     </button>
                   )}
                 </div>
-                <div className="whitespace-pre-wrap font-sans leading-relaxed" style={{ fontSize, lineHeight: 1.6 }}>
+                <div
+                  className="whitespace-pre-wrap"
+                  style={{
+                    fontSize: `var(--tavern-prose-size, ${fontSize}px)`,
+                    lineHeight: 'var(--tavern-prose-lh, 1.65)',
+                    fontFamily: 'var(--tavern-prose-font, inherit)',
+                  }}
+                >
                   <TavernMessageContent
                     content={msg.translatedContent}
                     searchQuery={searchQuery}
@@ -1821,7 +1850,15 @@ export const TavernStreamingBubble = React.memo(({
             <span>{activeCard.name} · 沉浸演绎中</span>
           </span>
         </div>
-        <p className="whitespace-pre-wrap font-sans leading-relaxed" style={{ fontSize: `${fontSize}px` }}>
+        <p
+          data-tavern-original-prose
+          className="whitespace-pre-wrap [overflow-wrap:anywhere]"
+          style={{
+            fontSize: `var(--tavern-prose-size, ${fontSize}px)`,
+            lineHeight: 'var(--tavern-prose-lh, 1.65)',
+            fontFamily: 'var(--tavern-prose-font, inherit)',
+          }}
+        >
           <TavernMessageContent
             content={displayText}
             searchQuery=""
@@ -1841,8 +1878,15 @@ export const TavernStreamingBubble = React.memo(({
       {!hideAvatar && <div className="w-8 h-8 rounded-xl bg-pink-50 border border-white/90 flex items-center justify-center text-lg shrink-0 overflow-hidden shadow-xs">
         <TavernAvatar avatar={resolveActiveCardSprite(activeCard, displayEmotion)} name={activeCard.name} />
       </div>}
-      <div className="liquid-bubble-ai min-w-0 max-w-[85%] rounded-2xl p-3 leading-relaxed text-slate-800 shadow-md" style={{ fontSize: `${fontSize}px` }}>
-        <p data-tavern-original-prose className="whitespace-pre-wrap font-sans [overflow-wrap:anywhere]">
+      <div
+        className="liquid-bubble-ai min-w-0 max-w-[85%] rounded-2xl p-3 text-slate-800 shadow-md"
+        style={{
+          fontSize: `var(--tavern-prose-size, ${fontSize}px)`,
+          lineHeight: 'var(--tavern-prose-lh, 1.65)',
+          fontFamily: 'var(--tavern-prose-font, inherit)',
+        }}
+      >
+        <p data-tavern-original-prose className="whitespace-pre-wrap [overflow-wrap:anywhere]">
           <TavernMessageContent
             content={displayText}
             searchQuery=""

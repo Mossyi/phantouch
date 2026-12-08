@@ -1,6 +1,6 @@
 import { estimateTavernTokenCount } from './tavernMemory';
 import { expandTavernMacros, type TavernMacroContext } from './tavernMacros';
-import { readLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
+import { readParsedLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
 import { immersiveHistoryText } from './immersiveEnvelope';
 import { applyStRegexScripts, hasNestedQuantifierRisk, type SillyTavernRegexScript } from './tavernRegexScripts';
 
@@ -160,6 +160,8 @@ export interface TavernWorldbookDepthEntry {
 
 export interface TavernWorldbookMatchOptions {
   cardId?: string;
+  /** Wave 51: 群聊中其他非静音参演成员的角色卡 ID（自动纳入各自绑定的世界书） */
+  participantCardIds?: string[];
   /** ST 1.19 `chat_metadata.world_info`：当前会话独立绑定的世界书 ID 列表 */
   chatBoundWorldbookIds?: string[];
   /** ST 1.19 `persona.lorebook`：当前玩家人设绑定的世界书 ID 列表 */
@@ -895,13 +897,14 @@ export const normalizeTavernWorldbooks = (value: unknown): TavernWorldbook[] => 
   return books;
 };
 
-export const loadTavernWorldbooks = (): TavernWorldbook[] => {
-  try {
-    return normalizeTavernWorldbooks(JSON.parse(readLargeTavernValue(TAVERN_WORLDBOOK_STORAGE_KEY) || '[]'));
-  } catch {
-    return [];
-  }
-};
+export const loadTavernWorldbooks = (): TavernWorldbook[] =>
+  readParsedLargeTavernValue(TAVERN_WORLDBOOK_STORAGE_KEY, (raw) => {
+    try {
+      return normalizeTavernWorldbooks(JSON.parse(raw || '[]'));
+    } catch {
+      return [];
+    }
+  });
 
 export const saveTavernWorldbooks = (books: unknown): boolean => {
   try {
@@ -1309,11 +1312,16 @@ export const matchTavernWorldbooks = (
     : null;
   const staleTimingKeys = new Set<string>();
 
+  const activeCardIds = new Set<string>([
+    ...(options.cardId ? [options.cardId] : []),
+    ...((options.participantCardIds || []).filter(Boolean)),
+  ]);
+
   const activeBooks = books.filter((book) => {
     const explicitlyBound = chatBoundSet.has(book.id) || personaBoundSet.has(book.id);
     if (!book.enabled && !explicitlyBound) return false;
     if (explicitlyBound) return true;
-    if (options.cardId && book.boundCardIds && book.boundCardIds.length > 0 && !book.boundCardIds.includes(options.cardId)) {
+    if (activeCardIds.size > 0 && book.boundCardIds && book.boundCardIds.length > 0 && !book.boundCardIds.some((id) => activeCardIds.has(id))) {
       return false;
     }
     return true;
@@ -1345,7 +1353,7 @@ export const matchTavernWorldbooks = (
     const recursionSources: Array<{ key: string; body: string; pass: number }> = [];
     const bookMetaList = activeBooks.map((book) => {
       const isCharBound = Boolean(
-        (options.cardId && book.boundCardIds?.includes(options.cardId))
+        (activeCardIds.size > 0 && book.boundCardIds?.some((id) => activeCardIds.has(id)))
         || chatBoundSet.has(book.id)
         || personaBoundSet.has(book.id),
       );

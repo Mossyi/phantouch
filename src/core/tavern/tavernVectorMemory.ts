@@ -417,40 +417,70 @@ const openVectorDb = (): Promise<IDBDatabase | null> => {
   return vectorDbPromise;
 };
 
-const getCachedVector = async (key: string): Promise<CachedVectorRecord | null> => {
-  const inMem = memoryVectorCache.get(key);
-  if (inMem) return inMem;
-  const db = await openVectorDb();
-  if (!db) return null;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(VECTOR_STORE_NAME, 'readonly');
-      const req = tx.objectStore(VECTOR_STORE_NAME).get(key);
-      tx.oncomplete = () => {
-        const rec = req.result as CachedVectorRecord | undefined;
-        if (rec && Array.isArray(rec.vector)) setMemoryVectorCache(key, rec);
-        resolve(rec || null);
-      };
-      tx.onerror = tx.onabort = () => resolve(null);
-    } catch {
-      resolve(null);
+const getCachedVectorsBatch = async (keys: string[]): Promise<Map<string, CachedVectorRecord>> => {
+  const result = new Map<string, CachedVectorRecord>();
+  const toFetch: string[] = [];
+  for (const key of keys) {
+    const inMem = memoryVectorCache.get(key);
+    if (inMem) {
+      result.set(key, inMem);
+    } else {
+      toFetch.push(key);
     }
-  });
-};
-
-const putCachedVector = async (record: CachedVectorRecord): Promise<void> => {
-  setMemoryVectorCache(record.key, record);
+  }
+  if (toFetch.length === 0) return result;
   const db = await openVectorDb();
-  if (!db) return;
+  if (!db) return result;
   await new Promise<void>((resolve) => {
     try {
-      const tx = db.transaction(VECTOR_STORE_NAME, 'readwrite');
-      tx.objectStore(VECTOR_STORE_NAME).put(record);
+      const tx = db.transaction(VECTOR_STORE_NAME, 'readonly');
+      const store = tx.objectStore(VECTOR_STORE_NAME);
+      for (const key of toFetch) {
+        const req = store.get(key);
+        req.onsuccess = () => {
+          const rec = req.result as CachedVectorRecord | undefined;
+          if (rec && Array.isArray(rec.vector)) {
+            setMemoryVectorCache(key, rec);
+            result.set(key, rec);
+          }
+        };
+      }
       tx.oncomplete = tx.onerror = tx.onabort = () => resolve();
     } catch {
       resolve();
     }
   });
+  return result;
+};
+
+const putCachedVectorsBatch = async (records: CachedVectorRecord[]): Promise<void> => {
+  if (records.length === 0) return;
+  for (const record of records) {
+    setMemoryVectorCache(record.key, record);
+  }
+  const db = await openVectorDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(VECTOR_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(VECTOR_STORE_NAME);
+      for (const record of records) {
+        store.put(record);
+      }
+      tx.oncomplete = tx.onerror = tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+};
+
+const getCachedVector = async (key: string): Promise<CachedVectorRecord | null> => {
+  const map = await getCachedVectorsBatch([key]);
+  return map.get(key) || null;
+};
+
+const putCachedVector = async (record: CachedVectorRecord): Promise<void> => {
+  await putCachedVectorsBatch([record]);
 };
 
 export const fetchOpenAIEmbeddings = async (
@@ -528,7 +558,7 @@ export const recallSemanticTavernHistory = async (
   const corpus: Array<{ id: string; chunkIdx: number; role: 'user' | 'assistant'; text: string }> = [];
   const eligibleMsgs = messages
     .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.hiddenFromAi && !excluded.has(m.id))
-    .slice(-120);
+    .slice(-1_000);
   for (const m of eligibleMsgs) {
     const cleanText = (m.role === 'assistant' ? immersiveHistoryText(m.content) : m.content).trim().slice(0, 3_000);
     if (cleanText.length < 6) continue;
@@ -539,7 +569,7 @@ export const recallSemanticTavernHistory = async (
       }
     });
   }
-  const cappedCorpus = corpus.slice(-160);
+  const cappedCorpus = corpus.slice(-1_200);
 
   if (cappedCorpus.length === 0) return { hits: [], context: '' };
 
@@ -547,12 +577,16 @@ export const recallSemanticTavernHistory = async (
   const vectors: Array<number[] | null> = new Array(cappedCorpus.length).fill(null);
 
   const endpointTag = vectorEndpointTag(config.baseUrl);
-  for (let i = 0; i < cappedCorpus.length; i += 1) {
-    const item = cappedCorpus[i];
+  const lookupMeta = cappedCorpus.map((item) => {
     const hash = contentHash(item.text);
     const summaryHash = config.summarizeBeforeEmbed && item.chunkIdx === 0 ? contentHash(`sum1::${item.text}`) : '';
     const key = `${cardId}::${endpointTag}::${config.model}::${item.id}#${item.chunkIdx}`;
-    const cached = await getCachedVector(key);
+    return { item, hash, summaryHash, key };
+  });
+  const cachedMap = await getCachedVectorsBatch(lookupMeta.map((m) => m.key));
+  for (let i = 0; i < lookupMeta.length; i += 1) {
+    const { item, hash, summaryHash, key } = lookupMeta[i];
+    const cached = cachedMap.get(key);
     if (cached && (cached.hash === hash || (summaryHash && cached.hash === summaryHash)) && cached.vector.length > 0) {
       vectors[i] = cached.vector;
     } else {
@@ -560,27 +594,32 @@ export const recallSemanticTavernHistory = async (
     }
   }
 
-  // 单次最多增量嵌入 16 个分块 + 1 条 query，控制延迟与成本
+  // 单次最多增量嵌入 16 个分块 + 1 条 query，控制延迟与成本（更早的已缓存分块全量参与语义召回）
   const toEmbed = missing.slice(-16);
   const batchInputs = [query.trim().slice(0, 1_500), ...toEmbed.map((m) => m.item.text)];
   const embedded = await fetchOpenAIEmbeddings(batchInputs, config, options.signal);
   const queryVec = embedded[0];
   if (!queryVec || queryVec.length === 0) return { hits: [], context: '' };
 
+  const newRecords: CachedVectorRecord[] = [];
+  const now = Date.now();
   for (let i = 0; i < toEmbed.length; i += 1) {
     const vec = embedded[i + 1];
     if (vec && vec.length > 0) {
       vectors[toEmbed[i].idx] = vec;
-      await putCachedVector({
+      newRecords.push({
         key: toEmbed[i].key,
         cardId,
         messageId: toEmbed[i].item.id,
         model: config.model,
         hash: toEmbed[i].hash,
         vector: vec,
-        updatedAt: Date.now(),
+        updatedAt: now,
       });
     }
+  }
+  if (newRecords.length > 0) {
+    await putCachedVectorsBatch(newRecords);
   }
 
   const tokenizeForBm25 = (input: string): string[] => {
@@ -658,10 +697,11 @@ export const recallSemanticTavernHistory = async (
 
   if (scored.length === 0) return { hits: [], context: '' };
 
+  const excerptLimit = Math.max(240, Math.min(800, Math.round(Number(config.chunkSize) || 400)));
   const hits: RecallHit[] = scored.map((entry) => ({
     messageId: entry.item.id,
     role: entry.item.role,
-    excerpt: entry.item.text.replace(/\s+/g, ' ').slice(0, 180),
+    excerpt: entry.item.text.replace(/\s+/g, ' ').slice(0, excerptLimit),
     terms: [entry.label],
   }));
 
@@ -691,11 +731,15 @@ export const embedTextsWithCache = async (
   const missing: Array<{ idx: number; item: { id: string; text: string }; key: string; hash: string }> = [];
 
   const endpointTag = vectorEndpointTag(config.baseUrl);
-  for (let i = 0; i < items.length; i += 1) {
-    const item = items[i];
-    const hash = contentHash(item.text);
-    const key = `${namespace}::${endpointTag}::${config.model}::${item.id}`;
-    const cached = await getCachedVector(key);
+  const lookupMeta = items.map((item) => ({
+    item,
+    hash: contentHash(item.text),
+    key: `${namespace}::${endpointTag}::${config.model}::${item.id}`,
+  }));
+  const cachedMap = await getCachedVectorsBatch(lookupMeta.map((m) => m.key));
+  for (let i = 0; i < lookupMeta.length; i += 1) {
+    const { item, hash, key } = lookupMeta[i];
+    const cached = cachedMap.get(key);
     if (cached && cached.hash === hash && cached.vector.length > 0) {
       results[i] = cached.vector;
     } else {
@@ -713,20 +757,25 @@ export const embedTextsWithCache = async (
       const embedded = await fetchOpenAIEmbeddings(batch.map((b) => b.item.text), config, signal);
       succeededBatches += 1;
       consecutiveFailures = 0;
+      const toStore: CachedVectorRecord[] = [];
+      const now = Date.now();
       for (let j = 0; j < batch.length; j += 1) {
         const vec = embedded[j];
         if (!vec || vec.length === 0) continue;
         const entry = batch[j];
         results[entry.idx] = vec;
-        await putCachedVector({
+        toStore.push({
           key: entry.key,
           cardId: namespace,
           messageId: entry.item.id,
           model: config.model,
           hash: entry.hash,
           vector: vec,
-          updatedAt: Date.now(),
+          updatedAt: now,
         });
+      }
+      if (toStore.length > 0) {
+        await putCachedVectorsBatch(toStore);
       }
     } catch (err) {
       if (signal?.aborted) throw err;

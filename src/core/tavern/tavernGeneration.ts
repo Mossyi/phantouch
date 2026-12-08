@@ -867,20 +867,39 @@ export const sanitizeTavernCustomCss = (css?: string): string => {
 export const buildTavernVisualCustomCss = (config?: Partial<TavernGenerationConfig>): string => {
   if (!config) return '';
   const rules: string[] = [];
+  const rootVars: string[] = [];
+  const proseSurfaceSelector = [
+    '.tavern-chat-root .liquid-bubble-ai',
+    '.tavern-chat-root .liquid-bubble-user',
+    '.tavern-chat-root .liquid-bubble-sese',
+    '.tavern-chat-root .tavern-document-ai',
+    '.tavern-chat-root .story-template-message',
+  ].join(', ');
+  const proseBodySelector = [
+    '.tavern-chat-root [data-tavern-original-prose]',
+    '.tavern-chat-root [data-tavern-original-prose] > div',
+    '.tavern-chat-root [data-tavern-translation]',
+    '.tavern-chat-root [data-tavern-translation] > div',
+  ].join(', ');
+  const proseAllSelector = `${proseSurfaceSelector}, ${proseBodySelector}`;
+
   if (typeof config.chatFontSize === 'number' && Number.isFinite(config.chatFontSize)) {
     const px = Math.min(20, Math.max(12, Math.round(config.chatFontSize)));
-    rules.push(`.tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-user { font-size: ${px}px !important; }`);
+    rootVars.push(`--tavern-prose-size: ${px}px;`);
+    rules.push(`${proseAllSelector} { font-size: ${px}px !important; }`);
   }
-  if (typeof config.chatLineHeight === 'number' && Number.isFinite(config.chatLineHeight)) {
-    const lh = Math.min(2.2, Math.max(1.4, Math.round(config.chatLineHeight * 100) / 100));
-    rules.push(`.tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-user { line-height: ${lh} !important; }`);
+  const hasExplicitLineHeight = typeof config.chatLineHeight === 'number' && Number.isFinite(config.chatLineHeight);
+  if (hasExplicitLineHeight) {
+    const lh = Math.min(2.2, Math.max(1.4, Math.round(config.chatLineHeight! * 100) / 100));
+    rootVars.push(`--tavern-prose-lh: ${lh};`);
+    rules.push(`${proseAllSelector} { line-height: ${lh} !important; }`);
   }
   if (typeof config.bubbleOpacity === 'number' && Number.isFinite(config.bubbleOpacity) && config.bubbleOpacity < 100) {
     const alpha = Math.min(1, Math.max(0.6, Math.round(config.bubbleOpacity) / 100));
-    rules.push(`.tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-user { opacity: ${alpha}; }`);
+    rules.push(`${proseSurfaceSelector} { opacity: ${alpha}; }`);
   }
   if (config.bubbleBlur === false) {
-    rules.push(`.tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-user { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }`);
+    rules.push(`${proseSurfaceSelector} { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }`);
   }
   if (config.avatarShape === 'rounded') {
     rules.push(`.tavern-chat-root .tavern-msg-avatar { border-radius: 10px !important; }`);
@@ -898,11 +917,11 @@ export const buildTavernVisualCustomCss = (config?: Partial<TavernGenerationConf
     rules.push(`.tavern-chat-root *, .tavern-chat-root *::before, .tavern-chat-root *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }`);
   }
   if (config.highContrast === true) {
-    rules.push(`.tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-user { border-width: 1.5px !important; border-color: rgba(15, 23, 42, 0.45) !important; color: #0f172a !important; background-color: rgba(255, 255, 255, 0.96) !important; }`);
+    rules.push(`${proseSurfaceSelector} { border-width: 1.5px !important; border-color: rgba(15, 23, 42, 0.45) !important; color: #0f172a !important; background-color: rgba(255, 255, 255, 0.96) !important; }`);
   }
   if (config.chatDisplayMode === 'single') {
     rules.push(`.tavern-chat-root .tavern-msg-avatar { display: none !important; }`);
-    rules.push(`.tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-user { border-radius: 12px !important; max-width: 100% !important; line-height: 1.85 !important; letter-spacing: 0.015em; }`);
+    rules.push(`${proseSurfaceSelector} { border-radius: 12px !important; max-width: 100% !important;${hasExplicitLineHeight ? '' : ' line-height: 1.85 !important;'} letter-spacing: 0.015em; }`);
   } else if (config.hideChatAvatars === true) {
     rules.push(`.tavern-chat-root .tavern-msg-avatar { display: none !important; }`);
   }
@@ -914,17 +933,24 @@ export const buildTavernVisualCustomCss = (config?: Partial<TavernGenerationConf
     rules.push(`.tavern-chat-root .tavern-scroll-canvas > div { width: ${pct}% !important; margin-left: auto !important; margin-right: auto !important; }`);
   }
   if (config.chatFontFamily === 'serif') {
-    rules.push(`.tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-user { font-family: "Songti SC", "Noto Serif SC", "STSong", Georgia, serif !important; }`);
+    const serifStack = '"Songti SC", "Noto Serif SC", "STSong", Georgia, serif';
+    rootVars.push(`--tavern-prose-font: ${serifStack};`);
+    rules.push(`${proseAllSelector} { font-family: ${serifStack} !important; }`);
   } else if (config.chatFontFamily === 'mono') {
-    rules.push(`.tavern-chat-root .liquid-bubble-ai, .tavern-chat-root .liquid-bubble-user { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important; }`);
+    const monoStack = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    rootVars.push(`--tavern-prose-font: ${monoStack};`);
+    rules.push(`${proseAllSelector} { font-family: ${monoStack} !important; }`);
   }
   if (typeof config.dialogueColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(config.dialogueColor.trim())) {
     const c = config.dialogueColor.trim();
-    rules.push(`.tavern-chat-root .liquid-bubble-ai .tavern-dialogue-quote, .tavern-chat-root .liquid-bubble-sese .tavern-dialogue-quote, .tavern-chat-root .bg-white\\/85 .tavern-dialogue-quote { color: ${c} !important; }`);
+    rules.push(`.tavern-chat-root .liquid-bubble-ai .tavern-dialogue-quote, .tavern-chat-root .liquid-bubble-sese .tavern-dialogue-quote, .tavern-chat-root .tavern-document-ai .tavern-dialogue-quote, .tavern-chat-root .bg-white\\/85 .tavern-dialogue-quote { color: ${c} !important; }`);
   }
   if (typeof config.italicsColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(config.italicsColor.trim())) {
     const c = config.italicsColor.trim();
-    rules.push(`.tavern-chat-root .liquid-bubble-ai .tavern-narrative-italic, .tavern-chat-root .liquid-bubble-sese .tavern-narrative-italic, .tavern-chat-root .bg-white\\/85 .tavern-narrative-italic { color: ${c} !important; }`);
+    rules.push(`.tavern-chat-root .liquid-bubble-ai .tavern-narrative-italic, .tavern-chat-root .liquid-bubble-sese .tavern-narrative-italic, .tavern-chat-root .tavern-document-ai .tavern-narrative-italic, .tavern-chat-root .bg-white\\/85 .tavern-narrative-italic { color: ${c} !important; }`);
+  }
+  if (rootVars.length > 0) {
+    rules.unshift(`.tavern-chat-root { ${rootVars.join(' ')} }`);
   }
   return rules.join('\n');
 };

@@ -240,6 +240,10 @@ export const TavernCardsTab: React.FC<Props> = ({
   const [writerError, setWriterError] = useState<string | null>(null);
   const [generatedCard, setGeneratedCard] = useState<TavernCharacterCard | null>(null);
   const [editingCard, setEditingCard] = useState<TavernCharacterCard | null>(null);
+  const studioInitialSnapshotRef = useRef<string>('');
+  const [cardViewDensity, setCardViewDensity] = useState<'detailed' | 'gallery' | 'compact'>('detailed');
+  const [visibleCardLimit, setVisibleCardLimit] = useState(36);
+  const [openCardMoreMenuId, setOpenCardMoreMenuId] = useState<string | null>(null);
   const [studioGalleryDraft, setStudioGalleryDraft] = useState('');
   const [studioSuggestedRepliesDraft, setStudioSuggestedRepliesDraft] = useState('');
   const [studioKeywordDrafts, setStudioKeywordDrafts] = useState<Record<string, string>>({});
@@ -541,6 +545,37 @@ export const TavernCardsTab: React.FC<Props> = ({
   const [showCardCleanupDrawer, setShowCardCleanupDrawer] = useState(false);
   const [folderExpandOverrides, setFolderExpandOverrides] = useState<Record<string, boolean>>({});
   const [revisionsCard, setRevisionsCard] = useState<TavernCharacterCard | null>(null);
+  const boundBooksByCardId = useMemo(() => {
+    const map = new Map<string, TavernWorldbook[]>();
+    const addBook = (cid: string, book: TavernWorldbook) => {
+      const list = map.get(cid);
+      if (list) {
+        if (!list.some((b) => b.id === book.id)) list.push(book);
+      } else {
+        map.set(cid, [book]);
+      }
+    };
+    for (const book of worldbooks) {
+      for (const cid of book.boundCardIds || []) {
+        addBook(cid, book);
+      }
+    }
+    const bookById = new Map(worldbooks.map((b) => [b.id, b]));
+    for (const card of cards) {
+      if (card.linkedWorldbookId) {
+        const linked = bookById.get(card.linkedWorldbookId);
+        if (linked) addBook(card.id, linked);
+      }
+    }
+    return map;
+  }, [worldbooks, cards]);
+  const memoizedCardFolders = useMemo(
+    () => groupCardsIntoTagFolders(filteredCards, tagStyles),
+    [filteredCards, tagStyles],
+  );
+  useEffect(() => {
+    setVisibleCardLimit(36);
+  }, [cardQuery, includedTags, excludedTags, tagMatchMode, filterUntaggedOnly, sortMode]);
 
   const handleBulkRemoveTag = () => withBulkCardWrite(async () => {
     const tag = bulkTagDraft.trim().slice(0, 24);
@@ -1036,6 +1071,7 @@ export const TavernCardsTab: React.FC<Props> = ({
     setStudioGalleryDraft((cloned.galleryImages || []).join('\n'));
     setStudioSuggestedRepliesDraft((cloned.suggestedReplies || []).join('\n'));
     setStudioKeywordDrafts({});
+    studioInitialSnapshotRef.current = JSON.stringify(cloned);
     setEditingCard(cloned);
     setStudioStep('basic');
   };
@@ -1065,19 +1101,29 @@ export const TavernCardsTab: React.FC<Props> = ({
     setStudioGalleryDraft('');
     setStudioSuggestedRepliesDraft('');
     setStudioKeywordDrafts({});
+    studioInitialSnapshotRef.current = JSON.stringify(newCard);
     setEditingCard(newCard);
     setStudioStep('basic');
     setShowAiWriter(false);
   };
 
-  const closeStudioEditor = () => {
+  const isStudioDirty = Boolean(editingCard) && (
+    studioLorebookDirty
+    || (studioInitialSnapshotRef.current !== '' && JSON.stringify(editingCard) !== studioInitialSnapshotRef.current)
+  );
+
+  const closeStudioEditor = (force = false) => {
+    if (!force && isStudioDirty && typeof window !== 'undefined' && !window.confirm('角色卡存在未保存修改，确定放弃并关闭编辑器吗？')) {
+      return;
+    }
     singleFieldRequestRef.current?.abort();
     altGreetingRequestRef.current?.abort();
     setGeneratingFieldKey(null);
     setGeneratingAltGreeting(false);
+    studioInitialSnapshotRef.current = '';
     setEditingCard(null);
   };
-  useOverlayBack(closeStudioEditor, Boolean(editingCard));
+  useOverlayBack(() => closeStudioEditor(false), Boolean(editingCard));
   useOverlayBack(() => setShowAiWriter(false), showAiWriter);
   useOverlayBack(() => setShowJsonPaste(false), showJsonPaste);
   useOverlayBack(() => setViewingNotesCard(null), Boolean(viewingNotesCard));
@@ -2254,7 +2300,7 @@ export const TavernCardsTab: React.FC<Props> = ({
       )}
 
       {editingCard && typeof document !== 'undefined' && createPortal(
-        <div className="fixed inset-0 z-[120] flex items-end justify-center bg-black/50 sm:items-center sm:p-4" onClick={closeStudioEditor}>
+        <div className="fixed inset-0 z-[120] flex items-end justify-center bg-black/50 sm:items-center sm:p-4" onClick={() => closeStudioEditor(false)}>
         <section
           role="dialog"
           aria-modal="true"
@@ -2297,7 +2343,7 @@ export const TavernCardsTab: React.FC<Props> = ({
               )}
               <button
                 type="button"
-                onClick={closeStudioEditor}
+                onClick={() => closeStudioEditor(false)}
                 aria-label="关闭角色编辑"
                 className="rounded-lg border border-pink-100 bg-white p-1.5 text-slate-400 hover:text-slate-600"
               >
@@ -3855,7 +3901,23 @@ export const TavernCardsTab: React.FC<Props> = ({
             </div>
           )}
 
-          <div className="mt-4 flex gap-2 border-t border-pink-100 pt-3"><button type="button" onClick={closeStudioEditor} className="flex-1 rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50 transition active:scale-95">取消</button><button type="button" onClick={saveStudioCard} className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 py-2.5 text-xs font-black text-white shadow-sm shadow-pink-500/20 active:scale-95"><Save className="h-4 w-4" />保存本地角色卡</button></div>
+          <div className="sticky bottom-0 z-10 -mx-5 -mb-5 mt-4 flex items-center gap-2 border-t border-pink-100 bg-white/95 px-5 py-3 backdrop-blur-md">
+            <button
+              type="button"
+              onClick={() => closeStudioEditor(false)}
+              className="flex-1 rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50 transition active:scale-95"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={saveStudioCard}
+              className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 py-2.5 text-xs font-black text-white shadow-sm shadow-pink-500/20 active:scale-95"
+            >
+              <Save className="h-4 w-4" />
+              <span>{isStudioDirty ? '保存本地角色卡 *' : '保存本地角色卡'}</span>
+            </button>
+          </div>
         </section>
         </div>,
         document.body,
@@ -3872,113 +3934,108 @@ export const TavernCardsTab: React.FC<Props> = ({
           </span>
         </div>
 
-        {/* ST 1.19 Welcome Screen：最近对话 & 置顶会话快速续聊面板 */}
-        {recentChatItems.length > 0 && (
-          <div className="rounded-2xl border border-pink-100/90 bg-white/90 px-3 py-2.5 shadow-xs space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <span className="text-[10px] font-black text-pink-700">📌 最近对话 &amp; 置顶续聊</span>
-                <span className="rounded-full bg-pink-50 px-1.5 py-0.5 font-mono text-[8.5px] font-bold text-pink-600">
-                  {recentChatItems.length}
-                </span>
-              </div>
-              {recentChatItems.length > 3 && (
-                <button
-                  type="button"
-                  onClick={() => setRecentChatsExpanded((v) => !v)}
-                  className="text-[9px] font-bold text-slate-500 hover:text-pink-600"
-                >
-                  {recentChatsExpanded ? '收起' : `展开全部 (${recentChatItems.length})`}
-                </button>
-              )}
-            </div>
-            <div className="space-y-1.5">
-              {(recentChatsExpanded ? recentChatItems : recentChatItems.slice(0, 3)).map((item) => {
-                const targetCard = cards.find((c) => c.id === item.cardId);
-                if (!targetCard) return null;
-                return (
-                  <div
-                    key={item.cardId}
-                    className={`flex items-center gap-2 rounded-xl border px-2.5 py-1.5 transition ${
-                      item.pinned
-                        ? 'border-amber-200/90 bg-amber-50/45'
-                        : 'border-pink-100/80 bg-pink-50/30 hover:border-pink-200 hover:bg-pink-50/60'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onSelectCardAndChat(targetCard)}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left active:scale-[0.99]"
-                    >
-                      <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white bg-white text-base shadow-2xs">
-                        <TavernAvatar avatar={item.avatar} name={item.cardName} />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-center gap-1.5">
-                          <span className="truncate text-[11px] font-black text-slate-800">{item.cardName}</span>
-                          {item.pinned && (
-                            <span className="shrink-0 rounded bg-amber-100 px-1 py-0.2 text-[8px] font-black text-amber-800">置顶</span>
-                          )}
-                          <span className="shrink-0 font-mono text-[8.5px] text-slate-400">
-                            {item.messageCount}条 · {formatRelativeChatTime(item.lastTimestamp)}
-                          </span>
-                        </span>
-                        <span className="mt-0.5 block truncate text-[9.5px] text-slate-500">
-                          {item.lastMessageRole === 'user' ? '我：' : ''}{item.lastMessagePreview}
-                        </span>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const res = togglePinnedTavernChatCard(item.cardId, store.hasHydratedCards() ? store.getCards().map((card) => card.id) : undefined);
-                        setPinVersion((version) => version + 1);
-                        showNotice(res.error || (res.pinned ? `📌 已置顶「${item.cardName}」会话` : `已取消置顶「${item.cardName}」`));
-                      }}
-                      title={item.pinned ? '取消置顶会话' : '置顶会话'}
-                      className={`shrink-0 rounded-lg border px-2 py-1 text-[9px] font-bold transition ${
-                        item.pinned
-                          ? 'border-amber-300 bg-amber-100 text-amber-800'
-                          : 'border-slate-200 bg-white text-slate-500 hover:border-amber-300 hover:text-amber-700'
-                      }`}
-                    >
-                      {item.pinned ? '已顶' : '置顶'}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* ST 1.19 Hotswap 最近常聊快切条 */}
+        {/* Wave 51: 合并后的唯一「最近对话 & 快速续聊」折叠条（无双条重复） */}
         {(() => {
-          const recentCards = [...cards]
-            .filter((c) => Boolean(c.lastChattedAt) || Boolean(c.pinned))
-            .sort((a, b) => (b.lastChattedAt || 0) - (a.lastChattedAt || 0))
-            .slice(0, 8);
-          if (recentCards.length < 2) return null;
+          const fallbackRecentCards = recentChatItems.length === 0
+            ? [...cards]
+                .filter((c) => Boolean(c.lastChattedAt) || Boolean(c.pinned))
+                .sort((a, b) => (b.lastChattedAt || 0) - (a.lastChattedAt || 0))
+                .slice(0, 8)
+            : [];
+          if (recentChatItems.length === 0 && fallbackRecentCards.length < 2) return null;
           return (
-            <div className="rounded-2xl border border-pink-100/90 bg-white/85 px-3 py-2 shadow-xs">
-              <div className="mb-1.5 flex items-center justify-between">
-                <span className="text-[9.5px] font-black text-pink-700">最近常聊 · 快速续聊 (Hotswap)</span>
-                <span className="text-[8.5px] text-slate-400">点击直达对话</span>
-              </div>
-              <div className="flex gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
-                {recentCards.map((rc) => (
+            <div className="rounded-2xl border border-pink-100/90 bg-white/90 px-3 py-2.5 shadow-xs space-y-2" data-testid="tavern-unified-recent-strip">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10px] font-black text-pink-700">📌 最近对话 &amp; 快速续聊</span>
+                  <span className="rounded-full bg-pink-50 px-1.5 py-0.5 font-mono text-[8.5px] font-bold text-pink-600">
+                    {recentChatItems.length > 0 ? recentChatItems.length : fallbackRecentCards.length}
+                  </span>
+                </div>
+                {recentChatItems.length > 3 && (
                   <button
-                    key={rc.id}
                     type="button"
-                    onClick={() => onSelectCardAndChat(rc)}
-                    className="flex shrink-0 items-center gap-1.5 rounded-full border border-pink-100 bg-pink-50/50 py-1 pl-1 pr-2.5 text-[10px] font-bold text-slate-700 transition hover:border-pink-300 hover:bg-pink-100/70 active:scale-95"
+                    onClick={() => setRecentChatsExpanded((v) => !v)}
+                    className="text-[9px] font-bold text-slate-500 hover:text-pink-600"
                   >
-                    <span className="flex h-5 w-5 items-center justify-center overflow-hidden rounded-full bg-white text-xs shadow-2xs">
-                      <TavernAvatar avatar={rc.avatar} name={rc.name} />
-                    </span>
-                    <span className="max-w-[76px] truncate">{rc.nickname || rc.name}</span>
+                    {recentChatsExpanded ? '收起' : `展开全部 (${recentChatItems.length})`}
                   </button>
-                ))}
+                )}
               </div>
+              {recentChatItems.length > 0 ? (
+                <div className="space-y-1.5">
+                  {(recentChatsExpanded ? recentChatItems : recentChatItems.slice(0, 3)).map((item) => {
+                    const targetCard = cards.find((c) => c.id === item.cardId);
+                    if (!targetCard) return null;
+                    return (
+                      <div
+                        key={item.cardId}
+                        className={`flex items-center gap-2 rounded-xl border px-2.5 py-1.5 transition ${
+                          item.pinned
+                            ? 'border-amber-200/90 bg-amber-50/45'
+                            : 'border-pink-100/80 bg-pink-50/30 hover:border-pink-200 hover:bg-pink-50/60'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onSelectCardAndChat(targetCard)}
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left active:scale-[0.99]"
+                        >
+                          <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white bg-white text-base shadow-2xs">
+                            <TavernAvatar avatar={item.avatar} name={item.cardName} />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="flex items-center gap-1.5">
+                              <span className="truncate text-[11px] font-black text-slate-800">{item.cardName}</span>
+                              {item.pinned && (
+                                <span className="shrink-0 rounded bg-amber-100 px-1 py-0.2 text-[8px] font-black text-amber-800">置顶</span>
+                              )}
+                              <span className="shrink-0 font-mono text-[8.5px] text-slate-400">
+                                {item.messageCount}条 · {formatRelativeChatTime(item.lastTimestamp)}
+                              </span>
+                            </span>
+                            <span className="mt-0.5 block truncate text-[9.5px] text-slate-500">
+                              {item.lastMessageRole === 'user' ? '我：' : ''}{item.lastMessagePreview}
+                            </span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const res = togglePinnedTavernChatCard(item.cardId, store.hasHydratedCards() ? store.getCards().map((card) => card.id) : undefined);
+                            setPinVersion((version) => version + 1);
+                            showNotice(res.error || (res.pinned ? `📌 已置顶「${item.cardName}」会话` : `已取消置顶「${item.cardName}」`));
+                          }}
+                          title={item.pinned ? '取消置顶会话' : '置顶会话'}
+                          className={`shrink-0 rounded-lg border px-2 py-1 text-[9px] font-bold transition ${
+                            item.pinned
+                              ? 'border-amber-300 bg-amber-100 text-amber-800'
+                              : 'border-slate-200 bg-white text-slate-500 hover:border-amber-300 hover:text-amber-700'
+                          }`}
+                        >
+                          {item.pinned ? '已顶' : '置顶'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="flex gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
+                  {fallbackRecentCards.map((rc) => (
+                    <button
+                      key={rc.id}
+                      type="button"
+                      onClick={() => onSelectCardAndChat(rc)}
+                      className="flex shrink-0 items-center gap-1.5 rounded-full border border-pink-100 bg-pink-50/50 py-1 pl-1 pr-2.5 text-[10px] font-bold text-slate-700 transition hover:border-pink-300 hover:bg-pink-100/70 active:scale-95"
+                    >
+                      <span className="flex h-5 w-5 items-center justify-center overflow-hidden rounded-full bg-white text-xs shadow-2xs">
+                        <TavernAvatar avatar={rc.avatar} name={rc.name} />
+                      </span>
+                      <span className="max-w-[76px] truncate">{rc.nickname || rc.name}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           );
         })()}
@@ -4009,6 +4066,26 @@ export const TavernCardsTab: React.FC<Props> = ({
                 <option value="name">名称排序</option>
                 <option value="default">默认顺序</option>
               </select>
+              <div className="inline-flex shrink-0 items-center rounded-xl border border-pink-100 bg-slate-50/80 p-0.5" role="group" aria-label="视图密度切换" data-testid="tavern-card-density-toggle">
+                {([
+                  { id: 'detailed', label: '详卡' },
+                  { id: 'gallery', label: '画廊' },
+                  { id: 'compact', label: '紧凑' },
+                ] as const).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setCardViewDensity(opt.id)}
+                    className={`rounded-lg px-2 py-1 text-[9.5px] font-bold transition ${
+                      cardViewDensity === opt.id
+                        ? 'bg-pink-500 text-white shadow-2xs'
+                        : 'text-slate-500 hover:text-pink-700'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
               <button
                 type="button"
                 onClick={() => setShowGlobalSearchModal(true)}
@@ -4374,16 +4451,88 @@ export const TavernCardsTab: React.FC<Props> = ({
         </div>
 
         {(() => {
-          const { folders: tagFolders, ungroupedCards } = groupCardsIntoTagFolders(filteredCards, tagStyles);
+          const { folders: tagFolders, ungroupedCards } = memoizedCardFolders;
+          const visibleUngrouped = ungroupedCards.slice(0, visibleCardLimit);
+          const remainingUngroupedCount = Math.max(0, ungroupedCards.length - visibleUngrouped.length);
+          const cardGridLayoutClass = cardViewDensity === 'gallery'
+            ? 'grid grid-cols-2 md:grid-cols-3 gap-2.5'
+            : cardViewDensity === 'compact'
+              ? 'grid grid-cols-1 md:grid-cols-2 gap-2'
+              : 'grid grid-cols-1 gap-3';
           const renderCardGridItem = (card: TavernCharacterCard) => {
             const isSelected = activeCardId === card.id;
             const isBulkChecked = bulkSelectedIds.has(card.id);
+            const moreOpen = openCardMoreMenuId === card.id;
+
+            if (cardViewDensity === 'gallery') {
+              return (
+                <div
+                  key={card.id}
+                  onClick={bulkMode ? () => handleBulkToggleCard(card.id) : () => onSelectCardAndChat(card)}
+                  className={`group cursor-pointer rounded-2xl p-2.5 transition-all relative flex flex-col gap-2 ${
+                    bulkMode && isBulkChecked
+                      ? 'ring-2 ring-pink-500 bg-pink-50/40'
+                      : isSelected
+                        ? 'liquid-card-selected'
+                        : 'liquid-card'
+                  }`}
+                >
+                  <div className="relative aspect-[4/3] w-full overflow-hidden rounded-xl border border-white/90 bg-pink-50/70 flex items-center justify-center text-4xl">
+                    {/^(?:https:|data:image\/)/i.test(card.avatar) ? (
+                      <img src={card.avatar} alt={card.name} loading="lazy" decoding="async" referrerPolicy="no-referrer" className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105" />
+                    ) : (
+                      <span>{card.avatar}</span>
+                    )}
+                    {bulkMode && (
+                      <input
+                        type="checkbox"
+                        checked={isBulkChecked}
+                        onChange={() => handleBulkToggleCard(card.id)}
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute top-1.5 left-1.5 h-4 w-4 accent-pink-500"
+                      />
+                    )}
+                    <button
+                      onClick={(event) => handleTogglePin(event, card.id)}
+                      type="button"
+                      aria-label={`${card.pinned ? '取消置顶' : '置顶收藏'} ${card.name}`}
+                      className={`absolute top-1.5 right-1.5 rounded-full bg-white/85 p-1 shadow-xs backdrop-blur-xs transition ${card.pinned ? 'text-amber-500' : 'text-slate-300 hover:text-amber-500'}`}
+                    >
+                      <Star className={`h-3 w-3 ${card.pinned ? 'fill-amber-400' : ''}`} />
+                    </button>
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <h4 className="truncate text-[11px] font-black text-slate-800">{card.name}</h4>
+                      {card.rating ? <span className="shrink-0 text-[9px] text-amber-500">★{card.rating}</span> : null}
+                    </div>
+                    <p className="line-clamp-1 text-[9px] text-slate-500">{card.tag?.split('/')[0]?.trim() || card.description || '点击直达对谈'}</p>
+                    <div className="flex items-center justify-between gap-1 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={(event) => openStudioEditor(event, card)}
+                        className="rounded-lg border border-pink-100 bg-white px-2 py-0.5 text-[9px] font-bold text-slate-600 hover:text-pink-600"
+                      >
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(event) => { event.stopPropagation(); onSelectCardAndChat(card); }}
+                        className="rounded-lg bg-gradient-to-r from-pink-500 to-rose-500 px-2.5 py-0.5 text-[9px] font-black text-white shadow-2xs"
+                      >
+                        对谈 ➔
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            }
 
             return (
               <div
                 key={card.id}
                 onClick={bulkMode ? () => handleBulkToggleCard(card.id) : undefined}
-                className={`p-4 rounded-3xl transition-all relative overflow-hidden ${
+                className={`${cardViewDensity === 'compact' ? 'p-3 rounded-2xl' : 'p-4 rounded-3xl'} transition-all relative ${
                   bulkMode && isBulkChecked
                     ? 'ring-2 ring-pink-500 bg-pink-50/40'
                     : isSelected
@@ -4391,7 +4540,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                       : 'liquid-card'
                 }`}
               >
-                <div className="flex items-start gap-3.5">
+                <div className={`flex items-start ${cardViewDensity === 'compact' ? 'gap-2.5' : 'gap-3.5'}`}>
                   {bulkMode && (
                     <input
                       type="checkbox"
@@ -4402,9 +4551,9 @@ export const TavernCardsTab: React.FC<Props> = ({
                     />
                   )}
                   {/* 头像展示 */}
-                  <div className="w-14 h-14 rounded-2xl bg-pink-50/70 border border-white/90 flex items-center justify-center text-3xl shrink-0 overflow-hidden shadow-xs">
+                  <div className={`${cardViewDensity === 'compact' ? 'w-11 h-11 rounded-xl text-2xl' : 'w-14 h-14 rounded-2xl text-3xl'} bg-pink-50/70 border border-white/90 flex items-center justify-center shrink-0 overflow-hidden shadow-xs`}>
                     {/^(?:https:|data:image\/)/i.test(card.avatar) ? (
-                      <img src={card.avatar} alt={card.name} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                      <img src={card.avatar} alt={card.name} loading="lazy" decoding="async" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
                     ) : (
                       <span>{card.avatar}</span>
                     )}
@@ -4444,41 +4593,14 @@ export const TavernCardsTab: React.FC<Props> = ({
                       </div>
                     </div>
 
-                    {/* 第 2 行：主标签 + 紧凑操作工具栏（自动换行，不裁切、不压标题） */}
+                    {/* 第 2 行：主标签 + 精简主操作 + 更多菜单 */}
                     <div className="flex flex-wrap items-center justify-between gap-1">
                       {card.tag?.split('/')[0]?.trim() ? (
                         <span className="liquid-chip max-w-[140px] truncate text-[9px] font-mono text-pink-700 px-2 py-0.5">
                           {card.tag.split('/')[0].trim()}
                         </span>
                       ) : <span />}
-                      <div className="flex flex-wrap items-center gap-0.5">
-                        <button
-                          onClick={(event) => void handleExportCardCharx(event, card)}
-                          type="button"
-                          aria-label={`导出 .charx 角色卡 ${card.name}`}
-                          title="导出 V3 .charx 容器包 (含差分/背景资产)"
-                          className="rounded-md px-1.5 py-0.5 text-[9px] font-bold text-slate-500 hover:bg-violet-50 hover:text-violet-600 transition"
-                        >
-                          V3
-                        </button>
-                        <button
-                          onClick={(event) => void handleExportCardPng(event, card)}
-                          type="button"
-                          aria-label={`导出 PNG 角色卡 ${card.name}`}
-                          title="导出 SillyTavern 兼容 PNG 卡 (含 V2/V3 元数据)"
-                          className="rounded-md p-1 text-slate-400 hover:bg-violet-50 hover:text-violet-600 transition"
-                        >
-                          <FileImage className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          onClick={(event) => void handleExportCard(event, card)}
-                          type="button"
-                          aria-label={`导出角色 ${card.name}`}
-                          title="导出 Character Card V2 JSON"
-                          className="rounded-md p-1 text-slate-400 hover:bg-pink-50 hover:text-pink-600 transition"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                        </button>
+                      <div className="relative flex flex-wrap items-center gap-0.5">
                         {card.creatorNotes?.trim() && (
                           <button
                             onClick={(event) => {
@@ -4493,56 +4615,6 @@ export const TavernCardsTab: React.FC<Props> = ({
                             <StickyNote className="h-3.5 w-3.5" />
                           </button>
                         )}
-                        <button
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setRevisionsCard(card);
-                          }}
-                          type="button"
-                          aria-label={`查看 ${card.name} 修订时光机`}
-                          title="角色卡修订时光机（查看历史修改 Diff 与一键回滚）"
-                          className="rounded-md p-1 text-slate-400 hover:bg-amber-50 hover:text-amber-600 transition"
-                        >
-                          <History className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            const preset = buildPersonaPresetFromCard(card);
-                            const saved = store.upsertPlayerPreset(preset);
-                            if (!saved) {
-                              alert('转换为玩家人设失败（可能已达人设上限或存储空间不足）。');
-                              return;
-                            }
-                            showNotice(`已将「${card.name}」转为玩家人设预设（可在人设页启用）`);
-                          }}
-                          type="button"
-                          aria-label={`将角色 ${card.name} 转为玩家人设`}
-                          title="ST 1.19 一键转为玩家人设（自动互换 {{char}}/{{user}}）"
-                          className="rounded-md p-1 text-slate-400 hover:bg-emerald-50 hover:text-emerald-600 transition"
-                        >
-                          <UserRoundPlus className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            const cloned = cloneTavernCharacterCard(card);
-                            void store.addCardAsync(cloned).then((ok) => {
-                              if (!ok) {
-                                alert('克隆角色卡失败，请检查本地存储空间。');
-                                return;
-                              }
-                              setCards(store.getCards());
-                              showNotice(`已克隆角色卡「${cloned.name}」`);
-                            });
-                          }}
-                          type="button"
-                          aria-label={`克隆角色 ${card.name}`}
-                          title="克隆角色卡副本（独立会话，默认纯文字）"
-                          className="rounded-md p-1 text-slate-400 hover:bg-sky-50 hover:text-sky-600 transition"
-                        >
-                          <Copy className="h-3.5 w-3.5" />
-                        </button>
                         <span
                           className="inline-flex items-center gap-0.5 rounded-md border border-amber-100 bg-amber-50/50 px-1 py-0.5"
                           onClick={(event) => event.stopPropagation()}
@@ -4579,43 +4651,134 @@ export const TavernCardsTab: React.FC<Props> = ({
                           <Pencil className="h-3.5 w-3.5" />
                         </button>
                         <button
-                          onClick={(event) => handleDeleteCard(event, card)}
                           type="button"
-                          disabled={cards.length <= 1}
-                          aria-label={`删除角色 ${card.name}`}
-                          title={cards.length <= 1 ? '酒馆至少需要保留一张角色卡' : '删除角色卡及其聊天记录'}
-                          className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-500 disabled:cursor-not-allowed disabled:opacity-25 transition"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setOpenCardMoreMenuId((cur) => (cur === card.id ? null : card.id));
+                          }}
+                          aria-label={`更多操作 ${card.name}`}
+                          title="导出 / 克隆 / 修订历史 / 转人设 / 删除"
+                          className={`rounded-md px-1.5 py-0.5 text-[11px] font-black transition ${
+                            moreOpen ? 'bg-pink-100 text-pink-700' : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700'
+                          }`}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          ⋯
                         </button>
+                        {moreOpen && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="absolute right-0 top-full z-30 mt-1 w-44 rounded-2xl border border-pink-200/90 bg-white/[0.98] p-1.5 shadow-xl backdrop-blur-md space-y-0.5 text-[10px]"
+                          >
+                            <button
+                              type="button"
+                              onClick={(event) => { setOpenCardMoreMenuId(null); void handleExportCardPng(event, card); }}
+                              aria-label={`导出 PNG 角色卡 ${card.name}`}
+                              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left font-bold text-slate-700 hover:bg-violet-50 hover:text-violet-700"
+                            >
+                              <FileImage className="h-3.5 w-3.5 shrink-0" />导出 ST PNG 卡
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(event) => { setOpenCardMoreMenuId(null); void handleExportCard(event, card); }}
+                              aria-label={`导出角色 ${card.name}`}
+                              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-700"
+                            >
+                              <Download className="h-3.5 w-3.5 shrink-0" />导出 V2 JSON
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(event) => { setOpenCardMoreMenuId(null); void handleExportCardCharx(event, card); }}
+                              aria-label={`导出 .charx 角色卡 ${card.name}`}
+                              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left font-bold text-slate-700 hover:bg-violet-50 hover:text-violet-700"
+                            >
+                              <span className="w-3.5 text-center text-[9px] font-black">V3</span>导出 .charx 容器包
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(event) => { event.stopPropagation(); setOpenCardMoreMenuId(null); setRevisionsCard(card); }}
+                              aria-label={`查看 ${card.name} 修订时光机`}
+                              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left font-bold text-slate-700 hover:bg-amber-50 hover:text-amber-700"
+                            >
+                              <History className="h-3.5 w-3.5 shrink-0" />修订时光机
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                setOpenCardMoreMenuId(null);
+                                const preset = buildPersonaPresetFromCard(card);
+                                const saved = store.upsertPlayerPreset(preset);
+                                if (!saved) {
+                                  alert('转换为玩家人设失败（可能已达人设上限或存储空间不足）。');
+                                  return;
+                                }
+                                showNotice(`已将「${card.name}」转为玩家人设预设（可在人设页启用）`);
+                              }}
+                              aria-label={`将角色 ${card.name} 转为玩家人设`}
+                              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left font-bold text-slate-700 hover:bg-emerald-50 hover:text-emerald-700"
+                            >
+                              <UserRoundPlus className="h-3.5 w-3.5 shrink-0" />转为玩家人设
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                setOpenCardMoreMenuId(null);
+                                const cloned = cloneTavernCharacterCard(card);
+                                void store.addCardAsync(cloned).then((ok) => {
+                                  if (!ok) {
+                                    alert('克隆角色卡失败，请检查本地存储空间。');
+                                    return;
+                                  }
+                                  setCards(store.getCards());
+                                  showNotice(`已克隆角色卡「${cloned.name}」`);
+                                });
+                              }}
+                              aria-label={`克隆角色 ${card.name}`}
+                              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left font-bold text-slate-700 hover:bg-sky-50 hover:text-sky-700"
+                            >
+                              <Copy className="h-3.5 w-3.5 shrink-0" />克隆角色卡
+                            </button>
+                            <div className="my-0.5 border-t border-slate-100" />
+                            <button
+                              type="button"
+                              disabled={cards.length <= 1}
+                              onClick={(event) => { setOpenCardMoreMenuId(null); handleDeleteCard(event, card); }}
+                              aria-label={`删除角色 ${card.name}`}
+                              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left font-bold text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-35"
+                            >
+                              <Trash2 className="h-3.5 w-3.5 shrink-0" />删除角色卡
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
 
-                    {spoilerFreeMode && !revealedSpoilerIds.has(card.id) ? (
-                      <button
-                        type="button"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          setRevealedSpoilerIds((prev) => {
-                            const next = new Set(prev);
-                            next.add(card.id);
-                            return next;
-                          });
-                        }}
-                        className="w-full rounded-xl border border-dashed border-amber-300 bg-amber-50/70 px-2.5 py-1.5 text-left text-[9.5px] font-bold text-amber-800 hover:bg-amber-100 transition"
-                      >
-                        🙈 防剧透模式已隐藏角色设定 · 点击临时揭开
-                      </button>
-                    ) : (
-                      <p className="text-[10px] text-slate-600 line-clamp-2 font-sans leading-relaxed">
-                        {card.description}
-                      </p>
+                    {cardViewDensity !== 'compact' && (
+                      spoilerFreeMode && !revealedSpoilerIds.has(card.id) ? (
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setRevealedSpoilerIds((prev) => {
+                              const next = new Set(prev);
+                              next.add(card.id);
+                              return next;
+                            });
+                          }}
+                          className="w-full rounded-xl border border-dashed border-amber-300 bg-amber-50/70 px-2.5 py-1.5 text-left text-[9.5px] font-bold text-amber-800 hover:bg-amber-100 transition"
+                        >
+                          🙈 防剧透模式已隐藏角色设定 · 点击临时揭开
+                        </button>
+                      ) : (
+                        <p className="text-[10px] text-slate-600 line-clamp-2 font-sans leading-relaxed">
+                          {card.description}
+                        </p>
+                      )
                     )}
 
-                    {(() => {
-                      const boundBooks = worldbooks.filter((b) =>
-                        b.id === card.linkedWorldbookId || b.boundCardIds?.includes(card.id),
-                      );
+                    {cardViewDensity !== 'compact' && (() => {
+                      const boundBooks = boundBooksByCardId.get(card.id) || [];
                       const boundEntryCount = boundBooks.reduce((sum, b) => sum + b.entries.length, 0);
                       const embeddedCount = card.worldBookEntries?.length || 0;
                       const altGreetingCount = card.alternateGreetings?.length || 0;
@@ -4711,7 +4874,7 @@ export const TavernCardsTab: React.FC<Props> = ({
           };
 
           return (
-            <div className="grid grid-cols-1 gap-3" data-tag-folders-enabled={tagFolders.length > 0 ? 'true' : 'false'}>
+            <div className="space-y-3" data-tag-folders-enabled={tagFolders.length > 0 ? 'true' : 'false'}>
               {tagFolders.map((folder) => {
                 const isOpen = folderExpandOverrides[folder.tag] ?? (folder.folderType === 'open');
                 const colorCls = TAVERN_TAG_COLOR_CLASSES[folder.style.color || 'pink'] || TAVERN_TAG_COLOR_CLASSES.pink;
@@ -4755,7 +4918,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                               className="inline-flex h-6 w-6 items-center justify-center overflow-hidden rounded-full border-2 border-white bg-pink-50 text-[10px] shadow-xs"
                             >
                               {typeof c.avatar === 'string' && /^(?:data:image\/|https?:\/\/|\/)/i.test(c.avatar) ? (
-                                <img src={c.avatar} alt={c.name} className="h-full w-full object-cover" />
+                                <img src={c.avatar} alt={c.name} loading="lazy" decoding="async" className="h-full w-full object-cover" />
                               ) : (
                                 c.avatar || '🎭'
                               )}
@@ -4766,14 +4929,29 @@ export const TavernCardsTab: React.FC<Props> = ({
                       </div>
                     </button>
                     {isOpen && (
-                      <div className="grid grid-cols-1 gap-2.5 border-t border-pink-100/80 pt-2.5">
+                      <div className={`${cardGridLayoutClass} border-t border-pink-100/80 pt-2.5`}>
                         {folder.cards.map(renderCardGridItem)}
                       </div>
                     )}
                   </div>
                 );
               })}
-              {ungroupedCards.map(renderCardGridItem)}
+              {visibleUngrouped.length > 0 && (
+                <div className={cardGridLayoutClass}>
+                  {visibleUngrouped.map(renderCardGridItem)}
+                </div>
+              )}
+              {remainingUngroupedCount > 0 && (
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCardLimit((limit) => limit + 36)}
+                    className="rounded-full border border-pink-200 bg-white/95 px-4 py-1.5 text-[10.5px] font-black text-pink-700 shadow-xs hover:bg-pink-50 active:scale-95"
+                  >
+                    展开更多角色卡（剩余 {remainingUngroupedCount} 张）
+                  </button>
+                </div>
+              )}
             </div>
           );
         })()}

@@ -4,8 +4,19 @@
  * - 沉浸全屏：跨 App / TavernView / TavernChatTab 同步隐藏外围导航与顶栏，保留极简悬浮安全胶囊
  */
 
+import {
+  TAVERN_FULLSCREEN_CHANGED_EVENT,
+  isTavernFullscreenActive,
+  setTavernFullscreenActive,
+} from './tavernFullscreenBridge';
+
+export {
+  TAVERN_FULLSCREEN_CHANGED_EVENT,
+  isTavernFullscreenActive,
+  setTavernFullscreenActive,
+};
+
 export const TAVERN_HARDWARE_AUDIT_LOG_KEY = 'ycy_tavern_hw_audit_v1';
-export const TAVERN_FULLSCREEN_CHANGED_EVENT = 'ycy:tavern-fullscreen-changed';
 export const MAX_HARDWARE_AUDIT_LOGS = 80;
 
 export type TavernHardwareAuditSource =
@@ -162,18 +173,4 @@ export const subscribeTavernHardwareAuditLogs = (
   return () => {
     auditListeners.delete(cb);
   };
-};
-
-// ── 酒馆沉浸全屏状态桥（App / TavernView / TavernChatTab 共享） ──
-let fullscreenActive = false;
-
-export const isTavernFullscreenActive = (): boolean => fullscreenActive;
-
-export const setTavernFullscreenActive = (active: boolean): void => {
-  const next = Boolean(active);
-  if (fullscreenActive === next) return;
-  fullscreenActive = next;
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(TAVERN_FULLSCREEN_CHANGED_EVENT, { detail: { active: next } }));
-  }
 };

@@ -1,4 +1,4 @@
-import { evaluateTavernDiceRoll } from './tavernSlashCommands';
+import { evaluateTavernDiceRoll } from './tavernDice';
 import {
   loadGlobalTavernVariables,
   resolveNestedVariablePath,

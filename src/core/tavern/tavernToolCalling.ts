@@ -1,4 +1,4 @@
-import { evaluateTavernDiceRoll } from './tavernSlashCommands';
+import { evaluateTavernDiceRoll } from './tavernDice';
 import { buildTavernDataBankContext } from './tavernDataBank';
 import { TavernVariableMap, mergeTavernVariables, resolveNestedVariablePath } from './tavernVariables';
 import { TavernWorldbook, matchTavernWorldbooks } from './tavernWorldbooks';

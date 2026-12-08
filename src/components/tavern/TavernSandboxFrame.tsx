@@ -43,6 +43,7 @@ export interface TavernSandboxFrameProps {
     scan?: boolean;
   }) => void;
   allowWrites?: boolean;
+  onRequestAllowWrites?: () => void;
   maxHeight?: number;
   forbidExternalMedia?: boolean;
 }
@@ -510,11 +511,29 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
   maxHeight = 820,
   forbidExternalMedia = false,
   allowWrites = false,
+  onRequestAllowWrites,
 }) => {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(140);
   const [inViewportWindow, setInViewportWindow] = useState(true);
+  const [collapsed, setCollapsed] = useState(false);
+  const [fullscreenOpen, setFullscreenOpen] = useState(false);
+  const [portalRenderer, setPortalRenderer] = useState<((node: React.ReactNode, container: Element) => React.ReactPortal) | null>(null);
+  const [blockedWriteAttempt, setBlockedWriteAttempt] = useState(false);
+  useEffect(() => {
+    if (allowWrites) setBlockedWriteAttempt(false);
+  }, [allowWrites]);
+  useEffect(() => {
+    if (!fullscreenOpen || portalRenderer) return;
+    let active = true;
+    void import('react-dom').then((mod) => {
+      if (active && typeof mod.createPortal === 'function') {
+        setPortalRenderer(() => mod.createPortal);
+      }
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [fullscreenOpen, portalRenderer]);
   const latestContextRef = useRef(context);
   latestContextRef.current = context;
   const selfUpdatedVarsRef = useRef(false);
@@ -604,7 +623,7 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
       if (!raw || typeof raw !== 'object') return;
       const data = raw as { __ycyTavernSandbox?: boolean; type?: string; payload?: unknown };
       if (data.__ycyTavernSandbox !== true) return;
-      if (data.type !== 'resize' && !allowWrites) return;
+      if (data.type !== 'resize' && !allowWrites) return void setBlockedWriteAttempt(true);
       if (data.type === 'resize' && typeof data.payload === 'number' && Number.isFinite(data.payload)) {
         const clamped = Math.min(maxHeight, Math.max(40, Math.ceil(data.payload)));
         setHeight((prev) => (Math.abs(prev - clamped) >= 2 ? clamped : prev));
@@ -723,8 +742,77 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
   }, []);
 
   return (
-    <div ref={containerRef} style={{ width: '100%', minHeight: `${height}px` }}>
-      {inViewportWindow ? (
+    <div ref={containerRef} style={{ width: '100%' }} className="space-y-1">
+      <div className="flex items-center justify-between gap-1.5 rounded-lg border border-slate-200/70 bg-slate-50/80 px-2 py-0.5 text-[9px] text-slate-500">
+        <span className="truncate font-bold">
+          {allowWrites ? '⚡ 互动沙盒已授权' : '🔒 沙盒只读预览'}
+        </span>
+        <div className="flex shrink-0 items-center gap-1">
+          {!allowWrites && onRequestAllowWrites && (
+            <button
+              type="button"
+              onClick={onRequestAllowWrites}
+              className="rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 font-bold text-amber-800 hover:bg-amber-100"
+            >
+              授权写入
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setFullscreenOpen(true)}
+            className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-bold text-slate-600 hover:bg-slate-100"
+            title="全屏查看互动沙盒"
+          >
+            全屏
+          </button>
+          <button
+            type="button"
+            onClick={() => setCollapsed((v) => !v)}
+            className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-bold text-slate-600 hover:bg-slate-100"
+          >
+            {collapsed ? '展开' : '折叠'}
+          </button>
+        </div>
+      </div>
+
+      {blockedWriteAttempt && !allowWrites && (
+        <div
+          data-testid="tavern-sandbox-readonly-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50/95 px-2.5 py-1.5 text-[10px] text-amber-900 shadow-2xs"
+        >
+          <span className="font-bold">🔒 互动卡片尝试写入变量或触发指令，当前为只读模式</span>
+          <div className="flex items-center gap-1.5">
+            {onRequestAllowWrites && (
+              <button
+                type="button"
+                onClick={onRequestAllowWrites}
+                className="rounded-lg bg-amber-500 px-2 py-0.5 text-[9.5px] font-black text-white shadow-2xs hover:bg-amber-600"
+              >
+                一键授权本角色写入
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setBlockedWriteAttempt(false)}
+              className="rounded-md px-1 text-amber-700 hover:bg-amber-100"
+              aria-label="关闭只读提示"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
+      {collapsed ? (
+        <button
+          type="button"
+          onClick={() => setCollapsed(false)}
+          className="flex w-full items-center justify-between rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-3 py-2 text-[10px] font-bold text-slate-500 hover:bg-slate-100/70"
+        >
+          <span>🧩 已折叠互动沙盒卡片</span>
+          <span className="text-pink-600">点击展开</span>
+        </button>
+      ) : inViewportWindow ? (
         <iframe
           key={documentId}
           ref={iframeRef}
@@ -742,6 +830,51 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
         >
           沙盒卡片离屏休眠中（滚回视口自动恢复）
         </div>
+      )}
+
+      {fullscreenOpen && typeof document !== 'undefined' && portalRenderer && portalRenderer(
+        <div
+          data-testid="tavern-sandbox-fullscreen-modal"
+          className="fixed inset-0 z-[130] flex items-center justify-center bg-slate-950/75 p-2 sm:p-4 backdrop-blur-xs"
+          onClick={() => setFullscreenOpen(false)}
+        >
+          <div
+            className="flex h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3.5 py-2">
+              <span className="text-xs font-black text-slate-800">
+                🧩 互动沙盒全屏预览 {allowWrites ? '· 已授权写入' : '· 只读模式'}
+              </span>
+              <div className="flex items-center gap-2">
+                {!allowWrites && onRequestAllowWrites && (
+                  <button
+                    type="button"
+                    onClick={onRequestAllowWrites}
+                    className="rounded-lg bg-amber-500 px-2.5 py-1 text-[10px] font-black text-white hover:bg-amber-600"
+                  >
+                    一键授权写入
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setFullscreenOpen(false)}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-bold text-slate-600 hover:bg-slate-100"
+                >
+                  关闭
+                </button>
+              </div>
+            </div>
+            <iframe
+              key={`${documentId}_fs`}
+              title="酒馆美化沙盒全屏预览"
+              sandbox="allow-scripts"
+              srcDoc={srcDoc}
+              style={{ width: '100%', flex: 1, border: 'none', background: 'transparent' }}
+            />
+          </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

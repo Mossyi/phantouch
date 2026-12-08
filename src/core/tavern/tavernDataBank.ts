@@ -1,5 +1,5 @@
 import { parseLocalNetworkApiBaseUrl } from '../apiBaseUrl';
-import { readLargeTavernValue, readLargeTavernValueAsync, writeLargeTavernValue, writeLargeTavernValueAsync } from './tavernLargeStorage';
+import { readParsedLargeTavernValue, readLargeTavernValueAsync, writeLargeTavernValue, writeLargeTavernValueAsync } from './tavernLargeStorage';
 import {
   cosineSimilarity,
   embedTextsWithCache,
@@ -58,11 +58,19 @@ export const resolveDataBankDocScope = (doc: Pick<TavernDataBankDoc, 'scope' | '
 
 export const matchesDataBankDocContext = (
   doc: Pick<TavernDataBankDoc, 'scope' | 'boundCardIds' | 'boundSessionKey'>,
-  cardId?: string, sessionKey?: string,
+  cardId?: string,
+  sessionKey?: string,
+  extraCardIds?: readonly string[],
 ): boolean => {
   const scope = resolveDataBankDocScope(doc);
   if (scope === 'global') return true;
-  const cardMatches = Boolean(cardId && doc.boundCardIds?.includes(cardId));
+  const targetIds = [
+    ...(cardId ? [cardId] : []),
+    ...((extraCardIds || []).filter(Boolean)),
+  ];
+  const cardMatches = Boolean(
+    targetIds.length > 0 && doc.boundCardIds?.some((id) => targetIds.includes(id)),
+  );
   if (scope === 'chat') {
     return Boolean(sessionKey && normalizeDataBankSessionKey(doc.boundSessionKey) === sessionKey
       && (!doc.boundCardIds?.length || cardMatches));
@@ -70,8 +78,13 @@ export const matchesDataBankDocContext = (
   return cardMatches;
 };
 
-export const isDataBankDocActiveForContext = (doc: TavernDataBankDoc, cardId?: string, sessionKey?: string): boolean => (
-  doc.enabled && matchesDataBankDocContext(doc, cardId, sessionKey)
+export const isDataBankDocActiveForContext = (
+  doc: TavernDataBankDoc,
+  cardId?: string,
+  sessionKey?: string,
+  extraCardIds?: readonly string[],
+): boolean => (
+  doc.enabled && matchesDataBankDocContext(doc, cardId, sessionKey, extraCardIds)
 );
 
 const tokenizeText = (input: string): string[] => {
@@ -226,14 +239,14 @@ export const normalizeDataBankDocs = (raw: unknown): TavernDataBankDoc[] => {
   return out;
 };
 
-export const loadTavernDataBankDocs = (): TavernDataBankDoc[] => {
-  try {
-    const raw = readLargeTavernValue(TAVERN_DATA_BANK_KEY);
-    return raw ? normalizeDataBankDocs(JSON.parse(raw)) : [];
-  } catch {
-    return [];
-  }
-};
+export const loadTavernDataBankDocs = (): TavernDataBankDoc[] =>
+  readParsedLargeTavernValue(TAVERN_DATA_BANK_KEY, (raw) => {
+    try {
+      return raw ? normalizeDataBankDocs(JSON.parse(raw)) : [];
+    } catch {
+      return [];
+    }
+  });
 
 export const saveTavernDataBankDocs = (docs: TavernDataBankDoc[]): boolean => {
   if (docs.length > MAX_DATA_BANK_DOCS || docs.some((doc) => doc.chunks.length > MAX_DATA_BANK_CHUNKS_PER_DOC)) return false;
@@ -488,10 +501,10 @@ export interface DataBankSearchHit {
 export const queryTavernDataBank = (
   queryText: string,
   cardId?: string,
-  options?: { topK?: number; minScore?: number; sessionKey?: string; docsOverride?: TavernDataBankDoc[] },
+  options?: { topK?: number; minScore?: number; sessionKey?: string; extraCardIds?: readonly string[]; docsOverride?: TavernDataBankDoc[] },
 ): DataBankSearchHit[] => {
   const docs = (options?.docsOverride ?? loadTavernDataBankDocs()).filter(
-    (doc) => isDataBankDocActiveForContext(doc, cardId, options?.sessionKey),
+    (doc) => isDataBankDocActiveForContext(doc, cardId, options?.sessionKey, options?.extraCardIds),
   );
   if (docs.length === 0) return [];
   const queryTokens = tokenizeText(queryText);
@@ -532,8 +545,9 @@ export const buildTavernDataBankContext = (
   cardId?: string,
   topK = 3,
   sessionKey?: string,
+  extraCardIds?: readonly string[],
 ): { context: string; hits: DataBankSearchHit[] } => {
-  const hits = queryTavernDataBank(queryText, cardId, { topK, sessionKey });
+  const hits = queryTavernDataBank(queryText, cardId, { topK, sessionKey, extraCardIds });
   if (hits.length === 0) return { context: '', hits: [] };
   const context = [
     '【知识库参考资料（Data Bank 检索）】',
@@ -554,6 +568,7 @@ export const queryTavernDataBankHybridAsync = async (
     topK?: number;
     minScore?: number;
     sessionKey?: string;
+    extraCardIds?: readonly string[];
     vectorConfig?: TavernVectorConfig;
     docsOverride?: TavernDataBankDoc[];
     embedder?: (texts: string[]) => Promise<number[][]>;
@@ -564,7 +579,7 @@ export const queryTavernDataBankHybridAsync = async (
   const minScore = options?.minScore ?? 0.28;
   const allDocs = options?.docsOverride ?? loadTavernDataBankDocs();
   const docs = allDocs.filter(
-    (doc) => isDataBankDocActiveForContext(doc, cardId, options?.sessionKey),
+    (doc) => isDataBankDocActiveForContext(doc, cardId, options?.sessionKey, options?.extraCardIds),
   );
   if (docs.length === 0 || !queryText.trim()) return [];
 
@@ -572,7 +587,7 @@ export const queryTavernDataBankHybridAsync = async (
   const hasAuthOrLocal = Boolean(vCfg.apiKey.trim() || parseLocalNetworkApiBaseUrl(vCfg.baseUrl));
   const canEmbed = Boolean(options?.embedder || (vCfg.enabled && vCfg.baseUrl.trim() && hasAuthOrLocal));
   if (!canEmbed) {
-    return queryTavernDataBank(queryText, cardId, { topK, sessionKey: options?.sessionKey, docsOverride: options?.docsOverride }).map((h) => ({ ...h, matchType: 'keyword' }));
+    return queryTavernDataBank(queryText, cardId, { topK, sessionKey: options?.sessionKey, extraCardIds: options?.extraCardIds, docsOverride: options?.docsOverride }).map((h) => ({ ...h, matchType: 'keyword' }));
   }
 
   // 先做本地关键词打分 Map，并按「高关键词命中优先 + 跨文档轮询覆盖」挑选最多 120 块做向量化，避免第 1 篇长文档挤占全部名额
@@ -655,7 +670,7 @@ export const queryTavernDataBankHybridAsync = async (
     }
     if (options?.signal?.aborted) return [];
     if (!queryVec || queryVec.length === 0) {
-      return queryTavernDataBank(queryText, cardId, { topK, sessionKey: options?.sessionKey, docsOverride: options?.docsOverride }).map((h) => ({ ...h, matchType: 'keyword' }));
+      return queryTavernDataBank(queryText, cardId, { topK, sessionKey: options?.sessionKey, extraCardIds: options?.extraCardIds, docsOverride: options?.docsOverride }).map((h) => ({ ...h, matchType: 'keyword' }));
     }
 
     const hits: DataBankSearchHit[] = [];
@@ -686,7 +701,7 @@ export const queryTavernDataBankHybridAsync = async (
     return hits.sort((a, b) => b.score - a.score).slice(0, topK);
   } catch {
     if (options?.signal?.aborted) return [];
-    return queryTavernDataBank(queryText, cardId, { topK, sessionKey: options?.sessionKey, docsOverride: options?.docsOverride }).map((h) => ({ ...h, matchType: 'keyword' }));
+    return queryTavernDataBank(queryText, cardId, { topK, sessionKey: options?.sessionKey, extraCardIds: options?.extraCardIds, docsOverride: options?.docsOverride }).map((h) => ({ ...h, matchType: 'keyword' }));
   }
 };
 
@@ -696,6 +711,7 @@ export const buildTavernDataBankHybridContextAsync = async (
   options?: {
     topK?: number;
     sessionKey?: string;
+    extraCardIds?: readonly string[];
     vectorConfig?: TavernVectorConfig;
     docsOverride?: TavernDataBankDoc[];
     embedder?: (texts: string[]) => Promise<number[][]>;

@@ -617,26 +617,47 @@ export const TavernWorldbookManager: React.FC = () => {
     );
   };
 
-  const dryRunResult = previewText.trim()
-    ? buildTavernWorldbookInjection(
-        previewScope === 'all' ? books : (selected ? [selected] : []),
-        previewText,
-        undefined,
-        { commitTimingState: false, includeNames: true },
-      )
-    : null;
+  const dryRunResult = useMemo(() => (
+    previewText.trim()
+      ? buildTavernWorldbookInjection(
+          previewScope === 'all' ? books : (selected ? [selected] : []),
+          previewText,
+          undefined,
+          { commitTimingState: false, includeNames: true },
+        )
+      : null
+  ), [previewText, previewScope, books, selected]);
   const matches = dryRunResult?.matches || [];
-  const previewContext = dryRunResult
-    ? [
-        dryRunResult.topContext,
-        ...dryRunResult.depthEntries.map((d) => `[@D${d.depth} ${d.role}]\n${d.content}`),
-        ...Object.entries(dryRunResult.outletEntries).map(([k, v]) => `[Outlet: ${k}]\n${v}`),
-      ].filter(Boolean).join('\n\n')
-    : '';
+  const previewContext = useMemo(() => (
+    dryRunResult
+      ? [
+          dryRunResult.topContext,
+          ...dryRunResult.depthEntries.map((d) => `[@D${d.depth} ${d.role}]\n${d.content}`),
+          ...Object.entries(dryRunResult.outletEntries).map(([k, v]) => `[Outlet: ${k}]\n${v}`),
+        ].filter(Boolean).join('\n\n')
+      : ''
+  ), [dryRunResult]);
   const [globalWbSearch, setGlobalWbSearch] = useState('');
   const [showWbConflicts, setShowWbConflicts] = useState(false);
-  const globalWbHits = globalWbSearch.trim() ? searchAcrossAllWorldbooks(books, globalWbSearch, 30) : [];
-  const wbConflicts = showWbConflicts ? detectWorldbookConflicts(books, 30) : [];
+  const globalWbHits = useMemo(
+    () => (globalWbSearch.trim() ? searchAcrossAllWorldbooks(books, globalWbSearch, 30) : []),
+    [books, globalWbSearch],
+  );
+  const wbConflicts = useMemo(
+    () => (showWbConflicts ? detectWorldbookConflicts(books, 30) : []),
+    [books, showWbConflicts],
+  );
+  const selectedHealthScore = useMemo(
+    () => (selected ? auditWorldbookHealth(selected).score : 100),
+    [selected],
+  );
+  const [visibleEntryLimit, setVisibleEntryLimit] = useState(40);
+  const [transferEntryId, setTransferEntryId] = useState<string | null>(null);
+  const [wbToolbarGroup, setWbToolbarGroup] = useState<'none' | 'batch' | 'diag' | 'io'>('none');
+  useEffect(() => {
+    setVisibleEntryLimit(40);
+    setTransferEntryId(null);
+  }, [selected?.id, entryQuery, entryFilter, entryGroupFilter, entrySort]);
 
   const commitDataBank = async (update: (docs: TavernDataBankDoc[]) => TavernDataBankDoc[], msg = '') => {
     try {
@@ -1345,77 +1366,6 @@ export const TavernWorldbookManager: React.FC = () => {
             </div>
           </section>
 
-          <section className="rounded-2xl border border-sky-100 bg-gradient-to-br from-sky-50/60 via-white to-sky-50/40 p-4 shadow-xs backdrop-blur-md">
-            <div className="flex items-center gap-1.5 text-xs font-black text-sky-900">
-              <FlaskConical className="h-4 w-4 text-sky-500" />命中试运行
-            </div>
-            <div className="mt-1 flex items-center justify-between gap-2">
-              <p className="text-[9px] text-sky-600/80">输入模拟对话，演练蓝灯/绿灯/递归/预算截断与自动化触发（Dry-Run）。</p>
-              <div className="flex shrink-0 gap-1">
-                {(['current', 'all'] as const).map((sc) => (
-                  <button
-                    key={sc}
-                    type="button"
-                    onClick={() => setPreviewScope(sc)}
-                    className={`rounded-lg px-2 py-0.5 text-[8.5px] font-bold transition ${
-                      previewScope === sc ? 'bg-sky-600 text-white' : 'bg-white text-sky-700 border border-sky-200'
-                    }`}
-                  >
-                    {sc === 'current' ? '仅当前书' : '全部启用书'}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <textarea
-              value={previewText}
-              onChange={(event) => setPreviewText(event.target.value)}
-              rows={2}
-              placeholder="例如：我们来到王都的北门……"
-              className="mt-2 w-full rounded-xl border border-sky-100 bg-white/90 p-2.5 text-[10px] text-slate-700 outline-none focus:border-sky-300"
-            />
-            {previewText.trim() && dryRunResult && (
-              <div className="mt-2 space-y-2 rounded-xl border border-sky-100/60 bg-white/90 p-2.5 text-[9px] leading-relaxed text-slate-700 shadow-xs">
-                {matches.length ? (
-                  <>
-                    <div className="flex flex-wrap items-center justify-between gap-1 font-bold text-sky-800">
-                      <span>命中 {matches.length} 条（≈ {Math.ceil(previewContext.length / 2.2)} tok）</span>
-                      {dryRunResult.automationIds.length > 0 && (
-                        <span className="rounded bg-violet-100 px-1.5 py-0.5 text-[8.5px] text-violet-700">
-                          ⚡ 触发脚本：{dryRunResult.automationIds.join(', ')}
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      {matches.map((match) => (
-                        <span
-                          key={`${match.bookId}_${match.entry.id}`}
-                          className={`rounded-full px-2 py-0.5 text-[8.5px] font-bold ${
-                            match.entry.constant
-                              ? 'bg-sky-100 text-sky-800'
-                              : 'bg-emerald-100 text-emerald-800'
-                          }`}
-                        >
-                          {match.entry.constant ? '🔵 ' : '🟢 '}
-                          {match.entry.name || match.entry.keywords[0]}
-                          {match.entry.position === 'in_chat' ? ` (@D${match.entry.depth ?? 0})` : ''}
-                          {match.entry.position === 'outlet' && match.entry.outletName ? ` ({{outlet::${match.entry.outletName}}})` : ''}
-                        </span>
-                      ))}
-                    </div>
-                    {dryRunResult.droppedMatches.length > 0 && (
-                      <div className="rounded-lg bg-amber-50 px-2 py-1 text-[8.5px] font-bold text-amber-800">
-                        ⚠️ 预算裁掉 {dryRunResult.droppedMatches.length} 条：{dryRunResult.droppedMatches.map((d) => d.entryName).join('、')}
-                      </div>
-                    )}
-                    <pre className="mt-1 max-h-36 overflow-auto whitespace-pre-wrap border-t border-sky-100 pt-2 font-sans text-[9px] text-slate-600">{previewContext}</pre>
-                  </>
-                ) : (
-                  '没有命中条目。'
-                )}
-              </div>
-            )}
-          </section>
-
           <section className="space-y-2.5">
             <div className="flex items-center justify-between px-1">
               <h4 className="text-xs font-black text-slate-800">
@@ -1509,45 +1459,6 @@ export const TavernWorldbookManager: React.FC = () => {
                     </select>
                     <button
                       type="button"
-                      disabled={filteredSelectedEntries.length === 0}
-                      onClick={() => handleBulkToggleFilteredEntries(true)}
-                      className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[9px] font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-40"
-                    >
-                      批量启用
-                    </button>
-                    <button
-                      type="button"
-                      disabled={filteredSelectedEntries.length === 0}
-                      onClick={() => handleBulkToggleFilteredEntries(false)}
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[9px] font-bold text-slate-600 hover:bg-slate-100 disabled:opacity-40"
-                    >
-                      批量停用
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowBatchReplace((v) => !v)}
-                      className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
-                        showBatchReplace
-                          ? 'border-violet-400 bg-violet-500 text-white'
-                          : 'border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100'
-                      }`}
-                    >
-                      批量替换
-                    </button>
-                    <button
-                      type="button"
-                      disabled={selected.entries.length === 0}
-                      onClick={() => setShowBatchProps((v) => !v)}
-                      className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition disabled:opacity-40 ${
-                        showBatchProps
-                          ? 'border-sky-500 bg-sky-600 text-white'
-                          : 'border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100'
-                      }`}
-                    >
-                      ⚙️ 批量属性{selectedEntryIds.size > 0 ? ` (${selectedEntryIds.size})` : ''}
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => setShowSimulator((v) => !v)}
                       className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
                         showSimulator
@@ -1555,55 +1466,40 @@ export const TavernWorldbookManager: React.FC = () => {
                           : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                       }`}
                     >
-                      🧪 触发测试
+                      🧪 命中试运行
                     </button>
                     <button
                       type="button"
-                      disabled={selected.entries.length === 0}
-                      onClick={() => setShowOrderReindex((v) => !v)}
-                      className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition disabled:opacity-40 ${
-                        showOrderReindex
-                          ? 'border-indigo-500 bg-indigo-600 text-white'
-                          : 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                      onClick={() => setWbToolbarGroup((g) => (g === 'batch' ? 'none' : 'batch'))}
+                      className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
+                        wbToolbarGroup === 'batch' || showBatchReplace || showBatchProps || showOrderReindex
+                          ? 'border-violet-400 bg-violet-600 text-white'
+                          : 'border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100'
                       }`}
                     >
-                      📐 重排 Order
+                      📦 批量处理 {wbToolbarGroup === 'batch' ? '▴' : '▾'}
                     </button>
                     <button
                       type="button"
-                      disabled={selected.entries.length === 0}
-                      onClick={() => setShowRelationGraph((v) => !v)}
-                      className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition disabled:opacity-40 ${
-                        showRelationGraph
-                          ? 'border-pink-500 bg-pink-600 text-white'
-                          : 'border-pink-200 bg-pink-50 text-pink-700 hover:bg-pink-100'
-                      }`}
-                    >
-                      🕸️ 关联图谱
-                    </button>
-                    <button
-                      type="button"
-                      disabled={selected.entries.length === 0}
-                      onClick={() => setShowHealthAudit((v) => !v)}
-                      className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition disabled:opacity-40 ${
-                        showHealthAudit
-                          ? 'border-amber-500 bg-amber-600 text-white'
+                      onClick={() => setWbToolbarGroup((g) => (g === 'diag' ? 'none' : 'diag'))}
+                      className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
+                        wbToolbarGroup === 'diag' || showRelationGraph || showHealthAudit || showDedupePanel
+                          ? 'border-amber-500 bg-amber-500 text-white'
                           : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
                       }`}
                     >
-                      🩺 体检 ({auditWorldbookHealth(selected).score}分)
+                      🩺 诊断与图谱 ({selectedHealthScore}分) {wbToolbarGroup === 'diag' ? '▴' : '▾'}
                     </button>
                     <button
                       type="button"
-                      disabled={selected.entries.length < 2}
-                      onClick={() => setShowDedupePanel((v) => !v)}
-                      className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition disabled:opacity-40 ${
-                        showDedupePanel
-                          ? 'border-teal-500 bg-teal-600 text-white'
-                          : 'border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100'
+                      onClick={() => setWbToolbarGroup((g) => (g === 'io' ? 'none' : 'io'))}
+                      className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
+                        wbToolbarGroup === 'io'
+                          ? 'border-sky-500 bg-sky-600 text-white'
+                          : 'border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100'
                       }`}
                     >
-                      🧹 重复合并
+                      ⇄ 导入导出/向量 {wbToolbarGroup === 'io' ? '▴' : '▾'}
                     </button>
                     <input
                       ref={mdCsvFileRef}
@@ -1628,100 +1524,199 @@ export const TavernWorldbookManager: React.FC = () => {
                         }
                       }}
                     />
-                    <button
-                      type="button"
-                      onClick={() => mdCsvFileRef.current?.click()}
-                      title="从 Obsidian/Notion Markdown 笔记或 CSV 表格一键生成世界书"
-                      className="rounded-lg border border-sky-200 bg-sky-50 px-2 py-0.5 text-[9px] font-bold text-sky-700 hover:bg-sky-100"
-                    >
-                      📥 导入 MD/CSV
-                    </button>
-                    {selected.entries.length > 0 && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const md = exportWorldbookAsMarkdown(selected);
-                            const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
-                            const url = URL.createObjectURL(blob);
-                            const a = document.createElement('a');
-                            a.href = url;
-                            a.download = `${selected.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32)}.md`;
-                            document.body.appendChild(a);
-                            a.click();
-                            a.remove();
-                            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-                          }}
-                          className="rounded-lg border border-sky-200 bg-white px-2 py-0.5 text-[9px] font-bold text-sky-700 hover:bg-sky-50"
-                        >
-                          📤 导出 MD
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const csv = exportWorldbookAsCsv(selected);
-                            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-                            const url = URL.createObjectURL(blob);
-                            const a = document.createElement('a');
-                            a.href = url;
-                            a.download = `${selected.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32)}.csv`;
-                            document.body.appendChild(a);
-                            a.click();
-                            a.remove();
-                            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-                          }}
-                          className="rounded-lg border border-sky-200 bg-white px-2 py-0.5 text-[9px] font-bold text-sky-700 hover:bg-sky-50"
-                        >
-                          📤 CSV
-                        </button>
-                      </>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const cur = loadTavernVectorConfig();
-                        const nextEnabled = !wiVectorEnabled;
-                        const saved = saveTavernVectorConfig({ ...cur, worldInfoEnabled: nextEnabled });
-                        setWiVectorEnabled(saved.worldInfoEnabled === true);
-                        setWiVectorForAll(saved.worldInfoForAll === true);
-                        setNotice(nextEnabled
-                          ? `🧠 已开启世界书稠密向量语义触发（可在「扩展→向量记忆」调整阈值/全局兜底与一键预索引）`
-                          : '已关闭世界书稠密向量语义触发（已标记词条仍保留本地词法余弦回退）');
-                      }}
-                      className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
-                        wiVectorEnabled
-                          ? 'border-violet-400 bg-violet-600 text-white shadow-xs'
-                          : 'border-violet-200 bg-violet-50/70 text-violet-700 hover:bg-violet-100'
-                      }`}
-                      title="切换 ST 1.19 世界书稠密向量语义触发（无需命中字面关键词也能按语义相似度召回条目）"
-                    >
-                      🧠 向量触发:{wiVectorEnabled ? (wiVectorForAll ? '全局开' : '已开') : '关'}
-                      {(() => {
-                        const vecCnt = selected.entries.filter((e) => e.enabled && e.vectorized).length;
-                        return vecCnt > 0 ? ` (${vecCnt})` : '';
-                      })()}
-                    </button>
-                    {filteredSelectedEntries.length > 0 && filteredSelectedEntries.length < selected.entries.length && (
+                  </div>
+                  {wbToolbarGroup === 'batch' && (
+                    <div className="flex flex-wrap items-center gap-1 rounded-xl border border-violet-100 bg-violet-50/50 p-1.5" data-testid="wb-toolbar-batch">
+                      <button
+                        type="button"
+                        disabled={filteredSelectedEntries.length === 0}
+                        onClick={() => handleBulkToggleFilteredEntries(true)}
+                        className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[9px] font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-40"
+                      >
+                        批量启用
+                      </button>
+                      <button
+                        type="button"
+                        disabled={filteredSelectedEntries.length === 0}
+                        onClick={() => handleBulkToggleFilteredEntries(false)}
+                        className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[9px] font-bold text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                      >
+                        批量停用
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowBatchReplace((v) => !v)}
+                        className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
+                          showBatchReplace
+                            ? 'border-violet-400 bg-violet-500 text-white'
+                            : 'border-violet-200 bg-white text-violet-700 hover:bg-violet-100'
+                        }`}
+                      >
+                        批量替换
+                      </button>
+                      <button
+                        type="button"
+                        disabled={selected.entries.length === 0}
+                        onClick={() => setShowBatchProps((v) => !v)}
+                        className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition disabled:opacity-40 ${
+                          showBatchProps
+                            ? 'border-sky-500 bg-sky-600 text-white'
+                            : 'border-sky-200 bg-white text-sky-700 hover:bg-sky-100'
+                        }`}
+                      >
+                        ⚙️ 批量属性{selectedEntryIds.size > 0 ? ` (${selectedEntryIds.size})` : ''}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={selected.entries.length === 0}
+                        onClick={() => setShowOrderReindex((v) => !v)}
+                        className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition disabled:opacity-40 ${
+                          showOrderReindex
+                            ? 'border-indigo-500 bg-indigo-600 text-white'
+                            : 'border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-100'
+                        }`}
+                      >
+                        📐 重排 Order
+                      </button>
+                    </div>
+                  )}
+                  {wbToolbarGroup === 'diag' && (
+                    <div className="flex flex-wrap items-center gap-1 rounded-xl border border-amber-100 bg-amber-50/50 p-1.5" data-testid="wb-toolbar-diag">
+                      <button
+                        type="button"
+                        disabled={selected.entries.length === 0}
+                        onClick={() => setShowRelationGraph((v) => !v)}
+                        className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition disabled:opacity-40 ${
+                          showRelationGraph
+                            ? 'border-pink-500 bg-pink-600 text-white'
+                            : 'border-pink-200 bg-white text-pink-700 hover:bg-pink-100'
+                        }`}
+                      >
+                        🕸️ 关联图谱
+                      </button>
+                      <button
+                        type="button"
+                        disabled={selected.entries.length === 0}
+                        onClick={() => setShowHealthAudit((v) => !v)}
+                        className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition disabled:opacity-40 ${
+                          showHealthAudit
+                            ? 'border-amber-500 bg-amber-600 text-white'
+                            : 'border-amber-200 bg-white text-amber-800 hover:bg-amber-100'
+                        }`}
+                      >
+                        🩺 体检 ({selectedHealthScore}分)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={selected.entries.length < 2}
+                        onClick={() => setShowDedupePanel((v) => !v)}
+                        className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition disabled:opacity-40 ${
+                          showDedupePanel
+                            ? 'border-teal-500 bg-teal-600 text-white'
+                            : 'border-teal-200 bg-white text-teal-800 hover:bg-teal-100'
+                        }`}
+                      >
+                        🧹 重复合并
+                      </button>
+                    </div>
+                  )}
+                  {wbToolbarGroup === 'io' && (
+                    <div className="flex flex-wrap items-center gap-1 rounded-xl border border-sky-100 bg-sky-50/50 p-1.5" data-testid="wb-toolbar-io">
+                      <button
+                        type="button"
+                        onClick={() => mdCsvFileRef.current?.click()}
+                        title="从 Obsidian/Notion Markdown 笔记或 CSV 表格一键生成世界书"
+                        className="rounded-lg border border-sky-200 bg-white px-2 py-0.5 text-[9px] font-bold text-sky-700 hover:bg-sky-100"
+                      >
+                        📥 导入 MD/CSV
+                      </button>
+                      {selected.entries.length > 0 && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const md = exportWorldbookAsMarkdown(selected);
+                              const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+                              const url = URL.createObjectURL(blob);
+                              const a = document.createElement('a');
+                              a.href = url;
+                              a.download = `${selected.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32)}.md`;
+                              document.body.appendChild(a);
+                              a.click();
+                              a.remove();
+                              window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                            }}
+                            className="rounded-lg border border-sky-200 bg-white px-2 py-0.5 text-[9px] font-bold text-sky-700 hover:bg-sky-50"
+                          >
+                            📤 导出 MD
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const csv = exportWorldbookAsCsv(selected);
+                              const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+                              const url = URL.createObjectURL(blob);
+                              const a = document.createElement('a');
+                              a.href = url;
+                              a.download = `${selected.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32)}.csv`;
+                              document.body.appendChild(a);
+                              a.click();
+                              a.remove();
+                              window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                            }}
+                            className="rounded-lg border border-sky-200 bg-white px-2 py-0.5 text-[9px] font-bold text-sky-700 hover:bg-sky-50"
+                          >
+                            📤 CSV
+                          </button>
+                        </>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
-                          const json = exportFilteredWorldbookSubset(selected, filteredSelectedEntries.map((e) => e.id));
-                          const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-                          const url = URL.createObjectURL(blob);
-                          const a = document.createElement('a');
-                          a.href = url;
-                          a.download = `${selected.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32)}_subset_${filteredSelectedEntries.length}.json`;
-                          document.body.appendChild(a);
-                          a.click();
-                          a.remove();
-                          window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                          const cur = loadTavernVectorConfig();
+                          const nextEnabled = !wiVectorEnabled;
+                          const saved = saveTavernVectorConfig({ ...cur, worldInfoEnabled: nextEnabled });
+                          setWiVectorEnabled(saved.worldInfoEnabled === true);
+                          setWiVectorForAll(saved.worldInfoForAll === true);
+                          setNotice(nextEnabled
+                            ? `🧠 已开启世界书稠密向量语义触发（可在「扩展→向量记忆」调整阈值/全局兜底与一键预索引）`
+                            : '已关闭世界书稠密向量语义触发（已标记词条仍保留本地词法余弦回退）');
                         }}
-                        className="rounded-lg border border-cyan-200 bg-cyan-50 px-2 py-0.5 text-[9px] font-bold text-cyan-700 hover:bg-cyan-100"
+                        className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
+                          wiVectorEnabled
+                            ? 'border-violet-400 bg-violet-600 text-white shadow-xs'
+                            : 'border-violet-200 bg-white text-violet-700 hover:bg-violet-100'
+                        }`}
+                        title="切换 ST 1.19 世界书稠密向量语义触发（无需命中字面关键词也能按语义相似度召回条目）"
                       >
-                        📤 导出筛选子集 ({filteredSelectedEntries.length})
+                        🧠 向量触发:{wiVectorEnabled ? (wiVectorForAll ? '全局开' : '已开') : '关'}
+                        {(() => {
+                          const vecCnt = selected.entries.filter((e) => e.enabled && e.vectorized).length;
+                          return vecCnt > 0 ? ` (${vecCnt})` : '';
+                        })()}
                       </button>
-                    )}
-                  </div>
+                      {filteredSelectedEntries.length > 0 && filteredSelectedEntries.length < selected.entries.length && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const json = exportFilteredWorldbookSubset(selected, filteredSelectedEntries.map((e) => e.id));
+                            const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement('a');
+                            a.href = url;
+                            a.download = `${selected.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32)}_subset_${filteredSelectedEntries.length}.json`;
+                            document.body.appendChild(a);
+                            a.click();
+                            a.remove();
+                            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                          }}
+                          className="rounded-lg border border-cyan-200 bg-white px-2 py-0.5 text-[9px] font-bold text-cyan-700 hover:bg-cyan-100"
+                        >
+                          📤 导出筛选子集 ({filteredSelectedEntries.length})
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
                 {showDedupePanel && (() => {
                   const pairs: WorldbookDuplicatePair[] = findWorldbookDuplicatePairs(selected);
@@ -2059,32 +2054,60 @@ export const TavernWorldbookManager: React.FC = () => {
                   </div>
                 )}
                 {showSimulator && (() => {
-                  const report = simulateTavernWorldbooks([selected], simSampleText);
+                  const targetBooks = previewScope === 'all' ? books : [selected];
+                  const report = simulateTavernWorldbooks(targetBooks, previewText || simSampleText);
                   return (
-                    <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/50 p-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[10px] font-black text-emerald-900">世界书实时触发模拟器（只读演练，不污染对话冷却）</span>
-                        <span className="font-mono text-[9px] font-bold text-emerald-700">
-                          命中 {report.injected.length} 条 · ~{report.totalEstimatedTokens} tok
+                    <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/50 p-2.5" data-testid="wb-unified-dryrun-drawer">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="flex items-center gap-1 text-[10px] font-black text-emerald-900">
+                          <FlaskConical className="h-3.5 w-3.5 text-emerald-600" />
+                          命中试运行 / 触发模拟器（Dry-Run · 不污染冷却）
                         </span>
+                        <div className="flex items-center gap-1.5">
+                          <div className="flex shrink-0 gap-1">
+                            {(['current', 'all'] as const).map((sc) => (
+                              <button
+                                key={sc}
+                                type="button"
+                                onClick={() => setPreviewScope(sc)}
+                                className={`rounded-lg px-2 py-0.5 text-[8.5px] font-bold transition ${
+                                  previewScope === sc ? 'bg-emerald-600 text-white' : 'bg-white text-emerald-700 border border-emerald-200'
+                                }`}
+                              >
+                                {sc === 'current' ? '仅当前书' : '全部启用书'}
+                              </button>
+                            ))}
+                          </div>
+                          <span className="font-mono text-[9px] font-bold text-emerald-700">
+                            命中 {report.injected.length} 条 · ~{report.totalEstimatedTokens} tok
+                          </span>
+                        </div>
                       </div>
                       <textarea
                         rows={2}
-                        value={simSampleText}
-                        onChange={(e) => setSimSampleText(e.target.value)}
-                        placeholder="输入一段模拟聊天文本（空行分隔多轮），立即预览哪些词条会被命中及原因…"
+                        value={previewText}
+                        onChange={(e) => {
+                          setPreviewText(e.target.value);
+                          setSimSampleText(e.target.value);
+                        }}
+                        placeholder="输入一段模拟对话（例如：我们来到王都的北门……），实时演练蓝灯/绿灯/递归/预算裁切与自动化触发…"
                         className="w-full rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-[10px] text-slate-800 outline-none focus:border-emerald-400"
                       />
+                      {dryRunResult && dryRunResult.automationIds.length > 0 && (
+                        <div className="rounded-lg bg-violet-50 px-2 py-1 text-[9px] font-bold text-violet-700">
+                          ⚡ 触发自动化脚本：{dryRunResult.automationIds.join(', ')}
+                        </div>
+                      )}
                       {report.injected.length === 0 ? (
                         <p className="text-[9.5px] text-slate-500">当前文本未命中任何词条（扫描了 {report.totalEnabledEntries} 条已启用词条）。</p>
                       ) : (
-                        <div className="max-h-40 space-y-1 overflow-y-auto">
+                        <div className="max-h-44 space-y-1 overflow-y-auto">
                           {report.injected.map((hit) => (
                             <div key={`${hit.bookId}_${hit.entryId}`} className="rounded-lg border border-emerald-200/80 bg-white px-2 py-1.5 text-[9.5px]">
                               <div className="flex flex-wrap items-center justify-between gap-1">
                                 <span className="font-black text-slate-800">{hit.entryName}</span>
                                 <span className="flex items-center gap-1 font-mono text-[8.5px] text-emerald-700">
-                                  <span className="rounded bg-emerald-100 px-1 py-0.5">{hit.constant ? '蓝灯常驻' : `词:${hit.matchedKeyword}`}</span>
+                                  <span className="rounded bg-emerald-100 px-1 py-0.5">{hit.constant ? '🔵 蓝灯常驻' : `🟢 词:${hit.matchedKeyword}`}</span>
                                   <span className="rounded bg-slate-100 px-1 py-0.5 text-slate-600">{hit.position}{hit.position === 'in_chat' ? `@D${hit.depth ?? 4}` : ''}</span>
                                   <span>~{hit.estimatedTokens}t</span>
                                 </span>
@@ -2098,6 +2121,14 @@ export const TavernWorldbookManager: React.FC = () => {
                         <div className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[9px] text-amber-800">
                           ⚠️ {report.dropped.length} 条因预算上限未注入：{report.dropped.map((d) => `${d.entryName}(${d.reason})`).join('、')}
                         </div>
+                      )}
+                      {previewContext && (
+                        <details className="rounded-lg border border-sky-100 bg-white/90 px-2 py-1">
+                          <summary className="cursor-pointer text-[9px] font-bold text-sky-700">
+                            查看完整组装上下文（{matches.length} 条 · ≈ {Math.ceil(previewContext.length / 2.2)} tok）
+                          </summary>
+                          <pre className="mt-1 max-h-36 overflow-auto whitespace-pre-wrap border-t border-sky-100 pt-1.5 font-sans text-[9px] text-slate-600">{previewContext}</pre>
+                        </details>
                       )}
                     </div>
                   );
@@ -2847,7 +2878,7 @@ export const TavernWorldbookManager: React.FC = () => {
                 </button>
               </div>
             )}
-            {filteredSelectedEntries.map((entry) => (
+            {filteredSelectedEntries.slice(0, visibleEntryLimit).map((entry) => (
               <article
                 key={entry.id}
                 className={`rounded-2xl border p-3.5 transition-all ${
@@ -2942,31 +2973,45 @@ export const TavernWorldbookManager: React.FC = () => {
                       <Copy className="h-3.5 w-3.5" />
                     </button>
                     {books.length >= 2 && (
-                      <select
-                        aria-label={`跨书复制或迁移 ${entry.name || entry.keywords[0] || '词条'}`}
-                        defaultValue=""
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          e.target.value = '';
-                          if (!val || !selected) return;
-                          const [mode, targetBookId] = val.split('::') as ['copy' | 'move', string];
-                          const res = transferWorldbookEntryAcrossBooks(books, selected.id, entry.id, targetBookId, mode);
-                          if (!res.transferred) {
-                            setNotice(res.reason || '跨书迁移失败');
-                            return;
-                          }
-                          commit(res.books, `已将词条${mode === 'move' ? '迁移' : '复制'}至「${res.targetBookName}」`);
-                        }}
-                        className="max-w-[78px] rounded-lg border border-indigo-100 bg-indigo-50/70 px-1 py-1 text-[8.5px] font-bold text-indigo-700 outline-none"
-                      >
-                        <option value="">↗ 跨书…</option>
-                        {books.filter((b) => b.id !== selected.id).map((b) => (
-                          <React.Fragment key={b.id}>
-                            <option value={`copy::${b.id}`}>复制到 {b.name}</option>
-                            <option value={`move::${b.id}`}>迁移到 {b.name}</option>
-                          </React.Fragment>
-                        ))}
-                      </select>
+                      transferEntryId === entry.id ? (
+                        <select
+                          aria-label={`跨书复制或迁移 ${entry.name || entry.keywords[0] || '词条'}`}
+                          defaultValue=""
+                          autoFocus
+                          onBlur={() => setTransferEntryId(null)}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setTransferEntryId(null);
+                            if (!val || !selected) return;
+                            const [mode, targetBookId] = val.split('::') as ['copy' | 'move', string];
+                            const res = transferWorldbookEntryAcrossBooks(books, selected.id, entry.id, targetBookId, mode);
+                            if (!res.transferred) {
+                              setNotice(res.reason || '跨书迁移失败');
+                              return;
+                            }
+                            commit(res.books, `已将词条${mode === 'move' ? '迁移' : '复制'}至「${res.targetBookName}」`);
+                          }}
+                          className="max-w-[96px] rounded-lg border border-indigo-200 bg-indigo-50 px-1 py-1 text-[8.5px] font-bold text-indigo-700 outline-none"
+                        >
+                          <option value="">选择目标书…</option>
+                          {books.filter((b) => b.id !== selected.id).map((b) => (
+                            <React.Fragment key={b.id}>
+                              <option value={`copy::${b.id}`}>复制到 {b.name}</option>
+                              <option value={`move::${b.id}`}>迁移到 {b.name}</option>
+                            </React.Fragment>
+                          ))}
+                        </select>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setTransferEntryId(entry.id)}
+                          title="复制或迁移此词条到其他世界书"
+                          aria-label={`跨书复制或迁移 ${entry.name || entry.keywords[0] || '词条'}`}
+                          className="rounded-lg border border-indigo-100 bg-indigo-50/70 px-1.5 py-1 text-[8.5px] font-bold text-indigo-700 hover:bg-indigo-100"
+                        >
+                          ↗ 跨书
+                        </button>
+                      )
                     )}
                     <button
                       type="button"
@@ -2988,6 +3033,17 @@ export const TavernWorldbookManager: React.FC = () => {
                 </div>
               </article>
             ))}
+            {filteredSelectedEntries.length > visibleEntryLimit && (
+              <div className="flex justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => setVisibleEntryLimit((limit) => limit + 40)}
+                  className="rounded-full border border-pink-200 bg-white px-4 py-1.5 text-[10px] font-black text-pink-700 shadow-xs hover:bg-pink-50 active:scale-95"
+                >
+                  展开更多词条（剩余 {filteredSelectedEntries.length - visibleEntryLimit} 条）
+                </button>
+              </div>
+            )}
             {selected.entries.length === 0 && !entryDraft && (
               <div className="rounded-2xl border border-dashed border-pink-200 bg-white/70 p-6 text-center text-[10px] text-slate-400">
                 这本世界书还没有条目。

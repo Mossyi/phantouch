@@ -5,6 +5,7 @@ import { immersiveBodyText } from '../../../core/tavern/immersiveEnvelope';
 import { resolveCardEffectiveCustomTtsConfig } from '../../../core/tavern/tavernCardOverrides';
 import {
   loadTavernCustomTtsConfig,
+  prefetchCustomTts,
   resolveCustomTtsConfigForSpeaker,
   speakWithCustomTts,
   stopCustomTtsPlayback,
@@ -77,6 +78,7 @@ export const useTavernTts = ({
   getTtsSpeechOptions,
 }: UseTavernTtsParams) => {
   const activeSegmentsRef = useRef<Set<symbol>>(new Set());
+  const prefetchAbortRef = useRef<AbortController | null>(null);
   const [isTtsSpeaking, setIsTtsSpeaking] = useState(false);
   const [ttsProgress, setTtsProgress] = useState<TavernTtsQueueProgress | null>(null);
 
@@ -173,6 +175,9 @@ export const useTavernTts = ({
 
     if (queue.length === 0) return;
     const sequence = ++ttsSequenceRef.current;
+    prefetchAbortRef.current?.abort();
+    const prefetchController = new AbortController();
+    prefetchAbortRef.current = prefetchController;
     stopCustomTtsPlayback();
     TTSManager.getInstance().stop();
     void (async () => {
@@ -180,10 +185,25 @@ export const useTavernTts = ({
         for (let idx = 0; idx < queue.length; idx += 1) {
           if (ttsSequenceRef.current !== sequence) return;
           const item = queue[idx];
+          // 播放当前段的同时，后台预合成下一段自定义 TTS 音频，消除段间停顿
+          const nextItem = queue[idx + 1];
+          if (nextItem && !nextItem.voiceOverride) {
+            const nextCustomCfg = resolveCardEffectiveCustomTtsConfig(
+              nextItem.speaker.id,
+              resolveCustomTtsConfigForSpeaker(customTtsCfg, nextItem.speaker.id, nextItem.speaker.name),
+            );
+            if (nextCustomCfg.provider !== 'off') {
+              void prefetchCustomTts(nextItem.text, nextCustomCfg, prefetchController.signal);
+            }
+          }
           setTtsProgress({ current: idx + 1, total: queue.length, label: item.label });
           await speakSingleTavernSegment(item.text, item.speaker, customTtsCfg, item.voiceOverride);
         }
       } finally {
+        if (prefetchAbortRef.current === prefetchController) {
+          prefetchController.abort();
+          prefetchAbortRef.current = null;
+        }
         if (ttsSequenceRef.current === sequence) {
           setTtsProgress(null);
         }
@@ -198,6 +218,8 @@ export const useTavernTts = ({
 
   const stopAllTavernTts = useCallback(() => {
     ttsSequenceRef.current += 1;
+    prefetchAbortRef.current?.abort();
+    prefetchAbortRef.current = null;
     activeSegmentsRef.current.clear();
     setIsTtsSpeaking(false);
     setTtsProgress(null);

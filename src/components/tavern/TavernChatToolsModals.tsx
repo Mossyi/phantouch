@@ -2193,6 +2193,10 @@ export interface TavernQuickSamplerDrawerProps {
   jailbreakConfig: TavernJailbreakConfig;
   onSaveGeneration: (next: TavernGenerationConfig) => void;
   onSelectJailbreakPreset: (presetId: string) => void;
+  /** Wave 51: 会话级独立绑定世界书列表与回调（直连 saveChatWorldbookIds） */
+  worldbooks?: Array<{ id: string; name: string; enabled: boolean; entryCount: number }>;
+  chatBoundWorldbookIds?: string[];
+  onChangeChatWorldbooks?: (ids: string[]) => void;
   onClose: () => void;
 }
 
@@ -2202,6 +2206,9 @@ export const TavernQuickSamplerDrawer: React.FC<TavernQuickSamplerDrawerProps> =
   jailbreakConfig,
   onSaveGeneration,
   onSelectJailbreakPreset,
+  worldbooks,
+  chatBoundWorldbookIds = [],
+  onChangeChatWorldbooks,
   onClose,
 }) => {
   const [draft, setDraft] = useState<TavernGenerationConfig>(generationConfig);
@@ -2370,6 +2377,162 @@ export const TavernQuickSamplerDrawer: React.FC<TavernQuickSamplerDrawerProps> =
                   <option key={p.id} value={p.id}>{p.name}</option>
                 ))}
               </select>
+            </div>
+          )}
+
+          {/* Wave 51: 对话内实时阅读排版微调器 */}
+          <div className="space-y-2 rounded-2xl border border-pink-100 bg-pink-50/40 p-3" data-testid="tavern-live-reading-tuner">
+            <div className="flex items-center justify-between">
+              <span className="text-[10.5px] font-black text-slate-800">📖 实时阅读排版</span>
+              <span className="text-[9px] text-slate-500">改动即时生效 · 全模式同步</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[10px] font-bold text-slate-600">
+                  <span>字号</span>
+                  <span className="font-mono text-pink-600">{Math.round(draft.chatFontSize ?? 14)}px</span>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextSize = Math.max(12, Math.round((draft.chatFontSize ?? 14) - 1));
+                      const next = { ...draft, chatFontSize: nextSize };
+                      setDraft(next);
+                      onSaveGeneration(next);
+                    }}
+                    className="flex-1 rounded-lg border border-pink-200 bg-white py-1 text-[10.5px] font-black text-slate-700 hover:bg-pink-50"
+                  >
+                    A-
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextSize = Math.min(20, Math.round((draft.chatFontSize ?? 14) + 1));
+                      const next = { ...draft, chatFontSize: nextSize };
+                      setDraft(next);
+                      onSaveGeneration(next);
+                    }}
+                    className="flex-1 rounded-lg border border-pink-200 bg-white py-1 text-[10.5px] font-black text-slate-700 hover:bg-pink-50"
+                  >
+                    A+
+                  </button>
+                </div>
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[10px] font-bold text-slate-600">
+                  <span>行距</span>
+                  <span className="font-mono text-pink-600">{(draft.chatLineHeight ?? 1.65).toFixed(2)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={1.4}
+                  max={2.2}
+                  step={0.05}
+                  value={draft.chatLineHeight ?? 1.65}
+                  onChange={(e) => {
+                    const next = { ...draft, chatLineHeight: Number(e.target.value) };
+                    setDraft(next);
+                    onSaveGeneration(next);
+                  }}
+                  className="w-full"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1">
+                <span className="text-[9.5px] font-bold text-slate-500">字体</span>
+                {([
+                  { id: 'system', label: '无衬线' },
+                  { id: 'serif', label: '衬线' },
+                  { id: 'mono', label: '等宽' },
+                ] as const).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      const next = { ...draft, chatFontFamily: opt.id };
+                      setDraft(next);
+                      onSaveGeneration(next);
+                    }}
+                    className={`rounded-lg px-2 py-0.5 text-[9.5px] font-bold transition ${
+                      (draft.chatFontFamily || 'system') === opt.id
+                        ? 'bg-pink-500 text-white shadow-2xs'
+                        : 'border border-pink-200 bg-white text-slate-600 hover:bg-pink-50'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1">
+                <span className="text-[9.5px] font-bold text-slate-500">布局</span>
+                {([
+                  { id: 'bubbles', label: '气泡' },
+                  { id: 'document', label: '文档' },
+                  { id: 'single', label: '单楼' },
+                ] as const).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      const next = { ...draft, chatDisplayMode: opt.id };
+                      setDraft(next);
+                      onSaveGeneration(next);
+                    }}
+                    className={`rounded-lg px-2 py-0.5 text-[9.5px] font-bold transition ${
+                      (draft.chatDisplayMode || 'bubbles') === opt.id
+                        ? 'bg-violet-500 text-white shadow-2xs'
+                        : 'border border-violet-200 bg-white text-slate-600 hover:bg-violet-50'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Wave 51: 会话级世界书快速勾选（直连 saveChatWorldbookIds） */}
+          {worldbooks && onChangeChatWorldbooks && (
+            <div className="space-y-1.5 rounded-2xl border border-indigo-100 bg-indigo-50/40 p-3" data-testid="tavern-chat-worldbook-switcher">
+              <div className="flex items-center justify-between">
+                <span className="text-[10.5px] font-black text-slate-800">📚 本会话独立绑定世界书</span>
+                <span className="text-[9px] font-mono text-indigo-600">
+                  已选 {chatBoundWorldbookIds.length} / {worldbooks.length}
+                </span>
+              </div>
+              {worldbooks.length === 0 ? (
+                <div className="text-[9.5px] text-slate-500">暂未创建世界书，可在「世界书」标签页新建或导入</div>
+              ) : (
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-0.5">
+                  {worldbooks.map((wb) => {
+                    const checked = chatBoundWorldbookIds.includes(wb.id);
+                    return (
+                      <button
+                        key={wb.id}
+                        type="button"
+                        onClick={() => {
+                          const nextIds = checked
+                            ? chatBoundWorldbookIds.filter((id) => id !== wb.id)
+                            : [...chatBoundWorldbookIds, wb.id];
+                          onChangeChatWorldbooks(nextIds);
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-bold transition ${
+                          checked
+                            ? 'border-indigo-400 bg-indigo-500 text-white shadow-2xs'
+                            : 'border-indigo-200 bg-white text-slate-700 hover:bg-indigo-50'
+                        }`}
+                        title={`${wb.name}（${wb.entryCount} 条目${wb.enabled ? ' · 全局已启' : ' · 仅会话绑定生效'}）`}
+                      >
+                        <span>{checked ? '✓' : '+'}</span>
+                        <span className="max-w-[140px] truncate">{wb.name}</span>
+                        <span className={`text-[8.5px] ${checked ? 'text-indigo-100' : 'text-slate-400'}`}>({wb.entryCount})</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>

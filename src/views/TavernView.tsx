@@ -91,7 +91,7 @@ export const TavernView: React.FC = () => {
             items={subTabs}
             value={activeSubTab}
             onChange={setActiveSubTab}
-            className="mx-auto max-w-md"
+            className="mx-auto max-w-md md:max-w-2xl lg:max-w-4xl"
           />
         </div>
       )}
@@ -107,7 +107,7 @@ export const TavernView: React.FC = () => {
           setActiveSubTab('cards');
         }} />
       ) : (
-        <div className="flex-1 min-h-0 overflow-y-auto max-w-md mx-auto w-full px-3.5 py-3 pb-36 overscroll-contain">
+        <div className="flex-1 min-h-0 overflow-y-auto max-w-md md:max-w-2xl lg:max-w-4xl mx-auto w-full px-3.5 py-3 pb-36 overscroll-contain">
           <Suspense fallback={<div className="py-12 text-center text-xs font-bold text-slate-400">加载酒馆模块中…</div>}>
             {activeSubTab === 'cards' && (
               <TavernCardsTab

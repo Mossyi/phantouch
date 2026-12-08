@@ -2,7 +2,7 @@ import { expandTavernMacros, type TavernMacroContext } from './tavernMacros';
 import { estimateTavernTokenCount } from './tavernMemory';
 import { findUnclosedPrefillTag, stripCustomHiddenTags } from './tavernTextSanitizer';
 import { importStRegexScripts, type SillyTavernRegexScript } from './tavernRegexScripts';
-import { readLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
+import { readParsedLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
 import { loadGlobalTavernVariables, saveGlobalTavernVariables } from './tavernVariables';
 
 export const TAVERN_JAILBREAK_STORAGE_KEY = 'ycy_tavern_jailbreak_config_v1';
@@ -821,15 +821,15 @@ export const normalizeTavernJailbreakConfig = (value: unknown): TavernJailbreakC
   };
 };
 
-export const loadTavernJailbreakConfig = (): TavernJailbreakConfig => {
-  try {
-    const raw = readLargeTavernValue(TAVERN_JAILBREAK_STORAGE_KEY);
-    if (!raw) return normalizeTavernJailbreakConfig(DEFAULT_TAVERN_JAILBREAK_CONFIG);
-    return normalizeTavernJailbreakConfig(JSON.parse(raw));
-  } catch {
-    return normalizeTavernJailbreakConfig(DEFAULT_TAVERN_JAILBREAK_CONFIG);
-  }
-};
+export const loadTavernJailbreakConfig = (): TavernJailbreakConfig =>
+  readParsedLargeTavernValue(TAVERN_JAILBREAK_STORAGE_KEY, (raw) => {
+    try {
+      if (!raw) return normalizeTavernJailbreakConfig(DEFAULT_TAVERN_JAILBREAK_CONFIG);
+      return normalizeTavernJailbreakConfig(JSON.parse(raw));
+    } catch {
+      return normalizeTavernJailbreakConfig(DEFAULT_TAVERN_JAILBREAK_CONFIG);
+    }
+  });
 
 export const trySaveTavernJailbreakConfig = (
   value: unknown,

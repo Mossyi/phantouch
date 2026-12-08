@@ -1,7 +1,7 @@
 import { expandTavernMacros, type TavernMacroContext } from './tavernMacros';
 
 import { emitTavernSyncMutation } from './tavernSyncEvents';
-import { readLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
+import { readParsedLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
 import { isTavernExtensionSubsystemPaused } from './tavernExtensionMaster';
 
 export const TAVERN_ST_REGEX_STORAGE_KEY = 'ycy_tavern_st_regex_scripts_v1';
@@ -123,13 +123,14 @@ export const importStRegexScripts = (value: unknown, cardId?: string): SillyTave
   return out;
 };
 
-export const loadGlobalStRegexScripts = (): SillyTavernRegexScript[] => {
-  try {
-    return importStRegexScripts(JSON.parse(readLargeTavernValue(TAVERN_ST_REGEX_STORAGE_KEY) || '[]'));
-  } catch {
-    return [];
-  }
-};
+export const loadGlobalStRegexScripts = (): SillyTavernRegexScript[] =>
+  readParsedLargeTavernValue(TAVERN_ST_REGEX_STORAGE_KEY, (raw) => {
+    try {
+      return importStRegexScripts(JSON.parse(raw || '[]'));
+    } catch {
+      return [];
+    }
+  });
 
 export const saveGlobalStRegexScripts = (scripts: SillyTavernRegexScript[]): boolean => {
   if (typeof localStorage === 'undefined' && typeof indexedDB === 'undefined') return true;

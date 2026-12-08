@@ -609,40 +609,83 @@ export async function readBoundedTavernTtsBody(response: Response, limit: number
 }
 
 const CUSTOM_TTS_PLAYBACK_TIMEOUT_MS = 180_000;
+const MAX_CUSTOM_TTS_CACHE_ITEMS = 24;
+const MAX_CUSTOM_TTS_CACHE_BYTES = 25 * 1024 * 1024;
+const customTtsAudioCache = new Map<string, Blob>();
+let customTtsCacheBytes = 0;
+const inFlightCustomTts = new Map<string, Promise<Blob>>();
 
-export const speakWithCustomTts = async (
-  text: string,
-  configOverride?: TavernCustomTtsConfig,
-  externalSignal?: AbortSignal,
-  playbackRate?: number,
-): Promise<boolean> => {
-  const cfg = configOverride || loadTavernCustomTtsConfig();
-  if (cfg.provider === 'off') return false;
-  if (externalSignal?.aborted) return false;
-  const cleanText = String(text || '').trim();
-  if (!cleanText) return false;
+const buildCustomTtsCacheKey = (cfg: TavernCustomTtsConfig, cleanText: string): string => {
+  let hash = 2166136261;
+  for (let i = 0; i < cleanText.length; i += 1) {
+    hash ^= cleanText.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return [
+    cfg.provider,
+    cfg.baseUrl.trim().replace(/\/+$/, ''),
+    cfg.model.trim(),
+    cfg.voiceId.trim(),
+    String(cfg.speed ?? 1),
+    String(cfg.textLang || ''),
+    String(cfg.refAudioPath || ''),
+    String(cleanText.length),
+    (hash >>> 0).toString(36),
+  ].join('|');
+};
 
-  stopCustomTtsPlayback();
-  const controller = new AbortController();
-  activeCustomAbort = controller;
-  const onExternalAbort = () => controller.abort();
-  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
-  let fetchTimeoutId: ReturnType<typeof setTimeout> | null = null;
-  let timedOut = false;
+const readCustomTtsCache = (key: string): Blob | null => {
+  const hit = customTtsAudioCache.get(key);
+  if (!hit) return null;
+  customTtsAudioCache.delete(key);
+  customTtsAudioCache.set(key, hit);
+  return hit;
+};
 
+const writeCustomTtsCache = (key: string, blob: Blob): void => {
+  if (!blob || blob.size <= 0 || blob.size > MAX_CUSTOM_TTS_CACHE_BYTES / 2) return;
+  const existing = customTtsAudioCache.get(key);
+  if (existing) {
+    customTtsCacheBytes -= existing.size;
+    customTtsAudioCache.delete(key);
+  }
+  customTtsAudioCache.set(key, blob);
+  customTtsCacheBytes += blob.size;
+  while (customTtsAudioCache.size > MAX_CUSTOM_TTS_CACHE_ITEMS || customTtsCacheBytes > MAX_CUSTOM_TTS_CACHE_BYTES) {
+    const oldestKey = customTtsAudioCache.keys().next().value as string | undefined;
+    if (!oldestKey) break;
+    const oldest = customTtsAudioCache.get(oldestKey);
+    customTtsAudioCache.delete(oldestKey);
+    if (oldest) customTtsCacheBytes = Math.max(0, customTtsCacheBytes - oldest.size);
+  }
+};
+
+export const clearCustomTtsCache = (): void => {
+  customTtsAudioCache.clear();
+  customTtsCacheBytes = 0;
+};
+
+export const getCustomTtsCacheStats = (): { count: number; bytes: number } => ({
+  count: customTtsAudioCache.size,
+  bytes: customTtsCacheBytes,
+});
+
+const fetchCustomTtsBlobInternal = async (
+  cfg: TavernCustomTtsConfig,
+  cleanText: string,
+  controller: AbortController,
+  onTimeout: () => void,
+): Promise<Blob> => {
+  const req = buildCustomTtsRequest(cfg, cleanText);
+  const isJsonAudioProvider = cfg.provider === 'minimax' || cfg.provider === 'gemini_tts';
+  const native = Capacitor.isNativePlatform();
+  const webFetch = (globalThis as typeof globalThis & { CapacitorWebFetch?: typeof fetch }).CapacitorWebFetch;
+  const transport = native ? webFetch ?? globalThis.fetch : globalThis.fetch;
+  const fetchTimeoutId = setTimeout(() => {
+    onTimeout();
+    controller.abort();
+  }, 30_000);
   try {
-    const req = buildCustomTtsRequest(cfg, cleanText);
-    const isJsonAudioProvider = cfg.provider === 'minimax' || cfg.provider === 'gemini_tts';
-    let blob: Blob;
-
-    // On old native shells use the original WebView fetch, not the bridge that buffers the entire POST.
-    const native = Capacitor.isNativePlatform();
-    const webFetch = (globalThis as typeof globalThis & { CapacitorWebFetch?: typeof fetch }).CapacitorWebFetch;
-    const transport = native ? webFetch ?? globalThis.fetch : globalThis.fetch;
-    fetchTimeoutId = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, 30_000);
     let resp: Response;
     try {
       resp = await transport.call(globalThis, req.url, {
@@ -661,6 +704,7 @@ export const speakWithCustomTts = async (
     const respCt = (resp.headers.get('content-type') || '').toLowerCase();
     const isJsonBody = isJsonAudioProvider && !respCt.startsWith('audio/');
     const raw = await readBoundedTavernTtsBody(resp, isJsonBody ? MAX_CUSTOM_TTS_JSON_BYTES : MAX_CUSTOM_TTS_AUDIO_BYTES, controller);
+    let blob: Blob;
     if (isJsonBody) {
       const json = JSON.parse(await raw.text());
       const decoded = decodeHexOrBase64AudioBlob(json, cfg.provider);
@@ -672,12 +716,98 @@ export const speakWithCustomTts = async (
     if (blob.size > MAX_CUSTOM_TTS_AUDIO_BYTES) {
       throw new Error('TTS 音频体积超过 20 MB 安全上限');
     }
-    if (fetchTimeoutId !== null) {
-      clearTimeout(fetchTimeoutId);
-      fetchTimeoutId = null;
-    }
+    return blob;
+  } finally {
+    clearTimeout(fetchTimeoutId);
+  }
+};
+
+export const synthesizeCustomTtsBlob = async (
+  text: string,
+  configOverride?: TavernCustomTtsConfig,
+  externalSignal?: AbortSignal,
+): Promise<Blob | null> => {
+  const cfg = configOverride || loadTavernCustomTtsConfig();
+  if (cfg.provider === 'off') return null;
+  if (externalSignal?.aborted) return null;
+  const cleanText = String(text || '').trim();
+  if (!cleanText) return null;
+
+  const cacheKey = buildCustomTtsCacheKey(cfg, cleanText);
+  const cached = readCustomTtsCache(cacheKey);
+  if (cached) return cached;
+
+  const existing = inFlightCustomTts.get(cacheKey);
+  if (existing) {
+    const blob = await existing;
+    return externalSignal?.aborted ? null : blob;
+  }
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort();
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  const job = fetchCustomTtsBlobInternal(cfg, cleanText, controller, () => { timedOut = true; })
+    .then((blob) => {
+      writeCustomTtsCache(cacheKey, blob);
+      return blob;
+    });
+  inFlightCustomTts.set(cacheKey, job);
+
+  try {
+    const blob = await job;
     if (controller.signal.aborted) {
       if (timedOut) throw new Error('TTS 音频下载超过 30 秒超时');
+      return null;
+    }
+    return blob;
+  } catch (err) {
+    if (timedOut) throw new Error('TTS 请求超过 30 秒超时');
+    if (err instanceof RangeError) throw err;
+    if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      return null;
+    }
+    throw err;
+  } finally {
+    if (inFlightCustomTts.get(cacheKey) === job) {
+      inFlightCustomTts.delete(cacheKey);
+    }
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
+};
+
+/** 后台预合成下一段自定义 TTS 音频写入 LRU 缓存，消除分段/双音色/群聊连播段间停顿。 */
+export const prefetchCustomTts = (
+  text: string,
+  configOverride?: TavernCustomTtsConfig,
+  externalSignal?: AbortSignal,
+): Promise<boolean> =>
+  synthesizeCustomTtsBlob(text, configOverride, externalSignal)
+    .then((blob) => Boolean(blob))
+    .catch(() => false);
+
+export const speakWithCustomTts = async (
+  text: string,
+  configOverride?: TavernCustomTtsConfig,
+  externalSignal?: AbortSignal,
+  playbackRate?: number,
+): Promise<boolean> => {
+  const cfg = configOverride || loadTavernCustomTtsConfig();
+  if (cfg.provider === 'off') return false;
+  if (externalSignal?.aborted) return false;
+  const cleanText = String(text || '').trim();
+  if (!cleanText) return false;
+
+  stopCustomTtsPlayback();
+  const controller = new AbortController();
+  activeCustomAbort = controller;
+  const onExternalAbort = () => controller.abort();
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  try {
+    const blob = await synthesizeCustomTtsBlob(cleanText, cfg, controller.signal);
+    if (!blob || controller.signal.aborted) {
       return false;
     }
     if (typeof Audio === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
@@ -744,19 +874,12 @@ export const speakWithCustomTts = async (
     });
     return !controller.signal.aborted;
   } catch (err) {
-    if (timedOut) {
-      throw new Error('TTS 请求超过 30 秒超时');
-    }
     if (err instanceof RangeError) throw err;
     if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
       return false;
     }
     throw err;
   } finally {
-    if (fetchTimeoutId !== null) {
-      clearTimeout(fetchTimeoutId);
-      fetchTimeoutId = null;
-    }
     externalSignal?.removeEventListener('abort', onExternalAbort);
     if (activeCustomAbort === controller) {
       stopCustomTtsPlayback();

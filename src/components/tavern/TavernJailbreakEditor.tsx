@@ -143,8 +143,6 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
   const [errorNotice, setErrorNotice] = useState<string>('');
   const [dirty, setDirty] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
-  const [showPresetDiff, setShowPresetDiff] = useState(false);
-  const [diffTargetPresetId, setDiffTargetPresetId] = useState('');
   const [macroFocus, setMacroFocus] = useState<{ entryId: string; cursor: number; forceOpen: boolean } | null>(null);
   const [showSandbox, setShowSandbox] = useState(false);
   const [sandboxTrigger, setSandboxTrigger] = useState<TavernJailbreakTrigger>('normal');
@@ -892,10 +890,12 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
           ? (snapshots.find((s) => `snap:${s.snapshotId}` === diffBaseKey) || snapshots[0])
           : (!diffBaseKey ? snapshots[0] : undefined);
         const report = resolvedBase ? diffJailbreakPresets(resolvedBase, activePreset) : null;
+        const samplerDiff = resolvedBase ? computeJailbreakPresetDiff(resolvedBase, activePreset) : null;
+        const totalDiffCount = (report?.totalChanges || 0) + (samplerDiff?.samplerDiffs.length || 0);
         return (
-          <div className="space-y-2 rounded-2xl border border-indigo-200 bg-indigo-50/50 p-3 text-[10px]">
+          <div data-jb-preset-diff="true" className="space-y-2 rounded-2xl border border-indigo-200 bg-indigo-50/50 p-3 text-[10px]">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-black text-indigo-900">🔍 预设逐项 Diff 对比 & 快照回滚</span>
+              <span className="font-black text-indigo-900">🔍 预设逐项 Diff 对比 &amp; 快照回滚</span>
               <select
                 value={diffBaseKey || (snapshots[0] ? `snap:${snapshots[0].snapshotId}` : (otherPresets[0] ? `preset:${otherPresets[0].id}` : ''))}
                 onChange={(e) => setDiffBaseKey(e.target.value)}
@@ -919,7 +919,7 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
               <div className="space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-bold text-indigo-800">
-                    共检测到 <strong>{report.totalChanges}</strong> 处差异（基准：{report.baseName} → 当前：{report.targetName}）
+                    共检测到 <strong>{totalDiffCount}</strong> 处差异（基准：{report.baseName} → 当前：{report.targetName}）
                   </span>
                   {activeSnap && (
                     <button
@@ -936,7 +936,16 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
                     </button>
                   )}
                 </div>
-                {report.totalChanges === 0 ? (
+                {samplerDiff && samplerDiff.samplerDiffs.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {samplerDiff.samplerDiffs.map((s) => (
+                      <span key={s.field} className="rounded-lg border border-sky-200 bg-sky-50 px-2 py-0.5 font-mono text-[9px] font-bold text-sky-800">
+                        {s.field}: {s.baseVal} → {s.targetVal}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {totalDiffCount === 0 ? (
                   <div className="rounded-lg bg-white px-2.5 py-1.5 text-emerald-700 font-bold">✅ 与基准完全一致，无差异。</div>
                 ) : (
                   <div className="max-h-48 overflow-y-auto space-y-1 rounded-xl border border-indigo-100 bg-white p-2">
@@ -1204,21 +1213,14 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setShowPresetDiff((prev) => {
-                    const next = !prev;
-                    if (next) {
-                      const other = config.presets.find((p) => p.id !== activePreset.id);
-                      if (other && (!diffTargetPresetId || diffTargetPresetId === activePreset.id)) {
-                        setDiffTargetPresetId(other.id);
-                      }
-                    }
-                    return next;
-                  });
+                  const other = config.presets.find((p) => p.id !== activePreset.id);
+                  if (other) setDiffBaseKey(`preset:${other.id}`);
+                  setShowDiffPanel((prev) => !prev);
                 }}
                 aria-label="对比两套破甲预设差异"
-                title="对比当前方案与另一套方案的条目与采样参数差异 (Diff)"
+                title="打开统一 Diff 面板对比另一套方案或历史快照"
                 className={`rounded-xl border px-2 py-1.5 text-[10px] font-bold transition ${
-                  showPresetDiff
+                  showDiffPanel
                     ? 'border-indigo-400 bg-indigo-600 text-white'
                     : 'border-indigo-200 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-100'
                 }`}
@@ -1250,74 +1252,6 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
         </div>
 
         {/* 按模型自动绑定关键词 */}
-        {showPresetDiff && config.presets.length >= 2 && (() => {
-          const otherPresets = config.presets.filter((p) => p.id !== activePreset.id);
-          const targetPreset = otherPresets.find((p) => p.id === diffTargetPresetId) || otherPresets[0];
-          const diff = targetPreset ? computeJailbreakPresetDiff(activePreset, targetPreset) : null;
-          return (
-            <div data-jb-preset-diff="true" className="space-y-2 rounded-2xl border border-indigo-200 bg-indigo-50/50 p-3 text-[10px]">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-black text-indigo-900">🔀 双预设差异对比（基准：{activePreset.name}）</span>
-                <select
-                  value={targetPreset?.id || ''}
-                  onChange={(e) => setDiffTargetPresetId(e.target.value)}
-                  className="rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10px] font-bold text-slate-700 outline-none"
-                >
-                  {otherPresets.map((p) => (
-                    <option key={p.id} value={p.id}>对比 → {p.name}</option>
-                  ))}
-                </select>
-              </div>
-              {diff && diff.totalChanges === 0 ? (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 font-bold text-emerald-700">
-                  ✅ 两套方案的提示词条目、采样器与后处理完全一致。
-                </div>
-              ) : diff ? (
-                <div className="space-y-2">
-                  {diff.metaDiffs.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {diff.metaDiffs.map((m) => (
-                        <span key={m.field} className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 text-[9.5px] font-bold text-amber-800">
-                          {m.field}: {m.baseVal} → {m.targetVal}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  {diff.samplerDiffs.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {diff.samplerDiffs.map((s) => (
-                        <span key={s.field} className="rounded-lg border border-sky-200 bg-sky-50 px-2 py-0.5 font-mono text-[9px] font-bold text-sky-800">
-                          {s.field}: {s.baseVal} → {s.targetVal}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  {diff.entryDiffs.length > 0 && (
-                    <div className="max-h-44 space-y-1 overflow-y-auto rounded-xl border border-indigo-100 bg-white p-2">
-                      {diff.entryDiffs.map((item) => (
-                        <div key={item.key} className="flex items-start justify-between gap-2 text-[9.5px]">
-                          <span className={`shrink-0 rounded px-1.5 py-0.5 font-black ${
-                            item.kind === 'added'
-                              ? 'bg-emerald-100 text-emerald-700'
-                              : item.kind === 'removed'
-                                ? 'bg-rose-100 text-rose-700'
-                                : item.kind === 'toggled'
-                                  ? 'bg-amber-100 text-amber-800'
-                                  : 'bg-indigo-100 text-indigo-700'
-                          }`}>
-                            {item.kind === 'added' ? '+新增' : item.kind === 'removed' ? '-缺失' : item.kind === 'toggled' ? '开关' : '修改'}
-                          </span>
-                          <span className="min-w-0 flex-1 font-bold text-slate-800 truncate">{item.name}</span>
-                          <span className="shrink-0 text-[9px] text-slate-500">{item.summary}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ) : null}
-            </div>
-          );
-        })()}
         <div className="space-y-1 pt-0.5">
           <div className="flex items-center justify-between gap-2">
             <label className="text-[10px] font-bold text-slate-600" htmlFor="jb-model-match">

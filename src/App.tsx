@@ -7,18 +7,17 @@ import { FloatingEmergencyStop } from './components/EmergencyStopBtn';
 import { PWAInstallBanner } from './components/PWAInstallBanner';
 import { ContractSurgeModal } from './components/ContractSurgeModal';
 import { OutputRefusalToast } from './components/OutputRefusalToast';
-import { ShockActionToast } from './components/tavern/ShockActionToast';
 import { FloatingPipWindow } from './components/FloatingPipWindow';
 import { GlobalUpdateChecker } from './components/GlobalUpdateChecker';
 import { ensureAppBackListener, handleEscape } from './core/platform/overlayBack';
 import { createKeyboardViewportTracker, type ViewportOrientation } from './core/platform/viewportLayout';
 import { useBackLayer } from './components/tavern/useOverlayBack';
-import { startTavernRealtimeSync } from './core/tavern/tavernRemoteSync';
 import {
   TAVERN_FULLSCREEN_CHANGED_EVENT,
   isTavernFullscreenActive,
   setTavernFullscreenActive,
-} from './core/tavern/tavernHardwareAuditLog';
+} from './core/tavern/tavernFullscreenBridge';
+const ShockActionToast = lazy(() => import('./components/tavern/ShockActionToast').then((module) => ({ default: module.ShockActionToast })));
 const MatchView = lazy(() => import('./views/MatchView').then((module) => ({ default: module.MatchView })));
 const FemboyTrainingView = lazy(() => import('./views/FemboyTrainingView').then((module) => ({ default: module.FemboyTrainingView })));
 const DisciplineHubView = lazy(() => import('./views/DisciplineHubView').then((module) => ({ default: module.DisciplineHubView })));
@@ -101,8 +100,21 @@ export const App: React.FC = () => {
     } catch {}
   }, [setActiveTab]);
 
-  // 启动飞牛 NAS / WebDAV 端到端实时加密同步监听器（未开启时零开销）
-  React.useEffect(() => startTavernRealtimeSync(), []);
+  // 启动飞牛 NAS / WebDAV 端到端实时加密同步监听器（延迟按需加载，不阻塞首屏启动包）
+  React.useEffect(() => {
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    void import('./core/tavern/tavernRemoteSync')
+      .then((mod) => {
+        if (disposed) return;
+        stop = mod.startTavernRealtimeSync();
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      stop?.();
+    };
+  }, []);
 
   // 若历史状态保存的是已归入重塑的地牢，自动平滑转至重塑
   React.useEffect(() => {
@@ -368,7 +380,7 @@ export const App: React.FC = () => {
       {/* 电击被拒绝（急停锁 / 通道上限为 0 / 强度为 0）时的可见提示，
           避免"点了没反应"的静默失败 */}
       <OutputRefusalToast />
-      <ShockActionToast />
+      <Suspense fallback={null}><ShockActionToast /></Suspense>
 
       {/* 主视图区域 (自适应填满剩余空间，杜绝双滚动条) */}
       <main className="flex-1 min-h-0 flex flex-col relative overflow-hidden">

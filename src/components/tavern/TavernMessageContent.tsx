@@ -575,8 +575,8 @@ const InlineNarrativeRenderer: React.FC<{
         const normalClass = isUser
           ? 'font-normal text-white'
           : isDark
-          ? 'font-normal text-slate-200 leading-relaxed'
-          : 'font-normal text-slate-800 leading-relaxed';
+          ? 'font-normal text-slate-200'
+          : 'font-normal text-slate-800';
         return (
           <span key={tokenIdx} className={normalClass}>
             {renderedText}

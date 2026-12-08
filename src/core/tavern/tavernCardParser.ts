@@ -1853,6 +1853,9 @@ export class TavernCardParser {
       worldInfoRegexScripts?: SillyTavernRegexScript[];
       chatBoundWorldbookIds?: string[];
       personaBoundWorldbookIds?: string[];
+      /** Wave 51: 群聊活跃参演角色卡（纳入其内置与绑定世界书，自动去重） */
+      participantCards?: readonly TavernCharacterCard[];
+      participantCardIds?: string[];
       minActivations?: number;
       minActivationsDepthMax?: number;
       insertionStrategy?: 'even' | 'character_first' | 'global_first';
@@ -2000,6 +2003,9 @@ export class TavernCardParser {
       worldInfoRegexScripts?: SillyTavernRegexScript[];
       chatBoundWorldbookIds?: string[];
       personaBoundWorldbookIds?: string[];
+      /** Wave 51: 群聊活跃参演角色卡（纳入其内置与绑定世界书，自动去重） */
+      participantCards?: readonly TavernCharacterCard[];
+      participantCardIds?: string[];
       minActivations?: number;
       minActivationsDepthMax?: number;
       insertionStrategy?: 'even' | 'character_first' | 'global_first';
@@ -2043,72 +2049,90 @@ export class TavernCardParser {
       personaDescription: macroContext?.persona,
       ...options?.scanData,
     };
-    const hasSyncedLinkedBook = Boolean(
-      card.linkedWorldbookId && sharedBooks.some((book) => book.id === card.linkedWorldbookId),
-    );
-    const syntheticCardBook: TavernWorldbook | null = !hasSyncedLinkedBook && card.worldBookEntries?.length
-      ? {
-          id: `cardbook_${card.id}`,
-          name: card.worldBookName || `${card.name} 内置世界书`,
-          description: '',
-          enabled: true,
-          boundCardIds: [card.id],
-          scanDepth: card.worldBookScanDepth ?? 8,
-          tokenBudget: card.worldBookTokenBudget ?? DEFAULT_TAVERN_WORLDBOOK_TOKEN_BUDGET,
-          recursiveScan: card.worldBookRecursiveScan === true,
-          entries: card.worldBookEntries.map((e, index) => ({
-            id: e.id || `cardbook_${index}`,
-            name: e.name || e.keywords[0] || `条目 ${index + 1}`,
-            keywords: e.keywords || [],
-            secondaryKeywords: e.secondaryKeywords || [],
-            content: e.content,
-            enabled: e.enabled !== false,
-            constant: e.constant === true,
-            priority: e.order ?? e.priority ?? 100,
-            caseSensitive: e.caseSensitive === true,
-            position: e.position || 'before_char',
-            outletName: e.outletName,
-            depth: e.depth,
-            role: e.role,
-            selectiveLogic: e.selectiveLogic,
-            matchWholeWords: e.matchWholeWords,
-            useRegex: e.useRegex,
-            probability: e.probability,
-            sticky: e.sticky,
-            cooldown: e.cooldown,
-            delay: e.delay,
-            excludeRecursion: e.excludeRecursion,
-            preventRecursion: e.preventRecursion,
-            delayUntilRecursion: e.delayUntilRecursion,
-            scanDepth: e.scanDepth,
-            group: e.group,
-            groupOverride: e.groupOverride,
-            groupWeight: e.groupWeight,
-            useGroupScoring: e.useGroupScoring,
-            ignoreBudget: e.ignoreBudget,
-            triggers: e.triggers,
-            characterFilter: e.characterFilter,
-            matchPersonaDescription: e.matchPersonaDescription,
-            matchCharacterDescription: e.matchCharacterDescription,
-            matchCharacterPersonality: e.matchCharacterPersonality,
-            matchCharacterDepthPrompt: e.matchCharacterDepthPrompt,
-            matchScenario: e.matchScenario,
-            matchCreatorNotes: e.matchCreatorNotes,
-            decorators: e.decorators,
-            vectorized: e.vectorized,
-            automationId: e.automationId,
-          })),
-          createdAt: 0,
-          updatedAt: 0,
-        }
-      : null;
-    const allBooks = syntheticCardBook ? [syntheticCardBook, ...sharedBooks] : [...sharedBooks];
+    const buildSyntheticCardBook = (targetCard: TavernCharacterCard): TavernWorldbook | null => {
+      const synced = Boolean(
+        targetCard.linkedWorldbookId && sharedBooks.some((book) => book.id === targetCard.linkedWorldbookId),
+      );
+      if (synced || !targetCard.worldBookEntries?.length) return null;
+      return {
+        id: `cardbook_${targetCard.id}`,
+        name: targetCard.worldBookName || `${targetCard.name} 内置世界书`,
+        description: '',
+        enabled: true,
+        boundCardIds: [targetCard.id],
+        scanDepth: targetCard.worldBookScanDepth ?? 8,
+        tokenBudget: targetCard.worldBookTokenBudget ?? DEFAULT_TAVERN_WORLDBOOK_TOKEN_BUDGET,
+        recursiveScan: targetCard.worldBookRecursiveScan === true,
+        entries: targetCard.worldBookEntries.map((e, index) => ({
+          id: e.id || `cardbook_${index}`,
+          name: e.name || e.keywords[0] || `条目 ${index + 1}`,
+          keywords: e.keywords || [],
+          secondaryKeywords: e.secondaryKeywords || [],
+          content: e.content,
+          enabled: e.enabled !== false,
+          constant: e.constant === true,
+          priority: e.order ?? e.priority ?? 100,
+          caseSensitive: e.caseSensitive === true,
+          position: e.position || 'before_char',
+          outletName: e.outletName,
+          depth: e.depth,
+          role: e.role,
+          selectiveLogic: e.selectiveLogic,
+          matchWholeWords: e.matchWholeWords,
+          useRegex: e.useRegex,
+          probability: e.probability,
+          sticky: e.sticky,
+          cooldown: e.cooldown,
+          delay: e.delay,
+          excludeRecursion: e.excludeRecursion,
+          preventRecursion: e.preventRecursion,
+          delayUntilRecursion: e.delayUntilRecursion,
+          scanDepth: e.scanDepth,
+          group: e.group,
+          groupOverride: e.groupOverride,
+          groupWeight: e.groupWeight,
+          useGroupScoring: e.useGroupScoring,
+          ignoreBudget: e.ignoreBudget,
+          triggers: e.triggers,
+          characterFilter: e.characterFilter,
+          matchPersonaDescription: e.matchPersonaDescription,
+          matchCharacterDescription: e.matchCharacterDescription,
+          matchCharacterPersonality: e.matchCharacterPersonality,
+          matchCharacterDepthPrompt: e.matchCharacterDepthPrompt,
+          matchScenario: e.matchScenario,
+          matchCreatorNotes: e.matchCreatorNotes,
+          decorators: e.decorators,
+          vectorized: e.vectorized,
+          automationId: e.automationId,
+        })),
+        createdAt: 0,
+        updatedAt: 0,
+      };
+    };
+    const syntheticBooks: TavernWorldbook[] = [];
+    const seenCardIds = new Set<string>();
+    const syntheticBookIds = new Set<string>();
+    for (const candidateCard of [card, ...(options?.participantCards || [])]) {
+      if (!candidateCard?.id || seenCardIds.has(candidateCard.id)) continue;
+      seenCardIds.add(candidateCard.id);
+      const book = buildSyntheticCardBook(candidateCard);
+      if (book) {
+        syntheticBooks.push(book);
+        syntheticBookIds.add(book.id);
+      }
+    }
+    const mergedParticipantCardIds = [...new Set([
+      ...(options?.participantCardIds || []),
+      ...((options?.participantCards || []).map((c) => c.id)),
+    ].filter((id) => Boolean(id) && id !== card.id))];
+    const allBooks = [...syntheticBooks, ...sharedBooks];
     const combinedResult = buildTavernWorldbookInjection(
       allBooks,
       messages,
       fullMacroCtx,
       {
         cardId: card.id,
+        ...(mergedParticipantCardIds.length > 0 ? { participantCardIds: mergedParticipantCardIds } : {}),
         sessionKey: options?.sessionKey,
         commitTimingState: options?.commitTimingState,
         rng: options?.rng,
@@ -2147,11 +2171,11 @@ export class TavernCardParser {
         });
       }
     }
-    const hasEmbeddedHit = syntheticCardBook
-      ? combinedResult.matches.some((m) => m.bookId === syntheticCardBook.id)
+    const hasEmbeddedHit = syntheticBookIds.size > 0
+      ? combinedResult.matches.some((m) => syntheticBookIds.has(m.bookId))
       : false;
-    const hasSharedHit = syntheticCardBook
-      ? combinedResult.matches.some((m) => m.bookId !== syntheticCardBook.id)
+    const hasSharedHit = syntheticBookIds.size > 0
+      ? combinedResult.matches.some((m) => !syntheticBookIds.has(m.bookId))
       : combinedResult.matches.length > 0;
     return {
       cardTopContext: hasEmbeddedHit && !hasSharedHit ? combinedResult.topContext : '',

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 const DataManagementPanel = lazy(() =>
   import('../DataManagementPanel').then((m) => ({ default: m.DataManagementPanel })),
 );
@@ -272,6 +272,10 @@ export const TavernApiTab: React.FC = () => {
   const testAbortRef = useRef<AbortController | null>(null);
   const [imageConfig, setImageConfig] = useState<TavernImageModelConfig>(store.getTavernImageModelConfig());
   const [generationConfig, setGenerationConfig] = useState<TavernGenerationConfig>(store.getGenerationConfig());
+  const [persistedModelSnapshot, setPersistedModelSnapshot] = useState<string>(() => JSON.stringify(store.getTavernModelConfig()));
+  const [persistedGenSnapshot, setPersistedGenSnapshot] = useState<string>(() => JSON.stringify(store.getGenerationConfig()));
+  const isModelDirty = useMemo(() => JSON.stringify(config) !== persistedModelSnapshot, [config, persistedModelSnapshot]);
+  const isGenDirty = useMemo(() => JSON.stringify(generationConfig) !== persistedGenSnapshot, [generationConfig, persistedGenSnapshot]);
   const [savedToast, setSavedToast] = useState(false);
   const [imageSavedToast, setImageSavedToast] = useState(false);
   const [generationSavedToast, setGenerationSavedToast] = useState(false);
@@ -487,6 +491,7 @@ export const TavernApiTab: React.FC = () => {
       });
       const next = store.getTavernModelConfig();
       setConfig(next);
+      setPersistedModelSnapshot(JSON.stringify(next));
       setCustomHeadersText(next.customHeaders ? JSON.stringify(next.customHeaders, null, 2) : '');
       setCustomBodyText(next.customBody ? JSON.stringify(next.customBody, null, 2) : '');
       setLogitBiasText(next.logitBias ? JSON.stringify(next.logitBias, null, 2) : '');
@@ -775,6 +780,7 @@ export const TavernApiTab: React.FC = () => {
       return;
     }
     setGenerationConfig(saved);
+    setPersistedGenSnapshot(JSON.stringify(saved));
     setAutoSwipeBlacklistText((saved.autoSwipeBlacklist || []).join('\n'));
     setCustomStoppingStringsText((saved.customStoppingStrings || []).join('\n'));
     setGenerationSavedToast(true);
@@ -2486,10 +2492,12 @@ export const TavernApiTab: React.FC = () => {
           onSamplersSynced={() => {
             const nextGen = store.getGenerationConfig();
             setGenerationConfig(nextGen);
+            setPersistedGenSnapshot(JSON.stringify(nextGen));
             setAutoSwipeBlacklistText((nextGen.autoSwipeBlacklist || []).join('\n'));
             setCustomStoppingStringsText((nextGen.customStoppingStrings || []).join('\n'));
             const nextCfg = store.getTavernModelConfig();
             setConfig(nextCfg);
+            setPersistedModelSnapshot(JSON.stringify(nextCfg));
             setCustomHeadersText(nextCfg.customHeaders ? JSON.stringify(nextCfg.customHeaders, null, 2) : '');
             setCustomBodyText(nextCfg.customBody ? JSON.stringify(nextCfg.customBody, null, 2) : '');
             setLogitBiasText(nextCfg.logitBias ? JSON.stringify(nextCfg.logitBias, null, 2) : '');
@@ -5043,6 +5051,44 @@ export const TavernApiTab: React.FC = () => {
             </Suspense>
           </div>
         </section>
+      )}
+
+      {/* Wave 51: 未保存修改的吸底保存 / 重置浮条 */}
+      {((activeSection === 'model' && isModelDirty) || (activeSection === 'generation' && isGenDirty)) && (
+        <div
+          data-testid="tavern-api-sticky-dirty-bar"
+          className="sticky bottom-2 z-30 flex items-center justify-between gap-2 rounded-2xl border border-pink-300/90 bg-white/95 px-3.5 py-2.5 shadow-xl backdrop-blur-md"
+        >
+          <span className="text-[10.5px] font-black text-pink-800">
+            ✨ {activeSection === 'model' ? '模型通道配置有未保存修改' : '生成参数与上下文有未保存修改'}
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (activeSection === 'model') {
+                  const fresh = store.getTavernModelConfig();
+                  setConfig(fresh);
+                  setPersistedModelSnapshot(JSON.stringify(fresh));
+                } else {
+                  const fresh = store.getGenerationConfig();
+                  setGenerationConfig(fresh);
+                  setPersistedGenSnapshot(JSON.stringify(fresh));
+                }
+              }}
+              className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[10px] font-bold text-slate-600 hover:bg-slate-50"
+            >
+              还原
+            </button>
+            <button
+              type="button"
+              onClick={activeSection === 'model' ? handleSave : handleGenerationConfigSave}
+              className="rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 px-3.5 py-1.5 text-[10px] font-black text-white shadow-sm shadow-pink-500/20 hover:brightness-105 active:scale-95"
+            >
+              立即保存
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );
