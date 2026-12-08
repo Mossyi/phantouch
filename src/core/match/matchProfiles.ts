@@ -8,6 +8,8 @@ export interface MatchProfile {
   id: string;
   isCustom?: true;
   avatarImageId?: string;
+  avatarAtlas?:true;
+  altOpeners?:readonly string[];
   name: string;
   gender: MatchGender;
   presentation?: '伪娘';

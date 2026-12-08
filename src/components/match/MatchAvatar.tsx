@@ -47,7 +47,7 @@ export const MatchAvatar = React.memo(function MatchAvatar({
       style={{ backgroundColor: profile.color }}
     >
       {profile.name.slice(-1)}
-      {portrait ? <img className="match-avatar-portrait match-custom-avatar" src={portrait} alt="" /> : !profile.isCustom && <span
+      {portrait ? <img className="match-avatar-portrait match-custom-avatar" src={portrait} alt="" /> : (!profile.isCustom||profile.avatarAtlas) && <span
         className="match-avatar-portrait"
         style={{
           backgroundImage: `url("${atlas}")`,
@@ -63,7 +63,8 @@ export const MatchAvatar = React.memo(function MatchAvatar({
  * 将图集中的单个匹配角色头像裁剪为 256x256 JPEG Data URL，用于「一键转为酒馆角色卡」保留原立绘头像。
  */
 export const extractMatchAvatarDataUrl = async (profile: MatchProfile, size = 256): Promise<string | undefined> => {
-  if (profile.isCustom) return profile.avatarImageId ? (await loadMatchImage(profile.avatarImageId)) ?? undefined : undefined;
+  if(profile.isCustom&&profile.avatarImageId){const image=await loadMatchImage(profile.avatarImageId);if(image)return image;}
+  if(profile.isCustom&&!profile.avatarAtlas)return undefined;
   if (typeof document === 'undefined' || typeof Image === 'undefined') return undefined;
   const { atlas, cols, rows, cell } = resolveMatchAvatarAtlas(profile);
   const col = cell % cols;

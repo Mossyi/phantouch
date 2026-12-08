@@ -26,7 +26,7 @@ export const generateMatchReplyRich = async (
 
   // 严格保留手动生图消息（无 aiImageContext）不传给聊天模型的隐私契约
   const history = sourceMessages
-    .filter(message => !message.callMeta && (message.imageKind !== 'generated' || Boolean(message.aiImageContext)));
+    .filter(message => !message.bookmarkOnly && !message.callMeta && (message.imageKind !== 'generated' || Boolean(message.aiImageContext)));
   const last = history.at(-1);
 
   if (!runtime.isConfigured) {
@@ -39,7 +39,7 @@ export const generateMatchReplyRich = async (
     }
     const index = Math.max(
       0,
-      sourceMessages.filter(message => message.role === 'assistant' && message.imageKind !== 'generated').length - 1,
+      sourceMessages.filter(message => !message.bookmarkOnly && message.role === 'assistant' && message.imageKind !== 'generated').length - 1,
     );
     const sample = profile.sampleReplies[index % profile.sampleReplies.length];
     return { reply: sample, toolCalls: [] };

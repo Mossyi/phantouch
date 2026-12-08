@@ -1,3 +1,4 @@
+import {signalMatchQuest} from '../../core/match/matchQuestEvents';
 import React,{useEffect,useRef,useState} from 'react';
 import type {LLMConfig} from '../../types';
 import type {MatchProfile} from '../../core/match/matchProfiles';
@@ -38,7 +39,7 @@ export function MatchMomentsPanel({profiles,theme,config,onClose,onChat,onAffini
         <div className="match-moment-author"><MatchAvatar profile={profile}/><div><strong>{profile.name}</strong><small>{m.mood} · {formatMatchMomentDate(m.at)}</small></div></div>
         <p>{m.text}</p>
         <div className="match-discovery-actions">
-          <button type="button" aria-pressed={m.liked} disabled={busy} onClick={()=>void run(async()=>{const next=await toggleMatchMomentLike(m.id);if(alive.current)setRows(next);})}>{m.liked?'❤️ 已点赞':'♡ 点赞'}</button>
+          <button type="button" aria-pressed={m.liked} disabled={busy} onClick={()=>void run(async()=>{const next=await toggleMatchMomentLike(m.id);if(next.some(row=>row.id===m.id&&row.liked))signalMatchQuest('moment');if(alive.current)setRows(next);})}>{m.liked?'❤️ 已点赞':'♡ 点赞'}</button>
           <button type="button" disabled={busy} aria-expanded={comment?.id===m.id} onClick={()=>setComment(old=>old?.id===m.id?null:{id:m.id,text:''})}>{comment?.id===m.id?'收起评论':'评论'}</button>
           <button type="button" disabled={busy} onClick={()=>{if(window.confirm("删除这条动态？"))void run(async()=>{const rows=await deleteMatchMoment(m.id);if(alive.current)setRows(rows);});}}>删除</button>
           <button type="button" disabled={busy} onClick={()=>onChat(profile,'看到你发的动态：「'+m.text+'」')}>带这条动态去私聊</button>
@@ -48,6 +49,7 @@ export function MatchMomentsPanel({profiles,theme,config,onClose,onChat,onAffini
           const reply=await generateMatchMomentComment(profile,m,value,config,signal);
           if(signal.aborted)return;
           const next=await commentMatchMoment(m.id,value,reply.reply);
+          if(next.some(row=>row.id===m.id))signalMatchQuest('moment');
           if(alive.current){setRows(next);setComment(c=>c?.id===m.id&&c.text.trim()===value?null:c);if(reply.online)onAffinity(profile.id);}
         },'comment');}}><label className="match-field">你的评论<input value={comment.text} maxLength={160} onChange={e=>setComment({id:m.id,text:e.target.value})}/></label><button className="match-btn-ghost" type="submit" disabled={busy||!comment.text.trim()}>{action==="comment"?"回复中…":"发送评论"}</button></form>}
       </article>;

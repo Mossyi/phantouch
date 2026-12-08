@@ -1,3 +1,8 @@
+import {searchMatchGroupMessages} from '../../core/match/matchGroupSearch';
+import {highlightMatchSearch} from './MatchMessageMedia';
+import {useMatchScopedSpeech} from './useMatchScopedSpeech';
+import type {TTSEngineType} from '../../types';
+import type {MatchRooms} from '../../core/match/matchRooms';
 import React,{useEffect,useRef,useState} from 'react';
 import type {LLMConfig} from '../../types';
 import type {MatchProfile} from '../../core/match/matchProfiles';
@@ -6,18 +11,26 @@ import {appendMatchGroupMessage,createMatchGroup,deleteMatchGroup,editMatchGroup
 import {MatchModal} from './MatchModal';
 import {MatchAvatar} from './MatchAvatar';
 
-export function MatchGroupView({profiles,candidateIds,settings,config,onClose,onPrivateChat}:{
- profiles:readonly MatchProfile[];candidateIds:ReadonlySet<string>;settings:MatchGlobalSettings;config:LLMConfig;onClose():void;onPrivateChat(profile:MatchProfile):void;
+export function MatchGroupView({profiles,candidateIds,settings,config,rooms,ttsEngine,onClose,onPrivateChat}:{
+ profiles:readonly MatchProfile[];candidateIds:ReadonlySet<string>;settings:MatchGlobalSettings;config:LLMConfig;rooms:MatchRooms;ttsEngine:TTSEngineType;onClose():void;onPrivateChat(profile:MatchProfile):void;
 }){
  const [groups,setGroups]=useState<MatchGroupRoom[]>([]),[ready,setReady]=useState(false),[current,setCurrent]=useState<string|null>(null);
  const [chosen,setChosen]=useState<string[]>([]),[name,setName]=useState(''),[scene,setScene]=useState(''),[editing,setEditing]=useState(false);
  const [draft,setDraft]=useState(''),[first,setFirst]=useState<string>(),[busy,setBusy]=useState(false),[note,setNote]=useState('');
  const [suggestions,setSuggestions]=useState<string[]>([]),[autoOpening,setAutoOpening]=useState(false);
+ const [searchOpen,setSearchOpen]=useState(false),[search,setSearch]=useState(''),[hit,setHit]=useState(0),[poster,setPoster]=useState(false);
+ const speech=useMatchScopedSpeech(current??'',ttsEngine,setNote);
  const [typing,setTyping]=useState<{speaker:string;text:string}|null>(null);
  const lock=useRef<AbortController|null>(null),alive=useRef(false),end=useRef<HTMLDivElement>(null);
  const draftTask=useRef<number|undefined>(undefined),pendingDraft=useRef<{id:string;text:string}|null>(null);
  const byId=new Map(profiles.map(p=>[p.id,p]));
  const room=groups.find(g=>g.id===current),gone=room?.memberIds.some(id=>!byId.has(id));
+ const found=searchOpen?searchMatchGroupMessages(room?.messages??[],search):[];
+ const index=Math.min(hit,Math.max(0,found.length-1));
+ const focused=found[index]?.id;
+ const messageNodes=useRef(new Map<string,HTMLElement>());
+ useEffect(()=>{if(focused)messageNodes.current.get(focused)?.scrollIntoView({block:'nearest'});},[focused]);
+ const clearSearch=()=>{setSearchOpen(false);setSearch('');setHit(0);};
  const persistDraft=()=>{
    window.clearTimeout(draftTask.current);const job=pendingDraft.current;pendingDraft.current=null;
    if(!job)return Promise.resolve();
@@ -29,7 +42,7 @@ export function MatchGroupView({profiles,candidateIds,settings,config,onClose,on
    setDraft(value);pendingDraft.current={id,text:value};window.clearTimeout(draftTask.current);draftTask.current=window.setTimeout(()=>void persistDraft(),200);
  };
  useEffect(()=>{alive.current=true;void loadMatchGroups().then(value=>{if(alive.current){setGroups(value);setReady(true);}}).catch(()=>{if(alive.current)setNote('小群读取失败。');});return()=>{alive.current=false;lock.current?.abort();void persistDraft();};},[]);
- useEffect(()=>{end.current?.scrollIntoView({block:'nearest'});},[room?.messages.length,typing?.text]);
+ useEffect(()=>{if(!search.trim())end.current?.scrollIntoView({block:'nearest'});},[room?.messages.length,typing?.text]);
  function setRoom(next:MatchGroupRoom){if(alive.current)setGroups(old=>old.map(g=>g.id===next.id?next:g));}
  async function work(task:(signal:AbortSignal)=>Promise<void>){
   if(lock.current||!ready)return;
@@ -39,8 +52,8 @@ export function MatchGroupView({profiles,candidateIds,settings,config,onClose,on
  }
  const pick=(id:string)=>setChosen(old=>old.includes(id)?old.filter(v=>v!==id):old.length<2?[...old,id]:old);
  function clearForm(){setName('');setScene('');setChosen([]);setEditing(false);}
- function selectRoom(g:MatchGroupRoom){setCurrent(g.id);setDraft(g.draft??'');setSuggestions([]);setFirst(undefined);clearForm();}
- function closeRoom(){lock.current?.abort();void persistDraft();setCurrent(null);setFirst(undefined);setDraft('');setEditing(false);setNote('');setTyping(null);setSuggestions([]);}
+ function selectRoom(g:MatchGroupRoom){speech.stop();clearSearch();setCurrent(g.id);setDraft(g.draft??'');setSuggestions([]);setFirst(undefined);clearForm();}
+ function closeRoom(){speech.stop();clearSearch();lock.current?.abort();void persistDraft();setCurrent(null);setFirst(undefined);setDraft('');setEditing(false);setNote('');setTyping(null);setSuggestions([]);}
  async function reply(live:MatchGroupRoom,profile:MatchProfile,signal:AbortSignal){
    setTyping({speaker:profile.name,text:''});
    return generateMatchGroupLine(live,profile,profiles,config,settings,signal,text=>{if(alive.current&&!signal.aborted)setTyping({speaker:profile.name,text});});
@@ -83,7 +96,8 @@ export function MatchGroupView({profiles,candidateIds,settings,config,onClose,on
  }
  const showMessage=(m:MatchGroupMessage)=>{
    const speaker=byId.get(m.speakerId??'');
-   return <article key={m.id} className="match-group-message">{speaker&&<button type="button" aria-label={"私聊 "+speaker.name} onClick={()=>onPrivateChat(speaker)}><MatchAvatar profile={speaker} size="sm"/></button>}<div><strong>{m.role==='user'?'你':speaker?.name??'已移除角色'}</strong><p>{m.content}</p></div>
+   return <article key={m.id} ref={node=>{if(node)messageNodes.current.set(m.id,node);else messageNodes.current.delete(m.id);}} data-located={focused===m.id||undefined} className="match-group-message">{speaker&&<button type="button" aria-label={"私聊 "+speaker.name} onClick={()=>onPrivateChat(speaker)}><MatchAvatar profile={speaker} size="sm"/></button>}<div><strong>{m.role==='user'?'你':speaker?.name??'已移除角色'}</strong><p>{searchOpen?highlightMatchSearch(m.content,search):m.content}</p></div>
+   {speaker&&m.role==='assistant'&&m.content.trim()&&<button type="button" className="match-btn-ghost" onClick={()=>void speech.speak(m.id,m.content,speaker,rooms[speaker.id]?.settings)}>{speech.playing===m.id?"⏹️ 停止":"🔊 朗读"}</button>}
    <button type="button" className="match-btn-ghost" disabled={busy} onClick={()=>room&&window.confirm('删除这条消息？')&&void work(async()=>setRoom(await deleteMatchGroupMessage(room.id,m.id)))}>删除</button></article>;
  };
  return <MatchModal theme={settings.theme} label="三人小群" className="match-library" onClose={onClose}><div className="match-round2-panel match-group-panel" data-allow-scroll="true">
@@ -93,13 +107,21 @@ export function MatchGroupView({profiles,candidateIds,settings,config,onClose,on
     <div className="match-discovery-actions" aria-label="群成员">{room.memberIds.map(id=>{const profile=byId.get(id);return profile?<button key={id} type="button" className="match-member-chip" onClick={()=>onPrivateChat(profile)}><MatchAvatar profile={profile} size="sm"/>{profile.name}</button>:null;})}</div>
     <p>{room.scene||'轻松聊聊'}{gone?' · 有成员已删除，群聊仅供查看。':' · 仅文本，不控制硬件'}</p>
     <div className="match-discovery-actions"><button type="button" disabled={busy} onClick={()=>{setEditing(!editing);setName(room.name);setScene(room.scene);}}>群设置</button><button type="button" disabled={busy} onClick={()=>{if(window.confirm('删除这个小群与群记录？'))void work(async()=>{await deleteMatchGroup(room.id);setGroups(old=>old.filter(g=>g.id!==room.id));closeRoom();});}}>删除小群</button></div>
+    <div className="match-discovery-actions"><button type="button" aria-expanded={searchOpen} onClick={()=>searchOpen?clearSearch():setSearchOpen(true)}>🔍 搜群记录</button></div>
+    {searchOpen&&<div className="match-group-search"><label className="match-field">群消息关键词<input type="search" maxLength={100} placeholder="多个词用空格分隔" value={search} onChange={e=>{setSearch(e.target.value);setHit(0);}}/></label>
+      <div className="match-discovery-actions"><span role="status">{found.length ? (index+1)+' / '+found.length : '0 条命中'}</span>
+      <button type="button" disabled={found.length<2} onClick={()=>setHit((index+found.length-1)%found.length)}>上一条</button>
+      <button type="button" disabled={found.length<2} onClick={()=>setHit((index+1)%found.length)}>下一条</button></div></div>}
     {editing&&<section className="match-group-settings">
       <form onSubmit={e=>{e.preventDefault();void work(async()=>{setRoom(await editMatchGroup(room.id,name,scene));clearForm();});}}>
         <label className="match-field">群名称<input value={name} onChange={e=>setName(e.target.value)} maxLength={30}/></label><label className="match-field">场景<textarea value={scene} onChange={e=>setScene(e.target.value)} maxLength={300}/></label><button type="submit" disabled={busy} className="match-btn-ghost">保存群设置</button>
       </form>
       <label><input type="checkbox" checked={autoOpening} onChange={e=>setAutoOpening(e.target.checked)}/> 切场后把破冰句填入草稿</label>
       <div className="match-discovery-actions">{MATCH_GROUP_SCENES.map(s=><button key={s.name} type="button" disabled={busy||gone} onClick={()=>void work(async()=>{const next=await setMatchGroupScene(room.id,s.scene,autoOpening?s.opening:undefined);setRoom(next);setDraft(next.draft??'');setScene(next.scene);setSuggestions([]);})}>{s.name}</button>)}</div>
-      <div className="match-discovery-actions"><button type="button" onClick={()=>void exportLog('txt')}>导出 TXT</button><button type="button" onClick={()=>void exportLog('html')}>导出离线 HTML</button><button type="button" disabled={busy||!room.messages.length} onClick={()=>{if(window.confirm('清空此群聊的消息？群聊与草稿仍会保留。'))void work(async()=>{setRoom(await clearMatchGroupMessages(room.id));setSuggestions([]);});}}>清空群聊记录</button></div>
+      <div className="match-discovery-actions"><button type="button" onClick={()=>void exportLog('txt')}>导出 TXT</button><button type="button" onClick={()=>void exportLog('html')}>导出离线 HTML</button><button type="button" disabled={poster} onClick={async()=>{
+        setPoster(true);try{const {exportMatchGroupPoster}=await import('./matchExports');await exportMatchGroupPoster(room,profiles,settings.userCallName);}
+        catch{if(alive.current)setNote('纪念海报导出失败。');}finally{if(alive.current)setPoster(false);}
+      }}>{poster?'正在绘制…':'🖼️ 导出三人纪念海报 PNG'}</button><button type="button" disabled={busy||!room.messages.length} onClick={()=>{if(window.confirm('清空此群聊的消息？群聊与草稿仍会保留。'))void work(async()=>{setRoom(await clearMatchGroupMessages(room.id));setSuggestions([]);});}}>清空群聊记录</button></div>
     </section>}
     <div className="match-group-log" role="log" aria-live="polite">{room.messages.map(showMessage)}{typing&&<article className="match-group-message"><div><strong>{typing.speaker} 正在输入…</strong>{typing.text&&<p>{typing.text}</p>}</div></article>}<div ref={end}/></div>
     {busy&&<button type="button" className="match-btn-ghost" onClick={()=>lock.current?.abort()}>停止当前操作</button>}

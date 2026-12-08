@@ -1,3 +1,4 @@
+import {signalMatchQuest} from '../../core/match/matchQuestEvents';
 import type {RefObject,Dispatch,SetStateAction} from 'react';
 import {STTManager} from '../../core/voice/sttManager';
 import {unlockCustomTtsAudio} from '../../core/tavern/tavernCustomTts';
@@ -96,6 +97,8 @@ export function createMatchReplies({call,branchLock,roomsRef,requests,mediaReque
           throw new Error("互动消息未能保存，未发送。");
         }
         committed=true;
+        if(special?.gift)signalMatchQuest('gift');
+        if(special?.fate)signalMatchQuest('play');
         if(controller.signal.aborted)return;
       }
       if (message&&!special?.fate&&!special?.date) {
@@ -151,6 +154,9 @@ export function createMatchReplies({call,branchLock,roomsRef,requests,mediaReque
       if(rhythm)setStaged(rhythm);
       const persisted=commitRooms({ ...roomsRef.current, [id]: updatedRoom });
       if(rhythm)void persisted.then(saved=>setStaged(current=>current===rhythm?(saved?{...current,saved:true}:null):current));
+      if(modeTrigger==='normal'&&!special?.gift&&!special?.fate&&!special?.date&&nextRoom.messages.at(-1)?.role==='user'){
+        void persisted.then(saved=>{if(saved){signalMatchQuest('chat');if(gameBonus)signalMatchQuest('play');}});
+      }
       maybeAutoSummarizeMemory(profile, updatedRoom);
 
       if (globalSettingsRef.current.autoPlayVoice && lastCreated && activeIdRef.current === id) {

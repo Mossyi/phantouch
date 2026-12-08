@@ -8,8 +8,8 @@ import {mapTavernToMatch,parseMatchProfileFile,prepareMatchImportedAvatar,serial
 import { MatchModal } from './MatchModal';
 
 type Theme = MatchGlobalSettings['theme'];
-export function MatchPreview({profile,theme,favorite,onFavorite,onOpen,onNext,onClose,onEdit}: {
-  profile:MatchProfile; theme:Theme; favorite:boolean; onFavorite():void; onOpen():void; onNext():void; onClose():void; onEdit?():void;
+export function MatchPreview({profile,theme,favorite,onFavorite,onOpen,onNext,onClose,onEdit,onClone}: {
+  profile:MatchProfile; theme:Theme; favorite:boolean; onFavorite():void; onOpen():void; onNext():void; onClose():void; onEdit?():void; onClone?():void;
 }) {
   return <MatchModal label="匹配资料预览" theme={theme} className="match-library" onClose={onClose}>
     <div className="match-round2-panel" data-allow-scroll="true">
@@ -17,6 +17,7 @@ export function MatchPreview({profile,theme,favorite,onFavorite,onOpen,onNext,on
       <p>{profile.scene}</p><p>{profile.voice}</p><blockquote>{profile.opener}</blockquote>
       <div className="match-discovery-actions">
         <button type="button" onClick={onFavorite} aria-pressed={favorite}>{favorite ? '取消收藏' : '收藏'}</button>
+        {!profile.isCustom&&onClone&&<button type="button" onClick={onClone}>✨ 基于 TA 克隆微调</button>}
         {onEdit && <button type="button" onClick={onEdit}>编辑角色</button>}
         <button type="button" onClick={onNext}>换下一个</button>
         <button type="button" onClick={onClose}>关闭</button>
@@ -92,6 +93,12 @@ export function MatchCustomEditor({profiles,initial,theme,config,onSaved,onDelet
         <label className="match-field">年龄<input type="number" min={18} max={120} value={Number.isNaN(form.age)?'':form.age} onChange={e=>change({age:e.target.valueAsNumber})}/></label>
         <label className="match-field">风格<select value={form.style} onChange={e=>change({style:MATCH_STYLES.find(s=>s===e.target.value)??'慢热'})}>{MATCH_STYLES.map(s=><option key={s}>{s}</option>)}</select></label>
         {([['scene','场景',150],['voice','语气 / 人设',400],['opener','开场白',300]] as const).map(([key,label,max])=><label className="match-field" key={key}>{label}<textarea maxLength={max} value={form[key]} onChange={e=>change({[key]:e.target.value})}/></label>)}
+        <details><summary>备选开场白（最多 4 条）</summary>
+          {(form.altOpeners??[]).map((line,i)=><label className="match-field" key={i}>备选 {i+1}<textarea maxLength={300} value={line}
+          onChange={e=>change({altOpeners:(form.altOpeners??[]).map((item,j)=>j===i?e.target.value:item)})}/>
+          <button type="button" onClick={()=>change({altOpeners:(form.altOpeners??[]).filter((_,j)=>j!==i)})}>移除备选 {i+1}</button></label>)}
+          {(form.altOpeners?.length??0)<4&&<button type="button" onClick={()=>change({altOpeners:[...(form.altOpeners??[]),'']})}>添加备选开场</button>}
+        </details>
         <div className="match-discovery-actions" aria-label="头像底色">{MATCH_CUSTOM_COLORS.map((color,i)=><button type="button" key={color} aria-label={"底色 "+(i+1)} aria-pressed={form.color===color} onClick={()=>change({color})}><span className="match-avatar-swatch" style={{backgroundColor:color}}/></button>)}</div>
         <label className="match-field">本地头像<input key={form.id} type="file" accept={MATCH_IMAGE_ACCEPT} onChange={e=>setFile(e.target.files?.[0]??null)}/></label>
         <div className="match-discovery-actions"><button type="button" onClick={()=>void draft()}>✨ AI 帮写人设与开场白</button>

@@ -1,3 +1,6 @@
+import {normalizeMatchQuestReceipts} from './matchQuestState';
+import {normalizeMatchAltOpeners} from './matchOpeners';
+import {normalizeMatchBookmark} from './matchBookmarks';
 import {normalizeMatchRecap,type MatchRecap} from './matchRecapModel';
 import {canTranslateMatchMessage,normalizeMatchTranslation,normalizeMatchVoiceRate,normalizeMatchVoicePitch} from './matchPresentation';
 import {normalizeMatchSecrets,type MatchSecretEntry} from './matchSecrets';
@@ -361,6 +364,8 @@ export interface MatchMessage {
   fateMeta?:MatchFate;
   innerThought?:string;
   translation?:string;
+  bookmark?:string;
+  bookmarkOnly?:true;
   callMeta?:MatchCallMeta;
   reaction?: MatchReaction;
   replyGroupId?: string;
@@ -404,6 +409,8 @@ export interface MatchRoomSettings {
 export interface MatchRoom {
   profileId: string;
   messages: MatchMessage[];
+  hasStarted?:true;
+  dailyQuestRewards?:string[];
   pinned: boolean;
   memories?: MatchRoomMemoryItem[];
   lastSummarizedCount?: number;
@@ -559,7 +566,7 @@ export const buildMatchRelationshipContext = (room: MatchRoom): string =>
   '【相处阶段：' + getMatchAffinityStage(room.affinity).label + '】按已有经历和对方反馈自然推进，不因阶段跳过相互了解；具体场景以剧情备注为准。';
 
 export const buildMatchAuxiliaryContext = (profile: MatchProfile, room: MatchRoom, limit: number): string => {
-  const recent = room.messages.filter(m => !m.callMeta && (m.imageKind === 'generated' ? Boolean(m.aiImageContext) : Boolean(m.content.trim())))
+  const recent = room.messages.filter(m => !m.bookmarkOnly && !m.callMeta && (m.imageKind === 'generated' ? Boolean(m.aiImageContext) : Boolean(m.content.trim())))
     .slice(-limit).map(m => (m.role === 'user' ? '对方' : profile.name) + '：' + m.content.slice(0, 180)
       + (m.imageKind === 'generated' && m.aiImageContext ? '（自己发过的照片：' + m.aiImageContext.slice(0, 160) + '）' : ''));
   return [buildMatchRelationshipContext(room),
@@ -571,6 +578,7 @@ export const buildMatchAuxiliaryContext = (profile: MatchProfile, room: MatchRoo
 
 export const appendMatchMessage = (room: MatchRoom, message: MatchMessage): MatchRoom => trackMatchMilestones(room, {
   ...room,
+  ...(message.role==='user'?{hasStarted:true as const}:{}),
   messages: [...room.messages, message].slice(-MAX_MATCH_MESSAGES),
   textMessageCount: matchTextCount(room) + Number(isMatchSummaryText(message)),
 }, message.timestamp);
@@ -673,6 +681,7 @@ export const resetMatchRoom = (
     room: {
       ...room,
       messages: [makeMatchMessage('assistant', profile.opener)],
+      hasStarted:undefined,
       memories: keepMemories ? room.memories : [],
       lastSummarizedCount: 0,
       textMessageCount: undefined,
@@ -898,6 +907,9 @@ export const parseMatchRooms = (raw: string | null, custom: readonly MatchProfil
         message && (message.role === 'assistant' || message.role === 'user') && typeof message.id === 'string'
         && typeof message.content === 'string' && typeof message.timestamp === 'number' && Number.isFinite(message.timestamp),
       ).map(message => {
+        if(message.bookmarkOnly===true){
+          return {id:message.id,role:'assistant' as const,content:'',timestamp:message.timestamp,bookmark:normalizeMatchBookmark(message.bookmark),bookmarkOnly:true as const};
+        }
         const validKind = validImageMessageId(message.id) ? matchImageKind(message.role, message.imageKind) : undefined;
         const slots = message.role === 'assistant' && Array.isArray(message.swipes)
           ? message.swipes.map((text, index) => ({ text, index })).filter(({text}) => typeof text === 'string' && Boolean(text.trim())).slice(-MAX_SWIPES_PER_MESSAGE)
@@ -917,6 +929,7 @@ export const parseMatchRooms = (raw: string | null, custom: readonly MatchProfil
         return {
           id: message.id,
           ...(translation?{translation}:{}),
+          ...(normalizeMatchBookmark(message.bookmark)?{bookmark:normalizeMatchBookmark(message.bookmark)}:{}),
           role: message.role,
           content: truncateMatchText(message.content, message.role === 'assistant' ? MAX_STORED_REPLY_LENGTH : MAX_MATCH_USER_INPUT_LENGTH),
           timestamp: message.timestamp,
@@ -945,6 +958,8 @@ export const parseMatchRooms = (raw: string | null, custom: readonly MatchProfil
       rooms[id] = {
         profileId: id,
         messages,
+        ...(Array.isArray(room.dailyQuestRewards)?{dailyQuestRewards:normalizeMatchQuestReceipts(room.dailyQuestRewards)}:{}),
+        ...(room.hasStarted===true||messages.some(m=>m.role==='user')?{hasStarted:true as const}:{}),
         pinned: room.pinned === true,
         milestones: normalizeMatchMilestones(room.milestones),
         ...(Array.isArray(room.promises)?{promises:normalizeMatchPromises(room.promises)}:{}),
@@ -1523,7 +1538,7 @@ export function trackMatchMilestones(previous: MatchRoom, next: MatchRoom, at = 
   return {...next,milestones:items};
 }
 export function matchReactionContext(messages: readonly MatchMessage[]): string {
-  const reply = [...messages].reverse().find(message => message.role === 'assistant' && (!message.imageKind || !!message.aiImageContext));
+  const reply = [...messages].reverse().find(message => !message.bookmarkOnly && message.role === 'assistant' && (!message.imageKind || !!message.aiImageContext));
   return reply?.reaction && MATCH_REACTIONS.includes(reply.reaction) ? '[用户刚对你的上一条消息点了 ' + reply.reaction + ' 回应]' : '';
 }
 export const MATCH_CUSTOM_PROFILES_KEY = 'ycy_match_custom_profiles_v1';
@@ -1550,14 +1565,21 @@ export function normalizeMatchCustomProfile(value: unknown): MatchProfile | null
   if (!value || typeof value !== 'object') return null;
   const item = value as Partial<MatchProfile>;
   if (typeof item.id !== 'string' || !/^custom_[a-z0-9_-]{1,64}$/i.test(item.id) || findMatchProfile(item.id)) return null;
-  const clean = (v: unknown, n: number) => typeof v === 'string' ? v.trim().slice(0,n) : '';
+  const clean = (v: unknown, n: number) => typeof v === 'string' ? Array.from(v.trim()).slice(0,n).join('') : '';
   const name = clean(item.name,24), opener = clean(item.opener,300);
   if (!name || !opener || (item.gender !== '男' && item.gender !== '女') || !Number.isInteger(item.age) || item.age! < 18 || item.age! > 120) return null;
   const avatar = item.avatarImageId;
+  const altOpeners=normalizeMatchAltOpeners(item.altOpeners,opener);
+  const atlasLimits={illustrated:16,photo:16,'men-roster':16,'women-reference':40,'chat-roster':102} as const;
+  const [sheet,cell]=Array.isArray(item.avatar)?item.avatar:[undefined,undefined];
+  const builtInAtlas=item.avatarAtlas===true&&typeof sheet==='string'&&Object.prototype.hasOwnProperty.call(atlasLimits,sheet)
+    &&typeof cell==='number'&&Number.isInteger(cell)&&cell>=0&&cell<atlasLimits[sheet as keyof typeof atlasLimits]
+    ?[sheet,cell] as MatchProfile['avatar']:undefined;
   return {id:item.id,isCustom:true,name,opener,gender:item.presentation==='伪娘'?'女':item.gender,age:item.age!,
     ...(item.presentation === '伪娘' ? {presentation:'伪娘'} : {}),
     ...(typeof avatar === 'string' && avatar.startsWith('match_avatar_' + item.id + '_') && validImageMessageId(avatar) ? {avatarImageId:avatar} : {}),
-    style:MATCH_STYLES.find(s => s === item.style) ?? '慢热', color:safeMatchColor(item.color), avatar:['illustrated',0],
+    style:MATCH_STYLES.find(s => s === item.style) ?? '慢热', color:safeMatchColor(item.color), avatar:builtInAtlas??['illustrated',0],
+    ...(builtInAtlas?{avatarAtlas:true as const}:{}),...(altOpeners.length?{altOpeners}:{}),
     scene:clean(item.scene,150) || '初次见面', voice:clean(item.voice,400) || '自然地用口语交流',
     sampleReplies:normalizeMatchSampleReplies(item.sampleReplies,item.style??'慢热')};
 }

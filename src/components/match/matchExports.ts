@@ -1,3 +1,4 @@
+import {buildMatchBookHtml} from '../../core/match/matchBook';
 import {matchExportSafeName} from '../../core/match/matchPresentation';
 export {matchExportSafeName};
 import type {MatchLetter} from '../../core/match/matchLetters';
@@ -26,9 +27,8 @@ export async function exportMatchPoster(name:string,text:string) {
     await exportBinaryFile('match-quote-'+Date.now()+'.png',png);
   } finally {URL.revokeObjectURL(url);if(canvas)canvas.width=1;}
 }
-export function exportMatchBook(name:string,room:MatchRoom,globalName = '') {
-  const html=exportTavernChatAsHtml({title:'与 '+name+' 的故事',charName:name,userName:room.settings?.userCallName||globalName||'你',messages:room.messages.map(m=>({id:m.id,role:m.role,timestamp:m.timestamp,content:m.content|| (m.imageKind?'[图片]':'')}))});
-  return exportTextFileWithResult('match-story-'+Date.now()+'.html',html);
+export function exportMatchBook(name:string,room:MatchRoom,globalName=''){
+  return exportTextFileWithResult('match-story-'+Date.now()+'.html',buildMatchBookHtml(name,room,globalName));
 }
 
 
@@ -148,5 +148,40 @@ export async function exportMatchRecapPoster(profile:MatchProfile,room:MatchRoom
   ctx.fillText(name+' · '+stats.messages+' 条消息 · '+stats.callCount+' 次连麦 · '+(room.promises?.filter(p=>p.done).length??0)+' 个兑现的约定',480,1201,800);
   const png=await new Promise<Blob>((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error('海报无法生成。')),'image/png'));
   await exportBinaryFile('关系回顾_'+matchExportSafeName(name)+'_'+Date.now()+'.png',png);
+ }finally{canvas.width=1;}
+}
+
+
+export async function exportMatchGroupPoster(room:MatchGroupRoom,profiles:readonly MatchProfile[],userCallName:string){
+ const canvas=document.createElement('canvas');canvas.width=960;canvas.height=1250;
+ try{
+  const ctx=canvas.getContext('2d');if(!ctx)throw new Error('Canvas 不可用。');
+  const bg=ctx.createLinearGradient(0,0,960,1250);bg.addColorStop(0,'#fff1e8');bg.addColorStop(1,'#e8e4fa');
+  ctx.fillStyle=bg;ctx.fillRect(0,0,960,1250);ctx.strokeStyle='#80618b';ctx.lineWidth=3;ctx.strokeRect(40,40,880,1170);
+  const members=room.memberIds.map(id=>profiles.find(p=>p.id===id)),names=new Map(profiles.map(p=>[p.id,p.name]));
+  ctx.textAlign='center';ctx.fillStyle='#5d3a61';ctx.font='bold 46px serif';ctx.fillText(room.name,480,140,810);
+  await Promise.all(members.map(async(p,i)=>{
+    const x=320+i*320,name=p?.name??'已移除角色',data=p?await extractMatchAvatarDataUrl(p).catch(()=>undefined):undefined;
+    const img=new Image();if(data)await new Promise<void>(done=>{img.onload=img.onerror=()=>done();img.src=data;});
+    ctx.save();ctx.beginPath();ctx.arc(x,275,65,0,2*Math.PI);ctx.clip();ctx.fillStyle='#855a84';ctx.fillRect(x-65,210,130,130);
+    if(img.naturalWidth)ctx.drawImage(img,x-65,210,130,130);
+    else{ctx.fillStyle='#fff';ctx.font='bold 42px serif';ctx.fillText(Array.from(name)[0]??'AI',x,290);}
+    ctx.restore();ctx.fillStyle='#5d3a61';ctx.font='30px sans-serif';ctx.fillText(name,x,389,280);
+  }));
+  ctx.font='30px serif';ctx.fillText((userCallName||'你')+' 与两位 AI 的小群',480,458,780);
+  ctx.font='24px sans-serif';ctx.fillText('场景 · '+Array.from(room.scene||'轻松聊聊').slice(0,40).join('')+'　｜　互动 '+room.messages.length+' 条',480,510,790);
+  ctx.textAlign='left';let y=610;
+  for(const m of room.messages.filter(m=>m.content.trim()).slice(-3)){
+    const who=m.role==='user'?(userCallName||'你'):(names.get(m.speakerId??'')??'AI');
+    ctx.fillStyle='#77405f';ctx.font='bold 27px serif';ctx.fillText(who,110,y,710);
+    ctx.fillStyle='#4b384f';ctx.font='29px serif';
+    const line=Array.from(m.content.trim().replace(/\s+/g,' ')),body=line.slice(0,66).join('')+(line.length>66?'…':'');
+    let part='',h=y+42;
+    for(const ch of body){if(ctx.measureText(part+ch).width>742){ctx.fillText(part,110,h);part='';h+=39;}part+=ch;}
+    if(part)ctx.fillText(part,110,h);
+    y+=190;
+  }
+  const png=await new Promise<Blob>((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error('纪念海报无法生成。')),'image/png'));
+  await exportBinaryFile('三人纪念_'+matchExportSafeName(room.name)+'_'+Date.now()+'.png',png);
  }finally{canvas.width=1;}
 }

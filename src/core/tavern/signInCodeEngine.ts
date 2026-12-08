@@ -1,3 +1,4 @@
+import {normalizeMatchDailyQuests} from '../match/matchQuestState';
 import {
   exportTavernRepository,
   commitTavernRepositoryBatch,
@@ -46,7 +47,7 @@ const restoreKind = (key: string): Pick<RestoreEntry, 'kind' | 'cardId'> => {
   if (archive) return { kind: 'archive', cardId: archive };
   const branch = key.match(/^ycy_tavern_branch_library_([a-zA-Z0-9_-]{1,160})$/)?.[1];
   if (branch) return { kind: 'branch', cardId: branch };
-  if ((LARGE_TAVERN_STORAGE_KEYS as readonly string[]).includes(key) || /^ycy_match_(?:custom_profiles|branches|moments|groups|letters|templates)_v1$/.test(key) || key.startsWith('ycy_tavern_immersive_group_')) return { kind: 'blob' };
+  if ((LARGE_TAVERN_STORAGE_KEYS as readonly string[]).includes(key) || /^ycy_match_(?:custom_profiles|branches|moments|groups|letters|templates|daily_quests)_v1$/.test(key) || key.startsWith('ycy_tavern_immersive_group_')) return { kind: 'blob' };
   return {};
 };
 
@@ -66,6 +67,7 @@ const validRestoreValue = (key: string, kind: RestoreEntry['kind'], value: unkno
   if (kind === 'archive') return Array.isArray(value) && value.every((entry) => isRecord(entry) && isMessageList(entry.messages));
   if (kind === 'branch') return Boolean(normalizeBranchLibrary(value));
   if (kind === 'blob') {
+    if(key==='ycy_match_daily_quests_v1')return !!normalizeMatchDailyQuests(value);
     if(key==='ycy_match_templates_v1')return isRecord(value)&&Array.isArray(value.scenes)&&Array.isArray(value.snippets);
     if (key === 'ycy_tavern_ai_matches') return isRecord(value) || Array.isArray(value);
     if (ARRAY_BLOBS.has(key)) return Array.isArray(value);
@@ -190,6 +192,7 @@ export class SignInCodeEngine {
     'ycy_match_groups_v1',
     'ycy_match_letters_v1',
     'ycy_match_templates_v1',
+    'ycy_match_daily_quests_v1',
     'ycy_usury_debt',
     'ycy_usury_interest_at',
     'ycy_wardrobe_state',

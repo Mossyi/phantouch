@@ -1,3 +1,4 @@
+import type {MatchDailyQuestsState,MatchQuestId} from '../../core/match/matchQuestState';
 import React, { lazy,Suspense,useMemo,useState } from 'react';
 import { Check, ChevronRight, Dices, Heart, MessageCircle, Moon, Pin, Search, Settings, ShieldOff, Shuffle, Sparkles, Sun, Trash2, X } from 'lucide-react';
 import { MatchAvatar } from './MatchAvatar';
@@ -7,11 +8,13 @@ import {MATCH_ROOM_TAGS,normalizeMatchRoomTag,type MatchRoomTag} from '../../cor
 import { MATCH_STYLES, getCombinedMatchProfiles, findMatchProfile, type MatchGroupFilter, type MatchProfile, type MatchStyle } from '../../core/match/matchProfiles';
 
 type MatchMode = 'blind' | 'choose' | 'scene' | 'swipe';
+const MatchDailyQuestsBar=lazy(()=>import('./MatchDailyQuestsBar').then(m=>({default:m.MatchDailyQuestsBar})));
 const MatchBondWallModal=lazy(()=>import('./MatchBondWallModal').then(m=>({default:m.MatchBondWallModal})));
 const MatchGlobalHistory=lazy(()=>import('./MatchGlobalHistory').then(m=>({default:m.MatchGlobalHistory})));
 const MatchSwipeDeck=lazy(()=>import('./MatchSwipeDeck').then(m=>({default:m.MatchSwipeDeck})));
 export type MatchFriendFilter = 'all' | 'favorites' | 'affinity' | 'unread';
 interface Props {
+  onQuestClaim(id:MatchQuestId,target:string):Promise<MatchDailyQuestsState>;
   onBondChat(profile:MatchProfile):void;
   onLocateHistory(profile:MatchProfile,id:string):void;
   onMoments():void;onGroups():void;onGlobalSettings():void;onMarkRead():void;
@@ -57,7 +60,7 @@ const MODES = [
 ] as const;
 
 export const MatchLobbyView = React.memo(function MatchLobbyView({
-  onBondChat,onLocateHistory,onMoments,onGroups,onGlobalSettings,onMarkRead,swipeProfiles,swipeReset,onSwipeChat,customProfiles,onlyNew,toggleOnlyNew,openCustom,daily,rotateDaily,returnProfile,onReturn,onSnooze,
+  onQuestClaim,onBondChat,onLocateHistory,onMoments,onGroups,onGlobalSettings,onMarkRead,swipeProfiles,swipeReset,onSwipeChat,customProfiles,onlyNew,toggleOnlyNew,openCustom,daily,rotateDaily,returnProfile,onReturn,onSnooze,
   globalSettings, lobbyJbEnabled, openPreset, toggleTheme, mode, setMode, group, setGroup, style, setStyle, age, setAge, onlyFavorites, toggleOnlyFavorites, favoriteSet, favoritesReady, favoritesNotice, toggleFavorite, ready, rooms, drafts, pending, eligible, visibleBatch, roundFinished, roundRemaining, candidateSearch, setCandidateSearch, search, setSearch, friendFilter, setFriendFilter, resetRound, resetFilters, canBackBatch, previousBatch, togglePreference, match, openMatch, confirmLobbyDeleteId, setConfirmLobbyDeleteId, handleDeleteRoom, toggleRoomPin, cleanUntouchedRooms, toast, notice
 }: Props) {
   const [bondWall,setBondWall]=useState(false);
@@ -83,6 +86,7 @@ export const MatchLobbyView = React.memo(function MatchLobbyView({
     <section className="match-view match-lobby" data-theme={globalSettings.theme} aria-label="AI 匹配" data-allow-scroll="true">
       {bondWall&&<Suspense fallback={null}><MatchBondWallModal profiles={allProfiles} rooms={rooms} favorites={favoriteSet} theme={globalSettings.theme} onClose={()=>setBondWall(false)} onOpen={p=>{setBondWall(false);onBondChat(p);}}/></Suspense>}
       <div className="match-inner">
+        {ready&&<Suspense fallback={null}><MatchDailyQuestsBar profiles={allProfiles} rooms={rooms} onClaim={onQuestClaim}/></Suspense>}
         {daily && <section className="match-round2-feature"><MatchAvatar profile={daily} /><div><strong>今日缘分 · {daily.name}</strong><small>{daily.scene}</small></div><div className="match-discovery-actions"><button type="button" onClick={()=>openMatch(daily)}>查看资料 / 打招呼</button><button type="button" onClick={rotateDaily}>换一位</button></div></section>}
         {returnProfile && <section className="match-round2-feature"><MatchAvatar profile={returnProfile}/><div><strong>💌 TA 好像有话想对你说</strong><small>{returnProfile.name}</small></div><div className="match-discovery-actions"><button type="button" onClick={onReturn}>回访</button><button type="button" onClick={onSnooze}>今日忽略</button></div></section>}
         <section className="match-hero" aria-labelledby="match-title">

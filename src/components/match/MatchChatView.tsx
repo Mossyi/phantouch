@@ -1,3 +1,5 @@
+import {matchOpeningOptions} from '../../core/match/matchOpeners';
+import type {MatchRoom} from '../../core/match/matchRooms';
 import React,{useRef} from 'react';
 import {shouldMatchQuoteSwipe} from '../../core/match/matchSocial';
 import type { MatchProfile } from '../../core/match/matchProfiles';
@@ -11,7 +13,9 @@ export type MatchMessageAction =
   | { kind: 'react'; reaction: MatchReaction }
   | { kind: 'swipe'; delta: number }
   | { kind: 'edit'; content: string; resend?: boolean }
-  | { kind: 'image'; description: string };
+  | { kind: 'image'; description: string }
+  | { kind: 'bookmark'; label: string }
+  | { kind: 'opener'; delta: number };
 
 type RowProps = {
   message: MatchMessage; profile: MatchProfile; timeDivider: boolean; located: boolean;
@@ -58,6 +62,7 @@ const MatchMessageRow = React.memo(function MatchMessageRow({
         onQuote={() => onAction(message, {kind:'quote'})}
         onStar={()=>onAction(message,{kind:'star'})} onPoster={()=>onAction(message,{kind:'poster'})}
         onReact={reaction=>onAction(message,{kind:'react',reaction})}
+        onBookmark={label=>onAction(message,{kind:'bookmark',label})}
         onPromise={()=>onAction(message,{kind:'promise'})}
         onRemember={() => onAction(message, {kind:'remember'})}
         onGenerateFromAttachment={description => onAction(message, {kind:'image', description})}
@@ -67,15 +72,16 @@ const MatchMessageRow = React.memo(function MatchMessageRow({
 });
 
 interface MatchChatViewProps {
-  messages: readonly MatchMessage[]; start: number; profile: MatchProfile;
+  messages: readonly MatchMessage[]; start: number; profile: MatchProfile; openingRoom?:MatchRoom;
   located: string | null; selected: string | null; lastAssistant?: string; lastUser?: string;
   busy: boolean; speaking: string | null; immersive: boolean; thinking:string|null;
   onAction: RowProps['onAction']; onPreview: RowProps['onPreview'];
 }
 
 export const MatchChatView = React.memo(function MatchChatView({
-  messages, start, profile, located, selected, lastAssistant, lastUser, busy, speaking, immersive, thinking, onAction, onPreview,
+  messages, start, profile, openingRoom, located, selected, lastAssistant, lastUser, busy, speaking, immersive, thinking, onAction, onPreview,
 }: MatchChatViewProps) {
+  const opening=openingRoom?matchOpeningOptions(openingRoom,profile):[];
   return <>{messages.slice(start).map((message, offset) => {
     const index = start + offset;
     const prev = messages[index - 1];
@@ -84,5 +90,9 @@ export const MatchChatView = React.memo(function MatchChatView({
       located={located === message.id} selected={selected === message.id} busy={busy}
       latest={index === messages.length - 1} lastAssistant={lastAssistant === message.id} lastUser={lastUser === message.id}
       speaking={speaking === message.id} thinking={thinking===message.id} translating={thinking===message.id+'-translation'} immersive={immersive} onAction={onAction} onPreview={onPreview} />;
-  })}</>;
+  })}{opening.length>1&&messages[0]&&<div className="match-opening-switch" aria-label="换条开场白">
+    <button type="button" disabled={busy} aria-label="上一条开场白" onClick={()=>onAction(messages[0],{kind:'opener',delta:-1})}>‹</button>
+    <span>换条开场白 · {opening.indexOf(messages[0].content)+1} / {opening.length}</span>
+    <button type="button" disabled={busy} aria-label="下一条开场白" onClick={()=>onAction(messages[0],{kind:'opener',delta:1})}>›</button>
+  </div>}</>;
 });

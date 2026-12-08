@@ -1,3 +1,4 @@
+import {normalizeMatchBookmark} from './matchBookmarks';
 export {matchRoomExportFileName} from './matchPresentation';
 import type {MatchProfile} from './matchProfiles';
 import {parseMatchRooms,type MatchRoom} from './matchRooms';
@@ -6,17 +7,21 @@ export const MAX_MATCH_ROOM_FILE_BYTES=2*1024*1024;
 const FORMAT='ycy-match-room';
 const plain=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const assertSize=(s:string)=>{if(s.length>MAX_MATCH_ROOM_FILE_BYTES||new TextEncoder().encode(s).byteLength>MAX_MATCH_ROOM_FILE_BYTES)throw new Error('房间 JSON 不能超过 2 MB。');};
-const localKeys=new Set(['innerThought','translation','wallpaperImageId','imageKind','aiImageContext','toolCalls','swipeToolCalls','connectionProfileId','voiceId']);
+const localKeys=new Set(['innerThought','translation','dailyQuestRewards','wallpaperImageId','imageKind','aiImageContext','toolCalls','swipeToolCalls','connectionProfileId','voiceId']);
 const scrub=(value:unknown,depth=0):unknown=>depth>12?undefined:typeof value==='string'?value.replace(/\bdata:[^;\s,]{1,128};base64,[\w+/=%-]*/gi,'[附件未包含在备份中]'):Array.isArray(value)?value.map(v=>scrub(v,depth+1)):plain(value)?Object.fromEntries(Object.entries(value).filter(([k])=>!localKeys.has(k)).map(([k,v])=>[k,scrub(v,depth+1)])):value;
 
 function project(room:MatchRoom,importing=false){
  const groupKeys=new Map<string,string>();
  const projected={
   ...room,profileId:room.profileId,settings:{...room.settings,hardwareEnabled:false},
-  messages:room.messages.filter(m=>m.imageKind!=='generated'||!!m.aiImageContext).map((m,i)=>{
+  messages:room.messages.filter(m=>m.imageKind!=='generated'||!!m.aiImageContext||!!normalizeMatchBookmark(m.bookmark)).map((m,i)=>{
    const id=importing?(globalThis.crypto?.randomUUID?.()??'import_'+i+'_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,12)):'backup_'+i;
+   const bookmark=normalizeMatchBookmark(m.bookmark);
+   if(m.bookmarkOnly||(m.imageKind==='generated'&&!m.aiImageContext)){
+    return {id,role:'assistant' as const,content:'',timestamp:m.timestamp,bookmark,bookmarkOnly:true};
+   }
    if(m.replyGroupId&&!groupKeys.has(m.replyGroupId))groupKeys.set(m.replyGroupId,id);
-   return {...m,id,replyGroupId:m.replyGroupId?groupKeys.get(m.replyGroupId):undefined,content:m.content|| (m.imageKind?'[图片未包含在备份中]':'')};
+   return {...m,id,bookmark,replyGroupId:m.replyGroupId?groupKeys.get(m.replyGroupId):undefined,content:m.content|| (m.imageKind?'[图片未包含在备份中]':'')};
   }),
  };
  return scrub(projected);
@@ -52,5 +57,5 @@ export async function prepareMatchRoomImport(original:MatchRoom,incoming:MatchRo
   }else await branches.addMatchBranch(original,'导入前主线');
  }
  if(!alive())throw new Error('当前会话已变化，未导入。');
- return {...incoming,pinned:original.pinned,draft:original.draft,unread:false,settings:{...incoming.settings,hardwareEnabled:false}};
+ return {...incoming,dailyQuestRewards:original.dailyQuestRewards,pinned:original.pinned,draft:original.draft,unread:false,settings:{...incoming.settings,hardwareEnabled:false}};
 }

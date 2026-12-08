@@ -1,3 +1,5 @@
+import {canBookmarkMatchMessage} from '../../core/match/matchBookmarks';
+import {MatchBookmarkEditor} from './MatchBookmarkEditor';
 import {canTranslateMatchMessage} from '../../core/match/matchPresentation';
 import {MATCH_GIFTS,MATCH_FATE_NAMES} from '../../core/match/matchSocial';
 import {canMatchInnerThought} from '../../core/match/matchRooms';
@@ -89,6 +91,7 @@ export interface MatchBubbleContentProps {
   thinking:boolean;
   translating:boolean;
   onTranslate():void;
+  onBookmark(label:string):void;
   onRegenerate: () => void;
   onSwipe: (delta: number) => void;
   onEditSave: (nextContent: string, resendAfter?: boolean) => void;
@@ -116,7 +119,7 @@ export const MatchBubbleContent = React.memo(function MatchBubbleContent({
   busy,
   speakingThis,
   onToggleSelect,
-  onSpeak,onThought,thinking,onTranslate,translating,
+  onSpeak,onThought,thinking,onTranslate,translating,onBookmark,
   onRegenerate,
   onSwipe,
   onEditSave,
@@ -129,6 +132,10 @@ export const MatchBubbleContent = React.memo(function MatchBubbleContent({
 }: MatchBubbleContentProps) {
   const [thoughtOpen,setThoughtOpen]=React.useState(false),[translationOpen,setTranslationOpen]=React.useState(false);
   React.useEffect(()=>{setThoughtOpen(false);setTranslationOpen(false);},[message.content]);
+  const detailsRef=React.useRef<HTMLDetailsElement>(null);
+  const [bookmarkEditor,setBookmarkEditor]=React.useState(false);
+  React.useEffect(()=>{if(detailsRef.current)detailsRef.current.open=false;},[selected,message.id]);
+  React.useEffect(()=>{setBookmarkEditor(false);},[message.id]);
   const [editing, setEditing] = useState(false);
   const [editText, setEditText] = useState(message.content);
   const [expandedAttach, setExpandedAttach] = useState<Record<number, boolean>>({});
@@ -151,7 +158,7 @@ export const MatchBubbleContent = React.memo(function MatchBubbleContent({
 
   const handleBubbleClick = (event: React.MouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement | null;
-    if (target?.closest('button, textarea, input, a, summary, .match-inner-thought, .match-translation')) return;
+    if (target?.closest('button, textarea, input, a, summary, .match-inner-thought, .match-translation, .match-bookmark-editor')) return;
     const selection = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
     if (selection && selection.trim().length > 0) return;
     onToggleSelect();
@@ -162,6 +169,7 @@ export const MatchBubbleContent = React.memo(function MatchBubbleContent({
   return (
     <div className={`match-bubble${selected ? ' match-bubble-selected' : ''}`} onClick={handleBubbleClick}>
       {renderStoredImage}
+      {message.bookmarkOnly&&<p className="match-media-label">原图片未包含在存档中</p>}
       {message.quotedText && <blockquote className="match-message-quote">{message.quotedText}</blockquote>}
 
       {editing ? (
@@ -251,12 +259,14 @@ export const MatchBubbleContent = React.memo(function MatchBubbleContent({
 
       {!editing&&thoughtOpen&&message.innerThought&&canMatchInnerThought(message)&&<p className="match-inner-thought">💭 {message.innerThought}</p>}
       {!editing&&translationOpen&&message.translation&&<p className="match-translation">🌐 {message.translation}</p>}
-      {!editing&&(message.starred||message.reaction||message.innerThought||message.translation)&&<div className="match-bubble-badges">
+      {!editing&&(message.starred||message.reaction||(message.innerThought&&canMatchInnerThought(message))||message.translation||message.bookmark)&&<div className="match-bubble-badges">
         {message.starred&&<span aria-label="已收藏金句">★</span>}
         {message.reaction&&<button type="button" aria-label={"取消回应 "+message.reaction} onClick={()=>message.reaction&&onReact(message.reaction)}>{message.reaction}</button>}
-        {message.innerThought&&<button type="button" aria-label="显示或收起心声" aria-expanded={thoughtOpen} onClick={()=>setThoughtOpen(x=>!x)}>💭</button>}
+        {message.innerThought&&canMatchInnerThought(message)&&<button type="button" aria-label="显示或收起心声" aria-expanded={thoughtOpen} onClick={()=>setThoughtOpen(x=>!x)}>💭</button>}
+        {message.bookmark&&<button type="button" disabled={busy} className="match-bookmark-badge" onClick={()=>setBookmarkEditor(x=>!x)}>📑 {message.bookmark}</button>}
         {message.translation&&<button type="button" aria-label="显示或收起译文" aria-expanded={translationOpen} onClick={()=>setTranslationOpen(x=>!x)}>🌐</button>}
       </div>}
+      {!editing&&bookmarkEditor&&<MatchBookmarkEditor message={message} onSave={onBookmark} onClose={()=>setBookmarkEditor(false)}/>}
       {!editing && (selected || isLatestAssistant) && (
         <div className={`match-msg-actions${selected ? ' match-msg-actions-full' : ''}`}>
           {message.role === 'assistant' && message.content && (
@@ -291,15 +301,18 @@ export const MatchBubbleContent = React.memo(function MatchBubbleContent({
                 </button>
               )}
               {message.content && <button type="button" onClick={onQuote}>引用回复</button>}
-              <details className="match-message-more"><summary>更多 ▾</summary><div className="match-msg-actions match-msg-actions-secondary">
+              <details className="match-message-more" ref={detailsRef} onClick={e=>{
+                if(e.target instanceof Element&&e.target.closest('button')&&detailsRef.current)detailsRef.current.open=false;
+              }}><summary>更多 ▾</summary><div className="match-msg-actions match-msg-actions-secondary">
+              {canBookmarkMatchMessage(message)&&<button type="button" disabled={busy} onClick={()=>setBookmarkEditor(true)}>{message.bookmark?"✏️ 修改书签":"📑 设为章节书签"}</button>}
               {canTranslateMatchMessage(message)&&<button type="button" disabled={translating||(!message.translation&&busy)} aria-expanded={translationOpen&&!!message.translation} onClick={()=>{if(message.translation){setTranslationOpen(x=>!x);return;}setTranslationOpen(true);onTranslate();}}>{translating?'翻译中…':message.translation?(translationOpen?'收起译文':'展开译文'):'🌐 翻译此条'}</button>}
               {message.content.trim()&&<button type="button" onClick={onPoster}>🖼️ 生成海报</button>}
               {message.content && <button type="button" onClick={onRemember}>记入记忆</button>}
               {!!message.content.trim()&&!message.imageKind&&!message.callMeta&&!message.fateMeta&&<button type="button" disabled={busy} onClick={onPromise}>📌 设为约定</button>}
-              <button type="button" disabled={busy} onClick={startEdit} aria-label="编辑消息">
+              {!message.bookmarkOnly&&<button type="button" disabled={busy} onClick={startEdit} aria-label="编辑消息">
                 <Pencil size={12} />
                 <span>编辑</span>
-              </button>
+              </button>}
               {!isLatest && <button type="button" disabled={busy} onClick={onFork}>从此分叉</button>}
               {!isLatest && (
                 <button type="button" disabled={busy} onClick={onRewind} aria-label="回溯到此条">

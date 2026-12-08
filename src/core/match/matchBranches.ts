@@ -12,7 +12,7 @@ const idOk=(v:unknown):v is string=>typeof v==='string'&&/^[a-z0-9_-]{1,80}$/i.t
 const branchTitle=(title:string)=>title.trim().slice(0,40)||'另一个可能';
 function snapshot(room:MatchRoom):MatchRoom {
   // Only timeline data belongs to the snapshot; the current room's consent/settings never roll back.
-  return {profileId:room.profileId,messages:room.messages,pinned:false,memories:room.memories,milestones:room.milestones,affinity:room.affinity,
+  return {profileId:room.profileId,messages:room.messages,hasStarted:room.hasStarted,pinned:false,memories:room.memories,milestones:room.milestones,affinity:room.affinity,
     textMessageCount:room.textMessageCount,lastSummarizedCount:room.lastSummarizedCount,summarizeRetryAt:room.summarizeRetryAt,callCount:room.callCount,callTotalSec:room.callTotalSec,
     promises:room.promises,secrets:room.secrets,activeDate:room.activeDate,dateRecap:room.dateRecap,recap:room.recap};
 }

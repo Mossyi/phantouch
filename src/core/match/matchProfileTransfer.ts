@@ -53,3 +53,12 @@ export async function prepareMatchImportedAvatar(data?:string) {
   if(!normalizeMatchImage(compressed))throw new Error('头像压缩后仍不可保存');
   return compressed;
 }
+
+
+export function cloneMatchProfileAsCustom(source:MatchProfile):MatchProfile {
+ const suffix='·自订';
+ return {id:newMatchCustomId(),isCustom:true,name:Array.from(source.name.trim()).slice(0,24-suffix.length).join('')+suffix,
+   gender:source.gender,presentation:source.presentation,age:source.age,style:source.style,color:source.color,
+   avatar:[...source.avatar],avatarAtlas:source.isCustom?source.avatarAtlas:true,
+   scene:source.scene,voice:source.voice,opener:source.opener,sampleReplies:[...source.sampleReplies]};
+}

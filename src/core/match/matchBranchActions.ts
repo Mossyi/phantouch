@@ -1,3 +1,6 @@
+import {deleteMatchMessage} from './matchRooms';
+import type {MatchProfile} from './matchProfiles';
+import {signalMatchQuest} from './matchQuestEvents';
 import {removeMatchImage,rewindMatchRoomTo,type MatchRoom} from './matchRooms';
 export type MatchBranchAction = {kind:'save';title:string}|{kind:'rename';id:string;title:string}|{kind:'switch'|'delete';id:string};
 export type MatchTimelineAction=MatchBranchAction|{kind:'fork';messageId:string}|{kind:'import';room:MatchRoom;original:MatchRoom};
@@ -28,4 +31,14 @@ export async function runMatchBranchAction({room,action,readLive,replaceTimeline
         if(!await replaceTimeline(fork))throw new Error('未能分叉；原主线仍保留。');
         showToast('已从此条分叉，原主线已保存。');
       }
+}
+
+
+export async function applyMatchHistoryBatch(kind:'star'|'delete',ids:readonly string[],profile:MatchProfile,live:MatchRoom,save:(old:MatchRoom,next:MatchRoom)=>Promise<void>){
+ const selected=new Set(ids),chosen=live.messages.filter(m=>selected.has(m.id));
+ const next=kind==='star'
+  ?{...live,messages:live.messages.map(m=>selected.has(m.id)&&m.content.trim()?{...m,starred:true}:m)}
+  :chosen.reduce((r,m)=>deleteMatchMessage(r,m.id,profile).room,live);
+ await save(live,next);
+ if(kind==='star'&&chosen.some(m=>!m.starred&&m.content.trim()))signalMatchQuest('bookmark');
 }
