@@ -241,11 +241,11 @@ export const resolveTavernImageApiKey = (
   llmApiKey: unknown,
 ): string => {
   if (provider === 'local_sd') return '';
-  if (provider === 'custom' || provider === 'siliconflow') return typeof imageApiKey === 'string' ? imageApiKey.trim().slice(0, 1000) : '';
+  if (provider === 'custom' || provider === 'siliconflow') return sanitizeApiKeyForHeader(imageApiKey, 1000);
   if (provider === 'volcengine_plan' && !isVolcengineArkApiBaseUrl(llmBaseUrl)) {
     throw new Error('火山 Plan 生图需要复用火山方舟 Key。请先在【系统设置】选择火山方舟或火山方舟 Plan 并保存 API Key，或改用【专用生图 API】。');
   }
-  return typeof llmApiKey === 'string' ? llmApiKey.trim().slice(0, 1000) : '';
+  return sanitizeApiKeyForHeader(llmApiKey, 1000);
 };
 
 export const generateTavernAiImage = async (options: TavernImageGenerationOptions): Promise<string> => {
@@ -257,7 +257,7 @@ export const generateTavernAiImage = async (options: TavernImageGenerationOption
   if (isTavernImageGenerationUnsupportedBaseUrl(baseUrl) && options.provider !== 'volcengine_plan') {
     throw new Error('火山方舟 Plan 仅支持对话，不能用于 AI 生图。请在酒馆【官网/迁移】的“AI 生图通道”选择“专用生图 API”，并配置支持 /images/generations 的图片模型。');
   }
-  const apiKey = sanitizeApiKeyForHeader(typeof options.apiKey === 'string' ? options.apiKey.slice(0, 1000) : '');
+  const apiKey = sanitizeApiKeyForHeader(options.apiKey, 1000);
   if (!localSd && !apiKey && !isLocalApiBaseUrl(baseUrl) && !parseLocalNetworkApiBaseUrl(baseUrl)) {
     throw new Error('请先配置 AI 生图 API Key');
   }
@@ -363,24 +363,39 @@ export const generateTavernAiImage = async (options: TavernImageGenerationOption
       : {
         model,
         prompt,
-        size: '1024x1024',
+        size: typeof options.imageSize === 'string' && /^\d{3,4}x\d{3,4}$/.test(options.imageSize.trim())
+          ? options.imageSize.trim()
+          : '1024x1024',
         n: 1,
-        response_format: 'b64_json',
+        ...(/gpt-image/i.test(model) ? {} : { response_format: 'b64_json' }),
       };
-  const { response, text } = await fetchTextWithTimeout(endpoint, {
+  const isGenericOpenAiBody = !localSd && !siliconFlow && !volcenginePlan;
+  const sendImageRequest = (payloadBody: Record<string, unknown>) => fetchTextWithTimeout(endpoint, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
       ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
     },
-    body: JSON.stringify(body),
+    body: JSON.stringify(payloadBody),
     signal: options.signal,
   }, {
     timeoutMs: 180_000,
     maxBytes: 20_000_000,
     timeoutMessage: 'AI 生图超过 180 秒，请稍后重试',
   });
+  let { response, text } = await sendImageRequest(body as Record<string, unknown>);
+  if (
+    !response.ok
+    && isGenericOpenAiBody
+    && (response.status === 400 || response.status === 422)
+    && 'response_format' in body
+    && /response_format|b64_json|unknown\s+parameter|unrecognized|not\s+supported/i.test(text)
+  ) {
+    const fallbackBody = { ...(body as Record<string, unknown>) };
+    delete fallbackBody.response_format;
+    ({ response, text } = await sendImageRequest(fallbackBody));
+  }
   if (!response.ok) {
     let detail = '';
     try {

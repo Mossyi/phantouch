@@ -1,10 +1,11 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity,
   Archive,
   Bookmark,
   Brain,
+  Copy,
   Eye,
   EyeOff,
   GitBranch,
@@ -95,47 +96,16 @@ export const TavernHeaderMoreMenuItems: React.FC<TavernHeaderMoreMenuItemsProps>
   onOpenCreatorNotes,
   onSelectProfile,
 }) => {
-  const savedProfiles = loadTavernConnectionProfiles();
+  const savedProfiles = useMemo(() => loadTavernConnectionProfiles(), [activeProfileId]);
   return (
     <>
+      <div className="px-2 pb-0.5 pt-1 text-[8.5px] font-black uppercase tracking-wider text-slate-400">会话与剧情</div>
       <button type="button" onClick={onOpenArchives} className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-600">
         <Archive className="h-3.5 w-3.5 text-pink-500" />存档与分支
       </button>
       <button type="button" onClick={onOpenMemory} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-emerald-50 hover:text-emerald-700">
         <span className="flex items-center gap-2"><Brain className="h-3.5 w-3.5 text-emerald-500" />长期记忆</span>
         {hasMemoryContext && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />}
-      </button>
-      <button type="button" onClick={onOpenVnStage} className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-amber-50 hover:text-amber-700">
-        <MonitorPlay className="h-3.5 w-3.5 text-amber-500" />VN 视觉小说舞台
-      </button>
-      <button type="button" onClick={onToggleWaifuMode} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-600">
-        <span className="flex items-center gap-2"><Sparkles className="h-3.5 w-3.5 text-pink-500" />伴聊悬浮立绘</span>
-        {waifuMode && <span className="rounded bg-pink-100 px-1 text-[8.5px] font-black text-pink-700">开启</span>}
-      </button>
-      <button type="button" onClick={onToggleGuidedBar} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-violet-50 hover:text-violet-700">
-        <span className="flex items-center gap-2"><span className="text-xs">🎯</span>单轮导演引导</span>
-        {hasGuidedPrompt && <span className="rounded bg-violet-100 px-1 text-[8.5px] font-black text-violet-700">待生效</span>}
-      </button>
-      <button type="button" onClick={onToggleInputHistory} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-sky-50 hover:text-sky-700">
-        <span className="flex items-center gap-2"><span className="text-xs">🕘</span>输入历史回溯</span>
-        {inputHistoryCount > 0 && <span className="text-[9px] font-mono text-slate-400">{inputHistoryCount}</span>}
-      </button>
-      <button type="button" onClick={onToggleChatSysPromptBar} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-emerald-50 hover:text-emerald-700">
-        <span className="flex items-center gap-2"><span className="text-xs">📝</span>本会话系统指令</span>
-        {hasChatSysPromptOverride && <span className="rounded bg-emerald-100 px-1 text-[8.5px] font-black text-emerald-700">已覆写</span>}
-      </button>
-      <button type="button" onClick={onTogglePersonaSwitcher} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-amber-50 hover:text-amber-700">
-        <span className="flex items-center gap-2"><span className="text-xs">🎭</span>1秒切玩家马甲</span>
-      </button>
-      <button type="button" onClick={onOpenModelArena} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-rose-50 hover:text-rose-700">
-        <span className="flex items-center gap-2"><span className="text-xs">⚔️</span>双模型 A/B 擂台</span>
-      </button>
-      <button type="button" onClick={onOpenChatTransfer} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700">
-        <span className="flex items-center gap-2"><span className="text-xs">🔁</span>跨角色无损转档</span>
-      </button>
-      <button type="button" onClick={onToggleQrBar} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-700">
-        <span className="flex items-center gap-2"><span className="text-xs">⚡</span>Quick Reply 快捷条</span>
-        {showQrBar && <span className="rounded bg-pink-100 px-1 text-[8.5px] font-black text-pink-700">开启</span>}
       </button>
       <button type="button" onClick={onToggleChapterToc} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-amber-50 hover:text-amber-700">
         <span className="flex items-center gap-2"><span className="text-xs">📖</span>剧情章节目录</span>
@@ -147,25 +117,63 @@ export const TavernHeaderMoreMenuItems: React.FC<TavernHeaderMoreMenuItemsProps>
           <span className="rounded bg-emerald-100 px-1 text-[8.5px] font-black text-emerald-700">省~{estimatedSavedTokens}</span>
         </button>
       )}
-      {v3AssetCount > 0 && (
-        <button type="button" onClick={onOpenV3Assets} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700">
-          <span className="flex items-center gap-2"><span className="text-xs">📦</span>V3 内嵌资产库</span>
-          <span className="rounded bg-indigo-100 px-1 text-[8.5px] font-black text-indigo-700">{v3AssetCount}</span>
-        </button>
-      )}
       <button type="button" onClick={onOpenGroupModal} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-600">
         <span className="flex items-center gap-2"><Users className="h-3.5 w-3.5 text-pink-500" />多人酒馆群聊</span>
         {isGroupScene && <span className="rounded bg-pink-100 px-1 text-[8.5px] font-black text-pink-700">群像</span>}
       </button>
-      <button type="button" onClick={onToggleCallMenu} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-emerald-50 hover:text-emerald-700">
-        <span className="flex items-center gap-2"><Phone className="h-3.5 w-3.5 text-emerald-600" />语音通话</span>
-        {hasScheduledCall && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />}
+      <button type="button" onClick={onOpenChatTransfer} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700">
+        <span className="flex items-center gap-2"><span className="text-xs">🔁</span>跨角色无损转档</span>
       </button>
       {hasCreatorNotes && (
         <button type="button" onClick={onOpenCreatorNotes} className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-amber-800 hover:bg-amber-50">
           <StickyNote className="h-3.5 w-3.5 text-amber-500" />作者说明
         </button>
       )}
+
+      <div className="my-1 border-t border-pink-100/80" />
+      <div className="px-2 pb-0.5 pt-0.5 text-[8.5px] font-black uppercase tracking-wider text-slate-400">界面与视听</div>
+      <button type="button" onClick={onOpenVnStage} className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-amber-50 hover:text-amber-700">
+        <MonitorPlay className="h-3.5 w-3.5 text-amber-500" />VN 视觉小说舞台
+      </button>
+      <button type="button" onClick={onToggleWaifuMode} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-600">
+        <span className="flex items-center gap-2"><Sparkles className="h-3.5 w-3.5 text-pink-500" />伴聊悬浮立绘</span>
+        {waifuMode && <span className="rounded bg-pink-100 px-1 text-[8.5px] font-black text-pink-700">开启</span>}
+      </button>
+      <button type="button" onClick={onToggleCallMenu} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-emerald-50 hover:text-emerald-700">
+        <span className="flex items-center gap-2"><Phone className="h-3.5 w-3.5 text-emerald-600" />语音通话</span>
+        {hasScheduledCall && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />}
+      </button>
+      <button type="button" onClick={onToggleQrBar} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-700">
+        <span className="flex items-center gap-2"><span className="text-xs">⚡</span>Quick Reply 快捷条</span>
+        {showQrBar && <span className="rounded bg-pink-100 px-1 text-[8.5px] font-black text-pink-700">开启</span>}
+      </button>
+      {v3AssetCount > 0 && (
+        <button type="button" onClick={onOpenV3Assets} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700">
+          <span className="flex items-center gap-2"><span className="text-xs">📦</span>V3 内嵌资产库</span>
+          <span className="rounded bg-indigo-100 px-1 text-[8.5px] font-black text-indigo-700">{v3AssetCount}</span>
+        </button>
+      )}
+
+      <div className="my-1 border-t border-pink-100/80" />
+      <div className="px-2 pb-0.5 pt-0.5 text-[8.5px] font-black uppercase tracking-wider text-slate-400">导演与模型</div>
+      <button type="button" onClick={onToggleGuidedBar} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-violet-50 hover:text-violet-700">
+        <span className="flex items-center gap-2"><span className="text-xs">🎯</span>单轮导演引导</span>
+        {hasGuidedPrompt && <span className="rounded bg-violet-100 px-1 text-[8.5px] font-black text-violet-700">待生效</span>}
+      </button>
+      <button type="button" onClick={onToggleChatSysPromptBar} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-emerald-50 hover:text-emerald-700">
+        <span className="flex items-center gap-2"><span className="text-xs">📝</span>本会话系统指令</span>
+        {hasChatSysPromptOverride && <span className="rounded bg-emerald-100 px-1 text-[8.5px] font-black text-emerald-700">已覆写</span>}
+      </button>
+      <button type="button" onClick={onTogglePersonaSwitcher} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-amber-50 hover:text-amber-700">
+        <span className="flex items-center gap-2"><span className="text-xs">🎭</span>1秒切玩家马甲</span>
+      </button>
+      <button type="button" onClick={onToggleInputHistory} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-sky-50 hover:text-sky-700">
+        <span className="flex items-center gap-2"><span className="text-xs">🕘</span>输入历史回溯</span>
+        {inputHistoryCount > 0 && <span className="text-[9px] font-mono text-slate-400">{inputHistoryCount}</span>}
+      </button>
+      <button type="button" onClick={onOpenModelArena} className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-slate-700 hover:bg-rose-50 hover:text-rose-700">
+        <span className="flex items-center gap-2"><span className="text-xs">⚔️</span>双模型 A/B 擂台</span>
+      </button>
       {savedProfiles.length > 0 && (
         <>
           <div className="my-1 border-t border-pink-100" />
@@ -267,6 +275,7 @@ export interface TavernAssistantContextMenuProps {
   itemizedSnapshot: { persisted?: boolean } | null;
   onClose: () => void;
   onEdit: (msg: ChatMsg) => void;
+  onCopyMessage?: (msg: ChatMsg) => void;
   onToggleBookmark: (msg: ChatMsg) => void;
   onContinue: (msg: ChatMsg) => void;
   onRegenerate: (msg: ChatMsg) => void;
@@ -289,6 +298,7 @@ export const TavernAssistantContextMenu: React.FC<TavernAssistantContextMenuProp
   itemizedSnapshot,
   onClose,
   onEdit,
+  onCopyMessage,
   onToggleBookmark,
   onContinue,
   onRegenerate,
@@ -311,6 +321,16 @@ export const TavernAssistantContextMenu: React.FC<TavernAssistantContextMenuProp
         <button type="button" onClick={() => { onEdit(msg); onClose(); }} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[11px] font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-600">
           <Pencil className="h-3.5 w-3.5 text-pink-500" />{msg.role === 'assistant' ? '编辑 AI 回复' : '编辑消息'}
         </button>
+        {onCopyMessage && (
+          <button
+            type="button"
+            data-testid="ctx-copy-message-btn"
+            onClick={() => { onCopyMessage(msg); onClose(); }}
+            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[11px] font-bold text-slate-700 hover:bg-sky-50 hover:text-sky-700"
+          >
+            <Copy className="h-3.5 w-3.5 text-sky-500" />复制全文
+          </button>
+        )}
         <button type="button" onClick={() => { onToggleBookmark(msg); onClose(); }} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[11px] font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-600">
           <Bookmark className={`h-3.5 w-3.5 ${isBookmarked ? 'text-amber-500 fill-amber-500' : 'text-pink-500'}`} />
           {isBookmarked ? '取消收藏' : '收藏消息'}
@@ -331,11 +351,11 @@ export const TavernAssistantContextMenu: React.FC<TavernAssistantContextMenuProp
           </button>
         )}
         {msg.role === 'assistant' && (
-          <button type="button" onClick={() => onSaveCheckpoint(msg)} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[11px] font-bold text-slate-700 hover:bg-amber-50 hover:text-amber-600">
+          <button type="button" onClick={() => { onSaveCheckpoint(msg); onClose(); }} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[11px] font-bold text-slate-700 hover:bg-amber-50 hover:text-amber-600">
             <GitBranch className="h-3.5 w-3.5 text-amber-500" />保存消息检查点
           </button>
         )}
-        <button type="button" onClick={() => onForkBranch(msg)} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[11px] font-bold text-indigo-700 hover:bg-indigo-50">
+        <button type="button" onClick={() => { onForkBranch(msg); onClose(); }} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[11px] font-bold text-indigo-700 hover:bg-indigo-50">
           <GitBranch className="h-3.5 w-3.5 text-indigo-500" />从此楼分叉新分支
         </button>
         {msg.role === 'assistant' && itemizedSnapshot && (

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { GitBranch, GitCommitHorizontal, RotateCcw, Search, X } from 'lucide-react';
 import type { TavernChatArchive } from '../../core/tavern/tavernData';
@@ -224,6 +224,14 @@ export const TavernBranchTreeModal: React.FC<TavernBranchTreeModalProps> = ({
   const [selectedId, setSelectedId] = useState<string | null>(activeArchiveId);
   const [diffLeftId, setDiffLeftId] = useState<string>('');
   const [diffRightId, setDiffRightId] = useState<string>('');
+  const [diffShowAll, setDiffShowAll] = useState(false);
+  const graphScrollRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (open) {
+      setSelectedId(activeArchiveId);
+      setDiffShowAll(false);
+    }
+  }, [open, activeArchiveId]);
 
   const filteredArchives = useMemo(() => {
     if (kindFilter === 'all') return archives;
@@ -401,7 +409,7 @@ export const TavernBranchTreeModal: React.FC<TavernBranchTreeModalProps> = ({
                         </div>
                         {diff.leftOnly.length === 0 ? (
                           <p className="text-[9.5px] text-slate-400">分叉点后无新增消息</p>
-                        ) : diff.leftOnly.slice(0, 8).map((m, idx) => (
+                        ) : (diffShowAll ? diff.leftOnly : diff.leftOnly.slice(0, 8)).map((m, idx) => (
                           <div key={m.id || idx} className="rounded-lg bg-white p-1.5 text-[9.5px] text-slate-700 shadow-2xs">
                             <span className="font-black text-pink-600 mr-1">#{diff.commonCount + idx + 1} {m.role === 'user' ? '你' : 'AI'}:</span>
                             <span className="line-clamp-3">{m.content}</span>
@@ -415,7 +423,7 @@ export const TavernBranchTreeModal: React.FC<TavernBranchTreeModalProps> = ({
                         </div>
                         {diff.rightOnly.length === 0 ? (
                           <p className="text-[9.5px] text-slate-400">分叉点后无新增消息</p>
-                        ) : diff.rightOnly.slice(0, 8).map((m, idx) => (
+                        ) : (diffShowAll ? diff.rightOnly : diff.rightOnly.slice(0, 8)).map((m, idx) => (
                           <div key={m.id || idx} className="rounded-lg bg-white p-1.5 text-[9.5px] text-slate-700 shadow-2xs">
                             <span className="font-black text-violet-600 mr-1">#{diff.commonCount + idx + 1} {m.role === 'user' ? '你' : 'AI'}:</span>
                             <span className="line-clamp-3">{m.content}</span>
@@ -423,13 +431,47 @@ export const TavernBranchTreeModal: React.FC<TavernBranchTreeModalProps> = ({
                         ))}
                       </div>
                     </div>
+                    {(diff.leftOnly.length > 8 || diff.rightOnly.length > 8) && (
+                      <div className="flex justify-center">
+                        <button
+                          type="button"
+                          onClick={() => setDiffShowAll((v) => !v)}
+                          className="rounded-full border border-pink-200 bg-white px-3.5 py-1 text-[9.5px] font-black text-pink-700 hover:bg-pink-50"
+                        >
+                          {diffShowAll
+                            ? '收起至前 8 条分叉消息'
+                            : `展开全部分叉消息（A 共 ${diff.leftOnly.length} 条 · B 共 ${diff.rightOnly.length} 条）`}
+                        </button>
+                      </div>
+                    )}
                   </>
                 )}
               </div>
             );
           })() : viewMode === 'graph' ? (
             <div className="mt-3 space-y-3">
-              <div className="overflow-auto rounded-2xl border border-pink-100 bg-gradient-to-br from-slate-50/70 via-white to-pink-50/30 p-2">
+              {activeArchiveId && graph.nodes.some((n) => n.archive.id === activeArchiveId) && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const activeNode = graph.nodes.find((n) => n.archive.id === activeArchiveId);
+                      const box = graphScrollRef.current;
+                      if (!activeNode || !box) return;
+                      setSelectedId(activeArchiveId);
+                      box.scrollTo({
+                        left: Math.max(0, activeNode.x - box.clientWidth / 2),
+                        top: Math.max(0, activeNode.y - box.clientHeight / 2),
+                        behavior: 'smooth',
+                      });
+                    }}
+                    className="rounded-full border border-pink-200 bg-pink-50/80 px-2.5 py-0.5 text-[9.5px] font-black text-pink-700 hover:bg-pink-100"
+                  >
+                    🎯 定位当前线
+                  </button>
+                </div>
+              )}
+              <div ref={graphScrollRef} className="max-h-72 overflow-auto rounded-2xl border border-pink-100 bg-gradient-to-br from-slate-50/70 via-white to-pink-50/30 p-2">
                 <svg
                   width={graph.width}
                   height={graph.height}

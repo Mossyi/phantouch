@@ -43,9 +43,11 @@ import {
   type TavernGroupChatSettings,
 } from '../../core/tavern/tavernGroupChat';
 import {
-  cleanTavernStorageKeys,
+  cleanTavernStorageItemsAsync,
   formatBytesReadable,
   scanTavernStorageDataMaid,
+  scanTavernStorageDataMaidAsync,
+  type TavernDataMaidReport,
 } from '../../core/tavern/tavernDataMaid';
 import {
   sanitizeCreatorNotesText,
@@ -322,9 +324,24 @@ export const TavernDataMaidModal: React.FC<TavernDataMaidModalProps> = ({
   onCleaned,
 }) => {
   const [refreshTick, setRefreshTick] = useState(0);
-  const report = useMemo(() => (open ? scanTavernStorageDataMaid(validCardIds) : null), [open, validCardIds, refreshTick]);
+  const syncReport = useMemo(() => (open ? scanTavernStorageDataMaid(validCardIds) : null), [open, validCardIds, refreshTick]);
+  const [asyncReport, setAsyncReport] = useState<TavernDataMaidReport | null>(null);
+  const report = asyncReport ?? syncReport;
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [resultNotice, setResultNotice] = useState('');
+  const [cleaning, setCleaning] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setAsyncReport(null);
+      return;
+    }
+    let cancelled = false;
+    void scanTavernStorageDataMaidAsync(validCardIds).then((next) => {
+      if (!cancelled) setAsyncReport(next);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [open, validCardIds, refreshTick]);
 
   useEffect(() => {
     if (open) {
@@ -348,15 +365,20 @@ export const TavernDataMaidModal: React.FC<TavernDataMaidModalProps> = ({
     setSelectedKeys(new Set(report.items.filter((i) => i.safeToDelete).map((i) => i.storageKey)));
   };
 
-  const handleClean = () => {
+  const handleClean = async () => {
     const keys = [...selectedKeys];
-    if (keys.length === 0) return;
-    const selectedLarge = new Set(report.items.filter((item) => item.category === 'large_session' && selectedKeys.has(item.storageKey)).map((item) => item.storageKey));
-    const res = cleanTavernStorageKeys(keys, getValidCardIds(), selectedLarge);
-    setSelectedKeys(new Set());
-    setResultNotice(`已安全清理 ${res.removedCount} 项，释放 ${formatBytesReadable(res.freedBytes)}`);
-    setRefreshTick((t) => t + 1);
-    onCleaned?.(res.removedCount, res.freedBytes);
+    if (keys.length === 0 || cleaning) return;
+    setCleaning(true);
+    try {
+      const selectedLarge = new Set(report.items.filter((item) => item.category === 'large_session' && selectedKeys.has(item.storageKey)).map((item) => item.storageKey));
+      const res = await cleanTavernStorageItemsAsync(keys, getValidCardIds(), selectedLarge);
+      setSelectedKeys(new Set());
+      setResultNotice(`已安全清理 ${res.removedCount} 项，释放 ${formatBytesReadable(res.freedBytes)}`);
+      setRefreshTick((t) => t + 1);
+      onCleaned?.(res.removedCount, res.freedBytes);
+    } finally {
+      setCleaning(false);
+    }
   };
 
   const usagePct = Math.min(100, Math.round((report.totalLocalStorageBytes / report.estimatedQuotaBytes) * 100));
@@ -382,8 +404,11 @@ export const TavernDataMaidModal: React.FC<TavernDataMaidModalProps> = ({
 
         <div className="overflow-y-auto p-4 space-y-3">
           <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-3 space-y-1.5">
-            <div className="flex items-center justify-between text-[11px] font-bold text-slate-700">
-              <span>本地 LocalStorage 已用：{formatBytesReadable(report.totalLocalStorageBytes)}</span>
+            <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-bold text-slate-700">
+              <span>LocalStorage：{formatBytesReadable(report.totalLocalStorageBytes)}</span>
+              {typeof report.totalIndexedDbBytes === 'number' && report.totalIndexedDbBytes > 0 && (
+                <span className="text-indigo-600">IndexedDB：{formatBytesReadable(report.totalIndexedDbBytes)}</span>
+              )}
               <span className="text-emerald-600">可安全释放：{formatBytesReadable(report.reclaimableBytes)}</span>
             </div>
             <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
@@ -412,12 +437,12 @@ export const TavernDataMaidModal: React.FC<TavernDataMaidModalProps> = ({
               </button>
               <button
                 type="button"
-                disabled={selectedKeys.size === 0}
-                onClick={handleClean}
+                disabled={selectedKeys.size === 0 || cleaning}
+                onClick={() => void handleClean()}
                 className="flex items-center gap-1 rounded-lg bg-rose-500 px-2.5 py-1 text-[10px] font-bold text-white disabled:opacity-40"
               >
                 <Trash2 className="h-3 w-3" />
-                清理已选 ({selectedKeys.size})
+                {cleaning ? '清理中…' : `清理已选 (${selectedKeys.size})`}
               </button>
             </div>
           </div>

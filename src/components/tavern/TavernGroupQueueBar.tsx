@@ -143,7 +143,7 @@ export const TavernGroupQueueBar: React.FC<TavernGroupQueueBarProps> = ({
                 onClick={() => onJumpToFront(item.card.id)}
                 title={`让 ${displayName} 插队到下一位发言`}
                 aria-label={`让 ${displayName} 插队`}
-                className="rounded-full p-0.5 text-indigo-600 hover:bg-indigo-100 disabled:opacity-40"
+                className="rounded-full p-1.5 text-indigo-600 hover:bg-indigo-100 disabled:opacity-40"
               >
                 <ArrowUpToLine className="h-2.5 w-2.5" />
               </button>
@@ -154,7 +154,7 @@ export const TavernGroupQueueBar: React.FC<TavernGroupQueueBarProps> = ({
               onClick={() => onToggleSkip(item.card.id)}
               title={item.isSkipped ? `恢复 ${displayName} 本轮发言` : `临时跳过 ${displayName} 本轮`}
               aria-label={item.isSkipped ? `恢复 ${displayName}` : `跳过 ${displayName}`}
-              className={`rounded-full p-0.5 transition disabled:opacity-40 ${
+              className={`rounded-full p-1.5 transition disabled:opacity-40 ${
                 item.isSkipped ? 'text-emerald-600 hover:bg-emerald-50' : 'text-slate-400 hover:bg-slate-100 hover:text-amber-600'
               }`}
             >
@@ -167,7 +167,7 @@ export const TavernGroupQueueBar: React.FC<TavernGroupQueueBarProps> = ({
                 onClick={() => onSpeakNow(item.card)}
                 title={`立即让 ${displayName} 发言`}
                 aria-label={`立即让 ${displayName} 发言`}
-                className="rounded-full p-0.5 text-pink-600 hover:bg-pink-50 disabled:opacity-40"
+                className="rounded-full p-1.5 text-pink-600 hover:bg-pink-50 disabled:opacity-40"
               >
                 <Play className="h-2.5 w-2.5" />
               </button>

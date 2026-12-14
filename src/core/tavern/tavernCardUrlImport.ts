@@ -138,10 +138,12 @@ const parseCardWithFormat = async (
 
   const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
   if (format === 'png') {
-    if (bytes.byteLength <= MAX_PNG_CARD_BYTES && await TavernCardParser.readEmbeddedCharacterJsonAsync(buf)) {
-      const file = new File([buf], fileNameFromUrl(options.url || '', 'png'), { type: 'image/png' });
-      const card = await TavernCardParser.parsePngCard(file);
-      if (card) return { card, format };
+    if (bytes.byteLength <= MAX_PNG_CARD_BYTES) {
+      const embeddedJson = await TavernCardParser.readEmbeddedCharacterJsonAsync(buf);
+      if (embeddedJson) {
+        const card = await TavernCardParser.parsePngCardFromBuffer(buf, fileNameFromUrl(options.url || '', 'png'), embeddedJson);
+        if (card) return { card, format };
+      }
     }
     if (!hasZipCentralDirectory(bytes)) {
       if (bytes.byteLength > MAX_PNG_CARD_BYTES) throw new Error('PNG 角色卡不能超过 10 MB');

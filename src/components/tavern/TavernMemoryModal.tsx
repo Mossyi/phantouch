@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { Braces, Brain, RotateCcw, Save, Sparkles, Square, Trash2, X } from 'lucide-react';
 import {
   createEpisodicChunk,
@@ -70,6 +70,35 @@ export const TavernMemoryModal: React.FC<TavernMemoryModalProps> = ({
   onAdoptUnplacedSummary,
   onNotice,
 }) => {
+  const initialDraftSnapshotRef = useRef<string>('');
+  const wasOpenRef = useRef(false);
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      initialDraftSnapshotRef.current = JSON.stringify(memoryDraft);
+    }
+    wasOpenRef.current = open;
+  }, [open, memoryDraft]);
+
+  const recallPreview = useMemo(() => {
+    if (!open) return { hits: [] as ReturnType<typeof recallTavernHistory>['hits'] };
+    const visibleMessages = messages.filter((message) => !message.hiddenFromAi);
+    const latestUser = [...visibleMessages].reverse().find((message) => message.role === 'user')?.content || '';
+    return recallTavernHistory(visibleMessages, latestUser, {
+      enabled: memoryDraft.recallEnabled !== false,
+      blockedMessageIds: memoryDraft.blockedMessageIds,
+      excludeMessageIds: visibleMessages.slice(-8).map((message) => message.id),
+    });
+  }, [open, messages, memoryDraft.recallEnabled, memoryDraft.blockedMessageIds]);
+
+  const isMemoryDirty = open && initialDraftSnapshotRef.current !== '' && JSON.stringify(memoryDraft) !== initialDraftSnapshotRef.current;
+
+  const handleCloseWithGuard = () => {
+    if (isMemoryDirty && typeof window !== 'undefined' && !window.confirm('长期记忆有未保存的编辑内容，确定放弃并关闭吗？')) {
+      return;
+    }
+    onClose();
+  };
+
   if (!open) return null;
 
   const hasCardContextOverride = memoryDraft.contextWindowTokens !== undefined || memoryDraft.historyMessages !== undefined;
@@ -100,7 +129,15 @@ export const TavernMemoryModal: React.FC<TavernMemoryModalProps> = ({
       <div className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/[0.98] backdrop-blur-xl shadow-2xl">
         <div className="flex items-start justify-between border-b border-pink-100 px-4 py-3">
           <div>
-            <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800"><Brain className="h-4 w-4 text-pink-500" />长期记忆与上下文</h3>
+            <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800">
+              <Brain className="h-4 w-4 text-pink-500" />
+              长期记忆与上下文
+              {isMemoryDirty && (
+                <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[8.5px] font-black text-amber-800">
+                  未保存
+                </span>
+              )}
+            </h3>
             <p className="mt-1 text-[9px] text-slate-500">固定事实跨分支保留。剧情摘要和原文召回只属于当前这条对话。</p>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
@@ -112,7 +149,7 @@ export const TavernMemoryModal: React.FC<TavernMemoryModalProps> = ({
               <Braces className="h-3 w-3 shrink-0" />
               变量 ({chatVariablesCount})
             </button>
-            <button onClick={onClose} aria-label="关闭长期记忆" className="shrink-0 rounded-lg border border-pink-100 bg-white p-1.5 text-slate-400 hover:text-slate-600"><X className="h-4 w-4" /></button>
+            <button onClick={handleCloseWithGuard} aria-label="关闭长期记忆" className="shrink-0 rounded-lg border border-pink-100 bg-white p-1.5 text-slate-400 hover:text-slate-600"><X className="h-4 w-4" /></button>
           </div>
         </div>
 
@@ -454,25 +491,21 @@ export const TavernMemoryModal: React.FC<TavernMemoryModalProps> = ({
           <div className="rounded-2xl border border-pink-100 bg-white/90 p-3">
             <label className="flex items-center justify-between text-[10px] font-bold text-slate-800">召回更早的原文<input type="checkbox" checked={memoryDraft.recallEnabled !== false} onChange={(event) => setMemoryDraft({ ...memoryDraft, recallEnabled: event.target.checked })} className="h-4 w-4 accent-pink-500" /></label>
             <p className="mt-1 text-[8px] leading-relaxed text-slate-500">按字词和中文连续片段找当前分支里更早的原话，不是语义理解。没有重叠就不引用，也不会编造出处。最近几条已经在上下文里的消息不会重复引用。</p>
-            {(() => {
-              const visibleMessages = messages.filter((message) => !message.hiddenFromAi);
-              const latestUser = [...visibleMessages].reverse().find((message) => message.role === 'user')?.content || '';
-              const preview = recallTavernHistory(visibleMessages, latestUser, {
-                enabled: memoryDraft.recallEnabled !== false,
-                blockedMessageIds: memoryDraft.blockedMessageIds,
-                excludeMessageIds: visibleMessages.slice(-8).map((message) => message.id),
-              });
-              if (preview.hits.length === 0) return <p className="mt-2 text-[9px] text-slate-400">按当前最后一句，没有可引用的更早原文。</p>;
-              return <div className="mt-2 space-y-1.5">{preview.hits.map((hit) => (
-                <div key={hit.messageId} className="rounded-xl border border-pink-100 bg-pink-50/40 p-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[8px] font-bold text-slate-500">{hit.role === 'user' ? '玩家' : '角色'} · {hit.messageId}</span>
-                    <button type="button" onClick={() => setMemoryDraft({ ...memoryDraft, blockedMessageIds: [...new Set([...(memoryDraft.blockedMessageIds || []), hit.messageId])] })} className="text-[8px] font-bold text-rose-600">屏蔽</button>
+            {recallPreview.hits.length === 0 ? (
+              <p className="mt-2 text-[9px] text-slate-400">按当前最后一句，没有可引用的更早原文。</p>
+            ) : (
+              <div className="mt-2 space-y-1.5">
+                {recallPreview.hits.map((hit) => (
+                  <div key={hit.messageId} className="rounded-xl border border-pink-100 bg-pink-50/40 p-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[8px] font-bold text-slate-500">{hit.role === 'user' ? '玩家' : '角色'} · {hit.messageId}</span>
+                      <button type="button" onClick={() => setMemoryDraft({ ...memoryDraft, blockedMessageIds: [...new Set([...(memoryDraft.blockedMessageIds || []), hit.messageId])] })} className="text-[8px] font-bold text-rose-600">屏蔽</button>
+                    </div>
+                    <p className="mt-1 text-[9px] leading-relaxed text-slate-700">{hit.excerpt}</p>
                   </div>
-                  <p className="mt-1 text-[9px] leading-relaxed text-slate-700">{hit.excerpt}</p>
-                </div>
-              ))}</div>;
-            })()}
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="rounded-2xl border border-pink-100 bg-white/90 p-3 space-y-2">
@@ -530,8 +563,8 @@ export const TavernMemoryModal: React.FC<TavernMemoryModalProps> = ({
         </div>
 
         <div className="grid grid-cols-2 gap-2 border-t border-pink-100 p-3">
-          <button onClick={onClose} className="rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50 transition active:scale-95">取消</button>
-          <button onClick={() => { const saved = persistMemory(memoryDraft); if (saved) { onClose(); onNotice('长期记忆设置已保存'); } }} className="flex items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 py-2.5 text-xs font-black text-white shadow-sm shadow-pink-500/20 active:scale-95"><Save className="h-4 w-4" />保存记忆</button>
+          <button onClick={handleCloseWithGuard} className="rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50 transition active:scale-95">取消</button>
+          <button onClick={() => { const saved = persistMemory(memoryDraft); if (saved) { initialDraftSnapshotRef.current = JSON.stringify(saved); onClose(); onNotice('长期记忆设置已保存'); } }} className="flex items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 py-2.5 text-xs font-black text-white shadow-sm shadow-pink-500/20 active:scale-95"><Save className="h-4 w-4" />{isMemoryDirty ? '保存记忆 *' : '保存记忆'}</button>
         </div>
       </div>
     </div>

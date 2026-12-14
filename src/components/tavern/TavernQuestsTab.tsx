@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BountyQuestEngine, BountyProfile, BountyQuest } from '../../core/tavern/bountyQuestEngine';
 import { HapticEngine } from '../../core/haptics/hapticEngine';
 import { Award, CheckCircle2, Flame, LockKeyhole, ScrollText, Sparkles, Target, Trophy, Zap } from 'lucide-react';
@@ -8,6 +8,7 @@ export const TavernQuestsTab: React.FC = () => {
   const [quests, setQuests] = useState<BountyQuest[]>(engine.getQuests());
   const [profile, setProfile] = useState<BountyProfile>(engine.getProfile());
   const [claimedNotice, setClaimedNotice] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'claimable' | 'in_progress' | 'available' | 'completed'>('all');
   // 提示条自动消失的定时器：卸载时清理，并在新提示到来时重置，避免上一条的定时器提前清掉新提示。
   const noticeTimerRef = useRef<number | null>(null);
   useEffect(() => () => {
@@ -47,6 +48,43 @@ export const TavernQuestsTab: React.FC = () => {
     }
   };
 
+  const claimableQuests = useMemo(() => quests.filter((q) => q.status === 'claimable'), [quests]);
+
+  const handleClaimAll = () => {
+    if (claimableQuests.length === 0) return;
+    HapticEngine.successTada();
+    let totalExp = 0;
+    let claimedCount = 0;
+    let latestLevel = profile.level;
+    let latestRank = profile.rankTitle;
+    for (const q of claimableQuests) {
+      const reward = engine.claimReward(q.id);
+      if (reward) {
+        totalExp += reward.exp;
+        claimedCount += 1;
+        latestLevel = reward.level;
+        latestRank = reward.rankTitle;
+      }
+    }
+    if (claimedCount > 0) {
+      refreshBoard();
+      showClaimedNotice(`🎉 已一键领取 ${claimedCount} 条悬赏，共 +${totalExp} EXP！当前 Lv.${latestLevel} · ${latestRank}。`, 4500);
+    }
+  };
+
+  const sortedFilteredQuests = useMemo(() => {
+    const rankOrder: Record<BountyQuest['status'], number> = {
+      claimable: 0,
+      in_progress: 1,
+      available: 2,
+      completed: 3,
+    };
+    return quests
+      .filter((q) => statusFilter === 'all' || q.status === statusFilter)
+      .slice()
+      .sort((a, b) => rankOrder[a.status] - rankOrder[b.status]);
+  }, [quests, statusFilter]);
+
   return (
     <div className="space-y-4">
       {/* 顶部悬赏横幅 */}
@@ -79,25 +117,60 @@ export const TavernQuestsTab: React.FC = () => {
 
       {/* 领取悬赏浮动通知 */}
       {claimedNotice && (
-        <div className="p-3 bg-emerald-50/95 border border-emerald-300 rounded-2xl text-xs text-emerald-800 font-bold shadow-xl animate-bounce flex items-center gap-2 backdrop-blur-md">
-          <Sparkles className="w-4 h-4 text-amber-500" />
+        <div className="p-3 bg-emerald-50/95 border border-emerald-300 rounded-2xl text-xs text-emerald-800 font-bold shadow-md transition-all flex items-center gap-2 backdrop-blur-md">
+          <Sparkles className="w-4 h-4 shrink-0 text-amber-500" />
           <span>{claimedNotice}</span>
         </div>
       )}
 
       {/* 悬赏列表 */}
       <section className="space-y-3">
-        <div className="flex items-center justify-between px-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
           <span className="text-xs font-black text-slate-800">
-            酒馆悬赏令 ({quests.length})
+            酒馆悬赏令 ({sortedFilteredQuests.length}/{quests.length})
           </span>
-          <span className="text-[10px] text-slate-500 font-mono font-bold">
-            进度按实际功能事件同步
-          </span>
+          <div className="flex items-center gap-2">
+            {claimableQuests.length > 0 && (
+              <button
+                type="button"
+                data-testid="quests-claim-all-btn"
+                onClick={handleClaimAll}
+                className="rounded-xl bg-gradient-to-r from-amber-400 via-rose-500 to-pink-500 px-2.5 py-1 text-[10px] font-black text-white shadow-sm active:scale-95 transition"
+              >
+                🎁 一键领取全部 ({claimableQuests.length})
+              </button>
+            )}
+            <span className="text-[10px] text-slate-500 font-mono font-bold">
+              进度按实际功能事件同步
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
+          {([
+            ['all', '全部'],
+            ['claimable', `可领取${claimableQuests.length ? ` (${claimableQuests.length})` : ''}`],
+            ['in_progress', '进行中'],
+            ['available', '待接取'],
+            ['completed', '已完成'],
+          ] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setStatusFilter(key)}
+              className={`shrink-0 whitespace-nowrap rounded-xl border px-2.5 py-1 text-[10px] font-bold transition ${
+                statusFilter === key
+                  ? 'border-pink-400 bg-pink-500 text-white shadow-xs'
+                  : 'border-pink-100 bg-white/85 text-slate-600 hover:border-pink-300'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
 
         <div className="space-y-3">
-          {quests.map((q) => {
+          {sortedFilteredQuests.map((q) => {
             const isCompleted = q.status === 'completed';
             const isClaimable = q.status === 'claimable';
             const isInProgress = q.status === 'in_progress';

@@ -1847,7 +1847,49 @@ export class TavernStore {
         pruneSmallMapKey('ycy_tavern_input_drafts_v1');
         pruneSmallMapKey('ycy_tavern_custom_tts_v1', 'voiceMap');
         pruneSmallMapKey('ycy_tavern_text_blip_v1', 'perCardPitch');
+        const WORKSHOP_PER_CARD_MAP_KEYS = [
+          'ycy_tavern_arc_beats_v1',
+          'ycy_tavern_char_stats_v1',
+          'ycy_tavern_clue_board_v1',
+          'ycy_tavern_contracts_ledger_v1',
+          'ycy_tavern_factions_v1',
+          'ycy_tavern_group_chat_settings_v1',
+          'ycy_tavern_group_relations_v1',
+          'ycy_tavern_milestones_v1',
+          'ycy_tavern_narrative_style_v1',
+          'ycy_tavern_output_blueprint_v1',
+          'ycy_tavern_persona_overlay_v1',
+          'ycy_tavern_plot_oracle_v1',
+          'ycy_tavern_psych_profile_v1',
+          'ycy_tavern_speech_style_v1',
+          'ycy_tavern_status_effects_v1',
+          'ycy_tavern_wardrobe_v1',
+          'ycy_tavern_word_ban_v1',
+          'ycy_tavern_world_clock_v1',
+          'ycy_tavern_chapters_v1',
+          'ycy_tavern_chat_sysprompt_v1',
+          'ycy_tavern_chat_example_overrides_v1',
+          'ycy_tavern_card_auto_pins_v1',
+          'ycy_tavern_alt_descriptions_v1',
+          'ycy_tavern_card_revisions_v1',
+          'ycy_tavern_card_image_prompts_v1',
+          'ycy_tavern_wallpaper_filters_v1',
+          'ycy_tavern_waifu_mode_v1',
+          'ycy_tavern_input_history_v1',
+          'ycy_tavern_chat_persona_lock_v1',
+          'ycy_tavern_inventory_v1',
+          'ycy_tavern_locations_v1',
+          'ycy_tavern_inworld_v1',
+          'ycy_tavern_story_choices_v1',
+          'ycy_tavern_dice_tray_v1',
+        ];
+        for (const mapKey of WORKSHOP_PER_CARD_MAP_KEYS) {
+          pruneSmallMapKey(mapKey);
+        }
         unbindOrRemoveWorldbooksForCard(safeCardId);
+        void import('./tavernVectorMemory')
+          .then((mod) => mod.clearTavernVectorIndex(safeCardId))
+          .catch(() => {});
       }
     } catch {}
     const safeCardId = safeTavernId(id);

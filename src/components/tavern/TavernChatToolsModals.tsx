@@ -1115,7 +1115,7 @@ export const TavernGalleryModal: React.FC<TavernGalleryModalProps> = ({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center justify-center gap-2 border-t border-white/10 bg-black/40 px-4 py-3" onClick={(e) => e.stopPropagation()}>
+          <div className="flex flex-wrap items-center justify-center gap-2 border-t border-white/10 bg-black/40 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]" onClick={(e) => e.stopPropagation()}>
             {onSetWallpaper && (
               <button
                 type="button"
@@ -2221,7 +2221,7 @@ export const TavernQuickSamplerDrawer: React.FC<TavernQuickSamplerDrawerProps> =
 
   const content = (
     <div
-      className="fixed inset-0 z-[95] flex items-end sm:items-center justify-center bg-black/45 p-2 sm:p-3 backdrop-blur-xs"
+      className="fixed inset-0 z-[95] flex items-end sm:items-center justify-center bg-black/45 p-2 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] sm:p-3 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
@@ -2997,7 +2997,7 @@ export const TavernCardThemeModal: React.FC<TavernCardThemeModalProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-2 border-t border-pink-100 bg-slate-50/80 px-4 py-3">
+        <div className="flex items-center justify-between gap-2 border-t border-pink-100 bg-slate-50/80 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]">
           <button
             type="button"
             onClick={() => {
@@ -3165,7 +3165,7 @@ export const TavernImagineModal: React.FC<TavernImagineModalProps> = ({
 
   const content = (
     <div
-      className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center bg-slate-900/55 p-2 sm:p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center bg-slate-900/55 p-2 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] sm:p-4 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
@@ -3413,7 +3413,7 @@ export const TavernImagineModal: React.FC<TavernImagineModalProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-pink-100 bg-slate-50/90 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-pink-100 bg-slate-50/90 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]">
           {mode === 'background' ? (
             <button
               type="button"

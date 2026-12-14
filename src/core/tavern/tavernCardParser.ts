@@ -862,6 +862,36 @@ export class TavernCardParser {
   }
 
   /**
+   * Wave 53: 从已有 ArrayBuffer 直接构建 PNG 角色卡（避免 URL 导入场景下 3 次重复解析与 FileReader 拷贝）。
+   */
+  static async parsePngCardFromBuffer(
+    buffer: ArrayBuffer,
+    fileName = 'card.png',
+    preExtractedJson?: string | null,
+  ): Promise<TavernCharacterCard | null> {
+    if (buffer.byteLength > MAX_PNG_CARD_BYTES) throw new Error('PNG 角色卡不能超过 10 MB');
+    try {
+      const encodedCard = preExtractedJson !== undefined
+        ? preExtractedJson
+        : await this.readEmbeddedCharacterJsonAsync(buffer);
+      if (!encodedCard) return null;
+      const card = TavernCardParser.parseJsonCard(encodedCard);
+      if (!card) return null;
+      card.source = 'imported_png';
+      if (typeof File !== 'undefined' && typeof Image !== 'undefined' && typeof document !== 'undefined') {
+        const file = new File([buffer], fileName, { type: 'image/png' });
+        card.avatar = await this.createAvatarDataUrl(file);
+      } else {
+        card.avatar = this.bytesToDataUrl(new Uint8Array(buffer), 'image/png');
+      }
+      return card;
+    } catch (e) {
+      console.error('PNG 角色卡解析异常:', e);
+      return null;
+    }
+  }
+
+  /**
    * 解析 PNG 格式角色卡（提取常见 tEXt 与 iTXt 数据块中的 chara / ccv3 元数据）
    */
   static async parsePngCard(file: File): Promise<TavernCharacterCard | null> {
@@ -1012,15 +1042,27 @@ export class TavernCardParser {
         const searchHint = `${declaredEmotionName || ''} ${lower}`.toLowerCase();
         const matchedEmotion = TAVERN_EMOTION_KEYS.find((emotion) => searchHint.includes(emotion))
           || Object.entries(CHARX_EMOTION_SYNONYMS).find(([alias]) => searchHint.includes(alias))?.[1];
-        if (matchedEmotion && !emotionAssets[matchedEmotion] && bytes.byteLength <= 280_000) {
-          emotionAssets[matchedEmotion] = this.bytesToDataUrl(bytes, mime);
-          storedAsEmotion = true;
+        if (matchedEmotion && !emotionAssets[matchedEmotion]) {
+          if (bytes.byteLength <= 280_000) {
+            emotionAssets[matchedEmotion] = this.bytesToDataUrl(bytes, mime);
+            storedAsEmotion = true;
+          } else if (bytes.byteLength <= 4_000_000 && typeof document !== 'undefined' && typeof File !== 'undefined') {
+            try {
+              const safeCopy = new Uint8Array(bytes.byteLength);
+              safeCopy.set(bytes);
+              const compressed = await this.createAvatarDataUrl(new File([safeCopy], 'sprite.png', { type: mime }));
+              if (compressed && compressed.length <= 360_000) {
+                emotionAssets[matchedEmotion] = compressed;
+                storedAsEmotion = true;
+              }
+            } catch {}
+          }
         }
       }
       if (
         !storedAsEmotion
         && entryPath !== chosenAvatarPath
-        && bytes.byteLength <= 300_000
+        && bytes.byteLength <= 4_000_000
         && Object.keys(v3Assets).length < 16
         && !declaredIconUris.has(lower)
         && !lower.includes('assets/icon/')
@@ -1030,7 +1072,18 @@ export class TavernCardParser {
         const baseName = entryPath.split('/').pop()?.replace(/\.[a-z0-9]+$/i, '') || entryPath;
         const assetKey = (declaredName || baseName).slice(0, 80);
         if (assetKey && !v3Assets[assetKey]) {
-          v3Assets[assetKey] = this.bytesToDataUrl(bytes, mime);
+          if (bytes.byteLength <= 300_000) {
+            v3Assets[assetKey] = this.bytesToDataUrl(bytes, mime);
+          } else if (typeof document !== 'undefined' && typeof File !== 'undefined') {
+            try {
+              const safeCopy = new Uint8Array(bytes.byteLength);
+              safeCopy.set(bytes);
+              const compressed = await this.createAvatarDataUrl(new File([safeCopy], 'asset.png', { type: mime }));
+              if (compressed && compressed.length <= 360_000) {
+                v3Assets[assetKey] = compressed;
+              }
+            } catch {}
+          }
         }
       }
     }
@@ -1371,6 +1424,13 @@ export class TavernCardParser {
   ): Promise<Blob> {
     const rawPng = basePngBytes || await this.renderCardCoverPngBytes(card);
     const v2Obj = JSON.parse(this.exportJsonCard(card, externalWorldbooks)) as Record<string, unknown>;
+    // Wave 53: 遵循 SillyTavern PNG 规范，图片本身已是头像，chara/ccv3 元数据内不再重复写入数百 KB Base64 avatar
+    if (typeof card.avatar === 'string' && /^data:image\//i.test(card.avatar)) {
+      v2Obj.avatar = 'none';
+      if (v2Obj.data && typeof v2Obj.data === 'object' && !Array.isArray(v2Obj.data)) {
+        (v2Obj.data as Record<string, unknown>).avatar = 'none';
+      }
+    }
     const v3Obj: Record<string, unknown> = {
       ...v2Obj,
       spec: 'chara_card_v3',

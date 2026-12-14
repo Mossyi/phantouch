@@ -1,16 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  ChevronLeft,
+  ChevronRight,
   Eye,
   EyeOff,
   History,
   Minimize2,
   Pause,
   Play,
+  RotateCcw,
   Send,
   SkipForward,
   SlidersHorizontal,
   Sparkles,
+  Square,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import type { TavernCharacterCard, TavernEmotionKey } from '../../core/tavern/tavernTypes';
@@ -39,9 +45,17 @@ export interface TavernVnStageProps {
   onToggleHideMutedSprites?: (next: boolean) => void;
   messages: VnStageMessage[];
   streamingReply: string;
+  streamingSpeaker?: TavernCharacterCard;
   isLoading: boolean;
   userName: string;
   onSend: (text: string) => void;
+  onAbort?: () => void;
+  onRegenerate?: () => void;
+  onSwitchCandidate?: (direction: -1 | 1) => void;
+  activeCandidateInfo?: { index: number; total: number } | null;
+  onSpeak?: (text: string, speakerCardId?: string) => void;
+  isTtsSpeaking?: boolean;
+  onStopTts?: () => void;
   /** Wave 48 (ST `extensions/expressions`): 立绘缩放（75..135%）与不透明度（55..100%） */
   spriteScale?: number;
   spriteOpacity?: number;
@@ -130,9 +144,17 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
   onToggleHideMutedSprites,
   messages,
   streamingReply,
+  streamingSpeaker,
   isLoading,
   userName,
   onSend,
+  onAbort,
+  onRegenerate,
+  onSwitchCandidate,
+  activeCandidateInfo,
+  onSpeak,
+  isTtsSpeaking = false,
+  onStopTts,
   spriteScale = 100,
   spriteOpacity = 100,
   onChangeSpriteStyle,
@@ -173,13 +195,16 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
   );
 
   const activeSpeaker = useMemo(() => {
+    if (isLoading && streamingSpeaker) {
+      return streamingSpeaker;
+    }
     const id = latestAssistant?.speakerCardId;
     if (id) {
       const found = participants.find((c) => c.id === id);
       if (found) return found;
     }
     return activeCard;
-  }, [latestAssistant?.speakerCardId, participants, activeCard]);
+  }, [isLoading, streamingSpeaker, latestAssistant?.speakerCardId, participants, activeCard]);
 
   const activeText = streamingReply.trim()
     ? streamingReply
@@ -521,7 +546,62 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-2 text-[10.5px] text-white/60">
+              <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-white/70">
+                {!isLoading && activeCandidateInfo && activeCandidateInfo.total > 1 && onSwitchCandidate && (
+                  <div className="inline-flex items-center gap-0.5 rounded-md border border-white/15 bg-white/10 px-1 py-0.5 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); onSwitchCandidate(-1); }}
+                      aria-label="上一候选"
+                      className="rounded p-0.5 text-white/85 hover:bg-white/20"
+                    >
+                      <ChevronLeft className="h-3 w-3" />
+                    </button>
+                    <span className="px-0.5 font-mono text-[9.5px] text-amber-200">
+                      {activeCandidateInfo.index + 1}/{activeCandidateInfo.total}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); onSwitchCandidate(1); }}
+                      aria-label="下一候选"
+                      className="rounded p-0.5 text-white/85 hover:bg-white/20"
+                    >
+                      <ChevronRight className="h-3 w-3" />
+                    </button>
+                  </div>
+                )}
+                {!isLoading && onRegenerate && latestAssistant && (
+                  <button
+                    type="button"
+                    data-testid="vn-stage-regen-btn"
+                    onClick={(e) => { e.stopPropagation(); onRegenerate(); }}
+                    title="重新生成本段台词"
+                    className="inline-flex items-center gap-0.5 rounded-md border border-white/15 bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-white/85 hover:bg-white/20"
+                  >
+                    <RotateCcw className="h-2.5 w-2.5" />
+                    <span>重摇</span>
+                  </button>
+                )}
+                {!isLoading && (onSpeak || onStopTts) && currentParagraph && (
+                  <button
+                    type="button"
+                    data-testid="vn-stage-tts-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (isTtsSpeaking) onStopTts?.();
+                      else onSpeak?.(activeText, activeSpeaker.id);
+                    }}
+                    title={isTtsSpeaking ? '停止朗读' : '朗读当前台词'}
+                    className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-bold transition ${
+                      isTtsSpeaking
+                        ? 'border-pink-400/60 bg-pink-500/30 text-pink-100'
+                        : 'border-white/15 bg-white/10 text-white/85 hover:bg-white/20'
+                    }`}
+                  >
+                    {isTtsSpeaking ? <VolumeX className="h-2.5 w-2.5" /> : <Volume2 className="h-2.5 w-2.5" />}
+                    <span>{isTtsSpeaking ? '静音' : '朗读'}</span>
+                  </button>
+                )}
                 {isLoading && !streamingReply.trim() ? (
                   <span className="font-bold text-amber-300 animate-pulse">生成中…</span>
                 ) : (
@@ -564,14 +644,26 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
               disabled={isLoading}
               className="vn-stage-dark-input flex-1 rounded-xl border border-white/20 bg-black/75 px-3.5 py-2 text-xs text-white placeholder:text-white/50 outline-none backdrop-blur-md focus:border-amber-400/60"
             />
-            <button
-              type="submit"
-              disabled={isLoading || !draft.trim()}
-              className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-gradient-to-r from-rose-500 to-amber-500 px-3.5 py-2 text-xs font-bold text-white shadow disabled:opacity-45"
-            >
-              <Send className="h-3.5 w-3.5" />
-              <span>发送</span>
-            </button>
+            {isLoading && onAbort ? (
+              <button
+                type="button"
+                data-testid="vn-stage-abort-btn"
+                onClick={() => onAbort()}
+                className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-rose-300/40 bg-rose-600/90 px-3.5 py-2 text-xs font-bold text-white shadow hover:bg-rose-500"
+              >
+                <Square className="h-3 w-3 fill-current" />
+                <span>停止</span>
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={isLoading || !draft.trim()}
+                className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-gradient-to-r from-rose-500 to-amber-500 px-3.5 py-2 text-xs font-bold text-white shadow disabled:opacity-45"
+              >
+                <Send className="h-3.5 w-3.5" />
+                <span>发送</span>
+              </button>
+            )}
           </form>
         </div>
       )}

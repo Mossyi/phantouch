@@ -260,6 +260,16 @@ export class DiaryCapsuleEngine {
     return true;
   }
 
+  toggleDiaryShare(id: string): boolean {
+    const target = this.diaries.find((entry) => entry.id === id);
+    if (!target) return false;
+    this.diaries = this.diaries.map((entry) =>
+      entry.id === id ? { ...entry, shareWithTavern: !entry.shareWithTavern, updatedAt: Date.now() } : entry,
+    );
+    this.save();
+    return true;
+  }
+
   generateDailyDiary(author: string, avatar: string, emsMinutes: number, brakes: number): DiaryEntry {
     return this.saveDailyReflection({
       author,

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Check, Copy, Download, Plus, RotateCcw, Sparkles, Trash2, Users, X } from 'lucide-react';
 import type { TavernCharacterCard } from '../../core/tavern/tavernTypes';
 import { immersiveBodyText } from '../../core/tavern/immersiveEnvelope';
+import { extractCleanStoryCopy, stripThinkingArtifacts } from '../../core/tavern/tavernTextSanitizer';
 import { inspectChatSlopAndRepetition, TAVERN_REWRITE_STYLE_PRESETS, type TavernRewriteStyle } from '../../core/tavern/tavernSlopInspector';
 import { auditTavernCharacterCard, exportTavernCardAsMarkdownSheet } from '../../core/tavern/tavernCardLinter';
 import { formatDiceRollForChat, rollTavernDiceTray, TAVERN_DICE_SIDES, type TavernDiceRollMode, type TavernDiceRollRecord } from '../../core/tavern/tavernDiceTray';
@@ -246,7 +247,8 @@ export interface TavernNovelReaderModalProps {
   open: boolean;
   charName: string;
   userName: string;
-  messages: ReadonlyArray<{ id: string; role: string; content: string; hiddenFromAi?: boolean; timestamp?: number }>;
+  messages: ReadonlyArray<{ id: string; role: string; content: string; speakerCardId?: string; hiddenFromAi?: boolean; timestamp?: number }>;
+  resolveSpeakerName?: (msg: { role: string; speakerCardId?: string }) => string;
   onExportStory?: (format: 'markdown' | 'html' | 'txt') => void;
   onClose: () => void;
 }
@@ -256,6 +258,7 @@ export const TavernNovelReaderModal: React.FC<TavernNovelReaderModalProps> = ({
   charName,
   userName,
   messages,
+  resolveSpeakerName,
   onExportStory,
   onClose,
 }) => {
@@ -266,15 +269,25 @@ export const TavernNovelReaderModal: React.FC<TavernNovelReaderModalProps> = ({
   const visibleEntries = useMemo(() => (
     messages
       .filter((m) => !m.hiddenFromAi && (m.role === 'user' || m.role === 'assistant'))
-      .map((m, idx) => ({
-        id: m.id,
-        floor: idx + 1,
-        speaker: m.role === 'user' ? userName : charName,
-        isUser: m.role === 'user',
-        text: immersiveBodyText(m.content).trim(),
-      }))
+      .map((m, idx) => {
+        const rawBody = stripThinkingArtifacts(immersiveBodyText(m.content), false);
+        const cleanText = extractCleanStoryCopy(rawBody)
+          .replace(/<\s*(?:StatusBlock|status_block|status_panel|char_status|UpdateVariable|options|choices)\b[^>]*>[\s\S]*?<\s*\/\s*(?:StatusBlock|status_block|status_panel|char_status|UpdateVariable|options|choices)\s*>/gi, '')
+          .replace(/<[^>]+>/g, '')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim();
+        return {
+          id: m.id,
+          floor: idx + 1,
+          speaker: resolveSpeakerName
+            ? resolveSpeakerName(m)
+            : (m.role === 'user' ? userName : charName),
+          isUser: m.role === 'user',
+          text: cleanText,
+        };
+      })
       .filter((item) => item.text.length > 0)
-  ), [messages, charName, userName]);
+  ), [messages, charName, userName, resolveSpeakerName]);
 
   if (!open) return null;
 
@@ -287,7 +300,7 @@ export const TavernNovelReaderModal: React.FC<TavernNovelReaderModalProps> = ({
   const content = (
     <div className="fixed inset-0 z-[97] flex flex-col bg-black/70 backdrop-blur-sm">
       <div className={`mx-auto flex h-full w-full max-w-3xl flex-col border-x shadow-2xl ${themeClass}`}>
-        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-current/10 px-4 py-2.5">
+        <header className="pt-safe-header flex flex-wrap items-center justify-between gap-2 border-b border-current/10 px-4 py-2.5">
           <div className="min-w-0">
             <div className="truncate text-xs font-black">📖 《{charName}》 · 纯享小说阅读器（{visibleEntries.length} 幕 · 已读 {scrollPct}%）</div>
           </div>

@@ -189,10 +189,12 @@ const getCachedCompiledRegex = (source: string, flags: string): RegExp | null =>
     return cached;
   }
   let compiled: RegExp | null = null;
-  try {
-    compiled = new RegExp(source, flags);
-  } catch {
-    compiled = null;
+  if (!hasNestedQuantifierRisk(source)) {
+    try {
+      compiled = new RegExp(source, flags);
+    } catch {
+      compiled = null;
+    }
   }
   if (COMPILED_ST_REGEX_CACHE.size >= MAX_COMPILED_ST_REGEX_CACHE) {
     const oldest = COMPILED_ST_REGEX_CACHE.keys().next().value;
@@ -455,8 +457,7 @@ const compileStRegex = (
     source = expandRegexPatternMacros(source, substituteRegex, readOnlyRegexMacros(macroContext)!);
   }
   if (!source || source.length > 2_000) return null;
-  // 拦截极端指数回溯模式，保障手机 WebView 不卡死
-  if (hasNestedQuantifierRisk(source)) return null;
+  // Wave 53: 先查 LRU 缓存，仅缓存未命中时执行 ReDoS 嵌套量词扫描（命中零 AST 开销）
   return getCachedCompiledRegex(source, flags);
 };
 

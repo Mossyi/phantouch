@@ -103,6 +103,7 @@ export interface TavernArchivesModalProps {
   onStartRename: (archive: TavernChatArchive) => void;
   onChangeRenameDraft: (val: string) => void;
   onCommitRename: (archive: TavernChatArchive) => void;
+  onCancelRename?: () => void;
   onTogglePin: (archive: TavernChatArchive) => void;
   onUpdateTags?: (archive: TavernChatArchive, operation: { tag: string; action: 'add' | 'remove' }) => void;
   onDuplicate: (archive: TavernChatArchive) => void;
@@ -133,6 +134,7 @@ export const TavernArchivesModal: React.FC<TavernArchivesModalProps> = ({
   onStartRename,
   onChangeRenameDraft,
   onCommitRename,
+  onCancelRename,
   onTogglePin,
   onUpdateTags,
   onDuplicate,
@@ -247,7 +249,7 @@ export const TavernArchivesModal: React.FC<TavernArchivesModalProps> = ({
           )}
         </header>
 
-        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
+        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]">
           {visibleArchives.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-pink-200 p-7 text-center text-[11px] text-slate-500">
               {archives.length === 0 ? '还没有存档，可先保存当前会话。' : selectedArchiveTag ? `没有带 #${selectedArchiveTag} 标签的存档。` : '没有找到匹配的标题或消息。'}
@@ -274,8 +276,26 @@ export const TavernArchivesModal: React.FC<TavernArchivesModalProps> = ({
                     </div>
                     {archiveRenamingId === archive.id ? (
                       <div className="mt-2 flex gap-1.5">
-                        <input autoFocus value={archiveRenameDraft} onChange={(event) => onChangeRenameDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') onCommitRename(archive); }} maxLength={80} className="min-w-0 flex-1 rounded-lg border border-pink-500 bg-white px-2 py-1.5 text-[11px] text-slate-800 outline-none" />
+                        <input
+                          autoFocus
+                          value={archiveRenameDraft}
+                          onChange={(event) => onChangeRenameDraft(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter') {
+                              onCommitRename(archive);
+                            } else if (event.key === 'Escape') {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              onCancelRename?.();
+                            }
+                          }}
+                          maxLength={80}
+                          className="min-w-0 flex-1 rounded-lg border border-pink-500 bg-white px-2 py-1.5 text-[11px] text-slate-800 outline-none"
+                        />
                         <button onClick={() => onCommitRename(archive)} aria-label="保存存档名称" className="rounded-lg bg-pink-600 p-1.5 text-white"><Check className="h-3.5 w-3.5" /></button>
+                        {onCancelRename && (
+                          <button type="button" onClick={onCancelRename} aria-label="取消重命名" className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-50"><X className="h-3.5 w-3.5" /></button>
+                        )}
                       </div>
                     ) : (
                       <button onClick={() => onStartRename(archive)} className="mt-1.5 flex max-w-full items-center gap-1 text-left text-[11px] font-black text-slate-800 hover:text-pink-600" title="点击重命名"><span className="truncate">{archive.title}</span><Pencil className="h-3 w-3 shrink-0 text-slate-400" /></button>
@@ -460,7 +480,7 @@ export const TavernCardExtractionModal: React.FC<TavernCardExtractionModalProps>
           </label>
         </div>
 
-        <footer className="flex gap-2 border-t border-pink-100 px-4 py-3">
+        <footer className="flex gap-2 border-t border-pink-100 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]">
           <button type="button" onClick={onClose} className="flex-1 rounded-xl border border-slate-200 py-2.5 text-xs font-bold text-slate-600">取消</button>
           <button type="button" onClick={onConfirm} disabled={selectedIds.length === 0} className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-pink-500 to-fuchsia-500 py-2.5 text-xs font-black text-white shadow-lg shadow-pink-200 disabled:opacity-40"><Sparkles className="h-4 w-4" />生成角色卡草稿</button>
         </footer>
@@ -492,7 +512,7 @@ export const TavernSlashDialogModal: React.FC<TavernSlashDialogModalProps> = ({
       onClick={() => onResolve(null)}
     >
       <div
-        className="max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-sm overflow-y-auto rounded-3xl border border-pink-100 bg-white p-4 shadow-2xl space-y-3"
+        className="max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-sm overflow-y-auto rounded-3xl border border-pink-100 bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom,0px))] shadow-2xl space-y-3"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-2">

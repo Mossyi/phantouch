@@ -4,7 +4,7 @@ import {
   TAVERN_FULLSCREEN_CHANGED_EVENT,
   isTavernFullscreenActive,
   setTavernFullscreenActive,
-} from '../core/tavern/tavernHardwareAuditLog';
+} from '../core/tavern/tavernFullscreenBridge';
 import { TavernCharacterCard } from '../core/tavern/tavernTypes';
 import { TavernChatTab } from '../components/tavern/TavernChatTab';
 import { SegmentedTabs, SegmentedTabItem } from '../components/SegmentedTabs';

@@ -71,6 +71,7 @@ export interface NativeAdapterCallParams {
   customBody?: Record<string, unknown>;
   signal?: AbortSignal;
   onTextDelta?: (fullText: string) => void;
+  onReasoningDelta?: (fullReasoning: string) => void;
 }
 
 export interface NativeAdapterResult {
@@ -830,6 +831,7 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
           params.onTextDelta?.(reply);
         } else if (parsed.delta.type === 'thinking_delta' && typeof parsed.delta.thinking === 'string') {
           thinking += parsed.delta.thinking;
+          params.onReasoningDelta?.(thinking);
         } else if (parsed.delta.type === 'citations_delta' && parsed.delta.citation) {
           collectAnthropicCitations([parsed.delta.citation], streamCitations, seenStreamCit);
         }
@@ -999,6 +1001,10 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
       try { detail = JSON.parse(text)?.error?.message || detail; } catch {}
       const err = new Error(`Gemini 原生请求失败 (${response.status}): ${detail}`);
       (err as any).status = response.status;
+      const retryAfter = response.headers?.get?.('retry-after');
+      if (retryAfter && /^\d+(?:\.\d+)?$/.test(retryAfter.trim())) {
+        (err as any).retryAfterMs = Math.min(10_000, Math.round(Number(retryAfter.trim()) * 1000));
+      }
       throw err;
     }
     let parsedGemini: any;
@@ -1039,7 +1045,10 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
         return;
       }
       const extracted = extractGeminiPayload(parsed);
-      if (extracted.thoughtPiece) thinking += extracted.thoughtPiece;
+      if (extracted.thoughtPiece) {
+        thinking += extracted.thoughtPiece;
+        params.onReasoningDelta?.(thinking);
+      }
       if (extracted.textPiece) {
         reply += extracted.textPiece;
         params.onTextDelta?.(reply);

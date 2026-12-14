@@ -1,3 +1,4 @@
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { createSseParser } from '../ai/sseParser';
 import { parseCustomModelApiBaseUrl } from '../apiBaseUrl';
 import { isTavernExtensionSubsystemPaused } from './tavernExtensionMaster';
@@ -209,12 +210,176 @@ const readMcpReply = async (response: Response, id: string): Promise<McpRpcReply
   }
 };
 
+const MCP_PROTOCOL_VERSION = '2025-03-26';
+const MCP_SESSION_TTL_MS = 10 * 60 * 1000;
+const MAX_MCP_LIST_PAGES = 5;
+
+interface CachedMcpSession {
+  url: string;
+  sessionId?: string;
+  initializedAt: number;
+}
+
+const mcpSessionCache = new Map<string, CachedMcpSession>();
+
+export const clearTavernMcpSessionCache = (serverKey?: string): void => {
+  if (!serverKey) {
+    mcpSessionCache.clear();
+    return;
+  }
+  mcpSessionCache.delete(serverKey);
+};
+
+const getMcpSessionCacheKey = (server: Pick<TavernMcpServerConfig, 'url' | 'authHeader'> & { id?: string }): string =>
+  `${server.id || ''}::${server.url}`;
+
+const extractHeaderCaseInsensitive = (
+  headers: Headers | Record<string, string> | undefined,
+  name: string,
+): string | undefined => {
+  if (!headers) return undefined;
+  if (typeof (headers as Headers).get === 'function') {
+    return (headers as Headers).get(name) || undefined;
+  }
+  const lower = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers as Record<string, string>)) {
+    if (k.toLowerCase() === lower && typeof v === 'string' && v.trim()) return v.trim();
+  }
+  return undefined;
+};
+
+const mcpSingleJsonRpcCall = async (
+  safeUrl: string,
+  headers: Record<string, string>,
+  bodyObj: Record<string, unknown>,
+  reqId: string | null,
+  signal: AbortSignal,
+): Promise<{ status: number; sessionId?: string; payload?: McpRpcReply; ok: boolean }> => {
+  try {
+    const resp = await fetch(safeUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(bodyObj),
+      signal,
+    });
+    const sessionId = extractHeaderCaseInsensitive(resp.headers, 'mcp-session-id');
+    if (!resp.ok) {
+      return { status: resp.status, sessionId, ok: false };
+    }
+    if (reqId === null) {
+      return { status: resp.status, sessionId, ok: true };
+    }
+    const payload = await readMcpReply(resp, reqId);
+    return { status: resp.status, sessionId, payload, ok: true };
+  } catch (fetchErr) {
+    if (signal.aborted) throw fetchErr;
+    const isNative = typeof Capacitor !== 'undefined' && typeof Capacitor.isNativePlatform === 'function' && Capacitor.isNativePlatform();
+    if (!isNative || typeof CapacitorHttp === 'undefined') throw fetchErr;
+    const nativeResp = await CapacitorHttp.post({
+      url: safeUrl,
+      headers,
+      data: bodyObj,
+      responseType: 'text',
+    });
+    const status = Number(nativeResp?.status || 0);
+    const sessionId = extractHeaderCaseInsensitive(nativeResp?.headers as Record<string, string> | undefined, 'mcp-session-id');
+    if (status < 200 || status >= 300) {
+      return { status, sessionId, ok: false };
+    }
+    if (reqId === null) {
+      return { status, sessionId, ok: true };
+    }
+    const rawData = nativeResp?.data;
+    let parsed: unknown = rawData;
+    if (typeof rawData === 'string') {
+      const trimmed = rawData.trim();
+      if (trimmed.startsWith('data:') || trimmed.includes('\ndata:')) {
+        let matched: McpRpcReply | null = null;
+        const parser = createSseParser((eventData) => {
+          if (matched) return;
+          const raw = eventData.trim();
+          if (!raw || raw === '[DONE]') return;
+          try { matched = matchMcpReply(JSON.parse(raw), reqId); } catch {}
+        });
+        parser.push(rawData);
+        parser.flush();
+        if (!matched) throw new Error('MCP 未返回当前请求的有效响应');
+        return { status, sessionId, payload: matched, ok: true };
+      }
+      try { parsed = JSON.parse(trimmed); } catch { throw new Error('MCP 返回内容不是有效 JSON-RPC'); }
+    }
+    const matched = matchMcpReply(parsed, reqId);
+    if (!matched) throw new Error('MCP 未返回当前请求的有效响应');
+    return { status, sessionId, payload: matched, ok: true };
+  }
+};
+
+const ensureMcpSessionInitialized = async (
+  server: Pick<TavernMcpServerConfig, 'url' | 'authHeader'> & { id?: string },
+  safeUrl: string,
+  baseHeaders: Record<string, string>,
+  signal: AbortSignal,
+  forceReinit = false,
+): Promise<string | undefined> => {
+  const cacheKey = getMcpSessionCacheKey(server);
+  const existing = mcpSessionCache.get(cacheKey);
+  if (!forceReinit && existing && existing.url === safeUrl && Date.now() - existing.initializedAt < MCP_SESSION_TTL_MS) {
+    return existing.sessionId;
+  }
+
+  const initReqId = `ycy_init_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  let sessionId: string | undefined;
+  try {
+    const initResp = await mcpSingleJsonRpcCall(
+      safeUrl,
+      baseHeaders,
+      {
+        jsonrpc: '2.0',
+        id: initReqId,
+        method: 'initialize',
+        params: {
+          protocolVersion: MCP_PROTOCOL_VERSION,
+          capabilities: {},
+          clientInfo: { name: 'Phantouch-Tavern', version: '1.1.335' },
+        },
+      },
+      initReqId,
+      signal,
+    );
+    if (initResp.sessionId) sessionId = initResp.sessionId;
+    if (initResp.ok && !initResp.payload?.error) {
+      const notifyHeaders = sessionId ? { ...baseHeaders, 'Mcp-Session-Id': sessionId } : baseHeaders;
+      try {
+        await mcpSingleJsonRpcCall(
+          safeUrl,
+          notifyHeaders,
+          { jsonrpc: '2.0', method: 'notifications/initialized', params: {} },
+          null,
+          signal,
+        );
+      } catch {
+        // notifications/initialized is best-effort for stateless servers
+      }
+    }
+  } catch {
+    // Fallback gracefully for legacy stateless JSON-RPC servers that don't implement `initialize`
+  }
+
+  mcpSessionCache.set(cacheKey, {
+    url: safeUrl,
+    sessionId,
+    initializedAt: Date.now(),
+  });
+  return sessionId;
+};
+
 const mcpJsonRpcRequest = async (
-  server: Pick<TavernMcpServerConfig, 'url' | 'authHeader'>,
+  server: Pick<TavernMcpServerConfig, 'url' | 'authHeader'> & { id?: string },
   method: string,
   params: Record<string, unknown>,
   signal?: AbortSignal,
   timeoutMs = 12_000,
+  options?: { eagerInitialize?: boolean },
 ): Promise<any> => {
   const safeUrl = parseCustomModelApiBaseUrl(server.url);
   if (!safeUrl) throw new Error('MCP Server 地址无效');
@@ -224,9 +389,9 @@ const mcpJsonRpcRequest = async (
   if (signal?.aborted) controller.abort();
   else signal?.addEventListener('abort', onOuterAbort, { once: true });
 
-  const reqId = `ycy_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const makeReqId = () => `ycy_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   try {
-    const headers: Record<string, string> = {
+    const baseHeaders: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
     };
@@ -234,27 +399,47 @@ const mcpJsonRpcRequest = async (
       ? server.authHeader.replace(/[\u0000-\u001f\u007f]/g, '').trim()
       : '';
     if (cleanAuth) {
-      headers.Authorization = cleanAuth.includes(' ')
+      baseHeaders.Authorization = cleanAuth.includes(' ')
         ? cleanAuth
         : `Bearer ${cleanAuth}`;
     }
-    const resp = await fetch(safeUrl, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: reqId,
-        method,
-        params,
-      }),
-      signal: controller.signal,
-    });
-    if (!resp.ok) {
-      throw new Error(`MCP HTTP ${resp.status}`);
+
+    const cacheKey = getMcpSessionCacheKey(server);
+    const cached = mcpSessionCache.get(cacheKey);
+    const hasFreshSession = Boolean(cached && cached.url === safeUrl && Date.now() - cached.initializedAt < MCP_SESSION_TTL_MS);
+    let sessionId = options?.eagerInitialize
+      ? await ensureMcpSessionInitialized(server, safeUrl, baseHeaders, controller.signal, false)
+      : (hasFreshSession ? cached?.sessionId : undefined);
+    const sendOnce = async (sid?: string) => {
+      const reqId = makeReqId();
+      const headers = sid ? { ...baseHeaders, 'Mcp-Session-Id': sid } : baseHeaders;
+      return mcpSingleJsonRpcCall(
+        safeUrl,
+        headers,
+        { jsonrpc: '2.0', id: reqId, method, params },
+        reqId,
+        controller.signal,
+      );
+    };
+
+    let res = await sendOnce(sessionId);
+    if (!res.ok && (res.status === 400 || res.status === 404)) {
+      sessionId = await ensureMcpSessionInitialized(server, safeUrl, baseHeaders, controller.signal, true);
+      res = await sendOnce(sessionId);
     }
-    const payload = await readMcpReply(resp, reqId);
-    if (payload.error) throw new Error(payload.error.message);
-    return payload.result;
+    if (!res.ok) {
+      throw new Error(`MCP HTTP ${res.status}`);
+    }
+    if (res.sessionId && res.sessionId !== sessionId) {
+      mcpSessionCache.set(cacheKey, {
+        url: safeUrl,
+        sessionId: res.sessionId,
+        initializedAt: Date.now(),
+      });
+    }
+    if (!res.payload) throw new Error('MCP 未返回当前请求的有效响应');
+    if (res.payload.error) throw new Error(res.payload.error.message);
+    return res.payload.result;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onOuterAbort);
@@ -265,12 +450,30 @@ export const discoverTavernMcpTools = async (
   server: TavernMcpServerConfig,
   signal?: AbortSignal,
 ): Promise<TavernMcpToolDef[]> => {
-  const result = await mcpJsonRpcRequest(server, 'tools/list', {}, signal, 10_000);
-  const rawTools = Array.isArray(result?.tools) ? result.tools : [];
-  return rawTools
-    .map(normalizeToolDef)
-    .filter((t: TavernMcpToolDef | null): t is TavernMcpToolDef => Boolean(t))
-    .slice(0, MAX_MCP_TOOLS_PER_SERVER);
+  const collected: TavernMcpToolDef[] = [];
+  const seenNames = new Set<string>();
+  let cursor: string | undefined;
+  const seenCursors = new Set<string>();
+
+  for (let page = 0; page < MAX_MCP_LIST_PAGES; page += 1) {
+    const params = cursor ? { cursor } : {};
+    const result = await mcpJsonRpcRequest(server, 'tools/list', params, signal, 10_000, { eagerInitialize: page === 0 });
+    const rawTools = Array.isArray(result?.tools) ? result.tools : [];
+    for (const raw of rawTools) {
+      const normalized = normalizeToolDef(raw);
+      if (!normalized || seenNames.has(normalized.name)) continue;
+      seenNames.add(normalized.name);
+      collected.push(normalized);
+      if (collected.length >= MAX_MCP_TOOLS_PER_SERVER) return collected;
+    }
+    const nextCursor = typeof result?.nextCursor === 'string' && result.nextCursor.trim()
+      ? result.nextCursor.trim()
+      : '';
+    if (!nextCursor || seenCursors.has(nextCursor)) break;
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
+  }
+  return collected;
 };
 
 export interface TavernMcpRoute {

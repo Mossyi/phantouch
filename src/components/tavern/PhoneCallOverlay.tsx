@@ -1,6 +1,6 @@
 import React from 'react';
 import { useOverlayBack } from './useOverlayBack';
-import { Mic, MicOff, PhoneOff, Phone, Hand, OctagonX, Captions, CaptionsOff, Ear, EarOff } from 'lucide-react';
+import { Mic, MicOff, PhoneOff, Phone, Hand, OctagonX, Captions, CaptionsOff, Ear, EarOff, RotateCcw } from 'lucide-react';
 import { TavernAvatar } from './TavernAvatar';
 import { VoiceCallSession, type VoiceCallDeps, type VoiceCallSnapshot } from '../../core/voice/voiceCallSession';
 import { playHangupTone, playRingback, playRingtone } from '../../core/voice/callTones';
@@ -66,6 +66,7 @@ export const PhoneCallOverlay: React.FC<PhoneCallOverlayProps> = ({
   const [now, setNow] = React.useState(() => Date.now());
   const sttLabel = sttLabelProp || (snapshot.sttMode === 'cloud' ? '实时语音 · 云端识别' : '实时语音 · 浏览器识别');
   const [showCaptions, setShowCaptions] = React.useState(true);
+  const captionContainerRef = React.useRef<HTMLDivElement | null>(null);
   const endedRef = React.useRef(false);
   const stopToneRef = React.useRef<(() => void) | null>(null);
   const pickUpTimerRef = React.useRef<number | null>(null);
@@ -123,6 +124,20 @@ export const PhoneCallOverlay: React.FC<PhoneCallOverlayProps> = ({
     stopToneRef.current = null;
     void session.connect(openingLineRef.current);
   }, [session]);
+
+  const retryCall = React.useCallback(() => {
+    endedRef.current = false;
+    clearCallTimers();
+    stopToneRef.current?.();
+    stopToneRef.current = null;
+    connect();
+  }, [clearCallTimers, connect]);
+
+  React.useEffect(() => {
+    const el = captionContainerRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [snapshot.userCaption, snapshot.aiCaption]);
 
   // 拨出：回铃几声后对方接起；来电：响铃等待接听，超时算未接
   React.useEffect(() => {
@@ -262,9 +277,13 @@ export const PhoneCallOverlay: React.FC<PhoneCallOverlayProps> = ({
           </p>
         )}
 
-        {/* 实时字幕 */}
+        {/* 实时字幕：限高滚动防止长回复将头像或挂断键挤出小屏 */}
         {showCaptions && snapshot.connectedAt && (
-          <div className="mt-8 w-full max-w-sm space-y-2 text-center">
+          <div
+            ref={captionContainerRef}
+            data-testid="phone-call-captions"
+            className="mt-6 max-h-36 w-full max-w-sm space-y-2 overflow-y-auto overscroll-contain px-2 text-center"
+          >
             {snapshot.userCaption && (
               <p className="text-[13px] leading-relaxed" style={{ color: 'rgba(255,255,255,0.55)' }}>你：{snapshot.userCaption}</p>
             )}
@@ -318,7 +337,21 @@ export const PhoneCallOverlay: React.FC<PhoneCallOverlayProps> = ({
                 </SmallButton>
               </div>
             )}
-            <div className="flex justify-center">
+            <div className="flex items-end justify-center gap-8">
+              {phase === 'error' && (
+                <button
+                  type="button"
+                  data-testid="phone-call-retry-btn"
+                  onClick={retryCall}
+                  className="flex flex-col items-center gap-2 active:scale-95 transition-transform"
+                  aria-label="重试通话"
+                >
+                  <span className="grid h-16 w-16 place-items-center rounded-full" style={{ background: '#22c55e', color: '#fff', boxShadow: '0 10px 30px -8px #22c55e' }}>
+                    <RotateCcw className="h-7 w-7" />
+                  </span>
+                  <span className="text-xs" style={{ color: 'rgba(255,255,255,0.85)' }}>重拨 / 重试</span>
+                </button>
+              )}
               <CallButton label={phase === 'ended' || phase === 'error' ? '关闭' : '挂断'} color="#e5484d" onClick={hangUp}>
                 <PhoneOff className="h-7 w-7" />
               </CallButton>

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AudioLines,
   BarChart3,
@@ -29,14 +29,43 @@ import {
   Settings2,
   ShieldOff,
   Sparkles,
+  Star,
   Terminal,
   Trash2,
   Upload,
   Users,
   WandSparkles,
+  X,
   Zap,
 } from 'lucide-react';
 import { TAVERN_QUICK_COMMANDS, type TavernQuickCommandId } from '../../core/tavern/tavernChatActions';
+
+const QUICK_MENU_PINS_KEY = 'ycy_tavern_quick_menu_pins_v1';
+const DEFAULT_QUICK_MENU_PINS = ['jailbreak', 'authorNote', 'saveArchive', 'storyHub'] as const;
+const MAX_QUICK_MENU_PINS = 6;
+
+const loadQuickMenuPins = (): string[] => {
+  if (typeof window === 'undefined') return [...DEFAULT_QUICK_MENU_PINS];
+  try {
+    const raw = window.localStorage.getItem(QUICK_MENU_PINS_KEY);
+    if (!raw) return [...DEFAULT_QUICK_MENU_PINS];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...DEFAULT_QUICK_MENU_PINS];
+    const clean = parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).slice(0, MAX_QUICK_MENU_PINS);
+    return clean.length > 0 ? clean : [...DEFAULT_QUICK_MENU_PINS];
+  } catch {
+    return [...DEFAULT_QUICK_MENU_PINS];
+  }
+};
+
+const saveQuickMenuPins = (pins: string[]): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(QUICK_MENU_PINS_KEY, JSON.stringify(pins.slice(0, MAX_QUICK_MENU_PINS)));
+  } catch {
+    // ignore quota errors
+  }
+};
 
 export interface TavernChatQuickMenuSheetProps {
   showQuickMenu: boolean;
@@ -214,6 +243,127 @@ export const TavernChatQuickMenuSheet: React.FC<TavernChatQuickMenuSheetProps> =
     activeAdvancedFlags: flags,
   } = props;
 
+  const [quickMenuSearch, setQuickMenuSearch] = useState('');
+  const [pinnedToolIds, setPinnedToolIds] = useState<string[]>(() => loadQuickMenuPins());
+  const [editingPins, setEditingPins] = useState(false);
+
+  useEffect(() => {
+    if (!showActionMenu) {
+      setQuickMenuSearch('');
+      setEditingPins(false);
+    }
+  }, [showActionMenu]);
+
+  const togglePinTool = (id: string) => {
+    setPinnedToolIds((prev) => {
+      const exists = prev.includes(id);
+      const next = exists
+        ? prev.filter((item) => item !== id)
+        : prev.length >= MAX_QUICK_MENU_PINS
+          ? [...prev.slice(1), id]
+          : [...prev, id];
+      saveQuickMenuPins(next);
+      return next;
+    });
+  };
+
+  const searchableActions = useMemo(() => ([
+    { id: 'immersive', label: '沉浸剧情', keywords: '沉浸 剧情 immersive 卡片', onClick: async () => { if (await props.onToggleImmersiveStory()) onCloseAll(); } },
+    { id: 'sese', label: '瑟瑟增强', keywords: '瑟瑟 增强 nsfw 成人', onClick: props.onToggleSeseBoosted },
+    { id: 'jailbreak', label: '破甲预设', keywords: '破甲 提示词 预设 jailbreak preset', onClick: props.onOpenJailbreakModal },
+    { id: 'authorNote', label: '导演笔记', keywords: '导演 作者 笔记 author note', onClick: props.onOpenAuthorNoteManager },
+    { id: 'impersonate', label: 'AI 代写玩家', keywords: '代写 玩家 impersonate 帮写', onClick: props.onImpersonatePlayerReply },
+    { id: 'uploadImage', label: '上传图片', keywords: '图片 上传 附件 photo', onClick: props.onUploadImageClick },
+    { id: 'saveArchive', label: '保存存档', keywords: '存档 保存 archive save', onClick: props.onSaveArchive },
+    { id: 'branch', label: '对话分支', keywords: '分支 fork branch', onClick: props.onCreateConversationBranch },
+    { id: 'newChat', label: '新对话', keywords: '新对话 重开 new', onClick: props.onStartNewConversation },
+    { id: 'finder', label: '搜索 / 收藏', keywords: '搜索 收藏 查找 bookmark', onClick: props.onOpenMessageFinder },
+    { id: 'memoryBook', label: 'AI 记忆书', keywords: '记忆 记忆书 memory', onClick: props.onOpenMemoryBookModal },
+    { id: 'quickPersona', label: '快捷人设', keywords: '人设 补丁 persona', onClick: props.onOpenQuickPersonaModal },
+    { id: 'storyHub', label: '故事游乐室', keywords: '游乐室 场景音 剧情 hub', onClick: props.onOpenStoryHub },
+    { id: 'novelReader', label: '小说阅读器', keywords: '小说 阅读器 novel reader', onClick: props.onOpenNovelReader },
+    { id: 'sceneCard', label: '生成图片', keywords: '生成 图片 剧情图卡', onClick: props.onGenerateSceneCard },
+    { id: 'wallpaper', label: '场景壁纸', keywords: '壁纸 背景 wallpaper', onClick: props.onOpenWallpaperModal },
+    { id: 'sandboxWrites', label: '互动卡片写权限', keywords: '沙盒 卡片 写权限 sandbox', onClick: props.onToggleSandboxWrites },
+    { id: 'gallery', label: '媒体画廊', keywords: '画廊 相册 媒体 gallery', onClick: props.onOpenGalleryModal },
+    { id: 'groupSettings', label: '群聊设置', keywords: '群聊 策略 多人 group', onClick: props.onOpenGroupSettings },
+    { id: 'choices', label: '🧭 分支建议', keywords: '分支 建议 选项', onClick: () => props.onOpenWorkshopModal('choices') },
+    { id: 'arcBeats', label: '🎬 章节节拍', keywords: '章节 节拍 大纲', onClick: () => props.onOpenWorkshopModal('arcBeats') },
+    { id: 'oracle', label: '🔮 命运神谕', keywords: '神谕 随机 灵感 oracle', onClick: () => props.onOpenWorkshopModal('oracle') },
+    { id: 'diceTray', label: '🎲 跑团骰盘', keywords: '骰子 跑团 trpg dice', onClick: () => props.onOpenWorkshopModal('diceTray') },
+    { id: 'objectives', label: '🎯 剧情目标', keywords: '目标 任务 quest', onClick: () => props.onOpenWorkshopModal('objectives') },
+    { id: 'notepad', label: '📝 剧情便签', keywords: '便签 笔记 notepad', onClick: () => props.onOpenWorkshopModal('notepad') },
+    { id: 'snippets', label: '✍️ 短语收藏', keywords: '短语 收藏 快捷输入', onClick: () => props.onOpenWorkshopModal('snippets') },
+    { id: 'timeline', label: '📜 时间轴', keywords: '时间轴 大事记 timeline', onClick: () => props.onOpenWorkshopModal('timeline') },
+    { id: 'globalSearch', label: '🔎 跨角色搜对话', keywords: '全局 搜索 跨角色', onClick: () => props.onOpenWorkshopModal('globalSearch') },
+    { id: 'tracker', label: '📍 状态追踪', keywords: '状态 追踪 tracker', onClick: () => props.onOpenWorkshopModal('tracker') },
+    { id: 'stats', label: '📊 关系属性', keywords: '好感 属性 数值 stats', onClick: () => props.onOpenWorkshopModal('stats') },
+    { id: 'relations', label: '🔗 人物关系网', keywords: '关系 人物 relations', onClick: () => props.onOpenWorkshopModal('relations') },
+    { id: 'clock', label: '⏳ 世界时钟', keywords: '时钟 倒计时 clock', onClick: () => props.onOpenWorkshopModal('clock') },
+    { id: 'map', label: '🗺️ 空间地图', keywords: '地图 地点 map', onClick: () => props.onOpenWorkshopModal('map') },
+    { id: 'inventory', label: '🎒 随身行囊', keywords: '行囊 物品 背包 inventory', onClick: () => props.onOpenWorkshopModal('inventory') },
+    { id: 'wardrobe', label: '👗 着装衣橱', keywords: '衣橱 穿搭 换装 wardrobe', onClick: () => props.onOpenWorkshopModal('wardrobe') },
+    { id: 'statusEffects', label: '⚡ 限时状态', keywords: 'buff 状态 效果', onClick: () => props.onOpenWorkshopModal('statusEffects') },
+    { id: 'clues', label: '🕵️ 伏笔白板', keywords: '伏笔 线索 clues', onClick: () => props.onOpenWorkshopModal('clues') },
+    { id: 'contracts', label: '🤝 契约誓约', keywords: '契约 誓约 contracts', onClick: () => props.onOpenWorkshopModal('contracts') },
+    { id: 'factions', label: '🏛️ 势力声望', keywords: '势力 声望 factions', onClick: () => props.onOpenWorkshopModal('factions') },
+    { id: 'inWorldMessages', label: '📡 收件箱', keywords: '短信 收件箱 传讯', onClick: () => props.onOpenWorkshopModal('inWorldMessages') },
+    { id: 'psychProfile', label: '🧠 心理雷区', keywords: '心理 雷区 性格', onClick: () => props.onOpenWorkshopModal('psychProfile') },
+    { id: 'milestones', label: '📸 名场面册', keywords: '名场面 里程碑 milestones', onClick: () => props.onOpenWorkshopModal('milestones') },
+    { id: 'wbRecommender', label: '📖 提炼词条', keywords: '世界书 提炼 词条', onClick: () => props.onOpenWorkshopModal('wbRecommender') },
+    { id: 'narrativeStyle', label: '🎭 视角文风', keywords: '视角 文风 叙事', onClick: () => props.onOpenWorkshopModal('narrativeStyle') },
+    { id: 'speechStyle', label: '🗣️ 语言指纹', keywords: '口癖 语气 语言', onClick: () => props.onOpenWorkshopModal('speechStyle') },
+    { id: 'outputBlueprint', label: '🎛️ 回复蓝图', keywords: '结构 蓝图 格式', onClick: () => props.onOpenWorkshopModal('outputBlueprint') },
+    { id: 'wordBan', label: '🚫 禁词护栏', keywords: '禁词 屏蔽 防套话', onClick: () => props.onOpenWorkshopModal('wordBan') },
+    { id: 'slopInspector', label: '🛡️ 套话体检', keywords: '套话 ai味 检测 slop', onClick: () => props.onOpenWorkshopModal('slopInspector') },
+    { id: 'analytics', label: '📈 创作复盘', keywords: '复盘 统计 分析', onClick: () => props.onOpenWorkshopModal('analytics') },
+    { id: 'chapterCollapse', label: '📦 章回折叠', keywords: '章回 折叠 目录', onClick: () => props.onOpenWorkshopModal('chapterCollapse') },
+    { id: 'charBio', label: '🪪 角色速查', keywords: '角色 速查 设定', onClick: () => props.onOpenWorkshopModal('charBio') },
+    { id: 'quoteCard', label: '🖼️ 金句海报', keywords: '金句 海报 分享', onClick: () => props.onOpenWorkshopModal('quoteCard') },
+    { id: 'cardExtraction', label: '✨ 提取新卡', keywords: '提取 新卡 角色卡', onClick: () => props.onOpenWorkshopModal('cardExtraction') },
+    { id: 'uploadText', label: '附加文档', keywords: '文档 txt md 附件', onClick: props.onUploadTextFileClick },
+    { id: 'uploadAudio', label: '附加音频', keywords: '音频 语音 附件', onClick: props.onUploadAudioClick },
+    { id: 'formatBar', label: '格式快捷栏', keywords: '格式 快捷栏 markdown', onClick: props.onToggleFormatBar },
+    { id: 'dynamicAudio', label: '动态场景音', keywords: '场景音 音效 bgm audio', onClick: props.onToggleDynamicAudio },
+    { id: 'translateChat', label: '批量翻译', keywords: '翻译 translate', onClick: props.onTranslateWholeChat },
+    { id: 'bulkSelect', label: '多选批量', keywords: '多选 批量 删除', onClick: props.onToggleBulkSelectMode },
+    { id: 'promptInspector', label: '实发透视', keywords: '透视 prompt 实发 调试', onClick: props.onOpenPromptInspector },
+    { id: 'tokenCounter', label: 'Token 分析', keywords: 'token 上下文 计数', onClick: props.onOpenTokenCounter },
+    { id: 'cardTheme', label: '角色皮肤', keywords: '皮肤 主题 配色 theme', onClick: props.onOpenCardThemeModal },
+    { id: 'imagine', label: '多模式画图', keywords: '画图 生图 imagine sd', onClick: props.onOpenImagineModal },
+    { id: 'hardwareDiag', label: '硬件联调', keywords: '硬件 联调 蓝牙 ems', onClick: props.onOpenHardwareDiagModal },
+    { id: 'fullscreen', label: '沉浸全屏', keywords: '全屏 fullscreen', onClick: props.onToggleFullscreen },
+    { id: 'macroBrowser', label: '宏浏览器', keywords: '宏 macro 变量', onClick: props.onOpenMacroBrowser },
+    { id: 'slashBrowser', label: '命令浏览器', keywords: '斜杠 命令 slash', onClick: props.onOpenSlashBrowser },
+    { id: 'recentChats', label: '最近续聊', keywords: '最近 续聊 历史', onClick: props.onOpenRecentChats },
+    { id: 'statsBackup', label: '统计/恢复', keywords: '统计 备份 恢复 backup', onClick: props.onOpenStatsBackup },
+    { id: 'injections', label: '临时注入', keywords: '注入 inject @d', onClick: props.onOpenInjectionsModal },
+    { id: 'promptDebugger', label: 'Prompt 调试', keywords: '调试 debugger prompt', onClick: props.onOpenPromptDebugger },
+    { id: 'extractReasoning', label: '整理思维链', keywords: '思维链 think reasoning', onClick: props.onExtractHistoryReasoning },
+    { id: 'dataMaid', label: '空间管家', keywords: '空间 清理 缓存 存储', onClick: props.onOpenDataMaid },
+    { id: 'hotkeyHelp', label: '快捷键', keywords: '快捷键 帮助 hotkey', onClick: props.onOpenHotkeyHelp },
+    { id: 'clearTranslations', label: '清空译文', keywords: '清空 译文 翻译', onClick: props.onClearAllTranslations },
+    { id: 'exportCleanTxt', label: '导出纯享.txt', keywords: '导出 txt 纯享', onClick: props.onExportCleanTxt },
+    { id: 'exportStoryMd', label: '导出小说.md', keywords: '导出 md markdown 小说', onClick: props.onExportStoryMd },
+    { id: 'exportStoryHtml', label: '导出网页.html', keywords: '导出 html 网页 电子书', onClick: props.onExportStoryHtml },
+  ]), [props, onCloseAll]);
+
+  const normalizedQuickSearch = quickMenuSearch.trim().toLowerCase();
+  const filteredSearchActions = useMemo(() => {
+    if (!normalizedQuickSearch) return [];
+    return searchableActions.filter((item) =>
+      item.label.toLowerCase().includes(normalizedQuickSearch)
+      || item.keywords.toLowerCase().includes(normalizedQuickSearch),
+    );
+  }, [normalizedQuickSearch, searchableActions]);
+
+  const pinnedActions = useMemo(() => {
+    const byId = new Map(searchableActions.map((item) => [item.id, item]));
+    return pinnedToolIds
+      .map((id) => byId.get(id))
+      .filter((item): item is (typeof searchableActions)[number] => Boolean(item));
+  }, [pinnedToolIds, searchableActions]);
+
   if (!showQuickMenu && !showActionMenu) return null;
 
   const activeAdvancedCount = Object.values(flags).filter(Boolean).length;
@@ -223,8 +373,13 @@ export const TavernChatQuickMenuSheet: React.FC<TavernChatQuickMenuSheetProps> =
 
   return (
     <>
+      <div
+        className="fixed inset-0 z-[35] bg-black/10"
+        onClick={onCloseAll}
+        aria-hidden="true"
+      />
       {showQuickMenu && (
-        <div className={`tavern-quick-menu absolute ${bottomPosClass} left-2 z-40 max-h-[52vh] w-72 overflow-y-auto rounded-2xl border border-pink-200 bg-white p-2 shadow-[0_16px_36px_rgba(15,23,42,0.18)]`}>
+        <div className={`tavern-quick-menu absolute ${bottomPosClass} left-2 z-40 max-h-[52vh] supports-[height:100dvh]:max-h-[52dvh] w-72 overflow-y-auto rounded-2xl border border-pink-200 bg-white p-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] shadow-[0_16px_36px_rgba(15,23,42,0.18)]`}>
           <div className="mb-1 flex items-center justify-between px-2.5 py-1.5">
             <span className="tavern-quick-menu-title text-[10px] font-black">快捷指令</span>
             <span className="tavern-quick-menu-hint text-[9px]">仅写入输入框</span>
@@ -247,16 +402,120 @@ export const TavernChatQuickMenuSheet: React.FC<TavernChatQuickMenuSheetProps> =
           role="region"
           aria-label="会话工具"
           data-allow-scroll="true"
-          className={`tavern-floating-panel absolute ${bottomPosClass} right-2 z-40 max-h-[calc(100%_-_11rem)] w-[19.5rem] max-w-[calc(100%_-_1rem)] overflow-y-auto overscroll-contain rounded-3xl border border-pink-200 p-3 shadow-xl space-y-3`}
+          className={`tavern-floating-panel absolute ${bottomPosClass} right-2 z-40 max-h-[min(75vh,calc(100%_-_7rem))] supports-[height:100dvh]:max-h-[min(75dvh,calc(100%_-_7rem))] w-[19.5rem] max-w-[calc(100%_-_1rem)] overflow-y-auto overscroll-contain rounded-3xl border border-pink-200 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] shadow-xl space-y-3`}
         >
-          <button
-            type="button"
-            onClick={props.onOpenCommandPalette}
-            className="flex w-full items-center justify-between gap-2 rounded-2xl border border-pink-200/90 bg-pink-50/70 px-3 py-1.5 text-[10px] font-bold text-slate-600 hover:bg-pink-100/70"
-          >
-            <span>🔎 速搜全部工具与指令…</span>
-            <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[8.5px] font-black text-pink-600 shadow-xs">Ctrl+K</span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-2xl border border-pink-200/90 bg-white px-2.5 py-1.5 shadow-xs focus-within:border-pink-400">
+              <Search className="h-3.5 w-3.5 shrink-0 text-pink-400" />
+              <input
+                data-testid="quick-menu-search-input"
+                type="text"
+                value={quickMenuSearch}
+                onChange={(e) => setQuickMenuSearch(e.target.value)}
+                placeholder="实时筛选全部工具…"
+                className="min-w-0 flex-1 bg-transparent text-[10.5px] font-semibold text-slate-700 outline-none placeholder:text-slate-400"
+              />
+              {quickMenuSearch && (
+                <button
+                  type="button"
+                  onClick={() => setQuickMenuSearch('')}
+                  aria-label="清空工具筛选"
+                  className="rounded-full p-0.5 text-slate-400 hover:bg-pink-50 hover:text-pink-600"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={props.onOpenCommandPalette}
+              title="打开全局命令面板 (Ctrl+K)"
+              className="shrink-0 rounded-2xl border border-pink-200/90 bg-pink-50/80 px-2 py-1.5 font-mono text-[8.5px] font-black text-pink-600 shadow-xs hover:bg-pink-100"
+            >
+              Ctrl+K
+            </button>
+          </div>
+
+          {normalizedQuickSearch ? (
+            <div className="space-y-2" data-testid="quick-menu-search-results">
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[9.5px] font-black text-pink-600">匹配工具 ({filteredSearchActions.length})</span>
+                <span className="text-[8.5px] text-slate-400">点星标固定到常用</span>
+              </div>
+              {filteredSearchActions.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-pink-200 p-4 text-center text-[10px] text-slate-500">
+                  未找到包含「{quickMenuSearch}」的工具，可点击右上角 Ctrl+K 搜全局指令。
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-1.5">
+                  {filteredSearchActions.map((item) => {
+                    const isPinned = pinnedToolIds.includes(item.id);
+                    return (
+                      <div key={item.id} className="flex items-center gap-1 rounded-xl border border-pink-100 bg-white p-1 shadow-xs">
+                        <button
+                          type="button"
+                          onClick={() => void item.onClick()}
+                          className="min-w-0 flex-1 truncate px-1.5 py-1 text-left text-[9.5px] font-bold text-slate-700 hover:text-pink-600"
+                        >
+                          {item.label}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => togglePinTool(item.id)}
+                          aria-label={isPinned ? `取消固定 ${item.label}` : `固定 ${item.label} 到常用`}
+                          className={`shrink-0 rounded-lg p-1 ${isPinned ? 'text-amber-500' : 'text-slate-300 hover:text-amber-400'}`}
+                        >
+                          <Star className={`h-3 w-3 ${isPinned ? 'fill-amber-400' : ''}`} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
+              {/* Wave 53: 常用工具收藏栏（localStorage 持久化） */}
+              <div className="space-y-1.5 rounded-2xl border border-amber-200/80 bg-amber-50/45 p-2" data-testid="quick-menu-pinned-bar">
+                <div className="flex items-center justify-between px-0.5">
+                  <span className="text-[9px] font-black text-amber-800">⭐ 常用工具 ({pinnedActions.length}/{MAX_QUICK_MENU_PINS})</span>
+                  <button
+                    type="button"
+                    onClick={() => setEditingPins((prev) => !prev)}
+                    className="rounded-full border border-amber-200 bg-white px-2 py-0.5 text-[8px] font-bold text-amber-700 hover:bg-amber-50"
+                  >
+                    {editingPins ? '完成' : '📌 自定义'}
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {pinnedActions.map((item) => (
+                    <span key={item.id} className="inline-flex items-center overflow-hidden rounded-xl border border-amber-200/90 bg-white shadow-xs">
+                      <button
+                        type="button"
+                        onClick={() => void item.onClick()}
+                        className="px-2 py-1 text-[9px] font-bold text-slate-700 hover:bg-amber-50 hover:text-amber-900"
+                      >
+                        {item.label}
+                      </button>
+                      {editingPins && (
+                        <button
+                          type="button"
+                          onClick={() => togglePinTool(item.id)}
+                          aria-label={`移除常用 ${item.label}`}
+                          className="border-l border-amber-100 px-1.5 py-1 text-[9px] font-black text-rose-500 hover:bg-rose-50"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+                {editingPins && (
+                  <p className="text-[8.5px] text-amber-700/80">
+                    在上方搜索框输入工具名后点击 ⭐ 即可固定任意工坊或调试工具到此处（最多 {MAX_QUICK_MENU_PINS} 项）。
+                  </p>
+                )}
+              </div>
 
           {/* 分区 1：⚡ 创作与互动 */}
           <div className="space-y-1.5">
@@ -651,6 +910,8 @@ export const TavernChatQuickMenuSheet: React.FC<TavernChatQuickMenuSheetProps> =
                 ))}
               </select>
             </div>
+          )}
+            </>
           )}
         </div>
       )}

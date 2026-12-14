@@ -35,6 +35,7 @@ import {
   saveBranchLibraryAsync,
   type TavernBranchLibrary,
 } from './tavernBranchMemory';
+import { saveTavernAutoBackupAsync } from './tavernChatBackups';
 import type { TavernAuthorNoteState } from './tavernAuthorNote';
 import type { TavernGenerationConfig } from './tavernGeneration';
 import {
@@ -158,6 +159,7 @@ export interface TavernNasPullResult {
   ok: boolean;
   cardsRestored: number;
   sessionsRestored: number;
+  conflictsPreserved: number;
   archivesRestored: number;
   archivesSkippedFull: number;
   worldbooksRestored: number;
@@ -166,6 +168,23 @@ export interface TavernNasPullResult {
   failed: number;
   errors: string[];
 }
+
+export const areTavernMessagesPrefixOf = (
+  localMessages: readonly TavernStoredMessage[] | null | undefined,
+  remoteMessages: readonly TavernStoredMessage[] | null | undefined,
+): boolean => {
+  if (!localMessages || localMessages.length === 0) return true;
+  if (!remoteMessages || remoteMessages.length < localMessages.length) return false;
+  for (let i = 0; i < localMessages.length; i += 1) {
+    const local = localMessages[i];
+    const remote = remoteMessages[i];
+    if (!local || !remote) return false;
+    if (local.id && remote.id && local.id !== remote.id) return false;
+    if (local.role !== remote.role) return false;
+    if (String(local.content || '').trim() !== String(remote.content || '').trim()) return false;
+  }
+  return true;
+};
 
 interface RemoteManifestItem {
   kind: TavernSyncItemKind;
@@ -1077,9 +1096,13 @@ export const pushTavernDataToNas = async (options?: {
         : [...state.pendingKeys];
 
       let remoteManifest: Record<string, RemoteManifestItem> | undefined;
-      if ((isFullScan || config.mode === 'webdav') && (targetKeys.length > 0 || state.pendingDeletes.length > 0)) {
+      if (targetKeys.length > 0 || state.pendingDeletes.length > 0) {
         setLiveProgress('正在比对 NAS 远端清单…');
-        remoteManifest = await fetchRemoteManifest(config);
+        try {
+          remoteManifest = await fetchRemoteManifest(config);
+        } catch (manifestErr) {
+          if (isFullScan || config.mode === 'webdav') throw manifestErr;
+        }
       }
       const webdavManifest = config.mode === 'webdav' ? remoteManifest : undefined;
 
@@ -1287,6 +1310,7 @@ export const pullTavernDataFromNas = async (
     ok: true,
     cardsRestored: 0,
     sessionsRestored: 0,
+    conflictsPreserved: 0,
     archivesRestored: 0,
     archivesSkippedFull: 0,
     worldbooksRestored: 0,
@@ -1381,6 +1405,16 @@ export const pullTavernDataFromNas = async (
               || equalLengthNewer;
             if (blockedByDelete()) { result.skipped += 1; continue; }
             if (shouldApply) {
+              if (
+                localMessages
+                && localMessages.length > 0
+                && !areTavernMessagesPrefixOf(localMessages, remoteSession.messages)
+              ) {
+                try {
+                  const savedBackup = await saveTavernAutoBackupAsync(item.id, '云同步冲突自动留存', localMessages);
+                  if (savedBackup) result.conflictsPreserved += 1;
+                } catch {}
+              }
               if (typeof localStorage !== 'undefined') {
                 try { localStorage.removeItem(`ycy_tavern_explicit_reset_${item.id}`); } catch {}
               }

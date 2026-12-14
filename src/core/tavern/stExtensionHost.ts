@@ -1,13 +1,17 @@
 import { buildTavernDocumentTransport, buildTavernFrameCsp } from './tavernDocumentBridge';
 import { parseZipEntries } from './zipAndPngUtils';
 import type { TavernVariableMap } from './tavernVariables';
-import { readLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
+import { readParsedLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
 import { isTavernExtensionSubsystemPaused } from './tavernExtensionMaster';
 
 export const ST_EXTENSION_STORAGE_KEY = 'ycy_tavern_st_extensions_v1';
 export const TAVERN_ST_EXTENSIONS_CHANGED_EVENT = 'ycy:tavern-st-extensions-changed';
+export const TAVERN_ST_EXT_ERRORS_CHANGED_EVENT = 'ycy:tavern-st-ext-errors-changed';
 export const MAX_ST_EXTENSIONS = 12;
 export const MAX_ST_EXTENSION_CODE_BYTES = 1_500_000;
+const MAX_ST_EXT_TEMPLATE_FILES = 12;
+const MAX_ST_EXT_TEMPLATE_BYTES = 64_000;
+const MAX_ST_EXT_ERRORS_PER_PLUGIN = 15;
 
 export interface InstalledStExtension {
   id: string;
@@ -19,17 +23,27 @@ export interface InstalledStExtension {
   enabled: boolean;
   entryJs: string;
   styleCss: string;
+  templateFiles?: Record<string, string>;
   settings: Record<string, unknown>;
   installedAt: number;
+}
+
+export interface StExtensionRuntimeErrorEntry {
+  id: string;
+  extensionId: string;
+  displayName: string;
+  message: string;
+  timestamp: number;
 }
 
 export interface StExtensionInjectedPrompt {
   extensionId: string;
   key: string;
   content: string;
-  position: 'in_prompt' | 'in_chat';
+  position: 'before_prompt' | 'in_prompt' | 'in_chat';
   depth: number;
   role: 'system' | 'user' | 'assistant';
+  scan?: boolean;
 }
 
 export interface StExtensionRuntimeContext {
@@ -41,6 +55,53 @@ export interface StExtensionRuntimeContext {
 }
 
 const runtimePromptRegistry = new Map<string, StExtensionInjectedPrompt & { sessionKey: string; documentId: string }>();
+const runtimeErrorRegistry = new Map<string, StExtensionRuntimeErrorEntry[]>();
+
+const emitStExtErrorsChanged = () => {
+  if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+    try { window.dispatchEvent(new CustomEvent(TAVERN_ST_EXT_ERRORS_CHANGED_EVENT)); } catch {}
+  }
+};
+
+export const recordStExtensionRuntimeError = (
+  extensionId: string,
+  displayName: string,
+  message: string,
+): StExtensionRuntimeErrorEntry | null => {
+  const safeExtId = String(extensionId || '').trim().slice(0, 80);
+  const cleanMsg = String(message || '').trim().slice(0, 400);
+  if (!safeExtId || !cleanMsg) return null;
+  const entry: StExtensionRuntimeErrorEntry = {
+    id: `sterr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    extensionId: safeExtId,
+    displayName: String(displayName || safeExtId).slice(0, 80),
+    message: cleanMsg,
+    timestamp: Date.now(),
+  };
+  const existing = runtimeErrorRegistry.get(safeExtId) || [];
+  const next = [entry, ...existing].slice(0, MAX_ST_EXT_ERRORS_PER_PLUGIN);
+  runtimeErrorRegistry.set(safeExtId, next);
+  emitStExtErrorsChanged();
+  return entry;
+};
+
+export const getStExtensionRuntimeErrors = (extensionId?: string): StExtensionRuntimeErrorEntry[] => {
+  if (extensionId) {
+    return [...(runtimeErrorRegistry.get(extensionId) || [])];
+  }
+  const all: StExtensionRuntimeErrorEntry[] = [];
+  for (const list of runtimeErrorRegistry.values()) all.push(...list);
+  return all.sort((a, b) => b.timestamp - a.timestamp);
+};
+
+export const clearStExtensionRuntimeErrors = (extensionId?: string): void => {
+  if (extensionId) {
+    runtimeErrorRegistry.delete(extensionId);
+  } else {
+    runtimeErrorRegistry.clear();
+  }
+  emitStExtErrorsChanged();
+};
 
 export const setStExtensionInjectedPrompt = (prompt: StExtensionInjectedPrompt, sessionKey = '', documentId = '') => {
   const compositeKey = JSON.stringify([sessionKey, documentId, prompt.extensionId, prompt.key]);
@@ -91,6 +152,23 @@ export const normalizeInstalledStExtension = (value: unknown, index = 0): Instal
   const settings = raw.settings && typeof raw.settings === 'object' && !Array.isArray(raw.settings)
     ? raw.settings as Record<string, unknown>
     : {};
+  const templateFilesRaw = raw.templateFiles && typeof raw.templateFiles === 'object' && !Array.isArray(raw.templateFiles)
+    ? raw.templateFiles as Record<string, unknown>
+    : undefined;
+  let templateFiles: Record<string, string> | undefined;
+  if (templateFilesRaw) {
+    const cleanTemplates: Record<string, string> = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(templateFilesRaw)) {
+      if (count >= MAX_ST_EXT_TEMPLATE_FILES) break;
+      if (typeof v !== 'string') continue;
+      const cleanName = String(k || '').replace(/^\/+/, '').slice(0, 120);
+      if (!cleanName) continue;
+      cleanTemplates[cleanName] = v.slice(0, MAX_ST_EXT_TEMPLATE_BYTES);
+      count += 1;
+    }
+    if (count > 0) templateFiles = cleanTemplates;
+  }
   return {
     id,
     name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 80) : displayName,
@@ -101,24 +179,29 @@ export const normalizeInstalledStExtension = (value: unknown, index = 0): Instal
     enabled: raw.enabled !== false,
     entryJs,
     styleCss: typeof raw.styleCss === 'string' ? raw.styleCss.slice(0, 200_000) : '',
+    ...(templateFiles ? { templateFiles } : {}),
     settings,
     installedAt: Number.isFinite(Number(raw.installedAt)) && Number(raw.installedAt) > 0 ? Math.round(Number(raw.installedAt)) : Date.now(),
   };
 };
 
 export const loadInstalledStExtensions = (): InstalledStExtension[] => {
-  try {
-    const raw = readLargeTavernValue(ST_EXTENSION_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .slice(0, MAX_ST_EXTENSIONS)
-      .map((item, idx) => normalizeInstalledStExtension(item, idx))
-      .filter((item): item is InstalledStExtension => Boolean(item));
-  } catch {
-    return [];
-  }
+  return readParsedLargeTavernValue<InstalledStExtension[]>(
+    ST_EXTENSION_STORAGE_KEY,
+    (raw) => {
+      if (!raw) return [];
+      try {
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        return parsed
+          .slice(0, MAX_ST_EXTENSIONS)
+          .map((item, idx) => normalizeInstalledStExtension(item, idx))
+          .filter((item): item is InstalledStExtension => Boolean(item));
+      } catch {
+        return [];
+      }
+    },
+  );
 };
 
 export const saveInstalledStExtensions = (
@@ -204,6 +287,17 @@ export const parseStExtensionZip = async (buffer: ArrayBuffer): Promise<Installe
   const jsBytes = entries.get(`${rootPrefix}${jsFile}`) || entries.get(jsFile);
   if (!jsBytes) throw new Error(`插件包内未找到入口脚本 ${jsFile}`);
   const cssBytes = entries.get(`${rootPrefix}${cssFile}`) || entries.get(cssFile);
+  const templateFiles: Record<string, string> = {};
+  let templateCount = 0;
+  for (const [entryKey, entryBytes] of entries.entries()) {
+    if (templateCount >= MAX_ST_EXT_TEMPLATE_FILES) break;
+    if (!/\.html?$/i.test(entryKey)) continue;
+    const relName = rootPrefix && entryKey.startsWith(rootPrefix) ? entryKey.slice(rootPrefix.length) : entryKey;
+    const cleanRel = relName.replace(/^\.?\//, '').slice(0, 120);
+    if (!cleanRel || cleanRel.includes('..')) continue;
+    templateFiles[cleanRel] = decoder.decode(entryBytes).slice(0, MAX_ST_EXT_TEMPLATE_BYTES);
+    templateCount += 1;
+  }
 
   const normalized = normalizeInstalledStExtension({
     id: safeId(manifest.display_name || manifest.name || jsFile, `st_ext_${Date.now().toString(36)}`),
@@ -215,6 +309,7 @@ export const parseStExtensionZip = async (buffer: ArrayBuffer): Promise<Installe
     enabled: true,
     entryJs: decoder.decode(jsBytes),
     styleCss: cssBytes ? decoder.decode(cssBytes) : '',
+    ...(templateCount > 0 ? { templateFiles } : {}),
     settings: {},
     installedAt: Date.now(),
   });
@@ -246,6 +341,7 @@ export const buildStExtensionSandboxDoc = (
     extensionId: extension.id,
     displayName: extension.displayName,
     settings: extension.settings,
+    templateFiles: extension.templateFiles || {},
     charName: context.charName,
     userName: context.userName,
     characterId: context.characterId,
@@ -324,9 +420,11 @@ export const buildStExtensionSandboxDoc = (
     }, 200);
   }
 
-  function setExtensionPrompt(key, value, position, depth, _scan, role) {
+  function setExtensionPrompt(key, value, position, depth, scan, role) {
     var isDisabled = position === -1 || position === 'none' || position === 'NONE';
-    var posMode = (position === 1 || position === 'in_chat') ? 'in_chat' : 'in_prompt';
+    var posMode = (position === 1 || position === 'in_chat')
+      ? 'in_chat'
+      : ((position === 2 || position === 'before_prompt' || position === 'BEFORE_PROMPT') ? 'before_prompt' : 'in_prompt');
     var roleName = role === 1 || role === 'user' ? 'user' : (role === 2 || role === 'assistant' ? 'assistant' : 'system');
     post('setExtensionPrompt', {
       key: String(key || __init.extensionId),
@@ -334,7 +432,37 @@ export const buildStExtensionSandboxDoc = (
       position: posMode,
       depth: Number(depth) || 0,
       role: roleName,
+      scan: Boolean(scan),
     });
+  }
+
+  function renderExtensionTemplateAsync(path, templateName, templateData) {
+    var templates = __init.templateFiles || {};
+    var nameRaw = typeof templateName === 'string' && templateName ? templateName : String(path || '');
+    var candidates = [
+      nameRaw,
+      nameRaw.endsWith('.html') ? nameRaw : nameRaw + '.html',
+      String(path || '') + '/' + nameRaw,
+      String(path || '') + '/' + (nameRaw.endsWith('.html') ? nameRaw : nameRaw + '.html'),
+    ];
+    var html = '';
+    for (var i = 0; i < candidates.length; i++) {
+      var c = candidates[i].replace(/^\/+/, '');
+      if (Object.prototype.hasOwnProperty.call(templates, c)) { html = templates[c]; break; }
+    }
+    if (!html) {
+      var tail = (nameRaw.endsWith('.html') ? nameRaw : nameRaw + '.html').toLowerCase();
+      var keys = Object.keys(templates);
+      for (var j = 0; j < keys.length; j++) {
+        if (keys[j].toLowerCase().endsWith(tail)) { html = templates[keys[j]]; break; }
+      }
+    }
+    if (html && templateData && typeof templateData === 'object') {
+      html = html.replace(/\\{\\{\\s*([A-Za-z0-9_.-]+)\\s*\\}\\}/g, function(_m, k) {
+        return templateData[k] !== undefined && templateData[k] !== null ? String(templateData[k]) : '';
+      });
+    }
+    return Promise.resolve(html);
   }
 
   function registerMacro(key, fn) {
@@ -447,6 +575,7 @@ export const buildStExtensionSandboxDoc = (
     event_types: event_types,
     eventTypes: event_types,
     setExtensionPrompt: setExtensionPrompt,
+    renderExtensionTemplateAsync: renderExtensionTemplateAsync,
     registerMacro: registerMacro,
     SlashCommandParser: SlashCommandParser,
     substituteParams: function(s) {

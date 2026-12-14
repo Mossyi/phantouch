@@ -24,10 +24,14 @@ import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLar
 import {
   InstalledStExtension,
   MAX_ST_EXTENSIONS,
+  TAVERN_ST_EXT_ERRORS_CHANGED_EVENT,
   buildStExtensionSandboxDoc,
   clearStExtensionPromptsFor,
+  clearStExtensionRuntimeErrors,
+  getStExtensionRuntimeErrors,
   loadInstalledStExtensions,
   parseStExtensionZip,
+  recordStExtensionRuntimeError,
   saveInstalledStExtensions,
 } from '../../core/tavern/stExtensionHost';
 import {
@@ -137,6 +141,7 @@ const StExtensionSandboxCard: React.FC<StExtensionSandboxCardProps> = ({
         onNotice(`${extension.displayName}：${data.payload.slice(0, 120)}`);
       } else if (data.type === 'error' && typeof data.payload === 'string') {
         setLastError(data.payload.slice(0, 220));
+        recordStExtensionRuntimeError(extension.id, extension.displayName, data.payload);
       }
   });
 
@@ -183,6 +188,12 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
   const isMountedRef = useRef(true);
 
   // 1. ST 前端插件宿主机 + 远程 MCP-over-HTTP 工具挂载
+  const [stExtErrorVersion, setStExtErrorVersion] = useState(0);
+  useEffect(() => {
+    const onErrChanged = () => setStExtErrorVersion((v) => v + 1);
+    window.addEventListener(TAVERN_ST_EXT_ERRORS_CHANGED_EVENT, onErrChanged);
+    return () => window.removeEventListener(TAVERN_ST_EXT_ERRORS_CHANGED_EVENT, onErrChanged);
+  }, []);
   const [extensions, setExtensions] = useState<InstalledStExtension[]>(() => loadInstalledStExtensions());
   const [extMasterState, setExtMasterState] = useState<TavernExtensionMasterState>(() => loadTavernExtensionMasterState());
   const [draftTestOpen, setDraftTestOpen] = useState(true);
@@ -713,6 +724,8 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
             </div>
             {extensions.map((ext) => {
               const expanded = Boolean(expandedExtIds[ext.id]);
+              void stExtErrorVersion;
+              const extErrors = getStExtensionRuntimeErrors(ext.id);
               return (
                 <article
                   key={ext.id}
@@ -724,6 +737,14 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                         <h5 className="text-xs font-black text-[#53213c]">{ext.displayName}</h5>
                         <span className="rounded bg-pink-50 px-1.5 py-0.5 text-[8px] font-bold text-pink-700">v{ext.version}</span>
                         {ext.author && <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[8px] font-bold text-slate-500">{ext.author}</span>}
+                        {extErrors.length > 0 && (
+                          <span
+                            data-testid="st-ext-error-badge"
+                            className="rounded-full bg-rose-100 px-1.5 py-0.5 text-[8px] font-black text-rose-700"
+                          >
+                            ⚠ {extErrors.length} 条异常
+                          </span>
+                        )}
                       </div>
                       {ext.description && <p className="mt-1 text-[10px] leading-relaxed text-slate-500">{ext.description}</p>}
                     </div>
@@ -753,6 +774,27 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                       </button>
                     </div>
                   </div>
+                  {extErrors.length > 0 && (
+                    <div className="mt-2 rounded-xl border border-rose-200 bg-rose-50/75 p-2 text-[9.5px] text-rose-700 space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span className="font-black">最近运行错误（{extErrors.length}）</span>
+                        <button
+                          type="button"
+                          onClick={() => clearStExtensionRuntimeErrors(ext.id)}
+                          className="rounded px-1.5 py-0.5 text-[8.5px] font-bold text-rose-600 hover:bg-rose-100"
+                        >
+                          清空日志
+                        </button>
+                      </div>
+                      <div className="max-h-24 space-y-1 overflow-y-auto font-mono text-[9px]">
+                        {extErrors.slice(0, 5).map((err) => (
+                          <div key={err.id} className="truncate">
+                            [{new Date(err.timestamp).toLocaleTimeString('zh-CN', { hour12: false })}] {err.message}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   {ext.enabled && expanded && (
                     <StExtensionSandboxCard
                       extension={ext}

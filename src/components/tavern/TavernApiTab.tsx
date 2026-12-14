@@ -99,7 +99,7 @@ import {
   type TavernReasoningPresetId,
   type TavernReasoningTemplateConfig,
 } from '../../core/tavern/tavernReasoningTemplates';
-import { parseApiKeyPool } from '../../core/tavern/tavernKeyPool';
+import { inspectApiKeyPoolStatus, parseApiKeyPool, resetApiKeyPoolState } from '../../core/tavern/tavernKeyPool';
 import {
   applyLogitBiasPreset,
   buildLogitBiasEntries,
@@ -712,7 +712,12 @@ export const TavernApiTab: React.FC = () => {
     }
   };
 
+  const [showApiKeyPlaintext, setShowApiKeyPlaintext] = useState(false);
+  const [keyPoolStatusTick, setKeyPoolStatusTick] = useState(0);
+
   const handleDeleteProfile = (id: string) => {
+    const targetProfile = profiles.find((p) => p.id === id);
+    if (!window.confirm(`确定删除已保存的连接方案「${targetProfile?.name || id}」吗？此操作无法撤销。`)) return;
     setProfiles(deleteTavernConnectionProfile(id));
     if (utilityModelConfig.profileId === id) {
       setUtilityModelConfig(saveTavernUtilityModelConfig({ ...utilityModelConfig, enabled: false, profileId: '' }));
@@ -1443,23 +1448,87 @@ export const TavernApiTab: React.FC = () => {
                 </div>
               </div>
               <div>
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <label htmlFor="tavern-api-key" className="text-xs font-semibold text-slate-700">API Key（支持多 Key 轮询池）</label>
-                  {parseApiKeyPool(config.apiKey).length > 1 && (
-                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[9.5px] font-black text-emerald-700">
-                      已启用 {parseApiKeyPool(config.apiKey).length} 把 Key 轮询防 429
-                    </span>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {parseApiKeyPool(config.apiKey).length > 1 && (
+                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[9.5px] font-black text-emerald-700">
+                        已启用 {parseApiKeyPool(config.apiKey).length} 把 Key 轮询防 429
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="api-key-mask-toggle"
+                      onClick={() => setShowApiKeyPlaintext((v) => !v)}
+                      className="rounded-lg border border-pink-200 bg-white px-2 py-0.5 text-[9.5px] font-bold text-slate-600 hover:bg-pink-50"
+                    >
+                      {showApiKeyPlaintext ? '🙈 隐藏明文' : '👁 显示明文'}
+                    </button>
+                  </div>
                 </div>
-                <textarea
-                  id="tavern-api-key"
-                  rows={parseApiKeyPool(config.apiKey).length > 1 ? 3 : 1}
-                  autoComplete="off"
-                  value={config.apiKey}
-                  onChange={(event) => setConfig({ ...config, apiKey: event.target.value })}
-                  placeholder="sk-...（可填多把 Key，用逗号或换行分隔，遇 429/限流自动切换）"
-                  className="mt-1 w-full resize-y rounded-xl border border-pink-100 bg-pink-50/20 px-3 py-2 font-mono text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-pink-400 focus:bg-white focus:ring-2 focus:ring-pink-200/50 transition"
-                />
+                {showApiKeyPlaintext || parseApiKeyPool(config.apiKey).length > 1 ? (
+                  <textarea
+                    id="tavern-api-key"
+                    rows={parseApiKeyPool(config.apiKey).length > 1 ? 3 : 1}
+                    autoComplete="off"
+                    value={config.apiKey}
+                    onChange={(event) => setConfig({ ...config, apiKey: event.target.value })}
+                    placeholder="sk-...（可填多把 Key，用逗号或换行分隔，遇 429/限流自动切换）"
+                    style={!showApiKeyPlaintext ? ({ WebkitTextSecurity: 'disc' } as React.CSSProperties) : undefined}
+                    className="mt-1 w-full resize-y rounded-xl border border-pink-100 bg-pink-50/20 px-3 py-2 font-mono text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-pink-400 focus:bg-white focus:ring-2 focus:ring-pink-200/50 transition"
+                  />
+                ) : (
+                  <input
+                    id="tavern-api-key"
+                    type="password"
+                    autoComplete="off"
+                    value={config.apiKey}
+                    onChange={(event) => setConfig({ ...config, apiKey: event.target.value })}
+                    placeholder="sk-...（如需多 Key 轮询，可点右上角显示明文后换行粘贴）"
+                    className="mt-1 w-full rounded-xl border border-pink-100 bg-pink-50/20 px-3 py-2 font-mono text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-pink-400 focus:bg-white focus:ring-2 focus:ring-pink-200/50 transition"
+                  />
+                )}
+                {(() => {
+                  void keyPoolStatusTick;
+                  const poolId = `primary:${config.baseUrl || config.provider}:${config.model}`;
+                  const statuses = inspectApiKeyPoolStatus(poolId, config.apiKey);
+                  if (statuses.length === 0) return null;
+                  const anyCooling = statuses.some((s) => s.coolingDown);
+                  return (
+                    <div data-testid="api-key-pool-status" className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                      {statuses.slice(0, 8).map((s) => (
+                        <span
+                          key={`${s.index}_${s.masked}`}
+                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[9px] font-bold ${
+                            s.coolingDown
+                              ? 'border-amber-300 bg-amber-50 text-amber-800'
+                              : 'border-emerald-200 bg-emerald-50/80 text-emerald-700'
+                          }`}
+                        >
+                          <span>#{s.index + 1} {s.masked}</span>
+                          <span>{s.coolingDown ? `⏳ ${s.remainingSec}s` : '✓'}</span>
+                        </span>
+                      ))}
+                      {statuses.length > 8 && (
+                        <span className="text-[9px] font-bold text-slate-400">+{statuses.length - 8} 把</span>
+                      )}
+                      {anyCooling && (
+                        <button
+                          type="button"
+                          data-testid="api-key-pool-reset-btn"
+                          onClick={() => {
+                            resetApiKeyPoolState();
+                            setKeyPoolStatusTick((t) => t + 1);
+                            setModelMessage('已重置全部 API Key 池冷却状态');
+                          }}
+                          className="rounded-full border border-amber-300 bg-white px-2 py-0.5 text-[9px] font-black text-amber-800 hover:bg-amber-50"
+                        >
+                          重置冷却
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
               {profiles.length > 0 && (
                 <div>
@@ -1496,7 +1565,11 @@ export const TavernApiTab: React.FC = () => {
                   value={config.baseUrl}
                   onChange={(event) => setConfig((current) => {
                     const next = { ...current, baseUrl: event.target.value };
-                    return getTavernCredentialScope(current) === getTavernCredentialScope(next)
+                    const sameScope = getTavernCredentialScope(current) === getTavernCredentialScope(next);
+                    if (!sameScope && current.apiKey.trim()) {
+                      setModelMessage('检测到 API 域名变更，为防止密钥泄露已自动清空旧 Key，请重新填写');
+                    }
+                    return sameScope
                       ? next
                       : { ...next, apiKey: '', rememberApiKey: false };
                   })}

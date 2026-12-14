@@ -329,7 +329,7 @@ export const saveTavernVectorConfig = (value: Partial<TavernVectorConfig>): Tave
   return finalConfig;
 };
 
-export const cosineSimilarity = (a: number[], b: number[]): number => {
+export const cosineSimilarity = (a: ArrayLike<number>, b: ArrayLike<number>): number => {
   if (!a.length || a.length !== b.length) return 0;
   let dot = 0;
   let normA = 0;
@@ -369,15 +369,22 @@ interface CachedVectorRecord {
   messageId: string;
   model: string;
   hash: string;
-  vector: number[];
+  vector: Float32Array | number[];
   updatedAt: number;
 }
+
+const toCompactFloat32Vector = (vec: Float32Array | number[]): Float32Array => (
+  vec instanceof Float32Array ? vec : new Float32Array(vec)
+);
 
 const MAX_MEMORY_VECTOR_CACHE = 1000;
 const memoryVectorCache = new Map<string, CachedVectorRecord>();
 const setMemoryVectorCache = (key: string, rec: CachedVectorRecord) => {
+  const compactRec: CachedVectorRecord = rec.vector instanceof Float32Array
+    ? rec
+    : { ...rec, vector: toCompactFloat32Vector(rec.vector) };
   if (memoryVectorCache.has(key)) memoryVectorCache.delete(key);
-  memoryVectorCache.set(key, rec);
+  memoryVectorCache.set(key, compactRec);
   if (memoryVectorCache.size > MAX_MEMORY_VECTOR_CACHE) {
     const oldest = memoryVectorCache.keys().next().value;
     if (oldest !== undefined) memoryVectorCache.delete(oldest);
@@ -439,9 +446,9 @@ const getCachedVectorsBatch = async (keys: string[]): Promise<Map<string, Cached
         const req = store.get(key);
         req.onsuccess = () => {
           const rec = req.result as CachedVectorRecord | undefined;
-          if (rec && Array.isArray(rec.vector)) {
+          if (rec && (Array.isArray(rec.vector) || rec.vector instanceof Float32Array) && rec.vector.length > 0) {
             setMemoryVectorCache(key, rec);
-            result.set(key, rec);
+            result.set(key, memoryVectorCache.get(key) || rec);
           }
         };
       }
@@ -483,6 +490,16 @@ const putCachedVector = async (record: CachedVectorRecord): Promise<void> => {
   await putCachedVectorsBatch([record]);
 };
 
+const isTransientVectorHttpStatus = (status: number): boolean =>
+  status === 408 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504 || status === 529;
+
+const sleepVectorRetry = (ms: number, signal?: AbortSignal): Promise<void> => new Promise((resolve, reject) => {
+  if (signal?.aborted) { reject(new DOMException('Aborted', 'AbortError')); return; }
+  const onAbort = () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')); };
+  const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+  signal?.addEventListener('abort', onAbort, { once: true });
+});
+
 export const fetchOpenAIEmbeddings = async (
   texts: string[],
   config: Pick<TavernVectorConfig, 'baseUrl' | 'apiKey' | 'model'>,
@@ -493,22 +510,31 @@ export const fetchOpenAIEmbeddings = async (
   if (!baseUrl) throw new Error('向量 API 地址无效');
   const url = /\/embeddings$/i.test(baseUrl) ? baseUrl : `${baseUrl.replace(/\/+$/, '')}/embeddings`;
   const cleanApiKey = sanitizeApiKeyForHeader(config.apiKey);
-  const { response, text } = await fetchTextWithTimeout(
-    url,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(cleanApiKey ? { Authorization: `Bearer ${cleanApiKey}` } : {}),
+  const bodyStr = JSON.stringify({
+    model: config.model,
+    input: texts.map((t) => t.slice(0, 2_000)),
+  });
+  let response!: Response;
+  let text = '';
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const res = await fetchTextWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(cleanApiKey ? { Authorization: `Bearer ${cleanApiKey}` } : {}),
+        },
+        body: bodyStr,
+        signal,
       },
-      body: JSON.stringify({
-        model: config.model,
-        input: texts.map((t) => t.slice(0, 2_000)),
-      }),
-      signal,
-    },
-    { timeoutMs: 20_000, maxBytes: 4_000_000, timeoutMessage: '向量检索请求超时' },
-  );
+      { timeoutMs: 20_000, maxBytes: 4_000_000, timeoutMessage: '向量检索请求超时' },
+    );
+    response = res.response;
+    text = res.text;
+    if (response.ok || attempt === 1 || !isTransientVectorHttpStatus(response.status)) break;
+    await sleepVectorRetry(600 + Math.round(Math.random() * 400), signal);
+  }
   if (!response.ok) throw new Error(`Embedding 请求失败 (${response.status})`);
   let parsed: any;
   try {
@@ -574,7 +600,7 @@ export const recallSemanticTavernHistory = async (
   if (cappedCorpus.length === 0) return { hits: [], context: '' };
 
   const missing: Array<{ idx: number; item: typeof cappedCorpus[number]; key: string; hash: string }> = [];
-  const vectors: Array<number[] | null> = new Array(cappedCorpus.length).fill(null);
+  const vectors: Array<ArrayLike<number> | null> = new Array(cappedCorpus.length).fill(null);
 
   const endpointTag = vectorEndpointTag(config.baseUrl);
   const lookupMeta = cappedCorpus.map((item) => {
@@ -725,9 +751,10 @@ export const embedTextsWithCache = async (
   items: Array<{ id: string; text: string }>,
   config: Pick<TavernVectorConfig, 'baseUrl' | 'apiKey' | 'model'>,
   signal?: AbortSignal,
-): Promise<Array<number[] | null>> => {
+  options?: { maxUncachedBatches?: number; deadlineMs?: number },
+): Promise<Array<ArrayLike<number> | null>> => {
   if (items.length === 0) return [];
-  const results: Array<number[] | null> = new Array(items.length).fill(null);
+  const results: Array<ArrayLike<number> | null> = new Array(items.length).fill(null);
   const missing: Array<{ idx: number; item: { id: string; text: string }; key: string; hash: string }> = [];
 
   const endpointTag = vectorEndpointTag(config.baseUrl);
@@ -750,8 +777,17 @@ export const embedTextsWithCache = async (
   let succeededBatches = 0;
   let consecutiveFailures = 0;
   let firstError: unknown = null;
+  const maxBatches = typeof options?.maxUncachedBatches === 'number' && options.maxUncachedBatches > 0
+    ? Math.round(options.maxUncachedBatches)
+    : Number.POSITIVE_INFINITY;
+  const deadlineAt = typeof options?.deadlineMs === 'number' && options.deadlineMs > 0
+    ? Date.now() + options.deadlineMs
+    : Number.POSITIVE_INFINITY;
+  let attemptedBatches = 0;
   for (let offset = 0; offset < missing.length; offset += 24) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (attemptedBatches >= maxBatches || Date.now() >= deadlineAt) break;
+    attemptedBatches += 1;
     const batch = missing.slice(offset, offset + 24);
     try {
       const embedded = await fetchOpenAIEmbeddings(batch.map((b) => b.item.text), config, signal);
@@ -870,25 +906,34 @@ export const fetchRerankScores = async (
   if (!baseUrl) throw new Error('Rerank API 地址无效');
   const url = /\/rerank$/i.test(baseUrl) ? baseUrl : `${baseUrl.replace(/\/+$/, '')}/rerank`;
   const cleanApiKey = sanitizeApiKeyForHeader(config.apiKey);
-  const { response, text } = await fetchTextWithTimeout(
-    url,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(cleanApiKey ? { Authorization: `Bearer ${cleanApiKey}` } : {}),
+  const rerankBody = JSON.stringify({
+    model: config.model,
+    query: query.slice(0, 2_000),
+    documents: documents.map((d) => d.slice(0, 2_000)),
+    top_n: Math.min(documents.length, Math.max(1, config.topN ?? 5)),
+    return_documents: false,
+  });
+  let response!: Response;
+  let text = '';
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const res = await fetchTextWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(cleanApiKey ? { Authorization: `Bearer ${cleanApiKey}` } : {}),
+        },
+        body: rerankBody,
+        signal,
       },
-      body: JSON.stringify({
-        model: config.model,
-        query: query.slice(0, 2_000),
-        documents: documents.map((d) => d.slice(0, 2_000)),
-        top_n: Math.min(documents.length, Math.max(1, config.topN ?? 5)),
-        return_documents: false,
-      }),
-      signal,
-    },
-    { timeoutMs: 15_000, maxBytes: 2_000_000, timeoutMessage: 'Rerank 精排请求超时' },
-  );
+      { timeoutMs: 15_000, maxBytes: 2_000_000, timeoutMessage: 'Rerank 精排请求超时' },
+    );
+    response = res.response;
+    text = res.text;
+    if (response.ok || attempt === 1 || !isTransientVectorHttpStatus(response.status)) break;
+    await sleepVectorRetry(600 + Math.round(Math.random() * 400), signal);
+  }
   if (!response.ok) throw new Error(`Rerank 请求失败 (${response.status})`);
   let parsed: any;
   try {
@@ -1078,10 +1123,11 @@ export const vectorizeChatMessagesBatch = async (
   onProgress?.({ done: 0, total, newlyEmbedded: 0, summarized: 0, stage: 'scanning' });
   const missing: typeof chunkItems = [];
   let alreadyCached = 0;
+  if (signal?.aborted) throw new DOMException('已取消向量化', 'AbortError');
+  const cachedMap = await getCachedVectorsBatch(chunkItems.map((it) => it.key));
   for (const item of chunkItems) {
-    if (signal?.aborted) throw new DOMException('已取消向量化', 'AbortError');
-    const cached = await getCachedVector(item.key);
-    if (cached && cached.hash === item.hash && Array.isArray(cached.vector) && cached.vector.length > 0) {
+    const cached = cachedMap.get(item.key);
+    if (cached && cached.hash === item.hash && cached.vector.length > 0) {
       alreadyCached += 1;
     } else {
       missing.push(item);
@@ -1119,21 +1165,26 @@ export const vectorizeChatMessagesBatch = async (
     const vectors = options?.embedFn
       ? await options.embedFn(textsToEmbed, signal)
       : await fetchOpenAIEmbeddings(textsToEmbed, config, signal);
+    const toStore: CachedVectorRecord[] = [];
+    const now = Date.now();
     for (let i = 0; i < batch.length; i += 1) {
       const vec = vectors[i];
       if (!vec || vec.length === 0) continue;
       const item = batch[i];
-      await putCachedVector({
+      toStore.push({
         key: item.key,
         cardId,
         messageId: item.id,
         model: config.model,
         hash: item.hash,
         vector: vec,
-        updatedAt: Date.now(),
+        updatedAt: now,
       });
       newlyEmbedded += 1;
       done += 1;
+    }
+    if (toStore.length > 0) {
+      await putCachedVectorsBatch(toStore);
     }
     onProgress?.({ done, total, newlyEmbedded, summarized: summarizedCount, stage: 'embedding' });
   }
@@ -1296,8 +1347,8 @@ export const matchWorldbookEntriesByVectorAsync = async (
   const minScore = Math.min(0.95, Math.max(0.05, config.worldInfoMinScore ?? 0.3));
   const docs = candidates.map(buildWorldbookCandidateDocument);
 
-  let queryVec: number[] | null = null;
-  let candidateVecs: Array<number[] | null> = [];
+  let queryVec: ArrayLike<number> | null = null;
+  let candidateVecs: Array<ArrayLike<number> | null> = [];
 
   if (options.embedFn) {
     const allVecs = await options.embedFn([cleanQuery.slice(0, 1_500), ...docs], options.signal);
@@ -1311,6 +1362,7 @@ export const matchWorldbookEntriesByVectorAsync = async (
         candidates.map((c, idx) => ({ id: c.key, text: docs[idx] })),
         config,
         options.signal,
+        { maxUncachedBatches: 2, deadlineMs: 12_000 },
       ),
     ]);
     queryVec = qRes[0] || null;
@@ -1414,16 +1466,20 @@ export const vectorizeWorldbookEntriesBatch = async (
   const missing: Array<{ candidate: TavernVectorWorldbookCandidate; text: string; key: string; hash: string }> = [];
   let alreadyCached = 0;
 
-  for (const candidate of candidates) {
-    if (signal?.aborted) throw new DOMException('已取消世界书向量化', 'AbortError');
+  if (signal?.aborted) throw new DOMException('已取消世界书向量化', 'AbortError');
+  const prepared = candidates.map((candidate) => {
     const text = buildWorldbookCandidateDocument(candidate);
     const hash = contentHash(text);
     const key = `worldbook_vec::${endpointTag}::${config.model}::${candidate.key}`;
-    const cached = await getCachedVector(key);
-    if (cached && cached.hash === hash && Array.isArray(cached.vector) && cached.vector.length > 0) {
+    return { candidate, text, key, hash };
+  });
+  const cachedMap = await getCachedVectorsBatch(prepared.map((p) => p.key));
+  for (const item of prepared) {
+    const cached = cachedMap.get(item.key);
+    if (cached && cached.hash === item.hash && cached.vector.length > 0) {
       alreadyCached += 1;
     } else {
-      missing.push({ candidate, text, key, hash });
+      missing.push(item);
     }
   }
 
@@ -1435,24 +1491,70 @@ export const vectorizeWorldbookEntriesBatch = async (
     if (signal?.aborted) throw new DOMException('已取消世界书向量化', 'AbortError');
     const batch = missing.slice(offset, offset + 24);
     const vectors = await fetchOpenAIEmbeddings(batch.map((b) => b.text), config, signal);
+    const toStore: CachedVectorRecord[] = [];
+    const now = Date.now();
     for (let i = 0; i < batch.length; i += 1) {
       const vec = vectors[i];
       if (!vec || vec.length === 0) continue;
       const item = batch[i];
-      await putCachedVector({
+      toStore.push({
         key: item.key,
         cardId: 'worldbook_vec',
         messageId: item.candidate.key,
         model: config.model,
         hash: item.hash,
         vector: vec,
-        updatedAt: Date.now(),
+        updatedAt: now,
       });
       newlyEmbedded += 1;
       done += 1;
+    }
+    if (toStore.length > 0) {
+      await putCachedVectorsBatch(toStore);
     }
     onProgress?.({ done, total, newlyEmbedded });
   }
 
   return { totalEntries: total, newlyEmbedded, alreadyCached };
+};
+
+/**
+ * Wave 53: 清理指定命名空间（如 `databank` / `worldbook_vec`）中已不属于当前存活 ID 集合的孤立向量记录。
+ */
+export const pruneNamespaceVectorsAsync = async (
+  namespace: string,
+  activeMessageIds: ReadonlySet<string> | Iterable<string>,
+): Promise<number> => {
+  const activeSet: ReadonlySet<string> = activeMessageIds instanceof Set
+    ? activeMessageIds
+    : new Set(activeMessageIds);
+  let removed = 0;
+  for (const [key, rec] of [...memoryVectorCache.entries()]) {
+    if (rec.cardId === namespace && !activeSet.has(rec.messageId)) {
+      memoryVectorCache.delete(key);
+    }
+  }
+  const db = await openVectorDb();
+  if (!db) return removed;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(VECTOR_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(VECTOR_STORE_NAME);
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        const rec = cursor.value as CachedVectorRecord | undefined;
+        if (rec && rec.cardId === namespace && !activeSet.has(rec.messageId)) {
+          cursor.delete();
+          removed += 1;
+        }
+        cursor.continue();
+      };
+      tx.oncomplete = () => resolve(removed);
+      tx.onerror = tx.onabort = () => resolve(removed);
+    } catch {
+      resolve(removed);
+    }
+  });
 };

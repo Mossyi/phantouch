@@ -428,9 +428,28 @@ export const rollbackTavernMemorySummary = (value: unknown): TavernMemoryState =
  * - 连续数字按 1~3 位/Token 切分；
  * - HTML/JSON/Markdown 符号与换行独立计量。
  */
+const MAX_TOKEN_ESTIMATE_CACHE = 512;
+const MAX_TOKEN_ESTIMATE_CACHE_CHARS = 32_768;
+const tokenEstimateCache = new Map<string, number>();
+
+export const clearTavernTokenEstimateCache = (): void => {
+  tokenEstimateCache.clear();
+};
+
 export const estimateTavernTokenCount = (value: unknown): number => {
   const text = typeof value === 'string' ? value : '';
   if (!text) return 0;
+
+  const canCache = text.length <= MAX_TOKEN_ESTIMATE_CACHE_CHARS;
+  if (canCache) {
+    const cached = tokenEstimateCache.get(text);
+    if (cached !== undefined) {
+      // LRU refresh
+      tokenEstimateCache.delete(text);
+      tokenEstimateCache.set(text, cached);
+      return cached;
+    }
+  }
 
   let tokens = 0;
   const tokenPattern = /[\u3400-\u9fff\uf900-\ufaff]|[\u3040-\u30ff\uac00-\ud7af]|[\u3000-\u303f\uff00-\uffef]|[a-zA-Z]+|\d+|[^\s\da-zA-Z\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef\uac00-\ud7af]+|\n+/g;
@@ -484,7 +503,15 @@ export const estimateTavernTokenCount = (value: unknown): number => {
     tokens += Math.max(1, Math.ceil(seg.length / 2));
   }
 
-  return Math.max(1, Math.ceil(tokens));
+  const finalCount = Math.max(1, Math.ceil(tokens));
+  if (canCache) {
+    if (tokenEstimateCache.size >= MAX_TOKEN_ESTIMATE_CACHE) {
+      const oldest = tokenEstimateCache.keys().next().value as string | undefined;
+      if (oldest !== undefined) tokenEstimateCache.delete(oldest);
+    }
+    tokenEstimateCache.set(text, finalCount);
+  }
+  return finalCount;
 };
 
 export interface SummarizedHidePlan {

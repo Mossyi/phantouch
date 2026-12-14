@@ -534,14 +534,24 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
     }).catch(() => {});
     return () => { active = false; };
   }, [fullscreenOpen, portalRenderer]);
+  useEffect(() => {
+    if (!fullscreenOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFullscreenOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [fullscreenOpen]);
   const latestContextRef = useRef(context);
   latestContextRef.current = context;
   const selfUpdatedVarsRef = useRef(false);
   const selfUpdateTimerRef = useRef<number | null>(null);
 
   const scope = JSON.stringify([context.cardId || '', context.branchId || 'main']);
+  // Wave 53: 将 fullscreenOpen 纳入 documentId 依赖，切换全屏时自动重建独立桥接并挂起内联 iframe，
+  // 彻底修复全屏模式下沙盒按钮/triggerSlash/variablesSync 失联且不双倍占用 WebView 内存
   const documentId = useMemo(createTavernDocumentId,
-    [inViewportWindow, html, context.messageId, scope, allowWrites, forbidExternalMedia]);
+    [inViewportWindow, fullscreenOpen, html, context.messageId, scope, allowWrites, forbidExternalMedia]);
   const hostReceiver = useRef<(data: unknown) => void>(() => {});
   const bridge = useTavernDocumentBridge(iframeRef, documentId, (data) => hostReceiver.current(data), () => {
     if (!allowWrites) return;
@@ -551,7 +561,7 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
   });
   // Unprivileged documents only see their own display data.
   const srcDoc = useMemo(() => {
-    if (!inViewportWindow) return '';
+    if (!inViewportWindow && !fullscreenOpen) return '';
     const ctx = latestContextRef.current;
     const snapshot = allowWrites ? ctx : {
       ...ctx, variables: {}, messages: ctx.messages.filter((message) => message.id === ctx.messageId), lorebookEntries: [],
@@ -559,7 +569,7 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
     return buildTavernSandboxSrcDoc(html, snapshot, {
       forbidExternalMedia, documentId, ...(allowWrites ? { storageScope: scope } : { displayOnly: true }),
     });
-  }, [inViewportWindow, html, documentId, allowWrites, forbidExternalMedia, scope]);
+  }, [inViewportWindow, fullscreenOpen, html, documentId, allowWrites, forbidExternalMedia, scope]);
 
   const varsSignature = useMemo(() => JSON.stringify(context.variables || {}), [context.variables]);
   const prevVarsSigRef = useRef(varsSignature);
@@ -577,17 +587,18 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
     } catch {}
   }, [varsSignature, context.variables, context.userName, allowWrites, bridge.post]);
 
-  const messagesSignature = useMemo(
-    () => context.messages.map((m) => {
+  const messagesSignature = useMemo(() => {
+    if (!allowWrites || (!inViewportWindow && !fullscreenOpen)) return '';
+    const sliced = context.messages.slice(-40);
+    return sliced.map((m) => {
       let hash = 2166136261;
       for (let i = 0; i < m.content.length; i += 1) {
         hash ^= m.content.charCodeAt(i);
         hash = Math.imul(hash, 16777619);
       }
       return `${m.id}:${m.message_id ?? ''}:${m.content.length}:${(hash >>> 0).toString(36)}`;
-    }).join('|'),
-    [context.messages],
-  );
+    }).join('|');
+  }, [context.messages, allowWrites, inViewportWindow, fullscreenOpen]);
   const prevMessagesSigRef = useRef(messagesSignature);
   useEffect(() => {
     if (prevMessagesSigRef.current === messagesSignature) return;
@@ -812,6 +823,13 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
           <span>🧩 已折叠互动沙盒卡片</span>
           <span className="text-pink-600">点击展开</span>
         </button>
+      ) : fullscreenOpen ? (
+        <div
+          style={{ width: '100%', height: `${Math.min(height, 140)}px` }}
+          className="flex items-center justify-center rounded-xl border border-dashed border-pink-200/80 bg-pink-50/40 text-[10px] font-bold text-pink-600"
+        >
+          🧩 互动沙盒正在全屏模式中运行
+        </div>
       ) : inViewportWindow ? (
         <iframe
           key={documentId}
@@ -867,6 +885,8 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
             </div>
             <iframe
               key={`${documentId}_fs`}
+              ref={iframeRef}
+              onLoad={bridge.onLoad}
               title="酒馆美化沙盒全屏预览"
               sandbox="allow-scripts"
               srcDoc={srcDoc}

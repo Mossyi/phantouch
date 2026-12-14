@@ -7,6 +7,7 @@ import {
   buildStExtensionSandboxDoc,
   clearStExtensionPromptsFor,
   loadInstalledStExtensions,
+  recordStExtensionRuntimeError,
   saveInstalledStExtensions,
   setStExtensionInjectedPrompt,
 } from '../../core/tavern/stExtensionHost';
@@ -25,6 +26,7 @@ export interface StExtensionRuntimeHostProps {
   userName: string;
   messages: Array<{ id: string; role: string; content: string }>;
   variables: TavernVariableMap;
+  isGenerating?: boolean;
   onUpdateVariables: (patch: Record<string, unknown>, replace?: boolean) => void;
   onTriggerSlash: (command: string) => void;
   onNotice?: (message: string) => void;
@@ -52,11 +54,12 @@ const sanitizeExtensionObject = (raw: unknown, maxKeys = 120): Record<string, un
 interface StExtensionSandboxIframeProps {
   ext: InstalledStExtension;
   context: Pick<StExtensionRuntimeHostProps, 'cardId' | 'charName' | 'userName' | 'messages' | 'variables'>;
+  isGenerating: boolean;
   sessionKey: string;
   onMessage: (ext: InstalledStExtension, documentId: string, data: unknown) => void;
 }
 
-const StExtensionSandboxIframe: React.FC<StExtensionSandboxIframeProps> = ({ ext, context, sessionKey, onMessage }) => {
+const StExtensionSandboxIframe: React.FC<StExtensionSandboxIframeProps> = ({ ext, context, isGenerating, sessionKey, onMessage }) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const current = useRef(context);
   current.current = context;
@@ -64,6 +67,7 @@ const StExtensionSandboxIframe: React.FC<StExtensionSandboxIframeProps> = ({ ext
     [sessionKey, ext.id, ext.entryJs, ext.styleCss, ext.installedAt, context.charName, context.userName]);
   const ready = useRef(false);
   const lastMessageId = useRef<string | undefined>(undefined);
+  const prevGeneratingRef = useRef<boolean>(isGenerating);
   const sync = (state: typeof context) => ({
     __ycyStHost: true, type: 'syncContext', payload: {
       messages: state.messages.slice(-40).map((m, i) => ({
@@ -101,13 +105,25 @@ const StExtensionSandboxIframe: React.FC<StExtensionSandboxIframeProps> = ({ ext
     }
   }, [context.messages, context.variables, bridge.post]);
 
+  useEffect(() => {
+    if (prevGeneratingRef.current === isGenerating) return;
+    prevGeneratingRef.current = isGenerating;
+    if (!ready.current) return;
+    bridge.post({
+      __ycyStHost: true,
+      type: 'event',
+      eventName: isGenerating ? 'generation_started' : 'generation_ended',
+      payload: Math.max(0, current.current.messages.length - 1),
+    });
+  }, [isGenerating, bridge.post]);
+
   return <iframe key={documentId} ref={iframeRef} onLoad={bridge.onLoad}
     title={'st-ext-runtime-' + ext.id} sandbox="allow-scripts" srcDoc={srcDoc}
     style={{ display: 'none', width: 0, height: 0, border: 0 }} />;
 };
 
 export const StExtensionRuntimeHost: React.FC<StExtensionRuntimeHostProps> = React.memo(({
-  cardId, sessionKey, isSessionCurrent, charName, userName, messages, variables, onUpdateVariables, onTriggerSlash, onNotice,
+  cardId, sessionKey, isSessionCurrent, charName, userName, messages, variables, isGenerating = false, onUpdateVariables, onTriggerSlash, onNotice,
 }) => {
   const [hydrationVersion, setHydrationVersion] = useState(0);
   useEffect(() => {
@@ -136,9 +152,10 @@ export const StExtensionRuntimeHost: React.FC<StExtensionRuntimeHostProps> = Rea
         extensionId: ext.id,
         key: typeof p.key === 'string' && p.key.trim() ? p.key.trim().slice(0, 64) : ext.id,
         content: typeof p.content === 'string' ? p.content.slice(0, 12_000) : '',
-        position: p.position === 'in_chat' ? 'in_chat' : 'in_prompt',
+        position: p.position === 'in_chat' ? 'in_chat' : (p.position === 'before_prompt' ? 'before_prompt' : 'in_prompt'),
         depth: Number.isFinite(rawDepth) ? Math.min(20, Math.max(0, Math.round(rawDepth))) : 0,
         role: p.role === 'user' || p.role === 'assistant' ? p.role : 'system',
+        scan: p.scan === true,
       }, sessionKey, documentId);
     } else if (data.type === 'updateVariables') {
       const cleanPatch = sanitizeExtensionObject(data.payload, 120);
@@ -154,13 +171,15 @@ export const StExtensionRuntimeHost: React.FC<StExtensionRuntimeHostProps> = Rea
         item.id === ext.id ? { ...item, settings: cleanSettings } : item), { silent: true });
     } else if (data.type === 'notice' && typeof data.payload === 'string') {
       onNotice?.(ext.displayName + '：' + data.payload.slice(0, 120));
+    } else if (data.type === 'error' && typeof data.payload === 'string') {
+      recordStExtensionRuntimeError(ext.id, ext.displayName, data.payload);
     }
   };
 
   if (!extensions.length) return null;
   return <div aria-hidden="true" className="hidden">
     {extensions.map((ext) => <StExtensionSandboxIframe key={JSON.stringify([ext.id, sessionKey])}
-      ext={ext} sessionKey={sessionKey} context={{ cardId, charName, userName, messages, variables }}
+      ext={ext} isGenerating={isGenerating} sessionKey={sessionKey} context={{ cardId, charName, userName, messages, variables }}
       onMessage={handleMessage} />)}
   </div>;
 });

@@ -555,6 +555,8 @@ export const unlockCustomTtsAudio = () => {
   } catch {}
 };
 
+export const TAVERN_STOP_CUSTOM_TTS_EVENT = 'ycy:stop-custom-tts';
+
 export const stopCustomTtsPlayback = () => {
   if (activeCustomAbort) {
     try { activeCustomAbort.abort(); } catch {}
@@ -574,6 +576,12 @@ export const stopCustomTtsPlayback = () => {
     activeCustomObjectUrl = null;
   }
 };
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener(TAVERN_STOP_CUSTOM_TTS_EVENT, () => {
+    stopCustomTtsPlayback();
+  });
+}
 
 const MAX_CUSTOM_TTS_AUDIO_BYTES = 20 * 1024 * 1024;
 const MAX_CUSTOM_TTS_JSON_BYTES = 28 * 1024 * 1024;
@@ -919,8 +927,29 @@ const sanitizeStreamingSpeechSource = (raw: string, isStreaming: boolean): strin
   return text;
 };
 
+const SENTENCE_BOUNDARY_CHAR_RE = /[。！？!?；;\n]/;
+
+const splitClosedSpeechSentences = (cleaned: string, minSentenceChars: number): { sentences: string[]; remainder: string } => {
+  const sentences: string[] = [];
+  let scanStart = 0;
+  const boundaryRegex = /[。！？!?；;\n]+['"”’）)】\]]*/g;
+  let match: RegExpExecArray | null;
+  while ((match = boundaryRegex.exec(cleaned)) !== null) {
+    const endIdx = match.index + match[0].length;
+    const candidate = cleaned.slice(scanStart, endIdx).replace(/\s+/g, ' ').trim();
+    if (candidate.length >= minSentenceChars) {
+      sentences.push(candidate);
+      scanStart = endIdx;
+    }
+  }
+  const remainder = cleaned.slice(scanStart).replace(/\s+/g, ' ').trim();
+  return { sentences, remainder };
+};
+
 export class StreamingSpeechSentenceBuffer {
-  private consumedCleanLength = 0;
+  private emittedCount = 0;
+  private emittedSet = new Set<string>();
+  private lastScannedRawLen = 0;
   private minSentenceChars: number;
 
   constructor(minSentenceChars = 8) {
@@ -928,35 +957,43 @@ export class StreamingSpeechSentenceBuffer {
   }
 
   reset() {
-    this.consumedCleanLength = 0;
+    this.emittedCount = 0;
+    this.emittedSet.clear();
+    this.lastScannedRawLen = 0;
   }
 
   /**
    * 喂入当前累积的流式全文，返回本轮新闭合的可朗读句子数组。
+   * Wave 53: 改为标点/增量节流 + 已朗读句子序列去重，彻底消除多标签闭合引起的偏移游标漂移与 O(N²) 正则风暴。
    */
   push(cumulativeRawText: string): string[] {
+    if (!cumulativeRawText) return [];
+    const deltaSlice = cumulativeRawText.length > this.lastScannedRawLen
+      ? cumulativeRawText.slice(this.lastScannedRawLen)
+      : '';
+    if (
+      this.lastScannedRawLen > 0
+      && deltaSlice.length < 48
+      && !SENTENCE_BOUNDARY_CHAR_RE.test(deltaSlice)
+    ) {
+      return [];
+    }
+    this.lastScannedRawLen = cumulativeRawText.length;
+
     const cleaned = sanitizeStreamingSpeechSource(cumulativeRawText, true);
-    if (cleaned.length <= this.consumedCleanLength) return [];
-    const unread = cleaned.slice(this.consumedCleanLength);
+    const { sentences } = splitClosedSpeechSentences(cleaned, this.minSentenceChars);
+    if (sentences.length <= this.emittedCount) return [];
 
-    const emitted: string[] = [];
-    let scanStart = 0;
-    const boundaryRegex = /[。！？!?；;\n]+['"”’）)】\]]*/g;
-    let match: RegExpExecArray | null;
-
-    while ((match = boundaryRegex.exec(unread)) !== null) {
-      const endIdx = match.index + match[0].length;
-      const candidate = unread.slice(scanStart, endIdx).replace(/\s+/g, ' ').trim();
-      if (candidate.length >= this.minSentenceChars) {
-        emitted.push(candidate);
-        scanStart = endIdx;
+    const newlyEmitted: string[] = [];
+    for (let i = this.emittedCount; i < sentences.length; i += 1) {
+      const sentence = sentences[i];
+      if (!this.emittedSet.has(sentence)) {
+        this.emittedSet.add(sentence);
+        newlyEmitted.push(sentence);
       }
     }
-
-    if (scanStart > 0) {
-      this.consumedCleanLength += scanStart;
-    }
-    return emitted;
+    this.emittedCount = sentences.length;
+    return newlyEmitted;
   }
 
   /**
@@ -964,9 +1001,21 @@ export class StreamingSpeechSentenceBuffer {
    */
   flush(finalRawText: string): string[] {
     const cleaned = sanitizeStreamingSpeechSource(finalRawText, false);
-    if (cleaned.length <= this.consumedCleanLength) return [];
-    const tail = cleaned.slice(this.consumedCleanLength).replace(/\s+/g, ' ').trim();
-    this.consumedCleanLength = cleaned.length;
-    return tail.length >= 2 ? [tail] : [];
+    const { sentences, remainder } = splitClosedSpeechSentences(cleaned, this.minSentenceChars);
+    const out: string[] = [];
+    for (let i = this.emittedCount; i < sentences.length; i += 1) {
+      const sentence = sentences[i];
+      if (!this.emittedSet.has(sentence)) {
+        this.emittedSet.add(sentence);
+        out.push(sentence);
+      }
+    }
+    this.emittedCount = sentences.length;
+    if (remainder.length >= 2 && !this.emittedSet.has(remainder)) {
+      this.emittedSet.add(remainder);
+      out.push(remainder);
+    }
+    this.lastScannedRawLen = finalRawText.length;
+    return out;
   }
 }

@@ -55,6 +55,10 @@ import { formatShockBadgeLabel, isShockHardwareToolName } from '../../core/taver
 import { blockExternalMediaInMarkup, isRemoteExternalMediaUrl } from '../../core/tavern/tavernExternalMedia';
 import type { ChatMsg } from './TavernChatTab';
 
+export const isTavernErrorMessage = (msg: Pick<ChatMsg, 'id' | 'role'>): boolean => (
+  msg.role === 'assistant' && (msg.id.startsWith('msg_err') || msg.id.startsWith('scene_error'))
+);
+
 export interface TavernMessageItemProps {
   msg: ChatMsg;
   isUser: boolean;
@@ -77,7 +81,7 @@ export interface TavernMessageItemProps {
   } | null;
   onNodeRef: (id: string, node: HTMLDivElement | null) => void;
   onTouchStart: (event: React.TouchEvent<HTMLDivElement>, msg: ChatMsg) => void;
-  onTouchMove: () => void;
+  onTouchMove: (event?: React.TouchEvent<HTMLDivElement>) => void;
   onTouchEnd: (event: React.TouchEvent<HTMLDivElement>, msgId: string, hasCandidates: boolean) => void;
   onTouchCancel: () => void;
   canSwipeMessage?: () => boolean;
@@ -130,6 +134,7 @@ export interface TavernMessageItemProps {
   }) => void;
   onEditThinking?: (msgId: string, nextThinking: string) => Promise<boolean>;
   onCutFromMessage?: (msg: ChatMsg) => void;
+  onDismissErrorMessage?: (msgId: string) => void;
   bulkSelectMode?: boolean;
   isBulkSelected?: boolean;
   onToggleBulkSelect?: (msgId: string) => void;
@@ -324,6 +329,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   onSandboxInjectPrompt,
   onEditThinking,
   onCutFromMessage,
+  onDismissErrorMessage,
   bulkSelectMode = false,
   isBulkSelected = false,
   onToggleBulkSelect,
@@ -413,6 +419,9 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   );
   const showImmersive = Boolean(immersive?.enabled && immersiveView && (immersiveView.structured || canRenderImmersiveFallback));
   const isImmersiveUserBubble = Boolean(isUser && !msg.isOOC && immersive?.enabled);
+  const sandboxCharName = sandboxContext?.charName;
+  const sandboxUserName = sandboxContext?.userName;
+  const sandboxVariables = sandboxContext?.variables;
   const visibleText = React.useMemo(() => {
     let next = !stRegexScripts || stRegexScripts.length === 0
       ? baseVisibleText
@@ -420,11 +429,11 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
           placement: isUser ? 'user_input' : 'ai_output',
           mode: 'display',
           depth: messageDepth,
-          macroContext: sandboxContext
+          macroContext: sandboxCharName !== undefined || sandboxUserName !== undefined || sandboxVariables !== undefined
             ? {
-                char: sandboxContext.charName,
-                user: sandboxContext.userName,
-                variables: sandboxContext.variables,
+                char: sandboxCharName || '',
+                user: sandboxUserName || '',
+                variables: sandboxVariables || {},
               }
             : undefined,
         });
@@ -439,7 +448,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
       next = applyCollapseNewlines(next);
     }
     return next;
-  }, [baseVisibleText, stRegexScripts, msg.content, msg.persistentRegexContentKey, msg.persistentRegexRuleKeys, isUser, messageDepth, sandboxContext, collapseNewlines, autoFixMarkdown, markdownEscapeStrings]);
+  }, [baseVisibleText, stRegexScripts, msg.content, msg.persistentRegexContentKey, msg.persistentRegexRuleKeys, isUser, messageDepth, sandboxCharName, sandboxUserName, sandboxVariables, collapseNewlines, autoFixMarkdown, markdownEscapeStrings]);
   const showSandboxHtml = !isUser && !showImmersive && Boolean(sandboxContext) && detectRichHtmlCardMarkup(visibleText);
   const msgScopeId = React.useMemo(() => msg.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'msg', [msg.id]);
   const scopedStyleResult = React.useMemo(
@@ -465,8 +474,8 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   const isPersistentImage = isLocalGeneratedImage || isAiGeneratedImage;
   const formatCompactTokens = (n?: number) => (typeof n === 'number' ? (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)) : '');
   const actionBtnClass = showImmersive
-    ? 'rounded-full p-1.5 text-rose-200/75 hover:bg-white/10 hover:text-amber-200 transition-colors disabled:cursor-wait disabled:opacity-40'
-    : 'rounded-full p-1.5 hover:bg-pink-50 hover:text-pink-600 transition-colors disabled:cursor-wait disabled:opacity-50';
+    ? 'inline-flex items-center justify-center rounded-full p-2 min-h-[32px] min-w-[32px] text-rose-200/75 hover:bg-white/10 hover:text-amber-200 transition-colors disabled:cursor-wait disabled:opacity-40'
+    : 'inline-flex items-center justify-center rounded-full p-2 min-h-[32px] min-w-[32px] hover:bg-pink-50 hover:text-pink-600 transition-colors disabled:cursor-wait disabled:opacity-50';
 
   const isDocumentMode = chatDisplayMode === 'document' && !showImmersive;
   const wrapOldProse = (prose: React.ReactNode, length: number) => {
@@ -478,7 +487,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
         <div className="relative">
           <div className={longExpanded ? undefined : 'max-h-72 overflow-hidden'}>{prose}</div>
           {!longExpanded && (
-            <div className={`pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t ${showImmersive ? 'from-slate-950/80' : 'from-white/90'} to-transparent`} />
+            <div className={`pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t ${showImmersive ? 'from-slate-950/80' : 'from-[var(--surface-strong,#ffffff)]/90'} to-transparent`} />
           )}
         </div>
         <button type="button" data-no-double-tap="true" aria-expanded={longExpanded}
@@ -524,7 +533,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
           onTouchStart(event, msg);
         }}
         onTouchMove={(event) => {
-          onTouchMove();
+          onTouchMove(event);
           const origin = localTouchOriginRef.current;
           const t = event.touches[0];
           if (event.touches.length !== 1 || blocksTavernMessageGesture(event.target, event.currentTarget) || !(canSwipeMessage?.() ?? !isLoading)) {
@@ -588,6 +597,22 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
             : 'liquid-bubble-ai text-slate-800 shadow-md'
         }`}
       >
+        {Math.abs(swipeOffsetX) >= 14 && (
+          <div
+            data-testid="tavern-swipe-hint-pill"
+            className={`pointer-events-none absolute top-2 z-20 rounded-full border px-2 py-0.5 text-[9.5px] font-black shadow-sm backdrop-blur-sm ${
+              swipeOffsetX > 0
+                ? 'left-2 border-indigo-200 bg-indigo-50/95 text-indigo-700'
+                : 'right-2 border-pink-200 bg-pink-50/95 text-pink-700'
+            }`}
+          >
+            {swipeOffsetX > 0
+              ? '← 上一候选'
+              : (msg.candidateReplies && msg.candidateReplies.length > 1 && (msg.activeCandidateIndex ?? 0) < msg.candidateReplies.length - 1
+                ? '下一候选 →'
+                : '✨ 松手重摇')}
+          </div>
+        )}
         {(isDocumentMode || (showMessageIds && typeof floorIndex === 'number') || (showTimestamps && Boolean(msg.timestamp))) && !showImmersive && (
           <div className="flex items-center justify-between gap-2 text-[9.5px] text-slate-500">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -968,6 +993,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                       onSelectOption={onPickNativeOption}
                       forbidExternalMedia={forbidExternalMedia}
                       onAllowExternalMedia={onAllowExternalMedia}
+                      onPreviewImage={onPreviewImage}
                     />
                   </div>
                 );
@@ -1174,6 +1200,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                         forbidExternalMedia={forbidExternalMedia}
                         onAllowExternalMedia={onAllowExternalMedia}
                         collapseCodeBlocks={collapseCodeBlocks}
+                        onPreviewImage={onPreviewImage}
                       />
                       {segIdx === imBubbles.length - 1 && isBookmarked && (
                         <span className="ml-1.5 inline-flex items-center text-amber-400 align-middle" title="已收藏">
@@ -1203,6 +1230,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                     forbidExternalMedia={!isUser && forbidExternalMedia}
                     onAllowExternalMedia={onAllowExternalMedia}
                     collapseCodeBlocks={collapseCodeBlocks}
+                    onPreviewImage={onPreviewImage}
                   />
                   {isBookmarked && (
                     <span className="ml-1.5 inline-flex items-center text-amber-400 align-middle" title="已收藏">
@@ -1409,7 +1437,36 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
           </div>
         )}
 
-        {!isUser && !isPersistentImage && (
+        {!isUser && !isPersistentImage && isTavernErrorMessage(msg) && (
+          <div
+            data-testid="tavern-error-recovery-bar"
+            className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200/90 bg-rose-50/90 px-2.5 py-2 text-[10px] text-rose-800"
+          >
+            <span className="font-bold">⚠️ 本轮生成未成功（不会污染上下文与候选）</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void onRegenerateMessage(msg)}
+                disabled={Boolean(regeneratingMessageId) || Boolean(continuingMessageId) || isLoading}
+                className="inline-flex items-center gap-1 rounded-lg bg-rose-500 px-2.5 py-1 text-[9.5px] font-black text-white shadow-2xs hover:bg-rose-600 active:scale-95 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${regeneratingMessageId === msg.id ? 'animate-spin' : ''}`} />
+                <span>{regeneratingMessageId === msg.id ? '重试中…' : '立即重试'}</span>
+              </button>
+              {onDismissErrorMessage && (
+                <button
+                  type="button"
+                  onClick={() => onDismissErrorMessage(msg.id)}
+                  className="rounded-lg border border-rose-200 bg-white px-2 py-1 text-[9.5px] font-bold text-rose-600 hover:bg-rose-100"
+                >
+                  移除报错
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {!isUser && !isPersistentImage && !isTavernErrorMessage(msg) && (
           <div className={`mt-1.5 border-t pt-1.5 ${showImmersive ? 'border-rose-300/20' : 'border-pink-100/90'}`}>
             {showMessageTokenCount && (
             <div className={`mb-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[8.5px] ${showImmersive ? 'text-rose-200/70' : 'text-slate-400'}`}>
@@ -1775,6 +1832,9 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
 
 export interface TavernStreamingBubbleProps {
   activeCard: TavernCharacterCard;
+  speakerCard?: TavernCharacterCard;
+  statusLabel?: string;
+  chatDisplayMode?: 'bubbles' | 'document' | 'single';
   immersiveStory: boolean;
   hideAvatar?: boolean;
   streamFadeIn?: boolean;
@@ -1783,14 +1843,19 @@ export interface TavernStreamingBubbleProps {
   fallbackEmotion: TavernEmotionKey;
   getText: () => string;
   subscribe: (listener: (text: string) => void) => () => void;
+  getThinking?: () => string;
+  subscribeThinking?: (listener: (thinking: string) => void) => () => void;
 }
 
 /**
- * 隔离式流式吐字气泡：直接订阅 ref 推送的流式文本，
- * 让 9,000+ 行的父组件 TavernChatTab 在流式吐字期间实现 0 次重渲染，大幅降低手机端掉帧与发热。
+ * 隔离式流式吐字气泡：直接订阅 ref 推送的流式文本与思考流，
+ * 让父组件 TavernChatTab 在流式吐字期间实现 0 次重渲染，大幅降低手机端掉帧与发热。
  */
 export const TavernStreamingBubble = React.memo(({
   activeCard,
+  speakerCard,
+  statusLabel,
+  chatDisplayMode = 'bubbles',
   immersiveStory,
   hideAvatar = false,
   streamFadeIn = false,
@@ -1799,15 +1864,38 @@ export const TavernStreamingBubble = React.memo(({
   fallbackEmotion,
   getText,
   subscribe,
+  getThinking,
+  subscribeThinking,
 }: TavernStreamingBubbleProps) => {
+  const displayCard = speakerCard || activeCard;
   const [text, setText] = React.useState<string>(() => getText());
+  const [thinking, setThinking] = React.useState<string>(() => (getThinking ? getThinking() : ''));
+  const [thinkingExpanded, setThinkingExpanded] = React.useState<boolean>(true);
+  const [elapsedSec, setElapsedSec] = React.useState<number>(0);
   const [emotion, setEmotion] = React.useState<TavernEmotionKey>(fallbackEmotion);
   const lastEmotionAtRef = React.useRef<number>(0);
+  const autoCollapsedRef = React.useRef<boolean>(false);
+
+  React.useEffect(() => {
+    const started = Date.now();
+    setElapsedSec(0);
+    const id = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [displayCard.id, statusLabel]);
 
   React.useEffect(() => {
     setText(getText());
     return subscribe((next) => {
       setText(next);
+      if (next && !autoCollapsedRef.current) {
+        autoCollapsedRef.current = true;
+        setThinkingExpanded(false);
+      } else if (!next) {
+        autoCollapsedRef.current = false;
+        setThinkingExpanded(true);
+      }
       const now = Date.now();
       if (next && now - lastEmotionAtRef.current >= 400) {
         lastEmotionAtRef.current = now;
@@ -1818,22 +1906,69 @@ export const TavernStreamingBubble = React.memo(({
     });
   }, [subscribe, getText, fallbackEmotion]);
 
+  React.useEffect(() => {
+    if (!subscribeThinking) return;
+    setThinking(getThinking ? getThinking() : '');
+    return subscribeThinking((nextThinking) => {
+      setThinking(nextThinking);
+    });
+  }, [subscribeThinking, getThinking]);
+
   const streamingEmotionResult = React.useMemo(
-    () => (text ? deduceTavernEmotion({ text, fallbackEmotion }) : null),
+    () => (text && /\[(?:emotion|mood|expression):/i.test(text)
+      ? deduceTavernEmotion({ text, fallbackEmotion })
+      : null),
     [text, fallbackEmotion],
   );
-  const displayEmotion = streamingEmotionResult?.source === 'tag'
-    ? streamingEmotionResult.emotion
-    : emotion;
-  const displayText = streamingEmotionResult?.source === 'tag'
+  const displayEmotion = streamingEmotionResult?.emotion || emotion;
+  const displayText = streamingEmotionResult?.source === 'tag' && streamingEmotionResult.cleanedReply
     ? streamingEmotionResult.cleanedReply
     : text;
 
-  if (!text) {
+  const liveThinkingCard = thinking ? (
+    <div
+      data-testid="tavern-streaming-thinking-box"
+      className={`mb-2 rounded-xl border px-2.5 py-1.5 text-[10px] ${
+        immersiveStory
+          ? 'border-amber-300/25 bg-black/30 text-amber-100/90'
+          : 'border-violet-200/80 bg-violet-50/75 text-violet-900'
+      }`}
+    >
+      <button
+        type="button"
+        onClick={() => setThinkingExpanded((v) => !v)}
+        className="flex w-full items-center justify-between gap-2 text-left font-black"
+      >
+        <span className="flex items-center gap-1.5">
+          <Sparkles className={`h-3 w-3 shrink-0 ${text ? '' : 'animate-spin'} ${immersiveStory ? 'text-amber-300' : 'text-violet-500'}`} />
+          <span>{text ? `🧠 已深度思考 ${thinking.length} 字` : `🧠 深度思考中 · ${thinking.length} 字 · ${elapsedSec}s`}</span>
+        </span>
+        <span className="text-[9px] opacity-70">{thinkingExpanded ? '收起 ▴' : '展开 ▾'}</span>
+      </button>
+      {thinkingExpanded && (
+        <div className="mt-1.5 max-h-36 overflow-y-auto whitespace-pre-wrap border-t border-current/10 pt-1.5 font-sans text-[9.5px] leading-relaxed opacity-85">
+          {thinking.slice(-1_800)}
+        </div>
+      )}
+    </div>
+  ) : null;
+
+  if (!text && !thinking) {
     return (
-      <div className="liquid-glass flex items-center gap-2 text-xs text-pink-600 p-2.5 rounded-2xl w-fit animate-pulse shadow-xs">
-        <Sparkles className="w-3.5 h-3.5 animate-spin text-pink-500" />
-        <span>{activeCard.name} 正在编写回复...</span>
+      <div
+        data-testid="tavern-streaming-waiting-pill"
+        className="liquid-glass flex items-center gap-2 text-xs text-pink-600 p-2.5 rounded-2xl w-fit animate-pulse shadow-xs"
+      >
+        {!hideAvatar && (
+          <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/80 bg-pink-50 text-xs">
+            <TavernAvatar avatar={resolveActiveCardSprite(displayCard, displayEmotion)} name={displayCard.name} />
+          </span>
+        )}
+        <Sparkles className="w-3.5 h-3.5 animate-spin text-pink-500 shrink-0" />
+        <span>
+          {displayCard.nickname || displayCard.name} {statusLabel || '正在编写回复...'}
+          {elapsedSec >= 2 ? ` (${elapsedSec}s)` : ''}
+        </span>
       </div>
     );
   }
@@ -1844,59 +1979,77 @@ export const TavernStreamingBubble = React.memo(({
         <div className="mb-2 flex items-center justify-between border-b border-rose-200/15 pb-1.5 text-[10px] font-bold tracking-wide text-rose-200/80">
           <span className="flex items-center gap-2">
             <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-md border border-amber-200/30 bg-rose-950/80 text-xs">
-              <TavernAvatar avatar={resolveActiveCardSprite(activeCard, displayEmotion)} name={activeCard.name} />
+              <TavernAvatar avatar={resolveActiveCardSprite(displayCard, displayEmotion)} name={displayCard.name} />
             </span>
             <Sparkles className="h-3 w-3 animate-pulse text-amber-300" />
-            <span>{activeCard.name} · 沉浸演绎中</span>
+            <span>{displayCard.nickname || displayCard.name} · {statusLabel || '沉浸演绎中'}</span>
           </span>
+          {elapsedSec >= 1 && <span className="font-mono text-[9px] opacity-75">{elapsedSec}s</span>}
         </div>
-        <p
-          data-tavern-original-prose
-          className="whitespace-pre-wrap [overflow-wrap:anywhere]"
-          style={{
-            fontSize: `var(--tavern-prose-size, ${fontSize}px)`,
-            lineHeight: 'var(--tavern-prose-lh, 1.65)',
-            fontFamily: 'var(--tavern-prose-font, inherit)',
-          }}
-        >
-          <TavernMessageContent
-            content={displayText}
-            searchQuery=""
-            enabled={narrativeHighlight}
-            isUser={false}
-            isDark={true}
-            isStreaming={true}
-          />
-          <span className="ml-1 inline-block h-3 w-1 animate-pulse bg-amber-300 align-middle" />
-        </p>
+        {liveThinkingCard}
+        {displayText && (
+          <p
+            data-tavern-original-prose
+            className="whitespace-pre-wrap [overflow-wrap:anywhere]"
+            style={{
+              fontSize: `var(--tavern-prose-size, ${fontSize}px)`,
+              lineHeight: 'var(--tavern-prose-lh, 1.65)',
+              fontFamily: 'var(--tavern-prose-font, inherit)',
+            }}
+          >
+            <TavernMessageContent
+              content={displayText}
+              searchQuery=""
+              enabled={narrativeHighlight}
+              isUser={false}
+              isDark={true}
+              isStreaming={true}
+            />
+            <span className="ml-1 inline-block h-3 w-1 animate-pulse bg-amber-300 align-middle" />
+          </p>
+        )}
       </div>
     );
   }
 
+  const isDocMode = chatDisplayMode === 'document';
   return (
-    <div className={`flex justify-start gap-2${streamFadeIn ? ' tavern-stream-fade-in' : ''}`}>
-      {!hideAvatar && <div className="w-8 h-8 rounded-xl bg-pink-50 border border-white/90 flex items-center justify-center text-lg shrink-0 overflow-hidden shadow-xs">
-        <TavernAvatar avatar={resolveActiveCardSprite(activeCard, displayEmotion)} name={activeCard.name} />
-      </div>}
+    <div className={`flex justify-start gap-2${isDocMode ? ' w-full' : ''}${streamFadeIn ? ' tavern-stream-fade-in' : ''}`}>
+      {!hideAvatar && !isDocMode && (
+        <div className="w-8 h-8 rounded-xl bg-pink-50 border border-white/90 flex items-center justify-center text-lg shrink-0 overflow-hidden shadow-xs">
+          <TavernAvatar avatar={resolveActiveCardSprite(displayCard, displayEmotion)} name={displayCard.name} />
+        </div>
+      )}
       <div
-        className="liquid-bubble-ai min-w-0 max-w-[85%] rounded-2xl p-3 text-slate-800 shadow-md"
+        className={isDocMode
+          ? 'tavern-document-ai w-full rounded-xl border border-pink-100/80 bg-white/90 px-4 py-3 text-slate-800 shadow-xs'
+          : 'liquid-bubble-ai min-w-0 max-w-[85%] rounded-2xl p-3 text-slate-800 shadow-md'}
         style={{
           fontSize: `var(--tavern-prose-size, ${fontSize}px)`,
           lineHeight: 'var(--tavern-prose-lh, 1.65)',
           fontFamily: 'var(--tavern-prose-font, inherit)',
         }}
       >
-        <p data-tavern-original-prose className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-          <TavernMessageContent
-            content={displayText}
-            searchQuery=""
-            enabled={narrativeHighlight}
-            isUser={false}
-            isDark={false}
-            isStreaming={true}
-          />
-          <span className="ml-1 inline-block h-3 w-1 animate-pulse bg-pink-500 align-middle" />
-        </p>
+        {(statusLabel || isDocMode) && (
+          <div className="mb-1.5 flex items-center justify-between gap-2 text-[9.5px] font-bold text-pink-600/85">
+            <span>{displayCard.nickname || displayCard.name}{statusLabel ? ` · ${statusLabel}` : ''}</span>
+            {elapsedSec >= 1 && <span className="font-mono text-[8.5px] text-slate-400">{elapsedSec}s</span>}
+          </div>
+        )}
+        {liveThinkingCard}
+        {displayText && (
+          <p data-tavern-original-prose className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+            <TavernMessageContent
+              content={displayText}
+              searchQuery=""
+              enabled={narrativeHighlight}
+              isUser={false}
+              isDark={false}
+              isStreaming={true}
+            />
+            <span className="ml-1 inline-block h-3 w-1 animate-pulse bg-pink-500 align-middle" />
+          </p>
+        )}
       </div>
     </div>
   );

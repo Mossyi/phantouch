@@ -8,7 +8,9 @@ import { removeLargeTavernValue } from './tavernLargeStorage';
 import {
   deleteTavernArchiveRecord,
   deleteTavernBranchRecord,
+  deleteTavernKvBlob,
   deleteTavernSessionRecord,
+  listTavernRepositoryCardMeta,
 } from './tavernChatRepository';
 import { clearItemizedPromptSnapshots, TAVERN_ITEMIZED_PROMPTS_STORAGE_KEY } from './tavernPromptDebug';
 import { resetWorldbookTimingState } from './tavernWorldbooks';
@@ -31,10 +33,13 @@ export interface TavernDataMaidItem {
   bytes: number;
   safeToDelete: boolean;
   cardId?: string;
+  storageBackend?: 'localStorage' | 'indexedDB';
+  idbStore?: 'sessions' | 'archives' | 'branchLibraries' | 'kvBlobs';
 }
 
 export interface TavernDataMaidReport {
   totalLocalStorageBytes: number;
+  totalIndexedDbBytes?: number;
   estimatedQuotaBytes: number;
   items: TavernDataMaidItem[];
   reclaimableBytes: number;
@@ -244,6 +249,142 @@ export const cleanTavernStorageKeys = (
         removedCount += 1;
       }
     } catch {}
+  }
+  return { removedCount, freedBytes };
+};
+
+export const scanTavernStorageDataMaidAsync = async (
+  validCardIds: readonly string[] | null,
+): Promise<TavernDataMaidReport> => {
+  const baseReport = scanTavernStorageDataMaid(validCardIds);
+  const items: TavernDataMaidItem[] = baseReport.items.map((it) => ({
+    ...it,
+    storageBackend: it.storageBackend || 'localStorage',
+  }));
+  let totalIndexedDbBytes = 0;
+
+  try {
+    const meta = await listTavernRepositoryCardMeta();
+    totalIndexedDbBytes = meta.totalIndexedDbBytes;
+    if (validCardIds !== null) {
+      const validSet = new Set(validCardIds);
+      for (const s of meta.sessions) {
+        if (validSet.has(s.cardId)) continue;
+        items.push({
+          id: `maid_idb_session_${s.cardId}`,
+          storageKey: `idb:sessions:${s.cardId}`,
+          category: 'orphan_session',
+          label: 'IndexedDB 孤立聊天记录（已删角色）',
+          detail: `角色 ID：${s.cardId.slice(0, 32)} 已不在角色库中（冷存储）`,
+          bytes: s.bytes,
+          safeToDelete: true,
+          cardId: s.cardId,
+          storageBackend: 'indexedDB',
+          idbStore: 'sessions',
+        });
+      }
+      for (const a of meta.archives) {
+        if (validSet.has(a.cardId)) continue;
+        items.push({
+          id: `maid_idb_archive_${a.cardId}`,
+          storageKey: `idb:archives:${a.cardId}`,
+          category: 'orphan_session',
+          label: 'IndexedDB 孤立聊天存档（已删角色）',
+          detail: `角色 ID：${a.cardId.slice(0, 32)} 已不在角色库中（冷存储）`,
+          bytes: a.bytes,
+          safeToDelete: true,
+          cardId: a.cardId,
+          storageBackend: 'indexedDB',
+          idbStore: 'archives',
+        });
+      }
+      for (const b of meta.branchLibraries) {
+        if (validSet.has(b.cardId)) continue;
+        items.push({
+          id: `maid_idb_branch_${b.cardId}`,
+          storageKey: `idb:branchLibraries:${b.cardId}`,
+          category: 'orphan_session',
+          label: 'IndexedDB 孤立分支树（已删角色）',
+          detail: `角色 ID：${b.cardId.slice(0, 32)} 已不在角色库中（冷存储）`,
+          bytes: b.bytes,
+          safeToDelete: true,
+          cardId: b.cardId,
+          storageBackend: 'indexedDB',
+          idbStore: 'branchLibraries',
+        });
+      }
+      for (const blob of meta.kvBlobs) {
+        if (NON_CARD_GLOBAL_KEYS.has(blob.key)) continue;
+        const candidates = cardKeyCandidates(blob.key, '{}', validSet);
+        if (candidates.length !== 1) continue;
+        const { rule, cardId } = candidates[0];
+        if (validSet.has(cardId)) continue;
+        items.push({
+          id: `maid_idb_blob_${blob.key}`,
+          storageKey: `idb:kvBlobs:${blob.key}`,
+          category: rule.category,
+          label: `IndexedDB ${rule.label}（已删角色）`,
+          detail: `角色 ID：${cardId.slice(0, 32)} 已不在角色库中（冷存储）`,
+          bytes: blob.bytes,
+          safeToDelete: true,
+          cardId,
+          storageBackend: 'indexedDB',
+          idbStore: 'kvBlobs',
+        });
+      }
+    }
+  } catch {}
+
+  items.sort((a, b) => b.bytes - a.bytes);
+  const reclaimableBytes = items.filter((it) => it.safeToDelete).reduce((sum, it) => sum + it.bytes, 0);
+  return {
+    totalLocalStorageBytes: baseReport.totalLocalStorageBytes,
+    totalIndexedDbBytes,
+    estimatedQuotaBytes: baseReport.estimatedQuotaBytes,
+    items,
+    reclaimableBytes,
+  };
+};
+
+export const cleanTavernStorageItemsAsync = async (
+  storageKeys: readonly string[],
+  validCardIds: readonly string[] | null = null,
+  explicitlySelectedLargeSessions: ReadonlySet<string> = new Set(),
+): Promise<{ removedCount: number; freedBytes: number }> => {
+  const localKeys: string[] = [];
+  const idbKeys: string[] = [];
+  for (const key of new Set(storageKeys)) {
+    if (key.startsWith('idb:')) idbKeys.push(key);
+    else localKeys.push(key);
+  }
+  const localRes = cleanTavernStorageKeys(localKeys, validCardIds, explicitlySelectedLargeSessions);
+  let removedCount = localRes.removedCount;
+  let freedBytes = localRes.freedBytes;
+
+  if (idbKeys.length > 0) {
+    const freshAsync = await scanTavernStorageDataMaidAsync(validCardIds);
+    const byKey = new Map(freshAsync.items.map((it) => [it.storageKey, it]));
+    for (const key of idbKeys) {
+      const item = byKey.get(key);
+      if (!item || !item.safeToDelete) continue;
+      try {
+        let deleted = false;
+        if (key.startsWith('idb:sessions:') && item.cardId) {
+          deleted = await deleteTavernSessionRecord(item.cardId);
+        } else if (key.startsWith('idb:archives:') && item.cardId) {
+          deleted = await deleteTavernArchiveRecord(item.cardId);
+        } else if (key.startsWith('idb:branchLibraries:') && item.cardId) {
+          deleted = await deleteTavernBranchRecord(item.cardId);
+        } else if (key.startsWith('idb:kvBlobs:')) {
+          const blobKey = key.slice('idb:kvBlobs:'.length);
+          deleted = await deleteTavernKvBlob(blobKey);
+        }
+        if (deleted) {
+          removedCount += 1;
+          freedBytes += item.bytes;
+        }
+      } catch {}
+    }
   }
   return { removedCount, freedBytes };
 };

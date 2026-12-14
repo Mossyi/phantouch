@@ -180,11 +180,26 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
   });
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
+  const silentSaveTimerRef = useRef<number | null>(null);
+  const undoStackRef = useRef<TavernJailbreakConfig[]>([]);
+  const redoStackRef = useRef<TavernJailbreakConfig[]>([]);
+  const [undoCount, setUndoCount] = useState(0);
+  const [redoCount, setRedoCount] = useState(0);
   const sandboxControllerRef = useRef<AbortController | null>(null);
   const latestConfigRef = useRef<TavernJailbreakConfig>(config);
   const dirtyRef = useRef<boolean>(false);
   latestConfigRef.current = config;
   dirtyRef.current = dirty;
+
+  useEffect(() => () => {
+    if (silentSaveTimerRef.current !== null) {
+      window.clearTimeout(silentSaveTimerRef.current);
+      silentSaveTimerRef.current = null;
+      if (dirtyRef.current) {
+        trySaveTavernJailbreakConfig(latestConfigRef.current, { silent: true });
+      }
+    }
+  }, []);
 
   useEffect(() => {
     const sync = (event: Event) => {
@@ -260,6 +275,54 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
     if (toastText) flashNotice(toastText);
   };
 
+  const scheduleDebouncedSilentSave = (next: TavernJailbreakConfig) => {
+    if (silentSaveTimerRef.current !== null) window.clearTimeout(silentSaveTimerRef.current);
+    silentSaveTimerRef.current = window.setTimeout(() => {
+      silentSaveTimerRef.current = null;
+      const { persisted } = trySaveTavernJailbreakConfig(next, { silent: true });
+      if (!persisted) {
+        setErrorNotice('本地存储空间不足，最新编辑未能写入磁盘，请先清理旧方案或旧存档。');
+      }
+    }, 450);
+  };
+
+  const pushUndoSnapshot = (snapshot: TavernJailbreakConfig) => {
+    const stack = undoStackRef.current;
+    stack.push(snapshot);
+    if (stack.length > 15) stack.shift();
+    redoStackRef.current = [];
+    setUndoCount(stack.length);
+    setRedoCount(0);
+  };
+
+  const handleUndo = () => {
+    const prev = undoStackRef.current.pop();
+    if (!prev) return;
+    redoStackRef.current.push(latestConfigRef.current);
+    setUndoCount(undoStackRef.current.length);
+    setRedoCount(redoStackRef.current.length);
+    latestConfigRef.current = prev;
+    setConfig(prev);
+    scheduleDebouncedSilentSave(prev);
+    setDirty(true);
+    dirtyRef.current = true;
+    flashNotice('↩️ 已撤销上一步破甲预设修改');
+  };
+
+  const handleRedo = () => {
+    const next = redoStackRef.current.pop();
+    if (!next) return;
+    undoStackRef.current.push(latestConfigRef.current);
+    setUndoCount(undoStackRef.current.length);
+    setRedoCount(redoStackRef.current.length);
+    latestConfigRef.current = next;
+    setConfig(next);
+    scheduleDebouncedSilentSave(next);
+    setDirty(true);
+    dirtyRef.current = true;
+    flashNotice('↪️ 已重做破甲预设修改');
+  };
+
   const updateActivePreset = (updater: (preset: TavernJailbreakPreset) => TavernJailbreakPreset) => {
     setErrorNotice('');
     const prev = latestConfigRef.current;
@@ -271,13 +334,11 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
           : preset
       )),
     };
+    pushUndoSnapshot(prev);
     latestConfigRef.current = next;
     setConfig(next);
-    // 实时静默写入 localStorage，防止用户在移动端直接点 X / 返回键关闭弹窗时丢失刚输入的提示词
-    const { persisted } = trySaveTavernJailbreakConfig(next, { silent: true });
-    if (!persisted) {
-      setErrorNotice('本地存储空间不足，最新编辑未能写入磁盘，请先清理旧方案或旧存档。');
-    }
+    // Wave 53: 450ms 防抖静默落盘，消除 60-120 条大预设打字卡顿，卸载时自动刷盘防丢
+    scheduleDebouncedSilentSave(next);
     setDirty(true);
     dirtyRef.current = true;
   };
@@ -410,11 +471,29 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
     setExpandedIds((prev) => ({ ...prev, [created.id]: true }));
   };
 
+  const moveEntryToEdge = (entryId: string, edge: 'top' | 'bottom') => {
+    updateActivePreset((preset) => {
+      const idx = preset.entries.findIndex((e) => e.id === entryId);
+      if (idx < 0) return preset;
+      const nextEntries = [...preset.entries];
+      const [moved] = nextEntries.splice(idx, 1);
+      if (edge === 'top') nextEntries.unshift(moved);
+      else nextEntries.push(moved);
+      return { ...preset, entries: nextEntries };
+    });
+    flashNotice(edge === 'top' ? '已置顶该条目' : '已置底该条目');
+  };
+
   const removeEntry = (entryId: string) => {
+    const target = activePreset.entries.find((e) => e.id === entryId);
+    if (target && !target.marker && target.content.trim().length > 40) {
+      if (!window.confirm(`确定删除条目「${target.name || '未命名条目'}」吗？（删除后也可点击底部撤销按钮恢复）`)) return;
+    }
     updateActivePreset((preset) => ({
       ...preset,
       entries: preset.entries.filter((e) => e.id !== entryId),
     }));
+    flashNotice('已移除条目（可点击底部「撤销」恢复）');
   };
 
   const cloneEntry = (entryId: string) => {
@@ -445,6 +524,7 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
     setStopStringsDraft(target?.stopStrings.join('\n') || '');
     setEntrySearch('');
     setOnlyEnabledEntries(false);
+    setEntryFilterMode('all');
     setDiffBaseKey('');
     if (target) {
       setExpandedIds(target.entries.length <= 4 ? Object.fromEntries(target.entries.filter((e) => !e.marker).map((e) => [e.id, true])) : {});
@@ -1683,6 +1763,9 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
               onClick={() => {
                 const contentEntries = activePreset.entries.filter((e) => !e.marker);
                 const allOn = contentEntries.every((e) => e.enabled);
+                if (allOn && contentEntries.length > 3 && !window.confirm(`确定一键停用全部 ${contentEntries.length} 条提示词吗？（也可随时点「撤销」恢复）`)) {
+                  return;
+                }
                 updateActivePreset((p) => ({
                   ...p,
                   entries: p.entries.map((e) => (e.marker ? e : { ...e, enabled: !allOn })),
@@ -1847,6 +1930,16 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
                       <button
                         type="button"
                         disabled={filteredIdx <= 0}
+                        onClick={() => moveEntryToEdge(entry.id, 'top')}
+                        title="移至顶部"
+                        aria-label={`置顶 ${entry.name}`}
+                        className="rounded px-1 py-0.5 text-[9px] font-bold text-slate-400 hover:bg-pink-50 hover:text-pink-600 disabled:opacity-25"
+                      >
+                        ⤒
+                      </button>
+                      <button
+                        type="button"
+                        disabled={filteredIdx <= 0}
                         onClick={() => moveEntry(entry.id, -1)}
                         aria-label={`上移 ${entry.name}`}
                         className="rounded p-1 text-slate-400 hover:bg-pink-50 hover:text-pink-600 disabled:opacity-25"
@@ -1861,6 +1954,16 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
                         className="rounded p-1 text-slate-400 hover:bg-pink-50 hover:text-pink-600 disabled:opacity-25"
                       >
                         <ChevronDown className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={filteredIdx >= filteredEntries.length - 1}
+                        onClick={() => moveEntryToEdge(entry.id, 'bottom')}
+                        title="移至底部"
+                        aria-label={`置底 ${entry.name}`}
+                        className="rounded px-1 py-0.5 text-[9px] font-bold text-slate-400 hover:bg-pink-50 hover:text-pink-600 disabled:opacity-25"
+                      >
+                        ⤓
                       </button>
                       <button
                         type="button"
@@ -2245,18 +2348,50 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
         </span>
       </div>
 
-      <button
-        type="button"
-        onClick={() => persistNow(config, '破甲方案已保存')}
-        className={`flex w-full items-center justify-center gap-1.5 rounded-2xl py-2.5 text-xs font-bold shadow-sm transition active:scale-[0.98] ${
-          dirty
-            ? 'bg-gradient-to-r from-rose-500 via-pink-500 to-rose-600 text-white shadow-rose-500/25 hover:brightness-105'
-            : 'border border-pink-200 bg-pink-50 text-pink-700 hover:bg-pink-100'
-        }`}
+      <div
+        data-testid="jailbreak-sticky-footer"
+        className="sticky bottom-0 z-10 -mx-1 flex items-center gap-2 rounded-2xl border border-pink-100/80 bg-white/95 px-2 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] shadow-md backdrop-blur-md"
       >
-        {savedNotice ? <Check className="h-4 w-4" /> : <ShieldOff className="h-4 w-4" />}
-        <span>{savedNotice || (dirty ? '保存破甲方案（有未保存修改）' : '保存破甲方案')}</span>
-      </button>
+        <button
+          type="button"
+          data-testid="jailbreak-undo-btn"
+          disabled={undoCount === 0}
+          onClick={handleUndo}
+          title="撤销上一步修改"
+          className="shrink-0 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[10.5px] font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-35"
+        >
+          ↩ 撤销{undoCount > 0 ? ` (${undoCount})` : ''}
+        </button>
+        {redoCount > 0 && (
+          <button
+            type="button"
+            data-testid="jailbreak-redo-btn"
+            onClick={handleRedo}
+            title="重做修改"
+            className="shrink-0 rounded-xl border border-slate-200 bg-white px-2 py-2 text-[10.5px] font-bold text-slate-600 hover:bg-slate-50"
+          >
+            ↪
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            if (silentSaveTimerRef.current !== null) {
+              window.clearTimeout(silentSaveTimerRef.current);
+              silentSaveTimerRef.current = null;
+            }
+            persistNow(config, '破甲方案已保存');
+          }}
+          className={`flex flex-1 items-center justify-center gap-1.5 rounded-2xl py-2.5 text-xs font-bold shadow-sm transition active:scale-[0.98] ${
+            dirty
+              ? 'bg-gradient-to-r from-rose-500 via-pink-500 to-rose-600 text-white shadow-rose-500/25 hover:brightness-105'
+              : 'border border-pink-200 bg-pink-50 text-pink-700 hover:bg-pink-100'
+          }`}
+        >
+          {savedNotice ? <Check className="h-4 w-4" /> : <ShieldOff className="h-4 w-4" />}
+          <span>{savedNotice || (dirty ? '保存破甲方案（有未保存修改）' : '保存破甲方案')}</span>
+        </button>
+      </div>
     </div>
   );
 };
@@ -2307,7 +2442,7 @@ export const TavernJailbreakModal: React.FC<TavernJailbreakModalProps> = ({
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto p-4" data-allow-scroll="true">
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom,0px))]" data-allow-scroll="true">
           <TavernJailbreakEditor
             compact
             scope={scope}

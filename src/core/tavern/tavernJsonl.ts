@@ -79,11 +79,7 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
   const messages: TavernStoredMessage[] = [];
   const baseTs = Date.now() - lines.length * 1000;
   const reservedIds = new Set<string>();
-  for (const line of lines) {
-    try { const id = cleanJsonlId(jsonlExtension(JSON.parse(line)?.extra)?.id, 200); if (id) reservedIds.add(id); } catch {}
-  }
-  const usedIds = new Set<string>();
-
+  const parsedLines: Array<{ index: number; obj: Record<string, unknown> }> = [];
   for (let i = 0; i < lines.length; i += 1) {
     let parsed: unknown;
     try {
@@ -93,6 +89,16 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
     const obj = parsed as Record<string, unknown>;
+    const extraObj = obj.extra && typeof obj.extra === 'object' && !Array.isArray(obj.extra)
+      ? (obj.extra as Record<string, unknown>)
+      : undefined;
+    const id = cleanJsonlId(jsonlExtension(extraObj)?.id, 200);
+    if (id) reservedIds.add(id);
+    parsedLines.push({ index: i, obj });
+  }
+  const usedIds = new Set<string>();
+
+  for (const { index: i, obj } of parsedLines) {
 
     // 识别 SillyTavern 首行会话头（无 mes 字段但含 user_name / character_name / chat_metadata）
     if (

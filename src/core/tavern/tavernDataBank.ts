@@ -5,6 +5,7 @@ import {
   embedTextsWithCache,
   fetchOpenAIEmbeddings,
   loadTavernVectorConfig,
+  pruneNamespaceVectorsAsync,
   type TavernVectorConfig,
 } from './tavernVectorMemory';
 
@@ -248,10 +249,20 @@ export const loadTavernDataBankDocs = (): TavernDataBankDoc[] =>
     }
   });
 
+const pruneOrphanDataBankVectors = (docs: TavernDataBankDoc[]) => {
+  const activeIds = new Set<string>();
+  for (const doc of docs) {
+    for (const chunk of doc.chunks) activeIds.add(`${doc.id}::${chunk.id}`);
+  }
+  void pruneNamespaceVectorsAsync('databank', activeIds).catch(() => {});
+};
+
 export const saveTavernDataBankDocs = (docs: TavernDataBankDoc[]): boolean => {
   if (docs.length > MAX_DATA_BANK_DOCS || docs.some((doc) => doc.chunks.length > MAX_DATA_BANK_CHUNKS_PER_DOC)) return false;
   const normalized = normalizeDataBankDocs(docs);
-  return writeLargeTavernValue(TAVERN_DATA_BANK_KEY, JSON.stringify(normalized)).persisted;
+  const ok = writeLargeTavernValue(TAVERN_DATA_BANK_KEY, JSON.stringify(normalized)).persisted;
+  if (ok) pruneOrphanDataBankVectors(normalized);
+  return ok;
 };
 
 let dataBankWriteQueue: Promise<unknown> = Promise.resolve();
@@ -269,7 +280,10 @@ export const runTavernDataBankTransaction = <T>(operation: (docs: TavernDataBank
 export const saveTavernDataBankDocsAsync = async (docs: TavernDataBankDoc[]): Promise<boolean> => {
   if (docs.length > MAX_DATA_BANK_DOCS || docs.some((doc) => doc.chunks.length > MAX_DATA_BANK_CHUNKS_PER_DOC)) return false;
   try {
-    return (await writeLargeTavernValueAsync(TAVERN_DATA_BANK_KEY, JSON.stringify(normalizeDataBankDocs(docs)))).persisted;
+    const normalized = normalizeDataBankDocs(docs);
+    const ok = (await writeLargeTavernValueAsync(TAVERN_DATA_BANK_KEY, JSON.stringify(normalized))).persisted;
+    if (ok) pruneOrphanDataBankVectors(normalized);
+    return ok;
   } catch {
     return false;
   }
@@ -640,8 +654,8 @@ export const queryTavernDataBankHybridAsync = async (
   if (capped.length === 0) return [];
 
   try {
-    let queryVec: number[] | undefined;
-    let chunkVecs: Array<number[] | null>;
+    let queryVec: ArrayLike<number> | undefined;
+    let chunkVecs: Array<ArrayLike<number> | null>;
     if (options?.embedder) {
       const allVecs = await options.embedder([queryText.slice(0, 2_000), ...capped.map((c) => c.chunk.text)]);
       queryVec = allVecs[0];
@@ -659,6 +673,7 @@ export const queryTavernDataBankHybridAsync = async (
             capped.map((c) => ({ id: `${c.doc.id}::${c.chunk.id}`, text: c.chunk.text })),
             vCfg,
             localController.signal,
+            { maxUncachedBatches: 2, deadlineMs: 12_000 },
           ),
         ]);
         queryVec = qVecs[0];

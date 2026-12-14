@@ -159,12 +159,28 @@ export const TavernWorldbookManager: React.FC = () => {
     };
   }, []);
   const [entryDraft, setEntryDraft] = useState<EntryDraft | null>(null);
+  const entryDraftBaselineRef = useRef<string>('');
   const [previewText, setPreviewText] = useState('');
   const [previewScope, setPreviewScope] = useState<'current' | 'all'>('current');
   const [notice, setNotice] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
   const entryEditorRef = useScrollIntoView<HTMLDivElement>(entryDraft?.id ?? null);
-  useOverlayBack(() => setEntryDraft(null), Boolean(entryDraft));
+  const isEntryDraftDirty = (draft: EntryDraft | null = entryDraft): boolean => {
+    if (!draft) return false;
+    try { return JSON.stringify(draft) !== entryDraftBaselineRef.current; } catch { return true; }
+  };
+  const closeEntryDraftSafely = (): boolean => {
+    if (isEntryDraftDirty() && !window.confirm('当前条目有未保存的修改，确定放弃并关闭吗？')) return false;
+    entryDraftBaselineRef.current = '';
+    setEntryDraft(null);
+    return true;
+  };
+  const selectBookSafely = (nextBookId: string, after?: () => void) => {
+    if (nextBookId !== selectedId && !closeEntryDraftSafely()) return;
+    setSelectedId(nextBookId);
+    after?.();
+  };
+  useOverlayBack(() => { closeEntryDraftSafely(); }, Boolean(entryDraft));
   // 提示条自动消失的定时器：卸载时清理，并在新提示到来时重置，避免上一条的定时器提前清掉新提示。
   const noticeTimerRef = useRef<number | null>(null);
   useEffect(() => () => {
@@ -183,6 +199,8 @@ export const TavernWorldbookManager: React.FC = () => {
   useEffect(() => {
     setSelectedFolder('');
     setSelectedEntryIds(new Set());
+    entryDraftBaselineRef.current = '';
+    setEntryDraft(null);
   }, [selected?.id]);
   const [bookMetaDraft, setBookMetaDraft] = useState<{
     id: string;
@@ -309,15 +327,17 @@ export const TavernWorldbookManager: React.FC = () => {
   };
 
   const openEntry = (entry?: TavernWorldbookEntry) => {
-    if (entryDraft && (entryDraft.content.trim() || entryDraft.keywordText.trim())) {
+    if (entryDraft && isEntryDraftDirty()) {
       if (!window.confirm('当前正在编辑的剧情条目尚未保存，确定要放弃修改吗？')) return;
     }
     const value = entry || createTavernWorldbookEntry();
-    setEntryDraft({
+    const nextDraft: EntryDraft = {
       ...value,
       keywordText: value.keywords.join(', '),
       secondaryText: value.secondaryKeywords.join(', '),
-    });
+    };
+    entryDraftBaselineRef.current = JSON.stringify(nextDraft);
+    setEntryDraft(nextDraft);
   };
 
   const saveEntry = () => {
@@ -766,6 +786,19 @@ export const TavernWorldbookManager: React.FC = () => {
     }
   };
 
+  const memoDedupePairs = useMemo(
+    () => (showDedupePanel && selected ? findWorldbookDuplicatePairs(selected) : []),
+    [showDedupePanel, selected],
+  );
+  const memoHealthAudit = useMemo(
+    () => (showHealthAudit && selected ? auditWorldbookHealth(selected) : null),
+    [showHealthAudit, selected],
+  );
+  const memoRelationGraph = useMemo(
+    () => (showRelationGraph && selected ? analyzeWorldbookRelationGraph(selected) : null),
+    [showRelationGraph, selected],
+  );
+
   return (
     <div className="space-y-4 text-slate-700">
       <div className="flex items-center gap-1.5 rounded-2xl border border-pink-100 bg-white/85 p-1">
@@ -971,7 +1004,7 @@ export const TavernWorldbookManager: React.FC = () => {
             <button
               key={book.id}
               type="button"
-              onClick={() => { setSelectedId(book.id); setEntryDraft(null); setEntryQuery(''); }}
+              onClick={() => selectBookSafely(book.id, () => setEntryQuery(''))}
               className={`shrink-0 rounded-xl border px-3 py-2 text-left transition-all ${
                 selected?.id === book.id
                   ? 'border-pink-300 bg-gradient-to-br from-pink-50 to-rose-50 text-pink-800 shadow-xs'
@@ -1022,11 +1055,10 @@ export const TavernWorldbookManager: React.FC = () => {
                     <button
                       key={`${hit.bookId}::${hit.entryId}`}
                       type="button"
-                      onClick={() => {
-                        setSelectedId(hit.bookId);
+                      onClick={() => selectBookSafely(hit.bookId, () => {
                         setEntryQuery(hit.entryName);
                         setGlobalWbSearch('');
-                      }}
+                      })}
                       className="w-full rounded-lg border border-pink-100 bg-white px-2.5 py-1.5 text-left hover:border-pink-300"
                     >
                       <div className="flex items-center justify-between gap-2 text-[9.5px] font-bold text-slate-800">
@@ -1054,7 +1086,7 @@ export const TavernWorldbookManager: React.FC = () => {
                           <button
                             key={`${loc.bookId}_${loc.entryId}`}
                             type="button"
-                            onClick={() => { setSelectedId(loc.bookId); setEntryQuery(loc.entryName); }}
+                            onClick={() => selectBookSafely(loc.bookId, () => setEntryQuery(loc.entryName))}
                             className="rounded border border-amber-200 bg-white px-1.5 py-0.5 text-[8.5px] font-semibold text-amber-800 hover:bg-amber-100"
                           >
                             {loc.bookName} / {loc.entryName}
@@ -1719,7 +1751,7 @@ export const TavernWorldbookManager: React.FC = () => {
                   )}
                 </div>
                 {showDedupePanel && (() => {
-                  const pairs: WorldbookDuplicatePair[] = findWorldbookDuplicatePairs(selected);
+                  const pairs: WorldbookDuplicatePair[] = memoDedupePairs;
                   const reasonLabel = (r: WorldbookDuplicatePair['reason']) =>
                     r === 'same_content' ? '正文重复' : r === 'same_name' ? '同名条目' : '关键词高重叠';
                   const applyMerge = (targetPairs: readonly WorldbookDuplicatePair[]) => {
@@ -1854,8 +1886,8 @@ export const TavernWorldbookManager: React.FC = () => {
                     )}
                   </div>
                 )}
-                {showHealthAudit && (() => {
-                  const health = auditWorldbookHealth(selected);
+                {showHealthAudit && memoHealthAudit && (() => {
+                  const health = memoHealthAudit;
                   return (
                     <div className="space-y-1.5 rounded-xl border border-amber-200 bg-amber-50/50 p-2.5 text-[9.5px]">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1888,8 +1920,8 @@ export const TavernWorldbookManager: React.FC = () => {
                     </div>
                   );
                 })()}
-                {showRelationGraph && (() => {
-                  const graph = analyzeWorldbookRelationGraph(selected);
+                {showRelationGraph && memoRelationGraph && (() => {
+                  const graph = memoRelationGraph;
                   return (
                     <div className="space-y-2 rounded-xl border border-pink-200 bg-pink-50/45 p-2.5 text-[9.5px]">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2064,7 +2096,7 @@ export const TavernWorldbookManager: React.FC = () => {
                           命中试运行 / 触发模拟器（Dry-Run · 不污染冷却）
                         </span>
                         <div className="flex items-center gap-1.5">
-                          <div className="flex shrink-0 gap-1">
+                          <div className="flex shrink-0 items-center justify-end gap-1 border-t border-pink-50 pt-2 sm:border-t-0 sm:pt-0">
                             {(['current', 'all'] as const).map((sc) => (
                               <button
                                 key={sc}
@@ -2380,6 +2412,45 @@ export const TavernWorldbookManager: React.FC = () => {
                         <div className="flex flex-wrap items-center gap-1.5">
                           <button
                             type="button"
+                            data-testid="wb-batch-enable-btn"
+                            disabled={targetIds.size === 0}
+                            onClick={() => {
+                              const nextEntries = selected.entries.map((e) => (targetIds.has(e.id) ? { ...e, enabled: true } : e));
+                              updateSelected({ entries: nextEntries }, `✅ 已批量启用 ${targetIds.size} 条词条`);
+                            }}
+                            className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[9.5px] font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-40"
+                          >
+                            ✓ 批量启用 ({targetIds.size})
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="wb-batch-disable-btn"
+                            disabled={targetIds.size === 0}
+                            onClick={() => {
+                              const nextEntries = selected.entries.map((e) => (targetIds.has(e.id) ? { ...e, enabled: false } : e));
+                              updateSelected({ entries: nextEntries }, `⏸️ 已批量停用 ${targetIds.size} 条词条`);
+                            }}
+                            className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[9.5px] font-bold text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                          >
+                            ⏸ 批量停用 ({targetIds.size})
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="wb-batch-delete-btn"
+                            disabled={targetIds.size === 0}
+                            onClick={() => {
+                              if (!window.confirm(`确定批量删除选中的 ${targetIds.size} 条词条吗？此操作无法撤销。`)) return;
+                              const nextEntries = selected.entries.filter((e) => !targetIds.has(e.id));
+                              if (updateSelected({ entries: nextEntries }, `🗑️ 已批量删除 ${targetIds.size} 条词条`)) {
+                                setSelectedEntryIds(new Set());
+                              }
+                            }}
+                            className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[9.5px] font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-40"
+                          >
+                            🗑️ 批量删除 ({targetIds.size})
+                          </button>
+                          <button
+                            type="button"
                             disabled={targetIds.size === 0}
                             onClick={() => {
                               const json = exportFilteredWorldbookSubset(selected, Array.from(targetIds));
@@ -2468,8 +2539,15 @@ export const TavernWorldbookManager: React.FC = () => {
             {entryDraft && (
               <div ref={entryEditorRef} className="scroll-mt-3 space-y-2.5 rounded-2xl border-2 border-pink-200 bg-white/[0.98] p-4 shadow-xl backdrop-blur-xl">
                 <div className="flex items-center justify-between">
-                  <h5 className="text-[11px] font-black text-slate-800">编辑剧情条目</h5>
-                  <button type="button" onClick={() => setEntryDraft(null)} aria-label="关闭条目编辑" className="text-slate-400 hover:text-slate-600">
+                  <div className="flex items-center gap-1.5">
+                    <h5 className="text-[11px] font-black text-slate-800">编辑剧情条目</h5>
+                    {isEntryDraftDirty() && (
+                      <span data-testid="wb-entry-dirty-badge" className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[8.5px] font-black text-amber-800">
+                        未保存
+                      </span>
+                    )}
+                  </div>
+                  <button type="button" onClick={() => closeEntryDraftSafely()} aria-label="关闭条目编辑" className="text-slate-400 hover:text-slate-600">
                     <X className="h-4 w-4" />
                   </button>
                 </div>
@@ -2889,7 +2967,7 @@ export const TavernWorldbookManager: React.FC = () => {
                       : 'border-slate-100 bg-slate-50/70 opacity-60'
                 }`}
               >
-                <div className="flex items-start justify-between gap-2">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                   {showBatchProps && (
                     <input
                       type="checkbox"
@@ -2954,7 +3032,7 @@ export const TavernWorldbookManager: React.FC = () => {
                     )}
                     <p className="mt-2 line-clamp-3 whitespace-pre-wrap text-[9px] leading-relaxed text-slate-600">{entry.content}</p>
                   </div>
-                  <div className="flex shrink-0 gap-1">
+                  <div className="flex shrink-0 items-center justify-end gap-1 border-t border-pink-50 pt-2 sm:border-t-0 sm:pt-0">
                     <button
                       type="button"
                       onClick={() => updateSelected({ entries: selected.entries.map((item) => item.id === entry.id ? { ...item, enabled: !item.enabled } : item) })}

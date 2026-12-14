@@ -55,6 +55,8 @@ export const TavernExtensionsMediaSection: React.FC<TavernExtensionsMediaSection
   const [customTtsConfig, setCustomTtsConfig] = useState<TavernCustomTtsConfig>(() => loadTavernCustomTtsConfig());
   const [showTtsKey, setShowTtsKey] = useState(false);
   const [ttsTesting, setTtsTesting] = useState(false);
+  const [voiceMapSearch, setVoiceMapSearch] = useState('');
+  const [voiceMapShowAll, setVoiceMapShowAll] = useState(false);
   const [blipConfig, setBlipConfig] = useState<TavernTextBlipConfig>(() => loadTavernTextBlipConfig());
 
   useEffect(() => {
@@ -472,40 +474,73 @@ export const TavernExtensionsMediaSection: React.FC<TavernExtensionsMediaSection
               </div>
             )}
 
-            {availableCards.length > 0 && (
-              <div className="space-y-2 rounded-2xl border border-purple-100 bg-white/85 p-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10.5px] font-black text-[#4c2479]">🎭 群聊角色声线映射表 (Voice Map)</span>
-                  <span className="text-[9px] text-slate-400">留空则沿用上方默认音色</span>
+            {availableCards.length > 0 && (() => {
+              const q = voiceMapSearch.trim().toLowerCase();
+              const sortedCards = [...availableCards].sort((a, b) => {
+                const aMapped = customTtsConfig.voiceMap?.[a.id]?.trim() ? 1 : 0;
+                const bMapped = customTtsConfig.voiceMap?.[b.id]?.trim() ? 1 : 0;
+                return bMapped - aMapped;
+              });
+              const filtered = q
+                ? sortedCards.filter((c) => c.name.toLowerCase().includes(q) || (c.nickname || '').toLowerCase().includes(q))
+                : sortedCards;
+              const displayed = voiceMapShowAll || q ? filtered : filtered.slice(0, 24);
+              const hiddenCount = Math.max(0, filtered.length - displayed.length);
+              return (
+                <div className="space-y-2 rounded-2xl border border-purple-100 bg-white/85 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="text-[10.5px] font-black text-[#4c2479]">🎭 群聊角色声线映射表 ({availableCards.length} 张卡)</span>
+                    <span className="text-[9px] text-slate-400">已映射优先 · 留空沿用默认音色</span>
+                  </div>
+                  {availableCards.length > 8 && (
+                    <input
+                      type="text"
+                      data-testid="voice-map-search-input"
+                      value={voiceMapSearch}
+                      onChange={(e) => setVoiceMapSearch(e.target.value)}
+                      placeholder={`搜索全部 ${availableCards.length} 张角色卡名…`}
+                      className="w-full rounded-lg border border-purple-100 bg-purple-50/40 px-2.5 py-1 text-[10px] text-slate-700 outline-none focus:border-purple-400"
+                    />
+                  )}
+                  <div className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+                    {displayed.map((card) => {
+                      const mappedVoice = customTtsConfig.voiceMap?.[card.id] || '';
+                      return (
+                        <div key={card.id} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] items-center gap-2">
+                          <span className="truncate text-[10px] font-bold text-slate-700" title={card.name}>
+                            {mappedVoice.trim() ? '🎙 ' : ''}{card.name}
+                          </span>
+                          <input
+                            value={mappedVoice}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setCustomTtsConfig((prev) => {
+                                const nextMap = { ...(prev.voiceMap || {}) };
+                                if (val.trim()) nextMap[card.id] = val;
+                                else delete nextMap[card.id];
+                                return { ...prev, voiceMap: nextMap };
+                              });
+                            }}
+                            placeholder={customTtsConfig.voiceId || '专属 Voice ID / 音色名'}
+                            className="rounded-lg border border-purple-100 bg-slate-50/70 px-2 py-1 font-mono text-[10px] text-slate-700 outline-none focus:border-purple-400 focus:bg-white"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {hiddenCount > 0 && (
+                    <button
+                      type="button"
+                      data-testid="voice-map-show-all-btn"
+                      onClick={() => setVoiceMapShowAll(true)}
+                      className="w-full rounded-lg border border-purple-200 bg-purple-50/60 py-1 text-[9.5px] font-bold text-purple-700 hover:bg-purple-100"
+                    >
+                      展开全部角色卡（还有 {hiddenCount} 张）
+                    </button>
+                  )}
                 </div>
-                <div className="max-h-40 space-y-1.5 overflow-y-auto pr-1">
-                  {availableCards.slice(0, 24).map((card) => {
-                    const mappedVoice = customTtsConfig.voiceMap?.[card.id] || '';
-                    return (
-                      <div key={card.id} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] items-center gap-2">
-                        <span className="truncate text-[10px] font-bold text-slate-700" title={card.name}>
-                          {card.name}
-                        </span>
-                        <input
-                          value={mappedVoice}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setCustomTtsConfig((prev) => {
-                              const nextMap = { ...(prev.voiceMap || {}) };
-                              if (val.trim()) nextMap[card.id] = val;
-                              else delete nextMap[card.id];
-                              return { ...prev, voiceMap: nextMap };
-                            });
-                          }}
-                          placeholder={customTtsConfig.voiceId || '专属 Voice ID / 音色名'}
-                          className="rounded-lg border border-purple-100 bg-slate-50/70 px-2 py-1 font-mono text-[10px] text-slate-700 outline-none focus:border-purple-400 focus:bg-white"
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+              );
+            })()}
           </>
         )}
 

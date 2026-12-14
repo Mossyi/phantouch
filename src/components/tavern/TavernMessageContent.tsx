@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { highlightMessage } from '../../core/tavern/messageFinder';
 import { sanitizeTavernVisibleContent } from '../../core/tavern/tavernTextSanitizer';
 import { isRemoteExternalMediaUrl } from '../../core/tavern/tavernExternalMedia';
@@ -240,6 +240,8 @@ export interface TavernMessageContentProps {
   onAllowExternalMedia?: () => void;
   /** Wave 43: 超过 6 行的代码/JSON 块默认折叠并带展开/复制栏 */
   collapseCodeBlocks?: boolean;
+  /** Wave 52: 点击 Markdown 内嵌图片时打开大图灯箱预览 */
+  onPreviewImage?: (src: string) => void;
 }
 
 export interface StatusPanelSection {
@@ -587,6 +589,107 @@ const InlineNarrativeRenderer: React.FC<{
   );
 };
 
+const copyCodeTextSafe = async (value: string): Promise<boolean> => {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value);
+      return true;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    if (typeof document === 'undefined') return false;
+    const ta = document.createElement('textarea');
+    ta.value = value;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+};
+
+const CodeBlockCard: React.FC<{
+  lang: string;
+  value: string;
+  collapsed: boolean;
+}> = ({ lang, value, collapsed }) => {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  const lineCount = value.split('\n').length;
+
+  useEffect(() => () => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+  }, []);
+
+  const handleCopy = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    void copyCodeTextSafe(value).then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        timerRef.current = null;
+      }, 1500);
+    });
+  };
+
+  const copyBtn = (
+    <button
+      type="button"
+      data-testid="tavern-code-copy-btn"
+      onClick={handleCopy}
+      className={`rounded-md border px-2 py-0.5 text-[9px] font-bold transition ${
+        copied
+          ? 'border-emerald-500/70 bg-emerald-600/90 text-white'
+          : 'border-slate-600 bg-slate-800 text-slate-200 hover:bg-slate-700'
+      }`}
+    >
+      {copied ? '✓ 已复制' : '复制'}
+    </button>
+  );
+
+  if (collapsed) {
+    return (
+      <details
+        data-tavern-collapsed-code="true"
+        className="my-1.5 overflow-hidden rounded-xl border border-slate-700/70 bg-slate-900/95 text-slate-100"
+      >
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-1.5 font-mono text-[10px] font-bold text-slate-300 hover:bg-slate-800/80">
+          <span>💻 {lang || 'code'} · {lineCount} 行（点击展开）</span>
+          {copyBtn}
+        </summary>
+        <pre className="overflow-x-auto border-t border-slate-800 p-2.5 font-mono text-[10.5px] leading-relaxed text-slate-100">
+          <code>{value}</code>
+        </pre>
+      </details>
+    );
+  }
+
+  return (
+    <div
+      data-tavern-code-block="true"
+      className="my-1.5 overflow-hidden rounded-xl border border-slate-700/70 bg-slate-900/95 text-slate-100"
+    >
+      <div className="flex items-center justify-between gap-2 border-b border-slate-800 bg-slate-950/60 px-3 py-1 font-mono text-[10px] font-bold text-slate-300">
+        <span>{lang || 'code'} · {lineCount} 行</span>
+        {copyBtn}
+      </div>
+      <pre className="overflow-x-auto p-2.5 font-mono text-[10.5px] leading-relaxed text-slate-100">
+        <code>{value}</code>
+      </pre>
+    </div>
+  );
+};
+
 export const TavernMessageContent: React.FC<TavernMessageContentProps> = React.memo(({
   content,
   searchQuery = '',
@@ -598,6 +701,7 @@ export const TavernMessageContent: React.FC<TavernMessageContentProps> = React.m
   forbidExternalMedia = false,
   onAllowExternalMedia,
   collapseCodeBlocks = false,
+  onPreviewImage,
 }) => {
   const sanitizedContent = useMemo(() => {
     const visible = sanitizeTavernVisibleContent(content, isStreaming);
@@ -664,43 +768,22 @@ export const TavernMessageContent: React.FC<TavernMessageContentProps> = React.m
               src={block.src}
               alt={block.alt}
               loading="lazy"
-              className="my-1.5 max-h-72 w-auto max-w-full rounded-xl border border-pink-200/50 object-contain shadow-sm"
+              onClick={onPreviewImage ? () => onPreviewImage(block.src) : undefined}
+              className={`my-1.5 max-h-72 w-auto max-w-full rounded-xl border border-pink-200/50 object-contain shadow-sm ${
+                onPreviewImage ? 'cursor-pointer hover:opacity-95 transition-opacity' : ''
+              }`}
             />
           );
         }
         if (block.kind === 'code') {
           const lineCount = block.value.split('\n').length;
-          if (collapseCodeBlocks && lineCount > 6) {
-            return (
-              <details
-                key={idx}
-                data-tavern-collapsed-code="true"
-                className="my-1.5 overflow-hidden rounded-xl border border-slate-700/70 bg-slate-900/95 text-slate-100"
-              >
-                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-1.5 font-mono text-[10px] font-bold text-slate-300 hover:bg-slate-800/80">
-                  <span>💻 {block.lang || 'code'} · {lineCount} 行（点击展开）</span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      void navigator.clipboard?.writeText(block.value);
-                    }}
-                    className="rounded-md border border-slate-600 bg-slate-800 px-2 py-0.5 text-[9px] font-bold text-slate-200 hover:bg-slate-700"
-                  >
-                    复制
-                  </button>
-                </summary>
-                <pre className="overflow-x-auto border-t border-slate-800 p-2.5 font-mono text-[10.5px] leading-relaxed text-slate-100">
-                  <code>{block.value}</code>
-                </pre>
-              </details>
-            );
-          }
           return (
-            <pre key={idx} className="overflow-x-auto rounded-xl bg-slate-900/90 p-2.5 font-mono text-[10.5px] leading-relaxed text-slate-100">
-              <code>{block.value}</code>
-            </pre>
+            <CodeBlockCard
+              key={idx}
+              lang={block.lang}
+              value={block.value}
+              collapsed={collapseCodeBlocks && lineCount > 6}
+            />
           );
         }
         if (block.kind === 'table') {

@@ -248,6 +248,8 @@ export const TavernCardsTab: React.FC<Props> = ({
   const [studioSuggestedRepliesDraft, setStudioSuggestedRepliesDraft] = useState('');
   const [studioKeywordDrafts, setStudioKeywordDrafts] = useState<Record<string, string>>({});
   const [studioLorebookDirty, setStudioLorebookDirty] = useState(false);
+  const [studioWbSearch, setStudioWbSearch] = useState('');
+  const [expandedStudioWbIds, setExpandedStudioWbIds] = useState<Record<string, boolean>>({});
   const [studioStep, setStudioStep] = useState<'basic' | 'greeting' | 'lorebook' | 'regex' | 'voice' | 'visuals' | 'preview'>('basic');
   const [visualUploadError, setVisualUploadError] = useState<string | null>(null);
   const [uploadingEmotion, setUploadingEmotion] = useState<TavernEmotionKey | null>(null);
@@ -1071,6 +1073,8 @@ export const TavernCardsTab: React.FC<Props> = ({
     setStudioGalleryDraft((cloned.galleryImages || []).join('\n'));
     setStudioSuggestedRepliesDraft((cloned.suggestedReplies || []).join('\n'));
     setStudioKeywordDrafts({});
+    setStudioWbSearch('');
+    setExpandedStudioWbIds({});
     studioInitialSnapshotRef.current = JSON.stringify(cloned);
     setEditingCard(cloned);
     setStudioStep('basic');
@@ -1101,6 +1105,8 @@ export const TavernCardsTab: React.FC<Props> = ({
     setStudioGalleryDraft('');
     setStudioSuggestedRepliesDraft('');
     setStudioKeywordDrafts({});
+    setStudioWbSearch('');
+    setExpandedStudioWbIds({});
     studioInitialSnapshotRef.current = JSON.stringify(newCard);
     setEditingCard(newCard);
     setStudioStep('basic');
@@ -1121,10 +1127,65 @@ export const TavernCardsTab: React.FC<Props> = ({
     setGeneratingFieldKey(null);
     setGeneratingAltGreeting(false);
     studioInitialSnapshotRef.current = '';
+    setStudioWbSearch('');
+    setExpandedStudioWbIds({});
     setEditingCard(null);
   };
   useOverlayBack(() => closeStudioEditor(false), Boolean(editingCard));
   useOverlayBack(() => setShowAiWriter(false), showAiWriter);
+
+  // Wave 53: Memoize Studio token breakdown so typing in non-token fields or switching tabs doesn't recompute tokenizers
+  const studioTokenBreakdown = useMemo(() => {
+    if (!editingCard) return null;
+    const descTok = estimateTavernTokens([editingCard.description, editingCard.detailedDescription].filter(Boolean).join('\n'));
+    const persTok = estimateTavernTokens(editingCard.personality || '');
+    const scenTok = estimateTavernTokens(editingCard.scenario || '');
+    const sysTok = estimateTavernTokens([
+      editingCard.systemPromptAddon,
+      editingCard.postHistoryInstructions,
+      editingCard.depthPrompt?.prompt,
+    ].filter(Boolean).join('\n'));
+    const greetTok = estimateTavernTokens(editingCard.firstMessage || '');
+    const exTok = estimateTavernTokens(editingCard.mesExamples || '');
+    const permanentTok = descTok + persTok + scenTok + sysTok;
+    const temporaryTok = greetTok + exTok;
+    const totalTok = permanentTok + temporaryTok;
+    const ctxCap = Math.max(4096, store.getGenerationConfig().contextWindowTokens || 32768);
+    const permPct = Math.min(100, Math.round((permanentTok / ctxCap) * 1000) / 10);
+    return {
+      descTok,
+      persTok,
+      scenTok,
+      sysTok,
+      greetTok,
+      exTok,
+      permanentTok,
+      temporaryTok,
+      totalTok,
+      ctxCap,
+      permPct,
+      isHeavy: permPct >= 25,
+    };
+  }, [
+    editingCard?.description,
+    editingCard?.detailedDescription,
+    editingCard?.personality,
+    editingCard?.scenario,
+    editingCard?.systemPromptAddon,
+    editingCard?.postHistoryInstructions,
+    editingCard?.depthPrompt?.prompt,
+    editingCard?.firstMessage,
+    editingCard?.mesExamples,
+    store,
+  ]);
+
+  const studioLockOptions = useMemo(() => {
+    if (!editingCard) return { connProfiles: [] as ReturnType<typeof loadTavernConnectionProfiles>, jbPresets: [] as ReturnType<typeof loadTavernJailbreakConfig>['presets'] };
+    return {
+      connProfiles: loadTavernConnectionProfiles(),
+      jbPresets: loadTavernJailbreakConfig().presets,
+    };
+  }, [editingCard?.id, studioStep]);
   useOverlayBack(() => setShowJsonPaste(false), showJsonPaste);
   useOverlayBack(() => setViewingNotesCard(null), Boolean(viewingNotesCard));
   useOverlayBack(() => setShowGlobalSearchModal(false), showGlobalSearchModal);
@@ -2374,54 +2435,36 @@ export const TavernCardsTab: React.FC<Props> = ({
             </button>
           </div>
 
-          {/* Wave 32: RA_CountCharTokens 逐字段实时 Token 细分仪 */}
-          {(() => {
-            const descTok = estimateTavernTokens([editingCard.description, editingCard.detailedDescription].filter(Boolean).join('\n'));
-            const persTok = estimateTavernTokens(editingCard.personality || '');
-            const scenTok = estimateTavernTokens(editingCard.scenario || '');
-            const sysTok = estimateTavernTokens([
-              editingCard.systemPromptAddon,
-              editingCard.postHistoryInstructions,
-              editingCard.depthPrompt?.prompt,
-            ].filter(Boolean).join('\n'));
-            const greetTok = estimateTavernTokens(editingCard.firstMessage || '');
-            const exTok = estimateTavernTokens(editingCard.mesExamples || '');
-            const permanentTok = descTok + persTok + scenTok + sysTok;
-            const temporaryTok = greetTok + exTok;
-            const totalTok = permanentTok + temporaryTok;
-            const ctxCap = Math.max(4096, store.getGenerationConfig().contextWindowTokens || 32768);
-            const permPct = Math.min(100, Math.round((permanentTok / ctxCap) * 1000) / 10);
-            const isHeavy = permPct >= 25;
-            return (
-              <div
-                data-card-token-breakdown="true"
-                className={`mt-2.5 rounded-2xl border px-3 py-2 text-[9.5px] ${
-                  isHeavy
-                    ? 'border-amber-200 bg-amber-50/80 text-amber-900'
-                    : 'border-slate-200/80 bg-slate-50/80 text-slate-700'
-                }`}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <span className="font-black">
-                    📊 实时 Token 细分：常驻 <span className="font-mono text-pink-600">{permanentTok}</span> · 首轮/范例 <span className="font-mono text-sky-600">{temporaryTok}</span> · 总计 <span className="font-mono">{totalTok}</span>
-                  </span>
-                  <span className={`rounded-full px-1.5 py-0.5 font-mono text-[8.5px] font-bold ${isHeavy ? 'bg-amber-200/80 text-amber-900' : 'bg-white text-slate-500 border border-slate-200'}`}>
-                    占上下文 {permPct}% / {Math.round(ctxCap / 1024)}K
-                  </span>
-                </div>
-                <div className="mt-1.5 flex flex-wrap gap-1 text-[8.5px] font-mono text-slate-500">
-                  <span className="rounded bg-white/90 px-1.5 py-0.5 border border-slate-200/70">描述 {descTok}</span>
-                  <span className="rounded bg-white/90 px-1.5 py-0.5 border border-slate-200/70">性格 {persTok}</span>
-                  <span className="rounded bg-white/90 px-1.5 py-0.5 border border-slate-200/70">场景 {scenTok}</span>
-                  {sysTok > 0 && <span className="rounded bg-white/90 px-1.5 py-0.5 border border-slate-200/70">指令 {sysTok}</span>}
-                  <span className="rounded bg-white/90 px-1.5 py-0.5 border border-sky-200/70 text-sky-700">开场白 {greetTok}</span>
-                  {exTok > 0 && <span className="rounded bg-white/90 px-1.5 py-0.5 border border-sky-200/70 text-sky-700">范例 {exTok}</span>}
-                </div>
+          {/* Wave 32 / 53: Memoized 逐字段实时 Token 细分仪 */}
+          {studioTokenBreakdown && (
+            <div
+              data-card-token-breakdown="true"
+              className={`mt-2.5 rounded-2xl border px-3 py-2 text-[9.5px] ${
+                studioTokenBreakdown.isHeavy
+                  ? 'border-amber-200 bg-amber-50/80 text-amber-900'
+                  : 'border-slate-200/80 bg-slate-50/80 text-slate-700'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="font-black">
+                  📊 实时 Token 细分：常驻 <span className="font-mono text-pink-600">{studioTokenBreakdown.permanentTok}</span> · 首轮/范例 <span className="font-mono text-sky-600">{studioTokenBreakdown.temporaryTok}</span> · 总计 <span className="font-mono">{studioTokenBreakdown.totalTok}</span>
+                </span>
+                <span className={`rounded-full px-1.5 py-0.5 font-mono text-[8.5px] font-bold ${studioTokenBreakdown.isHeavy ? 'bg-amber-200/80 text-amber-900' : 'bg-white text-slate-500 border border-slate-200'}`}>
+                  占上下文 {studioTokenBreakdown.permPct}% / {Math.round(studioTokenBreakdown.ctxCap / 1024)}K
+                </span>
               </div>
-            );
-          })()}
+              <div className="mt-1.5 flex flex-wrap gap-1 text-[8.5px] font-mono text-slate-500">
+                <span className="rounded bg-white/90 px-1.5 py-0.5 border border-slate-200/70">描述 {studioTokenBreakdown.descTok}</span>
+                <span className="rounded bg-white/90 px-1.5 py-0.5 border border-slate-200/70">性格 {studioTokenBreakdown.persTok}</span>
+                <span className="rounded bg-white/90 px-1.5 py-0.5 border border-slate-200/70">场景 {studioTokenBreakdown.scenTok}</span>
+                {studioTokenBreakdown.sysTok > 0 && <span className="rounded bg-white/90 px-1.5 py-0.5 border border-slate-200/70">指令 {studioTokenBreakdown.sysTok}</span>}
+                <span className="rounded bg-white/90 px-1.5 py-0.5 border border-sky-200/70 text-sky-700">开场白 {studioTokenBreakdown.greetTok}</span>
+                {studioTokenBreakdown.exTok > 0 && <span className="rounded bg-white/90 px-1.5 py-0.5 border border-sky-200/70 text-sky-700">范例 {studioTokenBreakdown.exTok}</span>}
+              </div>
+            </div>
+          )}
 
-          <div className="mt-3 flex gap-1 overflow-x-auto rounded-2xl border border-pink-100/90 bg-white/80 p-1 backdrop-blur-md scrollbar-none shadow-xs">
+          <div className="sticky top-0 z-10 -mx-1 mt-3 flex gap-1 overflow-x-auto rounded-2xl border border-pink-100/90 bg-white/95 p-1 backdrop-blur-md scrollbar-none shadow-xs">
             {([
               ['basic', '核心身份', Pencil],
               ['greeting', '开场对话', Plus],
@@ -2947,6 +2990,9 @@ export const TavernCardsTab: React.FC<Props> = ({
                             <button
                               type="button"
                               onClick={() => {
+                                if (greeting.trim() && typeof window !== 'undefined' && !window.confirm(`确定删除备用开场白 #${idx + 1} 吗？`)) {
+                                  return;
+                                }
                                 const list = (editingCard.alternateGreetings || []).filter((_, i) => i !== idx);
                                 updateEditingCard('alternateGreetings', list);
                               }}
@@ -2993,7 +3039,12 @@ export const TavernCardsTab: React.FC<Props> = ({
                           <span>群聊开场 #{idx + 1}</span>
                           <button
                             type="button"
-                            onClick={() => updateEditingCard('groupOnlyGreetings', (editingCard.groupOnlyGreetings || []).filter((_, i) => i !== idx))}
+                            onClick={() => {
+                              if (greeting.trim() && typeof window !== 'undefined' && !window.confirm(`确定删除群聊开场 #${idx + 1} 吗？`)) {
+                                return;
+                              }
+                              updateEditingCard('groupOnlyGreetings', (editingCard.groupOnlyGreetings || []).filter((_, i) => i !== idx));
+                            }}
                             className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-rose-600"
                           >删除</button>
                         </div>
@@ -3038,134 +3089,201 @@ export const TavernCardsTab: React.FC<Props> = ({
                   className="w-full resize-y rounded-xl border border-pink-100 bg-slate-50/60 p-2.5 text-xs leading-relaxed text-slate-800 outline-none focus:border-pink-300 focus:bg-white placeholder:text-slate-400/80"
                 />
               </div>
-              {(() => {
-                const connProfiles = loadTavernConnectionProfiles();
-                const jbPresets = loadTavernJailbreakConfig().presets;
-                return (
-                  <div className="space-y-2 rounded-2xl border border-indigo-100 bg-indigo-50/35 p-3">
-                    <div>
-                      <span className="text-[10px] font-black text-indigo-900">🔒 角色专属连接方案与破甲预设自动绑定（ST CharacterLocks）</span>
-                      <p className="mt-0.5 text-[9px] text-slate-500">进入该角色对话时自动切换至下方指定的模型通道与破甲预设；留空则沿用全局配置。</p>
-                    </div>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <label className="text-[9.5px] font-bold text-slate-600">
-                        专属 API 连接方案
-                        <select
-                          value={editingCard.preferredProfileId || ''}
-                          onChange={(event) => updateEditingCard('preferredProfileId', event.target.value || undefined)}
-                          className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[10.5px] text-slate-800 outline-none focus:border-indigo-400"
-                        >
-                          <option value="">不绑定（跟随全局通道）</option>
-                          {connProfiles.map((p) => (
-                            <option key={p.id} value={p.id}>{p.name} ({p.model || p.protocol})</option>
-                          ))}
-                        </select>
-                      </label>
-                      <label className="text-[9.5px] font-bold text-slate-600">
-                        专属破甲 / 编排预设
-                        <select
-                          value={editingCard.preferredPresetId || ''}
-                          onChange={(event) => updateEditingCard('preferredPresetId', event.target.value || undefined)}
-                          className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[10.5px] text-slate-800 outline-none focus:border-indigo-400"
-                        >
-                          <option value="">不绑定（跟随全局预设）</option>
-                          {jbPresets.map((p) => (
-                            <option key={p.id} value={p.id}>{p.name}</option>
-                          ))}
-                        </select>
-                      </label>
-                    </div>
-                  </div>
-                );
-              })()}
-            </div>
-          )}
-
-          {studioStep === 'lorebook' && (
-            <div className="mt-4 space-y-3">
-              <p className="rounded-xl border border-amber-200/80 bg-amber-50/80 p-2.5 text-[9px] leading-relaxed text-amber-800">
-                角色内置世界书只作为剧情上下文，保存时会自动同步到「世界书」独立管理（支持深度 @D / 优先级 / 正则 / 搜索）。导入或编辑不会自动开启硬件规则。
-              </p>
-              {editingCard.linkedWorldbookId && (
-                <p className="rounded-xl border border-sky-200/80 bg-sky-50/80 p-2.5 text-[9px] font-bold leading-relaxed text-sky-800">
-                  📚 该角色已同步至顶部「世界书」页独立管理。如需微调 @D 深度注入、正则关键词或搜索大量条目，建议前往「世界书」页编辑。
-                </p>
-              )}
-              {(editingCard.worldBookEntries || []).map((entry, index) => (
-                <div key={entry.id} className="space-y-2 rounded-2xl border border-pink-100/90 bg-white/95 p-3 shadow-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-black text-pink-700">条目 {index + 1}</span>
-                      <label className="flex cursor-pointer items-center gap-1 text-[9.5px] font-semibold text-sky-700">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(entry.constant)}
-                          onChange={(event) => updateEditingCard('worldBookEntries', (editingCard.worldBookEntries || []).map((item, itemIndex) => itemIndex === index ? { ...item, constant: event.target.checked || undefined } : item))}
-                          className="h-3 w-3 accent-sky-600"
-                        />
-                        蓝灯常驻
-                      </label>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => updateEditingCard('worldBookEntries', (editingCard.worldBookEntries || []).filter((_, itemIndex) => itemIndex !== index))}
-                      className="text-[9px] text-rose-500 hover:text-rose-600"
-                    >
-                      删除
-                    </button>
-                  </div>
-                  <input
-                    value={studioKeywordDrafts[entry.id || String(index)] ?? entry.keywords.join(', ')}
-                    onChange={(event) => {
-                      const rawInput = event.target.value;
-                      const draftKey = entry.id || String(index);
-                      setStudioKeywordDrafts((prev) => ({ ...prev, [draftKey]: rawInput }));
-                      const nextKeywords = /^\s*\/[\s\S]+\/[gimsuydv]{0,8}\s*$/.test(rawInput)
-                        ? [rawInput.trim()]
-                        : rawInput.split(/[,，;；]+/).map((word) => word.trim()).filter(Boolean).slice(0, 40);
-                      updateEditingCard('worldBookEntries', (editingCard.worldBookEntries || []).map((item, itemIndex) => itemIndex === index ? { ...item, keywords: nextKeywords } : item));
-                    }}
-                    onBlur={() => {
-                      const draftKey = entry.id || String(index);
-                      setStudioKeywordDrafts((prev) => {
-                        const next = { ...prev };
-                        delete next[draftKey];
-                        return next;
-                      });
-                    }}
-                    placeholder={entry.constant ? '蓝灯常驻无需关键词（可留空）' : '关键词，支持中英文逗号分隔'}
-                    className="w-full rounded-xl border border-pink-100 bg-slate-50/60 p-2 text-xs text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
-                  />
-                  <textarea
-                    value={entry.content}
-                    onChange={(event) => updateEditingCard('worldBookEntries', (editingCard.worldBookEntries || []).map((item, itemIndex) => itemIndex === index ? { ...item, content: event.target.value } : item))}
-                    rows={3}
-                    placeholder="填写命中关键词后自动注入的剧情世界观设定"
-                    className="w-full resize-y rounded-xl border border-pink-100 bg-slate-50/60 p-2 text-xs leading-relaxed text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
-                  />
+              <div className="space-y-2 rounded-2xl border border-indigo-100 bg-indigo-50/35 p-3">
+                <div>
+                  <span className="text-[10px] font-black text-indigo-900">🔒 角色专属连接方案与破甲预设自动绑定（ST CharacterLocks）</span>
+                  <p className="mt-0.5 text-[9px] text-slate-500">进入该角色对话时自动切换至下方指定的模型通道与破甲预设；留空则沿用全局配置。</p>
                 </div>
-              ))}
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleGenerateSingleField('lorebook')}
-                  disabled={Boolean(generatingFieldKey)}
-                  className="flex flex-1 items-center justify-center gap-1 rounded-xl border border-pink-200 bg-pink-50/80 py-2.5 text-[10px] font-bold text-pink-700 hover:bg-pink-100 transition active:scale-95 disabled:opacity-40 shadow-xs"
-                >
-                  <Sparkles className={`h-3.5 w-3.5 text-pink-500 ${generatingFieldKey === 'lorebook' ? 'animate-spin' : ''}`} />
-                  <span>{generatingFieldKey === 'lorebook' ? 'AI 正在构思设定...' : 'AI 构思世界书条目'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => updateEditingCard('worldBookEntries', [...(editingCard.worldBookEntries || []), { id: `studio_world_${Date.now()}`, keywords: ['新关键词'], content: '填写命中后注入的剧情设定。', enabled: true }])}
-                  className="flex flex-1 items-center justify-center gap-1 rounded-xl border border-dashed border-pink-300 bg-white py-2.5 text-[10px] font-bold text-slate-600 hover:bg-pink-50 transition active:scale-95 shadow-xs"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  手动添加空白条目
-                </button>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <label className="text-[9.5px] font-bold text-slate-600">
+                    专属 API 连接方案
+                    <select
+                      value={editingCard.preferredProfileId || ''}
+                      onChange={(event) => updateEditingCard('preferredProfileId', event.target.value || undefined)}
+                      className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[10.5px] text-slate-800 outline-none focus:border-indigo-400"
+                    >
+                      <option value="">不绑定（跟随全局通道）</option>
+                      {studioLockOptions.connProfiles.map((p) => (
+                        <option key={p.id} value={p.id}>{p.name} ({p.model || p.protocol})</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="text-[9.5px] font-bold text-slate-600">
+                    专属破甲 / 编排预设
+                    <select
+                      value={editingCard.preferredPresetId || ''}
+                      onChange={(event) => updateEditingCard('preferredPresetId', event.target.value || undefined)}
+                      className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[10.5px] text-slate-800 outline-none focus:border-indigo-400"
+                    >
+                      <option value="">不绑定（跟随全局预设）</option>
+                      {studioLockOptions.jbPresets.map((p) => (
+                        <option key={p.id} value={p.id}>{p.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
               </div>
             </div>
           )}
+
+          {studioStep === 'lorebook' && (() => {
+            const allEntries = editingCard.worldBookEntries || [];
+            const query = studioWbSearch.trim().toLowerCase();
+            const indexedEntries = allEntries
+              .map((entry, index) => ({ entry, index }))
+              .filter(({ entry }) => {
+                if (!query) return true;
+                return (
+                  entry.keywords.some((k) => k.toLowerCase().includes(query))
+                  || (entry.content || '').toLowerCase().includes(query)
+                );
+              });
+            const autoExpandByDefault = allEntries.length <= 3;
+            return (
+              <div className="mt-4 space-y-3">
+                <p className="rounded-xl border border-amber-200/80 bg-amber-50/80 p-2.5 text-[9px] leading-relaxed text-amber-800">
+                  角色内置世界书只作为剧情上下文，保存时会自动同步到「世界书」独立管理（支持深度 @D / 优先级 / 正则 / 搜索）。导入或编辑不会自动开启硬件规则。
+                </p>
+                {editingCard.linkedWorldbookId && (
+                  <p className="rounded-xl border border-sky-200/80 bg-sky-50/80 p-2.5 text-[9px] font-bold leading-relaxed text-sky-800">
+                    📚 该角色已同步至顶部「世界书」页独立管理。如需微调 @D 深度注入、正则关键词或搜索大量条目，建议前往「世界书」页编辑。
+                  </p>
+                )}
+                {allEntries.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <input
+                      data-testid="studio-wb-search-input"
+                      type="text"
+                      value={studioWbSearch}
+                      onChange={(event) => setStudioWbSearch(event.target.value)}
+                      placeholder={`搜索卡内世界书关键词或正文（共 ${allEntries.length} 条）…`}
+                      className="min-w-0 flex-1 rounded-xl border border-pink-200/80 bg-slate-50/60 px-2.5 py-1.5 text-[11px] text-slate-800 outline-none focus:border-pink-400 focus:bg-white"
+                    />
+                    {query && (
+                      <span className="shrink-0 text-[9.5px] font-bold text-slate-500">
+                        {indexedEntries.length}/{allEntries.length}
+                      </span>
+                    )}
+                  </div>
+                )}
+                {indexedEntries.length === 0 && allEntries.length > 0 && (
+                  <p className="rounded-xl border border-dashed border-pink-200 p-4 text-center text-[10px] text-slate-500">
+                    未找到匹配「{studioWbSearch}」的世界书条目。
+                  </p>
+                )}
+                {indexedEntries.map(({ entry, index }) => {
+                  const rowKey = entry.id || String(index);
+                  const isExpanded = expandedStudioWbIds[rowKey] ?? autoExpandByDefault;
+                  const isEnabled = entry.enabled !== false;
+                  const kwSummary = entry.keywords.length > 0 ? entry.keywords.slice(0, 4).join(' / ') : (entry.constant ? '蓝灯常驻' : '未设关键词');
+                  return (
+                    <div key={rowKey} className={`rounded-2xl border p-3 shadow-xs transition ${isEnabled ? 'border-pink-100/90 bg-white/95' : 'border-slate-200/80 bg-slate-50/75 opacity-75'}`}>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedStudioWbIds((prev) => ({ ...prev, [rowKey]: !isExpanded }))}
+                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                        >
+                          <span className="shrink-0 text-[9px] text-slate-400">{isExpanded ? '▾' : '▸'}</span>
+                          <span className="shrink-0 text-[10px] font-black text-pink-700">#{index + 1}</span>
+                          <span className="min-w-0 truncate text-[10.5px] font-bold text-slate-700">{kwSummary}</span>
+                        </button>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <label className="flex cursor-pointer items-center gap-1 text-[9.5px] font-semibold text-emerald-700">
+                            <input
+                              type="checkbox"
+                              checked={isEnabled}
+                              onChange={(event) => updateEditingCard('worldBookEntries', allEntries.map((item, itemIndex) => itemIndex === index ? { ...item, enabled: event.target.checked } : item))}
+                              className="h-3 w-3 accent-emerald-600"
+                            />
+                            启用
+                          </label>
+                          <label className="flex cursor-pointer items-center gap-1 text-[9.5px] font-semibold text-sky-700">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(entry.constant)}
+                              onChange={(event) => updateEditingCard('worldBookEntries', allEntries.map((item, itemIndex) => itemIndex === index ? { ...item, constant: event.target.checked || undefined } : item))}
+                              className="h-3 w-3 accent-sky-600"
+                            />
+                            蓝灯
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if ((entry.content.trim() || entry.keywords.length > 0) && typeof window !== 'undefined' && !window.confirm(`确定删除卡内世界书条目 #${index + 1}（${kwSummary}）吗？`)) {
+                                return;
+                              }
+                              updateEditingCard('worldBookEntries', allEntries.filter((_, itemIndex) => itemIndex !== index));
+                            }}
+                            className="text-[9px] font-bold text-rose-500 hover:text-rose-600"
+                          >
+                            删除
+                          </button>
+                        </div>
+                      </div>
+                      {!isExpanded && entry.content.trim() && (
+                        <p className="mt-1 line-clamp-1 pl-4 text-[9.5px] text-slate-500">{entry.content}</p>
+                      )}
+                      {isExpanded && (
+                        <div className="mt-2 space-y-2">
+                          <input
+                            value={studioKeywordDrafts[rowKey] ?? entry.keywords.join(', ')}
+                            onChange={(event) => {
+                              const rawInput = event.target.value;
+                              setStudioKeywordDrafts((prev) => ({ ...prev, [rowKey]: rawInput }));
+                              const nextKeywords = /^\s*\/[\s\S]+\/[gimsuydv]{0,8}\s*$/.test(rawInput)
+                                ? [rawInput.trim()]
+                                : rawInput.split(/[,，;；]+/).map((word) => word.trim()).filter(Boolean).slice(0, 40);
+                              updateEditingCard('worldBookEntries', allEntries.map((item, itemIndex) => itemIndex === index ? { ...item, keywords: nextKeywords } : item));
+                            }}
+                            onBlur={() => {
+                              setStudioKeywordDrafts((prev) => {
+                                const next = { ...prev };
+                                delete next[rowKey];
+                                return next;
+                              });
+                            }}
+                            placeholder={entry.constant ? '蓝灯常驻无需关键词（可留空）' : '关键词，支持中英文逗号分隔'}
+                            className="w-full rounded-xl border border-pink-100 bg-slate-50/60 p-2 text-xs text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
+                          />
+                          <textarea
+                            value={entry.content}
+                            onChange={(event) => updateEditingCard('worldBookEntries', allEntries.map((item, itemIndex) => itemIndex === index ? { ...item, content: event.target.value } : item))}
+                            rows={3}
+                            placeholder="填写命中关键词后自动注入的剧情世界观设定"
+                            className="w-full resize-y rounded-xl border border-pink-100 bg-slate-50/60 p-2 text-xs leading-relaxed text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleGenerateSingleField('lorebook')}
+                    disabled={Boolean(generatingFieldKey)}
+                    className="flex flex-1 items-center justify-center gap-1 rounded-xl border border-pink-200 bg-pink-50/80 py-2.5 text-[10px] font-bold text-pink-700 hover:bg-pink-100 transition active:scale-95 disabled:opacity-40 shadow-xs"
+                  >
+                    <Sparkles className={`h-3.5 w-3.5 text-pink-500 ${generatingFieldKey === 'lorebook' ? 'animate-spin' : ''}`} />
+                    <span>{generatingFieldKey === 'lorebook' ? 'AI 正在构思设定...' : 'AI 构思世界书条目'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const newId = `studio_world_${Date.now()}`;
+                      setExpandedStudioWbIds((prev) => ({ ...prev, [newId]: true }));
+                      updateEditingCard('worldBookEntries', [...allEntries, { id: newId, keywords: ['新关键词'], content: '填写命中后注入的剧情设定。', enabled: true }]);
+                    }}
+                    className="flex flex-1 items-center justify-center gap-1 rounded-xl border border-dashed border-pink-300 bg-white py-2.5 text-[10px] font-bold text-slate-600 hover:bg-pink-50 transition active:scale-95 shadow-xs"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    手动添加空白条目
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
 
           {studioStep === 'voice' && <div className="mt-4 space-y-3">
             <div className="rounded-2xl border border-pink-100 bg-pink-50/60 p-3">
@@ -3901,7 +4019,7 @@ export const TavernCardsTab: React.FC<Props> = ({
             </div>
           )}
 
-          <div className="sticky bottom-0 z-10 -mx-5 -mb-5 mt-4 flex items-center gap-2 border-t border-pink-100 bg-white/95 px-5 py-3 backdrop-blur-md">
+          <div className="sticky bottom-0 z-10 -mx-5 -mb-5 mt-4 flex items-center gap-2 border-t border-pink-100 bg-white/95 px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-md">
             <button
               type="button"
               onClick={() => closeStudioEditor(false)}

@@ -186,6 +186,7 @@ export const saveSceneMusic = async (cardId: string, file: File): Promise<SceneM
 /** 每个对话独立持有，退出对话即释放；不改变 ASMR 或语音的播放器。 */
 export class SceneAudioPlayer {
   private context: AudioContext | null = null;
+  private bufferCache = new Map<string, AudioBuffer>();
   private gain: GainNode | null = null;
   private sources: Array<AudioScheduledSourceNode> = [];
   private audio: HTMLAudioElement | null = null;
@@ -209,6 +210,7 @@ export class SceneAudioPlayer {
     if (this.objectUrl) { URL.revokeObjectURL(this.objectUrl); this.objectUrl = null; }
     if (closeContext) {
       const context = this.context; this.context = null;
+      this.bufferCache.clear();
       if (context && context.state !== 'closed') void context.close().catch(() => undefined);
     }
   }
@@ -242,37 +244,46 @@ export class SceneAudioPlayer {
         if (context.state !== 'running') throw new Error('音频尚未解锁，请再次点击播放。');
         const gain = context.createGain(); this.gain = gain;
         gain.connect(context.destination);
-        const buffer = context.createBuffer(1, context.sampleRate * 4, context.sampleRate);
-        const data = buffer.getChannelData(0);
-        let previous = 0;
-        for (let index = 0; index < data.length; index++) {
-          const white = Math.random() * 2 - 1;
-          previous = (previous + white * 0.03) / 1.03;
-          if (settings.sound === 'fireplace') {
-            data[index] = previous * 2 + (Math.random() < 0.0008 ? white * 0.4 : 0);
-          } else if (settings.sound === 'thunder') {
-            const t = index / context.sampleRate;
-            const rumble = Math.sin(t * 2.1) > 0.72 ? previous * 3.2 : previous * 0.9;
-            data[index] = white * 0.2 + rumble * 0.35;
-          } else if (settings.sound === 'heartbeat') {
-            const beatPhase = (index / context.sampleRate) % 0.96;
-            const lub = beatPhase < 0.14 ? Math.sin((beatPhase / 0.14) * Math.PI) * Math.sin(2 * Math.PI * 58 * beatPhase) : 0;
-            const dub = beatPhase >= 0.24 && beatPhase < 0.36 ? Math.sin(((beatPhase - 0.24) / 0.12) * Math.PI) * Math.sin(2 * Math.PI * 48 * beatPhase) * 0.72 : 0;
-            data[index] = (lub + dub) * 0.65 + previous * 0.08;
-          } else if (settings.sound === 'cafe') {
-            const murmur = Math.sin(index / 900) * 0.3 + 0.7;
-            data[index] = previous * 1.45 * murmur + (Math.random() < 0.0002 ? white * 0.18 : 0);
-          } else if (settings.sound === 'night_forest') {
-            const t = index / context.sampleRate;
-            const chirp = Math.sin(t * 14) > 0.55 ? Math.sin(2 * Math.PI * 4150 * t) * 0.045 : 0;
-            data[index] = previous * 0.65 + chirp;
-          } else if (settings.sound === 'dungeon') {
-            const t = index / context.sampleRate;
-            const drone = Math.sin(2 * Math.PI * 74 * t) * 0.12 + Math.sin(2 * Math.PI * 111 * t) * 0.06;
-            data[index] = previous * 1.5 + drone;
-          } else {
-            data[index] = white * 0.22;
+        const cacheKey = `${settings.sound}@${context.sampleRate}`;
+        let buffer = this.bufferCache.get(cacheKey);
+        if (!buffer) {
+          buffer = context.createBuffer(1, context.sampleRate * 4, context.sampleRate);
+          const data = buffer.getChannelData(0);
+          let previous = 0;
+          for (let index = 0; index < data.length; index++) {
+            const white = Math.random() * 2 - 1;
+            previous = (previous + white * 0.03) / 1.03;
+            if (settings.sound === 'fireplace') {
+              data[index] = previous * 2 + (Math.random() < 0.0008 ? white * 0.4 : 0);
+            } else if (settings.sound === 'thunder') {
+              const t = index / context.sampleRate;
+              const rumble = Math.sin(t * 2.1) > 0.72 ? previous * 3.2 : previous * 0.9;
+              data[index] = white * 0.2 + rumble * 0.35;
+            } else if (settings.sound === 'heartbeat') {
+              const beatPhase = (index / context.sampleRate) % 0.96;
+              const lub = beatPhase < 0.14 ? Math.sin((beatPhase / 0.14) * Math.PI) * Math.sin(2 * Math.PI * 58 * beatPhase) : 0;
+              const dub = beatPhase >= 0.24 && beatPhase < 0.36 ? Math.sin(((beatPhase - 0.24) / 0.12) * Math.PI) * Math.sin(2 * Math.PI * 48 * beatPhase) * 0.72 : 0;
+              data[index] = (lub + dub) * 0.65 + previous * 0.08;
+            } else if (settings.sound === 'cafe') {
+              const murmur = Math.sin(index / 900) * 0.3 + 0.7;
+              data[index] = previous * 1.45 * murmur + (Math.random() < 0.0002 ? white * 0.18 : 0);
+            } else if (settings.sound === 'night_forest') {
+              const t = index / context.sampleRate;
+              const chirp = Math.sin(t * 14) > 0.55 ? Math.sin(2 * Math.PI * 4150 * t) * 0.045 : 0;
+              data[index] = previous * 0.65 + chirp;
+            } else if (settings.sound === 'dungeon') {
+              const t = index / context.sampleRate;
+              const drone = Math.sin(2 * Math.PI * 74 * t) * 0.12 + Math.sin(2 * Math.PI * 111 * t) * 0.06;
+              data[index] = previous * 1.5 + drone;
+            } else {
+              data[index] = white * 0.22;
+            }
           }
+          if (this.bufferCache.size >= 8) {
+            const oldestKey = this.bufferCache.keys().next().value;
+            if (oldestKey !== undefined) this.bufferCache.delete(oldestKey);
+          }
+          this.bufferCache.set(cacheKey, buffer);
         }
         const source = context.createBufferSource(); source.buffer = buffer; source.loop = true;
         const filter = context.createBiquadFilter(); filter.type = settings.sound === 'cafe' ? 'bandpass' : 'lowpass';

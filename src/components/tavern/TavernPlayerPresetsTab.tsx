@@ -50,6 +50,8 @@ export const TavernPlayerPresetsTab: React.FC = () => {
   const lastSavedIdentityRef = useRef(profile.identity);
   const [draft, setDraft] = useState<PresetDraft | null>(null);
   const [notice, setNotice] = useState('');
+  const [cardBindingSearch, setCardBindingSearch] = useState('');
+  const [wbBindingSearch, setWbBindingSearch] = useState('');
   const [, setBindingRefreshTick] = useState(0);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const draftRef = useScrollIntoView<HTMLDivElement>(draft ? (draft.id || 'new-preset') : null);
@@ -100,6 +102,9 @@ export const TavernPlayerPresetsTab: React.FC = () => {
   };
 
   const clearIdentity = () => {
+    if (identity.trim() && !window.confirm('确定清空全局玩家身份吗？清空后将不再自动注入身份设定。')) {
+      return;
+    }
     if (!store.setPlayerIdentity('')) {
       showNotice('本地存储失败，身份设定未清空');
       return;
@@ -206,6 +211,7 @@ export const TavernPlayerPresetsTab: React.FC = () => {
   };
 
   const enabledCount = profile.presets.filter((preset) => preset.enabled).length;
+  const isIdentityDirty = identity !== lastSavedIdentityRef.current;
 
   return (
     <div className="space-y-4 text-[#263247]">
@@ -227,7 +233,14 @@ export const TavernPlayerPresetsTab: React.FC = () => {
         {panel === 'identity' ? (
           <div className="mt-4 space-y-3">
             <div>
-              <h3 className="text-sm font-black text-slate-800">全局玩家身份</h3>
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-black text-slate-800">全局玩家身份</h3>
+                {isIdentityDirty && (
+                  <span data-testid="player-identity-dirty-badge" className="rounded-full bg-amber-100 px-2 py-0.5 text-[9px] font-black text-amber-800">
+                    未保存
+                  </span>
+                )}
+              </div>
               <p className="mt-1 text-[10px] font-medium leading-relaxed text-slate-500">告诉 AI 你是谁、希望被怎样称呼，以及稳定的背景信息。内容会自动加入所有酒馆对话，但不会代替你发言。</p>
             </div>
             <textarea value={identity} onChange={(event) => setIdentity(event.target.value)} maxLength={12_000} rows={10} placeholder="例如：我叫小明，是一名大学生。请称呼我为小明；我喜欢轻松、带有剧情感的互动……" className="w-full resize-y rounded-2xl border border-pink-100 bg-white/90 p-3 text-xs font-medium leading-6 text-slate-800 outline-none placeholder:text-slate-400 focus:border-pink-400 shadow-xs" />
@@ -273,32 +286,48 @@ export const TavernPlayerPresetsTab: React.FC = () => {
                   <textarea value={draft.prompt} onChange={(event) => setDraft({ ...draft, prompt: event.target.value })} maxLength={8_000} rows={7} placeholder="描述这个预设下玩家的身份、称呼、性格、关系或互动偏好。不要要求 AI 代替玩家发言。" className="mt-1 w-full resize-y rounded-xl border border-pink-100 bg-white p-2.5 text-xs leading-6 text-slate-800" />
                   <span className="mt-1 block text-right text-[9px] font-medium text-slate-400">{draft.prompt.length}/8000</span>
                 </label>
-                <div className="space-y-1.5 rounded-xl border border-pink-100 bg-white/90 p-2.5">
-                  <span className="block text-[9.5px] font-black text-slate-700">绑定指定角色卡（留空 = 全局对所有角色生效）</span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {store.getCards().map((card) => {
-                      const selected = Boolean(draft.boundCardIds?.includes(card.id));
-                      return (
-                        <button
-                          key={card.id}
-                          type="button"
-                          onClick={() => {
-                            const current = draft.boundCardIds || [];
-                            const next = selected ? current.filter((id) => id !== card.id) : [...current, card.id];
-                            setDraft({ ...draft, boundCardIds: next.length > 0 ? next : undefined });
-                          }}
-                          className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
-                            selected
-                              ? 'border-pink-500 bg-pink-500 text-white'
-                              : 'border-pink-100 bg-pink-50/50 text-slate-600 hover:border-pink-300'
-                          }`}
-                        >
-                          {card.name}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+                {(() => {
+                  const allCards = store.getCards();
+                  const q = cardBindingSearch.trim().toLowerCase();
+                  const filteredCards = q ? allCards.filter((c) => c.name.toLowerCase().includes(q) || (c.nickname || '').toLowerCase().includes(q)) : allCards;
+                  return (
+                    <div className="space-y-1.5 rounded-xl border border-pink-100 bg-white/90 p-2.5">
+                      <span className="block text-[9.5px] font-black text-slate-700">绑定指定角色卡（留空 = 全局对所有角色生效）</span>
+                      {allCards.length > 8 && (
+                        <input
+                          type="text"
+                          value={cardBindingSearch}
+                          onChange={(e) => setCardBindingSearch(e.target.value)}
+                          placeholder={`筛选角色卡（共 ${allCards.length} 张）…`}
+                          className="w-full rounded-lg border border-pink-100 bg-pink-50/40 px-2.5 py-1 text-[10px] text-slate-700 outline-none focus:border-pink-400"
+                        />
+                      )}
+                      <div className="flex flex-wrap gap-1.5">
+                        {filteredCards.map((card) => {
+                          const selected = Boolean(draft.boundCardIds?.includes(card.id));
+                          return (
+                            <button
+                              key={card.id}
+                              type="button"
+                              onClick={() => {
+                                const current = draft.boundCardIds || [];
+                                const next = selected ? current.filter((id) => id !== card.id) : [...current, card.id];
+                                setDraft({ ...draft, boundCardIds: next.length > 0 ? next : undefined });
+                              }}
+                              className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
+                                selected
+                                  ? 'border-pink-500 bg-pink-500 text-white'
+                                  : 'border-pink-100 bg-pink-50/50 text-slate-600 hover:border-pink-300'
+                              }`}
+                            >
+                              {card.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
                 {(() => {
                   const allCardTags = [...new Set(
                     store.getCards().flatMap((c) => [
@@ -336,34 +365,49 @@ export const TavernPlayerPresetsTab: React.FC = () => {
                     </div>
                   );
                 })()}
-                {loadTavernWorldbooks().length > 0 && (
-                  <div className="space-y-1.5 rounded-xl border border-indigo-100 bg-white/90 p-2.5">
-                    <span className="block text-[9.5px] font-black text-slate-700">绑定人设专属世界书（ST 1.19：启用此人设时自动激活）</span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {loadTavernWorldbooks().map((book) => {
-                        const selected = Boolean(draft.boundWorldbookIds?.includes(book.id));
-                        return (
-                          <button
-                            key={book.id}
-                            type="button"
-                            onClick={() => {
-                              const current = draft.boundWorldbookIds || [];
-                              const next = selected ? current.filter((id) => id !== book.id) : [...current, book.id];
-                              setDraft({ ...draft, boundWorldbookIds: next.length > 0 ? next : undefined });
-                            }}
-                            className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
-                              selected
-                                ? 'border-indigo-500 bg-indigo-500 text-white'
-                                : 'border-indigo-100 bg-indigo-50/50 text-slate-600 hover:border-indigo-300'
-                            }`}
-                          >
-                            {book.name}
-                          </button>
-                        );
-                      })}
+                {(() => {
+                  const allBooks = loadTavernWorldbooks();
+                  if (allBooks.length === 0) return null;
+                  const q = wbBindingSearch.trim().toLowerCase();
+                  const filteredBooks = q ? allBooks.filter((b) => b.name.toLowerCase().includes(q)) : allBooks;
+                  return (
+                    <div className="space-y-1.5 rounded-xl border border-indigo-100 bg-white/90 p-2.5">
+                      <span className="block text-[9.5px] font-black text-slate-700">绑定人设专属世界书（ST 1.19：启用此人设时自动激活）</span>
+                      {allBooks.length > 8 && (
+                        <input
+                          type="text"
+                          value={wbBindingSearch}
+                          onChange={(e) => setWbBindingSearch(e.target.value)}
+                          placeholder={`筛选世界书（共 ${allBooks.length} 本）…`}
+                          className="w-full rounded-lg border border-indigo-100 bg-indigo-50/40 px-2.5 py-1 text-[10px] text-slate-700 outline-none focus:border-indigo-400"
+                        />
+                      )}
+                      <div className="flex flex-wrap gap-1.5">
+                        {filteredBooks.map((book) => {
+                          const selected = Boolean(draft.boundWorldbookIds?.includes(book.id));
+                          return (
+                            <button
+                              key={book.id}
+                              type="button"
+                              onClick={() => {
+                                const current = draft.boundWorldbookIds || [];
+                                const next = selected ? current.filter((id) => id !== book.id) : [...current, book.id];
+                                setDraft({ ...draft, boundWorldbookIds: next.length > 0 ? next : undefined });
+                              }}
+                              className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
+                                selected
+                                  ? 'border-indigo-500 bg-indigo-500 text-white'
+                                  : 'border-indigo-100 bg-indigo-50/50 text-slate-600 hover:border-indigo-300'
+                              }`}
+                            >
+                              {book.name}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
                 <div className="space-y-1.5 rounded-xl border border-emerald-100 bg-white/90 p-2.5">
                   <span className="block text-[9.5px] font-black text-slate-700">注入位置（ST 1.19 Persona Position）</span>
                   <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">

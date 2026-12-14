@@ -15,18 +15,25 @@ export const TavernDiaryCapsuleTab: React.FC = () => {
   const [diaries, setDiaries] = useState<DiaryEntry[]>(engine.getDiaries());
   const [capsules, setCapsules] = useState<TimeCapsule[]>(engine.getCapsules());
 
+  const initialTodayDiary = React.useMemo(() => {
+    const d = new Date();
+    const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const activeAuthor = store.getActiveCard().name.trim().slice(0, 80);
+    return engine.getDiaries().find((entry) => entry.date === today && entry.author === activeAuthor) || null;
+  }, [engine, store]);
+
   // 胶囊新建弹窗
   const [showCreateCapsule, setShowCreateCapsule] = useState(false);
   useOverlayBack(() => setShowCreateCapsule(false), showCreateCapsule);
   const [capTitle, setCapTitle] = useState('');
   const [capPledge, setCapPledge] = useState('');
   const [capDays, setCapDays] = useState(7);
-  const [mood, setMood] = useState('平静');
-  const [reflection, setReflection] = useState('');
-  const [nextFocus, setNextFocus] = useState('');
-  const [trainingMinutes, setTrainingMinutes] = useState(0);
-  const [brakeCount, setBrakeCount] = useState(0);
-  const [shareWithTavern, setShareWithTavern] = useState(false);
+  const [mood, setMood] = useState(initialTodayDiary?.mood || '平静');
+  const [reflection, setReflection] = useState(initialTodayDiary?.reflection || '');
+  const [nextFocus, setNextFocus] = useState(initialTodayDiary?.nextFocus || '');
+  const [trainingMinutes, setTrainingMinutes] = useState(initialTodayDiary?.emsDurationMinutes || 0);
+  const [brakeCount, setBrakeCount] = useState(initialTodayDiary?.brakeCount || 0);
+  const [shareWithTavern, setShareWithTavern] = useState(initialTodayDiary?.shareWithTavern === true);
   const [diaryNotice, setDiaryNotice] = useState<string | null>(null);
   const noticeTimerRef = React.useRef<any>(null);
 
@@ -74,6 +81,15 @@ export const TavernDiaryCapsuleTab: React.FC = () => {
     if (engine.deleteDiary(id)) setDiaries(engine.getDiaries());
   };
 
+  const handleToggleDiaryShare = (id: string) => {
+    if (engine.toggleDiaryShare(id)) {
+      const updated = engine.getDiaries();
+      setDiaries(updated);
+      const changed = updated.find((d) => d.id === id);
+      showNotice(changed?.shareWithTavern ? '已允许当前角色参考这篇复盘。' : '已改为仅本地私密保存。');
+    }
+  };
+
   const handleCreateCapsule = () => {
     if (!capTitle.trim() || !capPledge.trim()) return;
     HapticEngine.light();
@@ -94,10 +110,10 @@ export const TavernDiaryCapsuleTab: React.FC = () => {
     if (success) {
       HapticEngine.successTada();
       setCapsules(engine.getCapsules());
-      alert('🎉 恭喜！时间胶囊成功解封！契约精神令人赞叹！');
+      showNotice('🎉 恭喜！时间胶囊已成功解封！契约精神令人赞叹！');
     } else {
       HapticEngine.heavyShock();
-      alert('⏳ 封存时间尚未到达，契约锁依然坚固！请耐心等待倒计时归零。');
+      showNotice('⏳ 封存时间尚未到达，契约锁依然坚固！请耐心等待倒计时归零。');
     }
   };
 
@@ -153,7 +169,7 @@ export const TavernDiaryCapsuleTab: React.FC = () => {
 
           <section className="rounded-3xl border border-pink-200 bg-white p-4 shadow-[0_8px_24px_rgba(233,104,146,0.06)] space-y-3">
             <div className="flex items-start justify-between gap-2"><div className="min-w-0 flex-1"><h4 className="text-xs font-black text-slate-800">今日复盘</h4><p className="mt-0.5 text-[9px] text-slate-500">训练数据由你填写，不会虚构设备或心率记录。</p></div><span className="shrink-0 whitespace-nowrap rounded-lg bg-pink-50 px-2 py-1 text-[9px] font-bold text-pink-600">私密本地保存</span></div>
-            <div className="grid grid-cols-[1fr_92px_92px] gap-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_92px_92px]">
               <label className="text-[9px] font-bold text-slate-500">当前状态<select value={mood} onChange={(event) => setMood(event.target.value)} className="mt-1 w-full rounded-xl border border-pink-200 bg-pink-50/60 p-2 text-xs text-slate-800 outline-none"><option>平静</option><option>期待</option><option>疲惫</option><option>需要放慢</option><option>想继续探索</option></select></label>
               <label className="text-[9px] font-bold text-slate-500">训练分钟<input type="number" min="0" max="1440" value={trainingMinutes} onChange={(event) => setTrainingMinutes(Math.max(0, Number(event.target.value) || 0))} className="mt-1 w-full rounded-xl border border-pink-200 bg-white p-2 text-xs text-slate-800 outline-none" /></label>
               <label className="text-[9px] font-bold text-slate-500">安全中断<input type="number" min="0" max="100" value={brakeCount} onChange={(event) => setBrakeCount(Math.max(0, Number(event.target.value) || 0))} className="mt-1 w-full rounded-xl border border-pink-200 bg-white p-2 text-xs text-slate-800 outline-none" /></label>
@@ -199,9 +215,28 @@ export const TavernDiaryCapsuleTab: React.FC = () => {
                   <span className="whitespace-nowrap">🛑 急刹避障: {diary.brakeCount} 次</span>
                   <span className="whitespace-nowrap">❤️ 服从评分: {diary.obedienceScore}</span>
                 </div>
-                <div className="flex items-center justify-between gap-2"><span className={`rounded-lg px-2 py-1 text-[9px] font-bold ${diary.shareWithTavern ? 'bg-cyan-50 text-cyan-700 border border-cyan-200' : 'bg-slate-50 text-slate-500 border border-slate-200'}`}>{diary.shareWithTavern ? '已同步给酒馆对话' : '仅本地保存'}</span><button type="button" onClick={() => handleDeleteDiary(diary.id)} className="flex items-center gap-1 rounded-lg px-2 py-1 text-[9px] font-bold text-rose-600 hover:bg-rose-50 transition-colors"><Trash2 className="h-3 w-3" />删除</button></div>
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    data-testid="diary-share-toggle"
+                    onClick={() => handleToggleDiaryShare(diary.id)}
+                    className={`rounded-lg px-2 py-1 text-[9px] font-bold transition ${
+                      diary.shareWithTavern
+                        ? 'bg-cyan-50 text-cyan-700 border border-cyan-200 hover:bg-cyan-100'
+                        : 'bg-slate-50 text-slate-500 border border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {diary.shareWithTavern ? '✓ 已同步给酒馆对话（点击关闭）' : '仅本地保存（点击同步给角色）'}
+                  </button>
+                  <button type="button" onClick={() => handleDeleteDiary(diary.id)} className="flex items-center gap-1 rounded-lg px-2 py-1 text-[9px] font-bold text-rose-600 hover:bg-rose-50 transition-colors"><Trash2 className="h-3 w-3" />删除</button>
+                </div>
               </div>
             ))}
+            {diaries.length === 0 && (
+              <div className="rounded-2xl border border-dashed border-pink-200 bg-white/75 p-6 text-center text-[11px] text-slate-400">
+                还没有保存过复盘日记。在上方写下今天的感受，即可生成你的第一篇记录。
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -262,7 +297,11 @@ export const TavernDiaryCapsuleTab: React.FC = () => {
 
                   <div className="p-3.5 bg-pink-50/30 rounded-2xl border border-pink-100">
                     <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-wrap">
-                      {cap.isOpened || isReady ? cap.pledgeText : '🔒 封存内容已加密锁定，倒计时归零前不可偷看...'}
+                      {cap.isOpened
+                        ? cap.pledgeText
+                        : (isReady
+                          ? '✨ 倒计时已归零！点击下方“立即解封”按钮拆开这枚时间胶囊。'
+                          : '🔒 封存内容已加密锁定，倒计时归零前不可偷看...')}
                     </p>
                   </div>
 
@@ -281,6 +320,11 @@ export const TavernDiaryCapsuleTab: React.FC = () => {
                 </div>
               );
             })}
+            {capsules.length === 0 && (
+              <div className="rounded-2xl border border-dashed border-pink-200 bg-white/75 p-6 text-center text-[11px] text-slate-400">
+                还没有封存的时间胶囊。点击右上角「封存新胶囊」写下一份给未来的誓言。
+              </div>
+            )}
           </div>
         </div>
       )}

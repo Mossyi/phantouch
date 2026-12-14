@@ -15,14 +15,7 @@ import {
 import { DeviceManager } from '../core/deviceManager';
 import { LLMClient } from '../core/ai/llmClient';
 import { getPersonaPrompt, PRESET_PERSONAS } from '../core/ai/personaPrompts';
-import {
-  compileTavernJailbreakPayload,
-  loadTavernJailbreakConfig,
-  processReplyWithJailbreakPreset,
-} from '../core/tavern/tavernJailbreak';
 import { TTSManager } from '../core/voice/ttsManager';
-import { stopCustomTtsPlayback } from '../core/tavern/tavernCustomTts';
-import { isAiDeviceTimeAllowed } from '../core/tavern/tavernGeneration';
 import { buildSttOptions, STTManager } from '../core/voice/sttManager';
 import { ContractEngine } from '../core/discipline/contractEngine';
 import { EdgingEngine } from '../core/discipline/edgingEngine';
@@ -34,6 +27,37 @@ import { DEFAULT_LLM_CONFIG, normalizeLlmConfig } from '../core/llmConfig';
 import { isLocalApiBaseUrl, isVolcengineArkPlanApiBaseUrl, parseLocalNetworkApiBaseUrl } from '../core/apiBaseUrl';
 import { normalizeToolActionLogs } from '../core/ai/toolActionLog';
 import { ChatDisplayConfig, DEFAULT_CHAT_DISPLAY_CONFIG, normalizeChatDisplayConfig } from '../core/ui/chatDisplay';
+
+// Wave 52: 轻量解耦酒馆重模块，避免首屏冷启动同步拉起 tavernJailbreak / tavernGeneration / tavernCustomTts
+const isAiDeviceTimeAllowed = (): boolean => {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    const raw = localStorage.getItem('ycy_tavern_generation_config');
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    return parsed?.allowAiReadDeviceTime === true;
+  } catch {
+    return false;
+  }
+};
+
+const stopCustomTtsPlayback = () => {
+  if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+    try {
+      window.dispatchEvent(new CustomEvent('ycy:stop-custom-tts'));
+    } catch {}
+  }
+};
+
+const mayHaveTavernJailbreakConfig = (): boolean => {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    return localStorage.getItem('ycy_tavern_jailbreak_config_v1') !== null
+      || localStorage.getItem('ycy_tavern_jailbreak_config_v1__idb_ts') !== null;
+  } catch {
+    return true;
+  }
+};
 
 interface AppStore {
   // 当前 Tab
@@ -912,19 +936,22 @@ export const useAppStore = create<AppStore>((set, get) => {
               : message),
           }));
         };
-        const jbConfig = loadTavernJailbreakConfig();
-        const useJailbreak = jbConfig.enabled && jbConfig.applyToCompanion;
+        const jbMod = mayHaveTavernJailbreakConfig()
+          ? await import('../core/tavern/tavernJailbreak')
+          : null;
+        const jbConfig = jbMod ? jbMod.loadTavernJailbreakConfig() : null;
+        const useJailbreak = Boolean(jbConfig && jbConfig.enabled && jbConfig.applyToCompanion);
         let finalReply = '';
         let finalToolLogs = [] as ChatMessage['toolCalls'];
 
-        if (useJailbreak) {
+        if (useJailbreak && jbMod && jbConfig) {
           const allPersonas = get().getAllPersonas();
           const activePersona = allPersonas.find((p) => p.id === personaId) || PRESET_PERSONAS[0];
           const basePersonaPrompt = getPersonaPrompt(personaId, get().customPersonas, get().customPrompt);
           const visibleHistory = history.filter((m) => !m.isHidden);
           const lastUserMsg = [...visibleHistory].reverse().find((m) => m.role === 'user')?.content || content.trim();
           const lastCharMsg = [...visibleHistory].reverse().find((m) => m.role === 'assistant')?.content || '';
-          const compiled = compileTavernJailbreakPayload({
+          const compiled = jbMod.compileTavernJailbreakPayload({
             systemPrompt: basePersonaPrompt,
             messages: history.slice(-200).map((m) => ({
               id: m.id,
@@ -957,7 +984,7 @@ export const useAppStore = create<AppStore>((set, get) => {
             compiled.systemPrompt,
             controller.signal,
             (partialText) => {
-              updateStreamingMessage(processReplyWithJailbreakPreset(partialText, compiled, true));
+              updateStreamingMessage(jbMod.processReplyWithJailbreakPreset(partialText, compiled, true));
             },
             {
               forceCustomSystemPrompt: true,
@@ -968,7 +995,7 @@ export const useAppStore = create<AppStore>((set, get) => {
               singleUserMode: compiled.postProcessing === 'single_user',
             },
           );
-          finalReply = processReplyWithJailbreakPreset(res.reply, compiled, false).trim()
+          finalReply = jbMod.processReplyWithJailbreakPreset(res.reply, compiled, false).trim()
             || res.reply.trim()
             || '（对方暂时没有说话。）';
           finalToolLogs = res.toolLogs;

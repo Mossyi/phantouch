@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState } from 'react';
+import React, { Suspense, lazy, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   HardwareLorebookEngine,
@@ -50,7 +50,6 @@ const TavernHardwareLorebookPanel: React.FC = () => {
   const safetyConfig = useAppStore((state) => state.safetyConfig);
   const [entries, setEntries] = useState<LorebookEntry[]>(engine.getEntries());
   const [showEditor, setShowEditor] = useState(false);
-  useOverlayBack(() => setShowEditor(false), showEditor);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [keywords, setKeywords] = useState('');
   const [secondaryKeywords, setSecondaryKeywords] = useState('');
@@ -62,6 +61,34 @@ const TavernHardwareLorebookPanel: React.FC = () => {
   const [matchScope, setMatchScope] = useState<MatchScope>('user');
   const [priority, setPriority] = useState(5);
   const [cooldownSec, setCooldownSec] = useState(3);
+  const editorBaselineRef = useRef('');
+
+  const getEditorSnapshot = () => JSON.stringify({
+    keywords,
+    secondaryKeywords,
+    content,
+    actionType,
+    actionTarget,
+    stopMode,
+    maximumDurationSec,
+    matchScope,
+    priority,
+    cooldownSec,
+  });
+
+  const closeEditorSafely = () => {
+    if (
+      editorBaselineRef.current
+      && getEditorSnapshot() !== editorBaselineRef.current
+      && typeof window !== 'undefined'
+      && !window.confirm('当前规则有未保存修改，确定放弃并关闭吗？')
+    ) {
+      return;
+    }
+    setShowEditor(false);
+  };
+
+  useOverlayBack(closeEditorSafely, showEditor);
   const [testText, setTestText] = useState('');
   const [testSource, setTestSource] = useState<LorebookMessageSource>('user');
   const [testResult, setTestResult] = useState<ReturnType<typeof engine.previewText> | null>(null);
@@ -83,17 +110,39 @@ const TavernHardwareLorebookPanel: React.FC = () => {
   };
 
   const openEditor = (entry?: LorebookEntry) => {
+    const nextKeywords = entry?.keywords.join(' ') || '';
+    const nextSecondary = entry?.secondaryKeywords?.join(' ') || '';
+    const nextContent = entry?.content || '';
+    const nextActionType: ActionType = entry?.hardwareAction?.type || 'ems_wave';
+    const nextActionTarget = entry?.hardwareAction?.target || 'breathe';
+    const nextStopMode: 'timed' | 'persistent' = entry?.hardwareAction?.stopMode || 'timed';
+    const nextMaxDur = entry?.hardwareAction?.durationSec || 10;
+    const nextMatchScope: MatchScope = entry?.matchScope || 'user';
+    const nextPriority = entry?.priority || 5;
+    const nextCooldown = entry?.cooldownSec || 3;
     setEditingId(entry?.id || null);
-    setKeywords(entry?.keywords.join(' ') || '');
-    setSecondaryKeywords(entry?.secondaryKeywords?.join(' ') || '');
-    setContent(entry?.content || '');
-    setActionType(entry?.hardwareAction?.type || 'ems_wave');
-    setActionTarget(entry?.hardwareAction?.target || 'breathe');
-    setStopMode(entry?.hardwareAction?.stopMode || 'timed');
-    setMaximumDurationSec(entry?.hardwareAction?.durationSec || 10);
-    setMatchScope(entry?.matchScope || 'user');
-    setPriority(entry?.priority || 5);
-    setCooldownSec(entry?.cooldownSec || 3);
+    setKeywords(nextKeywords);
+    setSecondaryKeywords(nextSecondary);
+    setContent(nextContent);
+    setActionType(nextActionType);
+    setActionTarget(nextActionTarget);
+    setStopMode(nextStopMode);
+    setMaximumDurationSec(nextMaxDur);
+    setMatchScope(nextMatchScope);
+    setPriority(nextPriority);
+    setCooldownSec(nextCooldown);
+    editorBaselineRef.current = JSON.stringify({
+      keywords: nextKeywords,
+      secondaryKeywords: nextSecondary,
+      content: nextContent,
+      actionType: nextActionType,
+      actionTarget: nextActionTarget,
+      stopMode: nextStopMode,
+      maximumDurationSec: nextMaxDur,
+      matchScope: nextMatchScope,
+      priority: nextPriority,
+      cooldownSec: nextCooldown,
+    });
     setShowEditor(true);
   };
 
@@ -329,9 +378,24 @@ const TavernHardwareLorebookPanel: React.FC = () => {
       </section>
 
       {showEditor && (() => {
+        const missingReason = !keywords.trim() && !content.trim()
+          ? '请填写主关键词与注入情境后再保存'
+          : !keywords.trim()
+            ? '请至少填写一个主关键词后再保存'
+            : !content.trim()
+              ? '请填写注入给 AI 的情境描述后再保存'
+              : null;
         const editorModal = (
-        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
-          <div className="max-h-[86vh] w-full max-w-sm space-y-3 overflow-y-auto rounded-3xl border border-pink-200/90 bg-white/[0.98] p-5 shadow-2xl backdrop-blur-xl">
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+          onClick={closeEditorSafely}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={(event) => event.stopPropagation()}
+            className="max-h-[86vh] supports-[height:100dvh]:max-h-[86dvh] w-full max-w-sm space-y-3 overflow-y-auto rounded-3xl border border-pink-200/90 bg-white/[0.98] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom,0px))] shadow-2xl backdrop-blur-xl"
+          >
             <h3 className="text-xs font-black text-slate-800">{editingId ? '编辑' : '新建'}硬件世界书规则</h3>
             <label className="block text-[10px] font-bold text-slate-500">
               触发来源
@@ -489,16 +553,23 @@ const TavernHardwareLorebookPanel: React.FC = () => {
                 )}
               </div>
             )}
+            {missingReason && (
+              <p data-testid="hardware-lorebook-validation-hint" className="rounded-xl border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-[10px] font-bold text-amber-800">
+                ⚠️ {missingReason}
+              </p>
+            )}
             <div className="flex gap-2 pt-1">
               <button
-                onClick={() => setShowEditor(false)}
+                type="button"
+                onClick={closeEditorSafely}
                 className="flex-1 rounded-xl border border-slate-200 bg-white py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 transition active:scale-95"
               >
                 取消
               </button>
               <button
+                type="button"
                 onClick={handleSave}
-                disabled={!keywords.trim() || !content.trim()}
+                disabled={Boolean(missingReason)}
                 className="flex-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 py-2 text-xs font-bold text-white shadow-sm shadow-pink-500/20 disabled:opacity-40 transition active:scale-95"
               >
                 保存规则

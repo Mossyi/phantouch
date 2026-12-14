@@ -59,11 +59,11 @@ export const TavernWorldClockModal: React.FC<TavernWorldClockModalProps> = ({
 
   const content = (
     <div
-      className="fixed inset-0 z-[101] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs"
+      className="fixed inset-0 z-[101] flex items-center justify-center bg-slate-900/55 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xs"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-sky-200/90 bg-white shadow-2xl"
+        className="flex max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-sky-200/90 bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-sky-100 bg-gradient-to-r from-sky-50 to-indigo-50 px-4 py-3">
@@ -352,7 +352,7 @@ export const TavernSwipeCompareModal: React.FC<TavernSwipeCompareModalProps> = (
 
   const content = (
     <div
-      className="fixed inset-0 z-[102] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs"
+      className="fixed inset-0 z-[102] flex items-center justify-center bg-slate-900/55 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xs"
       onClick={onClose}
     >
       <div
@@ -511,11 +511,11 @@ export const TavernPlotOracleModal: React.FC<TavernPlotOracleModalProps> = ({
 
   const content = (
     <div
-      className="fixed inset-0 z-[103] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs"
+      className="fixed inset-0 z-[103] flex items-center justify-center bg-slate-900/55 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xs"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-purple-200/90 bg-white shadow-2xl"
+        className="flex max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-purple-200/90 bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-purple-100 bg-gradient-to-r from-purple-50 to-fuchsia-50 px-4 py-3">
@@ -679,11 +679,11 @@ export const TavernWritingAnalyticsModal: React.FC<TavernWritingAnalyticsModalPr
 
   const content = (
     <div
-      className="fixed inset-0 z-[104] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs"
+      className="fixed inset-0 z-[104] flex items-center justify-center bg-slate-900/55 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xs"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-teal-200/90 bg-white shadow-2xl"
+        className="flex max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-teal-200/90 bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-teal-100 bg-gradient-to-r from-teal-50 to-emerald-50 px-4 py-3">
@@ -838,8 +838,8 @@ export const TavernInventoryModal: React.FC<TavernInventoryModalProps> = ({
   };
 
   const content = (
-    <div className="fixed inset-0 z-[105] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
-      <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-amber-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-[105] flex items-center justify-center bg-slate-900/55 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xs" onClick={onClose}>
+      <div className="flex max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-amber-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-amber-100 bg-gradient-to-r from-amber-50 to-orange-50 px-4 py-3">
           <div>
             <h3 className="text-xs font-black text-slate-800">🎒 随身行囊与装备管理 · {charName}</h3>
@@ -1008,8 +1008,8 @@ export const TavernClueBoardModal: React.FC<TavernClueBoardModalProps> = ({
   };
 
   const content = (
-    <div className="fixed inset-0 z-[106] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
-      <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-rose-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-[106] flex items-center justify-center bg-slate-900/55 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xs" onClick={onClose}>
+      <div className="flex max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-rose-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-rose-100 bg-gradient-to-r from-rose-50 to-amber-50 px-4 py-3">
           <div>
             <h3 className="text-xs font-black text-slate-800">🕵️ 伏笔线索与信息差防读心白板 · {charName}</h3>
@@ -1163,8 +1163,8 @@ export const TavernWordBanModal: React.FC<TavernWordBanModalProps> = ({
   };
 
   const content = (
-    <div className="fixed inset-0 z-[107] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
-      <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-red-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-[107] flex items-center justify-center bg-slate-900/55 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xs" onClick={onClose}>
+      <div className="flex max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-red-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-red-100 bg-gradient-to-r from-red-50 to-orange-50 px-4 py-3">
           <div>
             <h3 className="text-xs font-black text-slate-800">🚫 全模型动态套话禁词护栏（{activeCount} 词生效）</h3>
@@ -1282,8 +1282,8 @@ export const TavernNarrativeStyleModal: React.FC<TavernNarrativeStyleModalProps>
   const patch = (partial: Partial<TavernNarrativeStyleState>) => onChange({ ...state, enabled: true, ...partial });
 
   const content = (
-    <div className="fixed inset-0 z-[108] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
-      <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-indigo-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-[108] flex items-center justify-center bg-slate-900/55 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xs" onClick={onClose}>
+      <div className="flex max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-indigo-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-indigo-100 bg-gradient-to-r from-indigo-50 to-sky-50 px-4 py-3">
           <div>
             <h3 className="text-xs font-black text-slate-800">🎭 叙事视角与文风锁定契约 · {charName}</h3>
@@ -1427,8 +1427,8 @@ export const TavernArcBeatsModal: React.FC<TavernArcBeatsModalProps> = ({
   };
 
   const content = (
-    <div className="fixed inset-0 z-[109] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
-      <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-emerald-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-[109] flex items-center justify-center bg-slate-900/55 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xs" onClick={onClose}>
+      <div className="flex max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-emerald-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-emerald-100 bg-gradient-to-r from-emerald-50 to-teal-50 px-4 py-3">
           <div>
             <h3 className="text-xs font-black text-slate-800">🎬 章节剧情节拍表导演（Arc Beat Sheet）· {charName}</h3>
@@ -1580,8 +1580,8 @@ export const TavernLocationMapModal: React.FC<TavernLocationMapModalProps> = ({
   };
 
   const content = (
-    <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
-      <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-cyan-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/55 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xs" onClick={onClose}>
+      <div className="flex max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-cyan-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-cyan-100 bg-gradient-to-r from-cyan-50 to-sky-50 px-4 py-3">
           <div>
             <h3 className="text-xs font-black text-slate-800">🗺️ 空间地图与快速移动 · {charName}</h3>
@@ -1723,8 +1723,8 @@ export const TavernWardrobeModal: React.FC<TavernWardrobeModalProps> = ({
   };
 
   const content = (
-    <div className="fixed inset-0 z-[111] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
-      <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-[111] flex items-center justify-center bg-slate-900/55 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xs" onClick={onClose}>
+      <div className="flex max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-pink-100 bg-gradient-to-r from-pink-50 to-rose-50 px-4 py-3">
           <div>
             <h3 className="text-xs font-black text-slate-800">👗 结构化穿搭衣橱与状态 · {charName}</h3>
@@ -1850,8 +1850,8 @@ export const TavernSpeechStyleModal: React.FC<TavernSpeechStyleModalProps> = ({
   };
 
   const content = (
-    <div className="fixed inset-0 z-[112] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
-      <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-violet-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-[112] flex items-center justify-center bg-slate-900/55 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xs" onClick={onClose}>
+      <div className="flex max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-violet-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-violet-100 bg-gradient-to-r from-violet-50 to-purple-50 px-4 py-3">
           <div>
             <h3 className="text-xs font-black text-slate-800">🗣️ 角色语言指纹与口癖锁 · {charName}</h3>
@@ -1962,8 +1962,8 @@ export const TavernFactionsModal: React.FC<TavernFactionsModalProps> = ({
   };
 
   const content = (
-    <div className="fixed inset-0 z-[113] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
-      <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-amber-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-[113] flex items-center justify-center bg-slate-900/55 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xs" onClick={onClose}>
+      <div className="flex max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-amber-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-amber-100 bg-gradient-to-r from-amber-50 to-yellow-50 px-4 py-3">
           <div>
             <h3 className="text-xs font-black text-slate-800">🏛️ 世界势力声望与全局紧张度</h3>
@@ -2067,8 +2067,8 @@ export const TavernStatusEffectsModal: React.FC<TavernStatusEffectsModalProps> =
   };
 
   const content = (
-    <div className="fixed inset-0 z-[114] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
-      <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-fuchsia-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-[114] flex items-center justify-center bg-slate-900/55 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xs" onClick={onClose}>
+      <div className="flex max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-fuchsia-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-fuchsia-100 bg-gradient-to-r from-fuchsia-50 to-pink-50 px-4 py-3">
           <div>
             <h3 className="text-xs font-black text-slate-800">⚡ 限时状态 Buff / Debuff 与回合倒计时 · {charName}</h3>
@@ -2189,8 +2189,8 @@ export const TavernInWorldMessagesModal: React.FC<TavernInWorldMessagesModalProp
   };
 
   const content = (
-    <div className="fixed inset-0 z-[115] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
-      <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-blue-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-[115] flex items-center justify-center bg-slate-900/55 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xs" onClick={onClose}>
+      <div className="flex max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-blue-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-blue-100 bg-gradient-to-r from-blue-50 to-sky-50 px-4 py-3">
           <div>
             <h3 className="text-xs font-black text-slate-800">📡 世界内通讯收件箱（短信 / 密信 / 快讯）</h3>
@@ -2295,8 +2295,8 @@ export const TavernContractsLedgerModal: React.FC<TavernContractsLedgerModalProp
   };
 
   const content = (
-    <div className="fixed inset-0 z-[116] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
-      <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-indigo-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-[116] flex items-center justify-center bg-slate-900/55 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xs" onClick={onClose}>
+      <div className="flex max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-indigo-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-indigo-100 bg-gradient-to-r from-indigo-50 to-purple-50 px-4 py-3">
           <div>
             <h3 className="text-xs font-black text-slate-800">🤝 契约与誓约账本（Oaths & Promises）</h3>
@@ -2398,8 +2398,8 @@ export const TavernPsychProfileModal: React.FC<TavernPsychProfileModalProps> = (
   const patch = (p: Partial<TavernPsychProfileState>) => onChange({ ...state, enabled: true, ...p });
 
   const content = (
-    <div className="fixed inset-0 z-[117] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
-      <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-rose-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-[117] flex items-center justify-center bg-slate-900/55 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xs" onClick={onClose}>
+      <div className="flex max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-rose-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-rose-100 bg-gradient-to-r from-rose-50 to-pink-50 px-4 py-3">
           <div>
             <h3 className="text-xs font-black text-slate-800">🧠 角色心理侧写、雷区与软肋 · {charName}</h3>
@@ -2517,8 +2517,8 @@ export const TavernMilestonesModal: React.FC<TavernMilestonesModalProps> = ({
   };
 
   const content = (
-    <div className="fixed inset-0 z-[118] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
-      <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-amber-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-[118] flex items-center justify-center bg-slate-900/55 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xs" onClick={onClose}>
+      <div className="flex max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-amber-200/90 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-amber-100 bg-gradient-to-r from-amber-50 to-orange-50 px-4 py-3">
           <div>
             <h3 className="text-xs font-black text-slate-800">📸 核心共同记忆与名场面纪念册 · {charName}</h3>
@@ -2597,8 +2597,8 @@ export const TavernOutputBlueprintModal: React.FC<TavernOutputBlueprintModalProp
   };
 
   const content = (
-    <div className="fixed inset-0 z-[119] flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs" onClick={onClose}>
-      <div className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-[119] flex items-center justify-center bg-slate-900/55 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] backdrop-blur-xs" onClick={onClose}>
+      <div className="flex max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-slate-100 bg-gradient-to-r from-slate-50 to-indigo-50 px-4 py-3">
           <div>
             <h3 className="text-xs font-black text-slate-800">🎛️ 每轮回复结构蓝图（Output Blueprint）</h3>

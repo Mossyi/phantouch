@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, ChevronRight, Copy, Eye, Search, X } from 'lucide-react';
 import { estimateTavernTokenCount } from '../../core/tavern/tavernMemory';
@@ -136,6 +136,11 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
   const [activeView, setActiveView] = useState<'wire' | 'dryrun' | 'diff' | 'macros' | 'diag' | 'wi_timed' | 'cache'>(
     initialView || (snapshot ? 'wire' : 'dryrun'),
   );
+  useEffect(() => {
+    if (open && initialView) {
+      setActiveView(initialView);
+    }
+  }, [open, initialView]);
   const promptDiff = useMemo(() => computePromptSnapshotDiff(previousSnapshot, snapshot), [previousSnapshot, snapshot]);
   const [macroDraft, setMacroDraft] = useState('你好 {{user}}，我是 {{char}}。现在是 {{date}} {{time}}（{{weekday}}），掷骰结果：{{roll::1d20}}。');
 
@@ -248,11 +253,14 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
             </button>
           </div>
 
-          <div className="mt-2 flex items-center gap-1.5">
+          <div
+            data-testid="prompt-inspector-tabs"
+            className="mt-2 flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none"
+          >
             <button
               type="button"
               onClick={() => setActiveView('wire')}
-              className={`rounded-full px-2.5 py-1 text-[10px] font-black transition ${
+              className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[10px] font-black transition ${
                 activeView === 'wire' ? 'bg-cyan-600 text-white' : 'border border-cyan-200 bg-white text-slate-600 hover:bg-cyan-50'
               }`}
             >
@@ -264,25 +272,25 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
                 setActiveView('dryrun');
                 onRefreshDryRun?.();
               }}
-              className={`rounded-full px-2.5 py-1 text-[10px] font-black transition ${
+              className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[10px] font-black transition ${
                 activeView === 'dryrun' ? 'bg-indigo-600 text-white' : 'border border-indigo-200 bg-white text-slate-600 hover:bg-indigo-50'
               }`}
             >
-              发送前 Dry-Run 预演 & Token 分布
+              Dry-Run 预演
             </button>
             <button
               type="button"
               onClick={() => setActiveView('diff')}
-              className={`rounded-full px-2.5 py-1 text-[10px] font-black transition ${
+              className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[10px] font-black transition ${
                 activeView === 'diff' ? 'bg-teal-600 text-white' : 'border border-teal-200 bg-white text-slate-600 hover:bg-teal-50'
               }`}
             >
-              🔀 上下轮 Diff{promptDiff ? ` (${promptDiff.tokenDelta >= 0 ? '+' : ''}${promptDiff.tokenDelta} tok)` : ''}
+              🔀 上下轮 Diff{promptDiff ? ` (${promptDiff.tokenDelta >= 0 ? '+' : ''}${promptDiff.tokenDelta}t)` : ''}
             </button>
             <button
               type="button"
               onClick={() => setActiveView('macros')}
-              className={`rounded-full px-2.5 py-1 text-[10px] font-black transition ${
+              className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[10px] font-black transition ${
                 activeView === 'macros' ? 'bg-violet-600 text-white' : 'border border-violet-200 bg-white text-slate-600 hover:bg-violet-50'
               }`}
             >
@@ -292,7 +300,7 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
               <button
                 type="button"
                 onClick={() => setActiveView('diag')}
-                className={`rounded-full px-2.5 py-1 text-[10px] font-black transition ${
+                className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[10px] font-black transition ${
                   activeView === 'diag' ? 'bg-rose-600 text-white' : 'border border-rose-200 bg-white text-slate-600 hover:bg-rose-50'
                 }`}
               >
@@ -304,7 +312,7 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
             <button
               type="button"
               onClick={() => setActiveView('wi_timed')}
-              className={`rounded-full px-2.5 py-1 text-[10px] font-black transition ${
+              className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[10px] font-black transition ${
                 activeView === 'wi_timed' ? 'bg-amber-600 text-white' : 'border border-amber-200 bg-white text-slate-600 hover:bg-amber-50'
               }`}
             >
@@ -314,7 +322,7 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
               <button
                 type="button"
                 onClick={() => setActiveView('cache')}
-                className={`rounded-full px-2.5 py-1 text-[10px] font-black transition ${
+                className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[10px] font-black transition ${
                   activeView === 'cache' ? 'bg-emerald-600 text-white' : 'border border-emerald-200 bg-white text-slate-600 hover:bg-emerald-50'
                 }`}
               >

@@ -19,7 +19,16 @@ export default defineConfig({
             if (id.includes('@capacitor') || id.includes('@capgo/')) return 'capacitor-vendor';
             return undefined;
           }
-          if (id.endsWith('/src/core/tavern/tavernFullscreenBridge.ts')) return undefined;
+          if (/\/src\/core\/(apiBaseUrl|apiKeyPool|httpClient|llmConfig)\.ts$/.test(id)) return 'app-libs';
+          if (/\/src\/core\/ai\/(sseParser|llmRequestPenalties|instructTemplates)\.ts$/.test(id)) return 'app-libs';
+          if (/\/src\/core\/voice\/(siliconflowTts|volcengineTts|volcenginePlanSpeech|audioBinary)\.ts$/.test(id)) return 'app-libs';
+          if (id.includes('/src/core/haptics/') || id.includes('/src/core/platform/') || id.endsWith('/src/core/tavern/tavernFullscreenBridge.ts')) return 'app-libs';
+          if (/\/src\/core\/tavern\/(tavernTextSanitizer|tavernCodeShield|immersiveEnvelope|immersivePlayerStatus)\.ts$/.test(id)) return 'tavern-text-core';
+          if (id.includes('/src/core/voice/')) return 'voice-core';
+          if (id.endsWith('/src/core/deviceManager.ts') || id.includes('/src/core/bluetooth/') || id.includes('/src/core/protocol/') || id.includes('/src/core/bridge/')) return 'hardware-core';
+          if (id.includes('/src/core/ai/')) return 'ai-client';
+          if (id.endsWith('/src/store/useAppStore.ts')) return 'app-store';
+          if (id.endsWith('/src/core/tavern/immersiveTemplateGeneration.ts')) return undefined;
           if (id.includes('/src/components/tavern/TavernMessageItem.tsx') || id.includes('/src/components/tavern/ImmersiveStoryCard.tsx')) {
             return 'tavern-message-item';
           }
@@ -37,7 +46,7 @@ export default defineConfig({
             if (/\/(tavernImageGenerator|comfyUiImage|tavernImageCaption|tavernImageStorage|tavernImagePrompt|sceneAudio|tavernAudioAttachments|tavernTextAttachments|tavernExternalMedia|tavernTranslator|tavernSpeechCommands)/.test(id)) return 'tavern-media-ext';
             if (/\/(hardwareLorebook|tavernChatBackups|signInCodeEngine|tavernNotepad|tavernGroupChat|tavernObjectives|tavernMemoryBooks|tavernSceneTracker|tavernPersonaOverlay|tavernGlobalSearch|tavernReasoningTemplates|tavernLogitBias|tavernReplySuggestions|tavernSteppedThinking|tavernTagManager|tavernChatActions|messageFinder|tavernQuickReplies)/.test(id)) return 'tavern-features-ext';
             if (/\/(tavernWorldbooks)\.ts$/.test(id)) return 'tavern-worldbooks';
-            if (/\/(tavernJailbreak|tavernConnectionProfiles|tavernCardOverrides|tavernUtilityModel|immersiveTemplateGeneration)\.ts$/.test(id)) return 'tavern-jailbreak';
+            if (/\/(tavernJailbreak|tavernConnectionProfiles|tavernCardOverrides|tavernUtilityModel)\.ts$/.test(id)) return 'tavern-jailbreak';
             if (/\/(tavernVariables|tavernHardwareDispatch|tavernShockTagBridge|tavernSlashCommands|tavernMacros|tavernRegexScripts|tavernAuthorNote)\.ts$/.test(id)) return 'tavern-script-engine';
             if (/\/(tavernData|tavernBranchMemory)\.ts$/.test(id)) return 'tavern-core';
             return 'tavern-foundation';

@@ -133,20 +133,53 @@ export function TavernVirtualizedMessageList<T extends { id: string }>({
     };
   }, [scrollContainerRef, shouldVirtualize]);
 
+  const pendingHeightsRef = useRef<Map<string, number>>(new Map());
+  const pendingTopDeltaRef = useRef(0);
+  const measureFlushRafRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (measureFlushRafRef.current !== null) {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(measureFlushRafRef.current);
+      else clearTimeout(measureFlushRafRef.current);
+      measureFlushRafRef.current = null;
+    }
+  }, []);
+
   const handleMeasure = useCallback((id: string, height: number) => {
-    const prev = heightCacheRef.current.get(id);
+    const prev = pendingHeightsRef.current.get(id) ?? heightCacheRef.current.get(id);
     const baseline = prev ?? estimatedItemHeight;
     if (prev !== undefined && Math.abs(prev - height) < 4) return;
     const delta = height - baseline;
-    heightCacheRef.current.set(id, height);
-    // 向上回翻时，视口上方刚挂载的行从估算高度变为真实高度会产生高度差；补偿 scrollTop 防止阅读跳动
+    pendingHeightsRef.current.set(id, height);
     const container = scrollContainerRef.current;
     const itemTop = itemOffsetsRef.current.get(id);
     if (container && itemTop !== undefined && Math.abs(delta) >= 4 && itemTop + baseline <= container.scrollTop + 4) {
+      pendingTopDeltaRef.current += delta;
+    }
+    if (measureFlushRafRef.current !== null) return;
+    const flush = () => {
+      measureFlushRafRef.current = null;
+      if (pendingHeightsRef.current.size === 0) return;
+      for (const [entryId, nextH] of pendingHeightsRef.current.entries()) {
+        heightCacheRef.current.set(entryId, nextH);
+      }
+      pendingHeightsRef.current.clear();
+      setMeasureVersion((v) => v + 1);
+    };
+    measureFlushRafRef.current = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame(flush)
+      : (window.setTimeout(flush, 16) as unknown as number);
+  }, [estimatedItemHeight, scrollContainerRef]);
+
+  React.useLayoutEffect(() => {
+    const delta = pendingTopDeltaRef.current;
+    if (Math.abs(delta) < 1) return;
+    pendingTopDeltaRef.current = 0;
+    const container = scrollContainerRef.current;
+    if (container) {
       container.scrollTop = Math.max(0, container.scrollTop + delta);
     }
-    setMeasureVersion((v) => v + 1);
-  }, [estimatedItemHeight, scrollContainerRef]);
+  }, [measureVersion, scrollContainerRef]);
 
   const layout = useMemo(() => {
     if (!shouldVirtualize) return null;

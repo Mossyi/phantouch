@@ -426,11 +426,14 @@ const findBalancedMacroClose = (text: string, openIdx: number): number => {
   return -1;
 };
 
+const MACRO_FAST_LEGACY_TAG_RE = /<(?:char|bot|user)>/i;
+
 export const expandTavernMacros = (
   template: unknown,
   context: TavernMacroContext = {},
 ): string => {
   if (typeof template !== 'string' || !template) return '';
+  if (!template.includes('{{') && !MACRO_FAST_LEGACY_TAG_RE.test(template)) return template;
 
   const charName = (context.char || '').trim() || 'AI';
   const userName = (context.user || '').trim() || '旅人';
@@ -1093,14 +1096,15 @@ export const expandTavernMacros = (
    */
   const deepConditionSlots: string[] = [];
   const conditionOpen = '\\{\\{(#if(?:_pure)?|if)(?=[\\s}])';
+  const conditionOpenTestRe = new RegExp(conditionOpen, 'i');
   const evaluateMacroSegment = (text: string, vars: Record<string, string> | undefined, depth = 0): string => {
     if (!text) return '';
     if (depth > 12) return `\uE00AYCY_DEPTH${deepConditionSlots.push(text) - 1}\uE00B`;
 
-    const openTagRe = new RegExp(conditionOpen, 'gi');
-    if (!new RegExp(conditionOpen, 'i').test(text)) {
+    if (!conditionOpenTestRe.test(text)) {
       return expandRisuConditionals(applyVarOps(text, vars, true));
     }
+    const openTagRe = new RegExp(conditionOpen, 'gi');
 
     let out = '';
     let cursor = 0;

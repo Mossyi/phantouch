@@ -39,17 +39,115 @@ export const isRetryableKeyOrChannelError = (errorOrStatus: unknown): boolean =>
   return /\b(?:429|401|403|408|500|502|503|504|529)\b|rate\s*limit|too\s*many\s*requests|quota|overloaded|timeout|timed\s*out|econnreset|network|fetch\s*failed|限流|超频|配额|超时|繁忙|不可用|超过\s*\d+\s*秒|网络请求未建立|网络连接/.test(msg);
 };
 
-const cooldownMapKey = (poolId: string, apiKey: string): string => `${poolId}::${apiKey}`;
+const normalizeKeyCooldownPoolScope = (poolId: string): string => {
+  const raw = String(poolId || '').trim();
+  if (!raw) return 'default';
+  // 去掉通道前缀（primary:/fallback:/aux:/summary:），保留协议/域名/provider，使主聊与后台任务共享同一把 Key 的限流冷却
+  const withoutChannel = raw.replace(/^(?:primary|fallback|aux|summary|translate):/i, '');
+  const urlMatch = withoutChannel.match(/^https?:\/\/[^/]+/i);
+  if (urlMatch) return urlMatch[0].toLowerCase();
+  return withoutChannel.split(':')[0].toLowerCase() || 'default';
+};
 
-export const markApiKeyPoolFailure = (poolId: string, apiKey: string, statusCode?: number): void => {
+const cooldownMapKey = (poolId: string, apiKey: string): string => `${normalizeKeyCooldownPoolScope(poolId)}::${apiKey}`;
+
+export const parseRetryAfterMs = (headerValue: unknown, maxMs = 10_000): number | undefined => {
+  if (typeof headerValue === 'number' && Number.isFinite(headerValue) && headerValue >= 0) {
+    return Math.min(maxMs, Math.round(headerValue));
+  }
+  if (typeof headerValue !== 'string') return undefined;
+  const trimmed = headerValue.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    return Math.min(maxMs, Math.max(0, Math.round(Number(trimmed) * 1000)));
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    return Math.min(maxMs, Math.max(0, dateMs - Date.now()));
+  }
+  return undefined;
+};
+
+const sleepWithAbort = (ms: number, signal?: AbortSignal): Promise<void> => {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      const abortErr = new Error('请求已取消');
+      abortErr.name = 'AbortError';
+      reject(abortErr);
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      const abortErr = new Error('请求已取消');
+      abortErr.name = 'AbortError';
+      reject(abortErr);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+};
+
+export const isTransientSingleKeyRetryError = (errorOrStatus: unknown): boolean => {
+  if (!errorOrStatus) return false;
+  const err = errorOrStatus as { name?: string; status?: number; message?: string; nonRetryable?: boolean; partialReply?: string };
+  if (err.name === 'AbortError' || err.nonRetryable === true || Boolean(err.partialReply)) return false;
+  if (typeof err.status === 'number') {
+    if (err.status === 401 || err.status === 403 || err.status === 400 || err.status === 422) return false;
+    return [408, 429, 500, 502, 503, 504, 529].includes(err.status);
+  }
+  const msg = String(err.message || errorOrStatus || '').toLowerCase();
+  if (/\b(?:401|403|400|422)\b|abort|cancel|取消|中断|invalid.*key|unauthorized/.test(msg)) return false;
+  return /\b(?:408|429|500|502|503|504|529)\b|rate\s*limit|too\s*many\s*requests|overloaded|timeout|timed\s*out|econnreset|network|fetch\s*failed|限流|超频|超时|繁忙|不可用|超过\s*\d+\s*秒|网络请求未建立|网络连接/.test(msg);
+};
+
+export const markApiKeyPoolFailure = (poolId: string, apiKey: string, statusCode?: number, retryAfterMs?: number): void => {
   if (!apiKey) return;
-  const cooldownMs = statusCode === 401 || statusCode === 403 ? 180_000 : 60_000;
+  const baseCooldown = statusCode === 401 || statusCode === 403 ? 180_000 : 60_000;
+  const cooldownMs = typeof retryAfterMs === 'number' && retryAfterMs > 0
+    ? Math.max(retryAfterMs, Math.min(baseCooldown, 15_000))
+    : baseCooldown;
   keyCooldownUntil.set(cooldownMapKey(poolId, apiKey), Date.now() + cooldownMs);
 };
 
 export const resetApiKeyPoolState = (): void => {
   poolRoundRobinIndex.clear();
   keyCooldownUntil.clear();
+};
+
+export interface ApiKeyPoolEntryStatus {
+  index: number;
+  masked: string;
+  coolingDown: boolean;
+  remainingSec: number;
+}
+
+export const maskApiKeyPreview = (key: string): string => {
+  const clean = String(key || '').trim();
+  if (!clean) return '';
+  if (clean.length <= 8) return `${clean.slice(0, 2)}***${clean.slice(-2)}`;
+  return `${clean.slice(0, 5)}…${clean.slice(-4)}`;
+};
+
+export const inspectApiKeyPoolStatus = (
+  poolId: string,
+  rawKeyString?: string,
+): ApiKeyPoolEntryStatus[] => {
+  const keys = parseApiKeyPool(rawKeyString);
+  const now = Date.now();
+  return keys.map((key, index) => {
+    const until = keyCooldownUntil.get(cooldownMapKey(poolId, key)) ?? 0;
+    const remainingMs = Math.max(0, until - now);
+    return {
+      index,
+      masked: maskApiKeyPreview(key),
+      coolingDown: remainingMs > 0,
+      remainingSec: Math.ceil(remainingMs / 1000),
+    };
+  });
 };
 
 /**
@@ -123,15 +221,26 @@ export const executeWithKeyPoolAndFallback = async <T>(params: {
   fallbackConfig?: { config: TavernModelConfig; profileName: string } | null;
   signal?: AbortSignal;
   onSwitchNotice?: (message: string) => void;
+  /** Wave 52: 单 Key 遇到 429/502/503/529/网络波动时的退避重试次数（默认 2，测试可设为 0 或配 baseDelayMs=0） */
+  singleKeyMaxRetries?: number;
+  baseDelayMs?: number;
   run: (effectiveConfig: TavernModelConfig, attemptMeta: { channel: 'primary' | 'fallback'; keyIndex: number; keyTotal: number }) => Promise<T>;
 }): Promise<T> => {
+  const defaultSingleKeyRetries = params.fallbackConfig ? 0 : 2;
+  const singleKeyRetries = Math.min(3, Math.max(0, Math.round(params.singleKeyMaxRetries ?? defaultSingleKeyRetries)));
+  const baseDelayMs = typeof params.baseDelayMs === 'number' && Number.isFinite(params.baseDelayMs)
+    ? Math.max(0, params.baseDelayMs)
+    : 850;
   const runChannel = async (
     channelConfig: TavernModelConfig,
     channel: 'primary' | 'fallback',
   ): Promise<T> => {
     const poolId = `${channel}:${channelConfig.baseUrl || channelConfig.provider}:${channelConfig.model}`;
     const keys = parseApiKeyPool(channelConfig.apiKey);
-    const maxAttempts = Math.max(1, Math.min(keys.length || 1, 6));
+    const isMultiKey = keys.length > 1;
+    const maxAttempts = isMultiKey
+      ? Math.max(1, Math.min(keys.length, 6))
+      : 1 + singleKeyRetries;
     const triedKeys = new Set<string>();
     let lastError: unknown;
 
@@ -142,9 +251,11 @@ export const executeWithKeyPoolAndFallback = async <T>(params: {
         throw abortErr;
       }
       const picked = keys.length > 0
-        ? pickNextApiKeyFromPool(poolId, channelConfig.apiKey, triedKeys)
+        ? (isMultiKey
+            ? pickNextApiKeyFromPool(poolId, channelConfig.apiKey, triedKeys)
+            : { apiKey: keys[0], index: 0, total: 1 })
         : { apiKey: channelConfig.apiKey || '', index: 0, total: 1 };
-      if (picked.apiKey) triedKeys.add(picked.apiKey);
+      if (isMultiKey && picked.apiKey) triedKeys.add(picked.apiKey);
 
       const attemptConfig: TavernModelConfig = keys.length >= 1
         ? { ...channelConfig, apiKey: picked.apiKey }
@@ -158,7 +269,11 @@ export const executeWithKeyPoolAndFallback = async <T>(params: {
         });
       } catch (err) {
         lastError = err;
-        if (params.signal?.aborted || !isRetryableKeyOrChannelError(err)) {
+        if (params.signal?.aborted) throw err;
+        const canRetryThisChannel = isMultiKey
+          ? isRetryableKeyOrChannelError(err)
+          : isTransientSingleKeyRetryError(err);
+        if (!canRetryThisChannel) {
           throw err;
         }
         const statusCode = typeof (err as any)?.status === 'number'
@@ -167,11 +282,23 @@ export const executeWithKeyPoolAndFallback = async <T>(params: {
               const m = String((err as any)?.message || '').match(/\((\d{3})\)/);
               return m ? Number(m[1]) : undefined;
             })();
-        if (picked.apiKey && keys.length > 1) {
-          markApiKeyPoolFailure(poolId, picked.apiKey, statusCode);
+        const retryAfterMs = parseRetryAfterMs((err as any)?.retryAfterMs);
+        if (picked.apiKey) {
+          markApiKeyPoolFailure(poolId, picked.apiKey, statusCode, retryAfterMs);
         }
         if (attempt + 1 < maxAttempts) {
-          params.onSwitchNotice?.(`Key #${picked.index + 1}/${picked.total} 限流或异常，正在自动切换下一把 Key 重试…`);
+          if (isMultiKey) {
+            params.onSwitchNotice?.(`Key #${picked.index + 1}/${picked.total} 限流或异常，正在自动切换下一把 Key 重试…`);
+            if (retryAfterMs && retryAfterMs <= 1500 && baseDelayMs > 0) {
+              await sleepWithAbort(Math.min(retryAfterMs, 500), params.signal);
+            }
+          } else {
+            const backoffMs = retryAfterMs !== undefined
+              ? retryAfterMs
+              : (baseDelayMs > 0 ? Math.min(8_000, Math.round(baseDelayMs * Math.pow(2, attempt) + Math.random() * 250)) : 0);
+            params.onSwitchNotice?.(`接口限流或波动${statusCode ? ` (${statusCode})` : ''}，${backoffMs >= 1000 ? `${(backoffMs / 1000).toFixed(1)}s 后` : '即将'}自动重试 (${attempt + 1}/${singleKeyRetries})…`);
+            await sleepWithAbort(backoffMs, params.signal);
+          }
         }
       }
     }

@@ -27,6 +27,7 @@ export interface TavernBranchRecord {
   cardId: string;
   library: unknown;
   revision: number;
+  byteSize?: number;
 }
 
 export interface TavernSessionRecord {
@@ -34,6 +35,7 @@ export interface TavernSessionRecord {
   messages: unknown[];
   updatedAt: number;
   version: 1;
+  byteSize?: number;
 }
 
 export interface TavernArchiveRecord {
@@ -41,6 +43,7 @@ export interface TavernArchiveRecord {
   archives: unknown[];
   updatedAt: number;
   version: 1;
+  byteSize?: number;
 }
 
 let databasePromise: Promise<IDBDatabase | null> | null = null;
@@ -178,7 +181,13 @@ export const saveTavernBranchRecord = (record: TavernBranchRecord): Promise<bool
       // A delayed write from another view must not replace a newer saved setting.
       read.onsuccess = () => {
         if (!read.result || !Number.isSafeInteger(read.result.revision) || read.result.revision <= record.revision) {
-          store.put(record);
+          const sizedRecord: TavernBranchRecord = {
+            ...record,
+            byteSize: Number.isFinite(Number(record.byteSize))
+              ? Number(record.byteSize)
+              : estimateSerializedBytes(record.library),
+          };
+          store.put(sizedRecord);
           applied = true;
         }
       };
@@ -255,6 +264,7 @@ export const saveTavernSessionRecord = (
   messages,
   updatedAt: Date.now(),
   version: 1,
+  byteSize: estimateSerializedBytes(messages),
 }));
 
 export const deleteTavernSessionRecord = (cardId: string): Promise<boolean> => enqueueSessionWrite(cardId, async () => {
@@ -342,6 +352,7 @@ export const saveTavernArchiveRecord = (
   archives,
   updatedAt: Date.now(),
   version: 1,
+  byteSize: estimateSerializedBytes(archives),
 }));
 
 export const deleteTavernArchiveRecord = (cardId: string): Promise<boolean> => enqueueArchiveWrite(cardId, async () => {
@@ -560,9 +571,15 @@ export const getTavernStorageStats = async (): Promise<TavernStorageStats> => {
     sessionCount = repo.sessions.length;
     archiveCount = repo.archives.length;
     branchCount = repo.branchLibraries.length;
-    for (const s of repo.sessions) indexedDbBytes += estimateSerializedBytes(s.messages);
-    for (const a of repo.archives) indexedDbBytes += estimateSerializedBytes(a.archives);
-    for (const b of repo.branchLibraries) indexedDbBytes += estimateSerializedBytes(b.library);
+    for (const s of repo.sessions) {
+      indexedDbBytes += Number.isFinite(Number(s.byteSize)) ? Number(s.byteSize) : estimateSerializedBytes(s.messages);
+    }
+    for (const a of repo.archives) {
+      indexedDbBytes += Number.isFinite(Number(a.byteSize)) ? Number(a.byteSize) : estimateSerializedBytes(a.archives);
+    }
+    for (const b of repo.branchLibraries) {
+      indexedDbBytes += Number.isFinite(Number(b.byteSize)) ? Number(b.byteSize) : estimateSerializedBytes(b.library);
+    }
     blobs = repo.kvBlobs.map((blob) => {
       const bytes = blob.byteSize || estimateSerializedBytes(blob.value);
       indexedDbBytes += bytes;
@@ -580,4 +597,49 @@ export const getTavernStorageStats = async (): Promise<TavernStorageStats> => {
     blobCount: blobs.length,
     blobs,
   };
+};
+
+export interface TavernRepositoryCardMetaSummary {
+  totalIndexedDbBytes: number;
+  sessions: Array<{ cardId: string; bytes: number; updatedAt: number }>;
+  archives: Array<{ cardId: string; bytes: number; updatedAt: number }>;
+  branchLibraries: Array<{ cardId: string; bytes: number }>;
+  kvBlobs: Array<{ key: string; bytes: number; updatedAt: number }>;
+}
+
+export const listTavernRepositoryCardMeta = async (): Promise<TavernRepositoryCardMetaSummary> => {
+  const empty: TavernRepositoryCardMetaSummary = {
+    totalIndexedDbBytes: 0,
+    sessions: [],
+    archives: [],
+    branchLibraries: [],
+    kvBlobs: [],
+  };
+  try {
+    const repo = await exportTavernRepository();
+    let total = 0;
+    const sessions = repo.sessions.map((s) => {
+      const bytes = Number.isFinite(Number(s.byteSize)) ? Number(s.byteSize) : estimateSerializedBytes(s.messages);
+      total += bytes;
+      return { cardId: s.cardId, bytes, updatedAt: s.updatedAt };
+    });
+    const archives = repo.archives.map((a) => {
+      const bytes = Number.isFinite(Number(a.byteSize)) ? Number(a.byteSize) : estimateSerializedBytes(a.archives);
+      total += bytes;
+      return { cardId: a.cardId, bytes, updatedAt: a.updatedAt };
+    });
+    const branchLibraries = repo.branchLibraries.map((b) => {
+      const bytes = Number.isFinite(Number(b.byteSize)) ? Number(b.byteSize) : estimateSerializedBytes(b.library);
+      total += bytes;
+      return { cardId: b.cardId, bytes };
+    });
+    const kvBlobs = repo.kvBlobs.map((blob) => {
+      const bytes = blob.byteSize || estimateSerializedBytes(blob.value);
+      total += bytes;
+      return { key: blob.key, bytes, updatedAt: blob.updatedAt };
+    });
+    return { totalIndexedDbBytes: total, sessions, archives, branchLibraries, kvBlobs };
+  } catch {
+    return empty;
+  }
 };

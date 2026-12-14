@@ -120,6 +120,8 @@ export interface LlmSendRuntimeOptions {
   maxToolIterations?: number;
   /** ST 1.19 自定义请求头/请求体宏上下文（{{char}} / {{user}} / {{model}}） */
   requestMacroContext?: CustomRequestMacroContext;
+  /** Wave 52: 推理模型实时思考流增量回调（OpenAI reasoning_content / Claude thinking_delta / Gemini thought） */
+  onReasoningDelta?: (fullReasoning: string) => void;
 }
 
 interface LlmCallRuntimeContext {
@@ -128,7 +130,21 @@ interface LlmCallRuntimeContext {
   stop: string[];
   customTools?: Array<Record<string, unknown>>;
   requestMacroContext?: CustomRequestMacroContext;
+  onReasoningDelta?: (fullReasoning: string) => void;
 }
+
+const parseRetryAfterHeaderMs = (headers?: Headers | null): number | undefined => {
+  const raw = headers?.get?.('retry-after')?.trim();
+  if (!raw) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(raw)) {
+    return Math.min(10_000, Math.max(0, Math.round(Number(raw) * 1000)));
+  }
+  const dateMs = Date.parse(raw);
+  if (Number.isFinite(dateMs)) {
+    return Math.min(10_000, Math.max(0, dateMs - Date.now()));
+  }
+  return undefined;
+};
 
 export const extractOpenAIUsageStats = (rawUsage: unknown, model?: string): LlmUsageStats | undefined => {
   if (!rawUsage || typeof rawUsage !== 'object' || Array.isArray(rawUsage)) return undefined;
@@ -1073,6 +1089,7 @@ export class LLMClient {
               onTextDelta(nativePartial);
             }
           : undefined,
+        onReasoningDelta: runtimeOptions?.onReasoningDelta,
       };
       const nativeResult = await (activeProtocol === 'anthropic'
         ? callOrStreamAnthropicAPI(nativeParams)
@@ -1184,6 +1201,7 @@ export class LLMClient {
         hiddenOutputTags: effectiveHiddenTags,
         stop: effectiveStop,
         requestMacroContext: effectiveMacroCtx,
+        ...(runtimeOptions?.onReasoningDelta ? { onReasoningDelta: runtimeOptions.onReasoningDelta } : {}),
         ...(customTools ? { customTools } : {}),
       };
       // Tool calls stay buffered until the SSE response finishes, so incomplete JSON
@@ -1714,6 +1732,8 @@ export class LLMClient {
       } catch {}
       const httpErr = new Error(`API 请求失败 (${resp?.status ?? 0}): ${errMsg}`);
       (httpErr as any).status = resp?.status ?? 0;
+      const retryMs = parseRetryAfterHeaderMs(resp?.headers);
+      if (retryMs !== undefined) (httpErr as any).retryAfterMs = retryMs;
       throw httpErr;
     }
 
@@ -1854,6 +1874,7 @@ export class LLMClient {
           : (typeof delta?.reasoning === 'string' ? delta.reasoning : '');
         if (reasoningDelta) {
           reasoningContent = `${reasoningContent}${reasoningDelta}`.slice(0, 500_000);
+          callCtx.onReasoningDelta?.(reasoningContent);
         }
         if (Array.isArray(delta?.reasoning_details)) {
           for (let detailIndex = 0; detailIndex < Math.min(delta.reasoning_details.length, 20); detailIndex++) {
@@ -2084,6 +2105,8 @@ export class LLMClient {
       } catch {}
       const httpErr = new Error(`API 流式请求失败 (${resp?.status ?? 0}): ${errMsg}`);
       (httpErr as any).status = resp?.status ?? 0;
+      const retryMs = parseRetryAfterHeaderMs(resp?.headers);
+      if (retryMs !== undefined) (httpErr as any).retryAfterMs = retryMs;
       throw httpErr;
     }
     const tool_calls = [...streamedToolCalls.entries()]

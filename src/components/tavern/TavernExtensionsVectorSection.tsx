@@ -10,6 +10,7 @@ import {
   clearTavernVectorIndex,
   collectWorldbookVectorCandidates,
   DEFAULT_VECTOR_SUMMARY_PROMPT,
+  fetchOpenAIEmbeddings,
   getTavernVectorCacheStatsAsync,
   getTavernVectorIndexStats,
   loadTavernVectorConfig,
@@ -47,6 +48,7 @@ export const TavernExtensionsVectorSection: React.FC<TavernExtensionsVectorSecti
   const [showVectorKey, setShowVectorKey] = useState(false);
   const [vectorStats, setVectorStats] = useState<TavernVectorIndexStats | null>(null);
   const [vectorizing, setVectorizing] = useState(false);
+  const [testingEmbedding, setTestingEmbedding] = useState(false);
   const [vectorProgress, setVectorProgress] = useState<{
     done: number;
     total: number;
@@ -107,7 +109,11 @@ export const TavernExtensionsVectorSection: React.FC<TavernExtensionsVectorSecti
             value={vectorConfig.baseUrl}
             onChange={(e) => setVectorConfig((prev) => {
               const next = { ...prev, baseUrl: e.target.value };
-              return getVectorCredentialScope(prev.baseUrl) === getVectorCredentialScope(next.baseUrl)
+              const sameScope = getVectorCredentialScope(prev.baseUrl) === getVectorCredentialScope(next.baseUrl);
+              if (!sameScope && prev.apiKey.trim()) {
+                flashNotice('Embedding API 域名已变更，为防密钥泄露已自动清空旧 Key，请重新填写');
+              }
+              return sameScope
                 ? next
                 : { ...next, apiKey: '', rememberApiKey: false };
             })}
@@ -657,10 +663,39 @@ export const TavernExtensionsVectorSection: React.FC<TavernExtensionsVectorSecti
             )}
             <button
               type="button"
+              data-testid="vector-ping-btn"
+              disabled={vectorizing || testingEmbedding}
+              onClick={async () => {
+                setTestingEmbedding(true);
+                const startedAt = Date.now();
+                try {
+                  const saved = saveTavernVectorConfig(vectorConfig);
+                  setVectorConfig(saved);
+                  const vecs = await fetchOpenAIEmbeddings(['向量连通性探针测试'], saved);
+                  const dim = vecs[0]?.length || 0;
+                  if (dim === 0) throw new Error('服务未返回有效向量数组');
+                  if (isMountedRef.current) {
+                    flashNotice(`✅ Embedding 连通正常：维度 ${dim}d · 延迟 ${Date.now() - startedAt}ms`);
+                  }
+                } catch (err) {
+                  if (isMountedRef.current) {
+                    flashNotice(`❌ Embedding 测试失败：${err instanceof Error ? err.message : '网络或凭证异常'}`);
+                  }
+                } finally {
+                  if (isMountedRef.current) setTestingEmbedding(false);
+                }
+              }}
+              className="rounded-xl border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-[10px] font-black text-emerald-800 hover:bg-emerald-100 disabled:opacity-40"
+            >
+              {testingEmbedding ? '测试中…' : '🔌 测试 Embedding 连通性'}
+            </button>
+            <button
+              type="button"
               disabled={vectorizing}
               onClick={async () => {
                 const activeCard = TavernStore.getInstance().getActiveCard();
                 if (!activeCard) return;
+                if (!window.confirm(`确定清空「${activeCard.name}」的已计算向量索引吗？清空后需重新消耗 Embedding 额度重建。`)) return;
                 const removed = await clearTavernVectorIndex(activeCard.id);
                 setVectorProgress(null);
                 flashNotice(`已清空「${activeCard.name}」的 ${removed} 条向量索引`);
@@ -674,6 +709,7 @@ export const TavernExtensionsVectorSection: React.FC<TavernExtensionsVectorSecti
               type="button"
               disabled={vectorizing}
               onClick={async () => {
+                if (!window.confirm('确定清空全部角色的向量索引与世界书缓存吗？清空后重新索引将产生新的 Embedding 调用费用。')) return;
                 const removed = await clearTavernVectorIndex();
                 setVectorProgress(null);
                 flashNotice(`已清空全部 ${removed} 条向量索引缓存`);

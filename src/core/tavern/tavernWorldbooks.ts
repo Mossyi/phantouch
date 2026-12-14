@@ -998,6 +998,7 @@ const containsKeyword = (
   rawKeyword: string,
   entry: Pick<TavernWorldbookEntry, 'caseSensitive' | 'matchWholeWords' | 'useRegex'>,
   macroContext?: TavernMacroContext,
+  textLower?: string,
 ): boolean => {
   const keyword = expandKeyword(rawKeyword, macroContext);
   if (!keyword) return false;
@@ -1017,17 +1018,18 @@ const containsKeyword = (
   }
   return entry.caseSensitive
     ? text.includes(keyword)
-    : text.toLocaleLowerCase().includes(keyword.toLocaleLowerCase());
+    : (textLower ?? text.toLowerCase()).includes(keyword.toLowerCase());
 };
 
 const matchesSecondaryKeywords = (
   text: string,
   entry: TavernWorldbookEntry,
   macroContext?: TavernMacroContext,
+  textLower?: string,
 ): boolean => {
   if (entry.secondaryKeywords.length === 0) return true;
   const logic: TavernWorldbookSelectiveLogic = entry.selectiveLogic || 'and_any';
-  const hits = entry.secondaryKeywords.map((kw) => containsKeyword(text, kw, entry, macroContext));
+  const hits = entry.secondaryKeywords.map((kw) => containsKeyword(text, kw, entry, macroContext, textLower));
   if (logic === 'and_all') return hits.every(Boolean);
   if (logic === 'not_any') return hits.every((hit) => !hit);
   if (logic === 'not_all') return !hits.every(Boolean);
@@ -1083,13 +1085,14 @@ const countKeywordScore = (
   text: string,
   entry: TavernWorldbookEntry,
   macroContext?: TavernMacroContext,
+  textLower?: string,
 ): number => {
   let score = 0;
   for (const kw of entry.keywords) {
-    if (containsKeyword(text, kw, entry, macroContext)) score += 1;
+    if (containsKeyword(text, kw, entry, macroContext, textLower)) score += 1;
   }
   for (const kw of entry.secondaryKeywords) {
-    if (containsKeyword(text, kw, entry, macroContext)) score += 1;
+    if (containsKeyword(text, kw, entry, macroContext, textLower)) score += 1;
   }
   return score;
 };
@@ -1163,42 +1166,47 @@ const resolveInclusionGroups = (
  * 轻量级中英双语语义余弦相似度（用于 ST 1.19 `vectorized: true` 世界书条目的离线零延迟兜底召回）：
  * 中文切 2-gram、英文按词根切词，计算归一化 TF 余弦相似度，无需额外依赖。
  */
-export const computeWorldbookLexicalCosine = (a: string, b: string): number => {
-  const tokenize = (text: string): Map<string, number> => {
-    const map = new Map<string, number>();
-    const norm = text.toLowerCase().replace(/[^\u4e00-\u9fa5a-z0-9]+/g, ' ').trim();
-    if (!norm) return map;
-    for (const part of norm.split(/\s+/)) {
-      if (!part) continue;
-      if (/^[\u4e00-\u9fa5]+$/.test(part)) {
-        if (part.length === 1) {
-          map.set(part, (map.get(part) || 0) + 1);
-        } else {
-          for (let i = 0; i < part.length - 1; i += 1) {
-            const bg = part.slice(i, i + 2);
-            map.set(bg, (map.get(bg) || 0) + 1);
-          }
-        }
-      } else if (part.length >= 2) {
+const tokenizeWorldbookLexical = (text: string): { map: Map<string, number>; norm: number } => {
+  const map = new Map<string, number>();
+  const normText = text.toLowerCase().replace(/[^\u4e00-\u9fa5a-z0-9]+/g, ' ').trim();
+  if (!normText) return { map, norm: 0 };
+  for (const part of normText.split(/\s+/)) {
+    if (!part) continue;
+    if (/^[\u4e00-\u9fa5]+$/.test(part)) {
+      if (part.length === 1) {
         map.set(part, (map.get(part) || 0) + 1);
+      } else {
+        for (let i = 0; i < part.length - 1; i += 1) {
+          const bg = part.slice(i, i + 2);
+          map.set(bg, (map.get(bg) || 0) + 1);
+        }
       }
+    } else if (part.length >= 2) {
+      map.set(part, (map.get(part) || 0) + 1);
     }
-    return map;
-  };
-  const va = tokenize(a);
-  const vb = tokenize(b);
-  if (va.size === 0 || vb.size === 0) return 0;
+  }
+  let mag = 0;
+  for (const count of map.values()) mag += count * count;
+  return { map, norm: Math.sqrt(mag) };
+};
+
+const computeWorldbookLexicalCosineWithQuery = (
+  queryTf: { map: Map<string, number>; norm: number },
+  docText: string,
+): number => {
+  if (queryTf.norm === 0) return 0;
+  const vb = tokenizeWorldbookLexical(docText);
+  if (vb.norm === 0) return 0;
   let dot = 0;
-  let magA = 0;
-  let magB = 0;
-  for (const [tok, count] of va.entries()) {
-    magA += count * count;
-    const other = vb.get(tok);
+  for (const [tok, count] of queryTf.map.entries()) {
+    const other = vb.map.get(tok);
     if (other) dot += count * other;
   }
-  for (const count of vb.values()) magB += count * count;
-  if (magA === 0 || magB === 0) return 0;
-  return dot / (Math.sqrt(magA) * Math.sqrt(magB));
+  return dot / (queryTf.norm * vb.norm);
+};
+
+export const computeWorldbookLexicalCosine = (a: string, b: string): number => {
+  return computeWorldbookLexicalCosineWithQuery(tokenizeWorldbookLexical(a), b);
 };
 
 const computeWorldbookTurnCount = (messages: unknown[]): number => {
@@ -1351,6 +1359,15 @@ export const matchTavernWorldbooks = (
     // 并在每轮递归后先对本轮新增候选做互斥分组裁决，避免落选条目污染下游递归扫描。
     let recursionText = '';
     const recursionSources: Array<{ key: string; body: string; pass: number }> = [];
+    const depthScanTextCache = new Map<number, string>();
+    const getBaseScanForDepth = (depth: number): string => {
+      let cached = depthScanTextCache.get(depth);
+      if (cached === undefined) {
+        cached = messages.slice(-depth).map((m) => messageContent(m, includeNames, options.macroContext)).filter(Boolean).join('\n');
+        depthScanTextCache.set(depth, cached);
+      }
+      return cached;
+    };
     const bookMetaList = activeBooks.map((book) => {
       const isCharBound = Boolean(
         (activeCardIds.size > 0 && book.boundCardIds?.some((id) => activeCardIds.has(id)))
@@ -1362,12 +1379,23 @@ export const matchTavernWorldbooks = (
         messages.length || 1,
         depthBonus > 0 ? Math.min(maxMinActDepth, rawBookDepth) : rawBookDepth,
       );
-      const baseScanText = messages.slice(-effectiveBookDepth).map((m) => messageContent(m, includeNames, options.macroContext)).filter(Boolean).join('\n');
+      const baseScanText = getBaseScanForDepth(effectiveBookDepth);
       return { book, isCharBound, rawBookDepth, effectiveBookDepth, baseScanText };
     });
 
     for (let pass = 0; pass < maxGlobalPasses; pass += 1) {
       const passCandidates: ScanCandidate[] = [];
+      const passScanCache = new Map<string, { text: string; lower: string; tf?: { map: Map<string, number>; norm: number } }>();
+      const getEffectiveScanBundle = (entryDepth: number, entryBaseScan: string, extraScan: string) => {
+        const cacheKey = `${entryDepth}\0${extraScan}`;
+        let bundle = passScanCache.get(cacheKey);
+        if (!bundle) {
+          const text = [entryBaseScan, globalExtraScan, extraScan, recursionText].filter(Boolean).join('\n');
+          bundle = { text, lower: text.toLowerCase() };
+          passScanCache.set(cacheKey, bundle);
+        }
+        return bundle;
+      };
       for (const { book, isCharBound, rawBookDepth, effectiveBookDepth, baseScanText } of bookMetaList) {
         if (pass > 0 && options.defaultRecursiveScan !== true && book.recursiveScan !== true) continue;
         for (const entry of book.entries) {
@@ -1393,10 +1421,12 @@ export const matchTavernWorldbooks = (
             ? Math.min(messages.length || 1, depthBonus > 0 ? Math.min(maxMinActDepth, rawEntryDepth) : rawEntryDepth)
             : effectiveBookDepth;
           const entryBaseScan = entryDepth !== effectiveBookDepth
-            ? messages.slice(-entryDepth).map((m) => messageContent(m, includeNames, options.macroContext)).filter(Boolean).join('\n')
+            ? getBaseScanForDepth(entryDepth)
             : baseScanText;
           const extraScan = buildEntryExtraScanText(entry, options.scanData);
-          const effectiveScanText = [entryBaseScan, globalExtraScan, extraScan, recursionText].filter(Boolean).join('\n');
+          const scanBundle = getEffectiveScanBundle(entryDepth, entryBaseScan, extraScan);
+          const effectiveScanText = scanBundle.text;
+          const effectiveScanLower = scanBundle.lower;
 
           const combinedKeywords = parsedDeco.additionalKeys.length > 0
             ? Array.from(new Set([...entry.keywords, ...parsedDeco.additionalKeys]))
@@ -1417,7 +1447,7 @@ export const matchTavernWorldbooks = (
           if (
             parsedDeco.excludeKeys.length > 0
             && effectiveScanText
-            && parsedDeco.excludeKeys.some((ek) => containsKeyword(effectiveScanText, ek, effectiveMatchEntry, options.macroContext))
+            && parsedDeco.excludeKeys.some((ek) => containsKeyword(effectiveScanText, ek, effectiveMatchEntry, options.macroContext, effectiveScanLower))
           ) {
             continue;
           }
@@ -1442,8 +1472,9 @@ export const matchTavernWorldbooks = (
                 failedProbIds.add(key);
               }
             } else if (effectiveScanText) {
+              if (!scanBundle.tf) scanBundle.tf = tokenizeWorldbookLexical(effectiveScanText);
               const docText = `${entry.name} ${entry.keywords.join(' ')} ${cleanBody.slice(0, 600)}`;
-              const sim = computeWorldbookLexicalCosine(effectiveScanText, docText);
+              const sim = computeWorldbookLexicalCosineWithQuery(scanBundle.tf, docText);
               if (sim >= vectorThreshold) {
                 const prob = entry.probability ?? 100;
                 if (prob >= 100 || rng() * 100 < prob) {
@@ -1456,12 +1487,12 @@ export const matchTavernWorldbooks = (
               }
             }
           } else if (effectiveScanText) {
-            const primaryHit = combinedKeywords.some((keyword) => containsKeyword(effectiveScanText, keyword, effectiveMatchEntry, options.macroContext));
-            if (primaryHit && matchesSecondaryKeywords(effectiveScanText, effectiveMatchEntry, options.macroContext)) {
+            const primaryHit = combinedKeywords.some((keyword) => containsKeyword(effectiveScanText, keyword, effectiveMatchEntry, options.macroContext, effectiveScanLower));
+            if (primaryHit && matchesSecondaryKeywords(effectiveScanText, effectiveMatchEntry, options.macroContext, effectiveScanLower)) {
               const prob = entry.probability ?? 100;
               if (prob >= 100 || rng() * 100 < prob) {
                 triggered = true;
-                hitScore = countKeywordScore(effectiveScanText, effectiveMatchEntry, options.macroContext);
+                hitScore = countKeywordScore(effectiveScanText, effectiveMatchEntry, options.macroContext, effectiveScanLower);
                 triggerSource = 'keyword';
               } else {
                 failedProbIds.add(key);
