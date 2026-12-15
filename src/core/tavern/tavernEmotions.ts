@@ -339,7 +339,7 @@ export const saveCardCustomExpressions = (
       else delete all[cardId];
       const serialized = JSON.stringify(all);
       const res = writeLargeTavernValue(TAVERN_CUSTOM_EXPRESSIONS_KEY, serialized);
-      if (res.persisted) {
+      if (res.persisted || res.offloadedToIdb) {
         cachedCustomExprRaw = serialized;
         cachedCustomExprStore = all;
       }

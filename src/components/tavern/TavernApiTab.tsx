@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { isNonComposingEnter } from '../../utils/ime';
 const DataManagementPanel = lazy(() =>
   import('../DataManagementPanel').then((m) => ({ default: m.DataManagementPanel })),
 );
@@ -952,7 +953,7 @@ export const TavernApiTab: React.FC = () => {
               value={settingQuery}
               onChange={(e) => setSettingQuery(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && domHighlightCount > 0) {
+                if (isNonComposingEnter(e) && domHighlightCount > 0) {
                   e.preventDefault();
                   jumpDomHighlight(1);
                 }
@@ -2047,7 +2048,10 @@ export const TavernApiTab: React.FC = () => {
                                           </button>
                                           <button
                                             type="button"
-                                            onClick={() => setCustomBiasPresets(deleteCustomLogitBiasPreset(customBiasPresets, preset.id))}
+                                            onClick={() => {
+                                              if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(`确定删除偏置方案「${preset.name}」吗？`)) return;
+                                              setCustomBiasPresets(deleteCustomLogitBiasPreset(customBiasPresets, preset.id));
+                                            }}
                                             className="text-slate-400 hover:text-rose-600"
                                             aria-label={`删除偏置方案 ${preset.name}`}
                                           >
@@ -4077,6 +4081,7 @@ export const TavernApiTab: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() => {
+                                    if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(`确定删除工作区快照「${snap.name}」吗？`)) return;
                                     const result = tryDeleteTavernWorkspaceSnapshot(workspaceSnapshots, snap.id);
                                     if (!result.ok) { setWsNotice('删除未能落盘，已保留快照'); return; }
                                     setWorkspaceSnapshots(result.snapshots);

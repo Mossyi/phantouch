@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { buildTavernDocumentTransport, buildTavernFrameCsp, createTavernDocumentId } from '../../core/tavern/tavernDocumentBridge';
 import { useTavernDocumentBridge } from './useTavernDocumentBridge';
 import { hydrateVariablesForSandbox, type TavernVariableMap } from '../../core/tavern/tavernVariables';
+import { useOverlayBack } from './useOverlayBack';
 
 export interface TavernSandboxContextSnapshot {
   cardId?: string;
@@ -534,6 +535,7 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
     }).catch(() => {});
     return () => { active = false; };
   }, [fullscreenOpen, portalRenderer]);
+  useOverlayBack(() => setFullscreenOpen(false), fullscreenOpen);
   useEffect(() => {
     if (!fullscreenOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -627,7 +629,7 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
     const onStorageSync = (key: string, value: string | null) => {
       bridge.post({ __ycySandboxHostSync: true, type: 'storageSync', key, value });
     };
-    const session = allowWrites && inViewportWindow ? getSandboxSession(scope) : null;
+    const session = allowWrites && (inViewportWindow || fullscreenOpen) ? getSandboxSession(scope) : null;
     session?.subscribers.add(onStorageSync);
 
     const handleMessage = (raw: unknown) => {
@@ -734,7 +736,7 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
       session?.subscribers.delete(onStorageSync);
       if (hostReceiver.current === handleMessage) hostReceiver.current = () => {};
     };
-  }, [maxHeight, onTriggerSlash, onSetInputText, onUpdateVariables, onSetChatMessages, onCreateChatMessages, onDeleteChatMessages, onInjectPrompt, allowWrites, scope, inViewportWindow, bridge.post]);
+  }, [maxHeight, onTriggerSlash, onSetInputText, onUpdateVariables, onSetChatMessages, onCreateChatMessages, onDeleteChatMessages, onInjectPrompt, allowWrites, scope, inViewportWindow, fullscreenOpen, bridge.post]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -744,6 +746,8 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
       (entries) => {
         const entry = entries[0];
         if (!entry) return;
+        // Wave 55: 聊天页保活隐藏（display: none）时容器 offsetParent 为 null，忽略误报离屏以保留沙盒 iframe 状态
+        if (!entry.isIntersecting && el.offsetParent === null) return;
         setInViewportWindow(entry.isIntersecting);
       },
       { root: scrollRoot ?? null, rootMargin: '700px 0px' },

@@ -184,6 +184,10 @@ export interface TavernMessageItemProps {
   collapseCodeBlocks?: boolean;
   expandMessageActions?: boolean;
   onTriggerInlineQr?: (target: string, label: string) => void;
+  /** Wave 55: 脱离 sandboxContext 独立传入轻量用户名/角色名/正则宏变量，保障纯文本正则宏与文档模式玩家名始终有效 */
+  displayUserName?: string;
+  displayCharName?: string;
+  regexVariables?: Record<string, string>;
 }
 
 export const areTavernMessageItemPropsEqual = (
@@ -237,6 +241,9 @@ export const areTavernMessageItemPropsEqual = (
     || prev.canMergePrev !== next.canMergePrev
     || prev.collapseCodeBlocks !== next.collapseCodeBlocks
     || prev.expandMessageActions !== next.expandMessageActions
+    || prev.displayUserName !== next.displayUserName
+    || prev.displayCharName !== next.displayCharName
+    || prev.regexVariables !== next.regexVariables
   ) {
     return false;
   }
@@ -374,6 +381,9 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   collapseCodeBlocks = false,
   expandMessageActions = false,
   onTriggerInlineQr,
+  displayUserName,
+  displayCharName,
+  regexVariables,
 }) => {
   const [thinkingOpen, setThinkingOpen] = React.useState(reasoningAutoExpand);
   React.useEffect(() => {
@@ -419,9 +429,9 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   );
   const showImmersive = Boolean(immersive?.enabled && immersiveView && (immersiveView.structured || canRenderImmersiveFallback));
   const isImmersiveUserBubble = Boolean(isUser && !msg.isOOC && immersive?.enabled);
-  const sandboxCharName = sandboxContext?.charName;
-  const sandboxUserName = sandboxContext?.userName;
-  const sandboxVariables = sandboxContext?.variables;
+  const sandboxCharName = sandboxContext?.charName ?? displayCharName;
+  const sandboxUserName = sandboxContext?.userName ?? displayUserName;
+  const sandboxVariables = sandboxContext?.variables ?? regexVariables;
   const visibleText = React.useMemo(() => {
     let next = !stRegexScripts || stRegexScripts.length === 0
       ? baseVisibleText
@@ -623,7 +633,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
               )}
               {isDocumentMode && (
                 <span className={`tavern-document-name font-black truncate ${isUser ? 'text-pink-600' : 'text-slate-700'}`}>
-                  {isUser ? (sandboxContext?.userName || '你') : messageSpeaker.name}
+                  {isUser ? (sandboxContext?.userName || displayUserName || '你') : messageSpeaker.name}
                 </span>
               )}
             </div>

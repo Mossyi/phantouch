@@ -136,8 +136,15 @@ export const saveGlobalStRegexScripts = (scripts: SillyTavernRegexScript[]): boo
   if (typeof localStorage === 'undefined' && typeof indexedDB === 'undefined') return true;
   try {
     const res = writeLargeTavernValue(TAVERN_ST_REGEX_STORAGE_KEY, JSON.stringify(importStRegexScripts(scripts)));
-    if (res.persisted) emitTavernSyncMutation('presets', 'all', 'upsert');
-    return res.persisted;
+    const accepted = res.persisted || res.offloadedToIdb;
+    if (res.persisted) {
+      emitTavernSyncMutation('presets', 'all', 'upsert');
+    } else {
+      void res.completion.then(({ persisted: asyncPersisted }) => {
+        if (asyncPersisted) emitTavernSyncMutation('presets', 'all', 'upsert');
+      });
+    }
+    return accepted;
   } catch {
     return false;
   }

@@ -2184,7 +2184,7 @@ export const TavernCardsTab: React.FC<Props> = ({
   return (
     <div className="space-y-4">
       {actionNotice && (
-        <div className="fixed top-[calc(max(3.75rem,env(safe-area-inset-top)+3rem))] left-1/2 -translate-x-1/2 z-[120] max-w-[90vw] flex items-center gap-2 rounded-2xl border border-emerald-200 bg-white/95 backdrop-blur-md px-4 py-2.5 text-xs font-bold text-emerald-800 shadow-xl shadow-emerald-500/10 pointer-events-none transition-all">
+        <div className="fixed top-[calc(max(3.75rem,env(safe-area-inset-top)+3rem))] left-1/2 -translate-x-1/2 z-[140] max-w-[90vw] flex items-center gap-2 rounded-2xl border border-emerald-200 bg-white/95 backdrop-blur-md px-4 py-2.5 text-xs font-bold text-emerald-800 shadow-xl shadow-emerald-500/10 pointer-events-none transition-all">
           <Check className="h-4 w-4 text-emerald-600 shrink-0" />
           <span className="truncate">{actionNotice}</span>
         </div>
@@ -4383,6 +4383,7 @@ export const TavernCardsTab: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => {
+                              if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(`确定彻底删除回收站中的角色卡「${entry.card.name}」吗？删除后将无法恢复。`)) return;
                               const nextTrash = removeCardFromTavernTrash(entry.trashId);
                               setTrashedCards(nextTrash);
                               if (nextTrash.length === 0) setShowCardTrash(false);

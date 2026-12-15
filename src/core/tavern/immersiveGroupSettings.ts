@@ -83,7 +83,7 @@ export const saveImmersiveGroupSettings = (cardId: string, protagonist: string, 
   try {
     const settings = normalizeImmersiveGroupSettings(value, protagonist);
     const res = writeLargeTavernValue(key(cardId), JSON.stringify(settings));
-    return res.persisted ? settings : null;
+    return (res.persisted || res.offloadedToIdb) ? settings : null;
   } catch { return null; }
 };
 

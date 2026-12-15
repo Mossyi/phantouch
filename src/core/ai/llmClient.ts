@@ -1069,98 +1069,220 @@ export class LLMClient {
           && Boolean(this.generation.reasoningEffort && this.generation.reasoningEffort !== 'none'))
       );
       const nativeStripPrefill = isAnthropicThinkingActive ? undefined : effectivePrefill;
-      let nativePartial = '';
-      const nativeParams = {
-        baseUrl: rawBaseUrl,
-        apiKey: this.config.apiKey,
-        model: this.config.model,
-        messages: apiMessages,
-        temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature),
-        topP: this.generation.topP,
-        topK: this.generation.topK,
-        seed: this.generation.seed,
-        maxTokens: this.generation.maxTokens,
-        stop: effectiveStop,
-        reasoningEffort: this.generation.reasoningEffort,
-        thinkingBudget: this.generation.thinkingBudget,
-        enablePromptCache: this.generation.enablePromptCache,
-        promptCacheTtl: this.generation.promptCacheTtl,
-        enableWebSearch: this.generation.enableWebSearch,
-        requestInlineImages: this.generation.requestInlineImages,
-        excludeBodyParams: this.generation.excludeBodyParams,
-        customHeaders: expandedCustomHeaders,
-        customBody: expandedCustomBody,
-        signal,
-        onTextDelta: onTextDelta
-          ? (fullText: string) => {
-              nativePartial = stripCustomHiddenTags(fullText, effectiveHiddenTags, true, nativeStripPrefill);
-              onTextDelta(nativePartial);
-            }
-          : undefined,
-        onReasoningDelta: runtimeOptions?.onReasoningDelta,
-      };
-      const nativeResult = await (activeProtocol === 'anthropic'
-        ? callOrStreamAnthropicAPI(nativeParams)
-        : activeProtocol === 'gemini'
-          ? callOrStreamGeminiAPI(nativeParams)
-          : callOrStreamKoboldAPI(
-              {
-                ...nativeParams,
-                assistantPrefill: effectivePrefill,
-                instructTemplate: this.generation.instructTemplate,
-                minP: this.generation.minP,
-                repetitionPenalty: this.generation.repetitionPenalty,
-                dryMultiplier: this.generation.dryMultiplier,
-                dryBase: this.generation.dryBase,
-                dryAllowedLength: this.generation.dryAllowedLength,
-                drySequenceBreakers: this.generation.drySequenceBreakers,
-                xtcProbability: this.generation.xtcProbability,
-                xtcThreshold: this.generation.xtcThreshold,
-                topNSigma: this.generation.topNSigma,
-                typicalP: this.generation.typicalP,
-                topA: this.generation.topA,
-                tfsZ: this.generation.tfsZ,
-                smoothingFactor: this.generation.smoothingFactor,
-                mirostatMode: this.generation.mirostatMode,
-                mirostatTau: this.generation.mirostatTau,
-                mirostatEta: this.generation.mirostatEta,
-                banEosToken: this.generation.banEosToken,
-              },
-              Boolean(onTextDelta),
-            )).catch((error: unknown) => {
-        if (signal?.aborted) throw error;
-        if (error instanceof LlmStreamInterrupted) {
-          throw new LlmStreamInterrupted(error.message,
-            stripCustomHiddenTags(error.partialReply, effectiveHiddenTags, true, nativeStripPrefill), error.nonRetryable);
+      const hardwareToolNames = new Set(LLM_TOOLS.map((t) => t.function.name));
+      const safeCustomTools = (runtimeOptions?.customTools || []).filter(
+        (t) => !(this.hardwareToolsEnabled && hardwareToolNames.has(String((t as any)?.function?.name || ''))),
+      );
+      const nativeCustomToolNames = new Set(safeCustomTools.map((t) => String((t as any)?.function?.name || '')));
+      const nativeCombinedTools = isKoboldRoute
+        ? []
+        : [
+            ...(this.hardwareToolsEnabled ? LLM_TOOLS : []),
+            ...safeCustomTools,
+          ];
+      let aiSafetyStopTriggered = false;
+      let preservedNativeReply = '';
+      let preservedNativeRaw = '';
+      let mergedThinking = '';
+      let latestUsage: LlmUsageStats | undefined;
+      const collectedCitations: LlmWebCitation[] = [];
+      const seenCitationUrls = new Set<string>();
+      const collectedInlineImages: string[] = [];
+
+      const maxNativeLoops = nativeCombinedTools.length > 0 ? 5 : 1;
+      for (let loop = 0; loop < maxNativeLoops; loop += 1) {
+        if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
+        let nativePartial = '';
+        const nativeParams = {
+          baseUrl: rawBaseUrl,
+          apiKey: this.config.apiKey,
+          model: this.config.model,
+          messages: apiMessages,
+          temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature),
+          topP: this.generation.topP,
+          topK: this.generation.topK,
+          seed: this.generation.seed,
+          maxTokens: this.generation.maxTokens,
+          stop: effectiveStop,
+          reasoningEffort: this.generation.reasoningEffort,
+          thinkingBudget: this.generation.thinkingBudget,
+          enablePromptCache: this.generation.enablePromptCache,
+          promptCacheTtl: this.generation.promptCacheTtl,
+          enableWebSearch: this.generation.enableWebSearch,
+          requestInlineImages: this.generation.requestInlineImages,
+          excludeBodyParams: this.generation.excludeBodyParams,
+          customHeaders: expandedCustomHeaders,
+          customBody: expandedCustomBody,
+          ...(nativeCombinedTools.length > 0 ? { tools: nativeCombinedTools as any } : {}),
+          signal,
+          onTextDelta: onTextDelta
+            ? (fullText: string) => {
+                nativePartial = stripCustomHiddenTags(fullText, effectiveHiddenTags, true, nativeStripPrefill);
+                onTextDelta(mergeLlmReplySegments(preservedNativeReply, nativePartial));
+              }
+            : undefined,
+          onReasoningDelta: runtimeOptions?.onReasoningDelta,
+        };
+        const nativeResult = await (activeProtocol === 'anthropic'
+          ? callOrStreamAnthropicAPI(nativeParams)
+          : activeProtocol === 'gemini'
+            ? callOrStreamGeminiAPI(nativeParams)
+            : callOrStreamKoboldAPI(
+                {
+                  ...nativeParams,
+                  assistantPrefill: effectivePrefill,
+                  instructTemplate: this.generation.instructTemplate,
+                  minP: this.generation.minP,
+                  repetitionPenalty: this.generation.repetitionPenalty,
+                  dryMultiplier: this.generation.dryMultiplier,
+                  dryBase: this.generation.dryBase,
+                  dryAllowedLength: this.generation.dryAllowedLength,
+                  drySequenceBreakers: this.generation.drySequenceBreakers,
+                  xtcProbability: this.generation.xtcProbability,
+                  xtcThreshold: this.generation.xtcThreshold,
+                  topNSigma: this.generation.topNSigma,
+                  typicalP: this.generation.typicalP,
+                  topA: this.generation.topA,
+                  tfsZ: this.generation.tfsZ,
+                  smoothingFactor: this.generation.smoothingFactor,
+                  mirostatMode: this.generation.mirostatMode,
+                  mirostatTau: this.generation.mirostatTau,
+                  mirostatEta: this.generation.mirostatEta,
+                  banEosToken: this.generation.banEosToken,
+                },
+                Boolean(onTextDelta),
+              )).catch((error: unknown) => {
+          if (signal?.aborted) throw error;
+          if (error instanceof LlmStreamInterrupted) {
+            throw new LlmStreamInterrupted(error.message,
+              mergeLlmReplySegments(preservedNativeReply, stripCustomHiddenTags(error.partialReply, effectiveHiddenTags, true, nativeStripPrefill)), error.nonRetryable);
+          }
+          const combinedPartial = mergeLlmReplySegments(preservedNativeReply, nativePartial);
+          if (combinedPartial) throw new LlmStreamInterrupted(error instanceof Error ? error.message : String(error), combinedPartial, true);
+          throw error;
+        });
+
+        const tagThinking = extractThinkingArtifacts(nativeResult.content, effectiveHiddenTags, nativeStripPrefill);
+        const turnThinking = [nativeResult.thinking, tagThinking].filter(Boolean).join('\n\n').trim();
+        if (turnThinking) {
+          mergedThinking = [mergedThinking, turnThinking].filter(Boolean).join('\n\n').slice(0, 40_000);
         }
-        if (nativePartial) throw new LlmStreamInterrupted(error instanceof Error ? error.message : String(error), nativePartial, true);
-        throw error;
-      });
-      const latencyMs = Math.max(1, Math.round(performance.now() - requestStartedAt));
-      const cleanNativeReply = stripCustomHiddenTags(nativeResult.content, effectiveHiddenTags, false, nativeStripPrefill).trim().slice(0, 200_000);
-      const tagThinking = extractThinkingArtifacts(nativeResult.content, effectiveHiddenTags, nativeStripPrefill);
-      const mergedThinking = [nativeResult.thinking, tagThinking].filter(Boolean).join('\n\n').trim().slice(0, 40_000) || undefined;
-      const completionTokens = nativeResult.usage?.completionTokens;
-      const usage: LlmUsageStats = {
-        ...(nativeResult.usage || {}),
-        latencyMs,
-        ...(completionTokens && latencyMs > 0 ? { tokensPerSec: Math.round((completionTokens / (latencyMs / 1000)) * 10) / 10 } : {}),
-        model: this.config.model,
-      };
-      const nativeInlineImages = Array.isArray(nativeResult.inlineImages) && nativeResult.inlineImages.length > 0
-        ? nativeResult.inlineImages
-        : undefined;
-      if (!cleanNativeReply && !nativeInlineImages && !(runtimeOptions?.allowEmptyAfterStrip && nativeResult.content.trim())) {
-        throw new Error('大模型未返回有效文本内容');
+        if (nativeResult.usage) latestUsage = nativeResult.usage;
+        for (const c of nativeResult.citations || []) {
+          if (!seenCitationUrls.has(c.url)) {
+            seenCitationUrls.add(c.url);
+            collectedCitations.push(c);
+          }
+        }
+        for (const img of nativeResult.inlineImages || []) {
+          if (collectedInlineImages.length < 4 && !collectedInlineImages.includes(img)) {
+            collectedInlineImages.push(img);
+          }
+        }
+
+        const cleanPiece = stripCustomHiddenTags(nativeResult.content, effectiveHiddenTags, false, nativeStripPrefill).trim().slice(0, 200_000);
+        const rawPiece = nativeResult.content.trim().slice(0, 200_000);
+
+        if (nativeCombinedTools.length > 0 && Array.isArray(nativeResult.toolCalls) && nativeResult.toolCalls.length > 0 && loop + 1 < maxNativeLoops) {
+          if (cleanPiece) preservedNativeReply = mergeLlmReplySegments(preservedNativeReply, cleanPiece);
+          if (rawPiece) preservedNativeRaw = mergeLlmReplySegments(preservedNativeRaw, rawPiece);
+          apiMessages.push({
+            role: 'assistant',
+            content: rawPiece || '',
+            tool_calls: nativeResult.toolCalls,
+          });
+          for (const tc of nativeResult.toolCalls) {
+            const fnName = tc.function.name;
+            let fnArgs: Record<string, any> = {};
+            let argsValid = true;
+            try {
+              const parsedArgs = JSON.parse(tc.function.arguments || '{}');
+              if (!parsedArgs || typeof parsedArgs !== 'object' || Array.isArray(parsedArgs)) argsValid = false;
+              else fnArgs = parsedArgs;
+            } catch {
+              argsValid = false;
+            }
+            if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
+            const isCustomTool = nativeCustomToolNames.has(fnName) && typeof runtimeOptions?.customToolExecutor === 'function';
+            let execResult: { success: boolean; summary: string };
+            let hardwareDispatched = false;
+            if (!argsValid) {
+              execResult = { success: false, summary: '工具参数不是有效的 JSON 对象，未执行' };
+            } else if (isCustomTool) {
+              try {
+                execResult = await runtimeOptions!.customToolExecutor!(fnName, fnArgs);
+              } catch (toolErr: any) {
+                if (toolErr instanceof DOMException && toolErr.name === 'AbortError') throw toolErr;
+                execResult = { success: false, summary: `工具执行异常: ${String(toolErr?.message || toolErr || '未知错误').slice(0, 300)}` };
+              }
+            } else if (!this.hardwareToolsEnabled && fnName !== 'get_device_status') {
+              execResult = { success: false, summary: '硬件调控已被用户关闭（纯文字安全模式），指令已忽略' };
+            } else if (aiSafetyStopTriggered && fnName !== 'get_device_status' && fnName !== 'emergency_stop') {
+              execResult = { success: false, summary: '本轮已执行 AI 安全停止，后续硬件指令已忽略' };
+            } else if (fnName !== 'get_device_status' && this.authorizeHardwareTool && !this.authorizeHardwareTool(fnName, fnArgs)) {
+              execResult = { success: false, summary: '硬件动作已取消：回合或授权失效' };
+            } else {
+              if (fnName === 'emergency_stop') aiSafetyStopTriggered = true;
+              hardwareDispatched = fnName !== 'get_device_status';
+              execResult = await this.executeTool(fnName, fnArgs);
+            }
+            const log: ToolActionLog = {
+              id: tc.id,
+              toolName: fnName,
+              args: fnArgs,
+              summary: execResult.summary,
+              timestamp: Date.now(),
+              success: execResult.success,
+            };
+            toolLogs.push(log);
+            if (hardwareDispatched) this.onHardwareToolResult?.(log);
+            apiMessages.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              name: fnName,
+              content: JSON.stringify(
+                isCustomTool
+                  ? { success: execResult.success, result: execResult.summary }
+                  : { success: execResult.success, result: execResult.summary, currentState: this.deviceManager.getState() },
+              ),
+            });
+          }
+          continue;
+        }
+
+        const latencyMs = Math.max(1, Math.round(performance.now() - requestStartedAt));
+        const combinedCleanReply = mergeLlmReplySegments(preservedNativeReply, cleanPiece);
+        const combinedRawReply = mergeLlmReplySegments(preservedNativeRaw, rawPiece);
+        const completionTokens = latestUsage?.completionTokens;
+        const usage: LlmUsageStats = {
+          ...(latestUsage || {}),
+          latencyMs,
+          ...(completionTokens && latencyMs > 0 ? { tokensPerSec: Math.round((completionTokens / (latencyMs / 1000)) * 10) / 10 } : {}),
+          model: this.config.model,
+        };
+        const nativeInlineImages = collectedInlineImages.length > 0 ? collectedInlineImages : undefined;
+        if (!combinedCleanReply && !nativeInlineImages && !(runtimeOptions?.allowEmptyAfterStrip && combinedRawReply.trim())) {
+          throw new Error('大模型未返回有效文本内容');
+        }
+        return {
+          reply: deduplicateRepetitiveText(combinedCleanReply),
+          rawReply: combinedRawReply.slice(0, 200_000),
+          toolLogs,
+          ...(mergedThinking ? { thinking: mergedThinking } : {}),
+          usage,
+          ...(collectedCitations.length > 0 ? { citations: collectedCitations } : {}),
+          ...(nativeInlineImages ? { inlineImages: nativeInlineImages } : {}),
+        };
       }
+      const latencyMs = Math.max(1, Math.round(performance.now() - requestStartedAt));
       return {
-        reply: deduplicateRepetitiveText(cleanNativeReply),
-        rawReply: nativeResult.content.trim().slice(0, 200_000),
+        reply: deduplicateRepetitiveText(preservedNativeReply) || '已执行工具操作。',
+        rawReply: preservedNativeRaw.slice(0, 200_000),
         toolLogs,
         ...(mergedThinking ? { thinking: mergedThinking } : {}),
-        usage,
-        ...(nativeResult.citations && nativeResult.citations.length > 0 ? { citations: nativeResult.citations } : {}),
-        ...(nativeInlineImages ? { inlineImages: nativeInlineImages } : {}),
+        usage: { ...(latestUsage || {}), latencyMs, model: this.config.model },
+        ...(collectedCitations.length > 0 ? { citations: collectedCitations } : {}),
+        ...(collectedInlineImages.length > 0 ? { inlineImages: collectedInlineImages } : {}),
       };
     }
 
@@ -1605,9 +1727,10 @@ export class LLMClient {
     let activeStop = useResponsesApi
       ? []
       : [...new Set([...callCtx.stop, ...(compiledInstruct?.stop || [])])].slice(0, 4);
+    const hwNames = this.hardwareToolsEnabled ? new Set(LLM_TOOLS.map((t) => t.function.name)) : null;
     const combinedTools = [
       ...(this.hardwareToolsEnabled ? LLM_TOOLS : []),
-      ...(callCtx.customTools || []),
+      ...(callCtx.customTools || []).filter((t) => !hwNames || !hwNames.has(String((t as any)?.function?.name || ''))),
     ];
     let includeTopP = !useResponsesApi;
     let includeExtraParams = !useResponsesApi;
@@ -1972,9 +2095,10 @@ export class LLMClient {
       ...expandedCustomHeaders,
       ...(cleanApiKey ? { Authorization: `Bearer ${cleanApiKey}` } : {}),
     };
+    const hwNames = this.hardwareToolsEnabled ? new Set(LLM_TOOLS.map((t) => t.function.name)) : null;
     const combinedTools = [
       ...(this.hardwareToolsEnabled ? LLM_TOOLS : []),
-      ...(callCtx.customTools || []),
+      ...(callCtx.customTools || []).filter((t) => !hwNames || !hwNames.has(String((t as any)?.function?.name || ''))),
     ];
     const penalties: Partial<Record<PenaltyParameterKey, number>> = { ...samplingPenaltyFields(this.generation) };
     let activeStop = [...new Set([...callCtx.stop, ...(compiledInstruct?.stop || [])])].slice(0, 4);

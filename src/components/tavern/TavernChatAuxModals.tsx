@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { isNonComposingEnter } from '../../utils/ime';
 import {
   createPortal,
 } from 'react-dom';
@@ -1018,7 +1019,7 @@ export const TavernObjectivesModal: React.FC<TavernObjectivesModalProps> = ({
               value={titleInput}
               onChange={(e) => setTitleInput(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (isNonComposingEnter(e) && !e.shiftKey) {
                   e.preventDefault();
                   handleAdd();
                 }
@@ -1373,7 +1374,7 @@ export const TavernGlobalSearchModal: React.FC<TavernGlobalSearchModalProps> = (
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') {
+                if (isNonComposingEnter(e)) {
                   e.preventDefault();
                   void runSearch();
                 }

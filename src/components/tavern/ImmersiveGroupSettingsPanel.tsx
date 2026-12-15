@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { isNonComposingEnter } from '../../utils/ime';
 import { ArrowDown, ArrowUp, Loader2, Plus, Sparkles, Trash2, Users, X } from 'lucide-react';
 import { createImmersiveGroupMember, normalizeImmersiveGroupSettings, type ImmersiveGroupMember, type ImmersiveGroupSettings } from '../../core/tavern/immersiveGroupSettings';
 import type { TavernCharacterCard } from '../../core/tavern/tavernTypes';
@@ -119,7 +120,7 @@ export const ImmersiveGroupSettingsPanel: React.FC<Props> = ({
                 placeholder="输入人设方向（如：毒舌老板 / 爱八卦学妹），留空自动构思"
                 onChange={(event) => setAiBrief(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !aiGenerating) {
+                  if (isNonComposingEnter(event) && !aiGenerating) {
                     event.preventDefault();
                     void handleAiGenerateMember();
                   }

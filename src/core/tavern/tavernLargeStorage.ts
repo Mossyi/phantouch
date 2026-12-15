@@ -1,4 +1,5 @@
 import {
+  canInitiateTavernIdbWrite,
   deleteTavernKvBlob,
   listTavernKvBlobs,
   loadTavernKvBlob,
@@ -87,6 +88,7 @@ const blobUpdatedAtCache = new Map<string, number>();
 const confirmedIdbValues = new Map<string, string>();
 const keyMutationEpoch = new Map<string, number>();
 const parsedSnapshotCache = new Map<string, { raw: string | null; value: unknown }>();
+const pendingWritePromises = new Map<string, Promise<{ persisted: boolean; offloadedToIdb: boolean }>>();
 let hydratedCompleted = false;
 let storageGeneration = 0;
 let mutationSerial = 0;
@@ -107,6 +109,7 @@ export const resetLargeTavernStorageCache = () => {
   confirmedIdbValues.clear();
   keyMutationEpoch.clear();
   parsedSnapshotCache.clear();
+  pendingWritePromises.clear();
   hydratedCompleted = false;
   activeHydrationPromise = null;
 };
@@ -187,6 +190,32 @@ export const readParsedLargeTavernValue = <T>(
   const parsed = parser(raw);
   parsedSnapshotCache.set(key, { raw, value: parsed });
   return cloneParsedSnapshot(parsed);
+};
+
+/**
+ * 只读免深拷贝的热解析缓存：适用于自动补全、词条扫描、宏上下文等只读热路径，
+ * 避免每轮按键/每条消息对数 MB 世界书执行 `structuredClone`。调用方禁止就地修改返回对象。
+ */
+export const readParsedLargeTavernValueReadonly = <T>(
+  key: string,
+  parser: (raw: string | null) => T,
+): Readonly<T> => {
+  const raw = readLargeTavernValue(key);
+  const hit = parsedSnapshotCache.get(key);
+  if (hit && hit.raw === raw) {
+    return hit.value as Readonly<T>;
+  }
+  const parsed = parser(raw);
+  parsedSnapshotCache.set(key, { raw, value: parsed });
+  return parsed as Readonly<T>;
+};
+
+export const waitForLargeTavernWriteAsync = async (
+  key: string,
+): Promise<{ persisted: boolean; offloadedToIdb: boolean } | null> => {
+  const pending = pendingWritePromises.get(key);
+  if (!pending) return null;
+  return pending;
 };
 
 const mirrorToLocalStorageSafely = (
@@ -275,8 +304,9 @@ export const writeLargeTavernValue = (
   completion: Promise<{ persisted: boolean; offloadedToIdb: boolean }>;
 } => {
   const now = Math.max(Date.now(), getLargeTavernUpdatedAt(key) + 1);
-  const hasIdb = typeof indexedDB !== 'undefined';
-  // Wave 54: 大体积写入在有 IDB 且非 requireLocalCommit 时跳过同步写爆 localStorage（仍保持待 IDB 落盘语义与失败回滚保护）
+  const hasIdb = canInitiateTavernIdbWrite();
+  // Wave 54 + 55: 大体积写入在 IDB 可用且非 requireLocalCommit 时跳过同步写爆 localStorage，
+  // 同时先乐观暂存到 hydratedCache 避免连续编辑读旧覆盖新，若 IDB 实际落盘失败再按 epoch 回滚。
   const shouldBypassSyncLocalWrite = hasIdb && !options?.requireLocalCommit && serialized.length > LOCAL_STORAGE_MIRROR_MAX_CHARS;
   const { localSaved } = shouldBypassSyncLocalWrite
     ? { localSaved: false }
@@ -286,20 +316,38 @@ export const writeLargeTavernValue = (
     return { persisted: false, offloadedToIdb: false, completion: Promise.resolve({ persisted: false, offloadedToIdb: false }) };
   }
   const epoch = bumpMutationEpoch(key);
-  if (localSaved) {
+  const hadPrevCached = hydratedCache.has(key);
+  const prevCached = hydratedCache.get(key);
+  const hadPrevTs = blobUpdatedAtCache.has(key);
+  const prevTs = blobUpdatedAtCache.get(key);
+  if (localSaved || shouldBypassSyncLocalWrite) {
     hydratedCache.set(key, serialized);
     blobUpdatedAtCache.set(key, now);
+    parsedSnapshotCache.delete(key);
   }
   const completion = (hasIdb ? saveTavernKvBlob(key, serialized, now) : Promise.resolve(false)).then((idbSaved) => {
-    if (keyMutationEpoch.get(key) === epoch && idbSaved) {
-      confirmedIdbValues.set(key, serialized);
-      hydratedCache.set(key, serialized);
-      blobUpdatedAtCache.set(key, now);
-      if (!localSaved || serialized.length > LOCAL_STORAGE_MIRROR_MAX_CHARS) reconcileLocalMirrorFromIdb(key, serialized, now);
+    if (keyMutationEpoch.get(key) === epoch) {
+      if (idbSaved) {
+        confirmedIdbValues.set(key, serialized);
+        hydratedCache.set(key, serialized);
+        blobUpdatedAtCache.set(key, now);
+        if (!localSaved || serialized.length > LOCAL_STORAGE_MIRROR_MAX_CHARS) reconcileLocalMirrorFromIdb(key, serialized, now);
+      } else if (!localSaved && shouldBypassSyncLocalWrite) {
+        // IDB 落盘失败且无 localStorage 副本：回滚乐观暂存，防止脏缓存滞留内存
+        if (hadPrevCached && prevCached !== undefined) hydratedCache.set(key, prevCached);
+        else hydratedCache.delete(key);
+        if (hadPrevTs && prevTs !== undefined) blobUpdatedAtCache.set(key, prevTs);
+        else blobUpdatedAtCache.delete(key);
+        parsedSnapshotCache.delete(key);
+      }
+      if (pendingWritePromises.get(key) === completion) {
+        pendingWritePromises.delete(key);
+      }
     }
     return { persisted: localSaved || idbSaved, offloadedToIdb: idbSaved && (!localSaved || serialized.length > LOCAL_STORAGE_MIRROR_MAX_CHARS) };
   });
-  return { persisted: localSaved, offloadedToIdb: false, completion };
+  pendingWritePromises.set(key, completion);
+  return { persisted: localSaved, offloadedToIdb: shouldBypassSyncLocalWrite, completion };
 };
 
 /**

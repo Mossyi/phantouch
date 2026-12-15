@@ -45,6 +45,24 @@ export interface LlmUsageStats {
   finishReason?: LlmFinishReason;
 }
 
+export interface NativeToolDefinition {
+  type: 'function';
+  function: {
+    name: string;
+    description?: string;
+    parameters?: Record<string, unknown>;
+  };
+}
+
+export interface NativeToolCall {
+  id: string;
+  type: 'function';
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
 export interface NativeAdapterCallParams {
   baseUrl: string;
   apiKey: string;
@@ -69,6 +87,8 @@ export interface NativeAdapterCallParams {
   excludeBodyParams?: string[];
   customHeaders?: Record<string, string>;
   customBody?: Record<string, unknown>;
+  /** Wave 55: 原生 Anthropic / Gemini 协议工具声明（硬件工具 + MCP / 酒馆工具） */
+  tools?: NativeToolDefinition[];
   signal?: AbortSignal;
   onTextDelta?: (fullText: string) => void;
   onReasoningDelta?: (fullReasoning: string) => void;
@@ -81,6 +101,7 @@ export interface NativeAdapterResult {
   citations?: LlmWebCitation[];
   logprobs?: LlmTokenLogprob[];
   inlineImages?: string[];
+  toolCalls?: NativeToolCall[];
 }
 
 export interface CustomRequestMacroContext {
@@ -327,6 +348,41 @@ const parseDataUrlImage = (url: string): { mimeType: string; data: string } | nu
   };
 };
 
+const parseToolArgsObject = (raw: unknown): Record<string, unknown> => {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, unknown>;
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    } catch {}
+  }
+  return {};
+};
+
+const sanitizeGeminiToolSchema = (schema: unknown, depth = 0): Record<string, unknown> => {
+  if (depth > 8 || !schema || typeof schema !== 'object' || Array.isArray(schema)) {
+    return { type: 'object', properties: {} };
+  }
+  const src = schema as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  if (typeof src.type === 'string') out.type = src.type;
+  if (typeof src.description === 'string') out.description = src.description;
+  if (Array.isArray(src.enum)) out.enum = src.enum.filter((v) => typeof v === 'string');
+  if (Array.isArray(src.required)) out.required = src.required.filter((v) => typeof v === 'string');
+  if (src.properties && typeof src.properties === 'object' && !Array.isArray(src.properties)) {
+    const props: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(src.properties as Record<string, unknown>)) {
+      props[k] = sanitizeGeminiToolSchema(v, depth + 1);
+    }
+    out.properties = props;
+  }
+  if (src.items && typeof src.items === 'object' && !Array.isArray(src.items)) {
+    out.items = sanitizeGeminiToolSchema(src.items, depth + 1);
+  }
+  if (!out.type) out.type = out.properties ? 'object' : 'string';
+  return out;
+};
+
 export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, stream: boolean): Record<string, unknown> => {
   const systemParts: string[] = [];
   const rawTurns: Array<{ role: 'user' | 'assistant'; content: any[] }> = [];
@@ -379,8 +435,34 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
       }
       continue;
     }
+    if (msg.role === 'tool' && typeof msg.tool_call_id === 'string') {
+      const resultBlock = {
+        type: 'tool_result',
+        tool_use_id: msg.tool_call_id,
+        content: typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? ''),
+      };
+      const prev = rawTurns[rawTurns.length - 1];
+      if (prev && prev.role === 'user') {
+        prev.content.push(resultBlock);
+      } else {
+        rawTurns.push({ role: 'user', content: [resultBlock] });
+      }
+      continue;
+    }
     const role: 'user' | 'assistant' = msg.role === 'assistant' ? 'assistant' : 'user';
     const blocks = toAnthropicContentBlocks(msg.content);
+    if (role === 'assistant' && Array.isArray(msg.tool_calls)) {
+      for (const tc of msg.tool_calls) {
+        const name = tc?.function?.name;
+        if (typeof name !== 'string' || !name.trim()) continue;
+        blocks.push({
+          type: 'tool_use',
+          id: typeof tc?.id === 'string' && tc.id ? tc.id : `toolu_${rawTurns.length}_${blocks.length}`,
+          name: name.trim(),
+          input: parseToolArgsObject(tc?.function?.arguments),
+        });
+      }
+    }
     if (blocks.length === 0) continue;
     const prev = rawTurns[rawTurns.length - 1];
     if (prev && prev.role === role) {
@@ -465,6 +547,21 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
 
   const systemJoined = systemParts.join('\n\n').trim();
   const existingTools = Array.isArray(params.customBody?.tools) ? [...(params.customBody!.tools as any[])] : [];
+  if (Array.isArray(params.tools) && params.tools.length > 0) {
+    const existingNames = new Set(existingTools.map((t: any) => String(t?.name || '')).filter(Boolean));
+    for (const def of params.tools) {
+      const fn = def?.function;
+      if (!fn?.name || existingNames.has(fn.name)) continue;
+      existingNames.add(fn.name);
+      existingTools.push({
+        name: fn.name,
+        description: fn.description || '',
+        input_schema: fn.parameters && typeof fn.parameters === 'object'
+          ? fn.parameters
+          : { type: 'object', properties: {} },
+      });
+    }
+  }
   if (params.enableWebSearch && !existingTools.some((t: any) => String(t?.type || '').startsWith('web_search'))) {
     existingTools.push({ type: 'web_search_20250305', name: 'web_search', max_uses: 3 });
   }
@@ -606,6 +703,7 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
     return parts;
   };
 
+  const toolCallIdToName = new Map<string, string>();
   for (const msg of params.messages) {
     if (!msg || typeof msg !== 'object') continue;
     if (msg.role === 'system' || msg.role === 'developer') {
@@ -624,8 +722,47 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
       }
       continue;
     }
+    if (msg.role === 'tool' && typeof msg.tool_call_id === 'string') {
+      const fnName = (typeof msg.name === 'string' && msg.name.trim())
+        || toolCallIdToName.get(msg.tool_call_id)
+        || 'tool';
+      let responseObj: Record<string, unknown>;
+      if (typeof msg.content === 'string') {
+        try {
+          const parsed = JSON.parse(msg.content);
+          responseObj = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? parsed as Record<string, unknown>
+            : { result: parsed };
+        } catch {
+          responseObj = { result: msg.content };
+        }
+      } else {
+        responseObj = { result: msg.content ?? '' };
+      }
+      const part = { functionResponse: { name: fnName, response: responseObj } };
+      const prev = contents[contents.length - 1];
+      if (prev && prev.role === 'user') {
+        prev.parts.push(part);
+      } else {
+        contents.push({ role: 'user', parts: [part] });
+      }
+      continue;
+    }
     const role: 'user' | 'model' = msg.role === 'assistant' ? 'model' : 'user';
     const parts = toGeminiParts(msg.content);
+    if (role === 'model' && Array.isArray(msg.tool_calls)) {
+      for (const tc of msg.tool_calls) {
+        const name = tc?.function?.name;
+        if (typeof name !== 'string' || !name.trim()) continue;
+        if (typeof tc?.id === 'string' && tc.id) toolCallIdToName.set(tc.id, name.trim());
+        parts.push({
+          functionCall: {
+            name: name.trim(),
+            args: parseToolArgsObject(tc?.function?.arguments),
+          },
+        });
+      }
+    }
     if (parts.length === 0) continue;
     const prev = contents[contents.length - 1];
     if (prev && prev.role === role) {
@@ -684,6 +821,18 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
     { category: 'HARM_CATEGORY_CIVIC_INTEGRITY', threshold: safetyThreshold },
   ];
   const existingTools = Array.isArray(params.customBody?.tools) ? [...(params.customBody!.tools as any[])] : [];
+  if (Array.isArray(params.tools) && params.tools.length > 0) {
+    const declarations = params.tools
+      .filter((def) => def?.function?.name)
+      .map((def) => ({
+        name: def.function.name,
+        description: def.function.description || '',
+        parameters: sanitizeGeminiToolSchema(def.function.parameters),
+      }));
+    if (declarations.length > 0) {
+      existingTools.push({ functionDeclarations: declarations });
+    }
+  }
   if (params.enableWebSearch && !existingTools.some((t: any) => t?.google_search || t?.googleSearch)) {
     existingTools.push({ google_search: {} });
   }
@@ -755,6 +904,16 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
     const contentBlocks = Array.isArray(parsed?.content) ? parsed.content : [];
     const replyText = contentBlocks.filter((b: any) => b?.type === 'text' && typeof b.text === 'string').map((b: any) => b.text).join('');
     const thinkingText = contentBlocks.filter((b: any) => b?.type === 'thinking' && typeof b.thinking === 'string').map((b: any) => b.thinking).join('\n\n');
+    const toolCalls: NativeToolCall[] = contentBlocks
+      .filter((b: any) => b?.type === 'tool_use' && typeof b.name === 'string' && b.name.trim())
+      .map((b: any, idx: number) => ({
+        id: typeof b.id === 'string' && b.id ? b.id : `anthropic_tu_${idx}`,
+        type: 'function' as const,
+        function: {
+          name: b.name.trim(),
+          arguments: JSON.stringify(b.input && typeof b.input === 'object' ? b.input : {}),
+        },
+      }));
     const citations: LlmWebCitation[] = [];
     const seenCit = new Set<string>();
     for (const b of contentBlocks) {
@@ -782,6 +941,7 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
         model: params.model,
       } : undefined,
       ...(citations.length > 0 ? { citations } : {}),
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
     };
   };
 
@@ -813,6 +973,7 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   let streamError = '';
   const streamCitations: LlmWebCitation[] = [];
   const seenStreamCit = new Set<string>();
+  const streamToolBlocks = new Map<number, { id: string; name: string; inputJson: string }>();
 
   const consumeEvent = (data: string) => {
     if (!data || data === '[DONE]') return;
@@ -829,6 +990,17 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
         if (Number.isFinite(inp)) rawInputTokens = inp;
         if (Number.isFinite(cr) && cr > 0) cachedTokens = cr;
         if (Number.isFinite(cc) && cc > 0) cacheCreationTokens = cc;
+      } else if (parsed?.type === 'content_block_start' && parsed?.content_block?.type === 'tool_use') {
+        const idx = typeof parsed.index === 'number' ? parsed.index : streamToolBlocks.size;
+        const cb = parsed.content_block;
+        const initialInput = cb.input && typeof cb.input === 'object' && Object.keys(cb.input).length > 0
+          ? JSON.stringify(cb.input)
+          : '';
+        streamToolBlocks.set(idx, {
+          id: typeof cb.id === 'string' && cb.id ? cb.id : `anthropic_tu_${idx}`,
+          name: typeof cb.name === 'string' ? cb.name.trim() : '',
+          inputJson: initialInput,
+        });
       } else if (parsed?.type === 'content_block_delta' && parsed?.delta) {
         if (parsed.delta.type === 'text_delta' && typeof parsed.delta.text === 'string') {
           reply += parsed.delta.text;
@@ -836,6 +1008,10 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
         } else if (parsed.delta.type === 'thinking_delta' && typeof parsed.delta.thinking === 'string') {
           thinking += parsed.delta.thinking;
           params.onReasoningDelta?.(thinking);
+        } else if (parsed.delta.type === 'input_json_delta' && typeof parsed.delta.partial_json === 'string') {
+          const idx = typeof parsed.index === 'number' ? parsed.index : streamToolBlocks.size - 1;
+          const slot = streamToolBlocks.get(idx);
+          if (slot) slot.inputJson += parsed.delta.partial_json;
         } else if (parsed.delta.type === 'citations_delta' && parsed.delta.citation) {
           collectAnthropicCitations([parsed.delta.citation], streamCitations, seenStreamCit);
         }
@@ -868,7 +1044,19 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
     { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'Claude 原生流式请求超过 90 秒' },
   );
   sse.flush();
-  if (!response.ok && !reply) {
+  const streamToolCalls: NativeToolCall[] = [...streamToolBlocks.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, block]) => block)
+    .filter((block) => Boolean(block.name))
+    .map((block) => ({
+      id: block.id,
+      type: 'function' as const,
+      function: {
+        name: block.name,
+        arguments: block.inputJson.trim() || '{}',
+      },
+    }));
+  if (!response.ok && !reply && streamToolCalls.length === 0) {
     let detail = responseText.slice(0, 1000);
     try { detail = JSON.parse(responseText)?.error?.message || detail; } catch {}
     const err = new Error(`Claude 原生流式请求失败 (${response.status}): ${detail}`);
@@ -880,7 +1068,7 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   if (streamError) {
     throw new LlmStreamInterrupted(`Claude 原生流式请求失败: ${streamError}`, reply);
   }
-  if (!reply && responseText.trim().startsWith('{')) {
+  if (!reply && streamToolCalls.length === 0 && responseText.trim().startsWith('{')) {
     try {
       const fallback = parseAnthropicJsonBody(responseText);
       if (fallback.content) params.onTextDelta?.(fallback.content);
@@ -903,6 +1091,7 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
       model: params.model,
     } : undefined,
     ...(streamCitations.length > 0 ? { citations: streamCitations } : {}),
+    ...(streamToolCalls.length > 0 ? { toolCalls: streamToolCalls } : {}),
   };
 };
 
@@ -921,16 +1110,34 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
   };
   const body = buildGeminiGeneratePayload(params);
 
+  let geminiToolSeq = 0;
   const extractGeminiPayload = (parsed: any) => {
     let textPiece = '';
     let thoughtPiece = '';
     let sawImageSinceText = false;
     const inlineImages: string[] = [];
+    const toolCalls: NativeToolCall[] = [];
     const candidates = Array.isArray(parsed?.candidates) ? parsed.candidates : [];
     const parts = Array.isArray(candidates[0]?.content?.parts) ? candidates[0].content.parts : [];
     for (const part of parts) {
       if (part?.thought === true) {
         if (typeof part?.text === 'string' && part.text) thoughtPiece += part.text;
+        continue;
+      }
+      if (part?.functionCall && typeof part.functionCall.name === 'string' && part.functionCall.name.trim()) {
+        geminiToolSeq += 1;
+        toolCalls.push({
+          id: typeof part.functionCall.id === 'string' && part.functionCall.id
+            ? part.functionCall.id
+            : `gemini_fc_${geminiToolSeq}`,
+          type: 'function',
+          function: {
+            name: part.functionCall.name.trim(),
+            arguments: JSON.stringify(
+              part.functionCall.args && typeof part.functionCall.args === 'object' ? part.functionCall.args : {},
+            ),
+          },
+        });
         continue;
       }
       if (part?.inlineData?.data && typeof part.inlineData.data === 'string' && inlineImages.length < 4) {
@@ -980,7 +1187,7 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
       ...(candidateFinish ? { finishReason: candidateFinish } : {}),
       model: params.model,
     } : undefined;
-    return { textPiece, thoughtPiece, usage, citations, inlineImages };
+    return { textPiece, thoughtPiece, usage, citations, inlineImages, toolCalls };
   };
 
   const shouldRetryGeminiWithoutInlineImages = (status: number, errText: string): boolean => (
@@ -1028,6 +1235,7 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
       usage: extracted.usage,
       ...(extracted.citations.length > 0 ? { citations: extracted.citations } : {}),
       ...(extracted.inlineImages.length > 0 ? { inlineImages: extracted.inlineImages } : {}),
+      ...(extracted.toolCalls.length > 0 ? { toolCalls: extracted.toolCalls } : {}),
     };
   }
 
@@ -1037,6 +1245,7 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
   const collectedCitations: LlmWebCitation[] = [];
   const seenCitationUrls = new Set<string>();
   const collectedImages: string[] = [];
+  const collectedToolCalls: NativeToolCall[] = [];
 
   let streamError = '';
   const consumeEvent = (data: string) => {
@@ -1073,6 +1282,9 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
           collectedImages.push(img);
         }
       }
+      for (const tc of extracted.toolCalls) {
+        collectedToolCalls.push(tc);
+      }
     } catch { /* Ignore non-JSON chunk */ }
   };
 
@@ -1088,7 +1300,7 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
     { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: 'Gemini 原生流式请求超过 90 秒' },
   );
   sse.flush();
-  if (!response.ok && !reply && collectedImages.length === 0 && shouldRetryGeminiWithoutInlineImages(response.status, responseText)) {
+  if (!response.ok && !reply && collectedImages.length === 0 && collectedToolCalls.length === 0 && shouldRetryGeminiWithoutInlineImages(response.status, responseText)) {
     sse = createSseParser(consumeEvent);
     streamError = '';
     activeStreamBody = buildGeminiGeneratePayload({ ...params, requestInlineImages: false });
@@ -1100,7 +1312,7 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
     ));
     sse.flush();
   }
-  if (!response.ok && !reply && collectedImages.length === 0) {
+  if (!response.ok && !reply && collectedImages.length === 0 && collectedToolCalls.length === 0) {
     let detail = responseText.slice(0, 1000);
     try { detail = JSON.parse(responseText)?.error?.message || detail; } catch {}
     const err = new Error(`Gemini 原生流式请求失败 (${response.status}): ${detail}`);
@@ -1112,7 +1324,7 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
   if (streamError) {
     throw new LlmStreamInterrupted(`Gemini 原生流式返回错误: ${streamError}`, reply, collectedImages.length > 0);
   }
-  if (!reply && collectedImages.length === 0 && responseText.trim().startsWith('{')) {
+  if (!reply && collectedImages.length === 0 && collectedToolCalls.length === 0 && responseText.trim().startsWith('{')) {
     try {
       const fallbackParsed = JSON.parse(responseText);
       const extracted = extractGeminiPayload(fallbackParsed);
@@ -1123,6 +1335,7 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
         usage: extracted.usage,
         ...(extracted.citations.length > 0 ? { citations: extracted.citations } : {}),
         ...(extracted.inlineImages.length > 0 ? { inlineImages: extracted.inlineImages } : {}),
+        ...(extracted.toolCalls.length > 0 ? { toolCalls: extracted.toolCalls } : {}),
       };
     } catch { /* fall through */ }
   }
@@ -1132,6 +1345,7 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
     usage: latestUsage,
     ...(collectedCitations.length > 0 ? { citations: collectedCitations } : {}),
     ...(collectedImages.length > 0 ? { inlineImages: collectedImages } : {}),
+    ...(collectedToolCalls.length > 0 ? { toolCalls: collectedToolCalls } : {}),
   };
 };
 

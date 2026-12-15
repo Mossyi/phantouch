@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { isNonComposingEnter } from '../../utils/ime';
 import { BarChart3, Check, Clock, Copy, Plus, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
 import type { TavernSwipeMeta } from '../../core/tavern/tavernTypes';
 import { addWorldClockScheduledEvent, advanceWorldClock, computeWorldClockSnapshot, jumpWorldClockToNextMorning, type TavernWorldClockState, type WorldClockCalendarMode } from '../../core/tavern/tavernWorldClock';
@@ -561,7 +562,7 @@ export const TavernPlotOracleModal: React.FC<TavernPlotOracleModalProps> = ({
                 type="text"
                 value={question}
                 onChange={(e) => setQuestion(e.target.value.slice(0, 80))}
-                onKeyDown={(e) => { if (e.key === 'Enter') handleAskFate(); }}
+                onKeyDown={(e) => { if (isNonComposingEnter(e)) handleAskFate(); }}
                 placeholder="输入是非问句（如：门外的人是敌是友？/ 她发现了破绽吗？）"
                 className="min-w-0 flex-1 rounded-xl border border-purple-200 bg-white px-2.5 py-1.5 text-[10px] outline-none focus:border-purple-400"
               />
@@ -900,7 +901,7 @@ export const TavernInventoryModal: React.FC<TavernInventoryModalProps> = ({
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value.slice(0, 40))}
-                onKeyDown={(e) => { if (e.key === 'Enter') handleAdd(); }}
+                onKeyDown={(e) => { if (isNonComposingEnter(e)) handleAdd(); }}
                 placeholder="新增物品名（如：银质怀表 / 急救包）"
                 className="min-w-[130px] flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[10px] outline-none focus:border-amber-400"
               />
@@ -1061,7 +1062,7 @@ export const TavernClueBoardModal: React.FC<TavernClueBoardModalProps> = ({
                 type="text"
                 value={detail}
                 onChange={(e) => setDetail(e.target.value.slice(0, 200))}
-                onKeyDown={(e) => { if (e.key === 'Enter') handleAdd(); }}
+                onKeyDown={(e) => { if (isNonComposingEnter(e)) handleAdd(); }}
                 placeholder="补充细节或回收条件（如：除非角色亲眼看到暗号，否则绝不可提前怀疑）"
                 className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[9.5px] outline-none focus:border-rose-400"
               />
@@ -1236,7 +1237,7 @@ export const TavernWordBanModal: React.FC<TavernWordBanModalProps> = ({
               type="text"
               value={hint}
               onChange={(e) => setHint(e.target.value.slice(0, 60))}
-              onKeyDown={(e) => { if (e.key === 'Enter') handleAdd(); }}
+              onKeyDown={(e) => { if (isNonComposingEnter(e)) handleAdd(); }}
               placeholder="可选替代引导（如：改写具体眼神或嘴角抽动细节）"
               className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[9.5px] outline-none focus:border-red-400"
             />
@@ -1531,7 +1532,7 @@ export const TavernArcBeatsModal: React.FC<TavernArcBeatsModalProps> = ({
               type="text"
               value={newGuidance}
               onChange={(e) => setNewGuidance(e.target.value.slice(0, 140))}
-              onKeyDown={(e) => { if (e.key === 'Enter') handleAddBeat(); }}
+              onKeyDown={(e) => { if (isNonComposingEnter(e)) handleAddBeat(); }}
               placeholder="本节拍导演重点描述（告诉 AI 这一阶段应着重展开什么）"
               className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[9.5px] outline-none focus:border-emerald-400"
             />
@@ -1676,7 +1677,7 @@ export const TavernLocationMapModal: React.FC<TavernLocationMapModalProps> = ({
               <input type="text" value={locRegion} onChange={(e) => setLocRegion(e.target.value.slice(0, 24))} placeholder="所属区域" className="w-24 rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-[10px] outline-none focus:border-cyan-400" />
               <button type="button" onClick={handleAdd} className="shrink-0 rounded-xl bg-cyan-600 px-3 py-1.5 text-[10px] font-black text-white hover:bg-cyan-700">+ 连通新增</button>
             </div>
-            <input type="text" value={locAtmos} onChange={(e) => setLocAtmos(e.target.value.slice(0, 120))} onKeyDown={(e) => { if (e.key === 'Enter') handleAdd(); }} placeholder="环境氛围描述（自动与当前位置建立双向通道）" className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[9.5px] outline-none focus:border-cyan-400" />
+            <input type="text" value={locAtmos} onChange={(e) => setLocAtmos(e.target.value.slice(0, 120))} onKeyDown={(e) => { if (isNonComposingEnter(e)) handleAdd(); }} placeholder="环境氛围描述（自动与当前位置建立双向通道）" className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[9.5px] outline-none focus:border-cyan-400" />
           </div>
         </div>
       </div>
@@ -1909,7 +1910,7 @@ export const TavernSpeechStyleModal: React.FC<TavernSpeechStyleModalProps> = ({
           <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3 space-y-1.5">
             <div className="text-[10px] font-black text-slate-700">💬 标志性口癖列表</div>
             <div className="flex gap-1.5">
-              <input type="text" value={newCatch} onChange={(e) => setNewCatch(e.target.value.slice(0, 32))} onKeyDown={(e) => { if (e.key === 'Enter') handleAddCatch(); }} placeholder="新增口癖（如：真是拿你没办法）" className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[10px] outline-none focus:border-violet-400" />
+              <input type="text" value={newCatch} onChange={(e) => setNewCatch(e.target.value.slice(0, 32))} onKeyDown={(e) => { if (isNonComposingEnter(e)) handleAddCatch(); }} placeholder="新增口癖（如：真是拿你没办法）" className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[10px] outline-none focus:border-violet-400" />
               <button type="button" onClick={handleAddCatch} className="shrink-0 rounded-xl bg-violet-600 px-3 py-1.5 text-[10px] font-black text-white hover:bg-violet-700">+ 添加</button>
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -2022,7 +2023,7 @@ export const TavernFactionsModal: React.FC<TavernFactionsModalProps> = ({
               <input type="text" value={facName} onChange={(e) => setFacName(e.target.value.slice(0, 28))} placeholder="新增势力/组织名" className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[10px] outline-none focus:border-amber-400" />
               <button type="button" onClick={handleAdd} className="shrink-0 rounded-xl bg-amber-600 px-3 py-1.5 text-[10px] font-black text-white hover:bg-amber-700">+ 添加</button>
             </div>
-            <input type="text" value={facNote} onChange={(e) => setFacNote(e.target.value.slice(0, 80))} onKeyDown={(e) => { if (e.key === 'Enter') handleAdd(); }} placeholder="势力立场/特征说明（可选）" className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[9.5px] outline-none focus:border-amber-400" />
+            <input type="text" value={facNote} onChange={(e) => setFacNote(e.target.value.slice(0, 80))} onKeyDown={(e) => { if (isNonComposingEnter(e)) handleAdd(); }} placeholder="势力立场/特征说明（可选）" className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[9.5px] outline-none focus:border-amber-400" />
           </div>
         </div>
       </div>
@@ -2145,7 +2146,7 @@ export const TavernStatusEffectsModal: React.FC<TavernStatusEffectsModalProps> =
               <input type="number" min={1} max={99} value={turns} onChange={(e) => setTurns(e.target.value)} placeholder="留空常驻" className="w-16 rounded-xl border border-slate-200 bg-white px-2 py-1.5 font-bold outline-none" title="持续回合数（留空=常驻）" />
             </div>
             <div className="flex gap-1.5">
-              <input type="text" value={note} onChange={(e) => setNote(e.target.value.slice(0, 100))} onKeyDown={(e) => { if (e.key === 'Enter') handleAdd(); }} placeholder="状态表现与剧情影响说明" className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[9.5px] outline-none focus:border-fuchsia-400" />
+              <input type="text" value={note} onChange={(e) => setNote(e.target.value.slice(0, 100))} onKeyDown={(e) => { if (isNonComposingEnter(e)) handleAdd(); }} placeholder="状态表现与剧情影响说明" className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[9.5px] outline-none focus:border-fuchsia-400" />
               <button type="button" onClick={handleAdd} className="shrink-0 rounded-xl bg-fuchsia-600 px-3 py-1 text-[10px] font-black text-white hover:bg-fuchsia-700">+ 施加</button>
             </div>
           </div>
@@ -2221,7 +2222,7 @@ export const TavernInWorldMessagesModal: React.FC<TavernInWorldMessagesModalProp
             </div>
             <div className="flex gap-1.5 text-[10px]">
               <input type="text" value={sender} onChange={(e) => setSender(e.target.value.slice(0, 28))} placeholder={`发件人（默认 ${charName} 或神秘人）`} className="w-40 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 outline-none focus:border-blue-400" />
-              <input type="text" value={body} onChange={(e) => setBody(e.target.value.slice(0, 300))} onKeyDown={(e) => { if (e.key === 'Enter') handleDeliver(); }} placeholder="输入短信/密信/新闻快讯内容…" className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 outline-none focus:border-blue-400" />
+              <input type="text" value={body} onChange={(e) => setBody(e.target.value.slice(0, 300))} onKeyDown={(e) => { if (isNonComposingEnter(e)) handleDeliver(); }} placeholder="输入短信/密信/新闻快讯内容…" className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 outline-none focus:border-blue-400" />
               <button type="button" onClick={handleDeliver} className="shrink-0 rounded-xl bg-blue-600 px-3 py-1.5 font-black text-white hover:bg-blue-700">投递</button>
             </div>
           </div>
@@ -2325,7 +2326,7 @@ export const TavernContractsLedgerModal: React.FC<TavernContractsLedgerModalProp
               <input type="text" value={terms} onChange={(e) => setTerms(e.target.value.slice(0, 180))} placeholder="约定/交易核心条款…" className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 outline-none focus:border-indigo-400" />
             </div>
             <div className="flex gap-1.5 text-[10px]">
-              <input type="text" value={penalty} onChange={(e) => setPenalty(e.target.value.slice(0, 100))} onKeyDown={(e) => { if (e.key === 'Enter') handleAdd(); }} placeholder="可选违约后果/代价（如：彻底决裂 / 丧失信任）" className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 outline-none" />
+              <input type="text" value={penalty} onChange={(e) => setPenalty(e.target.value.slice(0, 100))} onKeyDown={(e) => { if (isNonComposingEnter(e)) handleAdd(); }} placeholder="可选违约后果/代价（如：彻底决裂 / 丧失信任）" className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 outline-none" />
               <button type="button" onClick={handleAdd} className="shrink-0 rounded-xl bg-indigo-600 px-3 py-1 font-black text-white hover:bg-indigo-700">+ 立誓</button>
             </div>
           </div>
@@ -2439,7 +2440,7 @@ export const TavernPsychProfileModal: React.FC<TavernPsychProfileModalProps> = (
           <div className="rounded-2xl border border-rose-200/70 bg-rose-50/30 p-3 space-y-1.5">
             <div className="font-black text-rose-900">⚡ 情绪雷区（踩中即戒备/动怒）</div>
             <div className="flex gap-1.5">
-              <input type="text" value={newTrig} onChange={(e) => setNewTrig(e.target.value.slice(0, 40))} onKeyDown={(e) => { if (e.key === 'Enter' && newTrig.trim()) { patch({ emotionalTriggers: [...state.emotionalTriggers, newTrig.trim()] }); setNewTrig(''); } }} placeholder="输入情绪雷区…" className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 outline-none" />
+              <input type="text" value={newTrig} onChange={(e) => setNewTrig(e.target.value.slice(0, 40))} onKeyDown={(e) => { if (isNonComposingEnter(e) && newTrig.trim()) { patch({ emotionalTriggers: [...state.emotionalTriggers, newTrig.trim()] }); setNewTrig(''); } }} placeholder="输入情绪雷区…" className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 outline-none" />
               <button type="button" onClick={() => { if (newTrig.trim()) { patch({ emotionalTriggers: [...state.emotionalTriggers, newTrig.trim()] }); setNewTrig(''); } }} className="rounded-xl bg-rose-600 px-2.5 py-1 font-black text-white">+</button>
             </div>
             <div className="flex flex-wrap gap-1">
@@ -2455,7 +2456,7 @@ export const TavernPsychProfileModal: React.FC<TavernPsychProfileModalProps> = (
           <div className="rounded-2xl border border-emerald-200/70 bg-emerald-50/30 p-3 space-y-1.5">
             <div className="font-black text-emerald-900">🌸 隐秘软肋（触及即心软动摇）</div>
             <div className="flex gap-1.5">
-              <input type="text" value={newSoft} onChange={(e) => setNewSoft(e.target.value.slice(0, 40))} onKeyDown={(e) => { if (e.key === 'Enter' && newSoft.trim()) { patch({ softSpots: [...state.softSpots, newSoft.trim()] }); setNewSoft(''); } }} placeholder="输入软肋/心软点…" className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 outline-none" />
+              <input type="text" value={newSoft} onChange={(e) => setNewSoft(e.target.value.slice(0, 40))} onKeyDown={(e) => { if (isNonComposingEnter(e) && newSoft.trim()) { patch({ softSpots: [...state.softSpots, newSoft.trim()] }); setNewSoft(''); } }} placeholder="输入软肋/心软点…" className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 outline-none" />
               <button type="button" onClick={() => { if (newSoft.trim()) { patch({ softSpots: [...state.softSpots, newSoft.trim()] }); setNewSoft(''); } }} className="rounded-xl bg-emerald-600 px-2.5 py-1 font-black text-white">+</button>
             </div>
             <div className="flex flex-wrap gap-1">
@@ -2540,7 +2541,7 @@ export const TavernMilestonesModal: React.FC<TavernMilestonesModalProps> = ({
               <button type="button" onClick={handleCapture} className="shrink-0 rounded-xl bg-amber-600 px-3 py-1.5 font-black text-white hover:bg-amber-700">📸 定格 #{latestFloorNumber || 1}</button>
             </div>
             <input type="text" value={summary} onChange={(e) => setSummary(e.target.value.slice(0, 200))} placeholder="事件经过简述（留空自动摘录当前最新楼层）" className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1 outline-none" />
-            <input type="text" value={quote} onChange={(e) => setQuote(e.target.value.slice(0, 120))} onKeyDown={(e) => { if (e.key === 'Enter') handleCapture(); }} placeholder="可选铭记台词金句" className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1 outline-none" />
+            <input type="text" value={quote} onChange={(e) => setQuote(e.target.value.slice(0, 120))} onKeyDown={(e) => { if (isNonComposingEnter(e)) handleCapture(); }} placeholder="可选铭记台词金句" className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1 outline-none" />
           </div>
 
           <div className="space-y-2">

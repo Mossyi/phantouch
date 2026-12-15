@@ -47,20 +47,27 @@ export interface TavernArchiveRecord {
 }
 
 let databasePromise: Promise<IDBDatabase | null> | null = null;
+let databaseIndexedDbRef: IDBFactory | null = null;
+let lastOpenSyncFailed = false;
 const sessionWriteQueues = new Map<string, Promise<boolean>>();
 const archiveWriteQueues = new Map<string, Promise<boolean>>();
 const branchWriteQueues = new Map<string, Promise<boolean>>();
 const kvBlobWriteQueues = new Map<string, Promise<boolean>>();
 
 const openTavernChatDatabase = (): Promise<IDBDatabase | null> => {
-  if (databasePromise) return databasePromise;
+  const currentIdb = typeof indexedDB !== 'undefined' ? indexedDB : null;
+  if (databasePromise && databaseIndexedDbRef === currentIdb) return databasePromise;
+  databasePromise = null;
+  databaseIndexedDbRef = currentIdb;
+  lastOpenSyncFailed = false;
   databasePromise = new Promise((resolve) => {
-    if (typeof indexedDB === 'undefined') {
+    if (!currentIdb) {
+      lastOpenSyncFailed = true;
       resolve(null);
       return;
     }
     try {
-      const request = indexedDB.open(TAVERN_CHAT_DATABASE, TAVERN_CHAT_DATABASE_VERSION);
+      const request = currentIdb.open(TAVERN_CHAT_DATABASE, TAVERN_CHAT_DATABASE_VERSION);
       request.onupgradeneeded = () => {
         const database = request.result;
         if (!database.objectStoreNames.contains(TAVERN_SESSION_STORE)) {
@@ -85,12 +92,20 @@ const openTavernChatDatabase = (): Promise<IDBDatabase | null> => {
       request.onerror = () => resolve(null);
       request.onblocked = () => resolve(null);
     } catch {
+      lastOpenSyncFailed = true;
       resolve(null);
     }
   });
   const opening = databasePromise;
   void opening.then((database) => { if (!database && databasePromise === opening) databasePromise = null; });
   return opening;
+};
+
+/** 同步探活 IndexedDB 是否可发起事务（若浏览器隐私模式/受限 WebView 同步抛错则立即返回 false） */
+export const canInitiateTavernIdbWrite = (): boolean => {
+  if (typeof indexedDB === 'undefined') return false;
+  void openTavernChatDatabase();
+  return !lastOpenSyncFailed;
 };
 
 const waitForSessionWrites = async (cardId: string) => {

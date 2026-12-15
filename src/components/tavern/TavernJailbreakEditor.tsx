@@ -234,6 +234,10 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
       window.removeEventListener(TAVERN_JAILBREAK_EVENT, sync);
       window.removeEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, onHydrated);
       if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+      if (silentSaveTimerRef.current !== null) {
+        window.clearTimeout(silentSaveTimerRef.current);
+        silentSaveTimerRef.current = null;
+      }
       sandboxControllerRef.current?.abort();
       if (dirtyRef.current) {
         saveTavernJailbreakConfig(latestConfigRef.current);
@@ -261,7 +265,15 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
   const activeEntryCount = countActivePresetEntries(activePreset);
   const activeTokenEstimate = useMemo(() => estimatePresetTokens(activePreset), [activePreset]);
 
+  const cancelPendingSilentSave = () => {
+    if (silentSaveTimerRef.current !== null) {
+      window.clearTimeout(silentSaveTimerRef.current);
+      silentSaveTimerRef.current = null;
+    }
+  };
+
   const persistNow = (next: TavernJailbreakConfig, toastText?: string) => {
+    cancelPendingSilentSave();
     const { config: saved, persisted } = trySaveTavernJailbreakConfig(next);
     setConfig(saved);
     latestConfigRef.current = saved;
@@ -276,10 +288,10 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
   };
 
   const scheduleDebouncedSilentSave = (next: TavernJailbreakConfig) => {
-    if (silentSaveTimerRef.current !== null) window.clearTimeout(silentSaveTimerRef.current);
+    cancelPendingSilentSave();
     silentSaveTimerRef.current = window.setTimeout(() => {
       silentSaveTimerRef.current = null;
-      const { persisted } = trySaveTavernJailbreakConfig(next, { silent: true });
+      const { persisted } = trySaveTavernJailbreakConfig(latestConfigRef.current, { silent: true });
       if (!persisted) {
         setErrorNotice('本地存储空间不足，最新编辑未能写入磁盘，请先清理旧方案或旧存档。');
       }
@@ -298,6 +310,7 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
   const handleUndo = () => {
     const prev = undoStackRef.current.pop();
     if (!prev) return;
+    cancelPendingSilentSave();
     redoStackRef.current.push(latestConfigRef.current);
     setUndoCount(undoStackRef.current.length);
     setRedoCount(redoStackRef.current.length);
@@ -312,6 +325,7 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
   const handleRedo = () => {
     const next = redoStackRef.current.pop();
     if (!next) return;
+    cancelPendingSilentSave();
     undoStackRef.current.push(latestConfigRef.current);
     setUndoCount(undoStackRef.current.length);
     setRedoCount(redoStackRef.current.length);
@@ -509,17 +523,19 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
   };
 
   const handleToggleEnabled = () => {
-    const nextEnabled = !config.enabled;
+    const current = latestConfigRef.current;
+    const nextEnabled = !current.enabled;
     persistNow(
-      { ...config, enabled: nextEnabled },
+      { ...current, enabled: nextEnabled },
       nextEnabled ? '已启用破甲预设编排' : '已关闭破甲预设编排',
     );
   };
 
   const handleSelectPreset = (id: string) => {
-    if (id === config.activePresetId) return;
-    const target = config.presets.find((p) => p.id === id);
-    persistNow({ ...config, activePresetId: id }, `已切换至「${target?.name || '方案'}」`);
+    const current = latestConfigRef.current;
+    if (id === current.activePresetId) return;
+    const target = current.presets.find((p) => p.id === id);
+    persistNow({ ...current, activePresetId: id }, `已切换至「${target?.name || '方案'}」`);
     setStripTagDraft(target?.stripTags.join(', ') || '');
     setStopStringsDraft(target?.stopStrings.join('\n') || '');
     setEntrySearch('');
@@ -532,15 +548,16 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
   };
 
   const handleAddPreset = () => {
-    if (config.presets.length >= TAVERN_JAILBREAK_MAX_PRESETS) {
+    const current = latestConfigRef.current;
+    if (current.presets.length >= TAVERN_JAILBREAK_MAX_PRESETS) {
       setErrorNotice(`最多可保存 ${TAVERN_JAILBREAK_MAX_PRESETS} 套方案，请先删除旧方案。`);
       return;
     }
-    const created = createEmptyTavernJailbreakPreset(`方案 ${config.presets.length + 1}`);
+    const created = createEmptyTavernJailbreakPreset(`方案 ${current.presets.length + 1}`);
     persistNow({
-      ...config,
+      ...current,
       activePresetId: created.id,
-      presets: [...config.presets, created],
+      presets: [...current.presets, created],
     }, `已新建「${created.name}」`);
     setStripTagDraft('');
     setStopStringsDraft('');
@@ -548,7 +565,8 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
   };
 
   const handleDuplicatePreset = () => {
-    if (config.presets.length >= TAVERN_JAILBREAK_MAX_PRESETS) {
+    const current = latestConfigRef.current;
+    if (current.presets.length >= TAVERN_JAILBREAK_MAX_PRESETS) {
       setErrorNotice(`最多可保存 ${TAVERN_JAILBREAK_MAX_PRESETS} 套方案，请先删除旧方案。`);
       return;
     }
@@ -562,17 +580,25 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
       updatedAt: Date.now(),
     };
     persistNow({
-      ...config,
+      ...current,
       activePresetId: copy.id,
-      presets: [...config.presets, copy],
+      presets: [...current.presets, copy],
     }, `已复制「${copy.name}」`);
   };
 
   const handleDeletePreset = () => {
-    if (config.presets.length <= 1) return;
-    const remaining = config.presets.filter((preset) => preset.id !== activePreset.id);
+    const current = latestConfigRef.current;
+    if (current.presets.length <= 1) return;
+    if (
+      typeof window !== 'undefined'
+      && typeof window.confirm === 'function'
+      && !window.confirm(`确定永久删除预设方案「${activePreset.name}」（共 ${activePreset.entries.length} 条条目）吗？此操作无法撤销。`)
+    ) {
+      return;
+    }
+    const remaining = current.presets.filter((preset) => preset.id !== activePreset.id);
     persistNow({
-      ...config,
+      ...current,
       activePresetId: remaining[0].id,
       presets: remaining,
     }, `已删除「${activePreset.name}」`);

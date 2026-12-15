@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { isNonComposingEnter } from '../../utils/ime';
 import {
   HardwareLorebookEngine,
   HARDWARE_LOREBOOK_TOY_PATTERNS,
@@ -248,7 +249,7 @@ const TavernHardwareLorebookPanel: React.FC = () => {
           <input
             value={testText}
             onChange={(event) => setTestText(event.target.value)}
-            onKeyDown={(event) => event.key === 'Enter' && runPreview()}
+            onKeyDown={(event) => isNonComposingEnter(event) && runPreview()}
             placeholder="输入一句话测试触发规则"
             className="min-w-0 flex-1 rounded-xl border border-pink-100 bg-white p-2 text-[10px] text-slate-700 outline-none focus:border-pink-300"
           />

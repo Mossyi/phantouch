@@ -275,7 +275,7 @@ export const loadTavernCostumeStore = (): TavernCostumeStoreMap => {
 export const saveTavernCostumeStore = (map: TavernCostumeStoreMap): boolean => {
   const normalized = normalizeCostumeStoreMap(map);
   const res = writeLargeTavernValue(TAVERN_COSTUMES_STORAGE_KEY, JSON.stringify(normalized));
-  const ok = res.persisted;
+  const ok = res.persisted || res.offloadedToIdb;
   if (ok) {
     if (typeof window !== 'undefined') {
       try {

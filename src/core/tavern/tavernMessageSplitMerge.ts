@@ -95,12 +95,11 @@ export const splitMessageByParagraphs = <T extends SplittableMessage>(
   return { nextMessages, createdCount: replacements.length };
 };
 
-export const canMergeWithPrevious = <T extends SplittableMessage>(
+export const canMergeWithPreviousAt = <T extends SplittableMessage>(
   messages: readonly T[],
-  targetMsgId: string,
+  idx: number,
 ): boolean => {
-  const idx = messages.findIndex((m) => m.id === targetMsgId);
-  if (idx <= 0) return false;
+  if (idx <= 0 || idx >= messages.length) return false;
   const prev = messages[idx - 1];
   const curr = messages[idx];
   if (prev.role !== curr.role || Boolean(prev.hiddenFromAi) !== Boolean(curr.hiddenFromAi)) return false;
@@ -108,6 +107,14 @@ export const canMergeWithPrevious = <T extends SplittableMessage>(
     return false;
   }
   return true;
+};
+
+export const canMergeWithPrevious = <T extends SplittableMessage>(
+  messages: readonly T[],
+  targetMsgId: string,
+): boolean => {
+  const idx = messages.findIndex((m) => m.id === targetMsgId);
+  return canMergeWithPreviousAt(messages, idx);
 };
 
 export const getMergeAttachmentLimitViolation = <T extends SplittableMessage>(

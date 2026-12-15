@@ -1,6 +1,6 @@
 import { estimateTavernTokenCount } from './tavernMemory';
 import { expandTavernMacros, type TavernMacroContext } from './tavernMacros';
-import { readParsedLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
+import { readParsedLargeTavernValue, readParsedLargeTavernValueReadonly, writeLargeTavernValue } from './tavernLargeStorage';
 import { immersiveHistoryText } from './immersiveEnvelope';
 import { applyStRegexScripts, hasNestedQuantifierRisk, type SillyTavernRegexScript } from './tavernRegexScripts';
 
@@ -897,14 +897,20 @@ export const normalizeTavernWorldbooks = (value: unknown): TavernWorldbook[] => 
   return books;
 };
 
+const parseWorldbooksFromRaw = (raw: string | null): TavernWorldbook[] => {
+  try {
+    return normalizeTavernWorldbooks(JSON.parse(raw || '[]'));
+  } catch {
+    return [];
+  }
+};
+
 export const loadTavernWorldbooks = (): TavernWorldbook[] =>
-  readParsedLargeTavernValue(TAVERN_WORLDBOOK_STORAGE_KEY, (raw) => {
-    try {
-      return normalizeTavernWorldbooks(JSON.parse(raw || '[]'));
-    } catch {
-      return [];
-    }
-  });
+  readParsedLargeTavernValue(TAVERN_WORLDBOOK_STORAGE_KEY, parseWorldbooksFromRaw);
+
+/** 只读免深拷贝版本：仅供补全、词条扫描、只读统计等高频热路径使用，调用方禁止修改返回数组或条目 */
+export const loadTavernWorldbooksReadonly = (): readonly TavernWorldbook[] =>
+  readParsedLargeTavernValueReadonly(TAVERN_WORLDBOOK_STORAGE_KEY, parseWorldbooksFromRaw);
 
 export const saveTavernWorldbooks = (books: unknown): boolean => {
   try {
@@ -917,15 +923,21 @@ export const saveTavernWorldbooks = (books: unknown): boolean => {
       TAVERN_WORLDBOOK_STORAGE_KEY,
       JSON.stringify(normalizeTavernWorldbooks(books)),
     );
+    const accepted = res.persisted || res.offloadedToIdb;
     if (res.persisted) {
       dispatchChanged();
+    } else if (res.offloadedToIdb) {
+      // Wave 55: 大体积直写 IDB 已先暂存缓存，立即广播供 UI/聊天页同步，并在 IDB 落盘完成或失败回滚后再补一次校准
+      dispatchChanged();
+      void res.completion.then(() => {
+        dispatchChanged();
+      });
     } else {
-      // Wave 54: 超大世界书卸载至 IndexedDB 落盘成功后补发变更事件，避免聊天页与管理页读到陈旧状态
       void res.completion.then(({ persisted: asyncPersisted }) => {
         if (asyncPersisted) dispatchChanged();
       });
     }
-    return res.persisted;
+    return accepted;
   } catch {
     return false;
   }

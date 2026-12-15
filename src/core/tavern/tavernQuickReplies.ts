@@ -241,8 +241,15 @@ export const saveTavernQuickReplySets = (sets: TavernQuickReplySet[]): boolean =
   try {
     const normalized = deduplicateQuickReplySets(sets);
     const res = writeLargeTavernValue(TAVERN_QUICK_REPLIES_STORAGE_KEY, JSON.stringify(normalized));
-    if (res.persisted) emitTavernSyncMutation('presets', 'all', 'upsert');
-    return res.persisted;
+    const accepted = res.persisted || res.offloadedToIdb;
+    if (res.persisted) {
+      emitTavernSyncMutation('presets', 'all', 'upsert');
+    } else {
+      void res.completion.then(({ persisted: asyncPersisted }) => {
+        if (asyncPersisted) emitTavernSyncMutation('presets', 'all', 'upsert');
+      });
+    }
+    return accepted;
   } catch {
     return false;
   }

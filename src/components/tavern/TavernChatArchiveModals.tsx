@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { isNonComposingEnter } from '../../utils/ime';
 import { Archive, Check, Copy, Download, GitBranch, IdCard, Pencil, Save, Search, Sparkles, Tag, Trash2, Upload, X } from 'lucide-react';
 import { MAX_TAVERN_CHAT_ARCHIVES, type TavernChatArchive } from '../../core/tavern/tavernData';
 
@@ -281,7 +282,7 @@ export const TavernArchivesModal: React.FC<TavernArchivesModalProps> = ({
                           value={archiveRenameDraft}
                           onChange={(event) => onChangeRenameDraft(event.target.value)}
                           onKeyDown={(event) => {
-                            if (event.key === 'Enter') {
+                            if (isNonComposingEnter(event)) {
                               onCommitRename(archive);
                             } else if (event.key === 'Escape') {
                               event.preventDefault();
@@ -351,7 +352,7 @@ export const TavernArchivesModal: React.FC<TavernArchivesModalProps> = ({
                             maxLength={16}
                             onChange={(e) => setTagDraft(e.target.value)}
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
+                              if (isNonComposingEnter(e)) {
                                 e.preventDefault();
                                 addTagToArchive(archive, tagDraft);
                               }

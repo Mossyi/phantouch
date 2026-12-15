@@ -115,6 +115,7 @@ export const TavernCardRevisionsModal: React.FC<TavernCardRevisionsModalProps> =
                       <button
                         type="button"
                         onClick={() => {
+                          if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(`确定删除修订快照「${rev.reason}」吗？`)) return;
                           deleteCardRevision(card.id, rev.id);
                           setRefreshTick((n) => n + 1);
                         }}

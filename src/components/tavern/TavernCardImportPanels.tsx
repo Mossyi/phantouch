@@ -1,4 +1,5 @@
 import React from 'react';
+import { isNonComposingEnter } from '../../utils/ime';
 import { Check, ClipboardPaste, Download, Link2, RefreshCw, Save, WandSparkles, X } from 'lucide-react';
 import type { TavernCharacterCard } from '../../core/tavern/tavernTypes';
 
@@ -98,7 +99,7 @@ export const TavernCardImportPanels: React.FC<TavernCardImportPanelsProps> = ({
             if (cardUrlError) setCardUrlError(null);
           }}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && !isImporting) {
+            if (isNonComposingEnter(event) && !isImporting) {
               event.preventDefault();
               void handleImportCardFromUrl();
             }

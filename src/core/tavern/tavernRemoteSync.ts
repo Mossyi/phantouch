@@ -38,26 +38,31 @@ import {
 import { saveTavernAutoBackupAsync } from './tavernChatBackups';
 import type { TavernAuthorNoteState } from './tavernAuthorNote';
 import type { TavernGenerationConfig } from './tavernGeneration';
+import { waitForLargeTavernWriteAsync } from './tavernLargeStorage';
 import {
   loadTavernWorldbooks,
   saveTavernWorldbooks,
+  TAVERN_WORLDBOOK_STORAGE_KEY,
   TAVERN_WORLDBOOKS_CHANGED_EVENT,
   type TavernWorldbook,
 } from './tavernWorldbooks';
 import {
   loadTavernJailbreakConfig,
-  saveTavernJailbreakConfig,
+  trySaveTavernJailbreakConfig,
   TAVERN_JAILBREAK_EVENT,
+  TAVERN_JAILBREAK_STORAGE_KEY,
   type TavernJailbreakConfig,
 } from './tavernJailbreak';
 import {
   loadTavernQuickReplySets,
   saveTavernQuickReplySets,
+  TAVERN_QUICK_REPLIES_STORAGE_KEY,
   type TavernQuickReplySet,
 } from './tavernQuickReplies';
 import {
   loadGlobalStRegexScripts,
   saveGlobalStRegexScripts,
+  TAVERN_ST_REGEX_STORAGE_KEY,
   type SillyTavernRegexScript,
 } from './tavernRegexScripts';
 import {
@@ -1489,7 +1494,12 @@ export const pullTavernDataFromNas = async (
           if (item.kind === 'worldbooks') {
             const remoteBooks = Array.isArray(decrypted) ? decrypted as TavernWorldbook[] : [];
             if (mode === 'overwrite') {
-              runWithoutSyncEcho(() => saveTavernWorldbooks(remoteBooks));
+              const accepted = runWithoutSyncEcho(() => saveTavernWorldbooks(remoteBooks));
+              const pending = await waitForLargeTavernWriteAsync(TAVERN_WORLDBOOK_STORAGE_KEY);
+              const durable = accepted && (!pending || pending.persisted);
+              if (!durable) {
+                throw new Error('世界书本地落盘失败，未推进同步状态');
+              }
               result.worldbooksRestored += remoteBooks.length;
               restoredKeys.add(key);
               nextHashes[key] = await computeDeterministicHashAsync('worldbooks', remoteBooks);
@@ -1506,7 +1516,12 @@ export const pullTavernDataFromNas = async (
                 }
               }
               if (changed > 0) {
-                runWithoutSyncEcho(() => saveTavernWorldbooks([...byId.values()]));
+                const accepted = runWithoutSyncEcho(() => saveTavernWorldbooks([...byId.values()]));
+                const pending = await waitForLargeTavernWriteAsync(TAVERN_WORLDBOOK_STORAGE_KEY);
+                const durable = accepted && (!pending || pending.persisted);
+                if (!durable) {
+                  throw new Error('合并世界书本地落盘失败，未推进同步状态');
+                }
                 result.worldbooksRestored += changed;
                 if (localBooks.length === 0) {
                   nextHashes[key] = await computeDeterministicHashAsync('worldbooks', remoteBooks);
@@ -1524,15 +1539,24 @@ export const pullTavernDataFromNas = async (
               result.skipped += 1;
               continue;
             }
+            const verifyLargeSave = async (accepted: boolean, storageKey: string, label: string) => {
+              const pending = await waitForLargeTavernWriteAsync(storageKey);
+              if (!accepted || (pending && !pending.persisted)) {
+                throw new Error(`${label}本地落盘失败，未推进同步状态`);
+              }
+            };
             if (mode === 'overwrite') {
               if (remotePresets.jailbreakConfig) {
-                runWithoutSyncEcho(() => saveTavernJailbreakConfig(remotePresets.jailbreakConfig));
+                const jbRes = runWithoutSyncEcho(() => trySaveTavernJailbreakConfig(remotePresets.jailbreakConfig));
+                await verifyLargeSave(jbRes.persisted, TAVERN_JAILBREAK_STORAGE_KEY, '破甲配置');
               }
               if (Array.isArray(remotePresets.quickReplySets)) {
-                runWithoutSyncEcho(() => saveTavernQuickReplySets(remotePresets.quickReplySets));
+                const qrOk = runWithoutSyncEcho(() => saveTavernQuickReplySets(remotePresets.quickReplySets));
+                await verifyLargeSave(qrOk, TAVERN_QUICK_REPLIES_STORAGE_KEY, '快捷回复');
               }
               if (Array.isArray(remotePresets.globalRegexScripts)) {
-                runWithoutSyncEcho(() => saveGlobalStRegexScripts(remotePresets.globalRegexScripts));
+                const rxOk = runWithoutSyncEcho(() => saveGlobalStRegexScripts(remotePresets.globalRegexScripts));
+                await verifyLargeSave(rxOk, TAVERN_ST_REGEX_STORAGE_KEY, '全局正则');
               }
               if (remotePresets.playerProfile) {
                 runWithoutSyncEcho(() => store.importPlayerProfile(remotePresets.playerProfile));
@@ -1562,10 +1586,11 @@ export const pullTavernDataFromNas = async (
                   (p) => p && typeof p.id === 'string' && !existingIds.has(p.id),
                 );
                 if (missingPresets.length > 0) {
-                  runWithoutSyncEcho(() => saveTavernJailbreakConfig({
+                  const jbRes = runWithoutSyncEcho(() => trySaveTavernJailbreakConfig({
                     ...localJb,
                     presets: [...localJb.presets, ...missingPresets],
                   }));
+                  await verifyLargeSave(jbRes.persisted, TAVERN_JAILBREAK_STORAGE_KEY, '破甲配置');
                 }
               }
               if (Array.isArray(remotePresets.quickReplySets)) {
@@ -1575,7 +1600,8 @@ export const pullTavernDataFromNas = async (
                   (s) => s && typeof s.id === 'string' && !existingIds.has(s.id),
                 );
                 if (missingQr.length > 0) {
-                  runWithoutSyncEcho(() => saveTavernQuickReplySets([...localQr, ...missingQr]));
+                  const qrOk = runWithoutSyncEcho(() => saveTavernQuickReplySets([...localQr, ...missingQr]));
+                  await verifyLargeSave(qrOk, TAVERN_QUICK_REPLIES_STORAGE_KEY, '快捷回复');
                 }
               }
               if (Array.isArray(remotePresets.globalRegexScripts)) {
@@ -1585,7 +1611,8 @@ export const pullTavernDataFromNas = async (
                   (s) => s && typeof s.id === 'string' && !existingIds.has(s.id),
                 );
                 if (missingRx.length > 0) {
-                  runWithoutSyncEcho(() => saveGlobalStRegexScripts([...localRx, ...missingRx]));
+                  const rxOk = runWithoutSyncEcho(() => saveGlobalStRegexScripts([...localRx, ...missingRx]));
+                  await verifyLargeSave(rxOk, TAVERN_ST_REGEX_STORAGE_KEY, '全局正则');
                 }
               }
               if (remotePresets.playerProfile) {

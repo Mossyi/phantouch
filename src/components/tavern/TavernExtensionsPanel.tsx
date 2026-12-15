@@ -602,10 +602,19 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
   };
 
   const handleRemoveQuickReplyItem = (setId: string, itemId: string) => {
+    const targetSet = qrSets.find((s) => s.id === setId);
+    const targetItem = targetSet?.items.find((it) => it.id === itemId);
+    const willRemoveWholeSet = Boolean(targetSet && targetSet.items.length <= 1);
+    const confirmMsg = willRemoveWholeSet
+      ? `「${targetItem?.label || '该按钮'}」是快捷组「${targetSet?.name || ''}」的最后一条按钮，移除后将一并删除整个快捷组，确定继续吗？`
+      : `确定移除快捷按钮「${targetItem?.label || '未命名'}」吗？`;
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(confirmMsg)) {
+      return;
+    }
     const next = qrSets
       .map((s) => (s.id === setId ? { ...s, items: s.items.filter((it) => it.id !== itemId), updatedAt: Date.now() } : s))
       .filter((s) => s.items.length > 0);
-    commitQrSets(next, '已移除快捷按钮');
+    commitQrSets(next, willRemoveWholeSet ? '已移除按钮并清理空快捷组' : '已移除快捷按钮');
   };
 
   const handleToggleQrSetCardBinding = (setId: string, cardId: string) => {
@@ -1367,6 +1376,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                       type="button"
                       aria-label={`删除正则方案 ${preset.name}`}
                       onClick={() => {
+                        if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(`确定删除正则方案「${preset.name}」吗？`)) return;
                         saveTavernRegexPresets(regexPresets.filter((p) => p.id !== preset.id));
                         setRegexPresets(loadTavernRegexPresets());
                         flashNotice(`已删除正则方案「${preset.name}」`);

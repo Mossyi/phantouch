@@ -103,7 +103,8 @@ export const loadTavernBackgrounds = (): TavernSceneBackground[] => {
 
 export const saveTavernBackgrounds = (items: TavernSceneBackground[]): boolean => {
   const normalized = normalizeTavernBackgrounds(items);
-  return writeLargeTavernValue(TAVERN_BACKGROUND_LIBRARY_KEY, JSON.stringify(normalized)).persisted;
+  const res = writeLargeTavernValue(TAVERN_BACKGROUND_LIBRARY_KEY, JSON.stringify(normalized));
+  return res.persisted || res.offloadedToIdb;
 };
 
 export const isAutoBackgroundSwitchEnabled = (): boolean => {

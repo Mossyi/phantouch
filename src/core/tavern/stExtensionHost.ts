@@ -213,7 +213,8 @@ export const saveInstalledStExtensions = (
       .slice(0, MAX_ST_EXTENSIONS)
       .map((item, idx) => normalizeInstalledStExtension(item, idx))
       .filter((item): item is InstalledStExtension => Boolean(item));
-    const ok = writeLargeTavernValue(ST_EXTENSION_STORAGE_KEY, JSON.stringify(normalized)).persisted;
+    const res = writeLargeTavernValue(ST_EXTENSION_STORAGE_KEY, JSON.stringify(normalized));
+    const ok = res.persisted || res.offloadedToIdb;
     if (ok && !options?.silent && typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
       try {
         window.dispatchEvent(new CustomEvent(TAVERN_ST_EXTENSIONS_CHANGED_EVENT));

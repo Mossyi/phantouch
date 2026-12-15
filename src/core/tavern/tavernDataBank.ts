@@ -260,7 +260,8 @@ const pruneOrphanDataBankVectors = (docs: TavernDataBankDoc[]) => {
 export const saveTavernDataBankDocs = (docs: TavernDataBankDoc[]): boolean => {
   if (docs.length > MAX_DATA_BANK_DOCS || docs.some((doc) => doc.chunks.length > MAX_DATA_BANK_CHUNKS_PER_DOC)) return false;
   const normalized = normalizeDataBankDocs(docs);
-  const ok = writeLargeTavernValue(TAVERN_DATA_BANK_KEY, JSON.stringify(normalized)).persisted;
+  const res = writeLargeTavernValue(TAVERN_DATA_BANK_KEY, JSON.stringify(normalized));
+  const ok = res.persisted || res.offloadedToIdb;
   if (ok) pruneOrphanDataBankVectors(normalized);
   return ok;
 };

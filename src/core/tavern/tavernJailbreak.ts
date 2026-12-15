@@ -848,10 +848,10 @@ export const trySaveTavernJailbreakConfig = (
   let persisted = true;
   if (typeof localStorage !== 'undefined' || typeof indexedDB !== 'undefined') {
     const res = writeLargeTavernValue(TAVERN_JAILBREAK_STORAGE_KEY, JSON.stringify(normalized));
-    persisted = res.persisted;
-    if (!persisted) {
+    persisted = res.persisted || res.offloadedToIdb;
+    if (!res.persisted) {
       void res.completion.then(({ persisted: asyncPersisted }) => {
-        if (asyncPersisted) dispatchChanged();
+        if (asyncPersisted && !res.offloadedToIdb) dispatchChanged();
       });
     }
   }

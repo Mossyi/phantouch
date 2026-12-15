@@ -55,7 +55,26 @@ export const TavernPlayerPresetsTab: React.FC = () => {
   const [, setBindingRefreshTick] = useState(0);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const draftRef = useScrollIntoView<HTMLDivElement>(draft ? (draft.id || 'new-preset') : null);
-  useOverlayBack(() => setDraft(null), Boolean(draft) && panel === 'presets');
+  const closeDraftWithGuard = () => {
+    if (draft) {
+      const existing = draft.id ? profile.presets.find((p) => p.id === draft.id) : null;
+      const isDirty = existing
+        ? (
+            draft.name !== existing.name
+            || draft.description !== existing.description
+            || draft.prompt !== existing.prompt
+            || draft.position !== (existing.position || 'in_prompt')
+            || draft.depth !== (existing.depth ?? 2)
+            || draft.role !== (existing.role || 'system')
+          )
+        : Boolean(draft.name.trim() || draft.description.trim() || draft.prompt.trim());
+      if (isDirty && typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm('当前玩家预设草稿有未保存修改，确定放弃并关闭吗？')) {
+        return;
+      }
+    }
+    setDraft(null);
+  };
+  useOverlayBack(() => closeDraftWithGuard(), Boolean(draft) && panel === 'presets');
   // 提示条自动消失的定时器：卸载时清理，并在新提示到来时重置，避免上一条的定时器提前清掉新提示。
   const noticeTimerRef = useRef<number | null>(null);
   useEffect(() => {
@@ -274,7 +293,7 @@ export const TavernPlayerPresetsTab: React.FC = () => {
               <div ref={draftRef} className="scroll-mt-3 space-y-3 rounded-2xl border border-pink-200 bg-pink-50/50 p-3 shadow-xs">
                 <div className="flex items-center justify-between">
                   <h4 className="text-[11px] font-black text-pink-700">{draft.id ? '编辑玩家预设' : '新建玩家预设'}</h4>
-                  <button type="button" onClick={() => setDraft(null)} className="rounded-lg p-1 text-slate-400 hover:bg-white"><X className="h-4 w-4" /></button>
+                  <button type="button" onClick={closeDraftWithGuard} className="rounded-lg p-1 text-slate-400 hover:bg-white"><X className="h-4 w-4" /></button>
                 </div>
                 <label className="block text-[10px] font-black text-slate-700">预设名称
                   <input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} maxLength={80} placeholder="例如：校园剧情中的我" className="mt-1 w-full rounded-xl border border-pink-100 bg-white p-2.5 text-xs text-slate-800" />
