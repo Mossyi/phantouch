@@ -36,7 +36,7 @@ export const isRetryableKeyOrChannelError = (errorOrStatus: unknown): boolean =>
   }
   const msg = String(err.message || errorOrStatus || '').toLowerCase();
   if (/abort|cancel|取消|中断/.test(msg)) return false;
-  return /\b(?:429|401|403|408|500|502|503|504|529)\b|rate\s*limit|too\s*many\s*requests|quota|overloaded|timeout|timed\s*out|econnreset|network|fetch\s*failed|限流|超频|配额|超时|繁忙|不可用|超过\s*\d+\s*秒|网络请求未建立|网络连接/.test(msg);
+  return /\b(?:429|401|403|408|500|502|503|504|529)\b|rate\s*limit|too\s*many\s*requests|quota|overloaded|internal\s+server\s+error|temporarily\s+unavailable|timeout|timed\s*out|econnreset|network|fetch\s*failed|限流|超频|配额|超时|繁忙|不可用|超过\s*\d+\s*秒|网络请求未建立|网络连接/.test(msg);
 };
 
 const normalizeKeyCooldownPoolScope = (poolId: string): string => {
@@ -101,7 +101,7 @@ export const isTransientSingleKeyRetryError = (errorOrStatus: unknown): boolean 
   }
   const msg = String(err.message || errorOrStatus || '').toLowerCase();
   if (/\b(?:401|403|400|422)\b|abort|cancel|取消|中断|invalid.*key|unauthorized/.test(msg)) return false;
-  return /\b(?:408|429|500|502|503|504|529)\b|rate\s*limit|too\s*many\s*requests|overloaded|timeout|timed\s*out|econnreset|network|fetch\s*failed|限流|超频|超时|繁忙|不可用|超过\s*\d+\s*秒|网络请求未建立|网络连接/.test(msg);
+  return /\b(?:408|429|500|502|503|504|529)\b|rate\s*limit|too\s*many\s*requests|overloaded|internal\s+server\s+error|temporarily\s+unavailable|timeout|timed\s*out|econnreset|network|fetch\s*failed|限流|超频|超时|繁忙|不可用|超过\s*\d+\s*秒|网络请求未建立|网络连接/.test(msg);
 };
 
 export const markApiKeyPoolFailure = (poolId: string, apiKey: string, statusCode?: number, retryAfterMs?: number): void => {

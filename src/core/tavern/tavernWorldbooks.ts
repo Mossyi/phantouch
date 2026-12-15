@@ -908,14 +908,24 @@ export const loadTavernWorldbooks = (): TavernWorldbook[] =>
 
 export const saveTavernWorldbooks = (books: unknown): boolean => {
   try {
-    const persisted = writeLargeTavernValue(
+    const dispatchChanged = () => {
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        window.dispatchEvent(new CustomEvent(TAVERN_WORLDBOOKS_CHANGED_EVENT));
+      }
+    };
+    const res = writeLargeTavernValue(
       TAVERN_WORLDBOOK_STORAGE_KEY,
       JSON.stringify(normalizeTavernWorldbooks(books)),
-    ).persisted;
-    if (persisted && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-      window.dispatchEvent(new CustomEvent(TAVERN_WORLDBOOKS_CHANGED_EVENT));
+    );
+    if (res.persisted) {
+      dispatchChanged();
+    } else {
+      // Wave 54: 超大世界书卸载至 IndexedDB 落盘成功后补发变更事件，避免聊天页与管理页读到陈旧状态
+      void res.completion.then(({ persisted: asyncPersisted }) => {
+        if (asyncPersisted) dispatchChanged();
+      });
     }
-    return persisted;
+    return res.persisted;
   } catch {
     return false;
   }

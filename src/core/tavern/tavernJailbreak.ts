@@ -836,18 +836,26 @@ export const trySaveTavernJailbreakConfig = (
   options?: { silent?: boolean },
 ): { config: TavernJailbreakConfig; persisted: boolean } => {
   const normalized = normalizeTavernJailbreakConfig(value);
+  const dispatchChanged = () => {
+    if (!options?.silent && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      try {
+        window.dispatchEvent(new CustomEvent(TAVERN_JAILBREAK_EVENT, { detail: normalized }));
+      } catch {
+        // ignore in non-DOM test environments
+      }
+    }
+  };
   let persisted = true;
   if (typeof localStorage !== 'undefined' || typeof indexedDB !== 'undefined') {
     const res = writeLargeTavernValue(TAVERN_JAILBREAK_STORAGE_KEY, JSON.stringify(normalized));
     persisted = res.persisted;
-  }
-  if (persisted && !options?.silent && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-    try {
-      window.dispatchEvent(new CustomEvent(TAVERN_JAILBREAK_EVENT, { detail: normalized }));
-    } catch {
-      // ignore in non-DOM test environments
+    if (!persisted) {
+      void res.completion.then(({ persisted: asyncPersisted }) => {
+        if (asyncPersisted) dispatchChanged();
+      });
     }
   }
+  if (persisted) dispatchChanged();
   return { config: normalized, persisted };
 };
 

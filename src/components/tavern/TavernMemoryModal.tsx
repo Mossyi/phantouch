@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { Braces, Brain, RotateCcw, Save, Sparkles, Square, Trash2, X } from 'lucide-react';
+import { useOverlayBack } from './useOverlayBack';
 import {
   createEpisodicChunk,
   rollbackTavernMemorySummary,
@@ -99,6 +100,8 @@ export const TavernMemoryModal: React.FC<TavernMemoryModalProps> = ({
     onClose();
   };
 
+  useOverlayBack(handleCloseWithGuard, open);
+
   if (!open) return null;
 
   const hasCardContextOverride = memoryDraft.contextWindowTokens !== undefined || memoryDraft.historyMessages !== undefined;
@@ -125,8 +128,16 @@ export const TavernMemoryModal: React.FC<TavernMemoryModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm">
-      <div className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/[0.98] backdrop-blur-xl shadow-2xl">
+    <div
+      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm"
+      onClick={handleCloseWithGuard}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[90vh] supports-[height:100dvh]:max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-pink-200/90 bg-white/[0.98] backdrop-blur-xl shadow-2xl"
+      >
         <div className="flex items-start justify-between border-b border-pink-100 px-4 py-3">
           <div>
             <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-800">
@@ -287,7 +298,24 @@ export const TavernMemoryModal: React.FC<TavernMemoryModalProps> = ({
             <div className="mt-2 flex flex-wrap gap-1.5">
               {memorySummaryLoading ? <button type="button" onClick={onAbortSummary} className="flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[9px] font-bold text-rose-700"><Square className="h-3 w-3 fill-current" />停止总结</button> : <button type="button" onClick={() => { const saved = persistMemory(memoryDraft); if (saved) onRunMemorySummary(saved); }} className="flex items-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 px-3 py-2 text-[9px] font-black text-white shadow-sm active:scale-95"><Sparkles className="h-3 w-3" />AI 更新摘要</button>}
               <button type="button" onClick={() => { const next = rollbackTavernMemorySummary(memoryDraft); if (next.summary === memoryDraft.summary) setMemorySummaryError('没有可回滚的上一版摘要。'); else persistMemory(next); }} className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-[9px] font-bold text-slate-600 hover:bg-slate-50"><RotateCcw className="h-3 w-3" />回滚上一版</button>
-              <button type="button" onClick={() => setMemoryDraft({ ...memoryDraft, summary: '', previousSummary: '', summarizedThroughMessageId: undefined, updatedAt: undefined })} className="flex items-center gap-1 rounded-xl border border-rose-100 bg-rose-50/80 px-3 py-2 text-[9px] font-bold text-rose-600 hover:bg-rose-100"><Trash2 className="h-3 w-3" />清空摘要</button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (memoryDraft.summary.trim() && typeof window !== 'undefined' && !window.confirm('确定清空当前分支剧情摘要吗？清空后仍可通过「回滚上一版」恢复。')) {
+                    return;
+                  }
+                  setMemoryDraft({
+                    ...memoryDraft,
+                    previousSummary: memoryDraft.summary.trim() ? memoryDraft.summary : memoryDraft.previousSummary,
+                    summary: '',
+                    summarizedThroughMessageId: undefined,
+                    updatedAt: undefined,
+                  });
+                }}
+                className="flex items-center gap-1 rounded-xl border border-rose-100 bg-rose-50/80 px-3 py-2 text-[9px] font-bold text-rose-600 hover:bg-rose-100"
+              >
+                <Trash2 className="h-3 w-3" />清空摘要
+              </button>
               <button
                 type="button"
                 disabled={!memoryDraft.summary.trim()}
@@ -397,6 +425,9 @@ export const TavernMemoryModal: React.FC<TavernMemoryModalProps> = ({
                         <button
                           type="button"
                           onClick={() => {
+                            if (typeof window !== 'undefined' && !window.confirm(`确定删除章节分卷「${ep.chapterTitle}」吗？此操作无法撤销。`)) {
+                              return;
+                            }
                             const next = {
                               ...memoryDraft,
                               episodicChunks: (memoryDraft.episodicChunks || []).filter((c) => c.id !== ep.id),
@@ -506,6 +537,54 @@ export const TavernMemoryModal: React.FC<TavernMemoryModalProps> = ({
                 ))}
               </div>
             )}
+            {(memoryDraft.blockedMessageIds?.length || 0) > 0 && (
+              <div
+                data-testid="memory-blocked-recall-list"
+                className="mt-2.5 space-y-1.5 rounded-xl border border-amber-200/80 bg-amber-50/55 p-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[9px] font-black text-amber-900">
+                    已屏蔽原文（{memoryDraft.blockedMessageIds!.length} 条）
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="memory-unblock-all-btn"
+                    onClick={() => setMemoryDraft({ ...memoryDraft, blockedMessageIds: [] })}
+                    className="rounded-md border border-amber-300 bg-white px-2 py-0.5 text-[8.5px] font-bold text-amber-800 hover:bg-amber-100"
+                  >
+                    全部恢复
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {memoryDraft.blockedMessageIds!.map((blockedId) => {
+                    const matchedMsg = messages.find((m) => m.id === blockedId);
+                    const snippet = matchedMsg?.content
+                      ? matchedMsg.content.replace(/\s+/g, ' ').trim().slice(0, 18)
+                      : blockedId;
+                    return (
+                      <span
+                        key={blockedId}
+                        className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-white px-2 py-0.5 text-[8.5px] font-semibold text-slate-700"
+                        title={matchedMsg?.content?.slice(0, 120) || blockedId}
+                      >
+                        <span className="max-w-[110px] truncate">{snippet}</span>
+                        <button
+                          type="button"
+                          onClick={() => setMemoryDraft({
+                            ...memoryDraft,
+                            blockedMessageIds: (memoryDraft.blockedMessageIds || []).filter((id) => id !== blockedId),
+                          })}
+                          className="font-black text-emerald-700 hover:text-emerald-900"
+                          aria-label={`解除屏蔽 ${blockedId}`}
+                        >
+                          恢复
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="rounded-2xl border border-pink-100 bg-white/90 p-3 space-y-2">
@@ -562,7 +641,7 @@ export const TavernMemoryModal: React.FC<TavernMemoryModalProps> = ({
           <p className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[9px] leading-relaxed text-amber-800">摘要仅保存剧情事实。历史中的硬件描述不会被当作当前动作重放，急停与动作审核仍由 App 安全层决定。</p>
         </div>
 
-        <div className="grid grid-cols-2 gap-2 border-t border-pink-100 p-3">
+        <div className="grid grid-cols-2 gap-2 border-t border-pink-100 px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]">
           <button onClick={handleCloseWithGuard} className="rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50 transition active:scale-95">取消</button>
           <button onClick={() => { const saved = persistMemory(memoryDraft); if (saved) { initialDraftSnapshotRef.current = JSON.stringify(saved); onClose(); onNotice('长期记忆设置已保存'); } }} className="flex items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 py-2.5 text-xs font-black text-white shadow-sm shadow-pink-500/20 active:scale-95"><Save className="h-4 w-4" />{isMemoryDirty ? '保存记忆 *' : '保存记忆'}</button>
         </div>

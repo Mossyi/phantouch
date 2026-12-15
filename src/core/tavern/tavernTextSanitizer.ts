@@ -6,8 +6,19 @@
  */
 
 import { shieldNonThinkingCode } from './tavernCodeShield';
-import { stripRpgTags } from './tavernRpg';
 import { composeImmersiveEnvelope, immersiveBodyText, splitImmersiveReply } from './immersiveEnvelope';
+
+// Wave 54: 内联极简 RPG 标签剥离正则，解除 tavern-text-core / ai-client 对 tavern-rpg-legacy 的静态依赖
+const RPG_BLOCK_REGEX = /<!--\s*RPG\b[\s\S]*?-->/gi;
+const RPG_UNCLOSED_REGEX = /<!--\s*RPG\b[\s\S]*$/i;
+const RPG_ALT_BLOCK_REGEX = /<\s*RPG\s*>[\s\S]*?<\/\s*RPG\s*>/gi;
+const STREAMING_PARTIAL_RPG_COMMENT = /<!?-{0,2}\s*(?:R(?:P(?:G)?)?)?$/i;
+const stripRpgTags = (text: string, isStreaming = false): string => {
+  if (!text) return '';
+  let result = text.replace(RPG_BLOCK_REGEX, '').replace(RPG_ALT_BLOCK_REGEX, '').replace(RPG_UNCLOSED_REGEX, '');
+  if (isStreaming) result = result.replace(STREAMING_PARTIAL_RPG_COMMENT, '');
+  return result;
+};
 
 // 匹配成对的思考/推理块（支持多重尖括号，如 <<think>...</think>>、Claude/Gemini <thinking>/<thought>、豆包 <seed:think>、HTML实体 &lt;think&gt;，以及特殊模型令牌）
 // 严格要求标签名边界，避免误杀 <thoughts>/<thinker> 或 ```thinkphp 代码块；使用内层优先循环处理同名嵌套块防泄露

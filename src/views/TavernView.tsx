@@ -96,17 +96,28 @@ export const TavernView: React.FC = () => {
         </div>
       )}
 
-      {/* 渲染具体的子模块 */}
-      {activeSubTab === 'chat' ? (
-        <TavernChatTab key={activeCard.id} activeCard={activeCard} onSelectCard={handleSelectCard} onOpenCardWriter={(brief) => {
-          if (brief) {
-            setConversationWriterRequest((current) => ({ id: (current?.id ?? 0) + 1, brief }));
-          } else {
-            setOpenCardWriterRequest((value) => value + 1);
-          }
-          setActiveSubTab('cards');
-        }} />
-      ) : (
+      {/* Wave 54: 保持对谈页常驻挂载（CSS 显隐切换），切去世界书/角色/设置时不中断流式生成、不丢滚动位置与 TTS */}
+      <div
+        data-testid="tavern-chat-keepalive"
+        className={activeSubTab === 'chat' ? 'flex-1 min-h-0 flex flex-col w-full overflow-hidden' : 'hidden'}
+        aria-hidden={activeSubTab !== 'chat'}
+      >
+        <TavernChatTab
+          key={activeCard.id}
+          activeCard={activeCard}
+          isActiveTab={activeSubTab === 'chat'}
+          onSelectCard={handleSelectCard}
+          onOpenCardWriter={(brief) => {
+            if (brief) {
+              setConversationWriterRequest((current) => ({ id: (current?.id ?? 0) + 1, brief }));
+            } else {
+              setOpenCardWriterRequest((value) => value + 1);
+            }
+            setActiveSubTab('cards');
+          }}
+        />
+      </div>
+      {activeSubTab !== 'chat' && (
         <div className="flex-1 min-h-0 overflow-y-auto max-w-md md:max-w-2xl lg:max-w-4xl mx-auto w-full px-3.5 py-3 pb-36 overscroll-contain">
           <Suspense fallback={<div className="py-12 text-center text-xs font-bold text-slate-400">加载酒馆模块中…</div>}>
             {activeSubTab === 'cards' && (

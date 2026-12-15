@@ -242,7 +242,7 @@ export const TavernDataBankPanel: React.FC<TavernDataBankPanelProps> = ({
               type="url"
               value={dbUrlInput}
               onChange={(e) => setDbUrlInput(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter' && !dbFetchingUrl) { e.preventDefault(); void handleFetchDataBankUrl(); } }}
+              onKeyDown={(e) => { if (!e.nativeEvent.isComposing && e.keyCode !== 229 && e.key === 'Enter' && !dbFetchingUrl) { e.preventDefault(); void handleFetchDataBankUrl(); } }}
               placeholder="https://example.com/wiki/setting （自动提取正文并切片）"
               className="min-w-0 flex-1 rounded-xl border border-sky-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-800 outline-none focus:border-sky-400"
             />
@@ -446,7 +446,14 @@ export const TavernDataBankPanel: React.FC<TavernDataBankPanelProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => void commitDataBank((docs) => docs.filter((d) => d.id !== doc.id), '已删除知识库文档')}
+                    aria-label={`删除知识库文档 ${doc.title}`}
+                    title={`删除知识库文档「${doc.title}」`}
+                    onClick={() => {
+                      if (typeof window !== 'undefined' && !window.confirm(`确定删除知识库文档「${doc.title}」吗？相关切片将一并移除。`)) {
+                        return;
+                      }
+                      void commitDataBank((docs) => docs.filter((d) => d.id !== doc.id), '已删除知识库文档');
+                    }}
                     className="rounded-lg border border-pink-100 p-1 text-rose-500 hover:bg-rose-50"
                   >
                     <Trash2 className="h-3.5 w-3.5" />

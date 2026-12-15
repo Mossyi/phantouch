@@ -363,12 +363,15 @@ export const TavernBranchTreeModal: React.FC<TavernBranchTreeModalProps> = ({
           </div>
         </header>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-3.5 pb-4" data-allow-scroll="true">
-          {roots.length === 0 ? (
-            <div className="mt-4 rounded-2xl border border-dashed border-pink-200 p-6 text-center text-xs text-slate-500">
-              还没有保存过分支或检查点。在聊天中点击「对话分支」或长按消息「保存检查点」即可构建剧情树。
-            </div>
-          ) : viewMode === 'diff' ? (() => {
+        <div className="min-h-0 flex-1 overflow-y-auto px-3.5 pb-[max(1rem,env(safe-area-inset-bottom,0px))]" data-allow-scroll="true">
+          {viewMode === 'diff' ? (() => {
+            if (archives.length < 2) {
+              return (
+                <div className="mt-4 rounded-2xl border border-dashed border-violet-200 p-6 text-center text-xs text-slate-500">
+                  至少需要保存 2 个分支或存档后才能进行差异对比。
+                </div>
+              );
+            }
             const leftArch = archives.find((a) => a.id === diffLeftId) || archives[0];
             const rightArch = archives.find((a) => a.id === diffRightId) || archives.find((a) => a.id !== leftArch?.id) || archives[0];
             const diff = leftArch && rightArch ? computeBranchDiff(leftArch, rightArch) : null;
@@ -448,7 +451,28 @@ export const TavernBranchTreeModal: React.FC<TavernBranchTreeModalProps> = ({
                 )}
               </div>
             );
-          })() : viewMode === 'graph' ? (
+          })() : roots.length === 0 ? (
+            <div className="mt-4 space-y-2 rounded-2xl border border-dashed border-pink-200 p-6 text-center text-xs text-slate-500">
+              <p>
+                {archives.length > 0
+                  ? '当前筛选条件下没有匹配的分支或存档。'
+                  : '还没有保存过分支或检查点。在聊天中点击「对话分支」或长按消息「保存检查点」即可构建剧情树。'}
+              </p>
+              {archives.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="branch-tree-reset-filter-btn"
+                  onClick={() => {
+                    setKindFilter('all');
+                    setSearchQuery('');
+                  }}
+                  className="rounded-full border border-pink-300 bg-pink-50 px-3 py-1 text-[10.5px] font-black text-pink-700 hover:bg-pink-100"
+                >
+                  显示全部 ({archives.length})
+                </button>
+              )}
+            </div>
+          ) : viewMode === 'graph' ? (
             <div className="mt-3 space-y-3">
               {activeArchiveId && graph.nodes.some((n) => n.archive.id === activeArchiveId) && (
                 <div className="flex justify-end">

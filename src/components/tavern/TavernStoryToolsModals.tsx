@@ -1513,6 +1513,7 @@ export const TavernCommandPaletteModal: React.FC<TavernCommandPaletteModalProps>
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'Escape') onClose();
               if (e.key === 'Enter' && filtered[0]) {
                 e.preventDefault();

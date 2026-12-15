@@ -276,8 +276,11 @@ export const writeLargeTavernValue = (
 } => {
   const now = Math.max(Date.now(), getLargeTavernUpdatedAt(key) + 1);
   const hasIdb = typeof indexedDB !== 'undefined';
-  // A synchronous caller may only acknowledge a confirmed local write.
-  const { localSaved } = mirrorToLocalStorageSafely(key, serialized, now, false);
+  // Wave 54: 大体积写入在有 IDB 且非 requireLocalCommit 时跳过同步写爆 localStorage（仍保持待 IDB 落盘语义与失败回滚保护）
+  const shouldBypassSyncLocalWrite = hasIdb && !options?.requireLocalCommit && serialized.length > LOCAL_STORAGE_MIRROR_MAX_CHARS;
+  const { localSaved } = shouldBypassSyncLocalWrite
+    ? { localSaved: false }
+    : mirrorToLocalStorageSafely(key, serialized, now, false);
   // A rejected destructive transaction must not write its rejected snapshot to IDB later.
   if (options?.requireLocalCommit && !localSaved) {
     return { persisted: false, offloadedToIdb: false, completion: Promise.resolve({ persisted: false, offloadedToIdb: false }) };

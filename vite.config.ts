@@ -45,9 +45,10 @@ export default defineConfig({
             if (/\/(tavernRichDocParser)/.test(id)) return 'tavern-rich-doc-parser';
             if (/\/(tavernImageGenerator|comfyUiImage|tavernImageCaption|tavernImageStorage|tavernImagePrompt|sceneAudio|tavernAudioAttachments|tavernTextAttachments|tavernExternalMedia|tavernTranslator|tavernSpeechCommands)/.test(id)) return 'tavern-media-ext';
             if (/\/(hardwareLorebook|tavernChatBackups|signInCodeEngine|tavernNotepad|tavernGroupChat|tavernObjectives|tavernMemoryBooks|tavernSceneTracker|tavernPersonaOverlay|tavernGlobalSearch|tavernReasoningTemplates|tavernLogitBias|tavernReplySuggestions|tavernSteppedThinking|tavernTagManager|tavernChatActions|messageFinder|tavernQuickReplies)/.test(id)) return 'tavern-features-ext';
-            if (/\/(tavernWorldbooks)\.ts$/.test(id)) return 'tavern-worldbooks';
+            if (/\/(tavernWorldbooks|tavernCardPrompt)\.ts$/.test(id)) return 'tavern-worldbooks';
             if (/\/(tavernJailbreak|tavernConnectionProfiles|tavernCardOverrides|tavernUtilityModel)\.ts$/.test(id)) return 'tavern-jailbreak';
-            if (/\/(tavernVariables|tavernHardwareDispatch|tavernShockTagBridge|tavernSlashCommands|tavernMacros|tavernRegexScripts|tavernAuthorNote)\.ts$/.test(id)) return 'tavern-script-engine';
+            if (/\/(tavernSlashCommands)\.ts$/.test(id)) return 'tavern-slash-engine';
+            if (/\/(tavernVariables|tavernHardwareDispatch|tavernShockTagBridge|tavernSlashRuntimeLite|tavernMacros|tavernRegexScripts|tavernAuthorNote)\.ts$/.test(id)) return 'tavern-script-engine';
             if (/\/(tavernData|tavernBranchMemory)\.ts$/.test(id)) return 'tavern-core';
             return 'tavern-foundation';
           }

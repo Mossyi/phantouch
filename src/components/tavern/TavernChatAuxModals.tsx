@@ -368,6 +368,13 @@ export const TavernDataMaidModal: React.FC<TavernDataMaidModalProps> = ({
   const handleClean = async () => {
     const keys = [...selectedKeys];
     if (keys.length === 0 || cleaning) return;
+    const selectedItems = report.items.filter((item) => selectedKeys.has(item.storageKey));
+    const totalBytes = selectedItems.reduce((sum, item) => sum + item.bytes, 0);
+    const riskyItems = selectedItems.filter((item) => !item.safeToDelete);
+    const confirmMsg = riskyItems.length > 0
+      ? `⚠️ 已选 ${keys.length} 项（共 ${formatBytesReadable(totalBytes)}），其中包含 ${riskyItems.length} 项【活跃会话/重要数据】（如「${riskyItems[0].label}」），删除后不可恢复！确定继续清理吗？`
+      : `确定清理已选的 ${keys.length} 项缓存/孤立数据（共 ${formatBytesReadable(totalBytes)}）吗？`;
+    if (typeof window !== 'undefined' && !window.confirm(confirmMsg)) return;
     setCleaning(true);
     try {
       const selectedLarge = new Set(report.items.filter((item) => item.category === 'large_session' && selectedKeys.has(item.storageKey)).map((item) => item.storageKey));
@@ -470,7 +477,14 @@ export const TavernDataMaidModal: React.FC<TavernDataMaidModalProps> = ({
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-[11px] font-black text-slate-800">{item.label}</span>
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate text-[11px] font-black text-slate-800">{item.label}</span>
+                          {item.safeToDelete ? (
+                            <span className="shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.2 text-[8.5px] font-bold text-emerald-700">安全可清</span>
+                          ) : (
+                            <span data-testid="data-maid-risky-badge" className="shrink-0 rounded-full border border-amber-300 bg-amber-50 px-1.5 py-0.2 text-[8.5px] font-black text-amber-800">⚠️ 活跃会话，谨慎清理</span>
+                          )}
+                        </div>
                         <span className="shrink-0 font-mono text-[10px] font-bold text-pink-600">{formatBytesReadable(item.bytes)}</span>
                       </div>
                       <p className="mt-0.5 text-[10px] text-slate-500">{item.detail}</p>
@@ -1467,14 +1481,18 @@ export const TavernWorldbookRecommenderModal: React.FC<TavernWorldbookRecommende
   const [targetBookId, setTargetBookId] = useState<string>(books[0]?.id || '__new__');
   const [selectedSet, setSelectedSet] = useState<Set<number>>(new Set());
 
+  // Wave 54: 拆分 effect — 仅在新打开/新提炼时重置勾选，切换目标书或选择「＋新建专属设定集」不再弹回也不清空用户勾选
   useEffect(() => {
     if (open) {
       setSelectedSet(new Set(recommendations.map((_, i) => i)));
-      if (books.length > 0 && !books.some((b) => b.id === targetBookId)) {
-        setTargetBookId(books[0].id);
-      }
     }
-  }, [open, recommendations, books, targetBookId]);
+  }, [open, recommendations]);
+
+  useEffect(() => {
+    if (open && targetBookId !== '__new__' && books.length > 0 && !books.some((b) => b.id === targetBookId)) {
+      setTargetBookId(books[0].id);
+    }
+  }, [open, books, targetBookId]);
 
   if (!open) return null;
 

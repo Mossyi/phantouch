@@ -678,6 +678,10 @@ const buildLocalItemPayload = async (
 };
 
 const computeDeterministicHashAsync = async (kind: TavernSyncItemKind, payload: unknown): Promise<string> => {
+  if (kind === 'card' && payload && typeof payload === 'object') {
+    const { lastChattedAt: _ignored, ...rest } = payload as Record<string, unknown>;
+    return sha256HexAsync(JSON.stringify(rest));
+  }
   if (kind === 'session' && payload && typeof payload === 'object') {
     const { updatedAt: _ignored, ...rest } = payload as SyncedSessionPayload;
     return sha256HexAsync(JSON.stringify(rest));

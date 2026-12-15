@@ -1231,6 +1231,39 @@ export const normalizeTavernChatArchives = (value: unknown, cardId: string): Tav
   });
 };
 
+export const TAVERN_CARD_RECENTS_KEY = 'ycy_tavern_card_recents_v1';
+
+const readCardRecentsMap = (): Record<string, number> => {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(TAVERN_CARD_RECENTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const n = Number(v);
+      if (k && Number.isFinite(n) && n > 0) out[k] = Math.round(n);
+    }
+    return out;
+  } catch {
+    return {};
+  }
+};
+
+const writeCardRecentTimestamp = (cardId: string, ts: number): void => {
+  if (typeof localStorage === 'undefined' || !cardId) return;
+  try {
+    const current = readCardRecentsMap();
+    current[cardId] = Math.round(ts);
+    const entries = Object.entries(current);
+    const trimmed = entries.length > 300
+      ? Object.fromEntries(entries.sort((a, b) => b[1] - a[1]).slice(0, 300))
+      : current;
+    localStorage.setItem(TAVERN_CARD_RECENTS_KEY, JSON.stringify(trimmed));
+  } catch {}
+};
+
 export class TavernStore {
   private static instance: TavernStore;
 
@@ -1340,6 +1373,13 @@ export class TavernStore {
         }
       }
     } catch {}
+    const recents = readCardRecentsMap();
+    for (const card of this.cards) {
+      const recentTs = recents[card.id];
+      if (recentTs && (!card.lastChattedAt || recentTs > card.lastChattedAt)) {
+        card.lastChattedAt = recentTs;
+      }
+    }
     return purgedRetired;
   }
 
@@ -1945,10 +1985,10 @@ export class TavernStore {
   touchCardLastChatted(id: string) {
     const c = this.cards.find((card) => card.id === id);
     if (c) {
-      c.lastChattedAt = Date.now();
-      if (!this.cardsHydrated) this.recordPendingCardPatch(c.id, { lastChattedAt: c.lastChattedAt });
-      else this.saveCards();
-      emitTavernSyncMutation('card', c.id, 'upsert');
+      const now = Date.now();
+      c.lastChattedAt = now;
+      // Wave 54: 仅写入轻量时间戳侧表（<4 KB），不再每条回复全量序列化整库角色卡或触发 NAS 多 MB 角色卡重传
+      writeCardRecentTimestamp(c.id, now);
     }
   }
 
@@ -2317,6 +2357,9 @@ export class TavernStore {
     // [] is an explicit empty chat (for example after /del), not an invalid payload.
     if (normalized.length === 0 && !(Array.isArray(messages) && messages.length === 0)) return false;
     const serialized = JSON.stringify(normalized);
+    const serializedByteSize = typeof TextEncoder !== 'undefined'
+      ? new TextEncoder().encode(serialized).byteLength
+      : serialized.length * 2;
     const owner = Symbol(safeCardId);
     this.sessionMirrorOwners.set(safeCardId, owner);
     const isCurrent = () => this.sessionMirrorOwners.get(safeCardId) === owner;
@@ -2336,7 +2379,7 @@ export class TavernStore {
     const savePromise = (async (): Promise<boolean> => {
       try {
         if (typeof indexedDB !== 'undefined' && serialized.length > TAVERN_LOCAL_SESSION_MIRROR_MAX_CHARS) {
-          const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized);
+          const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized, serializedByteSize);
           if (!isCurrent()) return repositorySaved;
           if (repositorySaved) {
             this.sessionMemoryCache.set(safeCardId, normalized);
@@ -2347,7 +2390,7 @@ export class TavernStore {
         }
         const localSaved = this.writeSessionMirror(safeCardId, serialized);
         if (localSaved) this.sessionMemoryCache.set(safeCardId, normalized);
-        const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized);
+        const repositorySaved = await saveTavernSessionRecord(safeCardId, normalized, serializedByteSize);
         if (!isCurrent()) return localSaved || repositorySaved;
         if (repositorySaved && !localSaved) {
           this.sessionMemoryCache.set(safeCardId, normalized);

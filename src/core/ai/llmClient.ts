@@ -928,6 +928,7 @@ export class LLMClient {
     const deviceState = this.deviceManager.getState();
 
     // 只有明确开启硬件联动的会话才能看到设备状态与工具。
+    // Wave 54: 将静态硬件说明与易变的实时设备状态分离，静态说明留在 system 首部，易变遥测注入到 @D1 保护 Prompt KV 前缀缓存。
     const hardwareContext = this.hardwareToolsEnabled
       ? `
 
@@ -935,18 +936,18 @@ export class LLMClient {
 这是附加到当前角色卡上的后台能力，不是新的人格、文风或剧情模式。角色卡、既有对话语气与用户当前话题始终优先。
 - 先像未开启硬件联动时一样，生成完整、自然且符合人设的角色回复；不得用设备播报、控制说明或固定调教话术替代原回复。
 - 仅在当前对话确实需要时调用工具，不要求每轮提及硬件，也不要为了调用工具改变语气、篇幅或剧情方向。
-- 工具调用前已经说出的角色台词属于本轮正式回复。工具返回后不要重写或复述，只在剧情自然需要时追加一句简短后续。
-
-【当前设备状态】
-- 连接模式: ${deviceState.connectionMode} (状态: ${deviceState.connectionStatus})
-- 电击器 EMS: 通道A=${deviceState.ems.strengthA}/200, 通道B=${deviceState.ems.strengthB}/200, 活跃波形=${deviceState.ems.activeWaveA || '无'}
-- 飞机杯/跳蛋 马达: A(主抽插)=${deviceState.toy.motorA}/20, B(吮吸)=${deviceState.toy.motorB}/20, C(旋转)=${deviceState.toy.motorC}/20, 活跃模式=${deviceState.toy.activePattern || '手动'}
-- 智能灌肠机: 蠕动泵=${deviceState.enema.peristalticState === 1 ? '注水' : deviceState.enema.peristalticState === 2 ? '抽水' : '停止'}, 抽水泵=${deviceState.enema.waterPumpState === 1 ? '开启' : '关闭'}, 压力A=${deviceState.enema.pressureA}, 压力B=${deviceState.enema.pressureB}, 电量=${deviceState.enema.battery}%
-`
+- 工具调用前已经说出的角色台词属于本轮正式回复。工具返回后不要重写或复述，只在剧情自然需要时追加一句简短后续。`
       : `
 
 【纯文字模式】
 本次会话未获得硬件权限。不得声称已经读取、控制或改变任何真实设备，也不得输出伪造的工具调用结果。`;
+    const liveHardwareStateBlock = this.hardwareToolsEnabled
+      ? `【当前设备状态】
+- 连接模式: ${deviceState.connectionMode} (状态: ${deviceState.connectionStatus})
+- 电击器 EMS: 通道A=${deviceState.ems.strengthA}/200, 通道B=${deviceState.ems.strengthB}/200, 活跃波形=${deviceState.ems.activeWaveA || '无'}
+- 飞机杯/跳蛋 马达: A(主抽插)=${deviceState.toy.motorA}/20, B(吮吸)=${deviceState.toy.motorB}/20, C(旋转)=${deviceState.toy.motorC}/20, 活跃模式=${deviceState.toy.activePattern || '手动'}
+- 智能灌肠机: 蠕动泵=${deviceState.enema.peristalticState === 1 ? '注水' : deviceState.enema.peristalticState === 2 ? '抽水' : '停止'}, 抽水泵=${deviceState.enema.waterPumpState === 1 ? '开启' : '关闭'}, 压力A=${deviceState.enema.pressureA}, 压力B=${deviceState.enema.pressureB}, 电量=${deviceState.enema.battery}%`
+      : '';
     const systemContext = `${systemPrompt}${hardwareContext}`;
 
     // 格式化 OpenAI 消息数组
@@ -981,6 +982,10 @@ export class LLMClient {
 
     for (let index = 0; index < historySlice.length; index++) {
       const msg = historySlice[index];
+      // Wave 54: 实时设备状态在最新一轮用户消息前（@D1）动态注入，避免污染 system 首部 KV 缓存
+      if (liveHardwareStateBlock && index === lastUserIndex) {
+        apiMessages.push({ role: 'system', content: liveHardwareStateBlock });
+      }
       const prefixHardwareNote = foldPureTextIntoSingleUser && index === 0
         ? `${hardwareContext.trim()}\n\n`
         : '';
@@ -1036,6 +1041,9 @@ export class LLMClient {
       } else if (msg.role === 'system') {
         apiMessages.push({ role: 'system', content: String(msg.content).slice(0, 80_000) });
       }
+    }
+    if (liveHardwareStateBlock && lastUserIndex < 0) {
+      apiMessages.push({ role: 'system', content: liveHardwareStateBlock });
     }
 
     const toolLogs: ToolActionLog[] = [];
@@ -2297,7 +2305,11 @@ export class LLMClient {
         const parsedError = JSON.parse(responseText);
         errMsg = typeof parsedError?.error?.message === 'string' ? parsedError.error.message.slice(0, 2000) : errMsg;
       } catch {}
-      throw new Error(`火山方舟 Responses 请求失败 (${resp.status}): ${errMsg}`);
+      const err = new Error(`火山方舟 Responses 请求失败 (${resp.status}): ${errMsg}`);
+      (err as any).status = resp.status;
+      const retryAfter = resp.headers?.get?.('retry-after');
+      if (retryAfter) (err as any).retryAfterMs = retryAfter;
+      throw err;
     }
     if (streamError) throw new LlmStreamInterrupted(`火山方舟 Responses 请求失败: ${streamError}`,
       stripCustomHiddenTags(reply, callCtx.hiddenOutputTags, true, callCtx.assistantPrefill), Boolean(reply || streamedOutput.size));

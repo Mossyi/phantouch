@@ -315,87 +315,89 @@ export const TavernVnStage: React.FC<TavernVnStageProps> = ({
       {/* 2. 顶部舞台控制栏（置于 flex-col 最顶部） */}
       {!hideHud && (
         <div
-          className="relative z-30 flex shrink-0 items-center justify-between gap-2 px-3 pt-safe-header sm:px-5"
+          className="relative z-30 flex shrink-0 items-center justify-between gap-1.5 px-2.5 pt-safe-header sm:gap-2 sm:px-5"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="flex min-w-0 items-center gap-1.5 rounded-full border border-white/15 bg-black/45 px-3 py-1.5 text-[11px] font-bold backdrop-blur-md">
+          <div className="flex min-w-0 max-w-[42%] sm:max-w-none items-center gap-1 rounded-full border border-white/15 bg-black/45 px-2.5 py-1 text-[10.5px] sm:gap-1.5 sm:px-3 sm:py-1.5 sm:text-[11px] font-bold backdrop-blur-md">
             <Sparkles className="h-3.5 w-3.5 shrink-0 text-amber-300" />
-            <span className="shrink-0">VN 舞台</span>
-            <span className="text-white/50">·</span>
+            <span className="hidden shrink-0 sm:inline">VN 舞台</span>
+            <span className="hidden text-white/50 sm:inline">·</span>
             <span className="truncate text-rose-200">{activeSpeaker.name}</span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            {participants.length > 1 && mutedIds.length > 0 && (
+          <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
+            <div className="flex min-w-0 items-center gap-1 overflow-x-auto scrollbar-none sm:gap-1.5">
+              {participants.length > 1 && mutedIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !hideMutedSprites;
+                    setHideMutedSprites(next);
+                    onToggleHideMutedSprites?.(next);
+                  }}
+                  className={`flex shrink-0 items-center gap-1 rounded-full border px-2 py-1 text-[10.5px] sm:px-2.5 sm:py-1.5 sm:text-[11px] font-bold backdrop-blur-md transition ${
+                    hideMutedSprites
+                      ? 'border-rose-400/50 bg-rose-500/25 text-rose-100'
+                      : 'border-white/15 bg-black/45 text-white/80 hover:bg-black/65'
+                  }`}
+                  title="隐藏或显示已静音群成员的立绘（ST hideMutedSprites）"
+                >
+                  <span>{hideMutedSprites ? '显静音' : '藏静音'}</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => {
-                  const next = !hideMutedSprites;
-                  setHideMutedSprites(next);
-                  onToggleHideMutedSprites?.(next);
-                }}
-                className={`flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-bold backdrop-blur-md transition ${
-                  hideMutedSprites
-                    ? 'border-rose-400/50 bg-rose-500/25 text-rose-100'
+                onClick={() => setAutoAdvance((v) => !v)}
+                className={`flex shrink-0 items-center gap-1 rounded-full border px-2 py-1 text-[10.5px] sm:px-2.5 sm:py-1.5 sm:text-[11px] font-bold backdrop-blur-md transition ${
+                  autoAdvance
+                    ? 'border-amber-400/50 bg-amber-500/25 text-amber-200'
                     : 'border-white/15 bg-black/45 text-white/80 hover:bg-black/65'
                 }`}
-                title="隐藏或显示已静音群成员的立绘（ST hideMutedSprites）"
+                title="自动推进段落"
               >
-                <span>{hideMutedSprites ? '显静音' : '藏静音'}</span>
+                {autoAdvance ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                <span>Auto</span>
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setAutoAdvance((v) => !v)}
-              className={`flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-bold backdrop-blur-md transition ${
-                autoAdvance
-                  ? 'border-amber-400/50 bg-amber-500/25 text-amber-200'
-                  : 'border-white/15 bg-black/45 text-white/80 hover:bg-black/65'
-              }`}
-              title="自动推进段落"
-            >
-              {autoAdvance ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-              <span>Auto</span>
-            </button>
 
-            <button
-              type="button"
-              onClick={() => setShowBacklog(true)}
-              className="flex items-center gap-1 rounded-full border border-white/15 bg-black/45 px-2.5 py-1.5 text-[11px] font-bold text-white/85 backdrop-blur-md hover:bg-black/65 transition"
-              title="台词回看"
-            >
-              <History className="h-3 w-3" />
-              <span>回看</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setShowBacklog(true)}
+                className="flex shrink-0 items-center gap-1 rounded-full border border-white/15 bg-black/45 px-2 py-1 text-[10.5px] sm:px-2.5 sm:py-1.5 sm:text-[11px] font-bold text-white/85 backdrop-blur-md hover:bg-black/65 transition"
+                title="台词回看"
+              >
+                <History className="h-3 w-3" />
+                <span>回看</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setShowSpriteControls((v) => !v)}
-              className={`flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-bold backdrop-blur-md transition ${
-                showSpriteControls || localSpriteScale !== 100 || localSpriteOpacity !== 100
-                  ? 'border-pink-400/50 bg-pink-500/25 text-pink-100'
-                  : 'border-white/15 bg-black/45 text-white/85 hover:bg-black/65'
-              }`}
-              title="调节立绘缩放比例与不透明度（ST Expressions）"
-            >
-              <SlidersHorizontal className="h-3 w-3" />
-              <span className="hidden sm:inline">立绘</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setShowSpriteControls((v) => !v)}
+                className={`flex shrink-0 items-center gap-1 rounded-full border px-2 py-1 text-[10.5px] sm:px-2.5 sm:py-1.5 sm:text-[11px] font-bold backdrop-blur-md transition ${
+                  showSpriteControls || localSpriteScale !== 100 || localSpriteOpacity !== 100
+                    ? 'border-pink-400/50 bg-pink-500/25 text-pink-100'
+                    : 'border-white/15 bg-black/45 text-white/85 hover:bg-black/65'
+                }`}
+                title="调节立绘缩放比例与不透明度（ST Expressions）"
+              >
+                <SlidersHorizontal className="h-3 w-3" />
+                <span className="hidden sm:inline">立绘</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setHideHud(true)}
-              className="flex items-center gap-1 rounded-full border border-white/15 bg-black/45 px-2.5 py-1.5 text-[11px] font-bold text-white/85 backdrop-blur-md hover:bg-black/65 transition"
-              title="隐藏 UI 欣赏立绘"
-            >
-              <EyeOff className="h-3 w-3" />
-              <span className="hidden sm:inline">纯享</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setHideHud(true)}
+                className="flex shrink-0 items-center gap-1 rounded-full border border-white/15 bg-black/45 px-2 py-1 text-[10.5px] sm:px-2.5 sm:py-1.5 sm:text-[11px] font-bold text-white/85 backdrop-blur-md hover:bg-black/65 transition"
+                title="隐藏 UI 欣赏立绘"
+              >
+                <EyeOff className="h-3 w-3" />
+                <span className="hidden sm:inline">纯享</span>
+              </button>
+            </div>
 
             <button
               type="button"
               onClick={onClose}
-              className="flex items-center gap-1 rounded-full border border-rose-400/35 bg-rose-950/70 px-3 py-1.5 text-[11px] font-bold text-rose-100 backdrop-blur-md hover:bg-rose-900/80 transition"
+              className="flex shrink-0 items-center gap-1 rounded-full border border-rose-400/35 bg-rose-950/70 px-2.5 py-1 text-[10.5px] sm:px-3 sm:py-1.5 sm:text-[11px] font-bold text-rose-100 backdrop-blur-md hover:bg-rose-900/80 transition"
             >
               <Minimize2 className="h-3 w-3" />
               <span>退出</span>

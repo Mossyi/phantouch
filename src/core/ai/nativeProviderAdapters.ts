@@ -794,7 +794,11 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
     if (!response.ok) {
       let detail = text.slice(0, 1000);
       try { detail = JSON.parse(text)?.error?.message || detail; } catch {}
-      throw new Error(`Claude 原生请求失败 (${response.status}): ${detail}`);
+      const err = new Error(`Claude 原生请求失败 (${response.status}): ${detail}`);
+      (err as any).status = response.status;
+      const retryAfter = response.headers?.get?.('retry-after');
+      if (retryAfter) (err as any).retryAfterMs = retryAfter;
+      throw err;
     }
     return parseAnthropicJsonBody(text);
   }
@@ -867,7 +871,11 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   if (!response.ok && !reply) {
     let detail = responseText.slice(0, 1000);
     try { detail = JSON.parse(responseText)?.error?.message || detail; } catch {}
-    throw new Error(`Claude 原生流式请求失败 (${response.status}): ${detail}`);
+    const err = new Error(`Claude 原生流式请求失败 (${response.status}): ${detail}`);
+    (err as any).status = response.status;
+    const retryAfter = response.headers?.get?.('retry-after');
+    if (retryAfter) (err as any).retryAfterMs = retryAfter;
+    throw err;
   }
   if (streamError) {
     throw new LlmStreamInterrupted(`Claude 原生流式请求失败: ${streamError}`, reply);
@@ -1097,6 +1105,8 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
     try { detail = JSON.parse(responseText)?.error?.message || detail; } catch {}
     const err = new Error(`Gemini 原生流式请求失败 (${response.status}): ${detail}`);
     (err as any).status = response.status;
+    const retryAfter = response.headers?.get?.('retry-after');
+    if (retryAfter) (err as any).retryAfterMs = retryAfter;
     throw err;
   }
   if (streamError) {

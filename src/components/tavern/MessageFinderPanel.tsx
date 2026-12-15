@@ -100,6 +100,7 @@ export function MessageFinderPanel({
             value={localInput}
             onChange={(e) => handleInputChange(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'Enter') {
                 if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
                 onQuery(localInput);

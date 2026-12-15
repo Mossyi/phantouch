@@ -198,7 +198,7 @@ export const TavernVariablesModal: React.FC<TavernVariablesModalProps> = ({
               onChange={(e) => setNewValue(e.target.value)}
               maxLength={2000}
               placeholder="变量值 (如 65 或 书店二楼)"
-              onKeyDown={(e) => { if (e.key === 'Enter') handleAdd(); }}
+              onKeyDown={(e) => { if (!e.nativeEvent.isComposing && e.keyCode !== 229 && e.key === 'Enter') handleAdd(); }}
               className="rounded-xl border border-violet-200/80 bg-white px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-violet-400"
             />
           </div>

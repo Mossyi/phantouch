@@ -897,7 +897,12 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                         </button>
                         <button
                           type="button"
-                          onClick={() => setMcpServers(saveTavernMcpServers(mcpServers.filter((s) => s.id !== srv.id)))}
+                          onClick={() => {
+                            if (typeof window !== 'undefined' && !window.confirm(`确定移除 MCP 服务器「${srv.name}」吗？（其端点与鉴权配置将一并清除）`)) {
+                              return;
+                            }
+                            setMcpServers(saveTavernMcpServers(mcpServers.filter((s) => s.id !== srv.id)));
+                          }}
                           aria-label={`移除 MCP ${srv.name}`}
                           className="rounded-lg border border-rose-100 bg-white p-1 text-rose-500 hover:bg-rose-50"
                         >

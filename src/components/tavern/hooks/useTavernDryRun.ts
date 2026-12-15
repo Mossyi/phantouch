@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { TavernCardParser } from '../../../core/tavern/tavernCardParser';
+import { resolveCombinedWorldbookInjection } from '../../../core/tavern/tavernCardPrompt';
 import { estimateTavernTokenCount, buildTavernMemoryContext, type TavernMemoryState } from '../../../core/tavern/tavernMemory';
 import { loadTavernWorldbooks } from '../../../core/tavern/tavernWorldbooks';
 import { loadTavernJailbreakConfig, estimateTavernJailbreakReserveTokens } from '../../../core/tavern/tavernJailbreak';
@@ -41,7 +41,7 @@ export const computeTavernDryRunReport = (params: RunTavernDryRunParams): Tavern
   const cardTokens = estimateTavernTokenCount(cardText);
 
   const sharedBooks = loadTavernWorldbooks();
-  const wbResult = TavernCardParser.resolveCombinedWorldbookInjection(
+  const wbResult = resolveCombinedWorldbookInjection(
     params.activeCard,
     sharedBooks,
     scanMessages,

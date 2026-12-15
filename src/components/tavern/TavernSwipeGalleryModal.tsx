@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { GitCompareArrows, Pin, Search, Sparkles, Trash2, X } from 'lucide-react';
 import { buildSwipeGalleryItems, filterSwipeGalleryItems, type SwipeGalleryMessageLike } from '../../core/tavern/tavernSwipeGallery';
 import { useOverlayBack } from './useOverlayBack';
@@ -47,13 +48,15 @@ export const TavernSwipeGalleryModal: React.FC<Props> = ({
 
   if (!open || !message) return null;
 
-  return (
+  const modalContent = (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/55 p-2 sm:p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-[105] flex items-end sm:items-center justify-center bg-slate-950/55 p-2 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] sm:p-4 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[86dvh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-pink-200/80 bg-white shadow-2xl"
+        role="dialog"
+        aria-modal="true"
+        className="flex max-h-[86vh] supports-[height:100dvh]:max-h-[86dvh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-pink-200/80 bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-2 border-b border-pink-100 bg-gradient-to-r from-pink-50/90 via-white to-violet-50/80 px-4 py-3">
@@ -114,7 +117,12 @@ export const TavernSwipeGalleryModal: React.FC<Props> = ({
           {prunableCount > 0 && (
             <button
               type="button"
-              onClick={() => onPruneUnpinned(message.id)}
+              onClick={() => {
+                if (typeof window !== 'undefined' && !window.confirm(`确定清理 ${prunableCount} 条未置顶的候选回复吗？（当前生效与已置顶条目将保留，并自动先留存备份）`)) {
+                  return;
+                }
+                onPruneUnpinned(message.id);
+              }}
               className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-700 hover:bg-rose-100"
               title="仅保留当前激活与所有已置顶候选（操作前自动备份）"
             >
@@ -207,7 +215,12 @@ export const TavernSwipeGalleryModal: React.FC<Props> = ({
                     {allItems.length > 1 && (
                       <button
                         type="button"
-                        onClick={() => onDeleteSwipe(message.id, item.index)}
+                        onClick={() => {
+                          if (typeof window !== 'undefined' && !window.confirm(`确定删除第 #${item.index + 1} 条候选回复吗？`)) {
+                            return;
+                          }
+                          onDeleteSwipe(message.id, item.index);
+                        }}
                         className="rounded-lg border border-rose-200 bg-white px-2 py-1 text-[10.5px] font-bold text-rose-600 hover:bg-rose-50"
                         title="删除这一条候选"
                       >
@@ -232,6 +245,8 @@ export const TavernSwipeGalleryModal: React.FC<Props> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };
 
 export default TavernSwipeGalleryModal;

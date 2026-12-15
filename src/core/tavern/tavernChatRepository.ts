@@ -259,12 +259,15 @@ export const loadTavernSessionRecord = async (cardId: string): Promise<TavernSes
 export const saveTavernSessionRecord = (
   cardId: string,
   messages: unknown[],
+  precomputedByteSize?: number,
 ): Promise<boolean> => enqueueSessionWrite(cardId, () => writeSessionRecord({
   cardId,
   messages,
   updatedAt: Date.now(),
   version: 1,
-  byteSize: estimateSerializedBytes(messages),
+  byteSize: typeof precomputedByteSize === 'number' && Number.isFinite(precomputedByteSize) && precomputedByteSize >= 0
+    ? Math.round(precomputedByteSize)
+    : estimateSerializedBytes(messages),
 }));
 
 export const deleteTavernSessionRecord = (cardId: string): Promise<boolean> => enqueueSessionWrite(cardId, async () => {
