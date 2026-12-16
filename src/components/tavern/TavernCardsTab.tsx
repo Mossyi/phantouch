@@ -240,6 +240,32 @@ export const TavernCardsTab: React.FC<Props> = ({
   const [writerError, setWriterError] = useState<string | null>(null);
   const [generatedCard, setGeneratedCard] = useState<TavernCharacterCard | null>(null);
   const [editingCard, setEditingCard] = useState<TavernCharacterCard | null>(null);
+  const fingerprintMediaStr = (s?: string): string => (!s ? '' : s.length <= 96 ? s : `${s.length}:${s.slice(0, 24)}:${s.slice(-16)}`);
+  const serializeCardForDirtyCheck = (card: TavernCharacterCard): string => {
+    const {
+      avatar,
+      sceneWallpaper,
+      galleryImages,
+      expressions,
+      v3Assets,
+      ...lightweight
+    } = card;
+    const exprSig = expressions
+      ? Object.entries(expressions).map(([k, v]) => `${k}=${fingerprintMediaStr(v)}`).sort().join('|')
+      : '';
+    const v3Sig = v3Assets
+      ? Object.entries(v3Assets).map(([k, v]) => `${k}=${fingerprintMediaStr(v)}`).sort().join('|')
+      : '';
+    const galSig = Array.isArray(galleryImages) ? galleryImages.map((g) => fingerprintMediaStr(g)).join('|') : '';
+    return JSON.stringify({
+      ...lightweight,
+      __a: fingerprintMediaStr(avatar),
+      __w: fingerprintMediaStr(sceneWallpaper),
+      __g: galSig,
+      __e: exprSig,
+      __v: v3Sig,
+    });
+  };
   const studioInitialSnapshotRef = useRef<string>('');
   const [cardViewDensity, setCardViewDensity] = useState<'detailed' | 'gallery' | 'compact'>('detailed');
   const [visibleCardLimit, setVisibleCardLimit] = useState(36);
@@ -1075,7 +1101,7 @@ export const TavernCardsTab: React.FC<Props> = ({
     setStudioKeywordDrafts({});
     setStudioWbSearch('');
     setExpandedStudioWbIds({});
-    studioInitialSnapshotRef.current = JSON.stringify(cloned);
+    studioInitialSnapshotRef.current = serializeCardForDirtyCheck(cloned);
     setEditingCard(cloned);
     setStudioStep('basic');
   };
@@ -1107,15 +1133,21 @@ export const TavernCardsTab: React.FC<Props> = ({
     setStudioKeywordDrafts({});
     setStudioWbSearch('');
     setExpandedStudioWbIds({});
-    studioInitialSnapshotRef.current = JSON.stringify(newCard);
+    studioInitialSnapshotRef.current = serializeCardForDirtyCheck(newCard);
     setEditingCard(newCard);
     setStudioStep('basic');
     setShowAiWriter(false);
   };
 
-  const isStudioDirty = Boolean(editingCard) && (
-    studioLorebookDirty
-    || (studioInitialSnapshotRef.current !== '' && JSON.stringify(editingCard) !== studioInitialSnapshotRef.current)
+  const isStudioDirty = useMemo(
+    () => {
+      if (!editingCard) return false;
+      return (
+        studioLorebookDirty
+        || (studioInitialSnapshotRef.current !== '' && serializeCardForDirtyCheck(editingCard) !== studioInitialSnapshotRef.current)
+      );
+    },
+    [editingCard, studioLorebookDirty],
   );
 
   const closeStudioEditor = (force = false) => {

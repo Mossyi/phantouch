@@ -175,8 +175,10 @@ export const TavernWorldbookManager: React.FC = () => {
     setEntryDraft(null);
     return true;
   };
+  const flushBookMetaDraftRef = useRef<() => void>(() => {});
   const selectBookSafely = (nextBookId: string, after?: () => void) => {
     if (nextBookId !== selectedId && !closeEntryDraftSafely()) return;
+    if (nextBookId !== selectedId) flushBookMetaDraftRef.current();
     setSelectedId(nextBookId);
     after?.();
   };
@@ -184,6 +186,7 @@ export const TavernWorldbookManager: React.FC = () => {
   // 提示条自动消失的定时器：卸载时清理，并在新提示到来时重置，避免上一条的定时器提前清掉新提示。
   const noticeTimerRef = useRef<number | null>(null);
   useEffect(() => () => {
+    flushBookMetaDraftRef.current();
     if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
     wikiControllerRef.current?.abort();
   }, []);
@@ -238,6 +241,14 @@ export const TavernWorldbookManager: React.FC = () => {
     const parsedBudget = Number(draft.tokenBudget);
     const nextScan = Number.isFinite(parsedScan) && draft.scanDepth.trim() !== '' ? parsedScan : currentSelected.scanDepth;
     const nextBudget = Number.isFinite(parsedBudget) && draft.tokenBudget.trim() !== '' ? parsedBudget : currentSelected.tokenBudget;
+    if (
+      draft.name === currentSelected.name
+      && draft.description === currentSelected.description
+      && nextScan === currentSelected.scanDepth
+      && nextBudget === currentSelected.tokenBudget
+    ) {
+      return;
+    }
     const nextPatch: Partial<TavernWorldbook> = {
       name: draft.name,
       description: draft.description,
@@ -272,6 +283,7 @@ export const TavernWorldbookManager: React.FC = () => {
       }
     }
   };
+  flushBookMetaDraftRef.current = () => flushBookMetaDraft();
 
   const commit = (nextValue: TavernWorldbook[], message = '') => {
     const next = normalizeTavernWorldbooks(nextValue);

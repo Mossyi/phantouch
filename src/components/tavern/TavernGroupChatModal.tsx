@@ -276,9 +276,7 @@ export const TavernGroupChatModal: React.FC<TavernGroupChatModalProps> = ({
             );
             });
           })()}
-        </div>
 
-        <div className="mt-3 space-y-2">
           <div className="rounded-xl border border-indigo-100 bg-indigo-50/50 px-3 py-2 space-y-1.5 text-[9.5px]">
             <div className="flex items-center justify-between gap-2">
               <span className="font-bold text-indigo-800">⏱️ 自动接龙间隔 (Auto-Mode Delay)</span>
@@ -343,6 +341,9 @@ export const TavernGroupChatModal: React.FC<TavernGroupChatModalProps> = ({
               />
             </div>
           </div>
+        </div>
+
+        <div className="mt-3 shrink-0 space-y-2">
           <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[9.5px] font-bold text-amber-800">
             <span className="min-w-0 truncate">{groupParticipantIds.length > 1 ? `${groupParticipantIds.length} 位成员将在下一轮按策略发言` : '当前为单人对谈'}</span>
             {groupParticipantIds.length > 1 ? (

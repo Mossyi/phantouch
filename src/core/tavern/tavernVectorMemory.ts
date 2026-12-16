@@ -391,16 +391,24 @@ const setMemoryVectorCache = (key: string, rec: CachedVectorRecord) => {
   }
 };
 
+const MAX_VECTOR_IDB_RECORDS = 20_000;
 let vectorDbPromise: Promise<IDBDatabase | null> | null = null;
 const openVectorDb = (): Promise<IDBDatabase | null> => {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
   if (vectorDbPromise) return vectorDbPromise;
   vectorDbPromise = new Promise((resolve) => {
     try {
-      const req = indexedDB.open(VECTOR_DB_NAME, 1);
+      const req = indexedDB.open(VECTOR_DB_NAME, 2);
       req.onupgradeneeded = () => {
-        if (!req.result.objectStoreNames.contains(VECTOR_STORE_NAME)) {
-          req.result.createObjectStore(VECTOR_STORE_NAME, { keyPath: 'key' });
+        const db = req.result;
+        const store = db.objectStoreNames.contains(VECTOR_STORE_NAME)
+          ? req.transaction!.objectStore(VECTOR_STORE_NAME)
+          : db.createObjectStore(VECTOR_STORE_NAME, { keyPath: 'key' });
+        if (!store.indexNames.contains('by_cardId')) {
+          store.createIndex('by_cardId', 'cardId', { unique: false });
+        }
+        if (!store.indexNames.contains('by_updatedAt')) {
+          store.createIndex('by_updatedAt', 'updatedAt', { unique: false });
         }
       };
       req.onsuccess = () => {
@@ -462,7 +470,12 @@ const getCachedVectorsBatch = async (keys: string[]): Promise<Map<string, Cached
 
 const putCachedVectorsBatch = async (records: CachedVectorRecord[]): Promise<void> => {
   if (records.length === 0) return;
-  for (const record of records) {
+  const compactRecords = records.map((record) => (
+    record.vector instanceof Float32Array
+      ? record
+      : { ...record, vector: toCompactFloat32Vector(record.vector) }
+  ));
+  for (const record of compactRecords) {
     setMemoryVectorCache(record.key, record);
   }
   const db = await openVectorDb();
@@ -471,9 +484,26 @@ const putCachedVectorsBatch = async (records: CachedVectorRecord[]): Promise<voi
     try {
       const tx = db.transaction(VECTOR_STORE_NAME, 'readwrite');
       const store = tx.objectStore(VECTOR_STORE_NAME);
-      for (const record of records) {
+      for (const record of compactRecords) {
         store.put(record);
       }
+      // Wave 56: 有界 IDB 容量上限（20,000 条），超限时按 by_updatedAt 淘汰最旧记录防止长期无限膨胀
+      const countReq = store.count();
+      countReq.onsuccess = () => {
+        const overflow = (Number(countReq.result) || 0) - MAX_VECTOR_IDB_RECORDS;
+        if (overflow <= 0) return;
+        let toDelete = overflow;
+        const cursorReq = store.indexNames.contains('by_updatedAt')
+          ? store.index('by_updatedAt').openCursor()
+          : store.openCursor();
+        cursorReq.onsuccess = () => {
+          const cursor = cursorReq.result;
+          if (!cursor || toDelete <= 0) return;
+          cursor.delete();
+          toDelete -= 1;
+          cursor.continue();
+        };
+      };
       tx.oncomplete = tx.onerror = tx.onabort = () => resolve();
     } catch {
       resolve();
@@ -989,7 +1019,7 @@ export const getTavernVectorIndexStats = async (cardId?: string): Promise<Tavern
           const rec = cursor.value as CachedVectorRecord;
           totalEntries += 1;
           if (cardId && rec?.cardId === cardId) cardEntries += 1;
-          approxBytes += (Array.isArray(rec?.vector) ? rec.vector.length : 0) * 8 + 128;
+          approxBytes += (rec?.vector?.length || 0) * (rec?.vector instanceof Float32Array ? 4 : 8) + 128;
           cursor.continue();
         } else {
           resolve({ totalEntries, cardEntries, approxBytes });
@@ -1041,7 +1071,9 @@ export const clearTavernVectorIndex = async (cardId?: string): Promise<number> =
         return;
       }
       let dbRemoved = 0;
-      const req = store.openCursor();
+      const req = store.indexNames.contains('by_cardId') && typeof IDBKeyRange !== 'undefined'
+        ? store.index('by_cardId').openCursor(IDBKeyRange.only(cardId))
+        : store.openCursor();
       req.onsuccess = () => {
         const cursor = req.result;
         if (cursor) {
@@ -1540,7 +1572,9 @@ export const pruneNamespaceVectorsAsync = async (
     try {
       const tx = db.transaction(VECTOR_STORE_NAME, 'readwrite');
       const store = tx.objectStore(VECTOR_STORE_NAME);
-      const req = store.openCursor();
+      const req = store.indexNames.contains('by_cardId') && typeof IDBKeyRange !== 'undefined'
+        ? store.index('by_cardId').openCursor(IDBKeyRange.only(namespace))
+        : store.openCursor();
       req.onsuccess = () => {
         const cursor = req.result;
         if (!cursor) return;

@@ -121,7 +121,9 @@ export const TavernMemoryModal: React.FC<TavernMemoryModalProps> = ({
       historyMessages: patch.historyMessages,
     };
     const saved = persistMemory(nextDraft);
-    if (!saved) {
+    if (saved) {
+      initialDraftSnapshotRef.current = JSON.stringify(saved);
+    } else {
       setMemoryDraft(nextDraft);
     }
     if (notice) onNotice(notice);

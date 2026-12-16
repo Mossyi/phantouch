@@ -103,6 +103,8 @@ export function TavernVirtualizedMessageList<T extends { id: string }>({
     let rafId = 0;
     const syncViewport = () => {
       rafId = 0;
+      // Wave 56: 保活隐藏（display: none）时容器 clientHeight/offsetParent 为空，切勿归零视口导致卸载底部消息与互动沙盒
+      if (container.clientHeight === 0 || container.offsetParent === null) return;
       const nextTop = container.scrollTop;
       const nextHeight = container.clientHeight || 800;
       setViewport((prev) => (

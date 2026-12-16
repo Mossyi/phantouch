@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Download, Image as ImageIcon, Search, Sparkles, UserCheck, X } from 'lucide-react';
 import type { TavernEmotionKey } from '../../core/tavern/tavernTypes';
 import { TAVERN_EXPRESSION_PACK_SPECS } from '../../core/tavern/tavernExpressionPackGen';
+import { useOverlayBack } from './useOverlayBack';
 
 export interface TavernV3AssetsModalProps {
   open: boolean;
@@ -32,6 +33,7 @@ export const TavernV3AssetsModal: React.FC<TavernV3AssetsModalProps> = ({
   const [query, setQuery] = useState('');
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [targetEmotion, setTargetEmotion] = useState<TavernEmotionKey>('smile');
+  useOverlayBack(onClose, open);
 
   const entries = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -56,7 +58,7 @@ export const TavernV3AssetsModal: React.FC<TavernV3AssetsModalProps> = ({
 
   const modal = (
     <div
-      className="fixed inset-0 z-[115] flex items-center justify-center bg-black/65 p-3 backdrop-blur-sm"
+      className="fixed inset-0 z-[125] flex items-center justify-center bg-black/65 p-3 backdrop-blur-sm"
       onClick={onClose}
     >
       <div

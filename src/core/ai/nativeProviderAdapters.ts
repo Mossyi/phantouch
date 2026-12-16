@@ -61,7 +61,13 @@ export interface NativeToolCall {
     name: string;
     arguments: string;
   };
+  /** Wave 56: Gemini 2.5/3 思考模式回传 functionCall 所需的 thoughtSignature */
+  thoughtSignature?: string;
 }
+
+export type AnthropicRawThinkingBlock =
+  | { type: 'thinking'; thinking: string; signature?: string }
+  | { type: 'redacted_thinking'; data: string };
 
 export interface NativeAdapterCallParams {
   baseUrl: string;
@@ -102,6 +108,8 @@ export interface NativeAdapterResult {
   logprobs?: LlmTokenLogprob[];
   inlineImages?: string[];
   toolCalls?: NativeToolCall[];
+  /** Wave 56: Anthropic 思考+工具联用回放所需的原始 thinking/redacted_thinking 块（含 signature） */
+  anthropicThinkingBlocks?: AnthropicRawThinkingBlock[];
 }
 
 export interface CustomRequestMacroContext {
@@ -450,7 +458,15 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
       continue;
     }
     const role: 'user' | 'assistant' = msg.role === 'assistant' ? 'assistant' : 'user';
-    const blocks = toAnthropicContentBlocks(msg.content);
+    const thinkingBlocks = role === 'assistant' && Array.isArray(msg._anthropicThinkingBlocks)
+      ? msg._anthropicThinkingBlocks.filter(
+          (b: any) => b && (
+            (b.type === 'thinking' && typeof b.thinking === 'string')
+            || (b.type === 'redacted_thinking' && typeof b.data === 'string')
+          ),
+        )
+      : [];
+    const blocks = [...thinkingBlocks, ...toAnthropicContentBlocks(msg.content)];
     if (role === 'assistant' && Array.isArray(msg.tool_calls)) {
       for (const tc of msg.tool_calls) {
         const name = tc?.function?.name;
@@ -757,9 +773,13 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
         if (typeof tc?.id === 'string' && tc.id) toolCallIdToName.set(tc.id, name.trim());
         parts.push({
           functionCall: {
+            ...(typeof tc?.id === 'string' && tc.id && !tc.id.startsWith('gemini_fc_') ? { id: tc.id } : {}),
             name: name.trim(),
             args: parseToolArgsObject(tc?.function?.arguments),
           },
+          ...(typeof tc?.thoughtSignature === 'string' && tc.thoughtSignature
+            ? { thoughtSignature: tc.thoughtSignature }
+            : {}),
         });
       }
     }
@@ -833,7 +853,9 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
       existingTools.push({ functionDeclarations: declarations });
     }
   }
-  if (params.enableWebSearch && !existingTools.some((t: any) => t?.google_search || t?.googleSearch)) {
+  const hasGeminiFunctionDeclarations = existingTools.some((t: any) => Array.isArray(t?.functionDeclarations) && t.functionDeclarations.length > 0);
+  // Gemini v1beta 不支持 functionDeclarations 与 google_search 混用（否则直接 400）
+  if (params.enableWebSearch && !hasGeminiFunctionDeclarations && !existingTools.some((t: any) => t?.google_search || t?.googleSearch)) {
     existingTools.push({ google_search: {} });
   }
   const customGenCfg = params.customBody?.generationConfig && typeof params.customBody.generationConfig === 'object' && !Array.isArray(params.customBody.generationConfig)
@@ -904,6 +926,13 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
     const contentBlocks = Array.isArray(parsed?.content) ? parsed.content : [];
     const replyText = contentBlocks.filter((b: any) => b?.type === 'text' && typeof b.text === 'string').map((b: any) => b.text).join('');
     const thinkingText = contentBlocks.filter((b: any) => b?.type === 'thinking' && typeof b.thinking === 'string').map((b: any) => b.thinking).join('\n\n');
+    const anthropicThinkingBlocks: AnthropicRawThinkingBlock[] = contentBlocks
+      .filter((b: any) => (b?.type === 'thinking' && typeof b.thinking === 'string') || (b?.type === 'redacted_thinking' && typeof b.data === 'string'))
+      .map((b: any) => (
+        b.type === 'redacted_thinking'
+          ? { type: 'redacted_thinking' as const, data: b.data }
+          : { type: 'thinking' as const, thinking: b.thinking, ...(typeof b.signature === 'string' ? { signature: b.signature } : {}) }
+      ));
     const toolCalls: NativeToolCall[] = contentBlocks
       .filter((b: any) => b?.type === 'tool_use' && typeof b.name === 'string' && b.name.trim())
       .map((b: any, idx: number) => ({
@@ -942,6 +971,7 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
       } : undefined,
       ...(citations.length > 0 ? { citations } : {}),
       ...(toolCalls.length > 0 ? { toolCalls } : {}),
+      ...(anthropicThinkingBlocks.length > 0 ? { anthropicThinkingBlocks } : {}),
     };
   };
 
@@ -974,6 +1004,7 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   const streamCitations: LlmWebCitation[] = [];
   const seenStreamCit = new Set<string>();
   const streamToolBlocks = new Map<number, { id: string; name: string; inputJson: string }>();
+  const streamThinkingBlocks = new Map<number, AnthropicRawThinkingBlock>();
 
   const consumeEvent = (data: string) => {
     if (!data || data === '[DONE]') return;
@@ -990,24 +1021,41 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
         if (Number.isFinite(inp)) rawInputTokens = inp;
         if (Number.isFinite(cr) && cr > 0) cachedTokens = cr;
         if (Number.isFinite(cc) && cc > 0) cacheCreationTokens = cc;
-      } else if (parsed?.type === 'content_block_start' && parsed?.content_block?.type === 'tool_use') {
-        const idx = typeof parsed.index === 'number' ? parsed.index : streamToolBlocks.size;
+      } else if (parsed?.type === 'content_block_start' && parsed?.content_block) {
+        const idx = typeof parsed.index === 'number' ? parsed.index : streamToolBlocks.size + streamThinkingBlocks.size;
         const cb = parsed.content_block;
-        const initialInput = cb.input && typeof cb.input === 'object' && Object.keys(cb.input).length > 0
-          ? JSON.stringify(cb.input)
-          : '';
-        streamToolBlocks.set(idx, {
-          id: typeof cb.id === 'string' && cb.id ? cb.id : `anthropic_tu_${idx}`,
-          name: typeof cb.name === 'string' ? cb.name.trim() : '',
-          inputJson: initialInput,
-        });
+        if (cb.type === 'tool_use') {
+          const initialInput = cb.input && typeof cb.input === 'object' && Object.keys(cb.input).length > 0
+            ? JSON.stringify(cb.input)
+            : '';
+          streamToolBlocks.set(idx, {
+            id: typeof cb.id === 'string' && cb.id ? cb.id : `anthropic_tu_${idx}`,
+            name: typeof cb.name === 'string' ? cb.name.trim() : '',
+            inputJson: initialInput,
+          });
+        } else if (cb.type === 'thinking') {
+          streamThinkingBlocks.set(idx, {
+            type: 'thinking',
+            thinking: typeof cb.thinking === 'string' ? cb.thinking : '',
+            ...(typeof cb.signature === 'string' && cb.signature ? { signature: cb.signature } : {}),
+          });
+        } else if (cb.type === 'redacted_thinking' && typeof cb.data === 'string') {
+          streamThinkingBlocks.set(idx, { type: 'redacted_thinking', data: cb.data });
+        }
       } else if (parsed?.type === 'content_block_delta' && parsed?.delta) {
         if (parsed.delta.type === 'text_delta' && typeof parsed.delta.text === 'string') {
           reply += parsed.delta.text;
           params.onTextDelta?.(reply);
         } else if (parsed.delta.type === 'thinking_delta' && typeof parsed.delta.thinking === 'string') {
           thinking += parsed.delta.thinking;
+          const idx = typeof parsed.index === 'number' ? parsed.index : -1;
+          const tSlot = idx >= 0 ? streamThinkingBlocks.get(idx) : undefined;
+          if (tSlot && tSlot.type === 'thinking') tSlot.thinking += parsed.delta.thinking;
           params.onReasoningDelta?.(thinking);
+        } else if (parsed.delta.type === 'signature_delta' && typeof parsed.delta.signature === 'string') {
+          const idx = typeof parsed.index === 'number' ? parsed.index : -1;
+          const tSlot = idx >= 0 ? streamThinkingBlocks.get(idx) : undefined;
+          if (tSlot && tSlot.type === 'thinking') tSlot.signature = `${tSlot.signature || ''}${parsed.delta.signature}`;
         } else if (parsed.delta.type === 'input_json_delta' && typeof parsed.delta.partial_json === 'string') {
           const idx = typeof parsed.index === 'number' ? parsed.index : streamToolBlocks.size - 1;
           const slot = streamToolBlocks.get(idx);
@@ -1078,6 +1126,9 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   const promptTokens = rawInputTokens !== undefined
     ? rawInputTokens + (cachedTokens || 0) + (cacheCreationTokens || 0)
     : undefined;
+  const streamThinkingList: AnthropicRawThinkingBlock[] = [...streamThinkingBlocks.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, block]) => block);
   return {
     content: reply,
     thinking: thinking.trim(),
@@ -1092,6 +1143,7 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
     } : undefined,
     ...(streamCitations.length > 0 ? { citations: streamCitations } : {}),
     ...(streamToolCalls.length > 0 ? { toolCalls: streamToolCalls } : {}),
+    ...(streamThinkingList.length > 0 ? { anthropicThinkingBlocks: streamThinkingList } : {}),
   };
 };
 
@@ -1137,6 +1189,9 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
               part.functionCall.args && typeof part.functionCall.args === 'object' ? part.functionCall.args : {},
             ),
           },
+          ...(typeof part.thoughtSignature === 'string' && part.thoughtSignature
+            ? { thoughtSignature: part.thoughtSignature }
+            : {}),
         });
         continue;
       }

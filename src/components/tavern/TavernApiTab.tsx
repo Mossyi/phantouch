@@ -275,7 +275,17 @@ export const TavernApiTab: React.FC = () => {
   const [generationConfig, setGenerationConfig] = useState<TavernGenerationConfig>(store.getGenerationConfig());
   const [persistedModelSnapshot, setPersistedModelSnapshot] = useState<string>(() => JSON.stringify(store.getTavernModelConfig()));
   const [persistedGenSnapshot, setPersistedGenSnapshot] = useState<string>(() => JSON.stringify(store.getGenerationConfig()));
-  const isModelDirty = useMemo(() => JSON.stringify(config) !== persistedModelSnapshot, [config, persistedModelSnapshot]);
+  const isModelDirty = useMemo(() => {
+    if (JSON.stringify(config) !== persistedModelSnapshot) return true;
+    const baselineHeaders = config.customHeaders ? JSON.stringify(config.customHeaders, null, 2) : '';
+    const baselineBody = config.customBody ? JSON.stringify(config.customBody, null, 2) : '';
+    const baselineBias = config.logitBias ? JSON.stringify(config.logitBias, null, 2) : '';
+    return (
+      customHeadersText.trim() !== baselineHeaders.trim()
+      || customBodyText.trim() !== baselineBody.trim()
+      || logitBiasText.trim() !== baselineBias.trim()
+    );
+  }, [config, persistedModelSnapshot, customHeadersText, customBodyText, logitBiasText]);
   const isGenDirty = useMemo(() => JSON.stringify(generationConfig) !== persistedGenSnapshot, [generationConfig, persistedGenSnapshot]);
   const [savedToast, setSavedToast] = useState(false);
   const [imageSavedToast, setImageSavedToast] = useState(false);
@@ -637,6 +647,9 @@ export const TavernApiTab: React.FC = () => {
     setConfig((current) => ({ ...current, ...effectiveConfig, activeProfileId: profile.id }));
     try {
       store.setTavernModelConfig({ ...effectiveConfig, activeProfileId: profile.id });
+      const savedAfterProfile = store.getTavernModelConfig();
+      setConfig(savedAfterProfile);
+      setPersistedModelSnapshot(JSON.stringify(savedAfterProfile));
       setSavedToast(true);
       scheduleToastReset(() => setSavedToast(false));
     } catch (error) {
@@ -654,6 +667,7 @@ export const TavernApiTab: React.FC = () => {
       store.setTavernModelConfig(nextConfig);
       const saved = store.getTavernModelConfig();
       setConfig(saved);
+      setPersistedModelSnapshot(JSON.stringify(saved));
       setCustomHeadersText(saved.customHeaders ? JSON.stringify(saved.customHeaders, null, 2) : '');
       setCustomBodyText(saved.customBody ? JSON.stringify(saved.customBody, null, 2) : '');
       setLogitBiasText(saved.logitBias ? JSON.stringify(saved.logitBias, null, 2) : '');
@@ -682,6 +696,7 @@ export const TavernApiTab: React.FC = () => {
             });
             if (savedGen) {
               setGenerationConfig(savedGen);
+              setPersistedGenSnapshot(JSON.stringify(savedGen));
               setCustomStoppingStringsText((savedGen.customStoppingStrings || []).join('\n'));
             }
           }
@@ -732,6 +747,7 @@ export const TavernApiTab: React.FC = () => {
       setConfig(next);
       try {
         store.setTavernModelConfig(next);
+        setPersistedModelSnapshot(JSON.stringify(store.getTavernModelConfig()));
       } catch {}
     }
   };
@@ -5131,14 +5147,18 @@ export const TavernApiTab: React.FC = () => {
         </section>
       )}
 
-      {/* Wave 51: 未保存修改的吸底保存 / 重置浮条 */}
-      {((activeSection === 'model' && isModelDirty) || (activeSection === 'generation' && isGenDirty)) && (
+      {/* Wave 51 + 56: 未保存修改的吸底保存 / 重置浮条（含外观/显示页与高级 JSON 草稿还原） */}
+      {((activeSection === 'model' && isModelDirty) || ((activeSection === 'generation' || activeSection === 'appearance') && isGenDirty)) && (
         <div
           data-testid="tavern-api-sticky-dirty-bar"
           className="sticky bottom-2 z-30 flex items-center justify-between gap-2 rounded-2xl border border-pink-300/90 bg-white/95 px-3.5 py-2.5 shadow-xl backdrop-blur-md"
         >
           <span className="text-[10.5px] font-black text-pink-800">
-            ✨ {activeSection === 'model' ? '模型通道配置有未保存修改' : '生成参数与上下文有未保存修改'}
+            ✨ {activeSection === 'model'
+              ? '模型通道配置有未保存修改'
+              : activeSection === 'appearance'
+                ? '界面外观与排版设置有未保存修改'
+                : '生成参数与上下文有未保存修改'}
           </span>
           <div className="flex shrink-0 items-center gap-1.5">
             <button
@@ -5148,6 +5168,12 @@ export const TavernApiTab: React.FC = () => {
                   const fresh = store.getTavernModelConfig();
                   setConfig(fresh);
                   setPersistedModelSnapshot(JSON.stringify(fresh));
+                  setCustomHeadersText(fresh.customHeaders ? JSON.stringify(fresh.customHeaders, null, 2) : '');
+                  setCustomBodyText(fresh.customBody ? JSON.stringify(fresh.customBody, null, 2) : '');
+                  setLogitBiasText(fresh.logitBias ? JSON.stringify(fresh.logitBias, null, 2) : '');
+                  setCustomHeadersError(null);
+                  setCustomBodyError(null);
+                  setLogitBiasError(null);
                 } else {
                   const fresh = store.getGenerationConfig();
                   setGenerationConfig(fresh);

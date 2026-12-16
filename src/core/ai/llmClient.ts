@@ -1089,9 +1089,12 @@ export class LLMClient {
       const seenCitationUrls = new Set<string>();
       const collectedInlineImages: string[] = [];
 
-      const maxNativeLoops = nativeCombinedTools.length > 0 ? 5 : 1;
+      const maxNativeLoops = nativeCombinedTools.length > 0
+        ? Math.min(10, Math.max(1, Math.round(runtimeOptions?.maxToolIterations ?? 5)))
+        : 1;
       for (let loop = 0; loop < maxNativeLoops; loop += 1) {
         if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
+        const roundStripPrefill = loop === 0 ? nativeStripPrefill : undefined;
         let nativePartial = '';
         const nativeParams = {
           baseUrl: rawBaseUrl,
@@ -1117,7 +1120,7 @@ export class LLMClient {
           signal,
           onTextDelta: onTextDelta
             ? (fullText: string) => {
-                nativePartial = stripCustomHiddenTags(fullText, effectiveHiddenTags, true, nativeStripPrefill);
+                nativePartial = stripCustomHiddenTags(fullText, effectiveHiddenTags, true, roundStripPrefill);
                 onTextDelta(mergeLlmReplySegments(preservedNativeReply, nativePartial));
               }
             : undefined,
@@ -1155,19 +1158,32 @@ export class LLMClient {
           if (signal?.aborted) throw error;
           if (error instanceof LlmStreamInterrupted) {
             throw new LlmStreamInterrupted(error.message,
-              mergeLlmReplySegments(preservedNativeReply, stripCustomHiddenTags(error.partialReply, effectiveHiddenTags, true, nativeStripPrefill)), error.nonRetryable);
+              mergeLlmReplySegments(preservedNativeReply, stripCustomHiddenTags(error.partialReply, effectiveHiddenTags, true, roundStripPrefill)), error.nonRetryable);
           }
           const combinedPartial = mergeLlmReplySegments(preservedNativeReply, nativePartial);
           if (combinedPartial) throw new LlmStreamInterrupted(error instanceof Error ? error.message : String(error), combinedPartial, true);
           throw error;
         });
 
-        const tagThinking = extractThinkingArtifacts(nativeResult.content, effectiveHiddenTags, nativeStripPrefill);
+        const tagThinking = extractThinkingArtifacts(nativeResult.content, effectiveHiddenTags, roundStripPrefill);
         const turnThinking = [nativeResult.thinking, tagThinking].filter(Boolean).join('\n\n').trim();
         if (turnThinking) {
           mergedThinking = [mergedThinking, turnThinking].filter(Boolean).join('\n\n').slice(0, 40_000);
         }
-        if (nativeResult.usage) latestUsage = nativeResult.usage;
+        if (nativeResult.usage) {
+          const prev = latestUsage;
+          const nextU = nativeResult.usage;
+          const sumOpt = (a?: number, b?: number) => (a !== undefined || b !== undefined ? (a || 0) + (b || 0) : undefined);
+          latestUsage = {
+            ...(prev || {}),
+            ...nextU,
+            ...(sumOpt(prev?.promptTokens, nextU.promptTokens) !== undefined ? { promptTokens: sumOpt(prev?.promptTokens, nextU.promptTokens) } : {}),
+            ...(sumOpt(prev?.completionTokens, nextU.completionTokens) !== undefined ? { completionTokens: sumOpt(prev?.completionTokens, nextU.completionTokens) } : {}),
+            ...(sumOpt(prev?.totalTokens, nextU.totalTokens) !== undefined ? { totalTokens: sumOpt(prev?.totalTokens, nextU.totalTokens) } : {}),
+            ...(sumOpt(prev?.cachedTokens, nextU.cachedTokens) !== undefined ? { cachedTokens: sumOpt(prev?.cachedTokens, nextU.cachedTokens) } : {}),
+            ...(sumOpt(prev?.cacheCreationTokens, nextU.cacheCreationTokens) !== undefined ? { cacheCreationTokens: sumOpt(prev?.cacheCreationTokens, nextU.cacheCreationTokens) } : {}),
+          };
+        }
         for (const c of nativeResult.citations || []) {
           if (!seenCitationUrls.has(c.url)) {
             seenCitationUrls.add(c.url);
@@ -1180,23 +1196,60 @@ export class LLMClient {
           }
         }
 
-        const cleanPiece = stripCustomHiddenTags(nativeResult.content, effectiveHiddenTags, false, nativeStripPrefill).trim().slice(0, 200_000);
+        const cleanPiece = stripCustomHiddenTags(nativeResult.content, effectiveHiddenTags, false, roundStripPrefill).trim().slice(0, 200_000);
         const rawPiece = nativeResult.content.trim().slice(0, 200_000);
 
-        if (nativeCombinedTools.length > 0 && Array.isArray(nativeResult.toolCalls) && nativeResult.toolCalls.length > 0 && loop + 1 < maxNativeLoops) {
+        const rawNativeCalls = Array.isArray(nativeResult.toolCalls) ? nativeResult.toolCalls : [];
+        const normalizedNative = normalizeLlmToolCalls(rawNativeCalls, 5);
+        if (normalizedNative.exceeded) throw new Error('模型单轮工具调用超过 5 个，已拒绝执行');
+        if (rawNativeCalls.length > 0 && normalizedNative.calls.length === 0) {
+          throw new Error('模型返回的工具调用结构无效');
+        }
+
+        if (nativeCombinedTools.length > 0 && normalizedNative.calls.length > 0) {
+          if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
+          if (toolLogs.length + normalizedNative.calls.length > 12) {
+            throw new Error('模型本轮累计工具调用超过 12 个，已拒绝继续执行');
+          }
+          // 若首轮末尾带有显式 Assistant Prefill 占位，先弹出避免污染多轮工具历史
+          const tailMsg = apiMessages.at(-1);
+          const tailContent = typeof tailMsg?.content === 'string' ? tailMsg.content.trim() : '';
+          if (
+            effectivePrefill
+            && tailMsg
+            && tailMsg.role === 'assistant'
+            && !Array.isArray(tailMsg.tool_calls)
+            && (tailContent === effectivePrefill.trim() || tailContent.endsWith(effectivePrefill.trim()))
+          ) {
+            if (tailContent === effectivePrefill.trim()) apiMessages.pop();
+            else tailMsg.content = tailContent.slice(0, tailContent.length - effectivePrefill.trim().length).trimEnd();
+          }
           if (cleanPiece) preservedNativeReply = mergeLlmReplySegments(preservedNativeReply, cleanPiece);
           if (rawPiece) preservedNativeRaw = mergeLlmReplySegments(preservedNativeRaw, rawPiece);
+          const sigById = new Map(rawNativeCalls.map((c) => [c.id, c.thoughtSignature]));
           apiMessages.push({
             role: 'assistant',
             content: rawPiece || '',
-            tool_calls: nativeResult.toolCalls,
+            tool_calls: normalizedNative.calls.map((c) => ({
+              id: c.id,
+              type: 'function',
+              function: { name: c.name, arguments: c.argumentsJson ?? '{}' },
+              ...(sigById.get(c.id) ? { thoughtSignature: sigById.get(c.id) } : {}),
+            })),
+            ...(nativeResult.anthropicThinkingBlocks?.length
+              ? { _anthropicThinkingBlocks: nativeResult.anthropicThinkingBlocks }
+              : {}),
           });
-          for (const tc of nativeResult.toolCalls) {
-            const fnName = tc.function.name;
+          // 与 OpenAI 路径一致：批内若包含 emergency_stop，优先触发安全急停，阻止同批电击指令先执行
+          if (normalizedNative.calls.some((call) => call.name === 'emergency_stop' && call.argumentsJson !== null)) {
+            aiSafetyStopTriggered = true;
+          }
+          for (const tc of normalizedNative.calls) {
+            const fnName = tc.name;
             let fnArgs: Record<string, any> = {};
-            let argsValid = true;
+            let argsValid = tc.argumentsJson !== null;
             try {
-              const parsedArgs = JSON.parse(tc.function.arguments || '{}');
+              const parsedArgs = tc.argumentsJson === null ? null : JSON.parse(tc.argumentsJson);
               if (!parsedArgs || typeof parsedArgs !== 'object' || Array.isArray(parsedArgs)) argsValid = false;
               else fnArgs = parsedArgs;
             } catch {
@@ -1247,7 +1300,8 @@ export class LLMClient {
               ),
             });
           }
-          continue;
+          if (loop + 1 < maxNativeLoops) continue;
+          break;
         }
 
         const latencyMs = Math.max(1, Math.round(performance.now() - requestStartedAt));

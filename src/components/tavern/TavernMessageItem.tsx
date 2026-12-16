@@ -197,7 +197,15 @@ export const areTavernMessageItemPropsEqual = (
   if (
     prev.msg !== next.msg
     || prev.isUser !== next.isUser
-    || prev.messageSpeaker !== next.messageSpeaker
+    || (
+      prev.messageSpeaker !== next.messageSpeaker
+      && (
+        prev.messageSpeaker.id !== next.messageSpeaker.id
+        || prev.messageSpeaker.name !== next.messageSpeaker.name
+        || prev.messageSpeaker.nickname !== next.messageSpeaker.nickname
+        || prev.messageSpeaker.avatar !== next.messageSpeaker.avatar
+      )
+    )
     || prev.isGroupScene !== next.isGroupScene
     || prev.isLocated !== next.isLocated
     || prev.fontSize !== next.fontSize

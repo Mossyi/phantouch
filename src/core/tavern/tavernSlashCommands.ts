@@ -493,11 +493,11 @@ export interface TavernSlashScriptHost {
   /** ST `/extract-branch <起始-结束> [标题]`：将指定楼层区间抽离另存为独立新支线存档 */
   extractBranchRange?: (startFloor: number, endFloor: number, title?: string) => Promise<string> | string;
   /** ST `ST-Calc` `/cost`：估算当前对话 API Token 花费与 Prompt 缓存省钱金额 */
-  getChatCostEstimate?: () => string;
+  getChatCostEstimate?: () => Promise<string> | string;
   /** ST 群聊/多角色人物关系网 `/relations`：打开人物关系矩阵面板 */
   openGroupRelations?: () => string;
   /** ST `/snippet [关键词]`：打开 RP 短语收藏夹或直接将匹配短语追加到输入框 */
-  applyPhraseSnippet?: (query?: string) => string;
+  applyPhraseSnippet?: (query?: string) => Promise<string> | string;
   /** ST `/palette`（别名 `/cmd` / Ctrl+K）：打开全局快捷工具与指令搜索面板 */
   openCommandPalette?: () => string;
   /** ST `/pin-context [id=-1]`：切换指定楼层在上下文预算内的优先钉选状态 */
@@ -507,43 +507,43 @@ export interface TavernSlashScriptHost {
   /** ST `/choices`：打开互动剧情分支选项生成器 (CYOA) */
   openStoryChoices?: () => string;
   /** ST `/clock [+2h | 21:30 | morning]`：查看/推进世界时钟与定时事件倒计时 */
-  manageWorldClock?: (arg?: string) => string;
+  manageWorldClock?: (arg?: string) => Promise<string> | string;
   /** ST `/compare-swipes [id=-1]`：打开多候选回复 A/B 差异对比器 */
   openSwipeComparator?: (index: number) => string;
   /** ST `/stage` 或 `/ooc <指令 | clear>`：装载或清除一次性/常驻导演舞台指令 */
-  manageDirectorStage?: (arg?: string) => string;
+  manageDirectorStage?: (arg?: string) => Promise<string> | string;
   /** ST `/oracle [问题]` / `/twist [题材]`：打开 Mythic 命运神谕与反转灵感卡组 */
-  runPlotOracle?: (mode: 'oracle' | 'twist', arg?: string) => string;
+  runPlotOracle?: (mode: 'oracle' | 'twist', arg?: string) => Promise<string> | string;
   /** ST `/analytics`：打开 RP 创作统计与会话复盘面板 */
   openWritingAnalytics?: () => string;
   /** ST `/inv` 或 `/bag [add/use/gold ...]`：打开结构化背包装备面板或快速增减物品/货币 */
-  manageInventory?: (arg?: string) => string;
+  manageInventory?: (arg?: string) => Promise<string> | string;
   /** ST `/clues` 或 `/foreshadow [add <伏笔>]`：打开伏笔线索与信息差白板 */
-  manageClueBoard?: (arg?: string) => string;
+  manageClueBoard?: (arg?: string) => Promise<string> | string;
   /** ST `/banword [add/remove <禁词>]`：打开全模型动态禁词护栏或快速增删禁词 */
-  manageWordBan?: (arg?: string) => string;
+  manageWordBan?: (arg?: string) => Promise<string> | string;
   /** ST `/pov [1|2|3|off]` / `/style-lock`：锁定叙事视角、字数与文风防越俎代庖 */
-  manageNarrativeStyle?: (arg?: string) => string;
+  manageNarrativeStyle?: (arg?: string) => Promise<string> | string;
   /** ST `/arc [next]` / `/beats`：打开剧情章节节拍表导演或推进到下一节拍 */
-  manageArcBeats?: (arg?: string) => string;
+  manageArcBeats?: (arg?: string) => Promise<string> | string;
   /** ST `/map` 或 `/travel <地点名>`：打开空间地点拓扑图或快速移动 */
-  manageLocationMap?: (arg?: string) => string;
+  manageLocationMap?: (arg?: string) => Promise<string> | string;
   /** ST `/outfit [套装名 | state 状态]` / `/wardrobe`：打开结构化衣橱或快速换装 */
-  manageWardrobe?: (arg?: string) => string;
+  manageWardrobe?: (arg?: string) => Promise<string> | string;
   /** ST `/voice-style`：打开角色语言指纹与口癖防同质化面板 */
   openSpeechStyle?: () => string;
   /** ST `/factions [+15 势力名]`：打开世界势力声望与紧张度面板或快速增减声望 */
-  manageFactions?: (arg?: string) => string;
+  manageFactions?: (arg?: string) => Promise<string> | string;
   /** ST `/effects` / `/buff [状态名]`：打开限时状态 Buff/Debuff 回合倒计时面板 */
-  manageStatusEffects?: (arg?: string) => string;
+  manageStatusEffects?: (arg?: string) => Promise<string> | string;
   /** ST `/sms` / `/inbox [发件人: 内容]`：打开世界内短信/密信收件箱或投递新来讯 */
-  manageInWorldMessages?: (arg?: string) => string;
+  manageInWorldMessages?: (arg?: string) => Promise<string> | string;
   /** ST `/oaths` / `/vow [约定内容]`：打开契约誓约账本或快速缔结新约定 */
-  manageContractsLedger?: (arg?: string) => string;
+  manageContractsLedger?: (arg?: string) => Promise<string> | string;
   /** ST `/psyche`：打开角色核心执念/雷区/软肋心理侧写面板 */
   openPsychProfile?: () => string;
   /** ST `/milestone [标题]`：打开剧情名场面纪念册或定格当前最新楼层 */
-  manageMilestones?: (arg?: string) => string;
+  manageMilestones?: (arg?: string) => Promise<string> | string;
   /** ST `/blueprint`：打开每轮回复结构蓝图（纯小说/内心独白/分镜/悬念钩子） */
   openOutputBlueprint?: () => string;
   /** 硬件联动斜杠指令回调（/ems /wave /toy /enema /shock-stop /shock-status） */
@@ -3734,7 +3734,7 @@ const runPipelineSegments = async (
 
       case 'cost': {
         if (host.getChatCostEstimate) {
-          const res = host.getChatCostEstimate();
+          const res = await host.getChatCostEstimate();
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -3757,7 +3757,7 @@ const runPipelineSegments = async (
       case 'snippet': {
         const query = stripSurroundingQuotes(arg || '').trim() || undefined;
         if (host.applyPhraseSnippet) {
-          const res = host.applyPhraseSnippet(query);
+          const res = await host.applyPhraseSnippet(query);
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -3830,7 +3830,7 @@ const runPipelineSegments = async (
       case 'clock': {
         const spec = stripSurroundingQuotes(arg || '').trim();
         if (host.manageWorldClock) {
-          const res = host.manageWorldClock(spec || undefined);
+          const res = await host.manageWorldClock(spec || undefined);
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -3857,7 +3857,7 @@ const runPipelineSegments = async (
       case 'ooc': {
         const spec = stripSurroundingQuotes(arg || '').trim();
         if (host.manageDirectorStage) {
-          const res = host.manageDirectorStage(spec || undefined);
+          const res = await host.manageDirectorStage(spec || undefined);
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -3870,7 +3870,7 @@ const runPipelineSegments = async (
       case 'twist': {
         const spec = stripSurroundingQuotes(arg || '').trim();
         if (host.runPlotOracle) {
-          const res = host.runPlotOracle(cmd === 'twist' ? 'twist' : 'oracle', spec || undefined);
+          const res = await host.runPlotOracle(cmd === 'twist' ? 'twist' : 'oracle', spec || undefined);
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -3894,7 +3894,7 @@ const runPipelineSegments = async (
       case 'bag': {
         const spec = stripSurroundingQuotes(arg || '').trim();
         if (host.manageInventory) {
-          const res = host.manageInventory(spec || undefined);
+          const res = await host.manageInventory(spec || undefined);
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -3907,7 +3907,7 @@ const runPipelineSegments = async (
       case 'foreshadow': {
         const spec = stripSurroundingQuotes(arg || '').trim();
         if (host.manageClueBoard) {
-          const res = host.manageClueBoard(spec || undefined);
+          const res = await host.manageClueBoard(spec || undefined);
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -3919,7 +3919,7 @@ const runPipelineSegments = async (
       case 'banword': {
         const spec = stripSurroundingQuotes(arg || '').trim();
         if (host.manageWordBan) {
-          const res = host.manageWordBan(spec || undefined);
+          const res = await host.manageWordBan(spec || undefined);
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -3932,7 +3932,7 @@ const runPipelineSegments = async (
       case 'style-lock': {
         const spec = stripSurroundingQuotes(arg || '').trim();
         if (host.manageNarrativeStyle) {
-          const res = host.manageNarrativeStyle(spec || undefined);
+          const res = await host.manageNarrativeStyle(spec || undefined);
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -3945,7 +3945,7 @@ const runPipelineSegments = async (
       case 'beats': {
         const spec = stripSurroundingQuotes(arg || '').trim();
         if (host.manageArcBeats) {
-          const res = host.manageArcBeats(spec || undefined);
+          const res = await host.manageArcBeats(spec || undefined);
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -3958,7 +3958,7 @@ const runPipelineSegments = async (
       case 'travel': {
         const spec = stripSurroundingQuotes(arg || '').trim();
         if (host.manageLocationMap) {
-          const res = host.manageLocationMap(spec || undefined);
+          const res = await host.manageLocationMap(spec || undefined);
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -3971,7 +3971,7 @@ const runPipelineSegments = async (
       case 'wardrobe': {
         const spec = stripSurroundingQuotes(arg || '').trim();
         if (host.manageWardrobe) {
-          const res = host.manageWardrobe(spec || undefined);
+          const res = await host.manageWardrobe(spec || undefined);
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -3994,7 +3994,7 @@ const runPipelineSegments = async (
       case 'factions': {
         const spec = stripSurroundingQuotes(arg || '').trim();
         if (host.manageFactions) {
-          const res = host.manageFactions(spec || undefined);
+          const res = await host.manageFactions(spec || undefined);
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -4007,7 +4007,7 @@ const runPipelineSegments = async (
       case 'buff': {
         const spec = stripSurroundingQuotes(arg || '').trim();
         if (host.manageStatusEffects) {
-          const res = host.manageStatusEffects(spec || undefined);
+          const res = await host.manageStatusEffects(spec || undefined);
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -4020,7 +4020,7 @@ const runPipelineSegments = async (
       case 'inbox': {
         const spec = stripSurroundingQuotes(arg || '').trim();
         if (host.manageInWorldMessages) {
-          const res = host.manageInWorldMessages(spec || undefined);
+          const res = await host.manageInWorldMessages(spec || undefined);
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -4033,7 +4033,7 @@ const runPipelineSegments = async (
       case 'vow': {
         const spec = stripSurroundingQuotes(arg || '').trim();
         if (host.manageContractsLedger) {
-          const res = host.manageContractsLedger(spec || undefined);
+          const res = await host.manageContractsLedger(spec || undefined);
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {
@@ -4056,7 +4056,7 @@ const runPipelineSegments = async (
       case 'milestone': {
         const spec = stripSurroundingQuotes(arg || '').trim();
         if (host.manageMilestones) {
-          const res = host.manageMilestones(spec || undefined);
+          const res = await host.manageMilestones(spec || undefined);
           state.pipe = res;
           if (isStandaloneSingle && res) host.notice(res);
         } else {

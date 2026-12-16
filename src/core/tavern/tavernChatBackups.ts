@@ -256,7 +256,8 @@ export const saveTavernAutoBackup = (cardId: string, reason: string, messages: T
   if (!snapshot || !key || backupMutations.has(key) || hasUnhydratedIdbRecord(key)) return null;
   const existing = loadTavernAutoBackups(cardId);
   const next = [snapshot, ...existing].slice(0, MAX_TAVERN_AUTO_BACKUPS);
-  return writeLargeTavernValue(key, JSON.stringify(next)).persisted ? snapshot : null;
+  const res = writeLargeTavernValue(key, JSON.stringify(next));
+  return (res.persisted || res.offloadedToIdb) ? snapshot : null;
 };
 
 export const saveTavernAutoBackupAsync = (
