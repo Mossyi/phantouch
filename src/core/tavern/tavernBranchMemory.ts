@@ -92,6 +92,8 @@ export interface TavernBranchLibrary {
 }
 
 const libraryKey = (cardId: string) => `ycy_tavern_branch_library_${cardId}`;
+const BRANCH_LOCAL_MIRROR_MAX_CHARS = 40_000;
+const memoryBranchCache = new Map<string, { raw: unknown; revision: number }>();
 let storageRevision = 0;
 
 export const branchStorageRevision = (value: unknown): number => {
@@ -99,9 +101,19 @@ export const branchStorageRevision = (value: unknown): number => {
   return typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : 0;
 };
 
-const readStoredLibrary = (cardId: string): unknown => {
+const readLocalStorageBranchRaw = (cardId: string): unknown => {
+  if (typeof localStorage === 'undefined') return null;
   try { return JSON.parse(localStorage.getItem(libraryKey(cardId)) || 'null'); }
   catch { return null; }
+};
+
+const readStoredLibrary = (cardId: string): unknown => {
+  const local = readLocalStorageBranchRaw(cardId);
+  const cached = memoryBranchCache.get(cardId);
+  if (local && (!cached || branchStorageRevision(local) >= cached.revision)) {
+    return local;
+  }
+  return cached ? cached.raw : local;
 };
 
 // Storage revisions do not belong to the normalized branch domain model.
@@ -704,10 +716,17 @@ const readStoredBranchLibraryAsync = async (cardId: string) => {
   const record = await loadTavernBranchRecord(cardId);
   const local = readStoredLibrary(cardId);
   const storedLibrary = normalizeBranchLibrary(record?.library);
-  storageRevision = Math.max(storageRevision, record?.revision || 0, branchStorageRevision(local));
-  const library = storedLibrary && (!normalizeBranchLibrary(local) || record!.revision > branchStorageRevision(local))
-    ? storedLibrary : normalizeBranchLibrary(local);
-  return { library, selectedRaw: library ? (library === storedLibrary ? record?.library : local) : null };
+  const localLibrary = normalizeBranchLibrary(local);
+  const localRev = branchStorageRevision(local);
+  const recordRev = record?.revision || 0;
+  storageRevision = Math.max(storageRevision, recordRev, localRev);
+  const useStored = Boolean(storedLibrary && (!localLibrary || recordRev > localRev));
+  const library = useStored ? storedLibrary : localLibrary;
+  const selectedRaw = library ? (useStored ? record?.library : local) : null;
+  if (selectedRaw) {
+    memoryBranchCache.set(cardId, { raw: selectedRaw, revision: useStored ? recordRev : localRev });
+  }
+  return { library, selectedRaw };
 };
 
 /** Read a branch identity without fabricating one from a missing or unhydrated library. */
@@ -721,43 +740,73 @@ export const loadBranchLibraryAsync = async (cardId: string, legacy: unknown, me
   return library ? reconcileBranchLibrary(library, messages) : migrateLegacyBranchMemory(legacy, messages);
 };
 
-const writeLocalBranchLibrary = (cardId: string, library: TavernBranchLibrary, stamped: object): boolean => {
+const writeLocalBranchLibrary = (
+  cardId: string,
+  library: TavernBranchLibrary,
+  stamped: object,
+  hasIdb = typeof indexedDB !== 'undefined',
+): { localSaved: boolean; oversized: boolean } => {
+  const serialized = JSON.stringify(stamped);
+  const oversized = serialized.length > BRANCH_LOCAL_MIRROR_MAX_CHARS;
   let localSaved = false;
-  try {
-    localStorage.setItem(libraryKey(cardId), JSON.stringify(stamped));
-    localSaved = true;
-  } catch {
-    localSaved = false;
+  // Wave 57: 超过 40KB 且 IndexedDB 可用时跳过 localStorage 全量落盘，避免 5MB 配额耗尽挤爆配置写入
+  if (!oversized || !hasIdb) {
+    try {
+      localStorage.setItem(libraryKey(cardId), serialized);
+      localSaved = true;
+    } catch {
+      localSaved = false;
+    }
   }
   // 即使完整分支库超出 localStorage 配额，也要尽力刷新轻量的 ycy_tavern_memory_ 投影，避免角色上下文上限与记忆失步
   try { localStorage.setItem(`ycy_tavern_memory_${cardId}`, JSON.stringify(projectBranchMemory(library))); }
   catch {}
-  return localSaved;
+  return { localSaved, oversized };
 };
 
 export const saveBranchLibrary = (cardId: string, library: TavernBranchLibrary): boolean => {
   const stamped = stampBranchLibrary(cardId, library);
-  const localSaved = writeLocalBranchLibrary(cardId, library, stamped);
   const hasIdb = typeof indexedDB !== 'undefined';
-  if (hasIdb) {
-    void saveTavernBranchRecord({ cardId, library: stamped, revision: stamped._storageRevision });
-  }
+  const { localSaved, oversized } = writeLocalBranchLibrary(cardId, library, stamped, hasIdb);
   const ok = localSaved || hasIdb;
+  if (ok) {
+    memoryBranchCache.set(cardId, { raw: stamped, revision: stamped._storageRevision });
+  }
+  if (hasIdb) {
+    void saveTavernBranchRecord({ cardId, library: stamped, revision: stamped._storageRevision }).then((idbSaved) => {
+      if (idbSaved && oversized) {
+        try { localStorage.removeItem(libraryKey(cardId)); } catch {}
+      }
+    }).catch(() => {});
+  }
   if (ok) emitTavernSyncMutation('session', cardId, 'upsert');
   return ok;
 };
 
 export const saveBranchLibraryAsync = async (cardId: string, library: TavernBranchLibrary, origin: TavernSyncOrigin = 'local'): Promise<boolean> => {
   const stamped = stampBranchLibrary(cardId, library);
-  const localSaved = writeLocalBranchLibrary(cardId, library, stamped);
-  const databaseSave = saveTavernBranchRecord({ cardId, library: stamped, revision: stamped._storageRevision });
+  const hasIdb = typeof indexedDB !== 'undefined';
+  const prevCached = memoryBranchCache.get(cardId);
+  const { localSaved, oversized } = writeLocalBranchLibrary(cardId, library, stamped, hasIdb);
+  if (localSaved || hasIdb) {
+    memoryBranchCache.set(cardId, { raw: stamped, revision: stamped._storageRevision });
+  }
+  const idbSaved = await saveTavernBranchRecord({ cardId, library: stamped, revision: stamped._storageRevision });
+  if (idbSaved && oversized) {
+    try { localStorage.removeItem(libraryKey(cardId)); } catch {}
+  }
   // A full localStorage does not imply a full IndexedDB. Acknowledge only durable writes.
-  const ok = localSaved || await databaseSave;
+  const ok = localSaved || idbSaved;
+  if (!ok) {
+    if (prevCached) memoryBranchCache.set(cardId, prevCached);
+    else memoryBranchCache.delete(cardId);
+  }
   if (ok) emitTavernSyncMutation('session', cardId, 'upsert', origin);
   return ok;
 };
 
 export const clearBranchLibrary = (cardId: string) => {
+  memoryBranchCache.delete(cardId);
   try { localStorage.removeItem(libraryKey(cardId)); } catch {}
   try { localStorage.removeItem(`ycy_tavern_memory_${cardId}`); } catch {}
   void deleteTavernBranchRecord(cardId);

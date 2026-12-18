@@ -556,3 +556,78 @@ export const hydrateLargeTavernStorage = async (): Promise<{ hydratedKeys: strin
   activeHydrationPromise = pending;
   return pending;
 };
+
+const IDB_TS_SUFFIX = '__idb_ts';
+
+const dispatchLargeHydrated = (keys: string[]) => {
+  if (typeof window === 'undefined' || typeof CustomEvent === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, { detail: { keys } }));
+  } catch {}
+};
+
+/**
+ * Wave 57: 跨标签页大对象缓存失效与重水合（监听 `localStorage` 的 `__idb_ts` 时间戳变化），
+ * 防止另一标签页继续持有陈旧的 >40KB `hydratedCache` 并在后续编辑时静默覆盖新数据。
+ */
+export const handleCrossTabLargeStorageEvent = (e: Pick<StorageEvent, 'key' | 'newValue'>): Promise<boolean> => {
+  const rawKey = e?.key;
+  if (rawKey === null || rawKey === undefined) {
+    // storage.clear()
+    hydratedCache.clear();
+    lastMirroredLocalValue.clear();
+    blobUpdatedAtCache.clear();
+    confirmedIdbValues.clear();
+    parsedSnapshotCache.clear();
+    dispatchLargeHydrated([]);
+    return Promise.resolve(true);
+  }
+  if (!rawKey.endsWith(IDB_TS_SUFFIX)) return Promise.resolve(false);
+  const baseKey = rawKey.slice(0, -IDB_TS_SUFFIX.length);
+  if (!baseKey) return Promise.resolve(false);
+
+  if (e.newValue === null) {
+    hydratedCache.delete(baseKey);
+    lastMirroredLocalValue.delete(baseKey);
+    blobUpdatedAtCache.delete(baseKey);
+    confirmedIdbValues.delete(baseKey);
+    parsedSnapshotCache.delete(baseKey);
+    dispatchLargeHydrated([baseKey]);
+    return Promise.resolve(true);
+  }
+
+  const incomingTs = Number(e.newValue);
+  const knownTs = blobUpdatedAtCache.get(baseKey) || 0;
+  if (!Number.isFinite(incomingTs) || incomingTs <= knownTs) {
+    return Promise.resolve(false);
+  }
+
+  const preEpoch = keyMutationEpoch.get(baseKey) || 0;
+  return loadTavernKvBlob(baseKey).then((blob) => {
+    if ((keyMutationEpoch.get(baseKey) || 0) !== preEpoch) return false;
+    if (!blob) return false;
+    const latestKnown = blobUpdatedAtCache.get(baseKey) || 0;
+    if (blob.updatedAt < latestKnown && hydratedCache.get(baseKey) === blob.value) return false;
+    hydratedCache.set(baseKey, blob.value);
+    blobUpdatedAtCache.set(baseKey, Math.max(blob.updatedAt, incomingTs));
+    confirmedIdbValues.set(baseKey, blob.value);
+    parsedSnapshotCache.delete(baseKey);
+    if (blob.value.length > LOCAL_STORAGE_MIRROR_MAX_CHARS) {
+      lastMirroredLocalValue.delete(baseKey);
+    } else {
+      lastMirroredLocalValue.set(baseKey, blob.value);
+    }
+    dispatchLargeHydrated([baseKey]);
+    return true;
+  }).catch(() => false);
+};
+
+let crossTabListenerAttached = false;
+const ensureCrossTabLargeStorageListener = () => {
+  if (crossTabListenerAttached || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  crossTabListenerAttached = true;
+  window.addEventListener('storage', (e) => {
+    void handleCrossTabLargeStorageEvent(e);
+  });
+};
+ensureCrossTabLargeStorageListener();

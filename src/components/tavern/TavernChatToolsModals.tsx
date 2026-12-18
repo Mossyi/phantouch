@@ -1175,12 +1175,24 @@ export const TavernNotepadModal: React.FC<TavernNotepadModalProps> = ({
     if (open) setDraft(value);
   }, [open, value]);
 
+  const handleCloseWithGuard = () => {
+    const isDirty = draft.content !== value.content
+      || draft.injectToPrompt !== value.injectToPrompt
+      || draft.depth !== value.depth
+      || draft.role !== value.role;
+    if (isDirty && typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm('剧情便签本有未保存的修改，确定放弃并关闭吗？')) {
+      return;
+    }
+    onClose();
+  };
+  useOverlayBack(handleCloseWithGuard, open);
+
   if (!open) return null;
 
   const content = (
     <div
       className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
-      onClick={onClose}
+      onClick={handleCloseWithGuard}
     >
       <div
         className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-amber-200 bg-white shadow-2xl"
@@ -1191,7 +1203,7 @@ export const TavernNotepadModal: React.FC<TavernNotepadModalProps> = ({
             <StickyNote className="h-4 w-4 text-amber-600" />
             <span className="text-xs font-black text-slate-800">{cardName} · 剧情便签本 (Notepad)</span>
           </div>
-          <button type="button" onClick={onClose} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+          <button type="button" onClick={handleCloseWithGuard} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -1258,7 +1270,7 @@ export const TavernNotepadModal: React.FC<TavernNotepadModalProps> = ({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCloseWithGuard}
                 className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-[11px] font-bold text-slate-600 hover:bg-slate-50 transition"
               >
                 取消
@@ -1317,6 +1329,15 @@ export const TavernInsertMessageModal: React.FC<TavernInsertMessageModalProps> =
     }
   }, [open, position, anchorFloor]);
 
+  const handleCloseWithGuard = () => {
+    if (submitting) return;
+    if (text.trim() && typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm('待插入的消息正文尚未提交，确定放弃并关闭吗？')) {
+      return;
+    }
+    onClose();
+  };
+  useOverlayBack(handleCloseWithGuard, open);
+
   if (!open) return null;
 
   const posLabel = position === 'before' ? `第 ${anchorFloor} 楼之前` : `第 ${anchorFloor} 楼之后`;
@@ -1324,7 +1345,7 @@ export const TavernInsertMessageModal: React.FC<TavernInsertMessageModalProps> =
   const content = (
     <div
       className="fixed inset-0 z-[95] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
-      onClick={submitting ? undefined : onClose}
+      onClick={submitting ? undefined : handleCloseWithGuard}
     >
       <div
         className="flex max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-100 bg-white shadow-2xl"
@@ -1335,7 +1356,7 @@ export const TavernInsertMessageModal: React.FC<TavernInsertMessageModalProps> =
             <MessageSquarePlus className="h-4 w-4 text-pink-500" />
             <span className="text-xs font-black text-slate-800">在{posLabel}插入消息</span>
           </div>
-          <button type="button" onClick={onClose} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+          <button type="button" onClick={handleCloseWithGuard} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -1377,7 +1398,7 @@ export const TavernInsertMessageModal: React.FC<TavernInsertMessageModalProps> =
           <div className="flex items-center justify-end gap-2">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleCloseWithGuard}
               className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-[11px] font-bold text-slate-600 hover:bg-slate-50 transition"
             >
               取消
@@ -2839,6 +2860,16 @@ export const TavernCardThemeModal: React.FC<TavernCardThemeModalProps> = ({
     if (open) setDraft(value ? { ...value } : {});
   }, [open, value]);
 
+  const handleCloseWithGuard = () => {
+    const baseline = value || {};
+    const isDirty = JSON.stringify(draft) !== JSON.stringify(baseline);
+    if (isDirty && typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm('角色专属主题与 CSS 有未保存修改，确定放弃并关闭吗？')) {
+      return;
+    }
+    onClose();
+  };
+  useOverlayBack(handleCloseWithGuard, open);
+
   if (!open) return null;
 
   const updateField = <K extends keyof TavernCardThemeOverride>(key: K, nextVal: TavernCardThemeOverride[K]) => {
@@ -2858,7 +2889,7 @@ export const TavernCardThemeModal: React.FC<TavernCardThemeModalProps> = ({
   const content = (
     <div
       className="fixed inset-0 z-[96] flex items-center justify-center bg-black/55 p-3 backdrop-blur-sm"
-      onClick={onClose}
+      onClick={handleCloseWithGuard}
     >
       <div
         className="flex max-h-[86vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-pink-100 bg-white shadow-2xl"
@@ -2869,7 +2900,7 @@ export const TavernCardThemeModal: React.FC<TavernCardThemeModalProps> = ({
             <Palette className="h-4 w-4 text-pink-500" />
             <span className="text-xs font-black text-slate-800">角色专属主题与气泡样式 · {cardName}</span>
           </div>
-          <button type="button" onClick={onClose} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
+          <button type="button" onClick={handleCloseWithGuard} aria-label="关闭" className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -3012,7 +3043,7 @@ export const TavernCardThemeModal: React.FC<TavernCardThemeModalProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleCloseWithGuard}
               className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[10.5px] font-bold text-slate-600"
             >
               取消

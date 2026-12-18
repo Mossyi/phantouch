@@ -1,4 +1,4 @@
-import { parseZipEntries } from './zipAndPngUtils';
+// Wave 57: zipAndPngUtils (18.2 KB) 仅在导入 ZIP 立绘包时动态加载，避免拉入 tavern-foundation 首开主块
 import { readLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
 import type { TavernCharacterCard, TavernEmotionKey } from './tavernTypes';
 
@@ -164,6 +164,7 @@ export const importSpritePackFromZip = async (
   arrayBuffer: ArrayBuffer,
   defaultCostumeName = '默认立绘',
 ): Promise<ImportedSpritePackResult> => {
+  const { parseZipEntries } = await import('./zipAndPngUtils');
   const entries = await parseZipEntries(arrayBuffer);
   const costumes: Record<string, Partial<Record<TavernEmotionKey, string>>> = {};
   let importedCount = 0;

@@ -1,6 +1,6 @@
 import { expandTavernMacros, type TavernMacroContext } from './tavernMacros';
 
-import { emitTavernSyncMutation } from './tavernSyncEvents';
+import { emitTavernSyncMutation, isSuppressingSyncEcho } from './tavernSyncEvents';
 import { readParsedLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
 import { isTavernExtensionSubsystemPaused } from './tavernExtensionMaster';
 
@@ -135,13 +135,14 @@ export const loadGlobalStRegexScripts = (): SillyTavernRegexScript[] =>
 export const saveGlobalStRegexScripts = (scripts: SillyTavernRegexScript[]): boolean => {
   if (typeof localStorage === 'undefined' && typeof indexedDB === 'undefined') return true;
   try {
+    const syncOrigin = isSuppressingSyncEcho() ? 'remote' : 'local';
     const res = writeLargeTavernValue(TAVERN_ST_REGEX_STORAGE_KEY, JSON.stringify(importStRegexScripts(scripts)));
     const accepted = res.persisted || res.offloadedToIdb;
     if (res.persisted) {
-      emitTavernSyncMutation('presets', 'all', 'upsert');
+      emitTavernSyncMutation('presets', 'all', 'upsert', syncOrigin);
     } else {
       void res.completion.then(({ persisted: asyncPersisted }) => {
-        if (asyncPersisted) emitTavernSyncMutation('presets', 'all', 'upsert');
+        if (asyncPersisted) emitTavernSyncMutation('presets', 'all', 'upsert', syncOrigin);
       });
     }
     return accepted;

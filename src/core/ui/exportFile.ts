@@ -96,7 +96,10 @@ export async function exportTextFileWithResult(
   }
   const lowerName = name.toLowerCase();
   const contentType = lowerName.endsWith('.html') || lowerName.endsWith('.htm') ? 'text/html'
-    : lowerName.endsWith('.md') ? 'text/markdown' : lowerName.endsWith('.txt') ? 'text/plain'
+    : lowerName.endsWith('.md') ? 'text/markdown'
+    : lowerName.endsWith('.csv') ? 'text/csv'
+    : lowerName.endsWith('.svg') ? 'image/svg+xml'
+    : lowerName.endsWith('.txt') ? 'text/plain'
     : lowerName.endsWith('.jsonl') ? 'application/x-ndjson' : 'application/json';
   startBrowserDownload(name, new Blob([text], { type: contentType + ';charset=utf-8' }), 1000);
   return 'download_started';
@@ -105,4 +108,36 @@ export async function exportTextFileWithResult(
 // Keep the existing API for other callers; callers that display a result can use the detailed form.
 export async function exportTextFile(name: string, text: string, options?: TextExportOptions): Promise<void> {
   await exportTextFileWithResult(name, text, options);
+}
+
+/**
+ * 兼容 Web 与 Android Capacitor WebView 的图片导出助手：
+ * 将 `data:image/...`（或 blob/https URL）转为 Blob 后统一走 `exportBinaryFileWithResult`（原生走 Filesystem + Share）。
+ */
+export async function exportImageDataUrlWithResult(
+  name: string,
+  url: string,
+): Promise<TextFileExportResult> {
+  const trimmed = String(url || '').trim();
+  if (!trimmed) throw new Error('图片地址为空');
+  let blob: Blob;
+  const dataMatch = /^data:([^;,]+)?(;base64)?,([\s\S]*)$/i.exec(trimmed);
+  if (dataMatch) {
+    const mime = dataMatch[1] || 'image/png';
+    const isBase64 = Boolean(dataMatch[2]);
+    const rawData = dataMatch[3] || '';
+    if (isBase64) {
+      const binary = atob(rawData.replace(/\s+/g, ''));
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      blob = new Blob([bytes], { type: mime });
+    } else {
+      blob = new Blob([decodeURIComponent(rawData)], { type: mime });
+    }
+  } else {
+    const resp = await fetch(trimmed);
+    if (!resp.ok) throw new Error(`图片获取失败 (${resp.status})`);
+    blob = await resp.blob();
+  }
+  return exportBinaryFileWithResult(name, blob);
 }

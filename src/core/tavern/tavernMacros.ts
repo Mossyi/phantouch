@@ -446,9 +446,8 @@ export const expandTavernMacros = (
 
   let result = template;
 
-  // 0. 注释与空操作宏直接剥离（平衡双花括号，支持注释内部包含嵌套 {{char}}/{{setvar::...}} 不泄露副作用）
+  // 0. 注释与空操作宏直接剥离（平衡双花括号，统一由 stripBalancedMacroComments 处理 {{// ...}} / {{comment:...}} / {{comment::...}}，支持内部嵌套 {{char}}/{{setvar::...}} 不泄露残渣）
   result = result.replace(/\{\{\/\/\}\}[\s\S]*?\{\{\/\/\/\}\}/gi, '');
-  result = result.replace(/\{\{comment(?:::|:)[\s\S]*?\}\}/gi, '');
   result = stripBalancedMacroComments(result);
   result = result.replace(/\{\{noop\}\}/gi, '');
 

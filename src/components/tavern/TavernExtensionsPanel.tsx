@@ -1,5 +1,6 @@
 import { createTavernDocumentId } from '../../core/tavern/tavernDocumentBridge';
 import { useTavernDocumentBridge } from './useTavernDocumentBridge';
+import { useOverlayBack } from './useOverlayBack';
 import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
@@ -274,6 +275,19 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
   const [regexPresets, setRegexPresets] = useState<TavernRegexPreset[]>(() => loadTavernRegexPresets());
   const [regexPresetNameInput, setRegexPresetNameInput] = useState('');
   const [regexDraft, setRegexDraft] = useState<SillyTavernRegexScript | null>(null);
+  const regexDraftBaselineRef = useRef<string>('');
+  const openRegexDraftSafely = (next: SillyTavernRegexScript | null): boolean => {
+    if (regexDraft) {
+      const isDirty = JSON.stringify(regexDraft) !== regexDraftBaselineRef.current;
+      if (isDirty && typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm('当前 ST 正则脚本草稿有未保存修改，确定放弃吗？')) {
+        return false;
+      }
+    }
+    regexDraftBaselineRef.current = next ? JSON.stringify(next) : '';
+    setRegexDraft(next);
+    return true;
+  };
+  useOverlayBack(() => { openRegexDraftSafely(null); }, Boolean(regexDraft));
   const [regexQuery, setRegexQuery] = useState('');
   const stRegexFileRef = useRef<HTMLInputElement>(null);
   const [regexDebugInput, setRegexDebugInput] = useState('');
@@ -297,6 +311,23 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
   const [newQrMessage, setNewQrMessage] = useState('');
   const [newQrPreventAuto, setNewQrPreventAuto] = useState(false);
   const [editingQrDraft, setEditingQrDraft] = useState<{ setId: string; item: TavernQuickReplyItem } | null>(null);
+  const qrDraftBaselineRef = useRef<string>('');
+  const cloneQrItem = (item: TavernQuickReplyItem): TavernQuickReplyItem => ({
+    ...item,
+    children: item.children ? item.children.map((c) => ({ ...c })) : undefined,
+  });
+  const openQrDraftSafely = (next: { setId: string; item: TavernQuickReplyItem } | null): boolean => {
+    if (editingQrDraft) {
+      const isDirty = JSON.stringify(editingQrDraft) !== qrDraftBaselineRef.current;
+      if (isDirty && typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm('当前快捷回复按钮草稿有未保存修改，确定放弃吗？')) {
+        return false;
+      }
+    }
+    qrDraftBaselineRef.current = next ? JSON.stringify(next) : '';
+    setEditingQrDraft(next);
+    return true;
+  };
+  useOverlayBack(() => { openQrDraftSafely(null); }, Boolean(editingQrDraft));
   const [bindingSetId, setBindingSetId] = useState<string | null>(null);
   const [availableCards, setAvailableCards] = useState(() => TavernStore.getInstance().getCards());
   const qrFileRef = useRef<HTMLInputElement>(null);
@@ -601,7 +632,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
     }
   };
 
-  const handleRemoveQuickReplyItem = (setId: string, itemId: string) => {
+  const handleRemoveQuickReplyItem = (setId: string, itemId: string): boolean => {
     const targetSet = qrSets.find((s) => s.id === setId);
     const targetItem = targetSet?.items.find((it) => it.id === itemId);
     const willRemoveWholeSet = Boolean(targetSet && targetSet.items.length <= 1);
@@ -609,12 +640,13 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
       ? `「${targetItem?.label || '该按钮'}」是快捷组「${targetSet?.name || ''}」的最后一条按钮，移除后将一并删除整个快捷组，确定继续吗？`
       : `确定移除快捷按钮「${targetItem?.label || '未命名'}」吗？`;
     if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(confirmMsg)) {
-      return;
+      return false;
     }
     const next = qrSets
       .map((s) => (s.id === setId ? { ...s, items: s.items.filter((it) => it.id !== itemId), updatedAt: Date.now() } : s))
       .filter((s) => s.items.length > 0);
     commitQrSets(next, willRemoveWholeSet ? '已移除按钮并清理空快捷组' : '已移除快捷按钮');
+    return true;
   };
 
   const handleToggleQrSetCardBinding = (setId: string, cardId: string) => {
@@ -953,7 +985,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
               <div className="flex flex-wrap shrink-0 items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setRegexDraft({
+                  onClick={() => openRegexDraftSafely({
                     id: `st_rx_${Date.now().toString(36)}`,
                     scriptName: '',
                     findRegex: '',
@@ -997,7 +1029,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                 <h4 className="text-xs font-black text-[#4c2479]">
                   {stRegexScripts.some((s) => s.id === regexDraft.id) ? '编辑' : '新建'} ST 正则脚本
                 </h4>
-                <button type="button" onClick={() => setRegexDraft(null)} aria-label="关闭正则编辑" className="text-slate-400 hover:text-slate-700">
+                <button type="button" onClick={() => openRegexDraftSafely(null)} aria-label="关闭正则编辑" className="text-slate-400 hover:text-slate-700">
                   <X className="h-4 w-4" />
                 </button>
               </div>
@@ -1528,7 +1560,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                     </button>
                     <button
                       type="button"
-                      onClick={() => setRegexDraft({ ...script, placement: [...script.placement], trimStrings: [...script.trimStrings] })}
+                      onClick={() => openRegexDraftSafely({ ...script, placement: [...script.placement], trimStrings: [...script.trimStrings] })}
                       aria-label={`编辑 ${script.scriptName}`}
                       className="rounded-lg border border-violet-100 bg-white p-1.5 text-violet-600"
                     >
@@ -1840,7 +1872,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                       >
                         <button
                           type="button"
-                          onClick={() => setEditingQrDraft(isEditing ? null : { setId: set.id, item: { ...item } })}
+                          onClick={() => openQrDraftSafely(isEditing ? null : { setId: set.id, item: cloneQrItem(item) })}
                           className="inline-flex items-center gap-1 text-left hover:underline"
                           title="点击编辑此快捷回复按钮与生命周期触发器"
                         >
@@ -1881,12 +1913,9 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                         )}
                         <button
                           type="button"
-                          onClick={() => setEditingQrDraft(isEditing ? null : {
+                          onClick={() => openQrDraftSafely(isEditing ? null : {
                             setId: set.id,
-                            item: {
-                              ...item,
-                              children: item.children ? item.children.map((c) => ({ ...c })) : undefined,
-                            },
+                            item: cloneQrItem(item),
                           })}
                           aria-label={`编辑快捷按钮 ${item.label}`}
                           className="rounded-full p-0.5 text-amber-600 hover:bg-amber-200/70"
@@ -1896,8 +1925,11 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                         <button
                           type="button"
                           onClick={() => {
-                            if (isEditing) setEditingQrDraft(null);
-                            handleRemoveQuickReplyItem(set.id, item.id);
+                            const removed = handleRemoveQuickReplyItem(set.id, item.id);
+                            if (removed && isEditing) {
+                              qrDraftBaselineRef.current = '';
+                              setEditingQrDraft(null);
+                            }
                           }}
                           aria-label={`删除快捷按钮 ${item.label}`}
                           className="rounded-full p-0.5 text-amber-500 hover:bg-rose-100 hover:text-rose-600"
@@ -1914,7 +1946,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                       <span className="text-[10px] font-black text-amber-900">编辑快捷按钮 · {editingQrDraft.item.label || '未命名'}</span>
                       <button
                         type="button"
-                        onClick={() => setEditingQrDraft(null)}
+                        onClick={() => openQrDraftSafely(null)}
                         className="rounded-lg p-1 text-amber-700 hover:bg-amber-100"
                       >
                         <X className="h-3.5 w-3.5" />
@@ -2108,7 +2140,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                     <div className="flex justify-end gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setEditingQrDraft(null)}
+                        onClick={() => openQrDraftSafely(null)}
                         className="whitespace-nowrap rounded-xl border border-amber-200 bg-white px-3 py-1.5 text-[10px] font-bold text-slate-600"
                       >
                         取消

@@ -1,4 +1,4 @@
-import { emitTavernSyncMutation } from './tavernSyncEvents';
+import { emitTavernSyncMutation, isSuppressingSyncEcho } from './tavernSyncEvents';
 import { readParsedLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
 import { isTavernExtensionSubsystemPaused } from './tavernExtensionMaster';
 
@@ -239,14 +239,15 @@ export const loadTavernQuickReplySets = (): TavernQuickReplySet[] =>
 export const saveTavernQuickReplySets = (sets: TavernQuickReplySet[]): boolean => {
   if (typeof localStorage === 'undefined' && typeof indexedDB === 'undefined') return true;
   try {
+    const syncOrigin = isSuppressingSyncEcho() ? 'remote' : 'local';
     const normalized = deduplicateQuickReplySets(sets);
     const res = writeLargeTavernValue(TAVERN_QUICK_REPLIES_STORAGE_KEY, JSON.stringify(normalized));
     const accepted = res.persisted || res.offloadedToIdb;
     if (res.persisted) {
-      emitTavernSyncMutation('presets', 'all', 'upsert');
+      emitTavernSyncMutation('presets', 'all', 'upsert', syncOrigin);
     } else {
       void res.completion.then(({ persisted: asyncPersisted }) => {
-        if (asyncPersisted) emitTavernSyncMutation('presets', 'all', 'upsert');
+        if (asyncPersisted) emitTavernSyncMutation('presets', 'all', 'upsert', syncOrigin);
       });
     }
     return accepted;

@@ -275,6 +275,7 @@ export const TavernApiTab: React.FC = () => {
   const [generationConfig, setGenerationConfig] = useState<TavernGenerationConfig>(store.getGenerationConfig());
   const [persistedModelSnapshot, setPersistedModelSnapshot] = useState<string>(() => JSON.stringify(store.getTavernModelConfig()));
   const [persistedGenSnapshot, setPersistedGenSnapshot] = useState<string>(() => JSON.stringify(store.getGenerationConfig()));
+  const [persistedImageSnapshot, setPersistedImageSnapshot] = useState<string>(() => JSON.stringify(store.getTavernImageModelConfig()));
   const isModelDirty = useMemo(() => {
     if (JSON.stringify(config) !== persistedModelSnapshot) return true;
     const baselineHeaders = config.customHeaders ? JSON.stringify(config.customHeaders, null, 2) : '';
@@ -287,6 +288,7 @@ export const TavernApiTab: React.FC = () => {
     );
   }, [config, persistedModelSnapshot, customHeadersText, customBodyText, logitBiasText]);
   const isGenDirty = useMemo(() => JSON.stringify(generationConfig) !== persistedGenSnapshot, [generationConfig, persistedGenSnapshot]);
+  const isImageDirty = useMemo(() => JSON.stringify(imageConfig) !== persistedImageSnapshot, [imageConfig, persistedImageSnapshot]);
   const [savedToast, setSavedToast] = useState(false);
   const [imageSavedToast, setImageSavedToast] = useState(false);
   const [generationSavedToast, setGenerationSavedToast] = useState(false);
@@ -755,7 +757,9 @@ export const TavernApiTab: React.FC = () => {
   const handleImageConfigSave = () => {
     try {
       store.setTavernImageModelConfig(imageConfig);
-      setImageConfig(store.getTavernImageModelConfig());
+      const savedImg = store.getTavernImageModelConfig();
+      setImageConfig(savedImg);
+      setPersistedImageSnapshot(JSON.stringify(savedImg));
       setImageSavedToast(true);
       scheduleToastReset(() => setImageSavedToast(false));
     } catch (error) {
@@ -5147,8 +5151,8 @@ export const TavernApiTab: React.FC = () => {
         </section>
       )}
 
-      {/* Wave 51 + 56: 未保存修改的吸底保存 / 重置浮条（含外观/显示页与高级 JSON 草稿还原） */}
-      {((activeSection === 'model' && isModelDirty) || ((activeSection === 'generation' || activeSection === 'appearance') && isGenDirty)) && (
+      {/* Wave 51 + 56 + 57: 未保存修改的吸底保存 / 重置浮条（含模型、生成、外观与生图配置页） */}
+      {((activeSection === 'model' && isModelDirty) || ((activeSection === 'generation' || activeSection === 'appearance') && isGenDirty) || (activeSection === 'image' && isImageDirty)) && (
         <div
           data-testid="tavern-api-sticky-dirty-bar"
           className="sticky bottom-2 z-30 flex items-center justify-between gap-2 rounded-2xl border border-pink-300/90 bg-white/95 px-3.5 py-2.5 shadow-xl backdrop-blur-md"
@@ -5158,7 +5162,9 @@ export const TavernApiTab: React.FC = () => {
               ? '模型通道配置有未保存修改'
               : activeSection === 'appearance'
                 ? '界面外观与排版设置有未保存修改'
-                : '生成参数与上下文有未保存修改'}
+                : activeSection === 'image'
+                  ? 'AI 生图通道配置有未保存修改'
+                  : '生成参数与上下文有未保存修改'}
           </span>
           <div className="flex shrink-0 items-center gap-1.5">
             <button
@@ -5174,6 +5180,10 @@ export const TavernApiTab: React.FC = () => {
                   setCustomHeadersError(null);
                   setCustomBodyError(null);
                   setLogitBiasError(null);
+                } else if (activeSection === 'image') {
+                  const freshImg = store.getTavernImageModelConfig();
+                  setImageConfig(freshImg);
+                  setPersistedImageSnapshot(JSON.stringify(freshImg));
                 } else {
                   const fresh = store.getGenerationConfig();
                   setGenerationConfig(fresh);
@@ -5186,7 +5196,7 @@ export const TavernApiTab: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={activeSection === 'model' ? handleSave : handleGenerationConfigSave}
+              onClick={activeSection === 'model' ? handleSave : activeSection === 'image' ? handleImageConfigSave : handleGenerationConfigSave}
               className="rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 px-3.5 py-1.5 text-[10px] font-black text-white shadow-sm shadow-pink-500/20 hover:brightness-105 active:scale-95"
             >
               立即保存

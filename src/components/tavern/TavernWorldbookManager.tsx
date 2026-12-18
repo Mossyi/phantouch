@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { useScrollIntoView } from './useScrollIntoView';
 import { useOverlayBack } from './useOverlayBack';
+import { exportTextFileWithResult } from '../../core/ui/exportFile';
 import { Capacitor } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
@@ -1680,15 +1681,10 @@ export const TavernWorldbookManager: React.FC = () => {
                             type="button"
                             onClick={() => {
                               const md = exportWorldbookAsMarkdown(selected);
-                              const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
-                              const url = URL.createObjectURL(blob);
-                              const a = document.createElement('a');
-                              a.href = url;
-                              a.download = `${selected.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32)}.md`;
-                              document.body.appendChild(a);
-                              a.click();
-                              a.remove();
-                              window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                              const fileName = `${selected.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32)}.md`;
+                              void exportTextFileWithResult(fileName, md, { dialogTitle: '导出世界书 Markdown' })
+                                .then((res) => { if (res !== 'cancelled') setNotice('已导出世界书 Markdown (.md)'); })
+                                .catch(() => setNotice('导出世界书 Markdown 失败'));
                             }}
                             className="rounded-lg border border-sky-200 bg-white px-2 py-0.5 text-[9px] font-bold text-sky-700 hover:bg-sky-50"
                           >
@@ -1698,15 +1694,10 @@ export const TavernWorldbookManager: React.FC = () => {
                             type="button"
                             onClick={() => {
                               const csv = exportWorldbookAsCsv(selected);
-                              const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-                              const url = URL.createObjectURL(blob);
-                              const a = document.createElement('a');
-                              a.href = url;
-                              a.download = `${selected.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32)}.csv`;
-                              document.body.appendChild(a);
-                              a.click();
-                              a.remove();
-                              window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                              const fileName = `${selected.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32)}.csv`;
+                              void exportTextFileWithResult(fileName, csv, { dialogTitle: '导出世界书 CSV' })
+                                .then((res) => { if (res !== 'cancelled') setNotice('已导出世界书 CSV (.csv)'); })
+                                .catch(() => setNotice('导出世界书 CSV 失败'));
                             }}
                             className="rounded-lg border border-sky-200 bg-white px-2 py-0.5 text-[9px] font-bold text-sky-700 hover:bg-sky-50"
                           >
@@ -1744,15 +1735,10 @@ export const TavernWorldbookManager: React.FC = () => {
                           type="button"
                           onClick={() => {
                             const json = exportFilteredWorldbookSubset(selected, filteredSelectedEntries.map((e) => e.id));
-                            const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-                            const url = URL.createObjectURL(blob);
-                            const a = document.createElement('a');
-                            a.href = url;
-                            a.download = `${selected.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32)}_subset_${filteredSelectedEntries.length}.json`;
-                            document.body.appendChild(a);
-                            a.click();
-                            a.remove();
-                            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                            const fileName = `${selected.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32)}_subset_${filteredSelectedEntries.length}.json`;
+                            void exportTextFileWithResult(fileName, json, { dialogTitle: '导出筛选子集世界书' })
+                              .then((res) => { if (res !== 'cancelled') setNotice(`已导出 ${filteredSelectedEntries.length} 条筛选词条 JSON`); })
+                              .catch(() => setNotice('导出筛选子集失败'));
                           }}
                           className="rounded-lg border border-cyan-200 bg-white px-2 py-0.5 text-[9px] font-bold text-cyan-700 hover:bg-cyan-100"
                         >
@@ -2465,17 +2451,12 @@ export const TavernWorldbookManager: React.FC = () => {
                             type="button"
                             disabled={targetIds.size === 0}
                             onClick={() => {
+                              const count = targetIds.size;
                               const json = exportFilteredWorldbookSubset(selected, Array.from(targetIds));
-                              const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-                              const url = URL.createObjectURL(blob);
-                              const a = document.createElement('a');
-                              a.href = url;
-                              a.download = `${selected.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32)}_selected_${targetIds.size}.json`;
-                              document.body.appendChild(a);
-                              a.click();
-                              a.remove();
-                              window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-                              setNotice(`已导出 ${targetIds.size} 条选中词条为独立世界书 JSON`);
+                              const fileName = `${selected.name.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 32)}_selected_${count}.json`;
+                              void exportTextFileWithResult(fileName, json, { dialogTitle: '导出选中世界书子集' })
+                                .then((res) => { if (res !== 'cancelled') setNotice(`已导出 ${count} 条选中词条为独立世界书 JSON`); })
+                                .catch(() => setNotice('导出选中子集失败'));
                             }}
                             className="rounded-lg border border-sky-300 bg-white px-2.5 py-1 text-[9.5px] font-bold text-sky-700 hover:bg-sky-100 disabled:opacity-40"
                           >

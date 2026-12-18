@@ -71,6 +71,7 @@ export interface TavernChatQuickMenuSheetProps {
   showQuickMenu: boolean;
   showActionMenu: boolean;
   popupBottomClass?: string;
+  popupMaxHeightClass?: string;
   sectionTitles?: {
     creative: string;
     archive: string;
@@ -369,15 +370,12 @@ export const TavernChatQuickMenuSheet: React.FC<TavernChatQuickMenuSheetProps> =
   const activeAdvancedCount = Object.values(flags).filter(Boolean).length;
 
   const bottomPosClass = props.popupBottomClass || 'bottom-[calc(10.1rem+clamp(0px,env(safe-area-inset-bottom,0px),1.75rem))]';
+  const actionMaxHeightClass = props.popupMaxHeightClass
+    || 'max-h-[min(75vh,calc(100%_-_11.25rem_-_clamp(0px,env(safe-area-inset-bottom,0px),1.75rem)))] supports-[height:100dvh]:max-h-[min(75dvh,calc(100%_-_11.25rem_-_clamp(0px,env(safe-area-inset-bottom,0px),1.75rem)))]';
   const titles = props.sectionTitles;
 
   return (
     <>
-      <div
-        className="fixed inset-0 z-[35] bg-black/10"
-        onClick={onCloseAll}
-        aria-hidden="true"
-      />
       {showQuickMenu && (
         <div className={`tavern-quick-menu absolute ${bottomPosClass} left-2 z-40 max-h-[52vh] supports-[height:100dvh]:max-h-[52dvh] w-72 overflow-y-auto rounded-2xl border border-pink-200 bg-white p-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] shadow-[0_16px_36px_rgba(15,23,42,0.18)]`}>
           <div className="mb-1 flex items-center justify-between px-2.5 py-1.5">
@@ -402,7 +400,7 @@ export const TavernChatQuickMenuSheet: React.FC<TavernChatQuickMenuSheetProps> =
           role="region"
           aria-label="会话工具"
           data-allow-scroll="true"
-          className={`tavern-floating-panel absolute ${bottomPosClass} right-2 z-40 max-h-[min(75vh,calc(100%_-_7rem))] supports-[height:100dvh]:max-h-[min(75dvh,calc(100%_-_7rem))] w-[19.5rem] max-w-[calc(100%_-_1rem)] overflow-y-auto overscroll-contain rounded-3xl border border-pink-200 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] shadow-xl space-y-3`}
+          className={`tavern-floating-panel absolute ${bottomPosClass} right-2 z-40 ${actionMaxHeightClass} w-[19.5rem] max-w-[calc(100%_-_1rem)] overflow-y-auto overscroll-contain rounded-3xl border border-pink-200 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] shadow-xl space-y-3`}
         >
           <div className="flex items-center gap-1.5">
             <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-2xl border border-pink-200/90 bg-white px-2.5 py-1.5 shadow-xs focus-within:border-pink-400">

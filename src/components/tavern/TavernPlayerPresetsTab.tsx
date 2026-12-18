@@ -55,26 +55,39 @@ export const TavernPlayerPresetsTab: React.FC = () => {
   const [, setBindingRefreshTick] = useState(0);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const draftRef = useScrollIntoView<HTMLDivElement>(draft ? (draft.id || 'new-preset') : null);
-  const closeDraftWithGuard = () => {
-    if (draft) {
-      const existing = draft.id ? profile.presets.find((p) => p.id === draft.id) : null;
-      const isDirty = existing
-        ? (
-            draft.name !== existing.name
-            || draft.description !== existing.description
-            || draft.prompt !== existing.prompt
-            || draft.position !== (existing.position || 'in_prompt')
-            || draft.depth !== (existing.depth ?? 2)
-            || draft.role !== (existing.role || 'system')
-          )
-        : Boolean(draft.name.trim() || draft.description.trim() || draft.prompt.trim());
-      if (isDirty && typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm('当前玩家预设草稿有未保存修改，确定放弃并关闭吗？')) {
-        return;
-      }
+  const isDraftDirty = (): boolean => {
+    if (!draft) return false;
+    const existing = draft.id ? profile.presets.find((p) => p.id === draft.id) : null;
+    const normArr = (arr?: string[]) => JSON.stringify([...(arr || [])].sort());
+    return existing
+      ? (
+          draft.name !== existing.name
+          || draft.description !== existing.description
+          || draft.prompt !== existing.prompt
+          || draft.position !== (existing.position || 'in_prompt')
+          || draft.depth !== (existing.depth ?? 2)
+          || draft.role !== (existing.role || 'system')
+          || normArr(draft.boundCardIds) !== normArr(existing.boundCardIds)
+          || normArr(draft.boundTags) !== normArr(existing.boundTags)
+          || normArr(draft.boundWorldbookIds) !== normArr(existing.boundWorldbookIds)
+        )
+      : Boolean(
+          draft.name.trim()
+          || draft.description.trim()
+          || draft.prompt.trim()
+          || (draft.boundCardIds && draft.boundCardIds.length > 0)
+          || (draft.boundTags && draft.boundTags.length > 0)
+          || (draft.boundWorldbookIds && draft.boundWorldbookIds.length > 0)
+        );
+  };
+  const closeDraftWithGuard = (): boolean => {
+    if (isDraftDirty() && typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm('当前玩家预设草稿有未保存修改，确定放弃并关闭吗？')) {
+      return false;
     }
     setDraft(null);
+    return true;
   };
-  useOverlayBack(() => closeDraftWithGuard(), Boolean(draft) && panel === 'presets');
+  useOverlayBack(() => { closeDraftWithGuard(); }, Boolean(draft) && panel === 'presets');
   // 提示条自动消失的定时器：卸载时清理，并在新提示到来时重置，避免上一条的定时器提前清掉新提示。
   const noticeTimerRef = useRef<number | null>(null);
   useEffect(() => {
@@ -509,7 +522,10 @@ export const TavernPlayerPresetsTab: React.FC = () => {
                         {preset.description && <p className="mt-1 text-[9px] font-medium leading-relaxed text-slate-500">{preset.description}</p>}
                         <p className="mt-2 line-clamp-3 whitespace-pre-wrap text-[10px] font-medium leading-relaxed text-slate-600">{preset.prompt}</p>
                         <div className="mt-2 flex justify-end gap-1">
-                          <button type="button" onClick={() => setDraft({ id: preset.id, name: preset.name, description: preset.description, prompt: preset.prompt, enabled: preset.enabled, boundCardIds: preset.boundCardIds, boundTags: preset.boundTags, boundWorldbookIds: preset.boundWorldbookIds, position: preset.position || 'in_prompt', depth: preset.depth ?? 2, role: preset.role || 'system' })} className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-[9px] font-bold text-slate-600 hover:bg-pink-50 hover:text-pink-600"><Pencil className="h-3 w-3" />编辑</button>
+                          <button type="button" onClick={() => {
+                            if (draft && draft.id !== preset.id && !closeDraftWithGuard()) return;
+                            setDraft({ id: preset.id, name: preset.name, description: preset.description, prompt: preset.prompt, enabled: preset.enabled, boundCardIds: preset.boundCardIds, boundTags: preset.boundTags, boundWorldbookIds: preset.boundWorldbookIds, position: preset.position || 'in_prompt', depth: preset.depth ?? 2, role: preset.role || 'system' });
+                          }} className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-[9px] font-bold text-slate-600 hover:bg-pink-50 hover:text-pink-600"><Pencil className="h-3 w-3" />编辑</button>
                           <button type="button" onClick={() => deletePreset(preset)} className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-[9px] font-bold text-rose-600 hover:bg-rose-50"><Trash2 className="h-3 w-3" />删除</button>
                         </div>
                       </div>

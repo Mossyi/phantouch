@@ -14,7 +14,7 @@ import { EMSWaveEngine } from './protocol/waveEngine';
 import { TOY_PATTERNS } from './protocol/toyPatterns';
 import { ENEMA_PATTERNS } from './protocol/enemaPatterns';
 import { AchievementEngine } from './achievements/achievementEngine';
-import { BountyQuestEngine } from './tavern/bountyQuestEngine';
+// Wave 57: BountyQuestEngine 按需在 EMS 实际输出时动态加载，使 App 主入口 index-*.js 彻底清零 tavern-rpg-legacy 静态依赖
 import { BLEManager, BLECategory, EMSProtocolVersion } from './bluetooth/bleManager';
 import { CivetProtocol, OpossumProtocol } from './protocol/dglabAccessoryProtocol';
 import { DeviceSimulator } from './bluetooth/simulator';
@@ -1936,10 +1936,12 @@ export class DeviceManager {
       const activeWave = this.currentState.ems.activeWaveA || this.currentState.ems.activeWaveB || undefined;
       AchievementEngine.getInstance().checkHardwareAction('ems_strength', undefined, appliedStrength);
       if (activeWave) AchievementEngine.getInstance().checkHardwareAction('ems_wave', activeWave);
-      BountyQuestEngine.getInstance().incrementProgress('ems_endurance', 1, {
-        strength: appliedStrength,
-        wave: activeWave,
-      });
+      void import('./tavern/bountyQuestEngine')
+        .then((mod) => mod.BountyQuestEngine.getInstance().incrementProgress('ems_endurance', 1, {
+          strength: appliedStrength,
+          wave: activeWave,
+        }))
+        .catch(() => {});
     }
 
     this.triggerHapticFeedback(valA > 50 || valB > 50 ? [80, 40, 80] : 60);

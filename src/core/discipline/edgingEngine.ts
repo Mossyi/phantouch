@@ -3,7 +3,7 @@ import { ClenchDetector } from './clenchDetector';
 import { DeviceManager } from '../deviceManager';
 import { TTSManager } from '../voice/ttsManager';
 import { HapticEngine } from '../haptics/hapticEngine';
-import { BountyQuestEngine } from '../tavern/bountyQuestEngine';
+// Wave 57: BountyQuestEngine 按需动态加载，清零 index-*.js 对 tavern-rpg-legacy 的最后静态依赖
 
 export type EdgingStateListener = (state: EdgingDenialState) => void;
 
@@ -174,7 +174,9 @@ export class EdgingEngine {
     HapticEngine.heavyShock();
     const dev = DeviceManager.getInstance();
     void dev.emergencyStop(!isSensorAuto);
-    BountyQuestEngine.getInstance().incrementProgress('edging_brake');
+    void import('../tavern/bountyQuestEngine')
+      .then((mod) => mod.BountyQuestEngine.getInstance().incrementProgress('edging_brake'))
+      .catch(() => {});
 
     const logText = isSensorAuto
       ? `🚨 【传感器自动捕获】检测到肛门括约肌剧烈收缩！触发第 ${this.state.completedRounds} 轮强制剥夺急刹！`

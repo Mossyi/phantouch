@@ -107,16 +107,20 @@ export const TavernExtensionsVectorSection: React.FC<TavernExtensionsVectorSecti
           Embedding API Base URL
           <input
             value={vectorConfig.baseUrl}
-            onChange={(e) => setVectorConfig((prev) => {
-              const next = { ...prev, baseUrl: e.target.value };
-              const sameScope = getVectorCredentialScope(prev.baseUrl) === getVectorCredentialScope(next.baseUrl);
-              if (!sameScope && prev.apiKey.trim()) {
+            onChange={(e) => {
+              const nextBaseUrl = e.target.value;
+              const sameScope = getVectorCredentialScope(vectorConfig.baseUrl) === getVectorCredentialScope(nextBaseUrl);
+              if (!sameScope && vectorConfig.apiKey.trim()) {
                 flashNotice('Embedding API 域名已变更，为防密钥泄露已自动清空旧 Key，请重新填写');
               }
-              return sameScope
-                ? next
-                : { ...next, apiKey: '', rememberApiKey: false };
-            })}
+              setVectorConfig((prev) => {
+                const next = { ...prev, baseUrl: nextBaseUrl };
+                const prevSameScope = getVectorCredentialScope(prev.baseUrl) === getVectorCredentialScope(nextBaseUrl);
+                return prevSameScope
+                  ? next
+                  : { ...next, apiKey: '', rememberApiKey: false };
+              });
+            }}
             placeholder="https://api.siliconflow.cn/v1"
             className="mt-1 w-full rounded-xl border border-emerald-100 bg-white px-3 py-2 font-mono text-xs"
           />

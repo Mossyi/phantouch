@@ -316,6 +316,11 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
     setRedoCount(redoStackRef.current.length);
     latestConfigRef.current = prev;
     setConfig(prev);
+    const restoredPrevPreset = getActiveTavernJailbreakPreset(prev);
+    if (restoredPrevPreset) {
+      setStripTagDraft((restoredPrevPreset.stripTags || []).join(', '));
+      setStopStringsDraft((restoredPrevPreset.stopStrings || []).join('\n'));
+    }
     scheduleDebouncedSilentSave(prev);
     setDirty(true);
     dirtyRef.current = true;
@@ -331,6 +336,11 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
     setRedoCount(redoStackRef.current.length);
     latestConfigRef.current = next;
     setConfig(next);
+    const restoredNextPreset = getActiveTavernJailbreakPreset(next);
+    if (restoredNextPreset) {
+      setStripTagDraft((restoredNextPreset.stripTags || []).join(', '));
+      setStopStringsDraft((restoredNextPreset.stopStrings || []).join('\n'));
+    }
     scheduleDebouncedSilentSave(next);
     setDirty(true);
     dirtyRef.current = true;

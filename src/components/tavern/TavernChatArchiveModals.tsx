@@ -509,7 +509,7 @@ export const TavernSlashDialogModal: React.FC<TavernSlashDialogModalProps> = ({
   if (!dialog || typeof document === 'undefined') return null;
   return createPortal(
     <div
-      className="fixed inset-0 z-[115] flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[135] flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
       onClick={() => onResolve(null)}
     >
       <div

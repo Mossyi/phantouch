@@ -3,6 +3,7 @@ import { estimateTavernTokenCount } from './tavernMemory';
 import { findUnclosedPrefillTag, stripCustomHiddenTags } from './tavernTextSanitizer';
 import { importStRegexScripts, type SillyTavernRegexScript } from './tavernRegexScripts';
 import { readParsedLargeTavernValue, writeLargeTavernValue } from './tavernLargeStorage';
+import { isSuppressingSyncEcho, runWithoutSyncEcho } from './tavernSyncEvents';
 import { loadGlobalTavernVariables, saveGlobalTavernVariables } from './tavernVariables';
 
 export const TAVERN_JAILBREAK_STORAGE_KEY = 'ycy_tavern_jailbreak_config_v1';
@@ -787,6 +788,14 @@ export const normalizeTavernJailbreakPreset = (
   };
 };
 
+const normalizedJailbreakConfigSet = new WeakSet<TavernJailbreakConfig>();
+
+const ensureNormalizedJailbreakConfig = (value: unknown): TavernJailbreakConfig => (
+  value && typeof value === 'object' && normalizedJailbreakConfigSet.has(value as TavernJailbreakConfig)
+    ? (value as TavernJailbreakConfig)
+    : normalizeTavernJailbreakConfig(value)
+);
+
 export const normalizeTavernJailbreakConfig = (value: unknown): TavernJailbreakConfig => {
   const raw = value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -812,13 +821,15 @@ export const normalizeTavernJailbreakConfig = (value: unknown): TavernJailbreakC
   const activePresetId = presets.some((preset) => preset.id === requestedActiveId)
     ? requestedActiveId
     : presets[0].id;
-  return {
+  const result: TavernJailbreakConfig = {
     enabled: raw.enabled === true,
     autoMatchByModel: raw.autoMatchByModel !== false,
     applyToCompanion: raw.applyToCompanion !== false,
     activePresetId,
     presets,
   };
+  normalizedJailbreakConfigSet.add(result);
+  return result;
 };
 
 export const loadTavernJailbreakConfig = (): TavernJailbreakConfig =>
@@ -835,11 +846,14 @@ export const trySaveTavernJailbreakConfig = (
   value: unknown,
   options?: { silent?: boolean },
 ): { config: TavernJailbreakConfig; persisted: boolean } => {
+  const suppressEcho = isSuppressingSyncEcho();
   const normalized = normalizeTavernJailbreakConfig(value);
   const dispatchChanged = () => {
     if (!options?.silent && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
       try {
-        window.dispatchEvent(new CustomEvent(TAVERN_JAILBREAK_EVENT, { detail: normalized }));
+        const fire = () => window.dispatchEvent(new CustomEvent(TAVERN_JAILBREAK_EVENT, { detail: normalized }));
+        if (suppressEcho) runWithoutSyncEcho(fire);
+        else fire();
       } catch {
         // ignore in non-DOM test environments
       }
@@ -867,7 +881,7 @@ export const saveTavernJailbreakConfig = (
 export const getActiveTavernJailbreakPreset = (
   value: unknown,
 ): TavernJailbreakPreset | null => {
-  const config = normalizeTavernJailbreakConfig(value);
+  const config = ensureNormalizedJailbreakConfig(value);
   return config.presets.find((preset) => preset.id === config.activePresetId) ?? config.presets[0] ?? null;
 };
 
@@ -878,7 +892,7 @@ export const resolveActiveTavernJailbreakPreset = (
   value: unknown,
   currentModelId?: string,
 ): { preset: TavernJailbreakPreset | null; matchedByModel: boolean; matchedKeyword?: string } => {
-  const config = normalizeTavernJailbreakConfig(value);
+  const config = ensureNormalizedJailbreakConfig(value);
   const modelLower = String(currentModelId || '').trim().toLowerCase();
   if (config.autoMatchByModel && modelLower) {
     for (const preset of config.presets) {
@@ -916,7 +930,7 @@ export const estimateTavernJailbreakReserveTokens = (
   value: unknown,
   currentModelId?: string,
 ): number => {
-  const config = normalizeTavernJailbreakConfig(value);
+  const config = ensureNormalizedJailbreakConfig(value);
   if (!config.enabled) return 0;
   const { preset } = resolveActiveTavernJailbreakPreset(config, currentModelId);
   return Math.min(32_768, estimatePresetTokens(preset));
@@ -926,7 +940,7 @@ export const hasActiveTavernJailbreakContent = (
   value: unknown,
   currentModelId?: string,
 ): boolean => {
-  const config = normalizeTavernJailbreakConfig(value);
+  const config = ensureNormalizedJailbreakConfig(value);
   if (!config.enabled) return false;
   const { preset } = resolveActiveTavernJailbreakPreset(config, currentModelId);
   return countActivePresetEntries(preset) > 0;
@@ -1345,7 +1359,7 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
     ? [...input.messages]
     : [];
   const tailReminder = typeof input.tailReminder === 'string' ? input.tailReminder.trim() : '';
-  const config = normalizeTavernJailbreakConfig(input.config);
+  const config = ensureNormalizedJailbreakConfig(input.config);
   const { preset, matchedByModel } = resolveActiveTavernJailbreakPreset(config, input.currentModelId);
   const activePreset = config.enabled ? preset : null;
   const effectiveNamesBehavior = input.namesBehaviorOverride !== undefined ? input.namesBehaviorOverride : activePreset?.namesBehavior;

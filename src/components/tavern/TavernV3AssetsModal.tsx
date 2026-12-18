@@ -4,6 +4,7 @@ import { Download, Image as ImageIcon, Search, Sparkles, UserCheck, X } from 'lu
 import type { TavernEmotionKey } from '../../core/tavern/tavernTypes';
 import { TAVERN_EXPRESSION_PACK_SPECS } from '../../core/tavern/tavernExpressionPackGen';
 import { useOverlayBack } from './useOverlayBack';
+import { exportImageDataUrlWithResult } from '../../core/ui/exportFile';
 
 export interface TavernV3AssetsModalProps {
   open: boolean;
@@ -47,13 +48,8 @@ export const TavernV3AssetsModal: React.FC<TavernV3AssetsModalProps> = ({
   const selectedEntry = selectedKey ? entries.find(([k]) => k === selectedKey) || null : null;
 
   const handleDownload = (name: string, url: string) => {
-    if (typeof document === 'undefined') return;
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${name.replace(/[^a-zA-Z0-9_\-\u4e00-\u9fa5.]+/g, '_') || 'asset'}.png`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    const fileName = `${name.replace(/[^a-zA-Z0-9_\-\u4e00-\u9fa5.]+/g, '_') || 'asset'}.png`;
+    void exportImageDataUrlWithResult(fileName, url).catch(() => {});
   };
 
   const modal = (

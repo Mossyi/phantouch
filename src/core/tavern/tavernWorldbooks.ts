@@ -1,6 +1,7 @@
 import { estimateTavernTokenCount } from './tavernMemory';
 import { expandTavernMacros, type TavernMacroContext } from './tavernMacros';
 import { readParsedLargeTavernValue, readParsedLargeTavernValueReadonly, writeLargeTavernValue } from './tavernLargeStorage';
+import { isSuppressingSyncEcho, runWithoutSyncEcho } from './tavernSyncEvents';
 import { immersiveHistoryText } from './immersiveEnvelope';
 import { applyStRegexScripts, hasNestedQuantifierRisk, type SillyTavernRegexScript } from './tavernRegexScripts';
 
@@ -845,10 +846,14 @@ export const normalizeTavernWorldbook = (value: unknown, index = 0): TavernWorld
   const raw = value as Record<string, unknown>;
   const rawEntries = entryArray(raw.entries ?? raw.character_book ?? raw.worldbook);
   const entries: TavernWorldbookEntry[] = [];
+  const seenEntryIds = new Set<string>();
   rawEntries.forEach((candidate, entryIndex) => {
     if (entries.length >= MAX_TAVERN_WORLDBOOK_ENTRIES) return;
     const entry = normalizeTavernWorldbookEntry(candidate, entryIndex);
-    if (entry && !entries.some((item) => item.id === entry.id)) entries.push(entry);
+    if (entry && !seenEntryIds.has(entry.id)) {
+      seenEntryIds.add(entry.id);
+      entries.push(entry);
+    }
   });
   const now = Date.now();
   const createdAt = clampInteger(raw.createdAt, 1, Number.MAX_SAFE_INTEGER, now);
@@ -882,6 +887,8 @@ export const normalizeTavernWorldbook = (value: unknown, index = 0): TavernWorld
   };
 };
 
+const normalizedWorldbooksSet = new WeakSet<readonly TavernWorldbook[]>();
+
 export const normalizeTavernWorldbooks = (value: unknown): TavernWorldbook[] => {
   const rawBooks = Array.isArray(value)
     ? value
@@ -889,13 +896,24 @@ export const normalizeTavernWorldbooks = (value: unknown): TavernWorldbook[] => 
       ? (value as Record<string, unknown>).books as unknown[]
       : [];
   const books: TavernWorldbook[] = [];
+  const seenBookIds = new Set<string>();
   rawBooks.forEach((candidate, index) => {
     if (books.length >= MAX_TAVERN_WORLDBOOKS) return;
     const book = normalizeTavernWorldbook(candidate, index);
-    if (book && !books.some((item) => item.id === book.id)) books.push(book);
+    if (book && !seenBookIds.has(book.id)) {
+      seenBookIds.add(book.id);
+      books.push(book);
+    }
   });
+  normalizedWorldbooksSet.add(books);
   return books;
 };
+
+const ensureNormalizedWorldbooks = (value: unknown): readonly TavernWorldbook[] => (
+  Array.isArray(value) && normalizedWorldbooksSet.has(value as readonly TavernWorldbook[])
+    ? (value as readonly TavernWorldbook[])
+    : normalizeTavernWorldbooks(value)
+);
 
 const parseWorldbooksFromRaw = (raw: string | null): TavernWorldbook[] => {
   try {
@@ -914,9 +932,12 @@ export const loadTavernWorldbooksReadonly = (): readonly TavernWorldbook[] =>
 
 export const saveTavernWorldbooks = (books: unknown): boolean => {
   try {
+    const suppressEcho = isSuppressingSyncEcho();
     const dispatchChanged = () => {
       if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-        window.dispatchEvent(new CustomEvent(TAVERN_WORLDBOOKS_CHANGED_EVENT));
+        const fire = () => window.dispatchEvent(new CustomEvent(TAVERN_WORLDBOOKS_CHANGED_EVENT));
+        if (suppressEcho) runWithoutSyncEcho(fire);
+        else fire();
       }
     };
     const res = writeLargeTavernValue(
@@ -1325,7 +1346,7 @@ export const matchTavernWorldbooks = (
   options: TavernWorldbookMatchOptions = {},
 ): TavernWorldbookMatch[] => {
   hydrateTimingStoreOnce();
-  const books = normalizeTavernWorldbooks(booksValue);
+  const books = ensureNormalizedWorldbooks(booksValue);
   const messages = Array.isArray(messagesValue) ? messagesValue : [messagesValue];
   const messageCount = messages.length;
   const turnCount = computeWorldbookTurnCount(messages);
@@ -1748,7 +1769,7 @@ export const buildTavernWorldbookInjection = (
   /** ST 1.19：本轮激活条目携带的 automationId 列表（自动触发匹配 Quick Reply） */
   automationIds: string[];
 } => {
-  const books = normalizeTavernWorldbooks(booksValue);
+  const books = ensureNormalizedWorldbooks(booksValue);
   const messages = Array.isArray(messagesValue) ? messagesValue : [messagesValue];
   const turnCount = computeWorldbookTurnCount(messages);
   const effectiveMacroContext = options.macroContext ?? macroContext;
@@ -1817,8 +1838,9 @@ export const buildTavernWorldbookInjection = (
     ? expandTavernMacros(rawWiFormat, { ...effectiveMacroContext, readOnly: true }) : rawWiFormat;
   const formatCopies = expandedWiFormat.match(/\{0\}/g)?.length || 0;
 
+  const bookById = new Map(books.map((candidate) => [candidate.id, candidate]));
   for (const match of matches) {
-    const book = books.find((candidate) => candidate.id === match.bookId);
+    const book = bookById.get(match.bookId);
     if (!book) continue;
     const dynamicTokenBudget = (
       typeof options.contextPercent === 'number'

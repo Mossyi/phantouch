@@ -12,6 +12,7 @@ import { adjustCharacterStatValue, applyCharacterStatsTemplate, BUILT_IN_CHARACT
 import { MAX_RELATIONS_PER_SCENE, TAVERN_RELATION_ATTITUDE_LABELS, type TavernGroupRelationsState, type TavernRelationAttitude } from '../../core/tavern/tavernGroupRelations';
 import { deleteCustomPhraseSnippet, listAllPhraseSnippets, saveCustomPhraseSnippet } from '../../core/tavern/tavernPhraseSnippets';
 import type { TavernStoryChoice } from '../../core/tavern/tavernStoryChoices';
+import { exportImageDataUrlWithResult, exportTextFileWithResult } from '../../core/ui/exportFile';
 
 // ============================================================
 // 22. ST `Repetition-Inspector` & `SloppySeconds` 防套话与复读体检面板
@@ -351,7 +352,7 @@ export const TavernNovelReaderModal: React.FC<TavernNovelReaderModalProps> = ({
         </header>
 
         <div
-          className="flex-1 overflow-y-auto px-5 py-6 sm:px-10"
+          className="flex-1 overflow-y-auto px-5 pt-6 pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] sm:px-10"
           data-allow-scroll="true"
           onScroll={(e) => {
             const el = e.currentTarget;
@@ -518,15 +519,8 @@ export const TavernCharacterBioModal: React.FC<TavernCharacterBioModalProps> = (
 
   const handleExportMd = () => {
     const md = exportTavernCardAsMarkdownSheet(card);
-    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${(card.name || 'character').replace(/[\\/:*?"<>|\s]+/g, '_')}_dossier.md`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const fileName = `${(card.name || 'character').replace(/[\\/:*?"<>|\s]+/g, '_')}_dossier.md`;
+    void exportTextFileWithResult(fileName, md, { dialogTitle: '导出角色档案 Markdown' }).catch(() => {});
   };
 
   const content = (
@@ -829,26 +823,13 @@ export const TavernQuoteCardModal: React.FC<TavernQuoteCardModalProps> = ({
         if (ctx) {
           ctx.drawImage(img, 0, 0);
           const pngUrl = canvas.toDataURL('image/png');
-          const a = document.createElement('a');
-          a.href = pngUrl;
-          a.download = `${safeName}.png`;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
+          await exportImageDataUrlWithResult(`${safeName}.png`, pngUrl);
         }
       } finally {
         URL.revokeObjectURL(svgUrl);
       }
     } catch {
-      const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${safeName}.svg`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      await exportTextFileWithResult(`${safeName}.svg`, svgText, { dialogTitle: '导出金句海报 SVG' }).catch(() => {});
     }
   };
 
@@ -1480,8 +1461,13 @@ export const TavernCommandPaletteModal: React.FC<TavernCommandPaletteModalProps>
 }) => {
   const [query, setQuery] = useState('');
 
+  const [activeIndex, setActiveIndex] = useState(0);
+
   useEffect(() => {
-    if (open) setQuery('');
+    if (open) {
+      setQuery('');
+      setActiveIndex(0);
+    }
   }, [open]);
 
   const filtered = useMemo(() => {
@@ -1494,7 +1480,15 @@ export const TavernCommandPaletteModal: React.FC<TavernCommandPaletteModalProps>
     ));
   }, [actions, query]);
 
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query]);
+
+  const clampedActiveIndex = filtered.length > 0 ? Math.min(activeIndex, filtered.length - 1) : -1;
+
   if (!open) return null;
+
+  const activeItemId = clampedActiveIndex >= 0 ? `tavern-cmd-opt-${filtered[clampedActiveIndex].id}` : undefined;
 
   const content = (
     <div
@@ -1510,18 +1504,36 @@ export const TavernCommandPaletteModal: React.FC<TavernCommandPaletteModalProps>
           <input
             autoFocus
             type="text"
+            role="combobox"
+            aria-expanded="true"
+            aria-activedescendant={activeItemId}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === 'Escape') onClose();
-              if (e.key === 'Enter' && filtered[0]) {
+              if (e.key === 'Escape') {
                 e.preventDefault();
                 onClose();
-                filtered[0].run();
+                return;
+              }
+              if (e.key === 'ArrowDown' && filtered.length > 0) {
+                e.preventDefault();
+                setActiveIndex((prev) => (prev + 1) % filtered.length);
+                return;
+              }
+              if (e.key === 'ArrowUp' && filtered.length > 0) {
+                e.preventDefault();
+                setActiveIndex((prev) => (prev - 1 + filtered.length) % filtered.length);
+                return;
+              }
+              if (e.key === 'Enter' && clampedActiveIndex >= 0 && filtered[clampedActiveIndex]) {
+                e.preventDefault();
+                const picked = filtered[clampedActiveIndex];
+                onClose();
+                picked.run();
               }
             }}
-            placeholder="速搜任意酒馆工具（如：骰子、套话、关系、小说、费用、时间轴、世界书…）"
+            placeholder="速搜任意酒馆工具（↑↓ 选择，回车执行）"
             className="min-w-0 flex-1 bg-transparent text-xs font-bold text-slate-800 outline-none placeholder:font-normal placeholder:text-slate-400"
           />
           <button type="button" onClick={onClose} aria-label="关闭命令面板" className="rounded-xl p-1 text-slate-400 hover:bg-white hover:text-slate-700">
@@ -1529,31 +1541,42 @@ export const TavernCommandPaletteModal: React.FC<TavernCommandPaletteModalProps>
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-2.5 space-y-1" data-allow-scroll="true">
+        <div className="flex-1 overflow-y-auto p-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] space-y-1" role="listbox" data-allow-scroll="true">
           {filtered.length === 0 ? (
             <p className="py-8 text-center text-[11px] text-slate-400">未找到匹配「{query}」的酒馆工具</p>
           ) : (
-            filtered.map((action) => (
-              <button
-                key={action.id}
-                type="button"
-                onClick={() => {
-                  onClose();
-                  action.run();
-                }}
-                className="flex w-full items-center justify-between gap-2 rounded-2xl border border-transparent px-3 py-2 text-left transition hover:border-pink-200 hover:bg-pink-50/60"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="text-[11px] font-black text-slate-800">{action.title}</div>
-                  <div className="truncate text-[9.5px] text-slate-500">{action.subtitle}</div>
-                </div>
-                {action.badge && (
-                  <span className="shrink-0 rounded-lg bg-slate-100 px-1.5 py-0.5 font-mono text-[8.5px] font-bold text-slate-600">
-                    {action.badge}
-                  </span>
-                )}
-              </button>
-            ))
+            filtered.map((action, idx) => {
+              const isActive = idx === clampedActiveIndex;
+              return (
+                <button
+                  key={action.id}
+                  id={`tavern-cmd-opt-${action.id}`}
+                  role="option"
+                  aria-selected={isActive}
+                  type="button"
+                  onMouseEnter={() => setActiveIndex(idx)}
+                  onClick={() => {
+                    onClose();
+                    action.run();
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-2xl border px-3 py-2 text-left transition ${
+                    isActive
+                      ? 'border-pink-300 bg-pink-50/90 shadow-xs'
+                      : 'border-transparent hover:border-pink-200 hover:bg-pink-50/60'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11px] font-black text-slate-800">{action.title}</div>
+                    <div className="truncate text-[9.5px] text-slate-500">{action.subtitle}</div>
+                  </div>
+                  {action.badge && (
+                    <span className="shrink-0 rounded-lg bg-slate-100 px-1.5 py-0.5 font-mono text-[8.5px] font-bold text-slate-600">
+                      {action.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })
           )}
         </div>
       </div>

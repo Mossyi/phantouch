@@ -143,7 +143,7 @@ import {
   resolveTavernVoiceConfig,
   shouldAutoPlayTavernVoice,
 } from '../../core/tavern/tavernVoice';
-import { diagnoseTavernMacros } from '../../core/tavern/tavernMacroDiagnostics';
+// Wave 57: tavernMacroDiagnostics / tavernCacheAudit / tavernDiagnostics / tavernCardRevisions / tavernAlternateDescriptions / tavernRecentChats 按需动态加载
 import { useAppStore } from '../../store/useAppStore';
 // Wave 55: 延迟加载悬赏与轻量读取共享日记，避免酒馆聊天入口静态带入 tavern-rpg-legacy
 const BountyQuestEngine = {
@@ -257,11 +257,6 @@ import {
   type TavernGuidedGenMode,
   type TavernGuidedGenPayload,
 } from '../../core/tavern/tavernGuidedGen';
-import { recordCardRevision } from '../../core/tavern/tavernCardRevisions';
-import {
-  buildCardPatchFromDescriptionVariant,
-  findDescriptionVariantByQuery,
-} from '../../core/tavern/tavernAlternateDescriptions';
 import { evaluateHardwareTriggerRules } from '../../core/tavern/tavernHardwareTriggerRules';
 const TavernComposerDrawerBars = lazy(() =>
   import('./TavernComposerDrawerBars').then((m) => ({ default: m.TavernComposerDrawerBars })),
@@ -438,12 +433,13 @@ import { buildTavernThinkingTranslationPrompt, buildTavernTranslationPrompt, cle
 import { activateTavernSwipe, deleteSingleSwipeAt, getActiveTavernSwipeIndex, pruneUnpinnedSwipes } from '../../core/tavern/tavernSwipeGallery';
 import { recordMessageEditSnapshot, resolveTavernUserMessageEdit, undoMessageEditSnapshot } from '../../core/tavern/tavernMessageEditHistory';
 import { MAX_TAVERN_MESSAGE_THINKING_CHARS } from '../../core/tavern/tavernMessageAttachmentLimits';
-import { auditTavernPromptCache } from '../../core/tavern/tavernCacheAudit';
+// Wave 57: auditTavernPromptCache 按需在打开 Prompt 透视镜时加载
 import { extractInlineSceneImageDirectives } from '../../core/tavern/tavernInlineSceneImg';
 import {
   StreamingSpeechSentenceBuffer,
   loadTavernCustomTtsConfig,
   prefetchCustomTts,
+  resolveCustomTtsConfigForSpeaker,
   speakWithCustomTts,
   stopCustomTtsPlayback,
   unlockCustomTtsAudio,
@@ -604,6 +600,7 @@ import {
   getTavernCardOverride,
   loadChatExampleOverride,
   loadChatSystemPromptOverride,
+  resolveCardEffectiveCustomTtsConfig,
   resolveCardEffectiveJailbreakConfig,
   resolveCardEffectiveModelConfig,
   saveChatExampleOverride,
@@ -699,12 +696,7 @@ import {
   recordTavernHardwareAuditLog,
   type TavernHardwareAuditSource,
 } from '../../core/tavern/tavernHardwareAuditLog';
-import {
-  buildRecentTavernChatsAsync,
-  prunePinnedTavernChats,
-  togglePinnedTavernChatCard,
-  type TavernRecentChatItem,
-} from '../../core/tavern/tavernRecentChats';
+import type { TavernRecentChatItem } from '../../core/tavern/tavernRecentChats';
 import {
   createTavernAudioAttachmentFromDataUrl,
   isSupportedTavernAudioFile,
@@ -759,6 +751,7 @@ import {
   inspectWorldbookTimedEffects,
   loadTavernWorldbooks,
   loadTavernWorldbooksReadonly,
+  type TavernWorldbook,
   resetWorldbookTimingState,
   saveTavernWorldbooks,
   setWorldbookTimedEffectTurns,
@@ -869,6 +862,9 @@ const loadTavernWorkshopRuntimeMod = async (): Promise<TavernWorkshopRuntimeMod>
 declare const buildDraftUpgradePrompt:
   | typeof import('../../core/tavern/tavernWorkshopRuntime').buildDraftUpgradePrompt
   | undefined;
+declare const togglePinnedTavernChatCard:
+  | typeof import('../../core/tavern/tavernRecentChats').togglePinnedTavernChatCard
+  | undefined;
 
 // 保留同名异步封装以兼容 eval 单测对 buildTavernDataBankContext 的作用域注入
 const buildTavernDataBankContext = async (
@@ -918,13 +914,10 @@ import {
   type TavernCardThemeOverride,
 } from '../../core/tavern/tavernCardThemes';
 import { applyTavernTextRules, loadTavernTextRules } from '../../core/tavern/tavernTextRules';
-import {
-  buildTavernDiagnosticReport,
-  isTavernModelChannelConfigured,
-  TavernDiagnosticReport,
-} from '../../core/tavern/tavernDiagnostics';
+import type { TavernDiagnosticReport } from '../../core/tavern/tavernDiagnostics';
 import {
   TAVERN_JAILBREAK_EVENT,
+  TAVERN_JAILBREAK_STORAGE_KEY,
   compileTavernJailbreakPayload,
   estimateTavernJailbreakReserveTokens,
   getActivePresetNudgePrompts,
@@ -1975,6 +1968,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
   };
 
   const handleDeleteAutoBackup = async (backupId: string) => {
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm('确定永久删除该防误删恢复快照吗？删除后无法找回。')) {
+      return;
+    }
     const next = await deleteTavernAutoBackup(activeCard.id, backupId);
     if (activeCardIdRef.current !== activeCard.id) return;
     if (next) setAutoBackups(next);
@@ -2056,6 +2052,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
   const refreshRecentChatsList = useCallback(async (overridePinned?: string[]) => {
     const requestId = ++recentChatsRequestRef.current;
     await store.hydrateLargeData();
+    if (recentChatsRequestRef.current !== requestId) return;
+    const { buildRecentTavernChatsAsync, prunePinnedTavernChats } = await import('../../core/tavern/tavernRecentChats');
     if (recentChatsRequestRef.current !== requestId) return;
     const cards = store.getCards();
     const items = await buildRecentTavernChatsAsync(
@@ -2399,7 +2397,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
   const [isScrolledUp, setIsScrolledUp] = useState(false);
   const [hasUnreadReply, setHasUnreadReply] = useState(false);
   const [showFloorJumpPopover, setShowFloorJumpPopover] = useState(false);
+  const floorJumpContainerRef = useRef<HTMLDivElement>(null);
   const [floorJumpInput, setFloorJumpInput] = useState('');
+  useEffect(() => {
+    if (!showFloorJumpPopover) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (floorJumpContainerRef.current && !floorJumpContainerRef.current.contains(e.target as Node)) {
+        setShowFloorJumpPopover(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [showFloorJumpPopover]);
   const prevMsgCountForScrollRef = useRef(0);
   const toggleComposerDrawer = (target: 'guided' | 'history' | 'sysPrompt' | 'persona' | 'qr' | 'toc' | 'directive' | 'format') => {
     setShowGuidedBar((v) => (target === 'guided' ? !v : false));
@@ -2877,9 +2886,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     const lastUser = [...visible].reverse().find((m) => m.role === 'user');
     const lastChar = [...visible].reverse().find((m) => m.role === 'assistant');
     const charLabel = activeCard.nickname || activeCard.name;
-    const activeModel = store.getTavernModelConfig().provider === 'system'
+    const currentModelForMacro = store.getTavernModelConfig();
+    const activeModel = currentModelForMacro.provider === 'system'
       ? llmConfig.model
-      : store.getTavernModelConfig().model;
+      : currentModelForMacro.model;
     const groupMemberNames = isGroupScene
       ? groupParticipants.map((c) => c.nickname || c.name)
       : undefined;
@@ -2887,6 +2897,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       ? groupParticipants.filter((c) => !mutedGroupIds.includes(c.id)).map((c) => c.nickname || c.name)
       : undefined;
     const currentGenForMacro = store.getGenerationConfig();
+    const resolvedGenForMacro = resolveCardGenerationConfig(currentGenForMacro, memoryState);
     const allowDeviceTime = currentGenForMacro.allowAiReadDeviceTime === true;
     return {
       char: charLabel,
@@ -2908,9 +2919,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       charFirstMessage: activeCard.firstMessage || '',
       charVersion: activeCard.characterVersion || '',
       mesExamples: activeCard.mesExamples || '',
-      maxContext: resolveCardGenerationConfig(store.getGenerationConfig(), memoryState).contextWindowTokens,
-      maxPrompt: resolveCardGenerationConfig(store.getGenerationConfig(), memoryState).contextWindowTokens,
-      maxResponse: store.getGenerationConfig().maxTokens,
+      maxContext: resolvedGenForMacro.contextWindowTokens,
+      maxPrompt: resolvedGenForMacro.contextWindowTokens,
+      maxResponse: currentGenForMacro.maxTokens,
       installedExtensions: stExtensionHostModCache
         ? stExtensionHostModCache.loadInstalledStExtensions().filter((e) => e.enabled).map((e) => e.name)
         : [],
@@ -2920,13 +2931,13 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       ...(allowDeviceTime && lastMsg?.timestamp ? { lastMessageTimestamp: lastMsg.timestamp } : {}),
       lastMessageId: Math.max(0, visible.length - 1),
       chatLength: visible.length,
-      activeWorldbooks: loadTavernWorldbooks()
+      activeWorldbooks: loadTavernWorldbooksReadonly()
         .filter((b) => b.enabled && (!b.boundCardIds?.length || b.boundCardIds.includes(activeCard.id)))
         .map((b) => b.name),
       currentSwipeId: lastChar?.activeCandidateIndex ?? 0,
       lastSwipeId: Math.max(0, (lastChar?.candidateReplies?.length || 1) - 1),
-      defaultExpression: store.getGenerationConfig().fallbackEmotion || 'neutral',
-      lastExpression: activeEmotion || store.getGenerationConfig().fallbackEmotion || 'neutral',
+      defaultExpression: currentGenForMacro.fallbackEmotion || 'neutral',
+      lastExpression: activeEmotion || currentGenForMacro.fallbackEmotion || 'neutral',
       availableExpressions: activeCard.expressions
         ? Object.keys(activeCard.expressions).filter((k) => Boolean(activeCard.expressions?.[k as TavernEmotionKey]?.trim()))
         : [],
@@ -3193,8 +3204,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
   };
   useOverlayBack(() => closeAuthorNoteWithGuard(), showAuthorNoteModal);
   useOverlayBack(() => setStatsBackupModal((prev) => ({ ...prev, open: false })), statsBackupModal.open);
-  useOverlayBack(() => setShowNotepadModal(false), showNotepadModal);
-  useOverlayBack(() => setInsertMsgTarget(null), Boolean(insertMsgTarget));
+  // Wave 57: Notepad / InsertMessage / CardTheme 内部各自注册带脏草稿守卫的 useOverlayBack，避免外层直关丢草稿
   useOverlayBack(() => setGuidedRegenTarget(null), Boolean(guidedRegenTarget));
   useOverlayBack(() => setShowCardExtractionModal(false), showCardExtractionModal);
   useOverlayBack(() => { setShowMessageFinder(false); setMessageQuery(''); setLocatedMessage(''); }, showMessageFinder);
@@ -3237,7 +3247,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
   useOverlayBack(() => setShowGroupRelationsModal(false), showGroupRelationsModal);
   useOverlayBack(() => setShowPhraseSnippetsModal(false), showPhraseSnippetsModal);
   useOverlayBack(() => setShowCommandPalette(false), showCommandPalette);
-  useOverlayBack(() => setShowCardThemeModal(false), showCardThemeModal);
   useOverlayBack(() => setShowImagineModal(false), showImagineModal);
   useOverlayBack(() => setRewriteTargetMessage(null), Boolean(rewriteTargetMessage));
   useOverlayBack(() => {
@@ -3261,6 +3270,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
   useOverlayBack(() => setShowStatusEffectsModal(false), showStatusEffectsModal);
   useOverlayBack(() => setShowInWorldMessagesModal(false), showInWorldMessagesModal);
   useOverlayBack(() => setShowContractsLedgerModal(false), showContractsLedgerModal);
+  useOverlayBack(() => setShowFloorJumpPopover(false), showFloorJumpPopover);
+  const hasComposerDrawerOpen = showGuidedBar || showInputHistoryBar || showChatSysPromptBar || showPersonaSwitcherBar || showQrBar || showChapterTocBar || showDirectiveBar || showFormatBar;
+  useOverlayBack(() => {
+    setShowGuidedBar(false);
+    setShowInputHistoryBar(false);
+    setShowChatSysPromptBar(false);
+    setShowPersonaSwitcherBar(false);
+    setShowQrBar(false);
+    setShowChapterTocBar(false);
+    setShowDirectiveBar(false);
+    setShowFormatBar(false);
+  }, hasComposerDrawerOpen);
   useOverlayBack(() => setShowPsychProfileModal(false), showPsychProfileModal);
   useOverlayBack(() => setShowMilestonesModal(false), showMilestonesModal);
   useOverlayBack(() => setShowOutputBlueprintModal(false), showOutputBlueprintModal);
@@ -3402,11 +3423,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       if (!e.key || e.key === TAVERN_EXTERNAL_MEDIA_STORAGE_KEY) {
         setExternalMediaPolicy(loadTavernExternalMediaPolicy());
       }
+      if (!e.key || e.key === TAVERN_JAILBREAK_STORAGE_KEY) {
+        setJailbreakConfig(loadTavernJailbreakConfig());
+      }
       if (
         !e.key
         || e.key === TAVERN_QUICK_REPLIES_STORAGE_KEY
         || e.key === TAVERN_ST_REGEX_STORAGE_KEY
         || e.key === TAVERN_WORLDBOOK_STORAGE_KEY
+        || e.key === TAVERN_JAILBREAK_STORAGE_KEY
       ) {
         bump();
       }
@@ -3541,7 +3566,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     const contextEstimateUser = store.getTavernModelConfig().userName;
     const contextEstimateWb = TavernCardParser.resolveCombinedWorldbookInjection(
       activeCard,
-      loadTavernWorldbooks(),
+      loadTavernWorldbooksReadonly() as TavernWorldbook[],
       messages,
       { user: contextEstimateUser },
     );
@@ -4067,13 +4092,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       ) {
         return;
       }
-      if (Date.now() < stickToBottomUntilRef.current || isLoadingRef.current) {
+      if (Date.now() < stickToBottomUntilRef.current || isLoadingRef.current || Boolean(requestControllerRef.current)) {
         scrollChatToBottomInstant();
       }
     });
     observer.observe(contentEl);
     return () => observer.disconnect();
   }, [showMessageFinder, store, scrollChatToBottomInstant]);
+
+  const isStreamingActive = isLoading || Boolean(regeneratingMessageId) || Boolean(continuingMessageId);
 
   useEffect(() => {
     if (generationConfig.autoScrollToBottom === false || showMessageFinder || userScrolledUpRef.current || pendingLocateIdRef.current) {
@@ -4100,7 +4127,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       if (chatContainerRef.current) lastScrollTopRef.current = chatContainerRef.current.scrollTop;
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [messages, isLoading, showMessageFinder, generationConfig.autoScrollToBottom, scrollChatToBottomInstant]);
+  }, [messages, isLoading, regeneratingMessageId, continuingMessageId, showMessageFinder, generationConfig.autoScrollToBottom, scrollChatToBottomInstant]);
 
   // 当输入文本变动或切换草稿时，自适应调整打字框高度；超过视口四成后在框内滚动
   useEffect(() => {
@@ -4973,7 +5000,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       : sourceHistory;
     const combinedWb = precomputedWb ?? TavernCardParser.resolveCombinedWorldbookInjection(
       speaker,
-      loadTavernWorldbooks(),
+      loadTavernWorldbooksReadonly() as TavernWorldbook[],
       scanMessages,
       effectiveMacroCtx,
       {
@@ -5054,7 +5081,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     const combinedWb = isTavernPromptSectionEnabled(currentGen, 'worldbook')
       ? (precomputedWb ?? TavernCardParser.resolveCombinedWorldbookInjection(
           speaker,
-          loadTavernWorldbooks(),
+          loadTavernWorldbooksReadonly() as TavernWorldbook[],
           history,
           effectiveMacroCtx,
           {
@@ -5145,7 +5172,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     const allowDeviceTime = currentGen.allowAiReadDeviceTime === true;
     const combinedWb = TavernCardParser.resolveCombinedWorldbookInjection(
       activeCard,
-      loadTavernWorldbooks(),
+      loadTavernWorldbooksReadonly() as TavernWorldbook[],
       previewMessages,
       { user: userName, allowDeviceTime },
     );
@@ -5188,7 +5215,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     ].filter(Boolean).join('\n\n');
   };
 
-  const createDebugDiagnosticReport = (prompt: string): TavernDiagnosticReport => {
+  const createDebugDiagnosticReportAsync = async (prompt: string): Promise<TavernDiagnosticReport> => {
+    const { buildTavernDiagnosticReport, isTavernModelChannelConfigured } = await import('../../core/tavern/tavernDiagnostics');
     const profile = store.getPlayerProfile();
     const modelConfig = store.getTavernModelConfig();
     const modelConfigured = isTavernModelChannelConfigured(
@@ -5211,7 +5239,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       pinnedMemory: memoryState.pinnedMemory,
       authorNoteEnabled: authorNoteState.enabled && Boolean(authorNoteState.note),
       activePlayerPresets: profile.presets.filter((preset) => preset.enabled).length,
-      worldbooks: loadTavernWorldbooks(),
+      worldbooks: loadTavernWorldbooksReadonly() as TavernWorldbook[],
       worldbookScanMessages: contextText ? [...messages, { role: 'user', content: contextText }] : messages,
       textRules: loadTavernTextRules(),
     });
@@ -5221,7 +5249,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     const contextText = getDebugContextText();
     const prompt = buildDebugPromptPreview();
     setDebugPromptDraft(prompt);
-    setDebugDiagnostics(createDebugDiagnosticReport(prompt));
+    void createDebugDiagnosticReportAsync(prompt).then((report) => setDebugDiagnostics(report)).catch(() => {});
     setDebugPanel('prompt');
     setDebugTestInput(contextText || '请根据当前角色和场景，用一句话回应我。');
     setDebugTestResult('');
@@ -5231,7 +5259,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
   };
 
   const refreshDebugDiagnostics = () => {
-    setDebugDiagnostics(createDebugDiagnosticReport(debugPromptDraft));
+    void createDebugDiagnosticReportAsync(debugPromptDraft).then((report) => setDebugDiagnostics(report)).catch(() => {});
     setDebugDiagnosticsCopied(false);
   };
 
@@ -5972,7 +6000,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     const ecoGen = store.getEffectiveGenerationConfig(speaker.id);
     const combinedWb = TavernCardParser.resolveCombinedWorldbookInjection(
       speaker,
-      loadTavernWorldbooks(),
+      loadTavernWorldbooksReadonly() as TavernWorldbook[],
       visibleHistory,
       baseRichMacroCtx,
       {
@@ -6835,6 +6863,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
 
     const controller = new AbortController();
     requestControllerRef.current = controller;
+    if (typeof userScrolledUpRef !== 'undefined') userScrolledUpRef.current = false;
+    if (typeof setIsScrolledUp === 'function') setIsScrolledUp(false);
+    if (typeof setHasUnreadReply === 'function') setHasUnreadReply(false);
     setContinuingMessageId(message.id);
     if (typeof useAppStore !== 'undefined' && useAppStore.getState?.().safetyConfig?.autoPlayVoice) {
       if (typeof TTSManager !== 'undefined') TTSManager.getInstance().unlockAudioContext();
@@ -8407,6 +8438,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       showFeatureNotice('当前对话没有可清除的译文');
       return;
     }
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(`确定清空当前对话中全部 ${count} 条译文缓存吗？（原文将完整保留）`)) {
+      return;
+    }
     const next = messagesRef.current.map((m) => (
       m.translatedContent || m.translatedThinking
         ? { ...m, translatedContent: undefined, translatedThinking: undefined }
@@ -8569,6 +8603,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
           else if (field === 'description') patch.description = value.slice(0, 16_000);
           else if (field === 'system' || field === 'systemprompt') patch.systemPromptAddon = value.slice(0, 8_000);
           else return false;
+          const { recordCardRevision } = await import('../../core/tavern/tavernCardRevisions');
           recordCardRevision(activeCard, `/char-set ${field}`);
           return await store.patchCardInPlaceAsync(activeCard.id, patch);
         },
@@ -8638,6 +8673,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
             : '已清除本会话独立系统提示词覆盖';
         },
         switchCharacterDescriptionVariant: async (query) => {
+          const [{ findDescriptionVariantByQuery, buildCardPatchFromDescriptionVariant }, { recordCardRevision }] = await Promise.all([
+            import('../../core/tavern/tavernAlternateDescriptions'),
+            import('../../core/tavern/tavernCardRevisions'),
+          ]);
           const matched = findDescriptionVariantByQuery(activeCard.id, query);
           if (!matched) return null;
           recordCardRevision(activeCard, `/desc-switch ${matched.name}`);
@@ -10541,6 +10580,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     resetStreamingReply();
     let userMsg: ChatMsg | null = null;
     let clientStopStrings: readonly string[] = [];
+    let streamingSpeechEnabledInTurn = false;
     try {
       // ST 1.19 `extensions/caption`：若开启自动识图描述且本轮附带图片，先生成简洁描述写入消息元数据（支持辅助轻量模型分流）
       let generatedImageCaptions: string[] | undefined;
@@ -10695,7 +10735,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       let sessionVariables = activeSession?.variables ? normalizeTavernVariables(activeSession.variables) : chatVariables;
       let turnRichMacroCtx = buildRichMacroContext(visibleMessagesForScan, userName, sessionVariables);
       const worldbookSessionKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
-      const sharedWorldbooks = loadTavernWorldbooks();
+      const sharedWorldbooks = loadTavernWorldbooksReadonly() as TavernWorldbook[];
       const chatBoundWorldbookIds = loadChatWorldbookIds(activeCard.id);
       const activeCardTagsForPersona = [...(activeCard.tags || []), ...(activeCard.tag || '').split('/').map((t) => t.trim())].filter(Boolean);
       const personaBoundWorldbookIds = getPersonaBoundWorldbookIds(store.getPlayerProfile(), activeCard.id, worldbookSessionKey, activeCardTagsForPersona);
@@ -11419,6 +11459,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
         && !willWaitForTranslationTts
         && Boolean(typeof useAppStore !== 'undefined' ? useAppStore.getState?.().safetyConfig?.autoPlayVoice : safetyConfig?.autoPlayVoice)
         && turnCustomTts.streamingSpeech;
+      streamingSpeechEnabledInTurn = useStreamingSpeech;
       const streamingSpeechBuffer = useStreamingSpeech ? new StreamingSpeechSentenceBuffer(8) : null;
       const streamingSpeechSeq = useStreamingSpeech ? ++ttsSequenceRef.current : 0;
       let streamingSpeechChain = Promise.resolve();
@@ -11430,10 +11471,10 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       }
       const enqueueStreamingSentences = (sentences: string[]) => {
         if (!useStreamingSpeech || sentences.length === 0) return;
-        const cardVoiceId = turnCustomTts.voiceMap?.[activeCard.id] || turnCustomTts.voiceId;
-        const resolvedTtsCfg = cardVoiceId && cardVoiceId !== turnCustomTts.voiceId
-          ? { ...turnCustomTts, voiceId: cardVoiceId }
-          : turnCustomTts;
+        const resolvedTtsCfg = resolveCardEffectiveCustomTtsConfig(
+          activeCard.id,
+          resolveCustomTtsConfigForSpeaker(turnCustomTts, activeCard.id, activeCard.name),
+        );
         for (const rawSentence of sentences) {
           const cleanSentence = prepareTavernSpeechText(
             applyTavernTextRules(immersiveBodyText(rawSentence), currentTextRules, 'tts').text,
@@ -12743,6 +12784,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     } catch (e: any) {
       const isAborted = e?.name === 'AbortError' || requestController.signal.aborted;
       if (isAborted) {
+        if (streamingSpeechEnabledInTurn && typeof stopAllTavernTts === 'function') {
+          stopAllTavernTts();
+        }
         if ((ownsRequest() || requestControllerRef.current === null) && sameHistory()) {
           const partialReply = sanitizeTavernVisibleContent(
             applyStreamingClientStopStrings(streamingReplyRef.current, clientStopStrings),
@@ -14206,9 +14250,29 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     [externalConfigVersion, generationConfigVersion, isActiveTab],
   );
   const effectiveNarrativeHighlight = chatDisplayConfig.tavernNarrativeHighlight !== false || generationConfig.quoteHighlight === true;
+  const [inspectorMods, setInspectorMods] = useState<{
+    diagnoseTavernMacros: typeof import('../../core/tavern/tavernMacroDiagnostics').diagnoseTavernMacros;
+    auditTavernPromptCache: typeof import('../../core/tavern/tavernCacheAudit').auditTavernPromptCache;
+  } | null>(null);
+  useEffect(() => {
+    if (!showPromptInspector || inspectorMods) return;
+    let cancelled = false;
+    void Promise.all([
+      import('../../core/tavern/tavernMacroDiagnostics'),
+      import('../../core/tavern/tavernCacheAudit'),
+    ]).then(([macroMod, cacheMod]) => {
+      if (!cancelled) {
+        setInspectorMods({
+          diagnoseTavernMacros: macroMod.diagnoseTavernMacros,
+          auditTavernPromptCache: cacheMod.auditTavernPromptCache,
+        });
+      }
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [showPromptInspector, inspectorMods]);
   const promptInspectorDiagnostics = useMemo(() => {
-    if (!showPromptInspector) return null;
-    const allWorldbooks = loadTavernWorldbooks();
+    if (!showPromptInspector || !inspectorMods) return null;
+    const allWorldbooks = loadTavernWorldbooksReadonly();
     const boundBooks = allWorldbooks.filter((b) => b.enabled && (!b.boundCardIds?.length || b.boundCardIds.includes(activeCard.id)));
     const activePreset = jailbreakConfig.presets.find((p) => p.id === jailbreakConfig.activePresetId);
     const definedOutlets: string[] = [];
@@ -14244,12 +14308,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     const turnCount = messages.filter((m) => m.role === 'user').length;
     void wiTimedVersion;
     return {
-      macroDiagnostics: diagnoseTavernMacros({
+      macroDiagnostics: inspectorMods.diagnoseTavernMacros({
         sources,
         knownVariableKeys: Object.keys(chatVariables),
         definedOutletNames: definedOutlets,
       }),
-      cacheAudit: auditTavernPromptCache({
+      cacheAudit: inspectorMods.auditTavernPromptCache({
         systemPrompt: [activeCard.description, activeCard.personality, activeCard.scenario, activeCard.systemPromptAddon].filter(Boolean).join('\n\n'),
         presetEntries: (activePreset?.entries || []).map((e) => ({
           name: e.name || e.id,
@@ -14270,6 +14334,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     };
   }, [
     showPromptInspector,
+    inspectorMods,
     activeCard,
     jailbreakConfig,
     authorNoteState,
@@ -14752,8 +14817,11 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
           <span>{lorebookToast}</span>
         </div>
       )}
-      {featureNotice && typeof document !== 'undefined' && createPortal(
-        <div className="fixed top-16 left-1/2 z-[140] pointer-events-none w-max max-w-[88%] -translate-x-1/2 rounded-full border border-pink-200 bg-white/95 px-3.5 py-1.5 text-center text-[10px] font-bold text-pink-700 shadow-xl backdrop-blur-md">
+      {isActiveTab && featureNotice && typeof document !== 'undefined' && createPortal(
+        <div
+          style={{ top: 'max(4rem, calc(env(safe-area-inset-top, 0px) + 3rem))' }}
+          className="fixed top-16 left-1/2 z-[140] pointer-events-none w-max max-w-[88%] -translate-x-1/2 rounded-full border border-pink-200 bg-white/95 px-3.5 py-1.5 text-center text-[10px] font-bold text-pink-700 shadow-xl backdrop-blur-md"
+        >
           {featureNotice}
         </div>,
         document.body,
@@ -15119,6 +15187,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
         {/* Wave 51: 浮动「回到底部 / 流式生成中」与快速跳楼胶囊 */}
         {(isScrolledUp || hasUnreadReply || showFloorJumpPopover) && messages.length > 0 && (
           <div
+            ref={floorJumpContainerRef}
             data-testid="tavern-floating-scroll-nav"
             className="pointer-events-auto absolute bottom-3 right-3 z-30 flex flex-col items-end gap-1.5"
           >
@@ -15221,14 +15290,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
                   setShowFloorJumpPopover(false);
                 }}
                 className={`flex items-center gap-1 rounded-full px-3 py-1.5 text-[10.5px] font-black shadow-lg backdrop-blur-md transition active:scale-95 ${
-                  hasUnreadReply || isLoading
+                  hasUnreadReply || isStreamingActive
                     ? 'bg-gradient-to-r from-pink-500 to-rose-500 text-white ring-2 ring-pink-200/80'
                     : 'border border-pink-200/90 bg-white/95 text-pink-700 hover:bg-pink-50'
                 }`}
                 aria-label="回到底部"
               >
                 <span>
-                  {isLoading
+                  {isStreamingActive
                     ? '✨ AI 生成中 · 回底'
                     : hasUnreadReply
                       ? '↓ 有新回复'
@@ -16032,6 +16101,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
                   setInputHistoryVersion((v) => v + 1);
                 }}
                 onClearCardInputHistory={() => {
+                  if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm('确定清空当前角色的全部输入历史记录吗？')) {
+                    return;
+                  }
                   clearTavernInputHistory(activeCard.id);
                   setInputHistoryVersion((v) => v + 1);
                 }}
@@ -16372,7 +16444,12 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
           <TavernChatQuickMenuSheet
             showQuickMenu={showQuickMenu}
             showActionMenu={showActionMenu}
-            popupBottomClass="bottom-[calc(10.1rem+clamp(0px,env(safe-area-inset-bottom,0px),1.75rem))]"
+            popupBottomClass={tavernFullscreen
+              ? 'bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))]'
+              : 'bottom-[calc(10.1rem+clamp(0px,env(safe-area-inset-bottom,0px),1.75rem))]'}
+            popupMaxHeightClass={tavernFullscreen
+              ? 'max-h-[min(78vh,calc(100%_-_6.5rem_-_env(safe-area-inset-bottom,0px)))] supports-[height:100dvh]:max-h-[min(78dvh,calc(100%_-_6.5rem_-_env(safe-area-inset-bottom,0px)))]'
+              : 'max-h-[min(75vh,calc(100%_-_11.25rem_-_clamp(0px,env(safe-area-inset-bottom,0px),1.75rem)))] supports-[height:100dvh]:max-h-[min(75dvh,calc(100%_-_11.25rem_-_clamp(0px,env(safe-area-inset-bottom,0px),1.75rem)))]'}
             sectionTitles={{
               creative: '⚡ 创作与互动',
               archive: '📚 剧情与档案',
@@ -17028,7 +17105,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       )}
 
       {bulkSelectMode && (
-        <div className="fixed bottom-20 left-1/2 z-[80] w-[94%] max-w-lg -translate-x-1/2">
+        <div className={`fixed left-1/2 z-[80] w-[94%] max-w-lg -translate-x-1/2 ${tavernFullscreen ? 'bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))]' : 'bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))]'}`}>
           <LazyOverlayBoundary>
             <TavernBatchFloorBar
               selectedCount={bulkSelectedIds.length}
@@ -17365,7 +17442,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
           onClick={() => setShowHardwareDiagModal(false)}
         >
           <div
-            className="w-full max-w-md rounded-3xl border border-pink-200 bg-white p-4 shadow-2xl space-y-3"
+            className="max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-3xl border border-pink-200 bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom,0px))] shadow-2xl space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2">
@@ -17535,9 +17612,18 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
               void refreshRecentChatsList();
               return;
             }
-            const res = togglePinnedTavernChatCard(cardId, store.hasHydratedCards() ? knownCards.map((card) => card.id) : undefined);
-            void refreshRecentChatsList(res.pinnedIds);
-            showFeatureNotice(res.error || (res.pinned ? '📌 已置顶该会话' : '已取消置顶'));
+            const applyPin = (toggleFn: typeof import('../../core/tavern/tavernRecentChats').togglePinnedTavernChatCard) => {
+              const res = toggleFn(cardId, store.hasHydratedCards() ? knownCards.map((card) => card.id) : undefined);
+              void refreshRecentChatsList(res.pinnedIds);
+              showFeatureNotice(res.error || (res.pinned ? '📌 已置顶该会话' : '已取消置顶'));
+            };
+            if (typeof togglePinnedTavernChatCard === 'function') {
+              applyPin(togglePinnedTavernChatCard);
+            } else {
+              void import('../../core/tavern/tavernRecentChats')
+                .then(({ togglePinnedTavernChatCard: lazyToggle }) => applyPin(lazyToggle))
+                .catch(() => {});
+            }
           }}
           onClose={() => setShowRecentChatsModal(false)}
         />
@@ -17771,7 +17857,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
               : (getMessageSpeaker(m as ChatMsg).nickname || getMessageSpeaker(m as ChatMsg).name)
           )}
           onExportStory={(format) => {
-            void import('../../core/tavern/tavernJsonl').then(({ exportTavernChatAsStory }) => {
+            void import('../../core/tavern/tavernJsonl').then(async ({ exportTavernChatAsStory }) => {
               const text = exportTavernChatAsStory(
                 activeCard,
                 store.getTavernModelConfig().userName || '旅人',
@@ -17779,16 +17865,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
                 format,
               );
               const ext = format === 'html' ? 'html' : (format === 'txt' ? 'txt' : 'md');
-              const blob = new Blob([text], { type: format === 'html' ? 'text/html;charset=utf-8' : 'text/plain;charset=utf-8' });
-              const url = URL.createObjectURL(blob);
-              const a = document.createElement('a');
-              a.href = url;
-              a.download = `${(activeCard.nickname || activeCard.name).replace(/[\\/:*?"<>|\s]+/g, '_')}_novel.${ext}`;
-              document.body.appendChild(a);
-              a.click();
-              a.remove();
-              window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-              showFeatureNotice(`已导出电子书文件 (.${ext})`);
+              const fileName = `${(activeCard.nickname || activeCard.name).replace(/[\\/:*?"<>|\s]+/g, '_')}_novel.${ext}`;
+              await handleTavernTextExport(fileName, text, `导出电子书 (.${ext})`, `电子书文件 (.${ext})`);
             });
           }}
           onClose={() => setShowNovelReaderModal(false)}
@@ -18347,7 +18425,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
           open={true}
           generationConfig={store.getGenerationConfig()}
           jailbreakConfig={jailbreakConfig}
-          worldbooks={(void chatWorldbookVersion, loadTavernWorldbooks().map((wb) => ({
+          worldbooks={(void chatWorldbookVersion, loadTavernWorldbooksReadonly().map((wb) => ({
             id: wb.id,
             name: wb.name,
             enabled: wb.enabled,
@@ -18395,6 +18473,9 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
             showFeatureNotice(`已移除注入规则「${id}」`);
           }}
           onClearAll={() => {
+            if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm('确定清空本会话全部临时提示词注入 (/inject) 吗？')) {
+              return;
+            }
             const sessKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
             const count = flushTavernPromptInjections(sessKey);
             setInjectionsVersion((v) => v + 1);

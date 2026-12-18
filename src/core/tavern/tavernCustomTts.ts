@@ -621,7 +621,12 @@ const MAX_CUSTOM_TTS_CACHE_ITEMS = 24;
 const MAX_CUSTOM_TTS_CACHE_BYTES = 25 * 1024 * 1024;
 const customTtsAudioCache = new Map<string, Blob>();
 let customTtsCacheBytes = 0;
-const inFlightCustomTts = new Map<string, Promise<Blob>>();
+interface InFlightCustomTtsJob {
+  promise: Promise<Blob>;
+  controller: AbortController;
+  activeWaiters: number;
+}
+const inFlightCustomTts = new Map<string, InFlightCustomTtsJob>();
 
 const buildCustomTtsCacheKey = (cfg: TavernCustomTtsConfig, cleanText: string): string => {
   let hash = 2166136261;
@@ -747,13 +752,49 @@ export const synthesizeCustomTtsBlob = async (
 
   const existing = inFlightCustomTts.get(cacheKey);
   if (existing) {
-    const blob = await existing;
-    return externalSignal?.aborted ? null : blob;
+    existing.activeWaiters += 1;
+    let released = false;
+    const releaseWaiter = (shouldAbortIfLast: boolean) => {
+      if (released) return;
+      released = true;
+      existing.activeWaiters = Math.max(0, existing.activeWaiters - 1);
+      if (shouldAbortIfLast && existing.activeWaiters === 0) {
+        existing.controller.abort();
+      }
+    };
+    const onJoinerAbort = () => releaseWaiter(true);
+    externalSignal?.addEventListener('abort', onJoinerAbort, { once: true });
+    try {
+      const blob = await existing.promise;
+      return externalSignal?.aborted ? null : blob;
+    } catch (err) {
+      if (externalSignal?.aborted) return null;
+      const isAbortErr = existing.controller.signal.aborted || (err instanceof Error && err.name === 'AbortError');
+      if (!isAbortErr) throw err;
+      // 共享请求因先驱预取取消而中断，且当前播放方仍存活：继续向下发起独立合成，避免静默吞音
+    } finally {
+      externalSignal?.removeEventListener('abort', onJoinerAbort);
+      releaseWaiter(false);
+    }
   }
 
   const controller = new AbortController();
   let timedOut = false;
-  const onExternalAbort = () => controller.abort();
+  let ownerReleased = false;
+  const entry: InFlightCustomTtsJob = {
+    promise: Promise.resolve(new Blob()),
+    controller,
+    activeWaiters: 1,
+  };
+  const releaseOwner = (shouldAbortIfLast: boolean) => {
+    if (ownerReleased) return;
+    ownerReleased = true;
+    entry.activeWaiters = Math.max(0, entry.activeWaiters - 1);
+    if (shouldAbortIfLast && entry.activeWaiters === 0) {
+      controller.abort();
+    }
+  };
+  const onExternalAbort = () => releaseOwner(true);
   externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
 
   const job = fetchCustomTtsBlobInternal(cfg, cleanText, controller, () => { timedOut = true; })
@@ -761,10 +802,12 @@ export const synthesizeCustomTtsBlob = async (
       writeCustomTtsCache(cacheKey, blob);
       return blob;
     });
-  inFlightCustomTts.set(cacheKey, job);
+  entry.promise = job;
+  inFlightCustomTts.set(cacheKey, entry);
 
   try {
     const blob = await job;
+    if (externalSignal?.aborted) return null;
     if (controller.signal.aborted) {
       if (timedOut) throw new Error('TTS 音频下载超过 30 秒超时');
       return null;
@@ -773,15 +816,16 @@ export const synthesizeCustomTtsBlob = async (
   } catch (err) {
     if (timedOut) throw new Error('TTS 请求超过 30 秒超时');
     if (err instanceof RangeError) throw err;
-    if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+    if (externalSignal?.aborted || controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
       return null;
     }
     throw err;
   } finally {
-    if (inFlightCustomTts.get(cacheKey) === job) {
+    if (inFlightCustomTts.get(cacheKey) === entry) {
       inFlightCustomTts.delete(cacheKey);
     }
     externalSignal?.removeEventListener('abort', onExternalAbort);
+    releaseOwner(false);
   }
 };
 
