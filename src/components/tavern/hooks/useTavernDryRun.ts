@@ -21,6 +21,8 @@ export interface RunTavernDryRunParams {
   personaBoundWorldbookIds?: string[];
   /** Wave 60: 补齐 Dry-Run 中的玩家人设、作者注释、知识库、变量、便签、场景追踪与 personaFilter 匹配数据 */
   personaName?: string;
+  personaId?: string;
+  personaNames?: string[];
   personaText?: string;
   authorNoteText?: string;
   dataBankText?: string;
@@ -70,6 +72,8 @@ export const computeTavernDryRunReport = (params: RunTavernDryRunParams): Tavern
       wiFormatWrapAll: params.generationConfig.worldbookWiFormatWrapAll === true,
       scanData: {
         personaName: params.personaName || params.userName,
+        ...(params.personaId ? { personaId: params.personaId } : {}),
+        ...(params.personaNames?.length ? { personaNames: params.personaNames } : {}),
         personaDescription: params.personaText,
       },
     },

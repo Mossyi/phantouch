@@ -724,15 +724,18 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
       setErrorNotice('保存采样参数失败，请检查浏览器存储空间。');
       return;
     }
-    const { topK, minP, repetitionPenalty, seed } = activePreset.importedSamplers;
+    const { topK, minP, repetitionPenalty, seed, verbosity, customBody, promptCacheTtl } = activePreset.importedSamplers;
     const hasAdvancedSamplers =
       topK !== undefined
       || minP !== undefined
       || repetitionPenalty !== undefined
-      || seed !== undefined;
+      || seed !== undefined
+      || verbosity !== undefined
+      || customBody !== undefined
+      || promptCacheTtl !== undefined;
     const modelCfg = store.getTavernModelConfig();
     let syncedAdvanced = false;
-    if (hasAdvancedSamplers && modelCfg.provider === 'custom') {
+    if (hasAdvancedSamplers && modelCfg.provider !== 'dzmm') {
       try {
         store.setTavernModelConfig({
           ...modelCfg,
@@ -740,6 +743,9 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
           ...(minP !== undefined ? { minP } : {}),
           ...(repetitionPenalty !== undefined ? { repetitionPenalty } : {}),
           ...(seed !== undefined ? { seed } : {}),
+          ...(verbosity !== undefined ? { verbosity } : {}),
+          ...(customBody !== undefined ? { customBody } : {}),
+          ...(promptCacheTtl !== undefined ? { promptCacheTtl } : {}),
         });
         syncedAdvanced = true;
       } catch {
@@ -749,7 +755,7 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
     onSamplersSynced?.();
     flashNotice(
       syncedAdvanced
-        ? '已同步基础及高级采样参数（TopK / MinP / RP / Seed）至酒馆生成与通道设置'
+        ? '已同步基础及高级采样参数（TopK / MinP / RP / Seed / Verbosity / CustomBody / Cache TTL）至酒馆生成与通道设置'
         : '已将此预设的推荐采样参数同步至酒馆生成设置',
     );
   };

@@ -3308,6 +3308,33 @@ export const TavernCardsTab: React.FC<Props> = ({
                             placeholder="填写命中关键词后自动注入的剧情世界观设定"
                             className="w-full resize-y rounded-xl border border-pink-100 bg-slate-50/60 p-2 text-xs leading-relaxed text-slate-800 outline-none focus:border-pink-300 focus:bg-white"
                           />
+                          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-100 bg-slate-50/80 px-2 py-1.5 text-[9.5px]">
+                            <label className="flex cursor-pointer items-center gap-1 font-semibold text-slate-600">
+                              <input
+                                type="checkbox"
+                                checked={entry.useProbability !== false}
+                                onChange={(event) => updateEditingCard('worldBookEntries', allEntries.map((item, itemIndex) => itemIndex === index ? { ...item, useProbability: event.target.checked } : item))}
+                                className="h-3 w-3 accent-indigo-500"
+                              />
+                              启用触发概率 ({entry.probability ?? 100}%)
+                            </label>
+                            <input
+                              type="text"
+                              value={(entry.personaFilter?.names || []).join(', ')}
+                              onChange={(event) => {
+                                const names = event.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+                                updateEditingCard('worldBookEntries', allEntries.map((item, itemIndex) => {
+                                  if (itemIndex !== index) return item;
+                                  const prev = item.personaFilter || {};
+                                  const next = { ...prev, names: names.length > 0 ? names : undefined };
+                                  const empty = !next.isExclude && !(next.names?.length) && !(next.requiredNames?.length) && !(next.excludedNames?.length);
+                                  return { ...item, personaFilter: empty ? undefined : next };
+                                }));
+                              }}
+                              placeholder="限定玩家人设 personaFilter（逗号分隔，可选）"
+                              className="min-w-[160px] flex-1 rounded-lg border border-violet-200 bg-white px-2 py-0.5 text-[9.5px] text-slate-700 outline-none focus:border-violet-400"
+                            />
+                          </div>
                         </div>
                       )}
                     </div>

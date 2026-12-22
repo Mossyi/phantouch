@@ -81,6 +81,7 @@ import {
 } from '../../core/tavern/tavernWorldbookDedupe';
 import { TavernMacroAutocompletePopover } from './TavernMacroAutocomplete';
 import { loadTavernJailbreakConfig, saveTavernJailbreakConfig } from '../../core/tavern/tavernJailbreak';
+import { resolveTavernPlayerPromptInjections } from '../../core/tavern/tavernPlayerPresets';
 
 interface EntryDraft extends TavernWorldbookEntry {
   keywordText: string;
@@ -164,6 +165,31 @@ export const TavernWorldbookManager: React.FC = () => {
   const entryDraftBaselineRef = useRef<string>('');
   const [previewText, setPreviewText] = useState('');
   const [previewScope, setPreviewScope] = useState<'current' | 'all'>('current');
+  const [wbGenFlags, setWbGenFlags] = useState(() => {
+    const g = TavernStore.getInstance().getGenerationConfig();
+    return {
+      wiFormatWrapAll: g.worldbookWiFormatWrapAll === true,
+      defaultUseGroupScoring: g.worldbookDefaultUseGroupScoring === true,
+      prioritizeInclusion: g.worldbookPrioritizeInclusion === true,
+    };
+  });
+  const syncWbGenFlags = () => {
+    const g = TavernStore.getInstance().getGenerationConfig();
+    setWbGenFlags({
+      wiFormatWrapAll: g.worldbookWiFormatWrapAll === true,
+      defaultUseGroupScoring: g.worldbookDefaultUseGroupScoring === true,
+      prioritizeInclusion: g.worldbookPrioritizeInclusion === true,
+    });
+  };
+  useEffect(() => {
+    const onSync = () => syncWbGenFlags();
+    window.addEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, onSync);
+    window.addEventListener('storage', onSync);
+    return () => {
+      window.removeEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, onSync);
+      window.removeEventListener('storage', onSync);
+    };
+  }, []);
   const [notice, setNotice] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
   const entryEditorRef = useScrollIntoView<HTMLDivElement>(entryDraft?.id ?? null);
@@ -655,16 +681,35 @@ export const TavernWorldbookManager: React.FC = () => {
     );
   };
 
+  const activePersonaScanData = useMemo(() => {
+    const st = TavernStore.getInstance();
+    const profile = st.getPlayerProfile();
+    const resolved = resolveTavernPlayerPromptInjections(profile);
+    const primary = resolved.activePresets[0];
+    const fallbackUser = st.getTavernModelConfig().userName || '旅人';
+    return {
+      personaName: primary?.name || fallbackUser,
+      personaId: primary?.id,
+      personaNames: resolved.activePresets.map((p) => p.name).filter(Boolean),
+    };
+  }, [books, selectedId, previewText]);
   const dryRunResult = useMemo(() => (
     previewText.trim()
       ? buildTavernWorldbookInjection(
           previewScope === 'all' ? books : (selected ? [selected] : []),
           previewText,
           undefined,
-          { commitTimingState: false, includeNames: true },
+          {
+            commitTimingState: false,
+            includeNames: true,
+            defaultUseGroupScoring: wbGenFlags.defaultUseGroupScoring,
+            prioritizeInclusion: wbGenFlags.prioritizeInclusion,
+            wiFormatWrapAll: wbGenFlags.wiFormatWrapAll,
+            scanData: activePersonaScanData,
+          },
         )
       : null
-  ), [previewText, previewScope, books, selected]);
+  ), [previewText, previewScope, books, selected, wbGenFlags, activePersonaScanData]);
   const matches = dryRunResult?.matches || [];
   const previewContext = useMemo(() => (
     dryRunResult
@@ -1447,10 +1492,12 @@ export const TavernWorldbookManager: React.FC = () => {
                     <label className="flex items-center gap-1 cursor-pointer">
                       <input
                         type="checkbox"
-                        defaultChecked={genCfg.worldbookWiFormatWrapAll === true}
+                        checked={wbGenFlags.wiFormatWrapAll}
                         onChange={(e) => {
-                          genStore.saveGenerationConfig({ ...genStore.getGenerationConfig(), worldbookWiFormatWrapAll: e.target.checked });
-                          setNotice(e.target.checked ? '已开启：wiFormat 同步包裹 @D 与 Outlet 条目' : '已恢复默认：wiFormat 仅包裹常规槽位');
+                          const checked = e.target.checked;
+                          genStore.saveGenerationConfig({ ...genStore.getGenerationConfig(), worldbookWiFormatWrapAll: checked });
+                          setWbGenFlags((prev) => ({ ...prev, wiFormatWrapAll: checked }));
+                          setNotice(checked ? '已开启：wiFormat 同步包裹 @D 与 Outlet 条目' : '已恢复默认：wiFormat 仅包裹常规槽位');
                         }}
                         className="accent-indigo-600"
                       />
@@ -1459,10 +1506,12 @@ export const TavernWorldbookManager: React.FC = () => {
                     <label className="flex items-center gap-1 cursor-pointer">
                       <input
                         type="checkbox"
-                        defaultChecked={genCfg.worldbookDefaultUseGroupScoring === true}
+                        checked={wbGenFlags.defaultUseGroupScoring}
                         onChange={(e) => {
-                          genStore.saveGenerationConfig({ ...genStore.getGenerationConfig(), worldbookDefaultUseGroupScoring: e.target.checked });
-                          setNotice(e.target.checked ? '已开启全局互斥分组关键词打分' : '已关闭全局互斥分组关键词打分');
+                          const checked = e.target.checked;
+                          genStore.saveGenerationConfig({ ...genStore.getGenerationConfig(), worldbookDefaultUseGroupScoring: checked });
+                          setWbGenFlags((prev) => ({ ...prev, defaultUseGroupScoring: checked }));
+                          setNotice(checked ? '已开启全局互斥分组关键词打分' : '已关闭全局互斥分组关键词打分');
                         }}
                         className="accent-indigo-600"
                       />
@@ -1471,10 +1520,12 @@ export const TavernWorldbookManager: React.FC = () => {
                     <label className="flex items-center gap-1 cursor-pointer">
                       <input
                         type="checkbox"
-                        defaultChecked={genCfg.worldbookPrioritizeInclusion === true}
+                        checked={wbGenFlags.prioritizeInclusion}
                         onChange={(e) => {
-                          genStore.saveGenerationConfig({ ...genStore.getGenerationConfig(), worldbookPrioritizeInclusion: e.target.checked });
-                          setNotice(e.target.checked ? '已开启互斥分组预算优先保护' : '已关闭互斥分组预算优先保护');
+                          const checked = e.target.checked;
+                          genStore.saveGenerationConfig({ ...genStore.getGenerationConfig(), worldbookPrioritizeInclusion: checked });
+                          setWbGenFlags((prev) => ({ ...prev, prioritizeInclusion: checked }));
+                          setNotice(checked ? '已开启互斥分组预算优先保护' : '已关闭互斥分组预算优先保护');
                         }}
                         className="accent-indigo-600"
                       />
@@ -2160,7 +2211,22 @@ export const TavernWorldbookManager: React.FC = () => {
                 )}
                 {showSimulator && (() => {
                   const targetBooks = previewScope === 'all' ? books : [selected];
-                  const report = simulateTavernWorldbooks(targetBooks, previewText || simSampleText);
+                  const simGen = TavernStore.getInstance().getGenerationConfig();
+                  const simJb = loadTavernJailbreakConfig();
+                  const simPreset = simJb.presets.find((p) => p.id === simJb.activePresetId) || simJb.presets[0];
+                  const report = simulateTavernWorldbooks(targetBooks, previewText || simSampleText, {
+                    personaName: activePersonaScanData.personaName,
+                    personaId: activePersonaScanData.personaId,
+                    personaNames: activePersonaScanData.personaNames,
+                    includeNames: simGen.worldbookIncludeNames !== false,
+                    defaultCaseSensitive: simGen.worldbookDefaultCaseSensitive,
+                    defaultMatchWholeWords: simGen.worldbookDefaultMatchWholeWords,
+                    defaultRecursiveScan: simGen.worldbookDefaultRecursiveScan === true,
+                    defaultUseGroupScoring: wbGenFlags.defaultUseGroupScoring,
+                    prioritizeInclusion: wbGenFlags.prioritizeInclusion,
+                    wiFormat: simPreset?.wiFormat,
+                    wiFormatWrapAll: wbGenFlags.wiFormatWrapAll,
+                  });
                   return (
                     <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/50 p-2.5" data-testid="wb-unified-dryrun-drawer">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3036,6 +3102,19 @@ export const TavernWorldbookManager: React.FC = () => {
                         />
                         <input
                           type="text"
+                          value={(entryDraft.characterFilter?.requiredNames || []).join(', ')}
+                          onChange={(e) => {
+                            const requiredNames = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+                            const prev = entryDraft.characterFilter || {};
+                            const next = { ...prev, requiredNames: requiredNames.length > 0 ? requiredNames : undefined };
+                            const empty = !next.isExclude && !(next.names?.length) && !(next.tags?.length) && !(next.requiredNames?.length) && !(next.requiredTags?.length) && !(next.excludedNames?.length) && !(next.excludedTags?.length);
+                            setEntryDraft({ ...entryDraft, characterFilter: empty ? undefined : next });
+                          }}
+                          placeholder="必含角色名 required（AND，逗号分隔）"
+                          className="w-full rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[9.5px]"
+                        />
+                        <input
+                          type="text"
                           value={(entryDraft.characterFilter?.excludedNames || []).join(', ')}
                           onChange={(e) => {
                             const excludedNames = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
@@ -3051,7 +3130,7 @@ export const TavernWorldbookManager: React.FC = () => {
                     </div>
                     <div className="rounded-lg border border-violet-100 bg-white/80 p-2 space-y-1.5">
                       <div className="flex items-center justify-between">
-                        <span className="font-bold text-slate-600">玩家人设过滤 (ST 1.20 Persona Filter)</span>
+                        <span className="font-bold text-slate-600">玩家人设过滤 (ST 1.20 三态 Persona Filter)</span>
                         <label className="flex items-center gap-1 text-[9px] font-semibold text-rose-600 cursor-pointer">
                           <input
                             type="checkbox"
@@ -3067,7 +3146,7 @@ export const TavernWorldbookManager: React.FC = () => {
                           反选排除
                         </label>
                       </div>
-                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
                         <input
                           type="text"
                           value={(entryDraft.personaFilter?.names || []).join(', ')}
@@ -3078,8 +3157,21 @@ export const TavernWorldbookManager: React.FC = () => {
                             const empty = !next.isExclude && !(next.names?.length) && !(next.requiredNames?.length) && !(next.excludedNames?.length);
                             setEntryDraft({ ...entryDraft, personaFilter: empty ? undefined : next });
                           }}
-                          placeholder="限定玩家人设名 one_of（逗号分隔）"
+                          placeholder="限定玩家人设 one_of（逗号分隔）"
                           className="w-full rounded-lg border border-violet-200 bg-white px-2 py-1 text-[9.5px]"
+                        />
+                        <input
+                          type="text"
+                          value={(entryDraft.personaFilter?.requiredNames || []).join(', ')}
+                          onChange={(e) => {
+                            const requiredNames = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+                            const prev = entryDraft.personaFilter || {};
+                            const next = { ...prev, requiredNames: requiredNames.length > 0 ? requiredNames : undefined };
+                            const empty = !next.isExclude && !(next.names?.length) && !(next.requiredNames?.length) && !(next.excludedNames?.length);
+                            setEntryDraft({ ...entryDraft, personaFilter: empty ? undefined : next });
+                          }}
+                          placeholder="必含玩家人设 required（AND）"
+                          className="w-full rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[9.5px]"
                         />
                         <input
                           type="text"
@@ -3091,7 +3183,7 @@ export const TavernWorldbookManager: React.FC = () => {
                             const empty = !next.isExclude && !(next.names?.length) && !(next.requiredNames?.length) && !(next.excludedNames?.length);
                             setEntryDraft({ ...entryDraft, personaFilter: empty ? undefined : next });
                           }}
-                          placeholder="排除玩家人设 excluded（逗号分隔）"
+                          placeholder="排除玩家人设 excluded（NOT）"
                           className="w-full rounded-lg border border-rose-200 bg-white px-2 py-1 text-[9.5px]"
                         />
                       </div>

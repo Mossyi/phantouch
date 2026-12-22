@@ -19,6 +19,7 @@ import {
 } from '../../core/tavern/tavernData';
 import { TavernApiProtocol, TavernImageModelConfig, TavernInstructTemplate, TavernModelConfig, TavernReasoningEffort } from '../../core/tavern/tavernTypes';
 import { INSTRUCT_TEMPLATE_META, type InstructTemplateId } from '../../core/ai/instructTemplates';
+import { parseFlexibleExcludeList, parseFlexibleJsonOrYamlObject } from '../../core/ai/nativeProviderAdapters';
 import { getTavernStorageStats, type TavernStorageStats } from '../../core/tavern/tavernChatRepository';
 import { hydrateLargeTavernStorage, TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
 import {
@@ -423,7 +424,7 @@ export const TavernApiTab: React.FC = () => {
     customBody?: Record<string, unknown>;
     logitBias?: Record<string, number>;
   } | { ok: false } => {
-    if (config.provider !== 'custom') {
+    if (config.provider === 'dzmm') {
       return { ok: true, customHeaders: undefined, customBody: undefined, logitBias: undefined };
     }
     let parsedHeaders = config.customHeaders;
@@ -432,15 +433,9 @@ export const TavernApiTab: React.FC = () => {
       parsedHeaders = undefined;
       setCustomHeadersError(null);
     } else {
-      let raw: unknown;
-      try {
-        raw = JSON.parse(trimmedHeaders);
-      } catch {
-        setCustomHeadersError('自定义请求头 JSON 格式错误，请检查引号与逗号。');
-        return { ok: false };
-      }
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-        setCustomHeadersError('自定义请求头必须是 JSON 对象（例如 {"HTTP-Referer": "https://example.com"}）。');
+      const raw = parseFlexibleJsonOrYamlObject(trimmedHeaders);
+      if (!raw) {
+        setCustomHeadersError('自定义请求头格式错误，支持 JSON 或 YAML 键值（例如 HTTP-Referer: https://example.com）。');
         return { ok: false };
       }
       parsedHeaders = normalizeCustomHeaders(raw);
@@ -453,15 +448,9 @@ export const TavernApiTab: React.FC = () => {
       parsedBody = undefined;
       setCustomBodyError(null);
     } else {
-      let raw: unknown;
-      try {
-        raw = JSON.parse(trimmedBody);
-      } catch {
-        setCustomBodyError('自定义额外参数 JSON 格式错误，请检查括号与引号。');
-        return { ok: false };
-      }
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-        setCustomBodyError('自定义额外参数必须是 JSON 对象（例如 {"seed": 42}）。');
+      const raw = parseFlexibleJsonOrYamlObject(trimmedBody);
+      if (!raw) {
+        setCustomBodyError('自定义额外参数格式错误，支持 JSON 或 ST 1.20 YAML（支持点分路径如 generationConfig.thinkingConfig.thinkingLevel: high）。');
         return { ok: false };
       }
       parsedBody = normalizeCustomBody(raw);
@@ -474,15 +463,9 @@ export const TavernApiTab: React.FC = () => {
       parsedLogitBias = undefined;
       setLogitBiasError(null);
     } else {
-      let raw: unknown;
-      try {
-        raw = JSON.parse(trimmedBias);
-      } catch {
-        setLogitBiasError('Logit Bias JSON 格式错误，应为 {"tokenId": -50}。');
-        return { ok: false };
-      }
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-        setLogitBiasError('Logit Bias 必须是 JSON 对象（例如 {"12345": -100}）。');
+      const raw = parseFlexibleJsonOrYamlObject(trimmedBias);
+      if (!raw) {
+        setLogitBiasError('Logit Bias 格式错误，支持 JSON 或 YAML 键值（例如 {"12345": -100}）。');
         return { ok: false };
       }
       parsedLogitBias = normalizeLogitBias(raw);
@@ -2496,7 +2479,7 @@ export const TavernApiTab: React.FC = () => {
                     )}
 
                     <div>
-                      <label className="text-[10.5px] font-bold text-slate-700">自定义请求头 JSON（Custom Headers，可选）</label>
+                      <label className="text-[10.5px] font-bold text-slate-700">自定义请求头 JSON / YAML（ST 1.20 Custom Headers，可选）</label>
                       <textarea
                         rows={2}
                         value={customHeadersText}
@@ -2504,14 +2487,14 @@ export const TavernApiTab: React.FC = () => {
                           setCustomHeadersText(event.target.value);
                           setCustomHeadersError(null);
                         }}
-                        placeholder='例如：{"HTTP-Referer": "https://example.com", "X-Title": "MyTavern"}'
+                        placeholder='支持 JSON 或 YAML，例如：HTTP-Referer: https://example.com'
                         className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/70 px-2.5 py-2 font-mono text-[10.5px] text-slate-800 outline-none focus:border-pink-400 focus:bg-white"
                       />
                       {customHeadersError && <p className="mt-1 text-[10px] font-bold text-rose-600">{customHeadersError}</p>}
                     </div>
 
                     <div>
-                      <label className="text-[10.5px] font-bold text-slate-700">自定义额外请求体 JSON（可选）</label>
+                      <label className="text-[10.5px] font-bold text-slate-700">自定义额外请求体 JSON / YAML（ST 1.20 支持点分路径深合并，可选）</label>
                       <textarea
                         rows={3}
                         value={customBodyText}
@@ -2519,7 +2502,7 @@ export const TavernApiTab: React.FC = () => {
                           setCustomBodyText(event.target.value);
                           setCustomBodyError(null);
                         }}
-                        placeholder='例如：{"seed": 42, "provider": {"order": ["Anthropic"]}}'
+                        placeholder='支持 JSON 或 YAML，例如：generationConfig.thinkingConfig.thinkingLevel: high'
                         className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/70 px-2.5 py-2 font-mono text-[10.5px] text-slate-800 outline-none focus:border-pink-400 focus:bg-white"
                       />
                       {customBodyError && <p className="mt-1 text-[10px] font-bold text-rose-600">{customBodyError}</p>}
@@ -2548,14 +2531,11 @@ export const TavernApiTab: React.FC = () => {
                         onChange={(event) => {
                           const raw = event.target.value;
                           setExcludeBodyParamsText(raw);
-                          const list = raw
-                            .split(/[,，\s]+/)
-                            .map((s) => s.trim())
-                            .filter(Boolean);
+                          const list = parseFlexibleExcludeList(raw);
                           setConfig((prev) => ({ ...prev, excludeBodyParams: list.length > 0 ? list : undefined }));
                         }}
                         onBlur={() => setExcludeBodyParamsText((config.excludeBodyParams || []).join(', '))}
-                        placeholder="逗号分隔，例如：temperature, top_p, frequency_penalty, presence_penalty"
+                        placeholder="逗号分隔或 YAML 列表，例如：temperature, top_p, provider.quantizations"
                         className="mt-1 w-full rounded-xl border border-pink-100 bg-slate-50/70 px-2.5 py-1.5 font-mono text-[10.5px] text-slate-800 outline-none focus:border-pink-400 focus:bg-white"
                       />
                     </div>

@@ -44,8 +44,8 @@ export interface MacroDiagnosticReport {
 }
 
 const KNOWN_TAVERN_MACRO_NAMES = new Set([
-  'char', 'user', 'persona', 'personality', 'description', 'scenario', 'mesexamples',
-  'system', 'jailbreak', 'original', 'charprompt', 'charjailbreak', 'charmode',
+  'char', 'original_char', 'user', 'persona', 'personaname', 'personality', 'description', 'scenario', 'mesexamples', 'mesexamplesraw',
+  'system', 'jailbreak', 'original', 'charprompt', 'charjailbreak', 'charmode', 'charfirstmessage', 'greeting', 'source',
   'time', 'date', 'weekday', 'isotime', 'isodate', 'datetimeformat', 'timediff', 'idle_duration',
   'lastmessage', 'lastmessageid', 'lastusermessage', 'lastcharmessage', 'lastgenerationtype',
   'firstincludedmessageid', 'firstdisplayedmessageid', 'lastswipeid', 'currentswipeid',

@@ -311,8 +311,10 @@ test('Wave 59 #5/#6/#7: Distinct swipe trigger, explicit cache_control + caching
     config: cfg,
     trigger: 'regenerate',
   });
-  assert.ok(compiledSwipe.systemPrompt.includes('Be more varied on swipe'), 'swipe trigger must activate on swipe');
-  assert.equal(compiledRegen.systemPrompt.includes('Be more varied on swipe'), false, 'swipe-only entry must NOT activate on regenerate');
+  const swipeSystemText = [compiledSwipe.systemPrompt, ...compiledSwipe.messages.filter((m) => m.role === 'system').map((m) => m.content)].join('\n');
+  const regenSystemText = [compiledRegen.systemPrompt, ...compiledRegen.messages.filter((m) => m.role === 'system').map((m) => m.content)].join('\n');
+  assert.ok(swipeSystemText.includes('Be more varied on swipe'), 'swipe trigger must activate on swipe');
+  assert.equal(regenSystemText.includes('Be more varied on swipe'), false, 'swipe-only entry must NOT activate on regenerate');
 
   // #6 & #7: Anthropic explicit cache_control + cachingAtDepth + max/xhigh effort with thinkingBudget
   const anthropicBody = adapters.buildAnthropicMessagesPayload({

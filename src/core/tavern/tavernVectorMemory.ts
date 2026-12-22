@@ -1292,6 +1292,7 @@ export const collectWorldbookVectorCandidates = (
   options: {
     chatBoundWorldbookIds?: string[];
     personaBoundWorldbookIds?: string[];
+    participantCardIds?: readonly string[];
     includeAllEntries?: boolean;
     maxCandidates?: number;
     isEligible?: (bookId: string, entry: unknown) => boolean;
@@ -1301,6 +1302,10 @@ export const collectWorldbookVectorCandidates = (
   const maxCandidates = Math.min(300, Math.max(1, options.maxCandidates ?? 180));
   const chatBoundSet = new Set(options.chatBoundWorldbookIds || []);
   const personaBoundSet = new Set(options.personaBoundWorldbookIds || []);
+  const activeCardIdSet = new Set<string>([
+    ...(card?.id ? [card.id] : []),
+    ...(options.participantCardIds || []).filter(Boolean),
+  ]);
   const out: TavernVectorWorldbookCandidate[] = [];
   const seenKeys = new Set<string>();
 
@@ -1367,7 +1372,13 @@ export const collectWorldbookVectorCandidates = (
     if (out.length >= maxCandidates) break;
     const explicitlyBound = chatBoundSet.has(book.id) || personaBoundSet.has(book.id);
     if (!book.enabled && !explicitlyBound) continue;
-    if (!explicitlyBound && card?.id && book.boundCardIds && book.boundCardIds.length > 0 && !book.boundCardIds.includes(card.id)) {
+    if (
+      !explicitlyBound
+      && activeCardIdSet.size > 0
+      && book.boundCardIds
+      && book.boundCardIds.length > 0
+      && !book.boundCardIds.some((bid) => activeCardIdSet.has(bid))
+    ) {
       continue;
     }
     for (const entry of book.entries || []) {
@@ -1435,13 +1446,16 @@ export const matchWorldbookEntriesByVectorAsync = async (
   }
 
   const bm25Scores = computeBm25LexicalScores(cleanQuery, docs);
+  const bm25Weight = typeof config.hybridBm25Weight === 'number' && Number.isFinite(config.hybridBm25Weight)
+    ? Math.min(0.8, Math.max(0, config.hybridBm25Weight))
+    : 0.15;
   let scored = candidates
     .map((candidate, idx) => {
       const vec = candidateVecs[idx];
       if (!vec || vec.length === 0) return null;
       const cos = Math.max(0, cosineSimilarity(queryVec!, vec));
       const bm25 = bm25Scores[idx] || 0;
-      const blended = Math.min(1, cos * 0.85 + bm25 * 0.15);
+      const blended = Math.min(1, cos * (1 - bm25Weight) + bm25 * bm25Weight);
       return {
         candidate,
         doc: docs[idx],

@@ -53,7 +53,6 @@ import { TavernAvatar } from './TavernAvatar';
 import { TavernAudioPlayer } from './TavernAudioPlayer';
 import { formatShockBadgeLabel, isShockHardwareToolName } from '../../core/tavern/tavernShockTagBridge';
 import { blockExternalMediaInMarkup, isRemoteExternalMediaUrl } from '../../core/tavern/tavernExternalMedia';
-import { loadTavernReasoningTemplateConfig } from '../../core/tavern/tavernReasoningTemplates';
 import type { ChatMsg } from './TavernChatTab';
 
 export const isTavernErrorMessage = (msg: Pick<ChatMsg, 'id' | 'role'>): boolean => (
@@ -153,6 +152,7 @@ export interface TavernMessageItemProps {
   markdownEscapeStrings?: string;
   showTimestamps?: boolean;
   reasoningAutoExpand?: boolean;
+  showHiddenReasoning?: boolean;
   showMessageTokenCount?: boolean;
   ttsNarrateTranslatedOnly?: boolean;
   sandboxWritesAllowed?: boolean;
@@ -235,6 +235,7 @@ export const areTavernMessageItemPropsEqual = (
     || prev.markdownEscapeStrings !== next.markdownEscapeStrings
     || prev.showTimestamps !== next.showTimestamps
     || prev.reasoningAutoExpand !== next.reasoningAutoExpand
+    || prev.showHiddenReasoning !== next.showHiddenReasoning
     || prev.showMessageTokenCount !== next.showMessageTokenCount
     || prev.ttsNarrateTranslatedOnly !== next.ttsNarrateTranslatedOnly
     || prev.sandboxWritesAllowed !== next.sandboxWritesAllowed
@@ -363,6 +364,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
   markdownEscapeStrings,
   showTimestamps = false,
   reasoningAutoExpand = false,
+  showHiddenReasoning = false,
   showMessageTokenCount = true,
   ttsNarrateTranslatedOnly = false,
   sandboxWritesAllowed = false,
@@ -689,7 +691,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
         {msg.isSeseBoosted && <span className="text-[9px] font-mono text-pink-600 font-bold block mb-0.5">🔥 [狂暴瑟瑟增强回复]</span>}
         {!isUser && isGroupScene && <span className="text-[9px] font-mono text-violet-700 block mb-0.5">{messageSpeaker.name} 发言</span>}
 
-        {!isUser && (msg.thinking || editingThinking || (!isTavernErrorMessage(msg) && loadTavernReasoningTemplateConfig().showHidden === true)) && (
+        {!isUser && (msg.thinking || editingThinking || (!isTavernErrorMessage(msg) && showHiddenReasoning)) && (
           <div className={`rounded-xl border text-[10px] overflow-hidden ${showImmersive ? 'border-rose-300/25 bg-black/25 text-rose-100/90' : 'border-purple-200/80 bg-purple-50/50 text-slate-600'}`}>
             <div className="flex items-center justify-between gap-1 px-2.5 py-1.5">
               <button
@@ -1501,6 +1503,11 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
               {typeof msg.usage?.cachedTokens === 'number' && msg.usage.cachedTokens > 0 && (
                 <span className={showImmersive ? 'text-emerald-300' : 'text-emerald-600 font-bold'}>
                   ⚡缓存 {formatCompactTokens(msg.usage.cachedTokens)}
+                </span>
+              )}
+              {typeof msg.thinkingDurationMs === 'number' && msg.thinkingDurationMs > 0 && (
+                <span className={showImmersive ? 'text-amber-200/90' : 'text-purple-600 font-semibold'} title="思维链耗时">
+                  🧠 {(msg.thinkingDurationMs / 1000).toFixed(1)}s
                 </span>
               )}
               {typeof msg.usage?.tokensPerSec === 'number' && msg.usage.tokensPerSec > 0 && (

@@ -22,7 +22,14 @@ export interface TavernMacroContext {
   charDepthPrompt?: string;
   charCreatorNotes?: string;
   charFirstMessage?: string;
+  /** Wave 61: ST 1.17+ `{{charFirstMessage::N}}` / `{{greeting::N}}` 备用开场白列表 */
+  alternateGreetings?: string[];
   charVersion?: string;
+  /** Wave 61: ST `{{source}}` API 渠道名、`{{personaName}}` 激活人设名、`{{wiBefore}}`/`{{wiAfter}}` 世界书内容 */
+  source?: string;
+  personaName?: string;
+  wiBefore?: string;
+  wiAfter?: string;
   mesExamples?: string;
   /** Wave 59: ST 独立原始示例对话（保留 <START> 原始文本，不与格式化后的 mesExamples 混用） */
   mesExamplesRaw?: string;
@@ -138,6 +145,15 @@ const formatTimeDiffSt = (rawA: string, rawB: string): string => {
     if (/^\d{10,13}$/.test(trimmed)) {
       const n = Number(trimmed);
       return trimmed.length === 10 ? n * 1000 : n;
+    }
+    const hmMatch = trimmed.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+    if (hmMatch) {
+      const h = Number(hmMatch[1]);
+      const m = Number(hmMatch[2]);
+      const sec = hmMatch[3] ? Number(hmMatch[3]) : 0;
+      if (h >= 0 && h <= 23 && m >= 0 && m <= 59 && sec >= 0 && sec <= 59) {
+        return Date.UTC(2000, 0, 1, h, m, sec);
+      }
     }
     return Date.parse(trimmed);
   };
@@ -476,8 +492,8 @@ export const expandTavernMacros = (
         }
         pos = idx + 1;
       } else {
-        // 奇数个反斜杠：跳过转义用反斜杠，连同配对的 {{...}} 原样保护
-        const closeEnd = findBalancedMacroClose(result, idx + 3);
+        // 奇数个反斜杠：跳过转义用反斜杠，连同配对的 {{...}} 原样保护（idx+1 即 {{ 起始位置）
+        const closeEnd = findBalancedMacroClose(result, idx + 1);
         const literalMacro = closeEnd !== -1
           ? result.slice(idx + 1, closeEnd + 2)
           : '{{';
@@ -549,7 +565,19 @@ export const expandTavernMacros = (
   if (context.charInstruction !== undefined) result = result.replace(/\{\{(?:charInstruction|charJailbreak)\}\}/gi, () => context.charInstruction || '');
   if (context.charDepthPrompt !== undefined) result = result.replace(/\{\{charDepthPrompt\}\}/gi, () => context.charDepthPrompt || '');
   if (context.charCreatorNotes !== undefined) result = result.replace(/\{\{(?:charCreatorNotes|creatorNotes)\}\}/gi, () => context.charCreatorNotes || '');
-  if (context.charFirstMessage !== undefined) result = result.replace(/\{\{(?:charFirstMessage|greeting)\}\}/gi, () => context.charFirstMessage || '');
+  if (context.charFirstMessage !== undefined || (context.alternateGreetings && context.alternateGreetings.length > 0)) {
+    result = result.replace(/\{\{(?:charFirstMessage|greeting)::(\d{1,3})\}\}/gi, (_m, rawIdx: string) => {
+      const idx = Number.parseInt(rawIdx, 10);
+      if (!Number.isFinite(idx) || idx < 0) return '';
+      if (idx === 0) return context.charFirstMessage || '';
+      return context.alternateGreetings?.[idx - 1] ?? '';
+    });
+    result = result.replace(/\{\{(?:charFirstMessage|greeting)\}\}/gi, () => context.charFirstMessage || '');
+  }
+  if (context.personaName !== undefined) result = result.replace(/\{\{personaName\}\}/gi, () => context.personaName || userName);
+  if (context.source !== undefined) result = result.replace(/\{\{source\}\}/gi, () => context.source || '');
+  if (context.wiBefore !== undefined) result = result.replace(/\{\{wiBefore\}\}/gi, () => context.wiBefore || '');
+  if (context.wiAfter !== undefined) result = result.replace(/\{\{wiAfter\}\}/gi, () => context.wiAfter || '');
   if (context.charVersion !== undefined) result = result.replace(/\{\{(?:charVersion|char_version)\}\}/gi, () => context.charVersion || '');
   if (context.mesExamples !== undefined || context.mesExamplesRaw !== undefined) {
     result = result.replace(/\{\{mesExamplesRaw\}\}/gi, () => context.mesExamplesRaw ?? context.mesExamples ?? '');
@@ -613,6 +641,7 @@ export const expandTavernMacros = (
   const expandDynamicParamMacros = (input: string): string => {
     let text = input;
     text = text.replace(/\{\{datetimeformat::([^{}]{1,120})\}\}/gi, (_m, fmt: string) => (allowDeviceTime ? formatDateTimeSt(now, fmt) : ''));
+    text = text.replace(/\{\{timeDiff::((?:(?!::)[^{}]){1,80})::([^{}]{1,80})\}\}/gi, (_m, a: string, b: string) => formatTimeDiffSt(a, b));
     text = text.replace(/\{\{hasExtension::([^{}]{1,100})\}\}/gi, (_m, rawExt: string) => {
       const target = rawExt.trim().toLowerCase();
       if (!target) return 'false';
@@ -1378,7 +1407,19 @@ export const expandTavernMacros = (
         }
       }
       const evaluatedChosen = evaluateMacroSegment(chosenRaw, vars, depth + 1);
-      out += isRisuIf ? evaluatedChosen : evaluatedChosen.trim();
+      const dedentScopedBlock = (rawBlock: string): string => {
+        if (!rawBlock.includes('\n')) return rawBlock.trim();
+        const stripped = rawBlock.replace(/^\r?\n/, '').replace(/\r?\n[ \t]*$/, '');
+        const lines = stripped.split('\n');
+        const indents = lines
+          .filter((l) => l.trim().length > 0)
+          .map((l) => (l.match(/^[ \t]*/) || [''])[0].length);
+        const minIndent = indents.length > 0 ? Math.min(...indents) : 0;
+        return minIndent > 0
+          ? lines.map((l) => l.slice(minIndent)).join('\n')
+          : stripped;
+      };
+      out += isRisuIf ? evaluatedChosen : dedentScopedBlock(evaluatedChosen);
       cursor = closeEnd;
     }
 
@@ -1475,6 +1516,10 @@ export const expandTavernMacros = (
   result = result.replace(/\{\{space(?:::(\d{1,2}))?\}\}/gi, (_m, n?: string) => ' '.repeat(Math.min(20, Math.max(1, Number(n) || 1))));
   result = result.replace(/\{\{trim\}\}((?:(?!\{\{trim\}\})[\s\S])*?)\{\{\/trim\}\}/gi, (_m, inner: string) => inner.trim());
   result = result.replace(/[ \t\r\n]*\{\{trim\}\}[ \t\r\n]*/gi, '');
+
+  if (result.includes('{{')) {
+    result = expandDynamicParamMacros(result);
+  }
 
   return restoreEscapedMacros(
     restoreUntrustedChatText(result).replace(/\uE00AYCY_DEPTH(\d+)\uE00B/g, (_, i) => deepConditionSlots[Number(i)] ?? ''),

@@ -716,6 +716,8 @@ export const normalizeTavernJailbreakEntry = (
       ...createMarkerTavernJailbreakEntry(marker, raw.enabled !== false),
       id: sanitizeId(raw.id, `marker_${marker}`),
       name: sanitizeName(raw.name, TAVERN_JAILBREAK_MARKER_LABELS[marker]),
+      ...(raw.forbidOverrides === true || raw.forbid_overrides === true ? { forbidOverrides: true } : {}),
+      ...(raw.cacheBreakpoint === true || raw.cache_breakpoint === true || Boolean(raw.cache_control) ? { cacheBreakpoint: true } : {}),
     };
   }
   const position = sanitizePosition(raw.position, 'in_chat');
@@ -1076,7 +1078,8 @@ const mergeAdjacentMessages = <T extends TavernJailbreakMessage>(
   for (const item of list) {
     const prev = out[out.length - 1];
     const blockedByToolBoundary = preserveToolBoundaries && (isToolBoundaryMessage(prev) || isToolBoundaryMessage(item));
-    if (prev && prev.role === item.role && !blockedByToolBoundary) {
+    const blockedByCacheBoundary = prev?.role === 'system' && prev.cacheControl === true && item.cacheControl !== true;
+    if (prev && prev.role === item.role && !blockedByToolBoundary && !blockedByCacheBoundary) {
       const mergedContent = [prev.content, item.content].filter((part) => part && part.trim()).join('\n\n');
       const prevImages = Array.isArray(prev.images) ? prev.images : [];
       const nextImages = Array.isArray(item.images) ? item.images : [];
@@ -1117,20 +1120,39 @@ const applyPromptPostProcessing = <T extends TavernJailbreakMessage>(
   let nextSystem = systemPrompt;
   const working = messages.map((m) => ({ ...m }));
 
-  // 把位于最顶部的连续 system 消息吸收入顶部 systemPrompt，避免出现重复的顶部 system
-  const leadingSystemParts: string[] = [];
+  // 把位于最顶部的连续 system 消息吸收入顶部 systemPrompt；若其中任意一条带显式 cacheControl 断点且非 single_user，
+  // 则保留前导 system 消息分段（不压扁成纯字符串），确保 Anthropic / OpenRouter 顶部缓存断点完整送达适配器。
+  const leadingSystemMsgs: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })> = [];
   while (working.length > 0 && working[0].role === 'system') {
-    const first = working.shift()!;
-    if (first.content.trim()) leadingSystemParts.push(first.content.trim());
+    leadingSystemMsgs.push(working.shift()!);
   }
-  if (leadingSystemParts.length > 0) {
-    nextSystem = [nextSystem, ...leadingSystemParts].filter(Boolean).join('\n\n');
+  const hasLeadingCacheBreakpoint = mode !== 'single_user' && leadingSystemMsgs.some((m) => m.cacheControl === true);
+  let preservedLeadingSystem: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })> = [];
+  if (hasLeadingCacheBreakpoint) {
+    if (nextSystem.trim()) {
+      preservedLeadingSystem.push({
+        id: `jb_lead_sys_${Date.now()}`,
+        role: 'system',
+        content: nextSystem.trim(),
+        timestamp: Date.now(),
+      });
+      nextSystem = '';
+    }
+    preservedLeadingSystem.push(...leadingSystemMsgs);
+  } else if (leadingSystemMsgs.length > 0) {
+    const leadingSystemParts = leadingSystemMsgs.map((m) => m.content.trim()).filter(Boolean);
+    if (leadingSystemParts.length > 0) {
+      nextSystem = [nextSystem, ...leadingSystemParts].filter(Boolean).join('\n\n');
+    }
   }
 
   const preserveToolBoundaries = mode === 'merge_tools' || mode === 'semi_tools' || mode === 'strict_tools';
 
   if (mode === 'merge' || mode === 'merge_tools') {
-    return { systemPrompt: nextSystem, messages: mergeAdjacentMessages(working, preserveToolBoundaries) };
+    return {
+      systemPrompt: nextSystem,
+      messages: [...preservedLeadingSystem, ...mergeAdjacentMessages(working, preserveToolBoundaries)],
+    };
   }
 
   if (mode === 'semi_strict' || mode === 'semi_tools' || mode === 'strict' || mode === 'strict_tools') {
@@ -1151,7 +1173,7 @@ const applyPromptPostProcessing = <T extends TavernJailbreakMessage>(
         ...merged,
       ];
     }
-    return { systemPrompt: nextSystem, messages: merged };
+    return { systemPrompt: nextSystem, messages: [...preservedLeadingSystem, ...merged] };
   }
 
   // single_user：将系统设定与全部对话（除显式末尾 prefill 外）压扁为单条 user 消息
@@ -1309,7 +1331,8 @@ export const squashConsecutiveSystemMessages = <T extends TavernJailbreakMessage
   const out: T[] = [];
   for (const msg of messages) {
     const prev = out[out.length - 1];
-    if (msg.role === 'system' && prev && prev.role === 'system') {
+    // 不跨过显式 cacheControl 断点向后合并，防止后续动态系统块污染静态缓存前缀
+    if (msg.role === 'system' && prev && prev.role === 'system' && !(prev.cacheControl === true && msg.cacheControl !== true)) {
       const mergedContent = [prev.content.trim(), msg.content.trim()].filter(Boolean).join('\n\n');
       const keepCache = prev.cacheControl === true || msg.cacheControl === true;
       out[out.length - 1] = {
@@ -1322,6 +1345,41 @@ export const squashConsecutiveSystemMessages = <T extends TavernJailbreakMessage
     }
   }
   return out;
+};
+
+const isAuthorNoteMessage = (msg: { id?: string } | undefined): boolean =>
+  typeof msg?.id === 'string' && msg.id.startsWith('author_note_');
+
+const resolveDepthTargetIndex = (
+  baseMessages: ReadonlyArray<{ id?: string }>,
+  depth: number,
+  entryId?: string,
+  order?: number,
+): number => {
+  const safeDepth = Math.max(0, Math.round(depth));
+  const realIndices: number[] = [];
+  for (let i = 0; i < baseMessages.length; i += 1) {
+    if (!isAuthorNoteMessage(baseMessages[i])) {
+      realIndices.push(i);
+    }
+  }
+  let targetIndex: number;
+  if (safeDepth === 0) {
+    targetIndex = baseMessages.length;
+  } else if (safeDepth >= realIndices.length) {
+    targetIndex = 0;
+  } else {
+    targetIndex = realIndices[realIndices.length - safeDepth];
+  }
+  const isBeforeAnAnchor = Boolean(
+    entryId === 'wb_before_an'
+    || entryId === 'persona_before_an'
+    || (entryId === 'vector_memory_in_chat' && typeof order === 'number' && order < 50),
+  );
+  if (isBeforeAnAnchor && targetIndex > 0 && isAuthorNoteMessage(baseMessages[targetIndex - 1])) {
+    return targetIndex - 1;
+  }
+  return targetIndex;
 };
 
 /**
@@ -1644,7 +1702,7 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
       input.depthEntries.forEach((entry, seq) => {
         if (!entry.content.trim()) return;
         const depth = Math.min(20, Math.max(0, Math.round(entry.depth)));
-        const targetIndex = Math.max(0, baseMessages.length - depth);
+        const targetIndex = resolveDepthTargetIndex(baseMessages, depth, entry.id, entry.order);
         const bucket = inChatBuckets.get(targetIndex) ?? [];
         bucket.push({
           order: entry.order,
@@ -1657,7 +1715,7 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
     seedExternalDepthEntries();
     const prefillMsgs: Array<TavernJailbreakMessage & { id: string; timestamp: number }> = [];
     const sequence: Array<
-      | { kind: 'marker'; marker: TavernJailbreakMarkerId; index: number }
+      | { kind: 'marker'; marker: TavernJailbreakMarkerId; index: number; cacheBreakpoint?: boolean }
       | { kind: 'msg'; msg: TavernJailbreakMessage & { id: string; timestamp: number } }
     > = [];
     let appliedEntryCount = 0;
@@ -1665,7 +1723,7 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
     preset.entries.forEach((entry, index) => {
       if (!entry.enabled) return;
       if (entry.marker) {
-        sequence.push({ kind: 'marker', marker: entry.marker, index });
+        sequence.push({ kind: 'marker', marker: entry.marker, index, ...(entry.cacheBreakpoint ? { cacheBreakpoint: true } : {}) });
         return;
       }
       if (!matchesTrigger(entry) || (!entry.content.trim() && !hasActiveCardOverride(entry))) return;
@@ -1679,7 +1737,7 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
         entry.position === 'in_chat'
         && (boundedDepth(entry.depth, 0) > 0 || chatHistoryMarkerIdx < 0 || index < chatHistoryMarkerIdx)
       ) {
-        const targetIndex = Math.max(0, baseMessages.length - boundedDepth(entry.depth, 0));
+        const targetIndex = resolveDepthTargetIndex(baseMessages, boundedDepth(entry.depth, 0));
         const bucket = inChatBuckets.get(targetIndex) ?? [];
         bucket.push({
           order: boundedOrder(entry.order, 100),
@@ -1751,6 +1809,7 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
             id: `jb_mk_char_card_${item.index}_${now}`,
             role: 'system',
             content: text,
+            ...(item.cacheBreakpoint ? { cacheControl: true } : {}),
             timestamp: now,
           });
         }
@@ -1768,6 +1827,7 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
             id: `jb_mk_${item.marker}_${item.index}_${now}`,
             role: 'system',
             content: text,
+            ...(item.cacheBreakpoint ? { cacheControl: true } : {}),
             timestamp: now,
           });
         }
@@ -1799,15 +1859,23 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
     let initialSystem = '';
     const workingMessages = [...orderedMessages];
     if (preset.postProcessing === 'none' && workingMessages.length > 0 && workingMessages[0].role === 'system') {
-      if (shouldSquashSystem) {
-        const leadingSys: string[] = [];
-        while (workingMessages.length > 0 && workingMessages[0].role === 'system') {
-          const first = workingMessages.shift()!;
-          if (first.content.trim()) leadingSys.push(first.content.trim());
+      let leadingCount = 0;
+      let leadingHasCache = false;
+      while (leadingCount < workingMessages.length && workingMessages[leadingCount].role === 'system') {
+        if (workingMessages[leadingCount].cacheControl === true) leadingHasCache = true;
+        leadingCount += 1;
+      }
+      if (!leadingHasCache) {
+        if (shouldSquashSystem) {
+          const leadingSys: string[] = [];
+          while (workingMessages.length > 0 && workingMessages[0].role === 'system') {
+            const first = workingMessages.shift()!;
+            if (first.content.trim()) leadingSys.push(first.content.trim());
+          }
+          initialSystem = leadingSys.join('\n\n');
+        } else {
+          initialSystem = workingMessages.shift()!.content;
         }
-        initialSystem = leadingSys.join('\n\n');
-      } else {
-        initialSystem = workingMessages.shift()!.content;
       }
     }
 
@@ -1836,16 +1904,16 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
   }
 
   // 标准四区模式（向后兼容不含 Marker 的预设）
-  const beforeSystemSys: string[] = [];
+  const beforeSystemSys: Array<{ content: string; cacheControl?: boolean }> = [];
   const beforeSystemMsgs: Array<TavernJailbreakMessage & { id: string; timestamp: number }> = [];
-  const afterSystemSys: string[] = [];
+  const afterSystemSys: Array<{ content: string; cacheControl?: boolean }> = [];
   const afterSystemMsgs: Array<TavernJailbreakMessage & { id: string; timestamp: number }> = [];
   const inChatBuckets = new Map<number, Array<{ order: number; seq: number; msg: TavernJailbreakMessage & { id: string; timestamp: number } }>>();
   if (input.depthEntries && input.depthEntries.length > 0) {
     input.depthEntries.forEach((entry, seq) => {
       if (!entry.content.trim()) return;
       const depth = Math.min(20, Math.max(0, Math.round(entry.depth)));
-      const targetIndex = Math.max(0, baseMessages.length - depth);
+      const targetIndex = resolveDepthTargetIndex(baseMessages, depth, entry.id, entry.order);
       const bucket = inChatBuckets.get(targetIndex) ?? [];
       bucket.push({
         order: entry.order,
@@ -1867,23 +1935,23 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
 
     if (entry.position === 'before_system') {
       if (entry.role === 'system') {
-        beforeSystemSys.push(expanded);
+        beforeSystemSys.push({ content: expanded, ...(entry.cacheBreakpoint ? { cacheControl: true } : {}) });
       } else {
-        beforeSystemMsgs.push({ id: `jb_bs_${index}_${now}`, role: entry.role, content: expanded, timestamp: now });
+        beforeSystemMsgs.push({ id: `jb_bs_${index}_${now}`, role: entry.role, content: expanded, ...(entry.cacheBreakpoint ? { cacheControl: true } : {}), timestamp: now });
       }
     } else if (entry.position === 'after_system') {
       if (entry.role === 'system' && preset.postProcessing !== 'none') {
-        afterSystemSys.push(expanded);
+        afterSystemSys.push({ content: expanded, ...(entry.cacheBreakpoint ? { cacheControl: true } : {}) });
       } else {
-        afterSystemMsgs.push({ id: `jb_as_${index}_${now}`, role: entry.role, content: expanded, timestamp: now });
+        afterSystemMsgs.push({ id: `jb_as_${index}_${now}`, role: entry.role, content: expanded, ...(entry.cacheBreakpoint ? { cacheControl: true } : {}), timestamp: now });
       }
     } else if (entry.position === 'in_chat') {
-      const targetIndex = Math.max(0, baseMessages.length - boundedDepth(entry.depth, 0));
+      const targetIndex = resolveDepthTargetIndex(baseMessages, boundedDepth(entry.depth, 0));
       const bucket = inChatBuckets.get(targetIndex) ?? [];
       bucket.push({
         order: boundedOrder(entry.order, 100),
         seq: index,
-        msg: { id: `jb_ic_${index}_${now}`, role: entry.role, content: expanded, timestamp: now },
+        msg: { id: `jb_ic_${index}_${now}`, role: entry.role, content: expanded, ...(entry.cacheBreakpoint ? { cacheControl: true } : {}), timestamp: now },
       });
       inChatBuckets.set(targetIndex, bucket);
     } else if (entry.position === 'prefill') {
@@ -1891,13 +1959,35 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
     }
   });
 
-  const combinedSystem = [
-    ...beforeSystemSys,
-    baseSystem,
-    ...afterSystemSys,
-  ].filter(Boolean).join('\n\n');
+  const hasStdSystemCacheBreakpoint = beforeSystemSys.some((s) => s.cacheControl) || afterSystemSys.some((s) => s.cacheControl);
+  const stdLeadingSysMsgs: Array<TavernJailbreakMessage & { id: string; timestamp: number }> = [];
+  let combinedSystem = '';
+  if (hasStdSystemCacheBreakpoint && preset.postProcessing !== 'single_user') {
+    const seqParts: Array<{ content: string; cacheControl?: boolean }> = [
+      ...beforeSystemSys,
+      ...(baseSystem ? [{ content: baseSystem }] : []),
+      ...afterSystemSys,
+    ];
+    seqParts.forEach((part, idx) => {
+      if (!part.content.trim()) return;
+      stdLeadingSysMsgs.push({
+        id: `jb_std_sys_${idx}_${now}`,
+        role: 'system',
+        content: part.content,
+        ...(part.cacheControl ? { cacheControl: true } : {}),
+        timestamp: now,
+      });
+    });
+  } else {
+    combinedSystem = [
+      ...beforeSystemSys.map((s) => s.content),
+      baseSystem,
+      ...afterSystemSys.map((s) => s.content),
+    ].filter(Boolean).join('\n\n');
+  }
 
   const assembled: Array<T | (TavernJailbreakMessage & { id: string; timestamp: number })> = [
+    ...stdLeadingSysMsgs,
     ...beforeSystemMsgs,
     ...afterSystemMsgs,
   ];
@@ -2651,9 +2741,15 @@ export const exportPresetAsSillyTavernJson = (preset: TavernJailbreakPreset): st
   if (preset.modelMatch.trim()) phantouchMeta.modelMatch = preset.modelMatch.trim();
   if (preset.modelHint.trim()) phantouchMeta.modelHint = preset.modelHint.trim();
 
+  const stPostProcessing = preset.postProcessing === 'semi_strict'
+    ? 'semi'
+    : preset.postProcessing === 'single_user'
+      ? 'single'
+      : preset.postProcessing;
+
   return JSON.stringify({
     name: preset.name,
-    prompt_post_processing: preset.postProcessing,
+    prompt_post_processing: stPostProcessing,
     squash_system_messages: preset.squashSystemMessages === true,
     ...(preset.stopStrings.length > 0 ? { custom_stopping_strings: JSON.stringify(preset.stopStrings) } : {}),
     ...(preset.importedSamplers?.temperature !== undefined ? { temperature: preset.importedSamplers.temperature } : {}),

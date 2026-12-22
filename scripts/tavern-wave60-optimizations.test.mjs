@@ -444,7 +444,8 @@ test('Wave 60 #2/#6b/#12/#13a: QR 导出、向量与 DataBank 配置、Dry-Run �
   assert.match(cardsSrc, /updateEditingCard\('nickname'/);
 
   const msgItemSrc = fs.readFileSync(path.resolve(repoRoot, 'src/components/tavern/TavernMessageItem.tsx'), 'utf8');
-  assert.match(msgItemSrc, /loadTavernReasoningTemplateConfig\(\)\.showHidden === true/);
+  assert.match(msgItemSrc, /showHiddenReasoning/);
+  assert.match(chatSrc, /loadTavernReasoningTemplateConfig\(\)\.showHidden === true/);
 
   const inspectorSrc = fs.readFileSync(path.resolve(repoRoot, 'src/components/tavern/TavernPromptInspectorModal.tsx'), 'utf8');
   assert.match(inspectorSrc, /Cache Breakpoint/);

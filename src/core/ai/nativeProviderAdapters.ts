@@ -310,6 +310,205 @@ export const applyExcludeBodyParams = <T extends Record<string, unknown>>(
   return out as T;
 };
 
+const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
+  Boolean(v && typeof v === 'object' && !Array.isArray(v));
+
+const setDottedPathDeep = (
+  target: Record<string, unknown>,
+  parts: string[],
+  value: unknown,
+  depth = 0,
+): void => {
+  if (depth > 8 || parts.length === 0) return;
+  const [head, ...rest] = parts;
+  if (!head || UNSAFE_PATH_KEYS.has(head)) return;
+  if (rest.length === 0) {
+    if (isPlainRecord(target[head]) && isPlainRecord(value)) {
+      const merged: Record<string, unknown> = { ...(target[head] as Record<string, unknown>) };
+      for (const [k, v] of Object.entries(value)) {
+        if (UNSAFE_PATH_KEYS.has(k)) continue;
+        const subParts = k.includes('.') ? k.split('.').filter(Boolean) : [k];
+        setDottedPathDeep(merged, subParts, v, depth + 1);
+      }
+      target[head] = merged;
+    } else {
+      target[head] = value;
+    }
+    return;
+  }
+  const existing = isPlainRecord(target[head]) ? { ...(target[head] as Record<string, unknown>) } : {};
+  setDottedPathDeep(existing, rest, value, depth + 1);
+  target[head] = existing;
+};
+
+/**
+ * ST 1.20 Additional Parameters：安全深合并 `customBody`，支持点分嵌套路径（如 `generationConfig.thinkingConfig.thinkingLevel`）与对象局部覆写。
+ */
+export const mergeCustomBodyOverrides = <T extends Record<string, unknown>>(
+  base: T,
+  overrides: Record<string, unknown> | undefined,
+  protectedKeys: Iterable<string> = PROTECTED_BODY_KEYS,
+): T => {
+  if (!isPlainRecord(overrides)) return base;
+  const blocked = new Set(protectedKeys);
+  const out: Record<string, unknown> = { ...base };
+  for (const [rawKey, value] of Object.entries(overrides)) {
+    const key = rawKey.trim();
+    if (!key || UNSAFE_PATH_KEYS.has(key)) continue;
+    const parts = key.includes('.') ? key.split('.').filter(Boolean) : [key];
+    if (parts.length === 0 || parts.some((p) => UNSAFE_PATH_KEYS.has(p))) continue;
+    if (blocked.has(parts[0]) && parts.length === 1) continue;
+    if (PROTECTED_BODY_KEYS.has(parts[0])) continue;
+    setDottedPathDeep(out, parts, value, 0);
+  }
+  return out as T;
+};
+
+const parseYamlScalar = (raw: string): unknown => {
+  const s = raw.trim();
+  if (!s) return '';
+  if (s === 'true' || s === 'True' || s === 'TRUE') return true;
+  if (s === 'false' || s === 'False' || s === 'FALSE') return false;
+  if (s === 'null' || s === 'Null' || s === 'NULL' || s === '~') return null;
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    if (s.startsWith('"')) {
+      try {
+        return JSON.parse(s);
+      } catch {
+        return s.slice(1, -1);
+      }
+    }
+    return s.slice(1, -1).replace(/''/g, "'");
+  }
+  if ((s.startsWith('[') && s.endsWith(']')) || (s.startsWith('{') && s.endsWith('}'))) {
+    try {
+      return JSON.parse(s);
+    } catch {
+      // fall through
+    }
+  }
+  if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(s)) {
+    const n = Number(s);
+    if (Number.isFinite(n)) return n;
+  }
+  return s;
+};
+
+/**
+ * ST 1.20 Additional Parameters：同时兼容 JSON 与轻量 YAML（支持缩进嵌套对象、点分键名、`- item` 列表与 `#` 注释）。
+ */
+export const parseFlexibleJsonOrYamlObject = (rawText: string): Record<string, unknown> | null => {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return isPlainRecord(parsed) ? parsed : null;
+  } catch {
+    // Fallback to ST 1.20 YAML syntax
+  }
+  const lines = trimmed
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => {
+      let inSingle = false;
+      let inDouble = false;
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i];
+        if (ch === "'" && !inDouble) inSingle = !inSingle;
+        else if (ch === '"' && !inSingle && line[i - 1] !== '\\') inDouble = !inDouble;
+        else if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(line[i - 1]))) {
+          return line.slice(0, i);
+        }
+      }
+      return line;
+    })
+    .filter((line) => line.trim().length > 0 && line.trim() !== '---' && line.trim() !== '...');
+  if (lines.length === 0) return null;
+
+  const root: Record<string, unknown> = {};
+  const stack: Array<{ indent: number; target: Record<string, unknown> | unknown[]; parentObj?: Record<string, unknown>; parentKey?: string }> = [
+    { indent: -1, target: root },
+  ];
+  let parsedAny = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i];
+    const indent = rawLine.length - rawLine.trimStart().length;
+    const content = rawLine.trim();
+    while (stack.length > 1 && indent <= stack[stack.length - 1].indent) {
+      stack.pop();
+    }
+    const top = stack[stack.length - 1];
+
+    if (content.startsWith('- ') || content === '-') {
+      const itemText = content === '-' ? '' : content.slice(2).trim();
+      let arrTarget: unknown[];
+      if (Array.isArray(top.target)) {
+        arrTarget = top.target;
+      } else if (top.parentObj && top.parentKey) {
+        const cur = top.parentObj[top.parentKey];
+        if (Array.isArray(cur)) {
+          arrTarget = cur;
+        } else {
+          arrTarget = [];
+          top.parentObj[top.parentKey] = arrTarget;
+          top.target = arrTarget;
+        }
+      } else {
+        return null;
+      }
+      arrTarget.push(parseYamlScalar(itemText));
+      parsedAny = true;
+      continue;
+    }
+
+    const colonIdx = content.indexOf(':');
+    if (colonIdx <= 0) return null;
+    let key = content.slice(0, colonIdx).trim();
+    if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))) {
+      key = key.slice(1, -1);
+    }
+    if (!key || UNSAFE_PATH_KEYS.has(key)) continue;
+    const rest = content.slice(colonIdx + 1).trim();
+    if (!isPlainRecord(top.target)) return null;
+
+    if (!rest) {
+      const nextLine = lines[i + 1];
+      const nextTrimmed = nextLine ? nextLine.trim() : '';
+      const nextIndent = nextLine ? nextLine.length - nextLine.trimStart().length : -1;
+      if (nextIndent > indent && (nextTrimmed.startsWith('- ') || nextTrimmed === '-')) {
+        const arr: unknown[] = [];
+        top.target[key] = arr;
+        stack.push({ indent, target: arr, parentObj: top.target, parentKey: key });
+      } else {
+        const child: Record<string, unknown> = {};
+        top.target[key] = child;
+        stack.push({ indent, target: child, parentObj: top.target, parentKey: key });
+      }
+    } else {
+      top.target[key] = parseYamlScalar(rest);
+    }
+    parsedAny = true;
+  }
+
+  return parsedAny ? root : null;
+};
+
+export const parseFlexibleExcludeList = (rawText: string): string[] => {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return [];
+  const items: string[] = [];
+  for (const line of trimmed.replace(/\r\n?/g, '\n').split('\n')) {
+    const cleanLine = line.replace(/#.*$/, '').trim().replace(/^-\s+/, '');
+    if (!cleanLine) continue;
+    for (const part of cleanLine.split(/[,，\s]+/)) {
+      const token = part.trim().replace(/^['"]|['"]$/g, '');
+      if (token) items.push(token);
+    }
+  }
+  return [...new Set(items)];
+};
+
 /** 解析 OpenAI 兼容接口返回的 logprobs.content（有界保留最多 400 token，每词最多 5 个候选） */
 export const extractOpenAiLogprobs = (rawLogprobs: any): LlmTokenLogprob[] => {
   const items = Array.isArray(rawLogprobs?.content) ? rawLogprobs.content : [];
@@ -652,7 +851,7 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
         Object.entries(params.customBody).filter(([k]) => !['model', 'messages', 'stream', 'tools'].includes(k)),
       )
     : undefined;
-  const body: Record<string, unknown> = {
+  const baseBody: Record<string, unknown> = {
     model: params.model,
     max_tokens: effectiveMaxTokens,
     stream,
@@ -680,8 +879,8 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
             ...(typeof params.topK === 'number' ? { top_k: params.topK } : {}),
           }),
     ...(params.stop && params.stop.length > 0 ? { stop_sequences: params.stop.slice(0, 4) } : {}),
-    ...(safeAnthropicCustomBody || {}),
   };
+  const body = mergeCustomBodyOverrides(baseBody, safeAnthropicCustomBody, ['model', 'messages', 'stream', 'tools']);
 
   return applyExcludeBodyParams(body, params.excludeBodyParams);
 };
@@ -969,22 +1168,22 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
   if (params.enableWebSearch && !hasGeminiFunctionDeclarations && !existingTools.some((t: any) => t?.google_search || t?.googleSearch)) {
     existingTools.push({ google_search: {} });
   }
-  const customGenCfg = params.customBody?.generationConfig && typeof params.customBody.generationConfig === 'object' && !Array.isArray(params.customBody.generationConfig)
-    ? (params.customBody.generationConfig as Record<string, unknown>)
-    : undefined;
   const safeGeminiCustomBody = params.customBody && typeof params.customBody === 'object' && !Array.isArray(params.customBody)
     ? Object.fromEntries(
-        Object.entries(params.customBody).filter(([k]) => !['contents', 'systemInstruction', 'generationConfig', 'tools'].includes(k)),
+        Object.entries(params.customBody).filter(([k]) => !['contents', 'systemInstruction', 'tools'].includes(k)),
       )
     : undefined;
-  return applyExcludeBodyParams({
+  const baseGeminiBody = {
     safetySettings: defaultSafetySettings,
     ...(existingTools.length > 0 ? { tools: existingTools } : {}),
     ...(systemJoined ? { systemInstruction: { parts: [{ text: systemJoined }] } } : {}),
     contents,
-    generationConfig: { ...generationConfig, ...(customGenCfg || {}) },
-    ...(safeGeminiCustomBody || {}),
-  }, params.excludeBodyParams);
+    generationConfig,
+  };
+  return applyExcludeBodyParams(
+    mergeCustomBodyOverrides(baseGeminiBody, safeGeminiCustomBody, ['contents', 'systemInstruction', 'tools']),
+    params.excludeBodyParams,
+  );
 };
 
 export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams): Promise<NativeAdapterResult> => {
@@ -994,6 +1193,9 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   const betaFlags: string[] = [];
   if (params.enablePromptCache && params.promptCacheTtl === '1h') {
     betaFlags.push('extended-cache-ttl-2025-04-11');
+  }
+  if (body.thinking && Array.isArray(body.tools) && body.tools.length > 0) {
+    betaFlags.push('interleaved-thinking-2025-05-14');
   }
   if (/claude-(?:opus-4-[67]|sonnet-4-6|opus-5|sonnet-5|fable)/i.test(params.model || '') && params.reasoningEffort && params.reasoningEffort !== 'none') {
     betaFlags.push('effort-2025-11-24');
@@ -1575,8 +1777,7 @@ export const buildKoboldTextCompletionPayload = (
         return params.drySequenceBreakers.split(/[,，]+/).map((s) => s.trim()).filter(Boolean).slice(0, 16);
       })()
     : undefined;
-  return applyExcludeBodyParams({
-    ...(params.customBody || {}),
+  const baseKoboldBody: Record<string, unknown> = {
     prompt: compiled.prompt,
     max_length: Math.min(4096, Math.max(64, Math.round(params.maxTokens || 512))),
     temperature: params.temperature,
@@ -1604,7 +1805,11 @@ export const buildKoboldTextCompletionPayload = (
     } : {}),
     ...(params.banEosToken === true ? { ban_eos_token: true } : {}),
     ...(stopSequence.length > 0 ? { stop_sequence: stopSequence } : {}),
-  }, params.excludeBodyParams);
+  };
+  return applyExcludeBodyParams(
+    mergeCustomBodyOverrides(baseKoboldBody, params.customBody, ['prompt']),
+    params.excludeBodyParams,
+  );
 };
 
 export const callOrStreamKoboldAPI = async (

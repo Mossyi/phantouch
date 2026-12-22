@@ -190,7 +190,7 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
         const mTps = typeof mExtra?.tokens_per_sec === 'number' && Number.isFinite(mExtra.tokens_per_sec) ? mExtra.tokens_per_sec : undefined;
         const mPinned = mExtra?.pinned === true ? true : undefined;
         const mEmotion = typeof mExtra?.emotion === 'string' && mExtra.emotion.trim() ? mExtra.emotion.trim() as TavernStoredMessage['emotion'] : undefined;
-        const mThinkDur = normalizeTavernThinkingDurationMs(mExtra?.thinking_duration_ms);
+        const mThinkDur = normalizeTavernThinkingDurationMs(mExtra?.reasoning_duration ?? mExtra?.thinking_duration_ms);
         const mTs = parseSendDate(m.send_date, 0);
         const hasUsage = validMTokens !== undefined || mPromptTok !== undefined || mCachedTok !== undefined || mLatency !== undefined || mTps !== undefined;
         if (!mThinking && !mModel && !hasUsage && !mTs && !mPinned && !mEmotion && !mThinkDur && !slotUsage && !speakerCardId && !images.length) return undefined;
@@ -220,7 +220,7 @@ export const parseSillyTavernJsonl = (rawText: string): ParsedSillyTavernJsonl =
 
     const selectedMeta = activeCandidateIndex === undefined ? undefined : swipeInfo?.[activeCandidateIndex];
     const displayedThinking = thinking ?? selectedMeta?.thinking;
-    const thinkingDurationMs = normalizeTavernThinkingDurationMs(extra?.thinking_duration_ms) ?? selectedMeta?.thinkingDurationMs;
+    const thinkingDurationMs = normalizeTavernThinkingDurationMs(extra?.reasoning_duration ?? extra?.thinking_duration_ms) ?? selectedMeta?.thinkingDurationMs;
     const topModel = typeof extra?.model === 'string' && extra.model.trim()
       ? extra.model.trim().slice(0, 120)
       : undefined;
@@ -316,7 +316,10 @@ export const exportSillyTavernJsonl = (
     } };
     if (msg.thinking) extra.reasoning = msg.thinking;
     const thinkingDurationMs = normalizeTavernThinkingDurationMs(msg.thinkingDurationMs);
-    if (thinkingDurationMs !== undefined) extra.thinking_duration_ms = thinkingDurationMs;
+    if (thinkingDurationMs !== undefined) {
+      extra.reasoning_duration = thinkingDurationMs;
+      extra.thinking_duration_ms = thinkingDurationMs;
+    }
     if (msg.role === 'system') extra.ycy_role = 'system';
     if (msg.hiddenFromAi) extra.is_hidden = true;
     else if (msg.role === 'system') extra.is_hidden = false;
@@ -347,7 +350,10 @@ export const exportSillyTavernJsonl = (
           if (meta.pinned) mExtra.pinned = true;
           if (meta.emotion) mExtra.emotion = meta.emotion;
           const slotDuration = normalizeTavernThinkingDurationMs(meta.thinkingDurationMs);
-          if (slotDuration !== undefined) mExtra.thinking_duration_ms = slotDuration;
+          if (slotDuration !== undefined) {
+            mExtra.reasoning_duration = slotDuration;
+            mExtra.thinking_duration_ms = slotDuration;
+          }
           return {
             ...(meta.timestamp !== undefined ? { send_date: safeIsoDate(meta.timestamp) } : {}),
             ...(Object.keys(mExtra).length > 0 ? { extra: mExtra } : {}),

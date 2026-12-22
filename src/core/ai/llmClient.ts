@@ -10,6 +10,7 @@ import { penaltyKeysToDrop, samplingPenaltyFields, type PenaltyParameterKey } fr
 import { stripCustomHiddenTags, deduplicateRepetitiveText, extractThinkingArtifacts } from '../tavern/tavernTextSanitizer';
 import {
   applyExcludeBodyParams,
+  mergeCustomBodyOverrides,
   applyOpenRouterClaudeCaching,
   callOrStreamAnthropicAPI,
   callOrStreamGeminiAPI,
@@ -235,7 +236,7 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
   const protocol: LlmApiProtocol | undefined = raw.protocol === 'anthropic' || raw.protocol === 'gemini' || raw.protocol === 'openai' || raw.protocol === 'text_completion'
     ? raw.protocol
     : undefined;
-  const reasoningEffort: LlmReasoningEffort | undefined = ['none', 'minimal', 'low', 'medium', 'high'].includes(String(raw.reasoningEffort))
+  const reasoningEffort: LlmReasoningEffort | undefined = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(String(raw.reasoningEffort))
     ? raw.reasoningEffort as LlmReasoningEffort
     : undefined;
   const parseOptNum = (v: unknown): number => (v === undefined || v === null || v === '' ? NaN : Number(v));
@@ -399,13 +400,24 @@ export const buildAdvancedOpenAiSamplerBody = (
   if (Object.keys(openRouterProviderBlock).length > 0 || gen.openRouterAllowFallbacks === false) {
     openRouterProviderBlock.allow_fallbacks = gen.openRouterAllowFallbacks !== false;
   }
+  const openRouterReasoning: Record<string, unknown> = {};
+  if (gen.reasoningEffort && gen.reasoningEffort !== 'none') {
+    openRouterReasoning.effort = gen.reasoningEffort;
+  }
+  if (typeof gen.thinkingBudget === 'number' && gen.thinkingBudget >= 1024) {
+    openRouterReasoning.max_tokens = Math.min(32_768, Math.round(gen.thinkingBudget));
+  }
   const openRouterExtras: Record<string, unknown> = isOpenRouter
     ? {
         ...(gen.openRouterMiddleOut === 'on' ? { transforms: ['middle-out'] } : gen.openRouterMiddleOut === 'off' ? { transforms: [] } : {}),
         ...(Object.keys(openRouterProviderBlock).length > 0 ? { provider: openRouterProviderBlock } : {}),
-        ...(gen.reasoningEffort && gen.reasoningEffort !== 'none'
-          ? { reasoning: { effort: gen.reasoningEffort } }
-          : {}),
+        ...(Object.keys(openRouterReasoning).length > 0 ? { reasoning: openRouterReasoning } : {}),
+      }
+    : {};
+  const isOfficialOpenAi = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(baseUrl);
+  const openAiPromptCacheExtras: Record<string, unknown> = isOfficialOpenAi && gen.enablePromptCache
+    ? {
+        ...(gen.promptCacheTtl === '1h' ? { prompt_cache_retention: '24h' } : {}),
       }
     : {};
   const rawExpandedCustomBody = gen.customBody ? expandCustomRequestMacros(gen.customBody, macroCtx) : undefined;
@@ -414,8 +426,9 @@ export const buildAdvancedOpenAiSamplerBody = (
         Object.entries(rawExpandedCustomBody).filter(([k]) => !['model', 'messages', 'contents', 'prompt', 'input', 'stream'].includes(k)),
       )
     : undefined;
-  return {
+  return mergeCustomBodyOverrides({
     ...openRouterExtras,
+    ...openAiPromptCacheExtras,
     ...(!isOpenRouter && gen.reasoningEffort && gen.reasoningEffort !== 'none' ? { reasoning_effort: gen.reasoningEffort } : {}),
     ...(gen.verbosity && gen.verbosity !== 'auto' ? { verbosity: gen.verbosity } : {}),
   ...(typeof gen.topK === 'number' ? { top_k: gen.topK } : {}),
@@ -466,8 +479,7 @@ export const buildAdvancedOpenAiSamplerBody = (
     guidance_scale: gen.cfgScale,
     ...(gen.negativePrompt ? { negative_prompt: gen.negativePrompt } : {}),
   } : {}),
-  ...(expandedCustomBody || {}),
-  };
+  }, expandedCustomBody);
 };
 
 const extractSafeCustomBodyOverrides = (
@@ -1878,7 +1890,7 @@ export class LLMClient {
         ? applyOpenRouterClaudeCaching(messages, rawUrl, this.config.model || '', this.generation.promptCacheTtl, this.generation.cachingAtDepth)
         : { messages, applied: false };
       const wireMessages = sanitizeOpenAiWireMessages(openRouterCached.messages);
-      const customBodyOverrides = includeExtraParams
+      const customBodyOverrides = (includeExtraParams || useResponsesApi)
         ? extractSafeCustomBodyOverrides(this.generation.customBody, callCtx.requestMacroContext)
         : undefined;
       const webSearchExtra: Record<string, unknown> = includeWebSearch
@@ -1889,16 +1901,19 @@ export class LLMClient {
               : {})
         : {};
       const responsesTools = toResponsesTools(combinedTools);
-      const rawBody = useResponsesApi
+      const responsesReasoning = this.generation.reasoningEffort && this.generation.reasoningEffort !== 'none'
+        ? { effort: this.generation.reasoningEffort === 'max' ? 'high' : this.generation.reasoningEffort }
+        : undefined;
+      const baseRawBody: Record<string, unknown> = useResponsesApi
         ? {
             model: this.config.model || 'doubao-seed-2.1-lite',
             input: convertChatMessagesToResponsesInput(wireMessages),
             max_output_tokens: this.generation.maxTokens,
+            ...(responsesReasoning ? { reasoning: responsesReasoning } : {}),
             ...(this.generation.verbosity && this.generation.verbosity !== 'auto'
               ? { text: { verbosity: this.generation.verbosity } }
               : {}),
             ...(responsesTools.length > 0 ? { tools: responsesTools } : {}),
-            ...(customBodyOverrides || {}),
           }
         : compiledInstruct
           ? {
@@ -1911,7 +1926,6 @@ export class LLMClient {
               ...penalties,
               ...(activeStop.length > 0 ? { stop: activeStop } : {}),
               stream: false,
-              ...(customBodyOverrides || {}),
             }
           : {
               ...extraBody,
@@ -1927,8 +1941,8 @@ export class LLMClient {
               ...(activeStop.length > 0 ? { stop: activeStop } : {}),
               ...(includeLogprobs ? { logprobs: true, top_logprobs: 5 } : {}),
               stream: false,
-              ...(customBodyOverrides || {}),
             };
+      const rawBody = mergeCustomBodyOverrides(baseRawBody, customBodyOverrides);
       const body = applyExcludeBodyParams(rawBody, this.generation.excludeBodyParams);
       const result = await fetchTextWithTimeout(
         url,
@@ -2272,7 +2286,7 @@ export class LLMClient {
               ? { web_search_options: {} }
               : {})
         : {};
-      const rawBody = compiledInstruct
+      const baseRawBody: Record<string, unknown> = compiledInstruct
         ? {
             ...extraBody,
             model: this.config.model || 'deepseek-chat',
@@ -2283,7 +2297,6 @@ export class LLMClient {
             ...penalties,
             ...(activeStop.length > 0 ? { stop: activeStop } : {}),
             stream: true,
-            ...(customBodyOverrides || {}),
           }
         : {
             ...extraBody,
@@ -2300,8 +2313,8 @@ export class LLMClient {
             ...(includeStreamOptions ? { stream_options: { include_usage: true } } : {}),
             ...(includeTools && combinedTools.length > 0 ? { tools: combinedTools } : {}),
             ...(includeLogprobs ? { logprobs: true, top_logprobs: 5 } : {}),
-            ...(customBodyOverrides || {}),
           };
+      const rawBody = mergeCustomBodyOverrides(baseRawBody, customBodyOverrides);
       const body = applyExcludeBodyParams(rawBody, this.generation.excludeBodyParams);
       const result = await fetchTextStreamWithTimeout(
         url,
@@ -2533,13 +2546,25 @@ export class LLMClient {
           ...(Array.isArray(callCtx.customTools) ? callCtx.customTools : []),
         ])
       : [];
-    const body = applyExcludeBodyParams({
+    const streamResponsesCustomBody = extractSafeCustomBodyOverrides(this.generation.customBody, callCtx.requestMacroContext);
+    const streamResponsesReasoning = this.generation.reasoningEffort && this.generation.reasoningEffort !== 'none'
+      ? { effort: this.generation.reasoningEffort === 'max' ? 'high' : this.generation.reasoningEffort }
+      : undefined;
+    const baseStreamResponsesBody: Record<string, unknown> = {
       model: this.config.model || 'doubao-seed-2.1-lite',
-      input: convertChatMessagesToResponsesInput(messages),
+      input: convertChatMessagesToResponsesInput(sanitizeOpenAiWireMessages(messages)),
       max_output_tokens: this.generation.maxTokens,
       stream: true,
+      ...(streamResponsesReasoning ? { reasoning: streamResponsesReasoning } : {}),
+      ...(this.generation.verbosity && this.generation.verbosity !== 'auto'
+        ? { text: { verbosity: this.generation.verbosity } }
+        : {}),
       ...(activeResponsesTools.length > 0 ? { tools: activeResponsesTools } : {}),
-    }, this.generation.excludeBodyParams);
+    };
+    const body = applyExcludeBodyParams(
+      mergeCustomBodyOverrides(baseStreamResponsesBody, streamResponsesCustomBody),
+      this.generation.excludeBodyParams,
+    );
     const cleanApiKey = sanitizeApiKeyForHeader(this.config.apiKey);
     const safeCustomHeaders = stripConflictingHeaders(
       expandCustomRequestHeaders(this.generation.customHeaders, callCtx.requestMacroContext),

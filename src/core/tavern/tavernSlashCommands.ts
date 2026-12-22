@@ -288,7 +288,18 @@ export interface TavernSlashScriptHost {
   setHideRange?: (startIndex: number, endIndex: number, hide: boolean) => void;
   cutFromIndex?: (index: number) => void | Promise<void>;
   deleteRecent?: (count: number) => void | Promise<void>;
-  generateQuiet?: (prompt: string) => Promise<string>;
+  generateQuiet?: (
+    prompt: string,
+    options?: {
+      raw?: boolean;
+      system?: string;
+      prefill?: string;
+      stop?: string[];
+      length?: number;
+      as?: string;
+      lock?: boolean;
+    },
+  ) => Promise<string>;
   setInput?: (text: string) => void;
   speakText?: (text: string) => void;
   popup?: (text: string) => void;
@@ -1520,12 +1531,35 @@ const runPipelineSegments = async (
 
       case 'gen':
       case 'genraw': {
-        const prompt = stripSurroundingQuotes(arg) || state.pipe;
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['system', 'prefill', 'stop', 'length', 'as', 'lock', 'instruct', 'quiet']));
+        const prompt = stripSurroundingQuotes(positional) || state.pipe;
         if (!prompt || !host.generateQuiet) {
           if (!host.generateQuiet) host.notice('当前场景不支持静默生成 /gen');
           break;
         }
-        const generated = await host.generateQuiet(prompt);
+        const parsedLen = named.length !== undefined ? Number(named.length) : NaN;
+        const parsedStop = named.stop
+          ? (() => {
+              const s = stripSurroundingQuotes(named.stop).trim();
+              if (!s) return undefined;
+              if (s.startsWith('[')) {
+                try {
+                  const arr = JSON.parse(s);
+                  if (Array.isArray(arr)) return arr.map(String).filter(Boolean).slice(0, 8);
+                } catch {}
+              }
+              return [s];
+            })()
+          : undefined;
+        const generated = await host.generateQuiet(prompt, {
+          raw: cmd === 'genraw',
+          ...(named.system ? { system: stripSurroundingQuotes(named.system) } : {}),
+          ...(named.prefill ? { prefill: stripSurroundingQuotes(named.prefill) } : {}),
+          ...(parsedStop && parsedStop.length > 0 ? { stop: parsedStop } : {}),
+          ...(Number.isFinite(parsedLen) && parsedLen > 0 ? { length: Math.min(8192, Math.max(16, Math.round(parsedLen))) } : {}),
+          ...(named.as ? { as: stripSurroundingQuotes(named.as) } : {}),
+          ...(named.lock === 'on' || named.lock === 'true' ? { lock: true } : {}),
+        });
         state.pipe = generated;
         if (isStandaloneSingle && generated) host.notice(`静默生成完成：${generated.slice(0, 120)}`);
         break;

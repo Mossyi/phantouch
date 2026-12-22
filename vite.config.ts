@@ -32,8 +32,11 @@ export default defineConfig({
           if (id.includes('/src/components/tavern/TavernMessageItem.tsx') || id.includes('/src/components/tavern/ImmersiveStoryCard.tsx')) {
             return 'tavern-message-item';
           }
-          if (/\/src\/components\/tavern\/(TavernGroupQueueBar|TavernStreamingDisplayBar|ShockActionToast|TavernVirtualizedMessageList|TavernMessageContent|TavernAudioPlayer|TavernSandboxFrame)\.tsx$/.test(id)) {
+          if (/\/src\/components\/tavern\/(TavernGroupQueueBar|TavernStreamingDisplayBar|ShockActionToast|TavernVirtualizedMessageList|TavernMessageContent|TavernAudioPlayer|TavernSandboxFrame|TavernAvatar|useSceneAudio|tavernMessageDisplay|tavernMessageGestures)\.(?:ts|tsx)$/.test(id)) {
             return 'tavern-chat-widgets';
+          }
+          if (/\/src\/components\/tavern\/hooks\/(useTavernBatchSelection|useTavernDryRun|useTavernGuidedDirector|useTavernMemoryBooks|useTavernTts)\.ts$/.test(id)) {
+            return 'tavern-chat-hooks';
           }
           if (id.includes('/src/core/tavern/')) {
             if (/\/(tavernRpg|tavernRpgGuidance|tavernRpgContent|tavernRpgWorldGen|tavernRpgChains|tavernRpgEndings|tavernRpgWeather|tavernRpgCard|tavernRpgFun|tavernRpgArt|tavernRpgSlots|bountyQuestEngine|diaryCapsuleEngine|rpgIcons)/.test(id)) return 'tavern-rpg-legacy';

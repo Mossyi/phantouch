@@ -14,6 +14,11 @@ export interface TavernQuickReplySubItem {
   preventAutoExecute?: boolean;
 }
 
+export interface TavernQuickReplyContextRef {
+  set: string;
+  isChained?: boolean;
+}
+
 export interface TavernQuickReplyItem {
   id: string;
   label: string;
@@ -24,6 +29,8 @@ export interface TavernQuickReplyItem {
   isHidden?: boolean;
   /** ST 1.19 `QuickReply.js: contextList` 二级嵌套子菜单项（最多 16 条） */
   children?: TavernQuickReplySubItem[];
+  /** ST 1.19/1.20 原生 `contextList: [{ set, isChained }]` 级联 Quick Reply 组引用 */
+  contextSets?: TavernQuickReplyContextRef[];
   /** ST 1.19 Quick Reply 自动生命周期钩子（支持隐形后台自动跑 STscript） */
   executeOnStartup?: boolean;
   executeOnUser?: boolean;
@@ -126,13 +133,32 @@ const normalizeQuickReplySubItems = (raw: unknown): TavernQuickReplySubItem[] | 
   return out.length > 0 ? out : undefined;
 };
 
+const normalizeQuickReplyContextSets = (raw: unknown): TavernQuickReplyContextRef[] | undefined => {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: TavernQuickReplyContextRef[] = [];
+  const seen = new Set<string>();
+  raw.slice(0, 16).forEach((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return;
+    const obj = entry as Record<string, unknown>;
+    const setName = typeof obj.set === 'string' ? obj.set.trim().slice(0, 80) : '';
+    if (!setName || seen.has(setName)) return;
+    seen.add(setName);
+    out.push({
+      set: setName,
+      ...(obj.isChained === true ? { isChained: true } : {}),
+    });
+  });
+  return out.length > 0 ? out : undefined;
+};
+
 export const normalizeQuickReplyItem = (value: unknown, _index = 0): TavernQuickReplyItem | null => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
   const label = typeof raw.label === 'string' ? raw.label.trim().slice(0, 40) : '';
   const message = typeof raw.message === 'string' ? raw.message.trim().slice(0, 4_000) : '';
   const children = normalizeQuickReplySubItems(raw.children ?? raw.contextList);
-  if (!label || (!message && (!children || children.length === 0))) return null;
+  const contextSets = normalizeQuickReplyContextSets(raw.contextSets ?? raw.contextList);
+  if (!label || (!message && (!children || children.length === 0) && (!contextSets || contextSets.length === 0))) return null;
   const id = typeof raw.id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(raw.id.trim())
     ? raw.id.trim()
     : createId('qr');
@@ -147,6 +173,7 @@ export const normalizeQuickReplyItem = (value: unknown, _index = 0): TavernQuick
     ...(raw.preventAutoExecute === true ? { preventAutoExecute: true } : {}),
     ...(raw.isHidden === true || raw.invisible === true ? { isHidden: true } : {}),
     ...(children ? { children } : {}),
+    ...(contextSets ? { contextSets } : {}),
     ...(raw.executeOnStartup === true ? { executeOnStartup: true } : {}),
     ...(raw.executeOnUser === true ? { executeOnUser: true } : {}),
     ...(raw.executeOnAi === true ? { executeOnAi: true } : {}),
@@ -488,7 +515,11 @@ export const exportSillyTavernQuickReplyJson = (set: TavernQuickReplySet): strin
     executeOnGroupMemberDraft: Boolean(item.executeOnGroupMemberDraft),
     automationId: item.automationId || '',
     preventAutoExecute: Boolean(item.preventAutoExecute),
-    ...(item.children && item.children.length > 0 ? { contextList: item.children } : {}),
+    ...(item.contextSets && item.contextSets.length > 0
+      ? { contextList: item.contextSets.map((ref) => ({ set: ref.set, isChained: Boolean(ref.isChained) })) }
+      : item.children && item.children.length > 0
+        ? { contextList: item.children }
+        : {}),
   })),
 }, null, 2);
 

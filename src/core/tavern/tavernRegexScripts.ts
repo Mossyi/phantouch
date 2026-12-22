@@ -484,7 +484,7 @@ export const applyStRegexScripts = (
   scripts: SillyTavernRegexScript[],
   options: {
     placement: SillyTavernRegexPlacement;
-    mode: 'display' | 'prompt';
+    mode: 'display' | 'prompt' | 'all';
     depth?: number;
     macroContext?: TavernMacroContext;
     /** ST 1.19 `extensions/regex: isEdit`：为 true 时仅执行标记了 `runOnEdit: true` 的正则脚本 */
@@ -518,10 +518,21 @@ export const applyStRegexScripts = (
     if (!regex) continue;
 
     try {
+      let expandedTrimStrings: string[] | null = null;
       const applyTrimStrings = (raw: string): string => {
+        if (!expandedTrimStrings) {
+          const rawList = script.trimStrings || [];
+          const hasMacroTrim = rawList.some((s) => s && s.includes('{{'));
+          const trimCtx = hasMacroTrim ? readOnlyRegexMacros(options.macroContext) : undefined;
+          expandedTrimStrings = rawList
+            .map((trimStr) => (trimStr && trimCtx && trimStr.includes('{{')
+              ? expandTavernMacros(trimStr, trimCtx)
+              : trimStr))
+            .filter(Boolean);
+        }
         let out = raw;
-        for (const trimStr of (script.trimStrings || [])) {
-          if (trimStr) out = out.split(trimStr).join('');
+        for (const trimStr of expandedTrimStrings) {
+          out = out.split(trimStr).join('');
         }
         return out;
       };
@@ -644,7 +655,7 @@ export const debugStRegexScripts = (
   scripts: readonly SillyTavernRegexScript[],
   options: {
     placement: SillyTavernRegexPlacement;
-    mode: 'display' | 'prompt';
+    mode: 'display' | 'prompt' | 'all';
     depth?: number;
     macroContext?: TavernMacroContext;
   },

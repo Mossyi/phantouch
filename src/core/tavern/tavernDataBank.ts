@@ -721,12 +721,25 @@ export const queryTavernDataBankHybridAsync = async (
     }
     const sorted = hits.sort((a, b) => b.score - a.score);
     const rerankPool = sorted.slice(0, Math.min(sorted.length, Math.max(topK * 3, 8)));
+    const getEndpointOrigin = (rawUrl?: string): string => {
+      try {
+        return rawUrl ? new URL(rawUrl).origin.toLowerCase() : '';
+      } catch {
+        return '';
+      }
+    };
+    const sameOriginAsEmbed = Boolean(
+      vCfg.rerankBaseUrl?.trim()
+      && vCfg.baseUrl?.trim()
+      && getEndpointOrigin(vCfg.rerankBaseUrl) === getEndpointOrigin(vCfg.baseUrl),
+    );
+    const safeRerankApiKey = vCfg.rerankApiKey?.trim() || (sameOriginAsEmbed ? vCfg.apiKey.trim() : '');
     if (
       rerankPool.length > 1
       && vCfg.rerankEnabled === true
       && vCfg.rerankBaseUrl?.trim()
       && vCfg.rerankModel?.trim()
-      && (vCfg.rerankApiKey?.trim() || vCfg.apiKey.trim() || parseLocalNetworkApiBaseUrl(vCfg.rerankBaseUrl))
+      && (safeRerankApiKey || parseLocalNetworkApiBaseUrl(vCfg.rerankBaseUrl))
     ) {
       try {
         const reranked = await fetchRerankScores(
@@ -734,7 +747,7 @@ export const queryTavernDataBankHybridAsync = async (
           rerankPool.map((h) => `[${h.docTitle}] ${h.text}`),
           {
             baseUrl: vCfg.rerankBaseUrl,
-            apiKey: vCfg.rerankApiKey?.trim() || vCfg.apiKey,
+            apiKey: safeRerankApiKey,
             model: vCfg.rerankModel,
             topN: topK,
           },

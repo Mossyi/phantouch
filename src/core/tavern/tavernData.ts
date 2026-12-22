@@ -884,7 +884,7 @@ export const normalizeTavernCard = (value: unknown): TavernCharacterCard | null 
     postHistoryInstructions: typeof card.postHistoryInstructions === 'string' ? card.postHistoryInstructions.slice(0, 32_000) : undefined,
     alternateGreetings: Array.isArray(card.alternateGreetings) ? card.alternateGreetings.filter((item): item is string => typeof item === 'string').map((item) => item.slice(0, 40_000)).slice(0, 30) : undefined,
     groupOnlyGreetings: Array.isArray(card.groupOnlyGreetings) && card.groupOnlyGreetings.length > 0
-      ? card.groupOnlyGreetings.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())).map((item) => item.slice(0, 40_000)).slice(0, 15)
+      ? card.groupOnlyGreetings.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())).map((item) => item.slice(0, 40_000)).slice(0, 20)
       : undefined,
     creatorNotes: typeof card.creatorNotes === 'string' ? card.creatorNotes.slice(0, 16_000) : undefined,
     introduction: typeof card.introduction === 'string' ? card.introduction.slice(0, 32_000) : undefined,
