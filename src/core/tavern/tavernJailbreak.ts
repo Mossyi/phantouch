@@ -117,6 +117,13 @@ export interface TavernJailbreakImportedSamplers {
   seed?: number;
   /** Wave 59: ST 1.15+ 预设回复详略度（verbosity） */
   verbosity?: 'auto' | 'low' | 'medium' | 'high';
+  /** Wave 60: ST 预设额外请求体参数（custom_body / extra_body / additional_parameters） */
+  customBody?: Record<string, unknown>;
+  /** Wave 60: ST 预设续写预填开关与拼接后缀 */
+  continuePrefill?: boolean;
+  continuePostfix?: 'space' | 'newline' | 'double_newline' | 'none';
+  /** Wave 60: ST 1.19+ Prompt 缓存 TTL（5m / 1h extended_ttl） */
+  promptCacheTtl?: '5m' | '1h';
 }
 
 export interface TavernJailbreakEntry {
@@ -415,6 +422,37 @@ const sanitizeImportedSamplers = (value: unknown): TavernJailbreakImportedSample
   const rawVerb = typeof raw.verbosity === 'string' ? raw.verbosity.trim().toLowerCase() : '';
   if (rawVerb === 'auto' || rawVerb === 'low' || rawVerb === 'medium' || rawVerb === 'high') {
     out.verbosity = rawVerb;
+  }
+  const rawCustomBody = raw.customBody ?? raw.custom_body ?? raw.extra_body ?? raw.additional_parameters;
+  if (rawCustomBody && typeof rawCustomBody === 'object' && !Array.isArray(rawCustomBody)) {
+    const keys = Object.keys(rawCustomBody as Record<string, unknown>);
+    if (keys.length > 0) {
+      try {
+        const serialized = JSON.stringify(rawCustomBody);
+        if (serialized.length <= 20_000) out.customBody = JSON.parse(serialized);
+      } catch { /* ignore */ }
+    }
+  } else if (typeof rawCustomBody === 'string' && rawCustomBody.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(rawCustomBody);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length > 0) {
+        out.customBody = parsed as Record<string, unknown>;
+      }
+    } catch { /* ignore */ }
+  }
+  if (typeof raw.continuePrefill === 'boolean' || typeof raw.continue_prefill === 'boolean') {
+    out.continuePrefill = raw.continuePrefill === true || raw.continue_prefill === true;
+  }
+  const rawPostfix = raw.continuePostfix ?? raw.continue_postfix;
+  if (rawPostfix === 'space' || rawPostfix === ' ') out.continuePostfix = 'space';
+  else if (rawPostfix === 'newline' || rawPostfix === '\n') out.continuePostfix = 'newline';
+  else if (rawPostfix === 'double_newline' || rawPostfix === '\n\n') out.continuePostfix = 'double_newline';
+  else if (rawPostfix === 'none' || rawPostfix === '') out.continuePostfix = 'none';
+  const rawCacheTtl = raw.promptCacheTtl ?? raw.prompt_cache_ttl;
+  if (rawCacheTtl === '1h' || rawCacheTtl === '5m') {
+    out.promptCacheTtl = rawCacheTtl;
+  } else if (raw.extended_ttl === true || raw.extendedTtl === true) {
+    out.promptCacheTtl = '1h';
   }
   return Object.keys(out).length > 0 ? out : undefined;
 };
@@ -1273,7 +1311,12 @@ export const squashConsecutiveSystemMessages = <T extends TavernJailbreakMessage
     const prev = out[out.length - 1];
     if (msg.role === 'system' && prev && prev.role === 'system') {
       const mergedContent = [prev.content.trim(), msg.content.trim()].filter(Boolean).join('\n\n');
-      out[out.length - 1] = { ...prev, content: mergedContent };
+      const keepCache = prev.cacheControl === true || msg.cacheControl === true;
+      out[out.length - 1] = {
+        ...prev,
+        content: mergedContent,
+        ...(keepCache ? { cacheControl: true } : {}),
+      };
     } else {
       out.push(msg);
     }
@@ -1289,8 +1332,12 @@ export const applyNamesBehaviorToMessages = <T extends TavernJailbreakMessage>(
   messages: T[],
   namesBehavior: TavernJailbreakPreset['namesBehavior'],
   names: { char?: string; user?: string },
+  options?: { isGroup?: boolean },
 ): T[] => {
-  if (namesBehavior !== 1 && namesBehavior !== 2) return messages;
+  const effectiveMode = namesBehavior === 0
+    ? (options?.isGroup === true ? 2 : -1)
+    : namesBehavior;
+  if (effectiveMode !== 1 && effectiveMode !== 2) return messages;
   const charName = (names.char || '').trim();
   const userName = (names.user || '').trim();
   return messages.map((msg) => {
@@ -1298,7 +1345,7 @@ export const applyNamesBehaviorToMessages = <T extends TavernJailbreakMessage>(
     if (typeof msg.id === 'string' && /^(?:jb_|depth_)/.test(msg.id)) return msg;
     const speaker = (msg.name || (msg.role === 'user' ? userName : charName)).trim();
     if (!speaker) return msg;
-    if (namesBehavior === 1) {
+    if (effectiveMode === 1) {
       return { ...msg, name: sanitizeApiSpeakerName(speaker) };
     }
     const prefix = `${speaker}: `;
@@ -2619,6 +2666,25 @@ export const exportPresetAsSillyTavernJson = (preset: TavernJailbreakPreset): st
     ...(preset.importedSamplers?.repetitionPenalty !== undefined ? { repetition_penalty: preset.importedSamplers.repetitionPenalty } : {}),
     ...(preset.importedSamplers?.seed !== undefined ? { seed: preset.importedSamplers.seed } : {}),
     ...(preset.importedSamplers?.verbosity ? { verbosity: preset.importedSamplers.verbosity } : {}),
+    ...(preset.importedSamplers?.customBody ? { custom_body: preset.importedSamplers.customBody } : {}),
+    ...(preset.importedSamplers?.continuePrefill !== undefined ? { continue_prefill: preset.importedSamplers.continuePrefill } : {}),
+    ...(preset.importedSamplers?.continuePostfix
+      ? {
+          continue_postfix: preset.importedSamplers.continuePostfix === 'space'
+            ? ' '
+            : preset.importedSamplers.continuePostfix === 'newline'
+              ? '\n'
+              : preset.importedSamplers.continuePostfix === 'double_newline'
+                ? '\n\n'
+                : '',
+        }
+      : {}),
+    ...(preset.importedSamplers?.promptCacheTtl
+      ? {
+          prompt_cache_ttl: preset.importedSamplers.promptCacheTtl,
+          ...(preset.importedSamplers.promptCacheTtl === '1h' ? { extended_ttl: true } : {}),
+        }
+      : {}),
     ...(Object.keys(phantouchMeta).length > 0 ? { phantouch_meta: phantouchMeta } : {}),
     ...(preset.regexScripts?.length ? { extensions: { regex_scripts: preset.regexScripts } } : {}),
     ...(preset.wiFormat ? { wi_format: preset.wiFormat } : {}),

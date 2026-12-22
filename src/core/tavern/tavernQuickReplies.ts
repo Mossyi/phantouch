@@ -359,6 +359,7 @@ export const getQuickRepliesByAutomationIds = (
   sets: TavernQuickReplySet[],
   cardId: string | undefined,
   automationIds: readonly string[],
+  sessionKey?: string,
 ): TavernQuickReplyItem[] => {
   if (isTavernExtensionSubsystemPaused('quick_replies')) return [];
   const wanted = new Set(automationIds.map((s) => s.trim()).filter(Boolean));
@@ -366,8 +367,7 @@ export const getQuickRepliesByAutomationIds = (
   const out: TavernQuickReplyItem[] = [];
   const seen = new Set<string>();
   for (const set of sets) {
-    if (!set.enabled) continue;
-    if (set.boundCardIds && set.boundCardIds.length > 0 && (!cardId || !set.boundCardIds.includes(cardId))) continue;
+    if (!isQuickReplySetActiveForContext(set, cardId, sessionKey)) continue;
     for (const item of set.items) {
       const dedupKey = `${set.id}::${item.id}`;
       if (!item.message.trim() || seen.has(dedupKey)) continue;
@@ -482,6 +482,7 @@ export const exportSillyTavernQuickReplyJson = (set: TavernQuickReplySet): strin
     executeOnStartup: Boolean(item.executeOnStartup),
     executeOnUser: Boolean(item.executeOnUser),
     executeOnAi: Boolean(item.executeOnAi),
+    executeBeforeGeneration: Boolean(item.executeBeforeGeneration),
     executeOnChatChange: Boolean(item.executeOnChatChange),
     executeOnNewChat: Boolean(item.executeOnNewChat),
     executeOnGroupMemberDraft: Boolean(item.executeOnGroupMemberDraft),

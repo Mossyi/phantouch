@@ -50,10 +50,19 @@ export interface TavernVectorConfig {
   summarizePrompt?: string;
   /** Wave 48: ST `extensions/vectors` 混合检索 BM25 词法权重（0.0..0.8，默认 0.20；越大越偏向精确词匹配） */
   hybridBm25Weight?: number;
-  /** Wave 48: ST `extensions/vectors` 向量召回片段注入位置（system_top 归入顶部记忆区 / in_chat 对话流 @D 深度注入） */
-  insertPosition?: 'system_top' | 'in_chat';
+  /** Wave 48/60: ST `extensions/vectors` 向量召回片段注入位置（system_top / in_chat / before_an / after_an） */
+  insertPosition?: 'system_top' | 'in_chat' | 'before_an' | 'after_an';
   /** Wave 48: 当 insertPosition === 'in_chat' 时的注入深度（0..20，默认 2） */
   insertDepth?: number;
+  /** Wave 60: ST `extensions/vectors` 向量召回注入角色（system / user / assistant，默认 system） */
+  insertRole?: 'system' | 'user' | 'assistant';
+  /** Wave 60: ST `extensions/vectors` 向量召回包裹模板（含 `{{text}}` 占位符） */
+  insertTemplate?: string;
+  /** Wave 60: Data Bank RAG 检索与注入参数（不再写死 topK=3 / queryMessages=3 / depth=2 / role=system） */
+  dataBankTopK?: number;
+  dataBankQueryMessages?: number;
+  dataBankInsertDepth?: number;
+  dataBankInsertRole?: 'system' | 'user' | 'assistant';
 }
 
 export const DEFAULT_VECTOR_SUMMARY_PROMPT =
@@ -145,10 +154,30 @@ export const normalizeTavernVectorConfig = (value: unknown): TavernVectorConfig 
     hybridBm25Weight: Number.isFinite(Number(raw.hybridBm25Weight))
       ? Math.round(Math.min(0.8, Math.max(0, Number(raw.hybridBm25Weight))) * 100) / 100
       : 0.2,
-    insertPosition: raw.insertPosition === 'in_chat' ? 'in_chat' : 'system_top',
+    insertPosition: (
+      raw.insertPosition === 'in_chat' || raw.insertPosition === 'before_an' || raw.insertPosition === 'after_an'
+        ? raw.insertPosition
+        : 'system_top'
+    ),
     insertDepth: Number.isFinite(Number(raw.insertDepth))
       ? Math.min(20, Math.max(0, Math.round(Number(raw.insertDepth))))
       : 2,
+    insertRole: raw.insertRole === 'user' || raw.insertRole === 'assistant' ? raw.insertRole : 'system',
+    insertTemplate: typeof raw.insertTemplate === 'string' && raw.insertTemplate.trim()
+      ? raw.insertTemplate.slice(0, 500)
+      : '',
+    dataBankTopK: Number.isFinite(Number(raw.dataBankTopK))
+      ? Math.min(8, Math.max(1, Math.round(Number(raw.dataBankTopK))))
+      : 3,
+    dataBankQueryMessages: Number.isFinite(Number(raw.dataBankQueryMessages))
+      ? Math.min(8, Math.max(1, Math.round(Number(raw.dataBankQueryMessages))))
+      : 3,
+    dataBankInsertDepth: Number.isFinite(Number(raw.dataBankInsertDepth))
+      ? Math.min(20, Math.max(0, Math.round(Number(raw.dataBankInsertDepth))))
+      : 2,
+    dataBankInsertRole: raw.dataBankInsertRole === 'user' || raw.dataBankInsertRole === 'assistant'
+      ? raw.dataBankInsertRole
+      : 'system',
   };
 };
 

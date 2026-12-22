@@ -7,6 +7,8 @@ import {
 
 export interface TavernMacroContext {
   char?: string;
+  /** Wave 60: 角色卡原始名称（当设置了 CCv3 nickname 时，{{char}} 为昵称，{{original_char}} 为原名） */
+  originalChar?: string;
   user?: string;
   date?: Date;
   /** Wave 50: 是否允许展开手机真实时间相关宏（`false` 时 `{{time}}`/`{{date}}`/`{{weekday}}`/`{{time_UTC}}`/`{{datetimeformat}}`/`{{idle_duration}}` 全部返回空串） */
@@ -438,6 +440,7 @@ export const expandTavernMacros = (
   if (!template.includes('{{') && !MACRO_FAST_LEGACY_TAG_RE.test(template)) return template;
 
   const charName = (context.char || '').trim() || 'AI';
+  const originalCharName = (context.originalChar || '').trim() || charName;
   const userName = (context.user || '').trim() || '旅人';
   const now = context.date instanceof Date && !isNaN(context.date.getTime()) ? context.date : new Date();
 
@@ -447,6 +450,49 @@ export const expandTavernMacros = (
   const weekdayStr = WEEKDAY_NAMES_ZH[now.getDay()] || '星期日';
 
   let result = template;
+
+  // Wave 60: ST Macros 2.0 反斜杠转义（\{{macro}} 保留字面 {{macro}} 不被求值；\\{{macro}} 保留字面 \ 并继续求值 {{macro}}）
+  const escapedMacroSlots: string[] = [];
+  if (result.includes('\\{{')) {
+    let shielded = '';
+    let pos = 0;
+    while (pos < result.length) {
+      const idx = result.indexOf('\\{{', pos);
+      if (idx === -1) {
+        shielded += result.slice(pos);
+        break;
+      }
+      // 统计紧贴 {{ 前连续反斜杠数量
+      let bsStart = idx;
+      while (bsStart > pos && result[bsStart - 1] === '\\') bsStart -= 1;
+      const bsCount = idx - bsStart + 1;
+      shielded += result.slice(pos, bsStart);
+      const literalSlashes = '\\'.repeat(Math.floor(bsCount / 2));
+      if (bsCount % 2 === 0) {
+        // 偶数个反斜杠：输出半数反斜杠并保留 {{ 参与宏求值
+        if (literalSlashes) {
+          const slotIdx = escapedMacroSlots.push(literalSlashes) - 1;
+          shielded += `\uE00CYCY_ESC${slotIdx}\uE00D`;
+        }
+        pos = idx + 1;
+      } else {
+        // 奇数个反斜杠：跳过转义用反斜杠，连同配对的 {{...}} 原样保护
+        const closeEnd = findBalancedMacroClose(result, idx + 3);
+        const literalMacro = closeEnd !== -1
+          ? result.slice(idx + 1, closeEnd + 2)
+          : '{{';
+        const slotIdx = escapedMacroSlots.push(`${literalSlashes}${literalMacro}`) - 1;
+        shielded += `\uE00CYCY_ESC${slotIdx}\uE00D`;
+        pos = closeEnd !== -1 ? closeEnd + 2 : idx + 3;
+      }
+    }
+    result = shielded;
+  }
+  const restoreEscapedMacros = (s: string): string => (
+    escapedMacroSlots.length > 0
+      ? s.replace(/\uE00CYCY_ESC(\d+)\uE00D/g, (_, idxStr) => escapedMacroSlots[Number(idxStr)] ?? '')
+      : s
+  );
 
   // 0. 注释与空操作宏直接剥离（平衡双花括号，统一由 stripBalancedMacroComments 处理 {{// ...}} / {{comment:...}} / {{comment::...}}，支持内部嵌套 {{char}}/{{setvar::...}} 不泄露残渣）
   result = result.replace(/\{\{\/\/\}\}[\s\S]*?\{\{\/\/\/\}\}/gi, '');
@@ -467,6 +513,7 @@ export const expandTavernMacros = (
   );
 
   // 1-2. 基础角色、时间、群聊与环境宏（先于变量赋值、条件判断、随机与掷骰展开，确保 {{setvar::x::{{char}}}} / {{random::{{getvar::a}}::b}} 等嵌套可用）
+  result = result.replace(/\{\{(?:original_char|originalChar)\}\}/gi, () => originalCharName);
   result = result.replace(/\{\{char\}\}/gi, () => charName);
   result = result.replace(/<(?:char|bot)>/gi, () => charName);
   result = result.replace(/\{\{user\}\}/gi, () => userName);
@@ -558,7 +605,10 @@ export const expandTavernMacros = (
       : ''
   ));
   if (context.model !== undefined) result = result.replace(/\{\{model\}\}/gi, () => context.model || '');
-  if (context.isMobile !== undefined) result = result.replace(/\{\{isMobile\}\}/gi, () => (context.isMobile ? 'true' : 'false'));
+  const resolvedIsMobile = context.isMobile !== undefined
+    ? Boolean(context.isMobile)
+    : (typeof window !== 'undefined' && typeof window.innerWidth === 'number' ? window.innerWidth <= 768 : false);
+  result = result.replace(/\{\{isMobile\}\}/gi, () => (resolvedIsMobile ? 'true' : 'false'));
   result = result.replace(/\{\{version\}\}/gi, '1.20.1-ycy');
   const expandDynamicParamMacros = (input: string): string => {
     let text = input;
@@ -586,11 +636,15 @@ export const expandTavernMacros = (
     const groupNames = context.group.filter(Boolean);
     const notMuted = (context.groupNotMuted ?? groupNames).filter(Boolean);
     const notCharNames = groupNames.filter((n) => n !== charName);
-    result = result.replace(/\{\{group\}\}/gi, () => groupNames.join(', '));
-    result = result.replace(/\{\{groupNotMuted\}\}/gi, () => notMuted.join(', '));
+    result = result.replace(/\{\{group\}\}/gi, () => (groupNames.length > 0 ? groupNames.join(', ') : charName));
+    result = result.replace(/\{\{groupNotMuted\}\}/gi, () => (notMuted.length > 0 ? notMuted.join(', ') : charName));
     result = result.replace(/\{\{notChar\}\}/gi, () => (notCharNames.length > 0 ? notCharNames.join(', ') : userName));
     result = result.replace(/\{\{charIfNotGroup\}\}/gi, () => (groupNames.length > 1 ? groupNames.join(', ') : charName));
   } else {
+    // ST 单聊兜底：防止 {{group}} / {{groupNotMuted}} / {{notChar}} 原样花括号泄露
+    result = result.replace(/\{\{group\}\}/gi, () => charName);
+    result = result.replace(/\{\{groupNotMuted\}\}/gi, () => charName);
+    result = result.replace(/\{\{notChar\}\}/gi, () => userName);
     result = result.replace(/\{\{charIfNotGroup\}\}/gi, () => charName);
   }
   if (context.original !== undefined) result = result.replace(/\{\{original\}\}/gi, () => context.original || '');
@@ -937,6 +991,26 @@ export const expandTavernMacros = (
             : 'false';
         }
         if (op === 'getvar' || op === 'var' || op === 'get_message_variable' || op === 'get_var') {
+          const sepIdx = argsStr.indexOf('::');
+          if (sepIdx !== -1) {
+            const keyPart = argsStr.slice(0, sepIdx).trim();
+            const restPart = argsStr.slice(sepIdx + 2);
+            const secondSep = restPart.indexOf('::');
+            const arg2 = secondSep !== -1 ? restPart.slice(0, secondSep) : restPart;
+            const arg3 = secondSep !== -1 ? restPart.slice(secondSep + 2) : undefined;
+            if (!vars) return arg3 ?? arg2;
+            const baseVal = resolveNestedVariablePath(vars, keyPart.slice(0, 120), userName);
+            if (baseVal) {
+              const trimmedBase = baseVal.trim();
+              if (trimmedBase.startsWith('[') || trimmedBase.startsWith('{')) {
+                const indexed = readStructured(vars, safeVarKey(keyPart.slice(0, 80)), arg2, trimmedBase.startsWith('['));
+                if (indexed) return indexed;
+                if (arg3 !== undefined) return arg3;
+              }
+              return baseVal;
+            }
+            return arg3 !== undefined ? arg3 : arg2;
+          }
           return vars ? resolveNestedVariablePath(vars, argsStr.slice(0, 120), userName) : full;
         }
         if (op === 'getvarindex' || op === 'getvarkey') {
@@ -1007,6 +1081,27 @@ export const expandTavernMacros = (
         }
         if (op === 'getglobalvar' || op === 'globalvar') {
           const gvars = ensureGlobalVars();
+          const sepIdx = argsStr.indexOf('::');
+          if (sepIdx !== -1) {
+            const keyPart = argsStr.slice(0, sepIdx).trim();
+            const restPart = argsStr.slice(sepIdx + 2);
+            const secondSep = restPart.indexOf('::');
+            const arg2 = secondSep !== -1 ? restPart.slice(0, secondSep) : restPart;
+            const arg3 = secondSep !== -1 ? restPart.slice(secondSep + 2) : undefined;
+            const baseVal = resolveNestedVariablePath(gvars, keyPart.slice(0, 120), userName)
+              || (vars ? resolveNestedVariablePath(vars, keyPart.slice(0, 120), userName) : '');
+            if (baseVal) {
+              const trimmedBase = baseVal.trim();
+              if (trimmedBase.startsWith('[') || trimmedBase.startsWith('{')) {
+                const srcMap = resolveNestedVariablePath(gvars, keyPart.slice(0, 120), userName) ? gvars : vars;
+                const indexed = srcMap ? readStructured(srcMap, safeVarKey(keyPart.slice(0, 80)), arg2, trimmedBase.startsWith('[')) : '';
+                if (indexed) return indexed;
+                if (arg3 !== undefined) return arg3;
+              }
+              return baseVal;
+            }
+            return arg3 !== undefined ? arg3 : arg2;
+          }
           const fromGlobal = resolveNestedVariablePath(gvars, argsStr.slice(0, 120), userName);
           if (fromGlobal) return fromGlobal;
           return vars ? resolveNestedVariablePath(vars, argsStr.slice(0, 120), userName) : '';
@@ -1381,7 +1476,9 @@ export const expandTavernMacros = (
   result = result.replace(/\{\{trim\}\}((?:(?!\{\{trim\}\})[\s\S])*?)\{\{\/trim\}\}/gi, (_m, inner: string) => inner.trim());
   result = result.replace(/[ \t\r\n]*\{\{trim\}\}[ \t\r\n]*/gi, '');
 
-  return restoreUntrustedChatText(result).replace(/\uE00AYCY_DEPTH(\d+)\uE00B/g, (_, i) => deepConditionSlots[Number(i)] ?? '').slice(0, 100_000);
+  return restoreEscapedMacros(
+    restoreUntrustedChatText(result).replace(/\uE00AYCY_DEPTH(\d+)\uE00B/g, (_, i) => deepConditionSlots[Number(i)] ?? ''),
+  ).slice(0, 100_000);
 };
 
 export type TavernMacroCategory =
@@ -1420,6 +1517,7 @@ export const TAVERN_MACRO_CATEGORY_LABELS: Record<TavernMacroCategory, string> =
  */
 export const TAVERN_MACRO_CATALOG: readonly TavernMacroCatalogEntry[] = [
   { id: 'char', category: 'names', syntax: '{{char}}', insertText: '{{char}}', label: '角色名称', description: '当前角色卡的昵称或角色名', sampleExpr: '{{char}}' },
+  { id: 'original_char', category: 'names', syntax: '{{original_char}}', insertText: '{{original_char}}', label: '角色原名', description: '角色卡未覆写昵称时的原始名称', sampleExpr: '{{original_char}}' },
   { id: 'user', category: 'names', syntax: '{{user}}', insertText: '{{user}}', label: '玩家名称', description: '当前玩家的称呼/姓名', sampleExpr: '{{user}}' },
   { id: 'group', category: 'names', syntax: '{{group}}', insertText: '{{group}}', label: '群聊成员列表', description: '当前群聊场景内全部参与角色名', sampleExpr: '{{group}}' },
   { id: 'persona', category: 'character', syntax: '{{persona}}', insertText: '{{persona}}', label: '玩家人设', description: '当前生效的玩家人设简介', sampleExpr: '{{persona}}' },

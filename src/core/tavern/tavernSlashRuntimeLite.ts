@@ -103,8 +103,9 @@ export const KNOWN_STSCRIPT_COMMANDS = new Set([
   'example-override', 'qr-list', 'qr-update', 'qr-delete',
   'member-disable', 'member-enable', 'member-trigger', 'note-depth', 'note-pos', 'getchatname', 'renamechat',
   'foreach', 'return', 'regex', 'regex-preset', 'qr-set-on', 'qr-set-off', 'qr-chat-set-on', 'qr-chat-set-off', 'newchat',
-  'checkpoint-create', 'checkpoint-go', 'guided', 'swipe-go', 'swipe-del', 'reasoning-get', 'reasoning-set', 'char-set', 'bg-folder', 'sysprompt-override',
+  'checkpoint-create', 'checkpoint-go', 'guided', 'swipe-go', 'swipe-del', 'swipes-go', 'swipes-get', 'reasoning-get', 'reasoning-set', 'char-set', 'bg-folder', 'sysprompt-override',
   'desc-switch', 'bgm', 'arena', 'transfer', 'reroll-pick',
+  'filter', 'find', 'getat', 'setat', 're-test', 're-replace',
 ]);
 
 /**
@@ -193,6 +194,7 @@ export const splitStScriptPipeline = (script: string): string[] => {
 
 export const isTavernSlashScript = (rawInput: string): boolean => {
   const trimmed = String(rawInput || '').trim();
+  if (trimmed.startsWith('{:') && trimmed.endsWith(':}')) return true;
   if (!trimmed.startsWith('/')) return false;
   const first = splitStScriptPipeline(trimmed)[0] || trimmed;
   if (/^\/:\s*\S+/.test(first)) return true;

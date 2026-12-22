@@ -1633,8 +1633,21 @@ export const TavernCardsTab: React.FC<Props> = ({
       pixelTavernPresets: editingCard.pixelTavernPresets,
       sceneWallpaper: editingCard.sceneWallpaper,
       sceneWallpaperOverlay: editingCard.sceneWallpaperOverlay,
+      sceneWallpaperFit: editingCard.sceneWallpaperFit,
+      sceneWallpaperBlur: editingCard.sceneWallpaperBlur,
+      sceneWallpaperLocked: editingCard.sceneWallpaperLocked,
+      preferredProfileId: editingCard.preferredProfileId,
+      preferredPresetId: editingCard.preferredPresetId,
       expressions: editingCard.expressions,
       v3Assets: editingCard.v3Assets,
+      v3AssetTypes: editingCard.v3AssetTypes,
+      ccv3CreationDate: editingCard.ccv3CreationDate ?? cleanCard.ccv3CreationDate,
+      ccv3ModificationDate: Math.floor(Date.now() / 1000),
+      ccv3Sources: editingCard.ccv3Sources ?? cleanCard.ccv3Sources,
+      creatorNotesMultilingual: editingCard.creatorNotesMultilingual ?? cleanCard.creatorNotesMultilingual,
+      primaryWorldName: editingCard.primaryWorldName ?? cleanCard.primaryWorldName,
+      rpgTwists: editingCard.rpgTwists ?? cleanCard.rpgTwists,
+      nickname: editingCard.nickname?.trim() ? editingCard.nickname.trim().slice(0, 80) : undefined,
       hardwareEnchanted: editingCard.hardwareEnchanted,
       source: editingCard.source,
       creator: editingCard.creator,
@@ -2532,6 +2545,16 @@ export const TavernCardsTab: React.FC<Props> = ({
                       maxLength={100}
                       placeholder="例如：蕾拉 / Layla"
                       className="w-full rounded-xl border border-pink-100 bg-slate-50/60 p-2.5 text-xs font-bold text-slate-800 outline-none focus:border-pink-300 focus:bg-white placeholder:text-slate-400/80"
+                    />
+                  </div>
+                  <div>
+                    <span className="block text-[9px] font-bold text-slate-500 mb-1">对话昵称（CCv3 nickname · 可选，设置后覆盖 &#123;&#123;char&#125;&#125;，原名保留于 &#123;&#123;original_char&#125;&#125;）</span>
+                    <input
+                      value={editingCard.nickname || ''}
+                      onChange={(event) => updateEditingCard('nickname', event.target.value || undefined)}
+                      maxLength={80}
+                      placeholder="留空则直接使用角色名"
+                      className="w-full rounded-xl border border-pink-100 bg-slate-50/60 p-2 text-xs text-slate-800 outline-none placeholder:text-slate-400 focus:border-pink-300 focus:bg-white"
                     />
                   </div>
                   <div>
@@ -3568,7 +3591,32 @@ export const TavernCardsTab: React.FC<Props> = ({
                     placeholder="替换为（留空删除，支持 $1、{{match}} 或 HTML 卡片）"
                     className="w-full resize-y rounded-lg border border-violet-100 bg-slate-50/70 px-2 py-1.5 font-mono text-[10px]"
                   />
-                  <div className="flex flex-wrap gap-3 text-[9px] font-bold text-slate-600">
+                  <div className="flex flex-wrap gap-2 text-[9px] font-bold text-slate-600">
+                    {([
+                      [1, '用户输入'],
+                      [2, 'AI 回复'],
+                      [3, '斜杠命令'],
+                      [5, '世界书'],
+                      [6, '思维链'],
+                    ] as const).map(([code, label]) => (
+                      <label key={code} className="flex items-center gap-1">
+                        <input
+                          type="checkbox"
+                          checked={(script.placement || [2]).includes(code)}
+                          onChange={(e) => {
+                            const next = [...(editingCard.regexScripts || [])];
+                            const cur = script.placement || [2];
+                            next[idx] = {
+                              ...script,
+                              placement: e.target.checked ? [...new Set([...cur, code])] : cur.filter((p) => p !== code),
+                            };
+                            updateEditingCard('regexScripts', next);
+                          }}
+                          className="accent-violet-600"
+                        />
+                        {label}
+                      </label>
+                    ))}
                     <label className="flex items-center gap-1">
                       <input
                         type="checkbox"
@@ -3595,7 +3643,78 @@ export const TavernCardsTab: React.FC<Props> = ({
                       />
                       仅发给 AI 时生效
                     </label>
+                    <label className="flex items-center gap-1">
+                      <input
+                        type="checkbox"
+                        checked={script.runOnEdit === true}
+                        onChange={(e) => {
+                          const next = [...(editingCard.regexScripts || [])];
+                          next[idx] = { ...script, runOnEdit: e.target.checked };
+                          updateEditingCard('regexScripts', next);
+                        }}
+                        className="accent-violet-600"
+                      />
+                      改楼运行
+                    </label>
                   </div>
+                  <div className="grid grid-cols-3 gap-1.5 text-[8.5px] font-bold text-slate-600">
+                    <label>
+                      宏替换
+                      <select
+                        value={script.substituteRegex ?? 0}
+                        onChange={(e) => {
+                          const next = [...(editingCard.regexScripts || [])];
+                          next[idx] = { ...script, substituteRegex: Number(e.target.value) as 0 | 1 | 2 };
+                          updateEditingCard('regexScripts', next);
+                        }}
+                        className="mt-0.5 w-full rounded border border-violet-100 bg-slate-50/70 px-1.5 py-0.5 text-[9px]"
+                      >
+                        <option value={0}>0·不替换</option>
+                        <option value={1}>1·Raw</option>
+                        <option value={2}>2·Escaped</option>
+                      </select>
+                    </label>
+                    <label>
+                      minDepth
+                      <input
+                        type="number"
+                        min={0}
+                        value={script.minDepth ?? ''}
+                        onChange={(e) => {
+                          const next = [...(editingCard.regexScripts || [])];
+                          next[idx] = { ...script, minDepth: e.target.value === '' ? null : Math.max(0, Math.round(Number(e.target.value) || 0)) };
+                          updateEditingCard('regexScripts', next);
+                        }}
+                        placeholder="不限"
+                        className="mt-0.5 w-full rounded border border-violet-100 bg-slate-50/70 px-1.5 py-0.5 font-mono text-[9px]"
+                      />
+                    </label>
+                    <label>
+                      maxDepth
+                      <input
+                        type="number"
+                        min={0}
+                        value={script.maxDepth ?? ''}
+                        onChange={(e) => {
+                          const next = [...(editingCard.regexScripts || [])];
+                          next[idx] = { ...script, maxDepth: e.target.value === '' ? null : Math.max(0, Math.round(Number(e.target.value) || 0)) };
+                          updateEditingCard('regexScripts', next);
+                        }}
+                        placeholder="不限"
+                        className="mt-0.5 w-full rounded border border-violet-100 bg-slate-50/70 px-1.5 py-0.5 font-mono text-[9px]"
+                      />
+                    </label>
+                  </div>
+                  <input
+                    value={(script.trimStrings || []).join(' | ')}
+                    onChange={(e) => {
+                      const next = [...(editingCard.regexScripts || [])];
+                      next[idx] = { ...script, trimStrings: e.target.value ? e.target.value.split(/\s*\|\s*/).filter(Boolean) : [] };
+                      updateEditingCard('regexScripts', next);
+                    }}
+                    placeholder="trimStrings 修剪子串（可选，用 | 分隔多个）"
+                    className="w-full rounded-lg border border-violet-100 bg-slate-50/70 px-2 py-1 font-mono text-[9px]"
+                  />
                 </div>
               ))}
               {(!editingCard.regexScripts || editingCard.regexScripts.length === 0) && (

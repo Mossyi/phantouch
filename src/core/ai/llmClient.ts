@@ -415,7 +415,6 @@ export const buildAdvancedOpenAiSamplerBody = (
       )
     : undefined;
   return {
-    ...(expandedCustomBody || {}),
     ...openRouterExtras,
     ...(!isOpenRouter && gen.reasoningEffort && gen.reasoningEffort !== 'none' ? { reasoning_effort: gen.reasoningEffort } : {}),
     ...(gen.verbosity && gen.verbosity !== 'auto' ? { verbosity: gen.verbosity } : {}),
@@ -467,8 +466,29 @@ export const buildAdvancedOpenAiSamplerBody = (
     guidance_scale: gen.cfgScale,
     ...(gen.negativePrompt ? { negative_prompt: gen.negativePrompt } : {}),
   } : {}),
+  ...(expandedCustomBody || {}),
   };
 };
+
+const extractSafeCustomBodyOverrides = (
+  customBody: Record<string, unknown> | undefined,
+  macroCtx?: CustomRequestMacroContext,
+): Record<string, unknown> | undefined => {
+  if (!customBody) return undefined;
+  const raw = expandCustomRequestMacros(customBody, macroCtx);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const entries = Object.entries(raw).filter(([k]) => !['model', 'messages', 'contents', 'prompt', 'input', 'stream'].includes(k));
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+};
+
+const sanitizeOpenAiWireMessages = (messages: any[]): any[] => (
+  messages.map((msg) => {
+    if (!msg || typeof msg !== 'object') return msg;
+    if (!('cacheControl' in msg) && !('_anthropicThinkingBlocks' in msg)) return msg;
+    const { cacheControl: _cc, _anthropicThinkingBlocks: _atb, ...clean } = msg;
+    return clean;
+  })
+);
 
 interface CompatibleAssistantMessage {
   content: string | null;
@@ -901,6 +921,8 @@ export class LLMClient {
     rawReply: string;
     toolLogs: ToolActionLog[];
     thinking?: string;
+    reasoningDetails?: unknown[];
+    anthropicThinkingBlocks?: Array<Record<string, unknown>>;
     usage?: LlmUsageStats;
     citations?: LlmWebCitation[];
     logprobs?: LlmTokenLogprob[];
@@ -1036,14 +1058,43 @@ export class LLMClient {
               _mimeType: mimeType,
             });
           }
-          apiMessages.push({ role: 'user', ...(rawMsgName ? { name: rawMsgName } : {}), content: contentParts });
+          apiMessages.push({
+            role: 'user',
+            ...(rawMsgName ? { name: rawMsgName } : {}),
+            ...(msg.cacheControl === true ? { cacheControl: true } : {}),
+            content: contentParts,
+          });
         } else {
-          apiMessages.push({ role: 'user', ...(rawMsgName ? { name: rawMsgName } : {}), content: `${prefixHardwareNote}${String(msg.content)}`.slice(0, 200_000) });
+          apiMessages.push({
+            role: 'user',
+            ...(rawMsgName ? { name: rawMsgName } : {}),
+            ...(msg.cacheControl === true ? { cacheControl: true } : {}),
+            content: `${prefixHardwareNote}${String(msg.content)}`.slice(0, 200_000),
+          });
         }
       } else if (msg.role === 'assistant') {
-        apiMessages.push({ role: 'assistant', ...(rawMsgName ? { name: rawMsgName } : {}), content: String(msg.content).slice(0, 200_000) });
+        const prevReasoningContent = typeof (msg as any).reasoningContent === 'string' && (msg as any).reasoningContent.trim()
+          ? String((msg as any).reasoningContent).slice(0, 500_000)
+          : undefined;
+        const prevReasoningDetails = normalizeReasoningDetails((msg as any).reasoningDetails);
+        const prevAnthropicThinkingBlocks = Array.isArray((msg as any).anthropicThinkingBlocks) && (msg as any).anthropicThinkingBlocks.length > 0
+          ? (msg as any).anthropicThinkingBlocks
+          : undefined;
+        apiMessages.push({
+          role: 'assistant',
+          ...(rawMsgName ? { name: rawMsgName } : {}),
+          ...(msg.cacheControl === true ? { cacheControl: true } : {}),
+          ...(prevReasoningContent ? { reasoning_content: prevReasoningContent } : {}),
+          ...(prevReasoningDetails ? { reasoning_details: prevReasoningDetails } : {}),
+          ...(prevAnthropicThinkingBlocks ? { _anthropicThinkingBlocks: prevAnthropicThinkingBlocks } : {}),
+          content: String(msg.content).slice(0, 200_000),
+        });
       } else if (msg.role === 'system') {
-        apiMessages.push({ role: 'system', content: String(msg.content).slice(0, 80_000) });
+        apiMessages.push({
+          role: 'system',
+          ...(msg.cacheControl === true ? { cacheControl: true } : {}),
+          content: String(msg.content).slice(0, 80_000),
+        });
       }
     }
     if (liveHardwareStateBlock && lastUserIndex < 0) {
@@ -1088,6 +1139,7 @@ export class LLMClient {
       let preservedNativeReply = '';
       let preservedNativeRaw = '';
       let mergedThinking = '';
+      let latestAnthropicThinkingBlocks: Array<Record<string, unknown>> | undefined;
       let latestUsage: LlmUsageStats | undefined;
       const collectedCitations: LlmWebCitation[] = [];
       const seenCitationUrls = new Set<string>();
@@ -1174,6 +1226,9 @@ export class LLMClient {
         const turnThinking = [nativeResult.thinking, tagThinking].filter(Boolean).join('\n\n').trim();
         if (turnThinking) {
           mergedThinking = [mergedThinking, turnThinking].filter(Boolean).join('\n\n').slice(0, 40_000);
+        }
+        if (Array.isArray(nativeResult.anthropicThinkingBlocks) && nativeResult.anthropicThinkingBlocks.length > 0) {
+          latestAnthropicThinkingBlocks = nativeResult.anthropicThinkingBlocks as Array<Record<string, unknown>>;
         }
         if (nativeResult.usage) {
           const prev = latestUsage;
@@ -1328,6 +1383,7 @@ export class LLMClient {
           rawReply: combinedRawReply.slice(0, 200_000),
           toolLogs,
           ...(mergedThinking ? { thinking: mergedThinking } : {}),
+          ...(latestAnthropicThinkingBlocks?.length ? { anthropicThinkingBlocks: latestAnthropicThinkingBlocks } : {}),
           usage,
           ...(collectedCitations.length > 0 ? { citations: collectedCitations } : {}),
           ...(nativeInlineImages ? { inlineImages: nativeInlineImages } : {}),
@@ -1339,6 +1395,7 @@ export class LLMClient {
         rawReply: preservedNativeRaw.slice(0, 200_000),
         toolLogs,
         ...(mergedThinking ? { thinking: mergedThinking } : {}),
+        ...(latestAnthropicThinkingBlocks?.length ? { anthropicThinkingBlocks: latestAnthropicThinkingBlocks } : {}),
         usage: { ...(latestUsage || {}), latencyMs, model: this.config.model },
         ...(collectedCitations.length > 0 ? { citations: collectedCitations } : {}),
         ...(collectedInlineImages.length > 0 ? { inlineImages: collectedInlineImages } : {}),
@@ -1361,6 +1418,7 @@ export class LLMClient {
     let preservedReply = '';
     let preservedRawReply = '';
     let preservedThinking = '';
+    let latestReasoningDetails: unknown[] | undefined;
     let latestUsage: LlmUsageStats | undefined;
     let latestLogprobs: LlmTokenLogprob[] | undefined;
     let latestCitations: LlmWebCitation[] | undefined;
@@ -1466,6 +1524,10 @@ export class LLMClient {
                 : ''));
       if (turnDirectReasoning) {
         preservedThinking = [preservedThinking, turnDirectReasoning].filter(Boolean).join('\n\n');
+      }
+      const turnReasoningDetails = normalizeReasoningDetails(message.reasoning_details);
+      if (turnReasoningDetails) {
+        latestReasoningDetails = turnReasoningDetails;
       }
       if (message.usage) {
         const addOpt = (a?: number, b?: number) => (
@@ -1641,6 +1703,7 @@ export class LLMClient {
           rawReply: combinedRawReply.trim().slice(0, 200_000),
           toolLogs,
           ...(mergedThinking ? { thinking: mergedThinking } : {}),
+          ...(latestReasoningDetails?.length ? { reasoningDetails: latestReasoningDetails } : {}),
           usage,
           ...(latestCitations ? { citations: latestCitations } : {}),
           ...(latestLogprobs ? { logprobs: latestLogprobs } : {}),
@@ -1814,6 +1877,10 @@ export class LLMClient {
       const openRouterCached = includeOpenRouterCache
         ? applyOpenRouterClaudeCaching(messages, rawUrl, this.config.model || '', this.generation.promptCacheTtl, this.generation.cachingAtDepth)
         : { messages, applied: false };
+      const wireMessages = sanitizeOpenAiWireMessages(openRouterCached.messages);
+      const customBodyOverrides = includeExtraParams
+        ? extractSafeCustomBodyOverrides(this.generation.customBody, callCtx.requestMacroContext)
+        : undefined;
       const webSearchExtra: Record<string, unknown> = includeWebSearch
         ? (/openrouter\.ai/i.test(rawUrl)
             ? { plugins: [{ id: 'web' }] }
@@ -1825,12 +1892,13 @@ export class LLMClient {
       const rawBody = useResponsesApi
         ? {
             model: this.config.model || 'doubao-seed-2.1-lite',
-            input: convertChatMessagesToResponsesInput(messages),
+            input: convertChatMessagesToResponsesInput(wireMessages),
             max_output_tokens: this.generation.maxTokens,
             ...(this.generation.verbosity && this.generation.verbosity !== 'auto'
               ? { text: { verbosity: this.generation.verbosity } }
               : {}),
             ...(responsesTools.length > 0 ? { tools: responsesTools } : {}),
+            ...(customBodyOverrides || {}),
           }
         : compiledInstruct
           ? {
@@ -1843,13 +1911,14 @@ export class LLMClient {
               ...penalties,
               ...(activeStop.length > 0 ? { stop: activeStop } : {}),
               stream: false,
+              ...(customBodyOverrides || {}),
             }
           : {
               ...extraBody,
               ...webSearchExtra,
               ...(includeInlineImages ? { modalities: ['text', 'image'] } : {}),
               model: this.config.model || 'deepseek-chat',
-              messages: openRouterCached.messages,
+              messages: wireMessages,
               ...(combinedTools.length > 0 ? { tools: combinedTools } : {}),
               temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature),
               ...(includeTopP ? { top_p: this.generation.topP } : {}),
@@ -1858,6 +1927,7 @@ export class LLMClient {
               ...(activeStop.length > 0 ? { stop: activeStop } : {}),
               ...(includeLogprobs ? { logprobs: true, top_logprobs: 5 } : {}),
               stream: false,
+              ...(customBodyOverrides || {}),
             };
       const body = applyExcludeBodyParams(rawBody, this.generation.excludeBodyParams);
       const result = await fetchTextWithTimeout(
@@ -2191,6 +2261,10 @@ export class LLMClient {
       const openRouterCached = includeOpenRouterCache
         ? applyOpenRouterClaudeCaching(messages, rawUrl, this.config.model || '', this.generation.promptCacheTtl, this.generation.cachingAtDepth)
         : { messages, applied: false };
+      const wireMessages = sanitizeOpenAiWireMessages(openRouterCached.messages);
+      const customBodyOverrides = includeExtraParams
+        ? extractSafeCustomBodyOverrides(this.generation.customBody, callCtx.requestMacroContext)
+        : undefined;
       const webSearchExtra: Record<string, unknown> = includeWebSearch
         ? (/openrouter\.ai/i.test(rawUrl)
             ? { plugins: [{ id: 'web' }] }
@@ -2209,13 +2283,14 @@ export class LLMClient {
             ...penalties,
             ...(activeStop.length > 0 ? { stop: activeStop } : {}),
             stream: true,
+            ...(customBodyOverrides || {}),
           }
         : {
             ...extraBody,
             ...webSearchExtra,
             ...(includeInlineImages ? { modalities: ['text', 'image'] } : {}),
             model: this.config.model || 'deepseek-chat',
-            messages: openRouterCached.messages,
+            messages: wireMessages,
             temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature),
             ...(includeTopP ? { top_p: this.generation.topP } : {}),
             max_tokens: this.generation.maxTokens,
@@ -2225,6 +2300,7 @@ export class LLMClient {
             ...(includeStreamOptions ? { stream_options: { include_usage: true } } : {}),
             ...(includeTools && combinedTools.length > 0 ? { tools: combinedTools } : {}),
             ...(includeLogprobs ? { logprobs: true, top_logprobs: 5 } : {}),
+            ...(customBodyOverrides || {}),
           };
       const body = applyExcludeBodyParams(rawBody, this.generation.excludeBodyParams);
       const result = await fetchTextStreamWithTimeout(

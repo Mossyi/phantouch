@@ -177,11 +177,19 @@ export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
+  /** 可选发言人名称（ST names_behavior=1 API name 字段 / 群聊归属） */
+  name?: string;
   timestamp: number;
   toolCalls?: ToolActionLog[];
   isStreaming?: boolean;
   isHidden?: boolean;
   images?: string[];
+  /** Wave 59/60: 显式 Prompt 缓存断点标记（供 Anthropic / OpenRouter 适配器挂载 cache_control） */
+  cacheControl?: boolean;
+  /** Wave 60: 跨轮交错思维链（OpenRouter / DeepSeek reasoning_content & reasoning_details，Anthropic 带签名 thinking 块） */
+  reasoningContent?: string;
+  reasoningDetails?: unknown[];
+  anthropicThinkingBlocks?: Array<Record<string, unknown>>;
 }
 
 // 模式定义

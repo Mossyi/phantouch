@@ -195,6 +195,12 @@ export interface TavernGenerationConfig {
   expandMessageActions?: boolean;
   /** Wave 43: ST `world_info_recursive` 全局默认启用世界书递归扫描 */
   worldbookDefaultRecursiveScan?: boolean;
+  /** Wave 60: ST `wiFormat` 是否同步包裹 `@D` (`in_chat`) 与 `outlet` 条目 */
+  worldbookWiFormatWrapAll?: boolean;
+  /** Wave 60: ST `world_info_use_group_scoring` 全局默认启用互斥分组关键词打分 */
+  worldbookDefaultUseGroupScoring?: boolean;
+  /** Wave 60: ST `prioritize_inclusion` 优先按互斥分组保护命中词条 */
+  worldbookPrioritizeInclusion?: boolean;
   /** Wave 44: ST `No Blur Effect` 关闭全局毛玻璃与重阴影以提帧省电 */
   reduceBlurEffects?: boolean;
   /** Wave 44: ST `Chat Width` 聊天画布宽度百分比（60..100，默认 100） */
@@ -576,6 +582,9 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
     ...(raw.collapseCodeBlocks === true ? { collapseCodeBlocks: true } : {}),
     ...(raw.expandMessageActions === true ? { expandMessageActions: true } : {}),
     ...(raw.worldbookDefaultRecursiveScan === true ? { worldbookDefaultRecursiveScan: true } : {}),
+    ...(raw.worldbookWiFormatWrapAll === true ? { worldbookWiFormatWrapAll: true } : {}),
+    ...(raw.worldbookDefaultUseGroupScoring === true ? { worldbookDefaultUseGroupScoring: true } : {}),
+    ...(raw.worldbookPrioritizeInclusion === true ? { worldbookPrioritizeInclusion: true } : {}),
     ...(raw.reduceBlurEffects === true ? { reduceBlurEffects: true } : {}),
     ...(raw.chatWidthPercent !== undefined && Number(raw.chatWidthPercent) >= 60 && Number(raw.chatWidthPercent) < 100
       ? { chatWidthPercent: finiteNumber(raw.chatWidthPercent, 100, 60, 100, 0) }

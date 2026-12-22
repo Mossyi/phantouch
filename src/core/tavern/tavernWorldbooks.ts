@@ -23,7 +23,7 @@ export type TavernWorldbookPosition =
   | 'outlet';
 export type TavernWorldbookSelectiveLogic = 'and_any' | 'and_all' | 'not_any' | 'not_all';
 export type TavernWorldbookRole = 'system' | 'user' | 'assistant';
-export type TavernWorldbookTrigger = 'normal' | 'continue' | 'regenerate' | 'impersonate' | 'quiet';
+export type TavernWorldbookTrigger = 'normal' | 'continue' | 'regenerate' | 'swipe' | 'impersonate' | 'quiet';
 
 export interface TavernWorldbookCharacterFilter {
   isExclude?: boolean;
@@ -62,6 +62,8 @@ export interface TavernWorldbookScanData {
   characterName?: string;
   characterTags?: string[];
   trigger?: TavernWorldbookTrigger;
+  /** CCv3 `@@is_greeting N` 当前使用的开场白索引（0=首条开场白，1+=备用开场白） */
+  greetingIndex?: number;
 }
 
 export interface TavernWorldbookDroppedMatch {
@@ -122,7 +124,8 @@ export interface TavernWorldbookEntry {
   group?: string;
   groupOverride?: boolean;
   groupWeight?: number;
-  useGroupScoring?: boolean;
+  /** ST 三态互斥分组关键词打分：null/undefined = 跟随全局，true = 强制启用，false = 强制关闭 */
+  useGroupScoring?: boolean | null;
   /** ST 1.19 忽略单书 Token 预算（核心设定/状态栏规则永不被挤掉） */
   ignoreBudget?: boolean;
   /** ST 1.19 触发场景白名单 */
@@ -206,6 +209,10 @@ export interface TavernWorldbookMatchOptions {
   defaultMatchWholeWords?: boolean;
   /** Wave 43: ST `world_info_recursive` 全局默认开启递归扫描 */
   defaultRecursiveScan?: boolean;
+  /** Wave 60: ST `world_info_use_group_scoring` 全局默认启用互斥分组关键词打分 */
+  defaultUseGroupScoring?: boolean;
+  /** Wave 60: ST `prioritize_inclusion` 优先按互斥分组顺序/得分保护命中条目 */
+  prioritizeInclusion?: boolean;
   /** 外部真实向量检索命中的条目键（`${bookId}::${entryId}`） */
   vectorMatchedEntryKeys?: Set<string>;
   /** 向量语义激活阈值（默认 0.20） */
@@ -543,7 +550,7 @@ const mapPositionValue = (candidate: unknown): TavernWorldbookPosition | null =>
   return null;
 };
 
-const VALID_WB_TRIGGERS = new Set<TavernWorldbookTrigger>(['normal', 'continue', 'regenerate', 'impersonate', 'quiet']);
+const VALID_WB_TRIGGERS = new Set<TavernWorldbookTrigger>(['normal', 'continue', 'regenerate', 'swipe', 'impersonate', 'quiet']);
 
 const parseWorldbookTriggers = (value: unknown): TavernWorldbookTrigger[] | undefined => {
   if (!Array.isArray(value) || value.length === 0) return undefined;
@@ -628,6 +635,13 @@ export interface ParsedWorldbookDecorators {
   scanDepth?: number;
   activateOnlyAfter?: number;
   activateOnlyEvery?: number;
+  keepActivateAfterMatch?: boolean;
+  dontActivateAfterMatch?: boolean;
+  reverseDepth?: number;
+  isGreeting?: number;
+  useRegexOverride?: boolean;
+  caseSensitiveOverride?: boolean;
+  matchWholeWordsOverride?: boolean;
   position?: TavernWorldbookPosition;
   additionalKeys: string[];
   excludeKeys: string[];
@@ -635,33 +649,51 @@ export interface ParsedWorldbookDecorators {
   fallback: boolean;
 }
 
-const KNOWN_DECORATOR_LINE_RE = /^@@(activate|dont_activate|depth|role|scan_depth|activate_only_after|activate_only_every|position|additional_keys|exclude_keys|ignore_on_max_context|fallback)(?:\s+(.*))?$/i;
+const KNOWN_DECORATOR_LINE_RE = /^@@@(activate|dont_activate|depth|reverse_depth|role|scan_depth|activate_only_after|activate_only_every|keep_activate_after_match|dont_activate_after_match|is_greeting|position|inject_at|use_regex|case_sensitive|match_whole_words|additional_keys|exclude_keys|ignore_on_max_context|fallback)(?:\s+(.*))?$|^@@(activate|dont_activate|depth|reverse_depth|role|scan_depth|activate_only_after|activate_only_every|keep_activate_after_match|dont_activate_after_match|is_greeting|position|inject_at|use_regex|case_sensitive|match_whole_words|additional_keys|exclude_keys|ignore_on_max_context|fallback)(?:\s+(.*))?$/i;
+const ANY_DECORATOR_LINE_RE = /^@@@[a-zA-Z0-9_-]+(?:\s+.*)?$|^@@[a-zA-Z0-9_-]+(?:\s+.*)?$/;
 
 export const parseWorldbookDecorators = (
   rawContent: string,
   explicitDecorators?: unknown,
 ): ParsedWorldbookDecorators => {
   const found: string[] = [];
-  const rawEntries: Array<{ name: string; arg: string }> = [];
+  const rawEntries: Array<{ name: string; arg: string; isFallbackAt: boolean }> = [];
+  let lastPrimaryMatched = true;
 
-  const pushDecorator = (line: string) => {
-    const m = line.trim().match(KNOWN_DECORATOR_LINE_RE);
-    if (!m) return false;
-    const name = m[1].toLowerCase();
-    const arg = (m[2] || '').trim();
-    const token = arg ? `@@${name} ${arg}` : `@@${name}`;
-    if (!found.includes(token.slice(0, 120))) found.push(token.slice(0, 120));
-    rawEntries.push({ name, arg });
-    return true;
+  const pushDecorator = (line: string): boolean => {
+    const trimmed = line.trim();
+    const isTriple = trimmed.startsWith('@@@');
+    const m = trimmed.match(KNOWN_DECORATOR_LINE_RE);
+    if (m) {
+      const name = (m[1] || m[3] || '').toLowerCase();
+      const arg = (m[2] ?? m[4] ?? '').trim();
+      const prefix = isTriple ? '@@@' : '@@';
+      const token = arg ? `${prefix}${name} ${arg}` : `${prefix}${name}`;
+      if (!found.includes(token.slice(0, 120))) found.push(token.slice(0, 120));
+      if (!isTriple) {
+        rawEntries.push({ name, arg, isFallbackAt: false });
+        lastPrimaryMatched = true;
+      } else if (!lastPrimaryMatched) {
+        // CCv3 `@@@` 仅在前一条 `@@` 装饰器未被宿主识别时作为回退执行
+        rawEntries.push({ name, arg, isFallbackAt: true });
+        lastPrimaryMatched = true;
+      }
+      return true;
+    }
+    if (ANY_DECORATOR_LINE_RE.test(trimmed)) {
+      // CCv3 规范：所有未知 `@@` / `@@@` 装饰器行都必须剥离，禁止泄露进 LLM 提示词或阻断下方装饰器
+      if (!isTriple) lastPrimaryMatched = false;
+      const clean = trimmed.slice(0, 120);
+      if (!found.includes(clean)) found.push(clean);
+      return true;
+    }
+    return false;
   };
 
   if (Array.isArray(explicitDecorators)) {
     for (const d of explicitDecorators) {
       if (typeof d === 'string' && d.trim().startsWith('@@')) {
-        if (!pushDecorator(d)) {
-          const clean = d.trim().toLowerCase().slice(0, 80);
-          if (!found.includes(clean)) found.push(clean);
-        }
+        pushDecorator(d);
       }
     }
   }
@@ -680,24 +712,47 @@ export const parseWorldbookDecorators = (
   let forceActivate = false;
   let dontActivate = false;
   let depth: number | undefined;
+  let reverseDepth: number | undefined;
   let role: TavernWorldbookRole | undefined;
   let scanDepth: number | undefined;
   let activateOnlyAfter: number | undefined;
   let activateOnlyEvery: number | undefined;
+  let keepActivateAfterMatch = false;
+  let dontActivateAfterMatch = false;
+  let isGreeting: number | undefined;
+  let useRegexOverride: boolean | undefined;
+  let caseSensitiveOverride: boolean | undefined;
+  let matchWholeWordsOverride: boolean | undefined;
   let position: TavernWorldbookPosition | undefined;
   const additionalKeys: string[] = [];
   const excludeKeys: string[] = [];
   let ignoreOnMaxContext = false;
   let fallback = false;
 
+  const parseOptionalDecoBool = (arg: string): boolean => {
+    const low = arg.trim().toLowerCase();
+    return low !== 'false' && low !== '0' && low !== 'no' && low !== 'off';
+  };
+
   for (const { name, arg } of rawEntries) {
     if (name === 'activate') forceActivate = true;
     else if (name === 'dont_activate') dontActivate = true;
     else if (name === 'ignore_on_max_context') ignoreOnMaxContext = true;
     else if (name === 'fallback') fallback = true;
-    else if (name === 'depth') {
+    else if (name === 'keep_activate_after_match') keepActivateAfterMatch = true;
+    else if (name === 'dont_activate_after_match') dontActivateAfterMatch = true;
+    else if (name === 'use_regex') useRegexOverride = parseOptionalDecoBool(arg);
+    else if (name === 'case_sensitive') caseSensitiveOverride = parseOptionalDecoBool(arg);
+    else if (name === 'match_whole_words') matchWholeWordsOverride = parseOptionalDecoBool(arg);
+    else if (name === 'depth' || name === 'inject_at') {
       const n = Number(arg);
       if (Number.isFinite(n)) depth = Math.min(20, Math.max(0, Math.round(n)));
+    } else if (name === 'reverse_depth') {
+      const n = Number(arg);
+      if (Number.isFinite(n) && n >= 0) reverseDepth = Math.min(500, Math.round(n));
+    } else if (name === 'is_greeting') {
+      const n = Number(arg);
+      if (Number.isFinite(n) && n >= 0) isGreeting = Math.round(n);
     } else if (name === 'role') {
       const r = arg.toLowerCase();
       if (r === 'system' || r === 'user' || r === 'assistant') role = r;
@@ -730,10 +785,17 @@ export const parseWorldbookDecorators = (
     forceActivate,
     dontActivate,
     depth,
+    reverseDepth,
     role,
     scanDepth,
     activateOnlyAfter,
     activateOnlyEvery,
+    keepActivateAfterMatch,
+    dontActivateAfterMatch,
+    isGreeting,
+    useRegexOverride,
+    caseSensitiveOverride,
+    matchWholeWordsOverride,
     position,
     additionalKeys,
     excludeKeys,
@@ -847,7 +909,7 @@ export const normalizeTavernWorldbookEntry = (
   const rawDelayRec = ext.delay_until_recursion ?? raw.delayUntilRecursion ?? raw.delay_until_recursion;
   const delayUntilRecursion: boolean | number | undefined = rawDelayRec === true
     ? true
-    : (Number.isFinite(Number(rawDelayRec)) && Number(rawDelayRec) >= 1 ? Math.min(3, Math.round(Number(rawDelayRec))) : undefined);
+    : (Number.isFinite(Number(rawDelayRec)) && Number(rawDelayRec) >= 1 ? Math.min(10, Math.round(Number(rawDelayRec))) : undefined);
   const rawEntryScanDepth = ext.scan_depth ?? raw.scanDepth ?? raw.scan_depth;
   const entryScanDepth = rawEntryScanDepth !== null && rawEntryScanDepth !== undefined && rawEntryScanDepth !== '' && Number.isFinite(Number(rawEntryScanDepth)) && Number(rawEntryScanDepth) >= 1
     ? Math.min(40, Math.round(Number(rawEntryScanDepth)))
@@ -858,7 +920,7 @@ export const normalizeTavernWorldbookEntry = (
   const groupWeight = rawGroupWeight !== undefined && rawGroupWeight !== null && rawGroupWeight !== '' && Number.isFinite(Number(rawGroupWeight))
     ? Math.min(1000, Math.max(1, Math.round(Number(rawGroupWeight))))
     : undefined;
-  const useGroupScoring = raw.useGroupScoring === true || raw.use_group_scoring === true || ext.use_group_scoring === true;
+  const useGroupScoring = parseTriStateBoolean(raw.useGroupScoring, raw.use_group_scoring, ext.use_group_scoring);
   const ignoreBudget = raw.ignoreBudget === true || raw.ignore_budget === true || ext.ignore_budget === true;
   const triggers = parseWorldbookTriggers(ext.triggers ?? raw.triggers);
   const characterFilter = parseCharacterFilter(ext.characterFilter ?? raw.characterFilter);
@@ -898,7 +960,7 @@ export const normalizeTavernWorldbookEntry = (
     ...(group ? { group } : {}),
     ...(groupOverride ? { groupOverride: true } : {}),
     ...(groupWeight !== undefined && groupWeight !== 100 ? { groupWeight } : {}),
-    ...(useGroupScoring ? { useGroupScoring: true } : {}),
+    ...(useGroupScoring !== null ? { useGroupScoring } : {}),
     ...(ignoreBudget ? { ignoreBudget: true } : {}),
     ...(triggers ? { triggers } : {}),
     ...(characterFilter ? { characterFilter } : {}),
@@ -1268,6 +1330,7 @@ const countKeywordScore = (
 const resolveInclusionGroups = (
   candidates: Array<{ match: TavernWorldbookMatch; score: number }>,
   rng: () => number,
+  defaultUseGroupScoring = false,
 ): TavernWorldbookMatch[] => {
   const grouped = new Map<string, number[]>();
   candidates.forEach((item, idx) => {
@@ -1290,6 +1353,10 @@ const resolveInclusionGroups = (
     // 1. groupOverride 优先：按 priority 降序，其次 groupWeight 降序
     const overrides = alive.filter((idx) => candidates[idx].match.entry.groupOverride === true);
     let winner: number;
+    const groupScoringEnabled = alive.some((idx) => {
+      const entryFlag = candidates[idx].match.entry.useGroupScoring;
+      return entryFlag === null || entryFlag === undefined ? defaultUseGroupScoring : entryFlag === true;
+    });
     if (overrides.length > 0) {
       overrides.sort((a, b) => {
         const prioDiff = candidates[b].match.entry.priority - candidates[a].match.entry.priority;
@@ -1297,7 +1364,7 @@ const resolveInclusionGroups = (
         return (candidates[b].match.entry.groupWeight ?? 100) - (candidates[a].match.entry.groupWeight ?? 100);
       });
       winner = overrides[0];
-    } else if (alive.some((idx) => candidates[idx].match.entry.useGroupScoring === true)) {
+    } else if (groupScoringEnabled) {
       // 2. 关键词命中分（useGroupScoring）：高分胜出，同分按 groupWeight / priority
       const sorted = [...alive].sort((a, b) => {
         const scoreDiff = candidates[b].score - candidates[a].score;
@@ -1397,15 +1464,26 @@ const evaluateWorldbookEligibility = (
   const decoration = parseWorldbookDecorators(entry.content, entry.decorators);
   const stale = rawTiming?.activatedAtTurn !== undefined && (
     turnCount < rawTiming.activatedAtTurn
-    || (turnCount === rawTiming.activatedAtTurn && scanData?.trigger === 'regenerate')
+    || (turnCount === rawTiming.activatedAtTurn && (scanData?.trigger === 'regenerate' || scanData?.trigger === 'swipe'))
   );
   const timing = stale ? undefined : rawTiming;
-  const sticky = Boolean(timing?.stickyUntilTurn && turnCount <= timing.stickyUntilTurn);
+  const sticky = Boolean(
+    (timing?.stickyUntilTurn && turnCount <= timing.stickyUntilTurn)
+    || (decoration.keepActivateAfterMatch && timing?.activatedAtTurn !== undefined && turnCount >= timing.activatedAtTurn),
+  );
   const cooldown = !sticky && Boolean(timing?.cooldownUntilTurn && turnCount <= timing.cooldownUntilTurn);
-  const eligible = entry.enabled && !decoration.dontActivate && !cooldown
+  const blockedByOnce = Boolean(
+    decoration.dontActivateAfterMatch && timing?.activatedAtTurn !== undefined && turnCount > timing.activatedAtTurn,
+  );
+  const greetingBlocked = decoration.isGreeting !== undefined && (
+    scanData?.greetingIndex !== undefined
+      ? scanData.greetingIndex !== decoration.isGreeting
+      : decoration.isGreeting > 0
+  );
+  const eligible = entry.enabled && !decoration.dontActivate && !cooldown && !blockedByOnce && !greetingBlocked
     && !(entry.delay && messageCount < entry.delay)
     && !(decoration.activateOnlyAfter !== undefined && messageCount < decoration.activateOnlyAfter)
-    && !(decoration.activateOnlyEvery !== undefined && (turnCount <= 0 || turnCount % decoration.activateOnlyEvery !== 0))
+    && !(decoration.activateOnlyEvery !== undefined && (messageCount <= 0 || messageCount % decoration.activateOnlyEvery !== 0))
     && !(entry.triggers?.length && scanData?.trigger && !entry.triggers.includes(scanData.trigger))
     && matchesCharacterFilter(entry, scanData)
     && matchesPersonaFilter(entry, scanData);
@@ -1521,7 +1599,7 @@ export const matchTavernWorldbooks = (
   const maxMinActDepth = Math.min(messages.length || 1, depthCap > 0 ? depthCap : 40);
   const hasAnyRecursiveBook = options.defaultRecursiveScan === true || activeBooks.some((b) => b.recursiveScan === true);
   const maxGlobalPasses = hasAnyRecursiveBook
-    ? 1 + Math.min(5, Math.max(1, Math.round(options.maxRecursionSteps ?? 3)))
+    ? 1 + Math.min(10, Math.max(1, Math.round(options.maxRecursionSteps ?? 3)))
     : 1;
 
   const runScanPass = (depthBonus: number) => {
@@ -1601,15 +1679,23 @@ export const matchTavernWorldbooks = (
           const combinedKeywords = parsedDeco.additionalKeys.length > 0
             ? Array.from(new Set([...entry.keywords, ...parsedDeco.additionalKeys]))
             : entry.keywords;
-          const resolvedCaseSensitive = entry.caseSensitive === null || entry.caseSensitive === undefined
-            ? Boolean(options.defaultCaseSensitive)
-            : entry.caseSensitive;
-          const resolvedMatchWholeWords = entry.matchWholeWords === null || entry.matchWholeWords === undefined
-            ? Boolean(options.defaultMatchWholeWords)
-            : entry.matchWholeWords;
+          const resolvedCaseSensitive = parsedDeco.caseSensitiveOverride !== undefined
+            ? parsedDeco.caseSensitiveOverride
+            : (entry.caseSensitive === null || entry.caseSensitive === undefined
+                ? Boolean(options.defaultCaseSensitive)
+                : entry.caseSensitive);
+          const resolvedMatchWholeWords = parsedDeco.matchWholeWordsOverride !== undefined
+            ? parsedDeco.matchWholeWordsOverride
+            : (entry.matchWholeWords === null || entry.matchWholeWords === undefined
+                ? Boolean(options.defaultMatchWholeWords)
+                : entry.matchWholeWords);
+          const resolvedUseRegex = parsedDeco.useRegexOverride !== undefined
+            ? parsedDeco.useRegexOverride
+            : entry.useRegex;
           const effectiveMatchEntry = (
             resolvedCaseSensitive !== entry.caseSensitive
             || resolvedMatchWholeWords !== entry.matchWholeWords
+            || resolvedUseRegex !== entry.useRegex
             || parsedDeco.additionalKeys.length > 0
           )
             ? {
@@ -1617,6 +1703,7 @@ export const matchTavernWorldbooks = (
                 keywords: combinedKeywords,
                 caseSensitive: resolvedCaseSensitive,
                 matchWholeWords: resolvedMatchWholeWords,
+                useRegex: resolvedUseRegex,
               }
             : entry;
           const effectiveProb = entry.useProbability === false ? 100 : (entry.probability ?? 100);
@@ -1693,13 +1780,17 @@ export const matchTavernWorldbooks = (
 
           if (!triggered) continue;
           matchedIds.add(key);
+          const resolvedReverseDepth = parsedDeco.reverseDepth !== undefined
+            ? Math.min(20, Math.max(0, messageCount - parsedDeco.reverseDepth))
+            : undefined;
+          const resolvedDecoDepth = parsedDeco.depth ?? resolvedReverseDepth;
           const resolvedEntry: TavernWorldbookEntry = {
             ...entry,
             ...(cleanBody !== entry.content ? { content: cleanBody } : {}),
-            ...(parsedDeco.position ? { position: parsedDeco.position } : (parsedDeco.depth !== undefined ? { position: 'in_chat' } : {})),
-            ...(parsedDeco.depth !== undefined ? { depth: parsedDeco.depth } : {}),
+            ...(parsedDeco.position ? { position: parsedDeco.position } : (resolvedDecoDepth !== undefined ? { position: 'in_chat' } : {})),
+            ...(resolvedDecoDepth !== undefined ? { depth: resolvedDecoDepth } : {}),
             ...(parsedDeco.role ? { role: parsedDeco.role } : {}),
-            ...(parsedDeco.ignoreOnMaxContext ? { ignoreBudget: false } : {}),
+            ...(parsedDeco.ignoreOnMaxContext ? { ignoreBudget: false, decorators: Array.from(new Set([...(entry.decorators || []), '@@ignore_on_max_context'])) } : {}),
           };
           const parentSources = pass > 0 ? recursionSources.slice() : [];
           const baseText = [entryBaseScan, globalExtraScan, extraScan].filter(Boolean).join('\n');
@@ -1730,7 +1821,7 @@ export const matchTavernWorldbooks = (
         }
       }
       if (passCandidates.length === 0) break;
-      const passWinners = resolveInclusionGroups(passCandidates, rng);
+      const passWinners = resolveInclusionGroups(passCandidates, rng, options.defaultUseGroupScoring === true);
       const passWinnerKeys = new Set(passWinners.map((m) => `${m.bookId}::${m.entry.id}`));
       let newlyAddedText = '';
       for (const cand of passCandidates) {
@@ -1787,14 +1878,24 @@ export const matchTavernWorldbooks = (
         if (parsedDeco.excludeKeys.length > 0) {
           const extraScan = buildEntryExtraScanText(entry, options.scanData);
           const effectiveScanText = [fallbackBaseScan, globalExtraScan, extraScan].filter(Boolean).join('\n');
+          const resolvedCaseSensitive = parsedDeco.caseSensitiveOverride !== undefined
+            ? parsedDeco.caseSensitiveOverride
+            : (entry.caseSensitive === null || entry.caseSensitive === undefined
+                ? Boolean(options.defaultCaseSensitive)
+                : entry.caseSensitive);
+          const resolvedMatchWholeWords = parsedDeco.matchWholeWordsOverride !== undefined
+            ? parsedDeco.matchWholeWordsOverride
+            : (entry.matchWholeWords === null || entry.matchWholeWords === undefined
+                ? Boolean(options.defaultMatchWholeWords)
+                : entry.matchWholeWords);
           const effectiveMatchEntry = (
-            (!entry.caseSensitive && options.defaultCaseSensitive)
-            || (!entry.matchWholeWords && options.defaultMatchWholeWords)
+            resolvedCaseSensitive !== entry.caseSensitive
+            || resolvedMatchWholeWords !== entry.matchWholeWords
           )
             ? {
                 ...entry,
-                caseSensitive: entry.caseSensitive || Boolean(options.defaultCaseSensitive),
-                matchWholeWords: entry.matchWholeWords || Boolean(options.defaultMatchWholeWords),
+                caseSensitive: resolvedCaseSensitive,
+                matchWholeWords: resolvedMatchWholeWords,
               }
             : entry;
           if (effectiveScanText && parsedDeco.excludeKeys.some((ek) => containsKeyword(effectiveScanText, ek, effectiveMatchEntry, options.macroContext))) {
@@ -1802,20 +1903,25 @@ export const matchTavernWorldbooks = (
           }
         }
 
-        const prob = entry.probability ?? 100;
+        const prob = entry.useProbability === false ? 100 : (entry.probability ?? 100);
         if (!isStickyActive && prob < 100 && rng() * 100 >= prob) {
           failedProbIds.add(key);
           continue;
         }
 
         matchedIds.add(key);
+        const resolvedFallbackDepth = parsedDeco.depth ?? (
+          parsedDeco.reverseDepth !== undefined
+            ? Math.min(20, Math.max(0, messageCount - parsedDeco.reverseDepth))
+            : undefined
+        );
         const resolvedEntry: TavernWorldbookEntry = {
           ...entry,
           ...(parsedDeco.body !== entry.content ? { content: parsedDeco.body } : {}),
-          ...(parsedDeco.position ? { position: parsedDeco.position } : (parsedDeco.depth !== undefined ? { position: 'in_chat' } : {})),
-          ...(parsedDeco.depth !== undefined ? { depth: parsedDeco.depth } : {}),
+          ...(parsedDeco.position ? { position: parsedDeco.position } : (resolvedFallbackDepth !== undefined ? { position: 'in_chat' } : {})),
+          ...(resolvedFallbackDepth !== undefined ? { depth: resolvedFallbackDepth } : {}),
           ...(parsedDeco.role ? { role: parsedDeco.role } : {}),
-          ...(parsedDeco.ignoreOnMaxContext ? { ignoreBudget: false } : {}),
+          ...(parsedDeco.ignoreOnMaxContext ? { ignoreBudget: false, decorators: Array.from(new Set([...(entry.decorators || []), '@@ignore_on_max_context'])) } : {}),
         };
         candidates.push({
           match: { bookId: book.id, bookName: book.name, entry: resolvedEntry },
@@ -1828,7 +1934,7 @@ export const matchTavernWorldbooks = (
   }
 
   // 解析 ST 1.19 互斥分组（Inclusion Groups）
-  const groupWinners = resolveInclusionGroups(candidates, rng);
+  const groupWinners = resolveInclusionGroups(candidates, rng, options.defaultUseGroupScoring === true);
   const matchKey = (match: TavernWorldbookMatch) => `${match.bookId}::${match.entry.id}`;
   const winningKeys = new Set(groupWinners.map(matchKey));
   let changed = true;
@@ -1862,12 +1968,17 @@ export const matchTavernWorldbooks = (
     || activeBooks.find((b) => b.insertionStrategy && b.insertionStrategy !== 'even')?.insertionStrategy
     || 'even';
 
-  // 蓝灯常驻（constant）与 ignoreBudget 核心规则/状态栏优先保护，其次遵循 insertionStrategy（角色书优先 / 全局书优先 / 均衡）
+  // 蓝灯常驻（constant）与 ignoreBudget 核心规则/状态栏优先保护，其次遵循 prioritizeInclusion 与 insertionStrategy
   return resolvedMatches.sort((left, right) => {
     const ignoreDiff = Number(Boolean(right.entry.ignoreBudget)) - Number(Boolean(left.entry.ignoreBudget));
     if (ignoreDiff !== 0) return ignoreDiff;
     const constDiff = Number(Boolean(right.entry.constant)) - Number(Boolean(left.entry.constant));
     if (constDiff !== 0) return constDiff;
+    if (options.prioritizeInclusion === true) {
+      const leftInGroup = Number(Boolean(left.entry.group?.trim()));
+      const rightInGroup = Number(Boolean(right.entry.group?.trim()));
+      if (rightInGroup !== leftInGroup) return rightInGroup - leftInGroup;
+    }
     if (strategy === 'character_first' || strategy === 'global_first') {
       const leftBound = Number(Boolean(charBoundMap.get(`${left.bookId}::${left.entry.id}`)));
       const rightBound = Number(Boolean(charBoundMap.get(`${right.bookId}::${right.entry.id}`)));
@@ -1914,7 +2025,7 @@ export const buildTavernWorldbookInjection = (
         rawTiming?.activatedAtTurn !== undefined
         && (
           turnCount < rawTiming.activatedAtTurn
-          || (turnCount === rawTiming.activatedAtTurn && options.scanData?.trigger === 'regenerate')
+          || (turnCount === rawTiming.activatedAtTurn && (options.scanData?.trigger === 'regenerate' || options.scanData?.trigger === 'swipe'))
         ),
       );
       if (isStale) staleTimingKeys.add(key);
@@ -2014,6 +2125,11 @@ export const buildTavernWorldbookInjection = (
       });
     }
     let body = expanded.slice(0, charsLeft - heading.length);
+    const dropOnOverflow = Boolean(match.entry.decorators?.some((d) => /^@@ignore_on_max_context\b/i.test(d.trim())));
+    if (dropOnOverflow && (body.length < expanded.length || blockCost(body) > remaining)) {
+      noteDrop();
+      continue;
+    }
     if (blockCost(body) > remaining) {
       const points = Array.from(body);
       let lo = 0;
@@ -2282,7 +2398,7 @@ export interface CardEmbeddedWorldbookSource {
     content: string;
     enabled: boolean;
     constant?: boolean;
-    caseSensitive?: boolean;
+    caseSensitive?: boolean | null;
     order?: number;
     priority?: number;
     position?: TavernWorldbookPosition;
@@ -2290,9 +2406,10 @@ export interface CardEmbeddedWorldbookSource {
     depth?: number;
     role?: TavernWorldbookRole;
     selectiveLogic?: TavernWorldbookSelectiveLogic;
-    matchWholeWords?: boolean;
+    matchWholeWords?: boolean | null;
     useRegex?: boolean;
     probability?: number;
+    useProbability?: boolean;
     sticky?: number;
     cooldown?: number;
     delay?: number;
@@ -2303,10 +2420,11 @@ export interface CardEmbeddedWorldbookSource {
     group?: string;
     groupOverride?: boolean;
     groupWeight?: number;
-    useGroupScoring?: boolean;
+    useGroupScoring?: boolean | null;
     ignoreBudget?: boolean;
     triggers?: TavernWorldbookTrigger[];
     characterFilter?: TavernWorldbookCharacterFilter;
+    personaFilter?: TavernWorldbookPersonaFilter;
     matchPersonaDescription?: boolean;
     matchCharacterDescription?: boolean;
     matchCharacterPersonality?: boolean;

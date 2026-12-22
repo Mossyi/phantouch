@@ -53,6 +53,7 @@ import { TavernAvatar } from './TavernAvatar';
 import { TavernAudioPlayer } from './TavernAudioPlayer';
 import { formatShockBadgeLabel, isShockHardwareToolName } from '../../core/tavern/tavernShockTagBridge';
 import { blockExternalMediaInMarkup, isRemoteExternalMediaUrl } from '../../core/tavern/tavernExternalMedia';
+import { loadTavernReasoningTemplateConfig } from '../../core/tavern/tavernReasoningTemplates';
 import type { ChatMsg } from './TavernChatTab';
 
 export const isTavernErrorMessage = (msg: Pick<ChatMsg, 'id' | 'role'>): boolean => (
@@ -688,7 +689,7 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
         {msg.isSeseBoosted && <span className="text-[9px] font-mono text-pink-600 font-bold block mb-0.5">🔥 [狂暴瑟瑟增强回复]</span>}
         {!isUser && isGroupScene && <span className="text-[9px] font-mono text-violet-700 block mb-0.5">{messageSpeaker.name} 发言</span>}
 
-        {!isUser && (msg.thinking || editingThinking) && (
+        {!isUser && (msg.thinking || editingThinking || (!isTavernErrorMessage(msg) && loadTavernReasoningTemplateConfig().showHidden === true)) && (
           <div className={`rounded-xl border text-[10px] overflow-hidden ${showImmersive ? 'border-rose-300/25 bg-black/25 text-rose-100/90' : 'border-purple-200/80 bg-purple-50/50 text-slate-600'}`}>
             <div className="flex items-center justify-between gap-1 px-2.5 py-1.5">
               <button
@@ -708,10 +709,9 @@ export const TavernMessageItem: React.FC<TavernMessageItemProps> = React.memo(({
                       showImmersive ? 'bg-white/10 text-amber-200' : 'bg-purple-100/80 text-purple-700'
                     }`}
                   >
-                    {(msg.thinking || '').length}字
-                    {typeof msg.thinkingDurationMs === 'number' && msg.thinkingDurationMs > 0
-                      ? ` · ${(msg.thinkingDurationMs / 1000).toFixed(1)}s`
-                      : ''}
+                    {msg.thinking
+                      ? `${msg.thinking.length}字${typeof msg.thinkingDurationMs === 'number' && msg.thinkingDurationMs > 0 ? ` · ${(msg.thinkingDurationMs / 1000).toFixed(1)}s` : ''}`
+                      : '已隐藏 / 无内容'}
                   </span>
                   <ChevronDown className={`h-3 w-3 shrink-0 transition-transform ${thinkingOpen ? 'rotate-180' : ''}`} />
                 </span>

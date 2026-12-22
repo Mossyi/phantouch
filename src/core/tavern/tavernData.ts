@@ -671,22 +671,46 @@ export const normalizeTavernCard = (value: unknown): TavernCharacterCard | null 
           ? Math.min(1000, Math.round(Number(entry.groupWeight)))
           : undefined;
         const triggers = Array.isArray(entry.triggers)
-          ? entry.triggers.filter((t): t is 'normal' | 'continue' | 'regenerate' | 'impersonate' | 'quiet' =>
-              t === 'normal' || t === 'continue' || t === 'regenerate' || t === 'impersonate' || t === 'quiet')
+          ? entry.triggers.filter((t): t is 'normal' | 'continue' | 'regenerate' | 'swipe' | 'impersonate' | 'quiet' =>
+              t === 'normal' || t === 'continue' || t === 'regenerate' || t === 'swipe' || t === 'impersonate' || t === 'quiet')
           : undefined;
-        const characterFilter = entry.characterFilter && typeof entry.characterFilter === 'object'
+        const cleanFilterArr = (arr: unknown) => (
+          Array.isArray(arr)
+            ? arr.filter((s): s is string => typeof s === 'string' && Boolean(s.trim())).map((s) => s.trim()).slice(0, 40)
+            : []
+        );
+        const rawCf = entry.characterFilter && typeof entry.characterFilter === 'object' ? entry.characterFilter : null;
+        const cfNames = rawCf ? cleanFilterArr(rawCf.names) : [];
+        const cfTags = rawCf ? cleanFilterArr(rawCf.tags) : [];
+        const cfReqNames = rawCf ? cleanFilterArr(rawCf.requiredNames) : [];
+        const cfReqTags = rawCf ? cleanFilterArr(rawCf.requiredTags) : [];
+        const cfExcNames = rawCf ? cleanFilterArr(rawCf.excludedNames) : [];
+        const cfExcTags = rawCf ? cleanFilterArr(rawCf.excludedTags) : [];
+        const characterFilter = rawCf && (cfNames.length || cfTags.length || cfReqNames.length || cfReqTags.length || cfExcNames.length || cfExcTags.length)
           ? {
-              ...(entry.characterFilter.isExclude === true ? { isExclude: true } : {}),
-              ...(Array.isArray(entry.characterFilter.names) && entry.characterFilter.names.length > 0
-                ? { names: entry.characterFilter.names.filter((s): s is string => typeof s === 'string' && Boolean(s.trim())).slice(0, 40) }
-                : {}),
-              ...(Array.isArray(entry.characterFilter.tags) && entry.characterFilter.tags.length > 0
-                ? { tags: entry.characterFilter.tags.filter((s): s is string => typeof s === 'string' && Boolean(s.trim())).slice(0, 40) }
-                : {}),
+              ...(rawCf.isExclude === true ? { isExclude: true } : {}),
+              ...(cfNames.length ? { names: cfNames } : {}),
+              ...(cfTags.length ? { tags: cfTags } : {}),
+              ...(cfReqNames.length ? { requiredNames: cfReqNames } : {}),
+              ...(cfReqTags.length ? { requiredTags: cfReqTags } : {}),
+              ...(cfExcNames.length ? { excludedNames: cfExcNames } : {}),
+              ...(cfExcTags.length ? { excludedTags: cfExcTags } : {}),
+            }
+          : undefined;
+        const rawPf = entry.personaFilter && typeof entry.personaFilter === 'object' ? entry.personaFilter : null;
+        const pfNames = rawPf ? cleanFilterArr(rawPf.names) : [];
+        const pfReqNames = rawPf ? cleanFilterArr(rawPf.requiredNames) : [];
+        const pfExcNames = rawPf ? cleanFilterArr(rawPf.excludedNames) : [];
+        const personaFilter = rawPf && (pfNames.length || pfReqNames.length || pfExcNames.length)
+          ? {
+              ...(rawPf.isExclude === true ? { isExclude: true } : {}),
+              ...(pfNames.length ? { names: pfNames } : {}),
+              ...(pfReqNames.length ? { requiredNames: pfReqNames } : {}),
+              ...(pfExcNames.length ? { excludedNames: pfExcNames } : {}),
             }
           : undefined;
         const decorators = Array.isArray(entry.decorators)
-          ? entry.decorators.filter((d): d is string => typeof d === 'string' && d.trim().startsWith('@@')).slice(0, 10)
+          ? entry.decorators.filter((d): d is string => typeof d === 'string' && d.trim().startsWith('@@')).slice(0, 16)
           : undefined;
         return {
           id: typeof entry.id === 'string' ? entry.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 100) || `cardbook_${index}` : `cardbook_${index}`,
@@ -695,16 +719,17 @@ export const normalizeTavernCard = (value: unknown): TavernCharacterCard | null 
           ...(secondaryKeywords.length > 0 ? { secondaryKeywords } : {}),
           content: entry.content.trim().slice(0, 12_000),
           ...(constant ? { constant: true } : {}),
-          ...(entry.caseSensitive === true ? { caseSensitive: true } : {}),
+          ...(typeof entry.caseSensitive === 'boolean' ? { caseSensitive: entry.caseSensitive } : {}),
           ...(Number.isFinite(Number(entry.order)) ? { order: Math.min(9999, Math.max(0, Math.round(Number(entry.order)))) } : {}),
           ...(position ? { position } : {}),
           ...(outletName ? { outletName } : {}),
           ...(Number.isFinite(Number(entry.depth)) ? { depth: Math.min(20, Math.max(0, Math.round(Number(entry.depth)))) } : {}),
           ...(role ? { role } : {}),
           ...(selectiveLogic ? { selectiveLogic } : {}),
-          ...(entry.matchWholeWords === true ? { matchWholeWords: true } : {}),
+          ...(typeof entry.matchWholeWords === 'boolean' ? { matchWholeWords: entry.matchWholeWords } : {}),
           ...(entry.useRegex === true ? { useRegex: true } : {}),
           ...(Number.isFinite(Number(entry.probability)) && Number(entry.probability) >= 0 && Number(entry.probability) < 100 ? { probability: Math.round(Number(entry.probability)) } : {}),
+          ...(entry.useProbability === false ? { useProbability: false } : {}),
           ...(Number.isFinite(Number(entry.sticky)) && Number(entry.sticky) > 0 ? { sticky: Math.min(50, Math.round(Number(entry.sticky))) } : {}),
           ...(Number.isFinite(Number(entry.cooldown)) && Number(entry.cooldown) > 0 ? { cooldown: Math.min(50, Math.round(Number(entry.cooldown))) } : {}),
           ...(Number.isFinite(Number(entry.delay)) && Number(entry.delay) > 0 ? { delay: Math.min(50, Math.round(Number(entry.delay))) } : {}),
@@ -715,10 +740,11 @@ export const normalizeTavernCard = (value: unknown): TavernCharacterCard | null 
           ...(group ? { group } : {}),
           ...(entry.groupOverride === true ? { groupOverride: true } : {}),
           ...(groupWeight !== undefined && groupWeight !== 100 ? { groupWeight } : {}),
-          ...(entry.useGroupScoring === true ? { useGroupScoring: true } : {}),
+          ...(typeof entry.useGroupScoring === 'boolean' ? { useGroupScoring: entry.useGroupScoring } : {}),
           ...(entry.ignoreBudget === true ? { ignoreBudget: true } : {}),
           ...(triggers && triggers.length > 0 ? { triggers } : {}),
-          ...(characterFilter && (characterFilter.names?.length || characterFilter.tags?.length) ? { characterFilter } : {}),
+          ...(characterFilter ? { characterFilter } : {}),
+          ...(personaFilter ? { personaFilter } : {}),
           ...(entry.matchPersonaDescription === true ? { matchPersonaDescription: true } : {}),
           ...(entry.matchCharacterDescription === true ? { matchCharacterDescription: true } : {}),
           ...(entry.matchCharacterPersonality === true ? { matchCharacterPersonality: true } : {}),
@@ -787,13 +813,53 @@ export const normalizeTavernCard = (value: unknown): TavernCharacterCard | null 
   const preferredProfileId = safeTavernId(card.preferredProfileId);
   const preferredPresetId = safeTavernId(card.preferredPresetId);
   const lastChattedAt = Number(card.lastChattedAt);
+  const ratingRaw = Number(card.rating);
+  const rating = Number.isFinite(ratingRaw) && ratingRaw >= 1 && ratingRaw <= 5 ? Math.round(ratingRaw) : undefined;
+  const createdAtRaw = Number(card.createdAt);
+  const createdAt = Number.isFinite(createdAtRaw) && createdAtRaw > 0 ? Math.round(createdAtRaw) : undefined;
+  const rpgTwists = Array.isArray(card.rpgTwists)
+    ? card.rpgTwists
+        .filter((t): t is { id?: string; text: string } => Boolean(t && typeof t === 'object' && typeof t.text === 'string' && t.text.trim()))
+        .slice(0, 30)
+        .map((t) => ({
+          ...(typeof t.id === 'string' && t.id.trim() ? { id: t.id.trim().slice(0, 64) } : {}),
+          text: t.text.trim().slice(0, 500),
+        }))
+    : undefined;
+  const ALLOWED_V3_ASSET_RE = /^data:(?:image|audio|video|font|text|application\/(?:octet-stream|json))\//i;
   const v3Assets = card.v3Assets && typeof card.v3Assets === 'object' && !Array.isArray(card.v3Assets)
     ? Object.fromEntries(
         Object.entries(card.v3Assets as Record<string, unknown>)
-          .filter(([k, v]) => typeof k === 'string' && k.trim() && typeof v === 'string' && v.startsWith('data:image/') && v.length <= 420_000)
-          .slice(0, 16)
+          .filter(([k, v]) => typeof k === 'string' && k.trim() && typeof v === 'string' && ALLOWED_V3_ASSET_RE.test(v) && v.length <= 1_200_000)
+          .slice(0, 32)
           .map(([k, v]) => [k.trim().slice(0, 120), v as string]),
       )
+    : undefined;
+  const v3AssetTypes = card.v3AssetTypes && typeof card.v3AssetTypes === 'object' && !Array.isArray(card.v3AssetTypes)
+    ? Object.fromEntries(
+        Object.entries(card.v3AssetTypes as Record<string, unknown>)
+          .filter(([k, v]) => typeof k === 'string' && k.trim() && typeof v === 'string' && v.trim())
+          .slice(0, 32)
+          .map(([k, v]) => [k.trim().slice(0, 120), (v as string).trim().slice(0, 64)]),
+      )
+    : undefined;
+  const ccv3CreationDate = Number.isFinite(Number(card.ccv3CreationDate)) && Number(card.ccv3CreationDate) > 0
+    ? Math.round(Number(card.ccv3CreationDate))
+    : undefined;
+  const ccv3ModificationDate = Number.isFinite(Number(card.ccv3ModificationDate)) && Number(card.ccv3ModificationDate) > 0
+    ? Math.round(Number(card.ccv3ModificationDate))
+    : undefined;
+  const ccv3Sources = normalizeTextList(card.ccv3Sources, 20, 500);
+  const creatorNotesMultilingual = card.creatorNotesMultilingual && typeof card.creatorNotesMultilingual === 'object' && !Array.isArray(card.creatorNotesMultilingual)
+    ? Object.fromEntries(
+        Object.entries(card.creatorNotesMultilingual as Record<string, unknown>)
+          .filter(([k, v]) => typeof k === 'string' && /^[a-zA-Z0-9_-]{2,24}$/.test(k.trim()) && typeof v === 'string' && v.trim())
+          .slice(0, 20)
+          .map(([k, v]) => [k.trim(), (v as string).slice(0, 16_000)]),
+      )
+    : undefined;
+  const primaryWorldName = typeof card.primaryWorldName === 'string' && card.primaryWorldName.trim()
+    ? card.primaryWorldName.trim().slice(0, 120)
     : undefined;
   return {
     id,
@@ -803,7 +869,10 @@ export const normalizeTavernCard = (value: unknown): TavernCharacterCard | null 
     tag: typeof card.tag === 'string' ? card.tag.slice(0, 120) : '酒馆角色',
     ...(tags ? { tags } : {}),
     ...(card.pinned === true ? { pinned: true } : {}),
+    ...(rating !== undefined ? { rating } : {}),
+    ...(createdAt !== undefined ? { createdAt } : {}),
     ...(Number.isFinite(lastChattedAt) && lastChattedAt > 0 ? { lastChattedAt: Math.round(lastChattedAt) } : {}),
+    ...(rpgTwists && rpgTwists.length > 0 ? { rpgTwists } : {}),
     ...(regexScripts && regexScripts.length > 0 ? { regexScripts } : {}),
     ...(pixelTavernPresets && pixelTavernPresets.length > 0 ? { pixelTavernPresets } : {}),
     description: typeof card.description === 'string' ? card.description.slice(0, 32_000) : '',
@@ -832,6 +901,12 @@ export const normalizeTavernCard = (value: unknown): TavernCharacterCard | null 
     sceneWallpaperBlur: normalizeSceneWallpaperBlur(card.sceneWallpaperBlur),
     expressions: normalizeExpressions(card.expressions),
     ...(v3Assets && Object.keys(v3Assets).length > 0 ? { v3Assets } : {}),
+    ...(v3AssetTypes && Object.keys(v3AssetTypes).length > 0 ? { v3AssetTypes } : {}),
+    ...(ccv3CreationDate !== undefined ? { ccv3CreationDate } : {}),
+    ...(ccv3ModificationDate !== undefined ? { ccv3ModificationDate } : {}),
+    ...(ccv3Sources && ccv3Sources.length > 0 ? { ccv3Sources } : {}),
+    ...(creatorNotesMultilingual && Object.keys(creatorNotesMultilingual).length > 0 ? { creatorNotesMultilingual } : {}),
+    ...(primaryWorldName ? { primaryWorldName } : {}),
     dzmmPublishMeta: card.dzmmPublishMeta && typeof card.dzmmPublishMeta === 'object'
       ? {
           visibility: ['private', 'unlisted', 'public'].includes(String(card.dzmmPublishMeta.visibility))

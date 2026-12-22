@@ -46,9 +46,56 @@ export const TavernDataBankPanel: React.FC<TavernDataBankPanelProps> = ({
   const [dbTitle, setDbTitle] = useState('');
   const [dbContent, setDbContent] = useState('');
   const [dbDelimiter, setDbDelimiter] = useState('');
+  const [dbChunkSize, setDbChunkSize] = useState(500);
+  const [dbChunkOverlap, setDbChunkOverlap] = useState(80);
   const [dbBindCardId, setDbBindCardId] = useState('');
   const [dbScopeFilter, setDbScopeFilter] = useState<'all' | TavernDataBankScope>('all');
   const [dbQuery, setDbQuery] = useState('');
+  const [activeSessionKey, setActiveSessionKey] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    let cancelled = false;
+    const activeCard = TavernStore.getInstance().getActiveCard();
+    if (!activeCard?.id) {
+      setActiveSessionKey(undefined);
+      return;
+    }
+    void readPersistedTavernActiveBranchId(activeCard.id).then((branchId) => {
+      if (!cancelled) {
+        setActiveSessionKey(branchId ? `${activeCard.id}_${branchId}` : undefined);
+      }
+    }).catch(() => {
+      if (!cancelled) setActiveSessionKey(undefined);
+    });
+    return () => { cancelled = true; };
+  }, [availableCards.length]);
+
+  const resolveCreationScopeOptions = async () => {
+    const safeChunkSize = Math.min(2000, Math.max(150, Math.round(dbChunkSize || 500)));
+    const safeOverlap = Math.min(Math.floor(safeChunkSize * 0.45), Math.max(0, Math.round(dbChunkOverlap || 0)));
+    const baseOpts = {
+      chunkSize: safeChunkSize,
+      overlap: safeOverlap,
+      ...(dbDelimiter ? { forceChunkDelimiter: dbDelimiter } : {}),
+    };
+    if (dbBindCardId === '__current_chat__') {
+      const activeCard = TavernStore.getInstance().getActiveCard();
+      if (!activeCard?.id) throw new Error('当前未选中角色，无法创建聊天级附件');
+      const branch = await readPersistedTavernActiveBranchId(activeCard.id).catch(() => undefined);
+      if (!branch) throw new Error('当前角色尚无已保存分支，请先发送或保存一条对话');
+      return {
+        ...baseOpts,
+        scope: 'chat' as const,
+        boundCardIds: [activeCard.id],
+        boundSessionKey: `${activeCard.id}_${branch}`,
+      };
+    }
+    return {
+      ...baseOpts,
+      scope: dbBindCardId ? ('character' as const) : ('global' as const),
+      boundCardIds: dbBindCardId ? [dbBindCardId] : [],
+    };
+  };
   const moveDocToScope = async (doc: TavernDataBankDoc, targetScope: TavernDataBankScope) => {
     const store = TavernStore.getInstance();
     const targetCardId = dbBindCardId || doc.boundCardIds[0] || store.getActiveCard()?.id;
@@ -121,7 +168,12 @@ export const TavernDataBankPanel: React.FC<TavernDataBankPanelProps> = ({
     }
   };
 
-  const dbHits = dbQuery.trim() ? queryTavernDataBank(dbQuery, dbBindCardId || undefined, { topK: 4 }) : [];
+  const searchCardId = dbBindCardId === '__current_chat__'
+    ? TavernStore.getInstance().getActiveCard()?.id
+    : (dbBindCardId || undefined);
+  const dbHits = dbQuery.trim()
+    ? queryTavernDataBank(dbQuery, searchCardId, { topK: 4, sessionKey: activeSessionKey })
+    : [];
 
   const handleImportDataBankFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -130,9 +182,8 @@ export const TavernDataBankPanel: React.FC<TavernDataBankPanelProps> = ({
       if (file.size > MAX_TAVERN_RICH_DOC_BYTES) throw new Error('知识库文档不能超过 12 MB');
       const { extractRichDocumentText } = await import('../../core/tavern/tavernRichDocParser');
       const extracted = await extractRichDocumentText(file);
-      const { doc, error } = createTavernDataBankDocChecked(file.name.replace(/\.[a-z0-9]+$/i, ''), extracted.text, {
-        boundCardIds: dbBindCardId ? [dbBindCardId] : [],
-      });
+      const createOpts = await resolveCreationScopeOptions();
+      const { doc, error } = createTavernDataBankDocChecked(file.name.replace(/\.[a-z0-9]+$/i, ''), extracted.text, createOpts);
       if (!doc) throw new Error(error);
       await addDataBankDoc(
         doc,
@@ -148,10 +199,13 @@ export const TavernDataBankPanel: React.FC<TavernDataBankPanelProps> = ({
   const handleAddDataBankPaste = async () => {
     if (!dbContent.trim()) return onNotify('请先粘贴设定集或小说正文');
     if (dataBankDocs.length >= MAX_DATA_BANK_DOCS) return onNotify(`最多保存 ${MAX_DATA_BANK_DOCS} 份知识库文档`);
-    const { doc, error } = createTavernDataBankDocChecked(dbTitle.trim() || `设定文档 ${dataBankDocs.length + 1}`, dbContent, {
-      boundCardIds: dbBindCardId ? [dbBindCardId] : [],
-      ...(dbDelimiter ? { forceChunkDelimiter: dbDelimiter } : {}),
-    });
+    let createOpts;
+    try {
+      createOpts = await resolveCreationScopeOptions();
+    } catch (err) {
+      return onNotify(err instanceof Error ? err.message : '作用域配置无效');
+    }
+    const { doc, error } = createTavernDataBankDocChecked(dbTitle.trim() || `设定文档 ${dataBankDocs.length + 1}`, dbContent, createOpts);
     if (!doc) return onNotify(error);
     if (!await addDataBankDoc(doc, `已切片存入「${doc.title}」（${doc.chunks.length} 段）`)) return;
     setDbTitle('');
@@ -172,9 +226,8 @@ export const TavernDataBankPanel: React.FC<TavernDataBankPanelProps> = ({
       const latestDocs = loadTavernDataBankDocs();
       if (latestDocs.length >= MAX_DATA_BANK_DOCS) throw new Error(`最多保存 ${MAX_DATA_BANK_DOCS} 份知识库文档`);
       const docTitle = dbTitle.trim() || scraped.title || `网页资料 ${dataBankDocs.length + 1}`;
-      const { doc, error } = createTavernDataBankDocChecked(docTitle, scraped.text, {
-        boundCardIds: dbBindCardId ? [dbBindCardId] : [],
-      });
+      const createOpts = await resolveCreationScopeOptions();
+      const { doc, error } = createTavernDataBankDocChecked(docTitle, scraped.text, createOpts);
       if (!doc) throw new Error(error);
       if (!await addDataBankDoc(doc, `🌐 已抓取「${doc.title}」（${scraped.charCount.toLocaleString()} 字 · ${doc.chunks.length} 段）`)) return;
       setDbUrlInput('');
@@ -270,10 +323,37 @@ export const TavernDataBankPanel: React.FC<TavernDataBankPanelProps> = ({
             className="rounded-xl border border-pink-100 bg-slate-50/70 px-3 py-1.5 text-[11px] outline-none focus:border-violet-400 focus:bg-white"
           >
             <option value="">作用域：全局生效（所有角色）</option>
+            <option value="__current_chat__">作用域：仅当前聊天分支 (Chat)</option>
             {availableCards.map((c) => (
-              <option key={c.id} value={c.id}>仅绑定角色：{c.name}</option>
+              <option key={c.id} value={c.id}>作用域：仅绑定角色 · {c.name}</option>
             ))}
           </select>
+        </div>
+        <div className="grid grid-cols-2 gap-2 text-[9.5px]">
+          <label className="flex items-center justify-between gap-2 rounded-xl border border-pink-100 bg-slate-50/70 px-2.5 py-1 font-bold text-slate-600">
+            <span>分块字数 (150–2000)</span>
+            <input
+              type="number"
+              min={150}
+              max={2000}
+              step={50}
+              value={dbChunkSize}
+              onChange={(e) => setDbChunkSize(Math.min(2000, Math.max(150, Math.round(Number(e.target.value) || 500))))}
+              className="w-16 rounded-md border border-pink-200 bg-white px-1.5 py-0.5 text-right font-mono text-[10px]"
+            />
+          </label>
+          <label className="flex items-center justify-between gap-2 rounded-xl border border-pink-100 bg-slate-50/70 px-2.5 py-1 font-bold text-slate-600">
+            <span>重叠字数 (0–400)</span>
+            <input
+              type="number"
+              min={0}
+              max={400}
+              step={10}
+              value={dbChunkOverlap}
+              onChange={(e) => setDbChunkOverlap(Math.min(400, Math.max(0, Math.round(Number(e.target.value) || 0))))}
+              className="w-16 rounded-md border border-pink-200 bg-white px-1.5 py-0.5 text-right font-mono text-[10px]"
+            />
+          </label>
         </div>
         <textarea
           rows={4}
@@ -308,7 +388,7 @@ export const TavernDataBankPanel: React.FC<TavernDataBankPanelProps> = ({
           ))}
         </div>
         {dbContent.trim().length > 0 && (() => {
-          const previewChunks = chunkDataBankText(dbContent, 500, 80, dbDelimiter || undefined);
+          const previewChunks = chunkDataBankText(dbContent, dbChunkSize, dbChunkOverlap, dbDelimiter || undefined);
           return (
             <div className="rounded-xl border border-violet-100 bg-violet-50/40 p-2 space-y-1 text-[9px] text-slate-600">
               <div className="font-bold text-violet-800">

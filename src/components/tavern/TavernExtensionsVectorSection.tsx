@@ -193,7 +193,7 @@ export const TavernExtensionsVectorSection: React.FC<TavernExtensionsVectorSecti
           </label>
         </div>
 
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <label className="block text-[9.5px] font-bold text-[#3f675b]">
             分块大小 (0=整条)
             <input
@@ -203,6 +203,18 @@ export const TavernExtensionsVectorSection: React.FC<TavernExtensionsVectorSecti
               step={50}
               value={vectorConfig.chunkSize}
               onChange={(e) => setVectorConfig((prev) => ({ ...prev, chunkSize: Number(e.target.value) || 0 }))}
+              className="mt-1 w-full rounded-xl border border-emerald-100 bg-white px-2.5 py-1.5 text-xs"
+            />
+          </label>
+          <label className="block text-[9.5px] font-bold text-[#3f675b]">
+            分块重叠 % (0-30)
+            <input
+              type="number"
+              min={0}
+              max={30}
+              step={2}
+              value={vectorConfig.chunkOverlap}
+              onChange={(e) => setVectorConfig((prev) => ({ ...prev, chunkOverlap: Math.min(30, Math.max(0, Math.round(Number(e.target.value) || 0))) }))}
               className="mt-1 w-full rounded-xl border border-emerald-100 bg-white px-2.5 py-1.5 text-xs"
             />
           </label>
@@ -273,37 +285,117 @@ export const TavernExtensionsVectorSection: React.FC<TavernExtensionsVectorSecti
               className="mt-1 w-full accent-teal-600"
             />
           </label>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <label className="text-[9.5px] font-bold text-teal-900">
               召回片段注入位置
               <select
                 value={vectorConfig.insertPosition || 'system_top'}
-                onChange={(e) => setVectorConfig((prev) => ({
-                  ...prev,
-                  insertPosition: e.target.value === 'in_chat' ? 'in_chat' : 'system_top',
-                }))}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setVectorConfig((prev) => ({
+                    ...prev,
+                    insertPosition: v === 'in_chat' || v === 'before_an' || v === 'after_an' ? v : 'system_top',
+                  }));
+                }}
                 className="mt-1 w-full rounded-xl border border-teal-200 bg-white px-2 py-1 text-[10px] text-slate-800"
               >
                 <option value="system_top">顶部记忆区（默认）</option>
                 <option value="in_chat">对话流内深度注入 (@D)</option>
+                <option value="before_an">作者注释前 (Before AN)</option>
+                <option value="after_an">作者注释后 (After AN)</option>
               </select>
             </label>
             {vectorConfig.insertPosition === 'in_chat' && (
-              <label className="text-[9.5px] font-bold text-teal-900">
-                注入深度 (@D0–20)
-                <input
-                  type="number"
-                  min={0}
-                  max={20}
-                  value={vectorConfig.insertDepth ?? 2}
-                  onChange={(e) => setVectorConfig((prev) => ({
-                    ...prev,
-                    insertDepth: Math.min(20, Math.max(0, Math.round(Number(e.target.value) || 0))),
-                  }))}
-                  className="mt-1 w-full rounded-xl border border-teal-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-800"
-                />
-              </label>
+              <>
+                <label className="text-[9.5px] font-bold text-teal-900">
+                  注入深度 (@D0–20)
+                  <input
+                    type="number"
+                    min={0}
+                    max={20}
+                    value={vectorConfig.insertDepth ?? 2}
+                    onChange={(e) => setVectorConfig((prev) => ({
+                      ...prev,
+                      insertDepth: Math.min(20, Math.max(0, Math.round(Number(e.target.value) || 0))),
+                    }))}
+                    className="mt-1 w-full rounded-xl border border-teal-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-800"
+                  />
+                </label>
+                <label className="text-[9.5px] font-bold text-teal-900">
+                  注入消息角色
+                  <select
+                    value={vectorConfig.insertRole || 'system'}
+                    onChange={(e) => setVectorConfig((prev) => ({
+                      ...prev,
+                      insertRole: e.target.value === 'user' || e.target.value === 'assistant' ? e.target.value : 'system',
+                    }))}
+                    className="mt-1 w-full rounded-xl border border-teal-200 bg-white px-2 py-1 text-[10px] text-slate-800"
+                  >
+                    <option value="system">System</option>
+                    <option value="user">User</option>
+                    <option value="assistant">Assistant</option>
+                  </select>
+                </label>
+              </>
             )}
+          </div>
+          <label className="block text-[9.5px] font-bold text-teal-900">
+            自定义注入模板（可选，含 <code>{'{{text}}'}</code> 占位符）
+            <input
+              type="text"
+              maxLength={300}
+              value={vectorConfig.insertTemplate || ''}
+              onChange={(e) => setVectorConfig((prev) => ({ ...prev, insertTemplate: e.target.value }))}
+              placeholder="留空用默认；如 Past events:\n{{text}}"
+              className="mt-1 w-full rounded-xl border border-teal-200 bg-white px-2.5 py-1 font-mono text-[10px] text-slate-800"
+            />
+          </label>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 pt-1 border-t border-teal-200/60">
+            <label className="text-[9px] font-bold text-teal-900">
+              DataBank TopK
+              <input
+                type="number"
+                min={1}
+                max={8}
+                value={vectorConfig.dataBankTopK ?? 3}
+                onChange={(e) => setVectorConfig((prev) => ({ ...prev, dataBankTopK: Math.min(8, Math.max(1, Math.round(Number(e.target.value) || 3))) }))}
+                className="mt-0.5 w-full rounded-lg border border-teal-200 bg-white px-2 py-1 font-mono text-[10px]"
+              />
+            </label>
+            <label className="text-[9px] font-bold text-teal-900">
+              DB 查询条数
+              <input
+                type="number"
+                min={1}
+                max={8}
+                value={vectorConfig.dataBankQueryMessages ?? 3}
+                onChange={(e) => setVectorConfig((prev) => ({ ...prev, dataBankQueryMessages: Math.min(8, Math.max(1, Math.round(Number(e.target.value) || 3))) }))}
+                className="mt-0.5 w-full rounded-lg border border-teal-200 bg-white px-2 py-1 font-mono text-[10px]"
+              />
+            </label>
+            <label className="text-[9px] font-bold text-teal-900">
+              DB 注入深度 @D
+              <input
+                type="number"
+                min={0}
+                max={20}
+                value={vectorConfig.dataBankInsertDepth ?? 2}
+                onChange={(e) => setVectorConfig((prev) => ({ ...prev, dataBankInsertDepth: Math.min(20, Math.max(0, Math.round(Number(e.target.value) || 0))) }))}
+                className="mt-0.5 w-full rounded-lg border border-teal-200 bg-white px-2 py-1 font-mono text-[10px]"
+              />
+            </label>
+            <label className="text-[9px] font-bold text-teal-900">
+              DB 注入角色
+              <select
+                value={vectorConfig.dataBankInsertRole || 'system'}
+                onChange={(e) => setVectorConfig((prev) => ({ ...prev, dataBankInsertRole: e.target.value === 'user' || e.target.value === 'assistant' ? e.target.value : 'system' }))}
+                className="mt-0.5 w-full rounded-lg border border-teal-200 bg-white px-2 py-1 text-[10px]"
+              >
+                <option value="system">System</option>
+                <option value="user">User</option>
+                <option value="assistant">Assistant</option>
+              </select>
+            </label>
           </div>
         </div>
 

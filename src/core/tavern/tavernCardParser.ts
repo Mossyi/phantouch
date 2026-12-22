@@ -238,16 +238,17 @@ export class TavernCardParser {
         ...(normalized.secondaryKeywords.length > 0 ? { secondaryKeywords: normalized.secondaryKeywords } : {}),
         content: normalized.content,
         ...(normalized.constant ? { constant: true } : {}),
-        ...(normalized.caseSensitive ? { caseSensitive: true } : {}),
+        ...(normalized.caseSensitive !== null ? { caseSensitive: normalized.caseSensitive } : {}),
         ...(orderNum !== undefined ? { order: Math.min(9999, Math.max(0, Math.round(orderNum))) } : {}),
         ...(position !== 'before_char' ? { position } : {}),
         ...(normalized.outletName ? { outletName: normalized.outletName } : {}),
         ...(normalized.depth !== undefined ? { depth: normalized.depth } : {}),
         ...(normalized.role && normalized.role !== 'system' ? { role: normalized.role } : {}),
         ...(normalized.selectiveLogic ? { selectiveLogic: normalized.selectiveLogic } : {}),
-        ...(normalized.matchWholeWords ? { matchWholeWords: true } : {}),
+        ...(normalized.matchWholeWords !== undefined && normalized.matchWholeWords !== null ? { matchWholeWords: normalized.matchWholeWords } : {}),
         ...(normalized.useRegex ? { useRegex: true } : {}),
         ...(normalized.probability !== undefined && normalized.probability < 100 ? { probability: normalized.probability } : {}),
+        ...(normalized.useProbability === false ? { useProbability: false } : {}),
         ...(normalized.sticky ? { sticky: normalized.sticky } : {}),
         ...(normalized.cooldown ? { cooldown: normalized.cooldown } : {}),
         ...(normalized.delay ? { delay: normalized.delay } : {}),
@@ -258,10 +259,11 @@ export class TavernCardParser {
         ...(normalized.group ? { group: normalized.group } : {}),
         ...(normalized.groupOverride ? { groupOverride: true } : {}),
         ...(normalized.groupWeight !== undefined ? { groupWeight: normalized.groupWeight } : {}),
-        ...(normalized.useGroupScoring ? { useGroupScoring: true } : {}),
+        ...(normalized.useGroupScoring !== undefined && normalized.useGroupScoring !== null ? { useGroupScoring: normalized.useGroupScoring } : {}),
         ...(normalized.ignoreBudget ? { ignoreBudget: true } : {}),
         ...(normalized.triggers ? { triggers: normalized.triggers } : {}),
         ...(normalized.characterFilter ? { characterFilter: normalized.characterFilter } : {}),
+        ...(normalized.personaFilter ? { personaFilter: normalized.personaFilter } : {}),
         ...(normalized.matchPersonaDescription ? { matchPersonaDescription: true } : {}),
         ...(normalized.matchCharacterDescription ? { matchCharacterDescription: true } : {}),
         ...(normalized.matchCharacterPersonality ? { matchCharacterPersonality: true } : {}),
@@ -578,11 +580,32 @@ export class TavernCardParser {
             : undefined;
           const rawTalk = toFiniteNumber(ext?.talkativeness ?? charData.talkativeness);
           const rawFav = ext?.fav ?? charData.fav ?? data?.fav;
+          const rawCreateDate = toFiniteNumber(charData.creation_date ?? data?.creation_date);
+          const rawModDate = toFiniteNumber(charData.modification_date ?? data?.modification_date);
+          const rawSources = Array.isArray(charData.source)
+            ? charData.source.filter((s: unknown): s is string => typeof s === 'string' && Boolean(s.trim())).map((s: string) => s.trim().slice(0, 500)).slice(0, 20)
+            : [];
+          const rawMultiNotes = charData.creator_notes_multilingual && typeof charData.creator_notes_multilingual === 'object' && !Array.isArray(charData.creator_notes_multilingual)
+            ? Object.fromEntries(
+                Object.entries(charData.creator_notes_multilingual as Record<string, unknown>)
+                  .filter(([k, v]) => typeof k === 'string' && /^[a-zA-Z0-9_-]{2,24}$/.test(k.trim()) && typeof v === 'string' && v.trim())
+                  .slice(0, 20)
+                  .map(([k, v]) => [k.trim(), (v as string).slice(0, 16_000)]),
+              )
+            : undefined;
+          const rawWorldName = typeof ext?.world === 'string' && ext.world.trim()
+            ? ext.world.trim().slice(0, 120)
+            : undefined;
           return {
             ...(rawTalk !== undefined && rawTalk >= 0 && rawTalk <= 1
               ? { talkativeness: Math.round(rawTalk * 100) / 100 }
               : {}),
             ...(rawFav === true ? { pinned: true } : {}),
+            ...(rawCreateDate !== undefined && rawCreateDate > 0 ? { ccv3CreationDate: Math.round(rawCreateDate) } : {}),
+            ...(rawModDate !== undefined && rawModDate > 0 ? { ccv3ModificationDate: Math.round(rawModDate) } : {}),
+            ...(rawSources.length > 0 ? { ccv3Sources: rawSources } : {}),
+            ...(rawMultiNotes && Object.keys(rawMultiNotes).length > 0 ? { creatorNotesMultilingual: rawMultiNotes } : {}),
+            ...(rawWorldName ? { primaryWorldName: rawWorldName } : {}),
           };
         })(),
         source: 'imported_json',
@@ -611,7 +634,7 @@ export class TavernCardParser {
             content: entry.content,
             enabled: entry.enabled,
             insertion_order: entry.priority ?? index * 10,
-            case_sensitive: entry.caseSensitive === true,
+            case_sensitive: entry.caseSensitive ?? null,
             use_regex: entry.useRegex === true,
             constant: Boolean(entry.constant),
             name: entry.name || entry.keywords[0] || `条目 ${index + 1}`,
@@ -625,9 +648,9 @@ export class TavernCardParser {
               depth: entry.depth ?? 4,
               role: entry.role === 'user' ? 1 : (entry.role === 'assistant' ? 2 : 0),
               selectiveLogic: entry.selectiveLogic === 'not_all' ? 1 : (entry.selectiveLogic === 'not_any' ? 2 : (entry.selectiveLogic === 'and_all' ? 3 : 0)),
-              match_whole_words: entry.matchWholeWords === true,
+              match_whole_words: entry.matchWholeWords ?? null,
               probability: entry.probability ?? 100,
-              useProbability: (entry.probability ?? 100) < 100,
+              useProbability: entry.useProbability !== undefined ? entry.useProbability : (entry.probability ?? 100) < 100,
               sticky: entry.sticky ?? 0,
               cooldown: entry.cooldown ?? 0,
               delay: entry.delay ?? 0,
@@ -637,12 +660,13 @@ export class TavernCardParser {
               ...(entry.group ? { group: entry.group } : {}),
               ...(entry.groupOverride ? { group_override: true } : {}),
               ...(entry.groupWeight !== undefined ? { group_weight: entry.groupWeight } : {}),
-              ...(entry.useGroupScoring ? { use_group_scoring: true } : {}),
+              ...(entry.useGroupScoring !== undefined && entry.useGroupScoring !== null ? { use_group_scoring: entry.useGroupScoring } : {}),
               ...(entry.ignoreBudget ? { ignore_budget: true } : {}),
               ...(entry.delayUntilRecursion !== undefined ? { delay_until_recursion: entry.delayUntilRecursion } : {}),
               ...(entry.scanDepth !== undefined ? { scan_depth: entry.scanDepth } : {}),
               ...(entry.triggers ? { triggers: entry.triggers } : {}),
               ...(entry.characterFilter ? { characterFilter: entry.characterFilter } : {}),
+              ...(entry.personaFilter ? { personaFilter: entry.personaFilter } : {}),
               ...(entry.matchPersonaDescription ? { match_persona_description: true } : {}),
               ...(entry.matchCharacterDescription ? { match_character_description: true } : {}),
               ...(entry.matchCharacterPersonality ? { match_character_personality: true } : {}),
@@ -664,7 +688,7 @@ export class TavernCardParser {
               content: entry.content,
               enabled: entry.enabled,
               insertion_order: entry.order ?? index * 10,
-              case_sensitive: entry.caseSensitive === true,
+              case_sensitive: entry.caseSensitive ?? null,
               use_regex: entry.useRegex === true,
               constant: Boolean(entry.constant),
               name: entry.name || entry.keywords[0] || `条目 ${index + 1}`,
@@ -678,9 +702,9 @@ export class TavernCardParser {
                 depth: entry.depth ?? 4,
                 role: entry.role === 'user' ? 1 : (entry.role === 'assistant' ? 2 : 0),
                 selectiveLogic: entry.selectiveLogic === 'not_all' ? 1 : (entry.selectiveLogic === 'not_any' ? 2 : (entry.selectiveLogic === 'and_all' ? 3 : 0)),
-                match_whole_words: entry.matchWholeWords === true,
+                match_whole_words: entry.matchWholeWords ?? null,
                 probability: entry.probability ?? 100,
-                useProbability: (entry.probability ?? 100) < 100,
+                useProbability: entry.useProbability !== undefined ? entry.useProbability : (entry.probability ?? 100) < 100,
                 sticky: entry.sticky ?? 0,
                 cooldown: entry.cooldown ?? 0,
                 delay: entry.delay ?? 0,
@@ -690,12 +714,13 @@ export class TavernCardParser {
                 ...(entry.group ? { group: entry.group } : {}),
                 ...(entry.groupOverride ? { group_override: true } : {}),
                 ...(entry.groupWeight !== undefined ? { group_weight: entry.groupWeight } : {}),
-                ...(entry.useGroupScoring ? { use_group_scoring: true } : {}),
+                ...(entry.useGroupScoring !== undefined && entry.useGroupScoring !== null ? { use_group_scoring: entry.useGroupScoring } : {}),
                 ...(entry.ignoreBudget ? { ignore_budget: true } : {}),
                 ...(entry.delayUntilRecursion !== undefined ? { delay_until_recursion: entry.delayUntilRecursion } : {}),
                 ...(entry.scanDepth !== undefined ? { scan_depth: entry.scanDepth } : {}),
                 ...(entry.triggers ? { triggers: entry.triggers } : {}),
                 ...(entry.characterFilter ? { characterFilter: entry.characterFilter } : {}),
+                ...(entry.personaFilter ? { personaFilter: entry.personaFilter } : {}),
                 ...(entry.matchPersonaDescription ? { match_persona_description: true } : {}),
                 ...(entry.matchCharacterDescription ? { match_character_description: true } : {}),
                 ...(entry.matchCharacterPersonality ? { match_character_personality: true } : {}),
@@ -761,8 +786,15 @@ export class TavernCardParser {
         scene_wallpaper_overlay: card.sceneWallpaperOverlay,
         expressions: card.expressions,
         character_version: card.characterVersion || '1.0',
+        ...(card.ccv3CreationDate !== undefined ? { creation_date: card.ccv3CreationDate } : {}),
+        ...(card.ccv3ModificationDate !== undefined ? { modification_date: card.ccv3ModificationDate } : {}),
+        ...(card.ccv3Sources?.length ? { source: card.ccv3Sources } : {}),
+        ...(card.creatorNotesMultilingual && Object.keys(card.creatorNotesMultilingual).length > 0
+          ? { creator_notes_multilingual: card.creatorNotesMultilingual }
+          : {}),
         extensions: {
           fav: Boolean(card.pinned),
+          ...(linkedBook?.name || card.primaryWorldName ? { world: linkedBook?.name || card.primaryWorldName } : {}),
           ...(typeof card.talkativeness === 'number' && Number.isFinite(card.talkativeness)
             ? { talkativeness: card.talkativeness }
             : {}),
@@ -952,6 +984,26 @@ export class TavernCardParser {
     return null;
   }
 
+  private static guessAssetMime(path: string): string | null {
+    const img = this.guessImageMime(path);
+    if (img) return img;
+    const lower = path.toLowerCase();
+    if (lower.endsWith('.mp3')) return 'audio/mpeg';
+    if (lower.endsWith('.wav')) return 'audio/wav';
+    if (lower.endsWith('.ogg')) return 'audio/ogg';
+    if (lower.endsWith('.m4a')) return 'audio/mp4';
+    if (lower.endsWith('.flac')) return 'audio/flac';
+    if (lower.endsWith('.webm')) return 'video/webm';
+    if (lower.endsWith('.mp4')) return 'video/mp4';
+    if (lower.endsWith('.woff2')) return 'font/woff2';
+    if (lower.endsWith('.ttf')) return 'font/ttf';
+    if (lower.endsWith('.otf')) return 'font/otf';
+    if (lower.endsWith('.css')) return 'text/css';
+    if (lower.endsWith('.txt')) return 'text/plain';
+    if (lower.endsWith('.json')) return 'application/json';
+    return null;
+  }
+
   private static async parseCharxFromEntries(entries: Map<string, Uint8Array>): Promise<TavernCharacterCard | null> {
     let cardJsonKey = entries.has('card.json') ? 'card.json' : '';
     let cardJsonBytes: Uint8Array | undefined = entries.get('card.json');
@@ -981,6 +1033,7 @@ export class TavernCardParser {
     let fallbackImagePath = '';
     const emotionAssets: TavernCharacterExpressions = { ...(card.expressions || {}) };
     const v3Assets: Record<string, string> = {};
+    const v3AssetTypes: Record<string, string> = {};
     const parsedJsonRoot = (() => {
       try { return JSON.parse(jsonText); } catch { return null; }
     })();
@@ -1033,33 +1086,37 @@ export class TavernCardParser {
     };
 
     for (const [entryPath, bytes] of entries.entries()) {
-      const mime = this.guessImageMime(entryPath);
-      if (!mime || bytes.byteLength === 0) continue;
-      if (rootPrefix && !entryPath.toLowerCase().startsWith(rootPrefix)) continue;
       const lower = normalizeRelLower(entryPath);
+      if (lower === 'card.json') continue;
+      const imgMime = this.guessImageMime(entryPath);
+      const assetMime = imgMime || this.guessAssetMime(entryPath);
+      if (!assetMime || bytes.byteLength === 0) continue;
+      if (rootPrefix && !entryPath.toLowerCase().startsWith(rootPrefix)) continue;
       const declaredEmotionName = declaredEmotionUris.get(lower);
       const declaredType = assetUriTypeMap.get(lower);
       const isExplicitNonEmotionAsset = Boolean(declaredType && declaredType !== 'emotion');
-      const isEmotionCandidate = declaredEmotionName !== undefined
+      const isEmotionCandidate = Boolean(imgMime) && (
+        declaredEmotionName !== undefined
         || (!isExplicitNonEmotionAsset && (
           lower.includes('emotion')
           || lower.includes('expression')
           || lower.includes('sprite')
-        ));
+        ))
+      );
       let storedAsEmotion = false;
-      if (isEmotionCandidate) {
+      if (isEmotionCandidate && imgMime) {
         const searchHint = `${declaredEmotionName || ''} ${lower}`.toLowerCase();
         const matchedEmotion = TAVERN_EMOTION_KEYS.find((emotion) => searchHint.includes(emotion))
           || Object.entries(CHARX_EMOTION_SYNONYMS).find(([alias]) => searchHint.includes(alias))?.[1];
         if (matchedEmotion && !emotionAssets[matchedEmotion]) {
           if (bytes.byteLength <= 280_000) {
-            emotionAssets[matchedEmotion] = this.bytesToDataUrl(bytes, mime);
+            emotionAssets[matchedEmotion] = this.bytesToDataUrl(bytes, imgMime);
             storedAsEmotion = true;
           } else if (bytes.byteLength <= 4_000_000 && typeof document !== 'undefined' && typeof File !== 'undefined') {
             try {
               const safeCopy = new Uint8Array(bytes.byteLength);
               safeCopy.set(bytes);
-              const compressed = await this.createAvatarDataUrl(new File([safeCopy], 'sprite.png', { type: mime }));
+              const compressed = await this.createAvatarDataUrl(new File([safeCopy], 'sprite.png', { type: imgMime }));
               if (compressed && compressed.length <= 360_000) {
                 emotionAssets[matchedEmotion] = compressed;
                 storedAsEmotion = true;
@@ -1072,7 +1129,7 @@ export class TavernCardParser {
         !storedAsEmotion
         && entryPath !== chosenAvatarPath
         && bytes.byteLength <= 4_000_000
-        && Object.keys(v3Assets).length < 16
+        && Object.keys(v3Assets).length < 32
         && !declaredIconUris.has(lower)
         && !lower.includes('assets/icon/')
         && (isExplicitNonEmotionAsset || !lower.includes('/main.'))
@@ -1081,17 +1138,25 @@ export class TavernCardParser {
         const baseName = entryPath.split('/').pop()?.replace(/\.[a-z0-9]+$/i, '') || entryPath;
         const assetKey = (declaredName || baseName).slice(0, 80);
         if (assetKey && !v3Assets[assetKey]) {
-          if (bytes.byteLength <= 300_000) {
-            v3Assets[assetKey] = this.bytesToDataUrl(bytes, mime);
-          } else if (typeof document !== 'undefined' && typeof File !== 'undefined') {
-            try {
-              const safeCopy = new Uint8Array(bytes.byteLength);
-              safeCopy.set(bytes);
-              const compressed = await this.createAvatarDataUrl(new File([safeCopy], 'asset.png', { type: mime }));
-              if (compressed && compressed.length <= 360_000) {
-                v3Assets[assetKey] = compressed;
-              }
-            } catch {}
+          if (imgMime) {
+            if (bytes.byteLength <= 300_000) {
+              v3Assets[assetKey] = this.bytesToDataUrl(bytes, imgMime);
+              if (declaredType) v3AssetTypes[assetKey] = declaredType;
+            } else if (typeof document !== 'undefined' && typeof File !== 'undefined') {
+              try {
+                const safeCopy = new Uint8Array(bytes.byteLength);
+                safeCopy.set(bytes);
+                const compressed = await this.createAvatarDataUrl(new File([safeCopy], 'asset.png', { type: imgMime }));
+                if (compressed && compressed.length <= 360_000) {
+                  v3Assets[assetKey] = compressed;
+                  if (declaredType) v3AssetTypes[assetKey] = declaredType;
+                }
+              } catch {}
+            }
+          } else if (bytes.byteLength <= 850_000) {
+            // Wave 60: 保留音频/BGM/视频/字体等非图像 .charx V3 资产与原始 type
+            v3Assets[assetKey] = this.bytesToDataUrl(bytes, assetMime);
+            v3AssetTypes[assetKey] = declaredType || (assetMime.startsWith('audio/') ? 'audio' : (assetMime.startsWith('video/') ? 'video' : 'x-risu-asset'));
           }
         }
       }
@@ -1119,8 +1184,11 @@ export class TavernCardParser {
     }
     if (Object.keys(v3Assets).length > 0) {
       card.v3Assets = v3Assets;
+      if (Object.keys(v3AssetTypes).length > 0) {
+        card.v3AssetTypes = v3AssetTypes;
+      }
       if (!card.sceneWallpaper) {
-        const bgAsset = Object.entries(v3Assets).find(([k]) => /^(?:bg|background|wallpaper|scene)/i.test(k));
+        const bgAsset = Object.entries(v3Assets).find(([k, v]) => v.startsWith('data:image/') && (v3AssetTypes[k] === 'background' || /^(?:bg|background|wallpaper|scene)/i.test(k)));
         if (bgAsset) card.sceneWallpaper = bgAsset[1];
       }
     }
@@ -1452,12 +1520,27 @@ export class TavernCardParser {
   }
 
   private static dataUrlToBytes(dataUrl: string): { mime: string; ext: string; bytes: Uint8Array } | null {
-    const match = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i.exec(dataUrl.trim());
+    const match = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl.trim());
     if (!match) return null;
     const mime = match[1].toLowerCase();
-    const ext = mime.includes('webp') ? 'webp' : (mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : (mime.includes('gif') ? 'gif' : 'png'));
+    const ext = mime.includes('webp') ? 'webp'
+      : (mime.includes('jpeg') || mime.includes('jpg') ? 'jpg'
+      : (mime.includes('gif') ? 'gif'
+      : (mime.includes('png') ? 'png'
+      : (mime === 'audio/mpeg' || mime === 'audio/mp3' ? 'mp3'
+      : (mime === 'audio/wav' ? 'wav'
+      : (mime === 'audio/ogg' ? 'ogg'
+      : (mime === 'audio/mp4' ? 'm4a'
+      : (mime === 'audio/flac' ? 'flac'
+      : (mime === 'video/webm' ? 'webm'
+      : (mime === 'video/mp4' ? 'mp4'
+      : (mime === 'font/woff2' ? 'woff2'
+      : (mime === 'font/ttf' ? 'ttf'
+      : (mime === 'font/otf' ? 'otf'
+      : (mime === 'text/css' ? 'css'
+      : (mime === 'application/json' ? 'json' : 'bin')))))))))))))));
     try {
-      const binary = atob(match[2]);
+      const binary = atob(match[2].replace(/\s+/g, ''));
       const bytes = new Uint8Array(binary.length);
       for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
       return { mime, ext, bytes };
@@ -1502,13 +1585,16 @@ export class TavernCardParser {
         if (!decoded) continue;
         assetIdx += 1;
         const safeBase = name.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^_+|_+$/g, '').slice(0, 50) || `asset_${assetIdx}`;
-        let path = `assets/other/${safeBase}.${decoded.ext}`;
+        const preservedType = card.v3AssetTypes?.[name]
+          || (decoded.mime.startsWith('audio/') ? 'audio' : (decoded.mime.startsWith('video/') ? 'video' : 'x-ycy-asset'));
+        const folder = preservedType === 'background' ? 'background' : (preservedType === 'audio' ? 'audio' : 'other');
+        let path = `assets/${folder}/${safeBase}.${decoded.ext}`;
         if (usedPaths.has(path.toLowerCase())) {
-          path = `assets/other/${safeBase}_${assetIdx}.${decoded.ext}`;
+          path = `assets/${folder}/${safeBase}_${assetIdx}.${decoded.ext}`;
         }
         usedPaths.add(path.toLowerCase());
         entries.push({ path, data: decoded.bytes });
-        assetsManifest.push({ type: 'x-ycy-asset', uri: `embeded://${path}`, name, ext: decoded.ext });
+        assetsManifest.push({ type: preservedType, uri: `embeded://${path}`, name, ext: decoded.ext });
       }
     }
 

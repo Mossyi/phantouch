@@ -40,8 +40,9 @@ export interface TavernItemizedPromptRecord {
   protocol?: string;
   model: string;
   systemPrompt: string;
-  messages: Array<{ role: string; content: string }>;
+  messages: Array<{ role: string; content: string; cacheControl?: boolean }>;
   worldbookMatches?: string[];
+  worldbookEntryTokens?: Array<{ name: string; tokens: number }>;
   droppedWorldbookMatches?: Array<{ bookName: string; entryName: string; reason: 'token_budget' | 'total_limit' }>;
   jailbreakPresetName?: string;
   appliedJailbreakEntries?: string[];
@@ -131,10 +132,11 @@ export const saveItemizedPromptSnapshot = (cardId: string, record: TavernItemize
   const compact: TavernItemizedPromptRecord = {
     ...record,
     persisted: false,
-    systemPrompt: String(record.systemPrompt || '').slice(0, 14_000),
-    messages: (record.messages || []).slice(-18).map((m) => ({
+    systemPrompt: String(record.systemPrompt || '').slice(0, 36_000),
+    messages: (record.messages || []).slice(-30).map((m) => ({
       role: String(m.role || 'user'),
-      content: String(m.content || '').slice(0, 2_000),
+      content: String(m.content || '').slice(0, 4_000),
+      ...(m.cacheControl === true ? { cacheControl: true } : {}),
     })),
   };
   let map = itemizedPromptMemory.get(cardId);

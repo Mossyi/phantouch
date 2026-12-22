@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { TAVERN_CARDS_CHANGED_EVENT, TavernStore } from '../../core/tavern/tavernData';
+import { readPersistedTavernActiveBranchId } from '../../core/tavern/tavernBranchMemory';
 import { TAVERN_LARGE_STORAGE_HYDRATED_EVENT } from '../../core/tavern/tavernLargeStorage';
 import {
   InstalledStExtension,
@@ -1059,35 +1060,29 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                   className="mt-1 w-full resize-y rounded-xl border border-violet-100 bg-white px-2.5 py-2 font-mono text-xs"
                 />
               </label>
-              <div className="flex flex-wrap gap-3 text-[10px] font-bold text-[#5b3d7a]">
-                <label className="flex items-center gap-1">
-                  <input
-                    type="checkbox"
-                    checked={regexDraft.placement.includes(1)}
-                    onChange={(e) => setRegexDraft({
-                      ...regexDraft,
-                      placement: e.target.checked
-                        ? [...new Set([...regexDraft.placement, 1])]
-                        : regexDraft.placement.filter((p) => p !== 1),
-                    })}
-                    className="accent-violet-600"
-                  />
-                  用户输入
-                </label>
-                <label className="flex items-center gap-1">
-                  <input
-                    type="checkbox"
-                    checked={regexDraft.placement.includes(2)}
-                    onChange={(e) => setRegexDraft({
-                      ...regexDraft,
-                      placement: e.target.checked
-                        ? [...new Set([...regexDraft.placement, 2])]
-                        : regexDraft.placement.filter((p) => p !== 2),
-                    })}
-                    className="accent-violet-600"
-                  />
-                  AI 回复
-                </label>
+              <div className="flex flex-wrap gap-2.5 text-[10px] font-bold text-[#5b3d7a]">
+                {([
+                  [1, '用户输入'],
+                  [2, 'AI 回复'],
+                  [3, '斜杠命令'],
+                  [5, '世界书'],
+                  [6, '思维链'],
+                ] as const).map(([code, label]) => (
+                  <label key={code} className="flex items-center gap-1">
+                    <input
+                      type="checkbox"
+                      checked={regexDraft.placement.includes(code)}
+                      onChange={(e) => setRegexDraft({
+                        ...regexDraft,
+                        placement: e.target.checked
+                          ? [...new Set([...regexDraft.placement, code])]
+                          : regexDraft.placement.filter((p) => p !== code),
+                      })}
+                      className="accent-violet-600"
+                    />
+                    {label}
+                  </label>
+                ))}
                 <label className="flex items-center gap-1">
                   <input
                     type="checkbox"
@@ -1116,6 +1111,54 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                   手动改楼时也运行 (runOnEdit)
                 </label>
               </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 text-[9.5px] font-bold text-[#6b5384]">
+                <label className="block">
+                  正则内宏展开 (substituteRegex)
+                  <select
+                    value={regexDraft.substituteRegex ?? 0}
+                    onChange={(e) => setRegexDraft({ ...regexDraft, substituteRegex: Number(e.target.value) as 0 | 1 | 2 })}
+                    className="mt-1 w-full rounded-xl border border-violet-100 bg-white px-2 py-1.5 text-[10px]"
+                  >
+                    <option value={0}>0 · 不替换宏</option>
+                    <option value={1}>1 · 原样替换 (Raw)</option>
+                    <option value={2}>2 · 正则转义替换 (Escaped)</option>
+                  </select>
+                </label>
+                <label className="block">
+                  最小楼层深度 (minDepth)
+                  <input
+                    type="number"
+                    min={0}
+                    max={999}
+                    value={regexDraft.minDepth ?? ''}
+                    onChange={(e) => setRegexDraft({ ...regexDraft, minDepth: e.target.value === '' ? null : Math.max(0, Math.round(Number(e.target.value) || 0)) })}
+                    placeholder="留空=不限"
+                    className="mt-1 w-full rounded-xl border border-violet-100 bg-white px-2 py-1.5 font-mono text-[10px]"
+                  />
+                </label>
+                <label className="block">
+                  最大楼层深度 (maxDepth)
+                  <input
+                    type="number"
+                    min={0}
+                    max={999}
+                    value={regexDraft.maxDepth ?? ''}
+                    onChange={(e) => setRegexDraft({ ...regexDraft, maxDepth: e.target.value === '' ? null : Math.max(0, Math.round(Number(e.target.value) || 0)) })}
+                    placeholder="留空=不限"
+                    className="mt-1 w-full rounded-xl border border-violet-100 bg-white px-2 py-1.5 font-mono text-[10px]"
+                  />
+                </label>
+              </div>
+              <label className="block text-[9.5px] font-bold text-[#6b5384]">
+                命中前修剪子串（trimStrings，每行一条，匹配结果将先移除这些子串）
+                <textarea
+                  rows={2}
+                  value={(regexDraft.trimStrings || []).join('\n')}
+                  onChange={(e) => setRegexDraft({ ...regexDraft, trimStrings: e.target.value.split(/\r?\n/).filter((s) => s.length > 0) })}
+                  placeholder="可选，每行一个需修剪的片段"
+                  className="mt-1 w-full resize-y rounded-xl border border-violet-100 bg-white px-2.5 py-1.5 font-mono text-[10px]"
+                />
+              </label>
               <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-2.5 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <button
@@ -1831,26 +1874,86 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                   </label>
                 </div>
                 {bindingSetId === set.id && (
-                  <div className="mt-2 rounded-xl border border-amber-100 bg-amber-50/40 p-2.5">
-                    <div className="text-[9px] font-bold text-amber-900">选择限定生效的角色（都不勾 = 全部角色通用）：</div>
-                    <div className="mt-1.5 flex flex-wrap gap-1.5">
-                      {availableCards.map((card) => {
-                        const checked = Boolean(set.boundCardIds?.includes(card.id));
-                        return (
-                          <button
-                            key={card.id}
-                            type="button"
-                            onClick={() => handleToggleQrSetCardBinding(set.id, card.id)}
-                            className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
-                              checked
-                                ? 'border-amber-500 bg-amber-500 text-white'
-                                : 'border-amber-200 bg-white text-amber-800 hover:bg-amber-50'
-                            }`}
-                          >
-                            {card.name}
-                          </button>
-                        );
-                      })}
+                  <div className="mt-2 space-y-2 rounded-xl border border-amber-100 bg-amber-50/40 p-2.5">
+                    <div>
+                      <div className="text-[9px] font-bold text-amber-900">选择限定生效的角色（都不勾 = 全部角色通用）：</div>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {availableCards.map((card) => {
+                          const checked = Boolean(set.boundCardIds?.includes(card.id));
+                          return (
+                            <button
+                              key={card.id}
+                              type="button"
+                              onClick={() => handleToggleQrSetCardBinding(set.id, card.id)}
+                              className={`rounded-lg border px-2 py-0.5 text-[9px] font-bold transition ${
+                                checked
+                                  ? 'border-amber-500 bg-amber-500 text-white'
+                                  : 'border-amber-200 bg-white text-amber-800 hover:bg-amber-50'
+                              }`}
+                            >
+                              {card.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div className="border-t border-amber-200/60 pt-2">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="text-[9px] font-bold text-amber-900">限定聊天分支 (boundSessionKeys · Chat QR)：</span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const activeCard = TavernStore.getInstance().getActiveCard();
+                            if (!activeCard?.id) {
+                              flashNotice('当前未选中角色，无法绑定当前会话');
+                              return;
+                            }
+                            const branchId = await readPersistedTavernActiveBranchId(activeCard.id).catch(() => undefined);
+                            const sessKey = branchId ? `${activeCard.id}_${branchId}` : activeCard.id;
+                            const prevKeys = set.boundSessionKeys || [];
+                            const nextKeys = prevKeys.includes(sessKey)
+                              ? prevKeys.filter((k) => k !== sessKey)
+                              : [...prevKeys, sessKey];
+                            commitQrSets(
+                              qrSets.map((item) => (
+                                item.id === set.id
+                                  ? { ...item, boundSessionKeys: nextKeys.length > 0 ? nextKeys : undefined, updatedAt: Date.now() }
+                                  : item
+                              )),
+                              prevKeys.includes(sessKey) ? `已解除当前会话绑定` : `已绑定到当前会话 (${activeCard.name})`,
+                            );
+                          }}
+                          className="rounded-lg border border-amber-300 bg-white px-2 py-0.5 text-[9px] font-bold text-amber-800 hover:bg-amber-100"
+                        >
+                          + 切换绑定当前会话
+                        </button>
+                      </div>
+                      {set.boundSessionKeys && set.boundSessionKeys.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {set.boundSessionKeys.map((sk) => (
+                            <span key={sk} className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-100/80 px-1.5 py-0.5 font-mono text-[8.5px] text-amber-900">
+                              {sk}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextKeys = (set.boundSessionKeys || []).filter((k) => k !== sk);
+                                  commitQrSets(
+                                    qrSets.map((item) => (
+                                      item.id === set.id
+                                        ? { ...item, boundSessionKeys: nextKeys.length > 0 ? nextKeys : undefined, updatedAt: Date.now() }
+                                        : item
+                                    )),
+                                    '已移除会话绑定',
+                                  );
+                                }}
+                                className="text-amber-700 hover:text-rose-600"
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}

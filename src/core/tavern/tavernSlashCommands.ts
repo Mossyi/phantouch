@@ -332,6 +332,8 @@ export interface TavernSlashScriptHost {
   countChatTokens?: () => number;
   copyToClipboard?: (text: string) => void | Promise<void>;
   swipeLastMessage?: (target: 'left' | 'right' | number) => string | void;
+  /** Wave 60: STscript `/swipes-get` 读取最后一条 AI 消息的全部候选回复列表 */
+  getSwipesList?: () => string[];
   renameActiveBranch?: (title: string) => string | void;
   /** ST 1.15 `/message-role`：修改指定楼层（负数从末尾倒数，默认 -1）的消息角色 */
   setMessageRole?: (index: number, role: 'user' | 'assistant' | 'system') => string;
@@ -637,15 +639,11 @@ const parseNamedArgsAndRest = (
   allowedKeys?: ReadonlySet<string>,
 ): { named: Record<string, string>; positional: string } => {
   const named: Record<string, string> = {};
+  const positionalParts: string[] = [];
   let idx = 0;
   const str = argStr.trim();
-  while (idx < str.length) {
-    while (idx < str.length && /\s/.test(str[idx])) idx += 1;
-    const match = str.slice(idx).match(/^([a-zA-Z_][a-zA-Z0-9_-]*)=/);
-    if (!match) break;
-    const key = match[1].toLowerCase();
-    if (allowedKeys && !allowedKeys.has(key)) break;
-    idx += match[0].length;
+
+  const readValue = (): string => {
     let val = '';
     if (str[idx] === '"' || str[idx] === '\'') {
       const q = str[idx];
@@ -661,7 +659,6 @@ const parseNamedArgsAndRest = (
       }
       if (str[idx] === q) idx += 1;
     } else if (str[idx] === '[') {
-      // 支持 JSON 数组值内含空格（如 labels=["Go left", "Stay here"]）
       let depth = 0;
       let inQuote: string | null = null;
       while (idx < str.length) {
@@ -684,15 +681,194 @@ const parseNamedArgsAndRest = (
           if (depth <= 0) break;
         }
       }
+    } else if (str[idx] === '{' && str[idx + 1] === ':') {
+      let depth = 0;
+      while (idx < str.length) {
+        if (str[idx] === '{' && str[idx + 1] === ':') {
+          depth += 1;
+          val += '{:';
+          idx += 2;
+          continue;
+        }
+        if (str[idx] === ':' && str[idx + 1] === '}') {
+          depth -= 1;
+          val += ':}';
+          idx += 2;
+          if (depth <= 0) break;
+          continue;
+        }
+        val += str[idx];
+        idx += 1;
+      }
     } else {
       while (idx < str.length && !/\s/.test(str[idx])) {
         val += str[idx];
         idx += 1;
       }
     }
-    named[key] = val;
+    return val;
+  };
+
+  while (idx < str.length) {
+    while (idx < str.length && /\s/.test(str[idx])) idx += 1;
+    if (idx >= str.length) break;
+    const match = str.slice(idx).match(/^([a-zA-Z_][a-zA-Z0-9_-]*)=/);
+    if (match) {
+      const key = match[1].toLowerCase();
+      if (!allowedKeys || allowedKeys.has(key)) {
+        idx += match[0].length;
+        named[key] = readValue();
+        continue;
+      }
+    }
+    // 非匹配命名参数：完整保留原样 token（含引号、数组、闭包），继续扫描后续任意位置的命名参数
+    const tokenStart = idx;
+    if (str[idx] === '"' || str[idx] === '\'') {
+      const q = str[idx];
+      idx += 1;
+      while (idx < str.length && str[idx] !== q) {
+        if (str[idx] === '\\' && idx + 1 < str.length) idx += 2;
+        else idx += 1;
+      }
+      if (str[idx] === q) idx += 1;
+    } else if (str[idx] === '[') {
+      let depth = 0;
+      let inQuote: string | null = null;
+      while (idx < str.length) {
+        const ch = str[idx];
+        idx += 1;
+        if (inQuote) {
+          if (ch === '\\' && idx < str.length) idx += 1;
+          else if (ch === inQuote) inQuote = null;
+        } else if (ch === '"' || ch === '\'') {
+          inQuote = ch;
+        } else if (ch === '[') {
+          depth += 1;
+        } else if (ch === ']') {
+          depth -= 1;
+          if (depth <= 0) break;
+        }
+      }
+    } else if (str[idx] === '{' && str[idx + 1] === ':') {
+      let depth = 0;
+      while (idx < str.length) {
+        if (str[idx] === '{' && str[idx + 1] === ':') {
+          depth += 1;
+          idx += 2;
+          continue;
+        }
+        if (str[idx] === ':' && str[idx + 1] === '}') {
+          depth -= 1;
+          idx += 2;
+          if (depth <= 0) break;
+          continue;
+        }
+        idx += 1;
+      }
+    } else {
+      while (idx < str.length && !/\s/.test(str[idx])) idx += 1;
+    }
+    positionalParts.push(str.slice(tokenStart, idx));
   }
-  return { named, positional: str.slice(idx).trim() };
+  return { named, positional: positionalParts.join(' ').trim() };
+};
+
+const parseClosureSourceAndBody = (rawArg: string): { sourceRaw: string; body: string } | null => {
+  const openClosure = rawArg.indexOf('{:');
+  const closeClosure = openClosure >= 0 ? rawArg.lastIndexOf(':}') : -1;
+  if (openClosure >= 0 && closeClosure > openClosure + 1) {
+    return {
+      sourceRaw: rawArg.slice(0, openClosure).trim(),
+      body: rawArg.slice(openClosure + 2, closeClosure).trim(),
+    };
+  }
+  const qMatch = rawArg.match(/^([\s\S]*?)\s*"([\s\S]+)"$/);
+  if (qMatch) {
+    return {
+      sourceRaw: qMatch[1].trim(),
+      body: qMatch[2].trim(),
+    };
+  }
+  return null;
+};
+
+const parseListEntriesForCollectionCmd = (listRaw: string): Array<[string, string]> => {
+  const entries: Array<[string, string]> = [];
+  if (!listRaw) return entries;
+  try {
+    const parsed = JSON.parse(listRaw);
+    if (Array.isArray(parsed)) {
+      parsed.slice(0, MAX_WHILE_ITERATIONS).forEach((val, idx) => {
+        entries.push([String(idx), typeof val === 'string' ? val : JSON.stringify(val)]);
+      });
+      return entries;
+    }
+    if (parsed && typeof parsed === 'object') {
+      Object.entries(parsed as Record<string, unknown>).slice(0, MAX_WHILE_ITERATIONS).forEach(([k, val]) => {
+        entries.push([k, typeof val === 'string' ? val : JSON.stringify(val)]);
+      });
+      return entries;
+    }
+  } catch {
+    listRaw.split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean).slice(0, MAX_WHILE_ITERATIONS).forEach((val, idx) => {
+      entries.push([String(idx), val]);
+    });
+  }
+  return entries;
+};
+
+const isStScriptTruthy = (val: string): boolean => {
+  const low = val.trim().toLowerCase();
+  return Boolean(low) && low !== 'false' && low !== '0' && low !== 'null' && low !== 'undefined' && low !== 'no';
+};
+
+const parseClosureHeaderParams = (rawBody: string): { defaults: Record<string, string>; executable: string } => {
+  const defaults: Record<string, string> = {};
+  let rest = rawBody.trim();
+  while (rest) {
+    if (rest.startsWith('/') || rest.startsWith('{:')) break;
+    const m = rest.match(/^([a-zA-Z_][a-zA-Z0-9_-]*)=/);
+    if (!m) break;
+    const key = m[1];
+    let pos = m[0].length;
+    let val = '';
+    if (rest[pos] === '"' || rest[pos] === '\'') {
+      const q = rest[pos];
+      pos += 1;
+      while (pos < rest.length && rest[pos] !== q) {
+        if (rest[pos] === '\\' && pos + 1 < rest.length) {
+          val += rest[pos + 1];
+          pos += 2;
+        } else {
+          val += rest[pos];
+          pos += 1;
+        }
+      }
+      if (rest[pos] === q) pos += 1;
+    } else {
+      while (pos < rest.length && !/\s/.test(rest[pos])) {
+        val += rest[pos];
+        pos += 1;
+      }
+    }
+    defaults[key] = val;
+    rest = rest.slice(pos).trimStart();
+  }
+  return { defaults, executable: rest };
+};
+
+const parseRegexPatternSpec = (rawPattern: string): RegExp | null => {
+  const trimmed = rawPattern.trim();
+  if (!trimmed || trimmed.length > 500) return null;
+  try {
+    const slashMatch = trimmed.match(/^\/([\s\S]+)\/([gimsuy]*)$/);
+    if (slashMatch) {
+      return new RegExp(slashMatch[1], slashMatch[2]);
+    }
+    return new RegExp(trimmed, 'g');
+  } catch {
+    return null;
+  }
 };
 
 /**
@@ -905,6 +1081,28 @@ const runPipelineSegments = async (
       break;
     }
     const rawSeg = segments[segIdx];
+    // Wave 60: 支持独立一等闭包块 {: ... :} 直接执行
+    if (rawSeg.startsWith('{:') && rawSeg.endsWith(':}')) {
+      anyHandled = true;
+      state.steps += 1;
+      const inner = rawSeg.slice(2, -2).trim();
+      if (inner) {
+        const { defaults, executable } = parseClosureHeaderParams(inner);
+        const savedLocals: Record<string, string | undefined> = {};
+        for (const [k, v] of Object.entries(defaults)) {
+          savedLocals[k] = state.locals[k];
+          state.locals[k] = interpolateStepText(v, state, host);
+        }
+        if (executable) {
+          await runPipelineSegments(executable, state, host, depth + 1, false);
+        }
+        for (const [k, prev] of Object.entries(savedLocals)) {
+          if (prev === undefined) delete state.locals[k];
+          else state.locals[k] = prev;
+        }
+      }
+      continue;
+    }
     const normalizedSeg = /^\/:\s*\S+/.test(rawSeg)
       ? `/run ${rawSeg.replace(/^\/:\s*/, '')}`
       : rawSeg;
@@ -1020,6 +1218,54 @@ const runPipelineSegments = async (
       }
       if (!state.returned) {
         state.pipe = JSON.stringify(collected);
+      }
+      continue;
+    }
+
+    // Wave 60: `/let` / `/var` 若赋值对象为 `{: ... :}` 闭包，跳过提前插值原样保存闭包体
+    if ((cmd === 'let' || cmd === 'var') && rawArg.includes('{:') && rawArg.includes(':}')) {
+      const closureLetMatch = rawArg.match(/^(?:key=)?([a-zA-Z_][a-zA-Z0-9_-]*)\s*(?:=|\s+)\s*(\{:[\s\S]*?:\})\s*$/);
+      if (closureLetMatch) {
+        state.locals[closureLetMatch[1]] = closureLetMatch[2];
+        state.pipe = closureLetMatch[2];
+        continue;
+      }
+    }
+
+    // Wave 60: STscript 集合高阶命令 `/filter`、`/find` 与数组闭包版 `/map`
+    if (cmd === 'filter' || cmd === 'find' || (cmd === 'map' && rawArg.includes('{:') && rawArg.includes(':}'))) {
+      const parsed = parseClosureSourceAndBody(rawArg);
+      if (!parsed || !parsed.body) {
+        host.notice(`用法错误：/${cmd} [JSON数组] {: 闭包脚本（可用 {{var::item}} / {{var::index}}） :}`);
+        continue;
+      }
+      const listRaw = parsed.sourceRaw ? interpolateStepText(parsed.sourceRaw, state, host).trim() : state.pipe.trim();
+      const entries = parseListEntriesForCollectionCmd(listRaw);
+      const outArr: string[] = [];
+      let foundVal = '';
+      for (const [idxKey, itemVal] of entries) {
+        if (state.abortedReason || state.returned || state.steps >= MAX_STSCRIPT_STEPS) break;
+        state.locals.index = idxKey;
+        state.locals.item = itemVal;
+        state.pipe = itemVal;
+        await runPipelineSegments(parsed.body, state, host, depth + 1, false);
+        if (state.breakLoop) {
+          state.breakLoop = false;
+          break;
+        }
+        if (cmd === 'map') {
+          outArr.push(state.pipe);
+        } else if (cmd === 'filter') {
+          if (isStScriptTruthy(state.pipe)) outArr.push(itemVal);
+        } else if (cmd === 'find') {
+          if (isStScriptTruthy(state.pipe)) {
+            foundVal = itemVal;
+            break;
+          }
+        }
+      }
+      if (!state.returned) {
+        state.pipe = cmd === 'find' ? foundVal : JSON.stringify(outArr);
       }
       continue;
     }
@@ -1287,7 +1533,17 @@ const runPipelineSegments = async (
 
       case 'hide':
       case 'unhide': {
-        const rangeMatch = arg.trim().match(/^(\d+)\s*(?:-|\.\.)\s*(\d+)$/);
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['id', 'index']));
+        const targetRaw = (named.id ?? named.index ?? '').trim();
+        if (targetRaw !== '' && host.setHideRange) {
+          const singleIdx = Number(targetRaw);
+          if (Number.isInteger(singleIdx) && singleIdx >= 0) {
+            host.setHideRange(singleIdx, singleIdx, cmd === 'hide');
+            state.pipe = String(singleIdx);
+            break;
+          }
+        }
+        const rangeMatch = positional.trim().match(/^(\d+)\s*(?:-|\.\.)\s*(\d+)$/);
         if (rangeMatch && host.setHideRange) {
           const startIdx = Math.max(0, Number(rangeMatch[1]));
           const endIdx = Math.max(startIdx, Number(rangeMatch[2]));
@@ -1295,7 +1551,13 @@ const runPipelineSegments = async (
           state.pipe = `${startIdx}-${endIdx}`;
           break;
         }
-        const n = Number(arg);
+        const n = Number(positional.trim());
+        if (positional.trim() === '0' && host.setHideRange) {
+          // ST `/hide 0` 隐藏第 0 楼（开场白），不再误伤最后 1 条消息
+          host.setHideRange(0, 0, cmd === 'hide');
+          state.pipe = '0';
+          break;
+        }
         const count = Number.isInteger(n) && n >= 1 ? Math.min(50, n) : 1;
         host.setHideRecent(count, cmd === 'hide');
         break;
@@ -1574,8 +1836,90 @@ const runPipelineSegments = async (
 
       case 'len': {
         const src = stripSurroundingQuotes(arg) || state.pipe;
-        state.pipe = String(src.length);
+        let lenVal = src.length;
+        const trimmedSrc = src.trim();
+        if (trimmedSrc.startsWith('[') || trimmedSrc.startsWith('{')) {
+          try {
+            const parsed = JSON.parse(trimmedSrc);
+            if (Array.isArray(parsed)) lenVal = parsed.length;
+            else if (parsed && typeof parsed === 'object') lenVal = Object.keys(parsed as Record<string, unknown>).length;
+          } catch { /* fall back to string length */ }
+        }
+        state.pipe = String(lenVal);
         if (isStandaloneSingle) host.notice(`长度：${state.pipe}`);
+        break;
+      }
+
+      case 'getat': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['index', 'key']));
+        const idxKey = named.index ?? named.key ?? positional.split(/\s+/)[0] ?? '';
+        const jsonSrc = (named.index !== undefined || named.key !== undefined)
+          ? (stripSurroundingQuotes(positional) || state.pipe)
+          : (stripSurroundingQuotes(positional.slice(idxKey.length).trim()) || state.pipe);
+        try {
+          const parsed = JSON.parse(jsonSrc);
+          if (Array.isArray(parsed)) {
+            const n = Number(idxKey);
+            const resolved = Number.isInteger(n) ? (n < 0 ? parsed.length + n : n) : -1;
+            const item = resolved >= 0 && resolved < parsed.length ? parsed[resolved] : undefined;
+            state.pipe = item === undefined ? '' : (typeof item === 'string' ? item : JSON.stringify(item));
+          } else if (parsed && typeof parsed === 'object' && Object.prototype.hasOwnProperty.call(parsed, idxKey)) {
+            const item = (parsed as Record<string, unknown>)[idxKey];
+            state.pipe = item === undefined ? '' : (typeof item === 'string' ? item : JSON.stringify(item));
+          } else {
+            state.pipe = '';
+          }
+        } catch {
+          state.pipe = '';
+        }
+        break;
+      }
+
+      case 'setat': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['index', 'key', 'value']));
+        const idxKey = named.index ?? named.key ?? '';
+        const newValRaw = named.value ?? '';
+        const jsonSrc = stripSurroundingQuotes(positional) || state.pipe;
+        if (!idxKey) break;
+        try {
+          const parsed = JSON.parse(jsonSrc);
+          let typedVal: unknown = newValRaw;
+          if (/^(?:true|false|null|-?\d+(?:\.\d+)?)$/.test(newValRaw.trim()) || newValRaw.trim().startsWith('[') || newValRaw.trim().startsWith('{')) {
+            try { typedVal = JSON.parse(newValRaw); } catch { typedVal = newValRaw; }
+          }
+          if (Array.isArray(parsed)) {
+            const n = Number(idxKey);
+            if (Number.isInteger(n)) {
+              const resolved = n < 0 ? parsed.length + n : n;
+              if (resolved >= 0 && resolved <= parsed.length && resolved < 500) {
+                parsed[resolved] = typedVal;
+              }
+            }
+            state.pipe = JSON.stringify(parsed);
+          } else if (parsed && typeof parsed === 'object' && idxKey !== '__proto__' && idxKey !== 'constructor' && idxKey !== 'prototype') {
+            (parsed as Record<string, unknown>)[idxKey] = typedVal;
+            state.pipe = JSON.stringify(parsed);
+          }
+        } catch { /* ignore invalid JSON */ }
+        break;
+      }
+
+      case 're-test': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['find', 'pattern', 'regex']));
+        const patternStr = named.find ?? named.pattern ?? named.regex ?? '';
+        const source = stripSurroundingQuotes(positional) || state.pipe;
+        const re = parseRegexPatternSpec(patternStr);
+        state.pipe = re && re.test(source.slice(0, 50_000)) ? 'true' : 'false';
+        break;
+      }
+
+      case 're-replace': {
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['find', 'pattern', 'regex', 'replace', 'with']));
+        const patternStr = named.find ?? named.pattern ?? named.regex ?? '';
+        const repl = named.replace ?? named.with ?? '';
+        const source = stripSurroundingQuotes(positional) || state.pipe;
+        const re = parseRegexPatternSpec(patternStr);
+        state.pipe = re ? source.slice(0, 50_000).replace(re, repl) : source;
         break;
       }
 
@@ -2052,10 +2396,11 @@ const runPipelineSegments = async (
         break;
       }
 
-      case 'swipe-go': {
+      case 'swipe-go':
+      case 'swipes-go': {
         const idxNum = Math.round(Number(stripSurroundingQuotes(arg || state.pipe).trim()));
         if (!Number.isInteger(idxNum) || idxNum < 1) {
-          host.notice('用法：/swipe-go <序号1..N>');
+          host.notice('用法：/swipes-go <序号1..N>');
           break;
         }
         if (host.swipeLastMessage) {
@@ -2065,7 +2410,19 @@ const runPipelineSegments = async (
             if (isStandaloneSingle) host.notice(msg);
           }
         } else {
-          host.notice('当前环境不支持 /swipe-go');
+          host.notice('当前环境不支持 /swipes-go');
+        }
+        break;
+      }
+
+      case 'swipes-get': {
+        if (host.getSwipesList) {
+          const list = host.getSwipesList();
+          state.pipe = JSON.stringify(list);
+          if (isStandaloneSingle) host.notice(`共 ${list.length} 条候选回复`);
+        } else {
+          state.pipe = '[]';
+          if (isStandaloneSingle) host.notice('当前环境不支持 /swipes-get');
         }
         break;
       }
@@ -2776,9 +3133,32 @@ const runPipelineSegments = async (
       }
 
       case 'run': {
-        const target = stripSurroundingQuotes(arg || state.pipe || '').trim();
+        const { named: callNamed, positional: callPos } = parseNamedArgsAndRest(arg);
+        const target = stripSurroundingQuotes(callPos || state.pipe || '').trim();
         if (!target) {
-          host.notice('用法：/run <快捷回复标签 | 集合名.标签>（或简写 /:标签）');
+          host.notice('用法：/run <快捷回复标签 | 闭包变量名>（或简写 /:标签）');
+        } else if (
+          Object.prototype.hasOwnProperty.call(state.locals, target)
+          && state.locals[target].trim().startsWith('{:')
+          && state.locals[target].trim().endsWith(':}')
+        ) {
+          // Wave 60: 支持调用 /let 存入的一等闭包变量（含参数默认值与命名传参）
+          const rawClosureBody = state.locals[target].trim().slice(2, -2).trim();
+          const { defaults, executable } = parseClosureHeaderParams(rawClosureBody);
+          const mergedArgs: Record<string, string> = { ...defaults, ...callNamed };
+          const savedLocals: Record<string, string | undefined> = {};
+          for (const [k, v] of Object.entries(mergedArgs)) {
+            savedLocals[k] = state.locals[k];
+            state.locals[k] = v;
+          }
+          if (executable) {
+            await runPipelineSegments(executable, state, host, depth + 1, false);
+            if (state.returned) state.returned = false;
+          }
+          for (const [k, prev] of Object.entries(savedLocals)) {
+            if (prev === undefined) delete state.locals[k];
+            else state.locals[k] = prev;
+          }
         } else if (host.resolveQuickReplyScript) {
           const scriptText = host.resolveQuickReplyScript(target);
           if (!scriptText) {
@@ -3327,18 +3707,23 @@ const runPipelineSegments = async (
       }
 
       case 'wi-get-timed-effect': {
-        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['effect', 'uid', 'entry']));
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['effect', 'uid', 'entry', 'file', 'book', 'format']));
         const effRaw = String(named.effect || 'cooldown').toLowerCase();
         const effect: 'sticky' | 'cooldown' | 'delay' = effRaw === 'sticky' ? 'sticky' : (effRaw === 'delay' ? 'delay' : 'cooldown');
         const entryQuery = stripSurroundingQuotes(named.uid || named.entry || positional || '').trim();
+        const format = String(named.format || '').toLowerCase();
         if (!entryQuery) {
-          host.notice('用法：/wi-get-timed-effect effect=sticky|cooldown|delay <词条名或ID>');
+          host.notice('用法：/wi-get-timed-effect [file=世界书] [format=number|boolean] effect=sticky|cooldown|delay <词条名或ID>');
           break;
         }
         if (host.getWorldbookTimedEffect) {
           const res = host.getWorldbookTimedEffect(entryQuery, effect);
-          state.pipe = res;
-          if (isStandaloneSingle && res) host.notice(res);
+          const numMatch = res.match(/-?\d+/);
+          const numVal = numMatch ? Number(numMatch[0]) : 0;
+          if (format === 'number') state.pipe = String(numVal);
+          else if (format === 'boolean' || format === 'bool') state.pipe = numVal > 0 ? 'true' : 'false';
+          else state.pipe = res;
+          if (isStandaloneSingle && state.pipe) host.notice(state.pipe);
         } else {
           host.notice('当前环境不支持 /wi-get-timed-effect');
         }
@@ -3346,13 +3731,25 @@ const runPipelineSegments = async (
       }
 
       case 'wi-set-timed-effect': {
-        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['effect', 'turns', 'value', 'uid', 'entry']));
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['effect', 'turns', 'value', 'uid', 'entry', 'file', 'book']));
         const effRaw = String(named.effect || 'cooldown').toLowerCase();
         const effect: 'sticky' | 'cooldown' = effRaw === 'sticky' ? 'sticky' : 'cooldown';
-        const turns = Number(named.turns ?? named.value ?? 0);
+        const rawVal = String(named.turns ?? named.value ?? '0').trim().toLowerCase();
         const entryQuery = stripSurroundingQuotes(named.uid || named.entry || positional || '').trim();
+        let turns: number;
+        if (rawVal === 'off' || rawVal === 'false') {
+          turns = 0;
+        } else if (rawVal === 'on' || rawVal === 'true') {
+          turns = 1;
+        } else if (rawVal === 'toggle') {
+          const curStr = host.getWorldbookTimedEffect ? host.getWorldbookTimedEffect(entryQuery, effect) : '0';
+          const curNum = Number((curStr.match(/-?\d+/) || ['0'])[0]);
+          turns = curNum > 0 ? 0 : 1;
+        } else {
+          turns = Number(rawVal);
+        }
         if (!entryQuery || !Number.isFinite(turns)) {
-          host.notice('用法：/wi-set-timed-effect effect=sticky|cooldown turns=0 <词条名或ID>');
+          host.notice('用法：/wi-set-timed-effect [file=世界书] effect=sticky|cooldown turns=0|on|off|toggle <词条名或ID>');
           break;
         }
         if (host.setWorldbookTimedEffect) {

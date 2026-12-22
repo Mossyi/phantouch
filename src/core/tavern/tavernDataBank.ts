@@ -1,9 +1,11 @@
 import { parseLocalNetworkApiBaseUrl } from '../apiBaseUrl';
 import { readParsedLargeTavernValue, readLargeTavernValueAsync, writeLargeTavernValue, writeLargeTavernValueAsync } from './tavernLargeStorage';
 import {
+  computeHybridVectorScore,
   cosineSimilarity,
   embedTextsWithCache,
   fetchOpenAIEmbeddings,
+  fetchRerankScores,
   loadTavernVectorConfig,
   pruneNamespaceVectorsAsync,
   type TavernVectorConfig,
@@ -590,22 +592,25 @@ export const queryTavernDataBankHybridAsync = async (
     signal?: AbortSignal;
   },
 ): Promise<DataBankSearchHit[]> => {
-  const topK = Math.min(8, Math.max(1, options?.topK ?? 3));
-  const minScore = options?.minScore ?? 0.28;
+  const vCfg = options?.vectorConfig ?? loadTavernVectorConfig();
+  const topK = Math.min(8, Math.max(1, options?.topK ?? vCfg.dataBankTopK ?? 3));
+  const minScore = options?.minScore ?? vCfg.minScore ?? 0.28;
+  const bm25Weight = typeof vCfg.hybridBm25Weight === 'number' && Number.isFinite(vCfg.hybridBm25Weight)
+    ? Math.min(0.8, Math.max(0, vCfg.hybridBm25Weight))
+    : 0.22;
   const allDocs = options?.docsOverride ?? loadTavernDataBankDocs();
   const docs = allDocs.filter(
     (doc) => isDataBankDocActiveForContext(doc, cardId, options?.sessionKey, options?.extraCardIds),
   );
   if (docs.length === 0 || !queryText.trim()) return [];
 
-  const vCfg = options?.vectorConfig ?? loadTavernVectorConfig();
   const hasAuthOrLocal = Boolean(vCfg.apiKey.trim() || parseLocalNetworkApiBaseUrl(vCfg.baseUrl));
   const canEmbed = Boolean(options?.embedder || (vCfg.enabled && vCfg.baseUrl.trim() && hasAuthOrLocal));
   if (!canEmbed) {
     return queryTavernDataBank(queryText, cardId, { topK, sessionKey: options?.sessionKey, extraCardIds: options?.extraCardIds, docsOverride: options?.docsOverride }).map((h) => ({ ...h, matchType: 'keyword' }));
   }
 
-  // 先做本地关键词打分 Map，并按「高关键词命中优先 + 跨文档轮询覆盖」挑选最多 120 块做向量化，避免第 1 篇长文档挤占全部名额
+  // 先做本地关键词打分 Map，并按「高关键词命中优先 + 跨文档轮询覆盖」挑选最多 240 块做向量化，避免长文档挤占全部名额
   const queryTokens = tokenizeText(queryText);
   const querySet = new Set(queryTokens);
   const byDoc: Array<Array<{ doc: TavernDataBankDoc; chunk: TavernDataBankChunk; kwScore: number; key: string }>> = [];
@@ -631,12 +636,12 @@ export const queryTavernDataBankHybridAsync = async (
   const pickedKeys = new Set<string>();
   const topKwCandidates = flatChunks.filter((c) => c.kwScore > 0).sort((a, b) => b.kwScore - a.kwScore);
   for (const item of topKwCandidates) {
-    if (capped.length >= 60) break;
+    if (capped.length >= 120) break;
     capped.push(item);
     pickedKeys.add(item.key);
   }
   let round = 0;
-  while (capped.length < 120) {
+  while (capped.length < 240) {
     let added = false;
     for (const bucket of byDoc) {
       if (round < bucket.length) {
@@ -644,7 +649,7 @@ export const queryTavernDataBankHybridAsync = async (
         if (!pickedKeys.has(item.key)) {
           capped.push(item);
           pickedKeys.add(item.key);
-          if (capped.length >= 120) break;
+          if (capped.length >= 240) break;
         }
         added = true;
       }
@@ -695,7 +700,7 @@ export const queryTavernDataBankHybridAsync = async (
       const vec = chunkVecs[i];
       const rawSim = vec ? cosineSimilarity(queryVec, vec) : 0;
       const vecScore = Number.isFinite(rawSim) ? Math.max(0, rawSim) : 0;
-      const hybridScore = Math.round((vecScore * 0.78 + entry.kwScore * 0.22) * 1000) / 1000;
+      const hybridScore = Math.round(computeHybridVectorScore(vecScore, entry.kwScore, bm25Weight) * 1000) / 1000;
       if (hybridScore >= minScore || entry.kwScore >= 0.25) {
         const matchType: 'keyword' | 'vector' | 'hybrid' = (
           vecScore >= minScore && entry.kwScore >= 0.08
@@ -714,7 +719,43 @@ export const queryTavernDataBankHybridAsync = async (
         });
       }
     }
-    return hits.sort((a, b) => b.score - a.score).slice(0, topK);
+    const sorted = hits.sort((a, b) => b.score - a.score);
+    const rerankPool = sorted.slice(0, Math.min(sorted.length, Math.max(topK * 3, 8)));
+    if (
+      rerankPool.length > 1
+      && vCfg.rerankEnabled === true
+      && vCfg.rerankBaseUrl?.trim()
+      && vCfg.rerankModel?.trim()
+      && (vCfg.rerankApiKey?.trim() || vCfg.apiKey.trim() || parseLocalNetworkApiBaseUrl(vCfg.rerankBaseUrl))
+    ) {
+      try {
+        const reranked = await fetchRerankScores(
+          queryText,
+          rerankPool.map((h) => `[${h.docTitle}] ${h.text}`),
+          {
+            baseUrl: vCfg.rerankBaseUrl,
+            apiKey: vCfg.rerankApiKey?.trim() || vCfg.apiKey,
+            model: vCfg.rerankModel,
+            topN: topK,
+          },
+          options?.signal,
+        );
+        if (reranked.length > 0) {
+          const reordered: DataBankSearchHit[] = [];
+          const usedIdx = new Set<number>();
+          for (const rr of reranked) {
+            if (rr.index >= 0 && rr.index < rerankPool.length && !usedIdx.has(rr.index)) {
+              usedIdx.add(rr.index);
+              reordered.push({ ...rerankPool[rr.index], score: Math.round(rr.relevanceScore * 1000) / 1000 });
+            }
+          }
+          if (reordered.length > 0) return reordered.slice(0, topK);
+        }
+      } catch {
+        // Rerank 失败时平滑回退至混合排序结果
+      }
+    }
+    return sorted.slice(0, topK);
   } catch {
     if (options?.signal?.aborted) return [];
     return queryTavernDataBank(queryText, cardId, { topK, sessionKey: options?.sessionKey, extraCardIds: options?.extraCardIds, docsOverride: options?.docsOverride }).map((h) => ({ ...h, matchType: 'keyword' }));

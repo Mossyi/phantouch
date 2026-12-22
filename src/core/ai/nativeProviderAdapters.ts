@@ -480,6 +480,13 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
         )
       : [];
     const blocks = [...thinkingBlocks, ...toAnthropicContentBlocks(msg.content)];
+    const rawMsgName = typeof msg.name === 'string' ? msg.name.trim() : '';
+    if (rawMsgName) {
+      const firstTextBlock = blocks.find((b) => b && b.type === 'text' && typeof b.text === 'string');
+      if (firstTextBlock && !firstTextBlock.text.startsWith(`${rawMsgName}: `) && !firstTextBlock.text.startsWith(`${rawMsgName}：`)) {
+        firstTextBlock.text = `${rawMsgName}: ${firstTextBlock.text}`;
+      }
+    }
     if (role === 'assistant' && Array.isArray(msg.tool_calls)) {
       for (const tc of msg.tool_calls) {
         const name = tc?.function?.name;
@@ -640,8 +647,12 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
       ? 'max'
       : params.reasoningEffort;
   const includeEffortOutputConfig = isAdaptiveClaude && Boolean(adaptiveEffort && adaptiveEffort !== 'none');
+  const safeAnthropicCustomBody = params.customBody && typeof params.customBody === 'object' && !Array.isArray(params.customBody)
+    ? Object.fromEntries(
+        Object.entries(params.customBody).filter(([k]) => !['model', 'messages', 'stream', 'tools'].includes(k)),
+      )
+    : undefined;
   const body: Record<string, unknown> = {
-    ...(params.customBody || {}),
     model: params.model,
     max_tokens: effectiveMaxTokens,
     stream,
@@ -669,6 +680,7 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
             ...(typeof params.topK === 'number' ? { top_k: params.topK } : {}),
           }),
     ...(params.stop && params.stop.length > 0 ? { stop_sequences: params.stop.slice(0, 4) } : {}),
+    ...(safeAnthropicCustomBody || {}),
   };
 
   return applyExcludeBodyParams(body, params.excludeBodyParams);
@@ -728,13 +740,12 @@ export const applyOpenRouterClaudeCaching = (
   const MAX_BREAKPOINTS = 4;
   // 0. 显式 cacheControl 断点（来自 Prompt Manager 条目级 cacheBreakpoint）
   for (const m of cloned) {
-    if (breakpointsUsed >= MAX_BREAKPOINTS) break;
-    if (m && m.cacheControl === true) {
-      delete m.cacheControl;
-      if (markMessageCacheControl(m)) {
-        applied = true;
-        breakpointsUsed += 1;
-      }
+    if (!m || typeof m !== 'object') continue;
+    const explicit = m.cacheControl === true;
+    if ('cacheControl' in m) delete m.cacheControl;
+    if (explicit && breakpointsUsed < MAX_BREAKPOINTS && markMessageCacheControl(m)) {
+      applied = true;
+      breakpointsUsed += 1;
     }
   }
   // 1. 缓存首个 system 消息
@@ -856,6 +867,13 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
     }
     const role: 'user' | 'model' = msg.role === 'assistant' ? 'model' : 'user';
     const parts = toGeminiParts(msg.content);
+    const rawMsgName = typeof msg.name === 'string' ? msg.name.trim() : '';
+    if (rawMsgName) {
+      const firstTextPart = parts.find((p) => p && typeof p.text === 'string');
+      if (firstTextPart && !firstTextPart.text.startsWith(`${rawMsgName}: `) && !firstTextPart.text.startsWith(`${rawMsgName}：`)) {
+        firstTextPart.text = `${rawMsgName}: ${firstTextPart.text}`;
+      }
+    }
     if (role === 'model' && Array.isArray(msg.tool_calls)) {
       for (const tc of msg.tool_calls) {
         const name = tc?.function?.name;
@@ -954,13 +972,18 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
   const customGenCfg = params.customBody?.generationConfig && typeof params.customBody.generationConfig === 'object' && !Array.isArray(params.customBody.generationConfig)
     ? (params.customBody.generationConfig as Record<string, unknown>)
     : undefined;
+  const safeGeminiCustomBody = params.customBody && typeof params.customBody === 'object' && !Array.isArray(params.customBody)
+    ? Object.fromEntries(
+        Object.entries(params.customBody).filter(([k]) => !['contents', 'systemInstruction', 'generationConfig', 'tools'].includes(k)),
+      )
+    : undefined;
   return applyExcludeBodyParams({
     safetySettings: defaultSafetySettings,
-    ...(params.customBody || {}),
     ...(existingTools.length > 0 ? { tools: existingTools } : {}),
     ...(systemJoined ? { systemInstruction: { parts: [{ text: systemJoined }] } } : {}),
     contents,
     generationConfig: { ...generationConfig, ...(customGenCfg || {}) },
+    ...(safeGeminiCustomBody || {}),
   }, params.excludeBodyParams);
 };
 

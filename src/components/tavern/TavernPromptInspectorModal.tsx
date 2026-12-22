@@ -20,7 +20,7 @@ export interface TavernPromptInspectorSnapshot {
   prefill: string;
   stopStrings: string[];
   systemPrompt: string;
-  messages: Array<{ role: string; content: string }>;
+  messages: Array<{ role: string; content: string; cacheControl?: boolean }>;
   /** 响应完成后回填的 API 真实计费 Token、缓存命中与生成速度 */
   actualUsage?: TavernMessageUsage;
 }
@@ -36,6 +36,7 @@ export interface TavernDryRunReport {
   totalEstimatedTokens: number;
   segments: TavernDryRunSegment[];
   hitWorldbooks: string[];
+  hitWorldbookDetails?: Array<{ name: string; tokens: number }>;
   droppedWorldbooks: Array<{ name: string; reason: string }>;
   generatedAt: number;
 }
@@ -146,7 +147,7 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
 
   const wireMessages = useMemo(() => {
     if (!snapshot) return [];
-    const list: Array<{ index: number; role: string; content: string; chars: number; tokens: number }> = [];
+    const list: Array<{ index: number; role: string; content: string; chars: number; tokens: number; cacheControl?: boolean }> = [];
     if (snapshot.systemPrompt.trim()) {
       list.push({
         index: 0,
@@ -163,6 +164,7 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
         content: m.content,
         chars: m.content.length,
         tokens: estimateTavernTokenCount(m.content),
+        ...(m.cacheControl === true ? { cacheControl: true } : {}),
       });
     });
     return list;
@@ -676,9 +678,9 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
                       <div className="text-[10px] text-slate-500">当前输入与近期历史暂未命中任何世界书条目。</div>
                     ) : (
                       <div className="flex flex-wrap gap-1">
-                        {dryRunReport.hitWorldbooks.map((name, idx) => (
-                          <span key={`${name}_${idx}`} className="rounded-lg border border-emerald-200 bg-white px-2 py-0.5 text-[9.5px] font-bold text-emerald-700">
-                            ✓ {name}
+                        {(dryRunReport.hitWorldbookDetails || dryRunReport.hitWorldbooks.map((name) => ({ name, tokens: 0 }))).map((item, idx) => (
+                          <span key={`${item.name}_${idx}`} className="rounded-lg border border-emerald-200 bg-white px-2 py-0.5 text-[9.5px] font-bold text-emerald-700">
+                            ✓ {item.name}{item.tokens > 0 ? <span className="ml-1 font-mono text-[8.5px] text-emerald-500">~{item.tokens} tok</span> : null}
                           </span>
                         ))}
                       </div>
@@ -797,6 +799,11 @@ export const TavernPromptInspectorModal: React.FC<TavernPromptInspectorModalProp
                       <span className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-black uppercase ${badgeCls}`}>
                         {item.role}
                       </span>
+                      {item.cacheControl === true && (
+                        <span className="rounded border border-cyan-300 bg-cyan-50 px-1.5 py-0.5 font-mono text-[8.5px] font-black text-cyan-700">
+                          📌 Cache Breakpoint
+                        </span>
+                      )}
                     </div>
                     <span className="font-mono text-[9.5px] text-slate-500">
                       {item.chars} 字 · ~{item.tokens} tok

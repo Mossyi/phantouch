@@ -1671,7 +1671,7 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
                             ...p,
                             regexScripts: (p.regexScripts || []).map((s) => s.id === script.id ? { ...s, findRegex: e.target.value } : s),
                           }))}
-                          placeholder="查找正则（如 /<cot>[\\s\\S]*?<\\/cot>/g）"
+                          placeholder="查找正则（如 /<cot>[\s\S]*?<\/cot>/g）"
                           className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[9px]"
                         />
                         <input
@@ -1683,6 +1683,115 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
                           }))}
                           placeholder="替换为（支持 $1 / {{match}}）"
                           className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[9px]"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-[8.5px] font-bold text-slate-600">
+                        {([
+                          [1, '输入'],
+                          [2, 'AI'],
+                          [3, '命令'],
+                          [5, '世界书'],
+                          [6, '思维链'],
+                        ] as const).map(([code, label]) => (
+                          <label key={code} className="flex items-center gap-0.5">
+                            <input
+                              type="checkbox"
+                              checked={(script.placement || [2]).includes(code)}
+                              onChange={(e) => updateActivePreset((p) => ({
+                                ...p,
+                                regexScripts: (p.regexScripts || []).map((s) => {
+                                  if (s.id !== script.id) return s;
+                                  const cur = s.placement || [2];
+                                  return { ...s, placement: e.target.checked ? [...new Set([...cur, code])] : cur.filter((x) => x !== code) };
+                                }),
+                              }))}
+                              className="h-3 w-3 accent-indigo-600"
+                            />
+                            {label}
+                          </label>
+                        ))}
+                        <label className="flex items-center gap-0.5">
+                          <input
+                            type="checkbox"
+                            checked={script.markdownOnly}
+                            onChange={(e) => updateActivePreset((p) => ({
+                              ...p,
+                              regexScripts: (p.regexScripts || []).map((s) => s.id === script.id ? { ...s, markdownOnly: e.target.checked } : s),
+                            }))}
+                            className="h-3 w-3 accent-indigo-600"
+                          />
+                          仅显示
+                        </label>
+                        <label className="flex items-center gap-0.5">
+                          <input
+                            type="checkbox"
+                            checked={script.promptOnly}
+                            onChange={(e) => updateActivePreset((p) => ({
+                              ...p,
+                              regexScripts: (p.regexScripts || []).map((s) => s.id === script.id ? { ...s, promptOnly: e.target.checked } : s),
+                            }))}
+                            className="h-3 w-3 accent-indigo-600"
+                          />
+                          仅Prompt
+                        </label>
+                        <label className="flex items-center gap-0.5">
+                          <input
+                            type="checkbox"
+                            checked={script.runOnEdit === true}
+                            onChange={(e) => updateActivePreset((p) => ({
+                              ...p,
+                              regexScripts: (p.regexScripts || []).map((s) => s.id === script.id ? { ...s, runOnEdit: e.target.checked } : s),
+                            }))}
+                            className="h-3 w-3 accent-indigo-600"
+                          />
+                          改楼
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1 text-[8.5px]">
+                        <select
+                          value={script.substituteRegex ?? 0}
+                          onChange={(e) => updateActivePreset((p) => ({
+                            ...p,
+                            regexScripts: (p.regexScripts || []).map((s) => s.id === script.id ? { ...s, substituteRegex: Number(e.target.value) as 0 | 1 | 2 } : s),
+                          }))}
+                          className="rounded border border-slate-200 bg-white px-1 py-0.5"
+                          title="substituteRegex 正则宏展开"
+                        >
+                          <option value={0}>宏:关</option>
+                          <option value={1}>宏:Raw</option>
+                          <option value={2}>宏:Esc</option>
+                        </select>
+                        <input
+                          type="number"
+                          min={0}
+                          value={script.minDepth ?? ''}
+                          onChange={(e) => updateActivePreset((p) => ({
+                            ...p,
+                            regexScripts: (p.regexScripts || []).map((s) => s.id === script.id ? { ...s, minDepth: e.target.value === '' ? null : Math.max(0, Math.round(Number(e.target.value) || 0)) } : s),
+                          }))}
+                          placeholder="minD"
+                          className="rounded border border-slate-200 bg-white px-1 py-0.5 font-mono"
+                        />
+                        <input
+                          type="number"
+                          min={0}
+                          value={script.maxDepth ?? ''}
+                          onChange={(e) => updateActivePreset((p) => ({
+                            ...p,
+                            regexScripts: (p.regexScripts || []).map((s) => s.id === script.id ? { ...s, maxDepth: e.target.value === '' ? null : Math.max(0, Math.round(Number(e.target.value) || 0)) } : s),
+                          }))}
+                          placeholder="maxD"
+                          className="rounded border border-slate-200 bg-white px-1 py-0.5 font-mono"
+                        />
+                        <input
+                          type="text"
+                          value={(script.trimStrings || []).join('|')}
+                          onChange={(e) => updateActivePreset((p) => ({
+                            ...p,
+                            regexScripts: (p.regexScripts || []).map((s) => s.id === script.id ? { ...s, trimStrings: e.target.value ? e.target.value.split('|').filter(Boolean) : [] } : s),
+                          }))}
+                          placeholder="trim|..."
+                          className="rounded border border-slate-200 bg-white px-1 py-0.5 font-mono"
                         />
                       </div>
                     </div>

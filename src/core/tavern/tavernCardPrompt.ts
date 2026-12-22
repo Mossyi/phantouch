@@ -30,6 +30,8 @@ export interface TavernWorldbookInjectionOptions {
   defaultCaseSensitive?: boolean;
   defaultMatchWholeWords?: boolean;
   defaultRecursiveScan?: boolean;
+  defaultUseGroupScoring?: boolean;
+  prioritizeInclusion?: boolean;
   vectorMatchedEntryKeys?: Set<string>;
   vectorThreshold?: number;
   includeNames?: boolean;
@@ -38,6 +40,7 @@ export interface TavernWorldbookInjectionOptions {
   contextWindowTokens?: number;
   globalTokenCap?: number;
   wiFormat?: string;
+  wiFormatWrapAll?: boolean;
 }
 
 /**
@@ -254,15 +257,16 @@ export const buildWorldBookInjection = (
       enabled: e.enabled !== false,
       constant: e.constant === true,
       priority: e.order ?? e.priority ?? 100,
-      caseSensitive: e.caseSensitive === true,
+      caseSensitive: e.caseSensitive ?? null,
       position: e.position || 'before_char',
       outletName: e.outletName,
       depth: e.depth,
       role: e.role,
       selectiveLogic: e.selectiveLogic,
-      matchWholeWords: e.matchWholeWords,
+      matchWholeWords: e.matchWholeWords ?? null,
       useRegex: e.useRegex,
       probability: e.probability,
+      useProbability: e.useProbability,
       sticky: e.sticky,
       cooldown: e.cooldown,
       delay: e.delay,
@@ -277,6 +281,7 @@ export const buildWorldBookInjection = (
       ignoreBudget: e.ignoreBudget,
       triggers: e.triggers,
       characterFilter: e.characterFilter,
+      personaFilter: e.personaFilter,
       matchPersonaDescription: e.matchPersonaDescription,
       matchCharacterDescription: e.matchCharacterDescription,
       matchCharacterPersonality: e.matchCharacterPersonality,
@@ -322,6 +327,8 @@ export const buildWorldBookInjection = (
       defaultCaseSensitive: options?.defaultCaseSensitive,
       defaultMatchWholeWords: options?.defaultMatchWholeWords,
       defaultRecursiveScan: options?.defaultRecursiveScan,
+      defaultUseGroupScoring: options?.defaultUseGroupScoring,
+      prioritizeInclusion: options?.prioritizeInclusion,
       vectorMatchedEntryKeys: options?.vectorMatchedEntryKeys,
       vectorThreshold: options?.vectorThreshold,
       includeNames: options?.includeNames,
@@ -330,6 +337,7 @@ export const buildWorldBookInjection = (
       contextWindowTokens: options?.contextWindowTokens,
       globalTokenCap: options?.globalTokenCap,
       wiFormat: options?.wiFormat,
+      wiFormatWrapAll: options?.wiFormatWrapAll,
     },
   );
 };
@@ -395,15 +403,16 @@ export const resolveCombinedWorldbookInjection = (
         enabled: e.enabled !== false,
         constant: e.constant === true,
         priority: e.order ?? e.priority ?? 100,
-        caseSensitive: e.caseSensitive === true,
+        caseSensitive: e.caseSensitive ?? null,
         position: e.position || 'before_char',
         outletName: e.outletName,
         depth: e.depth,
         role: e.role,
         selectiveLogic: e.selectiveLogic,
-        matchWholeWords: e.matchWholeWords,
+        matchWholeWords: e.matchWholeWords ?? null,
         useRegex: e.useRegex,
         probability: e.probability,
+        useProbability: e.useProbability,
         sticky: e.sticky,
         cooldown: e.cooldown,
         delay: e.delay,
@@ -418,6 +427,7 @@ export const resolveCombinedWorldbookInjection = (
         ignoreBudget: e.ignoreBudget,
         triggers: e.triggers,
         characterFilter: e.characterFilter,
+        personaFilter: e.personaFilter,
         matchPersonaDescription: e.matchPersonaDescription,
         matchCharacterDescription: e.matchCharacterDescription,
         matchCharacterPersonality: e.matchCharacterPersonality,
@@ -470,6 +480,8 @@ export const resolveCombinedWorldbookInjection = (
       defaultCaseSensitive: options?.defaultCaseSensitive,
       defaultMatchWholeWords: options?.defaultMatchWholeWords,
       defaultRecursiveScan: options?.defaultRecursiveScan,
+      defaultUseGroupScoring: options?.defaultUseGroupScoring,
+      prioritizeInclusion: options?.prioritizeInclusion,
       vectorMatchedEntryKeys: options?.vectorMatchedEntryKeys,
       vectorThreshold: options?.vectorThreshold,
       includeNames: options?.includeNames,
@@ -478,20 +490,32 @@ export const resolveCombinedWorldbookInjection = (
       contextWindowTokens: options?.contextWindowTokens,
       globalTokenCap: options?.globalTokenCap,
       wiFormat: options?.wiFormat,
+      wiFormatWrapAll: options?.wiFormatWrapAll,
     },
   );
   const outletEntries: Record<string, string> = { ...combinedResult.outletEntries };
   const depthEntries: TavernWorldbookDepthEntry[] = [...combinedResult.depthEntries];
-  if (card.depthPrompt?.prompt?.trim()) {
-    const expandedDepthPrompt = expandTavernMacros(card.depthPrompt.prompt, { ...fullMacroCtx, outlets: outletEntries }).trim();
-    if (expandedDepthPrompt) {
-      depthEntries.push({
-        id: `card_depth_prompt_${card.id}`,
-        depth: card.depthPrompt.depth,
-        role: card.depthPrompt.role,
-        order: 9_999,
-        content: expandedDepthPrompt,
-      });
+  // Wave 60: 群聊回合同步合并所有活跃成员的角色级 extensions.depth_prompt（按角色 ID 去重）
+  const depthPromptCards: TavernCharacterCard[] = [card, ...(options?.participantCards || [])];
+  const seenDepthPromptCardIds = new Set<string>();
+  for (const dpCard of depthPromptCards) {
+    if (!dpCard?.id || seenDepthPromptCardIds.has(dpCard.id)) continue;
+    seenDepthPromptCardIds.add(dpCard.id);
+    if (dpCard.depthPrompt?.prompt?.trim()) {
+      const expandedDepthPrompt = expandTavernMacros(dpCard.depthPrompt.prompt, {
+        ...fullMacroCtx,
+        char: dpCard.nickname || dpCard.name,
+        outlets: outletEntries,
+      }).trim();
+      if (expandedDepthPrompt) {
+        depthEntries.push({
+          id: `card_depth_prompt_${dpCard.id}`,
+          depth: dpCard.depthPrompt.depth,
+          role: dpCard.depthPrompt.role,
+          order: dpCard.id === card.id ? 9_999 : 9_998,
+          content: expandedDepthPrompt,
+        });
+      }
     }
   }
   const hasEmbeddedHit = syntheticBookIds.size > 0

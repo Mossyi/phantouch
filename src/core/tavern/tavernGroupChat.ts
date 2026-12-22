@@ -26,6 +26,8 @@ export interface TavernGroupChatSettings {
   scenarioOverride?: boolean;
   /** ST 1.19 `group-chats.js: hideMutedSprites`：群聊 VN 舞台自动隐藏已静音成员立绘 */
   hideMutedSprites?: boolean;
+  /** Wave 60: ST `group-chats.js: fav_only` 仅让标星收藏成员参与自动发言抽选 */
+  favOnly?: boolean;
 }
 
 export const DEFAULT_TAVERN_GROUP_CHAT_SETTINGS: TavernGroupChatSettings = {
@@ -102,6 +104,7 @@ export const normalizeTavernGroupChatSettings = (value: unknown): TavernGroupCha
     ...(groupScenario ? { groupScenario } : {}),
     ...(raw.scenarioOverride === true ? { scenarioOverride: true } : {}),
     ...(raw.hideMutedSprites === true ? { hideMutedSprites: true } : {}),
+    ...(raw.favOnly === true || raw.fav_only === true ? { favOnly: true } : {}),
   };
 };
 
@@ -159,6 +162,8 @@ export const selectNextGroupSpeakers = (params: {
   lastSpeakerCardId?: string;
   explicitSpeakerId?: string;
   maxSpeakers?: number;
+  /** Wave 60: ST 严格手动模式（用户发言不自动回复，返回空列表；需显式点名/触发按钮） */
+  manualStrict?: boolean;
   rng?: () => number;
 }): {
   speakers: TavernCharacterCard[];
@@ -172,16 +177,19 @@ export const selectNextGroupSpeakers = (params: {
     lastSpeakerCardId,
     explicitSpeakerId,
     maxSpeakers = 2,
+    manualStrict = false,
     rng = Math.random,
   } = params;
   const mutedSet = new Set(mutedIds);
-  const eligibleAll = participants.filter((c) => !mutedSet.has(c.id));
+  const unmutedAll = participants.filter((c) => !mutedSet.has(c.id));
+  const favPool = settings.favOnly === true ? unmutedAll.filter((c) => c.pinned === true) : [];
+  const eligibleAll = favPool.length > 0 ? favPool : unmutedAll;
   if (eligibleAll.length === 0) {
     return { speakers: [], nextSettings: settings };
   }
 
   if (explicitSpeakerId) {
-    const picked = eligibleAll.find((c) => c.id === explicitSpeakerId);
+    const picked = unmutedAll.find((c) => c.id === explicitSpeakerId);
     if (picked) return { speakers: [picked], nextSettings: settings };
   }
 
@@ -195,6 +203,9 @@ export const selectNextGroupSpeakers = (params: {
     : eligibleAll;
 
   if (settings.activationStrategy === 'manual') {
+    if (manualStrict) {
+      return { speakers: [], nextSettings: settings };
+    }
     const mentioned = findMentionedParticipants(eligible, latestText);
     return {
       speakers: [mentioned[0] || eligible[0]],
@@ -346,13 +357,25 @@ export const buildGroupAppendContext = (params: {
   if ((generationMode === 'append' || generationMode === 'append_disabled') && others.length > 0) {
     const peerLines = others.map((peer) => {
       const label = peer.nickname || peer.name;
-      const peerCtx: TavernMacroContext = { ...baseGroupMacroCtx, char: label };
-      const desc = expandTavernMacros(peer.description || '', peerCtx).trim().slice(0, 600);
-      const pers = expandTavernMacros(peer.personality || '', peerCtx).trim().slice(0, 300);
+      const peerCtx: TavernMacroContext = { ...baseGroupMacroCtx, char: label, originalChar: peer.name };
+      const desc = expandTavernMacros(peer.description || '', peerCtx).trim().slice(0, 8_000);
+      const pers = expandTavernMacros(peer.personality || '', peerCtx).trim().slice(0, 4_000);
+      const scen = !scenarioOverride ? expandTavernMacros(peer.scenario || '', peerCtx).trim().slice(0, 2_000) : '';
+      const examples = expandTavernMacros(peer.mesExamples || '', peerCtx).trim().slice(0, 2_000);
+      const sysAddon = expandTavernMacros(peer.systemPromptAddon || '', peerCtx).trim().slice(0, 2_000);
+      const postHist = expandTavernMacros(peer.postHistoryInstructions || '', peerCtx).trim().slice(0, 1_000);
       const mutedTag = mutedSet.has(peer.id) ? '（当前禁言/暂未发言但在场）' : '';
       const prefix = joinPrefix ? expandTavernMacros(joinPrefix, peerCtx) : '';
       const suffix = joinSuffix ? expandTavernMacros(joinSuffix, peerCtx) : '';
-      const body = `【在场同伴：${label}${mutedTag}】\n${[pers ? `性格：${pers}` : '', desc ? `设定：${desc}` : ''].filter(Boolean).join('\n')}`;
+      const sections = [
+        pers ? `性格：${pers}` : '',
+        desc ? `设定：${desc}` : '',
+        scen ? `背景：${scen}` : '',
+        examples ? `对话范例：\n${examples}` : '',
+        sysAddon ? `附加指令：${sysAddon}` : '',
+        postHist ? `后置指令：${postHist}` : '',
+      ].filter(Boolean);
+      const body = `【在场同伴：${label}${mutedTag}】\n${sections.join('\n')}`;
       return `${prefix}${body}${suffix}`.trim();
     });
     parts.push(`【当前群聊在场角色设定（供你了解同伴，严禁替他们发言）】\n${peerLines.join('\n\n')}`);

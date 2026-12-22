@@ -68,8 +68,17 @@ export interface TavernCharacterCard {
   preferredPresetId?: string;
   // 角色表情立绘差分集合（8套标准情绪立绘）
   expressions?: TavernCharacterExpressions;
-  /** .charx V3 内嵌额外图片资产（背景、CG 等，键名为资产名称或路径） */
+  /** .charx V3 内嵌额外资产（背景/CG/音频/BGM 等，键名为资产名称或路径） */
   v3Assets?: Record<string, string>;
+  /** Wave 60: 保留每个 .charx V3 资产原始 CCv3 `type`（如 background / user_icon / audio / x-risu-asset） */
+  v3AssetTypes?: Record<string, string>;
+  /** Wave 60: CCv3 完整元数据无损往返字段 */
+  ccv3CreationDate?: number;
+  ccv3ModificationDate?: number;
+  ccv3Sources?: string[];
+  creatorNotesMultilingual?: Record<string, string>;
+  /** ST `data.extensions.world` 主关联世界书名称 */
+  primaryWorldName?: string;
   dzmmPublishMeta?: {
     visibility?: 'private' | 'unlisted' | 'public';
     category?: string;
@@ -137,7 +146,7 @@ export interface LorebookEntry {
   content: string;
   /** SillyTavern 蓝灯常驻条目：为 true 时无需命中关键词每轮自动注入 */
   constant?: boolean;
-  caseSensitive?: boolean;
+  caseSensitive?: boolean | null;
   order?: number;
   position?: 'before_char' | 'after_char' | 'before_an' | 'after_an' | 'in_chat' | 'before_em' | 'after_em' | 'outlet';
   /** 仅当 position === 'outlet' 时生效，对应 ST 1.19 `{{outlet::name}}` 宏插槽 */
@@ -145,15 +154,16 @@ export interface LorebookEntry {
   depth?: number;
   role?: 'system' | 'user' | 'assistant';
   selectiveLogic?: 'and_any' | 'and_all' | 'not_any' | 'not_all';
-  matchWholeWords?: boolean;
+  matchWholeWords?: boolean | null;
   useRegex?: boolean;
   probability?: number;
+  useProbability?: boolean;
   sticky?: number;
   cooldown?: number;
   delay?: number;
   excludeRecursion?: boolean;
   preventRecursion?: boolean;
-  /** ST 1.19 延迟至递归层才允许触发（true=第1层递归，或指定 1..3 层） */
+  /** ST 1.19 延迟至递归层才允许触发（true=第1层递归，或指定 1..10 层） */
   delayUntilRecursion?: boolean | number;
   /** ST 1.19 单条目独立扫描深度（1..40） */
   scanDepth?: number;
@@ -161,16 +171,27 @@ export interface LorebookEntry {
   group?: string;
   groupOverride?: boolean;
   groupWeight?: number;
-  useGroupScoring?: boolean;
+  useGroupScoring?: boolean | null;
   /** ST 1.19 忽略单书 Token 预算限制（常用于核心状态栏/规则条目） */
   ignoreBudget?: boolean;
-  /** ST 1.19 触发场景白名单 */
-  triggers?: Array<'normal' | 'continue' | 'regenerate' | 'impersonate' | 'quiet'>;
-  /** ST 1.19 条目级角色过滤 */
+  /** ST 1.19/1.20 触发场景白名单 */
+  triggers?: Array<'normal' | 'continue' | 'regenerate' | 'swipe' | 'impersonate' | 'quiet'>;
+  /** ST 1.19/1.20 条目级角色过滤（支持三态 one_of / required / excluded） */
   characterFilter?: {
     isExclude?: boolean;
     names?: string[];
     tags?: string[];
+    requiredNames?: string[];
+    requiredTags?: string[];
+    excludedNames?: string[];
+    excludedTags?: string[];
+  };
+  /** ST 1.20 条目级玩家人设过滤 */
+  personaFilter?: {
+    isExclude?: boolean;
+    names?: string[];
+    requiredNames?: string[];
+    excludedNames?: string[];
   };
   /** ST 1.19 扩展扫描源开关 */
   matchPersonaDescription?: boolean;

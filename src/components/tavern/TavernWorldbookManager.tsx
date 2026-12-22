@@ -1418,27 +1418,69 @@ export const TavernWorldbookManager: React.FC = () => {
               const jbCfg = loadTavernJailbreakConfig();
               const activePreset = jbCfg.presets.find((p) => p.id === jbCfg.activePresetId) || jbCfg.presets[0];
               if (!activePreset) return null;
+              const genStore = TavernStore.getInstance();
+              const genCfg = genStore.getGenerationConfig();
               return (
-                <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/40 px-2.5 py-1.5 text-[9.5px]">
-                  <span className="shrink-0 font-bold text-indigo-800">🧩 世界书包装模板 (wiFormat)：</span>
-                  <input
-                    type="text"
-                    maxLength={200}
-                    defaultValue={activePreset.wiFormat || ''}
-                    key={`${activePreset.id}_${activePreset.wiFormat || ''}`}
-                    placeholder="默认直接拼接；如 [Details:\n{0}]"
-                    onBlur={(e) => {
-                      const nextVal = e.target.value.trim();
-                      if (nextVal === (activePreset.wiFormat || '')) return;
-                      const updated = {
-                        ...jbCfg,
-                        presets: jbCfg.presets.map((p) => (p.id === activePreset.id ? { ...p, wiFormat: nextVal || undefined } : p)),
-                      };
-                      saveTavernJailbreakConfig(updated);
-                      setNotice(nextVal ? '已同步当前预设 wiFormat 模板' : '已重置 wiFormat 为默认');
-                    }}
-                    className="min-w-[160px] flex-1 rounded-lg border border-indigo-200 bg-white px-2 py-1 font-mono text-[9.5px] text-slate-700 outline-none focus:border-indigo-400"
-                  />
+                <div className="mt-2.5 space-y-1.5 rounded-xl border border-indigo-100 bg-indigo-50/40 px-2.5 py-2 text-[9.5px]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="shrink-0 font-bold text-indigo-800">🧩 世界书包装模板 (wiFormat)：</span>
+                    <input
+                      type="text"
+                      maxLength={200}
+                      defaultValue={activePreset.wiFormat || ''}
+                      key={`${activePreset.id}_${activePreset.wiFormat || ''}`}
+                      placeholder="默认直接拼接；如 [Details:\n{0}]"
+                      onBlur={(e) => {
+                        const nextVal = e.target.value.trim();
+                        if (nextVal === (activePreset.wiFormat || '')) return;
+                        const updated = {
+                          ...jbCfg,
+                          presets: jbCfg.presets.map((p) => (p.id === activePreset.id ? { ...p, wiFormat: nextVal || undefined } : p)),
+                        };
+                        saveTavernJailbreakConfig(updated);
+                        setNotice(nextVal ? '已同步当前预设 wiFormat 模板' : '已重置 wiFormat 为默认');
+                      }}
+                      className="min-w-[160px] flex-1 rounded-lg border border-indigo-200 bg-white px-2 py-1 font-mono text-[9.5px] text-slate-700 outline-none focus:border-indigo-400"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-[9px] font-bold text-indigo-900/90">
+                    <label className="flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        defaultChecked={genCfg.worldbookWiFormatWrapAll === true}
+                        onChange={(e) => {
+                          genStore.saveGenerationConfig({ ...genStore.getGenerationConfig(), worldbookWiFormatWrapAll: e.target.checked });
+                          setNotice(e.target.checked ? '已开启：wiFormat 同步包裹 @D 与 Outlet 条目' : '已恢复默认：wiFormat 仅包裹常规槽位');
+                        }}
+                        className="accent-indigo-600"
+                      />
+                      同时包裹 @D / Outlet (wiFormatWrapAll)
+                    </label>
+                    <label className="flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        defaultChecked={genCfg.worldbookDefaultUseGroupScoring === true}
+                        onChange={(e) => {
+                          genStore.saveGenerationConfig({ ...genStore.getGenerationConfig(), worldbookDefaultUseGroupScoring: e.target.checked });
+                          setNotice(e.target.checked ? '已开启全局互斥分组关键词打分' : '已关闭全局互斥分组关键词打分');
+                        }}
+                        className="accent-indigo-600"
+                      />
+                      全局分组打分 (useGroupScoring)
+                    </label>
+                    <label className="flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        defaultChecked={genCfg.worldbookPrioritizeInclusion === true}
+                        onChange={(e) => {
+                          genStore.saveGenerationConfig({ ...genStore.getGenerationConfig(), worldbookPrioritizeInclusion: e.target.checked });
+                          setNotice(e.target.checked ? '已开启互斥分组预算优先保护' : '已关闭互斥分组预算优先保护');
+                        }}
+                        className="accent-indigo-600"
+                      />
+                      分组命中优先 (prioritizeInclusion)
+                    </label>
+                  </div>
                 </div>
               );
             })()}

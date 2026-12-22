@@ -19,6 +19,14 @@ export interface RunTavernDryRunParams {
   activeModelId: string;
   chatBoundWorldbookIds?: string[];
   personaBoundWorldbookIds?: string[];
+  /** Wave 60: 补齐 Dry-Run 中的玩家人设、作者注释、知识库、变量、便签、场景追踪与 personaFilter 匹配数据 */
+  personaName?: string;
+  personaText?: string;
+  authorNoteText?: string;
+  dataBankText?: string;
+  variablesText?: string;
+  notepadText?: string;
+  sceneTrackerText?: string;
 }
 
 export const computeTavernDryRunReport = (params: RunTavernDryRunParams): TavernDryRunReport => {
@@ -29,7 +37,9 @@ export const computeTavernDryRunReport = (params: RunTavernDryRunParams): Tavern
 
   const macroCtx = {
     char: params.activeCard.nickname || params.activeCard.name,
+    originalChar: params.activeCard.name,
     user: params.userName || '旅人',
+    persona: params.personaText || '',
   };
   const cardText = [
     params.activeCard.description,
@@ -52,8 +62,19 @@ export const computeTavernDryRunReport = (params: RunTavernDryRunParams): Tavern
       personaBoundWorldbookIds: params.personaBoundWorldbookIds,
       contextWindowTokens: params.generationConfig.contextWindowTokens,
       globalTokenCap: params.generationConfig.worldbookGlobalTokenCap,
+      defaultCaseSensitive: params.generationConfig.worldbookDefaultCaseSensitive,
+      defaultMatchWholeWords: params.generationConfig.worldbookDefaultMatchWholeWords,
+      defaultRecursiveScan: params.generationConfig.worldbookDefaultRecursiveScan === true,
+      defaultUseGroupScoring: params.generationConfig.worldbookDefaultUseGroupScoring === true,
+      prioritizeInclusion: params.generationConfig.worldbookPrioritizeInclusion === true,
+      wiFormatWrapAll: params.generationConfig.worldbookWiFormatWrapAll === true,
+      scanData: {
+        personaName: params.personaName || params.userName,
+        personaDescription: params.personaText,
+      },
     },
   );
+  const outletCombinedText = Object.values(wbResult.outletEntries || {}).filter(Boolean).join('\n');
   const wbCombinedText = [
     wbResult.beforeCharContext,
     wbResult.afterCharContext,
@@ -61,6 +82,7 @@ export const computeTavernDryRunReport = (params: RunTavernDryRunParams): Tavern
     wbResult.afterAnContext,
     wbResult.beforeEmContext,
     wbResult.afterEmContext,
+    outletCombinedText,
     ...wbResult.depthEntries.map((d) => d.content),
   ].filter(Boolean).join('\n');
   const worldbookTokens = estimateTavernTokenCount(wbCombinedText);
@@ -71,6 +93,13 @@ export const computeTavernDryRunReport = (params: RunTavernDryRunParams): Tavern
   const objectivesEntry = buildTavernObjectivesDepthEntry(params.objectivesState);
   const objectivesTokens = objectivesEntry ? estimateTavernTokenCount(objectivesEntry.content) : 0;
 
+  const personaTokens = params.personaText ? estimateTavernTokenCount(params.personaText) : 0;
+  const authorNoteTokens = params.authorNoteText ? estimateTavernTokenCount(params.authorNoteText) : 0;
+  const dataBankTokens = params.dataBankText ? estimateTavernTokenCount(params.dataBankText) : 0;
+  const extrasTokens = estimateTavernTokenCount(
+    [params.variablesText, params.notepadText, params.sceneTrackerText].filter(Boolean).join('\n'),
+  );
+
   const jbTokens = estimateTavernJailbreakReserveTokens(loadTavernJailbreakConfig(), params.activeModelId);
   const historySlice = scanMessages.slice(-(params.generationConfig.historyMessages || 30));
   const historyTokens = historySlice.reduce((sum, m) => sum + estimateTavernTokenCount(m.content), 0);
@@ -79,17 +108,26 @@ export const computeTavernDryRunReport = (params: RunTavernDryRunParams): Tavern
     { label: '角色卡设定', tokens: cardTokens, colorClass: 'bg-pink-500' },
     { label: '破甲 / 编排预设', tokens: jbTokens, colorClass: 'bg-violet-500' },
     { label: '命中世界书', tokens: worldbookTokens, colorClass: 'bg-emerald-500' },
+    ...(personaTokens > 0 ? [{ label: '玩家人设', tokens: personaTokens, colorClass: 'bg-fuchsia-500' }] : []),
+    ...(authorNoteTokens > 0 ? [{ label: '作者注释', tokens: authorNoteTokens, colorClass: 'bg-orange-500' }] : []),
+    ...(dataBankTokens > 0 ? [{ label: '知识库 RAG', tokens: dataBankTokens, colorClass: 'bg-cyan-500' }] : []),
     { label: '长期记忆', tokens: memoryTokens, colorClass: 'bg-amber-500' },
     { label: '剧情目标', tokens: objectivesTokens, colorClass: 'bg-teal-500' },
+    ...(extrasTokens > 0 ? [{ label: '变量 / 便签 / 状态', tokens: extrasTokens, colorClass: 'bg-indigo-500' }] : []),
     { label: `对话历史 (${historySlice.length} 条)`, tokens: historyTokens, colorClass: 'bg-sky-500' },
   ];
   const totalEstimatedTokens = segments.reduce((sum, s) => sum + s.tokens, 0);
+  const hitWorldbookDetails = wbResult.matches.map((m) => ({
+    name: `${m.bookName} · ${m.entry.name || m.entry.keywords[0] || '常驻'}`,
+    tokens: estimateTavernTokenCount(m.entry.content || ''),
+  }));
 
   return {
     contextWindowTokens: params.generationConfig.contextWindowTokens || 32_768,
     totalEstimatedTokens,
     segments,
-    hitWorldbooks: wbResult.matches.map((m) => `${m.bookName} · ${m.entry.name || m.entry.keywords[0] || '常驻'}`),
+    hitWorldbooks: hitWorldbookDetails.map((d) => d.name),
+    hitWorldbookDetails,
     droppedWorldbooks: wbResult.droppedMatches.map((d) => ({
       name: `${d.bookName} · ${d.entryName}`,
       reason: d.reason,
