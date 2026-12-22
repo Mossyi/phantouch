@@ -287,7 +287,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
     setRegexDraft(next);
     return true;
   };
-  useOverlayBack(() => { openRegexDraftSafely(null); }, Boolean(regexDraft));
+  useOverlayBack(() => { openRegexDraftSafely(null); }, Boolean(regexDraft) && section === 'st_regex');
   const [regexQuery, setRegexQuery] = useState('');
   const stRegexFileRef = useRef<HTMLInputElement>(null);
   const [regexDebugInput, setRegexDebugInput] = useState('');
@@ -327,7 +327,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
     setEditingQrDraft(next);
     return true;
   };
-  useOverlayBack(() => { openQrDraftSafely(null); }, Boolean(editingQrDraft));
+  useOverlayBack(() => { openQrDraftSafely(null); }, Boolean(editingQrDraft) && section === 'quick_replies');
   const [bindingSetId, setBindingSetId] = useState<string | null>(null);
   const [availableCards, setAvailableCards] = useState(() => TavernStore.getInstance().getCards());
   const qrFileRef = useRef<HTMLInputElement>(null);

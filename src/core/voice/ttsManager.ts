@@ -949,8 +949,9 @@ export class TTSManager {
     let canceled = false;
     let activeGeneration: number | null = null;
     let urlConsumedByPlayer = false;
+    const fallbackEngine: TTSEngineType | undefined = audioUrl ? 'browser_native' : undefined;
     const invokeSpeakFallback = async () => {
-      const speakPromise = this.speak(text, config, undefined, undefined, undefined, apiKey, { force: true });
+      const speakPromise = this.speak(text, config, undefined, undefined, fallbackEngine, apiKey, { force: true });
       const speakGen = this.playbackGeneration;
       activeGeneration = speakGen;
       try {

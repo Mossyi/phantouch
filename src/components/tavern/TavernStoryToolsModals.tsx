@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Copy, Download, Plus, RotateCcw, Sparkles, Trash2, Users, X } from 'lucide-react';
 import type { TavernCharacterCard } from '../../core/tavern/tavernTypes';
@@ -263,7 +263,16 @@ export const TavernNovelReaderModal: React.FC<TavernNovelReaderModalProps> = ({
   onExportStory,
   onClose,
 }) => {
-  const [theme, setTheme] = useState<'paper' | 'sepia' | 'night'>('sepia');
+  const [theme, setTheme] = useState<'paper' | 'sepia' | 'night'>(() => (
+    typeof document !== 'undefined' && document.documentElement.dataset.theme === 'neon' ? 'night' : 'sepia'
+  ));
+  const userPickedThemeRef = useRef(false);
+  useEffect(() => {
+    if (!open || userPickedThemeRef.current) return;
+    if (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'neon') {
+      setTheme('night');
+    }
+  }, [open]);
   const [fontSize, setFontSize] = useState<number>(16);
   const [scrollPct, setScrollPct] = useState<number>(0);
 
@@ -300,7 +309,7 @@ export const TavernNovelReaderModal: React.FC<TavernNovelReaderModalProps> = ({
 
   const content = (
     <div className="fixed inset-0 z-[97] flex flex-col bg-black/70 backdrop-blur-sm">
-      <div className={`mx-auto flex h-full w-full max-w-3xl flex-col border-x shadow-2xl ${themeClass}`}>
+      <div className={`tavern-novel-reader-surface tavern-novel-reader-${theme} mx-auto flex h-full w-full max-w-3xl flex-col border-x shadow-2xl ${themeClass}`}>
         <header className="pt-safe-header flex flex-wrap items-center justify-between gap-2 border-b border-current/10 px-4 py-2.5">
           <div className="min-w-0">
             <div className="truncate text-xs font-black">📖 《{charName}》 · 纯享小说阅读器（{visibleEntries.length} 幕 · 已读 {scrollPct}%）</div>
@@ -310,7 +319,7 @@ export const TavernNovelReaderModal: React.FC<TavernNovelReaderModalProps> = ({
               <button
                 key={key}
                 type="button"
-                onClick={() => setTheme(key)}
+                onClick={() => { userPickedThemeRef.current = true; setTheme(key); }}
                 className={`rounded-lg border px-2 py-0.5 font-bold ${theme === key ? 'border-pink-500 bg-pink-500 text-white' : 'border-current/20 opacity-75 hover:opacity-100'}`}
               >
                 {label}

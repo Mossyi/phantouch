@@ -70,6 +70,7 @@ const NON_CARD_GLOBAL_KEYS = new Set([
   'ycy_tavern_card_revisions_v1',
   'ycy_tavern_input_history_v1',
   'ycy_tavern_chat_sysprompt_v1',
+  'ycy_tavern_chat_example_overrides_v1',
   'ycy_tavern_alt_descriptions_v1',
   'ycy_tavern_scene_audio_rules_v1',
   'ycy_tavern_hw_trigger_rules_v1',
@@ -105,22 +106,32 @@ const KNOWN_CARD_PREFIXES: Array<{ prefix: string; category: TavernDataMaidCateg
   { prefix: 'ycy_tavern_auto_backups_', category: 'auto_backup', label: '防误删自动备份' },
 ];
 
+const KNOWN_CARD_PREFIXES_BY_LENGTH = [...KNOWN_CARD_PREFIXES].sort((a, b) => b.prefix.length - a.prefix.length);
+
 const IDB_TS_SUFFIX = '__idb_ts';
 const cardKeyCandidates = (key: string, value: string, live: ReadonlySet<string>) => {
   const isTimestamp = /^\d+$/.test(value);
-  const get = (baseKey: string, metadata: boolean) => KNOWN_CARD_PREFIXES.flatMap((rule) => {
-    if (!baseKey.startsWith(rule.prefix)) return [];
-    const cardId = baseKey.slice(rule.prefix.length);
-    if (!/^[a-zA-Z0-9_-]{1,160}$/.test(cardId)) return [];
-    const prefix = rule.prefix;
-    const marker = prefix === 'ycy_tavern_session_idb_';
-    const time = prefix === 'ycy_tavern_session_deleted_' || prefix === 'ycy_tavern_session_updated_'
-      || prefix === 'ycy_tavern_archive_library_updated_';
-    if (live.has(cardId) || metadata || (marker ? value === '1' : time ? isTimestamp : !isTimestamp || prefix === 'ycy_tavern_draft_')) {
-      return [{ rule, cardId, baseKey, metadata }];
+  const get = (baseKey: string, metadata: boolean) => {
+    const matched = KNOWN_CARD_PREFIXES_BY_LENGTH.flatMap((rule) => {
+      if (!baseKey.startsWith(rule.prefix)) return [];
+      const cardId = baseKey.slice(rule.prefix.length);
+      if (!/^[a-zA-Z0-9_-]{1,160}$/.test(cardId)) return [];
+      const prefix = rule.prefix;
+      const marker = prefix === 'ycy_tavern_session_idb_';
+      const time = prefix === 'ycy_tavern_session_deleted_' || prefix === 'ycy_tavern_session_updated_'
+        || prefix === 'ycy_tavern_archive_library_updated_';
+      if (live.has(cardId) || metadata || (marker ? value === '1' : time ? isTimestamp : !isTimestamp || prefix === 'ycy_tavern_draft_')) {
+        return [{ rule, cardId, baseKey, metadata }];
+      }
+      return [];
+    });
+    // Wave 58: 当所有候选均已不在存活角色库中时，仅保留最长精确前缀，避免重叠前缀（如 ycy_tavern_chat_worldbooks_ 与 ycy_tavern_chat_）互相抵消导致孤立数据永远无法清理；若任一候选命中存活角色则保留全部候选以保证安全。
+    if (matched.length > 1 && !matched.some((item) => live.has(item.cardId))) {
+      const maxLen = matched[0].rule.prefix.length;
+      return matched.filter((item) => item.rule.prefix.length === maxLen);
     }
-    return [];
-  });
+    return matched;
+  };
   const direct = get(key, false);
   if (!key.endsWith(IDB_TS_SUFFIX) || !isTimestamp) return direct;
   const baseKey = key.slice(0, -IDB_TS_SUFFIX.length);
@@ -232,7 +243,7 @@ export const cleanTavernStorageKeys = (
     const owner = item.cardId ? cardKeyCandidates(key, val, live)[0] : undefined;
     try {
       const prefix = owner?.rule.prefix;
-      if (owner && !owner.metadata && (prefix === 'ycy_tavern_auto_backups_' || prefix === 'ycy_tavern_immersive_group_')) {
+      if (owner && !owner.metadata && (prefix === 'ycy_tavern_auto_backups_' || prefix === 'ycy_tavern_auto_backups_v1_' || prefix === 'ycy_tavern_immersive_group_')) {
         removeLargeTavernValue(owner.baseKey);
       } else {
         localStorage.removeItem(key);

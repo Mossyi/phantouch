@@ -1,5 +1,6 @@
-import { SignInCodeEngine } from '../tavern/signInCodeEngine';
+import { extractTavernChatSessionCardId, SignInCodeEngine } from '../tavern/signInCodeEngine';
 import { exportTavernRepository } from '../tavern/tavernChatRepository';
+import { resetBranchMemoryCache } from '../tavern/tavernBranchMemory';
 import { resetLargeTavernStorageCache } from '../tavern/tavernLargeStorage';
 import { listLocalAsmrCategories, listLocalAsmrTracks, getLocalAsmrBlob, restoreLocalAsmrLibrary, validateLocalAsmrFile, LocalAsmrCategory, LocalAsmrTrack } from '../asmr/localAudioLibrary';
 
@@ -103,9 +104,7 @@ export async function restoreBackupPackage(bundle: BackupPackage, mode: 'merge' 
         previous.set(key, localStorage.getItem(key));
         const tsMirrorKey = `${key}__idb_ts`;
         previous.set(tsMirrorKey, localStorage.getItem(tsMirrorKey));
-        const sessionId = (key === 'ycy_tavern_chat_persona_lock_v1' || key.startsWith('ycy_tavern_chat_worldbooks_'))
-          ? undefined
-          : key.match(/^ycy_tavern_chat_([a-zA-Z0-9_-]{1,160})$/)?.[1];
+        const sessionId = extractTavernChatSessionCardId(key) ?? undefined;
         const archiveId = key.match(/^ycy_tavern_archives_([a-zA-Z0-9_-]{1,160})$/)?.[1];
         if (sessionId) {
           const idbMarkerKey = `ycy_tavern_session_idb_${sessionId}`;
@@ -135,8 +134,10 @@ export async function restoreBackupPackage(bundle: BackupPackage, mode: 'merge' 
         await restoreLocalAsmrLibrary(previousAsmr.categories, previousAsmr.tracks, 'overwrite', () => {});
       }
       resetLargeTavernStorageCache();
+      resetBranchMemoryCache();
     } catch {
       resetLargeTavernStorageCache();
+      resetBranchMemoryCache();
       throw new Error('恢复失败，且本机空间不足导致回滚不完整，请保留备份文件并清理空间后重试');
     }
     throw error;

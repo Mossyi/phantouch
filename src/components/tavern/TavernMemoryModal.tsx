@@ -73,12 +73,38 @@ export const TavernMemoryModal: React.FC<TavernMemoryModalProps> = ({
 }) => {
   const initialDraftSnapshotRef = useRef<string>('');
   const wasOpenRef = useRef(false);
+  const prevSummaryLoadingRef = useRef(memorySummaryLoading);
+  const pendingAdoptRef = useRef(false);
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       initialDraftSnapshotRef.current = JSON.stringify(memoryDraft);
+      pendingAdoptRef.current = false;
     }
     wasOpenRef.current = open;
   }, [open, memoryDraft]);
+
+  // Wave 58: AI 摘要完成落盘或未归属旧摘要接入当前分支后，同步刷新脏检查基准快照，避免关闭时误报未保存
+  useEffect(() => {
+    if (open && prevSummaryLoadingRef.current && !memorySummaryLoading && !memorySummaryError) {
+      initialDraftSnapshotRef.current = JSON.stringify(memoryDraft);
+    }
+    prevSummaryLoadingRef.current = memorySummaryLoading;
+  }, [open, memorySummaryLoading, memorySummaryError, memoryDraft]);
+
+  useEffect(() => {
+    if (open && pendingAdoptRef.current && !memoryDraft.unplacedSummary) {
+      pendingAdoptRef.current = false;
+      initialDraftSnapshotRef.current = JSON.stringify(memoryDraft);
+    }
+  }, [open, memoryDraft]);
+
+  const persistAndSyncBaseline = (next: TavernMemoryState): TavernMemoryState | null => {
+    const saved = persistMemory(next);
+    if (saved) {
+      initialDraftSnapshotRef.current = JSON.stringify(saved);
+    }
+    return saved;
+  };
 
   const recallPreview = useMemo(() => {
     if (!open) return { hits: [] as ReturnType<typeof recallTavernHistory>['hits'] };
@@ -298,8 +324,8 @@ export const TavernMemoryModal: React.FC<TavernMemoryModalProps> = ({
             <textarea id="tavern-memory-summary" aria-label="长期记忆剧情摘要" value={memoryDraft.summary} onChange={(event) => setMemoryDraft({ ...memoryDraft, summary: event.target.value.slice(0, TAVERN_MEMORY_SUMMARY_MAX_LENGTH), summaryValid: undefined, summaryFingerprint: undefined, summarizedThroughMessageId: undefined })} rows={7} placeholder="可手动填写，或使用下方当前模型总结新增剧情。只描述当前分支。" className="w-full resize-y rounded-2xl border border-pink-100 bg-slate-50/60 p-3 text-[10px] leading-relaxed text-slate-800 outline-none focus:border-pink-300 focus:bg-white" />
             {memoryDraft.summaryValid === false && <p className="mt-1 text-[9px] leading-relaxed text-amber-700">这条摘要对应的原文已经改过或被回档拿掉，所以不会再注入。改完保存后，会当成你手写的当前分支摘要。</p>}
             <div className="mt-2 flex flex-wrap gap-1.5">
-              {memorySummaryLoading ? <button type="button" onClick={onAbortSummary} className="flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[9px] font-bold text-rose-700"><Square className="h-3 w-3 fill-current" />停止总结</button> : <button type="button" onClick={() => { const saved = persistMemory(memoryDraft); if (saved) onRunMemorySummary(saved); }} className="flex items-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 px-3 py-2 text-[9px] font-black text-white shadow-sm active:scale-95"><Sparkles className="h-3 w-3" />AI 更新摘要</button>}
-              <button type="button" onClick={() => { const next = rollbackTavernMemorySummary(memoryDraft); if (next.summary === memoryDraft.summary) setMemorySummaryError('没有可回滚的上一版摘要。'); else persistMemory(next); }} className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-[9px] font-bold text-slate-600 hover:bg-slate-50"><RotateCcw className="h-3 w-3" />回滚上一版</button>
+              {memorySummaryLoading ? <button type="button" onClick={onAbortSummary} className="flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[9px] font-bold text-rose-700"><Square className="h-3 w-3 fill-current" />停止总结</button> : <button type="button" onClick={() => { const saved = persistAndSyncBaseline(memoryDraft); if (saved) onRunMemorySummary(saved); }} className="flex items-center gap-1 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 px-3 py-2 text-[9px] font-black text-white shadow-sm active:scale-95"><Sparkles className="h-3 w-3" />AI 更新摘要</button>}
+              <button type="button" onClick={() => { const next = rollbackTavernMemorySummary(memoryDraft); if (next.summary === memoryDraft.summary) setMemorySummaryError('没有可回滚的上一版摘要。'); else persistAndSyncBaseline(next); }} className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-[9px] font-bold text-slate-600 hover:bg-slate-50"><RotateCcw className="h-3 w-3" />回滚上一版</button>
               <button
                 type="button"
                 onClick={() => {
@@ -326,8 +352,9 @@ export const TavernMemoryModal: React.FC<TavernMemoryModalProps> = ({
                   const chunk = createEpisodicChunk(memoryDraft.summary, `第 ${chunks.length + 1} 卷`, `${messages.length} 条记录`);
                   if (!chunk) return;
                   const next = { ...memoryDraft, episodicChunks: [...chunks, chunk] };
-                  persistMemory(next);
-                  onNotice(`已将当前摘要封存为「${chunk.chapterTitle}」`);
+                  if (persistAndSyncBaseline(next)) {
+                    onNotice(`已将当前摘要封存为「${chunk.chapterTitle}」`);
+                  }
                 }}
                 className="flex items-center gap-1 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-[9px] font-bold text-violet-700 hover:bg-violet-100 disabled:opacity-40"
               >
@@ -418,7 +445,7 @@ export const TavernMemoryModal: React.FC<TavernMemoryModalProps> = ({
                               ...memoryDraft,
                               episodicChunks: (memoryDraft.episodicChunks || []).map((c) => (c.id === ep.id ? { ...c, pinned: !c.pinned } : c)),
                             };
-                            persistMemory(next);
+                            persistAndSyncBaseline(next);
                           }}
                           className={`rounded px-1.5 py-0.5 font-bold ${ep.pinned ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-500'}`}
                         >
@@ -434,7 +461,7 @@ export const TavernMemoryModal: React.FC<TavernMemoryModalProps> = ({
                               ...memoryDraft,
                               episodicChunks: (memoryDraft.episodicChunks || []).filter((c) => c.id !== ep.id),
                             };
-                            persistMemory(next);
+                            persistAndSyncBaseline(next);
                           }}
                           className="text-rose-500 hover:underline"
                         >
@@ -517,7 +544,7 @@ export const TavernMemoryModal: React.FC<TavernMemoryModalProps> = ({
               <p className="text-[10px] font-black text-amber-900">未归属旧摘要</p>
               <p className="mt-1 text-[9px] leading-relaxed text-amber-800">这是升级前按角色保存的剧情摘要，来源对不上当前分支，所以不会自动混进来。</p>
               <p className="mt-1 max-h-24 overflow-y-auto whitespace-pre-wrap text-[9px] text-slate-700" data-allow-scroll="true">{memoryDraft.unplacedSummary}</p>
-              <button type="button" onClick={onAdoptUnplacedSummary} className="mt-2 rounded-xl bg-amber-500 px-3 py-1.5 text-[9px] font-black text-white">接到当前分支</button>
+              <button type="button" onClick={() => { pendingAdoptRef.current = true; onAdoptUnplacedSummary(); }} className="mt-2 rounded-xl bg-amber-500 px-3 py-1.5 text-[9px] font-black text-white">接到当前分支</button>
             </div>
           )}
 

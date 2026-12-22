@@ -101,7 +101,7 @@ const sanitizeSandboxVariablePatch = (raw: unknown): Record<string, unknown> | n
 export const buildTavernSandboxSrcDoc = (
   html: string,
   context: TavernSandboxContextSnapshot,
-  options?: { forbidExternalMedia?: boolean; documentId?: string; storageScope?: string; displayOnly?: boolean },
+  options?: { forbidExternalMedia?: boolean; documentId?: string; storageScope?: string; displayOnly?: boolean; isDarkTheme?: boolean },
 ): string => {
   const hydratedVars = hydrateVariablesForSandbox(context.variables, context.userName);
   const slicedMessages = context.messages.slice(-40);
@@ -481,6 +481,7 @@ export const buildTavernSandboxSrcDoc = (
     return `${prelude}<head>${headLead}\n${injectStyle}</head>\n${afterPrelude}`;
   }
 
+  const snippetTextColor = options?.isDarkTheme ? '#e2e8f0' : '#1e293b';
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -488,7 +489,7 @@ export const buildTavernSandboxSrcDoc = (
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 ${cspMeta}
 <style>
-  html, body { margin: 0; padding: 0; height: auto; min-height: 0; background: transparent; color: #1e293b; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 13px; line-height: 1.55; overflow-x: hidden; word-break: break-word; touch-action: pan-y !important; overscroll-behavior: auto; }
+  html, body { margin: 0; padding: 0; height: auto; min-height: 0; background: transparent; color: ${snippetTextColor}; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 13px; line-height: 1.55; overflow-x: hidden; word-break: break-word; touch-action: pan-y !important; overscroll-behavior: auto; }
   img { max-width: 100%; height: auto; }
   table { border-collapse: collapse; width: 100%; }
   th, td { border: 1px solid rgba(148,163,184,0.35); padding: 4px 8px; text-align: left; }
@@ -520,6 +521,17 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
   const [inViewportWindow, setInViewportWindow] = useState(true);
   const [collapsed, setCollapsed] = useState(false);
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
+  const [isDarkTheme, setIsDarkTheme] = useState(() => (
+    typeof document !== 'undefined' && document.documentElement.dataset.theme === 'neon'
+  ));
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
+    const syncTheme = () => setIsDarkTheme(document.documentElement.dataset.theme === 'neon');
+    syncTheme();
+    const obs = new MutationObserver(syncTheme);
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => obs.disconnect();
+  }, []);
   const [portalRenderer, setPortalRenderer] = useState<((node: React.ReactNode, container: Element) => React.ReactPortal) | null>(null);
   const [blockedWriteAttempt, setBlockedWriteAttempt] = useState(false);
   useEffect(() => {
@@ -550,10 +562,10 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
   const selfUpdateTimerRef = useRef<number | null>(null);
 
   const scope = JSON.stringify([context.cardId || '', context.branchId || 'main']);
-  // Wave 53: 将 fullscreenOpen 纳入 documentId 依赖，切换全屏时自动重建独立桥接并挂起内联 iframe，
-  // 彻底修复全屏模式下沙盒按钮/triggerSlash/variablesSync 失联且不双倍占用 WebView 内存
+  const isActiveFrame = (inViewportWindow && !collapsed) || fullscreenOpen;
+  // Wave 53/58: 将 fullscreenOpen、collapsed 与 isDarkTheme 纳入 documentId 依赖，收起再展开或切换全屏/主题时重建独立桥接并释放离线 srcDoc 内存
   const documentId = useMemo(createTavernDocumentId,
-    [inViewportWindow, fullscreenOpen, html, context.messageId, scope, allowWrites, forbidExternalMedia]);
+    [inViewportWindow, collapsed, fullscreenOpen, html, context.messageId, scope, allowWrites, forbidExternalMedia, isDarkTheme]);
   const hostReceiver = useRef<(data: unknown) => void>(() => {});
   const bridge = useTavernDocumentBridge(iframeRef, documentId, (data) => hostReceiver.current(data), () => {
     if (!allowWrites) return;
@@ -563,15 +575,15 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
   });
   // Unprivileged documents only see their own display data.
   const srcDoc = useMemo(() => {
-    if (!inViewportWindow && !fullscreenOpen) return '';
+    if (!isActiveFrame) return '';
     const ctx = latestContextRef.current;
     const snapshot = allowWrites ? ctx : {
       ...ctx, variables: {}, messages: ctx.messages.filter((message) => message.id === ctx.messageId), lorebookEntries: [],
     };
     return buildTavernSandboxSrcDoc(html, snapshot, {
-      forbidExternalMedia, documentId, ...(allowWrites ? { storageScope: scope } : { displayOnly: true }),
+      forbidExternalMedia, documentId, isDarkTheme, ...(allowWrites ? { storageScope: scope } : { displayOnly: true }),
     });
-  }, [inViewportWindow, fullscreenOpen, html, documentId, allowWrites, forbidExternalMedia, scope]);
+  }, [isActiveFrame, html, documentId, allowWrites, forbidExternalMedia, scope, isDarkTheme]);
 
   const varsSignature = useMemo(() => JSON.stringify(context.variables || {}), [context.variables]);
   const prevVarsSigRef = useRef(varsSignature);
@@ -590,7 +602,7 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
   }, [varsSignature, context.variables, context.userName, allowWrites, bridge.post]);
 
   const messagesSignature = useMemo(() => {
-    if (!allowWrites || (!inViewportWindow && !fullscreenOpen)) return '';
+    if (!allowWrites || !isActiveFrame) return '';
     const sliced = context.messages.slice(-40);
     return sliced.map((m) => {
       let hash = 2166136261;
@@ -600,7 +612,7 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
       }
       return `${m.id}:${m.message_id ?? ''}:${m.content.length}:${(hash >>> 0).toString(36)}`;
     }).join('|');
-  }, [context.messages, allowWrites, inViewportWindow, fullscreenOpen]);
+  }, [context.messages, allowWrites, isActiveFrame]);
   const prevMessagesSigRef = useRef(messagesSignature);
   useEffect(() => {
     if (prevMessagesSigRef.current === messagesSignature) return;
@@ -629,7 +641,7 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
     const onStorageSync = (key: string, value: string | null) => {
       bridge.post({ __ycySandboxHostSync: true, type: 'storageSync', key, value });
     };
-    const session = allowWrites && (inViewportWindow || fullscreenOpen) ? getSandboxSession(scope) : null;
+    const session = allowWrites && isActiveFrame ? getSandboxSession(scope) : null;
     session?.subscribers.add(onStorageSync);
 
     const handleMessage = (raw: unknown) => {
@@ -736,7 +748,7 @@ export const TavernSandboxFrame: React.FC<TavernSandboxFrameProps> = React.memo(
       session?.subscribers.delete(onStorageSync);
       if (hostReceiver.current === handleMessage) hostReceiver.current = () => {};
     };
-  }, [maxHeight, onTriggerSlash, onSetInputText, onUpdateVariables, onSetChatMessages, onCreateChatMessages, onDeleteChatMessages, onInjectPrompt, allowWrites, scope, inViewportWindow, fullscreenOpen, bridge.post]);
+  }, [maxHeight, onTriggerSlash, onSetInputText, onUpdateVariables, onSetChatMessages, onCreateChatMessages, onDeleteChatMessages, onInjectPrompt, allowWrites, scope, isActiveFrame, bridge.post]);
 
   useEffect(() => {
     const el = containerRef.current;

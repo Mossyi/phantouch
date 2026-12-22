@@ -6,7 +6,7 @@ import {
   MAX_TAVERN_VIDEO_WALLPAPER_BYTES,
   normalizeSceneWallpaper,
 } from '../../core/tavern/tavernData';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   createPortal,
 } from 'react-dom';
@@ -2233,9 +2233,14 @@ export const TavernQuickSamplerDrawer: React.FC<TavernQuickSamplerDrawerProps> =
   onClose,
 }) => {
   const [draft, setDraft] = useState<TavernGenerationConfig>(generationConfig);
+  const wasOpenRef = useRef(false);
 
+  // Wave 58: 仅在抽屉由关转开时同步初始草稿，避免父组件重渲染冲掉用户正在输入的数值
   useEffect(() => {
-    if (open) setDraft(generationConfig);
+    if (open && !wasOpenRef.current) {
+      setDraft(generationConfig);
+    }
+    wasOpenRef.current = open;
   }, [open, generationConfig]);
 
   if (!open) return null;
@@ -2338,47 +2343,51 @@ export const TavernQuickSamplerDrawer: React.FC<TavernQuickSamplerDrawerProps> =
               <input
                 type="number"
                 min={128}
-                max={8192}
+                max={65536}
                 step={128}
                 value={draft.maxTokens || ''}
                 onChange={(e) => {
                   const raw = e.target.value;
                   const parsed = Number(raw);
                   setDraft((prev) => ({ ...prev, maxTokens: raw === '' ? 0 : (Number.isFinite(parsed) ? parsed : prev.maxTokens) }));
-                  if (Number.isFinite(parsed) && parsed >= 128 && parsed <= 8192) {
+                  if (Number.isFinite(parsed) && parsed >= 128 && parsed <= 65536) {
                     onSaveGeneration({ ...draft, maxTokens: Math.round(parsed) });
                   }
                 }}
                 onBlur={() => {
-                  const val = Math.min(8192, Math.max(128, Math.round(Number(draft.maxTokens) || 2048)));
+                  const val = Math.min(65536, Math.max(128, Math.round(Number(draft.maxTokens) || generationConfig.maxTokens || 2048)));
                   const next = { ...draft, maxTokens: val };
                   setDraft(next);
-                  onSaveGeneration(next);
+                  if (val !== generationConfig.maxTokens) {
+                    onSaveGeneration(next);
+                  }
                 }}
                 className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 font-mono text-xs"
               />
             </label>
             <label className="space-y-1 text-[10.5px] font-bold text-slate-700">
-              <span>携带历史轮数</span>
+              <span>携带历史条数</span>
               <input
                 type="number"
-                min={4}
-                max={200}
-                step={2}
+                min={20}
+                max={2000}
+                step={10}
                 value={draft.historyMessages || ''}
                 onChange={(e) => {
                   const raw = e.target.value;
                   const parsed = Number(raw);
                   setDraft((prev) => ({ ...prev, historyMessages: raw === '' ? 0 : (Number.isFinite(parsed) ? parsed : prev.historyMessages) }));
-                  if (Number.isFinite(parsed) && parsed >= 4 && parsed <= 200) {
+                  if (Number.isFinite(parsed) && parsed >= 20 && parsed <= 2000) {
                     onSaveGeneration({ ...draft, historyMessages: Math.round(parsed) });
                   }
                 }}
                 onBlur={() => {
-                  const val = Math.min(200, Math.max(4, Math.round(Number(draft.historyMessages) || 30)));
+                  const val = Math.min(2000, Math.max(20, Math.round(Number(draft.historyMessages) || generationConfig.historyMessages || 300)));
                   const next = { ...draft, historyMessages: val };
                   setDraft(next);
-                  onSaveGeneration(next);
+                  if (val !== generationConfig.historyMessages) {
+                    onSaveGeneration(next);
+                  }
                 }}
                 className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 font-mono text-xs"
               />

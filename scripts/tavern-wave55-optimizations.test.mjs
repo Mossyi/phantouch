@@ -280,7 +280,8 @@ test('Wave 55 #2/#3/#4/#7/#9/#10/#14: TavernChatTab, TavernSandboxFrame & Tavern
   // #2 Keepalive scroll snapshot/restore + sandbox offsetParent guard & fullscreen storageSync + useOverlayBack
   assert.ok(chatSrc.includes('savedKeepaliveScrollTopRef'));
   assert.ok(sandboxSrc.includes('el.offsetParent === null'));
-  assert.ok(sandboxSrc.includes('allowWrites && (inViewportWindow || fullscreenOpen)'));
+  assert.ok(sandboxSrc.includes('const isActiveFrame = (inViewportWindow && !collapsed) || fullscreenOpen;'));
+  assert.ok(sandboxSrc.includes('allowWrites && isActiveFrame'));
   assert.ok(sandboxSrc.includes('useOverlayBack(() => setFullscreenOpen(false), fullscreenOpen)'));
 
   // #3 Cross-tab sync on reactivation + TAVERN_REGEX_PRESETS_EVENT + wallpaper override reset

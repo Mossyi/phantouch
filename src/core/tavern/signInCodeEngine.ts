@@ -4,7 +4,7 @@ import {
   commitTavernRepositoryBatch,
   type TavernRepositoryWrite,
 } from './tavernChatRepository';
-import { branchStorageRevision, normalizeBranchLibrary, stampBranchLibrary } from './tavernBranchMemory';
+import { branchStorageRevision, normalizeBranchLibrary, resetBranchMemoryCache, stampBranchLibrary } from './tavernBranchMemory';
 import { TAVERN_NOTEPAD_STORAGE_PREFIX, normalizeTavernNotepadState } from './tavernNotepad';
 import { normalizeTavernJailbreakConfig, TAVERN_JAILBREAK_STORAGE_KEY } from './tavernJailbreak';
 import {
@@ -17,9 +17,14 @@ import {
 } from './tavernLargeStorage';
 import { invalidateCachedJsonRecord } from './tavernLazyStoreCache';
 
-/** 安全提取酒馆会话 cardId，排除 ycy_tavern_chat_worldbooks_* 与 ycy_tavern_chat_persona_lock_v1 */
+/** 安全提取酒馆会话 cardId，排除非单聊会话数组类型的 ycy_tavern_chat_* 全局映射键与世界书绑定键 */
 export const extractTavernChatSessionCardId = (key: string): string | null => {
-  if (key === 'ycy_tavern_chat_persona_lock_v1' || key.startsWith('ycy_tavern_chat_worldbooks_')) {
+  if (
+    key === 'ycy_tavern_chat_persona_lock_v1'
+    || key === 'ycy_tavern_chat_sysprompt_v1'
+    || key === 'ycy_tavern_chat_example_overrides_v1'
+    || key.startsWith('ycy_tavern_chat_worldbooks_')
+  ) {
     return null;
   }
   return key.match(/^ycy_tavern_chat_([a-zA-Z0-9_-]{1,160})$/)?.[1] ?? null;
@@ -181,6 +186,22 @@ export class SignInCodeEngine {
     'ycy_tavern_output_blueprint_v1',
     'ycy_tavern_external_media_v1',
     'ycy_tavern_chat_persona_lock_v1',
+    'ycy_tavern_chat_sysprompt_v1',
+    'ycy_tavern_chat_example_overrides_v1',
+    'ycy_tavern_custom_expressions_v1',
+    'ycy_tavern_workspace_snapshots_v1',
+    'ycy_tavern_chapters_v1',
+    'ycy_tavern_card_themes_v1',
+    'ycy_tavern_regex_presets_v1',
+    'ycy_tavern_hw_trigger_rules_v1',
+    'ycy_tavern_scene_audio_rules_v1',
+    'ycy_tavern_alt_descriptions_v1',
+    'ycy_tavern_card_revisions_v1',
+    'ycy_tavern_wallpaper_filters_v1',
+    'ycy_tavern_pinned_chats_v1',
+    'ycy_tavern_custom_logit_bias_presets_v1',
+    'ycy_tavern_dice_tray_v1',
+    'ycy_tavern_story_choices_v1',
     'ycy_tavern_wi_timing_v1',
     'ycy_tavern_stepped_thinking_v1',
     'ycy_tavern_ai_matches',
@@ -539,6 +560,7 @@ export class SignInCodeEngine {
         }
       }
       resetLargeTavernStorageCache();
+      resetBranchMemoryCache();
       invalidateCachedJsonRecord();
       return this.completed(entries.length);
     } catch {
@@ -551,6 +573,7 @@ export class SignInCodeEngine {
         } catch { rolledBack = false; }
       }
       resetLargeTavernStorageCache();
+      resetBranchMemoryCache();
       invalidateCachedJsonRecord();
       return { success: false, message: `恢复失败: ${failedKey} 未落盘${rolledBack ? '，已保留本机原数据' : '，浏览器未能完整回滚，请保留备份'}` };
     }
@@ -620,6 +643,7 @@ export class SignInCodeEngine {
         } catch {}
       }
       resetLargeTavernStorageCache();
+      resetBranchMemoryCache();
       invalidateCachedJsonRecord();
       return this.completed(entries.length);
     } catch (error) {
@@ -632,6 +656,7 @@ export class SignInCodeEngine {
         } catch { rollbackOk = false; }
       }
       resetLargeTavernStorageCache();
+      resetBranchMemoryCache();
       invalidateCachedJsonRecord();
       return { success: false, message: `恢复失败: ${failedKey || entries.filter((entry) => entry.kind).map((entry) => entry.key).join('、')} — ${error instanceof Error ? error.message : String(error)}${rollbackOk ? '；已保留原数据' : '；本地回滚不完整'}` };
     }

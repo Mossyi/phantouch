@@ -94,7 +94,8 @@ test('Wave 53 #2 & #3: Fullscreen sandbox bridge wired, viewport/memo storms eli
   assert.doesNotMatch(sandboxSrc, /import\s+\{[^}]*createPortal[^}]*\}\s+from\s+['"]react-dom['"]/);
   assert.match(sandboxSrc, /ref=\{iframeRef\}[\s\S]{0,400}onLoad=\{bridge\.onLoad\}/);
   assert.match(sandboxSrc, /fullscreenOpen\s*\?/);
-  assert.match(sandboxSrc, /if \(!allowWrites \|\| \(!inViewportWindow && !fullscreenOpen\)\) return '';/);
+  assert.match(sandboxSrc, /const isActiveFrame = \(inViewportWindow && !collapsed\) \|\| fullscreenOpen;/);
+  assert.match(sandboxSrc, /if \(!allowWrites \|\| !isActiveFrame\) return '';/);
   assert.match(sandboxSrc, /context\.messages\.slice\(-40\)/);
 
   const msgItemSrc = readSrc('src/components/tavern/TavernMessageItem.tsx');

@@ -131,7 +131,8 @@ import type { CallTurnHooks, VoiceCallDeps } from '../../core/voice/voiceCallSes
 import type { PhoneCallDirection, PhoneCallSummary } from './PhoneCallOverlay';
 const PhoneCallOverlay = lazy(() => import('./PhoneCallOverlay').then((m) => ({ default: m.PhoneCallOverlay })));
 const ObedienceDrillOverlay = lazy(() => import('./ObedienceDrillOverlay').then((m) => ({ default: m.ObedienceDrillOverlay })));
-import { DRILL_DIFFICULTIES, type DrillSummary } from '../../core/discipline/obedienceDrill';
+import type { DrillSummary } from '../../core/discipline/obedienceDrill';
+const DRILL_DIFFICULTY_NAMES = { beginner: '入门', intermediate: '进阶', strict: '严格' } as const;
 import { DeviceManager } from '../../core/deviceManager';
 import { resolveEnabledEmsCeiling } from '../../core/safetyLimits';
 import {
@@ -182,7 +183,13 @@ const DiaryCapsuleEngine = {
     },
   }),
 };
-import { DZMMApiClient } from '../../core/tavern/dzmmApiClient';
+// Wave 58: DZMM 客户端按需动态加载，避免非 DZMM 用户冷启动即解析 dzmmApiClient
+const DZMMApiClient = {
+  chatWithCard: async (...args: Parameters<typeof import('../../core/tavern/dzmmApiClient').DZMMApiClient.chatWithCard>) => {
+    const mod = await import('../../core/tavern/dzmmApiClient');
+    return mod.DZMMApiClient.chatWithCard(...args);
+  },
+};
 import { applyTavernQuickCommand, TAVERN_QUICK_COMMANDS, TavernQuickCommandId } from '../../core/tavern/tavernChatActions';
 import {
   sanitizeTavernVisibleContent,
@@ -607,7 +614,8 @@ import {
   saveChatSystemPromptOverride,
   type TavernChatSysPromptOverride,
 } from '../../core/tavern/tavernCardOverrides';
-import { TavernMacroAutocompletePopover } from './TavernMacroAutocomplete';
+// Wave 58: 宏自动补全浮层仅在用户输入 {{ 或手动唤起时按需加载
+const TavernMacroAutocompletePopover = lazy(() => import('./TavernMacroAutocomplete').then((m) => ({ default: m.TavernMacroAutocompletePopover })));
 import {
   appendObjectiveChainSteps,
   buildObjectiveBreakdownPrompt,
@@ -12971,7 +12979,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
   const handleDrillClose = (summary: DrillSummary | null) => {
     setDrillOpen(false);
     if (!summary) return;
-    const level = summary.difficulty === 'custom' ? '自定义' : DRILL_DIFFICULTIES[summary.difficulty].name;
+    const level = summary.difficulty === 'custom' ? '自定义' : DRILL_DIFFICULTY_NAMES[summary.difficulty];
     const reaction = summary.averageResponseMs === null ? '' : ` · 平均反应 ${(summary.averageResponseMs / 1000).toFixed(1)} 秒`;
     const note = `（🎙️ 语音服从训练 · ${level} · ${summary.rounds} 句通过 ${summary.passed} 句 · 平均准确率 ${summary.averageAccuracy}%${reaction}）`;
     const targetCardId = activeCard.id;
@@ -16251,22 +16259,24 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
             <div className="relative min-w-0 flex-1">
               {!activeAutocomplete && composerMacroForceOpen && (
                 <div className="absolute bottom-full left-0 right-0 z-40 mb-1">
-                  <TavernMacroAutocompletePopover
-                    value={input}
-                    cursorPos={inputCursorPos}
-                    forceOpen={composerMacroForceOpen}
-                    chatVariableNames={Object.keys(chatVariables)}
-                    onDismiss={() => setComposerMacroForceOpen(false)}
-                    onSelect={(nextText, nextCursor) => {
-                      setInput(nextText);
-                      setInputCursorPos(nextCursor);
-                      setComposerMacroForceOpen(false);
-                      window.requestAnimationFrame(() => {
-                        inputRef.current?.focus();
-                        inputRef.current?.setSelectionRange(nextCursor, nextCursor);
-                      });
-                    }}
-                  />
+                  <Suspense fallback={null}>
+                    <TavernMacroAutocompletePopover
+                      value={input}
+                      cursorPos={inputCursorPos}
+                      forceOpen={composerMacroForceOpen}
+                      chatVariableNames={Object.keys(chatVariables)}
+                      onDismiss={() => setComposerMacroForceOpen(false)}
+                      onSelect={(nextText, nextCursor) => {
+                        setInput(nextText);
+                        setInputCursorPos(nextCursor);
+                        setComposerMacroForceOpen(false);
+                        window.requestAnimationFrame(() => {
+                          inputRef.current?.focus();
+                          inputRef.current?.setSelectionRange(nextCursor, nextCursor);
+                        });
+                      }}
+                    />
+                  </Suspense>
                 </div>
               )}
               <textarea
@@ -16414,7 +16424,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
 
             <button onClick={() => { setShowActionMenu((value) => !value); setShowQuickMenu(false); }} aria-label="打开会话工具" className={`liquid-btn shrink-0 rounded-2xl border p-2.5 transition-all ${showActionMenu ? 'border-pink-300 bg-pink-50 text-pink-600 shadow-sm' : 'border-white/80 bg-white/90 text-slate-600 hover:border-pink-200 hover:text-pink-600 shadow-xs'}`}><Grid2X2 className="h-4 w-4" /></button>
 
-            {(isLoading || Boolean(regeneratingMessageId) || Boolean(continuingMessageId)) ? (
+            {(isLoading || Boolean(regeneratingMessageId) || Boolean(continuingMessageId) || impersonating) ? (
               <button
                 type="button"
                 onClick={() => { setPendingAutoSwipe(null); requestControllerRef.current?.abort(); }}

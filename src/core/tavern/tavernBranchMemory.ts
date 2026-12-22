@@ -92,9 +92,21 @@ export interface TavernBranchLibrary {
 }
 
 const libraryKey = (cardId: string) => `ycy_tavern_branch_library_${cardId}`;
-const BRANCH_LOCAL_MIRROR_MAX_CHARS = 40_000;
+export const BRANCH_LOCAL_MIRROR_MAX_CHARS = 40_000;
 const memoryBranchCache = new Map<string, { raw: unknown; revision: number }>();
 let storageRevision = 0;
+
+export const syncBranchMemoryCache = (cardId: string, stamped: unknown): void => {
+  const rev = branchStorageRevision(stamped);
+  const prev = memoryBranchCache.get(cardId);
+  if (!prev || rev >= prev.revision) {
+    memoryBranchCache.set(cardId, { raw: stamped, revision: rev });
+  }
+};
+
+export const resetBranchMemoryCache = (): void => {
+  memoryBranchCache.clear();
+};
 
 export const branchStorageRevision = (value: unknown): number => {
   const revision = (value as { _storageRevision?: unknown } | null)?._storageRevision;
@@ -767,6 +779,7 @@ const writeLocalBranchLibrary = (
 export const saveBranchLibrary = (cardId: string, library: TavernBranchLibrary): boolean => {
   const stamped = stampBranchLibrary(cardId, library);
   const hasIdb = typeof indexedDB !== 'undefined';
+  const prevCached = memoryBranchCache.get(cardId);
   const { localSaved, oversized } = writeLocalBranchLibrary(cardId, library, stamped, hasIdb);
   const ok = localSaved || hasIdb;
   if (ok) {
@@ -774,10 +787,19 @@ export const saveBranchLibrary = (cardId: string, library: TavernBranchLibrary):
   }
   if (hasIdb) {
     void saveTavernBranchRecord({ cardId, library: stamped, revision: stamped._storageRevision }).then((idbSaved) => {
-      if (idbSaved && oversized) {
+      const stillCurrent = memoryBranchCache.get(cardId)?.revision === stamped._storageRevision;
+      if (idbSaved && oversized && stillCurrent) {
         try { localStorage.removeItem(libraryKey(cardId)); } catch {}
+      } else if (!idbSaved && !localSaved && stillCurrent) {
+        if (prevCached) memoryBranchCache.set(cardId, prevCached);
+        else memoryBranchCache.delete(cardId);
       }
-    }).catch(() => {});
+    }).catch(() => {
+      if (!localSaved && memoryBranchCache.get(cardId)?.revision === stamped._storageRevision) {
+        if (prevCached) memoryBranchCache.set(cardId, prevCached);
+        else memoryBranchCache.delete(cardId);
+      }
+    });
   }
   if (ok) emitTavernSyncMutation('session', cardId, 'upsert');
   return ok;
@@ -792,12 +814,13 @@ export const saveBranchLibraryAsync = async (cardId: string, library: TavernBran
     memoryBranchCache.set(cardId, { raw: stamped, revision: stamped._storageRevision });
   }
   const idbSaved = await saveTavernBranchRecord({ cardId, library: stamped, revision: stamped._storageRevision });
-  if (idbSaved && oversized) {
+  const stillCurrent = memoryBranchCache.get(cardId)?.revision === stamped._storageRevision;
+  if (idbSaved && oversized && stillCurrent) {
     try { localStorage.removeItem(libraryKey(cardId)); } catch {}
   }
   // A full localStorage does not imply a full IndexedDB. Acknowledge only durable writes.
   const ok = localSaved || idbSaved;
-  if (!ok) {
+  if (!ok && stillCurrent) {
     if (prevCached) memoryBranchCache.set(cardId, prevCached);
     else memoryBranchCache.delete(cardId);
   }

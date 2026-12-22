@@ -183,7 +183,7 @@ export const TavernWorldbookManager: React.FC = () => {
     setSelectedId(nextBookId);
     after?.();
   };
-  useOverlayBack(() => { closeEntryDraftSafely(); }, Boolean(entryDraft));
+  useOverlayBack(() => { closeEntryDraftSafely(); }, Boolean(entryDraft) && subTab === 'worldbook');
   // 提示条自动消失的定时器：卸载时清理，并在新提示到来时重置，避免上一条的定时器提前清掉新提示。
   const noticeTimerRef = useRef<number | null>(null);
   useEffect(() => () => {
@@ -407,8 +407,10 @@ export const TavernWorldbookManager: React.FC = () => {
     };
     const exists = selected.entries.some((item) => item.id === entry.id);
     const entries = exists ? selected.entries.map((item) => item.id === entry.id ? entry : item) : [...selected.entries, entry];
-    updateSelected({ entries }, exists ? '条目已更新' : '条目已创建');
-    setEntryDraft(null);
+    if (updateSelected({ entries }, exists ? '条目已更新' : '条目已创建')) {
+      entryDraftBaselineRef.current = '';
+      setEntryDraft(null);
+    }
   };
 
   const cloneEntry = (entry: TavernWorldbookEntry) => {

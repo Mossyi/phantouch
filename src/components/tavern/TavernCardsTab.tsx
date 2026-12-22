@@ -3784,6 +3784,8 @@ export const TavernCardsTab: React.FC<Props> = ({
                         onChange={async (e) => {
                         const file = e.target.files?.[0];
                         if (!file || !editingCard) return;
+                        const targetCardId = editingCard.id;
+                        const hadDefaultExpressions = Object.keys(editingCard.expressions || {}).length > 0;
                         try {
                           const defaultName = file.name.replace(/\.zip$/i, '').trim().slice(0, 24) || '新换装';
                           const imported = await importSpritePackFromZip(await file.arrayBuffer(), defaultName);
@@ -3793,16 +3795,18 @@ export const TavernCardsTab: React.FC<Props> = ({
                           }
                           setVisualUploadError('');
                           for (const [cName, sprites] of Object.entries(imported.costumes)) {
-                            upsertCardCostume(editingCard.id, cName, sprites, false);
+                            upsertCardCostume(targetCardId, cName, sprites, false);
                           }
-                          // 如果扁平单包且当前角色尚未上传默认立绘，同时填充默认 expressions
+                          // 如果扁平单包且当前角色尚未上传默认立绘，同时填充默认 expressions（仅在仍编辑同一张卡时写入）
                           const firstSprites = imported.costumes[imported.costumeNames[0]];
-                          if (imported.costumeNames.length === 1 && firstSprites && Object.keys(editingCard.expressions || {}).length === 0) {
-                            setEditingCard((prev) => prev ? { ...prev, expressions: { ...(prev.expressions || {}), ...firstSprites } } : prev);
+                          if (imported.costumeNames.length === 1 && firstSprites && !hadDefaultExpressions) {
+                            setEditingCard((prev) => (prev && prev.id === targetCardId
+                              ? { ...prev, expressions: { ...(prev.expressions || {}), ...firstSprites } }
+                              : prev));
                           } else if (imported.costumeNames[0]) {
-                            setCardActiveCostume(editingCard.id, imported.costumeNames[0]);
+                            setCardActiveCostume(targetCardId, imported.costumeNames[0]);
+                            setEditingCard((prev) => (prev && prev.id === targetCardId ? { ...prev } : prev));
                           }
-                          setEditingCard((prev) => (prev ? { ...prev } : prev));
                           showNotice(`已导入 ${imported.importedCount} 张差分立绘（${imported.costumeNames.length} 套换装：${imported.costumeNames.join('、')}）`);
                         } catch (err) {
                           setVisualUploadError(err instanceof Error ? err.message : 'ZIP 立绘包导入失败');
@@ -3853,6 +3857,9 @@ export const TavernCardsTab: React.FC<Props> = ({
                             <button
                               type="button"
                               onClick={() => {
+                                if (typeof window !== 'undefined' && !window.confirm(`确定删除换装「${cName}」（共 ${cnt} 张立绘）吗？此操作无法撤销。`)) {
+                                  return;
+                                }
                                 deleteCardCostume(editingCard.id, cName);
                                 setEditingCard((prev) => (prev ? { ...prev } : prev));
                               }}

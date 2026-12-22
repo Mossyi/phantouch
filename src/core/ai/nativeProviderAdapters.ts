@@ -755,7 +755,13 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
       } else {
         responseObj = { result: msg.content ?? '' };
       }
-      const part = { functionResponse: { name: fnName, response: responseObj } };
+      const part = {
+        functionResponse: {
+          ...(msg.tool_call_id && !msg.tool_call_id.startsWith('gemini_fc_') ? { id: msg.tool_call_id } : {}),
+          name: fnName,
+          response: responseObj,
+        },
+      };
       const prev = contents[contents.length - 1];
       if (prev && prev.role === 'user') {
         prev.parts.push(part);

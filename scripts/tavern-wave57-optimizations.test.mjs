@@ -386,7 +386,7 @@ test('Wave 57 #3/#4/#8/#9/#10/#11/#12/#13/#15/#16: Bundle decoupling, native exp
   const extPanelSrc = readSrc('src/components/tavern/TavernExtensionsPanel.tsx');
   assert.ok(extPanelSrc.includes('openRegexDraftSafely'));
   assert.ok(extPanelSrc.includes('openQrDraftSafely'));
-  assert.ok(extPanelSrc.includes('useOverlayBack(() => { openRegexDraftSafely(null); }, Boolean(regexDraft))'));
+  assert.ok(extPanelSrc.includes("useOverlayBack(() => { openRegexDraftSafely(null); }, Boolean(regexDraft) && section === 'st_regex')"));
   const presetsSrc = readSrc('src/components/tavern/TavernPlayerPresetsTab.tsx');
   assert.ok(presetsSrc.includes('normArr(draft.boundCardIds) !== normArr(existing.boundCardIds)'));
 

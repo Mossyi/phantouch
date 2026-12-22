@@ -116,6 +116,31 @@ export const saveTavernCardOverride = (
   }
 };
 
+export const replaceTavernCardOverridesMap = (
+  overrides: TavernCardOverrideMap | null | undefined,
+): boolean => {
+  if (typeof localStorage === 'undefined') return false;
+  const next: TavernCardOverrideMap = {};
+  if (overrides && typeof overrides === 'object' && !Array.isArray(overrides)) {
+    let count = 0;
+    for (const [key, val] of Object.entries(overrides)) {
+      if (count >= 200) break;
+      const safeKey = sanitizeId(key);
+      if (!safeKey) continue;
+      const normalized = normalizeTavernCardOverride(val);
+      if (!normalized) continue;
+      next[safeKey] = normalized;
+      count += 1;
+    }
+  }
+  try {
+    localStorage.setItem(TAVERN_CARD_OVERRIDES_KEY, JSON.stringify(next));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /**
  * 解析单聊角色卡实际生效的模型方案（不污染全局配置）。
  */

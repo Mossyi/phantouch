@@ -46,7 +46,7 @@ import {
   normalizeTavernPlayerProfile,
 } from './tavernPlayerPresets';
 import { normalizeTavernMemoryState, resolveCardGenerationConfig, TavernMemoryState } from './tavernMemory';
-import { clearBranchLibrary, normalizeArchiveBranchMemory, stampBranchLibrary, projectBranchMemory, type ArchiveBranchMemory, type TavernBranchLibrary } from './tavernBranchMemory';
+import { BRANCH_LOCAL_MIRROR_MAX_CHARS, clearBranchLibrary, normalizeArchiveBranchMemory, stampBranchLibrary, syncBranchMemoryCache, projectBranchMemory, type ArchiveBranchMemory, type TavernBranchLibrary } from './tavernBranchMemory';
 import { normalizeTavernAuthorNote, TavernAuthorNoteState } from './tavernAuthorNote';
 import { importStRegexScripts, normalizePersistentRegexRuleKeys } from './tavernRegexScripts';
 import { normalizeTavernGenerationConfig, TavernGenerationConfig } from './tavernGeneration';
@@ -64,6 +64,7 @@ import {
   isLargeTavernStorageHydrated,
   readLargeTavernValue,
   removeLargeTavernValue,
+  TAVERN_LARGE_STORAGE_HYDRATED_EVENT,
   writeLargeTavernValue,
   writeLargeTavernValueAsync,
 } from './tavernLargeStorage';
@@ -1315,6 +1316,21 @@ export class TavernStore {
 
   private constructor() {
     this.load();
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      // Wave 58: 监听跨标签页大容量存储重水合事件，同步刷新 TavernStore 内存卡库，避免多标签页用旧快照覆盖新卡
+      window.addEventListener(TAVERN_LARGE_STORAGE_HYDRATED_EVENT, (event: Event) => {
+        if (!this.cardsHydrated) return;
+        const keys = (event as CustomEvent<{ keys?: string[] }>)?.detail?.keys;
+        if (Array.isArray(keys) && keys.length > 0 && !keys.includes('ycy_tavern_cards')) return;
+        const rawCards = readLargeTavernValue('ycy_tavern_cards');
+        if (rawCards === null) return;
+        this.loadCardsFromRaw(rawCards);
+        if (!this.cards.some((card) => card.id === this.activeCardId)) {
+          this.activeCardId = this.cards[0]?.id || PRESET_TAVERN_CARDS[0].id;
+        }
+        this.emitCardsChanged();
+      });
+    }
     if (typeof indexedDB !== 'undefined') {
       void this.hydrateLargeData();
     }
@@ -1870,7 +1886,11 @@ export class TavernStore {
               delete target[safeCardId];
               changed = true;
             }
-            if (storageKey === 'ycy_tavern_input_drafts_v1') {
+            if (
+              storageKey === 'ycy_tavern_input_drafts_v1'
+              || storageKey === 'ycy_tavern_chat_sysprompt_v1'
+              || storageKey === 'ycy_tavern_chat_example_overrides_v1'
+            ) {
               const prefix = `${safeCardId}::`;
               for (const k of Object.keys(target)) {
                 if (k.startsWith(prefix)) {
@@ -1918,8 +1938,8 @@ export class TavernStore {
           'ycy_tavern_input_history_v1',
           'ycy_tavern_chat_persona_lock_v1',
           'ycy_tavern_inventory_v1',
-          'ycy_tavern_locations_v1',
-          'ycy_tavern_inworld_v1',
+          'ycy_tavern_location_map_v1',
+          'ycy_tavern_inworld_msgs_v1',
           'ycy_tavern_story_choices_v1',
           'ycy_tavern_dice_tray_v1',
         ];
@@ -2478,11 +2498,18 @@ export class TavernStore {
           localStorage.setItem(markerKey, '1');
           localStorage.removeItem(deletedKey);
         } catch {}
-        // Keep the synchronous branch view current when a mirror fits; otherwise IDB is authoritative.
-        try { localStorage.setItem(branchKey, branch); } catch { try { localStorage.removeItem(branchKey); } catch {} }
+        // Wave 58: 遵循 40KB localStorage 阈值，超大分支库不再回写 localStorage，交由 IDB + memoryBranchCache 权威托管
+        if (branch.length <= BRANCH_LOCAL_MIRROR_MAX_CHARS) {
+          try { localStorage.setItem(branchKey, branch); } catch { try { localStorage.removeItem(branchKey); } catch {} }
+        } else {
+          try { localStorage.removeItem(branchKey); } catch {}
+        }
         try { localStorage.setItem(memoryKey, memory); } catch { try { localStorage.removeItem(memoryKey); } catch {} }
       }
-      if (this.sessionMirrorOwners.get(id) === owner) this.sessionMemoryCache.set(id, normalized);
+      if (this.sessionMirrorOwners.get(id) === owner) {
+        this.sessionMemoryCache.set(id, normalized);
+        syncBranchMemoryCache(id, stamped);
+      }
       emitTavernSyncMutation('session', id, 'upsert');
       return true;
     } finally {

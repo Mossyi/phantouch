@@ -80,7 +80,17 @@ html[data-theme="neon"] .bg-rose-50,
 html[data-theme="neon"] [class*="bg-rose-50/"],
 html[data-theme="neon"] .from-pink-50,
 html[data-theme="neon"] [class*="from-pink-50/"],
-html[data-theme="neon"] [class*="from-white"] {
+html[data-theme="neon"] [class*="from-white"],
+html[data-theme="neon"] [class*="via-white"],
+html[data-theme="neon"] [class*="from-[#f"],
+html[data-theme="neon"] [class*="bg-[#edf"],
+html[data-theme="neon"] [class*="bg-[#f0"],
+html[data-theme="neon"] [class*="bg-[#f1"],
+html[data-theme="neon"] [class*="bg-[#f7"],
+html[data-theme="neon"] [class*="bg-[#f8"]:not(.tavern-novel-reader-surface),
+html[data-theme="neon"] [class*="bg-[#fb"],
+html[data-theme="neon"] [class*="bg-[#fc"],
+html[data-theme="neon"] [class*="bg-[#ff"]:not(.tavern-novel-reader-surface) {
   background: rgba(30, 23, 37, 0.85) !important;
   background-image: none !important;
   border-color: rgba(255, 255, 255, 0.08) !important;
@@ -140,6 +150,27 @@ html[data-theme="neon"] .text-slate-700,
 html[data-theme="neon"] [class*="text-pink-950"],
 html[data-theme="neon"] [class*="text-pink-900"],
 html[data-theme="neon"] [class*="text-[#"] { color: var(--ink) !important;
+}
+
+/* Wave 58: 保护纯享小说阅读器在暗黑主题下用户显式选择的宣纸/护眼配色，避免白字白底 */
+html[data-theme="neon"] .tavern-novel-reader-paper {
+  background: #ffffff !important;
+  color: #1e293b !important;
+  border-color: #e2e8f0 !important;
+}
+html[data-theme="neon"] .tavern-novel-reader-paper * {
+  color: inherit !important;
+}
+html[data-theme="neon"] .tavern-novel-reader-sepia {
+  background: #f8f2e4 !important;
+  color: #352b1f !important;
+  border-color: #e6d8be !important;
+}
+html[data-theme="neon"] .tavern-novel-reader-sepia * {
+  color: inherit !important;
+}
+html[data-theme="neon"] .tavern-novel-reader-surface .bg-pink-500 {
+  color: #ffffff !important;
 }
 
 html[data-theme="neon"] [class*="text-pink-800"],

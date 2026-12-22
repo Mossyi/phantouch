@@ -72,6 +72,7 @@ import {
 } from './tavernUtilityModel';
 import {
   loadTavernCardOverridesMap,
+  replaceTavernCardOverridesMap,
   saveTavernCardOverride,
   type TavernCardOverrideMap,
 } from './tavernCardOverrides';
@@ -80,6 +81,7 @@ import {
   loadTavernBackgrounds,
   saveTavernBackgrounds,
   setAutoBackgroundSwitchEnabled,
+  TAVERN_BACKGROUND_LIBRARY_KEY,
   type TavernSceneBackground,
 } from './tavernBackgrounds';
 
@@ -1568,12 +1570,12 @@ export const pullTavernDataFromNas = async (
                 saveTavernUtilityModelConfig(remotePresets.utilityModelConfig);
               }
               if (remotePresets.cardOverrides && typeof remotePresets.cardOverrides === 'object') {
-                for (const [cid, ov] of Object.entries(remotePresets.cardOverrides)) {
-                  saveTavernCardOverride(cid, ov);
-                }
+                replaceTavernCardOverridesMap(remotePresets.cardOverrides);
               }
               if (Array.isArray(remotePresets.sceneBackgrounds)) {
-                saveTavernBackgrounds(remotePresets.sceneBackgrounds);
+                const remoteBgs = remotePresets.sceneBackgrounds;
+                const bgOk = runWithoutSyncEcho(() => saveTavernBackgrounds(remoteBgs));
+                await verifyLargeSave(bgOk, TAVERN_BACKGROUND_LIBRARY_KEY, '场景背景库');
               }
               if (typeof remotePresets.autoBgSwitch === 'boolean') {
                 setAutoBackgroundSwitchEnabled(remotePresets.autoBgSwitch);
@@ -1642,7 +1644,8 @@ export const pullTavernDataFromNas = async (
                 const bgIds = new Set(localBgs.map((b) => b.id));
                 const missingBgs = remotePresets.sceneBackgrounds.filter((b) => b && typeof b.id === 'string' && !bgIds.has(b.id));
                 if (missingBgs.length > 0) {
-                  saveTavernBackgrounds([...localBgs, ...missingBgs]);
+                  const bgOk = runWithoutSyncEcho(() => saveTavernBackgrounds([...localBgs, ...missingBgs]));
+                  await verifyLargeSave(bgOk, TAVERN_BACKGROUND_LIBRARY_KEY, '场景背景库');
                 }
               }
             }

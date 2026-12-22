@@ -1741,16 +1741,17 @@ const runPipelineSegments = async (
           if (!sub) break;
           const results: string[] = [];
           for (let iter = 0; iter < count; iter += 1) {
-            if (state.abortedReason) break;
+            if (state.abortedReason || state.returned) break;
             state.locals.timesIndex = String(iter);
             await runPipelineSegments(sub, state, host, depth + 1, false);
+            if (state.returned) break;
             if (state.pipe) results.push(state.pipe);
             if (state.breakLoop) {
               state.breakLoop = false;
               break;
             }
           }
-          if (results.length > 0) state.pipe = results.join(', ');
+          if (!state.returned && results.length > 0) state.pipe = results.join(', ');
           if (isStandaloneSingle && state.pipe) host.notice(state.pipe);
         }
         break;
