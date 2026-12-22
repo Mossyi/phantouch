@@ -204,6 +204,11 @@ export class SignInCodeEngine {
     'ycy_tavern_story_choices_v1',
     'ycy_tavern_wi_timing_v1',
     'ycy_tavern_stepped_thinking_v1',
+    'ycy_tavern_group_chat_settings_v1',
+    'ycy_tavern_image_style_settings_v1',
+    'ycy_tavern_text_blip_v1',
+    'ycy_tavern_waifu_mode_v1',
+    'ycy_tavern_card_auto_pins_v1',
     'ycy_tavern_ai_matches',
     'ycy_match_favorites_v1',
     'ycy_match_settings_v1',
@@ -235,6 +240,7 @@ export class SignInCodeEngine {
     'ycy_tavern_active_id',
     'ycy_tavern_bg_auto_switch_v1',
     'ycy_tavern_stepped_thinking_v1',
+    'ycy_tavern_waifu_mode_v1',
   ]);
 
   private static readonly SECRET_FIELD_NAMES = new Set([

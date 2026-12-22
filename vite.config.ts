@@ -32,7 +32,7 @@ export default defineConfig({
           if (id.includes('/src/components/tavern/TavernMessageItem.tsx') || id.includes('/src/components/tavern/ImmersiveStoryCard.tsx')) {
             return 'tavern-message-item';
           }
-          if (/\/src\/components\/tavern\/(TavernGroupQueueBar|TavernStreamingDisplayBar|ShockActionToast|TavernVirtualizedMessageList|TavernMessageContent|TavernAudioPlayer|TavernSandboxFrame|TavernAvatar|useSceneAudio|tavernMessageDisplay|tavernMessageGestures)\.(?:ts|tsx)$/.test(id)) {
+          if (/\/src\/components\/tavern\/(TavernGroupQueueBar|TavernQuickReplyBar|tavernChatCommandCatalog|TavernStreamingDisplayBar|ShockActionToast|TavernVirtualizedMessageList|TavernMessageContent|TavernAudioPlayer|TavernSandboxFrame|TavernAvatar|useSceneAudio|tavernMessageDisplay|tavernMessageGestures)\.(?:ts|tsx)$/.test(id)) {
             return 'tavern-chat-widgets';
           }
           if (/\/src\/components\/tavern\/hooks\/(useTavernBatchSelection|useTavernDryRun|useTavernGuidedDirector|useTavernMemoryBooks|useTavernTts)\.ts$/.test(id)) {

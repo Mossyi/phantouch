@@ -976,6 +976,7 @@ export const normalizeMessageUsage = (value: unknown): TavernMessageUsage | unde
   const totalTokens = nonNegInt(raw.totalTokens);
   const cachedTokens = nonNegInt(raw.cachedTokens);
   const cacheCreationTokens = nonNegInt(raw.cacheCreationTokens);
+  const reasoningTokens = nonNegInt(raw.reasoningTokens);
   const latencyMs = nonNegInt(raw.latencyMs, 3_600_000);
   const rawTps = Number(raw.tokensPerSec);
   const tokensPerSec = Number.isFinite(rawTps) && rawTps > 0 ? Math.min(10_000, Math.round(rawTps * 10) / 10) : undefined;
@@ -992,6 +993,7 @@ export const normalizeMessageUsage = (value: unknown): TavernMessageUsage | unde
     && totalTokens === undefined
     && cachedTokens === undefined
     && cacheCreationTokens === undefined
+    && reasoningTokens === undefined
     && model === undefined
     && latencyMs === undefined
     && tokensPerSec === undefined
@@ -1005,6 +1007,7 @@ export const normalizeMessageUsage = (value: unknown): TavernMessageUsage | unde
     ...(totalTokens !== undefined ? { totalTokens } : {}),
     ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
     ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
     ...(latencyMs !== undefined ? { latencyMs } : {}),
     ...(tokensPerSec !== undefined ? { tokensPerSec } : {}),
     ...(model ? { model } : {}),

@@ -225,6 +225,7 @@ export interface TavernMessageUsage {
   totalTokens?: number;
   cachedTokens?: number;
   cacheCreationTokens?: number;
+  reasoningTokens?: number;
   latencyMs?: number;
   tokensPerSec?: number;
   model?: string;
@@ -235,7 +236,18 @@ export type TavernApiProtocol = 'openai' | 'anthropic' | 'gemini' | 'text_comple
 export type TavernReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type TavernVerbosityLevel = 'auto' | 'low' | 'medium' | 'high';
 export type TavernImageResolution = 'auto' | 'low' | 'high';
-export type TavernInstructTemplate = 'off' | 'chatml' | 'llama3' | 'alpaca' | 'vicuna' | 'mistral';
+export type TavernInstructTemplate =
+  | 'off'
+  | 'chatml'
+  | 'llama3'
+  | 'llama4'
+  | 'deepseek'
+  | 'gemma'
+  | 'glm'
+  | 'command_r'
+  | 'alpaca'
+  | 'vicuna'
+  | 'mistral';
 
 /** ST 1.19 `swipe_info`：按候选回复（Swipe）独立隔离思维链、耗时与表情，切 Swipe 不串台 */
 export interface TavernSwipeMeta {

@@ -540,8 +540,12 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
       }))
       .filter((c) => c.label && c.message)
       .slice(0, 16);
-    if (!label || (!message && cleanChildren.length === 0)) {
-      flashNotice('请填写按钮名称与指令内容（或添加至少一条子菜单项）');
+    const cleanContextSets = (editingQrDraft.item.contextSets || [])
+      .map((ref) => ({ set: (ref.set || '').trim().slice(0, 80), ...(ref.isChained ? { isChained: true } : {}) }))
+      .filter((ref) => Boolean(ref.set))
+      .slice(0, 16);
+    if (!label || (!message && cleanChildren.length === 0 && cleanContextSets.length === 0)) {
+      flashNotice('请填写按钮名称与指令内容（或添加至少一条子菜单项/级联快捷集）');
       return;
     }
     const cleanItem: TavernQuickReplyItem = {
@@ -552,6 +556,7 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
       ...(editingQrDraft.item.preventAutoExecute ? { preventAutoExecute: true } : {}),
       ...(editingQrDraft.item.isHidden ? { isHidden: true } : {}),
       ...(cleanChildren.length > 0 ? { children: cleanChildren } : {}),
+      ...(cleanContextSets.length > 0 ? { contextSets: cleanContextSets } : {}),
       ...(editingQrDraft.item.executeOnStartup ? { executeOnStartup: true } : {}),
       ...(editingQrDraft.item.executeOnUser ? { executeOnUser: true } : {}),
       ...(editingQrDraft.item.executeOnAi ? { executeOnAi: true } : {}),
@@ -2178,6 +2183,68 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                           {c}
                         </button>
                       ))}
+                      {qrSets.length > 1 && (
+                        <div className="mt-2 border-t border-amber-100 pt-2 space-y-1">
+                          <div className="text-[9px] font-bold text-amber-800">
+                            🔗 ST 级联引用快捷集（contextList.set · 点击时在子菜单展开目标集的按钮）
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {qrSets
+                              .filter((s) => s.id !== editingQrDraft.setId)
+                              .map((otherSet) => {
+                                const curRefs = editingQrDraft.item.contextSets || [];
+                                const matchedRef = curRefs.find((r) => r.set.trim().toLowerCase() === otherSet.name.trim().toLowerCase());
+                                return (
+                                  <div
+                                    key={otherSet.id}
+                                    className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-0.5 text-[9px] ${
+                                      matchedRef ? 'border-amber-400 bg-amber-50 text-amber-900' : 'border-slate-200 bg-white text-slate-600'
+                                    }`}
+                                  >
+                                    <label className="flex items-center gap-1 cursor-pointer font-bold">
+                                      <input
+                                        type="checkbox"
+                                        checked={Boolean(matchedRef)}
+                                        onChange={(e) => setEditingQrDraft((prev) => {
+                                          if (!prev) return null;
+                                          const prevRefs = prev.item.contextSets || [];
+                                          const nextRefs = e.target.checked
+                                            ? [...prevRefs.filter((r) => r.set.trim().toLowerCase() !== otherSet.name.trim().toLowerCase()), { set: otherSet.name }]
+                                            : prevRefs.filter((r) => r.set.trim().toLowerCase() !== otherSet.name.trim().toLowerCase());
+                                          return {
+                                            ...prev,
+                                            item: { ...prev.item, contextSets: nextRefs.length > 0 ? nextRefs : undefined },
+                                          };
+                                        })}
+                                        className="accent-amber-600 rounded"
+                                      />
+                                      {otherSet.name}
+                                    </label>
+                                    {matchedRef && (
+                                      <label className="flex items-center gap-0.5 border-l border-amber-200 pl-1 text-[8.5px] font-semibold text-amber-700 cursor-pointer" title="开启 isChained：点击子项前自动先执行父按钮指令">
+                                        <input
+                                          type="checkbox"
+                                          checked={Boolean(matchedRef.isChained)}
+                                          onChange={(e) => setEditingQrDraft((prev) => {
+                                            if (!prev) return null;
+                                            const nextRefs = (prev.item.contextSets || []).map((r) => (
+                                              r.set.trim().toLowerCase() === otherSet.name.trim().toLowerCase()
+                                                ? { ...r, isChained: e.target.checked || undefined }
+                                                : r
+                                            ));
+                                            return { ...prev, item: { ...prev.item, contextSets: nextRefs } };
+                                          })}
+                                          className="accent-violet-600 rounded"
+                                        />
+                                        链式
+                                      </label>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                     <div className="space-y-1.5 rounded-xl border border-amber-200/80 bg-white/85 p-2">
                       <div className="flex items-center justify-between gap-2">
@@ -2239,6 +2306,68 @@ export const TavernExtensionsPanel: React.FC<TavernExtensionsPanelProps> = ({ se
                           </button>
                         </div>
                       ))}
+                      {qrSets.length > 1 && (
+                        <div className="mt-2 border-t border-amber-100 pt-2 space-y-1">
+                          <div className="text-[9px] font-bold text-amber-800">
+                            🔗 ST 级联引用快捷集（contextList.set · 点击时在子菜单展开目标集的按钮）
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {qrSets
+                              .filter((s) => s.id !== editingQrDraft.setId)
+                              .map((otherSet) => {
+                                const curRefs = editingQrDraft.item.contextSets || [];
+                                const matchedRef = curRefs.find((r) => r.set.trim().toLowerCase() === otherSet.name.trim().toLowerCase());
+                                return (
+                                  <div
+                                    key={otherSet.id}
+                                    className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-0.5 text-[9px] ${
+                                      matchedRef ? 'border-amber-400 bg-amber-50 text-amber-900' : 'border-slate-200 bg-white text-slate-600'
+                                    }`}
+                                  >
+                                    <label className="flex items-center gap-1 cursor-pointer font-bold">
+                                      <input
+                                        type="checkbox"
+                                        checked={Boolean(matchedRef)}
+                                        onChange={(e) => setEditingQrDraft((prev) => {
+                                          if (!prev) return null;
+                                          const prevRefs = prev.item.contextSets || [];
+                                          const nextRefs = e.target.checked
+                                            ? [...prevRefs.filter((r) => r.set.trim().toLowerCase() !== otherSet.name.trim().toLowerCase()), { set: otherSet.name }]
+                                            : prevRefs.filter((r) => r.set.trim().toLowerCase() !== otherSet.name.trim().toLowerCase());
+                                          return {
+                                            ...prev,
+                                            item: { ...prev.item, contextSets: nextRefs.length > 0 ? nextRefs : undefined },
+                                          };
+                                        })}
+                                        className="accent-amber-600 rounded"
+                                      />
+                                      {otherSet.name}
+                                    </label>
+                                    {matchedRef && (
+                                      <label className="flex items-center gap-0.5 border-l border-amber-200 pl-1 text-[8.5px] font-semibold text-amber-700 cursor-pointer" title="开启 isChained：点击子项前自动先执行父按钮指令">
+                                        <input
+                                          type="checkbox"
+                                          checked={Boolean(matchedRef.isChained)}
+                                          onChange={(e) => setEditingQrDraft((prev) => {
+                                            if (!prev) return null;
+                                            const nextRefs = (prev.item.contextSets || []).map((r) => (
+                                              r.set.trim().toLowerCase() === otherSet.name.trim().toLowerCase()
+                                                ? { ...r, isChained: e.target.checked || undefined }
+                                                : r
+                                            ));
+                                            return { ...prev, item: { ...prev.item, contextSets: nextRefs } };
+                                          })}
+                                          className="accent-violet-600 rounded"
+                                        />
+                                        链式
+                                      </label>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                     <div className="flex justify-end gap-1.5">
                       <button

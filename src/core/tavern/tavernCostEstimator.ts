@@ -13,22 +13,29 @@ export interface ModelPricingSpec {
   outputPerMillionUsd: number;
   /** 缓存命中输入折扣倍率（如 0.1 表示 1 折） */
   cacheReadMultiplier: number;
+  /** 缓存写入附加倍率（如 Anthropic 5m 写缓存 1.25×；默认 1.0 表示无额外写费） */
+  cacheWriteMultiplier?: number;
 }
 
 export const DEFAULT_USD_TO_CNY = 7.25;
 
 export const MODEL_PRICING_TABLE: readonly ModelPricingSpec[] = [
-  { id: 'claude_opus', label: 'Claude Opus', match: /claude.*opus/i, inputPerMillionUsd: 15, outputPerMillionUsd: 75, cacheReadMultiplier: 0.1 },
-  { id: 'claude_sonnet', label: 'Claude Sonnet', match: /claude.*sonnet/i, inputPerMillionUsd: 3, outputPerMillionUsd: 15, cacheReadMultiplier: 0.1 },
-  { id: 'claude_haiku', label: 'Claude Haiku', match: /claude.*haiku/i, inputPerMillionUsd: 0.8, outputPerMillionUsd: 4, cacheReadMultiplier: 0.1 },
-  { id: 'gpt_5', label: 'GPT-5', match: /gpt-?5(?!.*mini)/i, inputPerMillionUsd: 1.25, outputPerMillionUsd: 10, cacheReadMultiplier: 0.1 },
-  { id: 'gpt_4o_mini', label: 'GPT-4o/4.1 Mini', match: /(?:gpt-?4o|gpt-?4\.1|gpt-?5|o4)-?mini/i, inputPerMillionUsd: 0.4, outputPerMillionUsd: 1.6, cacheReadMultiplier: 0.25 },
+  { id: 'claude_opus_5', label: 'Claude Opus 4.6/4.7/5', match: /claude.*opus.*(?:4\.[67]|4-[67]|5)/i, inputPerMillionUsd: 15, outputPerMillionUsd: 75, cacheReadMultiplier: 0.1, cacheWriteMultiplier: 1.25 },
+  { id: 'claude_opus', label: 'Claude Opus', match: /claude.*opus/i, inputPerMillionUsd: 15, outputPerMillionUsd: 75, cacheReadMultiplier: 0.1, cacheWriteMultiplier: 1.25 },
+  { id: 'claude_sonnet', label: 'Claude Sonnet', match: /claude.*(?:sonnet|fable)/i, inputPerMillionUsd: 3, outputPerMillionUsd: 15, cacheReadMultiplier: 0.1, cacheWriteMultiplier: 1.25 },
+  { id: 'claude_haiku', label: 'Claude Haiku', match: /claude.*haiku/i, inputPerMillionUsd: 0.8, outputPerMillionUsd: 4, cacheReadMultiplier: 0.1, cacheWriteMultiplier: 1.25 },
+  { id: 'gpt_5_mini', label: 'GPT-5 / 4.1 Mini', match: /(?:gpt-?4o|gpt-?4\.1|gpt-?5|o4)-?mini/i, inputPerMillionUsd: 0.4, outputPerMillionUsd: 1.6, cacheReadMultiplier: 0.25 },
+  { id: 'gpt_5', label: 'GPT-5', match: /gpt-?5/i, inputPerMillionUsd: 1.25, outputPerMillionUsd: 10, cacheReadMultiplier: 0.1 },
   { id: 'gpt_4o', label: 'GPT-4o / 4.1', match: /gpt-?4(?:\.1|o)/i, inputPerMillionUsd: 2.5, outputPerMillionUsd: 10, cacheReadMultiplier: 0.5 },
-  { id: 'deepseek_r1', label: 'DeepSeek R1', match: /deepseek.*(?:r1|reasoner)/i, inputPerMillionUsd: 0.55, outputPerMillionUsd: 2.19, cacheReadMultiplier: 0.25 },
-  { id: 'deepseek_v3', label: 'DeepSeek V3', match: /deepseek/i, inputPerMillionUsd: 0.27, outputPerMillionUsd: 1.1, cacheReadMultiplier: 0.25 },
+  { id: 'gemini_3_pro', label: 'Gemini 3 Pro', match: /gemini-?3.*pro/i, inputPerMillionUsd: 2.0, outputPerMillionUsd: 12, cacheReadMultiplier: 0.1 },
+  { id: 'gemini_3_flash', label: 'Gemini 3 Flash', match: /gemini-?3.*flash/i, inputPerMillionUsd: 0.3, outputPerMillionUsd: 2.5, cacheReadMultiplier: 0.1 },
   { id: 'gemini_pro', label: 'Gemini Pro', match: /gemini.*pro/i, inputPerMillionUsd: 1.25, outputPerMillionUsd: 10, cacheReadMultiplier: 0.25 },
   { id: 'gemini_flash', label: 'Gemini Flash', match: /gemini.*flash/i, inputPerMillionUsd: 0.15, outputPerMillionUsd: 0.6, cacheReadMultiplier: 0.25 },
+  { id: 'deepseek_r1', label: 'DeepSeek R1 / Reasoner', match: /deepseek.*(?:r1|reasoner)/i, inputPerMillionUsd: 0.55, outputPerMillionUsd: 2.19, cacheReadMultiplier: 0.25 },
+  { id: 'deepseek_v3', label: 'DeepSeek V3', match: /deepseek/i, inputPerMillionUsd: 0.27, outputPerMillionUsd: 1.1, cacheReadMultiplier: 0.25 },
   { id: 'grok', label: 'Grok', match: /grok/i, inputPerMillionUsd: 3, outputPerMillionUsd: 15, cacheReadMultiplier: 0.25 },
+  { id: 'glm', label: 'GLM-4 / 5', match: /glm-?[45]/i, inputPerMillionUsd: 0.5, outputPerMillionUsd: 2.0, cacheReadMultiplier: 0.2 },
+  { id: 'minimax', label: 'MiniMax M2', match: /minimax/i, inputPerMillionUsd: 0.3, outputPerMillionUsd: 1.2, cacheReadMultiplier: 0.25 },
   { id: 'qwen', label: 'Qwen', match: /qwen/i, inputPerMillionUsd: 0.4, outputPerMillionUsd: 1.2, cacheReadMultiplier: 0.25 },
 ];
 
@@ -53,7 +60,9 @@ export interface ChatModelCostRow {
   calls: number;
   promptTokens: number;
   cachedTokens: number;
+  cacheCreationTokens?: number;
   completionTokens: number;
+  reasoningTokens?: number;
   estimatedUsd: number;
   savedUsdByCache: number;
 }
@@ -79,13 +88,16 @@ export const estimateChatApiCost = (
     const promptTok = Math.max(0, Number(msg.usage.promptTokens) || 0);
     const completionTok = Math.max(0, Number(msg.usage.completionTokens) || 0);
     const cachedTok = Math.min(promptTok, Math.max(0, Number(msg.usage.cachedTokens) || 0));
+    const cacheWriteTok = Math.min(Math.max(0, promptTok - cachedTok), Math.max(0, Number(msg.usage.cacheCreationTokens) || 0));
+    const reasoningTok = Math.max(0, Number((msg.usage as any).reasoningTokens) || 0);
     if (promptTok === 0 && completionTok === 0) continue;
     measuredTurns += 1;
 
     const model = (msg.usage.model || '默认模型').trim() || '默认模型';
     const spec = resolveModelPricing(model);
-    const uncachedInput = Math.max(0, promptTok - cachedTok);
-    const inputCost = ((uncachedInput + cachedTok * spec.cacheReadMultiplier) / 1_000_000) * spec.inputPerMillionUsd;
+    const uncachedInput = Math.max(0, promptTok - cachedTok - cacheWriteTok);
+    const writeMult = spec.cacheWriteMultiplier ?? 1;
+    const inputCost = ((uncachedInput + cachedTok * spec.cacheReadMultiplier + cacheWriteTok * writeMult) / 1_000_000) * spec.inputPerMillionUsd;
     const outputCost = (completionTok / 1_000_000) * spec.outputPerMillionUsd;
     const savedByCache = ((cachedTok * (1 - spec.cacheReadMultiplier)) / 1_000_000) * spec.inputPerMillionUsd;
 
@@ -95,14 +107,18 @@ export const estimateChatApiCost = (
       calls: 0,
       promptTokens: 0,
       cachedTokens: 0,
+      cacheCreationTokens: 0,
       completionTokens: 0,
+      reasoningTokens: 0,
       estimatedUsd: 0,
       savedUsdByCache: 0,
     };
     row.calls += 1;
     row.promptTokens += promptTok;
     row.cachedTokens += cachedTok;
+    row.cacheCreationTokens = (row.cacheCreationTokens || 0) + cacheWriteTok;
     row.completionTokens += completionTok;
+    row.reasoningTokens = (row.reasoningTokens || 0) + reasoningTok;
     row.estimatedUsd += inputCost + outputCost;
     row.savedUsdByCache += savedByCache;
     buckets.set(model, row);

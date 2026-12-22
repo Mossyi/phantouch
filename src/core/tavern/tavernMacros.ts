@@ -30,6 +30,10 @@ export interface TavernMacroContext {
   personaName?: string;
   wiBefore?: string;
   wiAfter?: string;
+  /** Wave 62: ST `{{summary}}` 长期记忆摘要、`{{bias}}` 起手偏置、`{{arg::k}}` 脚本命名参数 */
+  summary?: string;
+  bias?: string;
+  args?: Record<string, string>;
   mesExamples?: string;
   /** Wave 59: ST 独立原始示例对话（保留 <START> 原始文本，不与格式化后的 mesExamples 混用） */
   mesExamplesRaw?: string;
@@ -578,6 +582,8 @@ export const expandTavernMacros = (
   if (context.source !== undefined) result = result.replace(/\{\{source\}\}/gi, () => context.source || '');
   if (context.wiBefore !== undefined) result = result.replace(/\{\{wiBefore\}\}/gi, () => context.wiBefore || '');
   if (context.wiAfter !== undefined) result = result.replace(/\{\{wiAfter\}\}/gi, () => context.wiAfter || '');
+  if (context.summary !== undefined) result = result.replace(/\{\{summary\}\}/gi, () => context.summary || '');
+  if (context.bias !== undefined) result = result.replace(/\{\{bias\}\}/gi, () => context.bias || '');
   if (context.charVersion !== undefined) result = result.replace(/\{\{(?:charVersion|char_version)\}\}/gi, () => context.charVersion || '');
   if (context.mesExamples !== undefined || context.mesExamplesRaw !== undefined) {
     result = result.replace(/\{\{mesExamplesRaw\}\}/gi, () => context.mesExamplesRaw ?? context.mesExamples ?? '');
@@ -648,6 +654,16 @@ export const expandTavernMacros = (
       const list = (context.installedExtensions || []).map((e) => e.toLowerCase());
       return list.some((e) => e === target || e.includes(target)) ? 'true' : 'false';
     });
+    if (context.args) {
+      const argsMap = context.args;
+      text = text.replace(/\{\{arg::([^{}]{1,100})\}\}/gi, (_m, rawName: string) => {
+        const key = rawName.trim();
+        if (!key) return '';
+        if (Object.prototype.hasOwnProperty.call(argsMap, key)) return argsMap[key] ?? '';
+        const ci = Object.entries(argsMap).find(([k]) => k.toLowerCase() === key.toLowerCase());
+        return ci ? (ci[1] ?? '') : '';
+      });
+    }
     if (context.outlets) {
       const outlets = context.outlets;
       text = text.replace(/\{\{outlet::([^{}]{1,100})\}\}/gi, (_m, rawName: string) => {

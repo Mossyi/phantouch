@@ -213,6 +213,10 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'preset-list', usage: '/preset-list [format=text|json]', description: '列出所有可用破甲预设名称并写入 {{pipe}}', insertText: '/preset-list', category: 'prompt' },
   { name: 'world-list', usage: '/world-list [format=text|json]', description: '列出所有可用世界书名称与启停状态并写入 {{pipe}}', insertText: '/world-list', category: 'prompt' },
   { name: 'profile-list', usage: '/profile-list [format=text|json]', description: '列出所有可用模型连接方案名称并写入 {{pipe}}', insertText: '/profile-list', category: 'prompt' },
+  { name: 'persona-set', usage: '/persona-set <人设名>', description: 'ST 1.19 按名称快速切换当前激活玩家人设（/persona 别名）', insertText: '/persona-set ', category: 'prompt' },
+  { name: 'api', usage: '/api', description: 'ST 查询当前生效的 API 协议渠道名并写入 {{pipe}}', insertText: '/api', category: 'prompt' },
+  { name: 'model', usage: '/model [模型名]', description: 'ST 查询当前模型名或热切当前通道模型名称', insertText: '/model', category: 'prompt' },
+  { name: 'reasoning-toggle', usage: '/reasoning-toggle', description: 'ST 一键切换全局思维链默认展开/折叠状态', insertText: '/reasoning-toggle', category: 'chat' },
   { name: 'hotkeys', usage: '/hotkeys', description: '打开键盘快捷键速查表', insertText: '/hotkeys', category: 'chat' },
   { name: 'help', usage: '/help', description: '显示全部斜杠命令与 STscript 用法', insertText: '/help', category: 'script' },
 ];
@@ -603,6 +607,12 @@ export interface TavernSlashScriptHost {
   switchCharacterDescriptionVariant?: (query: string) => Promise<string | null> | string | null;
   /** ST Dynamic Audio `/bgm` 切换内置 8 场景氛围音景或静音 */
   switchSceneBgm?: (query: string) => Promise<string | null> | string | null;
+  /** Wave 62 `/api`：查询当前生效 API 协议/来源名称 */
+  getCurrentApiSource?: () => string;
+  /** Wave 62 `/model [名称]`：查询当前模型或热切模型名 */
+  queryOrSetModel?: (nextModel?: string) => string;
+  /** Wave 62 `/reasoning-toggle`：一键切换全局思维链展开/折叠 */
+  toggleReasoningDisplay?: () => string;
   /** 打开多模型双通道 A/B 擂台弹窗 */
   openModelArena?: (initialPrompt?: string) => void;
   /** 打开跨角色无损转档弹窗 */
@@ -2666,7 +2676,23 @@ const runPipelineSegments = async (
 
       case 'profile': {
         const query = stripSurroundingQuotes(arg).trim();
-        const res = host.switchConnectionProfile ? host.switchConnectionProfile(query) : '当前环境不支持切换连接方案';
+        const normalizedQuery = query.toLowerCase() === 'none' ? '__none__' : query;
+        const res = host.switchConnectionProfile ? host.switchConnectionProfile(normalizedQuery) : '当前环境不支持切换连接方案';
+        state.pipe = res;
+        if (isStandaloneSingle && res) host.notice(res);
+        break;
+      }
+
+      case 'api': {
+        const apiName = host.getCurrentApiSource ? host.getCurrentApiSource() : 'openai';
+        state.pipe = apiName;
+        if (isStandaloneSingle) host.notice(`当前 API 协议来源：${apiName}`);
+        break;
+      }
+
+      case 'model': {
+        const query = stripSurroundingQuotes(arg).trim();
+        const res = host.queryOrSetModel ? host.queryOrSetModel(query || undefined) : '当前环境不支持 /model 查询或切换';
         state.pipe = res;
         if (isStandaloneSingle && res) host.notice(res);
         break;
@@ -2680,7 +2706,8 @@ const runPipelineSegments = async (
         break;
       }
 
-      case 'persona': {
+      case 'persona':
+      case 'persona-set': {
         const query = stripSurroundingQuotes(arg).trim();
         const res = host.switchPersona ? host.switchPersona(query) : '当前环境不支持切换玩家人设';
         state.pipe = res;
@@ -2729,7 +2756,8 @@ const runPipelineSegments = async (
       }
 
       case 'sendas': {
-        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['name', 'char']));
+        const { named, positional } = parseNamedArgsAndRest(arg, new Set(['name', 'char', 'raw']));
+        const keepRawQuotes = named.raw === 'true' || named.raw === 'on' || named.raw === '1';
         let speakerName = stripSurroundingQuotes((named.name || named.char || '').trim());
         let body = positional.trim();
         if (!speakerName) {
@@ -2739,7 +2767,7 @@ const runPipelineSegments = async (
             body = splitMatch[2].trim();
           }
         }
-        body = stripSurroundingQuotes(body) || state.pipe;
+        body = (keepRawQuotes ? body : stripSurroundingQuotes(body)) || state.pipe;
         if (!speakerName || !body) {
           host.notice('用法：/sendas name="角色名" 消息内容');
         } else if (host.sendAsCharacter) {
@@ -3194,17 +3222,42 @@ const runPipelineSegments = async (
             else state.locals[k] = prev;
           }
         } else if (host.resolveQuickReplyScript) {
-          const scriptText = host.resolveQuickReplyScript(target);
-          if (!scriptText) {
+          const rawScriptText = host.resolveQuickReplyScript(target);
+          if (!rawScriptText) {
             host.notice(`未找到匹配「${target}」的快捷回复脚本`);
-          } else if (isTavernSlashScript(scriptText)) {
-            await runPipelineSegments(scriptText, state, host, depth + 1, false);
-            if (state.returned) {
-              state.returned = false;
-            }
           } else {
-            state.pipe = scriptText;
-            if (isStandaloneSingle) host.notice(scriptText.slice(0, 140));
+            // Wave 62: 支持 ST `/run SetName.Label a=1 b=2` 命名传参并展开 {{arg::key}} 与局部变量作用域
+            const hasNamedArgs = Object.keys(callNamed).length > 0;
+            const scriptText = hasNamedArgs && rawScriptText.includes('{{')
+              ? rawScriptText.replace(/\{\{arg::([^{}]{1,100})\}\}/gi, (_m, rawKey: string) => {
+                  const key = rawKey.trim();
+                  if (!key) return '';
+                  if (Object.prototype.hasOwnProperty.call(callNamed, key)) return callNamed[key] ?? '';
+                  const ci = Object.entries(callNamed).find(([k]) => k.toLowerCase() === key.toLowerCase());
+                  return ci ? (ci[1] ?? '') : '';
+                })
+              : rawScriptText;
+            const savedQrLocals: Record<string, string | undefined> = {};
+            for (const [k, v] of Object.entries(callNamed)) {
+              savedQrLocals[k] = state.locals[k];
+              state.locals[k] = v;
+            }
+            try {
+              if (isTavernSlashScript(scriptText)) {
+                await runPipelineSegments(scriptText, state, host, depth + 1, false);
+                if (state.returned) {
+                  state.returned = false;
+                }
+              } else {
+                state.pipe = scriptText;
+                if (isStandaloneSingle) host.notice(scriptText.slice(0, 140));
+              }
+            } finally {
+              for (const [k, prev] of Object.entries(savedQrLocals)) {
+                if (prev === undefined) delete state.locals[k];
+                else state.locals[k] = prev;
+              }
+            }
           }
         } else {
           host.notice('当前环境不支持 /run 跨按钮脚本调用');
@@ -3978,6 +4031,17 @@ const runPipelineSegments = async (
           if (isStandaloneSingle && res) host.notice(res);
         } else {
           host.notice(`当前环境不支持 /${cmd}`);
+        }
+        break;
+      }
+
+      case 'reasoning-toggle': {
+        if (host.toggleReasoningDisplay) {
+          const res = host.toggleReasoningDisplay();
+          state.pipe = res;
+          if (isStandaloneSingle && res) host.notice(res);
+        } else {
+          host.notice('当前环境不支持 /reasoning-toggle');
         }
         break;
       }

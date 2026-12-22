@@ -492,6 +492,61 @@ export const createQuickReplyProgrammatically = (
 /**
  * ST 1.19 `extensions/quick-reply` 标准 v2 JSON 导出：可无损导入 SillyTavern 与本应用。
  */
+export interface ResolvedTavernQuickReplySubItem extends TavernQuickReplySubItem {
+  /** 来自 ST `contextList` 级联引用集时标注所属集名与链式执行标志 */
+  fromContextSet?: string;
+  isChained?: boolean;
+}
+
+/**
+ * Wave 62: 解析单个 Quick Reply 按钮的全部二级子菜单项（合并内联 `children` 与 ST 原生 `contextSets: [{ set, isChained }]` 引用集），
+ * 内置防循环引用保护，确保导入的 ST 级联快捷回复在聊天栏完整弹出与链式执行。
+ */
+export const resolveQuickReplyContextSubItems = (
+  item: TavernQuickReplyItem,
+  allSets: readonly TavernQuickReplySet[],
+  maxItems = 32,
+): ResolvedTavernQuickReplySubItem[] => {
+  const out: ResolvedTavernQuickReplySubItem[] = [];
+  const seenIds = new Set<string>();
+  for (const child of item.children || []) {
+    if (!child?.label || !child?.message) continue;
+    if (seenIds.has(child.id)) continue;
+    seenIds.add(child.id);
+    out.push({ ...child });
+    if (out.length >= maxItems) return out;
+  }
+  if (!item.contextSets || item.contextSets.length === 0 || !Array.isArray(allSets) || allSets.length === 0) {
+    return out;
+  }
+  const visitedSetNames = new Set<string>();
+  for (const ref of item.contextSets) {
+    const targetName = (ref.set || '').trim().toLowerCase();
+    if (!targetName || visitedSetNames.has(targetName)) continue;
+    visitedSetNames.add(targetName);
+    const matchedSet = allSets.find((s) => s.name.trim().toLowerCase() === targetName);
+    if (!matchedSet) continue;
+    for (const sub of matchedSet.items) {
+      if (!sub || sub.isHidden || !sub.label || !sub.message) continue;
+      if (sub.id === item.id) continue;
+      const syntheticId = `${matchedSet.id}::${sub.id}`;
+      if (seenIds.has(syntheticId)) continue;
+      seenIds.add(syntheticId);
+      out.push({
+        id: syntheticId,
+        label: sub.label,
+        message: sub.message,
+        title: sub.title,
+        preventAutoExecute: sub.preventAutoExecute || matchedSet.disableSend,
+        fromContextSet: matchedSet.name,
+        ...(ref.isChained ? { isChained: true } : {}),
+      });
+      if (out.length >= maxItems) return out;
+    }
+  }
+  return out;
+};
+
 export const exportSillyTavernQuickReplyJson = (set: TavernQuickReplySet): string => JSON.stringify({
   version: 2,
   name: set.name,

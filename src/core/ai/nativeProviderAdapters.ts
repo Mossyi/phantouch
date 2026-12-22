@@ -38,6 +38,8 @@ export interface LlmUsageStats {
   totalTokens?: number;
   cachedTokens?: number;
   cacheCreationTokens?: number;
+  /** Wave 62: 推理模型思考输出 Token 统计（Gemini thoughtsTokenCount / OpenAI reasoning_tokens） */
+  reasoningTokens?: number;
   latencyMs?: number;
   tokensPerSec?: number;
   model?: string;
@@ -77,6 +79,8 @@ export interface NativeAdapterCallParams {
   temperature: number;
   topP?: number;
   topK?: number;
+  frequencyPenalty?: number;
+  presencePenalty?: number;
   seed?: number;
   maxTokens: number;
   stop?: string[];
@@ -875,7 +879,14 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
             output_config: { effort: adaptiveEffort },
           }
         : {
-            temperature: Math.min(1, Math.max(0, params.temperature)),
+            ...(!(params.excludeBodyParams || []).includes('temperature')
+              ? { temperature: Math.min(1, Math.max(0, params.temperature)) }
+              : {}),
+            // ST 对齐：Claude 4.x/5.x 严禁 temperature 与 top_p 同时发送；当用户显式排除 temperature 或使用 Claude 3.x 时安全透传 top_p
+            ...(typeof params.topP === 'number'
+              && ((params.excludeBodyParams || []).includes('temperature') || /claude-3(?:-[57])?/i.test(params.model || ''))
+              ? { top_p: Math.min(1, Math.max(0, params.topP)) }
+              : {}),
             ...(typeof params.topK === 'number' ? { top_k: params.topK } : {}),
           }),
     ...(params.stop && params.stop.length > 0 ? { stop_sequences: params.stop.slice(0, 4) } : {}),
@@ -1115,6 +1126,12 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
     temperature: Math.min(2, Math.max(0, params.temperature)),
     ...(typeof params.topP === 'number' ? { topP: params.topP } : {}),
     ...(typeof params.topK === 'number' ? { topK: params.topK } : {}),
+    ...(typeof params.presencePenalty === 'number' && Number.isFinite(params.presencePenalty) && params.presencePenalty !== 0
+      ? { presencePenalty: Math.min(2, Math.max(-2, params.presencePenalty)) }
+      : {}),
+    ...(typeof params.frequencyPenalty === 'number' && Number.isFinite(params.frequencyPenalty) && params.frequencyPenalty !== 0
+      ? { frequencyPenalty: Math.min(2, Math.max(-2, params.frequencyPenalty)) }
+      : {}),
     ...(typeof params.seed === 'number' ? { seed: params.seed } : {}),
     maxOutputTokens: effectiveMaxOutputTokens,
     ...(params.stop && params.stop.length > 0 ? { stopSequences: params.stop.slice(0, 4) } : {}),
@@ -1552,11 +1569,13 @@ export const callOrStreamGeminiAPI = async (params: NativeAdapterCallParams): Pr
     const compTok = meta ? parseOptNum(meta.candidatesTokenCount) : undefined;
     const totalTok = meta ? parseOptNum(meta.totalTokenCount) : undefined;
     const cachedTok = meta ? parseOptNum(meta.cachedContentTokenCount) : undefined;
+    const thoughtTok = meta ? parseOptNum(meta.thoughtsTokenCount) : undefined;
     const usage: LlmUsageStats | undefined = (meta || candidateFinish) ? {
       ...(promptTok !== undefined ? { promptTokens: promptTok } : {}),
       ...(compTok !== undefined ? { completionTokens: compTok } : {}),
       ...(totalTok !== undefined ? { totalTokens: totalTok } : {}),
       ...(cachedTok !== undefined && cachedTok > 0 ? { cachedTokens: cachedTok } : {}),
+      ...(thoughtTok !== undefined && thoughtTok > 0 ? { reasoningTokens: thoughtTok } : {}),
       ...(candidateFinish ? { finishReason: candidateFinish } : {}),
       model: params.model,
     } : undefined;

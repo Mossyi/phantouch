@@ -247,6 +247,16 @@ import {
   TavernGroupQueueBar,
 } from './TavernGroupQueueBar';
 import {
+  TavernFloorJumpPopover,
+  TavernHardwareDiagPortal,
+  TavernQuickReplyBar,
+  TavernSlashAutocompletePopover,
+  TavernTextAttachmentChips,
+  TavernTtsProgressBar,
+  TavernWorldbookHitsDropdown,
+} from './TavernQuickReplyBar';
+import { buildTavernCommandPaletteActions, computeTavernGalleryDeletionPlan } from './tavernChatCommandCatalog';
+import {
   buildWallpaperFilterCss,
   buildWallpaperVignetteBackground,
   loadTavernWaifuMode,
@@ -549,12 +559,9 @@ const TavernGroupRelationsModal = lazy(() => import('./TavernStoryToolsModals').
 const TavernPhraseSnippetsModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernPhraseSnippetsModal })));
 const TavernCommandPaletteModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernCommandPaletteModal })));
 const TavernStoryChoicesModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernStoryChoicesModal })));
-const TavernWorldClockModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernWorldClockModal })));
 const TavernSwipeCompareModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernSwipeCompareModal })));
-const TavernPlotOracleModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernPlotOracleModal })));
 const TavernWritingAnalyticsModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernWritingAnalyticsModal })));
-const TavernInventoryModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernInventoryModal })));
-const TavernClueBoardModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernClueBoardModal })));
+const TavernWorkshopModalGroup = lazy(() => import('./TavernWorkshopModalGroup').then((m) => ({ default: m.TavernWorkshopModalGroup })));
 const TavernEditMessageModal = lazy(() => import('./TavernChatInlineModals').then((m) => ({ default: m.TavernEditMessageModal })));
 const TavernAssemblyDebugModal = lazy(() => import('./TavernChatInlineModals').then((m) => ({ default: m.TavernAssemblyDebugModal })));
 const TavernHotkeyHelpModal = lazy(() => import('./TavernChatInlineModals').then((m) => ({ default: m.TavernHotkeyHelpModal })));
@@ -567,19 +574,6 @@ const TavernHeaderMoreMenuItems = lazy(() => import('./TavernChatActionMenus').t
 const TavernCallMenuOverlay = lazy(() => import('./TavernChatActionMenus').then((m) => ({ default: m.TavernCallMenuOverlay })));
 const TavernAssistantContextMenu = lazy(() => import('./TavernChatActionMenus').then((m) => ({ default: m.TavernAssistantContextMenu })));
 const TavernChatQuickMenuSheet = lazy(() => import('./TavernChatQuickMenuSheet').then((m) => ({ default: m.TavernChatQuickMenuSheet })));
-const TavernWordBanModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernWordBanModal })));
-const TavernNarrativeStyleModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernNarrativeStyleModal })));
-const TavernArcBeatsModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernArcBeatsModal })));
-const TavernLocationMapModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernLocationMapModal })));
-const TavernWardrobeModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernWardrobeModal })));
-const TavernSpeechStyleModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernSpeechStyleModal })));
-const TavernFactionsModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernFactionsModal })));
-const TavernStatusEffectsModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernStatusEffectsModal })));
-const TavernInWorldMessagesModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernInWorldMessagesModal })));
-const TavernContractsLedgerModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernContractsLedgerModal })));
-const TavernPsychProfileModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernPsychProfileModal })));
-const TavernMilestonesModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernMilestonesModal })));
-const TavernOutputBlueprintModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernOutputBlueprintModal })));
 import { TavernStreamingDisplayBar } from './TavernStreamingDisplayBar';
 import {
   finishTavernBackgroundTask,
@@ -1639,6 +1633,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
   const [showGroupStrategyModal, setShowGroupStrategyModal] = useState(false);
   const [showCreatorNotesModal, setShowCreatorNotesModal] = useState(false);
   const [openQrMenuId, setOpenQrMenuId] = useState<string | null>(null);
+  const reasoningCollapsedRef = useRef(true);
   const [scopedRegexMuted, setScopedRegexMuted] = useState(() => isCardScopedRegexMuted(activeCard.id));
   const [externalMediaPolicy, setExternalMediaPolicy] = useState<TavernExternalMediaPolicy>(() => loadTavernExternalMediaPolicy());
   const forbidExternalMediaForActiveCard = isExternalMediaBlockedForCard(externalMediaPolicy, activeCard.id);
@@ -2971,8 +2966,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       maxContext: resolvedGenForMacro.contextWindowTokens,
       maxPrompt: resolvedGenForMacro.contextWindowTokens,
       maxResponse: currentGenForMacro.maxTokens,
-      firstIncludedMessageId: 0,
+      firstIncludedMessageId: (() => {
+        if (typeof contextCutoffInfo === 'undefined' || !contextCutoffInfo?.firstIncludedMessageId || contextCutoffInfo.droppedCount <= 0) {
+          return 0;
+        }
+        const idx = visible.findIndex((m) => m.id === contextCutoffInfo.firstIncludedMessageId);
+        return idx >= 0 ? idx : 0;
+      })(),
       firstDisplayedMessageId: 0,
+      summary: typeof memoryState !== 'undefined' && memoryState?.summaryValid !== false ? (memoryState.summary || '') : '',
+      bias: currentGenForMacro.userPromptBias || '',
       lastGenerationType: extra?.generationTrigger || 'normal',
       bannedWords: activeBannedWords,
       ...(extra?.wiBefore !== undefined ? { wiBefore: extra.wiBefore } : {}),
@@ -4504,13 +4507,17 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
   );
 
   const activeQuickReplySessionKey = `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`;
+  const allQuickReplySets = useMemo(
+    () => loadTavernQuickReplySets(),
+    [externalConfigVersion],
+  );
   const activeQuickReplies = useMemo(
     () => getActiveQuickRepliesForCard(
-      loadTavernQuickReplySets(),
+      allQuickReplySets,
       activeCard.id,
       activeQuickReplySessionKey,
     ),
-    [activeCard.id, externalConfigVersion, activeQuickReplySessionKey],
+    [activeCard.id, allQuickReplySets, activeQuickReplySessionKey],
   );
 
   const sandboxLorebookEntries = useMemo(() => {
@@ -8902,22 +8909,73 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       let liveVars: TavernVariableMap = slashActiveSess?.variables ? normalizeTavernVariables(slashActiveSess.variables) : { ...chatVariables };
       let liveNotepad = notepadState;
       let liveAuthorNote = authorNoteState;
-      let liveWorldClock = worldClockState;
-      let livePlotOracle = plotOracleState;
-      let liveInventory = inventoryState;
-      let liveClueBoard = clueBoardState;
-      let liveWordBan = wordBanState;
-      let liveNarrativeStyle = narrativeStyleState;
-      let liveArcBeats = arcBeatsState;
-      let liveLocationMap = locationMapState;
-      let liveWardrobe = wardrobeState;
-      let liveFactions = factionsState;
-      let liveStatusEffects = statusEffectsState;
-      let liveInWorldMessages = inWorldMessagesState;
-      let liveContractsLedger = contractsLedgerState;
-      let liveMilestones = milestonesState;
       try {
+      const { buildTavernWorkshopSlashHost } = await import('./tavernWorkshopSlashHost');
+      const workshopSlashHost = buildTavernWorkshopSlashHost({
+        cardId: activeCard.id,
+        charDisplayName: activeCard.nickname || activeCard.name,
+        loadWorkshopRuntime: loadTavernWorkshopRuntimeMod,
+        getMessages: () => messagesRef.current,
+        getDirectorStageCue: () => directorStageCueRef.current,
+        setDirectorStageCue: (nextCue) => {
+          directorStageCueRef.current = nextCue;
+          setDirectorStageCue(nextCue);
+        },
+        createEmptyDirectorStageCue,
+        initialStates: {
+          worldClock: worldClockState,
+          plotOracle: plotOracleState,
+          inventory: inventoryState,
+          clueBoard: clueBoardState,
+          wordBan: wordBanState,
+          narrativeStyle: narrativeStyleState,
+          arcBeats: arcBeatsState,
+          locationMap: locationMapState,
+          wardrobe: wardrobeState,
+          factions: factionsState,
+          statusEffects: statusEffectsState,
+          inWorldMessages: inWorldMessagesState,
+          contractsLedger: contractsLedgerState,
+          milestones: milestonesState,
+        },
+        setters: {
+          setWorldClockState,
+          setPlotOracleState,
+          setInventoryState,
+          setClueBoardState,
+          setWordBanState,
+          setNarrativeStyleState,
+          setArcBeatsState,
+          setLocationMapState,
+          setWardrobeState,
+          setFactionsState,
+          setStatusEffectsState,
+          setInWorldMessagesState,
+          setContractsLedgerState,
+          setMilestonesState,
+          setShowWorldClockModal,
+          setShowDirectiveBar,
+          setShowPlotOracleModal,
+          setShowWritingAnalyticsModal,
+          setShowInventoryModal,
+          setShowClueBoardModal,
+          setShowWordBanModal,
+          setShowNarrativeStyleModal,
+          setShowArcBeatsModal,
+          setShowLocationMapModal,
+          setShowWardrobeModal,
+          setShowSpeechStyleModal,
+          setShowFactionsModal,
+          setShowStatusEffectsModal,
+          setShowInWorldMessagesModal,
+          setShowContractsLedgerModal,
+          setShowPsychProfileModal,
+          setShowMilestonesModal,
+          setShowOutputBlueprintModal,
+        },
+      });
       const result = await executeTavernSlashScript(candidateSlashText, {
+        ...workshopSlashHost,
         dataBankCardId: activeCard.id,
         sessionKey: `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`,
         charName: activeCard.nickname || activeCard.name,
@@ -9837,8 +9895,35 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
           return `已更新世界书「${hit.book.name}」条目「${hit.entry.name || query}」`;
         },
         setAllReasoningCollapsed: (collapsed) => {
+          reasoningCollapsedRef.current = collapsed;
           window.dispatchEvent(new CustomEvent('ycy:tavern-reasoning-fold', { detail: { open: !collapsed } }));
           return collapsed ? '🧠 已一键折叠当前对话全部 AI 思维链块' : '🧠 已一键展开当前对话全部 AI 思维链块';
+        },
+        toggleReasoningDisplay: () => {
+          const nextCollapsed = !reasoningCollapsedRef.current;
+          reasoningCollapsedRef.current = nextCollapsed;
+          window.dispatchEvent(new CustomEvent('ycy:tavern-reasoning-fold', { detail: { open: !nextCollapsed } }));
+          return nextCollapsed ? '🧠 已折叠当前对话全部 AI 思维链块' : '🧠 已展开当前对话全部 AI 思维链块';
+        },
+        getCurrentApiSource: () => {
+          const cur = resolveCardEffectiveModelConfig(activeCard, store.getTavernModelConfig()).config;
+          if (cur.provider === 'system') return 'system';
+          if (cur.provider === 'dzmm') return 'dzmm';
+          return cur.protocol || 'openai';
+        },
+        queryOrSetModel: (nextModel) => {
+          const cur = store.getTavernModelConfig();
+          const trimmed = (nextModel || '').trim();
+          if (!trimmed) {
+            return cur.provider === 'system' ? (useAppStore.getState().llmConfig.model || '') : (cur.model || '');
+          }
+          if (cur.provider === 'system') {
+            useAppStore.getState().setLlmConfig({ model: trimmed });
+          } else {
+            store.setTavernModelConfig({ ...cur, model: trimmed });
+          }
+          setGenerationConfigVersion((v) => v + 1);
+          return trimmed;
         },
         setHideAllMessages: (hide) => {
           const cur = messagesRef.current;
@@ -10243,23 +10328,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
           setShowStoryChoicesModal(true);
           return '已打开互动剧情分支选项生成器（ST Story Choices）';
         },
-        manageWorldClock: async (spec) => {
-          const ws = await loadTavernWorkshopRuntimeMod();
-          liveWorldClock = liveWorldClock ?? ws.loadTavernWorldClock(activeCard.id);
-          if (!spec) {
-            setShowWorldClockModal(true);
-            const snap = ws.computeWorldClockSnapshot(liveWorldClock);
-            return `⏳ 当前故事时钟：${snap.fullLabel}${liveWorldClock.enabled ? '' : '（未启用注入）'}`;
-          }
-          const applied = ws.applyWorldClockCommandArg(liveWorldClock, spec);
-          if (!applied) {
-            setShowWorldClockModal(true);
-            return '用法：/clock +30m | +2h | +1d | 21:30 | morning（留空打开世界时钟面板）';
-          }
-          liveWorldClock = ws.saveTavernWorldClock(activeCard.id, applied.next);
-          setWorldClockState(liveWorldClock);
-          return `⏳ ${applied.summary}`;
-        },
         openSwipeComparator: (index) => {
           const list = messagesRef.current;
           if (list.length === 0) return '当前对话为空';
@@ -10281,278 +10349,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
           setSwipeCompareMessageId(target.id);
           return `⚖️ 已打开候选回复 A/B 差异对比（共 ${target.candidateReplies!.length} 个版本）`;
         },
-        manageDirectorStage: async (spec) => {
-          const ws = await loadTavernWorkshopRuntimeMod();
-          const parsed = ws.parseDirectorStageCommand(spec || '');
-          if (parsed.action === 'open') {
-            setShowDirectiveBar(true);
-            return directorStageCue.instruction
-              ? `🎬 当前导演舞台指令（${directorStageCue.sticky ? '常驻' : '单轮'}）：${directorStageCue.instruction}`
-              : '🎬 已展开导演舞台指令栏（输入 /stage <提示> 或点选预设）';
-          }
-          if (parsed.action === 'clear') {
-            const cleared = createEmptyDirectorStageCue();
-            directorStageCueRef.current = cleared;
-            setDirectorStageCue(cleared);
-            return '已清空导演舞台指令';
-          }
-          const nextCue = { instruction: parsed.instruction, sticky: parsed.sticky };
-          directorStageCueRef.current = nextCue;
-          setDirectorStageCue(nextCue);
-          return `🎬 已装载${parsed.sticky ? '常驻' : '下一轮一次性'}导演指令：${parsed.instruction}`;
-        },
-        runPlotOracle: async (mode, arg) => {
-          const ws = await loadTavernWorkshopRuntimeMod();
-          livePlotOracle = livePlotOracle ?? ws.loadTavernPlotOracle(activeCard.id);
-          if (mode === 'twist') {
-            const genreArg = (arg || '').trim().toLowerCase();
-            const matchedGenre: 'modern' | 'mystery' | 'fantasy' | 'romance' = (
-              genreArg === 'modern' || genreArg.includes('现代') || genreArg.includes('都市') ? 'modern'
-              : genreArg === 'fantasy' || genreArg.includes('奇幻') || genreArg.includes('魔幻') ? 'fantasy'
-              : genreArg === 'mystery' || genreArg.includes('悬疑') || genreArg.includes('推理') ? 'mystery'
-              : genreArg === 'romance' || genreArg.includes('恋爱') || genreArg.includes('言情') ? 'romance'
-              : livePlotOracle.genre
-            );
-            const entry = ws.rollSparkTwist(matchedGenre, livePlotOracle.chaosFactor);
-            livePlotOracle = ws.saveTavernPlotOracle(activeCard.id, {
-              ...livePlotOracle,
-              genre: matchedGenre,
-              history: [entry, ...livePlotOracle.history].slice(0, 40),
-            });
-            setPlotOracleState(livePlotOracle);
-            return entry.summary;
-          }
-          if (!arg) {
-            setShowPlotOracleModal(true);
-            return `🔮 已打开 Mythic 命运神谕（当前混乱度 ${livePlotOracle.chaosFactor}/9）`;
-          }
-          const entry = ws.rollFateOracle(arg, 'fifty_fifty', livePlotOracle.chaosFactor, livePlotOracle.genre);
-          livePlotOracle = ws.saveTavernPlotOracle(activeCard.id, {
-            ...livePlotOracle,
-            history: [entry, ...livePlotOracle.history].slice(0, 40),
-          });
-          setPlotOracleState(livePlotOracle);
-          return entry.summary;
-        },
-        openWritingAnalytics: () => {
-          setShowWritingAnalyticsModal(true);
-          return '📊 已打开剧情创作统计复盘面板';
-        },
-        manageInventory: async (spec) => {
-          const ws = await loadTavernWorkshopRuntimeMod();
-          liveInventory = liveInventory ?? ws.loadTavernInventory(activeCard.id);
-          if (!spec) {
-            setShowInventoryModal(true);
-            return `🎒 当前行囊：${liveInventory.currencyAmount} ${liveInventory.currencyName} · ${liveInventory.items.length} 件物品`;
-          }
-          const res = ws.applyInventoryCommandArg(liveInventory, spec);
-          if (!res) {
-            setShowInventoryModal(true);
-            return '用法：/inv add <物品> [数量] | /inv use <物品> [数量] | /inv gold +50';
-          }
-          liveInventory = ws.saveTavernInventory(activeCard.id, res.next);
-          setInventoryState(liveInventory);
-          return res.summary;
-        },
-        manageClueBoard: async (spec) => {
-          const ws = await loadTavernWorkshopRuntimeMod();
-          liveClueBoard = liveClueBoard ?? ws.loadTavernClueBoard(activeCard.id);
-          if (!spec) {
-            setShowClueBoardModal(true);
-            return `🕵️ 已打开伏笔线索白板（共 ${liveClueBoard.clues.length} 条记录）`;
-          }
-          const addMatch = spec.match(/^(?:add|新增|秘密|secret)\s+(.+)$/i);
-          const isSecret = /^(?:秘密|secret)\s+/i.test(spec);
-          const title = addMatch ? addMatch[1].trim() : spec;
-          const next = ws.addClueBoardItem(
-            liveClueBoard,
-            title,
-            '',
-            isSecret ? 'secret_hidden_from_char' : 'unresolved',
-            '',
-            messagesRef.current.length || undefined,
-          );
-          liveClueBoard = ws.saveTavernClueBoard(activeCard.id, next);
-          setClueBoardState(liveClueBoard);
-          return `🕵️ 已钉上白板（${isSecret ? '角色未知密情' : '未解伏笔'}）：${title}`;
-        },
-        manageWordBan: async (spec) => {
-          const ws = await loadTavernWorkshopRuntimeMod();
-          liveWordBan = liveWordBan ?? ws.loadTavernWordBan();
-          if (!spec) {
-            setShowWordBanModal(true);
-            return '🚫 已打开全模型套话禁词护栏';
-          }
-          const rmMatch = spec.match(/^(?:remove|del|rm|移除|删除)\s+(.+)$/i);
-          if (rmMatch) {
-            liveWordBan = ws.saveTavernWordBan(ws.removeCustomWordBan(liveWordBan, rmMatch[1].trim()));
-            setWordBanState(liveWordBan);
-            return `🚫 已从禁词表移除：「${rmMatch[1].trim()}」`;
-          }
-          const addMatch = spec.match(/^(?:add|封禁|新增)\s+(.+)$/i);
-          const phrase = (addMatch ? addMatch[1] : spec).trim();
-          liveWordBan = ws.saveTavernWordBan(ws.addCustomWordBan(liveWordBan, phrase));
-          setWordBanState(liveWordBan);
-          return `🚫 已封禁套话/词组：「${phrase}」`;
-        },
-        manageNarrativeStyle: async (spec) => {
-          const ws = await loadTavernWorkshopRuntimeMod();
-          liveNarrativeStyle = liveNarrativeStyle ?? ws.loadTavernNarrativeStyle(activeCard.id);
-          if (!spec) {
-            setShowNarrativeStyleModal(true);
-            return '🎭 已打开叙事视角与文风锁定面板';
-          }
-          const res = ws.applyPovCommandArg(liveNarrativeStyle, spec);
-          if (!res) {
-            setShowNarrativeStyleModal(true);
-            return '用法：/pov 1 | 2 | 3 | omni | off（留空打开文风锁定面板）';
-          }
-          liveNarrativeStyle = ws.saveTavernNarrativeStyle(activeCard.id, res.next);
-          setNarrativeStyleState(liveNarrativeStyle);
-          return res.summary;
-        },
-        manageArcBeats: async (spec) => {
-          const lower = (spec || '').trim().toLowerCase();
-          if (lower === 'next' || lower === '推进' || lower === '下一拍') {
-            const ws = await loadTavernWorkshopRuntimeMod();
-            liveArcBeats = liveArcBeats ?? ws.loadTavernArcBeats(activeCard.id);
-            if (liveArcBeats.beats.length === 0) {
-              setShowArcBeatsModal(true);
-              return '请先在节拍表面板中载入或添加章节节拍';
-            }
-            liveArcBeats = ws.saveTavernArcBeats(activeCard.id, ws.advanceToNextArcBeat(liveArcBeats));
-            setArcBeatsState(liveArcBeats);
-            const cur = liveArcBeats.beats[liveArcBeats.currentBeatIndex];
-            return `🎬 已推进至第 ${liveArcBeats.currentBeatIndex + 1}/${liveArcBeats.beats.length} 节拍：【${cur?.title || ''}】`;
-          }
-          setShowArcBeatsModal(true);
-          return '🎬 已打开章节剧情节拍表导演';
-        },
-        manageLocationMap: async (spec) => {
-          const ws = await loadTavernWorkshopRuntimeMod();
-          liveLocationMap = liveLocationMap ?? ws.loadTavernLocationMap(activeCard.id);
-          if (!spec) {
-            setShowLocationMapModal(true);
-            const cur = liveLocationMap.locations.find((l) => l.id === liveLocationMap!.currentLocationId);
-            return cur ? `🗺️ 当前所在地点：【${cur.name}】` : '🗺️ 已打开空间地图与快速移动面板';
-          }
-          const res = ws.travelToLocationByQuery(liveLocationMap, spec);
-          if (!res) {
-            setShowLocationMapModal(true);
-            return `未在当前地图中找到地点「${spec}」，已打开地图面板`;
-          }
-          liveLocationMap = ws.saveTavernLocationMap(activeCard.id, res.next);
-          setLocationMapState(liveLocationMap);
-          return res.summary;
-        },
-        manageWardrobe: async (spec) => {
-          const ws = await loadTavernWorkshopRuntimeMod();
-          liveWardrobe = liveWardrobe ?? ws.loadTavernWardrobe(activeCard.id);
-          if (!spec) {
-            setShowWardrobeModal(true);
-            return '👗 已打开结构化着装衣橱与状态面板';
-          }
-          const res = ws.applyOutfitCommandArg(liveWardrobe, spec);
-          if (!res) {
-            setShowWardrobeModal(true);
-            return `未找到套装「${spec}」（可用 /outfit state 淋湿 更新状态）`;
-          }
-          liveWardrobe = ws.saveTavernWardrobe(activeCard.id, res.next);
-          setWardrobeState(liveWardrobe);
-          return res.summary;
-        },
-        openSpeechStyle: () => {
-          setShowSpeechStyleModal(true);
-          return '🗣️ 已打开角色语言指纹与口癖锁面板';
-        },
-        manageFactions: async (spec) => {
-          const ws = await loadTavernWorkshopRuntimeMod();
-          liveFactions = liveFactions ?? ws.loadTavernFactions(activeCard.id);
-          if (!spec) {
-            setShowFactionsModal(true);
-            return `🏛️ 已打开世界势力声望面板（${liveFactions.factions.length} 个阵营）`;
-          }
-          const m = spec.match(/^([+-]?\d+)\s+(.+)$/);
-          if (m) {
-            const delta = Number(m[1]);
-            const res = ws.adjustFactionReputation(liveFactions, m[2].trim(), delta);
-            if (res.matched) {
-              liveFactions = ws.saveTavernFactions(activeCard.id, res.next);
-              setFactionsState(liveFactions);
-              return `🏛️ 【${res.matched.name}】声望 ${delta >= 0 ? `+${delta}` : delta} → 当前 ${res.matched.reputation}`;
-            }
-          }
-          setShowFactionsModal(true);
-          return '用法：/factions +15 阵营名（或留空打开势力声望面板）';
-        },
-        manageStatusEffects: async (spec) => {
-          const ws = await loadTavernWorkshopRuntimeMod();
-          liveStatusEffects = liveStatusEffects ?? ws.loadTavernStatusEffects(activeCard.id);
-          if (!spec) {
-            setShowStatusEffectsModal(true);
-            return `⚡ 已打开限时状态栏（当前 ${liveStatusEffects.effects.length} 项生效）`;
-          }
-          const next = ws.addStatusEffectItem(liveStatusEffects, {
-            name: spec.slice(0, 28),
-            target: 'char',
-            category: 'physical',
-            effectNote: '',
-            remainingTurns: 4,
-          });
-          liveStatusEffects = ws.saveTavernStatusEffects(activeCard.id, next);
-          setStatusEffectsState(liveStatusEffects);
-          return `⚡ 已为角色施加状态「${spec}」（持续 4 轮，每轮自动倒计时）`;
-        },
-        manageInWorldMessages: async (spec) => {
-          const ws = await loadTavernWorkshopRuntimeMod();
-          liveInWorldMessages = liveInWorldMessages ?? ws.loadTavernInWorldMessages(activeCard.id);
-          if (!spec) {
-            setShowInWorldMessagesModal(true);
-            const unread = liveInWorldMessages.messages.filter((m) => m.unread).length;
-            return `📡 已打开世界内收件箱（${unread} 条未读来讯）`;
-          }
-          const parsed = ws.parseQuickSmsCommand(spec);
-          if (!parsed) {
-            setShowInWorldMessagesModal(true);
-            return '用法：/sms 发件人: 短信内容';
-          }
-          liveInWorldMessages = ws.saveTavernInWorldMessages(activeCard.id, ws.deliverInWorldMessage(liveInWorldMessages, parsed.sender, parsed.body, 'sms'));
-          setInWorldMessagesState(liveInWorldMessages);
-          return `📱 已投递新来讯［${parsed.sender}］：${parsed.body}`;
-        },
-        manageContractsLedger: async (spec) => {
-          const ws = await loadTavernWorkshopRuntimeMod();
-          liveContractsLedger = liveContractsLedger ?? ws.loadTavernContractsLedger(activeCard.id);
-          if (!spec) {
-            setShowContractsLedgerModal(true);
-            return `🤝 已打开契约与誓约账本（共 ${liveContractsLedger.oaths.length} 条记录）`;
-          }
-          liveContractsLedger = ws.saveTavernContractsLedger(activeCard.id, ws.addOathEntry(liveContractsLedger, spec, `${activeCard.nickname || activeCard.name} × 玩家`, 'promise'));
-          setContractsLedgerState(liveContractsLedger);
-          return `🤝 已立下新约定并记入账本：${spec}`;
-        },
-        openPsychProfile: () => {
-          setShowPsychProfileModal(true);
-          return '🧠 已打开角色心理侧写、雷区与软肋面板';
-        },
-        manageMilestones: async (spec) => {
-          const ws = await loadTavernWorkshopRuntimeMod();
-          liveMilestones = liveMilestones ?? ws.loadTavernMilestones(activeCard.id);
-          if (!spec) {
-            setShowMilestonesModal(true);
-            return `📸 已打开核心共同记忆纪念册（已定格 ${liveMilestones.milestones.length} 个瞬间）`;
-          }
-          const list = messagesRef.current;
-          const latest = list[list.length - 1];
-          const excerpt = latest ? latest.content.replace(/\s+/g, ' ').slice(0, 120) : spec;
-          liveMilestones = ws.saveTavernMilestones(activeCard.id, ws.addStoryMilestone(liveMilestones, spec, excerpt, { floorRef: list.length || undefined }));
-          setMilestonesState(liveMilestones);
-          return `📸 已定格剧情名场面【${spec}】（#${list.length}楼），将作为核心共同记忆永久铭记`;
-        },
-        openOutputBlueprint: () => {
-          setShowOutputBlueprintModal(true);
-          return '🎛️ 已打开每轮回复结构蓝图面板';
-        },
         translateText: async (text) => {
           const ctrl = new AbortController();
           const untrack = typeof trackAuxController === 'function' ? trackAuxController(ctrl) : () => {};
@@ -10569,9 +10365,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
           }
         },
         switchConnectionProfile: (query) => {
+          const q = query.trim().toLowerCase();
+          if (q === '__none__' || q === 'none' || q === '<none>') {
+            const cur = store.getTavernModelConfig();
+            store.setTavernModelConfig({ ...cur, activeProfileId: undefined });
+            setGenerationConfigVersion((v) => v + 1);
+            return '已取消当前激活的 API 连接方案（保留现有连接参数）';
+          }
           const profiles = loadTavernConnectionProfiles();
           if (profiles.length === 0) return '尚未保存任何 API 连接方案（请先在设置→模型通道保存方案）';
-          const q = query.trim().toLowerCase();
           if (!q) {
             const curId = store.getTavernModelConfig().activeProfileId;
             return `可用连接方案：${profiles.map((p) => `${p.id === curId ? '★' : ''}${p.name}`).join('、')}`;
@@ -15730,85 +15532,35 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
             className="pointer-events-auto absolute bottom-3 right-3 z-30 flex flex-col items-end gap-1.5"
           >
             {showFloorJumpPopover && (
-              <div className="w-52 rounded-2xl border border-pink-200/90 bg-white/95 p-2.5 shadow-xl backdrop-blur-md space-y-2 text-[10px]">
-                <div className="flex items-center justify-between">
-                  <span className="font-black text-slate-800">🧭 快速楼层跳转（共 {messages.length} 楼）</span>
-                  <button
-                    type="button"
-                    onClick={() => setShowFloorJumpPopover(false)}
-                    aria-label="关闭跳楼面板"
-                    className="rounded-md p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const parsed = Math.round(Number(floorJumpInput));
-                    if (!Number.isFinite(parsed) || parsed < 1) return;
-                    const idx = Math.min(messages.length - 1, Math.max(0, parsed - 1));
-                    const target = messages[idx];
-                    if (target) {
-                      locateMessage(target.id);
-                      setShowFloorJumpPopover(false);
-                      setFloorJumpInput('');
-                    }
-                  }}
-                  className="flex items-center gap-1"
-                >
-                  <input
-                    type="number"
-                    min={1}
-                    max={messages.length}
-                    value={floorJumpInput}
-                    onChange={(e) => setFloorJumpInput(e.target.value)}
-                    placeholder={`1 ~ ${messages.length}`}
-                    className="min-w-0 flex-1 rounded-lg border border-pink-200 px-2 py-1 font-mono text-[10.5px] outline-none focus:border-pink-400"
-                  />
-                  <button
-                    type="submit"
-                    className="shrink-0 rounded-lg bg-pink-500 px-2.5 py-1 font-black text-white hover:bg-pink-600"
-                  >
-                    跳至
-                  </button>
-                </form>
-                <div className="grid grid-cols-2 gap-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (messages[0]) locateMessage(messages[0].id);
-                      setShowFloorJumpPopover(false);
-                    }}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-700"
-                  >
-                    ⬆ 顶部 (#1)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      scrollChatToBottomInstant();
-                      setShowFloorJumpPopover(false);
-                    }}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-bold text-slate-700 hover:bg-pink-50 hover:text-pink-700"
-                  >
-                    ⬇ 最新 (#{messages.length})
-                  </button>
-                  {bookmarks.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const lastBm = bookmarks[bookmarks.length - 1];
-                        if (lastBm) locateMessage(lastBm.id);
-                        setShowFloorJumpPopover(false);
-                      }}
-                      className="col-span-2 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 font-bold text-amber-800 hover:bg-amber-100"
-                    >
-                      ⭐ 跳至最近收藏 ({bookmarks.length})
-                    </button>
-                  )}
-                </div>
-              </div>
+              <TavernFloorJumpPopover
+                totalMessages={messages.length}
+                bookmarkCount={bookmarks.length}
+                floorJumpInput={floorJumpInput}
+                onChangeFloorJumpInput={setFloorJumpInput}
+                onJumpToFloor={(parsed) => {
+                  const idx = Math.min(messages.length - 1, Math.max(0, parsed - 1));
+                  const target = messages[idx];
+                  if (target) {
+                    locateMessage(target.id);
+                    setShowFloorJumpPopover(false);
+                    setFloorJumpInput('');
+                  }
+                }}
+                onJumpTop={() => {
+                  if (messages[0]) locateMessage(messages[0].id);
+                  setShowFloorJumpPopover(false);
+                }}
+                onJumpBottom={() => {
+                  scrollChatToBottomInstant();
+                  setShowFloorJumpPopover(false);
+                }}
+                onJumpLatestBookmark={() => {
+                  const lastBm = bookmarks[bookmarks.length - 1];
+                  if (lastBm) locateMessage(lastBm.id);
+                  setShowFloorJumpPopover(false);
+                }}
+                onClose={() => setShowFloorJumpPopover(false)}
+              />
             )}
             <div className="flex items-center gap-1.5">
               {messages.length >= 6 && (
@@ -16298,90 +16050,16 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
             </div>
           )}
 
-          {activeQuickReplies.length > 0 && !showQrBar && (() => {
-            const openParent = openQrMenuId ? activeQuickReplies.find((q) => q.id === openQrMenuId && q.children && q.children.length > 0) : null;
-            return (
-              <div className="space-y-1">
-                {openParent && openParent.children && (
-                  <div className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-amber-200 bg-amber-50/95 px-2.5 py-2 shadow-sm">
-                    <span className="text-[9px] font-black text-amber-800">{openParent.label} ▸</span>
-                    {openParent.children.map((sub) => (
-                      <button
-                        key={sub.id}
-                        type="button"
-                        disabled={isLoading}
-                        onClick={() => {
-                          setOpenQrMenuId(null);
-                          handleQuickReplyClick({
-                            id: sub.id,
-                            label: sub.label,
-                            message: sub.message,
-                            title: sub.title,
-                            preventAutoExecute: sub.preventAutoExecute,
-                            setDisableSend: openParent.setDisableSend,
-                            setInjectInput: openParent.setInjectInput,
-                            setPlaceBeforeInput: openParent.setPlaceBeforeInput,
-                          });
-                        }}
-                        title={sub.title || sub.message}
-                        className="rounded-full border border-amber-300 bg-white px-2.5 py-0.5 text-[9.5px] font-bold text-amber-900 hover:bg-amber-100 active:scale-95 disabled:opacity-40"
-                      >
-                        {sub.label}
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() => setOpenQrMenuId(null)}
-                      aria-label="收起快捷子菜单"
-                      className="ml-auto rounded-lg p-0.5 text-amber-700 hover:bg-amber-100"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </div>
-                )}
-                <div className="flex items-center gap-1.5 overflow-x-auto px-1 scrollbar-none">
-                  {activeQuickReplies.map((qr) => {
-                    const hasSubMenu = Boolean(qr.children && qr.children.length > 0);
-                    const isMenuOpen = openQrMenuId === qr.id;
-                      const qrColorCls = qr.color === 'pink'
-                        ? 'border-pink-200/90 bg-pink-50/85 text-pink-900 hover:bg-pink-100'
-                        : qr.color === 'violet'
-                          ? 'border-violet-200/90 bg-violet-50/85 text-violet-900 hover:bg-violet-100'
-                          : qr.color === 'sky'
-                            ? 'border-sky-200/90 bg-sky-50/85 text-sky-900 hover:bg-sky-100'
-                            : qr.color === 'emerald'
-                              ? 'border-emerald-200/90 bg-emerald-50/85 text-emerald-900 hover:bg-emerald-100'
-                              : qr.color === 'rose'
-                                ? 'border-rose-200/90 bg-rose-50/85 text-rose-900 hover:bg-rose-100'
-                                : 'border-amber-200/90 bg-amber-50/85 text-amber-900 hover:bg-amber-100';
-                      return (
-                      <button
-                        key={qr.id}
-                        type="button"
-                        disabled={isLoading}
-                        onClick={() => {
-                          if (hasSubMenu) {
-                            setOpenQrMenuId(isMenuOpen ? null : qr.id);
-                          } else {
-                            setOpenQrMenuId(null);
-                            handleQuickReplyClick(qr);
-                          }
-                        }}
-                        title={qr.title || qr.message || `${qr.label}（${qr.children?.length || 0} 项子菜单）`}
-                        className={`shrink-0 rounded-full border px-2.5 py-1 text-[9.5px] font-bold shadow-xs transition active:scale-95 disabled:opacity-40 ${
-                          isMenuOpen
-                            ? 'border-amber-400 bg-amber-500 text-white'
-                            : qrColorCls
-                        }`}
-                      >
-                        {qr.label}{hasSubMenu ? ` ▾` : ''}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })()}
+          {activeQuickReplies.length > 0 && !showQrBar && (
+            <TavernQuickReplyBar
+              activeQuickReplies={activeQuickReplies}
+              allQuickReplySets={allQuickReplySets}
+              openQrMenuId={openQrMenuId}
+              setOpenQrMenuId={setOpenQrMenuId}
+              isLoading={isLoading}
+              onQuickReplyClick={handleQuickReplyClick}
+            />
+          )}
 
 
           {/* 待发送图片缩略图 */}
@@ -16443,46 +16121,17 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
                 </button>
               </div>
               {wiHudExpanded && (
-                <div className="mt-1 max-h-28 space-y-1 overflow-y-auto rounded-2xl border border-emerald-200/80 bg-white/95 p-2 text-[9.5px] shadow-xs">
-                  {lastTriggeredWorldbookEntries.map((hit, idx) => (
-                    <div key={`${hit.bookName}_${hit.entryName}_${idx}`} className="flex items-start justify-between gap-2 border-b border-emerald-50 pb-1 last:border-b-0 last:pb-0">
-                      <div className="min-w-0 flex-1">
-                        <span className="font-black text-slate-800">{hit.entryName}</span>
-                        <span className="ml-1.5 text-[8.5px] text-slate-400">({hit.bookName})</span>
-                        {hit.preview && <p className="truncate text-[9px] text-slate-500">{hit.preview}</p>}
-                      </div>
-                      <span className={`shrink-0 rounded px-1 py-0.5 text-[8px] font-bold ${hit.constant ? 'bg-sky-100 text-sky-700' : 'bg-emerald-100 text-emerald-700'}`}>
-                        {hit.constant ? '🔵常驻' : '🟢触发'}
-                      </span>
-                    </div>
-                  ))}
-                </div>
+                <TavernWorldbookHitsDropdown entries={lastTriggeredWorldbookEntries} />
               )}
             </div>
           )}
 
           {/* 待发送文本文档胶囊 (ST 1.19 extensions/attachments) */}
           {attachedTextFiles.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 px-1 py-1">
-              {attachedTextFiles.map((att) => (
-                <span
-                  key={att.id}
-                  title={`预览前 160 字：\n${att.content.slice(0, 160)}`}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/90 px-2.5 py-1 text-[9.5px] font-bold text-indigo-800 shadow-xs"
-                >
-                  <span className="max-w-[140px] truncate">📄 {att.name}</span>
-                  <span className="font-mono text-[8.5px] text-indigo-500">~{att.estimatedTokens} tok</span>
-                  <button
-                    type="button"
-                    onClick={() => setAttachedTextFiles((list) => list.filter((it) => it.id !== att.id))}
-                    aria-label={`移除附件 ${att.name}`}
-                    className="rounded-full p-0.5 text-indigo-400 hover:bg-rose-100 hover:text-rose-600"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </span>
-              ))}
-            </div>
+            <TavernTextAttachmentChips
+              files={attachedTextFiles}
+              onRemove={(id) => setAttachedTextFiles((list) => list.filter((it) => it.id !== id))}
+            />
           )}
 
           {/* 待发送多模态音频胶囊 (Gemini inlineData / OpenAI input_audio) */}
@@ -16529,50 +16178,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
             </div>
           )}
 
-          {activeAutocomplete && activeAutocomplete.items.length > 0 && (() => {
-            const safeIdx = Math.min(acSelectedIndex, activeAutocomplete.items.length - 1);
-            return (
-              <div className="mb-1.5 max-h-48 overflow-y-auto rounded-2xl border border-pink-200/90 bg-white/95 p-1.5 shadow-lg backdrop-blur-md">
-                <div className="flex items-center justify-between px-2 pb-1 text-[9px] font-bold text-slate-400">
-                  <span>
-                    {activeAutocomplete.items[0].kind === 'macro'
-                      ? 'ST 宏 / 实时变量补全（↑↓选择 · Tab/点击填入 · Esc关闭）'
-                      : '斜杠命令 / 管道实时补全（↑↓选择 · Tab/点击填入 · Esc关闭）'}
-                  </span>
-                  <button
-                    type="button"
-                    onMouseDown={(ev) => { ev.preventDefault(); setAcDismissedInput(input); }}
-                    className="rounded px-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-                    aria-label="关闭补全"
-                  >
-                    Esc
-                  </button>
-                </div>
-                <div className="space-y-0.5">
-                  {activeAutocomplete.items.map((item, idx) => {
-                    const isSelected = idx === safeIdx;
-                    return (
-                      <button
-                        key={item.token}
-                        type="button"
-                        onMouseDown={(ev) => {
-                          ev.preventDefault();
-                          applyAutocompleteItem(activeAutocomplete, item);
-                        }}
-                        onMouseEnter={() => { setAcSelectedIndex(idx); setAcUserNavigated(true); }}
-                        className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left transition ${
-                          isSelected ? 'bg-pink-50 ring-1 ring-pink-200' : 'hover:bg-pink-50/70'
-                        }`}
-                      >
-                        <span className="font-mono text-[10.5px] font-black text-pink-600">{item.token}</span>
-                        <span className="truncate text-[9.5px] text-slate-500">{item.description}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })()}
+          {activeAutocomplete && activeAutocomplete.items.length > 0 && (
+            <TavernSlashAutocompletePopover
+              items={activeAutocomplete.items}
+              selectedIndex={acSelectedIndex}
+              onSelect={(item) => applyAutocompleteItem(activeAutocomplete, item as typeof activeAutocomplete.items[number])}
+              onHoverIndex={(idx) => { setAcSelectedIndex(idx); setAcUserNavigated(true); }}
+              onDismiss={() => setAcDismissedInput(input)}
+            />
+          )}
 
           {showFormatBar && (
             <div
@@ -16732,33 +16346,14 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
           )}
 
           {ttsProgress && (
-            <div className="mb-1.5 flex items-center justify-between gap-2 rounded-2xl border border-indigo-200/90 bg-indigo-50/90 px-3 py-1.5 text-[10px] shadow-xs backdrop-blur-md">
-              <div className="flex min-w-0 items-center gap-1.5 font-bold text-indigo-900">
-                <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-500" />
-                <span className="truncate">
-                  🎙️ 朗读 {ttsProgress.current}/{ttsProgress.total}
-                  {ttsProgress.label ? ` · ${ttsProgress.label}` : ''}
-                </span>
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                {ttsProgress.current < ttsProgress.total && (
-                  <button
-                    type="button"
-                    onClick={skipCurrentTtsSegment}
-                    className="rounded-lg border border-indigo-200 bg-white px-2 py-0.5 text-[9.5px] font-black text-indigo-700 hover:bg-indigo-100 active:scale-95"
-                  >
-                    ⏭️ 下段
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={stopAllTavernTts}
-                  className="rounded-lg border border-rose-200 bg-white px-2 py-0.5 text-[9.5px] font-black text-rose-600 hover:bg-rose-50 active:scale-95"
-                >
-                  ⏹️ 停止
-                </button>
-              </div>
-            </div>
+            <TavernTtsProgressBar
+              current={ttsProgress.current}
+              total={ttsProgress.total}
+              label={ttsProgress.label}
+              skipLabel="⏭️ 下段"
+              onSkip={skipCurrentTtsSegment}
+              onStop={stopAllTavernTts}
+            />
           )}
 
           <div className="flex min-w-0 items-center gap-2" data-composer-row="slim">
@@ -17905,121 +17500,35 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
             }
           }}
           onDeleteItems={(ids) => {
-            const idSet = new Set(ids);
-            if (idSet.size === 0) return;
-            const deletedMsgGen = new Set<string>();
-            const deletedMsgUploadUrls = new Map<string, Set<string>>();
-            const deletedGalleryUrls = new Set<string>();
-            let skippedReadonly = 0;
-
-            for (const item of galleryMediaItems) {
-              if (!idSet.has(item.id)) continue;
-              if (item.id.startsWith('gen_')) {
-                deletedMsgGen.add(item.id.slice(4));
-              } else if (item.id.startsWith('up_')) {
-                const lastUnderscore = item.id.lastIndexOf('_');
-                const msgId = lastUnderscore > 3 ? item.id.slice(3, lastUnderscore) : '';
-                if (msgId) {
-                  const urls = deletedMsgUploadUrls.get(msgId) || new Set<string>();
-                  urls.add(item.url);
-                  deletedMsgUploadUrls.set(msgId, urls);
-                }
-              } else if (item.id.startsWith('gal_')) {
-                deletedGalleryUrls.add(item.url);
-              } else {
-                skippedReadonly += 1;
-              }
+            const plan = computeTavernGalleryDeletionPlan(ids, galleryMediaItems, messagesRef.current, activeCard.galleryImages);
+            if (plan.nextMessages) {
+              messagesRef.current = plan.nextMessages;
+              setMessages(plan.nextMessages);
+              void store.saveSessionAsync(activeCard.id, plan.nextMessages);
             }
-
-            let removedCount = 0;
-            if (deletedMsgGen.size > 0 || deletedMsgUploadUrls.size > 0) {
-              const nextMessages = messagesRef.current.map((m) => {
-                let changed = false;
-                let nextMsg = m;
-                if (deletedMsgGen.has(m.id) && m.flashImage) {
-                  const { flashImage: _removedFlash, ...rest } = nextMsg;
-                  nextMsg = rest;
-                  changed = true;
-                  removedCount += 1;
-                }
-                const dropUrls = deletedMsgUploadUrls.get(m.id);
-                if (dropUrls && Array.isArray(nextMsg.images) && nextMsg.images.length > 0) {
-                  const nextImages: string[] = [];
-                  const nextCaptions: string[] = [];
-                  nextMsg.images.forEach((imgUrl, idx) => {
-                    if (dropUrls.has(imgUrl)) {
-                      removedCount += 1;
-                      changed = true;
-                    } else {
-                      nextImages.push(imgUrl);
-                      if (nextMsg.imageCaptions && nextMsg.imageCaptions[idx] !== undefined) {
-                        nextCaptions.push(nextMsg.imageCaptions[idx]);
-                      }
-                    }
-                  });
-                  if (changed) {
-                    nextMsg = {
-                      ...nextMsg,
-                      images: nextImages.length > 0 ? nextImages : undefined,
-                      imageCaptions: nextCaptions.length > 0 ? nextCaptions : undefined,
-                    };
-                  }
-                }
-                return changed ? nextMsg : m;
-              });
-              if (removedCount > 0) {
-                messagesRef.current = nextMessages;
-                setMessages(nextMessages);
-                void store.saveSessionAsync(activeCard.id, nextMessages);
-              }
+            if (plan.nextGalleryImages) {
+              void store.patchCardInPlaceAsync(activeCard.id, { galleryImages: plan.nextGalleryImages });
             }
-
-            if (deletedGalleryUrls.size > 0 && Array.isArray(activeCard.galleryImages)) {
-              const nextGallery = activeCard.galleryImages.filter((u) => !deletedGalleryUrls.has(u));
-              removedCount += activeCard.galleryImages.length - nextGallery.length;
-              void store.patchCardInPlaceAsync(activeCard.id, { galleryImages: nextGallery });
-            }
-
-            if (removedCount > 0 && skippedReadonly > 0) {
-              showFeatureNotice(`已清理 ${removedCount} 张画廊图片（跳过 ${skippedReadonly} 张卡内立绘/素材）`);
-            } else if (removedCount > 0) {
-              showFeatureNotice(`已从画廊删除 ${removedCount} 张图片`);
-            } else if (skippedReadonly > 0) {
+            if (plan.removedCount > 0 && plan.skippedReadonly > 0) {
+              showFeatureNotice(`已清理 ${plan.removedCount} 张画廊图片（跳过 ${plan.skippedReadonly} 张卡内立绘/素材）`);
+            } else if (plan.removedCount > 0) {
+              showFeatureNotice(`已从画廊删除 ${plan.removedCount} 张图片`);
+            } else if (plan.skippedReadonly > 0) {
               showFeatureNotice('角色卡内置立绘/V3 素材请在角色卡编辑器内管理');
             }
           }}
         />
       )}
 
-      {showHardwareDiagModal && typeof document !== 'undefined' && createPortal(
-        <div
-          className="fixed inset-0 z-[98] flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
-          onClick={() => setShowHardwareDiagModal(false)}
+      {showHardwareDiagModal && (
+        <TavernHardwareDiagPortal
+          onClose={() => setShowHardwareDiagModal(false)}
+          panelClassName="max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-3xl border border-pink-200 bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom,0px))] shadow-2xl space-y-3"
         >
-          <div
-            className="max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-3xl border border-pink-200 bg-white p-4 pb-[max(1rem,env(safe-area-inset-bottom,0px))] shadow-2xl space-y-3"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h4 className="text-sm font-black text-slate-800">🧪 酒馆硬件联动联调卡</h4>
-                <p className="text-[10px] text-slate-500">无需离开酒馆即可核验设备灯号、测试 2 秒安全微脉冲或执行软急停</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowHardwareDiagModal(false)}
-                aria-label="关闭硬件联调卡"
-                className="rounded-xl border border-pink-100 bg-pink-50/60 p-1.5 text-slate-500 hover:text-slate-800"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <Suspense fallback={<div className="py-6 text-center text-xs text-slate-400">加载联调面板中…</div>}>
-              <TavernHardwareDiagCard onStatusFeedback={showFeatureNotice} />
-            </Suspense>
-          </div>
-        </div>,
-        document.body,
+          <Suspense fallback={<div className="py-6 text-center text-xs text-slate-400">加载联调面板中…</div>}>
+            <TavernHardwareDiagCard onStatusFeedback={showFeatureNotice} />
+          </Suspense>
+        </TavernHardwareDiagPortal>
       )}
 
       {showHotkeyHelpModal && (
@@ -18643,16 +18152,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
         />
       )}
 
-      {showWorldClockModal && worldClockState && workshopRuntime && (
-        <TavernWorldClockModal
-          open={true}
-          charName={activeCard.nickname || activeCard.name}
-          state={worldClockState}
-          onChange={(next) => setWorldClockState(workshopRuntime.saveTavernWorldClock(activeCard.id, next))}
-          onClose={() => setShowWorldClockModal(false)}
-        />
-      )}
-
       {(() => {
         const cmpIdx = swipeCompareMessageId ? messages.findIndex((m) => m.id === swipeCompareMessageId) : -1;
         const cmpMsg = cmpIdx >= 0 ? messages[cmpIdx] : null;
@@ -18669,19 +18168,6 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
           />
         );
       })()}
-
-      {showPlotOracleModal && plotOracleState && workshopRuntime && (
-        <TavernPlotOracleModal
-          open={true}
-          state={plotOracleState}
-          onChange={(next) => setPlotOracleState(workshopRuntime.saveTavernPlotOracle(activeCard.id, next))}
-          onApplyDirectorCue={(cueText) => {
-            setDirectorStageCue({ instruction: cueText, sticky: false });
-            showFeatureNotice('🎬 已将神谕结果装载为下一轮导演舞台指令');
-          }}
-          onClose={() => setShowPlotOracleModal(false)}
-        />
-      )}
 
       {showWritingAnalyticsModal && (
         <TavernWritingAnalyticsModal
@@ -18700,215 +18186,160 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
         />
       )}
 
-      {showInventoryModal && inventoryState && workshopRuntime && (
-        <TavernInventoryModal
-          open={true}
+      {workshopRuntime && (
+        showWorldClockModal || showPlotOracleModal || showInventoryModal || showClueBoardModal
+        || showWordBanModal || showNarrativeStyleModal || showArcBeatsModal || showLocationMapModal
+        || showWardrobeModal || showSpeechStyleModal || showFactionsModal || showStatusEffectsModal
+        || showInWorldMessagesModal || showContractsLedgerModal || showPsychProfileModal
+        || showMilestonesModal || showOutputBlueprintModal
+      ) && (
+        <TavernWorkshopModalGroup
+          cardId={activeCard.id}
           charName={activeCard.nickname || activeCard.name}
-          state={inventoryState}
-          onChange={(next) => setInventoryState(workshopRuntime.saveTavernInventory(activeCard.id, next))}
-          onClose={() => setShowInventoryModal(false)}
-        />
-      )}
-
-      {showClueBoardModal && clueBoardState && workshopRuntime && (
-        <TavernClueBoardModal
-          open={true}
-          charName={activeCard.nickname || activeCard.name}
-          currentFloorCount={messages.length}
-          state={clueBoardState}
-          onChange={(next) => setClueBoardState(workshopRuntime.saveTavernClueBoard(activeCard.id, next))}
-          onClose={() => setShowClueBoardModal(false)}
-        />
-      )}
-
-      {showWordBanModal && wordBanState && workshopRuntime && (
-        <TavernWordBanModal
-          open={true}
-          latestAssistantText={[...messages].reverse().find((m) => m.role === 'assistant')?.content || ''}
-          state={wordBanState}
-          onChange={(next) => setWordBanState(workshopRuntime.saveTavernWordBan(next))}
-          onClose={() => setShowWordBanModal(false)}
-        />
-      )}
-
-      {showNarrativeStyleModal && narrativeStyleState && workshopRuntime && (
-        <TavernNarrativeStyleModal
-          open={true}
-          charName={activeCard.nickname || activeCard.name}
-          state={narrativeStyleState}
-          onChange={(next) => setNarrativeStyleState(workshopRuntime.saveTavernNarrativeStyle(activeCard.id, next))}
-          onClose={() => setShowNarrativeStyleModal(false)}
-        />
-      )}
-
-      {showArcBeatsModal && arcBeatsState && workshopRuntime && (
-        <TavernArcBeatsModal
-          open={true}
-          charName={activeCard.nickname || activeCard.name}
-          state={arcBeatsState}
-          onChange={(next) => setArcBeatsState(workshopRuntime.saveTavernArcBeats(activeCard.id, next))}
-          onClose={() => setShowArcBeatsModal(false)}
-        />
-      )}
-
-      {showLocationMapModal && locationMapState && workshopRuntime && (
-        <TavernLocationMapModal
-          open={true}
-          charName={activeCard.nickname || activeCard.name}
-          state={locationMapState}
-          onChange={(next) => setLocationMapState(workshopRuntime.saveTavernLocationMap(activeCard.id, next))}
-          onClose={() => setShowLocationMapModal(false)}
-        />
-      )}
-
-      {showWardrobeModal && wardrobeState && workshopRuntime && (
-        <TavernWardrobeModal
-          open={true}
-          charName={activeCard.nickname || activeCard.name}
-          state={wardrobeState}
-          onChange={(next) => setWardrobeState(workshopRuntime.saveTavernWardrobe(activeCard.id, next))}
-          onClose={() => setShowWardrobeModal(false)}
-        />
-      )}
-
-      {showSpeechStyleModal && speechStyleState && workshopRuntime && (
-        <TavernSpeechStyleModal
-          open={true}
-          charName={activeCard.nickname || activeCard.name}
-          state={speechStyleState}
-          onChange={(next) => setSpeechStyleState(workshopRuntime.saveTavernSpeechStyle(activeCard.id, next))}
-          onClose={() => setShowSpeechStyleModal(false)}
-        />
-      )}
-
-      {showFactionsModal && factionsState && workshopRuntime && (
-        <TavernFactionsModal
-          open={true}
-          state={factionsState}
-          onChange={(next) => setFactionsState(workshopRuntime.saveTavernFactions(activeCard.id, next))}
-          onClose={() => setShowFactionsModal(false)}
-        />
-      )}
-
-      {showStatusEffectsModal && statusEffectsState && workshopRuntime && (
-        <TavernStatusEffectsModal
-          open={true}
-          charName={activeCard.nickname || activeCard.name}
-          state={statusEffectsState}
-          onChange={(next) => setStatusEffectsState(workshopRuntime.saveTavernStatusEffects(activeCard.id, next))}
-          onClose={() => setShowStatusEffectsModal(false)}
-        />
-      )}
-
-      {showInWorldMessagesModal && inWorldMessagesState && workshopRuntime && (
-        <TavernInWorldMessagesModal
-          open={true}
-          charName={activeCard.nickname || activeCard.name}
-          state={inWorldMessagesState}
-          onChange={(next) => setInWorldMessagesState(workshopRuntime.saveTavernInWorldMessages(activeCard.id, next))}
-          onClose={() => setShowInWorldMessagesModal(false)}
-        />
-      )}
-
-      {showContractsLedgerModal && contractsLedgerState && workshopRuntime && (
-        <TavernContractsLedgerModal
-          open={true}
-          charName={activeCard.nickname || activeCard.name}
-          state={contractsLedgerState}
-          onChange={(next) => setContractsLedgerState(workshopRuntime.saveTavernContractsLedger(activeCard.id, next))}
-          onClose={() => setShowContractsLedgerModal(false)}
-        />
-      )}
-
-      {showPsychProfileModal && psychProfileState && workshopRuntime && (
-        <TavernPsychProfileModal
-          open={true}
-          charName={activeCard.nickname || activeCard.name}
-          state={psychProfileState}
-          onChange={(next) => setPsychProfileState(workshopRuntime.saveTavernPsychProfile(activeCard.id, next))}
-          onClose={() => setShowPsychProfileModal(false)}
-        />
-      )}
-
-      {showMilestonesModal && milestonesState && workshopRuntime && (
-        <TavernMilestonesModal
-          open={true}
-          charName={activeCard.nickname || activeCard.name}
-          latestFloorNumber={messages.length}
-          latestExcerpt={messages[messages.length - 1]?.content?.replace(/\s+/g, ' ').slice(0, 120) || ''}
-          state={milestonesState}
-          onChange={(next) => setMilestonesState(workshopRuntime.saveTavernMilestones(activeCard.id, next))}
+          messages={messages}
+          workshopRuntime={workshopRuntime}
+          openFlags={{
+            worldClock: showWorldClockModal,
+            plotOracle: showPlotOracleModal,
+            inventory: showInventoryModal,
+            clueBoard: showClueBoardModal,
+            wordBan: showWordBanModal,
+            narrativeStyle: showNarrativeStyleModal,
+            arcBeats: showArcBeatsModal,
+            locationMap: showLocationMapModal,
+            wardrobe: showWardrobeModal,
+            speechStyle: showSpeechStyleModal,
+            factions: showFactionsModal,
+            statusEffects: showStatusEffectsModal,
+            inWorldMessages: showInWorldMessagesModal,
+            contractsLedger: showContractsLedgerModal,
+            psychProfile: showPsychProfileModal,
+            milestones: showMilestonesModal,
+            outputBlueprint: showOutputBlueprintModal,
+          }}
+          states={{
+            worldClock: worldClockState,
+            plotOracle: plotOracleState,
+            inventory: inventoryState,
+            clueBoard: clueBoardState,
+            wordBan: wordBanState,
+            narrativeStyle: narrativeStyleState,
+            arcBeats: arcBeatsState,
+            locationMap: locationMapState,
+            wardrobe: wardrobeState,
+            speechStyle: speechStyleState,
+            factions: factionsState,
+            statusEffects: statusEffectsState,
+            inWorldMessages: inWorldMessagesState,
+            contractsLedger: contractsLedgerState,
+            psychProfile: psychProfileState,
+            milestones: milestonesState,
+            outputBlueprint: outputBlueprintState,
+          }}
+          onUpdate={{
+            worldClock: setWorldClockState,
+            plotOracle: setPlotOracleState,
+            inventory: setInventoryState,
+            clueBoard: setClueBoardState,
+            wordBan: setWordBanState,
+            narrativeStyle: setNarrativeStyleState,
+            arcBeats: setArcBeatsState,
+            locationMap: setLocationMapState,
+            wardrobe: setWardrobeState,
+            speechStyle: setSpeechStyleState,
+            factions: setFactionsState,
+            statusEffects: setStatusEffectsState,
+            inWorldMessages: setInWorldMessagesState,
+            contractsLedger: setContractsLedgerState,
+            psychProfile: setPsychProfileState,
+            milestones: setMilestonesState,
+            outputBlueprint: setOutputBlueprintState,
+          }}
+          onClose={{
+            worldClock: () => setShowWorldClockModal(false),
+            plotOracle: () => setShowPlotOracleModal(false),
+            inventory: () => setShowInventoryModal(false),
+            clueBoard: () => setShowClueBoardModal(false),
+            wordBan: () => setShowWordBanModal(false),
+            narrativeStyle: () => setShowNarrativeStyleModal(false),
+            arcBeats: () => setShowArcBeatsModal(false),
+            locationMap: () => setShowLocationMapModal(false),
+            wardrobe: () => setShowWardrobeModal(false),
+            speechStyle: () => setShowSpeechStyleModal(false),
+            factions: () => setShowFactionsModal(false),
+            statusEffects: () => setShowStatusEffectsModal(false),
+            inWorldMessages: () => setShowInWorldMessagesModal(false),
+            contractsLedger: () => setShowContractsLedgerModal(false),
+            psychProfile: () => setShowPsychProfileModal(false),
+            milestones: () => setShowMilestonesModal(false),
+            outputBlueprint: () => setShowOutputBlueprintModal(false),
+          }}
+          onApplyDirectorCue={(cueText) => {
+            setDirectorStageCue({ instruction: cueText, sticky: false });
+            showFeatureNotice('🎬 已将神谕结果装载为下一轮导演舞台指令');
+          }}
           onJumpToFloor={(floorOneBased) => {
             const target = messages[floorOneBased - 1];
             if (target) locateMessage(target.id);
           }}
-          onClose={() => setShowMilestonesModal(false)}
-        />
-      )}
-
-      {showOutputBlueprintModal && outputBlueprintState && workshopRuntime && (
-        <TavernOutputBlueprintModal
-          open={true}
-          state={outputBlueprintState}
-          onChange={(next) => setOutputBlueprintState(workshopRuntime.saveTavernOutputBlueprint(activeCard.id, next))}
-          onClose={() => setShowOutputBlueprintModal(false)}
         />
       )}
 
       {showCommandPalette && (
         <TavernCommandPaletteModal
           open={true}
-          actions={[
-            { id: 'cmd_choices', title: '🧭 互动剧情分支选项 (CYOA)', subtitle: '生成 4 条不同路线的行动建议与后果预判', keywords: 'choices 分支 选项 互动 路线', badge: '/choices', run: () => setShowStoryChoicesModal(true) },
-            { id: 'cmd_clock', title: '⏳ 世界时钟与日程倒计时', subtitle: '公历/奇幻纪元时钟、自动时段与定时事件到期提醒 @D2 注入', keywords: 'clock 时钟 日历 时间 倒计时 天气 calendar', badge: '/clock', run: () => setShowWorldClockModal(true) },
-            { id: 'cmd_oracle', title: '🔮 Mythic 命运神谕与反转卡组', subtitle: '零 Token 跑团是非判定、混乱度突发事件与 4 题材灵感火花', keywords: 'oracle twist 神谕 反转 灵感 跑团 mythic', badge: '/oracle', run: () => setShowPlotOracleModal(true) },
-            { id: 'cmd_stage', title: '🎬 导演舞台指令栏 (OOC Cue)', subtitle: '装载一次性或常驻 @D0 幕后导演指令与 8 套节奏预设', keywords: 'stage ooc 导演 指令 幕后 节奏 反转', badge: '/stage', run: () => setShowDirectiveBar(true) },
-            { id: 'cmd_analytics', title: '📊 剧情创作统计复盘', subtitle: '查看对白率、玩家/AI 篇幅占比、高频意象词与 Markdown 复盘', keywords: 'analytics 统计 复盘 对白率 字数 意象 wrapped', badge: '/analytics', run: () => setShowWritingAnalyticsModal(true) },
-            { id: 'cmd_inv', title: '🎒 随身行囊与装备货币管理', subtitle: '结构化背包物品、装备穿戴与多币种钱包 @D2 注入', keywords: 'inv bag inventory 背包 行囊 装备 道具 金币 货币', badge: '/inv', run: () => setShowInventoryModal(true) },
-            { id: 'cmd_clues', title: '🕵️ 伏笔线索与信息差防读心白板', subtitle: '追踪未解伏笔与「角色未知密情」，杜绝 AI 全知读心穿帮', keywords: 'clues foreshadow 伏笔 线索 秘密 信息差 推理 防读心', badge: '/clues', run: () => setShowClueBoardModal(true) },
-            { id: 'cmd_banword', title: '🚫 全模型动态套话禁词护栏', subtitle: '4 套去油/翻译腔禁词包 + 自定义禁词替代与最新回复审计', keywords: 'banword 禁词 套话 去油 翻译腔 护栏 negative', badge: '/banword', run: () => setShowWordBanModal(true) },
-            { id: 'cmd_pov', title: '🎭 叙事视角与文风锁定契约', subtitle: '锁定第一/二/三人称视角、目标字数、文风预设与防越俎代庖', keywords: 'pov style 人称 视角 文风 字数 godmoding 锁定', badge: '/pov', run: () => setShowNarrativeStyleModal(true) },
-            { id: 'cmd_arc', title: '🎬 章节剧情节拍表导演 (Arc Beats)', subtitle: '三幕剧/悬疑/慢热/副本节拍表，按当前节拍精准控场防跳步', keywords: 'arc beats 节拍 弧线 三幕剧 导演 节奏 story mode', badge: '/arc', run: () => setShowArcBeatsModal(true) },
-            { id: 'cmd_map', title: '🗺️ 世界空间地图与快速移动', subtitle: '维护当前场景、相邻出口连通拓扑与一键前往 @D2 注入', keywords: 'map travel 地图 地点 场景 移动 拓扑 房间', badge: '/map', run: () => setShowLocationMapModal(true) },
-            { id: 'cmd_wardrobe', title: '👗 结构化穿搭衣橱与状态', subtitle: '按槽位追踪套装穿搭与淋湿/凌乱等实时状态 @D2 注入', keywords: 'outfit wardrobe 衣橱 穿搭 衣服 套装 换装', badge: '/outfit', run: () => setShowWardrobeModal(true) },
-            { id: 'cmd_speech', title: '🗣️ 角色语言指纹与口癖锁', subtitle: '锚定自称、称呼、句式节奏与口癖，防长对话滑向通用 AI 腔', keywords: 'voice style speech 语言 指纹 口癖 语气 说话', badge: '/voice-style', run: () => setShowSpeechStyleModal(true) },
-            { id: 'cmd_factions', title: '🏛️ 世界势力声望与局势紧张度', subtitle: '追踪各大阵营 -100~+100 声望阶梯与世界警戒度 @D3 注入', keywords: 'factions reputation 势力 阵营 声望 紧张度 世界观', badge: '/factions', run: () => setShowFactionsModal(true) },
-            { id: 'cmd_effects', title: '⚡ 限时状态 Buff/Debuff 回合倒计时', subtitle: '追踪轻伤/微醺/隐匿/警惕等临时状态并随回合自动消退 @D2 注入', keywords: 'effects buff debuff 状态 倒计时 伤势 异常', badge: '/effects', run: () => setShowStatusEffectsModal(true) },
-            { id: 'cmd_sms', title: '📡 世界内通讯收件箱 (短信/密信/快讯)', subtitle: '投递外部来讯并按 @D2 注入上下文，触发角色即时反应', keywords: 'sms inbox 短信 密信 快讯 手机 来电 收件箱', badge: '/sms', run: () => setShowInWorldMessagesModal(true) },
-            { id: 'cmd_oaths', title: '🤝 契约与誓约账本 (Oaths & Deals)', subtitle: '记录口头约定、交易契约与禁忌誓约及违约后果 @D3 注入', keywords: 'oaths vow 契约 誓约 约定 承诺 交易 违约', badge: '/oaths', run: () => setShowContractsLedgerModal(true) },
-            { id: 'cmd_psyche', title: '🧠 角色心理侧写、雷区与软肋矩阵', subtitle: '锚定核心执念、恐惧、防御机制、情绪雷区与软肋 @D2 注入', keywords: 'psyche 心理 雷区 软肋 执念 恐惧 防御', badge: '/psyche', run: () => setShowPsychProfileModal(true) },
-            { id: 'cmd_milestone', title: '📸 核心共同记忆与名场面纪念册', subtitle: '定格剧情高光瞬间按 @D3 永久铭记，百楼后依旧呼应', keywords: 'milestone 名场面 纪念册 记忆 定格 回忆', badge: '/milestone', run: () => setShowMilestonesModal(true) },
-            { id: 'cmd_blueprint', title: '🎛️ 每轮回复结构蓝图 (Output Blueprint)', subtitle: '一键切换纯小说/附隐藏心声/分镜体/悬念钩子/私密手记', keywords: 'blueprint 蓝图 结构 格式 心声 分镜 钩子 手记', badge: '/blueprint', run: () => setShowOutputBlueprintModal(true) },
-            { id: 'cmd_swipecmp', title: '⚖️ 候选回复 A/B 差异对比', subtitle: '并排与逐句 Diff 对比最新多候选楼层的版本差异并一键采纳', keywords: 'swipe compare diff 对比 候选 版本', badge: '/compare-swipes', run: () => {
+          actions={buildTavernCommandPaletteActions({
+            openStoryChoices: () => setShowStoryChoicesModal(true),
+            openWorldClock: () => setShowWorldClockModal(true),
+            openPlotOracle: () => setShowPlotOracleModal(true),
+            openDirectiveBar: () => setShowDirectiveBar(true),
+            openWritingAnalytics: () => setShowWritingAnalyticsModal(true),
+            openInventory: () => setShowInventoryModal(true),
+            openClueBoard: () => setShowClueBoardModal(true),
+            openWordBan: () => setShowWordBanModal(true),
+            openNarrativeStyle: () => setShowNarrativeStyleModal(true),
+            openArcBeats: () => setShowArcBeatsModal(true),
+            openLocationMap: () => setShowLocationMapModal(true),
+            openWardrobe: () => setShowWardrobeModal(true),
+            openSpeechStyle: () => setShowSpeechStyleModal(true),
+            openFactions: () => setShowFactionsModal(true),
+            openStatusEffects: () => setShowStatusEffectsModal(true),
+            openInWorldMessages: () => setShowInWorldMessagesModal(true),
+            openContractsLedger: () => setShowContractsLedgerModal(true),
+            openPsychProfile: () => setShowPsychProfileModal(true),
+            openMilestones: () => setShowMilestonesModal(true),
+            openOutputBlueprint: () => setShowOutputBlueprintModal(true),
+            openSwipeCompare: () => {
               const target = [...messages].reverse().find((m) => (m.candidateReplies?.length || 0) >= 2);
               if (target) setSwipeCompareMessageId(target.id);
               else showFeatureNotice('当前尚无包含 2 个及以上候选回复的楼层');
-            } },
-            { id: 'cmd_tracker', title: '📍 场景状态追踪 (ST Tracker)', subtitle: '维护时间、地点、衣着、情绪与随身物品 @D 注入', keywords: 'tracker 状态 追踪 地点 衣着 道具', badge: '/tracker', run: () => setShowTrackerModal(true) },
-            { id: 'cmd_stats', title: '📊 角色关系与 RPG 属性面板', subtitle: '信任度/亲密度/HP/SAN 进度条与历史回滚', keywords: 'stats 关系 亲密 信任 属性 rpg bettersimtracker', badge: '/stats', run: () => setShowCharacterStatsModal(true) },
-            { id: 'cmd_relations', title: '🔗 人物关系网约束矩阵', subtitle: '维护多角色/NPC 两两立场与隐藏关系 @D3 注入', keywords: 'relations 关系网 群聊 立场 阵营', badge: '/relations', run: () => setShowGroupRelationsModal(true) },
-            { id: 'cmd_timeline', title: '📜 剧情楼层时间轴', subtitle: '快速浏览、搜索与一键跳转任意历史楼层', keywords: 'timeline 时间轴 跳转 楼层 导航', badge: '/timeline', run: () => setShowTimelineModal(true) },
-            { id: 'cmd_novel', title: '📖 纯享沉浸小说阅读器', subtitle: '全屏无干扰连续小说视图，支持宣纸/护眼/深夜主题', keywords: 'novel 小说 阅读器 电子书 沉浸', badge: '/novel', run: () => setShowNovelReaderModal(true) },
-            { id: 'cmd_dicetray', title: '🎲 可视化跑团骰盘 (D&D Dice)', subtitle: 'd4–d100、修正值、优势/劣势与大成功检定', keywords: 'dice 骰子 跑团 检定 trpg 优势 劣势', badge: '/dicetray', run: () => setShowDiceTrayModal(true) },
-            { id: 'cmd_slop', title: '🛡️ AI 防套话与复读体检', subtitle: '扫描高频八股文与跨轮复读，一键生成防套话规则', keywords: 'slop 套话 复读 体检 八股文 repetition', badge: '/inrep', run: () => setShowSlopInspectorModal(true) },
-            { id: 'cmd_wirec', title: '📖 AI 提炼世界书词条', subtitle: '从近期剧情自动归纳新人物/地点/伏笔写入世界书', keywords: 'worldbook lorebook 提炼 世界书 词条', badge: '/wi-recommend', run: () => setShowWorldbookRecommender(true) },
-            { id: 'cmd_persona', title: '🎭 快捷切人设 & 临时身份补丁', subtitle: '对话内切换绑定人设或叠加不污染主档的临时伪装', keywords: 'persona 人设 补丁 伪装 马甲', badge: '/persona-overlay', run: () => setShowQuickPersonaModal(true) },
-            { id: 'cmd_collapse', title: '📦 分段剧情章回折叠压缩', subtitle: '浓缩指定区间为章回摘要并隐藏原文省 Token', keywords: 'collapse 折叠 章回 总结 省token qvink', badge: '/collapse-range', run: () => setShowChapterCollapseModal(true) },
-            { id: 'cmd_bio', title: '🪪 角色设定速查 & 导出 .md', subtitle: '聊天内速查角色描述/性格/场景并导出 Markdown 说明书', keywords: 'bio 角色 档案 速查 说明书 markdown', badge: '/bio', run: () => setShowCharacterBioModal(true) },
-            { id: 'cmd_snippets', title: '✍️ 高频 RP 动作短语收藏夹', subtitle: '一键将常用动作描写或 OOC 微调追加到输入框', keywords: 'snippet 短语 动作 收藏夹 模板', badge: '/snippet', run: () => setShowPhraseSnippetsModal(true) },
-            { id: 'cmd_quote', title: '🖼️ 生成台词金句分享海报', subtitle: '将最新精彩对白排成 1080×1350 高清 PNG 卡片', keywords: 'quote 海报 金句 卡片 分享 截图', badge: '/quote-card', run: () => {
+            },
+            openTracker: () => setShowTrackerModal(true),
+            openCharacterStats: () => setShowCharacterStatsModal(true),
+            openGroupRelations: () => setShowGroupRelationsModal(true),
+            openTimeline: () => setShowTimelineModal(true),
+            openNovelReader: () => setShowNovelReaderModal(true),
+            openDiceTray: () => setShowDiceTrayModal(true),
+            openSlopInspector: () => setShowSlopInspectorModal(true),
+            openWorldbookRecommender: () => setShowWorldbookRecommender(true),
+            openQuickPersona: () => setShowQuickPersonaModal(true),
+            openChapterCollapse: () => setShowChapterCollapseModal(true),
+            openCharacterBio: () => setShowCharacterBioModal(true),
+            openPhraseSnippets: () => setShowPhraseSnippetsModal(true),
+            openQuoteCard: () => {
               const lastIdx = messages.map((m) => m.role).lastIndexOf('assistant');
               const target = lastIdx >= 0 ? messages[lastIdx] : messages[messages.length - 1];
               if (target) setQuoteCardTarget({ quote: target.content, floor: (lastIdx >= 0 ? lastIdx : messages.length - 1) + 1 });
-            } },
-            { id: 'cmd_cost', title: '💰 估算当前对话 API 花费', subtitle: '按模型单价与缓存命中折扣统计美元/人民币费用', keywords: 'cost 费用 账单 省钱 缓存 token', badge: '/cost', run: () => { void loadTavernWorkshopRuntimeMod().then((ws) => showFeatureNotice(ws.formatChatCostSummary(ws.estimateChatApiCost(messagesRef.current)))); } },
-            { id: 'cmd_perf', title: '⚡ 查看分模型性能遥测', subtitle: '查看平均耗时、吐字速度 (tok/s) 与缓存命中率', keywords: 'perf 性能 速度 延迟 遥测 tps', badge: '/perf', run: () => showFeatureNotice(formatPerformanceTelemetrySummary(computeChatPerformanceTelemetry(messagesRef.current))) },
-            { id: 'cmd_an', title: '📝 编辑作者注释 (Author Note)', subtitle: '打开场景导演笔记与模板库', keywords: 'author note 作者注释 导演 笔记 模板', badge: '/an', run: () => openAuthorNoteManager() },
-            { id: 'cmd_memory', title: '🧠 长期记忆与上下文预算', subtitle: '查看摘要、固定事实与单角色上下文上限', keywords: 'memory 记忆 上下文 摘要 budget', badge: '/summarize', run: () => openMemoryManager() },
-            { id: 'cmd_branch', title: '🌿 故事分支树与差异对比', subtitle: '可视化切换故事分支、检查点与双分支 Diff', keywords: 'branch 分支树 检查点 diff 对比', badge: '/branch', run: () => setShowBranchTree(true) },
-            { id: 'cmd_inspector', title: '🔬 提示词透视与宏实验室', subtitle: '检查真实发给模型的 Prompt 结构与实时宏求值', keywords: 'inspector 提示词 透视 宏 prompt debug', badge: '/macros', run: () => setShowPromptInspector(true) },
-            { id: 'cmd_search', title: '🔎 跨角色全局聊天搜索', subtitle: '一键检索全部角色的历史剧情记录', keywords: 'search 全局 搜索 跨角色 查找', run: () => setShowGlobalSearchModal(true) },
-            { id: 'cmd_hotkeys', title: '⌨️ 键盘快捷键速查表', subtitle: '查看 Swipe 切换、重生成、续写与 Markdown 快捷键', keywords: 'hotkeys keyboard 快捷键 键盘 速查', badge: '/hotkeys', run: () => setShowHotkeyHelpModal(true) },
+            },
+            showChatCost: () => { void loadTavernWorkshopRuntimeMod().then((ws) => showFeatureNotice(ws.formatChatCostSummary(ws.estimateChatApiCost(messagesRef.current)))); },
+            showPerfTelemetry: () => showFeatureNotice(formatPerformanceTelemetrySummary(computeChatPerformanceTelemetry(messagesRef.current))),
+            openAuthorNote: () => openAuthorNoteManager(),
+            openMemory: () => openMemoryManager(),
+            openBranchTree: () => setShowBranchTree(true),
+            openPromptInspector: () => setShowPromptInspector(true),
+            openGlobalSearch: () => setShowGlobalSearchModal(true),
+            cmd_hotkeys: () => setShowHotkeyHelpModal(true),
+          }, [
             {
               id: 'cmd_device_time',
               title: generationConfig.allowAiReadDeviceTime === true ? '🕒 关闭 AI 读取手机时间（当前：已允许）' : '🕒 开启 AI 读取手机时间（当前：已屏蔽）',
@@ -18956,7 +18387,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
                 }
               },
             },
-          ]}
+          ])}
           onClose={() => setShowCommandPalette(false)}
         />
       )}

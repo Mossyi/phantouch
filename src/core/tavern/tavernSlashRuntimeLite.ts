@@ -106,6 +106,7 @@ export const KNOWN_STSCRIPT_COMMANDS = new Set([
   'checkpoint-create', 'checkpoint-go', 'guided', 'swipe-go', 'swipe-del', 'swipes-go', 'swipes-get', 'reasoning-get', 'reasoning-set', 'char-set', 'bg-folder', 'sysprompt-override',
   'desc-switch', 'bgm', 'arena', 'transfer', 'reroll-pick',
   'filter', 'find', 'getat', 'setat', 're-test', 're-replace',
+  'persona-set', 'api', 'model', 'reasoning-toggle',
 ]);
 
 /**

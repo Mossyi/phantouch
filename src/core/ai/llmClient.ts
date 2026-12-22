@@ -161,6 +161,12 @@ export const extractOpenAIUsageStats = (rawUsage: unknown, model?: string): LlmU
     ?? u.prompt_cache_hit_tokens
     ?? u.cache_read_input_tokens,
   );
+  const cacheCreationTokens = parseTok(u.cache_creation_input_tokens);
+  const reasoningTokens = parseTok(
+    u.completion_tokens_details?.reasoning_tokens
+    ?? u.output_tokens_details?.reasoning_tokens
+    ?? u.reasoning_tokens,
+  );
   if (!Number.isFinite(promptTokens) && !Number.isFinite(completionTokens) && !Number.isFinite(totalTokens)) {
     return undefined;
   }
@@ -173,6 +179,8 @@ export const extractOpenAIUsageStats = (rawUsage: unknown, model?: string): LlmU
         ? { totalTokens: Math.round(promptTokens + completionTokens) }
         : {})),
     ...(Number.isFinite(cachedTokens) && cachedTokens > 0 ? { cachedTokens: Math.round(cachedTokens) } : {}),
+    ...(Number.isFinite(cacheCreationTokens) && cacheCreationTokens > 0 ? { cacheCreationTokens: Math.round(cacheCreationTokens) } : {}),
+    ...(Number.isFinite(reasoningTokens) && reasoningTokens > 0 ? { reasoningTokens: Math.round(reasoningTokens) } : {}),
     ...(model ? { model } : {}),
   };
 };
@@ -732,9 +740,25 @@ export const convertChatMessagesToResponsesInput = (messages: any[]): Record<str
 export const normalizeOpenAIResponsesMessage = (response: any): CompatibleAssistantMessage => {
   const output = Array.isArray(response?.output) ? response.output : [];
   let content = '';
+  const reasoningParts: string[] = [];
   const toolCalls: Record<string, unknown>[] = [];
   for (const item of output) {
     if (!item || typeof item !== 'object') continue;
+    if (item.type === 'reasoning') {
+      if (Array.isArray(item.summary)) {
+        for (const s of item.summary) {
+          if (typeof s?.text === 'string' && s.text.trim()) reasoningParts.push(s.text.trim());
+        }
+      }
+      if (Array.isArray(item.content)) {
+        for (const c of item.content) {
+          if (typeof c?.text === 'string' && c.text.trim()) reasoningParts.push(c.text.trim());
+        }
+      }
+      if (typeof item.text === 'string' && item.text.trim()) {
+        reasoningParts.push(item.text.trim());
+      }
+    }
     if (item.type === 'message' && Array.isArray(item.content)) {
       for (const part of item.content) {
         if ((part?.type === 'output_text' || part?.type === 'text') && typeof part.text === 'string') {
@@ -754,8 +778,10 @@ export const normalizeOpenAIResponsesMessage = (response: any): CompatibleAssist
     }
   }
   if (!content && typeof response?.output_text === 'string') content = response.output_text;
+  const reasoningContent = reasoningParts.join('\n\n').trim();
   return {
     content,
+    ...(reasoningContent ? { reasoning_content: reasoningContent } : {}),
     ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
     ...(output.length > 0 ? { responses_output: output } : {}),
   };
@@ -1172,6 +1198,8 @@ export class LLMClient {
           temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature),
           topP: this.generation.topP,
           topK: this.generation.topK,
+          frequencyPenalty: this.generation.frequencyPenalty,
+          presencePenalty: this.generation.presencePenalty,
           seed: this.generation.seed,
           maxTokens: this.generation.maxTokens,
           stop: effectiveStop,
@@ -1901,8 +1929,12 @@ export class LLMClient {
               : {})
         : {};
       const responsesTools = toResponsesTools(combinedTools);
+      const isOfficialOpenAiResp = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl);
       const responsesReasoning = this.generation.reasoningEffort && this.generation.reasoningEffort !== 'none'
-        ? { effort: this.generation.reasoningEffort === 'max' ? 'high' : this.generation.reasoningEffort }
+        ? {
+            effort: this.generation.reasoningEffort === 'max' ? 'high' : this.generation.reasoningEffort,
+            ...(isOfficialOpenAiResp ? { summary: 'auto' } : {}),
+          }
         : undefined;
       const baseRawBody: Record<string, unknown> = useResponsesApi
         ? {
@@ -1910,6 +1942,9 @@ export class LLMClient {
             input: convertChatMessagesToResponsesInput(wireMessages),
             max_output_tokens: this.generation.maxTokens,
             ...(responsesReasoning ? { reasoning: responsesReasoning } : {}),
+            ...(isOfficialOpenAiResp && this.generation.enablePromptCache && this.generation.promptCacheTtl === '1h'
+              ? { prompt_cache_retention: '24h' }
+              : {}),
             ...(this.generation.verbosity && this.generation.verbosity !== 'auto'
               ? { text: { verbosity: this.generation.verbosity } }
               : {}),
@@ -2485,6 +2520,7 @@ export class LLMClient {
   ): Promise<CompatibleAssistantMessage> {
     const url = rawUrl.endsWith('/responses') ? rawUrl : `${rawUrl}/responses`;
     let reply = '';
+    let streamedReasoning = '';
     let completedResponse: any = null;
     let streamError = '';
     const streamedOutput = new Map<number, Record<string, any>>();
@@ -2493,6 +2529,16 @@ export class LLMClient {
       if (!data || data === '[DONE]') return;
       try {
         const parsed = JSON.parse(data);
+        if (
+          (parsed?.type === 'response.reasoning_summary_text.delta'
+            || parsed?.type === 'response.reasoning_text.delta'
+            || parsed?.type === 'response.reasoning.delta')
+          && typeof parsed.delta === 'string'
+        ) {
+          streamedReasoning += parsed.delta;
+          callCtx.onReasoningDelta?.(streamedReasoning);
+          return;
+        }
         if (parsed?.type === 'response.output_text.delta' && typeof parsed.delta === 'string') {
           reply += parsed.delta;
           onTextDelta(stripCustomHiddenTags(reply, callCtx.hiddenOutputTags, true, callCtx.assistantPrefill));
@@ -2547,8 +2593,12 @@ export class LLMClient {
         ])
       : [];
     const streamResponsesCustomBody = extractSafeCustomBodyOverrides(this.generation.customBody, callCtx.requestMacroContext);
+    const isOfficialOpenAiStreamResp = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl);
     const streamResponsesReasoning = this.generation.reasoningEffort && this.generation.reasoningEffort !== 'none'
-      ? { effort: this.generation.reasoningEffort === 'max' ? 'high' : this.generation.reasoningEffort }
+      ? {
+          effort: this.generation.reasoningEffort === 'max' ? 'high' : this.generation.reasoningEffort,
+          ...(isOfficialOpenAiStreamResp ? { summary: 'auto' } : {}),
+        }
       : undefined;
     const baseStreamResponsesBody: Record<string, unknown> = {
       model: this.config.model || 'doubao-seed-2.1-lite',
@@ -2556,6 +2606,9 @@ export class LLMClient {
       max_output_tokens: this.generation.maxTokens,
       stream: true,
       ...(streamResponsesReasoning ? { reasoning: streamResponsesReasoning } : {}),
+      ...(isOfficialOpenAiStreamResp && this.generation.enablePromptCache && this.generation.promptCacheTtl === '1h'
+        ? { prompt_cache_retention: '24h' }
+        : {}),
       ...(this.generation.verbosity && this.generation.verbosity !== 'auto'
         ? { text: { verbosity: this.generation.verbosity } }
         : {}),
@@ -2619,10 +2672,12 @@ export class LLMClient {
       completedResponse?.incomplete_details?.reason
       ?? (completedResponse?.status === 'completed' ? 'stop' : undefined),
     );
+    const mergedReasoning = (normalized.reasoning_content || streamedReasoning).trim();
     return {
       ...normalized,
       content,
       raw_content: rawContent,
+      ...(mergedReasoning ? { reasoning_content: mergedReasoning } : {}),
       ...(respUsage || respFinish ? {
         usage: {
           ...(respUsage || { model: this.config.model }),
