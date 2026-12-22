@@ -35,6 +35,8 @@ export interface TavernGenerationConfig {
   reasoningPrefix?: string;
   /** ST 1.19 自定义思考块结束标签（默认 `</think>`） */
   reasoningSuffix?: string;
+  /** Wave 59: ST 思考块与正文间的自定义分隔符（默认 `\n\n`） */
+  reasoningSeparator?: string;
   /** Wave 47: ST `reasoning.prefill` 思考起手预填（如 `<think>\n`），在破甲预设无显式预填时作为助手起手引导 */
   reasoningPrefill?: string;
   /** Wave 47: ST `extensions/tts` 跳过指定 XML/HTML 标签及其内部正文（如 status, ooc, small, details） */
@@ -389,6 +391,9 @@ export const normalizeTavernGenerationConfig = (value: unknown): TavernGeneratio
       : {}),
     ...(typeof raw.reasoningSuffix === 'string' && raw.reasoningSuffix.trim()
       ? { reasoningSuffix: raw.reasoningSuffix.trim().slice(0, 40) }
+      : {}),
+    ...(typeof raw.reasoningSeparator === 'string'
+      ? { reasoningSeparator: raw.reasoningSeparator.slice(0, 32) }
       : {}),
     ...(typeof raw.reasoningPrefill === 'string' && raw.reasoningPrefill.trim()
       ? { reasoningPrefill: raw.reasoningPrefill.slice(0, 500) }

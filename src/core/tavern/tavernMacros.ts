@@ -22,6 +22,8 @@ export interface TavernMacroContext {
   charFirstMessage?: string;
   charVersion?: string;
   mesExamples?: string;
+  /** Wave 59: ST 独立原始示例对话（保留 <START> 原始文本，不与格式化后的 mesExamples 混用） */
+  mesExamplesRaw?: string;
   systemPrompt?: string;
   /** Wave 45: ST `{{authorsNote}}` 与 `{{chatName}}` 宏上下文 */
   authorsNote?: string;
@@ -502,7 +504,10 @@ export const expandTavernMacros = (
   if (context.charCreatorNotes !== undefined) result = result.replace(/\{\{(?:charCreatorNotes|creatorNotes)\}\}/gi, () => context.charCreatorNotes || '');
   if (context.charFirstMessage !== undefined) result = result.replace(/\{\{(?:charFirstMessage|greeting)\}\}/gi, () => context.charFirstMessage || '');
   if (context.charVersion !== undefined) result = result.replace(/\{\{(?:charVersion|char_version)\}\}/gi, () => context.charVersion || '');
-  if (context.mesExamples !== undefined) result = result.replace(/\{\{(?:mesExamples|mesExamplesRaw)\}\}/gi, () => context.mesExamples || '');
+  if (context.mesExamples !== undefined || context.mesExamplesRaw !== undefined) {
+    result = result.replace(/\{\{mesExamplesRaw\}\}/gi, () => context.mesExamplesRaw ?? context.mesExamples ?? '');
+    result = result.replace(/\{\{mesExamples\}\}/gi, () => context.mesExamples ?? context.mesExamplesRaw ?? '');
+  }
   if (context.systemPrompt !== undefined) result = result.replace(/\{\{systemPrompt\}\}/gi, () => context.systemPrompt || '');
   if (context.authorsNote !== undefined) result = result.replace(/\{\{(?:authorsNote|authors_note)\}\}/gi, () => context.authorsNote || '');
   if (context.chatName !== undefined) result = result.replace(/\{\{chatName\}\}/gi, () => context.chatName || '');
@@ -554,13 +559,29 @@ export const expandTavernMacros = (
   ));
   if (context.model !== undefined) result = result.replace(/\{\{model\}\}/gi, () => context.model || '');
   if (context.isMobile !== undefined) result = result.replace(/\{\{isMobile\}\}/gi, () => (context.isMobile ? 'true' : 'false'));
-  result = result.replace(/\{\{version\}\}/gi, '1.19.1-ycy');
-  result = result.replace(/\{\{hasExtension::([^}]{1,100})\}\}/gi, (_m, rawExt: string) => {
-    const target = rawExt.trim().toLowerCase();
-    if (!target) return 'false';
-    const list = (context.installedExtensions || []).map((e) => e.toLowerCase());
-    return list.some((e) => e === target || e.includes(target)) ? 'true' : 'false';
-  });
+  result = result.replace(/\{\{version\}\}/gi, '1.20.1-ycy');
+  const expandDynamicParamMacros = (input: string): string => {
+    let text = input;
+    text = text.replace(/\{\{datetimeformat::([^{}]{1,120})\}\}/gi, (_m, fmt: string) => (allowDeviceTime ? formatDateTimeSt(now, fmt) : ''));
+    text = text.replace(/\{\{hasExtension::([^{}]{1,100})\}\}/gi, (_m, rawExt: string) => {
+      const target = rawExt.trim().toLowerCase();
+      if (!target) return 'false';
+      const list = (context.installedExtensions || []).map((e) => e.toLowerCase());
+      return list.some((e) => e === target || e.includes(target)) ? 'true' : 'false';
+    });
+    if (context.outlets) {
+      const outlets = context.outlets;
+      text = text.replace(/\{\{outlet::([^{}]{1,100})\}\}/gi, (_m, rawName: string) => {
+        const name = rawName.trim();
+        if (!name) return '';
+        if (Object.prototype.hasOwnProperty.call(outlets, name)) return outlets[name] || '';
+        const ci = Object.entries(outlets).find(([k]) => k.toLowerCase() === name.toLowerCase());
+        return ci ? (ci[1] || '') : '';
+      });
+    }
+    return text;
+  };
+  result = expandDynamicParamMacros(result);
   if (context.group !== undefined) {
     const groupNames = context.group.filter(Boolean);
     const notMuted = (context.groupNotMuted ?? groupNames).filter(Boolean);
@@ -574,16 +595,9 @@ export const expandTavernMacros = (
   }
   if (context.original !== undefined) result = result.replace(/\{\{original\}\}/gi, () => context.original || '');
 
-  // 3.5 世界书 Outlet 输出宏（ST 1.19 `{{outlet::名称}}`）
-  if (context.outlets) {
-    const outlets = context.outlets;
-    result = result.replace(/\{\{outlet::([^}]{1,100})\}\}/gi, (_m, rawName: string) => {
-      const name = rawName.trim();
-      if (!name) return '';
-      if (Object.prototype.hasOwnProperty.call(outlets, name)) return outlets[name] || '';
-      const ci = Object.entries(outlets).find(([k]) => k.toLowerCase() === name.toLowerCase());
-      return ci ? (ci[1] || '') : '';
-    });
+  // 3.5 补跑一次动态参数宏（如 {{original}} 内部嵌套的 {{outlet::...}}）
+  if (result.includes('{{')) {
+    result = expandDynamicParamMacros(result);
   }
 
   // 3.6 二次展开角色字段 / {{original}} / {{outlet::...}} 内部嵌套的 {{char}} / {{user}} 占位符（shieldedChatSlots 仍保持隔离，不误伤用户聊天内容）
@@ -624,6 +638,8 @@ export const expandTavernMacros = (
 
   const VAR_OP_HEADER_RE = /^(setvar|addvar|incvar|decvar|deletevar|flushvar|hasvar|varexists|getvar|var|get_message_variable|get_var|getvarindex|setvarindex|getvarkey|setvarkey|setglobalvar|addglobalvar|incglobalvar|decglobalvar|deleteglobalvar|flushglobalvar|hasglobalvar|globalvarexists|getglobalvar|globalvar|getglobalvarindex|setglobalvarindex|getglobalvarkey|setglobalvarkey)::([\s\S]*)$/i;
   const SHORT_VAR_RE = /^([.$])([a-zA-Z0-9_.\u4e00-\u9fff-]{1,120})$/;
+  // Wave 59: ST Macros 2.0 简写赋值与累加（{{.x = 1}} / {{$g = val}} / {{.x += 2}}）
+  const SHORT_VAR_ASSIGN_RE = /^([.$])([a-zA-Z0-9_.\u4e00-\u9fff-]{1,120})\s*(\+=|=)\s*([\s\S]*)$/;
 
   const applyVarOps = (seg: string, vars: Record<string, string> | undefined, allowWrites: boolean, depth = 0): string => {
     if (!seg.includes('{{') || depth > 8) return seg;
@@ -705,6 +721,52 @@ export const expandTavernMacros = (
           const gvars = ensureGlobalVars();
           const fromGlobal = resolveNestedVariablePath(gvars, shortKey, userName);
           out += fromGlobal || (vars ? resolveNestedVariablePath(vars, shortKey, userName) : '');
+        }
+        continue;
+      }
+
+      const shortAssignMatch = inner.match(SHORT_VAR_ASSIGN_RE);
+      if (shortAssignMatch) {
+        const shortPrefix = shortAssignMatch[1];
+        const rawAssignKey = shortAssignMatch[2];
+        const assignOp = shortAssignMatch[3];
+        const rawAssignVal = shortAssignMatch[4] ?? '';
+        const isGlobal = shortPrefix === '$';
+        if (!allowWrites || context.readOnly) {
+          out += context.readOnly ? '' : full;
+          continue;
+        }
+        if (!isGlobal && !vars) {
+          out += full;
+          continue;
+        }
+        const key = safeVarKey(rawAssignKey.slice(0, 80));
+        if (!key) continue;
+        let evaluatedVal = rawAssignVal.includes('{{') ? applyVarOps(rawAssignVal, vars, allowWrites, depth + 1) : rawAssignVal;
+        if (evaluatedVal.includes('{{')) {
+          evaluatedVal = expandInlineUtilMacros(evaluatedVal);
+          evaluatedVal = expandRisuConditionals(evaluatedVal);
+        }
+        const finalVal = evaluatedVal.trim().slice(0, 4_000);
+        if (assignOp === '=') {
+          if (isGlobal) commitGlobalVar(key, finalVal);
+          else if (vars) {
+            vars[key] = finalVal;
+            context.onVariableChange?.(key, finalVal);
+          }
+        } else {
+          const store = isGlobal ? ensureGlobalVars() : vars!;
+          const curRaw = readOwnString(store, key);
+          const curNum = curRaw.trim() === '' ? 0 : Number(curRaw.trim());
+          const deltaNum = finalVal.trim() === '' ? NaN : Number(finalVal.trim());
+          const nextVal = Number.isFinite(curNum) && Number.isFinite(deltaNum)
+            ? String(curNum + deltaNum)
+            : `${curRaw}${finalVal}`.slice(0, 4_000);
+          if (isGlobal) commitGlobalVar(key, nextVal);
+          else if (vars) {
+            vars[key] = nextVal;
+            context.onVariableChange?.(key, nextVal);
+          }
         }
         continue;
       }
@@ -1133,32 +1195,64 @@ export const expandTavernMacros = (
       }
 
       const isRisuIf = openMatch[1].startsWith('#');
-      // 在平衡嵌套深度下定位匹配的 `{{/if}}` 与顶层 `{{:else}}` / `{{else}}`
-      const scanRe = new RegExp(`${conditionOpen}|\\{\\{/if\\}\\}|\\{\\{:?else\\}\\}`, 'gi');
-      scanRe.lastIndex = headerEnd;
+      // Wave 59: 在平衡嵌套深度下定位匹配的 `{{/if}}`、全部顶层 `{{elseif ...}}`/`{{elif ...}}`/`{{else if ...}}` 与 `{{else}}`/`{{:else}}`
+      const branchTokRe = new RegExp(
+        `${conditionOpen}|\\{\\{/if\\}\\}|\\{\\{:?else\\}\\}|(\\{\\{:?(?:else\\s+if|elseif|elif)(?:::|\\s+))`,
+        'gi',
+      );
+      branchTokRe.lastIndex = headerEnd;
       let nestedDepth = 1;
-      let topElseStart = -1;
-      let topElseEnd = -1;
+      interface IfBranch {
+        condRaw: string | null;
+        bodyStart: number;
+        bodyEnd: number;
+      }
+      const branches: IfBranch[] = [
+        { condRaw: text.slice(openStart + openMatch[0].length, headerEnd - 2), bodyStart: headerEnd, bodyEnd: -1 },
+      ];
+      let hasElse = false;
       let closeStart = -1;
       let closeEnd = -1;
       let tok: RegExpExecArray | null;
-      while ((tok = scanRe.exec(text)) !== null) {
+      while ((tok = branchTokRe.exec(text)) !== null) {
         if (tok[1]) {
           const innerHeaderEnd = findIfOpenTagEnd(text, tok.index);
           nestedDepth += 1;
-          if (innerHeaderEnd > tok.index) scanRe.lastIndex = innerHeaderEnd;
+          if (innerHeaderEnd > tok.index) branchTokRe.lastIndex = innerHeaderEnd;
         } else if (/^\{\{\/if\}\}$/i.test(tok[0])) {
           nestedDepth -= 1;
           if (nestedDepth === 0) {
             closeStart = tok.index;
             closeEnd = tok.index + tok[0].length;
+            branches[branches.length - 1].bodyEnd = closeStart;
             break;
           }
-        } else if (nestedDepth === 1 && topElseStart < 0) {
-          const isRisuElse = /^\{\{:else\}\}$/i.test(tok[0]);
-          if (isRisuIf ? isRisuElse : !isRisuElse) {
-            topElseStart = tok.index;
-            topElseEnd = tok.index + tok[0].length;
+        } else if (nestedDepth === 1 && !hasElse) {
+          if (tok[2]) {
+            const isRisuBranch = tok[2].startsWith('{{:');
+            if (isRisuIf ? isRisuBranch : !isRisuBranch) {
+              const branchHeaderEnd = findIfOpenTagEnd(text, tok.index);
+              if (branchHeaderEnd > tok.index) {
+                branches[branches.length - 1].bodyEnd = tok.index;
+                branches.push({
+                  condRaw: text.slice(tok.index + tok[2].length, branchHeaderEnd - 2),
+                  bodyStart: branchHeaderEnd,
+                  bodyEnd: -1,
+                });
+                branchTokRe.lastIndex = branchHeaderEnd;
+              }
+            }
+          } else {
+            const isRisuElse = /^\{\{:else\}\}$/i.test(tok[0]);
+            if (isRisuIf ? isRisuElse : !isRisuElse) {
+              branches[branches.length - 1].bodyEnd = tok.index;
+              branches.push({
+                condRaw: null,
+                bodyStart: tok.index + tok[0].length,
+                bodyEnd: -1,
+              });
+              hasElse = true;
+            }
           }
         }
       }
@@ -1170,21 +1264,24 @@ export const expandTavernMacros = (
         continue;
       }
 
-      // 仅对条件表达式做只读变量与 CBS 表达式求值（不执行副作用写入）
-      const rawCondInner = text.slice(openStart + openMatch[0].length, headerEnd - 2);
-      const evalCondStr = expandRisuConditionals(applyVarOps(rawCondInner, vars, false)).trim();
-      let truthy = false;
-      if (isRisuIf) {
-        truthy = evalCondStr && /^[0-9.\s+\-*/%><=!&|()]+$/.test(evalCondStr)
-          ? isTruthyCbs(evaluateSafeCbsExpression(evalCondStr))
-          : isTruthyCbs(evalCondStr);
-      } else {
-        truthy = resolveSt119ConditionValue(evalCondStr, vars);
+      let chosenRaw = '';
+      for (const branch of branches) {
+        if (branch.condRaw === null) {
+          chosenRaw = text.slice(branch.bodyStart, branch.bodyEnd);
+          break;
+        }
+        // 仅对条件表达式做只读变量与 CBS 表达式求值（不执行副作用写入）
+        const evalCondStr = expandRisuConditionals(applyVarOps(branch.condRaw, vars, false)).trim();
+        const truthy = isRisuIf
+          ? (evalCondStr && /^[0-9.\s+\-*/%><=!&|()]+$/.test(evalCondStr)
+              ? isTruthyCbs(evaluateSafeCbsExpression(evalCondStr))
+              : isTruthyCbs(evalCondStr))
+          : resolveSt119ConditionValue(evalCondStr, vars);
+        if (truthy) {
+          chosenRaw = text.slice(branch.bodyStart, branch.bodyEnd);
+          break;
+        }
       }
-
-      const trueBranch = topElseStart >= 0 ? text.slice(headerEnd, topElseStart) : text.slice(headerEnd, closeStart);
-      const falseBranch = topElseStart >= 0 ? text.slice(topElseEnd, closeStart) : '';
-      const chosenRaw = truthy ? trueBranch : falseBranch;
       const evaluatedChosen = evaluateMacroSegment(chosenRaw, vars, depth + 1);
       out += isRisuIf ? evaluatedChosen : evaluatedChosen.trim();
       cursor = closeEnd;
@@ -1251,11 +1348,23 @@ export const expandTavernMacros = (
   }
 
   result = expandInlineUtilMacros(result);
+  // Wave 59: 支持动态嵌套参数的 {{outlet::{{getvar::slot}}}} / {{datetimeformat::{{getvar::fmt}}}} / {{hasExtension::...}}
+  if (result.includes('{{')) {
+    const afterDyn = expandDynamicParamMacros(result);
+    if (afterDyn !== result) {
+      result = afterDyn;
+      if (result.includes('{{')) {
+        result = result.replace(/\{\{char\}\}/gi, () => charName);
+        result = result.replace(/\{\{user\}\}/gi, () => userName);
+        result = expandInlineUtilMacros(evaluateMacroSegment(result, context.variables, 0));
+      }
+    }
+  }
 
-  // 7.6 .charx V3 内嵌图片宏 {{img::name}}
+  // 7.6 .charx V3 内嵌图片/资产宏 {{img::name}} & {{asset::name}}
   if (context.v3Assets) {
     const assets = context.v3Assets;
-    result = result.replace(/\{\{img::([^}]{1,120})\}\}/gi, (_m, rawName: string) => {
+    result = result.replace(/\{\{(?:img|asset)::([^}]{1,120})\}\}/gi, (_m, rawName: string) => {
       const key = rawName.trim();
       const ownHit = Object.prototype.hasOwnProperty.call(assets, key) && typeof assets[key] === 'string'
         ? assets[key]

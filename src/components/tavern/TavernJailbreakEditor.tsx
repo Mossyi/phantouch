@@ -106,7 +106,7 @@ const ROLE_STYLES: Record<TavernJailbreakRole, string> = {
 };
 
 const QUICK_HIDDEN_TAGS = ['cot', 'scratchpad', 'analysis', 'plan', 'disclaimer', 'ooc'];
-const ALL_TRIGGERS: TavernJailbreakTrigger[] = ['normal', 'continue', 'regenerate', 'group'];
+const ALL_TRIGGERS: TavernJailbreakTrigger[] = ['normal', 'continue', 'regenerate', 'swipe', 'group', 'impersonate', 'quiet'];
 
 const diagnoseSandboxError = (errMsg: string): string => {
   const lower = errMsg.toLowerCase();
@@ -2114,6 +2114,15 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
                             className="h-3 w-3 rounded accent-rose-500"
                           />
                           禁止卡覆写
+                        </label>
+                        <label className="flex items-center gap-1 text-[9.5px] font-semibold text-emerald-700 cursor-pointer" title="Wave 59：为 Anthropic / OpenRouter Claude 在此条目末尾显式放置 Prompt 缓存断点（cache_control）">
+                          <input
+                            type="checkbox"
+                            checked={entry.cacheBreakpoint === true}
+                            onChange={(event) => updateEntry(entry.id, { cacheBreakpoint: event.target.checked || undefined })}
+                            className="h-3 w-3 rounded accent-emerald-600"
+                          />
+                          📌 缓存断点
                         </label>
                         <span className="font-mono text-[9px] text-slate-400">
                           {entry.content.length}/{entry.position === 'prefill' ? TAVERN_JAILBREAK_MAX_PREFILL_LENGTH : TAVERN_JAILBREAK_MAX_FIELD_LENGTH}

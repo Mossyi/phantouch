@@ -81,6 +81,7 @@ export const TAVERN_SLASH_COMMAND_CATALOG: TavernSlashCommandCatalogItem[] = [
   { name: 'buttons', usage: '/buttons labels=["选项A","选项B"] 提示词', description: 'ST 1.19 弹出交互式按钮选择框并将所选文本输出到管道 {{pipe}}', insertText: '/buttons labels=["继续探索","原地观察"] 请选择行动', category: 'script' },
   { name: 'input', usage: '/input [default=默认值] 提示词', description: 'ST 1.19 弹出交互式文本输入框并将输入内容输出到管道 {{pipe}}', insertText: '/input 请输入内容', category: 'script' },
   { name: 'fuzzy', usage: '/fuzzy list=["词1","词2"] 查询词', description: 'ST 1.19 在候选列表中模糊匹配最接近项并输出到管道 {{pipe}}', insertText: '/fuzzy list=["选项A","选项B"] ', category: 'script' },
+  { name: 'reroll-pick', usage: '/reroll-pick [新种子]', description: 'ST 1.16+ 刷新当前会话 {{pick::...}} 确定性伪随机种子并送入管道 {{pipe}}', insertText: '/reroll-pick', category: 'script' },
   { name: 'while', usage: '/while 条件 {: 循环体 :}', description: 'ST 1.18 条件循环执行子脚本（上限 20 次，支持 /break 提前退出）', insertText: '/while {{getvar::hp}} > 0 {: /decvar hp 1 :}', category: 'script' },
   { name: 'break', usage: '/break [返回值]', description: 'ST 1.18 提前跳出当前 /while 或 /times 循环并可选写入 {{pipe}}', insertText: '/break ', category: 'script' },
   { name: 'message-role', usage: '/message-role [id=-1] user|assistant|system', description: 'ST 1.15 修改指定楼层（默认最新楼）的消息角色归属', insertText: '/message-role assistant', category: 'chat' },
@@ -296,6 +297,8 @@ export interface TavernSlashScriptHost {
   getNotepad?: () => string;
   setNotepad?: (content: string) => void;
   getAuthorNote?: () => string;
+  /** ST 1.16+ `/reroll-pick` 刷新会话级 `{{pick::...}}` 随机种子 */
+  rerollPickSeed?: (customSeed?: string) => string;
   setAuthorNote?: (text: string) => void;
   createBranch?: (title?: string) => void | Promise<void>;
   triggerSummarize?: () => void | Promise<void>;
@@ -1933,6 +1936,17 @@ const runPipelineSegments = async (
           } catch {}
         }
         if (isStandaloneSingle) host.notice('🔔 提示音已触发');
+        break;
+      }
+
+      case 'reroll-pick': {
+        const customSeed = stripSurroundingQuotes(arg).trim().slice(0, 80);
+        const nextSeed = host.rerollPickSeed
+          ? host.rerollPickSeed(customSeed || undefined)
+          : (customSeed || `pick_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`);
+        state.locals.pickSeed = nextSeed;
+        state.pipe = nextSeed;
+        if (isStandaloneSingle) host.notice(`🎲 已刷新 {{pick}} 随机种子：${nextSeed}`);
         break;
       }
 

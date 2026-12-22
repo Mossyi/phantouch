@@ -13,6 +13,7 @@ export const TAVERN_PERSONA_POSITION_LABELS: Record<TavernPersonaInjectionPositi
   before_char: '角色描述之前（Before Char）',
   after_char: '角色描述之后（After Char）',
   before_an: '作者注释之前（Before AN）',
+  after_an: '作者注释之后（After AN）',
   at_depth: '聊天内深度注入（@D）',
 };
 
@@ -62,7 +63,7 @@ export const normalizeTavernPlayerPreset = (
     : undefined;
   const rawPos = String(raw.position || '').trim();
   const position: TavernPersonaInjectionPosition | undefined = (
-    rawPos === 'in_prompt' || rawPos === 'before_char' || rawPos === 'after_char' || rawPos === 'before_an' || rawPos === 'at_depth'
+    rawPos === 'in_prompt' || rawPos === 'before_char' || rawPos === 'after_char' || rawPos === 'before_an' || rawPos === 'after_an' || rawPos === 'at_depth'
   )
     ? rawPos
     : undefined;
@@ -241,6 +242,7 @@ export interface TavernPersonaInjectionResult {
   beforeCharContext: string;
   afterCharContext: string;
   beforeAnContext: string;
+  afterAnContext: string;
   depthEntries: Array<{
     id: string;
     depth: number;
@@ -289,6 +291,7 @@ export const resolveTavernPlayerPromptInjections = (
   const beforeCharBlocks = activePresets.filter((p) => p.position === 'before_char').map(formatPreset);
   const afterCharBlocks = activePresets.filter((p) => p.position === 'after_char').map(formatPreset);
   const beforeAnBlocks = activePresets.filter((p) => p.position === 'before_an').map(formatPreset);
+  const afterAnBlocks = activePresets.filter((p) => p.position === 'after_an').map(formatPreset);
   const depthEntries = activePresets
     .filter((p) => p.position === 'at_depth')
     .map((p, idx) => ({
@@ -311,6 +314,7 @@ export const resolveTavernPlayerPromptInjections = (
     beforeCharContext: beforeCharBlocks.join('\n\n').slice(0, MAX_TAVERN_PLAYER_PROMPT_CONTEXT_LENGTH),
     afterCharContext: afterCharBlocks.join('\n\n').slice(0, MAX_TAVERN_PLAYER_PROMPT_CONTEXT_LENGTH),
     beforeAnContext: beforeAnBlocks.join('\n\n').slice(0, MAX_TAVERN_PLAYER_PROMPT_CONTEXT_LENGTH),
+    afterAnContext: afterAnBlocks.join('\n\n').slice(0, MAX_TAVERN_PLAYER_PROMPT_CONTEXT_LENGTH),
     depthEntries,
     activePresets,
   };

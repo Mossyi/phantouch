@@ -27,12 +27,33 @@ export type TavernWorldbookTrigger = 'normal' | 'continue' | 'regenerate' | 'imp
 
 export interface TavernWorldbookCharacterFilter {
   isExclude?: boolean;
+  /** ST 1.20 `one_of`（或旧版 `names`）：任一命中 */
   names?: string[];
   tags?: string[];
+  /** ST 1.20 `required`：必须全部命中（AND 语义） */
+  requiredNames?: string[];
+  requiredTags?: string[];
+  /** ST 1.20 `excluded`：显式排除（NOT 语义，可与 one_of / required 同时使用） */
+  excludedNames?: string[];
+  excludedTags?: string[];
+}
+
+export interface TavernWorldbookPersonaFilter {
+  isExclude?: boolean;
+  /** ST 1.20 `one_of`：任一命中当前玩家人设名/ID */
+  names?: string[];
+  /** ST 1.20 `required`：必须命中当前玩家人设 */
+  requiredNames?: string[];
+  /** ST 1.20 `excluded`：命中任一则排除 */
+  excludedNames?: string[];
 }
 
 export interface TavernWorldbookScanData {
   personaDescription?: string;
+  /** ST 1.20 当前生效的玩家人设名（供 personaFilter 匹配） */
+  personaName?: string;
+  /** ST 1.20 当前生效的玩家人设 ID */
+  personaId?: string;
   characterDescription?: string;
   characterPersonality?: string;
   characterDepthPrompt?: string;
@@ -63,7 +84,8 @@ export interface TavernWorldbookEntry {
   priority: number;
   /** ST 1.19 显式排序权重 Order（供批量重排与导入导出对齐） */
   order?: number;
-  caseSensitive: boolean;
+  /** ST 三态大小写开关：null = 跟随全局，true = 强制区分，false = 强制不区分 */
+  caseSensitive: boolean | null;
   /** 注入位置：角色卡前 / 角色卡后 / AN前后 / 聊天历史深度 @D / 范例前后 / Outlet 宏插槽 */
   position?: TavernWorldbookPosition;
   /** 仅当 position === 'outlet' 时生效，对应 ST 1.19 `{{outlet::name}}` */
@@ -74,12 +96,14 @@ export interface TavernWorldbookEntry {
   role?: TavernWorldbookRole;
   /** 次关键词逻辑（对齐 SillyTavern selectiveLogic） */
   selectiveLogic?: TavernWorldbookSelectiveLogic;
-  /** 整词匹配（避免英文子串误命中） */
-  matchWholeWords?: boolean;
+  /** ST 三态整词匹配：null/undefined = 跟随全局，true = 强制开启，false = 强制关闭 */
+  matchWholeWords?: boolean | null;
   /** 关键词启用正则匹配（支持 `/pattern/flags`） */
   useRegex?: boolean;
   /** 概率触发（0-100，默认 100） */
   probability?: number;
+  /** ST 独立概率开关（false 时暂时忽略概率但无损保留原百分比值） */
+  useProbability?: boolean;
   /** 粘性回合数：命中后持续生效 N 轮 */
   sticky?: number;
   /** 冷却回合数：结束后冷却 N 轮不再触发 */
@@ -103,8 +127,10 @@ export interface TavernWorldbookEntry {
   ignoreBudget?: boolean;
   /** ST 1.19 触发场景白名单 */
   triggers?: TavernWorldbookTrigger[];
-  /** ST 1.19 条目级角色过滤 */
+  /** ST 1.19/1.20 条目级角色过滤（支持三态 one_of / required / excluded） */
   characterFilter?: TavernWorldbookCharacterFilter;
+  /** ST 1.20 条目级玩家人设过滤（支持三态 one_of / required / excluded） */
+  personaFilter?: TavernWorldbookPersonaFilter;
   /** ST 1.19 扩展扫描源开关 */
   matchPersonaDescription?: boolean;
   matchCharacterDescription?: boolean;
@@ -207,6 +233,8 @@ export interface TavernWorldbookMatchOptions {
   globalTokenCap?: number;
   /** ST 1.19 预设 `wi_format` 包装模板（含 `{0}` 占位符，如 `[World Info:\n{0}]`） */
   wiFormat?: string;
+  /** Wave 59: 允许 `wiFormat` 同步包裹 `@D` (`in_chat`) 与 `outlet` 词条（默认 false 保持 ST 默认仅包裹常规槽位） */
+  wiFormatWrapAll?: boolean;
 }
 
 interface EntryTimingState {
@@ -533,14 +561,61 @@ const parseWorldbookTriggers = (value: unknown): TavernWorldbookTrigger[] | unde
 const parseCharacterFilter = (value: unknown): TavernWorldbookCharacterFilter | undefined => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
-  const names = uniqueStrings(raw.names, 40);
-  const tags = uniqueStrings(raw.tags, 40);
-  if (names.length === 0 && tags.length === 0) return undefined;
+  // 兼容 ST 1.20 PR #5666 统一三态结构 { one_of, required, excluded } 与旧版 { isExclude, names, tags }
+  const oneOfObj = raw.one_of && typeof raw.one_of === 'object' && !Array.isArray(raw.one_of) ? raw.one_of as Record<string, unknown> : null;
+  const reqObj = raw.required && typeof raw.required === 'object' && !Array.isArray(raw.required) ? raw.required as Record<string, unknown> : null;
+  const excObj = raw.excluded && typeof raw.excluded === 'object' && !Array.isArray(raw.excluded) ? raw.excluded as Record<string, unknown> : null;
+  const names = uniqueStrings(raw.names ?? oneOfObj?.names ?? oneOfObj?.characters, 40);
+  const tags = uniqueStrings(raw.tags ?? oneOfObj?.tags, 40);
+  const requiredNames = uniqueStrings(raw.requiredNames ?? reqObj?.names ?? reqObj?.characters, 40);
+  const requiredTags = uniqueStrings(raw.requiredTags ?? reqObj?.tags, 40);
+  const excludedNames = uniqueStrings(raw.excludedNames ?? excObj?.names ?? excObj?.characters, 40);
+  const excludedTags = uniqueStrings(raw.excludedTags ?? excObj?.tags, 40);
+  if (
+    names.length === 0
+    && tags.length === 0
+    && requiredNames.length === 0
+    && requiredTags.length === 0
+    && excludedNames.length === 0
+    && excludedTags.length === 0
+  ) {
+    return undefined;
+  }
   return {
     ...(raw.isExclude === true ? { isExclude: true } : {}),
     ...(names.length > 0 ? { names } : {}),
     ...(tags.length > 0 ? { tags } : {}),
+    ...(requiredNames.length > 0 ? { requiredNames } : {}),
+    ...(requiredTags.length > 0 ? { requiredTags } : {}),
+    ...(excludedNames.length > 0 ? { excludedNames } : {}),
+    ...(excludedTags.length > 0 ? { excludedTags } : {}),
   };
+};
+
+const parsePersonaFilter = (value: unknown): TavernWorldbookPersonaFilter | undefined => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const oneOf = Array.isArray(raw.one_of) ? raw.one_of : (raw.one_of && typeof raw.one_of === 'object' ? (raw.one_of as Record<string, unknown>).names ?? (raw.one_of as Record<string, unknown>).personas : undefined);
+  const req = Array.isArray(raw.required) ? raw.required : (raw.required && typeof raw.required === 'object' ? (raw.required as Record<string, unknown>).names ?? (raw.required as Record<string, unknown>).personas : undefined);
+  const exc = Array.isArray(raw.excluded) ? raw.excluded : (raw.excluded && typeof raw.excluded === 'object' ? (raw.excluded as Record<string, unknown>).names ?? (raw.excluded as Record<string, unknown>).personas : undefined);
+  const names = uniqueStrings(raw.names ?? raw.personas ?? oneOf, 40);
+  const requiredNames = uniqueStrings(raw.requiredNames ?? req, 40);
+  const excludedNames = uniqueStrings(raw.excludedNames ?? exc, 40);
+  if (names.length === 0 && requiredNames.length === 0 && excludedNames.length === 0) return undefined;
+  return {
+    ...(raw.isExclude === true ? { isExclude: true } : {}),
+    ...(names.length > 0 ? { names } : {}),
+    ...(requiredNames.length > 0 ? { requiredNames } : {}),
+    ...(excludedNames.length > 0 ? { excludedNames } : {}),
+  };
+};
+
+const parseTriStateBoolean = (...candidates: unknown[]): boolean | null => {
+  for (const candidate of candidates) {
+    if (candidate === true) return true;
+    if (candidate === false) return false;
+  }
+  return null;
 };
 
 export interface ParsedWorldbookDecorators {
@@ -721,14 +796,15 @@ export const createTavernWorldbookEntry = (): TavernWorldbookEntry => ({
   enabled: true,
   constant: false,
   priority: 5,
-  caseSensitive: false,
+  caseSensitive: null,
   position: 'after_char',
   depth: 0,
   role: 'system',
   selectiveLogic: 'and_any',
-  matchWholeWords: false,
+  matchWholeWords: null,
   useRegex: false,
   probability: 100,
+  useProbability: true,
   sticky: 0,
   cooldown: 0,
   delay: 0,
@@ -757,12 +833,14 @@ export const normalizeTavernWorldbookEntry = (
   const depth = clampInteger(ext.depth ?? raw.depth, 0, 20, 0);
   const role = parseRole(ext.role ?? raw.role);
   const selectiveLogic = parseSelectiveLogic(ext.selectiveLogic ?? raw.selectiveLogic);
-  const useProb = raw.useProbability === false || ext.useProbability === false ? false : true;
-  const probability = !useProb ? 100 : clampInteger(ext.probability ?? raw.probability, 0, 100, 100);
+  const useProbability = raw.useProbability === false || ext.useProbability === false ? false : true;
+  // Wave 59: 保留原始 probability 百分比，避免导入 useProbability: false 时永久丢失原设定
+  const probability = clampInteger(ext.probability ?? raw.probability, 0, 100, 100);
   const sticky = clampInteger(ext.sticky ?? raw.sticky, 0, 50, 0);
   const cooldown = clampInteger(ext.cooldown ?? raw.cooldown, 0, 50, 0);
   const delay = clampInteger(ext.delay ?? raw.delay, 0, 200, 0);
-  const matchWholeWords = raw.matchWholeWords === true || raw.match_whole_words === true || ext.match_whole_words === true;
+  const caseSensitive = parseTriStateBoolean(raw.caseSensitive, raw.case_sensitive, ext.case_sensitive);
+  const matchWholeWords = parseTriStateBoolean(raw.matchWholeWords, raw.match_whole_words, ext.match_whole_words);
   const useRegex = raw.useRegex === true || raw.use_regex === true;
   const excludeRecursion = raw.excludeRecursion === true || raw.exclude_recursion === true || ext.exclude_recursion === true;
   const preventRecursion = raw.preventRecursion === true || raw.prevent_recursion === true || ext.prevent_recursion === true;
@@ -784,6 +862,7 @@ export const normalizeTavernWorldbookEntry = (
   const ignoreBudget = raw.ignoreBudget === true || raw.ignore_budget === true || ext.ignore_budget === true;
   const triggers = parseWorldbookTriggers(ext.triggers ?? raw.triggers);
   const characterFilter = parseCharacterFilter(ext.characterFilter ?? raw.characterFilter);
+  const personaFilter = parsePersonaFilter(ext.personaFilter ?? raw.personaFilter);
   const matchPersonaDescription = raw.matchPersonaDescription === true || ext.match_persona_description === true;
   const matchCharacterDescription = raw.matchCharacterDescription === true || ext.match_character_description === true;
   const matchCharacterPersonality = raw.matchCharacterPersonality === true || ext.match_character_personality === true;
@@ -800,14 +879,15 @@ export const normalizeTavernWorldbookEntry = (
     enabled: raw.enabled !== false && raw.disable !== true,
     ...(constant ? { constant: true } : {}),
     priority: clampInteger(raw.priority ?? raw.order ?? raw.insertion_order, 0, 9_999, 100),
-    caseSensitive: raw.caseSensitive === true || raw.case_sensitive === true || ext.case_sensitive === true,
+    caseSensitive,
     ...(position !== 'after_char' ? { position } : {}),
     ...(position === 'outlet' && outletName ? { outletName } : {}),
     ...(position === 'in_chat' ? { depth, role } : {}),
     ...(selectiveLogic !== 'and_any' ? { selectiveLogic } : {}),
-    ...(matchWholeWords ? { matchWholeWords: true } : {}),
+    ...(matchWholeWords !== null ? { matchWholeWords } : {}),
     ...(useRegex ? { useRegex: true } : {}),
     ...(probability < 100 ? { probability } : {}),
+    ...(!useProbability ? { useProbability: false } : {}),
     ...(sticky > 0 ? { sticky } : {}),
     ...(cooldown > 0 ? { cooldown } : {}),
     ...(delay > 0 ? { delay } : {}),
@@ -822,6 +902,7 @@ export const normalizeTavernWorldbookEntry = (
     ...(ignoreBudget ? { ignoreBudget: true } : {}),
     ...(triggers ? { triggers } : {}),
     ...(characterFilter ? { characterFilter } : {}),
+    ...(personaFilter ? { personaFilter } : {}),
     ...(matchPersonaDescription ? { matchPersonaDescription: true } : {}),
     ...(matchCharacterDescription ? { matchCharacterDescription: true } : {}),
     ...(matchCharacterPersonality ? { matchCharacterPersonality: true } : {}),
@@ -1045,21 +1126,22 @@ const containsKeyword = (
 ): boolean => {
   const keyword = expandKeyword(rawKeyword, macroContext);
   if (!keyword) return false;
+  const isCaseSensitive = entry.caseSensitive === true;
   if (entry.useRegex || (/^\/.+\/[a-z]*$/i.test(keyword) && keyword.length >= 3)) {
-    const regex = compileSafeWorldbookRegex(keyword, entry.caseSensitive);
+    const regex = compileSafeWorldbookRegex(keyword, isCaseSensitive);
     if (regex) return regex.test(text);
   }
-  if (entry.matchWholeWords) {
+  if (entry.matchWholeWords === true) {
     // 对齐 ST `world-info.js`：英文单词及英文多词短语（如 "silver sword"）使用 ASCII 词边界，
     // 中文/日文/韩文等非拉丁字符不强行套用 \b 以免误杀。
     const startsAsciiWord = /^[a-zA-Z0-9_]/.test(keyword);
     const endsAsciiWord = /[a-zA-Z0-9_]$/.test(keyword);
     if (startsAsciiWord || endsAsciiWord) {
-      const regex = getCachedWholeWordRegex(keyword, entry.caseSensitive);
+      const regex = getCachedWholeWordRegex(keyword, isCaseSensitive);
       return regex.test(text);
     }
   }
-  return entry.caseSensitive
+  return isCaseSensitive
     ? text.includes(keyword)
     : (textLower ?? text.toLowerCase()).includes(keyword.toLowerCase());
 };
@@ -1098,14 +1180,57 @@ const matchesCharacterFilter = (
 ): boolean => {
   const filter = entry.characterFilter;
   if (!filter || !scanData) return true;
+  const charName = (scanData.characterName || '').trim().toLocaleLowerCase();
+  const charTags = (scanData.characterTags || []).map((t) => t.trim().toLocaleLowerCase());
+
+  // ST 1.20 三态过滤：1) excluded（命中任一即排除）
+  const excludedNames = (filter.excludedNames || []).map((n) => n.toLocaleLowerCase());
+  const excludedTags = (filter.excludedTags || []).map((t) => t.toLocaleLowerCase());
+  if ((charName && excludedNames.includes(charName)) || excludedTags.some((t) => charTags.includes(t))) {
+    return false;
+  }
+
+  // 2) required（必须全部满足 AND 语义）
+  const requiredNames = (filter.requiredNames || []).map((n) => n.toLocaleLowerCase());
+  const requiredTags = (filter.requiredTags || []).map((t) => t.toLocaleLowerCase());
+  if (requiredNames.length > 0 && (!charName || !requiredNames.includes(charName))) {
+    return false;
+  }
+  if (requiredTags.length > 0 && !requiredTags.every((t) => charTags.includes(t))) {
+    return false;
+  }
+
+  // 3) one_of / 旧版 isExclude（任一命中或反选排除）
   const names = (filter.names || []).map((n) => n.toLocaleLowerCase());
   const tags = (filter.tags || []).map((t) => t.toLocaleLowerCase());
   if (names.length === 0 && tags.length === 0) return true;
-  const charName = (scanData.characterName || '').trim().toLocaleLowerCase();
-  const charTags = (scanData.characterTags || []).map((t) => t.trim().toLocaleLowerCase());
   const hitName = Boolean(charName && names.includes(charName));
   const hitTag = tags.some((t) => charTags.includes(t));
   const hit = hitName || hitTag;
+  return filter.isExclude ? !hit : hit;
+};
+
+const matchesPersonaFilter = (
+  entry: TavernWorldbookEntry,
+  scanData?: TavernWorldbookScanData,
+): boolean => {
+  const filter = entry.personaFilter;
+  if (!filter || !scanData) return true;
+  const personaTokens = [scanData.personaName, scanData.personaId]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .map((v) => v.trim().toLocaleLowerCase());
+
+  const excluded = (filter.excludedNames || []).map((n) => n.toLocaleLowerCase());
+  if (excluded.length > 0 && personaTokens.some((tok) => excluded.includes(tok))) {
+    return false;
+  }
+  const required = (filter.requiredNames || []).map((n) => n.toLocaleLowerCase());
+  if (required.length > 0 && !required.some((req) => personaTokens.includes(req))) {
+    return false;
+  }
+  const names = (filter.names || []).map((n) => n.toLocaleLowerCase());
+  if (names.length === 0) return true;
+  const hit = names.some((n) => personaTokens.includes(n));
   return filter.isExclude ? !hit : hit;
 };
 
@@ -1282,7 +1407,8 @@ const evaluateWorldbookEligibility = (
     && !(decoration.activateOnlyAfter !== undefined && messageCount < decoration.activateOnlyAfter)
     && !(decoration.activateOnlyEvery !== undefined && (turnCount <= 0 || turnCount % decoration.activateOnlyEvery !== 0))
     && !(entry.triggers?.length && scanData?.trigger && !entry.triggers.includes(scanData.trigger))
-    && matchesCharacterFilter(entry, scanData);
+    && matchesCharacterFilter(entry, scanData)
+    && matchesPersonaFilter(entry, scanData);
   return { eligible, decoration, sticky, stale };
 };
 
@@ -1296,8 +1422,9 @@ export const buildWorldbookVectorEligibility = (messages: unknown[], options: Ta
     if (!entry) return false;
     const result = evaluateWorldbookEligibility(entry, messages.length, turnCount, options.scanData,
       states?.get(`${bookId}::${entry.id}`));
+    const effectiveProb = entry.useProbability === false ? 100 : (entry.probability ?? 100);
     return Boolean(result.eligible && !result.decoration.fallback && !result.decoration.forceActivate
-      && !entry.delayUntilRecursion && !result.sticky && (entry.probability ?? 100) > 0);
+      && !entry.delayUntilRecursion && !result.sticky && effectiveProb > 0);
   };
 };
 
@@ -1474,18 +1601,25 @@ export const matchTavernWorldbooks = (
           const combinedKeywords = parsedDeco.additionalKeys.length > 0
             ? Array.from(new Set([...entry.keywords, ...parsedDeco.additionalKeys]))
             : entry.keywords;
+          const resolvedCaseSensitive = entry.caseSensitive === null || entry.caseSensitive === undefined
+            ? Boolean(options.defaultCaseSensitive)
+            : entry.caseSensitive;
+          const resolvedMatchWholeWords = entry.matchWholeWords === null || entry.matchWholeWords === undefined
+            ? Boolean(options.defaultMatchWholeWords)
+            : entry.matchWholeWords;
           const effectiveMatchEntry = (
-            (!entry.caseSensitive && options.defaultCaseSensitive)
-            || (!entry.matchWholeWords && options.defaultMatchWholeWords)
+            resolvedCaseSensitive !== entry.caseSensitive
+            || resolvedMatchWholeWords !== entry.matchWholeWords
             || parsedDeco.additionalKeys.length > 0
           )
             ? {
                 ...entry,
                 keywords: combinedKeywords,
-                caseSensitive: entry.caseSensitive || Boolean(options.defaultCaseSensitive),
-                matchWholeWords: entry.matchWholeWords || Boolean(options.defaultMatchWholeWords),
+                caseSensitive: resolvedCaseSensitive,
+                matchWholeWords: resolvedMatchWholeWords,
               }
             : entry;
+          const effectiveProb = entry.useProbability === false ? 100 : (entry.probability ?? 100);
 
           if (
             parsedDeco.excludeKeys.length > 0
@@ -1506,8 +1640,7 @@ export const matchTavernWorldbooks = (
             // ST 1.19 向量语义触发：优先使用外部稠密向量召回集合，未提供时启用本地中英双语 n-gram 余弦相似度
             const externallyMatched = Boolean(options.vectorMatchedEntryKeys?.has(key));
             if (externallyMatched) {
-              const prob = entry.probability ?? 100;
-              if (prob >= 100 || rng() * 100 < prob) {
+              if (effectiveProb >= 100 || rng() * 100 < effectiveProb) {
                 triggered = true;
                 hitScore = 50;
                 triggerSource = 'vector';
@@ -1519,8 +1652,7 @@ export const matchTavernWorldbooks = (
               const docText = `${entry.name} ${entry.keywords.join(' ')} ${cleanBody.slice(0, 600)}`;
               const sim = computeWorldbookLexicalCosineWithQuery(scanBundle.tf, docText);
               if (sim >= vectorThreshold) {
-                const prob = entry.probability ?? 100;
-                if (prob >= 100 || rng() * 100 < prob) {
+                if (effectiveProb >= 100 || rng() * 100 < effectiveProb) {
                   triggered = true;
                   hitScore = Math.max(1, Math.round(sim * 100));
                   triggerSource = 'vector';
@@ -1532,8 +1664,7 @@ export const matchTavernWorldbooks = (
           } else if (effectiveScanText) {
             const primaryHit = combinedKeywords.some((keyword) => containsKeyword(effectiveScanText, keyword, effectiveMatchEntry, options.macroContext, effectiveScanLower));
             if (primaryHit && matchesSecondaryKeywords(effectiveScanText, effectiveMatchEntry, options.macroContext, effectiveScanLower)) {
-              const prob = entry.probability ?? 100;
-              if (prob >= 100 || rng() * 100 < prob) {
+              if (effectiveProb >= 100 || rng() * 100 < effectiveProb) {
                 triggered = true;
                 hitScore = countKeywordScore(effectiveScanText, effectiveMatchEntry, options.macroContext, effectiveScanLower);
                 triggerSource = 'keyword';
@@ -1542,8 +1673,7 @@ export const matchTavernWorldbooks = (
               }
             } else if (options.vectorMatchedEntryKeys?.has(key)) {
               // ST 1.19 `enabled_for_all`：全局语义兜底——未命中字面关键词但命中稠密向量召回
-              const prob = entry.probability ?? 100;
-              if (prob >= 100 || rng() * 100 < prob) {
+              if (effectiveProb >= 100 || rng() * 100 < effectiveProb) {
                 triggered = true;
                 hitScore = 45;
                 triggerSource = 'vector';
@@ -1552,8 +1682,7 @@ export const matchTavernWorldbooks = (
               }
             }
           } else if (options.vectorMatchedEntryKeys?.has(key)) {
-            const prob = entry.probability ?? 100;
-            if (prob >= 100 || rng() * 100 < prob) {
+            if (effectiveProb >= 100 || rng() * 100 < effectiveProb) {
               triggered = true;
               hitScore = 45;
               triggerSource = 'vector';
@@ -1945,17 +2074,23 @@ export const buildTavernWorldbookInjection = (
     });
   }
 
-  const outletEntries: Record<string, string> = Object.create(null);
-  for (const [key, list] of Object.entries(outletBuckets)) {
-    outletEntries[key] = list.join('\n\n').slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
-  }
-
   const wrapWiFormat = (rawBlock: string): string => {
     const trimmed = rawBlock.trim();
     if (!trimmed) return '';
     if (!formatCopies) return trimmed.slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
     return expandedWiFormat.replace(/\{0\}/g, () => trimmed).slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
   };
+
+  const outletEntries: Record<string, string> = Object.create(null);
+  for (const [key, list] of Object.entries(outletBuckets)) {
+    const joined = list.join('\n\n').slice(0, MAX_TAVERN_WORLDBOOK_CONTEXT_LENGTH);
+    outletEntries[key] = options.wiFormatWrapAll ? wrapWiFormat(joined) : joined;
+  }
+  if (options.wiFormatWrapAll && formatCopies) {
+    for (const dEntry of depthEntries) {
+      dEntry.content = wrapWiFormat(dEntry.content);
+    }
+  }
 
   const beforeCharContext = wrapWiFormat(beforeSections.join('\n\n'));
   const afterCharContext = wrapWiFormat(afterSections.join('\n\n'));
@@ -2071,11 +2206,11 @@ export const exportTavernWorldbook = (bookValue: unknown): Record<string, unknow
       depth: entry.depth ?? 0,
       role: exportRoleNumber(entry.role),
       probability: entry.probability ?? 100,
-      useProbability: (entry.probability ?? 100) < 100,
+      useProbability: entry.useProbability !== undefined ? entry.useProbability : (entry.probability ?? 100) < 100,
       sticky: entry.sticky ?? 0,
       cooldown: entry.cooldown ?? 0,
       delay: entry.delay ?? 0,
-      matchWholeWords: Boolean(entry.matchWholeWords),
+      matchWholeWords: entry.matchWholeWords ?? null,
       useRegex: Boolean(entry.useRegex),
       excludeRecursion: Boolean(entry.excludeRecursion),
       preventRecursion: Boolean(entry.preventRecursion),
@@ -2089,19 +2224,21 @@ export const exportTavernWorldbook = (bookValue: unknown): Record<string, unknow
       ...(entry.scanDepth !== undefined ? { scanDepth: entry.scanDepth } : {}),
       ...(entry.triggers ? { triggers: entry.triggers } : {}),
       ...(entry.characterFilter ? { characterFilter: entry.characterFilter } : {}),
+      ...(entry.personaFilter ? { personaFilter: entry.personaFilter } : {}),
       ...(entry.vectorized ? { vectorized: true } : {}),
       ...(entry.automationId ? { automationId: entry.automationId, automation_id: entry.automationId } : {}),
       disable: !entry.enabled,
-      case_sensitive: entry.caseSensitive,
+      case_sensitive: entry.caseSensitive ?? null,
       extensions: {
         position: exportPositionNumber(entry.position),
         ...(entry.outletName ? { outletName: entry.outletName } : {}),
         depth: entry.depth ?? 0,
         role: exportRoleNumber(entry.role),
         selectiveLogic: exportSelectiveLogicNumber(entry.selectiveLogic),
-        match_whole_words: Boolean(entry.matchWholeWords),
+        match_whole_words: entry.matchWholeWords ?? null,
+        case_sensitive: entry.caseSensitive ?? null,
         probability: entry.probability ?? 100,
-        useProbability: (entry.probability ?? 100) < 100,
+        useProbability: entry.useProbability !== undefined ? entry.useProbability : (entry.probability ?? 100) < 100,
         sticky: entry.sticky ?? 0,
         cooldown: entry.cooldown ?? 0,
         delay: entry.delay ?? 0,
@@ -2116,6 +2253,7 @@ export const exportTavernWorldbook = (bookValue: unknown): Record<string, unknow
         ...(entry.ignoreBudget ? { ignore_budget: true } : {}),
         ...(entry.triggers ? { triggers: entry.triggers } : {}),
         ...(entry.characterFilter ? { characterFilter: entry.characterFilter } : {}),
+        ...(entry.personaFilter ? { personaFilter: entry.personaFilter } : {}),
         ...(entry.matchPersonaDescription ? { match_persona_description: true } : {}),
         ...(entry.matchCharacterDescription ? { match_character_description: true } : {}),
         ...(entry.matchCharacterPersonality ? { match_character_personality: true } : {}),
@@ -3895,6 +4033,20 @@ export const duplicateWorldbook = (
               ...entry.characterFilter,
               ...(entry.characterFilter.names ? { names: [...entry.characterFilter.names] } : {}),
               ...(entry.characterFilter.tags ? { tags: [...entry.characterFilter.tags] } : {}),
+              ...(entry.characterFilter.requiredNames ? { requiredNames: [...entry.characterFilter.requiredNames] } : {}),
+              ...(entry.characterFilter.requiredTags ? { requiredTags: [...entry.characterFilter.requiredTags] } : {}),
+              ...(entry.characterFilter.excludedNames ? { excludedNames: [...entry.characterFilter.excludedNames] } : {}),
+              ...(entry.characterFilter.excludedTags ? { excludedTags: [...entry.characterFilter.excludedTags] } : {}),
+            },
+          }
+        : {}),
+      ...(entry.personaFilter
+        ? {
+            personaFilter: {
+              ...entry.personaFilter,
+              ...(entry.personaFilter.names ? { names: [...entry.personaFilter.names] } : {}),
+              ...(entry.personaFilter.requiredNames ? { requiredNames: [...entry.personaFilter.requiredNames] } : {}),
+              ...(entry.personaFilter.excludedNames ? { excludedNames: [...entry.personaFilter.excludedNames] } : {}),
             },
           }
         : {}),

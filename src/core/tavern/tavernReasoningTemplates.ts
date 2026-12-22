@@ -16,7 +16,13 @@ export interface TavernReasoningTemplateConfig {
   presetId: TavernReasoningPresetId;
   prefix: string;
   suffix: string;
-  /** 将最近 N 轮助手的思考链回灌到后续提示词上下文（0 = 不回灌，1-3 = 回灌最近 N 轮） */
+  /** ST 1.19+ 思考块与正文之间的自定义分隔符（默认 `'\n\n'`） */
+  separator?: string;
+  /** ST 1.19+ 独立自动解析开关（false 时保留原始标签正文，不自动剥离思考块） */
+  autoParse?: boolean;
+  /** ST 1.19+ 展示隐藏/空思考块占位（默认 false） */
+  showHidden?: boolean;
+  /** 将最近 N 轮助手的思考链回灌到后续提示词上下文（0 = 不回灌，1-10 = 回灌最近 N 轮） */
   includeInContextDepth: number;
 }
 
@@ -37,6 +43,9 @@ export const DEFAULT_TAVERN_REASONING_TEMPLATE_CONFIG: TavernReasoningTemplateCo
   presetId: 'auto',
   prefix: '<think>',
   suffix: '</think>',
+  separator: '\n',
+  autoParse: true,
+  showHidden: false,
   includeInContextDepth: 0,
 };
 
@@ -60,13 +69,51 @@ export const normalizeTavernReasoningTemplateConfig = (value: unknown): TavernRe
     || raw.presetId === 'custom'
   ) ? raw.presetId : 'auto';
   const depthNum = Number(raw.includeInContextDepth);
-  const includeInContextDepth = Number.isFinite(depthNum) ? Math.min(3, Math.max(0, Math.round(depthNum))) : 0;
+  const includeInContextDepth = Number.isFinite(depthNum) ? Math.min(10, Math.max(0, Math.round(depthNum))) : 0;
+  const separator = typeof raw.separator === 'string' ? raw.separator.slice(0, 32) : '\n';
   return {
     enabled: raw.enabled !== false,
     presetId,
     prefix: sanitizeTag(raw.prefix, '<think>'),
     suffix: sanitizeTag(raw.suffix, '</think>'),
+    separator,
+    autoParse: raw.autoParse !== false,
+    showHidden: raw.showHidden === true,
     includeInContextDepth,
+  };
+};
+
+/**
+ * Wave 59: 统一合成单聊与群聊生效的思考链回注配置，彻底消除 `TavernGenerationConfig.reasoningAddToPrompts/reasoningMaxAdditions`
+ * 与 `TavernReasoningTemplateConfig.includeInContextDepth` 分裂导致的群聊回注静默失效。
+ */
+export const resolveEffectiveReasoningBackInjectionConfig = (
+  genConfig: {
+    reasoningAddToPrompts?: boolean;
+    reasoningMaxAdditions?: number;
+    reasoningPrefix?: string;
+    reasoningSuffix?: string;
+    reasoningSeparator?: string;
+  } | null | undefined,
+  templateConfig: TavernReasoningTemplateConfig = loadTavernReasoningTemplateConfig(),
+): TavernReasoningTemplateConfig => {
+  const genDepth = genConfig?.reasoningAddToPrompts
+    ? Math.min(10, Math.max(1, Math.round(genConfig.reasoningMaxAdditions ?? 1)))
+    : 0;
+  const effectiveDepth = Math.max(templateConfig.includeInContextDepth || 0, genDepth);
+  const hasGenCustomTags = Boolean(genConfig?.reasoningPrefix?.trim() || genConfig?.reasoningSuffix?.trim());
+  return {
+    ...templateConfig,
+    enabled: templateConfig.enabled || genDepth > 0,
+    ...(hasGenCustomTags && templateConfig.presetId === 'auto'
+      ? {
+          presetId: 'custom' as const,
+          prefix: genConfig?.reasoningPrefix?.trim() || templateConfig.prefix,
+          suffix: genConfig?.reasoningSuffix?.trim() || templateConfig.suffix,
+        }
+      : {}),
+    ...(genConfig?.reasoningSeparator !== undefined ? { separator: genConfig.reasoningSeparator } : {}),
+    includeInContextDepth: effectiveDepth,
   };
 };
 
@@ -135,7 +182,7 @@ export const extractCustomReasoningFromReply = (
   modelId?: string,
 ): { thinking: string; cleanedReply: string } => {
   const src = String(rawReply || '');
-  if (!config.enabled || !src.trim()) return { thinking: '', cleanedReply: src };
+  if (!config.enabled || config.autoParse === false || !src.trim()) return { thinking: '', cleanedReply: src };
   const { prefix, suffix } = resolveReasoningDelimiters(config, modelId);
   const trimmedPrefix = prefix.trim();
   const trimmedSuffix = suffix.trim();
@@ -194,9 +241,10 @@ export const applyReasoningBackInjectionToMessages = <T extends { role: string; 
     const transformed = transformReasoning ? transformReasoning(rawThought, depthFromLatest) : rawThought;
     const thoughtSnippet = transformed.trim().slice(0, 1_500);
     if (!thoughtSnippet || msg.content.includes(prefix)) return msg;
+    const separator = typeof config.separator === 'string' ? config.separator : '\n';
     return {
       ...msg,
-      content: `${prefix}\n${thoughtSnippet}\n${suffix}\n${msg.content}`,
+      content: `${prefix}\n${thoughtSnippet}\n${suffix}${separator}${msg.content}`,
     };
   });
 };

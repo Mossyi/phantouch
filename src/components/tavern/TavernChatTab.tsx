@@ -231,6 +231,7 @@ import {
   applyReasoningBackInjectionToMessages,
   extractCustomReasoningFromReply,
   loadTavernReasoningTemplateConfig,
+  resolveEffectiveReasoningBackInjectionConfig,
   saveTavernReasoningTemplateConfig,
 } from '../../core/tavern/tavernReasoningTemplates';
 import {
@@ -2926,7 +2927,8 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       charCreatorNotes: activeCard.creatorNotes || '',
       charFirstMessage: activeCard.firstMessage || '',
       charVersion: activeCard.characterVersion || '',
-      mesExamples: activeCard.mesExamples || '',
+      mesExamples: activeCard.mesExamples ? activeCard.mesExamples.replace(/<START>/gi, '').trim() : '',
+      mesExamplesRaw: activeCard.mesExamples || '',
       maxContext: resolvedGenForMacro.contextWindowTokens,
       maxPrompt: resolvedGenForMacro.contextWindowTokens,
       maxResponse: currentGenForMacro.maxTokens,
@@ -5481,12 +5483,15 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       }
       return message;
     });
-    const transformedHistory = currentGenerationConfig.reasoningAddToPrompts
+    const effectiveSceneReasoningCfg = typeof loadTavernReasoningTemplateConfig === 'function'
+      ? resolveEffectiveReasoningBackInjectionConfig(currentGenerationConfig, loadTavernReasoningTemplateConfig())
+      : null;
+    const transformedHistory = effectiveSceneReasoningCfg
+      && effectiveSceneReasoningCfg.includeInContextDepth > 0
       && typeof applyReasoningBackInjectionToMessages === 'function'
-      && typeof loadTavernReasoningTemplateConfig === 'function'
       ? applyReasoningBackInjectionToMessages(
           baseTransformedHistory as TavernStoredMessage[],
-          loadTavernReasoningTemplateConfig(),
+          effectiveSceneReasoningCfg,
           activeModelId,
         ) as ChatMsg[]
       : baseTransformedHistory;
@@ -5748,6 +5753,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
             thinkingBudget: channelCfg.thinkingBudget,
             enablePromptCache: channelCfg.enablePromptCache,
             promptCacheTtl: channelCfg.promptCacheTtl,
+      cachingAtDepth: channelCfg.cachingAtDepth,
             enableWebSearch: channelCfg.enableWebSearch,
             enableLogprobs: channelCfg.enableLogprobs,
             excludeBodyParams: channelCfg.excludeBodyParams,
@@ -10997,20 +11003,26 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
       const personaBeforeAnDepth = personaInjection.beforeAnContext
         ? [{ id: 'persona_before_an', content: personaInjection.beforeAnContext, depth: hasActiveAuthorNote ? authorNoteState.insertionDepth : 2, role: 'system' as const, order: 45 }]
         : [];
+      const personaAfterAnDepth = personaInjection.afterAnContext
+        ? [{ id: 'persona_after_an', content: personaInjection.afterAnContext, depth: hasActiveAuthorNote ? authorNoteState.insertionDepth : 2, role: 'system' as const, order: 205 }]
+        : [];
       const combinedDepthEntries = [
         ...combinedWorldbookResult.depthEntries,
         ...personaInjection.depthEntries,
         ...personaBeforeAnDepth,
+        ...personaAfterAnDepth,
         ...anWorldbookDepthEntries,
         ...stExtDepthEntries,
         ...slashInjectDepthEntries,
       ];
 
-      // ST 1.19 `reasoning.add_to_prompts`：将最近 N 轮助手思维链回传进 Prompt 历史副本
-      if (currentGenerationConfig.reasoningAddToPrompts) {
-        const maxAdds = Math.min(10, Math.max(1, currentGenerationConfig.reasoningMaxAdditions ?? 1));
-        const rPrefix = currentGenerationConfig.reasoningPrefix || '<think>';
-        const rSuffix = currentGenerationConfig.reasoningSuffix || '</think>';
+      // ST 1.19/1.20 `reasoning.add_to_prompts`：统一合成单聊回注配置并遵守自定义分隔符
+      const unifiedReasoningCfg = resolveEffectiveReasoningBackInjectionConfig(currentGenerationConfig, turnReasoningConfig);
+      if (currentGenerationConfig.reasoningAddToPrompts && unifiedReasoningCfg.includeInContextDepth > 0) {
+        const maxAdds = unifiedReasoningCfg.includeInContextDepth;
+        const rPrefix = currentGenerationConfig.reasoningPrefix || unifiedReasoningCfg.prefix || '<think>';
+        const rSuffix = currentGenerationConfig.reasoningSuffix || unifiedReasoningCfg.suffix || '</think>';
+        const rSep = currentGenerationConfig.reasoningSeparator ?? unifiedReasoningCfg.separator ?? '\n\n';
         let added = 0;
         const msgById = new Map(visibleMessagesForScan.map((m) => [m.id, m]));
         for (let idx = transformedMessages.length - 1; idx >= 0 && added < maxAdds; idx -= 1) {
@@ -11020,7 +11032,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
           if (orig?.thinking?.trim()) {
             const wrapped = formatReasoningForPrompt(orig.thinking, rPrefix, rSuffix);
             if (wrapped) {
-              transformedMessages[idx] = { ...tm, content: `${wrapped}\n\n${tm.content}` };
+              transformedMessages[idx] = { ...tm, content: `${wrapped}${rSep}${tm.content}` };
               added += 1;
             }
           }
@@ -11877,6 +11889,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
                 thinkingBudget: channelCfg.thinkingBudget,
                 enablePromptCache: channelCfg.enablePromptCache,
                 promptCacheTtl: channelCfg.promptCacheTtl,
+      cachingAtDepth: channelCfg.cachingAtDepth,
                 enableWebSearch: channelCfg.enableWebSearch,
                 enableLogprobs: channelCfg.enableLogprobs,
                 excludeBodyParams: channelCfg.excludeBodyParams,
@@ -16257,7 +16270,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
               className="hidden"
             />
             <div className="relative min-w-0 flex-1">
-              {!activeAutocomplete && composerMacroForceOpen && (
+              {!activeAutocomplete && (composerMacroForceOpen || input.includes('{{')) && (
                 <div className="absolute bottom-full left-0 right-0 z-40 mb-1">
                   <Suspense fallback={null}>
                     <TavernMacroAutocompletePopover

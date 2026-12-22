@@ -40,7 +40,7 @@ export type TavernJailbreakMarkerId =
   | 'player_profile'
   | 'memory'
   | 'chat_history';
-export type TavernJailbreakTrigger = 'normal' | 'continue' | 'regenerate' | 'group' | 'impersonate' | 'quiet';
+export type TavernJailbreakTrigger = 'normal' | 'continue' | 'regenerate' | 'swipe' | 'group' | 'impersonate' | 'quiet';
 
 export const TAVERN_JAILBREAK_POSITION_LABELS: Record<TavernJailbreakPosition, string> = {
   before_system: '前置系统（角色设定前）',
@@ -67,6 +67,7 @@ export const TAVERN_JAILBREAK_TRIGGER_LABELS: Record<TavernJailbreakTrigger, str
   normal: '正常对话',
   continue: '续写',
   regenerate: '重生成',
+  swipe: '抽卡 (Swipe)',
   group: '群聊',
   impersonate: '代写玩家',
   quiet: '静默生成',
@@ -114,6 +115,8 @@ export interface TavernJailbreakImportedSamplers {
   minP?: number;
   repetitionPenalty?: number;
   seed?: number;
+  /** Wave 59: ST 1.15+ 预设回复详略度（verbosity） */
+  verbosity?: 'auto' | 'low' | 'medium' | 'high';
 }
 
 export interface TavernJailbreakEntry {
@@ -132,6 +135,8 @@ export interface TavernJailbreakEntry {
   triggers?: TavernJailbreakTrigger[];
   /** ST 1.19 forbid_overrides：为 true 时禁止角色卡 system_prompt / post_history_instructions 覆写本条目 */
   forbidOverrides?: boolean;
+  /** Wave 59: 显式 Prompt 缓存断点标记（Anthropic / OpenRouter Claude `cache_control`） */
+  cacheBreakpoint?: boolean;
   content: string;
 }
 
@@ -192,6 +197,8 @@ export interface TavernJailbreakMessage {
   name?: string;
   images?: string[];
   audios?: Array<{ dataUrl: string; mimeType?: string; format?: string; name?: string }>;
+  /** Wave 59: 显式 Prompt 缓存断点标记（供 Anthropic / OpenRouter 适配器挂载 cache_control） */
+  cacheControl?: boolean;
   timestamp?: number;
 }
 
@@ -290,20 +297,22 @@ export const sanitizeTriggers = (value: unknown): TavernJailbreakTrigger[] | und
       ? 'normal'
       : raw === 'continue'
         ? 'continue'
-        : (raw === 'regenerate' || raw === 'swipe')
+        : raw === 'regenerate'
           ? 'regenerate'
-          : raw === 'group'
-            ? 'group'
-            : raw === 'impersonate'
-              ? 'impersonate'
-              : raw === 'quiet'
-                ? 'quiet'
-                : null;
+          : raw === 'swipe'
+            ? 'swipe'
+            : raw === 'group'
+              ? 'group'
+              : raw === 'impersonate'
+                ? 'impersonate'
+                : raw === 'quiet'
+                  ? 'quiet'
+                  : null;
     if (!mapped || seen.has(mapped)) continue;
     seen.add(mapped);
     out.push(mapped);
   }
-  return out.length > 0 && out.length < 6 ? out : undefined;
+  return out.length > 0 && out.length < 7 ? out : undefined;
 };
 
 export const sanitizeStopStrings = (value: unknown): string[] => {
@@ -403,6 +412,10 @@ const sanitizeImportedSamplers = (value: unknown): TavernJailbreakImportedSample
   if (minP !== undefined) out.minP = minP;
   if (repetitionPenalty !== undefined) out.repetitionPenalty = repetitionPenalty;
   if (seed !== undefined) out.seed = seed;
+  const rawVerb = typeof raw.verbosity === 'string' ? raw.verbosity.trim().toLowerCase() : '';
+  if (rawVerb === 'auto' || rawVerb === 'low' || rawVerb === 'medium' || rawVerb === 'high') {
+    out.verbosity = rawVerb;
+  }
   return Object.keys(out).length > 0 ? out : undefined;
 };
 
@@ -575,6 +588,7 @@ export const createEmptyTavernJailbreakEntry = (
     order: boundedOrder(overrides.order, 100),
     ...(triggers ? { triggers } : {}),
     ...(overrides.forbidOverrides === true ? { forbidOverrides: true } : {}),
+    ...(overrides.cacheBreakpoint === true ? { cacheBreakpoint: true } : {}),
     content: typeof overrides.content === 'string'
       ? overrides.content.slice(0, position === 'prefill' ? TAVERN_JAILBREAK_MAX_PREFILL_LENGTH : TAVERN_JAILBREAK_MAX_FIELD_LENGTH)
       : '',
@@ -679,6 +693,7 @@ export const normalizeTavernJailbreakEntry = (
     order: boundedOrder(raw.order, 100),
     ...(triggers ? { triggers } : {}),
     ...(raw.forbidOverrides === true || raw.forbid_overrides === true ? { forbidOverrides: true } : {}),
+    ...(raw.cacheBreakpoint === true || raw.cache_breakpoint === true || Boolean(raw.cache_control) ? { cacheBreakpoint: true } : {}),
     content: typeof raw.content === 'string' ? raw.content.slice(0, maxLen) : '',
   };
 };
@@ -1035,6 +1050,7 @@ const mergeAdjacentMessages = <T extends TavernJailbreakMessage>(
         ...prev,
         ...(item.role === 'user' && (nextImages.length || nextAudios.length) && item.id ? { id: item.id } : {}),
         content: mergedContent,
+        ...(prev.cacheControl || item.cacheControl ? { cacheControl: true } : {}),
         ...(mergedImages ? { images: mergedImages } : {}),
         ...(mergedAudios ? { audios: mergedAudios } : {}),
       };
@@ -1621,13 +1637,13 @@ export const compileTavernJailbreakPayload = <T extends TavernJailbreakMessage>(
         bucket.push({
           order: boundedOrder(entry.order, 100),
           seq: index,
-          msg: { id: `jb_ic_${index}_${now}`, role: entry.role, content: expanded, timestamp: now },
+          msg: { id: `jb_ic_${index}_${now}`, role: entry.role, content: expanded, ...(entry.cacheBreakpoint ? { cacheControl: true } : {}), timestamp: now },
         });
         inChatBuckets.set(targetIndex, bucket);
       } else {
         sequence.push({
           kind: 'msg',
-          msg: { id: `jb_il_${index}_${now}`, role: entry.role, content: expanded, timestamp: now },
+          msg: { id: `jb_il_${index}_${now}`, role: entry.role, content: expanded, ...(entry.cacheBreakpoint ? { cacheControl: true } : {}), timestamp: now },
         });
       }
     });
@@ -2203,6 +2219,7 @@ const parseSillyTavernPreset = (
       order: boundedOrder(raw.injection_order, 100),
       triggers: mappedTriggers,
       forbidOverrides: raw.forbid_overrides === true,
+      cacheBreakpoint: raw.cache_breakpoint === true || Boolean(raw.cache_control),
       content,
     }));
   }
@@ -2545,6 +2562,7 @@ export const exportPresetAsSillyTavernJson = (preset: TavernJailbreakPreset): st
       injection_depth: entry.position === 'in_chat' ? entry.depth : 0,
       injection_order: boundedOrder(entry.order, 100),
       ...(entry.forbidOverrides === true ? { forbid_overrides: true } : {}),
+      ...(entry.cacheBreakpoint === true ? { cache_breakpoint: true } : {}),
       ...(entry.triggers && entry.triggers.length > 0 ? { injection_trigger: entry.triggers } : {}),
     });
     order.push({ identifier: entry.id, enabled: entry.enabled });
@@ -2600,6 +2618,7 @@ export const exportPresetAsSillyTavernJson = (preset: TavernJailbreakPreset): st
     ...(preset.importedSamplers?.minP !== undefined ? { min_p: preset.importedSamplers.minP } : {}),
     ...(preset.importedSamplers?.repetitionPenalty !== undefined ? { repetition_penalty: preset.importedSamplers.repetitionPenalty } : {}),
     ...(preset.importedSamplers?.seed !== undefined ? { seed: preset.importedSamplers.seed } : {}),
+    ...(preset.importedSamplers?.verbosity ? { verbosity: preset.importedSamplers.verbosity } : {}),
     ...(Object.keys(phantouchMeta).length > 0 ? { phantouch_meta: phantouchMeta } : {}),
     ...(preset.regexScripts?.length ? { extensions: { regex_scripts: preset.regexScripts } } : {}),
     ...(preset.wiFormat ? { wi_format: preset.wiFormat } : {}),

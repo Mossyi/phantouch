@@ -61,6 +61,7 @@ export interface LlmGenerationOptions {
   thinkingBudget?: number;
   enablePromptCache?: boolean;
   promptCacheTtl?: '5m' | '1h';
+  cachingAtDepth?: number;
   enableWebSearch?: boolean;
   requestInlineImages?: boolean;
   enableLogprobs?: boolean;
@@ -299,6 +300,9 @@ export const normalizeLlmGenerationOptions = (value: unknown): LlmGenerationOpti
       : {}),
     ...(raw.enablePromptCache === true ? { enablePromptCache: true } : {}),
     ...(raw.promptCacheTtl === '1h' || raw.promptCacheTtl === '5m' ? { promptCacheTtl: raw.promptCacheTtl } : {}),
+    ...(raw.cachingAtDepth !== undefined && raw.cachingAtDepth !== null && Number.isFinite(Number(raw.cachingAtDepth))
+      ? { cachingAtDepth: Math.min(10, Math.max(0, Math.round(Number(raw.cachingAtDepth)))) }
+      : {}),
     ...(raw.enableWebSearch === true ? { enableWebSearch: true } : {}),
     ...(raw.requestInlineImages === true ? { requestInlineImages: true } : {}),
     ...(raw.enableLogprobs === true ? { enableLogprobs: true } : {}),
@@ -1111,6 +1115,7 @@ export class LLMClient {
           thinkingBudget: this.generation.thinkingBudget,
           enablePromptCache: this.generation.enablePromptCache,
           promptCacheTtl: this.generation.promptCacheTtl,
+      cachingAtDepth: this.generation.cachingAtDepth,
           enableWebSearch: this.generation.enableWebSearch,
           requestInlineImages: this.generation.requestInlineImages,
           excludeBodyParams: this.generation.excludeBodyParams,
@@ -1807,7 +1812,7 @@ export class LLMClient {
         ? buildAdvancedOpenAiSamplerBody(this.generation, rawUrl, callCtx.requestMacroContext)
         : {};
       const openRouterCached = includeOpenRouterCache
-        ? applyOpenRouterClaudeCaching(messages, rawUrl, this.config.model || '', this.generation.promptCacheTtl)
+        ? applyOpenRouterClaudeCaching(messages, rawUrl, this.config.model || '', this.generation.promptCacheTtl, this.generation.cachingAtDepth)
         : { messages, applied: false };
       const webSearchExtra: Record<string, unknown> = includeWebSearch
         ? (/openrouter\.ai/i.test(rawUrl)
@@ -1822,6 +1827,9 @@ export class LLMClient {
             model: this.config.model || 'doubao-seed-2.1-lite',
             input: convertChatMessagesToResponsesInput(messages),
             max_output_tokens: this.generation.maxTokens,
+            ...(this.generation.verbosity && this.generation.verbosity !== 'auto'
+              ? { text: { verbosity: this.generation.verbosity } }
+              : {}),
             ...(responsesTools.length > 0 ? { tools: responsesTools } : {}),
           }
         : compiledInstruct
@@ -2181,7 +2189,7 @@ export class LLMClient {
         ? buildAdvancedOpenAiSamplerBody(this.generation, rawUrl, callCtx.requestMacroContext)
         : {};
       const openRouterCached = includeOpenRouterCache
-        ? applyOpenRouterClaudeCaching(messages, rawUrl, this.config.model || '', this.generation.promptCacheTtl)
+        ? applyOpenRouterClaudeCaching(messages, rawUrl, this.config.model || '', this.generation.promptCacheTtl, this.generation.cachingAtDepth)
         : { messages, applied: false };
       const webSearchExtra: Record<string, unknown> = includeWebSearch
         ? (/openrouter\.ai/i.test(rawUrl)

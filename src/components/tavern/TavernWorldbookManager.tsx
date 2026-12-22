@@ -80,6 +80,7 @@ import {
   type WorldbookDuplicatePair,
 } from '../../core/tavern/tavernWorldbookDedupe';
 import { TavernMacroAutocompletePopover } from './TavernMacroAutocomplete';
+import { loadTavernJailbreakConfig, saveTavernJailbreakConfig } from '../../core/tavern/tavernJailbreak';
 
 interface EntryDraft extends TavernWorldbookEntry {
   keywordText: string;
@@ -378,9 +379,10 @@ export const TavernWorldbookManager: React.FC = () => {
         role: entryDraft.role || 'system',
       } : {}),
       ...(entryDraft.selectiveLogic && entryDraft.selectiveLogic !== 'and_any' ? { selectiveLogic: entryDraft.selectiveLogic } : {}),
-      ...(entryDraft.matchWholeWords ? { matchWholeWords: true } : {}),
+      ...(entryDraft.matchWholeWords !== null && entryDraft.matchWholeWords !== undefined ? { matchWholeWords: entryDraft.matchWholeWords } : {}),
       ...(entryDraft.useRegex ? { useRegex: true } : {}),
       ...(entryDraft.probability !== undefined && entryDraft.probability < 100 ? { probability: Math.min(100, Math.max(0, Math.round(entryDraft.probability))) } : {}),
+      ...(entryDraft.useProbability === false ? { useProbability: false } : {}),
       ...(entryDraft.sticky && entryDraft.sticky > 0 ? { sticky: Math.min(50, Math.round(entryDraft.sticky)) } : {}),
       ...(entryDraft.cooldown && entryDraft.cooldown > 0 ? { cooldown: Math.min(50, Math.round(entryDraft.cooldown)) } : {}),
       ...(entryDraft.delay && entryDraft.delay > 0 ? { delay: Math.min(200, Math.round(entryDraft.delay)) } : {}),
@@ -395,6 +397,7 @@ export const TavernWorldbookManager: React.FC = () => {
       ...(entryDraft.scanDepth ? { scanDepth: Math.min(40, Math.max(1, Math.round(entryDraft.scanDepth))) } : {}),
       ...(entryDraft.triggers?.length ? { triggers: entryDraft.triggers } : {}),
       ...(entryDraft.characterFilter ? { characterFilter: entryDraft.characterFilter } : {}),
+      ...(entryDraft.personaFilter ? { personaFilter: entryDraft.personaFilter } : {}),
       ...(entryDraft.matchPersonaDescription ? { matchPersonaDescription: true } : {}),
       ...(entryDraft.matchCharacterDescription ? { matchCharacterDescription: true } : {}),
       ...(entryDraft.matchCharacterPersonality ? { matchCharacterPersonality: true } : {}),
@@ -1411,6 +1414,34 @@ export const TavernWorldbookManager: React.FC = () => {
                 <Trash2 className="h-3.5 w-3.5" />删除
               </button>
             </div>
+            {(() => {
+              const jbCfg = loadTavernJailbreakConfig();
+              const activePreset = jbCfg.presets.find((p) => p.id === jbCfg.activePresetId) || jbCfg.presets[0];
+              if (!activePreset) return null;
+              return (
+                <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/40 px-2.5 py-1.5 text-[9.5px]">
+                  <span className="shrink-0 font-bold text-indigo-800">🧩 世界书包装模板 (wiFormat)：</span>
+                  <input
+                    type="text"
+                    maxLength={200}
+                    defaultValue={activePreset.wiFormat || ''}
+                    key={`${activePreset.id}_${activePreset.wiFormat || ''}`}
+                    placeholder="默认直接拼接；如 [Details:\n{0}]"
+                    onBlur={(e) => {
+                      const nextVal = e.target.value.trim();
+                      if (nextVal === (activePreset.wiFormat || '')) return;
+                      const updated = {
+                        ...jbCfg,
+                        presets: jbCfg.presets.map((p) => (p.id === activePreset.id ? { ...p, wiFormat: nextVal || undefined } : p)),
+                      };
+                      saveTavernJailbreakConfig(updated);
+                      setNotice(nextVal ? '已同步当前预设 wiFormat 模板' : '已重置 wiFormat 为默认');
+                    }}
+                    className="min-w-[160px] flex-1 rounded-lg border border-indigo-200 bg-white px-2 py-1 font-mono text-[9.5px] text-slate-700 outline-none focus:border-indigo-400"
+                  />
+                </div>
+              );
+            })()}
           </section>
 
           <section className="space-y-2.5">
@@ -2703,8 +2734,17 @@ export const TavernWorldbookManager: React.FC = () => {
                 )}
                 <div className="grid grid-cols-4 gap-1.5">
                   <label className="text-[8.5px] font-bold text-slate-500">
-                    概率 %
-                    <input type="number" min="0" max="100" value={entryDraft.probability ?? 100} onChange={(event) => setEntryDraft({ ...entryDraft, probability: Number(event.target.value) })} className="mt-0.5 w-full rounded-lg border border-pink-100 bg-slate-50/50 p-1.5 text-[10px] text-slate-800" />
+                    <span className="flex items-center justify-between gap-1">
+                      <span>概率 %</span>
+                      <input
+                        type="checkbox"
+                        title="启用概率触发（取消勾选则临时跳过概率但保留原百分比）"
+                        checked={entryDraft.useProbability !== false}
+                        onChange={(event) => setEntryDraft({ ...entryDraft, useProbability: event.target.checked })}
+                        className="accent-pink-500 rounded"
+                      />
+                    </span>
+                    <input type="number" min="0" max="100" value={entryDraft.probability ?? 100} onChange={(event) => setEntryDraft({ ...entryDraft, probability: Number(event.target.value) })} className={`mt-0.5 w-full rounded-lg border border-pink-100 bg-slate-50/50 p-1.5 text-[10px] text-slate-800 ${entryDraft.useProbability === false ? 'opacity-50' : ''}`} />
                   </label>
                   <label className="text-[8.5px] font-bold text-slate-500">
                     粘性(轮)
@@ -2744,13 +2784,37 @@ export const TavernWorldbookManager: React.FC = () => {
                       <input type="checkbox" checked={Boolean(entryDraft.vectorized)} onChange={(event) => setEntryDraft({ ...entryDraft, vectorized: event.target.checked })} className="accent-violet-500 rounded" />
                       向量语义激活（无需字面词）
                     </label>
-                    <label className="flex items-center gap-1.5">
-                      <input type="checkbox" checked={entryDraft.caseSensitive} onChange={(event) => setEntryDraft({ ...entryDraft, caseSensitive: event.target.checked })} className="accent-pink-500 rounded" />
-                      区分大小写
+                    <label className="flex items-center justify-between gap-1.5">
+                      <span>区分大小写</span>
+                      <select
+                        aria-label="区分大小写（三态）"
+                        value={entryDraft.caseSensitive === null || entryDraft.caseSensitive === undefined ? 'global' : entryDraft.caseSensitive ? 'true' : 'false'}
+                        onChange={(event) => {
+                          const v = event.target.value;
+                          setEntryDraft({ ...entryDraft, caseSensitive: v === 'global' ? null : v === 'true' });
+                        }}
+                        className="rounded-md border border-pink-100 bg-white px-1.5 py-0.5 text-[8.5px] font-bold text-slate-700"
+                      >
+                        <option value="global">跟随全局</option>
+                        <option value="true">强制区分</option>
+                        <option value="false">强制不区分</option>
+                      </select>
                     </label>
-                    <label className="flex items-center gap-1.5">
-                      <input type="checkbox" checked={Boolean(entryDraft.matchWholeWords)} onChange={(event) => setEntryDraft({ ...entryDraft, matchWholeWords: event.target.checked })} className="accent-pink-500 rounded" />
-                      整词匹配
+                    <label className="flex items-center justify-between gap-1.5">
+                      <span>整词匹配</span>
+                      <select
+                        aria-label="整词匹配（三态）"
+                        value={entryDraft.matchWholeWords === null || entryDraft.matchWholeWords === undefined ? 'global' : entryDraft.matchWholeWords ? 'true' : 'false'}
+                        onChange={(event) => {
+                          const v = event.target.value;
+                          setEntryDraft({ ...entryDraft, matchWholeWords: v === 'global' ? null : v === 'true' });
+                        }}
+                        className="rounded-md border border-pink-100 bg-white px-1.5 py-0.5 text-[8.5px] font-bold text-slate-700"
+                      >
+                        <option value="global">跟随全局</option>
+                        <option value="true">强制开启</option>
+                        <option value="false">强制关闭</option>
+                      </select>
                     </label>
                     <label className="flex items-center gap-1.5">
                       <input type="checkbox" checked={Boolean(entryDraft.useRegex)} onChange={(event) => setEntryDraft({ ...entryDraft, useRegex: event.target.checked })} className="accent-pink-500 rounded" />
@@ -2872,15 +2936,15 @@ export const TavernWorldbookManager: React.FC = () => {
                     </div>
                     <div className="rounded-lg border border-indigo-100 bg-white/80 p-2 space-y-1.5">
                       <div className="flex items-center justify-between">
-                        <span className="font-bold text-slate-600">角色过滤 (Character Filter)</span>
+                        <span className="font-bold text-slate-600">角色过滤 (ST 1.20 三态 Character Filter)</span>
                         <label className="flex items-center gap-1 text-[9px] font-semibold text-rose-600 cursor-pointer">
                           <input
                             type="checkbox"
                             checked={Boolean(entryDraft.characterFilter?.isExclude)}
                             onChange={(e) => {
                               const prev = entryDraft.characterFilter || {};
-                              const next = { ...prev, isExclude: e.target.checked };
-                              const empty = !next.isExclude && !(next.names?.length) && !(next.tags?.length);
+                              const next = { ...prev, isExclude: e.target.checked || undefined };
+                              const empty = !next.isExclude && !(next.names?.length) && !(next.tags?.length) && !(next.requiredNames?.length) && !(next.requiredTags?.length) && !(next.excludedNames?.length) && !(next.excludedTags?.length);
                               setEntryDraft({ ...entryDraft, characterFilter: empty ? undefined : next });
                             }}
                             className="accent-rose-500 rounded"
@@ -2896,10 +2960,10 @@ export const TavernWorldbookManager: React.FC = () => {
                             const names = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
                             const prev = entryDraft.characterFilter || {};
                             const next = { ...prev, names: names.length > 0 ? names : undefined };
-                            const empty = !next.isExclude && !(next.names?.length) && !(next.tags?.length);
+                            const empty = !next.isExclude && !(next.names?.length) && !(next.tags?.length) && !(next.requiredNames?.length) && !(next.requiredTags?.length) && !(next.excludedNames?.length) && !(next.excludedTags?.length);
                             setEntryDraft({ ...entryDraft, characterFilter: empty ? undefined : next });
                           }}
-                          placeholder="限定角色名（逗号分隔，如：莲, Ren）"
+                          placeholder="任一角色名 one_of（逗号分隔，如：莲, Ren）"
                           className="w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[9.5px]"
                         />
                         <input
@@ -2909,11 +2973,84 @@ export const TavernWorldbookManager: React.FC = () => {
                             const tags = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
                             const prev = entryDraft.characterFilter || {};
                             const next = { ...prev, tags: tags.length > 0 ? tags : undefined };
-                            const empty = !next.isExclude && !(next.names?.length) && !(next.tags?.length);
+                            const empty = !next.isExclude && !(next.names?.length) && !(next.tags?.length) && !(next.requiredNames?.length) && !(next.requiredTags?.length) && !(next.excludedNames?.length) && !(next.excludedTags?.length);
                             setEntryDraft({ ...entryDraft, characterFilter: empty ? undefined : next });
                           }}
-                          placeholder="限定角色标签（逗号分隔，如：幻想, RPG）"
+                          placeholder="任一角色标签 one_of（逗号分隔，如：幻想, RPG）"
                           className="w-full rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[9.5px]"
+                        />
+                        <input
+                          type="text"
+                          value={(entryDraft.characterFilter?.requiredTags || []).join(', ')}
+                          onChange={(e) => {
+                            const requiredTags = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+                            const prev = entryDraft.characterFilter || {};
+                            const next = { ...prev, requiredTags: requiredTags.length > 0 ? requiredTags : undefined };
+                            const empty = !next.isExclude && !(next.names?.length) && !(next.tags?.length) && !(next.requiredNames?.length) && !(next.requiredTags?.length) && !(next.excludedNames?.length) && !(next.excludedTags?.length);
+                            setEntryDraft({ ...entryDraft, characterFilter: empty ? undefined : next });
+                          }}
+                          placeholder="必含标签 required（AND，全部满足才触发）"
+                          className="w-full rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[9.5px]"
+                        />
+                        <input
+                          type="text"
+                          value={(entryDraft.characterFilter?.excludedNames || []).join(', ')}
+                          onChange={(e) => {
+                            const excludedNames = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+                            const prev = entryDraft.characterFilter || {};
+                            const next = { ...prev, excludedNames: excludedNames.length > 0 ? excludedNames : undefined };
+                            const empty = !next.isExclude && !(next.names?.length) && !(next.tags?.length) && !(next.requiredNames?.length) && !(next.requiredTags?.length) && !(next.excludedNames?.length) && !(next.excludedTags?.length);
+                            setEntryDraft({ ...entryDraft, characterFilter: empty ? undefined : next });
+                          }}
+                          placeholder="排除角色名 excluded（NOT，命中即跳过）"
+                          className="w-full rounded-lg border border-rose-200 bg-white px-2 py-1 text-[9.5px]"
+                        />
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-violet-100 bg-white/80 p-2 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-slate-600">玩家人设过滤 (ST 1.20 Persona Filter)</span>
+                        <label className="flex items-center gap-1 text-[9px] font-semibold text-rose-600 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(entryDraft.personaFilter?.isExclude)}
+                            onChange={(e) => {
+                              const prev = entryDraft.personaFilter || {};
+                              const next = { ...prev, isExclude: e.target.checked || undefined };
+                              const empty = !next.isExclude && !(next.names?.length) && !(next.requiredNames?.length) && !(next.excludedNames?.length);
+                              setEntryDraft({ ...entryDraft, personaFilter: empty ? undefined : next });
+                            }}
+                            className="accent-rose-500 rounded"
+                          />
+                          反选排除
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                        <input
+                          type="text"
+                          value={(entryDraft.personaFilter?.names || []).join(', ')}
+                          onChange={(e) => {
+                            const names = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+                            const prev = entryDraft.personaFilter || {};
+                            const next = { ...prev, names: names.length > 0 ? names : undefined };
+                            const empty = !next.isExclude && !(next.names?.length) && !(next.requiredNames?.length) && !(next.excludedNames?.length);
+                            setEntryDraft({ ...entryDraft, personaFilter: empty ? undefined : next });
+                          }}
+                          placeholder="限定玩家人设名 one_of（逗号分隔）"
+                          className="w-full rounded-lg border border-violet-200 bg-white px-2 py-1 text-[9.5px]"
+                        />
+                        <input
+                          type="text"
+                          value={(entryDraft.personaFilter?.excludedNames || []).join(', ')}
+                          onChange={(e) => {
+                            const excludedNames = e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+                            const prev = entryDraft.personaFilter || {};
+                            const next = { ...prev, excludedNames: excludedNames.length > 0 ? excludedNames : undefined };
+                            const empty = !next.isExclude && !(next.names?.length) && !(next.requiredNames?.length) && !(next.excludedNames?.length);
+                            setEntryDraft({ ...entryDraft, personaFilter: empty ? undefined : next });
+                          }}
+                          placeholder="排除玩家人设 excluded（逗号分隔）"
+                          className="w-full rounded-lg border border-rose-200 bg-white px-2 py-1 text-[9.5px]"
                         />
                       </div>
                     </div>

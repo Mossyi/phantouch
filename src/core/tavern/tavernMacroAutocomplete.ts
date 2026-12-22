@@ -42,8 +42,11 @@ export const BUILTIN_MACRO_SUGGESTIONS: readonly TavernMacroSuggestion[] = [
   { token: '{{getglobalvar::}}', insertText: '{{getglobalvar::}}', category: 'var', description: '读取跨角色全局变量', cursorOffset: -2 },
   { token: '{{setglobalvar::k::v}}', insertText: '{{setglobalvar::key::value}}', category: 'var', description: '写入跨角色全局变量', cursorOffset: -9 },
   { token: '{{addglobalvar::k::1}}', insertText: '{{addglobalvar::key::1}}', category: 'var', description: '累加跨角色全局变量', cursorOffset: -5 },
+  { token: '{{.var = val}}', insertText: '{{.key = value}}', category: 'var', description: 'Macros 2.0 局部变量简写赋值（支持 +=）', cursorOffset: -2 },
+  { token: '{{$global = val}}', insertText: '{{$key = value}}', category: 'var', description: 'Macros 2.0 全局变量简写赋值（支持 +=）', cursorOffset: -2 },
   // 逻辑与随机
-  { token: '{{if ...}}...{{/if}}', insertText: '{{if }}...{{/if}}', category: 'logic', description: 'Macros 2.0 条件分支', cursorOffset: -12 },
+  { token: '{{if ...}}...{{/if}}', insertText: '{{if }}...{{elseif }}...{{else}}...{{/if}}', category: 'logic', description: 'Macros 2.0 多分支条件', cursorOffset: -36 },
+  { token: '{{hasExtension::}}', insertText: '{{hasExtension::}}', category: 'logic', description: '检查是否已启用指定扩展名', cursorOffset: -2 },
   { token: '{{#if ...}}...{{:else}}...{{/if}}', insertText: '{{#if }}...{{:else}}...{{/if}}', category: 'logic', description: 'CBS 带 else 条件块', cursorOffset: -24 },
   { token: '{{? expr}}', insertText: '{{? 1 + 1}}', category: 'logic', description: '安全算术/逻辑表达式求值', cursorOffset: -2 },
   { token: '{{random::a::b}}', insertText: '{{random::A::B}}', category: 'logic', description: '每次生成随机选一项', cursorOffset: -2 },

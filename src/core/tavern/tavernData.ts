@@ -444,6 +444,9 @@ export const normalizeTavernModelConfig = (value: unknown): TavernModelConfig =>
     ...(thinkingBudget ? { thinkingBudget } : {}),
     ...(raw.enablePromptCache === true ? { enablePromptCache: true } : {}),
     ...(raw.promptCacheTtl === '1h' || raw.promptCacheTtl === '5m' ? { promptCacheTtl: raw.promptCacheTtl } : {}),
+    ...(raw.cachingAtDepth !== undefined && raw.cachingAtDepth !== null && Number.isFinite(Number(raw.cachingAtDepth))
+      ? { cachingAtDepth: Math.min(10, Math.max(0, Math.round(Number(raw.cachingAtDepth)))) }
+      : {}),
     ...(raw.enableWebSearch === true ? { enableWebSearch: true } : {}),
     ...(raw.enableLogprobs === true ? { enableLogprobs: true } : {}),
     ...(raw.enableToolCalling === true ? { enableToolCalling: true } : {}),

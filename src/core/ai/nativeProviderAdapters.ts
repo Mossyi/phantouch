@@ -6,7 +6,7 @@ import { compileInstructPrompt, type InstructTemplateId } from './instructTempla
 export { sanitizeApiKeyForHeader };
 
 export type LlmApiProtocol = 'openai' | 'anthropic' | 'gemini' | 'text_completion';
-export type LlmReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high';
+export type LlmReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type LlmFinishReason = 'stop' | 'length' | 'content_filter' | 'tool_calls';
 
 export const normalizeLlmFinishReason = (raw: unknown): LlmFinishReason | undefined => {
@@ -85,6 +85,8 @@ export interface NativeAdapterCallParams {
   enablePromptCache?: boolean;
   /** ST 1.19 Claude Prompt Caching TTL（默认 5m，长停顿 RP 可选 1h） */
   promptCacheTtl?: '5m' | '1h';
+  /** Wave 59: ST 可配置 Prompt 缓存滚动深度（0..10，默认 2） */
+  cachingAtDepth?: number;
   /** ST 1.19 联网搜索开关（Gemini google_search / Anthropic web_search_20250305 / OpenRouter web plugin） */
   enableWebSearch?: boolean;
   /** ST 1.19 `openai.js: request_images`：请求原生多模态生图返回（Gemini responseModalities / OpenRouter modalities） */
@@ -392,8 +394,14 @@ const sanitizeGeminiToolSchema = (schema: unknown, depth = 0): Record<string, un
 };
 
 export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, stream: boolean): Record<string, unknown> => {
-  const systemParts: string[] = [];
+  const systemEntries: Array<{ text: string; cacheControl?: boolean }> = [];
   const rawTurns: Array<{ role: 'user' | 'assistant'; content: any[] }> = [];
+  const useCache = params.enablePromptCache === true;
+  const cacheControlObj: Record<string, string> = params.promptCacheTtl === '1h'
+    ? { type: 'ephemeral', ttl: '1h' }
+    : { type: 'ephemeral' };
+  let cacheBreakpointsUsed = 0;
+  const MAX_ANTHROPIC_CACHE_BREAKPOINTS = 4;
 
   const toAnthropicContentBlocks = (rawContent: unknown): any[] => {
     if (typeof rawContent === 'string') {
@@ -432,14 +440,19 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
       if (!text) continue;
       // 仅前导 system 归入顶层 system 参数；对话中途（@D 深度注入/作者注释）转为 user 保持原位置且不破坏 Claude 前缀缓存
       if (rawTurns.length === 0) {
-        systemParts.push(text);
+        systemEntries.push({ text, cacheControl: msg.cacheControl === true });
         continue;
+      }
+      const sysBlock: Record<string, unknown> = { type: 'text', text };
+      if (useCache && msg.cacheControl === true && cacheBreakpointsUsed < MAX_ANTHROPIC_CACHE_BREAKPOINTS) {
+        sysBlock.cache_control = { ...cacheControlObj };
+        cacheBreakpointsUsed += 1;
       }
       const prev = rawTurns[rawTurns.length - 1];
       if (prev && prev.role === 'user') {
-        prev.content.push({ type: 'text', text });
+        prev.content.push(sysBlock);
       } else {
-        rawTurns.push({ role: 'user', content: [{ type: 'text', text }] });
+        rawTurns.push({ role: 'user', content: [sysBlock] });
       }
       continue;
     }
@@ -480,6 +493,13 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
       }
     }
     if (blocks.length === 0) continue;
+    if (useCache && msg.cacheControl === true && cacheBreakpointsUsed < MAX_ANTHROPIC_CACHE_BREAKPOINTS) {
+      const lastBlk = blocks[blocks.length - 1];
+      if (lastBlk && typeof lastBlk === 'object' && !lastBlk.cache_control) {
+        lastBlk.cache_control = { ...cacheControlObj };
+        cacheBreakpointsUsed += 1;
+      }
+    }
     const prev = rawTurns[rawTurns.length - 1];
     if (prev && prev.role === role) {
       prev.content.push(...blocks);
@@ -492,13 +512,45 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
     rawTurns.unshift({ role: 'user', content: [{ type: 'text', text: '[Start conversation]' }] });
   }
 
-  // 对齐 SillyTavern 1.19 `cachingAtDepthForClaude`：
-  // 跳过末尾 Assistant Prefill，在 depth=0 与 depth=2 放双滚动断点，确保正常回合与 Swipe/重生成均命中前缀缓存（省 70%-90% 费用）
-  const useCache = params.enablePromptCache === true;
-  const cacheControlObj = params.promptCacheTtl === '1h'
-    ? { type: 'ephemeral', ttl: '1h' }
-    : { type: 'ephemeral' };
-  if (useCache && rawTurns.length >= 2) {
+  // 对齐 SillyTavern 1.19/1.20 `cachingAtDepthForClaude`：
+  // 跳过末尾 Assistant Prefill，在 depth=0 与可配置的 cachingAtDepth（默认 2）放滚动断点，严守 Anthropic 最多 4 处 cache_control 上限
+  const hasExplicitSystemBreakpoint = systemEntries.some((s) => s.cacheControl);
+  const systemBlocks: Array<{ type: 'text'; text: string; cache_control?: Record<string, string> }> = [];
+  if (systemEntries.length > 0) {
+    if (useCache && hasExplicitSystemBreakpoint) {
+      let acc: string[] = [];
+      for (const s of systemEntries) {
+        acc.push(s.text);
+        if (s.cacheControl && cacheBreakpointsUsed < MAX_ANTHROPIC_CACHE_BREAKPOINTS) {
+          systemBlocks.push({ type: 'text', text: acc.join('\n\n'), cache_control: { ...cacheControlObj } });
+          cacheBreakpointsUsed += 1;
+          acc = [];
+        }
+      }
+      if (acc.length > 0) {
+        const tail: { type: 'text'; text: string; cache_control?: Record<string, string> } = { type: 'text', text: acc.join('\n\n') };
+        if (cacheBreakpointsUsed < MAX_ANTHROPIC_CACHE_BREAKPOINTS) {
+          tail.cache_control = { ...cacheControlObj };
+          cacheBreakpointsUsed += 1;
+        }
+        systemBlocks.push(tail);
+      }
+    } else {
+      const joined = systemEntries.map((s) => s.text).join('\n\n').trim();
+      if (joined) {
+        const blk: { type: 'text'; text: string; cache_control?: Record<string, string> } = { type: 'text', text: joined };
+        if (useCache && cacheBreakpointsUsed < MAX_ANTHROPIC_CACHE_BREAKPOINTS) {
+          blk.cache_control = { ...cacheControlObj };
+          cacheBreakpointsUsed += 1;
+        }
+        systemBlocks.push(blk);
+      }
+    }
+  }
+  const targetCacheDepth = typeof params.cachingAtDepth === 'number' && Number.isFinite(params.cachingAtDepth)
+    ? Math.min(10, Math.max(0, Math.round(params.cachingAtDepth)))
+    : 2;
+  if (useCache && rawTurns.length >= 2 && cacheBreakpointsUsed < MAX_ANTHROPIC_CACHE_BREAKPOINTS) {
     let passedPrefill = false;
     let depth = 0;
     let prevRole = '';
@@ -509,13 +561,14 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
       }
       passedPrefill = true;
       if (turn.role !== prevRole) {
-        if (depth === 0 || depth === 2) {
+        if ((depth === 0 || depth === targetCacheDepth) && cacheBreakpointsUsed < MAX_ANTHROPIC_CACHE_BREAKPOINTS) {
           const lastBlock = turn.content[turn.content.length - 1];
-          if (lastBlock && typeof lastBlock === 'object') {
+          if (lastBlock && typeof lastBlock === 'object' && !lastBlock.cache_control) {
             lastBlock.cache_control = { ...cacheControlObj };
+            cacheBreakpointsUsed += 1;
           }
         }
-        if (depth >= 2) break;
+        if (depth >= targetCacheDepth) break;
         depth += 1;
         prevRole = turn.role;
       }
@@ -561,7 +614,7 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
     ? Math.max(params.maxTokens, thinkingBudget + 1024)
     : params.maxTokens;
 
-  const systemJoined = systemParts.join('\n\n').trim();
+  const systemJoined = systemEntries.map((s) => s.text).join('\n\n').trim();
   const existingTools = Array.isArray(params.customBody?.tools) ? [...(params.customBody!.tools as any[])] : [];
   if (Array.isArray(params.tools) && params.tools.length > 0) {
     const existingNames = new Set(existingTools.map((t: any) => String(t?.name || '')).filter(Boolean));
@@ -581,7 +634,12 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
   if (params.enableWebSearch && !existingTools.some((t: any) => String(t?.type || '').startsWith('web_search'))) {
     existingTools.push({ type: 'web_search_20250305', name: 'web_search', max_uses: 3 });
   }
-  const adaptiveEffort = params.reasoningEffort === 'minimal' ? 'low' : params.reasoningEffort;
+  const adaptiveEffort = params.reasoningEffort === 'minimal'
+    ? 'low'
+    : params.reasoningEffort === 'xhigh'
+      ? 'max'
+      : params.reasoningEffort;
+  const includeEffortOutputConfig = isAdaptiveClaude && Boolean(adaptiveEffort && adaptiveEffort !== 'none');
   const body: Record<string, unknown> = {
     ...(params.customBody || {}),
     model: params.model,
@@ -592,12 +650,15 @@ export const buildAnthropicMessagesPayload = (params: NativeAdapterCallParams, s
     ...(systemJoined
       ? {
           system: useCache
-            ? [{ type: 'text', text: systemJoined, cache_control: { ...cacheControlObj } }]
+            ? systemBlocks
             : systemJoined,
         }
       : {}),
     ...(thinkingBudget > 0
-      ? { thinking: { type: 'enabled', budget_tokens: thinkingBudget } }
+      ? {
+          thinking: { type: 'enabled', budget_tokens: thinkingBudget },
+          ...(includeEffortOutputConfig ? { output_config: { effort: adaptiveEffort } } : {}),
+        }
       : useAdaptiveThinking
         ? {
             thinking: { type: 'adaptive' },
@@ -623,6 +684,7 @@ export const applyOpenRouterClaudeCaching = (
   baseUrl: string,
   model: string,
   promptCacheTtl?: '5m' | '1h',
+  cachingAtDepth?: number,
 ): { messages: any[]; applied: boolean } => {
   if (!Array.isArray(messages) || messages.length === 0) return { messages, applied: false };
   const isOpenRouter = /openrouter\.ai/i.test(baseUrl || '');
@@ -662,24 +724,46 @@ export const applyOpenRouterClaudeCaching = (
   };
 
   let applied = false;
+  let breakpointsUsed = 0;
+  const MAX_BREAKPOINTS = 4;
+  // 0. 显式 cacheControl 断点（来自 Prompt Manager 条目级 cacheBreakpoint）
+  for (const m of cloned) {
+    if (breakpointsUsed >= MAX_BREAKPOINTS) break;
+    if (m && m.cacheControl === true) {
+      delete m.cacheControl;
+      if (markMessageCacheControl(m)) {
+        applied = true;
+        breakpointsUsed += 1;
+      }
+    }
+  }
   // 1. 缓存首个 system 消息
   const firstSys = cloned.find((m) => m && (m.role === 'system' || m.role === 'developer'));
-  if (firstSys && markMessageCacheControl(firstSys)) applied = true;
+  if (firstSys && breakpointsUsed < MAX_BREAKPOINTS && markMessageCacheControl(firstSys)) {
+    applied = true;
+    breakpointsUsed += 1;
+  }
 
-  // 2. 双滚动历史断点（depth=0 与 depth=2，跳过末尾 Assistant Prefill）
+  // 2. 双滚动历史断点（depth=0 与可配置的 cachingAtDepth，默认 2，跳过末尾 Assistant Prefill）
+  const targetDepth = typeof cachingAtDepth === 'number' && Number.isFinite(cachingAtDepth)
+    ? Math.min(10, Math.max(0, Math.round(cachingAtDepth)))
+    : 2;
   let passedPrefill = false;
   let depth = 0;
   let prevRole = '';
-  for (let i = cloned.length - 1; i >= 0; i -= 1) {
+  for (let i = cloned.length - 1; i >= 0 && breakpointsUsed < MAX_BREAKPOINTS; i -= 1) {
     const m = cloned[i];
     if (!m || m.role === 'system' || m.role === 'developer' || m.role === 'tool') continue;
     if (!passedPrefill && m.role === 'assistant') continue;
     passedPrefill = true;
     if (m.role !== prevRole) {
-      if (depth === 0 || depth === 2) {
-        if (markMessageCacheControl(m)) applied = true;
+      if (depth === 0 || depth === targetDepth) {
+        if (markMessageCacheControl(m)) {
+          applied = true;
+          breakpointsUsed += 1;
+        }
       }
-      if (depth >= 2) break;
+      if (depth >= targetDepth) break;
       depth += 1;
       prevRole = m.role;
     }
@@ -822,9 +906,12 @@ export const buildGeminiGeneratePayload = (params: NativeAdapterCallParams): Rec
 
   if (isGemini3 && params.reasoningEffort && params.reasoningEffort !== 'none') {
     const isGemini3Pro = /gemini-3(?:\.\d+)?-pro/i.test(params.model || '');
-    const level = isGemini3Pro
-      ? (params.reasoningEffort === 'minimal' ? 'low' : params.reasoningEffort === 'medium' ? 'high' : params.reasoningEffort)
+    const normalizedEffort = (params.reasoningEffort === 'xhigh' || params.reasoningEffort === 'max')
+      ? 'high'
       : params.reasoningEffort;
+    const level = isGemini3Pro
+      ? (normalizedEffort === 'minimal' ? 'low' : normalizedEffort === 'medium' ? 'high' : normalizedEffort)
+      : normalizedEffort;
     generationConfig.thinkingConfig = {
       thinkingLevel: level,
       includeThoughts: true,
@@ -885,7 +972,7 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   if (params.enablePromptCache && params.promptCacheTtl === '1h') {
     betaFlags.push('extended-cache-ttl-2025-04-11');
   }
-  if (/claude-(?:opus-4-[67]|sonnet-4-6|opus-5|sonnet-5|fable)/i.test(params.model || '') && params.reasoningEffort && params.reasoningEffort !== 'none' && !(params.thinkingBudget && params.thinkingBudget >= 1024)) {
+  if (/claude-(?:opus-4-[67]|sonnet-4-6|opus-5|sonnet-5|fable)/i.test(params.model || '') && params.reasoningEffort && params.reasoningEffort !== 'none') {
     betaFlags.push('effort-2025-11-24');
   }
   if (Number(body.max_tokens) > 8_192) {

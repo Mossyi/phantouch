@@ -1597,6 +1597,45 @@ export const TavernApiTab: React.FC = () => {
                   placeholder="https://api.openai.com/v1"
                   className="mt-1 w-full rounded-xl border border-pink-100 bg-pink-50/20 px-3 py-2 font-mono text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-pink-400 focus:bg-white focus:ring-2 focus:ring-pink-200/50 transition"
                 />
+                <div className="mt-1.5 flex flex-wrap items-center gap-1" data-testid="st-provider-quick-endpoints">
+                  <span className="text-[9.5px] font-bold text-slate-400">快捷节点:</span>
+                  {([
+                    ['OpenRouter', 'openai', 'https://openrouter.ai/api/v1', 'anthropic/claude-sonnet-4.6'],
+                    ['DeepSeek', 'openai', 'https://api.deepseek.com/v1', 'deepseek-chat'],
+                    ['硅基(国内)', 'openai', 'https://api.siliconflow.cn/v1', 'deepseek-ai/DeepSeek-V3.2'],
+                    ['硅基(国际)', 'openai', 'https://api.siliconflow.com/v1', 'deepseek-ai/DeepSeek-V3.2'],
+                    ['MiniMax', 'openai', 'https://api.minimax.chat/v1', 'MiniMax-M1'],
+                    ['智谱 GLM', 'openai', 'https://open.bigmodel.cn/api/paas/v4', 'glm-4.5'],
+                    ['Claude 原生', 'anthropic', 'https://api.anthropic.com/v1', 'claude-sonnet-4-6'],
+                    ['Gemini 原生', 'gemini', 'https://generativelanguage.googleapis.com/v1beta', 'gemini-2.5-pro'],
+                  ] as Array<[string, TavernApiProtocol, string, string]>).map(([label, proto, url, recModel]) => (
+                    <button
+                      key={label}
+                      type="button"
+                      onClick={() => setConfig((current) => {
+                        const next: TavernModelConfig = {
+                          ...current,
+                          protocol: proto,
+                          baseUrl: url,
+                          model: recModel,
+                          enablePromptCache: proto === 'anthropic' ? (current.enablePromptCache ?? true) : current.enablePromptCache,
+                        };
+                        const sameScope = getTavernCredentialScope(current) === getTavernCredentialScope(next);
+                        if (!sameScope && current.apiKey.trim()) {
+                          setModelMessage('已切换厂商节点，为防止密钥跨域名泄露已清空旧 Key');
+                        }
+                        return sameScope ? next : { ...next, apiKey: '', rememberApiKey: false };
+                      })}
+                      className={`rounded-lg border px-1.5 py-0.5 text-[9px] font-bold transition ${
+                        config.baseUrl.trim() === url
+                          ? 'border-pink-400 bg-pink-50 text-pink-700'
+                          : 'border-slate-200 bg-white text-slate-600 hover:border-pink-200 hover:text-pink-600'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div>
                 <div className="flex items-center justify-between gap-2">
@@ -1711,6 +1750,21 @@ export const TavernApiTab: React.FC = () => {
                                 {ttl === '1h' ? '1 小时（长停顿 RP 推荐）' : '5 分钟（默认）'}
                               </button>
                             ))}
+                            <label className="ml-auto inline-flex items-center gap-1 text-[9.5px] font-bold text-emerald-800">
+                              <span>滚动深度</span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={10}
+                                value={config.cachingAtDepth ?? 2}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  setConfig({ ...config, cachingAtDepth: raw === '' ? undefined : Math.min(10, Math.max(0, Math.round(Number(raw) || 0))) });
+                                }}
+                                title="ST cachingAtDepth：第 2 个滚动缓存断点所在对话深度（默认 2，0=仅缓存末条）"
+                                className="w-11 rounded-lg border border-emerald-200 bg-white px-1.5 py-0.5 text-center font-mono text-[10px] text-emerald-900"
+                              />
+                            </label>
                           </div>
                         )}
                       </div>
@@ -1845,6 +1899,8 @@ export const TavernApiTab: React.FC = () => {
                           <option value="low">低 (low)</option>
                           <option value="medium">中 (medium)</option>
                           <option value="high">高 (high)</option>
+                          <option value="xhigh">极高 (xhigh)</option>
+                          <option value="max">极限 (max · Claude/Opus)</option>
                         </select>
                       </div>
                       <div>
@@ -3488,6 +3544,42 @@ export const TavernApiTab: React.FC = () => {
                           <option value={1}>最近 1 轮</option>
                           <option value={2}>最近 2 轮</option>
                           <option value={3}>最近 3 轮</option>
+                          <option value={5}>最近 5 轮</option>
+                          <option value={10}>最近 10 轮</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-[10px] font-semibold text-slate-700">
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={reasoningTemplate.autoParse !== false}
+                          onChange={(e) => setReasoningTemplate(saveTavernReasoningTemplateConfig({ autoParse: e.target.checked }))}
+                          className="h-3.5 w-3.5 rounded accent-indigo-600"
+                        />
+                        自动解析思考标签（auto_parse）
+                      </label>
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={reasoningTemplate.showHidden === true}
+                          onChange={(e) => setReasoningTemplate(saveTavernReasoningTemplateConfig({ showHidden: e.target.checked }))}
+                          className="h-3.5 w-3.5 rounded accent-indigo-600"
+                        />
+                        保留空思考块占位（show_hidden）
+                      </label>
+                      <label className="inline-flex items-center gap-1 text-[9.5px] font-bold text-slate-600">
+                        <span>分隔符</span>
+                        <select
+                          aria-label="思考块与正文分隔符"
+                          value={reasoningTemplate.separator ?? '\n'}
+                          onChange={(e) => setReasoningTemplate(saveTavernReasoningTemplateConfig({ separator: e.target.value }))}
+                          className="rounded-lg border border-indigo-200 bg-white px-1.5 py-0.5 font-mono text-[9.5px] text-indigo-700"
+                        >
+                          <option value={'\n'}>单换行 (\n · 默认)</option>
+                          <option value={'\n\n'}>双换行 (\n\n)</option>
+                          <option value={' '}>空格</option>
+                          <option value={''}>紧密无间隔</option>
                         </select>
                       </label>
                     </div>

@@ -104,7 +104,7 @@ export const KNOWN_STSCRIPT_COMMANDS = new Set([
   'member-disable', 'member-enable', 'member-trigger', 'note-depth', 'note-pos', 'getchatname', 'renamechat',
   'foreach', 'return', 'regex', 'regex-preset', 'qr-set-on', 'qr-set-off', 'qr-chat-set-on', 'qr-chat-set-off', 'newchat',
   'checkpoint-create', 'checkpoint-go', 'guided', 'swipe-go', 'swipe-del', 'reasoning-get', 'reasoning-set', 'char-set', 'bg-folder', 'sysprompt-override',
-  'desc-switch', 'bgm', 'arena', 'transfer',
+  'desc-switch', 'bgm', 'arena', 'transfer', 'reroll-pick',
 ]);
 
 /**

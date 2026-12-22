@@ -299,6 +299,7 @@ export const buildWorldBookInjection = (
     scenario: card.scenario,
     creatorNotes: card.creatorNotes,
     personaDescription: macroContext?.persona,
+    personaName: macroContext?.user,
     ...options?.scanData,
   };
   return buildTavernWorldbookInjection(
@@ -368,6 +369,7 @@ export const resolveCombinedWorldbookInjection = (
     scenario: card.scenario,
     creatorNotes: card.creatorNotes,
     personaDescription: macroContext?.persona,
+    personaName: macroContext?.user,
     ...options?.scanData,
   };
   const buildSyntheticCardBook = (targetCard: TavernCharacterCard): TavernWorldbook | null => {

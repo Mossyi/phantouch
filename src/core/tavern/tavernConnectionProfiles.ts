@@ -26,6 +26,8 @@ export interface TavernConnectionProfile {
   thinkingBudget?: number;
   enablePromptCache?: boolean;
   promptCacheTtl?: '5m' | '1h';
+  /** Wave 59: ST 可配置 Prompt 缓存滚动深度（0..10，默认 2） */
+  cachingAtDepth?: number;
   enableWebSearch?: boolean;
   enableLogprobs?: boolean;
   enableToolCalling?: boolean;
@@ -97,7 +99,7 @@ export const normalizeProtocol = (value: unknown): TavernApiProtocol => (
 );
 
 export const normalizeReasoningEffort = (value: unknown): TavernReasoningEffort | undefined => (
-  value === 'none' || value === 'minimal' || value === 'low' || value === 'medium' || value === 'high'
+  value === 'none' || value === 'minimal' || value === 'low' || value === 'medium' || value === 'high' || value === 'xhigh' || value === 'max'
     ? value
     : undefined
 );
@@ -220,6 +222,10 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
   const customHeaders = normalizeCustomHeaders(raw.customHeaders);
   const customBody = normalizeCustomBody(raw.customBody);
   const promptCacheTtl: '5m' | '1h' | undefined = raw.promptCacheTtl === '1h' ? '1h' : (raw.promptCacheTtl === '5m' ? '5m' : undefined);
+  const rawCacheDepth = raw.cachingAtDepth;
+  const cachingAtDepth = rawCacheDepth !== undefined && rawCacheDepth !== null && rawCacheDepth !== '' && Number.isFinite(Number(rawCacheDepth))
+    ? Math.min(10, Math.max(0, Math.round(Number(rawCacheDepth))))
+    : undefined;
   const excludeBodyParams = Array.isArray(raw.excludeBodyParams)
     ? [...new Set(
       raw.excludeBodyParams
@@ -270,6 +276,7 @@ export const normalizeConnectionProfile = (value: unknown, index = 0): TavernCon
     ...(thinkingBudget ? { thinkingBudget } : {}),
     ...(raw.enablePromptCache === true ? { enablePromptCache: true } : {}),
     ...(promptCacheTtl ? { promptCacheTtl } : {}),
+    ...(cachingAtDepth !== undefined ? { cachingAtDepth } : {}),
     ...(raw.enableWebSearch === true ? { enableWebSearch: true } : {}),
     ...(raw.enableLogprobs === true ? { enableLogprobs: true } : {}),
     ...(raw.enableToolCalling === true ? { enableToolCalling: true } : {}),
@@ -466,6 +473,7 @@ export const applyConnectionProfileToConfig = (profile: TavernConnectionProfile)
   thinkingBudget: profile.thinkingBudget,
   enablePromptCache: profile.enablePromptCache,
   promptCacheTtl: profile.promptCacheTtl,
+  cachingAtDepth: profile.cachingAtDepth,
   enableWebSearch: profile.enableWebSearch,
   enableLogprobs: profile.enableLogprobs,
   enableToolCalling: profile.enableToolCalling,

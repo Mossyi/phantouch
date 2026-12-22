@@ -211,7 +211,7 @@ export interface TavernMessageUsage {
 }
 
 export type TavernApiProtocol = 'openai' | 'anthropic' | 'gemini' | 'text_completion';
-export type TavernReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high';
+export type TavernReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type TavernVerbosityLevel = 'auto' | 'low' | 'medium' | 'high';
 export type TavernImageResolution = 'auto' | 'low' | 'high';
 export type TavernInstructTemplate = 'off' | 'chatml' | 'llama3' | 'alpaca' | 'vicuna' | 'mistral';
@@ -318,6 +318,8 @@ export interface TavernModelConfig {
   thinkingBudget?: number;
   enablePromptCache?: boolean;
   promptCacheTtl?: '5m' | '1h';
+  /** Wave 59: ST 可配置 Prompt 缓存滚动深度（0..10，默认 2） */
+  cachingAtDepth?: number;
   /** ST 1.19 联网搜索开关（Gemini google_search / Anthropic web_search / OpenRouter web） */
   enableWebSearch?: boolean;
   /** ST 1.19 逐词 Logprobs 采样概率开关（OpenAI 兼容接口） */
@@ -384,7 +386,7 @@ export interface TavernImageModelConfig {
   rememberApiKey: boolean;
 }
 
-export type TavernPersonaInjectionPosition = 'in_prompt' | 'before_char' | 'after_char' | 'before_an' | 'at_depth';
+export type TavernPersonaInjectionPosition = 'in_prompt' | 'before_char' | 'after_char' | 'before_an' | 'after_an' | 'at_depth';
 
 export interface TavernPlayerPreset {
   id: string;
