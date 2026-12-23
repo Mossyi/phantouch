@@ -82,12 +82,33 @@ export const isExternalMediaBlockedForCard = (
   return true;
 };
 
+const decodeHtmlEntitiesForUrl = (raw: string): string => {
+  if (!raw || !raw.includes('&')) return raw;
+  return raw
+    .replace(/&#x([0-9a-f]+);?/gi, (_m, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#([0-9]+);?/g, (_m, dec: string) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&colon;/gi, ':')
+    .replace(/&sol;/gi, '/')
+    .replace(/&amp;/gi, '&')
+    .replace(/&tab;/gi, '')
+    .replace(/&newline;/gi, '');
+};
+
 /** 判断某个 URL 是否属于远程外链媒体（http://、https://、//...），本地 data:/blob:/相对路径返回 false */
 export const isRemoteExternalMediaUrl = (url: string): boolean => {
-  const clean = String(url || '').trim();
-  if (!clean) return false;
-  if (/^(?:data:|blob:|\/(?!\/)|\.\/|\.\.\/|#)/i.test(clean)) return false;
-  return /^(?:https?:\/\/|\/\/)/i.test(clean);
+  const decoded = decodeHtmlEntitiesForUrl(String(url || ''))
+    .replace(/[\u0000-\u0020]+/g, '')
+    .replace(/^<|>$/g, '')
+    .trim();
+  if (!decoded) return false;
+  if (/^(?:data:|blob:|\/(?!\/)|\.\/|\.\.\/|#)/i.test(decoded)) return false;
+  return /^(?:https?:\/\/|\/\/)/i.test(decoded);
 };
 
 export interface ExternalMediaSanitizeResult {
@@ -110,13 +131,31 @@ export const blockExternalMediaInMarkup = (
   }
   const blockedUrls: string[] = [];
 
-  // 1. Markdown images ![alt](url)
-  let out = text.replace(/!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g, (full, alt: string, url: string) => {
+  // 1. Markdown images ![alt](url) & CommonMark angle-bracket ![alt](<url>)
+  let out = text.replace(/!\[([^\]]*)\]\(\s*(?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"]*")?\s*\)/g, (full, alt: string, angledUrl?: string, bareUrl?: string) => {
+    const url = (angledUrl ?? bareUrl ?? '').trim();
     if (!isRemoteExternalMediaUrl(url)) return full;
     blockedUrls.push(url);
     const label = alt.trim() ? `「${alt.trim().slice(0, 32)}」` : '';
     return `[🛡️ 已拦截外链图片${label}]`;
   });
+
+  // 1b. Markdown reference-style image definitions: `[ref]: https://...` (when referenced by `![alt][ref]`)
+  const referencedImageIds = new Set<string>();
+  for (const m of out.matchAll(/!\[[^\]]*\]\[([^\]]+)\]/g)) {
+    const refId = (m[1] || '').trim().toLowerCase();
+    if (refId) referencedImageIds.add(refId);
+  }
+  if (referencedImageIds.size > 0) {
+    out = out.replace(/^([ ]{0,3}\[([^\]]+)\]:\s*)(?:<([^>\n]+)>|(\S+))/gm, (full, prefix: string, id: string, angled?: string, bare?: string) => {
+      const refId = (id || '').trim().toLowerCase();
+      if (!referencedImageIds.has(refId)) return full;
+      const url = (angled ?? bare ?? '').trim();
+      if (!isRemoteExternalMediaUrl(url)) return full;
+      blockedUrls.push(url);
+      return `${prefix}about:blank`;
+    });
+  }
 
   // 2. HTML <img ... src/srcset="https://..." ...>（逐属性扫描，杜绝 data-src 贪婪绕过）
   out = out.replace(/<img\b[^>]*>/gi, (full) => {
@@ -143,9 +182,9 @@ export const blockExternalMediaInMarkup = (
     return hasRemote ? '[🛡️ 已拦截外链图片]' : full;
   });
 
-  // 3. HTML 外部媒体/嵌入/外链脚本标签 (<video>/<audio>/<source>/<iframe>/<embed>/<object>/<link>/<image>/<script>)
+  // 3. HTML 外部媒体/嵌入/外链脚本标签 (<video>/<audio>/<source>/<iframe>/<embed>/<object>/<link>/<image>/<feimage>/<input>/<track>/<script>)
   out = out.replace(
-    /<(video|audio|source|iframe|embed|object|link|image|script)\b[^>]*>/gi,
+    /<(video|audio|source|iframe|embed|object|link|image|feimage|input|track|script)\b[^>]*>/gi,
     (full) => {
       let modified = full;
       let hit = false;

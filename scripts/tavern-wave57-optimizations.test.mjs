@@ -379,7 +379,7 @@ test('Wave 57 #3/#4/#8/#9/#10/#11/#12/#13/#15/#16: Bundle decoupling, native exp
   assert.ok(chatSrc.includes('确定清空本会话全部临时提示词注入'));
 
   // #11: Dirty guards & useOverlayBack on Notepad/Insert/CardTheme/ExtensionsPanel/PlayerPresets
-  const toolsModalsSrc = readSrc('src/components/tavern/TavernChatToolsModals.tsx');
+  const toolsModalsSrc = readSrc('src/components/tavern/TavernChatToolsModals.tsx') + '\n' + readSrc('src/components/tavern/TavernVisualToolsModals.tsx') + '\n' + readSrc('src/components/tavern/TavernReferenceModals.tsx');
   assert.ok(toolsModalsSrc.includes('剧情便签本有未保存的修改'));
   assert.ok(toolsModalsSrc.includes('待插入的消息正文尚未提交'));
   assert.ok(toolsModalsSrc.includes('角色专属主题与 CSS 有未保存修改'));

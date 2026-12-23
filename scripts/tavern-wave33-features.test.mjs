@@ -118,7 +118,7 @@ test('Wave 33 #7, #8, #9: Lazy modal split, single-row thinking chip, chip bar f
   const chatSrc = (fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/tavernSlashExecutor.ts'), 'utf8'));
   assert.equal(chatSrc.includes('好感'), false, 'TavernChatTab.tsx must NEVER contain 好感');
   assert.ok(chatSrc.includes("import('./TavernStoryToolsModals')"));
-  assert.ok(chatSrc.includes("import('./TavernWorkshopModals')"));
+  assert.ok(chatSrc.includes("import('./TavernWorkshopModals')") || chatSrc.includes("import('./TavernChatAnalysisModals')"));
   assert.ok(chatSrc.includes('<TavernStreamingDisplayBar />'));
   assert.ok(chatSrc.includes('data-chip-bar-fade="true"'));
   assert.ok(chatSrc.includes('handleRerollFromLogprobPrefix'));

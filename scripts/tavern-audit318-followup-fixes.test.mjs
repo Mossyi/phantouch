@@ -188,7 +188,7 @@ test('workspace snapshot synchronizes actual stops and stop editor',()=>{
  const snap={name:'New setup',generationConfig:{customStoppingStrings:['TARGET_FIXTURE']},jailbreakEnabled:false,translationConfig:{}};
  const a=api.indexOf('const curJb = loadTavernJailbreakConfig();',api.indexOf('Wave 42: ST User Settings Snapshots'));
  const b=api.indexOf('HapticEngine.successTada();',a)+'HapticEngine.successTada();'.length;
- const shared={setGenerationConfig:x=>{generation=typeof x==='function'?x(generation):x;},setCustomStoppingStringsText:x=>{draft=x;}};
+ const shared={setGenerationConfig:x=>{generation=typeof x==='function'?x(generation):x;},setPersistedGenSnapshot:noop,setAutoSwipeBlacklistText:noop,setCustomStoppingStringsText:x=>{draft=x;}};
  execute(api.slice(a,b),{...shared,store,snap,loadTavernJailbreakConfig:jail.loadTavernJailbreakConfig,trySaveTavernJailbreakConfig:jail.trySaveTavernJailbreakConfig,
   tryReplaceTavernTranslationConfig:tr.tryReplaceTavernTranslationConfig,setWsNotice:noop,HapticEngine:{successTada:noop}});
  assert.deepEqual(store.getGenerationConfig().customStoppingStrings,['TARGET_FIXTURE']);assert.equal(draft,'TARGET_FIXTURE');

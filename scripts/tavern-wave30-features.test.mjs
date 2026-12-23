@@ -207,7 +207,9 @@ test('Wave 30 UI & Safety contracts across App, TavernView, CardsTab, DiagCard, 
   assert.ok(cardsSrc.includes('批量绑世界书'), 'TavernCardsTab must support batch binding worldbooks');
   assert.ok(cardsSrc.includes('buildPersonaPresetFromCard'), 'TavernCardsTab must support converting cards to player persona');
 
-  const modalsSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatToolsModals.tsx'), 'utf8');
+  const modalsSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatToolsModals.tsx'), 'utf8')
+    + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernVisualToolsModals.tsx'), 'utf8')
+    + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernReferenceModals.tsx'), 'utf8');
   assert.ok(modalsSrc.includes('export const TavernMacroBrowserModal'), 'TavernChatToolsModals must export TavernMacroBrowserModal');
   assert.ok(modalsSrc.includes('export const TavernRecentChatsModal'), 'TavernChatToolsModals must export TavernRecentChatsModal');
   assert.ok(modalsSrc.includes('isVideoBackgroundUrl'), 'TavernWallpaperModal must support animated video wallpapers');

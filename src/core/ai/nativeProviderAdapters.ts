@@ -361,7 +361,7 @@ export const mergeCustomBodyOverrides = <T extends Record<string, unknown>>(
     if (!key || UNSAFE_PATH_KEYS.has(key)) continue;
     const parts = key.includes('.') ? key.split('.').filter(Boolean) : [key];
     if (parts.length === 0 || parts.some((p) => UNSAFE_PATH_KEYS.has(p))) continue;
-    if (blocked.has(parts[0]) && parts.length === 1) continue;
+    if (blocked.has(parts[0])) continue;
     if (PROTECTED_BODY_KEYS.has(parts[0])) continue;
     setDottedPathDeep(out, parts, value, 0);
   }
@@ -1247,14 +1247,14 @@ export const callOrStreamAnthropicAPI = async (params: NativeAdapterCallParams):
   if (Number(body.max_tokens) > 8_192) {
     betaFlags.push('output-128k-2025-02-19');
   }
-  const existingBeta = typeof params.customHeaders?.['anthropic-beta'] === 'string'
-    ? params.customHeaders['anthropic-beta']
+  const existingBeta = params.customHeaders
+    ? (Object.entries(params.customHeaders).find(([k]) => k.toLowerCase() === 'anthropic-beta')?.[1] || '')
     : '';
-  const mergedBeta = [...new Set([...existingBeta.split(',').map((s) => s.trim()).filter(Boolean), ...betaFlags])].join(',');
+  const mergedBeta = [...new Set([...String(existingBeta).split(',').map((s) => s.trim()).filter(Boolean), ...betaFlags])].join(',');
   const cleanApiKey = sanitizeApiKeyForHeader(params.apiKey);
   const safeCustomHeaders = stripConflictingHeaders(
     params.customHeaders,
-    cleanApiKey ? ['x-api-key'] : [],
+    [...(cleanApiKey ? ['x-api-key'] : []), ...(mergedBeta ? ['anthropic-beta'] : [])],
   );
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',

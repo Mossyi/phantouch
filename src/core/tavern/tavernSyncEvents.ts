@@ -24,6 +24,15 @@ export const runWithoutSyncEcho = <T>(fn: () => T): T => {
   }
 };
 
+export const runWithoutSyncEchoAsync = async <T>(fn: () => Promise<T>): Promise<T> => {
+  remoteRestoreDepth += 1;
+  try {
+    return await fn();
+  } finally {
+    remoteRestoreDepth = Math.max(0, remoteRestoreDepth - 1);
+  }
+};
+
 export const isSuppressingSyncEcho = (): boolean => remoteRestoreDepth > 0;
 
 export const emitTavernSyncMutation = (

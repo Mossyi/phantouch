@@ -943,8 +943,7 @@ export const expandTavernMacros = (
           if (val === undefined || val === null) return '';
           return typeof val === 'object' ? JSON.stringify(val) : String(val);
         };
-        const readStructured = (store: Record<string, string>, varKey: string, subKey: string, isIndex: boolean): string => {
-          const raw = readOwnString(store, varKey);
+        const readStructuredFromRaw = (raw: string, subKey: string, isIndex: boolean): string => {
           if (!raw.trim()) return '';
           try {
             const parsed = JSON.parse(raw);
@@ -962,6 +961,9 @@ export const expandTavernMacros = (
           } catch {}
           return '';
         };
+        const readStructured = (store: Record<string, string>, varKey: string, subKey: string, isIndex: boolean): string => (
+          readStructuredFromRaw(readOwnString(store, varKey), subKey, isIndex)
+        );
         const writeStructured = (
           store: Record<string, string>,
           varKey: string,
@@ -1061,16 +1063,15 @@ export const expandTavernMacros = (
             const arg2 = secondSep !== -1 ? restPart.slice(0, secondSep) : restPart;
             const arg3 = secondSep !== -1 ? restPart.slice(secondSep + 2) : undefined;
             if (!vars) return arg3 ?? arg2;
-            const baseVal = resolveNestedVariablePath(vars, keyPart.slice(0, 120), userName);
-            if (baseVal) {
-              const trimmedBase = baseVal.trim();
-              if (trimmedBase.startsWith('[') || trimmedBase.startsWith('{')) {
-                const indexed = readStructured(vars, safeVarKey(keyPart.slice(0, 80)), arg2, trimmedBase.startsWith('['));
-                if (indexed) return indexed;
-                return arg3 !== undefined ? arg3 : '';
-              }
-              return baseVal;
+            const rawBaseVal = resolveNestedVariablePath(vars, keyPart.slice(0, 120), userName, true);
+            const trimmedRawBase = rawBaseVal.trim();
+            if (trimmedRawBase.startsWith('[') || trimmedRawBase.startsWith('{')) {
+              const indexed = readStructuredFromRaw(trimmedRawBase, arg2, trimmedRawBase.startsWith('['));
+              if (indexed) return indexed;
+              return arg3 !== undefined ? arg3 : '';
             }
+            const baseVal = resolveNestedVariablePath(vars, keyPart.slice(0, 120), userName);
+            if (baseVal) return baseVal;
             return arg3 !== undefined ? arg3 : arg2;
           }
           return vars ? resolveNestedVariablePath(vars, argsStr.slice(0, 120), userName) : full;
@@ -1153,18 +1154,17 @@ export const expandTavernMacros = (
             const secondSep = restPart.indexOf('::');
             const arg2 = secondSep !== -1 ? restPart.slice(0, secondSep) : restPart;
             const arg3 = secondSep !== -1 ? restPart.slice(secondSep + 2) : undefined;
+            const rawBaseVal = resolveNestedVariablePath(gvars, keyPart.slice(0, 120), userName, true)
+              || (vars ? resolveNestedVariablePath(vars, keyPart.slice(0, 120), userName, true) : '');
+            const trimmedRawBase = rawBaseVal.trim();
+            if (trimmedRawBase.startsWith('[') || trimmedRawBase.startsWith('{')) {
+              const indexed = readStructuredFromRaw(trimmedRawBase, arg2, trimmedRawBase.startsWith('['));
+              if (indexed) return indexed;
+              return arg3 !== undefined ? arg3 : '';
+            }
             const baseVal = resolveNestedVariablePath(gvars, keyPart.slice(0, 120), userName)
               || (vars ? resolveNestedVariablePath(vars, keyPart.slice(0, 120), userName) : '');
-            if (baseVal) {
-              const trimmedBase = baseVal.trim();
-              if (trimmedBase.startsWith('[') || trimmedBase.startsWith('{')) {
-                const srcMap = resolveNestedVariablePath(gvars, keyPart.slice(0, 120), userName) ? gvars : vars;
-                const indexed = srcMap ? readStructured(srcMap, safeVarKey(keyPart.slice(0, 80)), arg2, trimmedBase.startsWith('[')) : '';
-                if (indexed) return indexed;
-                return arg3 !== undefined ? arg3 : '';
-              }
-              return baseVal;
-            }
+            if (baseVal) return baseVal;
             return arg3 !== undefined ? arg3 : arg2;
           }
           const fromGlobal = resolveNestedVariablePath(gvars, argsStr.slice(0, 120), userName);
@@ -1546,6 +1546,10 @@ export const expandTavernMacros = (
         result = result.replace(/\{\{char\}\}/gi, () => charName);
         result = result.replace(/\{\{user\}\}/gi, () => userName);
         result = expandInlineUtilMacros(evaluateMacroSegment(result, context.variables, 0));
+        if (globalVarsDirty && globalVarsCache && !context.globalVariables) {
+          saveGlobalTavernVariables(globalVarsCache);
+          globalVarsDirty = false;
+        }
       }
     }
   }

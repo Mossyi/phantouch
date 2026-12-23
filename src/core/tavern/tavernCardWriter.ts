@@ -150,11 +150,42 @@ export const forkTavernCardVariant = (
     tags: source.tags ? [...source.tags] : undefined,
     alternateGreetings: source.alternateGreetings ? [...source.alternateGreetings] : undefined,
     groupOnlyGreetings: source.groupOnlyGreetings ? [...source.groupOnlyGreetings] : undefined,
+    galleryImages: source.galleryImages ? [...source.galleryImages] : undefined,
+    v3Assets: source.v3Assets ? { ...source.v3Assets } : undefined,
+    v3AssetTypes: source.v3AssetTypes ? { ...source.v3AssetTypes } : undefined,
+    depthPrompt: source.depthPrompt ? { ...source.depthPrompt } : undefined,
     worldBookEntries: source.worldBookEntries
-      ? source.worldBookEntries.map((e) => ({ ...e, keywords: [...(e.keywords || [])] }))
+      ? source.worldBookEntries.map((e) => ({
+          ...e,
+          keywords: [...(e.keywords || [])],
+          ...(e.secondaryKeywords ? { secondaryKeywords: [...e.secondaryKeywords] } : {}),
+          ...(e.triggers ? { triggers: [...e.triggers] } : {}),
+          ...(e.decorators ? { decorators: [...e.decorators] } : {}),
+          ...(e.characterFilter ? {
+            characterFilter: {
+              ...e.characterFilter,
+              ...(e.characterFilter.names ? { names: [...e.characterFilter.names] } : {}),
+              ...(e.characterFilter.tags ? { tags: [...e.characterFilter.tags] } : {}),
+              ...(e.characterFilter.requiredNames ? { requiredNames: [...e.characterFilter.requiredNames] } : {}),
+              ...(e.characterFilter.requiredTags ? { requiredTags: [...e.characterFilter.requiredTags] } : {}),
+              ...(e.characterFilter.excludedNames ? { excludedNames: [...e.characterFilter.excludedNames] } : {}),
+              ...(e.characterFilter.excludedTags ? { excludedTags: [...e.characterFilter.excludedTags] } : {}),
+            },
+          } : {}),
+          ...(e.personaFilter ? {
+            personaFilter: {
+              ...e.personaFilter,
+              ...(e.personaFilter.names ? { names: [...e.personaFilter.names] } : {}),
+              ...(e.personaFilter.requiredNames ? { requiredNames: [...e.personaFilter.requiredNames] } : {}),
+              ...(e.personaFilter.excludedNames ? { excludedNames: [...e.personaFilter.excludedNames] } : {}),
+            },
+          } : {}),
+        }))
       : undefined,
     expressions: source.expressions ? { ...source.expressions } : undefined,
-    regexScripts: source.regexScripts ? source.regexScripts.map((r) => ({ ...r })) : undefined,
+    regexScripts: source.regexScripts
+      ? source.regexScripts.map((r) => ({ ...r, trimStrings: [...(r.trimStrings || [])], placement: [...(r.placement || [])] }))
+      : undefined,
   };
 };
 

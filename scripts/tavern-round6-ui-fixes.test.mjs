@@ -49,7 +49,7 @@ test('匹配四个弹窗均不进入原生顶层，保留 Escape/返回、遮罩
 
 test('浮窗低于本地模态，画廊和灯箱独立挂载，更新和急停逐级在上方', () => {
   const pip = read('src/components/FloatingPipWindow.tsx');
-  const gallery = read('src/components/tavern/TavernChatToolsModals.tsx');
+  const gallery = read('src/components/tavern/TavernChatToolsModals.tsx') + '\n' + read('src/components/tavern/TavernVisualToolsModals.tsx');
   const update = read('src/components/UpdateModal.tsx');
   const app = read('src/App.tsx');
   assert.equal((pip.match(/zIndex: 70\b/g) ?? []).length, 2);

@@ -1375,15 +1375,41 @@ export class TavernCardParser {
         const mainLen = view.getUint32(2, true);
         if (mainLen > 0 && 6 + mainLen <= bytes.byteLength) {
           const slice = bytes.subarray(6, 6 + mainLen);
-          // 兼容未压缩 JSON 负载（部分 Risu 工具直接写入明文 JSON）或查首字节 `{`
+          // 兼容未压缩 JSON 负载（部分 Risu 工具直接写入明文 JSON）或标准 RisuAI RPack 256 字节映射表解码
           if (slice[0] === 0x7b) {
             jsonText = new TextDecoder('utf-8').decode(slice);
           } else {
-            // 扫描明文 JSON 回退（兼容非标准封装）
-            const decoded = new TextDecoder('utf-8', { fatal: false }).decode(slice);
-            const start = decoded.indexOf('{');
-            const end = decoded.lastIndexOf('}');
-            if (start >= 0 && end > start) jsonText = decoded.slice(start, end + 1);
+            const RISU_RPACK_DECODE = [
+              44, 247, 132, 139, 201, 101, 251, 182, 159, 174, 179, 3, 45, 1, 105, 116,
+              31, 228, 163, 236, 238, 92, 52, 33, 147, 74, 15, 106, 226, 98, 2, 158,
+              34, 156, 253, 60, 252, 113, 199, 198, 173, 89, 103, 5, 112, 109, 138, 68,
+              18, 250, 36, 134, 95, 175, 209, 122, 71, 206, 254, 80, 99, 221, 81, 6,
+              111, 24, 224, 82, 168, 9, 157, 86, 115, 76, 184, 83, 108, 195, 160, 14,
+              25, 207, 62, 13, 126, 7, 50, 104, 70, 234, 72, 249, 153, 46, 171, 164,
+              73, 32, 94, 85, 53, 56, 12, 188, 211, 177, 88, 22, 121, 40, 10, 26,
+              225, 242, 205, 196, 57, 219, 162, 186, 96, 114, 118, 125, 149, 239, 127, 200,
+              192, 222, 55, 148, 191, 181, 20, 129, 146, 37, 69, 172, 231, 245, 102, 167,
+              43, 54, 90, 193, 19, 227, 75, 58, 232, 141, 131, 27, 124, 39, 176, 154,
+              66, 235, 135, 170, 220, 84, 142, 120, 38, 210, 87, 41, 212, 183, 248, 47,
+              143, 137, 117, 240, 65, 119, 194, 30, 255, 216, 21, 17, 229, 4, 151, 23,
+              243, 49, 208, 155, 0, 215, 202, 180, 79, 42, 59, 217, 178, 107, 218, 93,
+              161, 63, 48, 97, 189, 145, 61, 78, 230, 223, 190, 77, 130, 140, 29, 35,
+              16, 152, 100, 244, 133, 51, 123, 144, 67, 187, 169, 136, 241, 214, 165, 28,
+              246, 204, 110, 185, 91, 11, 150, 237, 213, 233, 197, 203, 8, 166, 128, 64,
+            ];
+            const rpackOut = new Uint8Array(slice.length);
+            for (let i = 0; i < slice.length; i += 1) {
+              rpackOut[i] = RISU_RPACK_DECODE[slice[i]];
+            }
+            if (rpackOut[0] === 0x7b) {
+              jsonText = new TextDecoder('utf-8').decode(rpackOut);
+            } else {
+              // 扫描明文 JSON 回退（兼容非标准封装）
+              const decoded = new TextDecoder('utf-8', { fatal: false }).decode(slice);
+              const start = decoded.indexOf('{');
+              const end = decoded.lastIndexOf('}');
+              if (start >= 0 && end > start) jsonText = decoded.slice(start, end + 1);
+            }
           }
         }
       }
@@ -1417,7 +1443,7 @@ export class TavernCardParser {
         .slice(0, 60)
         .map((r: any, idx: number) => {
           const flags = typeof r.flag === 'string' && /^[gimsuy]+$/.test(r.flag) ? r.flag : 'g';
-          const findRegex = r.in.startsWith('/') ? r.in : `/${r.in}/${flags}`;
+          const findRegex = /^\/[\s\S]+\/[gimsuy]*$/.test(r.in) ? r.in : `/${r.in}/${flags}`;
           const typeStr = String(r.type || 'editdisplay').toLowerCase();
           const placement = typeStr === 'editinput' ? [1] : [2];
           return {
@@ -1927,16 +1953,39 @@ export const cloneTavernCharacterCard = (card: TavernCharacterCard): TavernChara
   source: card.source === 'preset' ? 'imported_json' : card.source,
   ...(card.tags ? { tags: [...card.tags] } : {}),
   ...(card.alternateGreetings ? { alternateGreetings: [...card.alternateGreetings] } : {}),
+  ...(card.groupOnlyGreetings ? { groupOnlyGreetings: [...card.groupOnlyGreetings] } : {}),
   ...(card.galleryImages ? { galleryImages: [...card.galleryImages] } : {}),
   ...(card.expressions ? { expressions: { ...card.expressions } } : {}),
   ...(card.v3Assets ? { v3Assets: { ...card.v3Assets } } : {}),
+  ...(card.v3AssetTypes ? { v3AssetTypes: { ...card.v3AssetTypes } } : {}),
   ...(card.worldBookEntries ? {
     worldBookEntries: card.worldBookEntries.map((e) => ({
       ...e,
       keywords: [...(e.keywords || [])],
       ...(e.secondaryKeywords ? { secondaryKeywords: [...e.secondaryKeywords] } : {}),
+      ...(e.triggers ? { triggers: [...e.triggers] } : {}),
+      ...(e.decorators ? { decorators: [...e.decorators] } : {}),
+      ...(e.characterFilter ? {
+        characterFilter: {
+          ...e.characterFilter,
+          ...(e.characterFilter.names ? { names: [...e.characterFilter.names] } : {}),
+          ...(e.characterFilter.tags ? { tags: [...e.characterFilter.tags] } : {}),
+          ...(e.characterFilter.requiredNames ? { requiredNames: [...e.characterFilter.requiredNames] } : {}),
+          ...(e.characterFilter.requiredTags ? { requiredTags: [...e.characterFilter.requiredTags] } : {}),
+          ...(e.characterFilter.excludedNames ? { excludedNames: [...e.characterFilter.excludedNames] } : {}),
+          ...(e.characterFilter.excludedTags ? { excludedTags: [...e.characterFilter.excludedTags] } : {}),
+        },
+      } : {}),
+      ...(e.personaFilter ? {
+        personaFilter: {
+          ...e.personaFilter,
+          ...(e.personaFilter.names ? { names: [...e.personaFilter.names] } : {}),
+          ...(e.personaFilter.requiredNames ? { requiredNames: [...e.personaFilter.requiredNames] } : {}),
+          ...(e.personaFilter.excludedNames ? { excludedNames: [...e.personaFilter.excludedNames] } : {}),
+        },
+      } : {}),
     })),
   } : {}),
-  ...(card.regexScripts ? { regexScripts: card.regexScripts.map((r) => ({ ...r, trimStrings: [...r.trimStrings], placement: [...r.placement] })) } : {}),
+  ...(card.regexScripts ? { regexScripts: card.regexScripts.map((r) => ({ ...r, trimStrings: [...(r.trimStrings || [])], placement: [...(r.placement || [])] })) } : {}),
   ...(card.depthPrompt ? { depthPrompt: { ...card.depthPrompt } } : {}),
 });

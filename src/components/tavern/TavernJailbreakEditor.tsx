@@ -99,6 +99,7 @@ interface TavernJailbreakEditorProps {
   onSaved?: (config: TavernJailbreakConfig) => void;
   onSamplersSynced?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
+  discardOnUnmountRef?: React.MutableRefObject<boolean>;
 }
 
 const ROLE_STYLES: Record<TavernJailbreakRole, string> = {
@@ -140,6 +141,7 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
   onSaved,
   onSamplersSynced,
   onDirtyChange,
+  discardOnUnmountRef,
 }) => {
   const [config, setConfig] = useState<TavernJailbreakConfig>(() => loadTavernJailbreakConfig());
   const [savedNotice, setSavedNotice] = useState<string>('');
@@ -202,11 +204,11 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
     if (silentSaveTimerRef.current !== null) {
       window.clearTimeout(silentSaveTimerRef.current);
       silentSaveTimerRef.current = null;
-      if (dirtyRef.current) {
+      if (dirtyRef.current && !discardOnUnmountRef?.current) {
         trySaveTavernJailbreakConfig(latestConfigRef.current, { silent: true });
       }
     }
-  }, []);
+  }, [discardOnUnmountRef]);
 
   useEffect(() => {
     const sync = (event: Event) => {
@@ -246,11 +248,11 @@ export const TavernJailbreakEditor: React.FC<TavernJailbreakEditorProps> = ({
         silentSaveTimerRef.current = null;
       }
       sandboxControllerRef.current?.abort();
-      if (dirtyRef.current) {
+      if (dirtyRef.current && !discardOnUnmountRef?.current) {
         saveTavernJailbreakConfig(latestConfigRef.current);
       }
     };
-  }, []);
+  }, [discardOnUnmountRef]);
 
   const flashNotice = (msg: string) => {
     setErrorNotice('');
@@ -2590,11 +2592,16 @@ export const TavernJailbreakModal: React.FC<TavernJailbreakModalProps> = ({
   onSamplersSynced,
 }) => {
   const dirtyRef = useRef(false);
+  const discardOnUnmountRef = useRef(false);
+  useEffect(() => {
+    if (open) discardOnUnmountRef.current = false;
+  }, [open]);
   const handleSafeClose = () => {
     if (dirtyRef.current && typeof window !== 'undefined' && typeof window.confirm === 'function') {
       if (!window.confirm('当前破甲预设还有未保存修改，确定放弃并关闭吗？（点取消后可点击“保存配置”）')) {
         return;
       }
+      discardOnUnmountRef.current = true;
     }
     onClose();
   };
@@ -2635,6 +2642,7 @@ export const TavernJailbreakModal: React.FC<TavernJailbreakModalProps> = ({
             onSaved={onSaved}
             onSamplersSynced={onSamplersSynced}
             onDirtyChange={(isDirty) => { dirtyRef.current = isDirty; }}
+            discardOnUnmountRef={discardOnUnmountRef}
           />
         </div>
       </div>

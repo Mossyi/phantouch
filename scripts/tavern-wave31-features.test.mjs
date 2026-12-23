@@ -49,7 +49,8 @@ test('Wave 31 #2: Slash Command Browser catalog & modal wiring', async () => {
   const categories = new Set(slash.TAVERN_SLASH_COMMAND_CATALOG.map((c) => c.category));
   assert.ok(categories.has('chat') && categories.has('prompt') && categories.has('vars') && categories.has('script'));
 
-  const modalsSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatToolsModals.tsx'), 'utf8');
+  const modalsSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatToolsModals.tsx'), 'utf8')
+    + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernReferenceModals.tsx'), 'utf8');
   assert.ok(modalsSrc.includes('export const TavernSlashCommandBrowserModal'), 'Must export TavernSlashCommandBrowserModal');
   assert.ok(modalsSrc.includes('STscript 管道试跑条'), 'Must include interactive pipeline runner bar');
 });

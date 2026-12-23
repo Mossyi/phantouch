@@ -658,7 +658,7 @@ export const TavernApiGenerationSection: React.FC<TavernApiGenerationSectionProp
                 思维链回传 Prompt（将最近 N 轮助手 &lt;think&gt; 带回上下文，增强推理连贯性）
               </label>
               {generationConfig.reasoningAddToPrompts && (
-                <div className="flex items-center gap-2 pl-5 text-[10px] text-slate-600">
+                <div className="flex flex-wrap items-center gap-2 pl-5 text-[10px] text-slate-600">
                   <span>回传最近轮数：</span>
                   <input
                     type="number"
@@ -672,6 +672,20 @@ export const TavernApiGenerationSection: React.FC<TavernApiGenerationSectionProp
                     className="w-16 rounded-lg border border-purple-200 bg-white px-2 py-0.5 text-center font-mono text-xs text-slate-800"
                   />
                   <span className="text-slate-400">轮（1-10）</span>
+                  <label className="inline-flex items-center gap-1 ml-1">
+                    <span>分隔符 (separator)：</span>
+                    <input
+                      type="text"
+                      maxLength={32}
+                      value={generationConfig.reasoningSeparator ?? ''}
+                      onChange={(event) => setGenerationConfig((prev) => ({
+                        ...prev,
+                        reasoningSeparator: event.target.value || undefined,
+                      }))}
+                      placeholder="默认换行"
+                      className="w-24 rounded-lg border border-purple-200 bg-white px-2 py-0.5 font-mono text-[10px] text-slate-800"
+                    />
+                  </label>
                 </div>
               )}
               <div className="space-y-1.5 rounded-xl border border-purple-100 bg-purple-50/35 p-2.5">
@@ -1552,8 +1566,11 @@ export const TavernApiGenerationSection: React.FC<TavernApiGenerationSectionProp
                                 const applied: string[] = [];
                                 if (masterBundleSelection.generation && b.generation) {
                                   const nextGen = { ...generationConfig, ...b.generation };
-                                  setGenerationConfig(nextGen);
-                                  store.saveGenerationConfig(nextGen);
+                                  const savedGen = store.saveGenerationConfig(nextGen) || nextGen;
+                                  setGenerationConfig(savedGen);
+                                  setPersistedGenSnapshot(JSON.stringify(savedGen));
+                                  setAutoSwipeBlacklistText((savedGen.autoSwipeBlacklist || []).join('\n'));
+                                  setCustomStoppingStringsText((savedGen.customStoppingStrings || []).join('\n'));
                                   applied.push('采样参数');
                                 }
                                 if (masterBundleSelection.jailbreak && b.jailbreak) {
@@ -1571,7 +1588,7 @@ export const TavernApiGenerationSection: React.FC<TavernApiGenerationSectionProp
                                   applied.push(`破甲预设 ${b.jailbreak.presets?.length || 0} 套`);
                                 }
                                 if (masterBundleSelection.reasoning && b.reasoning) {
-                                  saveTavernReasoningTemplateConfig(b.reasoning);
+                                  setReasoningTemplate(saveTavernReasoningTemplateConfig(b.reasoning));
                                   applied.push('思维链模板');
                                 }
                                 if (masterBundleSelection.regex && Array.isArray(b.regex)) {
@@ -1688,6 +1705,8 @@ export const TavernApiGenerationSection: React.FC<TavernApiGenerationSectionProp
                                     const nextGen = store.saveGenerationConfig(snap.generationConfig);
                                     if (!nextGen) { setWsNotice('生成设置未能落盘，未切换快照'); return; }
                                     setGenerationConfig(nextGen);
+                                    setPersistedGenSnapshot(JSON.stringify(nextGen));
+                                    setAutoSwipeBlacklistText((nextGen.autoSwipeBlacklist || []).join('\n'));
                                     setCustomStoppingStringsText((nextGen.customStoppingStrings || []).join('\n'));
                                     const presetSaved = trySaveTavernJailbreakConfig({
                                       ...curJb, enabled: snap.jailbreakEnabled, activePresetId: presetId,
@@ -2253,6 +2272,18 @@ export const TavernApiGenerationSection: React.FC<TavernApiGenerationSectionProp
                     </label>
                   )}
                 </div>
+                <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={generationConfig.restoreUserInput === true}
+                    onChange={(event) => setGenerationConfig((prev) => ({
+                      ...prev,
+                      restoreUserInput: event.target.checked || undefined,
+                    }))}
+                    className="h-3.5 w-3.5 rounded accent-rose-500"
+                  />
+                  生成中断或报错时自动把本轮输入还原回输入框（ST restore_user_input）
+                </label>
                 <div className="rounded-xl border border-rose-100/80 bg-rose-50/30 p-2 space-y-2">
                   <label className="flex items-center gap-2 text-[10.5px] font-semibold text-slate-700 cursor-pointer">
                     <input

@@ -317,7 +317,7 @@ export const TavernApiImageSection: React.FC<TavernApiImageSectionProps> = ({
           {localSdResourceMessage}
         </p>
       )}
-      {imageConfig.provider !== 'local_sd' && (
+      {imageConfig.provider !== 'local_sd' && imageConfig.provider !== 'volcengine_plan' && (
         <div className="mt-2 flex flex-wrap gap-1.5">
           {(imageConfig.provider === 'siliconflow'
             ? SILICONFLOW_IMAGE_MODELS.map((model) => model.id)

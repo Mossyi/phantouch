@@ -451,6 +451,7 @@ export const runTavernSlashExecutor = async (
         sessionKey: `${activeCard.id}_${branchLibraryRef.current?.activeSessionId || 'main'}`,
         charName: activeCard.nickname || activeCard.name,
         userName: store.getTavernModelConfig().userName || '旅人',
+        allowDeviceTime: store.getGenerationConfig().allowAiReadDeviceTime === true,
         cutFromIndex: handleCutFromIndex,
         deleteRecent: handleDeleteRecentMessages,
         getVariables: () => liveVars,
@@ -1283,6 +1284,7 @@ export const runTavernSlashExecutor = async (
           const nextDisabled = action === 'on' ? false : action === 'off' ? true : !target.disabled;
           const updated = scripts.map((s, i) => (i === idx ? { ...s, disabled: nextDisabled } : s));
           saveGlobalStRegexScripts(updated);
+          setExternalConfigVersion((v) => v + 1);
           return `已${nextDisabled ? '关闭' : '启用'}全局正则脚本「${target.scriptName}」`;
         },
         setExpressionFallback: (emotionRaw) => {
@@ -2084,7 +2086,10 @@ export const runTavernSlashExecutor = async (
         },
         manageSceneTracker: async (rawArg) => {
           if (rawArg.toLowerCase() === 'auto') {
+            const targetCardId = activeCard.id;
             setSyncingTracker(true);
+            const ctrl = new AbortController();
+            const releaseCtrl = trackAuxController(ctrl);
             try {
               const prompt = buildTrackerUpdatePrompt(
                 sceneTrackerState,
@@ -2092,14 +2097,17 @@ export const runTavernSlashExecutor = async (
                 activeCard.nickname || activeCard.name,
                 store.getTavernModelConfig().userName || '旅人',
               );
-              const ctrl = new AbortController();
               const raw = await runTavernTextModel(prompt.systemPrompt, prompt.userPrompt, ctrl.signal, 'objective_eval');
+              if (ctrl.signal.aborted || activeCardIdRef.current !== targetCardId) {
+                return '场景状态同步已取消（角色已切换）';
+              }
               const parsed = parseTrackerUpdateJson(raw, sceneTrackerState);
               if (!parsed) return 'AI 未返回有效状态 JSON，请稍后重试';
-              const saved = saveTavernSceneTracker(activeCard.id, parsed);
+              const saved = saveTavernSceneTracker(targetCardId, parsed);
               setSceneTrackerState(saved);
               return `✨ 已自动同步场景状态（${[saved.time, saved.location, saved.mood].filter(Boolean).join(' · ') || '已更新'}）`;
             } finally {
+              releaseCtrl();
               setSyncingTracker(false);
             }
           }

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { BookOpen, Code2, Download, Eye, Image as ImageIcon, Pencil, Plus, Save, Sparkles, Trash2, Upload, Volume2, WandSparkles, X } from 'lucide-react';
 import { DelimitedListInput } from './DelimitedListInput';
@@ -34,11 +34,8 @@ import {
   parseAlternateGreetingReply,
 } from '../../core/tavern/tavernCardWriter';
 import { auditTavernCharacterCard } from '../../core/tavern/tavernCardLinter';
-import { DZMMApiClient } from '../../core/tavern/dzmmApiClient';
-import { LLMClient } from '../../core/ai/llmClient';
 import { buildTavernAuxiliaryLlmGenerationOptions, loadTavernConnectionProfiles } from '../../core/tavern/tavernConnectionProfiles';
 import { getTavernCardOverride, saveTavernCardOverride, type TavernCardOverride } from '../../core/tavern/tavernCardOverrides';
-import { TTSManager } from '../../core/voice/ttsManager';
 import { resolveTavernVoiceConfig } from '../../core/tavern/tavernVoice';
 
 export interface TavernCardStudioModalProps {
@@ -109,6 +106,7 @@ export interface TavernCardStudioModalProps {
   removeWallpaper: () => void;
   renderFieldHeader: (label: string, fieldKey: any, customAiLabel?: string) => React.ReactNode;
   showNotice: (msg: string) => void;
+  onForkStudioCard?: (forked: TavernCharacterCard) => void;
 }
 
 export const TavernCardStudioModal: React.FC<TavernCardStudioModalProps> = ({
@@ -179,7 +177,23 @@ export const TavernCardStudioModal: React.FC<TavernCardStudioModalProps> = ({
   removeWallpaper,
   renderFieldHeader,
   showNotice,
+  onForkStudioCard,
 }) => {
+  const [overrideTick, setOverrideTick] = useState(0);
+  const currentOverride = getTavernCardOverride(editingCard.id) || {};
+  const [ttsVoiceIdDraft, setTtsVoiceIdDraft] = useState(currentOverride.customTtsVoiceId || '');
+  const [negPromptDraft, setNegPromptDraft] = useState(currentOverride.negativePrompt || '');
+  const [refAudioDraft, setRefAudioDraft] = useState(currentOverride.customTtsRefAudioPath || '');
+  const [refPromptDraft, setRefPromptDraft] = useState(currentOverride.customTtsPromptText || '');
+
+  useEffect(() => {
+    const ov = getTavernCardOverride(editingCard.id) || {};
+    setTtsVoiceIdDraft(ov.customTtsVoiceId || '');
+    setNegPromptDraft(ov.negativePrompt || '');
+    setRefAudioDraft(ov.customTtsRefAudioPath || '');
+    setRefPromptDraft(ov.customTtsPromptText || '');
+  }, [editingCard.id, overrideTick]);
+
   if (typeof document === 'undefined') return null;
   return createPortal(
         <div className="fixed inset-0 z-[120] flex items-end justify-center bg-black/50 sm:items-center sm:p-4" onClick={() => closeStudioEditor(false)}>
@@ -214,7 +228,8 @@ export const TavernCardStudioModal: React.FC<TavernCardStudioModalProps> = ({
                       return;
                     }
                     setCards(store.getCards());
-                    setEditingCard(forked);
+                    if (onForkStudioCard) onForkStudioCard(forked);
+                    else setEditingCard(forked);
                     showNotice(`🎭 已派生新变体卡「${forked.name}」，可独立修改且不影响原卡`);
                   }}
                   title="克隆并派生平行线变体卡（保留立绘、表情与内置世界书，不影响原卡）"
@@ -699,6 +714,7 @@ export const TavernCardStudioModal: React.FC<TavernCardStudioModalProps> = ({
                         const tavernConfig = store.getTavernModelConfig();
                         let reply = '';
                         if (tavernConfig.provider === 'dzmm') {
+                          const { DZMMApiClient } = await import('../../core/tavern/dzmmApiClient');
                           reply = await DZMMApiClient.chatWithCard({
                             apiToken: tavernConfig.apiKey,
                             model: tavernConfig.model,
@@ -709,6 +725,7 @@ export const TavernCardStudioModal: React.FC<TavernCardStudioModalProps> = ({
                             signal: controller.signal,
                           });
                         } else {
+                          const { LLMClient } = await import('../../core/ai/llmClient');
                           const useCustom = tavernConfig.provider === 'custom';
                           const client = new LLMClient({
                             ...llmConfig,
@@ -1201,30 +1218,36 @@ export const TavernCardStudioModal: React.FC<TavernCardStudioModalProps> = ({
             </>}
 
             {editingCard.voiceSettings?.enabled === true && currentTtsVoiceOptions.length === 0 && <p className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-[9px] font-bold leading-4 text-slate-600">当前引擎没有可供角色单独选择的在线音色，角色会直接使用系统设置中的全局预设。</p>}
-            <button type="button" onClick={() => void TTSManager.getInstance().speak(`你好，我是${editingCard.name}，这是我的角色语音试听。`, resolveTavernVoiceConfig(editingCard.voiceSettings, safetyConfig.ttsEngine), undefined, undefined, undefined, undefined, { force: true }).catch((err) => console.warn('TTS preview error:', err))} className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-pink-200 bg-pink-50/70 py-2.5 text-[10px] font-black text-pink-700 hover:bg-pink-100 transition active:scale-95"><Volume2 className="h-3.5 w-3.5" />试听当前实际音色</button>
+            <button type="button" onClick={() => void import('../../core/voice/ttsManager').then(({ TTSManager }) => TTSManager.getInstance().speak(`你好，我是${editingCard.name}，这是我的角色语音试听。`, resolveTavernVoiceConfig(editingCard.voiceSettings, safetyConfig.ttsEngine), undefined, undefined, undefined, undefined, { force: true })).catch((err) => console.warn('TTS preview error:', err))} className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-pink-200 bg-pink-50/70 py-2.5 text-[10px] font-black text-pink-700 hover:bg-pink-100 transition active:scale-95"><Volume2 className="h-3.5 w-3.5" />试听当前实际音色</button>
 
             {/* 单聊角色专属通道覆盖：连接方案 / 破甲预设 / 自定义 TTS 音色 */}
             {(() => {
               const cardOverride: TavernCardOverride = getTavernCardOverride(editingCard.id) || {};
               const savedProfiles = loadTavernConnectionProfiles();
               const jbPresets = loadTavernJailbreakConfig().presets;
-              const patchOverride = (patch: Partial<TavernCardOverride>) => {
+              const effectiveProfileId = editingCard.preferredProfileId || cardOverride.profileId || '';
+              const effectivePresetId = editingCard.preferredPresetId || cardOverride.presetId || '';
+              const patchOverride = (patch: Partial<TavernCardOverride>, silent = false) => {
                 saveTavernCardOverride(editingCard.id, { ...cardOverride, ...patch });
-                setCards([...store.getCards()]);
-                showNotice('角色专属模型/预设/音色覆盖已保存');
+                setOverrideTick((t) => t + 1);
+                if (!silent) showNotice('角色专属模型/预设/音色覆盖已保存');
               };
               return (
                 <div className="space-y-2 rounded-2xl border border-indigo-100 bg-indigo-50/40 p-3">
                   <div>
                     <p className="text-[10.5px] font-black text-indigo-900">⚡ 单聊专属联动覆盖（切卡自动生效，不改全局）</p>
-                    <p className="text-[8.5px] text-slate-500">可为本角色单独绑定模型连接方案、破甲预设及自定义 TTS 音色 ID。</p>
+                    <p className="text-[8.5px] text-slate-500">可为本角色单独绑定模型连接方案、破甲预设及自定义 TTS 音色 ID（文本项失焦自动保存）。</p>
                   </div>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <label className="block text-[9.5px] font-bold text-slate-700">
                       专属模型连接方案
                       <select
-                        value={cardOverride.profileId || ''}
-                        onChange={(e) => patchOverride({ profileId: e.target.value || undefined })}
+                        value={effectiveProfileId}
+                        onChange={(e) => {
+                          const nextId = e.target.value || undefined;
+                          updateEditingCard('preferredProfileId', nextId);
+                          patchOverride({ profileId: nextId });
+                        }}
                         className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[10px]"
                       >
                         <option value="">跟随全局模型通道</option>
@@ -1236,8 +1259,12 @@ export const TavernCardStudioModal: React.FC<TavernCardStudioModalProps> = ({
                     <label className="block text-[9.5px] font-bold text-slate-700">
                       专属破甲 / 编排预设
                       <select
-                        value={cardOverride.presetId || ''}
-                        onChange={(e) => patchOverride({ presetId: e.target.value || undefined })}
+                        value={effectivePresetId}
+                        onChange={(e) => {
+                          const nextId = e.target.value || undefined;
+                          updateEditingCard('preferredPresetId', nextId);
+                          patchOverride({ presetId: nextId });
+                        }}
                         className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[10px]"
                       >
                         <option value="">跟随全局破甲预设</option>
@@ -1250,8 +1277,14 @@ export const TavernCardStudioModal: React.FC<TavernCardStudioModalProps> = ({
                   <label className="block text-[9.5px] font-bold text-slate-700">
                     专属自定义 TTS 音色 ID（Fish Reference ID / ElevenLabs / OpenAI Voice）
                     <input
-                      value={cardOverride.customTtsVoiceId || ''}
-                      onChange={(e) => patchOverride({ customTtsVoiceId: e.target.value || undefined })}
+                      value={ttsVoiceIdDraft}
+                      onChange={(e) => setTtsVoiceIdDraft(e.target.value)}
+                      onBlur={() => {
+                        const nextVal = ttsVoiceIdDraft.trim() || undefined;
+                        if (nextVal !== (cardOverride.customTtsVoiceId || undefined)) {
+                          patchOverride({ customTtsVoiceId: nextVal });
+                        }
+                      }}
                       placeholder="留空则沿用全局自定义 TTS 音色"
                       className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 font-mono text-[10px]"
                     />
@@ -1276,8 +1309,14 @@ export const TavernCardStudioModal: React.FC<TavernCardStudioModalProps> = ({
                     <label className="block text-[9.5px] font-bold text-slate-700">
                       角色专属负向提示词（Negative Prompt）
                       <input
-                        value={cardOverride.negativePrompt || ''}
-                        onChange={(e) => patchOverride({ negativePrompt: e.target.value || undefined })}
+                        value={negPromptDraft}
+                        onChange={(e) => setNegPromptDraft(e.target.value)}
+                        onBlur={() => {
+                          const nextVal = negPromptDraft.trim() || undefined;
+                          if (nextVal !== (cardOverride.negativePrompt || undefined)) {
+                            patchOverride({ negativePrompt: nextVal });
+                          }
+                        }}
                         placeholder="如：不要跳出人设、不要使用现代网络梗"
                         className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[10px]"
                       />
@@ -1287,8 +1326,14 @@ export const TavernCardStudioModal: React.FC<TavernCardStudioModalProps> = ({
                     <label className="block text-[9.5px] font-bold text-slate-700">
                       GPT-SoVITS 参考音频路径（可选）
                       <input
-                        value={cardOverride.customTtsRefAudioPath || ''}
-                        onChange={(e) => patchOverride({ customTtsRefAudioPath: e.target.value || undefined })}
+                        value={refAudioDraft}
+                        onChange={(e) => setRefAudioDraft(e.target.value)}
+                        onBlur={() => {
+                          const nextVal = refAudioDraft.trim() || undefined;
+                          if (nextVal !== (cardOverride.customTtsRefAudioPath || undefined)) {
+                            patchOverride({ customTtsRefAudioPath: nextVal });
+                          }
+                        }}
                         placeholder="如 ref/char.wav"
                         className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 font-mono text-[10px]"
                       />
@@ -1296,8 +1341,14 @@ export const TavernCardStudioModal: React.FC<TavernCardStudioModalProps> = ({
                     <label className="block text-[9.5px] font-bold text-slate-700">
                       GPT-SoVITS 参考台词（可选）
                       <input
-                        value={cardOverride.customTtsPromptText || ''}
-                        onChange={(e) => patchOverride({ customTtsPromptText: e.target.value || undefined })}
+                        value={refPromptDraft}
+                        onChange={(e) => setRefPromptDraft(e.target.value)}
+                        onBlur={() => {
+                          const nextVal = refPromptDraft.trim() || undefined;
+                          if (nextVal !== (cardOverride.customTtsPromptText || undefined)) {
+                            patchOverride({ customTtsPromptText: nextVal });
+                          }
+                        }}
                         placeholder="参考音频对应的台词"
                         className="mt-1 w-full rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-[10px]"
                       />

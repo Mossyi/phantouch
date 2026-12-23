@@ -321,7 +321,7 @@ test('Wave 53 #6 & #7: PNG export strips data-URI avatar bloat, single-pass JSON
 });
 
 test('Wave 53 #8 & #9: Worldbook dirty guard + batch actions + memo diagnostics; Jailbreak debounced autosave + undo/redo + edge move', () => {
-  const wbSrc = readSrc('src/components/tavern/TavernWorldbookManager.tsx');
+  const wbSrc = readSrc('src/components/tavern/TavernWorldbookManager.tsx') + '\n' + readSrc('src/components/tavern/TavernWorldbookToolsPanels.tsx');
   assert.match(wbSrc, /entryDraftBaselineRef/);
   assert.match(wbSrc, /closeEntryDraftSafely/);
   assert.match(wbSrc, /selectBookSafely/);

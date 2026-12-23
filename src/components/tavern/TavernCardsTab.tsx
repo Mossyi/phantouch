@@ -2452,6 +2452,12 @@ export const TavernCardsTab: React.FC<Props> = ({
             removeWallpaper={removeWallpaper}
             renderFieldHeader={renderFieldHeader}
             showNotice={showNotice}
+            onForkStudioCard={(forked) => {
+              studioInitialSnapshotRef.current = serializeCardForDirtyCheck(forked);
+              setStudioLorebookDirty(false);
+              setCustomExpressions(loadCardCustomExpressions(forked.id));
+              setEditingCard(forked);
+            }}
           />
         </Suspense>
       )}

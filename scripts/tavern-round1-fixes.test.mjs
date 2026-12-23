@@ -6,7 +6,7 @@ import { build } from 'esbuild';
 const read = (file) => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
 const ui = (name) => read('src/components/tavern/' + name + '.tsx');
 const chat = ui('TavernChatTab');
-const modals = ui('TavernChatToolsModals');
+const modals = ui('TavernChatToolsModals') + '\n' + ui('TavernVisualToolsModals') + '\n' + ui('TavernReferenceModals');
 const cards = ui('TavernCardsTab');
 const message = ui('TavernMessageItem');
 const memo = new Map();

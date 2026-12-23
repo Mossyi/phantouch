@@ -433,9 +433,12 @@ import {
 import type {
   TavernSlashScriptHost,
   TavernSlashScriptResult,
-  getTavernInputAutocompleteSuggestions as GetTavernInputAutocompleteFn,
 } from '../../core/tavern/tavernSlashCommands';
+import type {
+  getTavernInputAutocompleteSuggestions as GetTavernInputAutocompleteFn,
+} from '../../core/tavern/tavernSlashCatalog';
 const loadTavernSlashCommands = () => import('../../core/tavern/tavernSlashCommands');
+const loadTavernSlashCatalog = () => import('../../core/tavern/tavernSlashCatalog');
 const executeTavernSlashScript = async (
   rawScript: string,
   host: TavernSlashScriptHost,
@@ -518,13 +521,13 @@ import {
   canRestoreTavernAutoBackupInPlace,
   type TavernAutoBackupSnapshot,
 } from '../../core/tavern/tavernChatBackups';
-import type { TavernGalleryMediaItem } from './TavernChatToolsModals';
+import type { TavernGalleryMediaItem } from './TavernVisualToolsModals';
 const TavernDataMaidModal = lazy(() => import('./TavernChatAuxModals').then((m) => ({ default: m.TavernDataMaidModal })));
-const TavernGalleryModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernGalleryModal })));
+const TavernGalleryModal = lazy(() => import('./TavernVisualToolsModals').then((m) => ({ default: m.TavernGalleryModal })));
 const TavernHardwareDiagCard = lazy(() => import('./TavernHardwareDiagCard').then((m) => ({ default: m.TavernHardwareDiagCard })));
-const TavernMacroBrowserModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernMacroBrowserModal })));
-const TavernRecentChatsModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernRecentChatsModal })));
-const TavernSlashCommandBrowserModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernSlashCommandBrowserModal })));
+const TavernMacroBrowserModal = lazy(() => import('./TavernReferenceModals').then((m) => ({ default: m.TavernMacroBrowserModal })));
+const TavernRecentChatsModal = lazy(() => import('./TavernReferenceModals').then((m) => ({ default: m.TavernRecentChatsModal })));
+const TavernSlashCommandBrowserModal = lazy(() => import('./TavernReferenceModals').then((m) => ({ default: m.TavernSlashCommandBrowserModal })));
 const TavernCreatorNotesModal = lazy(() => import('./TavernChatAuxModals').then((m) => ({ default: m.TavernCreatorNotesModal })));
 const TavernGroupStrategyModal = lazy(() => import('./TavernChatAuxModals').then((m) => ({ default: m.TavernGroupStrategyModal })));
 const TavernGuidedRegenModal = lazy(() => import('./TavernChatAuxModals').then((m) => ({ default: m.TavernGuidedRegenModal })));
@@ -535,10 +538,10 @@ const TavernNotepadModal = lazy(() => import('./TavernChatToolsModals').then((m)
 const TavernStatsAndBackupModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernStatsAndBackupModal })));
 const TavernSwipeGalleryModal = lazy(() => import('./TavernSwipeGalleryModal'));
 const TavernBatchFloorBar = lazy(() => import('./TavernBatchFloorBar'));
-const TavernTokenCounterModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernTokenCounterModal })));
-const TavernCardThemeModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernCardThemeModal })));
-const TavernImagineModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernImagineModal })));
-const TavernWallpaperModal = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernWallpaperModal })));
+const TavernTokenCounterModal = lazy(() => import('./TavernReferenceModals').then((m) => ({ default: m.TavernTokenCounterModal })));
+const TavernCardThemeModal = lazy(() => import('./TavernVisualToolsModals').then((m) => ({ default: m.TavernCardThemeModal })));
+const TavernImagineModal = lazy(() => import('./TavernVisualToolsModals').then((m) => ({ default: m.TavernImagineModal })));
+const TavernWallpaperModal = lazy(() => import('./TavernVisualToolsModals').then((m) => ({ default: m.TavernWallpaperModal })));
 const TavernObjectivesModal = lazy(() => import('./TavernChatAuxModals').then((m) => ({ default: m.TavernObjectivesModal })));
 const TavernMemoryBookModal = lazy(() => import('./TavernChatAuxModals').then((m) => ({ default: m.TavernMemoryBookModal })));
 const TavernQuickSamplerDrawer = lazy(() => import('./TavernChatToolsModals').then((m) => ({ default: m.TavernQuickSamplerDrawer })));
@@ -559,8 +562,8 @@ const TavernGroupRelationsModal = lazy(() => import('./TavernStoryToolsModals').
 const TavernPhraseSnippetsModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernPhraseSnippetsModal })));
 const TavernCommandPaletteModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernCommandPaletteModal })));
 const TavernStoryChoicesModal = lazy(() => import('./TavernStoryToolsModals').then((m) => ({ default: m.TavernStoryChoicesModal })));
-const TavernSwipeCompareModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernSwipeCompareModal })));
-const TavernWritingAnalyticsModal = lazy(() => import('./TavernWorkshopModals').then((m) => ({ default: m.TavernWritingAnalyticsModal })));
+const TavernSwipeCompareModal = lazy(() => import('./TavernChatAnalysisModals').then((m) => ({ default: m.TavernSwipeCompareModal })));
+const TavernWritingAnalyticsModal = lazy(() => import('./TavernChatAnalysisModals').then((m) => ({ default: m.TavernWritingAnalyticsModal })));
 const TavernWorkshopModalGroup = lazy(() => import('./TavernWorkshopModalGroup').then((m) => ({ default: m.TavernWorkshopModalGroup })));
 const TavernEditMessageModal = lazy(() => import('./TavernChatInlineModals').then((m) => ({ default: m.TavernEditMessageModal })));
 const TavernAssemblyDebugModal = lazy(() => import('./TavernChatInlineModals').then((m) => ({ default: m.TavernAssemblyDebugModal })));
@@ -3031,7 +3034,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
     if (slashAutocompleteFn || isOOCMode) return;
     if (!input.includes('{{') && !input.includes('/')) return;
     let cancelled = false;
-    void loadTavernSlashCommands().then((mod) => {
+    void loadTavernSlashCatalog().then((mod) => {
       if (!cancelled) setSlashAutocompleteFn(() => mod.getTavernInputAutocompleteSuggestions);
     }).catch(() => {});
     return () => { cancelled = true; };
@@ -6753,6 +6756,7 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
         slots[candidateIndex] = { ...existing, pinned: !existing.pinned || undefined };
         return { ...msg, swipeInfo: slots };
       });
+      messagesRef.current = next;
       void store.saveSessionAsync(activeCard.id, next);
       return next;
     });
@@ -11491,12 +11495,22 @@ export const TavernChatTab: React.FC<Props> = ({ activeCard, isActiveTab = true,
               messagesRef.current = next;
               setMessages(next);
             }
+          } else if (
+            store.getGenerationConfig().restoreUserInput === true
+            && activeCardIdRef.current === requestCardId
+            && userMsg?.content?.trim()
+            && !inputRef.current?.value?.trim()
+          ) {
+            setInput(userMsg.content);
           }
         }
         return;
       }
       if (!ownsRequest() || !sameHistory()) return;
       if (!requestAlive()) return;
+      if (store.getGenerationConfig().restoreUserInput === true && userMsg?.content?.trim() && !inputRef.current?.value?.trim()) {
+        setInput(userMsg.content);
+      }
       if (voiceTurnRef.current) voiceTurnRef.current.error = String(e?.message || e || '生成失败').slice(0, 200);
       const isMultimodalIssue = Boolean(userMsg?.images && userMsg.images.length > 0);
       const errorDetail = isMultimodalIssue

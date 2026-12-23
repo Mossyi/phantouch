@@ -205,6 +205,7 @@ export const areTavernMessageItemPropsEqual = (
         || prev.messageSpeaker.name !== next.messageSpeaker.name
         || prev.messageSpeaker.nickname !== next.messageSpeaker.nickname
         || prev.messageSpeaker.avatar !== next.messageSpeaker.avatar
+        || prev.messageSpeaker.expressions !== next.messageSpeaker.expressions
       )
     )
     || prev.isGroupScene !== next.isGroupScene

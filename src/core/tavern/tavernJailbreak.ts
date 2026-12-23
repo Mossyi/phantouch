@@ -1267,7 +1267,7 @@ const injectDepthEntriesIntoMessages = <T extends TavernJailbreakMessage>(
   depthEntries.forEach((entry, seq) => {
     if (!entry.content.trim()) return;
     const depth = Math.min(20, Math.max(0, Math.round(entry.depth)));
-    const targetIdx = Math.max(0, messages.length - depth);
+    const targetIdx = resolveDepthTargetIndex(messages, depth, entry.id, entry.order);
     const bucket = buckets.get(targetIdx) ?? [];
     bucket.push({
       order: entry.order,

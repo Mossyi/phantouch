@@ -242,7 +242,9 @@ test('Wave 25 #8: Static wiring checks (BACKUP_KEYS, vite chunk splitting, sandb
   assert.ok(apiSrc.includes('forbid_external_media'));
   assert.ok(apiSrc.includes('requestInlineImages'));
 
-  const modalsSrc = fs.readFileSync(path.resolve('src/components/tavern/TavernChatToolsModals.tsx'), 'utf8');
+  const modalsSrc = fs.readFileSync(path.resolve('src/components/tavern/TavernChatToolsModals.tsx'), 'utf8')
+    + '\n' + fs.readFileSync(path.resolve('src/components/tavern/TavernVisualToolsModals.tsx'), 'utf8')
+    + '\n' + fs.readFileSync(path.resolve('src/components/tavern/TavernReferenceModals.tsx'), 'utf8');
   assert.ok(modalsSrc.includes('generateThemePaletteFromRgb'));
   assert.ok(modalsSrc.includes('extractDominantRgbFromImageUrl'));
 });

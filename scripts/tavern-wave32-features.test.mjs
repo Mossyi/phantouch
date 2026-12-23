@@ -150,7 +150,8 @@ test('Wave 32 #3 & #4 & #5 & #6: ST themes, RA_CountCharTokens, In-Chat Profile 
   assert.ok(cardsSrc.includes('data-card-token-breakdown="true"'));
   assert.ok(cardsSrc.includes('实时 Token 细分'));
 
-  const modalsSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatToolsModals.tsx'), 'utf8');
+  const modalsSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatToolsModals.tsx'), 'utf8')
+    + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernVisualToolsModals.tsx'), 'utf8');
   assert.ok(modalsSrc.includes('saveCardImagePrompt'));
   assert.ok(modalsSrc.includes('naturalChatTrigger'));
 

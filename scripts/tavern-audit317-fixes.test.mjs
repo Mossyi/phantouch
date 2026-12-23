@@ -265,7 +265,7 @@ test('#6 applying a full snapshot clears absent optional fields and reports writ
   assert(start>=0 && end>start);
   let notice='';
   let stopEditor='[OLD_FIXTURE]';
-  const bindings={store,snap,generationConfig:current,setGenerationConfig:noop,setCustomStoppingStringsText:x=>{stopEditor=x;},
+  const bindings={store,snap,generationConfig:current,setGenerationConfig:noop,setPersistedGenSnapshot:noop,setAutoSwipeBlacklistText:noop,setCustomStoppingStringsText:x=>{stopEditor=x;},
     loadTavernJailbreakConfig:jb.loadTavernJailbreakConfig,
     trySaveTavernJailbreakConfig:jb.trySaveTavernJailbreakConfig,tryReplaceTavernTranslationConfig:translator.tryReplaceTavernTranslationConfig,
     setWsNotice:n=>{notice=n;},HapticEngine:{successTada:noop}};

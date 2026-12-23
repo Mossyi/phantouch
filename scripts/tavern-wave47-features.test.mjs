@@ -262,7 +262,8 @@ test('Wave 47.7: UI wiring, CardsTab AND/OR + Untagged, 6th lazy-split & invaria
   const chatSrc = (fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.join(rootDir, 'src/components/tavern/tavernSlashExecutor.ts'), 'utf8'));
   const apiSrc = (fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernApiTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernApiGenerationSection.tsx'), 'utf8'));
   const cardsSrc = (fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernCardsTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernCardStudioModal.tsx'), 'utf8'));
-  const wbMgrSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernWorldbookManager.tsx'), 'utf8');
+  const wbMgrSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernWorldbookManager.tsx'), 'utf8')
+    + '\n' + fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernWorldbookToolsPanels.tsx'), 'utf8');
   const msgSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernMessageItem.tsx'), 'utf8');
   const groupSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernGroupChatModal.tsx'), 'utf8');
   const personaSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernPlayerPresetsTab.tsx'), 'utf8');

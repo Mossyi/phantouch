@@ -183,7 +183,8 @@ test('Wave 28 #2: /db-list, /db-get, /db-add, /db-del STscript commands & pipe c
 });
 
 test('Wave 28 #3: Gallery fullscreen lightbox, slideshow, wallpaper/avatar/delete & Hardware Diag Card safety', () => {
-  const modalSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatToolsModals.tsx'), 'utf8');
+  const modalSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatToolsModals.tsx'), 'utf8')
+    + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernVisualToolsModals.tsx'), 'utf8');
   assert.ok(modalSrc.includes('onSetWallpaper'), 'TavernGalleryModal must expose onSetWallpaper');
   assert.ok(modalSrc.includes('onSetAvatar'), 'TavernGalleryModal must expose onSetAvatar');
   assert.ok(modalSrc.includes('onDeleteItems'), 'TavernGalleryModal must expose onDeleteItems');

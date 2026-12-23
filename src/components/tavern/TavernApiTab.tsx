@@ -2608,7 +2608,15 @@ export const TavernApiTab: React.FC = () => {
           <TavernApiAppearanceSection
             generationConfig={generationConfig}
             setGenerationConfig={setGenerationConfig}
-            onSaveGenerationImmediate={(next) => store.saveGenerationConfig(next)}
+            onSaveGenerationImmediate={(next) => {
+              const saved = store.saveGenerationConfig(next);
+              if (saved) {
+                setGenerationConfig(saved);
+                setPersistedGenSnapshot(JSON.stringify(saved));
+                setAutoSwipeBlacklistText((saved.autoSwipeBlacklist || []).join('\n'));
+                setCustomStoppingStringsText((saved.customStoppingStrings || []).join('\n'));
+              }
+            }}
             onSaveGenerationConfig={handleGenerationConfigSave}
             generationSavedToast={generationSavedToast}
             systemTtsEngine={systemTtsEngine}

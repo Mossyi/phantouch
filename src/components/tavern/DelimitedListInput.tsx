@@ -1,4 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+
+const arraysEqual = (a: readonly string[] | undefined, b: readonly string[]): boolean => {
+  const left = a || [];
+  if (left.length !== b.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== b[i]) return false;
+  }
+  return true;
+};
 
 interface BaseDelimitedProps {
   values: readonly string[] | undefined;
@@ -56,9 +65,10 @@ export const DelimitedListInput: React.FC<DelimitedListInputProps> = ({
   const normalizedJoined = (values || []).join(joinSeparator);
   const [focused, setFocused] = useState(false);
   const [draft, setDraft] = useState(normalizedJoined);
+  const dirtyRef = useRef(false);
 
   useEffect(() => {
-    if (!focused) setDraft(normalizedJoined);
+    if (!focused || !dirtyRef.current) setDraft(normalizedJoined);
   }, [normalizedJoined, focused]);
 
   return (
@@ -67,18 +77,30 @@ export const DelimitedListInput: React.FC<DelimitedListInputProps> = ({
       value={focused ? draft : normalizedJoined}
       onFocus={(e) => {
         setFocused(true);
+        dirtyRef.current = false;
         setDraft(normalizedJoined);
         onFocus?.(e);
       }}
       onChange={(e) => {
         const raw = e.target.value;
+        dirtyRef.current = true;
         setDraft(raw);
-        onChangeValues(parseDelimited(raw, splitRegex, maxItems, maxItemLength, dedupe, trimItems, transformItem));
+        const parsed = parseDelimited(raw, splitRegex, maxItems, maxItemLength, dedupe, trimItems, transformItem);
+        if (!arraysEqual(values, parsed)) {
+          onChangeValues(parsed);
+        }
       }}
       onBlur={(e) => {
-        const parsed = parseDelimited(draft, splitRegex, maxItems, maxItemLength, dedupe, trimItems, transformItem);
-        onChangeValues(parsed);
-        setDraft(parsed.join(joinSeparator));
+        if (dirtyRef.current) {
+          const parsed = parseDelimited(draft, splitRegex, maxItems, maxItemLength, dedupe, trimItems, transformItem);
+          if (!arraysEqual(values, parsed)) {
+            onChangeValues(parsed);
+          }
+          setDraft(parsed.join(joinSeparator));
+          dirtyRef.current = false;
+        } else {
+          setDraft(normalizedJoined);
+        }
         setFocused(false);
         onBlur?.(e);
       }}
@@ -107,9 +129,10 @@ export const DelimitedListTextarea: React.FC<DelimitedListTextareaProps> = ({
   const normalizedJoined = (values || []).join(joinSeparator);
   const [focused, setFocused] = useState(false);
   const [draft, setDraft] = useState(normalizedJoined);
+  const dirtyRef = useRef(false);
 
   useEffect(() => {
-    if (!focused) setDraft(normalizedJoined);
+    if (!focused || !dirtyRef.current) setDraft(normalizedJoined);
   }, [normalizedJoined, focused]);
 
   return (
@@ -118,18 +141,30 @@ export const DelimitedListTextarea: React.FC<DelimitedListTextareaProps> = ({
       value={focused ? draft : normalizedJoined}
       onFocus={(e) => {
         setFocused(true);
+        dirtyRef.current = false;
         setDraft(normalizedJoined);
         onFocus?.(e);
       }}
       onChange={(e) => {
         const raw = e.target.value;
+        dirtyRef.current = true;
         setDraft(raw);
-        onChangeValues(parseDelimited(raw, splitRegex, maxItems, maxItemLength, dedupe, trimItems, transformItem));
+        const parsed = parseDelimited(raw, splitRegex, maxItems, maxItemLength, dedupe, trimItems, transformItem);
+        if (!arraysEqual(values, parsed)) {
+          onChangeValues(parsed);
+        }
       }}
       onBlur={(e) => {
-        const parsed = parseDelimited(draft, splitRegex, maxItems, maxItemLength, dedupe, trimItems, transformItem);
-        onChangeValues(parsed);
-        setDraft(parsed.join(joinSeparator));
+        if (dirtyRef.current) {
+          const parsed = parseDelimited(draft, splitRegex, maxItems, maxItemLength, dedupe, trimItems, transformItem);
+          if (!arraysEqual(values, parsed)) {
+            onChangeValues(parsed);
+          }
+          setDraft(parsed.join(joinSeparator));
+          dirtyRef.current = false;
+        } else {
+          setDraft(normalizedJoined);
+        }
         setFocused(false);
         onBlur?.(e);
       }}

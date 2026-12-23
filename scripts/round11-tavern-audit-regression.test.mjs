@@ -177,7 +177,8 @@ test('Round11 #5: TavernWorldbookManager uses booksRef synchronously in commit, 
 });
 
 test('Round11 #6: TavernWallpaperModal uses createStoredWallpaper and overlay min={0.2}', () => {
-  const src = fs.readFileSync(path.join(ROOT, 'src/components/tavern/TavernChatToolsModals.tsx'), 'utf8');
+  const src = fs.readFileSync(path.join(ROOT, 'src/components/tavern/TavernChatToolsModals.tsx'), 'utf8')
+    + '\n' + fs.readFileSync(path.join(ROOT, 'src/components/tavern/TavernVisualToolsModals.tsx'), 'utf8');
   assert.match(src, /import \{ createStoredWallpaper \} from '\.\.\/\.\.\/core\/tavern\/tavernImageStorage';/);
   assert.equal(src.includes('compressWallpaperImage'), false);
   assert.match(src, /await createStoredWallpaper\(file\)/);

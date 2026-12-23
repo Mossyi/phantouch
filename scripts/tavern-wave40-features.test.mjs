@@ -348,7 +348,8 @@ test('Wave 40-7: Single-bubble bounded edit history stack & undo restoration', a
 test('Wave 40-8: Source invariants, lazy chunk boundaries & UI wiring checks', () => {
   const chatTab = fs.readFileSync(path.resolve('src/components/tavern/TavernChatTab.tsx'), 'utf8');
   const composerBars = fs.readFileSync(path.resolve('src/components/tavern/TavernComposerDrawerBars.tsx'), 'utf8');
-  const wbMgr = fs.readFileSync(path.resolve('src/components/tavern/TavernWorldbookManager.tsx'), 'utf8');
+  const wbMgr = fs.readFileSync(path.resolve('src/components/tavern/TavernWorldbookManager.tsx'), 'utf8')
+    + '\n' + fs.readFileSync(path.resolve('src/components/tavern/TavernWorldbookToolsPanels.tsx'), 'utf8');
 
   assert.equal(chatTab.includes('\u597d\u611f'), false, 'TavernChatTab must never contain forbidden 2-char substring');
   assert.ok(chatTab.includes('data-tavern-header-actions="slim"'));

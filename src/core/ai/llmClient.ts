@@ -437,7 +437,9 @@ export const buildAdvancedOpenAiSamplerBody = (
   return mergeCustomBodyOverrides({
     ...openRouterExtras,
     ...openAiPromptCacheExtras,
-    ...(!isOpenRouter && gen.reasoningEffort && gen.reasoningEffort !== 'none' ? { reasoning_effort: gen.reasoningEffort } : {}),
+    ...(!isOpenRouter && gen.reasoningEffort && gen.reasoningEffort !== 'none'
+      ? { reasoning_effort: isOfficialOpenAi && gen.reasoningEffort === 'max' ? 'high' : gen.reasoningEffort }
+      : {}),
     ...(gen.verbosity && gen.verbosity !== 'auto' ? { verbosity: gen.verbosity } : {}),
   ...(typeof gen.topK === 'number' ? { top_k: gen.topK } : {}),
   ...(typeof gen.minP === 'number' ? { min_p: gen.minP } : {}),
@@ -713,17 +715,31 @@ export const convertChatMessagesToResponsesInput = (messages: any[]): Record<str
     }
     if (['system', 'developer', 'user', 'assistant'].includes(message.role)) {
       if (Array.isArray(message.content)) {
-        const parts: Array<Record<string, string>> = [];
+        const parts: Array<Record<string, unknown>> = [];
         for (const part of message.content) {
           if (part && typeof part.text === 'string' && part.text) {
             parts.push({ type: 'input_text', text: part.text.slice(0, 500_000) });
           } else if (part?.type === 'image_url' || part?.image_url) {
             const url = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url;
             if (typeof url === 'string' && url) parts.push({ type: 'input_image', image_url: url.slice(0, 2_000_000) });
+          } else if (part?.type === 'file' && typeof part?.file?.file_data === 'string' && part.file.file_data) {
+            parts.push({
+              type: 'input_file',
+              filename: typeof part.file.filename === 'string' && part.file.filename ? part.file.filename.slice(0, 120) : 'document.pdf',
+              file_data: part.file.file_data.slice(0, 10_000_000),
+            });
+          } else if (part?.type === 'input_audio' && part?.input_audio?.data) {
+            parts.push({
+              type: 'input_audio',
+              input_audio: {
+                data: String(part.input_audio.data).slice(0, 10_000_000),
+                format: typeof part.input_audio.format === 'string' ? part.input_audio.format : 'mp3',
+              },
+            });
           }
         }
-        const text = parts.filter((part) => part.type === 'input_text').map((part) => part.text).join('\n');
-        input.push(parts.some((part) => part.type === 'input_image')
+        const text = parts.filter((part) => part.type === 'input_text').map((part) => String(part.text || '')).join('\n');
+        input.push(parts.some((part) => part.type !== 'input_text')
           ? { role: message.role, content: parts }
           : { role: message.role, content: text.slice(0, 500_000) });
       } else {
@@ -1762,7 +1778,20 @@ export class LLMClient {
       }
     }
 
-    throw new Error(`模型连续工具调用达到 ${maxIterations} 轮上限，已停止继续执行`);
+    const maxIterLatencyMs = Math.max(1, Math.round(performance.now() - requestStartedAt));
+    const maxIterThinking = [preservedThinking, extractThinkingArtifacts(preservedRawReply, effectiveHiddenTags, effectivePrefill)]
+      .filter(Boolean).join('\n\n').trim().slice(0, 40_000) || undefined;
+    return {
+      reply: stripCustomHiddenTags(deduplicateRepetitiveText(preservedReply), effectiveHiddenTags, false).trim().slice(0, 200_000) || '已执行工具操作。',
+      rawReply: preservedRawReply.trim().slice(0, 200_000),
+      toolLogs,
+      ...(maxIterThinking ? { thinking: maxIterThinking } : {}),
+      ...(latestReasoningDetails?.length ? { reasoningDetails: latestReasoningDetails } : {}),
+      usage: { ...(latestUsage || {}), latencyMs: maxIterLatencyMs, model: this.config.model },
+      ...(latestCitations ? { citations: latestCitations } : {}),
+      ...(latestLogprobs ? { logprobs: latestLogprobs } : {}),
+      ...(latestInlineImages.length > 0 ? { inlineImages: latestInlineImages } : {}),
+    };
   }
 
   private async executeTool(name: string, args: Record<string, any>): Promise<{ success: boolean; summary: string }> {
@@ -1905,10 +1934,11 @@ export class LLMClient {
       ...(callCtx.customTools || []).filter((t) => !hwNames || !hwNames.has(String((t as any)?.function?.name || ''))),
     ];
     const isOfficialOpenAiEndpoint = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl);
+    const isArkPlanResponses = isVolcengineArkPlanApiBaseUrl(rawUrl);
     const isOpenAiMaxCompletionModel = isOfficialOpenAiEndpoint && /^(?:o1|o3|o4|gpt-5|gpt-6)(?:[-_.]|$)/i.test((this.config.model || '').trim());
     let useMaxCompletionTokens = !useResponsesApi && !compiledInstruct && isOpenAiMaxCompletionModel;
-    let includeTemperature = !(isOpenAiMaxCompletionModel && /^(?:o1|o3|o4)(?:[-_.]|$)/i.test((this.config.model || '').trim()));
-    let includeTopP = !useResponsesApi && includeTemperature;
+    let includeTemperature = !(useResponsesApi && isArkPlanResponses) && !(isOpenAiMaxCompletionModel && /^(?:o1|o3|o4)(?:[-_.]|$)/i.test((this.config.model || '').trim()));
+    let includeTopP = !(useResponsesApi && isArkPlanResponses) && includeTemperature;
     let includeExtraParams = !useResponsesApi;
     let includeOpenRouterCache = !useResponsesApi && !compiledInstruct && this.generation.enablePromptCache === true;
     let includeLogprobs = !useResponsesApi && !compiledInstruct && this.generation.enableLogprobs === true;
@@ -1957,6 +1987,8 @@ export class LLMClient {
             model: this.config.model || 'doubao-seed-2.1-lite',
             input: convertChatMessagesToResponsesInput(wireMessages),
             max_output_tokens: this.generation.maxTokens,
+            ...(includeTemperature ? { temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature) } : {}),
+            ...(includeTopP ? { top_p: this.generation.topP } : {}),
             ...(responsesReasoning ? { reasoning: responsesReasoning } : {}),
             ...(isOfficialOpenAiResp && this.generation.enablePromptCache && this.generation.promptCacheTtl === '1h'
               ? { prompt_cache_retention: '24h' }
@@ -2238,6 +2270,17 @@ export class LLMClient {
                 : `${current.summary}${detail.summary}`.slice(0, 500_000);
             }
             streamedReasoningDetails.set(index, next);
+          }
+          if (!reasoningDelta && callCtx.onReasoningDelta) {
+            const detailText = [...streamedReasoningDetails.entries()]
+              .sort((a, b) => a[0] - b[0])
+              .map(([, d]) => (typeof d.text === 'string' && d.text.trim() ? d.text : (typeof d.summary === 'string' ? d.summary : '')))
+              .filter(Boolean)
+              .join('\n\n')
+              .slice(0, 500_000);
+            if (detailText) {
+              callCtx.onReasoningDelta(detailText);
+            }
           }
         }
         if (!Array.isArray(delta?.tool_calls)) return;
@@ -2634,14 +2677,20 @@ export class LLMClient {
     let sse = createSseParser(consumeEvent);
     const consumeChunk = (chunk: string) => sse.push(chunk);
 
-    const activeResponsesTools = includeTools
-      ? toResponsesTools([
-          ...(this.hardwareToolsEnabled ? LLM_TOOLS : []),
-          ...(Array.isArray(callCtx.customTools) ? callCtx.customTools : []),
-        ])
-      : [];
+    const dedupedStreamResponsesTools = (() => {
+      if (!includeTools) return [];
+      const customList = Array.isArray(callCtx.customTools) ? callCtx.customTools : [];
+      const customNames = new Set(customList.map((t: any) => t?.function?.name).filter(Boolean));
+      const baseTools = this.hardwareToolsEnabled
+        ? LLM_TOOLS.filter((t) => !customNames.has(t.function.name))
+        : [];
+      return toResponsesTools([...baseTools, ...customList]);
+    })();
+    const activeResponsesTools = dedupedStreamResponsesTools;
     const streamResponsesCustomBody = extractSafeCustomBodyOverrides(this.generation.customBody, callCtx.requestMacroContext);
+    const isArkPlanStreamResp = isVolcengineArkPlanApiBaseUrl(rawUrl);
     const isOfficialOpenAiStreamResp = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl);
+    const isStreamResponsesReasoningLocked = isArkPlanStreamResp || (isOfficialOpenAiStreamResp && /^(?:o1|o3|o4)(?:[-_.]|$)/i.test((this.config.model || '').trim()));
     const streamResponsesReasoning = this.generation.reasoningEffort && this.generation.reasoningEffort !== 'none'
       ? {
           effort: this.generation.reasoningEffort === 'max' ? 'high' : this.generation.reasoningEffort,
@@ -2652,6 +2701,8 @@ export class LLMClient {
       model: this.config.model || 'doubao-seed-2.1-lite',
       input: convertChatMessagesToResponsesInput(sanitizeOpenAiWireMessages(messages)),
       max_output_tokens: this.generation.maxTokens,
+      ...(!isStreamResponsesReasoningLocked ? { temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature) } : {}),
+      ...(!isStreamResponsesReasoningLocked && typeof this.generation.topP === 'number' ? { top_p: this.generation.topP } : {}),
       stream: true,
       ...(streamResponsesReasoning ? { reasoning: streamResponsesReasoning } : {}),
       ...(isOfficialOpenAiStreamResp && this.generation.enablePromptCache && this.generation.promptCacheTtl === '1h'

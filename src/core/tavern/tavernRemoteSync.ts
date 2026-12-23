@@ -13,6 +13,7 @@ import {
 import {
   isSuppressingSyncEcho,
   runWithoutSyncEcho,
+  runWithoutSyncEchoAsync,
   TAVERN_SYNC_MUTATION_EVENT,
   type TavernSyncItemKind,
   type TavernSyncMutationDetail,
@@ -1571,10 +1572,12 @@ export const pullTavernDataFromNas = async (
                 runWithoutSyncEcho(() => store.saveGenerationConfig(remotePresets.generationConfig));
               }
               if (remotePresets.utilityModelConfig) {
-                saveTavernUtilityModelConfig(remotePresets.utilityModelConfig);
+                const remoteUtilCfg = remotePresets.utilityModelConfig;
+                runWithoutSyncEcho(() => saveTavernUtilityModelConfig(remoteUtilCfg));
               }
               if (remotePresets.cardOverrides && typeof remotePresets.cardOverrides === 'object') {
-                replaceTavernCardOverridesMap(remotePresets.cardOverrides);
+                const remoteOvMap = remotePresets.cardOverrides;
+                runWithoutSyncEcho(() => replaceTavernCardOverridesMap(remoteOvMap));
               }
               if (Array.isArray(remotePresets.sceneBackgrounds)) {
                 const remoteBgs = remotePresets.sceneBackgrounds;
@@ -1582,51 +1585,73 @@ export const pullTavernDataFromNas = async (
                 await verifyLargeSave(bgOk, TAVERN_BACKGROUND_LIBRARY_KEY, '场景背景库');
               }
               if (typeof remotePresets.autoBgSwitch === 'boolean') {
-                setAutoBackgroundSwitchEnabled(remotePresets.autoBgSwitch);
+                const remoteAutoBg = remotePresets.autoBgSwitch;
+                runWithoutSyncEcho(() => setAutoBackgroundSwitchEnabled(remoteAutoBg));
               }
               if (Array.isArray(remotePresets.dataBankDocs)) {
                 const dbMod = await import('./tavernDataBank');
-                const dbOk = await runWithoutSyncEcho(() => dbMod.saveTavernDataBankDocsAsync(remotePresets.dataBankDocs as any));
+                const dbOk = await runWithoutSyncEchoAsync(() => dbMod.saveTavernDataBankDocsAsync(remotePresets.dataBankDocs as any));
                 if (!dbOk) throw new Error('Data Bank 资料库本地落盘失败，未推进同步状态');
               }
               if (remotePresets.globalVariables && typeof remotePresets.globalVariables === 'object' && !Array.isArray(remotePresets.globalVariables)) {
                 const varMod = await import('./tavernVariables');
-                varMod.saveGlobalTavernVariables(remotePresets.globalVariables);
+                runWithoutSyncEcho(() => varMod.saveGlobalTavernVariables(remotePresets.globalVariables!));
               }
             } else {
+              const mergeItemsByUpdatedAt = <T extends { id: string; updatedAt?: number }>(
+                localList: readonly T[],
+                remoteList: readonly T[],
+              ): { merged: T[]; changed: boolean } => {
+                const merged = [...localList];
+                const idxById = new Map(merged.map((item, idx) => [item.id, idx]));
+                let changed = false;
+                for (const r of remoteList) {
+                  if (!r || typeof r.id !== 'string') continue;
+                  const idx = idxById.get(r.id);
+                  if (idx === undefined) {
+                    idxById.set(r.id, merged.length);
+                    merged.push(r);
+                    changed = true;
+                  } else if (typeof r.updatedAt === 'number' && r.updatedAt > (merged[idx].updatedAt || 0)) {
+                    merged[idx] = r;
+                    changed = true;
+                  }
+                }
+                return { merged, changed };
+              };
               if (remotePresets.jailbreakConfig) {
                 const localJb = loadTavernJailbreakConfig();
-                const existingIds = new Set(localJb.presets.map((p) => p.id));
-                const missingPresets = (remotePresets.jailbreakConfig.presets || []).filter(
-                  (p) => p && typeof p.id === 'string' && !existingIds.has(p.id),
+                const { merged, changed } = mergeItemsByUpdatedAt(
+                  localJb.presets,
+                  (remotePresets.jailbreakConfig.presets || []).filter((p) => p && typeof p.id === 'string'),
                 );
-                if (missingPresets.length > 0) {
+                if (changed) {
                   const jbRes = runWithoutSyncEcho(() => trySaveTavernJailbreakConfig({
                     ...localJb,
-                    presets: [...localJb.presets, ...missingPresets],
+                    presets: merged,
                   }));
                   await verifyLargeSave(jbRes.persisted, TAVERN_JAILBREAK_STORAGE_KEY, '破甲配置');
                 }
               }
               if (Array.isArray(remotePresets.quickReplySets)) {
                 const localQr = loadTavernQuickReplySets();
-                const existingIds = new Set(localQr.map((s) => s.id));
-                const missingQr = remotePresets.quickReplySets.filter(
-                  (s) => s && typeof s.id === 'string' && !existingIds.has(s.id),
+                const { merged, changed } = mergeItemsByUpdatedAt(
+                  localQr,
+                  remotePresets.quickReplySets.filter((s) => s && typeof s.id === 'string'),
                 );
-                if (missingQr.length > 0) {
-                  const qrOk = runWithoutSyncEcho(() => saveTavernQuickReplySets([...localQr, ...missingQr]));
+                if (changed) {
+                  const qrOk = runWithoutSyncEcho(() => saveTavernQuickReplySets(merged));
                   await verifyLargeSave(qrOk, TAVERN_QUICK_REPLIES_STORAGE_KEY, '快捷回复');
                 }
               }
               if (Array.isArray(remotePresets.globalRegexScripts)) {
                 const localRx = loadGlobalStRegexScripts();
-                const existingIds = new Set(localRx.map((s) => s.id));
-                const missingRx = remotePresets.globalRegexScripts.filter(
-                  (s) => s && typeof s.id === 'string' && !existingIds.has(s.id),
+                const { merged, changed } = mergeItemsByUpdatedAt(
+                  localRx as Array<typeof localRx[number] & { updatedAt?: number }>,
+                  remotePresets.globalRegexScripts.filter((s) => s && typeof s.id === 'string') as Array<typeof localRx[number] & { updatedAt?: number }>,
                 );
-                if (missingRx.length > 0) {
-                  const rxOk = runWithoutSyncEcho(() => saveGlobalStRegexScripts([...localRx, ...missingRx]));
+                if (changed) {
+                  const rxOk = runWithoutSyncEcho(() => saveGlobalStRegexScripts(merged));
                   await verifyLargeSave(rxOk, TAVERN_ST_REGEX_STORAGE_KEY, '全局正则');
                 }
               }
@@ -1649,25 +1674,29 @@ export const pullTavernDataFromNas = async (
               if (remotePresets.cardOverrides && typeof remotePresets.cardOverrides === 'object') {
                 const localOv = loadTavernCardOverridesMap();
                 for (const [cid, ov] of Object.entries(remotePresets.cardOverrides)) {
-                  if (!localOv[cid]) saveTavernCardOverride(cid, ov);
+                  if (!localOv[cid]) runWithoutSyncEcho(() => saveTavernCardOverride(cid, ov));
                 }
               }
               if (Array.isArray(remotePresets.sceneBackgrounds) && remotePresets.sceneBackgrounds.length > 0) {
                 const localBgs = loadTavernBackgrounds();
-                const bgIds = new Set(localBgs.map((b) => b.id));
-                const missingBgs = remotePresets.sceneBackgrounds.filter((b) => b && typeof b.id === 'string' && !bgIds.has(b.id));
-                if (missingBgs.length > 0) {
-                  const bgOk = runWithoutSyncEcho(() => saveTavernBackgrounds([...localBgs, ...missingBgs]));
+                const { merged, changed } = mergeItemsByUpdatedAt(
+                  localBgs as Array<typeof localBgs[number] & { updatedAt?: number }>,
+                  remotePresets.sceneBackgrounds.filter((b) => b && typeof b.id === 'string') as Array<typeof localBgs[number] & { updatedAt?: number }>,
+                );
+                if (changed) {
+                  const bgOk = runWithoutSyncEcho(() => saveTavernBackgrounds(merged));
                   await verifyLargeSave(bgOk, TAVERN_BACKGROUND_LIBRARY_KEY, '场景背景库');
                 }
               }
               if (Array.isArray(remotePresets.dataBankDocs) && remotePresets.dataBankDocs.length > 0) {
                 const dbMod = await import('./tavernDataBank');
                 const localDocs = dbMod.loadTavernDataBankDocs();
-                const docIds = new Set(localDocs.map((d) => d.id));
-                const missingDocs = (remotePresets.dataBankDocs as any[]).filter((d) => d && typeof d.id === 'string' && !docIds.has(d.id));
-                if (missingDocs.length > 0) {
-                  const dbOk = await runWithoutSyncEcho(() => dbMod.saveTavernDataBankDocsAsync([...localDocs, ...missingDocs]));
+                const { merged, changed } = mergeItemsByUpdatedAt(
+                  localDocs,
+                  (remotePresets.dataBankDocs as any[]).filter((d) => d && typeof d.id === 'string'),
+                );
+                if (changed) {
+                  const dbOk = await runWithoutSyncEchoAsync(() => dbMod.saveTavernDataBankDocsAsync(merged));
                   if (!dbOk) throw new Error('Data Bank 资料库合并落盘失败，未推进同步状态');
                 }
               }
@@ -1682,7 +1711,7 @@ export const pullTavernDataFromNas = async (
                     changed = true;
                   }
                 }
-                if (changed) varMod.saveGlobalTavernVariables(mergedGlobals);
+                if (changed) runWithoutSyncEcho(() => varMod.saveGlobalTavernVariables(mergedGlobals));
               }
             }
             result.presetsRestored += 1;

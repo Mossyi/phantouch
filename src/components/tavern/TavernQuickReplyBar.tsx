@@ -77,14 +77,14 @@ export const TavernQuickReplyBar: React.FC<TavernQuickReplyBarProps> = ({
                 setOpenQrMenuId(null);
                 const mergedMessage = composeChainedQuickReplyMessage(openParent.message, sub.message, sub.isChained);
                 onQuickReplyClick({
+                  ...openParent,
                   id: sub.id,
                   label: sub.label,
                   message: mergedMessage,
                   title: sub.title,
-                  preventAutoExecute: sub.preventAutoExecute,
-                  setDisableSend: openParent.setDisableSend,
-                  setInjectInput: openParent.setInjectInput,
-                  setPlaceBeforeInput: openParent.setPlaceBeforeInput,
+                  preventAutoExecute: sub.preventAutoExecute ?? openParent.preventAutoExecute,
+                  children: undefined,
+                  contextSets: undefined,
                 });
               }}
               title={

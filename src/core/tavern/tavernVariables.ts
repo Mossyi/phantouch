@@ -133,6 +133,7 @@ export const resolveNestedVariablePath = (
   variables: Record<string, string>,
   rawPath: string,
   userName?: string,
+  preserveRawContainer = false,
 ): string => {
   const path = String(rawPath || '').trim();
   if (!path) return '';
@@ -177,12 +178,12 @@ export const resolveNestedVariablePath = (
   } else if (Object.prototype.hasOwnProperty.call(variables, 'stat_data')) {
     // 兼容省略 `stat_data.` 或 `/stat_data` 前缀的简写路径（如 {{get_message_variable::好感度}} 或 /好感度）
     const prefixedPath = path.startsWith('/') ? `/stat_data${path}` : `stat_data.${path}`;
-    return resolveNestedVariablePath(variables, prefixedPath, userName);
+    return resolveNestedVariablePath(variables, prefixedPath, userName, preserveRawContainer);
   } else {
     return '';
   }
 
-  const unwrapped = unwrapMvuTuple(current);
+  const unwrapped = preserveRawContainer ? current : unwrapMvuTuple(current);
   if (unwrapped === null || unwrapped === undefined) return '';
   if (typeof unwrapped === 'string') return unwrapped;
   if (typeof unwrapped === 'number' || typeof unwrapped === 'boolean') return String(unwrapped);

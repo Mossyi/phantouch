@@ -327,7 +327,7 @@ test('Wave 55 #6/#11/#12/#13/#15: Bundle decoupling, Jailbreak debounce cancel, 
   // #6 Vite chunk separation & TavernChatTab static import decoupling
   assert.ok(viteSrc.includes("return 'tavern-backup-engine'"));
   assert.ok(viteSrc.includes("return 'tavern-remote-sync'"));
-  assert.ok(viteSrc.includes("return 'tavern-tools-utilities'"));
+  assert.ok(viteSrc.includes("return 'tavern-tools-settings'") && viteSrc.includes("return 'tavern-tools-worldbook'") && viteSrc.includes("return 'tavern-tools-cards'") && viteSrc.includes("return 'tavern-tools-chat'"));
   assert.ok(viteSrc.includes("return 'tavern-image-gen'"));
   assert.ok(!chatSrc.includes("from '../../core/tavern/bountyQuestEngine'"));
   assert.ok(!chatSrc.includes("from '../../core/tavern/diaryCapsuleEngine'"));

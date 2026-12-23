@@ -285,16 +285,29 @@ export class SignInCodeEngine {
       || /^ycy_tavern_scene_tracker_v1_[a-zA-Z0-9_-]{1,160}$/.test(key);
   }
 
-  private static redactSecrets(value: unknown, depth = 0, matchPresentation = false): unknown {
+  private static redactSecrets(value: unknown, depth = 0, matchPresentation = false, parentKey = ''): unknown {
     if (depth > 30) return null;
-    if (Array.isArray(value)) return value.map((item) => this.redactSecrets(item, depth + 1, matchPresentation));
+    if (Array.isArray(value)) return value.map((item) => this.redactSecrets(item, depth + 1, matchPresentation, parentKey));
     if (!value || typeof value !== 'object') return value;
     const clean: Record<string, unknown> = Object.create(null);
     const obj = value as Record<string, unknown>;
     const isLogprobEntry = typeof obj.logprob === 'number';
+    const isLogitBiasEntry = typeof obj.weight === 'number' && typeof obj.token === 'string';
+    const isCustomHeadersMap = parentKey.replace(/[-_\s]/g, '').toLowerCase() === 'customheaders';
     for (const [field, item] of Object.entries(obj)) {
       if (['__proto__', 'prototype', 'constructor'].includes(field) || (matchPresentation && (field==='innerThought'||field==='translation'))) continue;
       const normalizedField = field.replace(/[-_\s]/g, '').toLowerCase();
+      if (isCustomHeadersMap) {
+        const isSensitiveHeader = /^(?:authorization|proxyauthorization|cookie|setcookie|xapikey|apikey|xauthkey|xauthtoken|ocpapimsubscriptionkey|xgoogapikey)$/i.test(normalizedField)
+          || normalizedField.includes('apikey')
+          || normalizedField.includes('token')
+          || normalizedField.includes('secret')
+          || normalizedField.includes('auth')
+          || normalizedField.includes('cookie')
+          || normalizedField.includes('password');
+        clean[field] = isSensitiveHeader ? '' : item;
+        continue;
+      }
       const isNonSecretTokenField = typeof item === 'boolean'
         || typeof item === 'number'
         || normalizedField.endsWith('tokens')
@@ -303,7 +316,8 @@ export class SignInCodeEngine {
         || normalizedField.endsWith('tokencap')
         || normalizedField.endsWith('tokenlimit')
         || normalizedField === 'tokenspersec'
-        || (isLogprobEntry && normalizedField === 'token');
+        || (isLogprobEntry && normalizedField === 'token')
+        || (isLogitBiasEntry && normalizedField === 'token');
       const isSecretField = !(matchPresentation&&field==='secrets'&&Array.isArray(item)) && !isNonSecretTokenField && (
         this.SECRET_FIELD_NAMES.has(normalizedField)
         || normalizedField.includes('apikey')
@@ -314,16 +328,35 @@ export class SignInCodeEngine {
       );
       clean[field] = isSecretField
         ? ''
-        : this.redactSecrets(item, depth + 1, matchPresentation);
+        : this.redactSecrets(item, depth + 1, matchPresentation, field);
     }
     return clean;
   }
 
   private static sanitizeValue(key: string, value: unknown): unknown {
+    // RPG / 剧情全局变量（如 secret_door、love_token）与用户纯文案变量不做字段名敏感词抹除
+    if (key === 'ycy_tavern_global_vars_v1' && value && typeof value === 'object' && !Array.isArray(value)) {
+      const cleanGlobals: Record<string, unknown> = Object.create(null);
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        if (['__proto__', 'prototype', 'constructor'].includes(k)) continue;
+        cleanGlobals[k] = v;
+      }
+      return cleanGlobals;
+    }
     const sanitized = this.redactSecrets(value,0,key==='ycy_tavern_ai_matches'||key==='ycy_match_branches_v1');
     if (this.isNotepadKey(key)) return normalizeTavernNotepadState(sanitized);
     if (
-      (key === 'ycy_llm_config' || key === 'ycy_dzmm_config' || key === 'ycy_tavern_image_config' || key === 'ycy_tavern_vector_config_v1')
+      (
+        key === 'ycy_llm_config'
+        || key === 'ycy_dzmm_config'
+        || key === 'ycy_tavern_image_config'
+        || key === 'ycy_tavern_vector_config_v1'
+        || key === 'ycy_tavern_custom_tts_v1'
+        || key === 'ycy_tavern_translation_config_v1'
+        || key === 'ycy_tavern_utility_model_v1'
+        || key === 'ycy_tavern_stt_config_v1'
+        || key === 'ycy_tavern_caption_config_v1'
+      )
       && sanitized && typeof sanitized === 'object' && !Array.isArray(sanitized)
     ) {
       const base: Record<string, unknown> = { ...(sanitized as Record<string, unknown>), apiKey: '', rememberApiKey: false };

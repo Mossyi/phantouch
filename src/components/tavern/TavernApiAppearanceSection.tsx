@@ -607,10 +607,11 @@ export const TavernApiAppearanceSection: React.FC<TavernApiAppearanceSectionProp
           <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-700 cursor-pointer">
             <input
               type="checkbox"
-              checked={generationConfig.ttsIgnoreBrackets === true}
+              checked={generationConfig.ttsIgnoreBrackets === true || generationConfig.ttsSkipBrackets === true}
               onChange={(event) => setGenerationConfig((prev) => ({
                 ...prev,
                 ttsIgnoreBrackets: event.target.checked || undefined,
+                ttsSkipBrackets: undefined,
               }))}
               className="h-3.5 w-3.5 rounded accent-indigo-600"
             />

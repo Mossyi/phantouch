@@ -1168,10 +1168,12 @@ export const vectorizeChatMessagesBatch = async (
     if (raw.length < 6) continue;
     const shouldSummarize = Boolean(config.summarizeBeforeEmbed && options?.summarizeFn && raw.length >= summaryThreshold);
     if (shouldSummarize) {
-      const hash = contentHash(`${summaryModeFlag}::${raw}`);
+      // 与 recallSemanticTavernHistory 对齐 3,000 字符上限，确保超长消息摘要向量 100% 命中缓存
+      const rawForHash = raw.slice(0, 3_000);
+      const hash = contentHash(`${summaryModeFlag}::${rawForHash}`);
       chunkItems.push({
         id: msg.id,
-        text: raw,
+        text: rawForHash,
         hash,
         key: `${cardId}::${vectorEndpointTag(config.baseUrl)}::${config.model}::${msg.id}#0`,
         shouldSummarize: true,
@@ -1504,11 +1506,11 @@ export const matchWorldbookEntriesByVectorAsync = async (
           options.signal,
         );
         if (reranked.length > 0) {
-          const rrMap = new Map(reranked.map((r) => [r.index, r.relevanceScore]));
-          scored = topPool
-            .map((item, i) => {
-              const rr = rrMap.get(i);
-              const nextScore = rr !== undefined ? Math.round((rr * 0.7 + item.score * 0.3) * 1000) / 1000 : item.score;
+          scored = reranked
+            .filter((r) => r.index >= 0 && r.index < topPool.length)
+            .map((r) => {
+              const item = topPool[r.index];
+              const nextScore = Math.round((r.relevanceScore * 0.7 + item.score * 0.3) * 1000) / 1000;
               return { ...item, score: nextScore };
             })
             .sort((a, b) => b.score - a.score);

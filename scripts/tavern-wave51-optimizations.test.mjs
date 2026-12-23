@@ -373,7 +373,7 @@ test('Items #6-panels & #9: Cards, Worldbooks, Jailbreak, ApiTab & TavernView er
   assert.match(cardsSrc, /const isStudioDirty =/);
   assert.match(cardsSrc, /sticky bottom-0/);
 
-  const wbSrc = readSrc('src/components/tavern/TavernWorldbookManager.tsx');
+  const wbSrc = readSrc('src/components/tavern/TavernWorldbookManager.tsx') + '\n' + readSrc('src/components/tavern/TavernWorldbookToolsPanels.tsx');
   assert.match(wbSrc, /const dryRunResult = useMemo\(/);
   assert.match(wbSrc, /const globalWbHits = useMemo\(/);
   assert.match(wbSrc, /const selectedHealthScore = useMemo\(/);
