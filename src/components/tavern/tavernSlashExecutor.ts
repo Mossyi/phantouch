@@ -59,6 +59,7 @@ import {
 import {
   applyStRegexScripts,
   applyTavernRegexPresetByQuery,
+  isCardScopedRegexMuted,
   loadGlobalStRegexScripts,
   loadTavernRegexPresets,
   saveGlobalStRegexScripts,
@@ -373,6 +374,7 @@ export const runTavernSlashExecutor = async (
       if (isLoadingRef.current || requestControllerRef.current) return '请等待当前回复完成';
       if (slashScriptDepthRef.current >= 2) return '已有命令正在执行';
       slashScriptDepthRef.current += 1;
+      let liveInputDraft = clearInput ? '' : input;
       if (clearInput) setInput('');
       const hardwareScope = captureHardwareScope(origin);
       const slashOwnerBranchId = branchLibraryRef.current?.activeSessionId || 'main';
@@ -496,7 +498,10 @@ export const runTavernSlashExecutor = async (
           });
           return '已触发多模式伴聊画图';
         },
-        setInput: (text) => setInput(text),
+        setInput: (text) => {
+          liveInputDraft = text;
+          setInput(text);
+        },
         speakText: (text) => handleSpeak(text, activeCard.id),
         popup: (text) => showFeatureNotice(text),
         getBias: () => store.getGenerationConfig().userPromptBias || '',
@@ -644,7 +649,7 @@ export const runTavernSlashExecutor = async (
           return `🎵 已切换场景氛围音景：${SCENE_SOUNDS[resolved]}`;
         },
         openModelArena: (seed) => {
-          setArenaSeedPrompt(seed || input.trim());
+          setArenaSeedPrompt(seed || liveInputDraft.trim());
           setShowModelArenaModal(true);
         },
         openChatTransfer: () => {
@@ -874,10 +879,11 @@ export const runTavernSlashExecutor = async (
         },
         runNamedRegex: (scriptName, inputText) => {
           const targetLower = scriptName.trim().toLowerCase();
-          const activePreset = resolveActiveTavernJailbreakPreset(loadTavernJailbreakConfig()).preset;
+          const activePreset = resolveActiveTavernJailbreakPreset(loadTavernJailbreakConfig(), jailbreakModelId).preset;
+          const scopedMuted = isCardScopedRegexMuted(activeCard.id);
           const allScripts = [
             ...loadGlobalStRegexScripts(),
-            ...(activeCard.regexScripts || []),
+            ...(scopedMuted ? [] : (activeCard.regexScripts || [])),
             ...(activePreset?.regexScripts || []),
           ];
           const matched = allScripts.find((s) => !s.disabled && s.scriptName.trim().toLowerCase() === targetLower)
@@ -930,16 +936,17 @@ export const runTavernSlashExecutor = async (
           return opened ? '🆕 已开启新对话' : '未开启新对话：已取消或保存未完成';
         },
         applySlashCommandRegex: (text) => {
-          const activePreset = resolveActiveTavernJailbreakPreset(loadTavernJailbreakConfig()).preset;
+          const activePreset = resolveActiveTavernJailbreakPreset(loadTavernJailbreakConfig(), jailbreakModelId).preset;
+          const scopedMuted = isCardScopedRegexMuted(activeCard.id);
           const allScripts = [
             ...loadGlobalStRegexScripts(),
-            ...(activeCard.regexScripts || []),
+            ...(scopedMuted ? [] : (activeCard.regexScripts || [])),
             ...(activePreset?.regexScripts || []),
           ];
           return applyStRegexScripts(text, allScripts, {
             placement: 'slash_command',
             mode: 'prompt',
-            macroContext: { char: activeCard.name, user: store.getTavernModelConfig().userName || '旅人', allowDeviceTime: store.getGenerationConfig().allowAiReadDeviceTime === true },
+            macroContext: { char: activeCard.nickname || activeCard.name, originalChar: activeCard.name, user: store.getTavernModelConfig().userName || '旅人', allowDeviceTime: store.getGenerationConfig().allowAiReadDeviceTime === true },
           });
         },
         sendMessage: async (text) => {
@@ -960,6 +967,7 @@ export const runTavernSlashExecutor = async (
           else showFeatureNotice('当前回合没有可续写的角色正文，可编辑最近一条消息后重发');
         },
         setHideRecent: (count, hideFlag) => {
+          if (!isSlashNoteScopeCurrent(slashOwnerBranchId)) return;
           const current = messagesRef.current;
           const targetStart = Math.max(0, current.length - count);
           const next = current.map((m, idx) => (idx >= targetStart ? { ...m, hiddenFromAi: hideFlag || undefined } : m));
@@ -970,6 +978,7 @@ export const runTavernSlashExecutor = async (
           showFeatureNotice(hideFlag ? `已对 AI 隐藏最近 ${count} 条消息` : `已恢复最近 ${count} 条消息对 AI 可见`);
         },
         setHideRange: (startIndex, endIndex, hideFlag) => {
+          if (!isSlashNoteScopeCurrent(slashOwnerBranchId)) return;
           const current = messagesRef.current;
           const low = Math.max(0, Math.min(startIndex, endIndex));
           const high = Math.min(current.length - 1, Math.max(startIndex, endIndex));
@@ -1089,6 +1098,7 @@ export const runTavernSlashExecutor = async (
           return cleanTitle;
         },
         setMessageRole: (rawIdx, role) => {
+          if (!isSlashNoteScopeCurrent(slashOwnerBranchId)) return '角色或分支已切换，操作已取消';
           const current = messagesRef.current;
           if (current.length === 0) return '当前对话为空';
           const resolved = rawIdx < 0 ? current.length + rawIdx : rawIdx;
@@ -1101,6 +1111,7 @@ export const runTavernSlashExecutor = async (
           return `已将第 #${resolved} 楼角色修改为 ${role}`;
         },
         setMessageName: (rawIdx, name) => {
+          if (!isSlashNoteScopeCurrent(slashOwnerBranchId)) return '角色或分支已切换，操作已取消';
           const current = messagesRef.current;
           if (current.length === 0) return '当前对话为空';
           const resolved = rawIdx < 0 ? current.length + rawIdx : rawIdx;
@@ -1120,6 +1131,7 @@ export const runTavernSlashExecutor = async (
           return `已将第 #${resolved} 楼发言人改名为「${cleanName}」`;
         },
         addSwipeToLast: (text) => {
+          if (!isSlashNoteScopeCurrent(slashOwnerBranchId)) return '角色或分支已切换，操作已取消';
           const current = messagesRef.current;
           let targetIdx = -1;
           for (let i = current.length - 1; i >= 0; i -= 1) {
@@ -1130,10 +1142,49 @@ export const runTavernSlashExecutor = async (
           const existing = Array.isArray(target.candidateReplies) && target.candidateReplies.length > 0
             ? [...target.candidateReplies]
             : [target.content];
-          const nextReplies = [...existing, text].slice(0, 25);
+          const prevActiveIdx = Number.isInteger(target.activeCandidateIndex)
+            ? Math.max(0, Math.min(existing.length - 1, target.activeCandidateIndex!))
+            : Math.max(0, existing.indexOf(target.content));
+          const nextReplies = [...existing, text].slice(0, 12);
           const nextIdx = nextReplies.length - 1;
+          const nextSwipeInfo = Array.from({ length: nextReplies.length }, (_, i) => {
+            if (i === prevActiveIdx) {
+              return {
+                ...target.swipeInfo?.[i],
+                thinking: target.thinking,
+                thinkingDurationMs: target.thinkingDurationMs,
+                anthropicThinkingBlocks: target.anthropicThinkingBlocks,
+                reasoningDetails: target.reasoningDetails,
+                usage: target.usage,
+                emotion: target.emotion,
+                images: target.images,
+                speakerCardId: target.speakerCardId,
+                timestamp: target.swipeInfo?.[i]?.timestamp ?? target.timestamp,
+              };
+            }
+            if (i === nextIdx && nextIdx >= existing.length) {
+              return { timestamp: Date.now(), speakerCardId: target.speakerCardId };
+            }
+            return target.swipeInfo?.[i];
+          });
           const next = current.map((m, i) => (i === targetIdx
-            ? { ...m, content: text, candidateReplies: nextReplies, activeCandidateIndex: nextIdx }
+            ? {
+                ...m,
+                content: text,
+                candidateReplies: nextReplies,
+                activeCandidateIndex: nextIdx,
+                swipeInfo: nextSwipeInfo,
+                thinking: undefined,
+                thinkingDurationMs: undefined,
+                anthropicThinkingBlocks: undefined,
+                reasoningDetails: undefined,
+                usage: undefined,
+                translatedContent: undefined,
+                translatedThinking: undefined,
+                citations: undefined,
+                logprobs: undefined,
+                images: undefined,
+              }
             : m));
           messagesRef.current = next;
           setMessages(next);
@@ -1160,6 +1211,7 @@ export const runTavernSlashExecutor = async (
           return current[resolved].content || '';
         },
         editMessageContent: (rawIdx, nextContent) => {
+          if (!isSlashNoteScopeCurrent(slashOwnerBranchId)) return '角色或分支已切换，操作已取消';
           const current = messagesRef.current;
           if (current.length === 0) return '当前对话为空';
           const resolved = rawIdx < 0 ? current.length + rawIdx : rawIdx;
@@ -1246,6 +1298,7 @@ export const runTavernSlashExecutor = async (
           return res.message;
         },
         setExpression: (emotionRaw) => {
+          if (!isSlashNoteScopeCurrent(slashOwnerBranchId)) return '角色或分支已切换，操作已取消';
           const parsed = parseLlmEmotionLabel(emotionRaw);
           if (!parsed) return `未识别情绪「${emotionRaw}」（可用：neutral/smile/blush/aroused/angry/sad/shocked/smug）`;
           const current = messagesRef.current;
@@ -1407,6 +1460,7 @@ export const runTavernSlashExecutor = async (
           return trimmed;
         },
         setHideAllMessages: (hide) => {
+          if (!isSlashNoteScopeCurrent(slashOwnerBranchId)) return '角色或分支已切换，操作已取消';
           const cur = messagesRef.current;
           if (cur.length === 0) return '当前对话暂无消息';
           const next = cur.map((m) => ({ ...m, hiddenFromAi: hide ? true : undefined }));
@@ -1709,18 +1763,27 @@ export const runTavernSlashExecutor = async (
               return '请先在数值面板中套用模板或添加属性';
             }
             const ctrl = new AbortController();
-            const prompt = ws.buildCharacterStatsUpdatePrompt(
-              curStats,
-              messagesRef.current.slice(-6),
-              activeCard.nickname || activeCard.name,
-              store.getTavernModelConfig().userName || '旅人',
-            );
-            const raw = await runTavernTextModel(prompt.systemPrompt, prompt.userPrompt, ctrl.signal, 'objective_eval');
-            const applied = ws.parseAndApplyCharacterStatsDeltaJson(raw, curStats);
-            if (applied.changes.length === 0) return '近期对话暂无明显属性数值变动';
-            const saved = ws.saveTavernCharacterStats(activeCard.id, applied.state);
-            setCharacterStatsState(saved);
-            return `📊 剧情数值结算：${applied.changes.join('；')}`;
+            const untrackStats = typeof trackAuxController === 'function' ? trackAuxController(ctrl) : () => {};
+            try {
+              const prompt = ws.buildCharacterStatsUpdatePrompt(
+                curStats,
+                messagesRef.current.slice(-6),
+                activeCard.nickname || activeCard.name,
+                store.getTavernModelConfig().userName || '旅人',
+              );
+              const raw = await runTavernTextModel(prompt.systemPrompt, prompt.userPrompt, ctrl.signal, 'objective_eval');
+              if (ctrl.signal.aborted || activeCardIdRef.current !== activeCard.id || !isSlashNoteScopeCurrent(slashOwnerBranchId)) {
+                return '角色或分支已切换，数值结算已取消';
+              }
+              const latestStats = ws.loadTavernCharacterStats(activeCard.id);
+              const applied = ws.parseAndApplyCharacterStatsDeltaJson(raw, latestStats);
+              if (applied.changes.length === 0) return '近期对话暂无明显属性数值变动';
+              const saved = ws.saveTavernCharacterStats(activeCard.id, applied.state);
+              setCharacterStatsState(saved);
+              return `📊 剧情数值结算：${applied.changes.join('；')}`;
+            } finally {
+              untrackStats();
+            }
           }
           const deltaMatch = spec.match(/^([+-]?\d+)\s+(.+)$/);
           if (deltaMatch) {
@@ -1764,7 +1827,9 @@ export const runTavernSlashExecutor = async (
           const ws = await loadTavernWorkshopRuntimeMod();
           const matched = ws.findPhraseSnippetByQuery(query);
           if (!matched) return `未找到匹配「${query}」的常用短语`;
-          setInput(input.trim() ? `${input.trimEnd()}\n${matched.text}` : matched.text);
+          const nextDraft = liveInputDraft.trim() ? `${liveInputDraft.trimEnd()}\n${matched.text}` : matched.text;
+          liveInputDraft = nextDraft;
+          setInput(nextDraft);
           return `✍️ 已将短语「${matched.label}」追加到输入框`;
         },
         openCommandPalette: () => {
@@ -2171,14 +2236,14 @@ export const runTavernSlashExecutor = async (
           const v = urlOrClear.trim();
           if (!v || v.toLowerCase() === 'clear' || v.toLowerCase() === 'off' || v === '清除') {
             setCardWallpaperOverride({ wallpaper: undefined, overlay: effectiveSceneWallpaperOverlay });
-            void store.addCardAsync({ ...activeCard, sceneWallpaper: undefined });
+            void store.patchCardInPlaceAsync(activeCard.id, (card) => ({ ...card, sceneWallpaper: undefined }));
             return '已清除当前角色的专属背景图';
           }
           if (!/^(?:https?:\/\/|data:image\/)/i.test(v)) {
             return '用法：/bg <https://图片链接> 或 /bg clear';
           }
           setCardWallpaperOverride({ wallpaper: v, overlay: effectiveSceneWallpaperOverlay });
-          void store.addCardAsync({ ...activeCard, sceneWallpaper: v });
+          void store.patchCardInPlaceAsync(activeCard.id, (card) => ({ ...card, sceneWallpaper: v }));
           return '已锁定当前角色的专属聊天背景图';
         },
         jumpToFloor: (rawTarget) => {

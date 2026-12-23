@@ -28,7 +28,7 @@ const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 
 test('#1 a normal message has no sandbox write grant; deletion passes confirmation and durable backup', () => {
   const sandbox = read('src/components/tavern/TavernSandboxFrame.tsx');
-  const chat = read('src/components/tavern/TavernChatTab.tsx');
+  const chat = (read('src/components/tavern/TavernChatTab.tsx') + '\n' + read('src/components/tavern/TavernChatModalsHost.tsx'));
   assert.match(sandbox, /allowWrites = false/);
   assert.match(sandbox, /if \(data.type !== 'resize' && !allowWrites\) return/);
   const guard = chat.slice(chat.indexOf('const canWriteFromSandbox'), chat.indexOf('const toggleSandboxWrites'));
@@ -114,7 +114,7 @@ test('#2 document channel is usable once and is retired after navigation', async
 });
 
 test('#3 both wallpaper img and video use the policy-filtered URL', () => {
-  const s = read('src/components/tavern/TavernChatTab.tsx');
+  const s = (read('src/components/tavern/TavernChatTab.tsx') + '\n' + read('src/components/tavern/TavernChatModalsHost.tsx'));
   assert.match(s, /wallpaperBlocked = Boolean\(effectiveSceneWallpaper && forbidExternalMediaForActiveCard && isRemoteExternalMediaUrl/);
   assert.match(s, /visibleSceneWallpaper = wallpaperBlocked \? undefined : effectiveSceneWallpaper/);
   assert.equal((s.match(/src=\{visibleSceneWallpaper\}/g) || []).length, 2);

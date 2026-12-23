@@ -62,7 +62,11 @@ export default defineConfig({
             if (/\/(tavernWorldbooks|tavernCardPrompt)\.ts$/.test(id)) return 'tavern-worldbooks';
             if (/\/(tavernJailbreak|tavernConnectionProfiles|tavernCardOverrides|tavernUtilityModel)\.ts$/.test(id)) return 'tavern-jailbreak';
             if (/\/(tavernSlashCommands)\.ts$/.test(id)) return 'tavern-slash-engine';
-            if (/\/(tavernVariables|tavernHardwareDispatch|tavernShockTagBridge|tavernSlashRuntimeLite|tavernMacros|tavernRegexScripts|tavernAuthorNote)\.ts$/.test(id)) return 'tavern-script-engine';
+            if (/\/(tavernHardwareDispatch|tavernShockTagBridge)\.ts$/.test(id)) return 'tavern-hardware-bridge';
+            if (/\/(tavernRegexScripts)\.ts$/.test(id)) return 'tavern-regex-engine';
+            if (/\/(tavernVariables|tavernSlashRuntimeLite|tavernMacros|tavernAuthorNote)\.ts$/.test(id)) return 'tavern-script-engine';
+            if (/\/(tavernGeneration|tavernQualityGuard|tavernReplyLength)\.ts$/.test(id)) return 'tavern-generation-config';
+            if (/\/(tavernVoice|tavernEmotions|tavernCostumes|tavernBackgrounds)\.ts$/.test(id)) return 'tavern-visual-voice';
             if (/\/(tavernData|tavernBranchMemory)\.ts$/.test(id)) return 'tavern-core';
             if (/\/(immersiveStory|storyInteractions|immersiveTemplates|immersiveGroupSettings|immersiveTemplateLibrary)\.ts$/.test(id)) return 'tavern-immersive-core';
             return 'tavern-foundation';

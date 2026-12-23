@@ -148,7 +148,11 @@ export const TavernGalleryModal: React.FC<TavernGalleryModalProps> = ({
   useEffect(() => {
     if (!open || lightboxIdx === null) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowRight' && visible.length > 1) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSlideshowPlaying(false);
+        setLightboxIdx(null);
+      } else if (e.key === 'ArrowRight' && visible.length > 1) {
         setLightboxIdx((cur) => (cur === null ? 0 : (cur + 1) % visible.length));
       } else if (e.key === 'ArrowLeft' && visible.length > 1) {
         setLightboxIdx((cur) => (cur === null ? 0 : (cur - 1 + visible.length) % visible.length));
@@ -263,6 +267,10 @@ export const TavernGalleryModal: React.FC<TavernGalleryModalProps> = ({
               type="button"
               disabled={selectedIds.length === 0}
               onClick={() => {
+                if (typeof window !== 'undefined' && typeof window.confirm === 'function'
+                  && !window.confirm(`确定永久删除已选中的 ${selectedIds.length} 张聊天/AI 生图素材吗？此操作无法撤销。`)) {
+                  return;
+                }
                 onDeleteItems(selectedIds);
                 setSelectedIds([]);
                 setSelectMode(false);
@@ -1606,6 +1614,11 @@ export const TavernImagineModal: React.FC<TavernImagineModalProps> = ({
   };
 
   const handleRemoveCustomStyle = (id: string) => {
+    const target = styleSettings.customStyles.find((s) => s.id === id);
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function'
+      && !window.confirm(`确定删除自定义画风预设「${target?.name || id}」吗？`)) {
+      return;
+    }
     const remaining = styleSettings.customStyles.filter((s) => s.id !== id);
     const saved = saveTavernImageStyleSettings({
       ...styleSettings,

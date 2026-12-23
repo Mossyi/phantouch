@@ -1166,6 +1166,38 @@ const runPipelineSegments = async (
       continue;
     }
 
+    if (cmd === 'times') {
+      const m = rawArg.match(/^(\S+)\s+([\s\S]+)$/);
+      if (m) {
+        const countRaw = interpolateStepText(m[1], state, host).trim();
+        const parsedCount = Number(countRaw);
+        if (Number.isInteger(parsedCount) && parsedCount > 0) {
+          const count = Math.min(10, parsedCount);
+          let sub = m[2].trim();
+          if (sub.startsWith('{:') && sub.endsWith(':}')) {
+            sub = sub.slice(2, -2).trim();
+          }
+          if (sub) {
+            const results: string[] = [];
+            for (let iter = 0; iter < count; iter += 1) {
+              if (state.abortedReason || state.returned) break;
+              state.locals.timesIndex = String(iter);
+              await runPipelineSegments(sub, state, host, depth + 1, false);
+              if (state.returned) break;
+              if (state.pipe) results.push(state.pipe);
+              if (state.breakLoop) {
+                state.breakLoop = false;
+                break;
+              }
+            }
+            if (!state.returned && results.length > 0) state.pipe = results.join(', ');
+            if (isStandaloneSingle && state.pipe) host.notice(state.pipe);
+          }
+        }
+      }
+      continue;
+    }
+
     const arg = interpolateStepText(rawArg, state, host);
 
     switch (cmd) {
@@ -2047,36 +2079,6 @@ const runPipelineSegments = async (
         const msRaw = Number(stripSurroundingQuotes(arg || state.pipe).trim());
         const ms = Number.isFinite(msRaw) ? Math.min(15_000, Math.max(0, Math.round(msRaw))) : 0;
         if (ms > 0) await new Promise<void>((resolve) => setTimeout(resolve, ms));
-        break;
-      }
-
-      case 'times': {
-        const m = rawArg.match(/^(\S+)\s+([\s\S]+)$/);
-        if (m) {
-          const countRaw = interpolateStepText(m[1], state, host).trim();
-          const parsedCount = Number(countRaw);
-          if (!Number.isInteger(parsedCount) || parsedCount <= 0) break;
-          const count = Math.min(10, parsedCount);
-          let sub = m[2].trim();
-          if (sub.startsWith('{:') && sub.endsWith(':}')) {
-            sub = sub.slice(2, -2).trim();
-          }
-          if (!sub) break;
-          const results: string[] = [];
-          for (let iter = 0; iter < count; iter += 1) {
-            if (state.abortedReason || state.returned) break;
-            state.locals.timesIndex = String(iter);
-            await runPipelineSegments(sub, state, host, depth + 1, false);
-            if (state.returned) break;
-            if (state.pipe) results.push(state.pipe);
-            if (state.breakLoop) {
-              state.breakLoop = false;
-              break;
-            }
-          }
-          if (!state.returned && results.length > 0) state.pipe = results.join(', ');
-          if (isStandaloneSingle && state.pipe) host.notice(state.pipe);
-        }
         break;
       }
 

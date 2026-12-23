@@ -231,6 +231,50 @@ html[data-theme="neon"] [class*="text-cyan-8"],
 html[data-theme="neon"] [class*="text-cyan-9"] { color: #67e8f9 !important;
 }
 
+html[data-theme="neon"] [class*="text-fuchsia-7"],
+html[data-theme="neon"] [class*="text-fuchsia-8"],
+html[data-theme="neon"] [class*="text-fuchsia-9"] { color: #f0abfc !important;
+}
+
+html[data-theme="neon"] [class*="text-blue-7"],
+html[data-theme="neon"] [class*="text-blue-8"],
+html[data-theme="neon"] [class*="text-blue-9"] { color: #93c5fd !important;
+}
+
+html[data-theme="neon"] [class*="text-red-7"],
+html[data-theme="neon"] [class*="text-red-8"],
+html[data-theme="neon"] [class*="text-red-9"] { color: #fca5a5 !important;
+}
+
+html[data-theme="neon"] [class*="text-orange-7"],
+html[data-theme="neon"] [class*="text-orange-8"],
+html[data-theme="neon"] [class*="text-orange-9"] { color: #fdba74 !important;
+}
+
+html[data-theme="neon"] .bg-fuchsia-50,
+html[data-theme="neon"] [class*="bg-fuchsia-50/"],
+html[data-theme="neon"] .bg-fuchsia-100,
+html[data-theme="neon"] [class*="bg-fuchsia-100/"] { background-color: rgba(217, 70, 239, 0.14) !important; }
+
+html[data-theme="neon"] .bg-blue-50,
+html[data-theme="neon"] [class*="bg-blue-50/"],
+html[data-theme="neon"] .bg-blue-100,
+html[data-theme="neon"] [class*="bg-blue-100/"] { background-color: rgba(59, 130, 246, 0.14) !important; }
+
+html[data-theme="neon"] .bg-red-50,
+html[data-theme="neon"] [class*="bg-red-50/"],
+html[data-theme="neon"] .bg-red-100,
+html[data-theme="neon"] [class*="bg-red-100/"],
+html[data-theme="neon"] .bg-rose-200,
+html[data-theme="neon"] [class*="bg-rose-200/"] { background-color: rgba(244, 63, 94, 0.18) !important; }
+
+html[data-theme="neon"] .bg-orange-50,
+html[data-theme="neon"] [class*="bg-orange-50/"],
+html[data-theme="neon"] .bg-orange-100,
+html[data-theme="neon"] [class*="bg-orange-100/"],
+html[data-theme="neon"] .bg-amber-200,
+html[data-theme="neon"] [class*="bg-amber-200/"] { background-color: rgba(245, 158, 11, 0.18) !important; }
+
 html[data-theme="neon"] input[type="text"],
 html[data-theme="neon"] input[type="password"],
 html[data-theme="neon"] input[type="number"],

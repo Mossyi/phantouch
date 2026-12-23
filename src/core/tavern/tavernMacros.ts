@@ -1194,9 +1194,60 @@ export const expandTavernMacros = (
     return out;
   };
 
+  const splitTopLevelLogical = (expr: string, op: '||' | '&&'): string[] => {
+    const parts: string[] = [];
+    let cur = '';
+    let depth = 0;
+    let quote: string | null = null;
+    for (let i = 0; i < expr.length; i += 1) {
+      const ch = expr[i];
+      if (quote) {
+        cur += ch;
+        if (ch === '\\' && i + 1 < expr.length) { cur += expr[i + 1]; i += 1; continue; }
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+      if (ch === '(') { depth += 1; cur += ch; continue; }
+      if (ch === ')') { depth = Math.max(0, depth - 1); cur += ch; continue; }
+      if (depth === 0 && expr.slice(i, i + 2) === op) {
+        parts.push(cur.trim());
+        cur = '';
+        i += 1;
+        continue;
+      }
+      cur += ch;
+    }
+    if (cur.trim() || parts.length > 0) parts.push(cur.trim());
+    return parts;
+  };
+
   const resolveSt119ConditionValue = (rawCond: string, vars: Record<string, string> | undefined): boolean => {
     let cond = rawCond.trim();
     if (!cond) return false;
+    // Strip redundant outer balanced parentheses e.g. `(.a == "x" && .b > 1)`
+    while (cond.startsWith('(') && cond.endsWith(')')) {
+      let depth = 0;
+      let balanced = true;
+      let quote: string | null = null;
+      for (let i = 0; i < cond.length - 1; i += 1) {
+        const ch = cond[i];
+        if (quote) { if (ch === quote && cond[i - 1] !== '\\') quote = null; continue; }
+        if (ch === '"' || ch === "'") { quote = ch; continue; }
+        if (ch === '(') depth += 1;
+        else if (ch === ')') { depth -= 1; if (depth === 0) { balanced = false; break; } }
+      }
+      if (!balanced) break;
+      cond = cond.slice(1, -1).trim();
+    }
+    // Wave 65: 顶层 `||` / `&&` 短路拆分，支持字符串比较与数值比较混合的复合条件（如 `.role == "mage" && .hp > 50`）
+    const orParts = splitTopLevelLogical(cond, '||');
+    if (orParts.length > 1) return orParts.some((part) => resolveSt119ConditionValue(part, vars));
+    const andParts = splitTopLevelLogical(cond, '&&');
+    if (andParts.length > 1) return andParts.every((part) => resolveSt119ConditionValue(part, vars));
+    if (cond.startsWith('!') && !cond.startsWith('!=')) {
+      return !resolveSt119ConditionValue(cond.slice(1), vars);
+    }
     // 若包含比较或逻辑运算符（如 `.hp > 50`、`{{getvar::hp}} >= 10`、`.state == ready`、`.status == ""`），先展开变量引用再安全求值
     if (/(?:>=|<=|==|!=|&&|\|\||[><])/.test(cond)) {
       const varRefRe = /(^|[\s(!&|=<>+-])([.$])((?!\d+(?=$|[\s)&|=<>!+\-*/%]))[a-zA-Z0-9_.\u4e00-\u9fff-]{1,120})/g;
@@ -1316,7 +1367,7 @@ export const expandTavernMacros = (
    * - 未闭合 `{{if}}` 导致后续全部宏失效。
    */
   const deepConditionSlots: string[] = [];
-  const conditionOpen = '\\{\\{(#if(?:_pure)?|if)(?=[\\s}])';
+  const conditionOpen = '\\{\\{(#if(?:_pure)?|if)(?:::|(?=[\\s}]))';
   const conditionOpenTestRe = new RegExp(conditionOpen, 'i');
   const evaluateMacroSegment = (text: string, vars: Record<string, string> | undefined, depth = 0): string => {
     if (!text) return '';
@@ -1444,7 +1495,7 @@ export const expandTavernMacros = (
       }
       const evaluatedChosen = evaluateMacroSegment(chosenRaw, vars, depth + 1);
       const dedentScopedBlock = (rawBlock: string): string => {
-        if (!rawBlock.includes('\n')) return rawBlock.trim();
+        if (!rawBlock.includes('\n')) return rawBlock;
         const stripped = rawBlock.replace(/^\r?\n/, '').replace(/\r?\n[ \t]*$/, '');
         const lines = stripped.split('\n');
         const indents = lines

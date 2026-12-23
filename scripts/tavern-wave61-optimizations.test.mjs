@@ -421,7 +421,7 @@ test('Wave 61 #5: Static wiring & performance invariants across TavernMessageIte
   assert.ok(!msgItemSrc.includes('loadTavernReasoningTemplateConfig'), 'TavernMessageItem must not read localStorage in render');
   assert.ok(msgItemSrc.includes('showHiddenReasoning'), 'TavernMessageItem must accept memoized showHiddenReasoning prop');
 
-  const wbMgrSrc = fs.readFileSync(path.resolve(repoRoot, 'src/components/tavern/TavernWorldbookManager.tsx'), 'utf8');
+  const wbMgrSrc = (fs.readFileSync(path.resolve(repoRoot, 'src/components/tavern/TavernWorldbookManager.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(repoRoot, 'src/components/tavern/TavernWorldbookEntryEditor.tsx'), 'utf8'));
   assert.ok(!wbMgrSrc.includes('defaultChecked={genCfg.worldbookWiFormatWrapAll'), 'Wave 60 worldbook flags must be controlled');
   assert.ok(wbMgrSrc.includes('entryDraft.characterFilter?.requiredNames'), 'characterFilter requiredNames UI must exist');
   assert.ok(wbMgrSrc.includes('entryDraft.personaFilter?.requiredNames'), 'personaFilter requiredNames UI must exist');
@@ -429,7 +429,7 @@ test('Wave 61 #5: Static wiring & performance invariants across TavernMessageIte
   const jbEdSrc = fs.readFileSync(path.resolve(repoRoot, 'src/components/tavern/TavernJailbreakEditor.tsx'), 'utf8');
   assert.ok(jbEdSrc.includes('verbosity, customBody, promptCacheTtl'), 'handleSyncImportedSamplers must sync Wave 59/60 sampler fields');
 
-  const chatSrc = fs.readFileSync(path.resolve(repoRoot, 'src/components/tavern/TavernChatTab.tsx'), 'utf8');
+  const chatSrc = (fs.readFileSync(path.resolve(repoRoot, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(repoRoot, 'src/components/tavern/TavernChatModalsHost.tsx'), 'utf8'));
   assert.ok(chatSrc.includes("generationTrigger: 'regenerate'"), 'Regenerate must forward generationTrigger');
   assert.ok(chatSrc.includes('resolveSceneVectorizedWorldbookKeys'), 'Group/Regen/Continue must wire Vectorized World Info');
   assert.ok(chatSrc.includes('skippedNonEditAiRuleKeys'), 'Edit must preserve runOnEdit=false skip keys');

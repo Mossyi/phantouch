@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 
 const hook = readFileSync(new URL('../src/components/tavern/useScrollIntoView.ts', import.meta.url), 'utf8');
-const world = readFileSync(new URL('../src/components/tavern/TavernWorldbookManager.tsx', import.meta.url), 'utf8');
+const world = (readFileSync(new URL('../src/components/tavern/TavernWorldbookManager.tsx', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../src/components/tavern/TavernWorldbookEntryEditor.tsx', import.meta.url), 'utf8'));
 const presets = readFileSync(new URL('../src/components/tavern/TavernPlayerPresetsTab.tsx', import.meta.url), 'utf8');
 const rules = readFileSync(new URL('../src/components/tavern/TavernTextRulesTab.tsx', import.meta.url), 'utf8');
 const chat = readFileSync(new URL('../src/views/ChatView.tsx', import.meta.url), 'utf8');

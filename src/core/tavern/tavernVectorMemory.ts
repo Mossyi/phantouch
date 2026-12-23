@@ -1164,16 +1164,15 @@ export const vectorizeChatMessagesBatch = async (
   const chunkItems: Array<{ id: string; text: string; hash: string; key: string; shouldSummarize: boolean }> = [];
   for (const msg of messages) {
     if (msg.hiddenFromAi || msg.role === 'system') continue;
-    const raw = immersiveHistoryText(msg.content || '').trim();
+    // 与 recallSemanticTavernHistory 对齐：仅对 assistant 剥离沉浸外壳，统一截断至 3,000 字符确保缓存 100% 命中
+    const raw = (msg.role === 'assistant' ? immersiveHistoryText(msg.content || '') : String(msg.content || '')).trim().slice(0, 3_000);
     if (raw.length < 6) continue;
     const shouldSummarize = Boolean(config.summarizeBeforeEmbed && options?.summarizeFn && raw.length >= summaryThreshold);
     if (shouldSummarize) {
-      // 与 recallSemanticTavernHistory 对齐 3,000 字符上限，确保超长消息摘要向量 100% 命中缓存
-      const rawForHash = raw.slice(0, 3_000);
-      const hash = contentHash(`${summaryModeFlag}::${rawForHash}`);
+      const hash = contentHash(`${summaryModeFlag}::${raw}`);
       chunkItems.push({
         id: msg.id,
-        text: rawForHash,
+        text: raw,
         hash,
         key: `${cardId}::${vectorEndpointTag(config.baseUrl)}::${config.model}::${msg.id}#0`,
         shouldSummarize: true,

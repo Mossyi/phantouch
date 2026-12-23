@@ -262,6 +262,10 @@ export interface TavernSwipeMeta {
   pinned?: boolean;
   /** 本条候选回复附带的内联生成图片 */
   images?: string[];
+  /** Wave 65: Anthropic 扩展思考签名块（多轮/切候选无损回放） */
+  anthropicThinkingBlocks?: Array<Record<string, unknown>>;
+  /** Wave 65: OpenRouter/Gemini/DeepSeek 交错推理明细（多轮/切候选无损回放） */
+  reasoningDetails?: unknown[];
 }
 
 export interface TavernMessageCitation {
@@ -291,6 +295,10 @@ export interface TavernSession {
     thinking?: string;
     /** ST 1.19 思考耗时毫秒数（用于在思考块标题栏展示用时 X.Xs） */
     thinkingDurationMs?: number;
+    /** Wave 65: Anthropic 扩展思考签名块（含 thinking + signature / redacted_thinking） */
+    anthropicThinkingBlocks?: Array<Record<string, unknown>>;
+    /** Wave 65: OpenRouter/Gemini/DeepSeek 交错推理明细（reasoning_details） */
+    reasoningDetails?: unknown[];
     /** 真实耗时与 Token / 缓存命中统计 */
     usage?: TavernMessageUsage;
     /** 内置双语翻译译文（不污染原始消息与上下文） */

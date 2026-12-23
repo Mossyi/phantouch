@@ -199,7 +199,7 @@ test('Wave 43-5 & 43-8: Generation config normalizes power-user toggles, lazy Ar
   assert.equal(gen.expandMessageActions, true);
   assert.equal(gen.worldbookDefaultRecursiveScan, true);
 
-  const chatTabSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8');
+  const chatTabSrc = (fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatModalsHost.tsx'), 'utf8'));
   const msgItemSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernMessageItem.tsx'), 'utf8');
   const archiveModalsSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatArchiveModals.tsx'), 'utf8');
 

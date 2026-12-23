@@ -9,6 +9,8 @@ export interface SwipeGalleryMessageLike {
   images?: string[];
   speakerCardId?: string;
   thinkingDurationMs?: number;
+  anthropicThinkingBlocks?: Array<Record<string, unknown>>;
+  reasoningDetails?: unknown[];
   timestamp?: number;
   candidateReplies?: string[];
   activeCandidateIndex?: number;
@@ -172,6 +174,8 @@ export const activateTavernSwipe = <T extends Omit<SwipeGalleryMessageLike, 'id'
     ...msg.swipeInfo?.[i],
     thinking: msg.thinking, thinkingDurationMs: msg.thinkingDurationMs, usage: msg.usage,
     emotion: msg.emotion, images: msg.images, speakerCardId: msg.speakerCardId,
+    anthropicThinkingBlocks: msg.anthropicThinkingBlocks,
+    reasoningDetails: msg.reasoningDetails,
     timestamp: msg.swipeInfo?.[i]?.timestamp ?? msg.timestamp,
   } : msg.swipeInfo?.[i]);
   const target = swipeInfo[index];
@@ -180,6 +184,8 @@ export const activateTavernSwipe = <T extends Omit<SwipeGalleryMessageLike, 'id'
     content: replies[index], activeCandidateIndex: index, swipeInfo,
     thinking: target?.thinking, thinkingDurationMs: target?.thinkingDurationMs, usage: target?.usage,
     emotion: target?.emotion, images: target?.images, speakerCardId: target?.speakerCardId ?? msg.speakerCardId,
+    anthropicThinkingBlocks: target?.anthropicThinkingBlocks,
+    reasoningDetails: target?.reasoningDetails,
     translatedContent: undefined, translatedThinking: undefined, imageCaptions: undefined,
     citations: undefined, logprobs: undefined, flashImage: undefined, toolCalls: undefined,
   };

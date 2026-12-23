@@ -273,7 +273,7 @@ export const TavernChatQuickMenuSheet: React.FC<TavernChatQuickMenuSheetProps> =
     { id: 'sese', label: '瑟瑟增强', keywords: '瑟瑟 增强 nsfw 成人', onClick: props.onToggleSeseBoosted },
     { id: 'jailbreak', label: '破甲预设', keywords: '破甲 提示词 预设 jailbreak preset', onClick: props.onOpenJailbreakModal },
     { id: 'authorNote', label: '导演笔记', keywords: '导演 作者 笔记 author note', onClick: props.onOpenAuthorNoteManager },
-    { id: 'impersonate', label: 'AI 代写玩家', keywords: '代写 玩家 impersonate 帮写', onClick: props.onImpersonatePlayerReply },
+    { id: 'impersonate', label: 'AI 代写玩家', keywords: '代写 玩家 impersonate 帮写', disabled: props.isLoading || props.impersonating, onClick: props.onImpersonatePlayerReply },
     { id: 'uploadImage', label: '上传图片', keywords: '图片 上传 附件 photo', onClick: props.onUploadImageClick },
     { id: 'saveArchive', label: '保存存档', keywords: '存档 保存 archive save', onClick: props.onSaveArchive },
     { id: 'branch', label: '对话分支', keywords: '分支 fork branch', onClick: props.onCreateConversationBranch },
@@ -326,7 +326,7 @@ export const TavernChatQuickMenuSheet: React.FC<TavernChatQuickMenuSheetProps> =
     { id: 'uploadAudio', label: '附加音频', keywords: '音频 语音 附件', onClick: props.onUploadAudioClick },
     { id: 'formatBar', label: '格式快捷栏', keywords: '格式 快捷栏 markdown', onClick: props.onToggleFormatBar },
     { id: 'dynamicAudio', label: '动态场景音', keywords: '场景音 音效 bgm audio', onClick: props.onToggleDynamicAudio },
-    { id: 'translateChat', label: '批量翻译', keywords: '翻译 translate', onClick: props.onTranslateWholeChat },
+    { id: 'translateChat', label: '批量翻译', keywords: '翻译 translate', disabled: props.translateDisabled, onClick: props.onTranslateWholeChat },
     { id: 'bulkSelect', label: '多选批量', keywords: '多选 批量 删除', onClick: props.onToggleBulkSelectMode },
     { id: 'promptInspector', label: '实发透视', keywords: '透视 prompt 实发 调试', onClick: props.onOpenPromptInspector },
     { id: 'tokenCounter', label: 'Token 分析', keywords: 'token 上下文 计数', onClick: props.onOpenTokenCounter },
@@ -452,8 +452,9 @@ export const TavernChatQuickMenuSheet: React.FC<TavernChatQuickMenuSheetProps> =
                       <div key={item.id} className="flex items-center gap-1 rounded-xl border border-pink-100 bg-white p-1 shadow-xs">
                         <button
                           type="button"
+                          disabled={Boolean((item as { disabled?: boolean }).disabled)}
                           onClick={() => void item.onClick()}
-                          className="min-w-0 flex-1 truncate px-1.5 py-1 text-left text-[9.5px] font-bold text-slate-700 hover:text-pink-600"
+                          className="min-w-0 flex-1 truncate px-1.5 py-1 text-left text-[9.5px] font-bold text-slate-700 hover:text-pink-600 disabled:cursor-not-allowed disabled:opacity-45"
                         >
                           {item.label}
                         </button>
@@ -490,8 +491,9 @@ export const TavernChatQuickMenuSheet: React.FC<TavernChatQuickMenuSheetProps> =
                     <span key={item.id} className="inline-flex items-center overflow-hidden rounded-xl border border-amber-200/90 bg-white shadow-xs">
                       <button
                         type="button"
+                        disabled={Boolean((item as { disabled?: boolean }).disabled)}
                         onClick={() => void item.onClick()}
-                        className="px-2 py-1 text-[9px] font-bold text-slate-700 hover:bg-amber-50 hover:text-amber-900"
+                        className="px-2 py-1 text-[9px] font-bold text-slate-700 hover:bg-amber-50 hover:text-amber-900 disabled:cursor-not-allowed disabled:opacity-45"
                       >
                         {item.label}
                       </button>

@@ -115,7 +115,7 @@ test('Wave 33 #7, #8, #9: Lazy modal split, single-row thinking chip, chip bar f
   assert.ok(fs.existsSync(path.resolve(ROOT, 'src/components/tavern/TavernLifetimeStatsModal.tsx')));
   assert.ok(fs.existsSync(path.resolve(ROOT, 'src/components/tavern/TavernStreamingDisplayBar.tsx')));
 
-  const chatSrc = (fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/tavernSlashExecutor.ts'), 'utf8'));
+  const chatSrc = ((fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatModalsHost.tsx'), 'utf8')) + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/tavernSlashExecutor.ts'), 'utf8'));
   assert.equal(chatSrc.includes('好感'), false, 'TavernChatTab.tsx must NEVER contain 好感');
   assert.ok(chatSrc.includes("import('./TavernStoryToolsModals')"));
   assert.ok(chatSrc.includes("import('./TavernWorkshopModals')") || chatSrc.includes("import('./TavernChatAnalysisModals')"));
@@ -134,7 +134,7 @@ test('Wave 33 #7, #8, #9: Lazy modal split, single-row thinking chip, chip bar f
   assert.ok(cardsSrc.includes('data-open-lifetime-stats="true"'));
   assert.ok(cardsSrc.includes('TavernLifetimeStatsModal'));
 
-  const apiSrc = (fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiGenerationSection.tsx'), 'utf8'));
+  const apiSrc = ((fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiAdvancedModelSection.tsx'), 'utf8')) + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiGenerationSection.tsx'), 'utf8'));
   assert.ok(apiSrc.includes('data-st-official-presets-panel="true"'));
   assert.ok(apiSrc.includes('generationConfig.streamFadeIn'));
 });

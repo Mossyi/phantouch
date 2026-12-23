@@ -132,7 +132,7 @@ test('Wave 4 #4 & #5: Quick Sampler Drawer & Group Chat per-member Card Override
   const modalsSrc = fs.readFileSync(path.join(ROOT, 'src/components/tavern/TavernChatToolsModals.tsx'), 'utf8');
   assert.match(modalsSrc, /export const TavernQuickSamplerDrawer/);
 
-  const chatSrc = fs.readFileSync(path.join(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8');
+  const chatSrc = (fs.readFileSync(path.join(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.join(ROOT, 'src/components/tavern/TavernChatModalsHost.tsx'), 'utf8'));
   assert.match(chatSrc, /<TavernQuickSamplerDrawer/);
   assert.match(chatSrc, /runAutoQuickReplies\('before_gen'\)/);
   assert.match(chatSrc, /resolveCardEffectiveModelConfig\(speaker,/);

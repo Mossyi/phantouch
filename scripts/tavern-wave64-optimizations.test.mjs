@@ -406,7 +406,7 @@ test('Wave 64 P1 #12-#16: Midnight Neon CSS contrast, DelimitedListInput dirtyRe
     'TavernCardStudioModal must dynamically import LLM/DZMM/TTS clients');
   assert.ok(studioSrc.includes('onForkStudioCard'), 'TavernCardStudioModal must wire onForkStudioCard baseline reset');
 
-  const chatSrc = readRepo('src/components/tavern/TavernChatTab.tsx');
+  const chatSrc = (readRepo('src/components/tavern/TavernChatTab.tsx') + '\n' + readRepo('src/components/tavern/TavernChatModalsHost.tsx'));
   const slashExecSrc = readRepo('src/components/tavern/tavernSlashExecutor.ts');
   const qrBarSrc = readRepo('src/components/tavern/TavernQuickReplyBar.tsx');
   const msgSrc = readRepo('src/components/tavern/TavernMessageItem.tsx');
@@ -442,12 +442,12 @@ test('Wave 64 P2 #17: Five-way lazy bundle split files and Vite 4-domain tools c
     assert.ok(viteSrc.includes(`'${chunkName}'`), `vite.config.ts must define chunk ${chunkName}`);
   }
 
-  const chatSrc = readRepo('src/components/tavern/TavernChatTab.tsx');
+  const chatSrc = (readRepo('src/components/tavern/TavernChatTab.tsx') + '\n' + readRepo('src/components/tavern/TavernChatModalsHost.tsx'));
   assert.ok(chatSrc.includes("import('../../core/tavern/tavernSlashCatalog')"), 'TavernChatTab autocomplete must import lightweight tavernSlashCatalog');
   assert.ok(chatSrc.includes("import('./TavernChatAnalysisModals')"), 'TavernChatTab must lazy-import TavernChatAnalysisModals');
   assert.ok(chatSrc.includes("import('./TavernVisualToolsModals')"), 'TavernChatTab must lazy-import TavernVisualToolsModals');
   assert.ok(chatSrc.includes("import('./TavernReferenceModals')"), 'TavernChatTab must lazy-import TavernReferenceModals');
 
-  const wbMgrSrc = readRepo('src/components/tavern/TavernWorldbookManager.tsx');
+  const wbMgrSrc = (readRepo('src/components/tavern/TavernWorldbookManager.tsx') + '\n' + readRepo('src/components/tavern/TavernWorldbookEntryEditor.tsx'));
   assert.ok(wbMgrSrc.includes("import('./TavernWorldbookToolsPanels')"), 'TavernWorldbookManager must lazy-import TavernWorldbookToolsPanels');
 });

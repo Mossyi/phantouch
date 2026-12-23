@@ -362,7 +362,7 @@ test('Wave 57 #3/#4/#8/#9/#10/#11/#12/#13/#15/#16: Bundle decoupling, native exp
   // #4: Native exports via exportTextFileWithResult & exportImageDataUrlWithResult
   const exportSrc = readSrc('src/core/ui/exportFile.ts');
   assert.ok(exportSrc.includes('export async function exportImageDataUrlWithResult('));
-  const wbMgrSrc = readSrc('src/components/tavern/TavernWorldbookManager.tsx');
+  const wbMgrSrc = (readSrc('src/components/tavern/TavernWorldbookManager.tsx') + '\n' + readSrc('src/components/tavern/TavernWorldbookEntryEditor.tsx'));
   assert.ok(wbMgrSrc.includes("exportTextFileWithResult(fileName, md"));
   assert.ok(wbMgrSrc.includes("exportTextFileWithResult(fileName, csv"));
   const v3Src = readSrc('src/components/tavern/TavernV3AssetsModal.tsx');
@@ -376,7 +376,7 @@ test('Wave 57 #3/#4/#8/#9/#10/#11/#12/#13/#15/#16: Bundle decoupling, native exp
   assert.ok(chatSrc.includes('确定永久删除该防误删恢复快照吗'));
   assert.ok(chatSrc.includes('条译文缓存吗'));
   assert.ok(chatSrc.includes('确定清空当前角色的全部输入历史记录吗'));
-  assert.ok(chatSrc.includes('确定清空本会话全部临时提示词注入'));
+  assert.ok((chatSrc + '\n' + readSrc('src/components/tavern/TavernChatModalsHost.tsx')).includes('确定清空本会话全部临时提示词注入'));
 
   // #11: Dirty guards & useOverlayBack on Notepad/Insert/CardTheme/ExtensionsPanel/PlayerPresets
   const toolsModalsSrc = readSrc('src/components/tavern/TavernChatToolsModals.tsx') + '\n' + readSrc('src/components/tavern/TavernVisualToolsModals.tsx') + '\n' + readSrc('src/components/tavern/TavernReferenceModals.tsx');
@@ -392,7 +392,7 @@ test('Wave 57 #3/#4/#8/#9/#10/#11/#12/#13/#15/#16: Bundle decoupling, native exp
 
   // #12: Safe area, modal overflow, keepalive toast gate
   assert.ok(chatSrc.includes('{isActiveTab && featureNotice && typeof document !== \'undefined\' && createPortal('));
-  assert.ok(chatSrc.includes('max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-md overflow-y-auto'));
+  assert.ok((chatSrc + '\n' + readSrc('src/components/tavern/TavernChatModalsHost.tsx')).includes('max-h-[85vh] supports-[height:100dvh]:max-h-[85dvh] w-full max-w-md overflow-y-auto'));
 
   // #15: Jailbreak undo/redo draft sync, pure vector updater, imageConfig dirty bar
   const jbEdSrc = readSrc('src/components/tavern/TavernJailbreakEditor.tsx');
@@ -400,7 +400,7 @@ test('Wave 57 #3/#4/#8/#9/#10/#11/#12/#13/#15/#16: Bundle decoupling, native exp
   assert.ok(jbEdSrc.includes('restoredNextPreset.stopStrings'));
   const vecSecSrc = readSrc('src/components/tavern/TavernExtensionsVectorSection.tsx');
   assert.ok(vecSecSrc.includes('const nextBaseUrl = e.target.value;'));
-  const apiSrc = readSrc('src/components/tavern/TavernApiTab.tsx');
+  const apiSrc = (readSrc('src/components/tavern/TavernApiTab.tsx') + '\n' + readSrc('src/components/tavern/TavernApiAdvancedModelSection.tsx'));
   assert.ok(apiSrc.includes("(activeSection === 'image' && isImageDirty)"));
 
   // #16: SlashDialog z-[135], floorJump click-outside + backStack, CommandPalette arrow keys

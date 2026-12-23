@@ -140,7 +140,7 @@ test('Wave 62 #3: Macros 2.0 {{summary}}, {{bias}} & {{arg::name}} + diagnostics
   );
   assert.equal(out, '摘要=两人在雨夜签订了契约 | 偏置=请放慢节奏描写细节 | 参数=白银长剑 | 大小写=白银长剑 | 缺失=');
 
-  const chatSrc = readRepo('src/components/tavern/TavernChatTab.tsx') + '\n' + readRepo('src/components/tavern/tavernSlashExecutor.ts');
+  const chatSrc = (readRepo('src/components/tavern/TavernChatTab.tsx') + '\n' + readRepo('src/components/tavern/TavernChatModalsHost.tsx')) + '\n' + readRepo('src/components/tavern/tavernSlashExecutor.ts');
   assert.match(chatSrc, /contextCutoffInfo\.firstIncludedMessageId/);
   assert.match(chatSrc, /summary: typeof memoryState !== 'undefined'/);
   assert.match(chatSrc, /bias: currentGenForMacro\.userPromptBias \|\| ''/);
@@ -353,7 +353,7 @@ test('Wave 62 #9 & #10: Backup keys coverage, reasoningTokens persistence & Tave
     assert.ok(backupSrc.includes(`'${key}'`), `SignInCodeEngine.BACKUP_KEYS 应覆盖 ${key}`);
   }
 
-  const chatSrc = readRepo('src/components/tavern/TavernChatTab.tsx') + '\n' + readRepo('src/components/tavern/tavernSlashExecutor.ts');
+  const chatSrc = (readRepo('src/components/tavern/TavernChatTab.tsx') + '\n' + readRepo('src/components/tavern/TavernChatModalsHost.tsx')) + '\n' + readRepo('src/components/tavern/tavernSlashExecutor.ts');
   assert.match(chatSrc, /<TavernQuickReplyBar/);
   assert.match(chatSrc, /buildTavernCommandPaletteActions/);
   assert.match(chatSrc, /tavernWorkshopSlashHost/);

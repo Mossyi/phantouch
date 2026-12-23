@@ -55,13 +55,29 @@ const isPrivateIpv4Host = (hostname: string): boolean => {
     || parts[0] >= 224;
 };
 
+const isPrivateIpv6Host = (hostname: string): boolean => {
+  const clean = hostname.split('%')[0];
+  if (clean === '::1' || clean === '::' || clean === '0:0:0:0:0:0:0:1' || clean === '0:0:0:0:0:0:0:0') return true;
+  if (/^(?:fc|fd)[0-9a-f]{2}:/i.test(clean)) return true;
+  if (/^fe[89ab][0-9a-f]:/i.test(clean)) return true;
+  const v4MappedDotted = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(clean);
+  if (v4MappedDotted) return isPrivateIpv4Host(v4MappedDotted[1]);
+  const v4MappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(clean);
+  if (v4MappedHex) {
+    const hi = Number.parseInt(v4MappedHex[1], 16);
+    const lo = Number.parseInt(v4MappedHex[2], 16);
+    return isPrivateIpv4Host(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`);
+  }
+  return false;
+};
+
 export const isPrivateNetworkHost = (value: unknown): boolean => {
   if (typeof value !== 'string') return false;
   const hostname = value.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!hostname) return false;
-  if (hostname === 'localhost' || hostname.endsWith('.localhost') || hostname === '::1') return true;
+  if (hostname === 'localhost' || hostname.endsWith('.localhost')) return true;
+  if (hostname.includes(':')) return isPrivateIpv6Host(hostname);
   if (isPrivateIpv4Host(hostname)) return true;
-  if (/^(?:fc|fd)[0-9a-f]{2}:/.test(hostname) || /^fe[89ab][0-9a-f]:/.test(hostname)) return true;
   return hostname.endsWith('.local') || hostname.endsWith('.lan') || hostname.endsWith('.internal') || !hostname.includes('.');
 };
 

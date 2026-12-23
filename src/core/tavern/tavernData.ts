@@ -841,18 +841,33 @@ export const normalizeTavernCard = (value: unknown): TavernCharacterCard | null 
         }))
     : undefined;
   const ALLOWED_V3_ASSET_RE = /^data:(?:image|audio|video|font|text|application\/(?:octet-stream|json))\//i;
+  const isAllowedV3AssetUri = (raw: string): boolean => {
+    if (ALLOWED_V3_ASSET_RE.test(raw)) return raw.length <= 1_200_000;
+    if (!/^https:\/\//i.test(raw) || raw.length > 2_048 || /[\u0000-\u001f\s]/.test(raw)) return false;
+    try {
+      const parsed = new URL(raw);
+      const host = parsed.hostname.toLowerCase();
+      if (!host || host === 'localhost' || host.endsWith('.local') || host.includes(':') || /^(?:127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host)) {
+        return false;
+      }
+      return !parsed.username && !parsed.password;
+    } catch {
+      return false;
+    }
+  };
   const v3Assets = card.v3Assets && typeof card.v3Assets === 'object' && !Array.isArray(card.v3Assets)
     ? Object.fromEntries(
         Object.entries(card.v3Assets as Record<string, unknown>)
-          .filter(([k, v]) => typeof k === 'string' && k.trim() && typeof v === 'string' && ALLOWED_V3_ASSET_RE.test(v) && v.length <= 1_200_000)
+          .filter(([k, v]) => typeof k === 'string' && k.trim() && typeof v === 'string' && isAllowedV3AssetUri(v.trim()))
           .slice(0, 32)
-          .map(([k, v]) => [k.trim().slice(0, 120), v as string]),
+          .map(([k, v]) => [k.trim().slice(0, 120), (v as string).trim()]),
       )
     : undefined;
-  const v3AssetTypes = card.v3AssetTypes && typeof card.v3AssetTypes === 'object' && !Array.isArray(card.v3AssetTypes)
+  const v3AssetKeySet = v3Assets ? new Set(Object.keys(v3Assets)) : null;
+  const v3AssetTypes = card.v3AssetTypes && typeof card.v3AssetTypes === 'object' && !Array.isArray(card.v3AssetTypes) && v3AssetKeySet
     ? Object.fromEntries(
         Object.entries(card.v3AssetTypes as Record<string, unknown>)
-          .filter(([k, v]) => typeof k === 'string' && k.trim() && typeof v === 'string' && v.trim())
+          .filter(([k, v]) => typeof k === 'string' && v3AssetKeySet.has(k.trim().slice(0, 120)) && typeof v === 'string' && v.trim())
           .slice(0, 32)
           .map(([k, v]) => [k.trim().slice(0, 120), (v as string).trim().slice(0, 64)]),
       )
@@ -1139,8 +1154,56 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
               : {}),
           }))
       : undefined;
+    const normalizeAnthropicThinkingBlocks = (raw: unknown): Array<Record<string, unknown>> | undefined => {
+      if (!Array.isArray(raw) || raw.length === 0) return undefined;
+      const out: Array<Record<string, unknown>> = [];
+      let totalChars = 0;
+      for (const item of raw) {
+        if (out.length >= 16 || !item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const rec = item as Record<string, unknown>;
+        if (rec.type === 'thinking' && typeof rec.thinking === 'string') {
+          const thinkingText = rec.thinking.slice(0, 40_000);
+          const signature = typeof rec.signature === 'string' ? rec.signature.slice(0, 20_000) : undefined;
+          totalChars += thinkingText.length + (signature?.length || 0);
+          if (totalChars > 180_000) break;
+          out.push({
+            type: 'thinking',
+            thinking: thinkingText,
+            ...(signature ? { signature } : {}),
+          });
+        } else if (rec.type === 'redacted_thinking' && typeof rec.data === 'string' && rec.data.length <= 60_000) {
+          totalChars += rec.data.length;
+          if (totalChars > 180_000) break;
+          out.push({ type: 'redacted_thinking', data: rec.data });
+        }
+      }
+      return out.length > 0 ? out : undefined;
+    };
+    const normalizeReasoningDetails = (raw: unknown): Array<Record<string, unknown>> | undefined => {
+      if (!Array.isArray(raw) || raw.length === 0) return undefined;
+      const out: Array<Record<string, unknown>> = [];
+      let totalBytes = 0;
+      for (const item of raw) {
+        if (out.length >= 20 || !item || typeof item !== 'object' || Array.isArray(item)) continue;
+        try {
+          const serialized = JSON.stringify(item);
+          if (!serialized || totalBytes + serialized.length > 180_000) continue;
+          const clean = JSON.parse(serialized);
+          if (clean && typeof clean === 'object' && !Array.isArray(clean)) {
+            delete clean.__proto__;
+            delete clean.constructor;
+            delete clean.prototype;
+            out.push(clean);
+            totalBytes += serialized.length;
+          }
+        } catch {}
+      }
+      return out.length > 0 ? out : undefined;
+    };
     const imageCaptions = normalizeTavernImageCaptions(message.imageCaptions);
     const usage = normalizeMessageUsage(message.usage);
+    const anthropicThinkingBlocks = normalizeAnthropicThinkingBlocks((message as any).anthropicThinkingBlocks);
+    const reasoningDetails = normalizeReasoningDetails((message as any).reasoningDetails);
     const candidates = normalizeCandidateReplies(message.candidateReplies, content, message.activeCandidateIndex);
     const candidateReplies = candidates?.texts;
     const activeCandidateIndex = candidates?.activeIndex;
@@ -1160,7 +1223,9 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
         const metaPinned = m.pinned === true;
         const metaImages = normalizeAttachedImages(m.images, 4, 3_000_000);
         const metaSpeaker = safeTavernId(m.speakerCardId);
-        if (!metaThinking && !metaThinkingDuration && !metaUsage && !metaEmotion && !Number.isFinite(metaTs) && !metaModel && !metaPinned && !metaImages && !metaSpeaker) return undefined;
+        const metaAnthropicThinking = normalizeAnthropicThinkingBlocks(m.anthropicThinkingBlocks);
+        const metaReasoningDetails = normalizeReasoningDetails(m.reasoningDetails);
+        if (!metaThinking && !metaThinkingDuration && !metaUsage && !metaEmotion && !Number.isFinite(metaTs) && !metaModel && !metaPinned && !metaImages && !metaSpeaker && !metaAnthropicThinking && !metaReasoningDetails) return undefined;
         return {
           ...(metaThinking ? { thinking: metaThinking } : {}),
           ...(metaThinkingDuration !== undefined ? { thinkingDurationMs: metaThinkingDuration } : {}),
@@ -1171,6 +1236,8 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
           ...(metaModel ? { model: metaModel } : {}),
           ...(metaPinned ? { pinned: true } : {}),
           ...(metaImages ? { images: metaImages } : {}),
+          ...(metaAnthropicThinking ? { anthropicThinkingBlocks: metaAnthropicThinking } : {}),
+          ...(metaReasoningDetails ? { reasoningDetails: metaReasoningDetails } : {}),
         };
       });
       if (normalizedSwipes.some(Boolean)) swipeInfo = normalizedSwipes;
@@ -1179,6 +1246,10 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
     if (editHistory) remainingEditHistory -= editHistory.reduce((total, item) => total + item.content.length, 0);
     const thinkingDurationMs = normalizeTavernThinkingDurationMs(message.thinkingDurationMs)
       ?? (activeCandidateIndex === undefined ? undefined : swipeInfo?.[activeCandidateIndex]?.thinkingDurationMs);
+    const resolvedAnthropicThinking = anthropicThinkingBlocks
+      ?? (activeCandidateIndex === undefined ? undefined : swipeInfo?.[activeCandidateIndex]?.anthropicThinkingBlocks);
+    const resolvedReasoningDetails = reasoningDetails
+      ?? (activeCandidateIndex === undefined ? undefined : swipeInfo?.[activeCandidateIndex]?.reasoningDetails);
     messages.push({
       id,
       role: message.role as TavernStoredMessage['role'],
@@ -1189,6 +1260,8 @@ export const normalizeTavernMessages = (value: unknown): TavernStoredMessage[] =
       ...(typeof message.persistentRegexContentKey === 'string' && /^\d+:[a-z0-9]{1,7}$/.test(message.persistentRegexContentKey) ? { persistentRegexContentKey: message.persistentRegexContentKey } : {}),
       thinking,
       usage,
+      ...(resolvedAnthropicThinking ? { anthropicThinkingBlocks: resolvedAnthropicThinking } : {}),
+      ...(resolvedReasoningDetails ? { reasoningDetails: resolvedReasoningDetails } : {}),
       ...(editHistory ? { editHistory } : {}),
       ...(translatedContent ? { translatedContent } : {}),
       ...(translatedThinking ? { translatedThinking } : {}),

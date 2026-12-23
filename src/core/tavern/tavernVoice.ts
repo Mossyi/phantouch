@@ -147,20 +147,21 @@ export const prepareTavernSpeechText = (text: unknown, options?: TavernSpeechPre
     }
   }
 
-  cleaned = extractPlainTextFromHtml(cleaned);
-
+  // Wave 65 (ST #6509): 代码块必须在 extractPlainTextFromHtml 之前剥离，避免 HTML 实体/标签先被拆碎导致跨行代码块残留
   if (options?.skipCodeblocks !== false) {
     cleaned = cleaned
       .replace(/```[\s\S]*?```/g, '')
       .replace(/~~~[\s\S]*?~~~/g, '');
   }
 
+  cleaned = extractPlainTextFromHtml(cleaned);
+
   if (options?.ignoreBrackets) {
     const strippedBrackets = cleaned
-      .replace(/（[^）\n]{1,300}）/g, ' ')
-      .replace(/\([^)\n]{1,300}\)/g, ' ')
-      .replace(/【[^】\n]{1,200}】/g, ' ')
-      .replace(/\[[^\]\n]{1,200}\]/g, ' ')
+      .replace(/（[^）]{1,400}）/g, ' ')
+      .replace(/\([^)]{1,400}\)/g, ' ')
+      .replace(/【[^】]{1,300}】/g, ' ')
+      .replace(/\[[^\]]{1,300}\]/g, ' ')
       .replace(/[ \t]{2,}/g, ' ')
       .trim();
     if (strippedBrackets) cleaned = strippedBrackets;
@@ -183,8 +184,8 @@ export const prepareTavernSpeechText = (text: unknown, options?: TavernSpeechPre
     }
   } else if (options?.narrateMode === 'dialogues_only') {
     const withoutActions = cleaned
-      .replace(/\*[^*\n]{1,400}\*/g, ' ')
-      .replace(/（[^）\n]{1,200}）/g, ' ')
+      .replace(/\*[^*]{1,600}\*/g, ' ')
+      .replace(/（[^）]{1,400}）/g, ' ')
       .replace(/[ \t]{2,}/g, ' ')
       .trim();
     if (withoutActions) cleaned = withoutActions;

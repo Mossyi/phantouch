@@ -272,7 +272,7 @@ test('Wave 55 #8: Native Anthropic & Gemini payload builders emit tools, tool_us
 });
 
 test('Wave 55 #2/#3/#4/#7/#9/#10/#14: TavernChatTab, TavernSandboxFrame & TavernMessageItem invariants', () => {
-  const chatSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernChatTab.tsx'), 'utf8');
+  const chatSrc = (fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernChatModalsHost.tsx'), 'utf8'));
   const sandboxSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernSandboxFrame.tsx'), 'utf8');
   const itemSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernMessageItem.tsx'), 'utf8');
   const cardsSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernCardsTab.tsx'), 'utf8');
@@ -319,10 +319,10 @@ test('Wave 55 #2/#3/#4/#7/#9/#10/#14: TavernChatTab, TavernSandboxFrame & Tavern
 
 test('Wave 55 #6/#11/#12/#13/#15: Bundle decoupling, Jailbreak debounce cancel, delete/draft confirms, NAS async verify & IME guards', () => {
   const viteSrc = fs.readFileSync(path.join(rootDir, 'vite.config.ts'), 'utf8');
-  const chatSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernChatTab.tsx'), 'utf8');
+  const chatSrc = (fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernChatModalsHost.tsx'), 'utf8'));
   const jbSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernJailbreakEditor.tsx'), 'utf8');
   const syncSrc = fs.readFileSync(path.join(rootDir, 'src/core/tavern/tavernRemoteSync.ts'), 'utf8');
-  const wsSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernWorkshopModals.tsx'), 'utf8');
+  const wsSrc = (fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernWorkshopModals.tsx'), 'utf8') + '\n' + fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernWorkshopWorldModals.tsx'), 'utf8') + '\n' + fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernWorkshopPlotModals.tsx'), 'utf8') + '\n' + fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernWorkshopStyleModals.tsx'), 'utf8'));
 
   // #6 Vite chunk separation & TavernChatTab static import decoupling
   assert.ok(viteSrc.includes("return 'tavern-backup-engine'"));

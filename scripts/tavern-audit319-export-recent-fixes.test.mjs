@@ -36,7 +36,7 @@ const {outputFiles:[bundle]} = buildSync({
 const out = {exports:{}};
 new Function('require','module','exports',bundle.text)(name=>overrides[name]??require(name),out,out.exports);
 const {files:exporter,html,recent}=out.exports;
-const source = fs.readFileSync('src/components/tavern/TavernChatTab.tsx','utf8');
+const source = (fs.readFileSync('src/components/tavern/TavernChatTab.tsx','utf8') + '\n' + fs.readFileSync('src/components/tavern/TavernChatModalsHost.tsx','utf8'));
 const ast = ts.createSourceFile('TavernChatTab.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 function callback(name, scope, tag='') {
   let expr;

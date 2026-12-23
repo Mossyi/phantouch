@@ -50,7 +50,15 @@ export async function probeModelCapability(config: Config, capability: ModelCapa
   if (!url) return result('failed', '请填写有效地址与模型名。');
   const headers = { 'Content-Type': 'application/json', ...(cleanApiKey ? { Authorization: `Bearer ${cleanApiKey}` } : {}) };
   const options = { timeoutMs: 60000, maxBytes: 1000000, timeoutMessage: '检测超过 60 秒，请重试或检查模型服务。' };
-  const payload = (messages: Array<{ role: string; content: string }>, extra = {}) => ({ model: config.model.trim(), ...(responses ? { input: messages, max_output_tokens: 1024 } : { messages, max_tokens: 1024 }), ...extra });
+  const isOfficialOpenAi = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(base);
+  const useMaxCompletionTokens = !responses && isOfficialOpenAi && /^(?:o1|o3|o4|gpt-5|gpt-6)(?:[-_.]|$)/i.test(config.model.trim());
+  const payload = (messages: Array<{ role: string; content: string }>, extra = {}) => ({
+    model: config.model.trim(),
+    ...(responses
+      ? { input: messages, max_output_tokens: 1024 }
+      : { messages, ...(useMaxCompletionTokens ? { max_completion_tokens: 1024 } : { max_tokens: 1024 }) }),
+    ...extra,
+  });
   const request = async (body: object) => {
     const { response, text } = await fetchTextWithTimeout(url, { method: 'POST', headers, body: JSON.stringify(body), signal }, options);
     let data: any; try { data = JSON.parse(text); } catch { throw new Error(formatCapabilityError(response.status, text, '服务未返回有效 JSON')); }

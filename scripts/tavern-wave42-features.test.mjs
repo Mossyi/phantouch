@@ -235,7 +235,7 @@ test('Wave 42-6: Group Chat hideMutedSprites normalizes & persists cleanly', asy
 });
 
 test('Wave 42-4 & 42-8: TTS progress pill, lazy TavernChatInlineModals slimming, upload-release 401 retry & strict invariants', () => {
-  const chatTabSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8');
+  const chatTabSrc = (fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatModalsHost.tsx'), 'utf8'));
   const ttsHookSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/hooks/useTavernTts.ts'), 'utf8');
   const inlineModalsSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatInlineModals.tsx'), 'utf8');
   const uploadSrc = fs.readFileSync(path.resolve(ROOT, 'scripts/upload-release.mjs'), 'utf8');

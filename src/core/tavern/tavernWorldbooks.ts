@@ -2134,14 +2134,32 @@ export const buildTavernWorldbookInjection = (
       noteDrop();
       continue;
     }
-    let expanded = effectiveMacroContext ? expandTavernMacros(match.entry.content, effectiveMacroContext) : match.entry.content;
-    if (options.worldInfoRegexScripts && options.worldInfoRegexScripts.length > 0) {
-      expanded = applyStRegexScripts(expanded, options.worldInfoRegexScripts, {
-        placement: 'world_info',
-        mode: 'prompt',
-        macroContext: effectiveMacroContext,
-      });
-    }
+    const hasLiveMacroCallbacks = Boolean(
+      effectiveMacroContext && (effectiveMacroContext.onVariableChange || effectiveMacroContext.onGlobalVariableChange),
+    );
+    const previewCtx: TavernMacroContext | undefined = effectiveMacroContext
+      ? (hasLiveMacroCallbacks
+          ? {
+              ...effectiveMacroContext,
+              variables: effectiveMacroContext.variables ? { ...effectiveMacroContext.variables } : undefined,
+              globalVariables: effectiveMacroContext.globalVariables ? { ...effectiveMacroContext.globalVariables } : undefined,
+              onVariableChange: undefined,
+              onGlobalVariableChange: undefined,
+            }
+          : effectiveMacroContext)
+      : undefined;
+    const expandAndFilter = (ctx: TavernMacroContext | undefined): string => {
+      let text = ctx ? expandTavernMacros(match.entry.content, ctx) : match.entry.content;
+      if (options.worldInfoRegexScripts && options.worldInfoRegexScripts.length > 0) {
+        text = applyStRegexScripts(text, options.worldInfoRegexScripts, {
+          placement: 'world_info',
+          mode: 'prompt',
+          macroContext: ctx,
+        });
+      }
+      return text;
+    };
+    let expanded = expandAndFilter(previewCtx);
     let body = expanded.slice(0, charsLeft - heading.length);
     const dropOnOverflow = Boolean(match.entry.decorators?.some((d) => /^@@ignore_on_max_context\b/i.test(d.trim())));
     if (dropOnOverflow && (body.length < expanded.length || blockCost(body) > remaining)) {
@@ -2162,6 +2180,22 @@ export const buildTavernWorldbookInjection = (
     if (!body.trim()) {
       noteDrop();
       continue;
+    }
+    // Wave 65: 仅确认本词条未被预算丢弃后，才用真实写回调重跑一次宏以提交 {{setvar}}/{{addvar}} 副作用
+    if (hasLiveMacroCallbacks && effectiveMacroContext) {
+      expanded = expandAndFilter(effectiveMacroContext);
+      body = expanded.slice(0, charsLeft - heading.length);
+      if (blockCost(body) > remaining) {
+        const points = Array.from(body);
+        let lo = 0;
+        let hi = points.length;
+        while (lo < hi) {
+          const mid = Math.ceil((lo + hi) / 2);
+          if (blockCost(points.slice(0, mid).join('')) <= remaining) lo = mid;
+          else hi = mid - 1;
+        }
+        body = points.slice(0, lo).join('');
+      }
     }
     const block = heading + body;
     if (!ignoreBookBudget) {

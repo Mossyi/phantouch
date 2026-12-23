@@ -198,10 +198,10 @@ test('Wave 28 #3: Gallery fullscreen lightbox, slideshow, wallpaper/avatar/delet
   assert.ok(diagSrc.includes('channelDisabled'), 'Zero safety ceiling must disable test pulse output');
   assert.ok(diagSrc.includes('safetyConfig.emergencyLock'), 'Emergency lock must block test pulse');
 
-  const apiSrc = (fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiGenerationSection.tsx'), 'utf8'));
+  const apiSrc = ((fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiAdvancedModelSection.tsx'), 'utf8')) + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernApiGenerationSection.tsx'), 'utf8'));
   assert.ok(apiSrc.includes('<TavernHardwareDiagCard compact />'), 'TavernApiTab must render TavernHardwareDiagCard');
 
-  const chatSrc = (fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/tavernSlashExecutor.ts'), 'utf8'));
+  const chatSrc = ((fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatModalsHost.tsx'), 'utf8')) + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/tavernSlashExecutor.ts'), 'utf8'));
   assert.equal(chatSrc.includes('好感'), false, 'TavernChatTab.tsx must never contain 好感');
   assert.ok(chatSrc.includes('showHardwareDiagModal'), 'TavernChatTab must wire Hardware Diag modal');
   assert.ok(chatSrc.includes('handleSlashDataBankOp'), 'TavernChatTab must wire /db-* slash handler');

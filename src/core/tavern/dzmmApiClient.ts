@@ -1,4 +1,4 @@
-import { createSseParser } from '../ai/sseParser';
+import { createSseParser, LlmStreamInterrupted } from '../ai/sseParser';
 import { TavernCharacterCard } from './tavernTypes';
 import { fetchTextWithTimeout } from '../httpClient';
 import { sanitizeApiKeyForHeader } from '../apiKeyPool';
@@ -216,7 +216,11 @@ export class DZMMApiClient {
       if (attempt >= 4 || (rejected.length === 0 && !dropStop)) {
         cleanup();
         const safeDetail = detail.slice(0, 500).split(apiToken).join('***').replace(/Bearer\s+[a-zA-Z0-9_.-]+/gi, 'Bearer ***');
-        throw new Error(`DZMM Card Chat 请求失败（${response.status}）${safeDetail ? `：${safeDetail}` : ''}`);
+        const err = new Error(`DZMM Card Chat 请求失败（${response.status}）${safeDetail ? `：${safeDetail}` : ''}`);
+        (err as any).status = response.status;
+        const retryAfter = response.headers?.get?.('retry-after');
+        if (retryAfter) (err as any).retryAfterMs = retryAfter;
+        throw err;
       }
       for (const key of rejected) delete requestBody[key];
       if (dropStop) delete requestBody.stop;
@@ -274,6 +278,9 @@ export class DZMMApiClient {
       try { event = JSON.parse(raw); } catch { return; }
       if (event?.error) {
         const errMsg = typeof event.error === 'string' ? event.error : event.error?.message || JSON.stringify(event.error);
+        if (reply.trim()) {
+          throw new LlmStreamInterrupted(`DZMM 流式响应错误: ${errMsg}`, sanitizeTavernVisibleContent(reply, false), true);
+        }
         throw new Error(`DZMM 流式响应错误: ${errMsg}`);
       }
       const content = event?.choices?.[0]?.delta?.content ?? event?.choices?.[0]?.message?.content;

@@ -377,7 +377,7 @@ test('Wave 59 #5/#6/#7: Distinct swipe trigger, explicit cache_control + caching
 // #10, #11 & #12: UI / Provider Quick Endpoints / Auto Macro Popover / A11y CSS Guards
 // ============================================================================
 test('Wave 59 #10/#11/#12: UI controls, provider quick-fills, {{ macro trigger & reduced-motion/high-contrast CSS', () => {
-  const apiSrc = (readSrc('src/components/tavern/TavernApiTab.tsx') + '\n' + readSrc('src/components/tavern/TavernApiGenerationSection.tsx'));
+  const apiSrc = ((readSrc('src/components/tavern/TavernApiTab.tsx') + '\n' + readSrc('src/components/tavern/TavernApiAdvancedModelSection.tsx')) + '\n' + readSrc('src/components/tavern/TavernApiGenerationSection.tsx'));
   assert.match(apiSrc, /data-testid="st-provider-quick-endpoints"/);
   assert.match(apiSrc, /api\.minimax\.chat\/v1/);
   assert.match(apiSrc, /api\.siliconflow\.com\/v1/);
@@ -391,7 +391,7 @@ test('Wave 59 #10/#11/#12: UI controls, provider quick-fills, {{ macro trigger &
   assert.match(jbEdSrc, /'normal', 'continue', 'regenerate', 'swipe', 'group', 'impersonate', 'quiet'/);
   assert.match(jbEdSrc, /缓存断点/);
 
-  const chatSrc = (readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts'));
+  const chatSrc = ((readSrc('src/components/tavern/TavernChatTab.tsx') + '\n' + readSrc('src/components/tavern/TavernChatModalsHost.tsx')) + '\n' + readSrc('src/components/tavern/tavernSlashExecutor.ts'));
   assert.match(chatSrc, /composerMacroForceOpen \|\| input\.includes\('\{\{'\)/);
 
   const indexCss = readSrc('src/index.css');

@@ -107,6 +107,8 @@ export interface TavernCardStudioModalProps {
   renderFieldHeader: (label: string, fieldKey: any, customAiLabel?: string) => React.ReactNode;
   showNotice: (msg: string) => void;
   onForkStudioCard?: (forked: TavernCharacterCard) => void;
+  onOverrideDirtyChange?: (dirty: boolean) => void;
+  flushOverrideDraftsRef?: React.MutableRefObject<(() => void) | null>;
 }
 
 export const TavernCardStudioModal: React.FC<TavernCardStudioModalProps> = ({
@@ -178,6 +180,8 @@ export const TavernCardStudioModal: React.FC<TavernCardStudioModalProps> = ({
   renderFieldHeader,
   showNotice,
   onForkStudioCard,
+  onOverrideDirtyChange,
+  flushOverrideDraftsRef,
 }) => {
   const [overrideTick, setOverrideTick] = useState(0);
   const currentOverride = getTavernCardOverride(editingCard.id) || {};
@@ -193,6 +197,46 @@ export const TavernCardStudioModal: React.FC<TavernCardStudioModalProps> = ({
     setRefAudioDraft(ov.customTtsRefAudioPath || '');
     setRefPromptDraft(ov.customTtsPromptText || '');
   }, [editingCard.id, overrideTick]);
+
+  const isOverrideDraftDirty = Boolean(
+    (ttsVoiceIdDraft.trim() || '') !== (currentOverride.customTtsVoiceId || '')
+    || (negPromptDraft.trim() || '') !== (currentOverride.negativePrompt || '')
+    || (refAudioDraft.trim() || '') !== (currentOverride.customTtsRefAudioPath || '')
+    || (refPromptDraft.trim() || '') !== (currentOverride.customTtsPromptText || ''),
+  );
+
+  useEffect(() => {
+    onOverrideDirtyChange?.(isOverrideDraftDirty);
+  }, [isOverrideDraftDirty, onOverrideDirtyChange]);
+
+  useEffect(() => {
+    if (!flushOverrideDraftsRef) return;
+    flushOverrideDraftsRef.current = () => {
+      const ov = getTavernCardOverride(editingCard.id) || {};
+      const nextVoice = ttsVoiceIdDraft.trim() || undefined;
+      const nextNeg = negPromptDraft.trim() || undefined;
+      const nextRefAudio = refAudioDraft.trim() || undefined;
+      const nextRefPrompt = refPromptDraft.trim() || undefined;
+      if (
+        nextVoice !== (ov.customTtsVoiceId || undefined)
+        || nextNeg !== (ov.negativePrompt || undefined)
+        || nextRefAudio !== (ov.customTtsRefAudioPath || undefined)
+        || nextRefPrompt !== (ov.customTtsPromptText || undefined)
+      ) {
+        saveTavernCardOverride(editingCard.id, {
+          ...ov,
+          customTtsVoiceId: nextVoice,
+          negativePrompt: nextNeg,
+          customTtsRefAudioPath: nextRefAudio,
+          customTtsPromptText: nextRefPrompt,
+        });
+        setOverrideTick((v) => v + 1);
+      }
+    };
+    return () => {
+      flushOverrideDraftsRef.current = null;
+    };
+  }, [flushOverrideDraftsRef, editingCard.id, ttsVoiceIdDraft, negPromptDraft, refAudioDraft, refPromptDraft]);
 
   if (typeof document === 'undefined') return null;
   return createPortal(

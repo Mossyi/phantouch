@@ -5,7 +5,7 @@ import { build } from 'esbuild';
 
 const read = (file) => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
 const ui = (name) => read('src/components/tavern/' + name + '.tsx');
-const chat = ui('TavernChatTab');
+const chat = (ui('TavernChatTab') + '\n' + ui('TavernChatModalsHost'));
 const modals = ui('TavernChatToolsModals') + '\n' + ui('TavernVisualToolsModals') + '\n' + ui('TavernReferenceModals');
 const cards = ui('TavernCardsTab');
 const message = ui('TavernMessageItem');
@@ -298,5 +298,5 @@ test('#20 fold ordinary and immersive old prose without hiding interaction or HT
   assert.match(message, /&& wrapOldProse\(/);
   assert.match(ui('ImmersiveStoryCard'), /wrapProse\(prose, view\.body\.length\)[\s\S]*className="story-sections"/);
   assert.doesNotMatch(section(message, ') : showSandboxHtml', ') : msg.content'), /wrapOldProse/);
-  assert.match((ui('TavernApiTab') + '\n' + ui('TavernApiGenerationSection')), /HTML 沙盒卡除外/);
+  assert.match(((ui('TavernApiTab') + '\n' + ui('TavernApiAdvancedModelSection')) + '\n' + ui('TavernApiGenerationSection')), /HTML 沙盒卡除外/);
 });

@@ -451,7 +451,7 @@ test('Wave 63 #3a, #5, #6, #10, #11a, #13 UI & #14 Four-Way Bundle Slimming', ()
   const extSrc = readRepo('src/components/tavern/TavernExtensionsPanel.tsx');
   assert.equal((extSrc.match(/ST 级联引用快捷集/g) || []).length, 1, 'TavernExtensionsPanel 不应再有重复渲染的 contextSets 区块');
 
-  const wbSrc = readRepo('src/components/tavern/TavernWorldbookManager.tsx');
+  const wbSrc = (readRepo('src/components/tavern/TavernWorldbookManager.tsx') + '\n' + readRepo('src/components/tavern/TavernWorldbookEntryEditor.tsx'));
   assert.match(wbSrc, /excludedTags/);
   assert.match(wbSrc, /value="global">跟随全局设置/);
   assert.match(wbSrc, /max="10"/);
@@ -475,7 +475,7 @@ test('Wave 63 #3a, #5, #6, #10, #11a, #13 UI & #14 Four-Way Bundle Slimming', ()
   assert.match(inspectorSrc, /actualUsage\.cacheCreationTokens/);
 
   // Batch 5: Four-way lazy slimming & vite zero-cycle chunking
-  const apiSrc = readRepo('src/components/tavern/TavernApiTab.tsx');
+  const apiSrc = (readRepo('src/components/tavern/TavernApiTab.tsx') + '\n' + readRepo('src/components/tavern/TavernApiAdvancedModelSection.tsx'));
   assert.match(apiSrc, /import\('\.\/TavernApiGenerationSection'\)/);
   assert.match(apiSrc, /enablePromptCache === true/);
   assert.match(apiSrc, /openRouterIgnoreProviders/);
@@ -483,7 +483,7 @@ test('Wave 63 #3a, #5, #6, #10, #11a, #13 UI & #14 Four-Way Bundle Slimming', ()
   const cardsSrc = readRepo('src/components/tavern/TavernCardsTab.tsx');
   assert.match(cardsSrc, /import\('\.\/TavernCardStudioModal'\)/);
 
-  const chatSrc = readRepo('src/components/tavern/TavernChatTab.tsx');
+  const chatSrc = (readRepo('src/components/tavern/TavernChatTab.tsx') + '\n' + readRepo('src/components/tavern/TavernChatModalsHost.tsx'));
   assert.match(chatSrc, /import\('\.\/tavernSlashExecutor'\)/);
   assert.match(chatSrc, /generationConfig\.enableCustomCss === false/);
   assert.match(chatSrc, /inlineOpenThink/);

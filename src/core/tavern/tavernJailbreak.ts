@@ -1080,7 +1080,7 @@ const mergeAdjacentMessages = <T extends TavernJailbreakMessage>(
     const blockedByToolBoundary = preserveToolBoundaries && (isToolBoundaryMessage(prev) || isToolBoundaryMessage(item));
     const blockedByCacheBoundary = prev?.role === 'system' && prev.cacheControl === true && item.cacheControl !== true;
     const blockedBySpeakerBoundary = Boolean(
-      prev && prev.role !== 'system' && (prev.name || item.name) && (prev.name || '') !== (item.name || ''),
+      prev && prev.role !== 'system' && prev.name && item.name && prev.name !== item.name,
     );
     if (prev && prev.role === item.role && !blockedByToolBoundary && !blockedByCacheBoundary && !blockedBySpeakerBoundary) {
       const mergedContent = [prev.content, item.content].filter((part) => part && part.trim()).join('\n\n');
@@ -1092,6 +1092,7 @@ const mergeAdjacentMessages = <T extends TavernJailbreakMessage>(
       const mergedAudios = prevAudios.length || nextAudios.length ? [...prevAudios, ...nextAudios].slice(0, 2) : undefined;
       out[out.length - 1] = {
         ...prev,
+        ...(prev.name || item.name ? { name: prev.name || item.name } : {}),
         ...(item.role === 'user' && (nextImages.length || nextAudios.length) && item.id ? { id: item.id } : {}),
         content: mergedContent,
         ...(prev.cacheControl || item.cacheControl ? { cacheControl: true } : {}),
@@ -1322,7 +1323,7 @@ export const applyStFormatWrapper = (
 
 const sanitizeApiSpeakerName = (raw: string): string => {
   const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 64);
-  return cleaned || 'speaker';
+  return cleaned;
 };
 
 /**
@@ -1407,7 +1408,16 @@ export const applyNamesBehaviorToMessages = <T extends TavernJailbreakMessage>(
     const speaker = (msg.name || (msg.role === 'user' ? userName : charName)).trim();
     if (!speaker) return msg;
     if (effectiveMode === 1) {
-      return { ...msg, name: sanitizeApiSpeakerName(speaker) };
+      const apiSafeName = sanitizeApiSpeakerName(speaker);
+      if (apiSafeName) {
+        return { ...msg, name: apiSafeName };
+      }
+      // Wave 65: 纯中文/非 ASCII 角色名无法写入 OpenAI ASCII name 字段时自动回退正文前缀，避免全员坍缩成同名 "speaker"
+      const fallbackPrefix = `${speaker}: `;
+      if (msg.content.startsWith(fallbackPrefix) || msg.content.startsWith(`${speaker}：`)) {
+        return msg;
+      }
+      return { ...msg, content: `${fallbackPrefix}${msg.content}` };
     }
     const prefix = `${speaker}: `;
     if (msg.content.startsWith(prefix) || msg.content.startsWith(`${speaker}：`)) {

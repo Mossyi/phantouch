@@ -256,7 +256,7 @@ test('Wave 34 #5: Vector memory summarizeBeforeEmbed config & batch fallback beh
 });
 
 test('Wave 34 #9 & invariants: Slim layout markers, forbidden word check, ShockActionToast portal & lazy chunks', () => {
-  const chatSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8');
+  const chatSrc = (fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/TavernChatModalsHost.tsx'), 'utf8'));
   const appSrc = fs.readFileSync(path.resolve(ROOT, 'src/App.tsx'), 'utf8');
   const toastSrc = fs.readFileSync(path.resolve(ROOT, 'src/components/tavern/ShockActionToast.tsx'), 'utf8');
 

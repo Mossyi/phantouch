@@ -758,6 +758,9 @@ export const normalizeOpenAIResponsesMessage = (response: any): CompatibleAssist
   let content = '';
   const reasoningParts: string[] = [];
   const toolCalls: Record<string, unknown>[] = [];
+  const citations: LlmWebCitation[] = [];
+  const seenCitationUrls = new Set<string>();
+  const inlineImages: string[] = [];
   for (const item of output) {
     if (!item || typeof item !== 'object') continue;
     if (item.type === 'reasoning') {
@@ -775,10 +778,25 @@ export const normalizeOpenAIResponsesMessage = (response: any): CompatibleAssist
         reasoningParts.push(item.text.trim());
       }
     }
+    if (item.type === 'image_generation_call' && typeof item.result === 'string' && item.result.trim()) {
+      const b64 = item.result.trim();
+      inlineImages.push(b64.startsWith('data:image/') ? b64 : `data:image/png;base64,${b64}`);
+    }
     if (item.type === 'message' && Array.isArray(item.content)) {
       for (const part of item.content) {
         if ((part?.type === 'output_text' || part?.type === 'text') && typeof part.text === 'string') {
           content += part.text;
+          if (Array.isArray(part.annotations)) {
+            for (const ann of part.annotations) {
+              const url = typeof ann?.url === 'string' ? ann.url.trim() : '';
+              if (!url || !/^https?:\/\//i.test(url) || seenCitationUrls.has(url)) continue;
+              seenCitationUrls.add(url);
+              citations.push({
+                title: typeof ann?.title === 'string' && ann.title.trim() ? ann.title.trim().slice(0, 160) : url.slice(0, 120),
+                url: url.slice(0, 500),
+              });
+            }
+          }
         }
       }
     }
@@ -799,6 +817,8 @@ export const normalizeOpenAIResponsesMessage = (response: any): CompatibleAssist
     content,
     ...(reasoningContent ? { reasoning_content: reasoningContent } : {}),
     ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+    ...(citations.length > 0 ? { citations } : {}),
+    ...(inlineImages.length > 0 ? { inlineImages } : {}),
     ...(output.length > 0 ? { responses_output: output } : {}),
   };
 };
@@ -1936,16 +1956,23 @@ export class LLMClient {
     const isOfficialOpenAiEndpoint = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl);
     const isArkPlanResponses = isVolcengineArkPlanApiBaseUrl(rawUrl);
     const isOpenAiMaxCompletionModel = isOfficialOpenAiEndpoint && /^(?:o1|o3|o4|gpt-5|gpt-6)(?:[-_.]|$)/i.test((this.config.model || '').trim());
+    const hasActiveReasoningEffort = Boolean(this.generation.reasoningEffort && this.generation.reasoningEffort !== 'none');
+    const isOpenAiReasoningSamplingLocked = isOfficialOpenAiEndpoint && (
+      /^(?:o1|o3|o4)(?:[-_.]|$)/i.test((this.config.model || '').trim())
+      || (hasActiveReasoningEffort && /^(?:gpt-5|gpt-6)(?:[-_.]|$)/i.test((this.config.model || '').trim()))
+    );
     let useMaxCompletionTokens = !useResponsesApi && !compiledInstruct && isOpenAiMaxCompletionModel;
-    let includeTemperature = !(useResponsesApi && isArkPlanResponses) && !(isOpenAiMaxCompletionModel && /^(?:o1|o3|o4)(?:[-_.]|$)/i.test((this.config.model || '').trim()));
+    let includeTemperature = !(useResponsesApi && isArkPlanResponses) && !isOpenAiReasoningSamplingLocked;
     let includeTopP = !(useResponsesApi && isArkPlanResponses) && includeTemperature;
+    let includeVerbosity = Boolean(this.generation.verbosity && this.generation.verbosity !== 'auto');
     let includeExtraParams = !useResponsesApi;
     let includeOpenRouterCache = !useResponsesApi && !compiledInstruct && this.generation.enablePromptCache === true;
     let includeLogprobs = !useResponsesApi && !compiledInstruct && this.generation.enableLogprobs === true;
-    let includeWebSearch = !useResponsesApi && !compiledInstruct && this.generation.enableWebSearch === true;
+    let includeWebSearch = !compiledInstruct && this.generation.enableWebSearch === true && (!useResponsesApi || !isArkPlanResponses);
     let includeInlineImages = !useResponsesApi && !compiledInstruct && this.generation.requestInlineImages === true;
     let swappedMaxCompletionTokens = false;
     let droppedTemperature = false;
+    let droppedVerbosity = false;
     let droppedPenalty = false;
     let droppedStop = false;
     let droppedTopP = false;
@@ -1974,7 +2001,10 @@ export class LLMClient {
               ? { web_search_options: {} }
               : {})
         : {};
-      const responsesTools = toResponsesTools(combinedTools);
+      const responsesTools: Record<string, unknown>[] = [
+        ...toResponsesTools(combinedTools),
+        ...(useResponsesApi && includeWebSearch ? [{ type: 'web_search_preview' }] : []),
+      ];
       const isOfficialOpenAiResp = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl);
       const responsesReasoning = this.generation.reasoningEffort && this.generation.reasoningEffort !== 'none'
         ? {
@@ -1993,7 +2023,7 @@ export class LLMClient {
             ...(isOfficialOpenAiResp && this.generation.enablePromptCache && this.generation.promptCacheTtl === '1h'
               ? { prompt_cache_retention: '24h' }
               : {}),
-            ...(this.generation.verbosity && this.generation.verbosity !== 'auto'
+            ...(includeVerbosity && this.generation.verbosity && this.generation.verbosity !== 'auto'
               ? { text: { verbosity: this.generation.verbosity } }
               : {}),
             ...(responsesTools.length > 0 ? { tools: responsesTools } : {}),
@@ -2036,9 +2066,29 @@ export class LLMClient {
       );
       resp = result.response;
       responseText = result.text;
-      if (resp.ok || useResponsesApi) break;
+      if (resp.ok) break;
       let retried = false;
       const isBadRequest = resp.status === 400 || resp.status === 422;
+      if (useResponsesApi) {
+        if (!droppedTemperature && (includeTemperature || includeTopP) && isBadRequest && /(?:temperature|top_p).*(?:unsupported|not support|only the default|does not support|not allowed|invalid)/i.test(responseText)) {
+          includeTemperature = false;
+          includeTopP = false;
+          droppedTemperature = true;
+          retried = true;
+        }
+        if (!droppedVerbosity && includeVerbosity && isBadRequest && /verbosity|text\.verbosity/i.test(responseText)) {
+          includeVerbosity = false;
+          droppedVerbosity = true;
+          retried = true;
+        }
+        if (!droppedWebSearch && includeWebSearch && isBadRequest && /web_search/i.test(responseText)) {
+          includeWebSearch = false;
+          droppedWebSearch = true;
+          retried = true;
+        }
+        if (!retried) break;
+        continue;
+      }
       if (!swappedMaxCompletionTokens && !useMaxCompletionTokens && !compiledInstruct && isBadRequest && /max_completion_tokens|max_tokens.*unsupported/i.test(responseText)) {
         useMaxCompletionTokens = true;
         swappedMaxCompletionTokens = true;
@@ -2690,53 +2740,88 @@ export class LLMClient {
     const streamResponsesCustomBody = extractSafeCustomBodyOverrides(this.generation.customBody, callCtx.requestMacroContext);
     const isArkPlanStreamResp = isVolcengineArkPlanApiBaseUrl(rawUrl);
     const isOfficialOpenAiStreamResp = /(?:^|\/\/)(?:api\.)?openai\.com\b/i.test(rawUrl);
-    const isStreamResponsesReasoningLocked = isArkPlanStreamResp || (isOfficialOpenAiStreamResp && /^(?:o1|o3|o4)(?:[-_.]|$)/i.test((this.config.model || '').trim()));
-    const streamResponsesReasoning = this.generation.reasoningEffort && this.generation.reasoningEffort !== 'none'
+    const hasStreamReasoningEffort = Boolean(this.generation.reasoningEffort && this.generation.reasoningEffort !== 'none');
+    const isStreamResponsesReasoningLocked = isArkPlanStreamResp || (
+      isOfficialOpenAiStreamResp && (
+        /^(?:o1|o3|o4)(?:[-_.]|$)/i.test((this.config.model || '').trim())
+        || (hasStreamReasoningEffort && /^(?:gpt-5|gpt-6)(?:[-_.]|$)/i.test((this.config.model || '').trim()))
+      )
+    );
+    const streamResponsesReasoning = hasStreamReasoningEffort
       ? {
           effort: this.generation.reasoningEffort === 'max' ? 'high' : this.generation.reasoningEffort,
           ...(isOfficialOpenAiStreamResp ? { summary: 'auto' } : {}),
         }
       : undefined;
-    const baseStreamResponsesBody: Record<string, unknown> = {
-      model: this.config.model || 'doubao-seed-2.1-lite',
-      input: convertChatMessagesToResponsesInput(sanitizeOpenAiWireMessages(messages)),
-      max_output_tokens: this.generation.maxTokens,
-      ...(!isStreamResponsesReasoningLocked ? { temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature) } : {}),
-      ...(!isStreamResponsesReasoningLocked && typeof this.generation.topP === 'number' ? { top_p: this.generation.topP } : {}),
-      stream: true,
-      ...(streamResponsesReasoning ? { reasoning: streamResponsesReasoning } : {}),
-      ...(isOfficialOpenAiStreamResp && this.generation.enablePromptCache && this.generation.promptCacheTtl === '1h'
-        ? { prompt_cache_retention: '24h' }
-        : {}),
-      ...(this.generation.verbosity && this.generation.verbosity !== 'auto'
-        ? { text: { verbosity: this.generation.verbosity } }
-        : {}),
-      ...(activeResponsesTools.length > 0 ? { tools: activeResponsesTools } : {}),
-    };
-    const body = applyExcludeBodyParams(
-      mergeCustomBodyOverrides(baseStreamResponsesBody, streamResponsesCustomBody),
-      this.generation.excludeBodyParams,
-    );
+    let includeStreamTemp = !isStreamResponsesReasoningLocked;
+    let includeStreamVerbosity = Boolean(this.generation.verbosity && this.generation.verbosity !== 'auto');
+    let includeStreamWebSearch = this.generation.enableWebSearch === true && !isArkPlanStreamResp;
     const cleanApiKey = sanitizeApiKeyForHeader(this.config.apiKey);
     const safeCustomHeaders = stripConflictingHeaders(
       expandCustomRequestHeaders(this.generation.customHeaders, callCtx.requestMacroContext),
       cleanApiKey ? ['authorization'] : [],
     );
-    const { response: resp, text: responseText } = await fetchTextStreamWithTimeout(
-      url,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...safeCustomHeaders,
-          ...(cleanApiKey ? { Authorization: `Bearer ${cleanApiKey}` } : {}),
+    let resp!: Response;
+    let responseText = '';
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const streamTools: Record<string, unknown>[] = [
+        ...activeResponsesTools,
+        ...(includeStreamWebSearch ? [{ type: 'web_search_preview' }] : []),
+      ];
+      const baseStreamResponsesBody: Record<string, unknown> = {
+        model: this.config.model || 'doubao-seed-2.1-lite',
+        input: convertChatMessagesToResponsesInput(sanitizeOpenAiWireMessages(messages)),
+        max_output_tokens: this.generation.maxTokens,
+        ...(includeStreamTemp ? { temperature: normalizeLlmRequestTemperature(this.config.model, this.config.temperature) } : {}),
+        ...(includeStreamTemp && typeof this.generation.topP === 'number' ? { top_p: this.generation.topP } : {}),
+        stream: true,
+        ...(streamResponsesReasoning ? { reasoning: streamResponsesReasoning } : {}),
+        ...(isOfficialOpenAiStreamResp && this.generation.enablePromptCache && this.generation.promptCacheTtl === '1h'
+          ? { prompt_cache_retention: '24h' }
+          : {}),
+        ...(includeStreamVerbosity && this.generation.verbosity && this.generation.verbosity !== 'auto'
+          ? { text: { verbosity: this.generation.verbosity } }
+          : {}),
+        ...(streamTools.length > 0 ? { tools: streamTools } : {}),
+      };
+      const body = applyExcludeBodyParams(
+        mergeCustomBodyOverrides(baseStreamResponsesBody, streamResponsesCustomBody),
+        this.generation.excludeBodyParams,
+      );
+      const streamResult = await fetchTextStreamWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...safeCustomHeaders,
+            ...(cleanApiKey ? { Authorization: `Bearer ${cleanApiKey}` } : {}),
+          },
+          body: JSON.stringify(body),
+          signal,
         },
-        body: JSON.stringify(body),
-        signal,
-      },
-      consumeChunk,
-      { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: '火山方舟流式请求超过 90 秒' },
-    );
+        consumeChunk,
+        { timeoutMs: 90_000, maxBytes: 5_000_000, timeoutMessage: '火山方舟流式请求超过 90 秒' },
+      );
+      resp = streamResult.response;
+      responseText = streamResult.text;
+      if (resp.ok) break;
+      const isBad = resp.status === 400 || resp.status === 422;
+      let retried = false;
+      if (includeStreamTemp && isBad && /(?:temperature|top_p).*(?:unsupported|not support|only the default|does not support|not allowed|invalid)/i.test(responseText)) {
+        includeStreamTemp = false;
+        retried = true;
+      }
+      if (includeStreamVerbosity && isBad && /verbosity|text\.verbosity/i.test(responseText)) {
+        includeStreamVerbosity = false;
+        retried = true;
+      }
+      if (includeStreamWebSearch && isBad && /web_search/i.test(responseText)) {
+        includeStreamWebSearch = false;
+        retried = true;
+      }
+      if (!retried || reply.length > 0) break;
+    }
     sse.flush();
     if (!resp.ok) {
       let errMsg = responseText.slice(0, 2000);

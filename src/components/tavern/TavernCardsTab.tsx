@@ -1116,15 +1116,19 @@ export const TavernCardsTab: React.FC<Props> = ({
     setShowAiWriter(false);
   };
 
+  const [studioOverrideDirty, setStudioOverrideDirty] = useState(false);
+  const flushStudioOverrideDraftsRef = useRef<(() => void) | null>(null);
+
   const isStudioDirty = useMemo(
     () => {
       if (!editingCard) return false;
       return (
         studioLorebookDirty
+        || studioOverrideDirty
         || (studioInitialSnapshotRef.current !== '' && serializeCardForDirtyCheck(editingCard) !== studioInitialSnapshotRef.current)
       );
     },
-    [editingCard, studioLorebookDirty],
+    [editingCard, studioLorebookDirty, studioOverrideDirty],
   );
 
   const closeStudioEditor = (force = false) => {
@@ -1135,6 +1139,7 @@ export const TavernCardsTab: React.FC<Props> = ({
     altGreetingRequestRef.current?.abort();
     setGeneratingFieldKey(null);
     setGeneratingAltGreeting(false);
+    setStudioOverrideDirty(false);
     studioInitialSnapshotRef.current = '';
     setStudioWbSearch('');
     setExpandedStudioWbIds({});
@@ -1585,6 +1590,8 @@ export const TavernCardsTab: React.FC<Props> = ({
 
   const saveStudioCard = async () => {
     if (!editingCard) return;
+    flushStudioOverrideDraftsRef.current?.();
+    setStudioOverrideDirty(false);
     // 用 Studio 当前编辑的 tag 重建 tags（防止旧 tags 在导出合并时复活已删标签），并传入空数组避免被旧 linkedWorldbookId 覆盖刚编辑的条目
     const editedTags = editingCard.tag.split('/').map((t) => t.trim()).filter(Boolean);
     const cleanCard = TavernCardParser.parseJsonCard(TavernCardParser.exportJsonCard({ ...editingCard, tags: editedTags }, []));
@@ -2395,6 +2402,8 @@ export const TavernCardsTab: React.FC<Props> = ({
             studioStep={studioStep}
             setStudioStep={setStudioStep}
             isStudioDirty={isStudioDirty}
+            onOverrideDirtyChange={setStudioOverrideDirty}
+            flushOverrideDraftsRef={flushStudioOverrideDraftsRef}
             studioTokenBreakdown={studioTokenBreakdown}
             studioLockOptions={studioLockOptions}
             studioKeywordDrafts={studioKeywordDrafts}

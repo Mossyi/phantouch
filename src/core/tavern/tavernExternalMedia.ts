@@ -131,8 +131,8 @@ export const blockExternalMediaInMarkup = (
   }
   const blockedUrls: string[] = [];
 
-  // 1. Markdown images ![alt](url) & CommonMark angle-bracket ![alt](<url>)
-  let out = text.replace(/!\[([^\]]*)\]\(\s*(?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"]*")?\s*\)/g, (full, alt: string, angledUrl?: string, bareUrl?: string) => {
+  // 1. Markdown images ![alt](url) & CommonMark angle-bracket ![alt](<url>) with double/single/paren titles
+  let out = text.replace(/!\[([^\]]*)\]\(\s*(?:<([^>\n]+)>|([^)\s]+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)\n]*\)))?\s*\)/g, (full, alt: string, angledUrl?: string, bareUrl?: string) => {
     const url = (angledUrl ?? bareUrl ?? '').trim();
     if (!isRemoteExternalMediaUrl(url)) return full;
     blockedUrls.push(url);
@@ -140,9 +140,13 @@ export const blockExternalMediaInMarkup = (
     return `[🛡️ 已拦截外链图片${label}]`;
   });
 
-  // 1b. Markdown reference-style image definitions: `[ref]: https://...` (when referenced by `![alt][ref]`)
+  // 1b. Markdown reference-style image definitions: `[ref]: https://...` (full `![alt][ref]`, collapsed `![ref][]`, shortcut `![ref]`)
   const referencedImageIds = new Set<string>();
-  for (const m of out.matchAll(/!\[[^\]]*\]\[([^\]]+)\]/g)) {
+  for (const m of out.matchAll(/!\[([^\]]*)\]\[([^\]]*)\]/g)) {
+    const refId = ((m[2] || m[1]) || '').trim().toLowerCase();
+    if (refId) referencedImageIds.add(refId);
+  }
+  for (const m of out.matchAll(/!\[([^\]]+)\](?![ \t]*[\[(])/g)) {
     const refId = (m[1] || '').trim().toLowerCase();
     if (refId) referencedImageIds.add(refId);
   }
@@ -182,9 +186,9 @@ export const blockExternalMediaInMarkup = (
     return hasRemote ? '[🛡️ 已拦截外链图片]' : full;
   });
 
-  // 3. HTML 外部媒体/嵌入/外链脚本标签 (<video>/<audio>/<source>/<iframe>/<embed>/<object>/<link>/<image>/<feimage>/<input>/<track>/<script>)
+  // 3. HTML 外部媒体/嵌入/外链脚本标签 (<video>/<audio>/<source>/<iframe>/<embed>/<object>/<link>/<image>/<feimage>/<use>/<input>/<track>/<script>)
   out = out.replace(
-    /<(video|audio|source|iframe|embed|object|link|image|feimage|input|track|script)\b[^>]*>/gi,
+    /<(video|audio|source|iframe|embed|object|link|image|feimage|use|input|track|script)\b[^>]*>/gi,
     (full) => {
       let modified = full;
       let hit = false;

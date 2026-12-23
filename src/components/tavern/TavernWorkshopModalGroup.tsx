@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import type {
   TavernWorldClockState,
   TavernPlotOracleState,
@@ -18,25 +18,27 @@ import type {
   TavernMilestonesState,
   TavernOutputBlueprintState,
 } from '../../core/tavern/tavernWorkshopRuntime';
-import {
-  TavernWorldClockModal,
-  TavernPlotOracleModal,
-  TavernInventoryModal,
-  TavernClueBoardModal,
-  TavernWordBanModal,
-  TavernNarrativeStyleModal,
-  TavernArcBeatsModal,
-  TavernLocationMapModal,
-  TavernWardrobeModal,
-  TavernSpeechStyleModal,
-  TavernFactionsModal,
-  TavernStatusEffectsModal,
-  TavernInWorldMessagesModal,
-  TavernContractsLedgerModal,
-  TavernPsychProfileModal,
-  TavernMilestonesModal,
-  TavernOutputBlueprintModal,
-} from './TavernWorkshopModals';
+
+// Wave 65 (Split 20.2): 3 thematic lazy modal chunks (World / Plot / Style)
+const TavernWorldClockModal = lazy(() => import('./TavernWorkshopWorldModals').then((m) => ({ default: m.TavernWorldClockModal })));
+const TavernInventoryModal = lazy(() => import('./TavernWorkshopWorldModals').then((m) => ({ default: m.TavernInventoryModal })));
+const TavernLocationMapModal = lazy(() => import('./TavernWorkshopWorldModals').then((m) => ({ default: m.TavernLocationMapModal })));
+const TavernWardrobeModal = lazy(() => import('./TavernWorkshopWorldModals').then((m) => ({ default: m.TavernWardrobeModal })));
+const TavernStatusEffectsModal = lazy(() => import('./TavernWorkshopWorldModals').then((m) => ({ default: m.TavernStatusEffectsModal })));
+
+const TavernPlotOracleModal = lazy(() => import('./TavernWorkshopPlotModals').then((m) => ({ default: m.TavernPlotOracleModal })));
+const TavernClueBoardModal = lazy(() => import('./TavernWorkshopPlotModals').then((m) => ({ default: m.TavernClueBoardModal })));
+const TavernArcBeatsModal = lazy(() => import('./TavernWorkshopPlotModals').then((m) => ({ default: m.TavernArcBeatsModal })));
+const TavernFactionsModal = lazy(() => import('./TavernWorkshopPlotModals').then((m) => ({ default: m.TavernFactionsModal })));
+const TavernInWorldMessagesModal = lazy(() => import('./TavernWorkshopPlotModals').then((m) => ({ default: m.TavernInWorldMessagesModal })));
+const TavernContractsLedgerModal = lazy(() => import('./TavernWorkshopPlotModals').then((m) => ({ default: m.TavernContractsLedgerModal })));
+
+const TavernWordBanModal = lazy(() => import('./TavernWorkshopStyleModals').then((m) => ({ default: m.TavernWordBanModal })));
+const TavernNarrativeStyleModal = lazy(() => import('./TavernWorkshopStyleModals').then((m) => ({ default: m.TavernNarrativeStyleModal })));
+const TavernSpeechStyleModal = lazy(() => import('./TavernWorkshopStyleModals').then((m) => ({ default: m.TavernSpeechStyleModal })));
+const TavernPsychProfileModal = lazy(() => import('./TavernWorkshopStyleModals').then((m) => ({ default: m.TavernPsychProfileModal })));
+const TavernMilestonesModal = lazy(() => import('./TavernWorkshopStyleModals').then((m) => ({ default: m.TavernMilestonesModal })));
+const TavernOutputBlueprintModal = lazy(() => import('./TavernWorkshopStyleModals').then((m) => ({ default: m.TavernOutputBlueprintModal })));
 
 type WorkshopRuntimeMod = typeof import('../../core/tavern/tavernWorkshopRuntime');
 
@@ -137,7 +139,7 @@ export const TavernWorkshopModalGroup: React.FC<TavernWorkshopModalGroupProps> =
   onApplyDirectorCue,
   onJumpToFloor,
 }) => (
-  <>
+  <Suspense fallback={null}>
     {openFlags.worldClock && states.worldClock && (
       <TavernWorldClockModal
         open={true}
@@ -309,5 +311,5 @@ export const TavernWorkshopModalGroup: React.FC<TavernWorkshopModalGroupProps> =
         onClose={onClose.outputBlueprint}
       />
     )}
-  </>
+  </Suspense>
 );

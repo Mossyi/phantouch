@@ -239,11 +239,11 @@ test('Wave 48.6: VN sprite scale (75-135) & opacity (55-100) normalization', asy
 });
 
 test('Wave 48.7-48.8: UI wiring, WI group/orphan filter, 7th lazy-split (TavernDataBankPanel) & invariants', () => {
-  const apiSrc = (fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernApiTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernApiGenerationSection.tsx'), 'utf8'));
+  const apiSrc = ((fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernApiTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernApiAdvancedModelSection.tsx'), 'utf8')) + '\n' + fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernApiGenerationSection.tsx'), 'utf8'));
   const extSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernExtensionsPanel.tsx'), 'utf8');
-  const chatSrc = (fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.join(rootDir, 'src/components/tavern/tavernSlashExecutor.ts'), 'utf8'));
+  const chatSrc = ((fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernChatTab.tsx'), 'utf8') + '\n' + fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernChatModalsHost.tsx'), 'utf8')) + '\n' + fs.readFileSync(path.join(rootDir, 'src/components/tavern/tavernSlashExecutor.ts'), 'utf8'));
   const vnSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernVnStage.tsx'), 'utf8');
-  const wbSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernWorldbookManager.tsx'), 'utf8');
+  const wbSrc = (fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernWorldbookManager.tsx'), 'utf8') + '\n' + fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernWorldbookEntryEditor.tsx'), 'utf8'));
   const dbSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernDataBankPanel.tsx'), 'utf8');
   const inlineSrc = fs.readFileSync(path.join(rootDir, 'src/components/tavern/TavernChatInlineModals.tsx'), 'utf8');
 

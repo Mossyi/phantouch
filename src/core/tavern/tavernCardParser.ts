@@ -811,6 +811,20 @@ export class TavernCardParser {
         ...(card.creatorNotesMultilingual && Object.keys(card.creatorNotesMultilingual).length > 0
           ? { creator_notes_multilingual: card.creatorNotesMultilingual }
           : {}),
+        ...(card.v3Assets && Object.keys(card.v3Assets).length > 0
+          ? {
+              assets: Object.entries(card.v3Assets).map(([name, uri]) => {
+                const mimeMatch = /^data:([^;,]+)/i.exec(uri);
+                const mime = mimeMatch ? mimeMatch[1].toLowerCase() : '';
+                const extFromUri = mime
+                  ? (mime.split('/')[1]?.replace('jpeg', 'jpg').replace('svg+xml', 'svg') || 'bin')
+                  : (/\.([a-z0-9]{2,5})(?:[?#]|$)/i.exec(uri)?.[1]?.toLowerCase() || 'png');
+                const type = card.v3AssetTypes?.[name]
+                  || (mime.startsWith('audio/') ? 'audio' : mime.startsWith('video/') ? 'video' : 'x-ycy-asset');
+                return { type, uri, name, ext: extFromUri };
+              }),
+            }
+          : {}),
         extensions: {
           fav: Boolean(card.pinned),
           ...(linkedBook?.name || card.primaryWorldName ? { world: linkedBook?.name || card.primaryWorldName } : {}),
@@ -1051,8 +1065,8 @@ export class TavernCardParser {
     let iconPath = '';
     let fallbackImagePath = '';
     const emotionAssets: TavernCharacterExpressions = { ...(card.expressions || {}) };
-    const v3Assets: Record<string, string> = {};
-    const v3AssetTypes: Record<string, string> = {};
+    const v3Assets: Record<string, string> = { ...(card.v3Assets || {}) };
+    const v3AssetTypes: Record<string, string> = { ...(card.v3AssetTypes || {}) };
     const parsedJsonRoot = (() => {
       try { return JSON.parse(jsonText); } catch { return null; }
     })();
@@ -1632,7 +1646,14 @@ export class TavernCardParser {
       let assetIdx = 0;
       for (const [name, url] of Object.entries(card.v3Assets)) {
         const decoded = this.dataUrlToBytes(url);
-        if (!decoded) continue;
+        if (!decoded) {
+          if (/^https:\/\//i.test(url)) {
+            const preservedType = card.v3AssetTypes?.[name] || 'x-ycy-asset';
+            const ext = /\.([a-z0-9]{2,5})(?:[?#]|$)/i.exec(url)?.[1]?.toLowerCase() || 'png';
+            assetsManifest.push({ type: preservedType, uri: url, name, ext });
+          }
+          continue;
+        }
         assetIdx += 1;
         const safeBase = name.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^_+|_+$/g, '').slice(0, 50) || `asset_${assetIdx}`;
         const preservedType = card.v3AssetTypes?.[name]
